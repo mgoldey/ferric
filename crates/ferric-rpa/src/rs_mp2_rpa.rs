@@ -1,6 +1,8 @@
 //! SR-MP2 + LR-RPA range-separated correlation (Δ-form B and coupled-rings T).
 //! See wiki/superpowers/specs/2026-06-09-sr-mp2-lr-rpa-design.md.
 
+use std::collections::BTreeSet;
+
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -61,6 +63,56 @@ pub enum RsMp2RpaFormulation {
     /// Coupled-rings (formulation T): MP2 + ΔdRPA\[Coulomb\] − ΔdRPA\[erfc\].
     /// Adds all mixed SR×LR rings vs DeltaLr; no pure-SR rings ≥3rd order.
     CoupledRings,
+}
+
+/// One of the three operators a formulation reads, relative to the split
+/// identity `C = SR + LR` (erf/erfc, or terf/terfc).
+///
+/// A formulation is `E_MP2[C] + Σ_k sign_k · Δ[range_k]` with
+/// `Δ[r] = E_ring[r] − dMP2[r]` ([`RsMp2RpaFormulation::terms`]), so which
+/// ring energies a scan computes follows from the list of ranges alone
+/// ([`ranges_needed`]). The discriminant is the index into [`Rings`]' arrays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Range {
+    /// The full Coulomb operator `C`.
+    Full = 0,
+    /// The long-range operator (erf, or terf).
+    Lr = 1,
+    /// The short-range operator (erfc, or terfc).
+    Sr = 2,
+}
+
+impl RsMp2RpaFormulation {
+    /// The `(range, sign)` terms of `E_corr = E_MP2[C] + Σ sign · Δ[range]`.
+    ///
+    /// B is `{(Lr, +1)}`; T is `{(Full, +1), (Sr, −1)}`. Terms are applied in
+    /// this order. An exchange-corrected T would change only how the ring
+    /// energy of a range is formed (the ring kernel), not these terms.
+    fn terms(self) -> &'static [(Range, f64)] {
+        match self {
+            Self::DeltaLr => &[(Range::Lr, 1.0)],
+            Self::CoupledRings => &[(Range::Full, 1.0), (Range::Sr, -1.0)],
+        }
+    }
+}
+
+/// The ranges whose dRPA ring energy `formulations` read.
+fn ranges_needed(formulations: &[RsMp2RpaFormulation]) -> BTreeSet<Range> {
+    formulations
+        .iter()
+        .flat_map(|f| f.terms())
+        .map(|&(range, _)| range)
+        .collect()
+}
+
+/// The ring energy of `range` if `need` asks for it, else `None`. `ring` runs
+/// (and may fail) only when needed, so unused dRPA solves are never made.
+fn ring_if_needed(
+    need: &BTreeSet<Range>,
+    range: Range,
+    ring: impl FnOnce() -> Result<f64, FerricError>,
+) -> Result<Option<f64>, FerricError> {
+    need.contains(&range).then(ring).transpose()
 }
 
 /// Which range-separation kernel splits Coulomb into short + long range.
@@ -868,11 +920,10 @@ fn scan_impl(
     if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
         return scan_impl_unrestricted(mol, obs, dfbs, rhf, cfg, ops, formulations);
     }
-    let want_b = formulations.contains(&RsMp2RpaFormulation::DeltaLr);
-    let want_t = formulations.contains(&RsMp2RpaFormulation::CoupledRings);
+    let need = ranges_needed(formulations);
     let terf_flags = lr_terf_flags(ops, cfg)?;
     let signed = terf_flags.iter().any(|&t| t);
-    if signed && want_b {
+    if signed && need.contains(&Range::Lr) {
         refuse_unsupported_signed_drpa(cfg, mol)?;
     }
 
@@ -1032,11 +1083,9 @@ fn scan_impl(
     let (sc_full, drpa_coul_e, held_full) = {
         let it_full = inter_of(Operator::coulomb())?;
         let sc_full = sc_of(&it_full);
-        let drpa_coul_e = if want_t {
-            Some(drpa_of(&it_full, Operator::coulomb())?)
-        } else {
-            None
-        };
+        let drpa_coul_e = ring_if_needed(&need, Range::Full, || {
+            drpa_of(&it_full, Operator::coulomb())
+        })?;
         (sc_full, drpa_coul_e, signed.then_some(it_full))
     };
 
@@ -1047,61 +1096,45 @@ fn scan_impl(
             // held Coulomb factor) and the SR numbers.
             let it_sr = inter_of(op_sr)?;
             let sc_lr = signed_sc_of(full, &it_sr);
-            let drpa_lr_e = if want_b {
-                Some(signed_drpa_of(full, &it_sr)?)
-            } else {
-                None
-            };
+            let drpa_lr_e = ring_if_needed(&need, Range::Lr, || signed_drpa_of(full, &it_sr))?;
             let sc_sr = sc_of(&it_sr);
-            let drpa_sr_e = if want_t {
-                Some(drpa_of(&it_sr, op_sr)?)
-            } else {
-                None
-            };
+            let drpa_sr_e = ring_if_needed(&need, Range::Sr, || drpa_of(&it_sr, op_sr))?;
             let rings = Rings {
-                full: closed_shell_parts(&sc_full),
-                lr: closed_shell_parts(&sc_lr),
-                sr: closed_shell_parts(&sc_sr),
-                drpa_lr: drpa_lr_e,
-                drpa_coulomb: drpa_coul_e,
-                drpa_sr: drpa_sr_e,
+                parts: [
+                    closed_shell_parts(&sc_full),
+                    closed_shell_parts(&sc_lr),
+                    closed_shell_parts(&sc_sr),
+                ],
+                ring: [drpa_coul_e, drpa_lr_e, drpa_sr_e],
             };
             for &formulation in formulations {
                 out.push(rings.assemble(formulation, rhf.energy));
             }
             continue;
         }
-        // LR: spin components always (e_dmp2_lr); the LR dRPA only for B.
+        // LR: spin components always (e_dmp2_lr); the LR dRPA only if needed.
         // op_lr is erf(ω) for Erf, terf(r0) for Terf, and the LR dRPA must use
         // that same operator.
         let (sc_lr, drpa_lr_e) = {
             let it_lr = inter_of(op_lr)?;
             let sc_lr = sc_of(&it_lr);
-            let e = if want_b {
-                Some(drpa_of(&it_lr, op_lr)?)
-            } else {
-                None
-            };
+            let e = ring_if_needed(&need, Range::Lr, || drpa_of(&it_lr, op_lr))?;
             (sc_lr, e)
         };
-        // SR: spin components always; the SR dRPA only for T.
+        // SR: spin components always; the SR dRPA only if needed.
         let (sc_sr, drpa_sr_e) = {
             let it_sr = inter_of(op_sr)?;
             let sc_sr = sc_of(&it_sr);
-            let e = if want_t {
-                Some(drpa_of(&it_sr, op_sr)?)
-            } else {
-                None
-            };
+            let e = ring_if_needed(&need, Range::Sr, || drpa_of(&it_sr, op_sr))?;
             (sc_sr, e)
         };
         let rings = Rings {
-            full: closed_shell_parts(&sc_full),
-            lr: closed_shell_parts(&sc_lr),
-            sr: closed_shell_parts(&sc_sr),
-            drpa_lr: drpa_lr_e,
-            drpa_coulomb: drpa_coul_e,
-            drpa_sr: drpa_sr_e,
+            parts: [
+                closed_shell_parts(&sc_full),
+                closed_shell_parts(&sc_lr),
+                closed_shell_parts(&sc_sr),
+            ],
+            ring: [drpa_coul_e, drpa_lr_e, drpa_sr_e],
         };
         for &formulation in formulations {
             out.push(rings.assemble(formulation, rhf.energy));
@@ -1171,54 +1204,55 @@ struct OpParts {
     dmp2: f64,
 }
 
-/// Every number one (ω, formulation) result is assembled from.
+/// Every number one (ω, formulation) result is assembled from, per [`Range`]
+/// (indexed by `range as usize`): the operator's MP2 numbers, and its dRPA
+/// ring energy when some requested formulation reads it.
 #[derive(Debug, Clone, Copy)]
 struct Rings {
-    full: OpParts,
-    lr: OpParts,
-    sr: OpParts,
-    drpa_lr: Option<f64>,
-    drpa_coulomb: Option<f64>,
-    drpa_sr: Option<f64>,
+    parts: [OpParts; 3],
+    ring: [Option<f64>; 3],
 }
 
 impl Rings {
-    /// B: `E_MP2[C] + E_dRPA[lr] − dMP2[lr]`;
-    /// T: `E_MP2[C] + (E_dRPA[C] − dMP2[C]) − (E_dRPA[sr] − dMP2[sr])`.
+    /// `Δ[range] = E_ring[range] − dMP2[range]`.
+    fn delta(&self, range: Range) -> f64 {
+        self.ring_energy(range) - self.parts[range as usize].dmp2
+    }
+
+    fn ring_energy(&self, range: Range) -> f64 {
+        self.ring[range as usize].expect("range requested => its dRPA computed")
+    }
+
+    /// `E_MP2[C] + Σ_k sign_k · Δ[range_k]` over `formulation.terms()`
+    /// (B: `E_MP2[C] + Δ[lr]`; T: `E_MP2[C] + Δ[C] − Δ[sr]`), with the
+    /// per-range fields of [`RsMp2RpaResult`] read off the terms.
     fn assemble(&self, formulation: RsMp2RpaFormulation, e_ref: f64) -> RsMp2RpaResult {
-        let (e_corr, e_drpa_lr, e_corr_naive, e_delta_drpa_full, e_delta_drpa_sr) =
-            match formulation {
-                RsMp2RpaFormulation::DeltaLr => {
-                    let e_drpa = self.drpa_lr.expect("B requested => LR dRPA computed");
-                    (
-                        self.full.e_total + e_drpa - self.lr.dmp2,
-                        Some(e_drpa),
-                        Some(self.sr.e_total + e_drpa),
-                        None,
-                        None,
-                    )
+        let (full, lr, sr) = (
+            self.parts[Range::Full as usize],
+            self.parts[Range::Lr as usize],
+            self.parts[Range::Sr as usize],
+        );
+        let mut e_corr = full.e_total;
+        let (mut e_drpa_lr, mut e_corr_naive) = (None, None);
+        let (mut e_delta_drpa_full, mut e_delta_drpa_sr) = (None, None);
+        for &(range, sign) in formulation.terms() {
+            let delta = self.delta(range);
+            e_corr += sign * delta;
+            match range {
+                Range::Lr => {
+                    let e_drpa = self.ring_energy(range);
+                    e_drpa_lr = Some(e_drpa);
+                    e_corr_naive = Some(sr.e_total + e_drpa);
                 }
-                RsMp2RpaFormulation::CoupledRings => {
-                    let e_coul = self
-                        .drpa_coulomb
-                        .expect("T requested => Coulomb dRPA computed");
-                    let e_sr = self.drpa_sr.expect("T requested => SR dRPA computed");
-                    let delta_full = e_coul - self.full.dmp2;
-                    let delta_sr = e_sr - self.sr.dmp2;
-                    (
-                        self.full.e_total + delta_full - delta_sr,
-                        None,
-                        None,
-                        Some(delta_full),
-                        Some(delta_sr),
-                    )
-                }
-            };
+                Range::Full => e_delta_drpa_full = Some(delta),
+                Range::Sr => e_delta_drpa_sr = Some(delta),
+            }
+        }
         RsMp2RpaResult {
-            e_mp2_full: self.full.e_total,
-            e_sr_mp2: self.sr.e_total,
-            e_lr_mp2: self.lr.e_total,
-            e_dmp2_lr: self.lr.dmp2,
+            e_mp2_full: full.e_total,
+            e_sr_mp2: sr.e_total,
+            e_lr_mp2: lr.e_total,
+            e_dmp2_lr: lr.dmp2,
             e_drpa_lr,
             e_corr_naive,
             e_delta_drpa_full,
@@ -1454,10 +1488,9 @@ fn scan_impl_unrestricted(
     formulations: &[RsMp2RpaFormulation],
 ) -> Result<Vec<RsMp2RpaResult>, FerricError> {
     use ferric_mp2::rimp2::{compute_rpa_intermediates_spin, RpaIntermediates};
-    let want_b = formulations.contains(&RsMp2RpaFormulation::DeltaLr);
-    let want_t = formulations.contains(&RsMp2RpaFormulation::CoupledRings);
+    let need = ranges_needed(formulations);
     let signed = signed_lr(ops, cfg)?;
-    if signed && want_b {
+    if signed && need.contains(&Range::Lr) {
         refuse_unsupported_signed_drpa(cfg, mol)?;
     }
     // The screened chi0 is closed-shell only (run_u_pdep_rpa refuses it too).
@@ -1594,7 +1627,7 @@ fn scan_impl_unrestricted(
     let (full, drpa_coulomb, held_full) = {
         let p = pair_of(Operator::coulomb())?;
         let full = parts_of(&p)?;
-        let e = if want_t { Some(drpa_of(&p)?) } else { None };
+        let e = ring_if_needed(&need, Range::Full, || drpa_of(&p))?;
         (full, e, signed.then_some(p))
     };
     let mut out = Vec::with_capacity(ops.len() * formulations.len());
@@ -1602,20 +1635,12 @@ fn scan_impl_unrestricted(
         if let Some(fp) = held_full.as_ref() {
             let p = pair_of(op_sr)?;
             let lr = signed_parts_of(fp, &p)?;
-            let drpa_lr = if want_b {
-                Some(signed_drpa_of(fp, &p)?)
-            } else {
-                None
-            };
+            let drpa_lr = ring_if_needed(&need, Range::Lr, || signed_drpa_of(fp, &p))?;
             let sr = parts_of(&p)?;
-            let drpa_sr = if want_t { Some(drpa_of(&p)?) } else { None };
+            let drpa_sr = ring_if_needed(&need, Range::Sr, || drpa_of(&p))?;
             let rings = Rings {
-                full,
-                lr,
-                sr,
-                drpa_lr,
-                drpa_coulomb,
-                drpa_sr,
+                parts: [full, lr, sr],
+                ring: [drpa_coulomb, drpa_lr, drpa_sr],
             };
             for &formulation in formulations {
                 out.push(rings.assemble(formulation, rhf.energy));
@@ -1625,22 +1650,18 @@ fn scan_impl_unrestricted(
         let (lr, drpa_lr) = {
             let p = pair_of(op_lr)?;
             let lr = parts_of(&p)?;
-            let e = if want_b { Some(drpa_of(&p)?) } else { None };
+            let e = ring_if_needed(&need, Range::Lr, || drpa_of(&p))?;
             (lr, e)
         };
         let (sr, drpa_sr) = {
             let p = pair_of(op_sr)?;
             let sr = parts_of(&p)?;
-            let e = if want_t { Some(drpa_of(&p)?) } else { None };
+            let e = ring_if_needed(&need, Range::Sr, || drpa_of(&p))?;
             (sr, e)
         };
         let rings = Rings {
-            full,
-            lr,
-            sr,
-            drpa_lr,
-            drpa_coulomb,
-            drpa_sr,
+            parts: [full, lr, sr],
+            ring: [drpa_coulomb, drpa_lr, drpa_sr],
         };
         for &formulation in formulations {
             out.push(rings.assemble(formulation, rhf.energy));
