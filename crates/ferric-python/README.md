@@ -288,6 +288,145 @@ fit with the same set.
 - Not yet: `jk_auxbasis` (`run_optimize` and the MP2 drivers) takes a name
   only.
 
+### Long-range electrostatics on a grid
+
+`AoIntegrals.grid_lr_coulomb(omega, h, margin=10.0, eps=1e-11,
+memory_budget_gb=None)` sets up a `GridLrCoulomb` once per geometry. Its
+`build(D)` returns `(M, E)` for one symmetric AO density `D`:
+
+- `M = J^LR[D] + V_ne^LR`, an `(nao, nao)` matrix, equal to `dE/dD`;
+- `E = ½ D·J^LR[D] + D·V_ne^LR + E_nn^LR`, in Hartree.
+
+"LR" is the `erf(ω r)/r` part of the Coulomb kernel. The build treats the
+electrons and the nuclei together, as one neutral charge, on one uniform
+grid.
+
+#### The ω_J split
+
+Split the Coulomb kernel at a free parameter `ω_J`:
+
+```
+1/r = erfc(ω_J r)/r + erf(ω_J r)/r
+```
+
+The grid builds the long-range half. You build the short-range half
+analytically: `J^SR` from `jk(D, "erfc", ω_J, screening="csb")`,
+`V_ne^SR = V_ne - V_ne^LR` and `E_nn^SR = E_nn - E_nn^LR`. Then
+
+```
+J[D] + V_ne = J^SR[D] + V_ne^SR + M
+```
+
+`ω_J` is not the ω of a range-separated functional. It only says where the
+electrostatics are cut, and the sum does not depend on it (up to the grid
+error). A small `ω_J` lets the grid be coarse and makes the short range long;
+a large one does the opposite.
+
+There is no Python block for `V_ne^LR` alone. The test
+`crates/ferric-python/tests/test_grid_lr_coulomb.py` (`_exact_lr`) builds it
+from `eri3` against a unit Gaussian charge of exponent `ω_J²` on each
+nucleus, whose potential is `erf(ω_J r)/r`. The example below does the same.
+
+```python
+import json
+import math
+
+import numpy as np
+from scipy.special import erf, erfc
+
+import ferric
+
+mol = ferric.Molecule.from_xyz("testdata/molecules/alkane_8.xyz")
+bs = ferric.BasisSet.bundled("def2-svp")
+ints = ferric.AoIntegrals(mol, bs)
+D = ferric.run_rhf(mol, bs).density()  # any symmetric AO density
+omega = 0.3  # omega_J, Bohr^-1
+
+# Long range: electrons and nuclei on one grid of spacing h (bohr).
+grid = ints.grid_lr_coulomb(omega, 1.0)  # once per geometry
+M, E_lr = grid.build(D)  # once per density
+
+# Short range: J^SR from one CSB-screened erfc pass ...
+J_sr = ints.jk(D, "erfc", omega, 1e-12, screening="csb")[0]
+
+# ... V_ne^LR from unit Gaussian charges of exponent omega^2 on the nuclei ...
+z = np.array(mol.atomic_numbers(), float)
+r = np.array(mol.coords_bohr())
+shell = {"function_type": "gto", "region": "", "angular_momentum": [0],
+         "exponents": [repr(omega**2)], "coefficients": [["1.0"]]}
+with open("charges.json", "w") as f:
+    json.dump({"name": "unit-charges",
+               "elements": {str(int(e)): {"electron_shells": [shell]}
+                            for e in sorted(set(z))}}, f)
+e3 = np.asarray(ints.eri3(ferric.BasisSet.from_bse_json("charges.json")))
+charge = 2**0.75 * (math.pi / omega**2) ** 0.75  # integral of the unit s function
+V_lr = -np.einsum("a,amn->mn", z, e3) / charge
+V_sr = np.asarray(ints.nuclear()) - V_lr
+
+# ... and the nuclear repulsion's short-range part.
+iu = np.triu_indices(len(z), 1)
+rr = np.linalg.norm(r[:, None] - r[None], axis=-1)[iu]
+E_nn_sr = float(((z[:, None] * z[None])[iu] * erfc(omega * rr) / rr).sum())
+
+# Full Coulomb terms: the matrix J + V_ne and the energy that goes with it.
+F_coul = J_sr + V_sr + M
+E_coul = float(np.vdot(D, 0.5 * J_sr + V_sr)) + E_nn_sr + E_lr
+```
+
+The output is not shown here because the example was not run for this
+guide.
+
+#### Parameters, accuracy and cost
+
+| Parameter | Unit | Meaning |
+|---|---|---|
+| `omega` | bohr⁻¹ | `ω_J`, where the kernel is split |
+| `h` | bohr | grid spacing; controls the discretization error only |
+| `margin` | bohr | how far the grid reaches beyond the outermost nuclei; controls the truncation of the density at the grid's edge |
+| `eps` | | screening of primitive pairs: a pair is collocated where its smoothed value exceeds `eps` |
+| `memory_budget_gb` | GiB | budget for set-up and builds; default `FERRIC_MEM_BUDGET_GB` or the detected budget |
+
+The three errors are separate. As `h → 0` the result converges to the
+`margin`-truncated, `eps`-screened value, not to the exact one. The
+discretization error falls like `exp(-c/h²)`. The tests pin it against the
+exact long-range terms on ethane / def2-SVP at `ω_J = 0.3`: energy and
+matrix within 1e-4, 1e-6 and 2e-9 at `h` = 1.5, 1.2 and 1.0 bohr (measured
+in PR #795: |ΔE| = 2.2e-5, 1.8e-7, 1.9e-10). A rule of thumb from the
+binding's docstring: `h ≈ 0.3/ω_J` gives about 1e-4 µEh per atom with the
+defaults. A smaller `ω_J` therefore allows a coarser grid.
+
+Cost, from PR #795 (one build at a fixed density, def2-SVP alkanes, 2 threads,
+`OPENBLAS_NUM_THREADS=1`; set-up / build in seconds):
+
+| N | nao | grid ω_J 0.3, h 1.0 | grid ω_J 0.15, h 2.0 | split RI-J |
+|---|---|---|---|---|
+| 8 | 202 | 0.014 / 0.128 | 0.004 / 0.064 | 0.046 / 0.557 |
+| 32 | 778 | 0.041 / 0.576 | 0.026 / 0.344 | 0.808 / 5.339 |
+| 96 | 2314 | 0.142 / 1.906 | 0.106 / 1.133 | 15.25 / 37.60 |
+
+Over N ≥ 16 the build time grows as N^1.18 (ω_J 0.3, h 1.0) and N^1.05
+(ω_J 0.15, h 2.0), against N^1.73 for the split RI-J build. The grid is not
+the expensive part of the split: in the same runs the grid build was 0.6–2%
+of the short-range `jk` pass it pairs with.
+
+#### Memory and limits
+
+- No pair data is stored. The object holds two grids, the smoothed nuclei
+  and the transformed kernel: 1.2–6.9 MB from C8 to C96 at `h` = 1.0
+  (PR #795).
+- Set-up and every build are admitted against `memory_budget_gb` and the
+  process memory pool before allocating; a refusal raises
+  `MemoryBudgetError`. Each build charges the stored grids to its own call's
+  pool. Between builds the stored grids are not charged to other calls, the
+  same as the `df_jk` and `split_ri_j` objects.
+- `D` must be symmetric and `(nao, nao)`.
+- Refused with `InputError`: a non-positive or non-finite `omega`, `h` or
+  `eps`, a negative or non-finite `margin`, and a grid too large to index (an
+  axis or the padded grid above 2³¹ points). A shell above l = 4 raises
+  `UnsupportedError`.
+- Nuclear charges are the basis's effective ones: ECP cores are removed and
+  ghost atoms carry no charge.
+
 ## 6. Errors
 
 Every exception ferric raises for a failed computation derives from

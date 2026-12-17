@@ -4691,6 +4691,14 @@ pub fn build_jk_with_pool(
     // `reduce::default_band_bytes()` (env/auto-resolved), preserving the old
     // behavior byte-for-byte.
     let screen = DensityScreen::SixPair(&d_max_shell);
+    // The CSB screen (with its ket lists, see `CsbScreen`) when
+    // `[scf] screening = "csb"` attached an `M` table; `None` is plain
+    // Schwarz, byte-identical.
+    let csb = bounds
+        .csb_m
+        .as_ref()
+        .map(|m| crate::quartet_scatter::CsbScreen::new(&bounds.q, m, &screen, thresh));
+    let csb = csb.as_ref();
     // One group's bra pairs scattered into `mode`.
     let run = |g: usize, mode: &mut JkMode<'_>| {
         let lo = g * group_size;
@@ -4707,7 +4715,7 @@ pub fn build_jk_with_pool(
                     dims,
                     offs,
                     &bounds.q,
-                    bounds.csb_m.as_ref(),
+                    csb,
                     bounds.csam_x.as_ref(),
                     &screen,
                     thresh,
@@ -5086,6 +5094,14 @@ pub(crate) fn build_response_jk_with_pool_homogeneous(
     } else {
         DensityScreen::FourPairK(&d_max_shell)
     };
+    // The CSB screen (with its ket lists, see `CsbScreen`) when
+    // `[scf] screening = "csb"` attached an `M` table; `None` is plain
+    // Schwarz, byte-identical.
+    let csb = bounds
+        .csb_m
+        .as_ref()
+        .map(|m| crate::quartet_scatter::CsbScreen::new(&bounds.q, m, &screen, thresh));
+    let csb = csb.as_ref();
     let shell_pairs = ctx.stripe(canonical_bra_pairs(prep.nshells()));
     let n_pairs = shell_pairs.len();
     let group_size = crate::reduce::deterministic_group_size(n_pairs);
@@ -5107,7 +5123,7 @@ pub(crate) fn build_response_jk_with_pool_homogeneous(
                     dims,
                     offs,
                     &bounds.q,
-                    bounds.csb_m.as_ref(),
+                    csb,
                     bounds.csam_x.as_ref(),
                     &screen,
                     thresh,
@@ -5351,6 +5367,14 @@ pub(crate) fn build_multi_jk_with_pool_homogeneous(
     let dabs = multi_density_abs_max(nbf, &[&jst, &kst]);
     let d_max_shell = build_d_max_shell(prep, &dabs);
     let screen = DensityScreen::SixPair(&d_max_shell);
+    // The CSB screen (with its ket lists, see `CsbScreen`) when
+    // `[scf] screening = "csb"` attached an `M` table; `None` is plain
+    // Schwarz, byte-identical.
+    let csb = bounds
+        .csb_m
+        .as_ref()
+        .map(|m| crate::quartet_scatter::CsbScreen::new(&bounds.q, m, &screen, thresh));
+    let csb = csb.as_ref();
     let dims = prep.shell_dims();
     let offs = prep.shell_offsets();
     let shell_pairs = ctx.stripe(canonical_bra_pairs(prep.nshells()));
@@ -5394,7 +5418,7 @@ pub(crate) fn build_multi_jk_with_pool_homogeneous(
                         dims,
                         offs,
                         &bounds.q,
-                        bounds.csb_m.as_ref(),
+                        csb,
                         bounds.csam_x.as_ref(),
                         &screen,
                         thresh,
@@ -7486,6 +7510,14 @@ mod tests {
         let dabs = super::multi_density_abs_max(nbf, &[&jst, &kst]);
         let d_max_shell = build_d_max_shell(prep, &dabs);
         let screen = DensityScreen::SixPair(&d_max_shell);
+        // The CSB screen (with its ket lists, see `CsbScreen`) when
+        // `[scf] screening = "csb"` attached an `M` table; `None` is plain
+        // Schwarz, byte-identical.
+        let csb = bounds
+            .csb_m
+            .as_ref()
+            .map(|m| crate::quartet_scatter::CsbScreen::new(&bounds.q, m, &screen, 1e-14));
+        let csb = csb.as_ref();
         let shell_pairs = ctx.stripe(canonical_bra_pairs(prep.nshells()));
         let n_pairs = shell_pairs.len();
         let (mj, mk) = (jd.len(), kd.len());
@@ -7506,7 +7538,7 @@ mod tests {
                             prep.shell_dims(),
                             prep.shell_offsets(),
                             &bounds.q,
-                            bounds.csb_m.as_ref(),
+                            csb,
                             bounds.csam_x.as_ref(),
                             &screen,
                             1e-14,

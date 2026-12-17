@@ -390,6 +390,14 @@ pub(crate) enum DensityScreen<'a> {
 }
 
 impl<'a> DensityScreen<'a> {
+    /// The shell-blocked `max|D|` table both variants read. [`Self::dmax`] is
+    /// a `max` over entries of it, so its largest entry bounds every `dmax`.
+    pub(crate) fn table(&self) -> &'a Array2<f64> {
+        match self {
+            DensityScreen::SixPair(t) | DensityScreen::FourPairK(t) => t,
+        }
+    }
+
     /// `dmax` for a given (s1,s2,s3,s4) shell quartet, matching each caller's
     /// existing formula exactly.
     ///
@@ -418,6 +426,264 @@ impl<'a> DensityScreen<'a> {
                 let d24 = t[(s2, s4)];
                 d13.max(d14).max(d23).max(d24)
             }
+        }
+    }
+}
+
+/// The CSB screen of one direct build: the `M` table of Eq. (8)
+/// ([`crate::screening::SchwarzBounds::csb_m`]) and, when the guards below
+/// hold, the ket lists that let [`scatter_bra_pair`] visit only the
+/// `(s3, s4)` candidates that CAN pass its per-quartet test.
+///
+/// # Why
+///
+/// The canonical ket loop visits every `(s3, s4)` with `s3 <= s1` for each
+/// surviving bra pair: `O(nsh²)` candidates per pair, `O(N³)` candidate
+/// checks per build, while the quartets CSB keeps grow only linearly for a
+/// short-range operator (measured on alkanes, def2-SVP, `erfc(0.3)`: the
+/// CSB-screened J+K build fell from 1.5× to 4.9× LinK's wall time between
+/// C32 and C64 with its survivors a flat ~1.85× LinK's — the cost was the
+/// checks, not the integrals).
+///
+/// # Why no single-shell test is enough
+///
+/// A computed `M[a,c] = sqrt|(aa|cc)|` of distant shells does not fall to
+/// zero under `erfc`: libint2 forms it as Coulomb minus `erf`, and the
+/// cancellation leaves `(aa|cc)` at the `1e-18` roundoff level, so `M` sits
+/// near `1e-9` (measured, C12H26/STO-3G, `erfc(1.0)`). A test on one `M`
+/// entry times the largest `M` (≈ 1) keeps every shell at `thresh = 1e-10`.
+/// What CSB prunes is the PRODUCT of two small entries — a ket pair whose
+/// two shells are both far from the bra — and Schwarz removes the ket pairs
+/// that straddle (one shell near, one far: `Q[s3,s4]` decays with their
+/// overlap). The lists use both, as the gate does.
+///
+/// # The necessary conditions, in floating point
+///
+/// The gate keeps a candidate unless `fl(bound·dmax) < thresh`, with
+/// `bound = min(fl(b12·b34), eq6, eq7)`, `eq6 = fl(M[s1,s3]·M[s2,s4])` and
+/// `eq7 = fl(M[s1,s4]·M[s2,s3])`. Let `Qmax`, `Mmax`, `D` be the largest
+/// entries of `Q`, `M` and the density table, so `b12 <= Qmax` and
+/// `dmax <= D` for every quartet ([`DensityScreen::dmax`] is a `max` over
+/// entries of that table).
+///
+/// The lists are built only when every entry of `Q`, `M` and the density
+/// table is finite and `>= 0`, `fl(fl(Qmax·Qmax)·D)` and `fl(fl(Mmax·Mmax)·D)`
+/// are finite and `thresh > 0`. Then `0 <= bound <= min(b12·b34, eq6, eq7)`
+/// and `0 <= dmax <= D`, the gate's product is finite (never `NaN`), and the
+/// gate keeps exactly the candidates with `fl(bound·dmax) >= thresh`. IEEE
+/// rounding is monotone and every operand is non-negative, so a kept
+/// quartet satisfies
+///
+/// 1. `fl(fl(Qmax·Q[s3,s4])·D) >= fl(fl(b12·b34)·dmax) >= thresh`: `s4` is in
+///    `pairs(s3) = { c <= s3 : fl(fl(Qmax·Q[s3,c])·D) >= thresh }`, the list
+///    built once per build here, ascending;
+/// 2. with `W(a,b) = max { M[a,c] : c ∈ pairs(b) }` (so `M[s2,s4] <= W(s2,s3)`
+///    and `M[s1,s4] <= W(s1,s3)` by 1.):
+///    `fl(fl(M[s1,s3]·W(s2,s3))·D) >= fl(eq6·dmax) >= thresh` and
+///    `fl(fl(W(s1,s3)·M[s2,s3])·D) >= fl(eq7·dmax) >= thresh`.
+///
+/// So the walk skips an `s3` failing 2. outright and, for the others, visits
+/// only `s4 ∈ pairs(s3)`, `s4 <= s4max`. `W` is an `nsh × nsh` table (as large
+/// as `M`) costing `O(Σ |pairs|)` per row. The `s3` test is two products per
+/// shell, `O(nsh)` per bra pair; the candidates left — ket pairs near the bra
+/// — are bounded per bra pair as the molecule grows.
+///
+/// # Bit identity
+///
+/// [`scatter_bra_pair`] walks the kept `(s3, s4)` in the canonical ascending
+/// order, so every candidate it skips is one the unchanged per-quartet gate
+/// would have `continue`d past, and nothing before that gate has an effect
+/// (other than the probe's `candidates` counter). The quartets computed and
+/// their order — hence J and K — are bit for bit those of the full walk
+/// (`csb_ket_lists_are_bit_identical_and_prune`, in this module's tests).
+/// When a guard fails there are no lists and the walk is the full one.
+#[derive(Debug)]
+pub(crate) struct CsbScreen<'a> {
+    m: &'a Array2<f64>,
+    /// What the lists were built for, checked against the scatter's own
+    /// arguments in debug builds.
+    q: &'a Array2<f64>,
+    table: &'a Array2<f64>,
+    thresh: f64,
+    kets: Option<KetLists>,
+}
+
+/// The per-build data of [`CsbScreen`]'s ket pruning.
+#[derive(Debug)]
+struct KetLists {
+    /// `D`: the largest entry of the density table.
+    d_max: f64,
+    /// `pairs(b)` = `pairs[start[b]..start[b + 1]]`, ascending.
+    start: Vec<usize>,
+    pairs: Vec<usize>,
+    /// `W(a, b)` at `w[(a, b)]`.
+    w: Array2<f64>,
+    /// The memory-pool charge for `start`, `pairs` and `w`, held as long
+    /// as the lists are.
+    _charge: ferric_core::memory::pool::Reservation,
+}
+
+/// Bytes [`KetLists`] can hold for `nsh` shells: `W` (`nsh²`), `start`
+/// (`nsh + 1`) and at most every canonical pair in `pairs`. An upper bound,
+/// so the charge is taken before any of them is allocated.
+fn ket_list_bytes(nsh: usize) -> Option<usize> {
+    let pairs = nsh.checked_mul(nsh + 1)? / 2;
+    let w = nsh.checked_mul(nsh)?;
+    let words = w.checked_add(nsh + 1)?.checked_add(pairs)?;
+    words.checked_mul(std::mem::size_of::<f64>().max(std::mem::size_of::<usize>()))
+}
+
+/// Whether every entry is finite and `>= 0`; its largest entry if so.
+fn finite_nonneg_max(t: &Array2<f64>) -> Option<f64> {
+    t.iter().try_fold(0.0f64, |m, &x| {
+        (x.is_finite() && x >= 0.0).then(|| m.max(x))
+    })
+}
+
+impl<'a> CsbScreen<'a> {
+    /// The CSB screen of a build that screens with `q` (Schwarz), `m` (CSB),
+    /// `screen` and `thresh` — the SAME four arguments it later passes to
+    /// [`scatter_bra_pair`]. Builds the ket lists when the guards of the type
+    /// docs hold; otherwise only `m` is kept and the walk is the full one.
+    pub(crate) fn new(
+        q: &'a Array2<f64>,
+        m: &'a Array2<f64>,
+        screen: &DensityScreen<'a>,
+        thresh: f64,
+    ) -> Self {
+        let table = screen.table();
+        let kets = Self::ket_lists(q, m, table, thresh, |label, bytes| {
+            ferric_core::memory::pool::try_reserve_global(label, bytes)
+        });
+        CsbScreen {
+            m,
+            q,
+            table,
+            thresh,
+            kets,
+        }
+    }
+
+    fn ket_lists(
+        q: &Array2<f64>,
+        m: &Array2<f64>,
+        table: &Array2<f64>,
+        thresh: f64,
+        reserve: impl FnOnce(&str, usize) -> Option<ferric_core::memory::pool::Reservation>,
+    ) -> Option<KetLists> {
+        let nsh = m.nrows();
+        let q_max = finite_nonneg_max(q)?;
+        let m_max = finite_nonneg_max(m)?;
+        let d_max = finite_nonneg_max(table)?;
+        let square = [q.dim(), m.dim(), table.dim()]
+            .iter()
+            .all(|&d| d == (nsh, nsh));
+        let usable = square
+            && ((q_max * q_max) * d_max).is_finite()
+            && ((m_max * m_max) * d_max).is_finite()
+            && thresh > 0.0;
+        if !usable {
+            return None;
+        }
+        // Charged before anything is allocated. A pool that cannot hold the
+        // lists gives the full walk, whose J/K are the same bit for bit.
+        let charge = reserve("direct J/K CSB ket lists", ket_list_bytes(nsh)?)?;
+        let mut start = Vec::with_capacity(nsh + 1);
+        let mut pairs = Vec::new();
+        start.push(0);
+        for b in 0..nsh {
+            pairs.extend((0..=b).filter(|&c| (q_max * q[(b, c)]) * d_max >= thresh));
+            start.push(pairs.len());
+        }
+        let mut w = Array2::<f64>::zeros((nsh, nsh));
+        for (a, mut wa) in w.rows_mut().into_iter().enumerate() {
+            let ma = m.row(a);
+            for (b, x) in wa.iter_mut().enumerate() {
+                let near = &pairs[start[b]..start[b + 1]];
+                *x = near.iter().map(|&c| ma[c]).fold(0.0f64, f64::max);
+            }
+        }
+        Some(KetLists {
+            d_max,
+            start,
+            pairs,
+            w,
+            _charge: charge,
+        })
+    }
+
+    /// Whether this screen was built for `q`, `screen` and `thresh`.
+    fn built_for(&self, q: &Array2<f64>, screen: &DensityScreen, thresh: f64) -> bool {
+        std::ptr::eq(self.q, q)
+            && std::ptr::eq(self.table, screen.table())
+            && self.thresh.to_bits() == thresh.to_bits()
+    }
+
+    /// The ket lists of bra pair `(s1, s2)`; `None` without lists.
+    fn bra(&self, s1: usize, s2: usize) -> Option<BraKets<'_>> {
+        let k = self.kets.as_ref()?;
+        // Standard-layout rows (both tables are built by `Array2::zeros` plus
+        // index assignment), as in the scatter's own `M` hoist.
+        let row = |t: &'a Array2<f64>, s: usize| t.row(s).to_slice().expect("row not contiguous");
+        let w_row = |s: usize| k.w.row(s).to_slice().expect("W row not contiguous");
+        Some(BraKets {
+            lists: k,
+            m1: row(self.m, s1),
+            m2: row(self.m, s2),
+            w1: w_row(s1),
+            w2: w_row(s2),
+            thresh: self.thresh,
+        })
+    }
+}
+
+/// [`CsbScreen`]'s lists, sliced for one bra pair.
+struct BraKets<'k> {
+    lists: &'k KetLists,
+    m1: &'k [f64],
+    m2: &'k [f64],
+    w1: &'k [f64],
+    w2: &'k [f64],
+    thresh: f64,
+}
+
+impl<'k> BraKets<'k> {
+    /// The `s4` to visit under `s3`: none when `s3` fails condition 2. of
+    /// [`CsbScreen`], else `pairs(s3)` up to `s4max`.
+    #[inline(always)]
+    fn s4s(&self, s3: usize, s4max: usize) -> KetShells<'k> {
+        let (d, t) = (self.lists.d_max, self.thresh);
+        let near = (self.m1[s3] * self.w2[s3]) * d >= t && (self.w1[s3] * self.m2[s3]) * d >= t;
+        if !near {
+            return KetShells(Some(&[]));
+        }
+        let k = self.lists;
+        let all = &k.pairs[k.start[s3]..k.start[s3 + 1]];
+        KetShells(Some(&all[..all.partition_point(|&c| c <= s4max)]))
+    }
+}
+
+/// The `s4` shells a ket loop visits under one `s3`: `0..=s4max` (`None`,
+/// the canonical loop) or an ascending list from [`BraKets::s4s`].
+#[derive(Clone, Copy)]
+struct KetShells<'k>(Option<&'k [usize]>);
+
+impl KetShells<'_> {
+    /// How many to visit.
+    #[inline(always)]
+    fn len(self, s4max: usize) -> usize {
+        match self.0 {
+            None => s4max + 1,
+            Some(k) => k.len(),
+        }
+    }
+
+    /// The shell at position `i`: `i` itself for the canonical loop.
+    #[inline(always)]
+    fn at(self, i: usize) -> usize {
+        match self.0 {
+            None => i,
+            Some(k) => k[i],
         }
     }
 }
@@ -571,9 +837,10 @@ pub(crate) fn canonical_bra_pairs(nsh: usize) -> Vec<(usize, usize)> {
 /// passed the screen and were computed (non-degenerate) by libint2, matching
 /// each caller's existing `computed_quartets` bookkeeping.
 ///
-/// `m_table`: optional CSB `M` table
+/// `csb`: optional CSB screen ([`CsbScreen`]) over the `M` table
 /// ([`crate::screening::CsbBounds::m`]), built for the SAME operator as
-/// `q_table`. `None` — every caller at the default `[scf] screening =
+/// `q_table` and from the SAME `q_table`, `screen` and `thresh` as this call
+/// (checked in debug builds). `None` — every caller at the default `[scf] screening =
 /// "schwarz"` — is byte-identical to before this parameter existed: the screen
 /// below reduces to the original `b12 * b34 * dmax < thresh` with the `min`
 /// refinement branch not taken at all (the `Option` is matched ONCE per BRA
@@ -602,7 +869,13 @@ pub(crate) fn canonical_bra_pairs(nsh: usize) -> Vec<(usize, usize)> {
 /// explicit `[scf] screening = "csam"` opt-in. The CSB refinement carries no
 /// such caveat — it is a rigorous `min`.
 ///
-/// `m_table` and `x_table` are MUTUALLY EXCLUSIVE per call: they come from
+/// When its ket lists are present, the ket loop skips every `s3` and visits
+/// only the `s4` that [`CsbScreen`]'s type docs prove a kept quartet needs,
+/// in the same ascending order, so the result is bit for bit that of the full
+/// loop with far fewer candidates; the per-quartet test below stays the final
+/// gate.
+///
+/// `csb` and `x_table` are MUTUALLY EXCLUSIVE per call: they come from
 /// `SchwarzBounds::{csb_m, csam_x}`, which
 /// [`crate::screening::SchwarzBounds::compute_for_screening`] populates from a
 /// three-way `match` on ONE [`crate::screening::ScreeningKind`], so at most one
@@ -625,7 +898,7 @@ pub(crate) fn scatter_bra_pair(
     dims: &[usize],
     offs: &[usize],
     q_table: &Array2<f64>,
-    m_table: Option<&Array2<f64>>,
+    csb: Option<&CsbScreen<'_>>,
     x_table: Option<&Array2<f64>>,
     screen: &DensityScreen,
     thresh: f64,
@@ -641,7 +914,7 @@ pub(crate) fn scatter_bra_pair(
         dims,
         offs,
         q_table,
-        m_table,
+        csb,
         x_table,
         screen,
         thresh,
@@ -701,7 +974,7 @@ pub(crate) fn scatter_bra_pair_probed<const PROBE: bool>(
     dims: &[usize],
     offs: &[usize],
     q_table: &Array2<f64>,
-    m_table: Option<&Array2<f64>>,
+    csb: Option<&CsbScreen<'_>>,
     x_table: Option<&Array2<f64>>,
     screen: &DensityScreen,
     thresh: f64,
@@ -747,19 +1020,30 @@ pub(crate) fn scatter_bra_pair_probed<const PROBE: bool>(
     // Hoisted CSB `M` rows for this bra pair (see the doc above): one row
     // slice each, taken ONCE per (s1,s2), not per (s3,s4) candidate.
     // `ArrayView::to_slice()` ties the slice's lifetime to the BACKING ARRAY
-    // (`m_table`'s own borrow), not to the temporary `row(..)` view, so the
+    // (`CsbScreen::m`'s own borrow), not to the temporary `row(..)` view, so the
     // resulting `&[f64]` is valid for the rest of this function. It returns
     // `Some` for a standard-layout (C-contiguous) array's row, which every
     // `csb_m_table` output is (built via `Array2::zeros` plus index
     // assignment, never a view/transpose/slice of a larger array), so the
     // `expect` cannot fire in practice; it exists to fail loudly rather than
     // silently take a slower path if that ever changed.
-    let m_rows: Option<(&[f64], &[f64])> = m_table.map(|m| {
+    let m_rows: Option<(&[f64], &[f64])> = csb.map(|c| {
         (
-            m.row(s1).to_slice().expect("csb M row(s1) not contiguous"),
-            m.row(s2).to_slice().expect("csb M row(s2) not contiguous"),
+            c.m.row(s1)
+                .to_slice()
+                .expect("csb M row(s1) not contiguous"),
+            c.m.row(s2)
+                .to_slice()
+                .expect("csb M row(s2) not contiguous"),
         )
     });
+    debug_assert!(
+        csb.is_none_or(|c| c.built_for(q_table, screen, thresh)),
+        "a CsbScreen built for another Q table, density table or threshold: its ket lists \
+         would not be implied by this walk's own per-quartet test"
+    );
+    // The CSB ket lists of this bra pair: `None` walks every candidate.
+    let bra_kets = csb.and_then(|c| c.bra(s1, s2));
 
     // Hoisted CSAM `X` rows, on exactly the same terms as the CSB `M` rows
     // above (same once-per-bra-pair slicing, same contiguity reasoning — every
@@ -792,7 +1076,13 @@ pub(crate) fn scatter_bra_pair_probed<const PROBE: bool>(
             break;
         }
         let s4max = if s3 == s1 { s2 } else { s3 };
-        for s4 in 0..=s4max {
+        // Every `s4 <= s4max`, or only those `CsbScreen`'s type docs prove a
+        // kept quartet can use (ascending, so the order is unchanged).
+        let s4s = bra_kets
+            .as_ref()
+            .map_or(KetShells(None), |b| b.s4s(s3, s4max));
+        for i4 in 0..s4s.len(s4max) {
+            let s4 = s4s.at(i4);
             if PROBE {
                 times.candidates += 1;
             }
@@ -3432,5 +3722,163 @@ mod tests {
             !invalid(&JkMode::new_k(1)),
             "FourPairK + KOnly is the intended use and must not be flagged"
         );
+    }
+
+    /// One walk of every screened bra pair of `csb`'s build into `mode`,
+    /// probed: the mode, the computed-quartet count and the probe counters.
+    fn csb_walk<'d>(
+        prep: &PreparedBasis,
+        q: &Array2<f64>,
+        csb: &CsbScreen<'_>,
+        screen: &DensityScreen,
+        thresh: f64,
+        d: &Array2<f64>,
+        mut mode: JkMode<'d>,
+    ) -> (JkMode<'d>, usize, ScatterTimes) {
+        let op = ferric_integrals::operator::Operator::erfc(1.0);
+        let mut engine = Engine::new_2e(op, prep, 1e-14).unwrap();
+        let max_d = screen.table().iter().copied().fold(0.0f64, f64::max);
+        let (dims, offs) = (prep.shell_dims(), prep.shell_offsets());
+        let mut times = ScatterTimes::default();
+        let mut count = 0;
+        for (s1, s2) in screened_canonical_bra_pairs(q, max_d, thresh) {
+            count += scatter_bra_pair_probed::<true>(
+                &mut engine,
+                prep,
+                dims,
+                offs,
+                q,
+                Some(csb),
+                None,
+                screen,
+                thresh,
+                d,
+                s1,
+                s2,
+                &mut mode,
+                false,
+                &mut times,
+            );
+        }
+        (mode, count, times)
+    }
+
+    /// The CSB ket lists change only which candidates are LOOKED at: on a
+    /// molecule long enough for the short-range `M` table to prune (C12H26,
+    /// STO-3G, `erfc(1.0)`; measured 1,325,900 -> 749,666 candidates for
+    /// ~355k survivors), J and K of the pruned walk are bit for bit those
+    /// of the full walk (the same `CsbScreen` with its lists removed), the
+    /// same quartets survive, and far fewer candidates are checked — for the
+    /// J+K walk (`SixPair`) and the K-only walk (`FourPairK`).
+    ///
+    /// Fails if a list drops a shell some kept quartet uses (J/K or the
+    /// survivor count differ), if the walk visits the kept quartets in another
+    /// order (J/K differ in the last bits), or if the lists stop pruning.
+    #[test]
+    fn csb_ket_lists_are_bit_identical_and_prune() {
+        use crate::screening::{SchwarzBounds, ScreeningKind};
+        use ferric_core::{basis, mol::Molecule};
+        let mol = Molecule::load_xyz("../../testdata/molecules/alkane_12.xyz").unwrap();
+        let prep = PreparedBasis::new(&mol, &basis::bundled("sto-3g").unwrap()).unwrap();
+        let op = ferric_integrals::operator::Operator::erfc(1.0);
+        let bounds = SchwarzBounds::compute_for_screening(op, &prep, ScreeningKind::Csb).unwrap();
+        let (q, m) = (&bounds.q, bounds.csb_m.as_ref().unwrap());
+        let nbf = prep.nbasis();
+        let d = sym_matrix(nbf, 11);
+        let t = build_d_max_shell(&prep, &d);
+        let thresh = 1e-10;
+        let bits = |a: &Array2<f64>| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for screen in [DensityScreen::SixPair(&t), DensityScreen::FourPairK(&t)] {
+            let pruned = CsbScreen::new(q, m, &screen, thresh);
+            assert!(pruned.kets.is_some(), "the guards must admit a real build");
+            let full = CsbScreen {
+                kets: None,
+                ..CsbScreen::new(q, m, &screen, thresh)
+            };
+            let new_mode = || match screen {
+                DensityScreen::SixPair(_) => JkMode::new_both(nbf),
+                DensityScreen::FourPairK(_) => JkMode::new_k(nbf),
+            };
+            let (a, na, ta) = csb_walk(&prep, q, &full, &screen, thresh, &d, new_mode());
+            let (b, nb, tb) = csb_walk(&prep, q, &pruned, &screen, thresh, &d, new_mode());
+            assert_eq!(na, nb, "computed quartets");
+            assert_eq!(ta.survivors, tb.survivors, "survivors");
+            assert!(tb.survivors > 0);
+            assert!(
+                tb.candidates * 3 < ta.candidates * 2,
+                "the lists must prune: {} of {} candidates",
+                tb.candidates,
+                ta.candidates
+            );
+            match (a, b) {
+                (JkMode::Both(ja, ka), JkMode::Both(jb, kb)) => {
+                    assert!(bits(&ja) == bits(&jb), "J differs");
+                    assert!(bits(&ka) == bits(&kb), "K differs");
+                }
+                (JkMode::KOnly(ka), JkMode::KOnly(kb)) => {
+                    assert!(bits(&ka) == bits(&kb), "K differs");
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    /// The ket lists exist only under the guards that make the pruning
+    /// provable; any failed guard leaves the full walk.
+    #[test]
+    fn csb_ket_lists_need_finite_nonnegative_tables() {
+        let ok = Array2::from_shape_fn((3, 3), |(i, j)| 1.0 / (1.0 + (i + j) as f64));
+        let t = Array2::from_elem((3, 3), 0.5);
+        let screen = DensityScreen::SixPair(&t);
+        assert!(CsbScreen::new(&ok, &ok, &screen, 1e-10).kets.is_some());
+        for thresh in [0.0, -1.0, f64::NAN] {
+            assert!(CsbScreen::new(&ok, &ok, &screen, thresh).kets.is_none());
+        }
+        let with = |bad: f64| {
+            let mut x = ok.clone();
+            x[(1, 2)] = bad;
+            x
+        };
+        for bad in [f64::NAN, f64::INFINITY, -1e-300] {
+            let x = with(bad);
+            let xs = DensityScreen::SixPair(&x);
+            assert!(
+                CsbScreen::new(&x, &ok, &screen, 1e-10).kets.is_none(),
+                "Q {bad}"
+            );
+            assert!(
+                CsbScreen::new(&ok, &x, &screen, 1e-10).kets.is_none(),
+                "M {bad}"
+            );
+            assert!(
+                CsbScreen::new(&ok, &ok, &xs, 1e-10).kets.is_none(),
+                "D {bad}"
+            );
+        }
+        // `Mmax² · D` overflowing refuses; a large but safe entry does not.
+        let x = with(1e200);
+        assert!(CsbScreen::new(&ok, &x, &screen, 1e-10).kets.is_none());
+        let xs = DensityScreen::SixPair(&x);
+        assert!(CsbScreen::new(&ok, &ok, &xs, 1e-10).kets.is_some());
+    }
+
+    #[test]
+    fn csb_ket_lists_are_charged_and_fall_back_when_the_pool_is_full() {
+        use ferric_core::memory::pool::MemoryPool;
+        let ok = Array2::from_shape_fn((3, 3), |(i, j)| 1.0 / (1.0 + (i + j) as f64));
+        let t = Array2::from_elem((3, 3), 0.5);
+        let need = ket_list_bytes(3).unwrap();
+        // A pool that fits the lists holds their charge while they live.
+        let pool = MemoryPool::with_capacity_bytes(need);
+        let kets = CsbScreen::ket_lists(&ok, &ok, &t, 1e-10, |l, b| pool.try_reserve(l, b));
+        assert!(kets.is_some());
+        assert_eq!(pool.available_bytes(), 0);
+        drop(kets);
+        assert_eq!(pool.available_bytes(), need);
+        // One byte short: no lists, so the walk is the full one.
+        let small = MemoryPool::with_capacity_bytes(need - 1);
+        let none = CsbScreen::ket_lists(&ok, &ok, &t, 1e-10, |l, b| small.try_reserve(l, b));
+        assert!(none.is_none());
+        assert_eq!(small.available_bytes(), need - 1);
     }
 }

@@ -123,6 +123,16 @@
        "default": "None",
        "kind": "KEYWORD_ONLY",
        "name": "overlap_fit"
+      },
+      {
+       "default": "'coulomb'",
+       "kind": "KEYWORD_ONLY",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "omega"
       }
      ]
     },
@@ -544,6 +554,38 @@
       {
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "w"
+      }
+     ]
+    },
+    "grid_lr_coulomb": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "h"
+      },
+      {
+       "default": "10.0",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "margin"
+      },
+      {
+       "default": "1e-11",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "eps"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "memory_budget_gb"
       }
      ]
     },
@@ -2698,6 +2740,57 @@
      "kind": "attribute"
     },
     "total_energy": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "GridLrCoulomb": {
+   "constructor": null,
+   "members": {
+    "beta": {
+     "kind": "attribute"
+    },
+    "build": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "density"
+      }
+     ]
+    },
+    "eps": {
+     "kind": "attribute"
+    },
+    "h": {
+     "kind": "attribute"
+    },
+    "memory_bytes": {
+     "kind": "attribute"
+    },
+    "n_pairs": {
+     "kind": "attribute"
+    },
+    "nao": {
+     "kind": "attribute"
+    },
+    "omega": {
+     "kind": "attribute"
+    },
+    "origin": {
+     "kind": "attribute"
+    },
+    "padded_shape": {
+     "kind": "attribute"
+    },
+    "shape": {
+     "kind": "attribute"
+    },
+    "wr": {
      "kind": "attribute"
     }
    }
