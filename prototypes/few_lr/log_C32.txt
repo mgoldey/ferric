@@ -1,1 +1,39 @@
 === --tight 1e-9
+alkane_32: nao 778 nocc 129 setup 7.2s cheap - naux None rss 2.15 GB
+  it  1 SL  E=-1257.1472891491 rms 4.43e-03 max 1.30e-01 nS=1 nL=1 nC=0 t=74s
+  it  2 SL  E=-1257.9780867916 rms 9.24e-04 max 2.54e-02 nS=2 nL=2 nC=0 t=154s
+  it  3 SL  E=-1257.9962413358 rms 1.81e-04 max 6.51e-03 nS=3 nL=3 nC=0 t=236s
+  it  4 SL  E=-1257.9967897313 rms 4.97e-05 max 1.24e-03 nS=4 nL=4 nC=0 t=319s
+  it  5 SL  E=-1257.9969251122 rms 1.61e-05 max 5.20e-04 nS=5 nL=5 nC=0 t=407s
+  it  6 SL  E=-1257.9969284714 rms 1.74e-06 max 6.89e-05 nS=6 nL=6 nC=0 t=494s
+  it  7 SL  E=-1257.9969285402 rms 4.72e-07 max 2.82e-05 nS=7 nL=7 nC=0 t=580s
+  it  8 SL  E=-1257.9969285468 rms 1.55e-07 max 7.00e-06 nS=8 nL=8 nC=0 t=656s
+  it  9 SL  E=-1257.9969285476 rms 2.42e-08 max 1.04e-06 nS=9 nL=9 nC=0 t=728s
+  it 10 SL  E=-1257.9969285476 rms 6.66e-09 max 2.84e-07 nS=10 nL=10 nC=0 t=810s
+  it 11 SL  E=-1257.9969285476 rms 1.73e-09 max 9.04e-08 nS=11 nL=11 nC=0 t=895s
+  it 12 SL  E=-1257.9969285476 rms 4.01e-10 max 2.12e-08 nS=12 nL=12 nC=0 t=975s
+  it 13 SL  E=-1257.9969285476 rms 7.01e-11 max 6.17e-09 nS=13 nL=13 nC=0 t=1058s
+=== --lr anch --cheap dfk:-1
+alkane_32: nao 778 nocc 129 setup 15.2s cheap dfk:-1 naux 514 rss 6.16 GB
+  it  1 Sc  E=-1257.1471114107 rms 4.43e-03 max 1.30e-01 nS=1 nL=0 nC=1 t=33s
+  it  2 Sc  E=-1257.9777932719 rms 9.24e-04 max 2.54e-02 nS=2 nL=0 nC=2 t=63s
+  it  3 Sc  E=-1257.9959312661 rms 1.81e-04 max 6.51e-03 nS=3 nL=0 nC=3 t=93s
+  it  4 Sc  E=-1257.9964788720 rms 4.96e-05 max 1.24e-03 nS=4 nL=0 nC=4 t=127s
+  it  5 SL  E=-1257.9969246771 rms 1.44e-05 max 4.55e-04 nS=5 nL=1 nC=5 t=210s
+  it  6 Sa  E=-1257.9969278973 rms 3.99e-06 max 1.18e-04 nS=6 nL=1 nC=6 t=244s
+  it  7 Sa  E=-1257.9969282206 rms 2.31e-06 max 7.63e-05 nS=7 nL=1 nC=7 t=274s
+  it  8 Sa  E=-1257.9969282939 rms 1.34e-07 max 4.91e-06 nS=8 nL=1 nC=8 t=305s
+  it  9 SL  E=-1257.9969285470 rms 1.33e-07 max 5.99e-06 nS=9 nL=2 nC=9 t=385s
+=== --lr anch --cheap dfk:-2
+alkane_32: nao 778 nocc 129 setup 9.8s cheap dfk:-2 naux 226 rss 3.84 GB
+  it  1 Sc  E=-1257.1399596615 rms 4.42e-03 max 1.30e-01 nS=1 nL=0 nC=1 t=33s
+  it  2 Sc  E=-1257.9693204223 rms 9.21e-04 max 2.52e-02 nS=2 nL=0 nC=2 t=64s
+  it  3 Sc  E=-1257.9873781240 rms 1.79e-04 max 6.57e-03 nS=3 nL=0 nC=3 t=92s
+  it  4 Sc  E=-1257.9879288698 rms 5.01e-05 max 1.25e-03 nS=4 nL=0 nC=4 t=123s
+  it  5 SL  E=-1257.9969175987 rms 1.94e-05 max 7.51e-04 nS=5 nL=1 nC=5 t=196s
+  it  6 Sa  E=-1257.9969214212 rms 6.75e-06 max 2.76e-04 nS=6 nL=1 nC=6 t=225s
+  it  7 Sa  E=-1257.9969209748 rms 9.89e-07 max 7.50e-05 nS=7 nL=1 nC=7 t=252s
+  it  8 Sa  E=-1257.9969207230 rms 3.53e-07 max 1.78e-05 nS=8 nL=1 nC=8 t=281s
+  it  9 Sa  E=-1257.9969207260 rms 7.34e-08 max 3.53e-06 nS=9 nL=1 nC=9 t=310s
+  it 10 SL  E=-1257.9969285474 rms 8.62e-08 max 4.56e-06 nS=10 nL=2 nC=10 t=386s
+=== --sr ace --lr exact

@@ -85,7 +85,17 @@ class Engine(Route):
         s.rij = s.ints.split_ri_j(ferric.BasisSet.bundled(JKFIT)) if need_rij else None
         s.cheap_kind = cheap
         s.dfk = None
-        if cheap:
+        if cheap and cheap.startswith("mask:"):
+            # LinK erf of the density truncated to atom pairs closer than R bohr, at a
+            # fixed threshold: linear in D (the mask is fixed), cost set by R, not D's reach
+            _, R, th = cheap.split(":")
+            s.mask_thresh = float(th)
+            xyz = np.array(mol.coords_bohr()); at = np.asarray(s.ints.ao_atoms())
+            dist = np.sqrt(((xyz[:, None] - xyz[None]) ** 2).sum(-1))
+            s.mask = (dist[np.ix_(at, at)] < float(R)).astype(float)
+            s.naux_cheap = None
+            s.cheap_mode = "mask"
+        elif cheap:
             kind, extra = cheap.split(":")
             s.aux = omega_aux(mol.atomic_numbers(), int(extra))
             s.naux_cheap = s.aux.n_functions(mol)
@@ -114,6 +124,10 @@ class Engine(Route):
         t0 = time.perf_counter()
         if s.cheap_mode == "dfk":
             K = 2.0 * np.asarray(s.dfk.k_occ(np.ascontiguousarray(C)))
+        elif s.cheap_mode == "mask":
+            Dm = np.ascontiguousarray(2.0 * (C @ C.T) * s.mask)
+            K = np.asarray(s.ints.link_k(Dm, operator="erf", omega=s.w,
+                                         thresh=s.mask_thresh, screening="csb")[0])
         else:  # dfmo: stream B^P_{i nu} by occupied batches, K = 2 sum B^T B
             K = np.zeros((s.nao, s.nao))
             it = s.ints.df_mo_batches(s.aux, np.ascontiguousarray(C), np.eye(s.nao),
