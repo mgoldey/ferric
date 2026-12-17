@@ -213,6 +213,16 @@ pub fn packed_ladder_scratch_elems(no: usize, nv: usize) -> usize {
         .saturating_add(pv.saturating_mul(po.saturating_add(pom)))
 }
 
+/// Elements of the RI ladder's `W` panel at `a`-block width `blk`: slot `a`
+/// holds the `(nv − a)·nv²` rows of pairs `(a, b ≥ a)`, and the panel is
+/// sized for the first (widest) block, `a = 0..blk`.
+pub fn ri_panel_elems(nv: usize, blk: usize) -> usize {
+    let blk = blk.min(nv);
+    (0..blk)
+        .map(|a| (nv - a).saturating_mul(nv.saturating_mul(nv)))
+        .fold(0usize, usize::saturating_add)
+}
+
 /// Elements of the packed `W` block: `npair(nv)` rows of `nv²`.
 pub fn packed_w_elems(nv: usize) -> usize {
     npair(nv).saturating_mul(nv.saturating_mul(nv))
@@ -472,11 +482,13 @@ fn split_a_rows(
 
 /// The dense route's packed ladder over the resident [`packed_vacbd`] block:
 /// `Z_ijab = Σ_cd (ac|bd) τ_ijcd − x1[a,i,j,b] − x1[b,j,i,a]`, the `x1` term
-/// being the t1 dressing (`ccsd_closed_shell::dense_ladder`).
+/// being the t1 dressing (`ccsd_closed_shell::dense_ladder`). With `x1 =
+/// None` it is the bare ladder `Σ_cd (ac|bd) τ_ijcd` (closed-shell LinLCCD,
+/// `crate::linlccd_closed_shell`).
 pub(crate) fn packed_dense_ladder(
     c: &Array2<f64>,
     tau: &ArrayD<f64>,
-    x1: &ArrayD<f64>,
+    x1: Option<&ArrayD<f64>>,
 ) -> Result<ArrayD<f64>, FerricError> {
     let (no, nv) = (tau.shape()[0], tau.shape()[2]);
     let (tp, tm) = pack_tau(tau, no, nv);
@@ -484,7 +496,7 @@ pub(crate) fn packed_dense_ladder(
     let mut zm = Array2::<f64>::zeros((npair(nv), npair_strict(no)));
     packed_ladder_gemms(&c.view(), &tp, &tm, zp.view_mut(), zm.view_mut())?;
     drop((tp, tm));
-    Ok(unpack_ladder(&zp, &zm, no, nv, Some(x1)))
+    Ok(unpack_ladder(&zp, &zm, no, nv, x1))
 }
 
 /// One RI particle-particle ladder contraction, integral-direct.
@@ -547,18 +559,65 @@ pub fn ri_ladder_contract(
     // Flat (naux, nv*nv) views for the wide GEMMs. `as_standard_layout` is a
     // no-op for already-contiguous input but guarantees the reshape is valid.
     let b_vv_std = b_vv.as_standard_layout();
-    let b_vv_flat: ArrayView2<f64> = b_vv_std
-        .view()
-        .into_shape_with_order((naux, nv * nv))
-        .map_err(|e| FerricError::General(format!("RI-CCSD ladder: b_vv reshape: {e}")))?;
-    let bx_flat: ArrayView2<f64> = bx
-        .view()
-        .into_shape_with_order((naux, nv * nv))
-        .map_err(|e| FerricError::General(format!("RI-CCSD ladder: bx reshape: {e}")))?;
+    let b_vv_flat = flat_vv(b_vv_std.view(), naux, nv)?;
+    let bx_flat = flat_vv(bx.view(), naux, nv)?;
 
     // L = B_vv + Bx, the left factor of the first half.
     let l_flat: Array2<f64> = &b_vv_flat + &bx_flat;
+    ri_ladder_panels(&b_vv_flat, &l_flat.view(), Some(&bx_flat), tau, blk)
+}
 
+/// The bare RI particle-particle ladder `Z_ijab = Σ_cd (ac|bd) τ_ijcd`,
+/// integral-direct: [`ri_ladder_contract`] at `t1 = 0` without building the
+/// zero `Bx` or its GEMM half (`L = R = B_vv`, no `X`), so one GEMM per
+/// panel row group and no `2·naux·nv²` dressing scratch. The closed-shell
+/// LinLCCD pp ladder (`crate::linlccd_closed_shell`).
+///
+/// `tau` must have the pair symmetry `τ_ijcd = τ_jidc` (only `i ≤ j` is
+/// read); `blk` is the `a`-block width.
+pub fn ri_ladder_contract_bare(
+    b_vv: &ArrayD<f64>,
+    tau: &ArrayD<f64>,
+    blk: usize,
+) -> Result<ArrayD<f64>, FerricError> {
+    let (naux, nv) = (b_vv.shape()[0], b_vv.shape()[1]);
+    let no = tau.shape()[0];
+    if b_vv.shape() != [naux, nv, nv] || tau.shape() != [no, no, nv, nv] {
+        return Err(FerricError::General(format!(
+            "RI ladder: b_vv {:?} / tau {:?} are not (naux, nv, nv) / (no, no, nv, nv)",
+            b_vv.shape(),
+            tau.shape()
+        )));
+    }
+    if blk == 0 {
+        return Err(FerricError::General("RI ladder: block width 0".into()));
+    }
+    let b_vv_std = b_vv.as_standard_layout();
+    let b_vv_flat = flat_vv(b_vv_std.view(), naux, nv)?;
+    ri_ladder_panels(&b_vv_flat, &b_vv_flat, None, tau, blk)
+}
+
+/// `(naux, nv, nv)` as the `(naux, nv²)` matrix the panel GEMMs read.
+fn flat_vv(
+    x: ndarray::ArrayViewD<'_, f64>,
+    naux: usize,
+    nv: usize,
+) -> Result<ArrayView2<'_, f64>, FerricError> {
+    x.into_shape_with_order((naux, nv * nv))
+        .map_err(|e| FerricError::General(format!("RI ladder: (naux, nv, nv) reshape: {e}")))
+}
+
+/// The panel loop both RI ladders share: `W_abcd = Σ_P L[P,(a,c)] R[P,(b,d)]
+/// (+ Σ_P R[P,(a,c)] X[P,(b,d)])` formed in pair-packed `a` panels of width
+/// `blk` and contracted with the packed `τ±` (see [`fill_packed_w_rows`]).
+fn ri_ladder_panels(
+    r_flat: &ArrayView2<f64>,
+    l_flat: &ArrayView2<f64>,
+    x_flat: Option<&ArrayView2<f64>>,
+    tau: &ArrayD<f64>,
+    blk: usize,
+) -> Result<ArrayD<f64>, FerricError> {
+    let (no, nv) = (tau.shape()[0], tau.shape()[2]);
     // The packed τ⁺/τ⁻ and the packed outputs Z⁺/Z⁻ (rows: all pairs a ≤ b).
     let (tp, tm) = pack_tau(tau, no, nv);
     let (po, pom) = (npair(no), npair_strict(no));
@@ -574,7 +633,7 @@ pub fn ri_ladder_contract(
     //
     // The panel holds at most `blk·nv³` elements (slot `a` is `(nv−a)·nv²`),
     // allocated once and reused by every block.
-    let panel_len: usize = (0..blk.min(nv)).map(|a| (nv - a) * nvv).sum();
+    let panel_len = ri_panel_elems(nv, blk);
     let mut g_panel = vec![0.0f64; panel_len];
     let mut zp_rows = split_a_rows(zp.as_slice_mut().expect("fresh"), 0, nv, nv, po).into_iter();
     let mut zm_rows = split_a_rows(zm.as_slice_mut().expect("fresh"), 0, nv, nv, pom).into_iter();
@@ -595,15 +654,7 @@ pub fn ri_ladder_contract(
                 .map(|(a, slot, zpr, zmr)| {
                     let rows = nv - a;
                     let mut tmp = vec![0.0; nvv];
-                    fill_packed_w_rows(
-                        a,
-                        nv,
-                        &b_vv_flat,
-                        &l_flat.view(),
-                        Some(&bx_flat),
-                        slot,
-                        &mut tmp,
-                    )?;
+                    fill_packed_w_rows(a, nv, r_flat, l_flat, x_flat, slot, &mut tmp)?;
                     let c = ArrayView2::from_shape((rows, nvv), &*slot)
                         .map_err(|e| FerricError::General(format!("RI-CCSD ladder: {e}")))?;
                     let zp_a = ArrayViewMut2::from_shape((rows, po), zpr)

@@ -231,7 +231,7 @@ $-x_{aijb} - x_{bjia}$ with $x_{aijb} = \sum_k Y_{kaij}t_k^b$:
     // Σ_k t1_kb Y_kaij at [a,i,j,b].
     let x1: ArrayD<f64> = einsum!("kaij,kb->aijb", &y, t1);
     drop(y);
-    crate::ri_ladder::packed_dense_ladder(c, tau, &x1)
+    crate::ri_ladder::packed_dense_ladder(c, tau, Some(&x1))
 ```
 
 - The $t_1$ terms are reassociated. $\sum_{cd}(kd|ac)\tau_{ij}^{cd}$ is

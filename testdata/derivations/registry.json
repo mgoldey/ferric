@@ -1204,7 +1204,8 @@
     },
     "linlccd": {
       "book": [
-        "book/src/16-coupled-cluster/05-linlccd.md#linlccd-equations"
+        "book/src/16-coupled-cluster/05-linlccd.md#linlccd-equations",
+        "book/src/16-coupled-cluster/05-linlccd.md#linlccd-closed-shell-ri"
       ],
       "scripts": [
         "scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py"

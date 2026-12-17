@@ -282,17 +282,12 @@ fn labelled_plan(
     plan
 }
 
-/// The widest RI ladder block whose plan fits `budget_bytes`, or 1 when even
+/// The widest RI ladder block `1..=nv` for which `fits` holds, or 1 when even
 /// `blk = 1` does not (the caller's `check()` then refuses, naming the
 /// scratch). The peak is monotone in the width, so this bisects the plan's
 /// own accept/refuse decision instead of re-deriving its byte sum.
-fn widest_fitting_block(shape: CsCcsdShape, budget_bytes: usize) -> usize {
-    let fits = |block| {
-        cs_ccsd_memory_plan(shape, LadderRoute::Ri { block }, budget_bytes)
-            .check()
-            .is_ok()
-    };
-    let nv = shape.nv.max(1);
+fn widest_fitting_block(nv: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let nv = nv.max(1);
     if fits(nv) {
         return nv;
     }
@@ -322,7 +317,21 @@ pub fn plan_ladder(
     cfg: &CcConfig,
     budget_bytes: usize,
 ) -> Result<LadderChoice, FerricError> {
-    let nv = shape.nv;
+    resolve_ladder(shape.nv, cfg, &|route, label| match label {
+        Some(label) => labelled_plan(shape, route, budget_bytes, label),
+        None => cs_ccsd_memory_plan(shape, route, budget_bytes),
+    })
+}
+
+/// [`plan_ladder`] for any closed-shell solver with a particle-particle ladder
+/// over `nv` virtuals: `plan_for(route, label)` builds that solver's whole-run
+/// plan for `route` (under `label` when given, else its own). Shared by
+/// closed-shell CCSD and closed-shell LinLCCD (`crate::linlccd_closed_shell`).
+pub(crate) fn resolve_ladder(
+    nv: usize,
+    cfg: &CcConfig,
+    plan_for: &dyn Fn(LadderRoute, Option<String>) -> MemoryPlan,
+) -> Result<LadderChoice, FerricError> {
     if let Some(b) = cfg.ri_ladder_block {
         if cfg.ladder != CcsdLadder::Ri {
             return Err(FerricError::General(format!(
@@ -339,16 +348,18 @@ pub fn plan_ladder(
     }
     let dense = || LadderChoice {
         route: LadderRoute::Dense,
-        plan: cs_ccsd_memory_plan(shape, LadderRoute::Dense, budget_bytes),
+        plan: plan_for(LadderRoute::Dense, None),
     };
     let ri = || {
-        let block = cfg
-            .ri_ladder_block
-            .unwrap_or_else(|| widest_fitting_block(shape, budget_bytes));
+        let block = cfg.ri_ladder_block.unwrap_or_else(|| {
+            widest_fitting_block(nv, |block| {
+                plan_for(LadderRoute::Ri { block }, None).check().is_ok()
+            })
+        });
         let route = LadderRoute::Ri { block };
         LadderChoice {
             route,
-            plan: cs_ccsd_memory_plan(shape, route, budget_bytes),
+            plan: plan_for(route, None),
         }
     };
     Ok(match cfg.ladder {
@@ -359,41 +370,39 @@ pub fn plan_ladder(
             if d.plan.check().is_ok() {
                 d
             } else {
-                auto_fallback(shape, ri().route, &d.plan, budget_bytes)
+                // Relabel the RI choice so that a refusal of it also says the
+                // dense plan was refused first, and by how much.
+                let route = ri().route;
+                let label = format!(
+                    "{} [Auto: the dense-ladder plan needs {:.2} GB and was refused first]",
+                    plan_for(route, None).label(),
+                    d.plan.peak_bytes() as f64 / 1e9
+                );
+                LadderChoice {
+                    route,
+                    plan: plan_for(route, Some(label)),
+                }
             }
         }
     })
 }
 
-/// Relabel the RI choice `Auto` fell back to so that a refusal of it also
-/// says the dense plan was refused first, and by how much.
-fn auto_fallback(
-    shape: CsCcsdShape,
-    route: LadderRoute,
-    dense: &MemoryPlan,
-    budget_bytes: usize,
-) -> LadderChoice {
-    let label = format!(
-        "{} [Auto: the dense-ladder plan needs {:.2} GB and was refused first]",
-        cs_ccsd_memory_plan(shape, route, budget_bytes).label(),
-        dense.peak_bytes() as f64 / 1e9
-    );
-    LadderChoice {
-        route,
-        plan: labelled_plan(shape, route, budget_bytes, label),
-    }
-}
-
 /// Tell the user when `Auto` took the slower RI route because the dense plan
-/// did not fit (stderr; the route is also on `CcResult::ladder_route`).
-fn note_auto_fallback(shape: CsCcsdShape, ladder: CcsdLadder, route: LadderRoute, budget: usize) {
+/// (which needs `dense_peak` bytes) did not fit (stderr; the route is also on
+/// `CcResult::ladder_route`). `method` names the solver.
+pub(crate) fn note_auto_fallback(
+    method: &str,
+    ladder: CcsdLadder,
+    route: LadderRoute,
+    dense_peak: usize,
+    budget: usize,
+) {
     if let (CcsdLadder::Auto, LadderRoute::Ri { block }) = (ladder, route) {
-        let dense = cs_ccsd_memory_plan(shape, LadderRoute::Dense, budget).peak_bytes();
         eprintln!(
-            "note: closed-shell CCSD ladder = auto: the dense ladder needs {:.2} GB, over the \
+            "note: {method} ladder = auto: the dense ladder needs {:.2} GB, over the \
              {:.2} GB budget, so the RI ladder runs instead (block {block}; same energy, \
              slower per iteration). Set the ladder explicitly to silence this.",
-            dense as f64 / 1e9,
+            dense_peak as f64 / 1e9,
             budget as f64 / 1e9
         );
     }
@@ -402,7 +411,7 @@ fn note_auto_fallback(shape: CsCcsdShape, ladder: CcsdLadder, route: LadderRoute
 /// The ceiling `plan_ladder` sizes against: the resolved budget, narrowed to
 /// what the global pool has left when one is installed (the same `min` that
 /// `MemoryPlan::with_pool` applies, so sizing and committing agree).
-fn ladder_budget_bytes(
+pub(crate) fn ladder_budget_bytes(
     explicit: Option<usize>,
     pool: Option<&ferric_core::memory::pool::MemoryPool>,
 ) -> usize {
@@ -468,7 +477,8 @@ fn commit_ladder_plan(
     let pool = ferric_core::memory::pool::global();
     let budget = ladder_budget_bytes(cfg.memory_budget_bytes, pool.as_ref());
     let LadderChoice { route, mut plan } = plan_ladder(shape, cfg, budget)?;
-    note_auto_fallback(shape, cfg.ladder, route, budget);
+    let dense_peak = cs_ccsd_memory_plan(shape, LadderRoute::Dense, budget).peak_bytes();
+    note_auto_fallback("closed-shell CCSD", cfg.ladder, route, dense_peak, budget);
     if let Some(pool) = pool {
         plan = plan.with_pool(&pool);
     }
@@ -674,7 +684,7 @@ pub fn dense_ladder(
     // Σ_k t1_kb Y_kaij at [a,i,j,b].
     let x1: ArrayD<f64> = einsum!("kaij,kb->aijb", &y, t1);
     drop(y);
-    crate::ri_ladder::packed_dense_ladder(c, tau, &x1)
+    crate::ri_ladder::packed_dense_ladder(c, tau, Some(&x1))
 }
 
 /// The unpacked dense ladder the solver ran before the pair packing
@@ -1394,52 +1404,83 @@ fn tau_t1t1(t1: &ArrayD<f64>) -> ArrayD<f64> {
 /// `t_new - t` are written straight into the packed DIIS columns in one
 /// parallel pass (same two roundings per element as forming `t_new` and then
 /// the difference), and the extrapolated column is unpacked by slice copies.
-fn diis_step_two<'a>(
+fn diis_step_two(
     diis: &mut ferric_scf::diis::Diis,
-    r1: &'a ArrayD<f64>,
-    d1: &'a ArrayD<f64>,
-    t1: &'a ArrayD<f64>,
-    r2: &'a ArrayD<f64>,
-    d2: &'a ArrayD<f64>,
-    t2: &'a ArrayD<f64>,
+    r1: &ArrayD<f64>,
+    d1: &ArrayD<f64>,
+    t1: &ArrayD<f64>,
+    r2: &ArrayD<f64>,
+    d2: &ArrayD<f64>,
+    t2: &ArrayD<f64>,
 ) -> (ArrayD<f64>, ArrayD<f64>) {
+    let mut out = diis_jacobi_step(diis, &[(r1, d1, t1), (r2, d2, t2)]).into_iter();
+    let t1_ext = out.next().expect("two parts in, two out");
+    let t2_ext = out.next().expect("two parts in, two out");
+    (t1_ext, t2_ext)
+}
+
+/// One Jacobi update `t_new = r / D` with DIIS over the concatenation of the
+/// `(r, D, t)` parts (C-contiguous, `D` and `t` the shape of `r`), returning
+/// the extrapolated amplitudes part by part in their own shapes. The
+/// increment `t_new − t` is the error vector. Shared by closed-shell CCSD
+/// (`(t1, t2)`) and closed-shell LinLCCD (`t2` alone,
+/// `crate::linlccd_closed_shell`).
+///
+/// Each element is one division and one subtraction wherever it is computed,
+/// so the chunked parallel fill is bit-identical at any thread count.
+pub(crate) fn diis_jacobi_step(
+    diis: &mut ferric_scf::diis::Diis,
+    parts: &[(&ArrayD<f64>, &ArrayD<f64>, &ArrayD<f64>)],
+) -> Vec<ArrayD<f64>> {
     use rayon::prelude::*;
-    let slice = |x: &'a ArrayD<f64>| -> &'a [f64] { x.as_slice().expect("C-contiguous") };
-    let (dim1, dim2) = (t1.len(), t2.len());
-    let total = dim1 + dim2;
+    const CHUNK: usize = 1 << 14;
+    let total: usize = parts.iter().map(|(_, _, t)| t.len()).sum();
     let mut val = Array2::<f64>::zeros((total, 1));
     let mut err = Array2::<f64>::zeros((total, 1));
     {
-        let (v, e) = (
-            val.as_slice_mut().expect("fresh column"),
-            err.as_slice_mut().expect("fresh column"),
-        );
-        let (v1, v2) = v.split_at_mut(dim1);
-        let (e1, e2) = e.split_at_mut(dim1);
-        let fill = |(r, d, t): (&[f64], &[f64], &[f64]), v: &mut [f64], e: &mut [f64]| {
-            for k in 0..v.len() {
-                let x = r[k] / d[k];
-                v[k] = x;
-                e[k] = x - t[k];
-            }
-        };
-        fill((slice(r1), slice(d1), slice(t1)), v1, e1);
-        let (r2s, d2s, t2s) = (slice(r2), slice(d2), slice(t2));
-        const CHUNK: usize = 1 << 14;
-        v2.par_chunks_mut(CHUNK)
-            .zip(e2.par_chunks_mut(CHUNK))
-            .enumerate()
-            .for_each(|(c, (vc, ec))| {
-                let k0 = c * CHUNK;
-                let k1 = k0 + vc.len();
-                fill((&r2s[k0..k1], &d2s[k0..k1], &t2s[k0..k1]), vc, ec);
-            });
+        let mut v = val.as_slice_mut().expect("fresh column");
+        let mut e = err.as_slice_mut().expect("fresh column");
+        for (r, d, t) in parts {
+            let rs = r.as_slice().expect("C-contiguous");
+            let ds = d.as_slice().expect("C-contiguous");
+            let ts = t.as_slice().expect("C-contiguous");
+            let (vp, v_rest) = v.split_at_mut(ts.len());
+            let (ep, e_rest) = e.split_at_mut(ts.len());
+            v = v_rest;
+            e = e_rest;
+            vp.par_chunks_mut(CHUNK)
+                .zip(ep.par_chunks_mut(CHUNK))
+                .enumerate()
+                .for_each(|(c, (vc, ec))| {
+                    let k0 = c * CHUNK;
+                    for (k, (vk, ek)) in vc.iter_mut().zip(ec.iter_mut()).enumerate() {
+                        let x = rs[k0 + k] / ds[k0 + k];
+                        *vk = x;
+                        *ek = x - ts[k0 + k];
+                    }
+                });
+        }
     }
     let ext = diis.step(&val, &err);
+    drop((val, err));
+    if let [(_, _, t)] = parts {
+        // One part: reshape the column in place rather than copy it.
+        return vec![ext
+            .into_shape_with_order(IxDyn(t.shape()))
+            .expect("DIIS column has the part's length")];
+    }
     let ext = ext.as_slice().expect("DIIS returns a contiguous column");
-    let t1_ext = ArrayD::from_shape_vec(IxDyn(t1.shape()), ext[..dim1].to_vec()).expect("t1 shape");
-    let t2_ext = ArrayD::from_shape_vec(IxDyn(t2.shape()), ext[dim1..].to_vec()).expect("t2 shape");
-    (t1_ext, t2_ext)
+    let mut k0 = 0;
+    parts
+        .iter()
+        .map(|(_, _, t)| {
+            let n = t.len();
+            let part = ArrayD::from_shape_vec(IxDyn(t.shape()), ext[k0..k0 + n].to_vec())
+                .expect("part shape");
+            k0 += n;
+            part
+        })
+        .collect()
 }
 
 /// Expand this module's **spatial-orbital** CCSD amplitudes into the
