@@ -18,3 +18,44 @@ alkane_16 cc-pvdz: nat=50 heavy=16 nao=394
     ao        t=1e-08 dE=    -0.000 uEh (1st     -0.000) kept=0.850 0s
     lowdin    t=1e-03 dE=  +411.102 uEh (1st   +411.102) kept=0.285 0s
     lowdin    t=3e-04 dE=   -39.173 uEh (1st    -39.173) kept=0.376 0s
+    lowdin    t=1e-04 dE=    +0.786 uEh (1st     +2.131) kept=0.470 82s
+    lowdin    t=3e-05 dE=    -0.265 uEh (1st     -0.265) kept=0.571 0s
+    lowdin    t=1e-05 dE=    +0.008 uEh (1st     +0.016) kept=0.655 65s
+    lowdin    t=3e-06 dE=    +0.001 uEh (1st     +0.001) kept=0.733 0s
+    lowdin    t=1e-06 dE=    -0.000 uEh (1st     -0.000) kept=0.783 41s
+    lowdin    t=1e-07 dE=    -0.000 uEh (1st     -0.000) kept=0.839 0s
+    lowdin    t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.854 0s
+    chol-axis t=1e-03 dE=  +483.055 uEh (1st   +483.055) kept=0.301 0s
+    chol-axis t=3e-04 dE=   +41.491 uEh (1st    +41.491) kept=0.401 0s
+    chol-axis t=1e-04 dE=    +4.402 uEh (1st     +5.554) kept=0.497 85s
+    chol-axis t=3e-05 dE=    +0.297 uEh (1st     +0.297) kept=0.593 0s
+    chol-axis t=1e-05 dE=    +0.013 uEh (1st     +0.019) kept=0.673 88s
+    chol-axis t=3e-06 dE=    -0.004 uEh (1st     -0.004) kept=0.747 0s
+    chol-axis t=1e-06 dE=    +0.000 uEh (1st     +0.000) kept=0.793 47s
+    chol-axis t=1e-07 dE=    -0.000 uEh (1st     -0.000) kept=0.841 0s
+    chol-axis t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.855 0s
+    lmo       t=1e-03 dE=  -173.415 uEh (1st   -173.415) kept=0.236 0s
+    lmo       t=3e-04 dE=  -706.966 uEh (1st   -706.966) kept=0.353 0s
+    lmo       t=1e-04 dE=   -78.548 uEh (1st    -75.873) kept=0.447 73s
+    lmo       t=3e-05 dE=    +0.159 uEh (1st     +0.159) kept=0.583 0s
+    lmo       t=1e-05 dE=    -0.199 uEh (1st     -0.184) kept=0.688 48s
+    lmo       t=3e-06 dE=    +0.003 uEh (1st     +0.003) kept=0.779 0s
+    lmo       t=1e-06 dE=    +0.003 uEh (1st     +0.003) kept=0.840 17s
+    lmo       t=1e-07 dE=    +0.000 uEh (1st     +0.000) kept=0.900 0s
+    lmo       t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.913 0s
+    lmo_orth  t=1e-03 dE= +1498.524 uEh (1st  +1498.524) kept=0.267 0s
+    lmo_orth  t=3e-04 dE=   +86.060 uEh (1st    +86.060) kept=0.368 0s
+    lmo_orth  t=1e-04 dE=    +9.728 uEh (1st    +11.638) kept=0.462 79s
+    lmo_orth  t=3e-05 dE=    -0.148 uEh (1st     -0.148) kept=0.550 0s
+    lmo_orth  t=1e-05 dE=    +0.002 uEh (1st     +0.014) kept=0.633 62s
+    lmo_orth  t=3e-06 dE=    -0.002 uEh (1st     -0.002) kept=0.724 0s
+    lmo_orth  t=1e-06 dE=    -0.000 uEh (1st     -0.000) kept=0.800 38s
+    lmo_orth  t=1e-07 dE=    -0.000 uEh (1st     -0.000) kept=0.888 0s
+    lmo_orth  t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.911 0s
+    extent grid 91x42x41 = 0.16M points
+  sampled extents 8s
+  ao         extent@1e-6 mean/max = 7.2/9.9 bohr bound mean nan pairs/function=235
+  lowdin     extent@1e-6 mean/max = 32.4/44.0 bohr bound mean 33.6 pairs/function=394
+  chol-axis  extent@1e-6 mean/max = 26.7/45.4 bohr bound mean 26.9 pairs/function=394
+  lmo        extent@1e-6 mean/max = 29.9/38.6 bohr bound mean 32.0 pairs/function=nan
+  wrote alkane_16_cc-pvdz.json  total 917s
