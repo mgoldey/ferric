@@ -1,3 +1,4 @@
+#!/bin/bash
 . ./env.sh
 M=${1:-alkane_8}; O=${2:-results_C8.jsonl}
 for cfg in "--lr ace --k-lr 3" "--lr ace --k-lr 50" "--lr anch --cheap dfk:0" "--lr anch --cheap dfk:-1" \

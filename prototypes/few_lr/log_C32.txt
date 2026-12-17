@@ -1,1 +1,1 @@
-./batch.sh: 4: Syntax error: "(" unexpected
+=== --tight 1e-9

@@ -1,3 +1,4 @@
+#!/bin/bash
 # usage: batch.sh MOL OUT  -- the standard set of schedules, one process at a time
 . ./env.sh
 M=$1; O=$2; shift 2
