@@ -4226,7 +4226,7 @@ fn run_rs_mp2_rpa(
         Some(m) => {
             // eps and the PCG stop come from the shared `[local]` model; the
             // library route refuses what it cannot mask (terf, open shell).
-            let l = ferric_rpa::rs_mp2_rpa_local::RsMp2RpaLocal {
+            let l = ferric_mp2::local_operators::LocalEps {
                 eps: m.eps[0],
                 cg_energy_target: m.cg_energy_target,
             };

@@ -1,22 +1,14 @@
 //! SR-MP2 + LR-RPA with the amplitude-threshold (ε) local approximation.
 //!
-//! This module only wires the existing local machinery to the per-range
-//! formulation tables of [`crate::rs_mp2_rpa`]; it holds no local algorithm of
-//! its own:
-//!
-//! - the localization (Boys occupieds, VV-HV virtuals, localized Fock blocks)
-//!   is built ONCE ([`ferric_mp2::lmp2_amplitude::localized_spaces_lambda`])
-//!   and shared by every range and every scan point;
-//! - each range's RI factor `(P|op|ia)` with its own metric is
-//!   [`ferric_mp2::lmp2_amplitude::assemble_basis_on_spaces`], the same
-//!   `V_op^{-1/2}` fit the exact scan uses, so ε → 0 is the RI scan, not an
-//!   exact-ERI number;
-//! - the range's local MP2 is
-//!   [`ferric_mp2::lmp2_amplitude::amplitude_lmp2_from_basis`];
-//! - the range's local dRPA ring and its own second-order term (the masked
-//!   `dMP2`, same ε pattern) are
-//!   [`ferric_mp2::drpa_amplitude::amplitude_drpa_on_basis`];
-//! - the assembly is [`Rings::assemble`], the one the exact scan uses.
+//! This module is the per-range orchestration only: it holds no local
+//! algorithm. Everything that is not specific to the SR/LR range assembly is
+//! the shared [`ferric_mp2::local_operators`] (the localization built once,
+//! each operator's RI factor on it, the masked MP2 and masked dRPA with its
+//! second-order term, the memory pre-flight and the ε validation), and the
+//! assembly is [`Rings::assemble`], the one the exact scan uses. What is left
+//! here: which operators the ranges are (Coulomb, the point's long range and
+//! short range), the refusals that belong to this method (terf, no
+//! formulation), and the result type.
 //!
 //! ## Approximations of this route
 //!
@@ -57,39 +49,17 @@
 
 use ferric_core::FerricError;
 use ferric_integrals::operator::{Operator, OperatorKind};
-use ferric_mp2::drpa_amplitude::{
-    amplitude_drpa_on_basis, exact_drpa_peak_bytes, AmplitudeDrpaConfig,
-};
-use ferric_mp2::lmp2_amplitude::{
-    amplitude_lmp2_from_basis, assemble_basis_on_spaces, checked_vvhv, localized_spaces_lambda,
-    AmplitudeLmp2Config, CgEnergyTarget,
-};
+use ferric_mp2::local_operators::{LocalEps, LocalOperatorSession};
 use ferric_scf::{PreparedAux, ScfResult};
 
 use crate::rs_mp2_rpa::{
     Attenuator, RangeTerms, Rings, RsMp2RpaConfig, RsMp2RpaFormulation, RsMp2RpaResult, ScanPoint,
 };
 
-/// The explicit `[local]` setting of an RS-MP2-RPA run. There is no default:
-/// a local approximation is never on unless the caller states its ε.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RsMp2RpaLocal {
-    /// Amplitude threshold ε on `|(ia|jb)|` (finite, ≥ 0); 0 keeps every
-    /// amplitude and reproduces the RI scan.
-    pub eps: f64,
-    /// Stop of the local-MP2 PCG (its own tolerance, independent of ε).
-    pub cg_energy_target: CgEnergyTarget,
-}
-
-impl RsMp2RpaLocal {
-    /// Local at threshold `eps`, the PCG at the library's default energy target.
-    pub fn new(eps: f64) -> Self {
-        Self {
-            eps,
-            cg_energy_target: CgEnergyTarget::default(),
-        }
-    }
-}
+/// The explicit `[local]` setting of an RS-MP2-RPA run (the shared
+/// [`LocalEps`]: ε and the PCG stop). There is no default: a local
+/// approximation is never on unless the caller states its ε.
+pub type RsMp2RpaLocal = LocalEps;
 
 /// [`crate::rs_mp2_lr_rpa_points_on`] with every range's MP2 and dRPA under
 /// the ε local approximation of `local`. One result per (point,
@@ -115,57 +85,22 @@ pub fn rs_mp2_lr_rpa_local_on(
     aux.check_restricted_reference(rhf)?;
     aux.check_virtual_orbitals("rs_mp2_lr_rpa_local_on", rhf)?;
     refuse_unsupported(cfg, local, points, formulations)?;
-    let (mol, obs, dfbs) = (sys.mol(), sys.basis(), aux.basis());
-    let budget = cfg.drpa.memory_budget_bytes;
-    let lcfg = AmplitudeLmp2Config {
-        cg_energy_target: local.cg_energy_target,
-        fock_screen: None,
-        ..AmplitudeLmp2Config::plain_boys(local.eps, cfg.frozen_core, budget)
-    };
-    let dcfg = AmplitudeDrpaConfig {
-        eps: local.eps,
-        frozen_core: cfg.frozen_core,
-        eri3_budget_bytes: budget,
-        // DIIS as every production amplitude-dRPA run (the plain damped
-        // iteration misses 1e-12 inside 500 steps on water).
-        diis: Some(6),
-        ..Default::default()
-    };
-    // The localization is operator- and point-independent: built once.
-    let (vvhv, _) = checked_vvhv(mol, obs, sys.basis_set(), rhf, "rs_mp2_rpa_local")?;
-    preflight(
-        (mol, obs, dfbs),
-        (vvhv.c_vloc.ncols(), cfg, local, &dcfg),
-        cfg.drpa.memory_budget_bytes,
-    )?;
-    let t_loc = std::time::Instant::now();
-    let spaces = localized_spaces_lambda(
-        mol,
-        obs,
+    let session = LocalOperatorSession::new(
+        "RS-MP2-RPA",
+        (sys.mol(), sys.basis(), sys.basis_set(), aux.basis()),
         rhf,
-        cfg.frozen_core,
-        &vvhv,
-        lcfg.lambda_boys_spec(),
+        local,
+        (cfg.frozen_core, cfg.drpa.memory_budget_bytes),
     )?;
-    let t_loc_s = t_loc.elapsed().as_secs_f64();
     let range = |op: Operator| -> Result<RangeTerms, FerricError> {
-        let lb = assemble_basis_on_spaces((obs, dfbs), op, (&spaces, &vvhv), budget, t_loc_s)?;
-        let mp2 = amplitude_lmp2_from_basis(
-            (mol, obs, dfbs),
-            op,
-            rhf,
-            (&lcfg, &vvhv),
-            &lb,
-            std::time::Instant::now(),
-        )?;
-        let (ring, second) = amplitude_drpa_on_basis((mol, obs, dfbs), op, rhf, &dcfg, &lb, true)?;
+        let t = session.terms(op)?;
         Ok(RangeTerms {
-            e_mp2: mp2.e_corr,
+            e_mp2: t.e_mp2,
             e_os: f64::NAN,
             e_ss: f64::NAN,
             e_ss_split: None,
-            dmp2: second.expect("second order requested"),
-            ring: Some(ring.e_corr),
+            dmp2: t.dmp2,
+            ring: Some(t.ring),
         })
     };
     let full = range(Operator::coulomb())?;
@@ -184,49 +119,6 @@ pub fn rs_mp2_lr_rpa_local_on(
     Ok(out)
 }
 
-/// The pre-flight the local route runs before any 3-index tensor exists:
-/// refuse a run whose resident planes cannot fit the budget.
-///
-/// Charged here: the RI factor `(P|op|ia)` and metric of ONE operator (the
-/// route holds one operator's basis at a time and drops it before the next),
-/// and, at ε = 0 where the pattern keeps everything, the dRPA Riccati peak
-/// ([`exact_drpa_peak_bytes`], the closed form the exact local-dRPA callers
-/// use). At ε > 0 the ragged sets and the solve are smaller than that bound
-/// and are charged by the solvers themselves when they are built
-/// (`charge_mo_side` in `riccati_masked_solve` and the LMP2 assembly), so
-/// charging the bound there would refuse runs that fit.
-fn preflight(
-    (mol, obs, dfbs): (
-        &ferric_core::mol::Molecule,
-        &ferric_integrals::basis_bridge::PreparedBasis,
-        &ferric_integrals::basis_bridge::PreparedBasis,
-    ),
-    (nv, cfg, local, dcfg): (usize, &RsMp2RpaConfig, &RsMp2RpaLocal, &AmplitudeDrpaConfig),
-    budget: Option<usize>,
-) -> Result<(), FerricError> {
-    let nocc = (mol.nelec() as usize) / 2;
-    let no = ferric_mp2::rimp2::active_occ(nocc, cfg.frozen_core)?;
-    let naux = dfbs.nbasis();
-    let factor = naux.saturating_mul(no).saturating_mul(nv).saturating_mul(8);
-    let metric = naux.saturating_mul(naux).saturating_mul(8);
-    let ring = if local.eps == 0.0 {
-        exact_drpa_peak_bytes(no, nv, dcfg.diis)
-    } else {
-        0
-    };
-    ferric_core::memory::check_alloc(
-        &format!(
-            "RS-MP2-RPA local preflight (naux={naux}, no={no}, nv={nv}, nbasis={}, eps={:e}; \
-             RI factor + metric of one operator{})",
-            obs.nbasis(),
-            local.eps,
-            if ring > 0 { " + exact dRPA peak" } else { "" }
-        ),
-        factor.saturating_add(metric).saturating_add(ring),
-        ferric_core::memory::resolve_budget_bytes(budget),
-    )
-}
-
 fn refuse_unsupported(
     cfg: &RsMp2RpaConfig,
     local: &RsMp2RpaLocal,
@@ -238,12 +130,7 @@ fn refuse_unsupported(
             "rs-mp2-rpa needs at least one formulation".into(),
         ));
     }
-    if !(local.eps.is_finite() && local.eps >= 0.0) {
-        return Err(FerricError::General(format!(
-            "rs-mp2-rpa local: eps must be finite and >= 0 (got {})",
-            local.eps
-        )));
-    }
+    local.validate("rs-mp2-rpa")?;
     if cfg.attenuator == Attenuator::Terf
         || points
             .iter()
