@@ -4198,6 +4198,7 @@ fn run_rs_mp2_rpa(
             .map(|w| w * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV),
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         formulation,
+        rings: cfg.mp2.rs_rings(),
         ..Default::default()
     };
     // [rpa] trunc_thresh opts into PDEP truncation for the dRPA solves
@@ -4365,11 +4366,17 @@ fn print_rs_mp2_rpa_block(
     let cert = print_certificate(&ferric_rpa::certificate::rs_mp2_rpa_certificate(
         scf_cert, aux_name, rs_cfg,
     ));
+    print_range_terms(r, [lr_name, sr_name]);
     if let Some(rl) = ferric_scf::runlog::log() {
         let mut detail = serde_json::json!({
             "e_mp2_full": r.e_mp2_full,
             "e_sr_mp2": r.e_sr_mp2,
             "e_lr_mp2": r.e_lr_mp2,
+            "ranges": {
+                "full": range_terms_json(&r.full),
+                "lr": range_terms_json(&r.lr),
+                "sr": range_terms_json(&r.sr),
+            },
             "reference": reference_name(result),
             "e_scf_reference": result.energy,
             "scf_converged": result.converged,
@@ -4387,6 +4394,36 @@ fn print_rs_mp2_rpa_block(
             detail["e_corr"] = serde_json::json!(r.e_corr);
         }
         rl.result("rs-mp2-rpa", r.total_energy, detail);
+    }
+}
+
+/// One range's terms as run-log JSON (`null` for a ring that was not run).
+fn range_terms_json(t: &ferric_rpa::RangeTerms) -> serde_json::Value {
+    serde_json::json!({
+        "e_mp2": t.e_mp2,
+        "e_os": t.e_os,
+        "e_ss": t.e_ss,
+        "e_ss_split": t.e_ss_split,
+        "dmp2": t.dmp2,
+        "e_drpa": t.ring,
+    })
+}
+
+/// The per-range block of an `rs-mp2-rpa` result, printed after every line
+/// the result block always had: for Coulomb, the long range and the short
+/// range, the MP2 total with its opposite- and same-spin parts, dMP2, and the
+/// dRPA ring energy when it was computed (`[mp2] rings = "all"` computes all
+/// three).
+fn print_range_terms(r: &ferric_rpa::RsMp2RpaResult, [lr_name, sr_name]: [&str; 2]) {
+    println!("  Per-range terms (Hartree; OS/SS = opposite/same-spin parts of MP2):");
+    for (name, t) in [("Coulomb", &r.full), (lr_name, &r.lr), (sr_name, &r.sr)] {
+        let ring = t
+            .ring
+            .map_or("not computed".to_string(), |e| format!("{e:.10}"));
+        println!(
+            "    {name:<8} MP2 = {:>16.10}  OS = {:>16.10}  SS = {:>16.10}  dMP2 = {:>16.10}  dRPA = {ring}",
+            t.e_mp2, t.e_os, t.e_ss, t.dmp2
+        );
     }
 }
 
@@ -4655,6 +4692,7 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
         attenuator,
         r0: r0_ang * ferric_core::units::ANGSTROM_TO_BOHR,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
+        rings: cfg.mp2.rs_rings(),
         ..Default::default()
     };
     if let Some(t) = cfg.rpa.trunc_thresh {

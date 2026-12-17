@@ -2345,6 +2345,12 @@ pub struct Mp2Cfg {
     /// one job; exclusive with `formulation`. Pairs with `omega_scan` or runs
     /// alone at the single `omega`.
     pub formulations: Option<Vec<String>>,
+    /// `rs-mp2-rpa` only: which dRPA rings to compute. `"needed"` (default) runs
+    /// only the rings the formulations read; `"all"` also runs the Coulomb dRPA
+    /// for B and the SR/LR rings for T, so plain dRPA, the attenuated MP2 and
+    /// both formulations come from ONE run (one SCF, one Coulomb stage). The
+    /// per-range block printed after the usual lines carries every ring.
+    pub rings: Option<String>,
     /// Bonded (shorter-range) terfc cutoff **r0(1)** in **Å**, used ONLY by
     /// `method.kind = "scs-mp2-2terfc"`. Omitted: 0.75 Å for aug-cc-pVTZ (the
     /// SCS-MP2(2terfc, aTZ) fit, J. Phys. Chem. B 118, 6519 (2014)); any other
@@ -2581,6 +2587,34 @@ impl Mp2Cfg {
             }
         }
         Ok(())
+    }
+
+    /// `[mp2] rings`: read by `method.kind = "rs-mp2-rpa"` only; `"needed"` or
+    /// `"all"`.
+    pub fn validate_rs_rings(&self, kind: &str) -> Result<(), String> {
+        let Some(r) = &self.rings else {
+            return Ok(());
+        };
+        if kind != "rs-mp2-rpa" {
+            return Err(format!(
+                "[mp2] rings is read by method.kind = \"rs-mp2-rpa\" only; \
+                 kind = \"{kind}\" would silently ignore it"
+            ));
+        }
+        match r.as_str() {
+            "needed" | "all" => Ok(()),
+            other => Err(format!(
+                "[mp2] rings: unknown \"{other}\"; expected \"needed\" or \"all\""
+            )),
+        }
+    }
+
+    /// The parsed `[mp2] rings` (validated by [`Mp2Cfg::validate_rs_rings`]).
+    pub fn rs_rings(&self) -> ferric_rpa::RingSelection {
+        match self.rings.as_deref() {
+            Some("all") => ferric_rpa::RingSelection::All,
+            _ => ferric_rpa::RingSelection::Needed,
+        }
     }
 
     /// The `att-rimp2` short-range operator (`att_operator`), strictly parsed
@@ -6103,6 +6137,7 @@ impl Config {
         }
 
         self.mp2.validate_rs_scan_keys(kind)?;
+        self.mp2.validate_rs_rings(kind)?;
 
         if let Some(w) = self.mp2.terf_omega {
             if kind != "rs-mp2-rpa" || self.mp2.attenuator.as_deref() != Some("terf") {
@@ -16008,6 +16043,28 @@ mod cli_wired_keys_tests {
                 "[mp2]\nattenuator = \"terf\"\nterf_omega = -1.0\n",
             ),
             "finite and > 0",
+        );
+    }
+
+    #[test]
+    fn rings_is_read_by_rs_mp2_rpa_only_and_strictly_parsed() {
+        for v in ["needed", "all"] {
+            cfg(
+                "rs-mp2-rpa",
+                "energy",
+                1,
+                &format!("[mp2]\nrings = \"{v}\"\n"),
+            )
+            .validate_cli_wired_keys()
+            .unwrap();
+        }
+        refused(
+            &cfg("rs-mp2-rpa", "energy", 1, "[mp2]\nrings = \"some\"\n"),
+            "expected \"needed\" or \"all\"",
+        );
+        refused(
+            &cfg("att-rimp2", "energy", 1, "[mp2]\nrings = \"all\"\n"),
+            "rs-mp2-rpa\" only",
         );
     }
 

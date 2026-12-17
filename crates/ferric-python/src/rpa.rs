@@ -9,6 +9,47 @@ use crate::reference_file::{solve_reference, solve_rhf_reference, with_read_rout
 
 // ── RS-MP2-RPA (SR-MP2 + LR-dRPA, Δ-form B or coupled-rings T) ──
 
+/// What one operator contributes to an RS-MP2-RPA point: the RI-MP2
+/// correlation energy under it with its opposite-/same-spin parts, the
+/// second-order ring term `dmp2`, and the dRPA energy `ring` when it was
+/// computed (`rings="all"` computes it for Coulomb, long range and short
+/// range). Open shell: `e_os = E_ab`, `e_ss = E_aa + E_bb`, and
+/// `e_ss_split = (E_aa, E_bb)`.
+#[pyclass(frozen, get_all)]
+#[pyo3(name = "RangeTerms")]
+#[derive(Clone)]
+pub(crate) struct PyRangeTerms {
+    pub(crate) e_mp2: f64,
+    pub(crate) e_os: f64,
+    pub(crate) e_ss: f64,
+    pub(crate) e_ss_split: Option<(f64, f64)>,
+    pub(crate) dmp2: f64,
+    pub(crate) ring: Option<f64>,
+}
+
+impl From<ferric_rpa::RangeTerms> for PyRangeTerms {
+    fn from(t: ferric_rpa::RangeTerms) -> Self {
+        Self {
+            e_mp2: t.e_mp2,
+            e_os: t.e_os,
+            e_ss: t.e_ss,
+            e_ss_split: t.e_ss_split,
+            dmp2: t.dmp2,
+            ring: t.ring,
+        }
+    }
+}
+
+#[pymethods]
+impl PyRangeTerms {
+    fn __repr__(&self) -> String {
+        format!(
+            "RangeTerms(e_mp2={:.10}, e_os={:.10}, e_ss={:.10}, dmp2={:.10}, ring={:?})",
+            self.e_mp2, self.e_os, self.e_ss, self.dmp2, self.ring
+        )
+    }
+}
+
 #[pyclass(frozen)]
 #[pyo3(name = "RsMp2RpaResult")]
 pub(crate) struct PyRsMp2RpaResult {
@@ -44,6 +85,15 @@ pub(crate) struct PyRsMp2RpaResult {
     /// ΔdRPA[erfc] = E_dRPA[erfc] − 2·E_OS[erfc] (CoupledRings only).
     #[pyo3(get)]
     pub(crate) e_delta_drpa_sr: Option<f64>,
+    /// The Coulomb operator's terms (MP2, spin parts, dMP2, dRPA if computed).
+    #[pyo3(get)]
+    pub(crate) full: PyRangeTerms,
+    /// The long-range operator's terms (erf, or terf).
+    #[pyo3(get)]
+    pub(crate) lr: PyRangeTerms,
+    /// The short-range operator's terms (erfc, or terfc).
+    #[pyo3(get)]
+    pub(crate) sr: PyRangeTerms,
     /// How the reference SCF built J/K: "exact", "rijk" or "rijcosx".
     #[pyo3(get)]
     pub(crate) scf_jk: String,
@@ -201,7 +251,7 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false))]
+#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
@@ -227,7 +277,17 @@ pub(crate) fn run_rs_mp2_rpa(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
+    rings: Option<&str>,
 ) -> PyResult<PyObject> {
+    let rings = match rings.unwrap_or("needed") {
+        "needed" => ferric_rpa::RingSelection::Needed,
+        "all" => ferric_rpa::RingSelection::All,
+        other => {
+            return Err(crate::errors::input_err(format!(
+                "unknown rings \"{other}\"; expected \"needed\" or \"all\""
+            )))
+        }
+    };
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
@@ -326,6 +386,7 @@ pub(crate) fn run_rs_mp2_rpa(
         terf_omega: terf_omegas.as_ref().map(|v| v[0] * to_bohr),
         frozen_core: frozen_core.unwrap_or(0),
         formulation: forms[0],
+        rings,
         ..Default::default()
     };
     cfg.drpa.memory_budget_bytes = budget_bytes_from_gb(memory_budget_gb);
@@ -379,6 +440,9 @@ pub(crate) fn run_rs_mp2_rpa(
             e_drpa_lr: r.e_drpa_lr,
             e_delta_drpa_full: r.e_delta_drpa_full,
             e_delta_drpa_sr: r.e_delta_drpa_sr,
+            full: r.full.into(),
+            lr: r.lr.into(),
+            sr: r.sr.into(),
             scf_jk: jk.mode.as_str().to_string(),
             jk_label: jk.label(cfg_rhf.k_builder),
             jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),

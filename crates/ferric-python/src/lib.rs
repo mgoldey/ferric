@@ -2054,6 +2054,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDftResult>()?;
     m.add_class::<PyPdepRpaResult>()?;
     m.add_class::<PyRsMp2RpaResult>()?;
+    m.add_class::<PyRangeTerms>()?;
     m.add_class::<PyGwResult>()?;
     m.add_class::<PyUGwResult>()?;
     m.add_class::<PyBseResult>()?;

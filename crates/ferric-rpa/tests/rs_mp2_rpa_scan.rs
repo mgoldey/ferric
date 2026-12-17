@@ -34,7 +34,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_rpa::rs_mp2_rpa::{
     rs_mp2_lr_rpa, rs_mp2_lr_rpa_erf_terf_scan, rs_mp2_lr_rpa_r0_scan, rs_mp2_lr_rpa_scan,
-    scan_peak_bytes, Attenuator, ErfTerfGrid, RsMp2RpaConfig, RsMp2RpaFormulation, RsMp2RpaResult,
+    scan_peak_bytes, Attenuator, ErfTerfGrid, RingSelection, RsMp2RpaConfig, RsMp2RpaFormulation,
+    RsMp2RpaResult,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -423,4 +424,118 @@ fn preflight_estimate_is_independent_of_the_number_of_points() {
         );
         assert!(one > 100_000_000, "estimate is tensor-sized: {one}");
     }
+}
+
+/// `rings = All` returns every per-range term from one run: the Coulomb ring
+/// is the standalone Coulomb dRPA (`kind = "drpa"`'s energy) at the fusion
+/// test's bar, the short-range MP2 is `att-rimp2` (erfc) with its spin parts,
+/// every range has its ring, and no formulation's `e_corr` differs from a
+/// `Needed` scan (bitwise). The Coulomb ring is the same number at every ω.
+#[test]
+fn rings_all_carries_every_range_from_one_run() {
+    let sys = setup(WATER);
+    let all = RsMp2RpaConfig {
+        rings: RingSelection::All,
+        ..Default::default()
+    };
+    let needed = RsMp2RpaConfig::default();
+    let forms = [RsMp2RpaFormulation::DeltaLr];
+    let om = omegas_bohr();
+    let run = |cfg: &RsMp2RpaConfig, f: &[RsMp2RpaFormulation]| {
+        rs_mp2_lr_rpa_scan(&sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, cfg, &om, f).unwrap()
+    };
+    let (a, n) = (run(&all, &forms), run(&needed, &forms));
+    let drpa = ferric_rpa::run_pdep_rpa(
+        &sys.mol,
+        &sys.obs,
+        &sys.dfbs,
+        Operator::coulomb(),
+        &sys.rhf,
+        &all.drpa,
+    )
+    .unwrap();
+    for (r, rn) in a.iter().zip(&n) {
+        assert_eq!(
+            bits(r.e_corr),
+            bits(rn.e_corr),
+            "rings must not move e_corr"
+        );
+        // `Needed` B computes only the long-range ring.
+        assert!(rn.full.ring.is_none() && rn.sr.ring.is_none() && rn.lr.ring.is_some());
+        let coul = r.full.ring.expect("Coulomb ring");
+        assert!(
+            (coul - drpa.e_rpa).abs() < 1e-10,
+            "{coul} vs {}",
+            drpa.e_rpa
+        );
+        assert_eq!(bits(coul), bits(a[0].full.ring.unwrap()));
+        assert!(r.lr.ring.is_some() && r.sr.ring.is_some());
+        assert_eq!(bits_opt(r.lr.ring), bits_opt(rn.lr.ring));
+        // Spin parts add up, and dMP2 is 2·E_OS closed shell.
+        for t in [r.full, r.lr, r.sr] {
+            assert!((t.e_os + t.e_ss - t.e_mp2).abs() < 1e-12);
+            assert_eq!(bits(t.dmp2), bits(2.0 * t.e_os));
+        }
+    }
+    // SR-MP2 is att-rimp2 (erfc) at the same ω, spin parts included.
+    for (i, &w) in om.iter().enumerate() {
+        let att = ferric_mp2::attenuated::attenuated_ri_mp2(
+            &sys.mol,
+            &sys.obs,
+            &sys.dfbs,
+            &sys.rhf,
+            &ferric_mp2::attenuated::AttenuatedMp2Config {
+                omega: w,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let sr = a[i].sr;
+        assert!((sr.e_mp2 - att.mp2_corr).abs() < 1e-12, "w={w}");
+        assert!((sr.e_os - att.spin_components.e_os).abs() < 1e-12);
+        assert!((sr.e_ss - att.spin_components.e_ss).abs() < 1e-12);
+    }
+    // T under All: the same e_corr as a T-only scan, with the long range's
+    // ring now present.
+    let t_all = run(&all, &[RsMp2RpaFormulation::CoupledRings]);
+    let t_needed = run(&needed, &[RsMp2RpaFormulation::CoupledRings]);
+    for (x, y) in t_all.iter().zip(&t_needed) {
+        assert_eq!(bits(x.e_corr), bits(y.e_corr));
+        assert!(x.lr.ring.is_some() && y.lr.ring.is_none());
+    }
+}
+
+/// With the terf split, `rings = All` carries the signed long-range ring and
+/// the SR MP2 equals the terfc RI-MP2 (`att-rimp2`, `att_operator = "terfc"`).
+/// Needs the interpolation tables.
+#[test]
+fn rings_all_terf_sr_is_terfc_rimp2() {
+    if std::env::var("FERRIC_TERF_TABLE_DIR")
+        .map(|d| std::path::Path::new(&d).join("16_4_2.bin").exists())
+        != Ok(true)
+    {
+        eprintln!("SKIP rings all terf: FERRIC_TERF_TABLE_DIR tables absent");
+        return;
+    }
+    let sys = setup(WATER);
+    let r0 = 3.18;
+    let cfg = RsMp2RpaConfig {
+        attenuator: Attenuator::Terf,
+        r0,
+        rings: RingSelection::All,
+        ..Default::default()
+    };
+    let r = rs_mp2_lr_rpa(&sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, &cfg).unwrap();
+    let (sc, _) = ferric_mp2::rimp2::ri_mp2_spin_components(
+        &sys.mol,
+        &sys.obs,
+        &sys.dfbs,
+        Operator::terfc(r0),
+        &sys.rhf,
+        &ferric_mp2::rimp2::RiMp2Config::default(),
+    )
+    .unwrap();
+    assert!((r.sr.e_mp2 - sc.e_total).abs() < 1e-10);
+    assert!((r.sr.e_os - sc.e_os).abs() < 1e-10);
+    assert!(r.full.ring.is_some() && r.lr.ring.is_some() && r.sr.ring.is_some());
 }
