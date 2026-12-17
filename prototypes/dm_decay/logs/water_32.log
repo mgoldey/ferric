@@ -37,3 +37,25 @@ water_32 def2-svp: nat=96 heavy=32 nao=768
     lmo       t=1e-03 dE= -1119.608 uEh (1st  -1119.608) kept=0.102 0s
     lmo       t=3e-04 dE=  -184.413 uEh (1st    -58.386) kept=0.183 44s
     lmo       t=1e-04 dE=   -39.019 uEh (1st    -23.242) kept=0.295 35s
+    lmo       t=3e-05 dE=    -1.025 uEh (1st     +0.316) kept=0.450 28s
+    lmo       t=1e-05 dE=    +0.190 uEh (1st     +0.318) kept=0.602 22s
+    lmo       t=3e-06 dE=    -0.002 uEh (1st     -0.002) kept=0.758 0s
+    lmo       t=1e-06 dE=    +0.005 uEh (1st     +0.006) kept=0.871 11s
+    lmo       t=1e-07 dE=    +0.000 uEh (1st     +0.000) kept=0.980 0s
+    lmo       t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.998 0s
+    lmo_orth  t=1e-03 dE= +1728.699 uEh (1st  +1728.699) kept=0.092 0s
+    lmo_orth  t=3e-04 dE=  +108.154 uEh (1st   +215.657) kept=0.159 42s
+    lmo_orth  t=1e-04 dE=   +17.416 uEh (1st    +31.592) kept=0.240 37s
+    lmo_orth  t=3e-05 dE=    +2.121 uEh (1st     +3.476) kept=0.370 33s
+    lmo_orth  t=1e-05 dE=    +0.265 uEh (1st     +0.405) kept=0.517 24s
+    lmo_orth  t=3e-06 dE=    +0.031 uEh (1st     +0.031) kept=0.686 0s
+    lmo_orth  t=1e-06 dE=    +0.002 uEh (1st     +0.002) kept=0.815 14s
+    lmo_orth  t=1e-07 dE=    +0.000 uEh (1st     +0.000) kept=0.959 0s
+    lmo_orth  t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.995 0s
+    extent grid 66x65x65 = 0.28M points
+  sampled extents 66s
+  ao         extent@1e-6 mean/max = 5.0/9.9 bohr bound mean nan pairs/function=278
+  lowdin     extent@1e-6 mean/max = 22.8/26.9 bohr bound mean 23.1 pairs/function=768
+  chol-morton extent@1e-6 mean/max = 22.3/28.3 bohr bound mean 22.4 pairs/function=768
+  lmo        extent@1e-6 mean/max = 21.4/25.1 bohr bound mean 22.0 pairs/function=nan
+  wrote water_32_def2-svp.json  total 917s

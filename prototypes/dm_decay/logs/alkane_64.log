@@ -1,0 +1,29 @@
+alkane_64 def2-svp: nat=194 heavy=64 nao=1546
+  S eig range 5.41e-04 .. 7.33e+00
+  Boys: 257 LMOs, converged=True, 9s, |D-2CC^T|=3.6e-13
+  ao         reach@1e-4/6/8 = 37.0 61.2 87.1  rows@1e-6 mean=453.3
+  lowdin     reach@1e-4/6/8 = 26.0 44.8 63.6  rows@1e-6 mean=459.8
+  chol-axis  reach@1e-4/6/8 = 26.0 47.1 68.3  rows@1e-6 mean=471.9
+  lmo        reach@1e-4/6/8 = 36.5 58.9 83.6  rows@1e-6 mean=524.9
+  lmo_orth   reach@1e-4/6/8 = 22.4 38.9 62.4  rows@1e-6 mean=433.7
+  exact erf LinK K[D]: 127s quartets=4.396e+08 E_LR=-80.045189754
+    ao        t=1e-03 dE=-21001.543 uEh (1st -21001.543) kept=0.052 0s
+    ao        t=3e-04 dE= +4275.598 uEh (1st  +4275.598) kept=0.083 0s
+    ao        t=1e-04 dE=  +270.805 uEh (1st   +281.253) kept=0.116 70s
+    ao        t=3e-05 dE=   -95.309 uEh (1st    -95.309) kept=0.155 0s
+    ao        t=1e-05 dE=   -25.399 uEh (1st    -25.319) kept=0.198 51s
+    ao        t=3e-06 dE=    -0.227 uEh (1st     -0.227) kept=0.249 0s
+    ao        t=1e-06 dE=    -0.014 uEh (1st     -0.014) kept=0.293 0s
+    ao        t=1e-07 dE=    -0.001 uEh (1st     -0.001) kept=0.384 0s
+    ao        t=1e-08 dE=    -0.000 uEh (1st     -0.000) kept=0.469 0s
+    lowdin    t=1e-03 dE= +2663.783 uEh (1st  +2663.783) kept=0.080 0s
+    lowdin    t=3e-04 dE=   +79.183 uEh (1st    +79.183) kept=0.115 0s
+    lowdin    t=1e-04 dE=   +11.096 uEh (1st    +17.354) kept=0.148 84s
+    lowdin    t=3e-05 dE=    +2.067 uEh (1st     +2.067) kept=0.184 0s
+    lowdin    t=1e-05 dE=    -0.024 uEh (1st     +0.021) kept=0.221 71s
+    lowdin    t=3e-06 dE=    +0.009 uEh (1st     +0.009) kept=0.261 0s
+    lowdin    t=1e-06 dE=    -0.002 uEh (1st     -0.002) kept=0.297 0s
+    lowdin    t=1e-07 dE=    +0.000 uEh (1st     +0.000) kept=0.377 0s
+    lowdin    t=1e-08 dE=    +0.000 uEh (1st     +0.000) kept=0.453 0s
+    chol-axis t=1e-03 dE= +2475.602 uEh (1st  +2475.602) kept=0.084 0s
+    chol-axis t=3e-04 dE=  +114.690 uEh (1st   +114.690) kept=0.116 0s
