@@ -1,0 +1,10 @@
+alkane_32 def2-svp: nat=98 heavy=32 nao=778
+  S eig range 5.57e-04 .. 7.32e+00
+  Boys: 129 LMOs, converged=True, 1s, |D-2CC^T|=1.8e-13
+  ao         reach@1e-4/6/8 = 37.0 61.2 74.7  rows@1e-6 mean=397.3
+  lowdin     reach@1e-4/6/8 = 26.0 44.8 63.6  rows@1e-6 mean=410.7
+  chol-axis  reach@1e-4/6/8 = 26.0 47.1 70.6  rows@1e-6 mean=417.8
+  lmo        reach@1e-4/6/8 = 36.5 58.9 74.2  rows@1e-6 mean=458.5
+  lmo_orth   reach@1e-4/6/8 = 22.4 38.9 62.4  rows@1e-6 mean=393.6
+  exact erf LinK K[D]: 89s quartets=1.512e+08 E_LR=-40.171821886
+    ao        t=1e-03 dE= -7352.944 uEh (1st  -7352.944) kept=0.100 0s

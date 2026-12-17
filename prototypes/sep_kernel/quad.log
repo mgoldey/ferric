@@ -1,0 +1,14 @@
+/home/user/ferric/prototypes/sep_kernel/quad.py:121: RuntimeWarning: overflow encountered in exp
+  ss, vv = np.exp(p[:n]), np.exp(p[n:])
+/home/user/ferric/prototypes/sep_kernel/quad.py:43: RuntimeWarning: invalid value encountered in matmul
+  val = C * (np.exp(-np.outer(x ** 2, nodes ** 2)) @ weights)
+/home/user/ferric/prototypes/sep_kernel/quad.py:43: RuntimeWarning: overflow encountered in square
+  val = C * (np.exp(-np.outer(x ** 2, nodes ** 2)) @ weights)
+/home/user/ferric/.venv/lib/python3.11/site-packages/numpy/_core/numeric.py:994: RuntimeWarning: invalid value encountered in multiply
+  return multiply(a.ravel()[:, newaxis], b.ravel()[newaxis, :], out)
+{"R_bohr": 20.0, "tol": 1e-06, "gl": 12, "gl_sq": 14, "log_gl": 14, "log_gl_u0": -3.5, "log_gl_tail_order": 3, "log_tr": null, "log_tr_u0": null, "log_tr_tail_order": null, "geo_gl": 24, "geo_gl_cfg": [0.25, 8, 3, 3], "opt": 6}
+{"R_bohr": 20.0, "tol": 1e-08, "gl": 14, "gl_sq": 17, "log_gl": 21, "log_gl_u0": -4.0, "log_gl_tail_order": 3, "log_tr": null, "log_tr_u0": null, "log_tr_tail_order": null, "geo_gl": 42, "geo_gl_cfg": [0.5, 7, 6, 3], "opt": 10}
+{"R_bohr": 20.0, "tol": 1e-10, "gl": 16, "gl_sq": 21, "log_gl": 28, "log_gl_u0": -5.0, "log_gl_tail_order": 3, "log_tr": null, "log_tr_u0": null, "log_tr_tail_order": null, "geo_gl": 56, "geo_gl_cfg": [0.5, 8, 7, 3], "opt": 16}
+{"R_bohr": 50.0, "tol": 1e-06, "gl": 20, "gl_sq": 22, "log_gl": 21, "log_gl_u0": -4.5, "log_gl_tail_order": 3, "log_tr": null, "log_tr_u0": null, "log_tr_tail_order": null, "geo_gl": 28, "geo_gl_cfg": [0.35, 7, 4, 3], "opt": 9}
+{"R_bohr": 50.0, "tol": 1e-08, "gl": 25, "gl_sq": 27, "log_gl": 29, "log_gl_u0": -5.0, "log_gl_tail_order": 3, "log_tr": null, "log_tr_u0": null, "log_tr_tail_order": null, "geo_gl": 49, "geo_gl_cfg": [0.5, 7, 7, 3], "opt": 16}
+{"R_bohr": 50.0, "tol": 1e-10, "gl": 28, "gl_sq": 32, "log_gl": 38, "log_gl_u0": -5.5, "log_gl_tail_order": 3, "log_tr": null, "log_tr_u0": null, "log_tr_tail_order": null, "geo_gl": 64, "geo_gl_cfg": [0.5, 8, 8, 3], "opt": 22}

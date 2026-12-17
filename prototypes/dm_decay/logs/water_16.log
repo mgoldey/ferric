@@ -1,0 +1,72 @@
+water_16 def2-svp: nat=48 heavy=16 nao=384
+  S eig range 1.81e-02 .. 4.85e+00
+  Boys: 80 LMOs, converged=True, 0s, |D-2CC^T|=5.2e-14
+  ao         reach@1e-4/6/8 = 19.0 19.0 19.0  rows@1e-6 mean=350.0
+  lowdin     reach@1e-4/6/8 = 17.6 19.0 19.0  rows@1e-6 mean=358.4
+  chol-morton reach@1e-4/6/8 = 17.6 19.0 19.0  rows@1e-6 mean=370.6
+  chol-axis  reach@1e-4/6/8 = 17.7 19.0 19.0  rows@1e-6 mean=372.1
+  lmo        reach@1e-4/6/8 = 18.2 19.5 19.5  rows@1e-6 mean=364.3
+  lmo_orth   reach@1e-4/6/8 = 17.0 19.5 19.5  rows@1e-6 mean=350.8
+  exact erf LinK K[D]: 14s quartets=3.180e+07 E_LR=-25.479822431
+    ao        t=1e-03 dE= +3462.243 uEh (1st  +3462.243) kept=0.150 0s
+    ao        t=3e-04 dE=  +132.155 uEh (1st   +160.345) kept=0.264 5s
+    ao        t=1e-04 dE=    +5.123 uEh (1st     +8.180) kept=0.399 4s
+    ao        t=3e-05 dE=    +0.590 uEh (1st     +0.829) kept=0.563 3s
+    ao        t=1e-05 dE=    +0.138 uEh (1st     +0.159) kept=0.704 2s
+    ao        t=3e-06 dE=    -0.004 uEh (1st     -0.004) kept=0.833 0s
+    ao        t=1e-06 dE=    +0.026 uEh (1st     +0.026) kept=0.912 1s
+    ao        t=1e-07 dE=    -0.000 uEh (1st     -0.000) kept=0.986 0s
+    ao        t=1e-08 dE=    -0.000 uEh (1st     -0.000) kept=0.999 0s
+    lowdin    t=1e-03 dE=  +625.156 uEh (1st   +625.156) kept=0.180 0s
+    lowdin    t=3e-04 dE=   +40.053 uEh (1st    +63.860) kept=0.296 7s
+    lowdin    t=1e-04 dE=    +3.760 uEh (1st     +6.372) kept=0.427 6s
+    lowdin    t=3e-05 dE=    +0.435 uEh (1st     +0.646) kept=0.590 6s
+    lowdin    t=1e-05 dE=    +0.049 uEh (1st     +0.066) kept=0.735 5s
+    lowdin    t=3e-06 dE=    +0.001 uEh (1st     +0.001) kept=0.860 0s
+    lowdin    t=1e-06 dE=    +0.000 uEh (1st     +0.000) kept=0.933 3s
+    lowdin    t=1e-07 dE=    +0.000 uEh (1st     +0.000) kept=0.990 0s
+    lowdin    t=1e-08 dE=    -0.000 uEh (1st     -0.000) kept=0.999 0s
+    chol-morton t=1e-03 dE= +1001.596 uEh (1st  +1001.596) kept=0.236 0s
+    chol-morton t=3e-04 dE=   +65.029 uEh (1st    +91.840) kept=0.382 7s
+    chol-morton t=1e-04 dE=    +6.528 uEh (1st     +9.189) kept=0.539 7s
+    chol-morton t=3e-05 dE=    +0.442 uEh (1st     +0.618) kept=0.705 6s
+    chol-morton t=1e-05 dE=    +0.014 uEh (1st     +0.027) kept=0.828 5s
+    chol-morton t=3e-06 dE=    -0.002 uEh (1st     -0.002) kept=0.919 0s
+    chol-morton t=1e-06 dE=    -0.000 uEh (1st     -0.000) kept=0.965 3s
+    chol-morton t=1e-07 dE=    +0.000 uEh (1st     +0.000) kept=0.996 0s
+    chol-morton t=1e-08 dE=    -0.000 uEh (1st     -0.000) kept=0.999 0s
+    chol-axis t=1e-03 dE=  +937.403 uEh (1st   +937.403) kept=0.254 0s
+    chol-axis t=3e-04 dE=   +63.749 uEh (1st    +89.819) kept=0.404 7s
+    chol-axis t=1e-04 dE=    +4.810 uEh (1st     +7.388) kept=0.558 6s
+    chol-axis t=3e-05 dE=    +0.117 uEh (1st     +0.286) kept=0.722 5s
+    chol-axis t=1e-05 dE=    +0.026 uEh (1st     +0.038) kept=0.842 4s
+    chol-axis t=3e-06 dE=    +0.002 uEh (1st     +0.002) kept=0.928 0s
+    chol-axis t=1e-06 dE=    -0.000 uEh (1st     -0.000) kept=0.969 2s
+    chol-axis t=1e-07 dE=    +0.000 uEh (1st     +0.000) kept=0.997 0s
+    chol-axis t=1e-08 dE=    -0.000 uEh (1st     -0.000) kept=1.000 0s
+    lmo       t=1e-03 dE=  -177.922 uEh (1st   -177.922) kept=0.169 0s
+    lmo       t=3e-04 dE=   -39.790 uEh (1st     +3.569) kept=0.282 7s
+    lmo       t=1e-04 dE=    +0.522 uEh (1st     +5.576) kept=0.423 6s
+    lmo       t=3e-05 dE=    +0.623 uEh (1st     +0.996) kept=0.601 4s
+    lmo       t=1e-05 dE=    -0.115 uEh (1st     -0.083) kept=0.747 3s
+    lmo       t=3e-06 dE=    +0.011 uEh (1st     +0.011) kept=0.878 0s
+    lmo       t=1e-06 dE=    +0.003 uEh (1st     +0.003) kept=0.949 2s
+    lmo       t=1e-07 dE=    -0.000 uEh (1st     -0.000) kept=0.994 0s
+    lmo       t=1e-08 dE=    -0.000 uEh (1st     -0.000) kept=0.999 0s
+    lmo_orth  t=1e-03 dE=  +634.431 uEh (1st   +634.431) kept=0.160 0s
+    lmo_orth  t=3e-04 dE=   +42.093 uEh (1st    +81.451) kept=0.262 7s
+    lmo_orth  t=1e-04 dE=    +4.822 uEh (1st     +9.509) kept=0.381 8s
+    lmo_orth  t=3e-05 dE=    +0.701 uEh (1st     +1.085) kept=0.546 5s
+    lmo_orth  t=1e-05 dE=    +0.082 uEh (1st     +0.114) kept=0.695 5s
+    lmo_orth  t=3e-06 dE=    +0.007 uEh (1st     +0.007) kept=0.831 0s
+    lmo_orth  t=1e-06 dE=    +0.001 uEh (1st     +0.001) kept=0.914 2s
+    lmo_orth  t=1e-07 dE=    -0.000 uEh (1st     -0.000) kept=0.987 0s
+    lmo_orth  t=1e-08 dE=    -0.000 uEh (1st     -0.000) kept=0.999 0s
+    extent grid 56x57x63 = 0.20M points
+  sampled extents 20s
+  ao         extent@1e-6 mean/max = 5.0/9.9 bohr bound mean nan pairs/function=204
+  lowdin     extent@1e-6 mean/max = 20.4/24.9 bohr bound mean 20.6 pairs/function=384
+  chol-morton extent@1e-6 mean/max = 19.5/25.6 bohr bound mean 19.6 pairs/function=384
+  chol-axis  extent@1e-6 mean/max = 19.4/25.8 bohr bound mean 19.5 pairs/function=384
+  lmo        extent@1e-6 mean/max = 19.2/23.3 bohr bound mean 19.5 pairs/function=nan
+  wrote water_16_def2-svp.json  total 177s

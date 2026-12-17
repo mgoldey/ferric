@@ -1,0 +1,9 @@
+/home/user/ferric/prototypes/sep_kernel/quad.py:121: RuntimeWarning: overflow encountered in exp
+  ss, vv = np.exp(p[:n]), np.exp(p[n:])
+/home/user/ferric/.venv/lib/python3.11/site-packages/numpy/_core/numeric.py:994: RuntimeWarning: invalid value encountered in multiply
+  return multiply(a.ravel()[:, newaxis], b.ravel()[newaxis, :], out)
+/home/user/ferric/prototypes/sep_kernel/quad.py:43: RuntimeWarning: invalid value encountered in matmul
+  val = C * (np.exp(-np.outer(x ** 2, nodes ** 2)) @ weights)
+/home/user/ferric/prototypes/sep_kernel/quad.py:43: RuntimeWarning: overflow encountered in square
+  val = C * (np.exp(-np.outer(x ** 2, nodes ** 2)) @ weights)
+{"R_bohr": 100.0, "tol": 1e-06, "gl": 29, "gl_sq": 28, "log_gl": 24, "log_gl_u0": -5.0, "opt": 12}
