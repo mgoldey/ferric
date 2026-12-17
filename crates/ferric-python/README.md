@@ -216,11 +216,16 @@ Schwarz. So:
 - For Coulomb builds CSB changes little: PR #787 measured Coulomb exchange
   as unchanged by it.
 - `"csam"` is an estimate, not a bound: it can fall below a true integral.
-  `jk` and `link_k` refuse it for erfc. `run_dft` accepts it and builds the
-  short-range band with CSB instead.
+  `jk` and `link_k` refuse it for erfc. With `rsh_sr_exchange="link"`,
+  `run_dft` accepts it and builds the exact short-range band with CSB
+  instead. Under the default `rsh_sr_exchange="fitted"` both exchange bands
+  are fitted and no four-centre short-range band is built.
 
-Accuracy: CSB drops only quartets below the threshold, so the result moves
-by no more than the screening error. The tests pin it: `jk(screening="csb")`
+Accuracy: the screen is density-weighted. A quartet is skipped when its
+bound times the largest density element it multiplies falls below the
+threshold, so the threshold limits each dropped contribution to the
+matrix, not each dropped integral, and is not a global error bound by
+itself. The tests pin it: `jk(screening="csb")`
 matches the dense contraction to 1e-9 (two waters 9 Å apart, Coulomb and
 erfc), `link_k(screening="csb")` matches it to 1e-8 (octane, erfc), and in an
 SCF `test_rsh_exact_sr.py` requires the CSB and Schwarz energies to agree to
@@ -257,9 +262,10 @@ long-range band is fitted, so the run holds one RI-K tensor instead of two.
 The analytic gradient differentiates this mixed energy.
 
 - On water / 6-31G ωB97X the energy moves by 7.7 µEh from the all-fitted
-  route (PR #789; pinned by `wb97x_exact_sr_energy_and_gradient_match_fd` in
-  `crates/ferric-scf/tests/df_jk_gradient.rs`). That is the short-range fit
-  error the route removes.
+  route (measured in PR #789). That is the short-range fit error the route
+  removes. `wb97x_exact_sr_energy_and_gradient_match_fd` in
+  `crates/ferric-scf/tests/df_jk_gradient.rs` checks only that the move is
+  between 1e-9 and 1e-4 Eh.
 - Closed-shell RKS only. UKS, ROKS, stability analysis, Hessians and response
   properties raise. Use `"fitted"` there.
 - Python only: there is no CLI TOML key yet.

@@ -327,8 +327,9 @@ Three points about it:
   $sK[D/s] = K[D]$. For $\max|D| \le 1$, $s = 1$ and the build is unchanged.
 - **The threshold is the SCF's.** `sr.thresh` is `integral_thresh`
   (default `1e-12`), the threshold of the other four-centre builds.
-- **The quartet count is returned.** The SCF adds it to its total, so a run
-  reports how many erfc quartets it computed.
+- **The quartet count is returned.** The SCF adds it to its
+  `computed_quartets` total, which also counts any direct-J quartets, so the
+  erfc quartets are included in that total rather than reported separately.
 
 What else must hold:
 

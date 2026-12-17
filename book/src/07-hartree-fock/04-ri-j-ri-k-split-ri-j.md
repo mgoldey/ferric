@@ -450,10 +450,14 @@ Invariants:
 - **A name fails when the config is built.** `AuxBasis::parse` resolves a
   name at once, so an unknown name is an error before any integral (CLI: an
   error naming the key; Python: `BasisError`, also a `ValueError`).
-- **Checkpoints stay self-contained.** A set that is not bundled is written
-  into the route's `custom_aux` list bit for bit; a route of bundled sets
-  writes no such key, so its file has the same bytes as without the field. A
-  label naming a custom set the file does not carry is refused.
+- **Custom sets travel with the checkpoint.** A set that is not bundled is
+  written into the route's `custom_aux` list bit for bit, and a label naming
+  a custom set the file does not carry is refused. A route of bundled sets
+  writes no such key, so its file has the same bytes as without the field;
+  it stores the bundled name, which the reader resolves against its own
+  bundled library (`ferric-scf/src/checkpoint/format.rs::fit_basis_from_label`).
+  A bundled set is therefore restored by name, not by content: if a later
+  build changes that bundled set, the checkpoint restores the new content.
 
 Python reads every `df_j_aux` / `df_k_aux` keyword through one extractor,
 `ferric-python/src/lib.rs::AuxArg`: a `str` is parsed as above, a
@@ -488,7 +492,7 @@ tensor) and `crates/ferric-scf/tests/dfj_f32_storage.rs` (f32 storage).
 
 | Option | Effect |
 |---|---|
-| `df_j_aux`, `df_k_aux` | the auxiliary basis, a bundled name or (Python) a `BasisSet`; `""` turns fitting off |
+| `df_j_aux`, `df_k_aux` | the auxiliary basis, a bundled name or (Python) a `BasisSet`; `""` turns fitting off, except `df_k_aux` for a range-separated functional, which is refused because its long-range exchange is built only by RI-K |
 | `ri_j_precision = "f32"` / `"f64"` | RI-J tensor storage |
 | `ri_k_precision = "f32"` / `"f64"` | RI-K dressed-tensor storage (f64 default) |
 | `jk_storage = "auto"`, `"memory"`, `"disk"`, `"direct"`, `"split"` | where the tensor lives, or Split-RI-J |
