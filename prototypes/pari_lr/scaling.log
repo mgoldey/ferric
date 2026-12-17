@@ -1,0 +1,7 @@
+alkane_16: exact LinK erf K 10.1s quartets=3.901e+07 E_LR=-20.276497805
+  setup: lists=0.1s metric=0.0s eri3=1.6s fit=1.6s z=1.9s  sizes {'Pn_mean': 31.4, 'Dn_mean': 50.0, 'Ay_mean': 31.4, 'Cz_mean': 31.4, 'U_aux_mean': 766.0, 'N_aux_mean': 1212.0, 'nutot_mean': 394.0}  rss=1.15GB
+alkane_16 t_K=1e-07 counts: eri3_robust=1.196e+08 eri3_fit=7.936e+07 coef_words=6.235e+06 fit_flops=9.798e+08 z_flops=1.511e+10 z_words=1.196e+08 h_flops=4.481e+10 y_flops=4.913e+09  sizes {'Pn_mean': 31.4, 'Dn_mean': 50.0, 'Ay_mean': 31.4, 'Cz_mean': 31.4, 'U_aux_mean': 766.0, 'N_aux_mean': 1212.0, 'nutot_mean': 394.0}
+alkane_16 nao=394 naux=1212 t_K=1e-07 rc=0.0 extra=1: setup 5.1s build 52.08s  E=-20.276497203  dE=0.603 uEh (0.0377/heavy)  build GF=49.72 coef=0.050GB Z=0.957GB eri3=1.990e+08 rss=1.36GB
+  setup: lists=0.1s metric=0.0s eri3=1.6s fit=1.7s z=1.8s  sizes {'Pn_mean': 32.68, 'Dn_mean': 50.0, 'Ay_mean': 32.68, 'Cz_mean': 32.68, 'U_aux_mean': 796.72, 'N_aux_mean': 1212.0, 'nutot_mean': 394.0}  rss=1.36GB
+alkane_16 t_K=1e-08 counts: eri3_robust=1.273e+08 eri3_fit=9.002e+07 coef_words=6.725e+06 fit_flops=1.066e+09 z_flops=1.630e+10 z_words=1.273e+08 h_flops=5.324e+10 y_flops=5.299e+09  sizes {'Pn_mean': 32.68, 'Dn_mean': 50.0, 'Ay_mean': 32.68, 'Cz_mean': 32.68, 'U_aux_mean': 796.72, 'N_aux_mean': 1212.0, 'nutot_mean': 394.0}
+alkane_16 nao=394 naux=1212 t_K=1e-08 rc=0.0 extra=1: setup 5.3s build 61.09s  E=-20.276497493  dE=0.313 uEh (0.0195/heavy)  build GF=58.54 coef=0.054GB Z=1.019GB eri3=2.174e+08 rss=1.48GB
