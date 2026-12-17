@@ -436,7 +436,8 @@ holds the basis (`Arc<BasisSet>`), a label and a content fingerprint
 (`ferric-core/src/basis.rs::BasisSet`'s `content_fingerprint`). The route
 record `DfJkRoute` carries the same value. Every consumer prepares the
 basis it is handed (`FitBasis::prepare`): the SCF, the gradients, Hessians,
-response and checkpoints. None looks a name up again.
+response and checkpoints. None looks a name up again, except a checkpoint
+reader restoring a bundled set (below).
 
 Invariants:
 
