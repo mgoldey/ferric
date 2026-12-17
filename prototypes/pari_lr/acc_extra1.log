@@ -1,0 +1,50 @@
+water: nat=3 heavy=1 nao=24 naux=74 nocc=5 omega=0.3 extra=1/HNone |D-2LL^T|=4.8e-15
+  exact E_LR=-1.593143391  setup 0s rss=0.09GB
+     global  plain dE=     0.003  robust dE=    0.003 (0.003/heavy) maxdK=6.5e-09 mineig(rob)=1.1e-04  bound=0.0171 maxres=1.7e-04  aux/pair 74/74  [0s 0.09GB]
+       pari  plain dE=     0.009  robust dE=    0.004 (0.004/heavy) maxdK=1.6e-08 mineig(rob)=1.1e-04  bound=0.0379 maxres=6.3e-04  aux/pair 37/60  [0s 0.09GB]
+    pari_r3  plain dE=     0.003  robust dE=    0.003 (0.003/heavy) maxdK=6.5e-09 mineig(rob)=1.1e-04  bound=0.0171 maxres=1.7e-04  aux/pair 74/74  [0s 0.09GB]
+    pari_r4  plain dE=     0.003  robust dE=    0.003 (0.003/heavy) maxdK=6.5e-09 mineig(rob)=1.1e-04  bound=0.0171 maxres=1.7e-04  aux/pair 74/74  [0s 0.09GB]
+  done 0s maxrss=0.09GB
+hcl: nat=2 heavy=1 nao=23 naux=76 nocc=9 omega=0.3 extra=1/HNone |D-2LL^T|=5.0e-14
+  exact E_LR=-2.889781184  setup 0s rss=0.09GB
+     global  plain dE=     0.003  robust dE=    0.003 (0.003/heavy) maxdK=3.2e-08 mineig(rob)=2.0e-04  bound=0.0329 maxres=1.2e-03  aux/pair 76/76  [0s 0.09GB]
+       pari  plain dE=     0.016  robust dE=    0.003 (0.003/heavy) maxdK=3.9e-08 mineig(rob)=2.0e-04  bound=0.0359 maxres=1.2e-03  aux/pair 51/76  [0s 0.09GB]
+    pari_r3  plain dE=     0.003  robust dE=    0.003 (0.003/heavy) maxdK=3.2e-08 mineig(rob)=2.0e-04  bound=0.0329 maxres=1.2e-03  aux/pair 76/76  [0s 0.09GB]
+    pari_r4  plain dE=     0.003  robust dE=    0.003 (0.003/heavy) maxdK=3.2e-08 mineig(rob)=2.0e-04  bound=0.0329 maxres=1.2e-03  aux/pair 76/76  [0s 0.09GB]
+  done 0s maxrss=0.09GB
+hbr: nat=2 heavy=1 nao=37 naux=76 nocc=18 omega=0.3 extra=1/HNone |D-2LL^T|=1.0e-13
+  exact E_LR=-5.884387711  setup 0s rss=0.09GB
+     global  plain dE=     0.042  robust dE=    0.042 (0.042/heavy) maxdK=2.5e-07 mineig(rob)=3.4e-04  bound=0.871 maxres=2.8e-03  aux/pair 76/76  [0s 0.11GB]
+       pari  plain dE=     0.155  robust dE=    0.075 (0.075/heavy) maxdK=2.9e-07 mineig(rob)=3.4e-04  bound=1.41 maxres=2.9e-03  aux/pair 51/76  [0s 0.11GB]
+    pari_r3  plain dE=     0.042  robust dE=    0.042 (0.042/heavy) maxdK=2.5e-07 mineig(rob)=3.4e-04  bound=0.871 maxres=2.8e-03  aux/pair 76/76  [0s 0.11GB]
+    pari_r4  plain dE=     0.042  robust dE=    0.042 (0.042/heavy) maxdK=2.5e-07 mineig(rob)=3.4e-04  bound=0.871 maxres=2.8e-03  aux/pair 76/76  [0s 0.11GB]
+  done 0s maxrss=0.11GB
+ch3br: nat=5 heavy=2 nao=61 naux=150 nocc=22 omega=0.3 extra=1/HNone |D-2LL^T|=4.7e-13
+  exact E_LR=-7.128964447  setup 0s rss=0.10GB
+     global  plain dE=     0.018  robust dE=    0.018 (0.009/heavy) maxdK=7.1e-08 mineig(rob)=1.2e-04  bound=0.491 maxres=1.7e-03  aux/pair 150/150  [0s 0.19GB]
+       pari  plain dE=     0.948  robust dE=    0.123 (0.061/heavy) maxdK=4.4e-07 mineig(rob)=1.2e-04  bound=2.46 maxres=2.9e-03  aux/pair 50/108  [0s 0.19GB]
+    pari_r3  plain dE=     0.433  robust dE=    0.085 (0.042/heavy) maxdK=3.4e-07 mineig(rob)=1.2e-04  bound=1.97 maxres=2.9e-03  aux/pair 89/150  [0s 0.19GB]
+    pari_r4  plain dE=     0.036  robust dE=    0.037 (0.018/heavy) maxdK=2.0e-07 mineig(rob)=1.2e-04  bound=0.888 maxres=2.8e-03  aux/pair 122/150  [0s 0.19GB]
+  done 0s maxrss=0.19GB
+water6: nat=18 heavy=6 nao=144 naux=444 nocc=30 omega=0.3 extra=1/HNone |D-2LL^T|=8.8e-15
+  exact E_LR=-9.548711367  setup 1s rss=0.18GB
+     global  plain dE=     0.005  robust dE=    0.005 (0.001/heavy) maxdK=2.3e-09 mineig(rob)=1.0e-04  bound=0.0347 maxres=8.9e-05  aux/pair 444/444  [2s 0.37GB]
+       pari  plain dE=     1.883  robust dE=    0.051 (0.008/heavy) maxdK=1.9e-07 mineig(rob)=1.0e-04  bound=1.37 maxres=6.9e-04  aux/pair 47/92  [2s 0.37GB]
+    pari_r3  plain dE=     0.104  robust dE=    0.016 (0.003/heavy) maxdK=6.7e-09 mineig(rob)=1.0e-04  bound=0.178 maxres=1.6e-04  aux/pair 132/148  [2s 0.37GB]
+    pari_r4  plain dE=     0.059  robust dE=    0.016 (0.003/heavy) maxdK=6.5e-09 mineig(rob)=1.0e-04  bound=0.171 maxres=1.6e-04  aux/pair 135/162  [2s 0.37GB]
+  done 2s maxrss=0.37GB
+alkane_8: nat=26 heavy=8 nao=202 naux=620 nocc=33 omega=0.3 extra=1/HNone |D-2LL^T|=2.5e-13
+  exact E_LR=-10.258415477  setup 2s rss=0.32GB
+     global  plain dE=     0.001  robust dE=    0.001 (0.000/heavy) maxdK=7.6e-10 mineig(rob)=8.9e-05  bound=0.0217 maxres=5.6e-05  aux/pair 620/620  [5s 0.70GB]
+       pari  plain dE=     6.447  robust dE=    0.337 (0.042/heavy) maxdK=5.1e-07 mineig(rob)=8.5e-05  bound=24 maxres=8.5e-04  aux/pair 46/92  [5s 0.70GB]
+    pari_r3  plain dE=     0.184  robust dE=    0.021 (0.003/heavy) maxdK=2.5e-08 mineig(rob)=8.9e-05  bound=0.555 maxres=2.3e-04  aux/pair 162/332  [6s 0.70GB]
+    pari_r4  plain dE=     0.144  robust dE=    0.017 (0.002/heavy) maxdK=1.9e-08 mineig(rob)=8.9e-05  bound=0.403 maxres=2.0e-04  aux/pair 185/332  [7s 0.70GB]
+  done 7s maxrss=0.70GB
+sulfamethoxazole: nat=28 heavy=17 nao=297 naux=952 nocc=66 omega=0.3 extra=1/HNone |D-2LL^T|=7.4e-13
+  exact E_LR=-20.815442314  setup 7s rss=0.90GB
+     global  plain dE=     0.001  robust dE=    0.001 (0.000/heavy) maxdK=4.6e-10 mineig(rob)=8.4e-05  bound=0.0227 maxres=4.3e-05  aux/pair 952/952  [19s 2.07GB]
+       pari  plain dE=     5.025  robust dE=    0.489 (0.029/heavy) maxdK=6.9e-07 mineig(rob)=4.8e-05  bound=104 maxres=1.6e-03  aux/pair 66/108  [22s 2.07GB]
+    pari_r3  plain dE=     0.081  robust dE=    0.026 (0.002/heavy) maxdK=2.1e-08 mineig(rob)=8.4e-05  bound=1.53 maxres=3.4e-04  aux/pair 205/368  [25s 2.07GB]
+    pari_r4  plain dE=     0.053  robust dE=    0.019 (0.001/heavy) maxdK=1.1e-08 mineig(rob)=8.4e-05  bound=0.732 maxres=3.4e-04  aux/pair 236/458  [29s 2.07GB]
+  done 29s maxrss=2.07GB
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)

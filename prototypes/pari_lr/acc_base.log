@@ -1,0 +1,60 @@
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 11/200 iters, E = -458.0516773125  CONVERGED
+  [wB97X SCF water6: 7s, E=-458.05167731]
+water6: nat=18 heavy=6 nao=144 naux=240 nocc=30 omega=0.3 extra=0 |D-2LL^T|=8.8e-15
+  exact E_LR=-9.548711367  setup 8s rss=0.43GB
+     global  plain dE=     0.150  robust dE=    0.150 (0.025/heavy) maxdK=3.6e-07 mineig(rob)=1.0e-04  bound=2.72 maxres=1.6e-03  aux/pair 240/240  [8s 0.43GB]
+       pari  plain dE=   156.058  robust dE=    1.919 (0.320/heavy) maxdK=1.3e-05 mineig(rob)=7.4e-05  bound=61.3 maxres=1.5e-02  aux/pair 25/60  [8s 0.43GB]
+    pari_r3  plain dE=    12.053  robust dE=    0.414 (0.069/heavy) maxdK=1.0e-06 mineig(rob)=1.0e-04  bound=10 maxres=2.9e-03  aux/pair 72/80  [9s 0.43GB]
+    pari_r4  plain dE=     8.045  robust dE=    0.401 (0.067/heavy) maxdK=9.9e-07 mineig(rob)=1.0e-04  bound=9.66 maxres=2.9e-03  aux/pair 72/85  [9s 0.43GB]
+    pari_r5  plain dE=     0.301  robust dE=    0.306 (0.051/heavy) maxdK=9.6e-07 mineig(rob)=1.0e-04  bound=6.7 maxres=2.6e-03  aux/pair 92/160  [9s 0.43GB]
+  done 9s maxrss=0.43GB
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 12/200 iters, E = -2613.7386390541  CONVERGED
+  [wB97X SCF ch3br: 1s, E=-2613.73863905]
+ch3br: nat=5 heavy=2 nao=61 naux=91 nocc=22 omega=0.3 extra=0 |D-2LL^T|=4.7e-13
+  exact E_LR=-7.128964447  setup 1s rss=0.18GB
+     global  plain dE=     0.186  robust dE=    0.186 (0.093/heavy) maxdK=6.3e-07 mineig(rob)=1.2e-04  bound=4.82 maxres=2.4e-03  aux/pair 91/91  [2s 0.22GB]
+       pari  plain dE=    21.708  robust dE=    1.003 (0.501/heavy) maxdK=9.4e-06 mineig(rob)=7.0e-05  bound=22 maxres=1.5e-02  aux/pair 30/76  [2s 0.22GB]
+    pari_r3  plain dE=     2.598  robust dE=    0.352 (0.176/heavy) maxdK=1.8e-06 mineig(rob)=1.2e-04  bound=9.59 maxres=3.7e-03  aux/pair 52/91  [2s 0.22GB]
+    pari_r4  plain dE=    -0.178  robust dE=    0.201 (0.101/heavy) maxdK=8.0e-07 mineig(rob)=1.2e-04  bound=5.43 maxres=2.9e-03  aux/pair 72/91  [2s 0.22GB]
+    pari_r5  plain dE=     0.186  robust dE=    0.186 (0.093/heavy) maxdK=6.3e-07 mineig(rob)=1.2e-04  bound=4.82 maxres=2.4e-03  aux/pair 91/91  [2s 0.22GB]
+  done 2s maxrss=0.22GB
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -315.3949210009  CONVERGED
+  [wB97X SCF alkane_8: 25s, E=-315.39492100]
+alkane_8: nat=26 heavy=8 nao=202 naux=330 nocc=33 omega=0.3 extra=0 |D-2LL^T|=2.5e-13
+  exact E_LR=-10.258415477  setup 27s rss=0.83GB
+     global  plain dE=     0.261  robust dE=    0.261 (0.033/heavy) maxdK=3.9e-07 mineig(rob)=8.8e-05  bound=8.66 maxres=1.5e-03  aux/pair 330/330  [28s 0.83GB]
+       pari  plain dE=   277.433  robust dE=   15.447 (1.931/heavy) maxdK=2.8e-05 mineig(rob)=-4.9e-04  bound=922 maxres=1.5e-02  aux/pair 24/60  [29s 0.83GB]
+    pari_r3  plain dE=    -0.091  robust dE=    1.275 (0.159/heavy) maxdK=1.9e-06 mineig(rob)=8.0e-05  bound=50.3 maxres=3.8e-03  aux/pair 95/200  [29s 0.83GB]
+    pari_r4  plain dE=    -0.619  robust dE=    1.172 (0.146/heavy) maxdK=1.7e-06 mineig(rob)=8.1e-05  bound=46 maxres=3.0e-03  aux/pair 103/200  [29s 0.83GB]
+    pari_r5  plain dE=     0.300  robust dE=    0.405 (0.051/heavy) maxdK=6.7e-07 mineig(rob)=8.7e-05  bound=13.8 maxres=2.1e-03  aux/pair 197/310  [30s 0.83GB]
+  done 30s maxrss=0.83GB
+hcl: nat=2 heavy=1 nao=23 naux=51 nocc=9 omega=0.3 extra=0 |D-2LL^T|=5.0e-14
+  exact E_LR=-2.889781184  setup 0s rss=0.09GB
+     global  plain dE=     0.035  robust dE=    0.035 (0.035/heavy) maxdK=2.9e-06 mineig(rob)=2.0e-04  bound=0.409 maxres=4.5e-03  aux/pair 51/51  [0s 0.09GB]
+       pari  plain dE=    10.141  robust dE=    0.058 (0.058/heavy) maxdK=5.4e-06 mineig(rob)=1.9e-04  bound=0.734 maxres=1.5e-02  aux/pair 34/51  [0s 0.09GB]
+    pari_r3  plain dE=     0.035  robust dE=    0.035 (0.035/heavy) maxdK=2.9e-06 mineig(rob)=2.0e-04  bound=0.409 maxres=4.5e-03  aux/pair 51/51  [0s 0.09GB]
+    pari_r4  plain dE=     0.035  robust dE=    0.035 (0.035/heavy) maxdK=2.9e-06 mineig(rob)=2.0e-04  bound=0.409 maxres=4.5e-03  aux/pair 51/51  [0s 0.09GB]
+    pari_r5  plain dE=     0.035  robust dE=    0.035 (0.035/heavy) maxdK=2.9e-06 mineig(rob)=2.0e-04  bound=0.409 maxres=4.5e-03  aux/pair 51/51  [0s 0.09GB]
+  done 0s maxrss=0.09GB
+sulfamethoxazole: nat=28 heavy=17 nao=297 naux=581 nocc=66 omega=0.3 extra=0 |D-2LL^T|=7.4e-13
+  exact E_LR=-20.815442314  setup 7s rss=0.58GB
+     global  plain dE=     0.092  robust dE=    0.092 (0.005/heavy) maxdK=2.0e-07 mineig(rob)=8.4e-05  bound=5.37 maxres=1.4e-03  aux/pair 581/581  [14s 1.65GB]
+       pari  plain dE=   138.688  robust dE=    5.955 (0.350/heavy) maxdK=1.3e-05 mineig(rob)=-1.3e-03  bound=1.07e+03 maxres=1.5e-02  aux/pair 40/76  [16s 1.65GB]
+    pari_r3  plain dE=     3.221  robust dE=    0.756 (0.044/heavy) maxdK=1.2e-06 mineig(rob)=7.4e-05  bound=74.6 maxres=3.7e-03  aux/pair 129/240  [18s 1.65GB]
+    pari_r4  plain dE=     2.694  robust dE=    0.624 (0.037/heavy) maxdK=1.2e-06 mineig(rob)=7.6e-05  bound=48.7 maxres=3.7e-03  aux/pair 147/296  [20s 1.65GB]
+    pari_r5  plain dE=     0.694  robust dE=    0.260 (0.015/heavy) maxdK=5.0e-07 mineig(rob)=8.2e-05  bound=20.2 maxres=2.1e-03  aux/pair 261/481  [22s 1.65GB]
+  done 22s maxrss=1.65GB
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 12/200 iters, E = -2574.4725565377  CONVERGED
+  [wB97X SCF hbr: 0s, E=-2574.47255654]
+hbr: nat=2 heavy=1 nao=37 naux=51 nocc=18 omega=0.3 extra=0 |D-2LL^T|=1.0e-13
+  exact E_LR=-5.884387711  setup 0s rss=0.13GB
+     global  plain dE=     0.134  robust dE=    0.134 (0.134/heavy) maxdK=3.7e-06 mineig(rob)=3.4e-04  bound=3.79 maxres=5.3e-03  aux/pair 51/51  [0s 0.13GB]
+       pari  plain dE=    13.401  robust dE=    0.186 (0.186/heavy) maxdK=6.0e-06 mineig(rob)=3.3e-04  bound=4.75 maxres=1.5e-02  aux/pair 34/51  [0s 0.13GB]
+    pari_r3  plain dE=     0.134  robust dE=    0.134 (0.134/heavy) maxdK=3.7e-06 mineig(rob)=3.4e-04  bound=3.79 maxres=5.3e-03  aux/pair 51/51  [0s 0.13GB]
+    pari_r4  plain dE=     0.134  robust dE=    0.134 (0.134/heavy) maxdK=3.7e-06 mineig(rob)=3.4e-04  bound=3.79 maxres=5.3e-03  aux/pair 51/51  [0s 0.13GB]
+    pari_r5  plain dE=     0.134  robust dE=    0.134 (0.134/heavy) maxdK=3.7e-06 mineig(rob)=3.4e-04  bound=3.79 maxres=5.3e-03  aux/pair 51/51  [0s 0.13GB]
+  done 0s maxrss=0.13GB
