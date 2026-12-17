@@ -360,6 +360,126 @@ pub fn eri3_block_screened(
     Ok(eri)
 }
 
+/// Raw (P|μν) for every aux function of `dfbs` and the orbital shells
+/// `left` × `right` only, shape `(naux, Σ dims[left], Σ dims[right])`.
+///
+/// `left` and `right` are orbital-shell indices of `obs` (each strictly
+/// increasing). The μ axis runs over the functions of `left` in that order,
+/// the ν axis over those of `right`, so the result equals
+/// `eri3_tensor(op, obs, dfbs)[:, rows(left), rows(right)]`. Restricting the
+/// aux side is done by the caller handing in a `dfbs` built on a subset of
+/// atoms (as `df_mo_domain` does), whose functions keep the full set's order.
+///
+/// Only the needed shell triples are handed to the engine: a pair `{a, b}`
+/// with both shells on both sides is computed once (as `(P|max min)`) and
+/// written to both of its positions, so the cost is proportional to the
+/// block, never to `nbas²`. Parallel over aux shells (each owns its row band
+/// of the output, so the scatter is disjoint) above
+/// [`PAR_ERI3_TRIPLE_THRESHOLD`] triples, serial below; the output does not
+/// depend on the thread count.
+pub fn eri3_shell_block(
+    op: Operator,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    left: &[usize],
+    right: &[usize],
+) -> Result<Array3<f64>, FerricError> {
+    let nsh_obs = obs.nshells();
+    for (name, list) in [("left", left), ("right", right)] {
+        if list.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(FerricError::General(format!(
+                "eri3_shell_block: {name} shells must be strictly increasing"
+            )));
+        }
+        if let Some(&bad) = list.iter().find(|&&s| s >= nsh_obs) {
+            return Err(FerricError::General(format!(
+                "eri3_shell_block: {name} shell {bad} out of range ({nsh_obs} shells)"
+            )));
+        }
+    }
+    let dims_obs = obs.shell_dims();
+    // Position of each orbital shell's first function on each axis (None =
+    // not on that axis).
+    let positions = |list: &[usize]| -> (Vec<Option<usize>>, usize) {
+        let mut pos = vec![None; nsh_obs];
+        let mut n = 0;
+        for &s in list {
+            pos[s] = Some(n);
+            n += dims_obs[s];
+        }
+        (pos, n)
+    };
+    let (pos_l, n_l) = positions(left);
+    let (pos_r, n_r) = positions(right);
+    let naux = dfbs.nbasis();
+    let mut eri: Array3<f64> = ferric_core::memory::zeros_huge_paged((naux, n_l, n_r));
+    if naux == 0 || n_l == 0 || n_r == 0 {
+        return Ok(eri);
+    }
+    // The (s1 ∈ left, s2 ∈ right) pairs to compute: a pair whose shells are
+    // both on both axes is visited once, from its larger shell.
+    let pairs: Vec<(usize, usize)> = left
+        .iter()
+        .flat_map(|&s1| right.iter().map(move |&s2| (s1, s2)))
+        .filter(|&(s1, s2)| !(s1 < s2 && pos_l[s2].is_some() && pos_r[s1].is_some()))
+        .collect();
+    let (dims_df, offs_df) = (dfbs.shell_dims(), dfbs.shell_offsets());
+    let nsh_df = dfbs.nshells();
+    let parallel = nsh_df * pairs.len() >= PAR_ERI3_TRIPLE_THRESHOLD;
+    let eri_ptr = eri.as_mut_ptr() as usize;
+    let plane = n_l * n_r;
+    for_each_with_engine(
+        parallel,
+        nsh_df,
+        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
+        |eng, sp| -> Result<(), FerricError> {
+            let (np, p0) = (dims_df[sp], offs_df[sp]);
+            for &(s1, s2) in &pairs {
+                let (hi, lo) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
+                let Some(block) = eng.compute_eri3(obs, dfbs, sp, hi, lo) else {
+                    continue;
+                };
+                let (n1, n2) = (dims_obs[s1], dims_obs[s2]);
+                let (nh, nl) = (dims_obs[hi], dims_obs[lo]);
+                let (r1, c2) = (pos_l[s1].unwrap(), pos_r[s2].unwrap());
+                // Mirror (s2 on the left, s1 on the right) for a distinct
+                // pair whose shells are both on both axes.
+                let mirror = match (pos_l[s2], pos_r[s1]) {
+                    (Some(r2), Some(c1)) if s1 != s2 => Some((r2, c1)),
+                    _ => None,
+                };
+                for p in 0..np {
+                    let row = (p0 + p) * plane;
+                    for i in 0..n1 {
+                        for j in 0..n2 {
+                            let val = if s1 >= s2 {
+                                block[(p * nh + i) * nl + j]
+                            } else {
+                                block[(p * nh + j) * nl + i]
+                            };
+                            // SAFETY: each `sp` task writes only the aux
+                            // rows [p0, p0 + np) of the output, disjoint from
+                            // every other task's; indices are below
+                            // naux · n_l · n_r.
+                            unsafe {
+                                let base = eri_ptr as *mut f64;
+                                *base.add(row + (r1 + i) * n_r + c2 + j) = val;
+                                if let Some((r2, c1)) = mirror {
+                                    *base.add(row + (r2 + j) * n_r + c1 + i) = val;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        },
+    )?;
+    ERI3_SHELL_TRIPLES_EVALUATED
+        .fetch_add(nsh_df * pairs.len(), std::sync::atomic::Ordering::Relaxed);
+    Ok(eri)
+}
+
 /// Schwarz-screened 3-center ERI builder.
 ///
 /// Same dense `(naux, nbas, nbas)` output as [`eri3_tensor`], but skips shell
@@ -629,6 +749,87 @@ mod tests {
             maxdiff == 0.0,
             "eri3_block != dense slice, maxdiff={maxdiff}"
         );
+    }
+
+    /// `eri3_shell_block` against the dense tensor's slice: aux restricted to
+    /// a subset of atoms (a sub-molecule `dfbs`, as `df_mo_domain` builds),
+    /// orbital shells disjoint, overlapping and equal on the two sides, for
+    /// Coulomb, erf and erfc. (The triple count is checked in
+    /// `tests/eri3_shell_block.rs`, alone in its process.)
+    #[test]
+    fn eri3_shell_block_equals_dense_slice() {
+        use crate::basis_bridge::PreparedBasis;
+        let mol = Molecule::load_xyz("../../testdata/molecules/alkane_3.xyz").unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+        let aux_set = basis::bundled("def2-universal-jkfit").unwrap();
+        let dfbs = PreparedBasis::new(&mol, &aux_set).unwrap();
+        // Aux on atoms 1 and 4 only, in the full set's order.
+        let aux_atoms = [1usize, 4];
+        let sub = Molecule {
+            atoms: aux_atoms.iter().map(|&a| mol.atoms[a].clone()).collect(),
+            charge: 0,
+            multiplicity: 1,
+        };
+        let dfbs_sub = PreparedBasis::new(&sub, &aux_set).unwrap();
+        let rows_of = |pb: &PreparedBasis, keep: &dyn Fn(usize) -> bool| -> Vec<usize> {
+            let mut v = Vec::new();
+            for (&a, (&d, &o)) in pb
+                .shell_to_atom()
+                .iter()
+                .zip(pb.shell_dims().iter().zip(pb.shell_offsets()))
+            {
+                if keep(a) {
+                    v.extend(o..o + d);
+                }
+            }
+            v
+        };
+        let aux_rows = rows_of(&dfbs, &|a| aux_atoms.contains(&a));
+        assert_eq!(aux_rows.len(), dfbs_sub.nbasis());
+        let shells_on = |atoms: &[usize]| -> Vec<usize> {
+            (0..obs.nshells())
+                .filter(|&s| atoms.contains(&obs.shell_to_atom()[s]))
+                .collect()
+        };
+        let fn_rows = |shells: &[usize]| -> Vec<usize> {
+            shells
+                .iter()
+                .flat_map(|&s| {
+                    let o = obs.shell_offsets()[s];
+                    o..o + obs.shell_dims()[s]
+                })
+                .collect()
+        };
+        let cases: [(&[usize], &[usize]); 3] = [
+            (&[0, 1], &[0, 1]),       // equal (symmetric fill)
+            (&[0, 2, 5], &[1, 2, 7]), // overlapping
+            (&[3], &[0, 6, 8]),       // disjoint
+        ];
+        for op in [Operator::coulomb(), Operator::erf(0.3), Operator::erfc(0.3)] {
+            let dense = eri3_tensor(op, &obs, &dfbs).unwrap();
+            for (la, ra) in cases {
+                let (ls, rs) = (shells_on(la), shells_on(ra));
+                let blk = eri3_shell_block(op, &obs, &dfbs_sub, &ls, &rs).unwrap();
+                let (lr, rr) = (fn_rows(&ls), fn_rows(&rs));
+                assert_eq!(blk.dim(), (aux_rows.len(), lr.len(), rr.len()));
+                let mut maxdiff = 0.0_f64;
+                for (a, &p) in aux_rows.iter().enumerate() {
+                    for (i, &m) in lr.iter().enumerate() {
+                        for (j, &n) in rr.iter().enumerate() {
+                            maxdiff = maxdiff.max((blk[(a, i, j)] - dense[(p, m, n)]).abs());
+                        }
+                    }
+                }
+                assert!(
+                    maxdiff < 1e-12,
+                    "{op:?} left {la:?} right {ra:?}: maxdiff {maxdiff:e}"
+                );
+            }
+        }
+        // Errors: unsorted or out-of-range shell lists.
+        assert!(eri3_shell_block(Operator::coulomb(), &obs, &dfbs_sub, &[2, 1], &[0]).is_err());
+        let n = obs.nshells();
+        assert!(eri3_shell_block(Operator::coulomb(), &obs, &dfbs_sub, &[0], &[n]).is_err());
     }
 
     #[test]

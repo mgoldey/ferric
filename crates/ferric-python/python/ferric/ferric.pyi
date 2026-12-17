@@ -726,12 +726,16 @@ class AoIntegrals:
         *,
         grid: tuple[int, int] | tuple[int, int, str] | None = None,
         overlap_fit: bool | None = None,
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
     ) -> NDArray[np.float64]:
-        """Seminumerical (COSX) exchange K = sum (mu lam|nu sig) D_lam,sig of a
-        symmetric AO density (nao, nao), as run_rhf(k_builder="cosx") builds
-        it; Coulomb operator only. grid / overlap_fit as run_rhf's cosx_grid /
-        cosx_overlap_fit (default: pruned sgx (35, 194), overlap fit on, no
-        final pass). The grid is rebuilt on every call."""
+        """Seminumerical (COSX) exchange K = sum (mu lam|g|nu sig) D_lam,sig of
+        a symmetric AO density (nao, nao), as run_rhf(k_builder="cosx") builds
+        it. operator / omega pick the kernel g as for link_k: "coulomb"
+        (default, no omega), "erf" or "erfc" with omega > 0 (Bohr^-1); only
+        the point-charge potential integrals change. grid / overlap_fit as
+        run_rhf's cosx_grid / cosx_overlap_fit (default: pruned sgx (35, 194),
+        overlap fit on, no final pass). The grid is rebuilt on every call."""
         ...
     def kinetic(self) -> NDArray[np.float64]: ...
     def nuclear(self) -> NDArray[np.float64]: ...
@@ -753,6 +757,24 @@ class AoIntegrals:
         omega: float | None = None,
         memory_budget_gb: float | None = None,
     ) -> NDArray[np.float64]: ...
+    def eri3_block(
+        self,
+        aux: BasisSet,
+        aux_atoms: Sequence[int],
+        ao_atoms_left: Sequence[int],
+        ao_atoms_right: Sequence[int] | None = None,
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+    ) -> tuple[
+        NDArray[np.float64], NDArray[np.int64], NDArray[np.int64], NDArray[np.int64]
+    ]:
+        """A block of eri3: (P|mu nu) for P on aux_atoms, mu on ao_atoms_left,
+        nu on ao_atoms_right (default: the left atoms); each list ascending
+        and distinct. Returns (eri, aux_index, left_index, right_index) with
+        eri == eri3(aux)[np.ix_(aux_index, left_index, right_index)]: the
+        indices are into the full aux basis and this basis. Only the block's
+        shell triples are computed (cost proportional to the block)."""
+        ...
     def eri2(
         self,
         aux: BasisSet,
@@ -1003,6 +1025,29 @@ class AoIntegrals:
     def split_ri_j(self, aux: BasisSet, integral_thresh: float = 1e-12) -> SplitRiJ:
         """J-only RI-J (Split-RI-J) against `aux`: no stored 3-index tensor,
         integrals recomputed in contracted form per build. Coulomb only."""
+        ...
+    def grid_lr_coulomb(
+        self,
+        omega: float,
+        h: float,
+        margin: float = 10.0,
+        eps: float = 1e-11,
+        memory_budget_gb: float | None = None,
+    ) -> GridLrCoulomb:
+        """Long-range (erf(omega r)/r) electrostatics of the whole neutral
+        charge on a uniform grid of spacing h (bohr) reaching margin bohr
+        past the nuclei: build(D) -> (M, E), M = J^LR[D] + V_ne^LR = dE/dD,
+        E including E_nn^LR. Smoothed pair products are collocated
+        analytically (eps: collocation threshold); one isolated FFT
+        convolution. Reducing h reduces the discretization error only;
+        margin (density truncated at the grid's edge) and eps (primitive
+        screening) control separate errors, so h -> 0 converges to the
+        truncated, screened result. Set-up and builds are admitted against
+        memory_budget_gb and the process memory pool (MemoryBudgetError when
+        they do not fit); each build charges the stored grids to its own
+        call's pool, but between builds they are not charged to other calls,
+        as with the df_jk and split_ri_j objects. Raises InputError unless omega, h, h^3 and eps are
+        finite and > 0 and margin is finite and >= 0."""
         ...
     def df_jk(
         self,
@@ -1269,6 +1314,43 @@ class SplitRiJ:
     def memory_bytes(self) -> int: ...
     def j(self, density: NDArray[np.float64]) -> NDArray[np.float64]:
         """(nao, nao) or a (k, nao, nao) stack, as AoIntegrals.jk."""
+        ...
+
+class GridLrCoulomb:
+    """Long-range electrostatics from AoIntegrals.grid_lr_coulomb(omega, h):
+    the erf(omega r)/r part of electrons + nuclei on one uniform grid. Holds
+    the grid, the smoothed nuclei and the transformed kernel; pair functions
+    are recomputed on every build (memory is a few copies of the grid)."""
+
+    @property
+    def nao(self) -> int: ...
+    @property
+    def omega(self) -> float: ...
+    @property
+    def h(self) -> float: ...
+    @property
+    def eps(self) -> float: ...
+    @property
+    def beta(self) -> float:
+        """Smoothing exponent, sqrt(2) (1 + sqrt(2)) omega^2."""
+        ...
+    @property
+    def wr(self) -> float:
+        """Residual kernel parameter: 2/beta + 1/wr^2 = 1/omega^2."""
+        ...
+    @property
+    def shape(self) -> tuple[int, int, int]: ...
+    @property
+    def origin(self) -> tuple[float, float, float]: ...
+    @property
+    def padded_shape(self) -> tuple[int, int, int]: ...
+    @property
+    def n_pairs(self) -> int: ...
+    @property
+    def memory_bytes(self) -> int: ...
+    def build(self, density: NDArray[np.float64]) -> tuple[NDArray[np.float64], float]:
+        """(M, E) for a symmetric TOTAL AO density (nao, nao): M = J^LR[D] +
+        V_ne^LR (= dE/dD), E = 1/2 D.J^LR.D + D.V_ne^LR + E_nn^LR."""
         ...
 
 class DfJk:

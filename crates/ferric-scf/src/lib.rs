@@ -197,6 +197,8 @@ pub mod df_k_gpu;
 pub mod df_pair;
 /// DIIS convergence accelerator for SCF iterations.
 pub mod diis;
+/// Long-range (erf) electrostatics of the neutral molecule on one uniform grid.
+pub mod grid_lr;
 /// Initial guess generators: core Hamiltonian, SAD, read-in.
 pub mod guess;
 /// SCF precision ladder for the mixed J/K device kernels (`dfj-pack`,
