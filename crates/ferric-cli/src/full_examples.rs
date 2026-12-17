@@ -358,6 +358,7 @@ fn keys() -> Vec<Key> {
         key!("mp2", "frozen_core", "frozen occupied orbitals: integer, \"auto\", true (= auto), false (= 0)", |_| n("0")),
         key!("mp2", "omega", "erf/erfc range-separation omega, Angstrom^-1", |c| if c.is(&["att-rimp2", "rs-mp2-rpa"]) { n("0.42") } else { Off("att-rimp2 (erfc) and rs-mp2-rpa only") }),
         key!("mp2", "linlccd_variant", "hh | drivers-only | full", |c| if c.is(&["linlccd"]) { s("hh") } else { Off("linlccd only") }),
+        key!("mp2", "linlccd_integrals", "ri | exact", |c| if c.is(&["linlccd"]) { s("ri") } else { Off("linlccd only") }),
         key!("mp2", "kappa", "kappa-regularized MP2, Hartree^-1", |c| if c.is(&["rimp2"]) && c.energy() { Unset("plain MP2") } else { Off("exact rimp2 energies only") }),
         key!("mp2", "c_os", "opposite-spin scale", |c| match c.kind.as_str() {
             "scs-mp2" => n("1.2"),

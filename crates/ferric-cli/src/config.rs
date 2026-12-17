@@ -1518,6 +1518,35 @@ pub const LOCAL_KINDS: &[&str] = &[
     "rs-mp2-rpa",
 ];
 
+/// The `[mp2]` keys `kind` reads beyond `frozen_core` when it reads a closed
+/// list (`None`: the kind's own validation covers its keys), and the phrase
+/// [`Config::validate_local`] names them by. `local`: a `[local]` run;
+/// `exact_linlccd`: `linlccd_integrals = "exact"`, which fits no aux basis.
+fn mp2_reads(
+    kind: &str,
+    local: bool,
+    exact_linlccd: bool,
+) -> Option<(&'static [&'static str], &'static str)> {
+    const AUX: (&[&str], &str) = (&["auxbasis"], "auxbasis and frozen_core");
+    match (kind, local) {
+        ("drpa" | "rpax", _) | ("rimp2", true) => Some(AUX),
+        ("linlccd", _) if exact_linlccd => Some((
+            &["linlccd_variant", "linlccd_integrals"],
+            "frozen_core, linlccd_variant and linlccd_integrals (the exact route fits no \
+             aux basis)",
+        )),
+        ("linlccd", _) => Some((
+            &["auxbasis", "linlccd_variant", "linlccd_integrals"],
+            "auxbasis, frozen_core, linlccd_variant and linlccd_integrals",
+        )),
+        ("att-rimp2", true) => Some((
+            &["auxbasis", "omega", "att_operator", "att_r0", "att_omega"],
+            "auxbasis and frozen_core",
+        )),
+        _ => None,
+    }
+}
+
 /// `[local] scheme`: the local approximation applied to the method's
 /// amplitudes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2233,6 +2262,13 @@ pub struct Mp2Cfg {
     /// values are a hard error ([`Mp2Cfg::linlccd_variant`]), and so is the
     /// key on any other kind.
     pub linlccd_variant: Option<String>,
+    /// LinLCCD (`kind = "linlccd"`) integrals: `"ri"` (default, the
+    /// closed-shell spin-adapted RI solver under `[mp2] auxbasis`) or
+    /// `"exact"` (exact four-centre integrals in spin orbitals, the
+    /// reference route; reads no aux basis and has no `[local]` form).
+    /// Unknown values are a hard error ([`Mp2Cfg::linlccd_integrals`]), and
+    /// so is the key on any other kind.
+    pub linlccd_integrals: Option<String>,
     /// κ-regularized MP2 (Lee/Head-Gordon JCTC 2018) for `kind = "rimp2"`:
     /// damps every amplitude by (1 − e^{−κΔ})², κ in inverse Hartree
     /// (κ→∞ recovers plain MP2; the paper's recommended value is ~1.45).
@@ -2770,6 +2806,17 @@ impl Mp2Cfg {
             None => Ok(ferric_cc::linlccd::LadderVariant::Hh),
             Some(s) => ferric_cc::linlccd::LadderVariant::parse_config_str(s)
                 .map_err(|e| format!("[mp2] linlccd_variant: {e}")),
+        }
+    }
+
+    /// `[mp2] linlccd_integrals` for `kind = "linlccd"`, parsed strictly by
+    /// the shared [`ferric_cc::linlccd::LinLccdIntegrals::parse_config_str`]:
+    /// `"ri"` (default) or `"exact"`.
+    pub fn linlccd_integrals(&self) -> Result<ferric_cc::linlccd::LinLccdIntegrals, String> {
+        match self.linlccd_integrals.as_deref() {
+            None => Ok(ferric_cc::linlccd::LinLccdIntegrals::Ri),
+            Some(s) => ferric_cc::linlccd::LinLccdIntegrals::parse_config_str(s)
+                .map_err(|e| format!("[mp2] linlccd_integrals: {e}")),
         }
     }
 
@@ -5500,7 +5547,9 @@ impl Config {
                 "kind = \"{kind}\" accepts an open-shell molecule (on a UHF reference) for \
                  task = \"energy\" only; there is no unrestricted OO-MP2 nuclear gradient"
             ),
-            "linlccd" => "open-shell LinLCCD(hh) is library-only (ferric_cc::linlccd_u::u_linlccd)"
+            "linlccd" => "open-shell LinLCCD is library-only (ferric_cc::linlccd_u::u_linlccd); \
+                 both [mp2] linlccd_integrals routes (the closed-shell RI default and \
+                 \"exact\") need a closed-shell RHF reference"
                 .to_string(),
             "ccsd" | "ccsd(t)" => format!(
                 "kind = \"{kind}\" accepts an open-shell molecule (on a UHF reference) for \
@@ -5718,6 +5767,7 @@ impl Config {
         self.check_ri_j_precision_against_mixed_kernels()?;
         self.validate_guess_basis_keys()?;
         self.mp2.linlccd_variant()?;
+        self.mp2.linlccd_integrals()?;
         self.cc_ladder()?;
         self.cc_fno()?;
         self.local_model()?;
@@ -6470,6 +6520,33 @@ impl Config {
         Ok(())
     }
 
+    /// The `[mp2]` LinLCCD keys are read by `kind = "linlccd"` only, and its
+    /// exact-integral route has no `[local]` form. Returns whether this run
+    /// is the exact-integral LinLCCD.
+    fn linlccd_key_scope(&self, kind: &str, local: bool) -> Result<bool, String> {
+        for (key, set) in [
+            ("linlccd_variant", self.mp2.linlccd_variant.is_some()),
+            ("linlccd_integrals", self.mp2.linlccd_integrals.is_some()),
+        ] {
+            if set && kind != "linlccd" {
+                return Err(format!(
+                    "[mp2] {key} is read by method.kind = \"linlccd\" only; kind = \
+                     \"{kind}\" would silently ignore it"
+                ));
+            }
+        }
+        let exact = kind == "linlccd"
+            && self.mp2.linlccd_integrals()? == ferric_cc::linlccd::LinLccdIntegrals::Exact;
+        if exact && local {
+            return Err(
+                "[mp2] linlccd_integrals = \"exact\" is the canonical exact-integral \
+                 LinLCCD; [local] runs its own localized RI solver. Remove one of them."
+                    .to_string(),
+            );
+        }
+        Ok(exact)
+    }
+
     /// The kind/task rules of `[local]` and of the `[mp2]` keys a correlated
     /// kind with a local variant does not read. Every refusal is a key the run
     /// would otherwise silently ignore, or a combination no code path
@@ -6481,10 +6558,12 @@ impl Config {
     /// * a local run with `task != "energy"` (no local gradient exists) or an
     ///   open-shell molecule (every local path localizes one restricted
     ///   occupied space);
-    /// * `[mp2] linlccd_variant` on any kind but `linlccd`;
+    /// * `[mp2] linlccd_variant` or `linlccd_integrals` on any kind but
+    ///   `linlccd`, and `linlccd_integrals = "exact"` with `[local]`;
     /// * any other `[mp2]` key on `drpa`, `rpax`, `linlccd` or a local `rimp2`, which
-    ///   read only `auxbasis` and `frozen_core` (plus `linlccd_variant` for
-    ///   `linlccd`). The set of keys a file wrote comes from serde
+    ///   read only `auxbasis` and `frozen_core` (plus `linlccd_variant` and
+    ///   `linlccd_integrals` for `linlccd`, and no `auxbasis` on its exact
+    ///   route; [`mp2_reads`]). The set of keys a file wrote comes from serde
     ///   ([`Mp2Cfg::set_keys`]), so a new `[mp2]` field is covered without
     ///   touching this list.
     pub fn validate_local(&self) -> Result<(), String> {
@@ -6502,22 +6581,8 @@ impl Config {
             ));
         }
         let model = self.local_model()?;
-        if self.mp2.linlccd_variant.is_some() && kind != "linlccd" {
-            return Err(format!(
-                "[mp2] linlccd_variant is read by method.kind = \"linlccd\" only; kind = \
-                 \"{kind}\" would silently ignore it"
-            ));
-        }
-        let read: Option<&[&str]> = match (kind, &model) {
-            ("drpa" | "rpax", _) => Some(&["auxbasis"][..]),
-            ("linlccd", _) => Some(&["auxbasis", "linlccd_variant"][..]),
-            ("rimp2", Some(_)) => Some(&["auxbasis"][..]),
-            ("att-rimp2", Some(_)) => {
-                Some(&["auxbasis", "omega", "att_operator", "att_r0", "att_omega"][..])
-            }
-            _ => None,
-        };
-        if let Some(read) = read {
+        let exact_linlccd = self.linlccd_key_scope(kind, model.is_some())?;
+        if let Some((read, reads_phrase)) = mp2_reads(kind, model.is_some(), exact_linlccd) {
             let stray: Vec<String> = self
                 .mp2
                 .set_keys()
@@ -6535,15 +6600,11 @@ impl Config {
                     ""
                 };
                 return Err(format!(
-                    "[mp2] {} {} not read by {what}, which reads only [mp2] auxbasis and \
-                     frozen_core{}; the run would silently ignore {}{kappa_hint}",
+                    "[mp2] {} {} not read by {what}, which reads only [mp2] {}; the run \
+                     would silently ignore {}{kappa_hint}",
                     stray.join(", "),
                     if stray.len() == 1 { "is" } else { "are" },
-                    if kind == "linlccd" {
-                        " and linlccd_variant"
-                    } else {
-                        ""
-                    },
+                    reads_phrase,
                     if stray.len() == 1 { "it" } else { "them" },
                 ));
             }
@@ -7826,6 +7887,58 @@ mod compat_guard_tests {
                 "{e}"
             );
         }
+    }
+
+    /// `[mp2] linlccd_integrals` is strict, read by `linlccd` only, and the
+    /// exact route reads no aux basis and has no `[local]` form.
+    #[test]
+    fn linlccd_integrals_parses_strictly_and_is_scoped() {
+        use ferric_cc::linlccd::LinLccdIntegrals;
+        let c = |kind: &str, mp2: &str| cfg(kind, "energy", &format!("[mp2]\n{mp2}"));
+        assert_eq!(
+            c("linlccd", "").mp2.linlccd_integrals(),
+            Ok(LinLccdIntegrals::Ri)
+        );
+        for (s, want) in [
+            ("ri", LinLccdIntegrals::Ri),
+            ("exact", LinLccdIntegrals::Exact),
+        ] {
+            let k = c("linlccd", &format!("linlccd_integrals = {s:?}"));
+            assert_eq!(k.mp2.linlccd_integrals(), Ok(want));
+            assert_eq!(k.validate_local(), Ok(()));
+        }
+        for bad in ["RI", "df", "exact4c", ""] {
+            let e = c("linlccd", &format!("linlccd_integrals = {bad:?}"))
+                .validate_loaded_values()
+                .expect_err(bad);
+            assert!(
+                e.contains("linlccd_integrals") && e.contains("'exact'"),
+                "{e}"
+            );
+        }
+        let e = c("rimp2", "linlccd_integrals = \"ri\"")
+            .validate_local()
+            .expect_err("linlccd_integrals on rimp2");
+        assert!(
+            e.contains("linlccd_integrals") && e.contains("\"rimp2\""),
+            "{e}"
+        );
+        let e = c(
+            "linlccd",
+            "linlccd_integrals = \"exact\"\nauxbasis = \"cc-pvdz-ri\"",
+        )
+        .validate_local()
+        .expect_err("auxbasis with the exact route");
+        assert!(e.contains("auxbasis") && e.contains("no aux basis"), "{e}");
+        let e = cfg(
+            "linlccd",
+            "energy",
+            "[mp2]\nlinlccd_integrals = \"exact\"\n\
+             [local]\nscheme = \"amplitude-threshold\"\neps = 1e-4",
+        )
+        .validate_local()
+        .expect_err("[local] with the exact route");
+        assert!(e.contains("exact") && e.contains("[local]"), "{e}");
     }
 
     /// `[local]` rules that do not depend on the kind: the scheme is strict,

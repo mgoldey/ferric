@@ -91,9 +91,10 @@ check_stability = false                # diagnostic orbital-Hessian check of the
 # ladder: [[scf.ladder]] convergence-ladder rungs; not read here: rhf and ksdft only
 
 [mp2]
-auxbasis = "cc-pvdz-ri"  # RI auxiliary basis of the correlation
-frozen_core = 0          # frozen occupied orbitals: integer, "auto", true (= auto), false (= 0)
-linlccd_variant = "hh"   # hh | drivers-only | full
+auxbasis = "cc-pvdz-ri"   # RI auxiliary basis of the correlation
+frozen_core = 0           # frozen occupied orbitals: integer, "auto", true (= auto), false (= 0)
+linlccd_variant = "hh"    # hh | drivers-only | full
+linlccd_integrals = "ri"  # ri | exact
 # omega: erf/erfc range-separation omega, Angstrom^-1; not read here: att-rimp2 (erfc) and rs-mp2-rpa only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only
