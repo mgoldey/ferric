@@ -4145,6 +4145,7 @@ fn run_rs_mp2_rpa(
 ) -> Result<(), CliError> {
     let (mol, prep) = (sys.mol(), sys.basis());
     let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
+    let local = cfg.local_model().map_err(CliError::msg)?;
     if cfg.mp2.omega_scan.is_some() || cfg.mp2.formulations.is_some() || cfg.mp2.r0_sweep.is_some()
     {
         let ctx = RsScanCtx {
@@ -4219,46 +4220,35 @@ fn run_rs_mp2_rpa(
         eprintln!("[warning] {line}");
     }
 
-    emit_rs_mp2_rpa_point(
-        cfg,
-        bs,
-        &dfbs,
-        &aux_name,
-        result,
-        &rs_cfg,
-        omega_ang_inv,
-        r0_ang,
-        scf_cert,
-    )?;
-    Ok(())
-}
-
-/// Solve and print ONE `rs-mp2-rpa` point at the r0 already set in `rs_cfg`.
-///
-/// The single-point path of [`run_rs_mp2_rpa`]; `[mp2] r0_sweep` now goes
-/// through [`run_rs_mp2_rpa_r0_sweep`], which shares the Coulomb stage.
-#[allow(clippy::too_many_arguments)]
-fn emit_rs_mp2_rpa_point(
-    cfg: &Config,
-    bs: &BasisSet,
-    dfbs: &PreparedAux<'_>,
-    aux_name: &str,
-    result: &ferric_scf::result::ScfResult,
-    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
-    omega_ang_inv: f64,
-    r0_ang: f64,
-    scf_cert: &Certificate,
-) -> Result<(), CliError> {
-    let prep = dfbs.system().basis();
-    let r =
-        ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_on(dfbs, result, rs_cfg).map_err(CliError::msg)?;
+    let r = match &local {
+        None => ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_on(&dfbs, result, &rs_cfg)
+            .map_err(CliError::msg)?,
+        Some(m) => {
+            // eps and the PCG stop come from the shared `[local]` model; the
+            // library route refuses what it cannot mask (terf, open shell).
+            let l = ferric_rpa::rs_mp2_rpa_local::RsMp2RpaLocal {
+                eps: m.eps[0],
+                cg_energy_target: m.cg_energy_target,
+            };
+            let mut rs = ferric_rpa::rs_mp2_rpa_local::rs_mp2_lr_rpa_local_on(
+                &dfbs,
+                result,
+                &rs_cfg,
+                &l,
+                &[ferric_rpa::ScanPoint::erf(rs_cfg.omega)],
+                &[rs_cfg.formulation],
+            )
+            .map_err(CliError::msg)?;
+            rs.remove(0)
+        }
+    };
     print_rs_mp2_rpa_block(
         cfg,
         bs,
         prep,
-        aux_name,
+        &aux_name,
         result,
-        rs_cfg,
+        &rs_cfg,
         omega_ang_inv,
         r0_ang,
         scf_cert,
@@ -4367,9 +4357,11 @@ fn print_rs_mp2_rpa_block(
         }
     }
     println!("  Total energy         = {:>16.10} Hartree", r.total_energy);
-    let cert = print_certificate(&ferric_rpa::certificate::rs_mp2_rpa_certificate(
-        scf_cert, aux_name, rs_cfg,
-    ));
+    let mut cert = ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg);
+    if let Some(eps) = r.local_eps {
+        cert = ferric_rpa::certificate::with_rs_mp2_rpa_local(cert, eps);
+    }
+    let cert = print_certificate(&cert);
     print_range_terms(r, [lr_name, sr_name]);
     if let Some(rl) = ferric_scf::runlog::log() {
         let mut detail = serde_json::json!({

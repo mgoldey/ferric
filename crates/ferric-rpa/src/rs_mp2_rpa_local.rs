@@ -57,7 +57,9 @@
 
 use ferric_core::FerricError;
 use ferric_integrals::operator::{Operator, OperatorKind};
-use ferric_mp2::drpa_amplitude::{amplitude_drpa_on_basis, AmplitudeDrpaConfig};
+use ferric_mp2::drpa_amplitude::{
+    amplitude_drpa_on_basis, exact_drpa_peak_bytes, AmplitudeDrpaConfig,
+};
 use ferric_mp2::lmp2_amplitude::{
     amplitude_lmp2_from_basis, assemble_basis_on_spaces, checked_vvhv, localized_spaces_lambda,
     AmplitudeLmp2Config, CgEnergyTarget,
@@ -131,6 +133,11 @@ pub fn rs_mp2_lr_rpa_local_on(
     };
     // The localization is operator- and point-independent: built once.
     let (vvhv, _) = checked_vvhv(mol, obs, sys.basis_set(), rhf, "rs_mp2_rpa_local")?;
+    preflight(
+        (mol, obs, dfbs),
+        (vvhv.c_vloc.ncols(), cfg, local, &dcfg),
+        cfg.drpa.memory_budget_bytes,
+    )?;
     let t_loc = std::time::Instant::now();
     let spaces = localized_spaces_lambda(
         mol,
@@ -168,10 +175,56 @@ pub fn rs_mp2_lr_rpa_local_on(
             terms: [full, range(p.lr)?, range(p.sr)?],
         };
         for &f in formulations {
-            out.push(rings.assemble(f, rhf.energy));
+            out.push(RsMp2RpaResult {
+                local_eps: Some(local.eps),
+                ..rings.assemble(f, rhf.energy)
+            });
         }
     }
     Ok(out)
+}
+
+/// The pre-flight the local route runs before any 3-index tensor exists:
+/// refuse a run whose resident planes cannot fit the budget.
+///
+/// Charged here: the RI factor `(P|op|ia)` and metric of ONE operator (the
+/// route holds one operator's basis at a time and drops it before the next),
+/// and, at ε = 0 where the pattern keeps everything, the dRPA Riccati peak
+/// ([`exact_drpa_peak_bytes`], the closed form the exact local-dRPA callers
+/// use). At ε > 0 the ragged sets and the solve are smaller than that bound
+/// and are charged by the solvers themselves when they are built
+/// (`charge_mo_side` in `riccati_masked_solve` and the LMP2 assembly), so
+/// charging the bound there would refuse runs that fit.
+fn preflight(
+    (mol, obs, dfbs): (
+        &ferric_core::mol::Molecule,
+        &ferric_integrals::basis_bridge::PreparedBasis,
+        &ferric_integrals::basis_bridge::PreparedBasis,
+    ),
+    (nv, cfg, local, dcfg): (usize, &RsMp2RpaConfig, &RsMp2RpaLocal, &AmplitudeDrpaConfig),
+    budget: Option<usize>,
+) -> Result<(), FerricError> {
+    let nocc = (mol.nelec() as usize) / 2;
+    let no = ferric_mp2::rimp2::active_occ(nocc, cfg.frozen_core)?;
+    let naux = dfbs.nbasis();
+    let factor = naux.saturating_mul(no).saturating_mul(nv).saturating_mul(8);
+    let metric = naux.saturating_mul(naux).saturating_mul(8);
+    let ring = if local.eps == 0.0 {
+        exact_drpa_peak_bytes(no, nv, dcfg.diis)
+    } else {
+        0
+    };
+    ferric_core::memory::check_alloc(
+        &format!(
+            "RS-MP2-RPA local preflight (naux={naux}, no={no}, nv={nv}, nbasis={}, eps={:e}; \
+             RI factor + metric of one operator{})",
+            obs.nbasis(),
+            local.eps,
+            if ring > 0 { " + exact dRPA peak" } else { "" }
+        ),
+        factor.saturating_add(metric).saturating_add(ring),
+        ferric_core::memory::resolve_budget_bytes(budget),
+    )
 }
 
 fn refuse_unsupported(
