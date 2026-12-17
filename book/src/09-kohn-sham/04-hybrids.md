@@ -26,9 +26,9 @@ exchange itself.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-dft/src/libxc.rs::cam_coefficients`, `ferric-scf/src/fock_assembly.rs::{subtract_rsh_exchange,build_rsh_dfk_pair}`, `ferric-scf/src/rsh_response.rs::exchange_response`, `ferric-scf/src/omega_tuning.rs::tune_omega` |
+| Rust | `ferric-dft/src/libxc.rs::cam_coefficients`, `ferric-scf/src/fock_assembly.rs::{subtract_rsh_exchange,build_rsh_dfk_pair,subtract_rsh_exchange_sr_exact,exact_sr_k}`, `ferric-scf/src/rsh_response.rs::exchange_response`, `ferric-scf/src/omega_tuning.rs::tune_omega` |
 | CLI | `[dft] functional` |
-| Python | `run_dft(functional=...)`, `tune_omega` |
+| Python | `run_dft(functional=..., rsh_sr_exchange=..., screening=...)`, `tune_omega` |
 
 ## Exact exchange {#hybrids-exact-exchange}
 
@@ -273,6 +273,87 @@ combination from the same pair of fitters for a density perturbation
 (`exchange_response`), with the Fock's own sign and factor applied by the
 caller.
 
+### Exact short-range exchange {#hybrids-exact-sr-exchange}
+
+By default both bands come from fitters. `rsh_sr_exchange = "link"`
+(`ferric-scf/src/fock_assembly.rs::RshSrExchange`, Python
+`run_dft(rsh_sr_exchange="link")`, no CLI key yet) builds $K[\mathrm{erfc}]$
+exactly with LinK every iteration and keeps only $K[\mathrm{erf}]$ fitted:
+
+$$ F \mathrel{-}= \tfrac12\big(c_{\rm sr}K[\mathrm{erfc}]_{\rm LinK} + c_{\rm lr}K[\mathrm{erf}]_{\rm fit}\big) . $$
+
+Why is the short-range band the one to build exactly? Its kernel dies at
+distances of order $1/\omega$, so a distance-aware bound can skip most of its
+quartets. The combined Schwarz bound of section @sec:schwarz-combined-schwarz-bound
+is such a bound and is valid for erfc; Schwarz alone does not see the
+attenuation (section @sec:schwarz). The long-range band has no such
+sparsity, and its fit needs only the diffuse part of the auxiliary basis.
+
+`ferric-scf/src/driver.rs::rsh_exchange` sets the route up once per geometry.
+It builds the erf fitter alone (`ferric-scf/src/fock_assembly.rs::build_rsh_lr_dfk`),
+against the whole memory budget, and the erfc bounds with `config.screening`;
+`ScfEnv.sr_exact` holds the bounds. CSAM is replaced by CSB for these bounds,
+because CSAM is not defined for erfc. Each iteration
+`ferric-scf/src/fock_assembly.rs::subtract_rsh_exchange_sr_exact` subtracts
+both bands, and the short-range one comes from
+`ferric-scf/src/fock_assembly.rs::exact_sr_k`:
+
+<!-- excerpt: ferric-scf/src/fock_assembly.rs::exact_sr_k -->
+```rust
+let s = d.iter().fold(1.0_f64, |m, x| m.max(x.abs()));          // s = max(1, max|D|)
+let bound = crate::screening::LinkBound::SchwarzRef(sr.bounds); // erfc Schwarz or CSB
+let mut link = crate::link_k::LinkK::new(
+    sr.ctx,
+    sr.prep,
+    &bound,
+    Operator::erfc(sr.omega),                                   // the short-range kernel
+    sr.thresh / s,                                              // tau / s
+    sr.budget,
+);
+let mut k = Array2::<f64>::zeros(d.raw_dim());
+let quartets = link.build(&(d / s), &mut k)?;                   // K[erfc](D / s)
+k *= s;                                                         // s K(D / s) = K(D)
+Ok((k, quartets))
+```
+
+Three points about it:
+
+- **The density is scaled.** LinK's geometry pair list ignores the density
+  and is a necessary condition only for $\max|D| \le 1$
+  (section @sec:pair-lists-open-point-geometry-list). With $s = \max(1, \max|D|)$
+  the per-quartet test on $D/s$ at $\tau/s$ is the test on $D$ at $\tau$,
+  since both sides carry one factor $1/s$. The pair list on $D/s$ is then a
+  necessary condition, because $\max|D/s| \le 1$. $K$ is linear in $D$, so
+  $sK[D/s] = K[D]$. For $\max|D| \le 1$, $s = 1$ and the build is unchanged.
+- **The threshold is the SCF's.** `sr.thresh` is `integral_thresh`
+  (default `1e-12`), the threshold of the other four-centre builds.
+- **The quartet count is returned.** The SCF adds it to its
+  `computed_quartets` total, which also counts any direct-J quartets, so the
+  erfc quartets are included in that total rather than reported separately.
+
+What else must hold:
+
+- **The default route is untouched.** `"fitted"` builds the SR/LR fitter
+  pair as before; `test_fitted_is_the_default` requires the same energy bit
+  for bit.
+- **Paths that need the short-range fitter refuse.** UKS and ROKS
+  (`ferric-scf/src/driver.rs::refuse_exact_sr`, called from the open-shell
+  drivers), stability analysis (same function) and the Z-vector response
+  (`ferric-scf/src/zvector_ks.rs::exact_sr_route`) refuse. The first two
+  messages name `"fitted"` as the way out. Without the refusal `rsh_response` would find no SR fitter
+  and the matvec would take the plain Coulomb kernel without saying so.
+- **The gradient differentiates the same mixed energy.** The route records
+  `DfJkRoute.rsh_sr_exact` (`ferric-scf/src/result.rs::DfJkRoute`, also in
+  checkpoints), and `ferric-scf/src/df_gradient.rs::routed_two_electron_gradient`
+  takes the exact four-centre derivative for the erfc band and the fitted one
+  for the erf band.
+
+Measured in the pull request that added the route (#789): on water / 6-31G
+ωB97X the energy moves 7.7 µEh from the all-fitted route, which is the
+short-range fit error; the analytic gradient matches finite differences to
+1.5e-7. Standalone LinK timings of the short-range build are in
+section @sec:schwarz-csb-consumers.
+
 With `DERIV_CROSSCHECK=1` and PySCF and ferric importable, the proof script
 also checks PySCF's `rsh_coeff`, ferric's `XcFunctional.exchange_mix`, and
 ferric's `AoIntegrals.veff` energy against its potential by central
@@ -399,6 +480,8 @@ Hessian), and the result says so.
 |---|---|
 | `RhfConfig::xc_omega` (Rust only; `tune_omega` sets it per evaluation) | overrides $\omega$ in every component's `_omega` parameter and in `CamCoeffs` together; $\alpha$, $\beta$ unchanged |
 | `[scf] k_builder` | for $\omega > 0$ the two K matrices come from DF-K over `df_k_aux` (default `def2-universal-jkfit`) |
+| `rsh_sr_exchange = "link"` (Python `run_dft` only) | $K[\mathrm{erfc}]$ exactly by LinK, $K[\mathrm{erf}]$ fitted over `df_k_aux`; closed-shell RKS only (section @sec:hybrids-exact-sr-exchange) |
+| `screening = "csb"` | the bound of that LinK build; `"csam"` falls back to CSB for it |
 | `tune_omega(continuation=, branch_tol=, check_cation_stability=)` | as above |
 
 ## Numerical anchors {#hybrids-numerical-anchors}
@@ -408,6 +491,8 @@ Hessian), and the result says so.
 | HSE06 RKS energy vs PySCF | $4.2\times10^{-12}$ Ha | `crates/ferric-scf/tests/validation_ks_energies.rs` |
 | ωB97X-V UKS energy vs PySCF | $6\times10^{-6}$ Ha (DF-K metrics differ) | the same |
 | tuning, H2O and NH3 / def2-SVP, ωB97X-V: $\varepsilon_{\rm HOMO}$, IP, $J$, $\omega^*$ vs PySCF | $\le 6.7\times10^{-6}$ Ha, $\le 8.8\times10^{-7}$ Ha, $\le 6.3\times10^{-6}$ Ha, $\le 2.8\times10^{-5}$ Bohr$^{-1}$ | `crates/ferric-scf/tests/validation_rsh_omega.rs` |
+| exact short-range route, water / 6-31G ωB97X: energy moves off the fitted route, analytic gradient vs finite differences; UKS refuses | analytic vs FD 1.5e-7 (#789) | `crates/ferric-scf/tests/df_jk_gradient.rs` (`wb97x_exact_sr_energy_and_gradient_match_fd`, `uks_refuses_exact_sr`) |
+| exact short-range route from Python: moves the energy ($10^{-9}$ to $10^{-4}$ Ha), CSB equals Schwarz to $10^{-8}$ Ha, `"fitted"` is the default bit for bit | per test | `crates/ferric-python/tests/test_rsh_exact_sr.py` |
 | cation $\lambda_{\min}$ vs PySCF | $\le 2.3\times10^{-8}$ Ha/rad², sign matches at all 13 points | `crates/ferric-scf/tests/validation_rsh_cation_stability.rs` |
 
 ## Sources {#hybrids-sources}

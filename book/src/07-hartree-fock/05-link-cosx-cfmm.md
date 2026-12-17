@@ -27,7 +27,7 @@ three builders differ in what they give up:
 |---|---|
 | Rust | `ferric-scf/src/link_k.rs::LinkK`, `ferric-scf/src/cosx_k.rs::CosxK`, `ferric-scf/src/cfmm.rs::CfmmJ` |
 | CLI | `[scf] k_builder = "link"` or `"cosx"`, `cosx_grid`, `cosx_final_pass`, `cosx_final_grid` |
-| Python | `k_builder=` and the `cosx_*` keywords on the SCF entry points (`crates/ferric-python/python/ferric/ferric.pyi`) |
+| Python | `k_builder=` and the `cosx_*` keywords on the SCF entry points (`crates/ferric-python/python/ferric/ferric.pyi`); `AoIntegrals.link_k(D, operator, omega, thresh, screening=)` and `AoIntegrals.cosx_k` for one build |
 
 ## LinK and COSX {#link-cosx-cfmm-link-cosx}
 
@@ -377,6 +377,7 @@ same page records the LinK timings as being re-measured.
 | `cosx_grid` | the SCF grid |
 | `cosx_final_pass`, `cosx_final_grid` | one non-self-consistent energy correction on a larger grid |
 | `cosx_overlap_fit` | the $S S_{\rm num}^{-1}$ fit, on by default |
+| `screening` | the per-quartet bound: `"schwarz"`, `"csb"` (section @sec:schwarz-combined-schwarz-bound; rigorous and distance-aware; it saves work for erfc) or `"csam"` (an estimate, not for erfc). The lists of section @sec:pair-lists stay Schwarz lists; CSB is never above Schwarz, so they remain necessary conditions of the tighter test |
 
 ## Sources
 
