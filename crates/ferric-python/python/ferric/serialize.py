@@ -112,6 +112,9 @@ def _s(fields: str, arrays: str = "") -> ResultSchema:
 # getter stays out: to_dict(result.molecule) serializes the geometry.
 NOT_SERIALIZED: dict[str, frozenset[str]] = {
     "FrequencyResult": frozenset({"molecule"}),
+    # The per-range terms are RangeTerms objects; serialize them with
+    # to_dict(result.full) etc.
+    "RsMp2RpaResult": frozenset({"full", "lr", "sr"}),
 }
 
 # The result schema (roadmap item 13), generated from the reflected field set
@@ -393,6 +396,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "reference rhf_energy scf_jk total_energy"
         ),
     ),
+    "RangeTerms": _s("dmp2 e_mp2 e_os e_ss e_ss_split ring"),
     "SaddleResult": _s(
         (
             "certificate converged coords energy hessian_source imaginary_mode "

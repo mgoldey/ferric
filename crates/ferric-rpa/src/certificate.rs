@@ -293,6 +293,7 @@ mod tests {
             frozen_core: 0,
             drpa: PdepRpaConfig::default(),
             formulation: crate::RsMp2RpaFormulation::DeltaLr,
+            rings: crate::RingSelection::Needed,
         };
         let c = rs_mp2_rpa_certificate(&Certificate::for_method_kind("rhf"), "a", &cfg);
         assert_eq!(c.grade, Grade::Proven);

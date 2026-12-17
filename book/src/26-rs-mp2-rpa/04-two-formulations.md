@@ -364,7 +364,7 @@ Self::CoupledRings => &[(Range::Full, 1.0), (Range::Sr, -1.0)],
 
 <!-- excerpt: ferric-rpa/src/rs_mp2_rpa.rs::assemble -->
 ```rust
-let mut e_corr = full.e_total;
+let mut e_corr = full.e_mp2;
 // ...
 for &(range, sign) in formulation.terms() {
     let delta = self.delta(range);
@@ -374,7 +374,7 @@ for &(range, sign) in formulation.terms() {
 - `Range::Full`, `Range::Lr` and `Range::Sr` are $\mathrm C$, lr and sr.
   `self.delta(range)` is $\Delta E_{\mathrm{dRPA}}[r]$ of
   (@eq:two-formulations-2): the ring energy of that range minus its `dmp2`.
-  `full.e_total` is $E_{\mathrm{MP2}}[\mathrm C]$, so the B sum is
+  `full.e_mp2` is $E_{\mathrm{MP2}}[\mathrm C]$, so the B sum is
   (@eq:two-formulations-1).
 - `dmp2` is $2E_{\mathrm{OS}}$ for a closed-shell reference and $d$ of
   (@eq:rsrpa-open-shell-d) for an open-shell one; `assemble` does not know
@@ -391,8 +391,8 @@ for &(range, sign) in formulation.terms() {
 
 | Symbol | Code |
 |---|---|
-| $E_{\mathrm{MP2}}[v]$, $2E_{\mathrm{OS}}[v]$ | `self.parts[range]` `.e_total`, `.dmp2` |
-| $E_{\mathrm{dRPA}}[\mathrm{lr}]$, $[\mathrm C]$, $[\mathrm{sr}]$ | `self.ring[range]` for `Range::Lr`, `Range::Full`, `Range::Sr` |
+| $E_{\mathrm{MP2}}[v]$, $2E_{\mathrm{OS}}[v]$ | `self.terms[range]` `.e_mp2`, `.dmp2` |
+| $E_{\mathrm{dRPA}}[\mathrm{lr}]$, $[\mathrm C]$, $[\mathrm{sr}]$ | `self.terms[range].ring` for `Range::Lr`, `Range::Full`, `Range::Sr` |
 | $v_{\mathrm{lr}}$, $v_{\mathrm{sr}}$ | `Operator::erf(ω)`, `Operator::erfc(ω)`, or `terf(r0)`, `terfc(r0)` (with `terf_omega`: `terf_with_omega`, `terfc_with_omega`) |
 
 Every call computes the MP2 components of all three operators, so the

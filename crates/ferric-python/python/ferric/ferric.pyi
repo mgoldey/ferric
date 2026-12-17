@@ -2806,8 +2806,44 @@ class Mp2VResult:
         on the exact path)."""
         ...
 
+class RangeTerms:
+    """What one operator (Coulomb, long range or short range) contributes to an
+    RS-MP2-RPA point: ``e_mp2`` with its opposite-/same-spin parts ``e_os`` and
+    ``e_ss`` (open shell: ``e_os = E_ab``, ``e_ss = E_aa + E_bb``,
+    ``e_ss_split = (E_aa, E_bb)``), the second-order ring term ``dmp2`` and the
+    dRPA energy ``ring`` (None unless computed; ``rings="all"`` computes it for
+    all three operators)."""
+
+    @property
+    def e_mp2(self) -> float: ...
+    @property
+    def e_os(self) -> float: ...
+    @property
+    def e_ss(self) -> float: ...
+    @property
+    def e_ss_split(self) -> tuple[float, float] | None: ...
+    @property
+    def dmp2(self) -> float: ...
+    @property
+    def ring(self) -> float | None: ...
+
 class RsMp2RpaResult:
     """Result of an RS-MP2-RPA (SR-MP2 + LR-dRPA) calculation."""
+
+    @property
+    def full(self) -> RangeTerms:
+        """Coulomb operator's MP2, spin parts, dMP2 and (if computed) dRPA."""
+        ...
+
+    @property
+    def lr(self) -> RangeTerms:
+        """The same for the long-range operator (erf, or terf)."""
+        ...
+
+    @property
+    def sr(self) -> RangeTerms:
+        """The same for the short-range operator (erfc, or terfc)."""
+        ...
 
     @property
     def certificate(self) -> dict[str, Any]:
@@ -7117,8 +7153,15 @@ def run_rs_mp2_rpa(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    rings: str | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
+
+    ``rings="needed"`` (default) runs only the dRPA rings the formulations read;
+    ``rings="all"`` also runs the Coulomb, long-range and short-range rings, so
+    plain dRPA (``result.full.ring``), the attenuated dRPAs and both
+    formulations come from one run (one SCF, one Coulomb stage). Every range's
+    MP2, spin parts and dMP2 are on ``result.full`` / ``lr`` / ``sr``.
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
