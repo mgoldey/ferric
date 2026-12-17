@@ -48,9 +48,9 @@ use crate::basis_bridge::PreparedBasis;
 /// symmetric molecule whose two halves lose all coupling gets an exactly
 /// degenerate core guess: H2 in STO-3G at 11 Å fell to a localized ionic RHF
 /// state at `1e-14`. At `1e-30` that cliff moves to about 15 Å in minimal
-/// bases (unscreened, f64 underflow puts it near 48 Å), for about 1.3× the
-/// `V` time of `1e-14`. Pass `0.0` to a `*_with_threshold` function for no
-/// screening.
+/// bases (unscreened, f64 underflow puts it near 48 Å), for 1.3–1.6× the
+/// `V` time of `1e-14` (C96–C128 alkanes in def2-SVP). Callers can loosen it,
+/// or pass `0.0` for no screening, through the `*_with_threshold` functions.
 pub const DEFAULT_PAIR_THRESHOLD: f64 = 1e-30;
 
 /// Which matrix a screen is for: decides which bounds are evaluated.

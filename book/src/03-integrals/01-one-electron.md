@@ -119,6 +119,9 @@ once and the block is mirrored. Here is the serial branch of
 let mut eng = make_eng();                       // one engine for the whole loop
 for s1 in 0..nsh {
     for s2 in 0..=s1 {                          // each unordered pair once
+        if !screen.keep(s1, s2) {
+            continue;                           // bound under threshold: block stays zero
+        }
         let block = eng.compute_1e_block(prep, s1, s2);   // n1 x n2, row-major
         let n1 = dims[s1];
         let n2 = dims[s2];
@@ -172,8 +175,10 @@ Four points about it:
   has an exactly degenerate core guess: H$_2$ in STO-3G at 11 Å, cut at
   $10^{-14}$, converged to a localized ionic RHF state with zero correlation
   energy. At $10^{-30}$ that happens beyond about 15 Å in minimal bases, for
-  about 1.3× the $V$ time of $10^{-14}$ (C128 in def2-SVP: 3.2 s against
-  2.0 s, and 26.4 s unscreened).
+  1.3–1.6× the $V$ time of $10^{-14}$ (C96 in def2-SVP: 1.7 s against 1.3 s;
+  C128: 3.2 s against 2.0 s, and 26.4 s unscreened). Callers who do not
+  stretch bonds that far can loosen it through the `*_with_threshold`
+  functions.
 
 ### Multipoles
 
