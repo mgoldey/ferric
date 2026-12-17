@@ -359,10 +359,33 @@ pub fn sos_mp2_certificate(
 /// amplitude fraction. A finite `eps` is capped to [`Grade::Ungraded`]: the
 /// validation rows anchor the local schemes by their `eps = 0` limit only.
 pub fn with_amplitude_threshold(c: Certificate, eps: f64, keep_fraction: f64) -> Certificate {
-    let c = c.with_approximation(
-        "local",
-        format!("amplitude-threshold eps = {eps:e}, keep_fraction = {keep_fraction}"),
-    );
+    cap_finite_eps(
+        c.with_approximation(
+            "local",
+            format!("amplitude-threshold eps = {eps:e}, keep_fraction = {keep_fraction}"),
+        ),
+        eps,
+    )
+}
+
+/// Record the amplitude-threshold scheme of a run that masks SEVERAL operator
+/// ranges ([`crate::local_operators`]), with `masked` naming which ranges and
+/// what is masked in each. The grade cap is [`with_amplitude_threshold`]'s:
+/// the evidence anchors the local route by its `eps = 0` limit (the RI
+/// number) only, and a finite-eps error is a measured map.
+pub fn with_local_masked_ranges(c: Certificate, eps: f64, masked: &str) -> Certificate {
+    cap_finite_eps(
+        c.with_approximation(
+            "local",
+            format!("amplitude-threshold eps = {eps:e}, masked per range: {masked}"),
+        ),
+        eps,
+    )
+}
+
+/// A finite `eps` is capped to [`Grade::Ungraded`]: the validation rows
+/// anchor the local schemes by their `eps = 0` limit only.
+fn cap_finite_eps(c: Certificate, eps: f64) -> Certificate {
     if eps == 0.0 {
         c
     } else {
