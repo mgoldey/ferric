@@ -286,6 +286,19 @@ pub struct AmplitudeLmp2Config {
 /// §amplitude-lmp2-fock-screen-default.
 pub const FOCK_SCREEN_KAPPA_DEFAULT: f64 = 1.0;
 
+/// THE validator of an amplitude threshold ε (finite and ≥ 0; 0 keeps every
+/// amplitude). Every local method reads it: the local MP2 and dRPA entries,
+/// [`crate::local_operators::LocalEps`], local OP-MP3, the periodic Γ-point
+/// LMP2 and the CLI's `[local] eps` / `eps_sweep`. `what` names the setting
+/// in the message (`"[local] eps"`, `"local OP-MP3: eps"`, ...).
+pub fn check_eps(what: &str, eps: f64) -> Result<(), String> {
+    if eps.is_finite() && eps >= 0.0 {
+        Ok(())
+    } else {
+        Err(format!("{what} must be finite and >= 0 (got {eps})"))
+    }
+}
+
 impl Default for AmplitudeLmp2Config {
     fn default() -> Self {
         Self {
@@ -2799,6 +2812,7 @@ pub fn amplitude_lmp2_from_basis(
     lb: &LocalizedBasis,
     t_start: std::time::Instant,
 ) -> Result<AmplitudeLmp2Result, FerricError> {
+    check_eps("amplitude LMP2: eps", cfg.eps).map_err(FerricError::General)?;
     let t0 = t_start;
     let (no, nv) = (lb.no, lb.nv);
     let f_oo = &lb.f_oo;

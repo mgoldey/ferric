@@ -299,8 +299,8 @@ impl GammaLmp2Config {
         let bad = |what: String| -> Result<(), FerricError> {
             Err(FerricError::General(format!("gamma_lmp2: {what}")))
         };
-        if !(self.eps >= 0.0) || !self.eps.is_finite() {
-            return bad(format!("eps must be finite and >= 0, got {}", self.eps));
+        if let Err(msg) = ferric_mp2::lmp2_amplitude::check_eps("eps", self.eps) {
+            return bad(msg);
         }
         if !(self.cg_rtol > 0.0) || self.cg_max_iter == 0 {
             return bad(format!(
