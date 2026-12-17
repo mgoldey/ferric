@@ -26,6 +26,22 @@ the files only.
   PairBounds::attenuate_erfc`), so pairs beyond the short range are dropped.
   The SCF drivers and the COSX gradient still accept Coulomb only. The default
   (Coulomb) path is unchanged.
+- **Long-range electrostatics on a grid.** `AoIntegrals.grid_lr_coulomb(omega,
+  h, margin=10.0, eps=1e-11)` returns a `GridLrCoulomb` whose `build(D)` gives
+  `(M, E)`: the erf(omega r)/r part of the whole neutral charge's
+  electrostatics, `M = J^LR[D] + V_ne^LR` (= dE/dD) and `E` including
+  `E_nn^LR` (Rust: `ferric_scf::grid_lr::GridLrCoulomb`). Each AO pair
+  product, smoothed by a Gaussian that the erf kernel factorizes into, is
+  collocated analytically (McMurchie-Davidson) on a uniform grid of spacing
+  `h`; the smooth residual kernel is one isolated (Hockney) FFT convolution.
+  Both passes run in parallel over shell pairs and store no pair data; set-up
+  and builds are admitted against `memory_budget_gb` and the process memory
+  pool (`MemoryBudgetError`). Reducing `h` reduces the discretization error
+  only; `margin` and `eps` control the separate truncation and screening
+  errors. With the defaults on ethane (def2-SVP, omega = 0.3) the energy is
+  within 2e-5, 2e-7 and 2e-10 Eh of the exact long-range terms at h = 1.5,
+  1.2 and 1.0 bohr. New dependencies: `realfft` 3.5.1 (MIT) and `rustfft` 6.4.1 (MIT OR
+  Apache-2.0).
 - **3-index integral blocks from Python.** `AoIntegrals.eri3_block(aux,
   aux_atoms, ao_atoms_left, ao_atoms_right=None, operator=..., omega=...)`
   returns `(eri, aux_index, left_index, right_index)`: the raw (P|μν) for the

@@ -47,6 +47,7 @@
 //! Fock matrix is `hcore() + J - 0.5 * K`.
 
 mod df_batches;
+mod grid_lr;
 mod jk_general;
 mod provenance;
 
@@ -69,6 +70,7 @@ use ferric_scf::df_k::DfK;
 use ferric_scf::fock::{JBuilder, KBuilder};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::PreparedSystem;
+use grid_lr::PyGridLrCoulomb;
 use jk_general::{ao_jk_multi, checked_densities, shaped, sym_part, Hermi};
 use ndarray::{Array2, Array3, Array4, Axis};
 use numpy::{PyArray2, PyArray3, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
@@ -1965,6 +1967,59 @@ impl PyAoIntegrals {
             inner: b,
             nao: obs.nbasis(),
             naux: dfbs.nbasis(),
+        })
+    }
+    /// Long-range electrostatics on a uniform grid: a `GridLrCoulomb` whose
+    /// `build(D)` gives `(M, E)` for the erf(omega r)/r part of the whole
+    /// neutral charge (electrons and nuclei). `M = J^LR[D] + V_ne^LR` is
+    /// dE/dD and `E` includes `E_nn^LR`. Each AO pair product, smoothed by a
+    /// Gaussian, is collocated analytically on a grid of spacing `h` (bohr)
+    /// reaching `margin` bohr beyond the nuclei; the residual kernel is one
+    /// isolated FFT convolution. Three separate errors: reducing `h` reduces
+    /// the discretization error only (it falls like exp(-c/h^2); h ~
+    /// 0.3/omega is accurate to ~1e-4 uEh per atom with the defaults);
+    /// `margin` controls the truncation of the density at the grid's edge and
+    /// `eps` the screening of primitive pairs (collocated where their smoothed
+    /// value exceeds `eps`). As h -> 0 the result converges to the
+    /// margin-truncated, eps-screened value, not to the exact one. No pair
+    /// data is stored: memory is a few copies of the grid. Set-up and every
+    /// build are admitted against `memory_budget_gb` (default: the
+    /// FERRIC_MEM_BUDGET_GB / auto-detected budget) and the process memory
+    /// pool before allocating; a refusal raises `MemoryBudgetError`. Each
+    /// build charges the stored grids to its own call's pool, but between
+    /// builds they are not charged to other calls, as with the `df_jk` and
+    /// `split_ri_j` objects.
+    #[pyo3(signature = (omega, h, margin=10.0, eps=1e-11, memory_budget_gb=None))]
+    fn grid_lr_coulomb(
+        &self,
+        py: Python<'_>,
+        omega: f64,
+        h: f64,
+        margin: f64,
+        eps: f64,
+        memory_budget_gb: Option<f64>,
+    ) -> PyResult<PyGridLrCoulomb> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
+        let budget = super::budget_bytes_from_gb(memory_budget_gb);
+        let prep = &self.prep;
+        let inner = py
+            .allow_threads(|| {
+                ferric_scf::grid_lr::GridLrCoulomb::new(prep, omega, h, margin, eps, budget)
+            })
+            .map_err(|e| match e {
+                FerricError::MemoryExhausted(_) => make_err(e),
+                other => crate::errors::input_err(other),
+            })?;
+        self.log.note(
+            self.op_use("grid_lr_coulomb", "erf", Some(omega), None)
+                .with_approximation(
+                    "grid",
+                    format!("h {h} bohr, margin {margin} bohr, eps {eps:e}"),
+                ),
+        );
+        Ok(PyGridLrCoulomb {
+            inner,
+            memory_budget_gb,
         })
     }
     /// Density-fitted J/K builders against the auxiliary basis `aux`: the
@@ -4025,6 +4080,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAoIntegrals>()?;
     m.add_class::<PyDfJk>()?;
     m.add_class::<PySplitRiJ>()?;
+    m.add_class::<PyGridLrCoulomb>()?;
     m.add_class::<PyDfMoBatches>()?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;
