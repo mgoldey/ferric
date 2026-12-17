@@ -216,7 +216,7 @@ def main(names):
                   f"pts {r['W_pts_mean']:.0f} | m {r['margin_mean']:.1f} becke {r['becke_supp_mean']:.0f}"
                   f"/{r['becke_W_mean']:.0f} | t_fft rho {r['rho_t_fft_scipy']:.1f}s W "
                   f"{r['W_t_fft_scipy']:.1f}s colloc rho {r['rho_t_colloc']:.1f} W "
-                  f"{r['W_t_colloc']:.1f} | link {meta['t_link_2thr']:.0f} | trunc 1st "
+                  f"{r['W_t_colloc']:.1f} | ratio rho {r.get('rho_ratio_link', float('nan')):.2f} W {r.get('W_ratio_link', float('nan')):.2f} | trunc 1st "
                   f"{r['trunc_first_uEh_per_unit']:.3g} 2nd<= {r['trunc_second_bound_uEh_per_unit']:.2g}"
                   f" /unit edge {r['edge_pairs']}")
 
