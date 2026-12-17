@@ -133,7 +133,7 @@ for s1 in 0..nsh {
 }
 ```
 
-Three points about it:
+Four points about it:
 
 - **The operator lives in the engine.** The same loop builds $S$, $T$ and $V$.
   The caller passes `make_eng`, which builds an overlap, kinetic or
@@ -148,6 +148,24 @@ Three points about it:
 - **Small jobs stay serial.** Below 64 shells the loop above runs on one
   thread. A free-atom SCF then does not pay for engine construction on every
   worker.
+
+- **Far shell pairs are skipped.** libint2's one-body engine does no primitive
+  screening, so without help every pair is computed and $V$ also loops over
+  every nucleus inside each pair, which is $O(N_{\mathrm{sh}}^2
+  N_{\mathrm{atom}})$. `ferric-integrals/src/pair_screen.rs::PairScreen` bounds
+  the largest element of a pair's block, in the form $|d_i d_j|\,g_A g_B\,
+  e^{-\mu_{ij} R_{AB}^2}$ times exact Gaussian radial moments of the
+  polynomial factor, with $\mu_{ij} = ab/(a+b)$ for primitive exponents $a$,
+  $b$, and skips the pair when the bound is under
+  `ferric-integrals/src/pair_screen.rs::DEFAULT_PAIR_THRESHOLD` ($10^{-14}$,
+  the engines' precision). For $V$ the potential of a radial density is
+  largest at its centre, so one bound with $\sum_C |Z_C|$ covers every
+  nucleus. Kept blocks are the same libint2 calls as before, so they are
+  bit-identical; a skipped block is exactly zero, as libint2 itself returns
+  for a fully screened pair. `overlap_with_threshold` and its siblings take
+  the threshold, with `0.0` for no screening. Kept pairs still sum over all
+  nuclei because the $1/R$ tail of $V$ does not decay, so $V$ scales as
+  $N^2$, not $N$.
 
 ### Multipoles
 
@@ -189,6 +207,7 @@ the other two. The crate's tests do this.
 | every bundled basis set loads to the published contractions (RHF and RI-MP2 against PySCF) | `crates/ferric-mp2/tests/basis_coverage_vs_pyscf.rs`, `crates/ferric-mp2/tests/validation_basis_coverage.rs`; the basis row of `site/src/reference/validation.md` | per row |
 | translation identity of the second moments | `ferric-integrals/src/oneelectron.rs::second_moment_translational_identity` | rounding |
 | shifted-origin $S$, $T$, $V$ blocks: zero shift is bitwise the plain block | `crates/ferric-integrals/tests/one_electron_shifted.rs` | bitwise |
+| screened $S$, $T$, $V$ against unscreened, and the pair bound against every block | `crates/ferric-integrals/tests/oneelectron_screen.rs` | $10^{-13}$ |
 
 No proof script covers this section: the integrals are libint2's, and the
 section adds conventions, not derivations. The translation identity of the
