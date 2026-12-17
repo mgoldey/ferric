@@ -1,0 +1,2 @@
+[ferric] COSX final grid: E(SCF grid, 695424 pts) = -4861.7723262075  E(final grid, 1567488 pts) = -4861.7719741649  dE = +3.520e-4 Ha (non-self-consistent; reported energy = final)
+W64 stage 1 (direct J + COSX K): E=-4861.77197416 conv=True 5462s

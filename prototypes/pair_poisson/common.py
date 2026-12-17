@@ -26,6 +26,10 @@ def density(name: str) -> np.ndarray:
     p = CACHE / f"D_{name}.npy"
     if p.exists():
         return np.load(p)
+    if name == "W64" and (CACHE / "D_W64_cosx.npy").exists():
+        # stage 1 of dens.py (direct J + COSX K, converged to 1e-6): the exact re-convergence
+        # was stopped for time after the reboot; see README "W64 density"
+        return np.load(CACHE / "D_W64_cosx.npy")
     if name == "W64":
         raise FileNotFoundError("run dens.py W64 first")
     return systems.density(name)
