@@ -1509,7 +1509,14 @@ impl RiCfg {
     }
 }
 
-pub const LOCAL_KINDS: &[&str] = &["rimp2", "att-rimp2", "drpa", "linlccd", "opmp3"];
+pub const LOCAL_KINDS: &[&str] = &[
+    "rimp2",
+    "att-rimp2",
+    "drpa",
+    "linlccd",
+    "opmp3",
+    "rs-mp2-rpa",
+];
 
 /// `[local] scheme`: the local approximation applied to the method's
 /// amplitudes.
@@ -5725,6 +5732,57 @@ impl Config {
         }
     }
 
+    /// What `[local]` on `method.kind = "rs-mp2-rpa"` does not support, each
+    /// refused by the key that asks for it (`ferric_rpa::rs_mp2_rpa_local`):
+    /// the terf split (the signed long-range factor has no path under
+    /// masking), so `attenuator`, `r0`, `r0_sweep` and `terf_omega`, and a
+    /// canonical reference. `integral_direct`, `virtual_space`, `lambda_boys`,
+    /// `fock_screen` and `eps_sweep` are refused by the shared rules above
+    /// and below; open shell by the closed-shell rule at the end of
+    /// [`Config::validate_local`].
+    fn validate_local_rs_mp2_rpa(&self, model: &LocalModel) -> Result<(), String> {
+        let m = &self.mp2;
+        let terf_keys = [
+            (
+                m.attenuator.as_deref().is_some_and(|a| a != "erf"),
+                "attenuator",
+            ),
+            (m.r0.is_some(), "r0"),
+            (m.r0_sweep.is_some(), "r0_sweep"),
+            (m.terf_omega.is_some(), "terf_omega"),
+        ];
+        // One point, one formulation: the local route is a single-point
+        // approximation, compared against the RI scan point by point.
+        let scan_keys = [
+            (m.omega_scan.is_some(), "omega_scan"),
+            (m.formulations.is_some(), "formulations"),
+        ];
+        if let Some((_, key)) = scan_keys.iter().find(|(set, _)| *set) {
+            return Err(format!(
+                "[local] with method.kind = \"rs-mp2-rpa\" runs one omega and one \
+                 formulation: [mp2] {key} is not supported under [local]. Run the points as \
+                 separate inputs, or remove [local] to scan exactly"
+            ));
+        }
+        if let Some((_, key)) = terf_keys.iter().find(|(set, _)| *set) {
+            return Err(format!(
+                "[local] with method.kind = \"rs-mp2-rpa\" supports the erf split only: \
+                 [mp2] {key} selects the terf split, whose long-range factor is the signed \
+                 [B_C; B_terfc] and has no path under the amplitude mask. Remove [mp2] {key} \
+                 (erf), or remove [local] to run terf exactly"
+            ));
+        }
+        if model.reference {
+            return Err(
+                "[local] reference = true is not supported with method.kind = \"rs-mp2-rpa\": \
+                 there is no canonical reference inside the local run; compare with the same \
+                 input without [local] (the RI scan), which is the eps -> 0 limit"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
     /// The integral-direct-specific `[local]` rules: the kind, and the
     /// validated terfc parameter box of the Schwarz cut (the angular-momentum
     /// limit needs the molecule's basis and is reported when the run starts).
@@ -5748,7 +5806,8 @@ impl Config {
                         MP2,
                     ),
                     (
-                        l.cg_energy_target.is_some(),
+                        // rs-mp2-rpa's local MP2 ranges run the same PCG
+                        l.cg_energy_target.is_some() && kind != "rs-mp2-rpa",
                         "cg_energy_target",
                         "sets the energy-error stop of the local-MP2 amplitude solve",
                         ", which solves to its own tolerance",
@@ -6496,6 +6555,9 @@ impl Config {
         let Some(model) = model else {
             return Ok(());
         };
+        if kind == "rs-mp2-rpa" {
+            self.validate_local_rs_mp2_rpa(&model)?;
+        }
         if model.is_sweep && kind != "drpa" {
             return Err(format!(
                 "[local] eps_sweep is supported for method.kind = \"drpa\" only (got \
@@ -8141,6 +8203,76 @@ mod compat_guard_tests {
             .err()
             .expect("typo must not parse");
         assert!(e.to_string().contains("epsilon"), "{e}");
+    }
+
+    /// `[local]` on `rs-mp2-rpa` reads eps and `cg_energy_target` from the
+    /// shared model, requires an explicit eps, and refuses every key the
+    /// route cannot honour BY NAME: the MP2-only direct/virtual/lambda/fock
+    /// keys, the terf split, a canonical reference, a sweep, and open shell.
+    #[test]
+    fn local_rs_mp2_rpa_takes_eps_and_refuses_what_it_cannot_mask() {
+        let at = "[local]\nscheme = \"amplitude-threshold\"\n";
+        let run = |mp2: &str, local: &str| {
+            let body = format!("{mp2}{at}{local}");
+            cfg("rs-mp2-rpa", "energy", &body).validate_local()
+        };
+        run("", "eps = 1e-4\n").unwrap();
+        run(
+            "[mp2]\nomega = 0.42\nformulation = \"coupled-rings\"\n",
+            "eps = 0.0\n",
+        )
+        .unwrap();
+        run("", "eps = 1e-4\ncg_energy_target = \"strict\"\n").unwrap();
+        let e = run("", "").unwrap_err();
+        assert!(e.contains("requires eps"), "{e}");
+        for (mp2, local, key) in [
+            (
+                "",
+                "eps = 1e-4\nintegral_direct = true\n",
+                "integral_direct",
+            ),
+            (
+                "",
+                "eps = 1e-4\nvirtual_space = \"local\"\n",
+                "virtual_space",
+            ),
+            ("", "eps = 1e-4\nlambda_boys = 0.5\n", "lambda_boys"),
+            ("", "eps = 1e-4\nfock_screen = true\n", "fock_screen"),
+            ("", "eps_sweep = [1e-3, 1e-4]\n", "eps_sweep"),
+            ("", "eps = 1e-4\nreference = true\n", "reference"),
+            (
+                "[mp2]\nattenuator = \"terf\"\n",
+                "eps = 1e-4\n",
+                "attenuator",
+            ),
+            ("[mp2]\nr0 = 1.6\n", "eps = 1e-4\n", "r0"),
+            ("[mp2]\nterf_omega = 0.4\n", "eps = 1e-4\n", "terf_omega"),
+            (
+                "[mp2]\nomega_scan = [0.3, 0.4]\n",
+                "eps = 1e-4\n",
+                "omega_scan",
+            ),
+            (
+                "[mp2]\nformulations = [\"delta-lr\"]\n",
+                "eps = 1e-4\n",
+                "formulations",
+            ),
+        ] {
+            let e = run(mp2, local).expect_err(key);
+            assert!(e.contains(key), "{key}: {e}");
+        }
+        // attenuator = "erf" is the default spelled out, not a terf request
+        run("[mp2]\nattenuator = \"erf\"\n", "eps = 1e-4\n").unwrap();
+        let open = format!(
+            "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\nmultiplicity = 3\n\
+             [basis]\nname = \"sto-3g\"\n[method]\nkind = \"rs-mp2-rpa\"\ntask = \"energy\"\n\
+             {at}eps = 1e-4\n"
+        );
+        let e = toml::from_str::<Config>(&open)
+            .unwrap()
+            .validate_local()
+            .unwrap_err();
+        assert!(e.contains("closed-shell only"), "{e}");
     }
 
     /// `[local]` rules that depend on the kind/task/molecule, and the `[mp2]`

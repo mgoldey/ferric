@@ -285,6 +285,9 @@ pub struct RsMp2RpaResult {
     pub lr: RangeTerms,
     /// The same for the short-range operator (erfc, or terfc).
     pub sr: RangeTerms,
+    /// The amplitude threshold ε when the result is from the local route
+    /// (`rs_mp2_rpa_local`), `None` for the RI scan.
+    pub local_eps: Option<f64>,
 }
 
 impl std::fmt::Display for RsMp2RpaResult {
@@ -1499,6 +1502,7 @@ impl Rings {
             full,
             lr,
             sr,
+            local_eps: None,
         }
     }
 }

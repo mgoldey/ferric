@@ -62,13 +62,18 @@ fn run(tag: &str, kind: &str, extra: &str) -> Run {
 
 /// [`run`] on the given `[molecule]` section body.
 fn run_molecule(tag: &str, molecule: &str, kind: &str, extra: &str) -> Run {
+    run_basis(tag, molecule, "6-31g", kind, extra)
+}
+
+/// [`run_molecule`] in an explicit basis.
+fn run_basis(tag: &str, molecule: &str, basis: &str, kind: &str, extra: &str) -> Run {
     let root = workspace_root();
     let toml_path = root.join("target").join(format!("local_cli_{tag}.toml"));
     let log_path = root.join("target").join(format!("local_cli_{tag}.jsonl"));
     let _ = std::fs::remove_file(&log_path);
     let body = format!(
         "[molecule]\n{molecule}\n\n\
-         [basis]\nname = \"6-31g\"\n\n\
+         [basis]\nname = \"{basis}\"\n\n\
          [method]\nkind = \"{kind}\"\n\n\
          [scf]\nmax_iter = 200\ndensity_conv = 1e-10\ndf_guess = false\n\n\
          {extra}\n\
@@ -162,6 +167,59 @@ fn exact_drpa_equals_local_eps_zero_and_says_exact() {
         lo.results[0]["total"].as_f64().unwrap(),
     );
     assert!((a - b).abs() <= 1e-9, "exact {a:.14} vs eps=0 {b:.14}");
+}
+
+/// `rs-mp2-rpa` under `[local]` against the exact RI scan, water/cc-pVDZ
+/// (all electrons, cc-pVDZ-RI), erf split at the default omega, formulation B.
+///
+/// Tolerances are DERIVED, not fitted. The exact scan integrates the ring
+/// over 20 Gauss-Legendre frequencies and the local solve is exact in
+/// frequency, so even eps = 0 differs by the scan's quadrature error:
+/// measured 3e-6 Ha for water; the bar is 1e-5. At eps = 1e-4 the measured
+/// local error against the converged scan is 1.6e-5 (B); adding the
+/// quadrature error, the bar is 5e-5. The finite-eps run must also differ
+/// from the eps = 0 one by more than 1e-6 (reachability: a route that ignored
+/// eps would reproduce the eps = 0 number). The printout must carry the
+/// certificate `local` line and the per-range block.
+#[test]
+fn rs_mp2_rpa_local_matches_the_ri_scan_and_states_eps() {
+    let mp2 = "[mp2]\nauxbasis = \"cc-pvdz-ri\"\n";
+    let water = "xyz = \"testdata/molecules/water.xyz\"";
+    let go = |tag: &str, extra: &str| {
+        let r = run_basis(
+            tag,
+            water,
+            "cc-pvdz",
+            "rs-mp2-rpa",
+            &format!("{mp2}{extra}"),
+        );
+        assert!(r.ok, "{tag}: stdout:\n{}\nstderr:\n{}", r.stdout, r.stderr);
+        r
+    };
+    let tot = |r: &Run| r.results[0]["total"].as_f64().expect("total");
+    let at = |eps: &str| format!("[local]\nscheme = \"amplitude-threshold\"\neps = {eps}\n");
+    let exact = go("rs_exact", "");
+    let zero = go("rs_eps0", &at("0.0"));
+    let fin = go("rs_eps1e4", &at("1e-4"));
+    let (e0, e1) = (tot(&zero) - tot(&exact), tot(&fin) - tot(&exact));
+    assert!(e0.abs() < 1e-5, "eps = 0 vs scan {e0:e}");
+    assert!(e1.abs() < 5e-5, "eps = 1e-4 vs scan {e1:e}");
+    assert!(
+        (e1 - e0).abs() > 1e-6,
+        "eps = 1e-4 must move the energy: {e1:e} vs {e0:e}"
+    );
+    for needle in [
+        "amplitude-threshold eps = 1e-4",
+        "anchored at eps = 0 only",
+        "Per-range terms",
+    ] {
+        assert!(fin.stdout.contains(needle), "{needle}:\n{}", fin.stdout);
+    }
+    assert!(
+        !exact.stdout.contains("amplitude-threshold"),
+        "the exact scan carries no local approximation:\n{}",
+        exact.stdout
+    );
 }
 
 /// A finite ε prints the threshold and the kept fraction, and moves the
@@ -544,6 +602,30 @@ fn refusals_fail_before_the_scf() {
             "rhf",
             "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n",
             "[local] applies to",
+        ),
+        (
+            "rs_no_eps",
+            "rs-mp2-rpa",
+            "[local]\nscheme = \"amplitude-threshold\"\n",
+            "requires eps",
+        ),
+        (
+            "rs_direct",
+            "rs-mp2-rpa",
+            "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\nintegral_direct = true\n",
+            "integral_direct",
+        ),
+        (
+            "rs_terf",
+            "rs-mp2-rpa",
+            "[mp2]\nattenuator = \"terf\"\n[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n",
+            "attenuator",
+        ),
+        (
+            "rs_omega_scan",
+            "rs-mp2-rpa",
+            "[mp2]\nomega_scan = [0.3, 0.4]\n[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n",
+            "omega_scan",
         ),
         (
             "exact_drpa_oom",
