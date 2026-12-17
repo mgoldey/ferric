@@ -1666,7 +1666,8 @@
       ],
       "scripts": [
         "scripts/opmp3_identities_sympy.py",
-        "scripts/ump3_spin_blocks_sympy.py"
+        "scripts/ump3_spin_blocks_sympy.py",
+        "scripts/opmp3_closed_shell_sympy.py"
       ]
     },
     "cosmo": {
