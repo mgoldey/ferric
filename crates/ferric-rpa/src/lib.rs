@@ -78,6 +78,7 @@ pub mod quadrature;
 pub mod response_modes;
 /// Short-range MP2 + long-range RPA composite method.
 pub mod rs_mp2_rpa;
+pub mod rs_mp2_rpa_local;
 /// Boys-screened B-tile construction for sparse chi0.
 pub mod screen;
 /// Boys-localized seed vectors for the dielectric eigensolver (no production caller). Research route, feature `research`.

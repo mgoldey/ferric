@@ -1423,6 +1423,9 @@ fn signed_lr(ops: &[(Operator, Operator)], cfg: &RsMp2RpaConfig) -> Result<bool,
 /// same-spin direct sum, no exchange); `2·E_αβ` would be wrong whenever the
 /// two spins differ (`book/src/26-rs-mp2-rpa/04-two-formulations.md#two-formulations`).
 ///
+/// From the ε local route (`rs_mp2_rpa_local`) `e_os` and `e_ss` are NaN: the
+/// amplitude MP2 solver returns the total only.
+///
 /// `ring` is the dRPA correlation energy under the operator (for the long
 /// range of terf, the signed log-det), `Some` for the ranges a requested
 /// formulation reads, and for all three under [`RingSelection::All`].
@@ -1445,8 +1448,8 @@ pub struct RangeTerms {
 /// Every number one (ω, formulation) result is assembled from, per [`Range`]
 /// (indexed by `range as usize`).
 #[derive(Debug, Clone, Copy)]
-struct Rings {
-    terms: [RangeTerms; 3],
+pub(crate) struct Rings {
+    pub(crate) terms: [RangeTerms; 3],
 }
 
 impl Rings {
@@ -1464,7 +1467,7 @@ impl Rings {
     /// `E_MP2[C] + Σ_k sign_k · Δ[range_k]` over `formulation.terms()`
     /// (B: `E_MP2[C] + Δ[lr]`; T: `E_MP2[C] + Δ[C] − Δ[sr]`), with the
     /// per-range fields of [`RsMp2RpaResult`] read off the terms.
-    fn assemble(&self, formulation: RsMp2RpaFormulation, e_ref: f64) -> RsMp2RpaResult {
+    pub(crate) fn assemble(&self, formulation: RsMp2RpaFormulation, e_ref: f64) -> RsMp2RpaResult {
         let [full, lr, sr] = self.terms;
         let mut e_corr = full.e_mp2;
         let (mut e_drpa_lr, mut e_corr_naive) = (None, None);
