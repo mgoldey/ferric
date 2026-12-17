@@ -164,29 +164,15 @@ pub fn rs_mp2_rpa_certificate(
 }
 
 /// Record the ε local approximation of `rs_mp2_rpa_local` on an RS-MP2-RPA
-/// certificate: the threshold and the masked ranges. A finite ε is capped to
-/// [`Grade::Ungraded`], as for the other local schemes: the evidence anchors
-/// the local route by its ε = 0 limit (the RI scan) only; its finite-ε error
-/// is a measured map.
+/// certificate: the threshold and the masked ranges, through the shared
+/// [`ferric_mp2::certificate::with_local_masked_ranges`] (which also caps a
+/// finite ε to [`ferric_core::certificate::Grade::Ungraded`]).
 pub fn with_rs_mp2_rpa_local(c: Certificate, eps: f64) -> Certificate {
-    let c = c.with_approximation(
-        "local",
-        format!(
-            "amplitude-threshold eps = {eps:e}, masked per range: Coulomb, erf, erfc \
-             (MP2 and dRPA ring; RI fit unchanged)"
-        ),
-    );
-    if eps == 0.0 {
-        c
-    } else {
-        c.cap_grade(
-            ferric_core::certificate::Grade::Ungraded,
-            format!(
-                "finite eps = {eps:e}: the local scheme is anchored at eps = 0 only; its \
-                 finite-eps error is a measured map, not validated"
-            ),
-        )
-    }
+    ferric_mp2::certificate::with_local_masked_ranges(
+        c,
+        eps,
+        "Coulomb, erf, erfc (MP2 and dRPA ring; RI fit unchanged)",
+    )
 }
 
 #[cfg(test)]
