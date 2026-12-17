@@ -226,7 +226,8 @@ $$R_{ij}^{ab} = (ia|jb) + \sum_{kl} W_{ij,kl}\,T_{kl}^{ab}
   matrix times $T$ as $n_o^2\times n_v^2$, accumulated into $R$ in place,
   $n_o^4n_v^2$ flops. $W$ ($n_o^4$) is built once from $B_{oo}$.
 - The pp ladder is the closed-shell CCSD particle–particle machinery of
-  `ferric-cc/src/ri_ladder.rs` at $t_1 = 0$. Split $T$ and
+  `ferric-cc/src/ri_ladder.rs` at $t_1 = 0$ (the pair-packed part lives in
+  `ferric-mp2/src/packed_ladder.rs`, shared with OP-MP3). Split $T$ and
   $W_{abcd} = (ac|bd)$ into parts symmetric and antisymmetric under
   $c\leftrightarrow d$: $\tau^\pm_{ij,cd} = \tfrac12(T_{ij}^{cd}\pm T_{ij}^{dc})$,
   $W^\pm_{ab,cd} = \tfrac12(W_{abcd}\pm W_{abdc})$. The cross terms vanish, so
@@ -264,7 +265,7 @@ $$R_{ij}^{ab} = (ia|jb) + \sum_{kl} W_{ij,kl}\,T_{kl}^{ab}
 > | Proof | `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py`, claim 8 |
 > | Negative control | $C^+$ without $W_{abdc}$; the runner's mutation $C^- = W_{abcd} + W_{abdc}$ |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd`, `ferric-cc/src/ri_ladder.rs::ri_ladder_contract_bare` |
+> | Code | `ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd`, `ferric-mp2/src/packed_ladder.rs::ri_ladder_contract_bare` |
 > | Code test | `closed_shell_matches_spin_orbital_every_variant` in `crates/ferric-cc/tests/linlccd_closed_shell.rs` |
 >
 > <!-- verified: id=cc.linlccd.closed-shell-ri; script=scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py; claim=8; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd; rust_test=ferric-cc/tests/linlccd_closed_shell.rs::closed_shell_matches_spin_orbital_every_variant; registry=linlccd -->

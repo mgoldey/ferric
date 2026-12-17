@@ -79,6 +79,8 @@ pub mod oo_rimp2;
 pub mod oo_rimp2_gradient;
 /// Orbital Padé MP3 (OP-MP3, SOP-MP3, SSD-OPMP3): W matrices, matrix Padé, models.
 pub mod opmp3;
+/// Closed-shell, spin-adapted RI OP-MP3 amplitudes and W matrices.
+pub mod opmp3_closed_shell;
 /// OP-MP3 runs shared by the CLI and Python: reference SCF through the models.
 pub mod opmp3_driver;
 /// The OP-MP3 reference: HF Fock of the reference density, semicanonical orbitals, E_NBS.
@@ -89,6 +91,9 @@ pub mod optimize;
 pub(crate) mod orbital_gradient_gemm;
 /// Cayley/exponential orbital rotation helpers for OO-MP2.
 pub mod orbital_rotation;
+/// Pair-packed particle–particle ladder (dense and RI panel routes) of the
+/// closed-shell CC and MP3 amplitude methods.
+pub mod packed_ladder;
 /// Projected atomic orbital (PAO) domain construction for local correlation.
 pub mod pair_domains;
 /// Energy-based pair screening for local correlation methods.

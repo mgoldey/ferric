@@ -6082,10 +6082,10 @@ fn preflight_linlccd(
 const DRPA_DIIS_SUBSPACE: usize = 8;
 
 /// Every pre-SCF memory refusal of a correlation method, in one place: an
-/// exact `drpa`, an `rpax`, a `linlccd`, or an RI-MP2-family energy whose MO
-/// side cannot fit is refused here, before the SCF. Each check is a no-op for
-/// the kinds it does not cover.
-fn preflight_correlation(
+/// exact `drpa`, an `rpax`, a `linlccd`, an `opmp3`, or an RI-MP2-family
+/// energy whose MO side cannot fit is refused here, before the SCF. Each
+/// check is a no-op for the kinds it does not cover.
+pub(crate) fn preflight_correlation(
     cfg: &Config,
     sys: &PreparedSystem,
     method: &str,
@@ -6094,7 +6094,53 @@ fn preflight_correlation(
     preflight_exact_drpa(cfg, sys, budget)?;
     preflight_rpax(cfg, sys, budget)?;
     preflight_linlccd(cfg, sys, budget)?;
+    preflight_opmp3(cfg, sys, budget)?;
     preflight_ri_mp2_mo_side(cfg, sys, method, budget)
+}
+
+/// Refuse, BEFORE the SCF, a `kind = "opmp3"` run whose canonical amplitude
+/// stage cannot fit the memory budget: the check the run makes after the
+/// SCF ([`ferric_mp2::opmp3_driver::opmp3_preflight`]), on the route it will
+/// take (closed-shell RI for a singlet with `integrals = "ri"`, at the
+/// narrowest pp-ladder panel; the spin-blocked U-MP3 otherwise). A `[local]`
+/// run without `[local] reference` runs no canonical stage and is not
+/// checked (the local model has its own budget).
+fn preflight_opmp3(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    let Some(plan) = cfg.opmp3_plan.as_ref() else {
+        return Ok(());
+    };
+    if matches!(plan.local, Some((_, false))) {
+        return Ok(());
+    }
+    let naux = plan
+        .auxbasis
+        .as_deref()
+        .map(|name| -> Result<usize, CliError> {
+            let a = basis::bundled(name).map_err(CliError::msg)?;
+            Ok(sys.prepare_aux(&a).map_err(CliError::msg)?.basis().nbasis())
+        })
+        .transpose()?;
+    let bytes = ferric_core::memory::resolve_budget_bytes(budget);
+    ferric_mp2::opmp3_driver::opmp3_preflight(
+        sys.mol(),
+        sys.basis().nbasis(),
+        naux,
+        plan.config.frozen_core,
+        bytes,
+    )
+    .map(drop)
+    .map_err(|e| {
+        CliError::verbatim(format!(
+            "error: method.kind = \"opmp3\": the amplitude stage does not fit the memory \
+             budget; refused before the SCF.\n{e}\nhint: integrals = \"ri\" (closed shell: \
+             the spin-adapted route), more frozen core ([opmp3] frozen_core), a smaller \
+             basis, or a larger [memory] budget_gb reduce it."
+        ))
+    })
 }
 
 /// Where an exact dRPA that does not fit should go instead.

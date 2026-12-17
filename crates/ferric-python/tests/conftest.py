@@ -57,6 +57,7 @@ EXTENSION_FREE = frozenset(
         "test_oomp2_mp3_identities_sympy.py",
         "test_ump3_spin_blocks_sympy.py",
         "test_opmp3_identities_sympy.py",
+        "test_opmp3_closed_shell_sympy.py",
         "test_local_opmp3_proto.py",
         "test_local_opmp3_sympy.py",
     }
