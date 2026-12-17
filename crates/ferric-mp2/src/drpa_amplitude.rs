@@ -434,27 +434,59 @@ fn amplitude_drpa_from_basis(
     cfg: &AmplitudeDrpaConfig,
     lb: &crate::lmp2_amplitude::LocalizedBasis,
 ) -> Result<AmplitudeDrpaResult, FerricError> {
+    amplitude_drpa_on_basis((mol, obs, dfbs), op, rhf, cfg, lb, false).map(|(r, _)| r)
+}
+
+/// [`amplitude_drpa_scan`]'s per-ε stage on a caller-built
+/// [`LocalizedBasis`] for `op` (see
+/// [`crate::lmp2_amplitude::assemble_basis_on_spaces`]), optionally with the
+/// masked second-order energy of the same ring problem.
+///
+/// With `second_order`, also returns `½ Σ B ∘ T⁽¹⁾` where `T⁽¹⁾` solves the
+/// ring-free equation `F(T) + B = 0` on the SAME ragged `B` and ε pattern as
+/// the Riccati solve: the second-order term of this dRPA under the mask
+/// (`2·E_OS` at ε = 0, where the pattern keeps everything). A method that
+/// subtracts the dRPA's own second-order term (`ΔdRPA = E_dRPA − dMP2`, the
+/// range-separated MP2+RPA) must subtract THIS number, not the canonical one:
+/// only with the same pattern in both does the masked second-order loss
+/// cancel and `Δ` carry just the higher-order rings.
+pub fn amplitude_drpa_on_basis(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    op: Operator,
+    rhf: &ScfResult,
+    cfg: &AmplitudeDrpaConfig,
+    lb: &crate::lmp2_amplitude::LocalizedBasis,
+    second_order: bool,
+) -> Result<(AmplitudeDrpaResult, Option<f64>), FerricError> {
     // B = 2 (ia|jb), assembled directly onto ragged blocks (scale = 2.0;
     // the eps mask therefore acts on |B| exactly as the dense V1 did)
     let (rg, _gated) =
         assemble_ragged_direct(mol, dfbs, op, lb, cfg.eps, 2.0, cfg.pair_gate_cal, None)?;
-    let (e_corr, it, relres) = riccati_masked_solve(&rg, &lb.f_oo, cfg)?;
+    let (e_corr, it, relres) = riccati_masked_solve(&rg, &lb.f_oo, cfg, true)?;
+    let e_second = if second_order {
+        Some(riccati_masked_solve(&rg, &lb.f_oo, cfg, false)?.0)
+    } else {
+        None
+    };
     let e_ref = if cfg.compute_reference {
         canonical_plasmon_drpa(mol, obs, dfbs, op, rhf, cfg)?
     } else {
         f64::NAN
     };
     let keep_fraction = kept_fraction(&rg, lb.no, lb.nv);
-    Ok(AmplitudeDrpaResult {
-        e_corr,
-        e_total: rhf.energy + e_corr,
-        e_corr_plasmon_canonical: e_ref,
-        keep_fraction,
-        pair_fraction: rg.pairs.len() as f64 / (lb.no * lb.no) as f64,
-        iterations: it,
-        relres,
-        converged: true,
-    })
+    Ok((
+        AmplitudeDrpaResult {
+            e_corr,
+            e_total: rhf.energy + e_corr,
+            e_corr_plasmon_canonical: e_ref,
+            keep_fraction,
+            pair_fraction: rg.pairs.len() as f64 / (lb.no * lb.no) as f64,
+            iterations: it,
+            relres,
+            converged: true,
+        },
+        e_second,
+    ))
 }
 
 /// Ragged sets of `Σ_p da·db` f64 entries the Riccati solve holds at its
@@ -526,6 +558,29 @@ pub fn exact_drpa_peak_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize
     ragged.saturating_add(work).saturating_add(plan)
 }
 
+/// The ring operands of the Riccati residual at `t`: `u = B + BT` and
+/// `T·u`, so `BT + TB + TBT = BT + T*(B + BT)` costs two ring products per
+/// iteration instead of three (exact by linearity of the contraction in its
+/// second operand; fp summation order shifts within anchor bars). Without a
+/// plan (the ring-free second-order solve) the operands are `u = B` and no
+/// `T·u`.
+fn ring_operands(
+    rg: &Ragged,
+    plan: &Option<RingPlan>,
+    b_blocks: &[Array2<f64>],
+    t: &[Array2<f64>],
+) -> (Vec<Array2<f64>>, Option<Vec<Array2<f64>>>) {
+    match plan {
+        Some(plan) => {
+            let bt = ring_product_planned(plan, t);
+            let u: Vec<Array2<f64>> = b_blocks.iter().zip(&bt).map(|(b, c)| b + c).collect();
+            let tu = ring_product(rg, t, &u);
+            (u, Some(tu))
+        }
+        None => (b_blocks.to_vec(), None),
+    }
+}
+
 /// Masked Riccati fixed-point solve on an already-assembled ragged
 /// B = 2(ia|jb): the solver shared by the global-B path
 /// ([`amplitude_drpa_from_basis`]) and the integral-direct path
@@ -534,10 +589,16 @@ pub fn exact_drpa_peak_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize
 /// the extrapolated iterate), optional ε-linked rtol, then
 /// E = ½ Σ B ∘ T on the pattern. Returns `(e_corr, iterations, relres)`;
 /// non-convergence is a hard error, so an `Ok` implies convergence.
+///
+/// `ring_terms = false` drops `BT + TB + TBT` from the residual: the solve is
+/// then the linear `F(T) + B = 0` on the same pattern and the energy is the
+/// masked second-order term (`ring_terms = true` is the Riccati solve,
+/// unchanged).
 fn riccati_masked_solve(
     rg: &Ragged,
     f_oo: &Array2<f64>,
     cfg: &AmplitudeDrpaConfig,
+    ring_terms: bool,
 ) -> Result<(f64, usize, f64), FerricError> {
     // HARD charge for everything this solve allocates, before the first of
     // it exists: the working sets, DIIS history and the ring plan were
@@ -564,7 +625,7 @@ fn riccati_masked_solve(
     // and intersection bookkeeping are paid a single time per solve
     // instead of every iteration (see RingPlan's doc for the measured
     // breakdown this amortizes).
-    let b_ring_plan = RingPlan::new(rg, &b_blocks);
+    let b_ring_plan = ring_terms.then(|| RingPlan::new(rg, &b_blocks));
 
     // damped fixed point T <- T - R(T)/D on the pattern, all ragged
     let shapes: Vec<(usize, usize)> = rg
@@ -586,17 +647,14 @@ fn riccati_masked_solve(
     while it < cfg.fp_max_iter && !converged {
         it += 1;
         let f_t = matvec_indexed(rg, f_oo, &t, &mut flops); // pattern-projected
-                                                            // BT + TB + TBT = BT + T*(B + BT): two ring products per iteration
-                                                            // instead of three (exact by linearity of the contraction in its
-                                                            // second operand; fp summation order shifts within anchor bars)
-        let bt = ring_product_planned(&b_ring_plan, &t);
-        let u: Vec<Array2<f64>> = b_blocks.iter().zip(&bt).map(|(b, c)| b + c).collect();
-        let tu = ring_product(rg, &t, &u);
+        let (u, tu) = ring_operands(rg, &b_ring_plan, &b_blocks, &t);
         let mut r2 = 0.0f64;
         let mut new_t = Vec::with_capacity(rg.pairs.len());
         for (p, pb) in rg.pairs.iter().enumerate() {
             let mut r = &f_t[p] + &u[p];
-            r += &tu[p];
+            if let Some(tu) = &tu {
+                r += &tu[p];
+            }
             apply_pattern(&mut r, &pb.pat, pb.db.len());
             r2 += r.iter().map(|x| x * x).sum::<f64>();
             let mut tn = t[p].clone();
@@ -636,13 +694,13 @@ fn riccati_masked_solve(
         // the convergence claim is honest about what's returned, not what
         // was about to be replaced.
         let f_t = matvec_indexed(rg, f_oo, &t, &mut flops);
-        let bt = ring_product_planned(&b_ring_plan, &t);
-        let u: Vec<Array2<f64>> = b_blocks.iter().zip(&bt).map(|(b, c)| b + c).collect();
-        let tu = ring_product(rg, &t, &u);
+        let (u, tu) = ring_operands(rg, &b_ring_plan, &b_blocks, &t);
         let mut r2 = 0.0f64;
         for (p, pb) in rg.pairs.iter().enumerate() {
             let mut r = &f_t[p] + &u[p];
-            r += &tu[p];
+            if let Some(tu) = &tu {
+                r += &tu[p];
+            }
             apply_pattern(&mut r, &pb.pat, pb.db.len());
             r2 += r.iter().map(|x| x * x).sum::<f64>();
         }
@@ -726,7 +784,7 @@ pub fn amplitude_drpa_direct_with_virtuals(
         cfg.pair_gate_cal,
         dcfg,
     )?;
-    let (e_corr, it, relres) = riccati_masked_solve(&rg, &spaces.f_oo, cfg)?;
+    let (e_corr, it, relres) = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
     let e_ref = if cfg.compute_reference {
         canonical_plasmon_drpa(mol, obs, dfbs, op, rhf, cfg)?
     } else {
