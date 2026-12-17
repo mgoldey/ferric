@@ -349,51 +349,50 @@ binding maps `Unsupported` to `NotImplementedError`.
 
 ## In the code {#two-formulations-code}
 
-`Rings::assemble` turns one operator set's pieces into either energy. The
-`match` on the formulation, unchanged except that the two `Option` fields
-of each arm's tuple that the arm leaves `None` are cut:
+Both energies are one sum, $E_{\mathrm{MP2}}[\mathrm C] + \sum_k s_k\,
+\Delta E_{\mathrm{dRPA}}[r_k]$, and the code stores the terms rather than
+two hand-written arms. `RsMp2RpaFormulation::terms` lists the
+$(r_k, s_k)$:
+
+<!-- excerpt: ferric-rpa/src/rs_mp2_rpa.rs::terms -->
+```rust
+Self::DeltaLr => &[(Range::Lr, 1.0)],
+Self::CoupledRings => &[(Range::Full, 1.0), (Range::Sr, -1.0)],
+```
+
+`Rings::assemble` applies them to one operator set's pieces:
 
 <!-- excerpt: ferric-rpa/src/rs_mp2_rpa.rs::assemble -->
 ```rust
-RsMp2RpaFormulation::DeltaLr => {
-    let e_drpa = self.drpa_lr.expect("B requested => LR dRPA computed");
-    (
-        self.full.e_total + e_drpa - self.lr.dmp2,
+let mut e_corr = full.e_total;
+// ...
+for &(range, sign) in formulation.terms() {
+    let delta = self.delta(range);
+    e_corr += sign * delta;
 ```
 
-<!-- excerpt: ferric-rpa/src/rs_mp2_rpa.rs::assemble -->
-```rust
-RsMp2RpaFormulation::CoupledRings => {
-    let e_coul = self
-        .drpa_coulomb
-        .expect("T requested => Coulomb dRPA computed");
-    let e_sr = self.drpa_sr.expect("T requested => SR dRPA computed");
-    let delta_full = e_coul - self.full.dmp2;
-    let delta_sr = e_sr - self.sr.dmp2;
-    (
-        self.full.e_total + delta_full - delta_sr,
-```
-
-- The B arm is (@eq:two-formulations-1): `self.full.e_total` is
-  $E_{\mathrm{MP2}}[\mathrm C]$, `e_drpa - self.lr.dmp2` is
-  $\Delta E_{\mathrm{dRPA}}[\mathrm{lr}]$. In the T arm `delta_full` and
-  `delta_sr` are $\Delta E_{\mathrm{dRPA}}[\mathrm C]$ and
-  $\Delta E_{\mathrm{dRPA}}[\mathrm{sr}]$ of (@eq:two-formulations-2).
+- `Range::Full`, `Range::Lr` and `Range::Sr` are $\mathrm C$, lr and sr.
+  `self.delta(range)` is $\Delta E_{\mathrm{dRPA}}[r]$ of
+  (@eq:two-formulations-2): the ring energy of that range minus its `dmp2`.
+  `full.e_total` is $E_{\mathrm{MP2}}[\mathrm C]$, so the B sum is
+  (@eq:two-formulations-1).
 - `dmp2` is $2E_{\mathrm{OS}}$ for a closed-shell reference and $d$ of
   (@eq:rsrpa-open-shell-d) for an open-shell one; `assemble` does not know
   which.
-- The B arm also returns `e_drpa_lr` and the diagnostic
-  `e_corr_naive` $= E_{\mathrm{MP2}}[\mathrm{sr}] + E_{\mathrm{dRPA}}[\mathrm{lr}]$
-  (@eq:cross-term-6); the T arm returns the two brackets.
-- With terf, `self.lr` comes from the signed MP2 kernel
-  `ferric-mp2/src/rimp2.rs::spin_components_from_signed_b_ov` and
-  `self.drpa_lr` from `ferric-rpa/src/energy.rs::signed_drpa_energy`; the
-  assembly is the same.
+- A scan computes a range's ring energy only if a requested formulation has a
+  term on it (`ranges_needed`). The lr term also fills `e_drpa_lr` and the
+  diagnostic `e_corr_naive` $= E_{\mathrm{MP2}}[\mathrm{sr}] +
+  E_{\mathrm{dRPA}}[\mathrm{lr}]$ (@eq:cross-term-6); the C and sr terms fill
+  the two brackets `e_delta_drpa_full` and `e_delta_drpa_sr`.
+- With terf, the lr `parts` come from the signed MP2 kernel
+  `ferric-mp2/src/rimp2.rs::spin_components_from_signed_b_ov` and the lr ring
+  energy from `ferric-rpa/src/energy.rs::signed_drpa_energy`; the assembly is
+  the same.
 
 | Symbol | Code |
 |---|---|
-| $E_{\mathrm{MP2}}[v]$, $2E_{\mathrm{OS}}[v]$ | `self.full`, `self.sr`, `self.lr` `.e_total`, `.dmp2` |
-| $E_{\mathrm{dRPA}}[\mathrm{lr}]$, $[\mathrm C]$, $[\mathrm{sr}]$ | `self.drpa_lr`, `self.drpa_coulomb`, `self.drpa_sr` |
+| $E_{\mathrm{MP2}}[v]$, $2E_{\mathrm{OS}}[v]$ | `self.parts[range]` `.e_total`, `.dmp2` |
+| $E_{\mathrm{dRPA}}[\mathrm{lr}]$, $[\mathrm C]$, $[\mathrm{sr}]$ | `self.ring[range]` for `Range::Lr`, `Range::Full`, `Range::Sr` |
 | $v_{\mathrm{lr}}$, $v_{\mathrm{sr}}$ | `Operator::erf(ω)`, `Operator::erfc(ω)`, or `terf(r0)`, `terfc(r0)` (with `terf_omega`: `terf_with_omega`, `terfc_with_omega`) |
 
 Every call computes the MP2 components of all three operators, so the
