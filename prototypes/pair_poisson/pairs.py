@@ -24,7 +24,7 @@ import common
 
 
 def sample_columns(ints, C, nsample):
-    d = np.asarray(ints.dipole(origin=[0.0, 0.0, 0.0]))
+    d = np.asarray(ints.dipole(origin=(0.0, 0.0, 0.0)))
     cent = np.einsum("xmn,mi,ni->ix", d, C, C)
     r = np.linalg.norm(cent - cent.mean(0), axis=1)
     order = np.argsort(r)

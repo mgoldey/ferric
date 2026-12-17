@@ -1,7 +1,9 @@
 """RHF/def2-SVP density for W64 (the only one missing), same recipe as hpx/systems.py.
 
-Warm-started from lr_local_k's STO-3G-projected W64 density (dm0), which changes only the
-iteration count, not the converged density. Writes .cache/D_W64.npy.
+Two stages, each cached, because a reboot killed a 2.5 h cold exact SCF:
+  1. exact direct J + COSX K SCF from the default guess -> .cache/D_W64_cosx.npy
+  2. the exact SCF of hpx/systems.py (eri=direct, k_builder=link, density_conv 1e-7) with
+     dm0 = stage 1, which only shortens the iteration count -> .cache/D_W64.npy
 """
 
 from __future__ import annotations
@@ -19,21 +21,26 @@ HERE = Path(__file__).parent
 
 
 def main(name="W64"):
-    out = HERE / ".cache" / f"D_{name}.npy"
     mol, bs = systems.molecule(name), systems.basis()
-    dm0 = None
-    proj = systems.LK / f"Dwater_{name[1:]}_proj.npy"
-    if proj.exists():
-        dm0 = np.load(proj)
-    t = time.perf_counter()
-    r = ferric.run_rhf(mol, bs, density_conv=1e-7, energy_conv=1e-8, eri="direct",
-                       k_builder="link", dm0=dm0)
     nocc = sum(mol.atomic_numbers()) // 2
+    f1 = HERE / ".cache" / f"D_{name}_cosx.npy"
+    if not f1.exists():
+        t = time.perf_counter()
+        r = ferric.run_rhf(mol, bs, density_conv=1e-6, eri="direct", df_j_aux="", df_k_aux="",
+                           k_builder="cosx", memory_budget_gb=3.0)
+        C = np.asarray(r.mo_coefficients())[:, :nocc]
+        np.save(f1, 2 * C @ C.T)
+        print(f"{name} stage 1 (direct J + COSX K): E={r.energy:.8f} conv={r.converged} "
+              f"{time.perf_counter()-t:.0f}s", flush=True)
+    t = time.perf_counter()
+    r = ferric.run_rhf(mol, bs, density_conv=1e-7, energy_conv=1e-8, eri="direct", df_j_aux="", df_k_aux="",
+                       k_builder="link", dm0=np.load(f1))
     C = np.asarray(r.mo_coefficients())[:, :nocc]
     eps = np.asarray(r.orbital_energies())
     print(f"{name}: RHF E={r.energy:.8f} conv={r.converged} gap={eps[nocc]-eps[nocc-1]:.3f} "
-          f"{time.perf_counter()-t:.0f}s dm0={'proj' if dm0 is not None else 'none'}", flush=True)
-    np.save(out, 2 * C @ C.T)
+          f"iters={getattr(r, 'iterations', '?')} {time.perf_counter()-t:.0f}s dm0=stage1",
+          flush=True)
+    np.save(HERE / ".cache" / f"D_{name}.npy", 2 * C @ C.T)
 
 
 if __name__ == "__main__":

@@ -62,6 +62,17 @@ def exact_E(name):
     return None
 
 
+INNER_R = 6.0     # bohr: "interior" LMOs, centroid within this of the cluster centre
+
+
+def radius(name):
+    """Distance of each LMO centroid from the mean centroid (bohr)."""
+    _, _, ints, C = common.setup(name)
+    d = np.asarray(ints.dipole(origin=(0.0, 0.0, 0.0)))
+    cent = np.einsum("xmn,mi,ni->ix", d, C, C)
+    return np.linalg.norm(cent - cent.mean(0), axis=1)
+
+
 def pair_stats(name, e, cols, units):
     """Per-LMO statistics from the built columns (all of them unless pairs.py sampled)."""
     nocc = e.shape[0]
@@ -78,10 +89,14 @@ def pair_stats(name, e, cols, units):
         drop = -1e6 * scale * float(E[~keep].sum())
         return keep, n, unord, drop
 
+    r_cols = radius(name)[cols]
+    inner = r_cols <= INNER_R
     for cut in PAIR_CUTS:
         keep, n, unord, drop = summary(cut)
         rows.append(dict(name=name, kind="pairs", e_cut=cut, nocc=nocc, columns=len(cols),
                          partners_mean=float(n.mean()), partners_max=int(n.max()),
+                         inner_columns=int(inner.sum()),
+                         partners_inner_mean=float(n[inner].mean()) if inner.any() else None,
                          unordered_kept=unord, dropped_uEh=drop,
                          dropped_uEh_per_unit=drop / units))
     # cut that meets TARGET_PER_WATER: scan a fine log grid, largest cut that still meets it

@@ -24,7 +24,11 @@ def rss() -> float:
 
 def density(name: str) -> np.ndarray:
     p = CACHE / f"D_{name}.npy"
-    return np.load(p) if p.exists() else systems.density(name)
+    if p.exists():
+        return np.load(p)
+    if name == "W64":
+        raise FileNotFoundError("run dens.py W64 first")
+    return systems.density(name)
 
 
 def setup(name: str):
