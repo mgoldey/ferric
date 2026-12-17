@@ -1536,12 +1536,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         return Ok(());
     }
 
-    // An exact `drpa`, or an RI-MP2-family energy whose MO side cannot fit,
-    // is refused here, before the SCF.
-    preflight_exact_drpa(&cfg, &sys, budget_bytes)?;
-    preflight_rpax(&cfg, &sys, budget_bytes)?;
-    preflight_linlccd(&cfg, &sys, budget_bytes)?;
-    preflight_ri_mp2_mo_side(&cfg, &sys, method, budget_bytes)?;
+    preflight_correlation(&cfg, &sys, method, budget_bytes)?;
 
     // RHF and closed-shell KS-DFT both run through `solve_rhf` (KS-DFT is
     // `solve_rhf` with `cfg.xc` set), so both take the level-shift ladder. This
@@ -6085,6 +6080,22 @@ fn preflight_linlccd(
 /// DIIS subspace of the CLI's `[local]` dRPA Riccati solve (the Python
 /// binding's default).
 const DRPA_DIIS_SUBSPACE: usize = 8;
+
+/// Every pre-SCF memory refusal of a correlation method, in one place: an
+/// exact `drpa`, an `rpax`, a `linlccd`, or an RI-MP2-family energy whose MO
+/// side cannot fit is refused here, before the SCF. Each check is a no-op for
+/// the kinds it does not cover.
+fn preflight_correlation(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    method: &str,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    preflight_exact_drpa(cfg, sys, budget)?;
+    preflight_rpax(cfg, sys, budget)?;
+    preflight_linlccd(cfg, sys, budget)?;
+    preflight_ri_mp2_mo_side(cfg, sys, method, budget)
+}
 
 /// Where an exact dRPA that does not fit should go instead.
 const EXACT_DRPA_MEMORY_HINT: &str =

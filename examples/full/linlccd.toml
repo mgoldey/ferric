@@ -96,6 +96,7 @@ frozen_core = 0           # frozen occupied orbitals: integer, "auto", true (= a
 linlccd_variant = "hh"    # hh | drivers-only | full
 linlccd_integrals = "ri"  # ri | exact
 # omega: erf/erfc range-separation omega, Angstrom^-1; not read here: att-rimp2 (erfc) and rs-mp2-rpa only
+# rings: needed | all; not read here: rs-mp2-rpa only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only
 # c_ss: same-spin scale; not read here: scs-mp2 and scs-mp2-2terfc only

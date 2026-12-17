@@ -94,6 +94,7 @@ check_stability = false          # diagnostic orbital-Hessian check of the conve
 auxbasis = "cc-pvdz-ri"   # RI auxiliary basis of the correlation
 frozen_core = 0           # frozen occupied orbitals: integer, "auto", true (= auto), false (= 0)
 omega = 0.42              # erf/erfc range-separation omega, Angstrom^-1
+rings = "needed"          # needed | all
 formulation = "delta-lr"  # delta-lr | coupled-rings
 attenuator = "erf"        # erf | terf
 # linlccd_variant: hh | drivers-only | full; not read here: linlccd only
@@ -129,6 +130,30 @@ attenuator = "erf"        # erf | terf
 # cdd_tol: omega-RI-CDD pseudo-MO Cholesky truncation; not read here: laplace-mp2 / laplace-sos-mp2; setting it selects the omega-RI-CDD route
 # cdd_schwarz_thresh: omega-RI-CDD exchange virtual screen; not read here: laplace-mp2 omega-RI-CDD route only
 # cdd_pair_thresh: omega-RI-CDD exchange pair prescreen; not read here: laplace-mp2 omega-RI-CDD route only
+
+[local]
+scheme = "none"  # none | amplitude-threshold
+# eps: amplitude threshold (required with amplitude-threshold; no default); not read here: only with scheme = "amplitude-threshold", where it is required
+# eps_sweep: several eps on one SCF (drpa); not read here: only with scheme = "amplitude-threshold"
+# reference: also run the exact method; not read here: only with scheme = "amplitude-threshold"
+# integral_direct: integral-direct local MP2; not read here: only with scheme = "amplitude-threshold"
+# aux_radius: not read here: only with integral_direct = true
+# virt_radius: not read here: only with integral_direct = true
+# ao_tail: not read here: only with integral_direct = true
+# schwarz_skip: not read here: only with integral_direct = true
+# batch_merge: not read here: only with integral_direct = true
+# eri3_pass: not read here: only with integral_direct = true
+# gate_cal: not read here: only with integral_direct = true
+# virt_schwarz_kappa: not read here: only with integral_direct = true
+# pair_skip: not read here: only with integral_direct = true
+# fock_screen: not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
+# virtual_space: not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
+# virtual_tau: not read here: only with virtual_space = "local"
+# virtual_tau_loose: not read here: only with virtual_space = "local"
+# virtual_solve_radius: not read here: only with virtual_space = "local"
+# virtual_boys_tau: not read here: only with virtual_space = "local"
+# lambda_boys: not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2, opmp3)
+# cg_energy_target: stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or "strict" (relres 1e-6 tightened to a 1e-10 Ha bound); not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2)
 
 [rpa]
 trunc_thresh = 0.0  # PDEP truncation; 0 = full rank
