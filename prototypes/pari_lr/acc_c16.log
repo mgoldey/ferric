@@ -1,0 +1,18 @@
+[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -629.5958453524  CONVERGED
+  [wB97X SCF alkane_16: 166s, E=-629.59584535]
+alkane_16: nat=50 heavy=16 nao=394 naux=650 nocc=65 omega=0.3 extra=0/HNone |D-2LL^T|=2.5e-13
+  exact E_LR=-20.217053068  setup 178s rss=3.51GB
+     global  plain dE=     0.410  robust dE=    0.410 (0.026/heavy) maxdK=3.8e-07 mineig(rob)=8.8e-05  bound=15.1 maxres=1.5e-03  aux/pair 650/650  [191s 3.51GB]
+       pari  plain dE=   588.951  robust dE=   32.575 (2.036/heavy) maxdK=2.9e-05 mineig(rob)=-9.5e-04  bound=2.18e+03 maxres=1.5e-02  aux/pair 25/60  [193s 3.51GB]
+    pari_r3  plain dE=    -0.417  robust dE=    2.452 (0.153/heavy) maxdK=1.9e-06 mineig(rob)=7.7e-05  bound=109 maxres=3.8e-03  aux/pair 102/200  [195s 3.51GB]
+    pari_r4  plain dE=    -1.173  robust dE=    2.245 (0.140/heavy) maxdK=1.7e-06 mineig(rob)=7.7e-05  bound=101 maxres=3.0e-03  aux/pair 109/200  [198s 3.51GB]
+    pari_r5  plain dE=     0.568  robust dE=    0.684 (0.043/heavy) maxdK=6.7e-07 mineig(rob)=8.7e-05  bound=26.3 maxres=2.1e-03  aux/pair 229/360  [202s 3.51GB]
+  done 202s maxrss=3.51GB
+alkane_16: nat=50 heavy=16 nao=394 naux=1212 nocc=65 omega=0.3 extra=1/HNone |D-2LL^T|=2.5e-13
+  exact E_LR=-20.217053068  setup 13s rss=1.82GB
+     global  plain dE=     0.002  robust dE=    0.002 (0.000/heavy) maxdK=6.8e-10 mineig(rob)=8.9e-05  bound=0.0316 maxres=5.4e-05  aux/pair 1212/1212  [43s 3.11GB]
+       pari  plain dE=    13.565  robust dE=    0.755 (0.047/heavy) maxdK=5.3e-07 mineig(rob)=8.4e-05  bound=62.2 maxres=8.5e-04  aux/pair 47/92  [48s 3.11GB]
+    pari_r3  plain dE=     0.396  robust dE=    0.043 (0.003/heavy) maxdK=2.6e-08 mineig(rob)=8.9e-05  bound=1.26 maxres=2.3e-04  aux/pair 173/332  [54s 3.11GB]
+    pari_r4  plain dE=     0.337  robust dE=    0.034 (0.002/heavy) maxdK=1.9e-08 mineig(rob)=8.9e-05  bound=0.935 maxres=2.0e-04  aux/pair 193/332  [61s 3.11GB]
+  done 61s maxrss=3.11GB
