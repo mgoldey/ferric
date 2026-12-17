@@ -5,3 +5,26 @@ alkane_16 nao=394 naux=1212 t_K=1e-07 rc=0.0 extra=1: setup 5.1s build 52.08s  E
   setup: lists=0.1s metric=0.0s eri3=1.6s fit=1.7s z=1.8s  sizes {'Pn_mean': 32.68, 'Dn_mean': 50.0, 'Ay_mean': 32.68, 'Cz_mean': 32.68, 'U_aux_mean': 796.72, 'N_aux_mean': 1212.0, 'nutot_mean': 394.0}  rss=1.36GB
 alkane_16 t_K=1e-08 counts: eri3_robust=1.273e+08 eri3_fit=9.002e+07 coef_words=6.725e+06 fit_flops=1.066e+09 z_flops=1.630e+10 z_words=1.273e+08 h_flops=5.324e+10 y_flops=5.299e+09  sizes {'Pn_mean': 32.68, 'Dn_mean': 50.0, 'Ay_mean': 32.68, 'Cz_mean': 32.68, 'U_aux_mean': 796.72, 'N_aux_mean': 1212.0, 'nutot_mean': 394.0}
 alkane_16 nao=394 naux=1212 t_K=1e-08 rc=0.0 extra=1: setup 5.3s build 61.09s  E=-20.276497493  dE=0.313 uEh (0.0195/heavy)  build GF=58.54 coef=0.054GB Z=1.019GB eri3=2.174e+08 rss=1.48GB
+alkane_32: exact LinK erf K 40.7s quartets=1.557e+08 E_LR=-40.251198086
+Traceback (most recent call last):
+  File "/home/user/ferric/prototypes/pari_lr/pari_k.py", line 362, in <module>
+    main()
+  File "/home/user/ferric/prototypes/pari_lr/pari_k.py", line 327, in main
+    pk = PariK(mol, bs, aux, D, rc=a.rc, t_K=t_K, robust=not a.plain,
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/ferric/prototypes/pari_lr/pari_k.py", line 240, in __init__
+    nt = np.unique(np.concatenate([aoi(colsC[B, E]) for E in Dn[B]]))
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/user/ferric/prototypes/pari_lr/pari_k.py", line 240, in <listcomp>
+    nt = np.unique(np.concatenate([aoi(colsC[B, E]) for E in Dn[B]]))
+                                   ^^^^^^^^^^^^^^^^
+  File "/home/user/ferric/prototypes/pari_lr/pari_k.py", line 97, in <lambda>
+    aoi = lambda ats: np.concatenate([ao_of[k] for k in ats])  # noqa: E731
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ValueError: need at least one array to concatenate
+alkane_64: exact LinK erf K 126.9s quartets=4.823e+08 E_LR=-80.200598659
+alkane_64 t_K=1e-07 counts: eri3_robust=1.708e+09 eri3_fit=4.251e+08 coef_words=2.925e+07 fit_flops=4.632e+09 z_flops=2.227e+11 z_words=1.708e+09 h_flops=4.529e+11 y_flops=7.219e+10  sizes {'Pn_mean': 37.04123711340206, 'Dn_mean': 123.62886597938144, 'Ay_mean': 37.04123711340206, 'Cz_mean': 37.04123711340206, 'U_aux_mean': 911.4845360824743, 'N_aux_mean': 3504.4329896907216, 'nutot_mean': 1135.5876288659795}
+alkane_64 t_K=1e-08 counts: eri3_robust=2.038e+09 eri3_fit=5.026e+08 coef_words=3.228e+07 fit_flops=5.173e+09 z_flops=2.687e+11 z_words=2.038e+09 h_flops=6.216e+11 y_flops=8.713e+10  sizes {'Pn_mean': 38.855670103092784, 'Dn_mean': 141.7422680412371, 'Ay_mean': 38.855670103092784, 'Cz_mean': 38.855670103092784, 'U_aux_mean': 956.020618556701, 'N_aux_mean': 3902.103092783505, 'nutot_mean': 1265.6701030927834}
+alkane_96: exact LinK erf K 285.1s quartets=8.203e+08 E_LR=-120.149999233
+alkane_96 t_K=1e-07 counts: eri3_robust=2.921e+09 eri3_fit=6.556e+08 coef_words=4.459e+07 fit_flops=7.067e+09 z_flops=3.830e+11 z_words=2.921e+09 h_flops=7.381e+11 y_flops=1.241e+11  sizes {'Pn_mean': 37.689655172413794, 'Dn_mean': 134.89655172413794, 'Ay_mean': 37.689655172413794, 'Cz_mean': 37.689655172413794, 'U_aux_mean': 928.2068965517242, 'N_aux_mean': 3905.7241379310344, 'nutot_mean': 1265.048275862069}
+alkane_96 t_K=1e-08 counts: eri3_robust=3.592e+09 eri3_fit=7.777e+08 coef_words=4.931e+07 fit_flops=7.910e+09 z_flops=4.766e+11 z_words=3.592e+09 h_flops=1.031e+12 y_flops=1.545e+11  sizes {'Pn_mean': 39.56551724137931, 'Dn_mean': 157.60689655172413, 'Ay_mean': 39.56551724137931, 'Cz_mean': 39.56551724137931, 'U_aux_mean': 974.3310344827586, 'N_aux_mean': 4451.586206896552, 'nutot_mean': 1443.4344827586208}

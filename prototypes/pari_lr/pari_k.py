@@ -80,7 +80,7 @@ class PariK:
     side), Q = erf Schwarz atom-block maxima, D_BE = max |D| over the atom block."""
 
     def __init__(self, mol, bs, aux, D, *, rc=0.0, t_K=1e-8, robust=True, omega=OMEGA,
-                 verbose=True, count_only=False):
+                 verbose=True, count_only=False, r_rob=None):
         t0 = time.perf_counter()
         self.ints = ints = ferric.AoIntegrals(mol, bs)
         self.robust = robust
@@ -93,8 +93,8 @@ class PariK:
         aux_of = [np.where(aux_at == A)[0] for A in range(nat)]
         dist = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1)
         self.ops = ops = {}
-        auxi = lambda ats: np.concatenate([aux_of[k] for k in ats])  # noqa: E731
-        aoi = lambda ats: np.concatenate([ao_of[k] for k in ats])  # noqa: E731
+        auxi = lambda ats: np.concatenate([aux_of[k] for k in ats] + [np.zeros(0, int)])  # noqa: E731
+        aoi = lambda ats: np.concatenate([ao_of[k] for k in ats] + [np.zeros(0, int)])  # noqa: E731
         pos = lambda sub, sup: np.searchsorted(sup, sub)  # noqa: E731
 
         # atom-block bounds
@@ -132,13 +132,17 @@ class PariK:
         self.U_aux = [auxi(u) for u in U]
         N_aux = [auxi(n) for n in N]
         self.nu = [aoi(c) for c in Cz]
+        # near rows: aux atoms within r_rob of E get the robust Z = X - 1/2 V c; farther rows
+        # the plain 1/2 V c (X ~ V c there), so the 3-index integrals stay local
+        NR = N if r_rob is None else [n[dist[n, E] <= r_rob] for E, n in enumerate(N)]
+        near = [np.isin(N_aux[E], auxi(NR[E])) for E in range(nat)]
         t_lists = time.perf_counter() - t0
 
         # operation counts from the lists alone (checked against the real run below)
         na = lambda ats: sum(aux_of[k].size for k in ats)  # noqa: E731
         no = lambda ats: sum(ao_of[k].size for k in ats)  # noqa: E731
         cnt = {}
-        cnt["eri3_robust"] = sum(na(N[E]) * no(Cz[E]) * ao_of[E].size for E in range(nat)) \
+        cnt["eri3_robust"] = sum(na(NR[E]) * no(Cz[E]) * ao_of[E].size for E in range(nat)) \
             if robust else 0
         cnt["eri3_fit"] = sum(na(np.unique(np.concatenate([dom[A, B] for A in Pn[B]])))
                               * no(Pn[B]) * ao_of[B].size for B in range(nat))
@@ -175,14 +179,17 @@ class PariK:
         nint = 0
         X = []
         for E in range(nat):
-            if robust:
-                x, ai, li, ri = ints.eri3_block(aux, [int(k) for k in N[E]],
-                                                [int(k) for k in Cz[E]], [E],
-                                                operator="erf", omega=omega)
-                x = np.asarray(x)
-                assert np.array_equal(np.asarray(ai), N_aux[E])
+            if robust and len(Cz[E]):
+                xn, ai, li, ri = ints.eri3_block(aux, [int(k) for k in NR[E]],
+                                                 [int(k) for k in Cz[E]], [E],
+                                                 operator="erf", omega=omega)
+                xn = np.asarray(xn)
+                assert np.array_equal(np.asarray(ai), N_aux[E][near[E]])
                 assert np.array_equal(np.asarray(li), self.nu[E])
-                nint += x.size
+                nint += xn.size
+                x = np.zeros((len(N_aux[E]), self.nu[E].size, ao_of[E].size))
+                x[near[E]] = xn
+                del xn
             else:
                 x = np.zeros((len(N_aux[E]), self.nu[E].size, ao_of[E].size))
             X.append(x)
@@ -227,7 +234,8 @@ class PariK:
                 c = self.c[C, E]
                 w = V[np.ix_(N_aux[E], d)] @ c.reshape(len(d), -1)
                 zfl += 2 * w.size * len(d)
-                z[:, colstart[j]:colstart[j + 1], :] += (-0.5 if robust else 0.5) * w.reshape(
+                sign = np.where(near[E], -0.5, 0.5) if robust else np.full(len(N_aux[E]), 0.5)
+                z[:, colstart[j]:colstart[j + 1], :] += sign[:, None, None] * w.reshape(
                     len(N_aux[E]), c.shape[1], c.shape[2])
             self.Z.append(np.ascontiguousarray(z.transpose(0, 2, 1)))
             X[E] = None
@@ -295,6 +303,8 @@ def main() -> None:
     ap.add_argument("--dens", choices=["proj", "scf"], default="proj")
     ap.add_argument("--exact", action="store_true", help="also time exact erf LinK (link_k, CSB)")
     ap.add_argument("--reps", type=int, default=1)
+    ap.add_argument("--r-rob", type=float, default=None,
+                    help="robust (exact 3-index) rows only for aux atoms within r_rob of the s atom E")
     ap.add_argument("--count-only", action="store_true", help="operation counts from the lists only")
     ap.add_argument("--json", default=None)
     a = ap.parse_args()
@@ -309,6 +319,7 @@ def main() -> None:
         D = density(a.name, mol, bs)
     nheavy = sum(z > 1 for z in zs)
     rec = dict(mol=Path(a.name).stem, nat=len(zs), heavy=nheavy, extra=a.extra, rc=a.rc,
+               r_rob=a.r_rob,
                robust=not a.plain, dens=a.dens)
     ex = None
     if a.exact:
@@ -325,7 +336,7 @@ def main() -> None:
     for t_K in a.t_k:
         t = time.perf_counter()
         pk = PariK(mol, bs, aux, D, rc=a.rc, t_K=t_K, robust=not a.plain,
-                   count_only=a.count_only)
+                   count_only=a.count_only, r_rob=a.r_rob)
         t_setup = time.perf_counter() - t
         c = pk.counts
         print(f"{rec['mol']} t_K={t_K:g} counts: " + " ".join(f"{k}={v:.3e}" for k, v in c.items())
