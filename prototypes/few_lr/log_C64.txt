@@ -1,0 +1,7 @@
+=== --tight 1e-9
+alkane_64: nao 1546 nocc 257 setup 36.6s cheap - naux None rss 4.65 GB
+  it  1 SL  E=-2513.1077500854 rms 3.19e-03 max 1.30e-01 nS=1 nL=1 nC=0 t=234s
+  it  2 SL  E=-2514.7622310595 rms 6.64e-04 max 2.54e-02 nS=2 nL=2 nC=0 t=443s
+  it  3 SL  E=-2514.7984701974 rms 1.30e-04 max 6.50e-03 nS=3 nL=3 nC=0 t=652s
+  it  4 SL  E=-2514.7995811321 rms 3.57e-05 max 1.25e-03 nS=4 nL=4 nC=0 t=858s
+  it  5 SL  E=-2514.7998535834 rms 1.15e-05 max 5.19e-04 nS=5 nL=5 nC=0 t=1068s
