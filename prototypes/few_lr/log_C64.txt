@@ -5,3 +5,15 @@ alkane_64: nao 1546 nocc 257 setup 36.6s cheap - naux None rss 4.65 GB
   it  3 SL  E=-2514.7984701974 rms 1.30e-04 max 6.50e-03 nS=3 nL=3 nC=0 t=652s
   it  4 SL  E=-2514.7995811321 rms 3.57e-05 max 1.25e-03 nS=4 nL=4 nC=0 t=858s
   it  5 SL  E=-2514.7998535834 rms 1.15e-05 max 5.19e-04 nS=5 nL=5 nC=0 t=1068s
+  it  6 SL  E=-2514.7998602547 rms 1.21e-06 max 7.08e-05 nS=6 nL=6 nC=0 t=1281s
+  it  7 SL  E=-2514.7998603817 rms 3.15e-07 max 3.35e-05 nS=7 nL=7 nC=0 t=1489s
+  it  8 SL  E=-2514.7998603923 rms 9.57e-08 max 1.04e-05 nS=8 nL=8 nC=0 t=1695s
+  it  9 SL  E=-2514.7998603937 rms 1.59e-08 max 1.19e-06 nS=9 nL=9 nC=0 t=1904s
+  it 10 SL  E=-2514.7998603937 rms 4.03e-09 max 3.79e-07 nS=10 nL=10 nC=0 t=2111s
+  it 11 SL  E=-2514.7998603937 rms 1.05e-09 max 1.14e-07 nS=11 nL=11 nC=0 t=2319s
+  it 12 SL  E=-2514.7998603937 rms 2.38e-10 max 2.17e-08 nS=12 nL=12 nC=0 t=2524s
+  it 13 SL  E=-2514.7998603937 rms 5.55e-11 max 7.31e-09 nS=13 nL=13 nC=0 t=2728s
+=== --lr anch --cheap dfmo:-2
+alkane_64: nao 1546 nocc 257 setup 34.8s cheap dfmo:-2 naux 450 rss 4.65 GB
+  it  1 Sc  E=-2513.0939664915 rms 3.19e-03 max 1.30e-01 nS=1 nL=0 nC=1 t=101s
+  it  2 Sc  E=-2514.7457480595 rms 6.62e-04 max 2.52e-02 nS=2 nL=0 nC=2 t=204s
