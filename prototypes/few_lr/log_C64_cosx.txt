@@ -1,0 +1,13 @@
+=== --lr anch --cheap cosx:10:26:d
+alkane_64: nao 1546 nocc 257 setup 27.1s cheap cosx:10:26:d naux None rss 4.65 GB
+  it  1 Sc  E=-2513.1096571225 rms 3.19e-03 max 1.30e-01 nS=1 nL=0 nC=1 t=79s
+  it  2 Sc  E=-2514.7671725558 rms 6.68e-04 max 2.53e-02 nS=2 nL=0 nC=2 t=160s
+  it  3 Sc  E=-2514.8043646403 rms 1.32e-04 max 6.52e-03 nS=3 nL=0 nC=3 t=240s
+  it  4 Sc  E=-2514.8056082790 rms 3.64e-05 max 1.27e-03 nS=4 nL=0 nC=4 t=321s
+  it  5 SL  E=-2514.7998373467 rms 2.47e-05 max 9.93e-04 nS=5 nL=1 nC=4 t=501s
+  it  6 Sa  E=-2514.7998359247 rms 5.14e-06 max 2.22e-04 nS=6 nL=1 nC=5 t=584s
+  it  7 Sa  E=-2514.7998343050 rms 1.85e-06 max 8.17e-05 nS=7 nL=1 nC=6 t=667s
+  it  8 Sa  E=-2514.7998328854 rms 4.51e-07 max 1.83e-05 nS=8 nL=1 nC=7 t=753s
+  it  9 Sa  E=-2514.7998326310 rms 3.69e-08 max 5.70e-06 nS=9 nL=1 nC=8 t=837s
+  it 10 SL  E=-2514.7998603934 rms 7.61e-08 max 5.92e-06 nS=10 nL=2 nC=8 t=1012s
+=== --sr ace --lr anch --cheap cosx:10:26:d

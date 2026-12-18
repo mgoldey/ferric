@@ -1,1 +1,29 @@
 === --lr anch --cheap cosx:10:14:d
+alkane_32: nao 778 nocc 129 setup 5.7s cheap cosx:10:14:d naux None rss 2.15 GB
+  it  1 Sc  E=-1257.1582751288 rms 4.43e-03 max 1.30e-01 nS=1 nL=0 nC=1 t=28s
+  it  2 Sc  E=-1257.9952002936 rms 9.10e-04 max 2.51e-02 nS=2 nL=0 nC=2 t=57s
+  it  3 Sc  E=-1258.0140611410 rms 1.77e-04 max 6.41e-03 nS=3 nL=0 nC=3 t=85s
+  it  4 Sc  E=-1258.0145748467 rms 4.72e-05 max 1.21e-03 nS=4 nL=0 nC=4 t=113s
+  it  5 SL  E=-1257.9968674324 rms 6.91e-05 max 2.05e-03 nS=5 nL=1 nC=4 t=176s
+  it  6 Sa  E=-1257.9968783559 rms 1.50e-05 max 3.78e-04 nS=6 nL=1 nC=5 t=204s
+  it  7 Sa  E=-1257.9968828714 rms 5.25e-06 max 1.59e-04 nS=7 nL=1 nC=6 t=233s
+  it  8 Sa  E=-1257.9968793938 rms 1.16e-06 max 3.39e-05 nS=8 nL=1 nC=7 t=263s
+  it  9 Sa  E=-1257.9968793558 rms 1.51e-07 max 1.03e-05 nS=9 nL=1 nC=8 t=292s
+  it 10 Sa  E=-1257.9968793557 rms 4.35e-08 max 2.37e-06 nS=10 nL=1 nC=9 t=321s
+  it 11 SL  E=-1257.9969285471 rms 2.69e-07 max 6.75e-06 nS=11 nL=2 nC=9 t=380s
+=== --sr ace --lr anch --cheap cosx:10:26:d
+alkane_32: nao 778 nocc 129 setup 6.0s cheap cosx:10:26:d naux None rss 2.29 GB
+  it  1 Sc  E=-1257.1482889749 rms 4.42e-03 max 1.30e-01 nS=1 nL=0 nC=1 t=33s
+  it  2 sc  E=-1258.0122142727 rms 8.78e-04 max 2.48e-02 nS=1 nL=0 nC=2 t=43s
+  it  3 sc  E=-1258.0426098866 rms 1.60e-04 max 7.07e-03 nS=1 nL=0 nC=3 t=54s
+  it  4 Sc  E=-1257.9991850770 rms 1.03e-04 max 2.61e-03 nS=2 nL=0 nC=4 t=91s
+  it  5 sc  E=-1258.0033461415 rms 3.56e-05 max 9.25e-04 nS=2 nL=0 nC=5 t=101s
+  it  6 sL  E=-1257.9999067116 rms 3.25e-05 max 9.69e-04 nS=2 nL=1 nC=5 t=143s
+  it  7 Sa  E=-1257.9969147757 rms 9.12e-06 max 3.99e-04 nS=3 nL=1 nC=6 t=178s
+  it  8 sa  E=-1257.9966150000 rms 3.06e-06 max 2.06e-04 nS=3 nL=1 nC=7 t=190s
+  it  9 sa  E=-1257.9968243446 rms 1.11e-06 max 3.85e-05 nS=3 nL=1 nC=8 t=202s
+  it 10 Sa  E=-1257.9969162755 rms 5.39e-07 max 2.34e-05 nS=4 nL=1 nC=9 t=238s
+  it 11 sa  E=-1257.9969017965 rms 2.18e-07 max 1.34e-05 nS=4 nL=1 nC=10 t=249s
+  it 12 sa  E=-1257.9969165620 rms 8.58e-08 max 3.29e-06 nS=4 nL=1 nC=11 t=261s
+  it 13 SL  E=-1257.9969285468 rms 1.36e-07 max 5.16e-06 nS=5 nL=2 nC=11 t=325s
+DONE alkane_32
