@@ -17,7 +17,8 @@ the files only.
 
 - **Long-range exchange routes for range-separated hybrids.** `run_dft(...,
   rsh_lr_exchange="fitted"|"cosx"|"link", rsh_lr_anchor=None|"link",
-  rsh_lr_anchor_threshold=1e-3)` and the same `[scf]` keys in the CLI choose
+  rsh_lr_anchor_threshold=None)` (the threshold applies only with an anchor,
+  default 1e-3 there) and the same `[scf]` keys in the CLI choose
   how the long-range (erf) exchange of a closed-shell RKS energy is built.
   `"cosx"` uses COSX on the erf kernel on the `cosx_grid` grid and builds no
   long-range RI-K tensor; `"link"` uses exact erf LinK every iteration. The
