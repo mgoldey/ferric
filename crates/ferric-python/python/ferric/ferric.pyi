@@ -835,6 +835,23 @@ class AoIntegrals:
         screening: the SCF's `[scf] screening` bound, "csb" the rigorous
         distance-including one (see csb_m), single symmetric density only."""
         ...
+    def j(
+        self,
+        density: NDArray[np.float64],
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+        thresh: float = 1e-12,
+        *,
+        hermi: Literal[0, 1, 2] = 1,
+        screening: Literal["schwarz", "csb", "csam"] = "schwarz",
+    ) -> NDArray[np.float64]:
+        """J alone of an AO density, (nao, nao) or a (k, nao, nao) stack (k
+        passes over the integrals), from the J-only integral-direct build: no
+        exchange work. Equals jk(D)[0] to the screening error. Quartets are
+        screened by (Schwarz or CSB bound) * max(|D_12|, |D_34|), the density
+        blocks the Coulomb contraction reads. hermi as in jk (2 gives zeros).
+        screening="csam" is refused for erfc."""
+        ...
     def link_k(
         self,
         density: NDArray[np.float64],

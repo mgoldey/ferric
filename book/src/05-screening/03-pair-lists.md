@@ -278,6 +278,72 @@ after columns are back-to-back runs on a shared machine.
 The survivors are identical before and after. The fused short-range J+K now
 costs about 1.2 times LinK's K alone at every size.
 
+## The J-only direct build {#pair-lists-j-only}
+
+`AoIntegrals.j(D, operator, omega, thresh, hermi=, screening=)` builds the
+Coulomb matrix alone, for a caller that holds exchange frozen (for example an
+ACE-compressed short-range $K$) and rebuilds only $J$ each iteration. It is
+`DirectJ` (the SCF's J builder beside RI-K, LinK or COSX) behind
+`DirectJ::with_j_pair_screen`, with no exchange digest and no exchange
+accumulators. `j` and not a `want=("j",)` argument on `jk`: `jk` returns a
+pair and takes `screening` for a single symmetric density only, while `j`
+returns one array and takes every screening kind for stacks and `hermi`.
+
+**The screen.** In a quartet $(s_1 s_2 | s_3 s_4)$ the Coulomb contraction
+reads $D_{s_3 s_4}$ (into $J_{s_1 s_2}$) and $D_{s_1 s_2}$ (into
+$J_{s_3 s_4}$), and nothing else. The fused J+K sweep screens by
+$\max(d_{12}, d_{34}, d_{13}, d_{14}, d_{23}, d_{24})$ because it digests
+both; the J-only key (`DensityScreen::JPair`) is $\max(d_{12}, d_{34})$. The
+quartet is skipped when $B \cdot \max(d_{12}, d_{34}) < \tau$, with $B$ the
+Schwarz product $Q_{12}Q_{34}$ or, for `screening="csb"`, the smallest of it
+and the CSB products (section @sec:pair-lists-csb-ket-lists). The CSB ket
+lists are unchanged: they assume only that the density factor is at most the
+largest table entry. A `debug_assert` refuses the key beside any
+K-accumulating mode, as `FourPairK` is refused beside any J-accumulating one.
+
+**Error limit.** The screen bounds each skipped quartet's ERI-times-density
+product below $\tau$, rigorously for `screening="schwarz"` and `"csb"`; with
+`"csam"` the bound is a non-rigorous estimate. It does not bound a $J$
+element's accumulated error: that sums such products over the skipped quartets
+touching the element, times the shell-block size and the symmetry multiplicity
+of the scatter, a worst case that grows with the number of skipped quartets.
+The tests pin the measured error at $10^{-10}$ against `jk`'s $J$ and the dense
+contraction at $\tau = 10^{-12}$. The 8-fold symmetry is the combined builder's:
+each unique quartet is computed once, scattered to the eight index orders of
+$J$. A SIGINT during the walk raises ("Interrupted by user") instead of
+returning the partial matrix.
+
+**Cost.** One integral pass per density (a stack is that many passes, one set
+of screening tables and engines reused), against one pass for `jk`'s stack.
+
+### Measured
+
+`AoIntegrals.j` against `jk` (J discarded), same density, `thresh=1e-12`,
+`screening="csb"`, def2-SVP alkanes, two threads, on a shared box whose load
+average was 8 on 4 cores. Density: STO-3G RHF projected to def2-SVP and
+Löwdin-orthonormalised. Wall times are contended and noisy (the C64 erfc run
+reads 82 s against 77 s for `jk`); the table gives process CPU time, the
+steadier figure.
+
+| | $n_{\rm ao}$ | operator | CPU `j` | CPU `jk` | `j`/`jk` | max\|J - J$_{\rm jk}$\| |
+|---|---|---|---|---|---|---|
+| C8 | 202 | erfc 0.3 | 3.9 s | 4.4 s | 0.89 | 7.4e-11 |
+| C32 | 778 | erfc 0.3 | 38.1 s | 47.7 s | 0.80 | 7.2e-11 |
+| C64 | 1546 | erfc 0.3 | 86.1 s | 118.2 s | 0.73 | 7.2e-11 |
+| C8 | 202 | coulomb | 3.3 s | 3.8 s | 0.87 | 1.6e-10 |
+| C32 | 778 | coulomb | 74.2 s | 86.5 s | 0.86 | 1.7e-10 |
+| C64 | 1546 | coulomb | 290.1 s | 393.5 s | 0.74 | 1.7e-10 |
+
+Growth of CPU time with $n_{\rm ao}$ (C32 to C64): erfc 1.19 for `j`, 1.32
+for `jk`; coulomb 1.99 for `j`, 2.21 for `jk` (C8 to C64: 1.52 and 1.62; 2.20
+and 2.28; C8 is mostly fixed set-up).
+
+The J-only build is 20 to 27 % cheaper at C32 to C64, not several times
+cheaper. It computes the same shell quartets as `jk` to within the density
+key's difference, and the integral evaluation, not the exchange digestion,
+dominates a quartet's cost; what `j` removes is the exchange digest and
+its accumulators.
+
 ## An open point in the geometry list {#pair-lists-open-point-geometry-list}
 
 The geometry list drops the density factor, which is the necessary condition
@@ -314,6 +380,9 @@ scaling the only pair fails $e > \tau$ and $K = 0$; with it $K = 2e$.
 | the screen is reachable: some quartets are skipped | `crates/ferric-scf/tests/link_screen_reachability.rs` | per test |
 | `intersect_sorted` | unit tests in `crates/ferric-scf/src/pairs.rs` | exact |
 | CSB ket lists: J and K equal bit for bit with and without the lists, survivor and computed counts equal, candidates down by more than a third (C12H26 / STO-3G, $\mathrm{erfc}(1.0)$, J+K and K only; measured 1,325,900 to 749,666) | `crates/ferric-scf/src/quartet_scatter.rs` unit test `csb_ket_lists_are_bit_identical_and_prune` | `to_bits()` equal |
+| J-only build equals an unscreened build, for coulomb, erf and erfc, Schwarz and CSB (far water dimer, def2-SVP) | `crates/ferric-scf/tests/direct_j_pair_screen.rs` | 1e-10 |
+| the J-only key computes no more quartets than the six-pairing key, strictly fewer on an inter-monomer density | same file, `j_pair_screen_drops_quartets_kept_only_by_exchange_blocks` | per test |
+| `AoIntegrals.j` equals `jk`'s J and the dense contraction (operators, screenings, stacks, `hermi`, far dimer) | `crates/ferric-python/tests/test_j_only.py` | 1e-10 |
 | CSB ket-list guards: a non-finite or negative table, or $\tau \le 0$, gives no lists | same file, `csb_ket_lists_need_finite_nonnegative_tables` | per test |
 
 ## Sources
