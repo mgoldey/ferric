@@ -39,7 +39,7 @@
 //! new density, which becomes the new anchor (DIIS restarts). The gate on that
 //! build measures the anchored step before it, so it does not stand: the SCF
 //! steps from the exact Fock matrix, and the first gate passed from the build
-//! after that on stands ([`RshLr::note_gate`]). A failed gate there only
+//! after that on stands (`RshLr::note_gate`). A failed gate there only
 //! means the SCF has not settled on the new anchor yet: it iterates on, and
 //! starts another verification only if it has moved more than the anchor
 //! threshold (rms) from the anchor by the time a gate passes. (Treating that
@@ -48,7 +48,7 @@
 //! gate.) No density is built twice. After
 //! [`RshLrAnchor::max_anchors`] anchors every remaining build is exact, so the
 //! fixed point is the exact-LR SCF in every case. The reported energy is
-//! exact to second order in `δ` ([`anchored_energy_correction`])
+//! exact to second order in `δ` (`anchored_energy_correction`)
 
 use ndarray::Array2;
 
@@ -184,10 +184,10 @@ struct AnchorState {
     kx_r: Option<Array2<f64>>,
     /// The anchor density `D_r`.
     d_r: Option<Array2<f64>>,
-    /// [`RshLr::energy_correction`] of the last build.
+    /// `RshLr::energy_correction` of the last build.
     e_corr: f64,
     /// Builds since a verification's exact build (`None`: no verification
-    /// in flight). A converged gate stands from 1 on ([`RshLr::note_gate`]).
+    /// in flight). A converged gate stands from 1 on (`RshLr::note_gate`).
     verify: Option<usize>,
     /// `rms(D − D_r)` of the last build (0 after an exact one).
     delta_rms: f64,
@@ -199,7 +199,7 @@ struct AnchorState {
     diis_reset: bool,
 }
 
-/// What [`RshLr::build`] needs from the solve.
+/// What `RshLr::build` needs from the solve.
 pub(crate) struct LrInputs<'r, 'a> {
     pub ctx: &'r ParallelContext,
     pub prep: &'r PreparedBasis,
@@ -434,7 +434,7 @@ impl<'a> RshLr<'a> {
 
     /// The last build's correction to the SCF's trace energy, in units of
     /// `−¼ c_lr` (the caller scales it): 0 after an exact build, otherwise
-    /// [`anchored_energy_correction`].
+    /// `anchored_energy_correction`.
     pub(crate) fn energy_correction(&self) -> f64 {
         self.anchor.as_ref().map_or(0.0, |a| a.e_corr)
     }

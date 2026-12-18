@@ -4556,9 +4556,7 @@ impl ScfCfg {
         router_allowed: bool,
     ) -> Result<ferric_scf::cosx_k::CosxConfig, String> {
         use ferric_scf::cosx_k::{validate_grid, CosxBackend, CosxConfig, CosxHalfTransform};
-        let is_cosx = self.k_builder_is_cosx()
-            || self.jk.as_deref() == Some("rijcosx")
-            || self.rsh_lr_exchange.as_deref() == Some("cosx");
+        let is_cosx = self.reads_cosx();
         let any_cosx_knob = self.cosx_grid.is_some()
             || self.cosx_final_pass.is_some()
             || self.cosx_final_grid.is_some()
@@ -4574,19 +4572,7 @@ impl ScfCfg {
                 self.k_builder
             ));
         }
-        let lr_only = !self.k_builder_is_cosx() && self.jk.as_deref() != Some("rijcosx");
-        if lr_only
-            && (self.cosx_final_pass.is_some()
-                || self.cosx_final_grid.is_some()
-                || self.cosx_grid_schedule.is_some())
-        {
-            return Err(
-                "[scf] cosx_final_pass / cosx_final_grid / cosx_grid_schedule are only \
-                        read with k_builder = \"cosx\": the long-range COSX band of \
-                        rsh_lr_exchange = \"cosx\" has no final-grid pass or schedule"
-                    .into(),
-            );
-        }
+        self.check_lr_cosx_knobs()?;
         let mut cfg = CosxConfig::default();
         let grid = self
             .cosx_grid
@@ -4731,6 +4717,43 @@ impl ScfCfg {
             .transpose()
             .map_err(|e| format!("[scf] {e}"))
     }
+    /// Whether any exchange band is built by COSX (`k_builder = "cosx"`,
+    /// `jk = "rijcosx"` or `rsh_lr_exchange = "cosx"`), so the `cosx_*` keys
+    /// are read.
+    fn reads_cosx(&self) -> bool {
+        self.k_builder_is_cosx()
+            || self.jk.as_deref() == Some("rijcosx")
+            || self.rsh_lr_exchange.as_deref() == Some("cosx")
+    }
+
+    /// Refuse the final-grid keys when COSX builds only the long-range band
+    /// (`rsh_lr_exchange = "cosx"`), which has no final pass or schedule.
+    fn check_lr_cosx_knobs(&self) -> Result<(), String> {
+        let lr_only = !self.k_builder_is_cosx() && self.jk.as_deref() != Some("rijcosx");
+        let final_keys = self.cosx_final_pass.is_some()
+            || self.cosx_final_grid.is_some()
+            || self.cosx_grid_schedule.is_some();
+        if lr_only && final_keys {
+            return Err(
+                "[scf] cosx_final_pass / cosx_final_grid / cosx_grid_schedule are only \
+                 read with k_builder = \"cosx\": the long-range COSX band of \
+                 rsh_lr_exchange = \"cosx\" has no final-grid pass or schedule"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The RI precision keys parse, and the `rsh_lr_*` keys parse and name a
+    /// supported route (an anchor on `"link"` is refused: it is already exact).
+    fn check_fit_and_exchange_keys(&self) -> Result<(), String> {
+        self.ri_j_precision_resolved()?;
+        self.ri_k_precision_resolved()?;
+        let exchange = self.rsh_lr_exchange_resolved()?.unwrap_or_default();
+        ferric_scf::rsh_lr::check_route(exchange, self.rsh_lr_anchor_resolved()?)
+            .map_err(|e| format!("[scf] {e}"))
+    }
+
     /// `[scf] rsh_lr_exchange` parsed (`None` when omitted).
     pub fn rsh_lr_exchange_resolved(&self) -> Result<Option<ferric_scf::RshLrExchange>, String> {
         self.rsh_lr_exchange
@@ -4818,13 +4841,7 @@ impl ScfCfg {
                 .map_err(|e| format!("[scf] eri_precision {p:e}: {e}"))?;
         }
         self.jk_storage_policy()?;
-        self.ri_j_precision_resolved()?;
-        self.ri_k_precision_resolved()?;
-        ferric_scf::rsh_lr::check_route(
-            self.rsh_lr_exchange_resolved()?.unwrap_or_default(),
-            self.rsh_lr_anchor_resolved()?,
-        )
-        .map_err(|e| format!("[scf] {e}"))?;
+        self.check_fit_and_exchange_keys()?;
         for (i, rung) in self.ladder.iter().enumerate() {
             rung.use_sad_guess()
                 .map_err(|e| format!("[[scf.ladder]] rung {i}: {e}"))?;
