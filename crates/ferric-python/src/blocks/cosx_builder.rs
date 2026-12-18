@@ -1,6 +1,7 @@
 //! `AoIntegrals.cosx_builder(...)`: a COSX exchange builder that keeps its
 //! grid and per-grid data between calls, from [`ferric_scf::cosx_k::CosxK`].
 
+use super::grid_lr::PyGridLrCoulomb;
 use super::jk_general::{checked_densities, shaped, Hermi};
 use super::{make_err, PyAoIntegrals};
 use ferric_core::parallel::ParallelContext;
@@ -160,6 +161,6 @@ pub(super) fn build_one(
 /// Register `GridLrCoulomb` and `CosxK` (the two builder objects `AoIntegrals`
 /// hands out), so the parent's `register` stays one call.
 pub(super) fn register_builders(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<super::PyGridLrCoulomb>()?;
+    m.add_class::<PyGridLrCoulomb>()?;
     m.add_class::<PyCosxK>()
 }
