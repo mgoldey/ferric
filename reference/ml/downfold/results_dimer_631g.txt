@@ -1,0 +1,6 @@
+water dimer 6-31g, R(O..O)=2.9 A: E_full CCSD dimer=-152.246172  monomers -76.119320 -76.119320  int.E(full CCSD)=-7.532 mEh
+max|dh| blocks: {'BB': np.float64(0.21377), 'BA': np.float64(0.03415), 'AB': np.float64(0.03415), 'AA': np.float64(0.21377)}
+max|dG| blocks (pq|rs index monomer pattern): {'BBBB': np.float64(0.05543), 'BBBA': np.float64(0.00789), 'BBAB': np.float64(0.00789), 'BBAA': np.float64(0.00058), 'BABB': np.float64(0.00789), 'BABA': np.float64(0.0017), 'BAAB': np.float64(0.00013), 'BAAA': np.float64(0.00789), 'ABBB': np.float64(0.00789), 'ABBA': np.float64(0.00013), 'ABAB': np.float64(0.0017), 'ABAA': np.float64(0.00789), 'AABB': np.float64(0.00058), 'AABA': np.float64(0.00789), 'AAAB': np.float64(0.00789), 'AAAA': np.float64(0.05543)}
+|dh_monomerA_in_dimer - dh_isolated|/|dh_iso| = 0.0661
+|dG_A_in_dimer - dG_isolated|/|dG_iso| = 0.0671
+vs full dimer CCSD (-152.246172):  bare P +247.02 | true dimer H_eff +2.861 | sum of monomer dressings (const+h+G) +3.647 | monomer const only +247.025 | const+h -67.105 mEh
