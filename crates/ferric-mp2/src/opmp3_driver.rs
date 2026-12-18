@@ -4,7 +4,7 @@
 //! `E_NBS` ([`crate::opmp3_reference`]), the MP3 amplitudes, `W^(2)`,
 //! `W^(3)` and every model ([`crate::opmp3`]).
 //!
-//! The amplitude stage takes one of two routes ([`Opmp3Route`]): a
+//! The amplitude stage takes one of two routes ([`Opmp3Route`](crate::opmp3_driver::Opmp3Route)): a
 //! closed-shell (RHF/RKS) reference with RI integrals takes the spin-adapted
 //! spatial route of [`crate::opmp3_closed_shell`]; every other run (open
 //! shell, exact integrals) takes the spin-blocked unrestricted MP3 of

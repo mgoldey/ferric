@@ -43,13 +43,13 @@
 //! # Memory
 //!
 //! Held for the whole stage: the MO coefficients and `B_oo`, `B_ov`, `B_vv`.
-//! On top, stage by stage ([`cs_opmp3_memory_plan`]): the RI setup (`eri3_ao`
+//! On top, stage by stage ([`cs_opmp3_memory_plan`](crate::opmp3_closed_shell::cs_opmp3_memory_plan)): the RI setup (`eri3_ao`
 //! and the metric); `T1` with `W^(2)`; `T1` + `R` with the hh ladder, the pp
 //! ladder (its packed scratch and one panel) or the ring scratch; `T2` with
 //! `W^(3)`. Two `o²v²` tensors at most, against the nine of the spin-blocked
 //! route (`K`, `c^(1)`, `c^(2)` in three spin blocks each) plus its residual
 //! and ring copies. The pp panel width is the widest that fits the budget
-//! ([`cs_opmp3_plan`]); only a budget that cannot hold width 1 is refused.
+//! ([`cs_opmp3_plan`](crate::opmp3_closed_shell::cs_opmp3_plan)); only a budget that cannot hold width 1 is refused.
 
 use crate::mo_transform::DressedRi;
 use crate::opmp3::{WChannels, WMatrices};

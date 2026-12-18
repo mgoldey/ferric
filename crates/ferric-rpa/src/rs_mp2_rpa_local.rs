@@ -5,7 +5,7 @@
 //! the shared [`ferric_mp2::local_operators`] (the localization built once,
 //! each operator's RI factor on it, the masked MP2 and masked dRPA with its
 //! second-order term, the memory pre-flight and the ε validation), and the
-//! assembly is [`Rings::assemble`], the one the exact scan uses. What is left
+//! assembly is `Rings::assemble`, the one the exact scan uses. What is left
 //! here: which operators the ranges are (Coulomb, the point's long range and
 //! short range), the refusals that belong to this method (terf, no
 //! formulation), and the result type.

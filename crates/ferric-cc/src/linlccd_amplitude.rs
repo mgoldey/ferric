@@ -201,7 +201,7 @@ fn reserve_ladders(plan: &mut MemoryPlan, s: &LocalShapes, variant: LadderVarian
 
 /// The local LinLCCD's part of the early memory check
 /// ([`ferric_mp2::local_memory::local_memory_check`]): on the global RI
-/// factor, with the ladder planes of [`reserve_ladders`] at any ε.
+/// factor, with the ladder planes of `reserve_ladders` at any ε.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LocalLinLccdMemory {
     /// The run's ε.
