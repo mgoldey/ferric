@@ -52,7 +52,9 @@ the files only.
   builder: on C8H18/def2-SVP it is within 9e-12 Ha of exact
   long-range exchange every iteration at the same criteria, at two exact
   builds per SCF. `DftResult.rsh_lr` and the CLI's JSON
-  `run_end.extra.rsh_lr` give the build counts. The short-range band stays as
+  `run_end.extra.rsh_lr` give the build counts (`ferric.serialize.to_dict` of
+  a `DftResult` gains an `rsh_lr` key, `null` unless a non-default route ran,
+  like `cosx_final_pass`). The short-range band stays as
   `rsh_sr_exchange` sets it. The default (`"fitted"`, no anchor) is
   unchanged bit for bit, and so is every non-range-separated functional.
   Checkpoints record both settings; a file from before this change reads as
