@@ -3617,7 +3617,9 @@ impl RhfState {
         let (d, f) = (&self.d, &mut self.f);
         let env = inp.env;
         let energy_t = phases.begin("energy_trace");
-        let e_elec_no_xc: f64 = 0.5 * (d * &(&env.h + &*f)).sum() + jk.lr_e_corr;
+        let e_elec_no_xc: f64 = 0.5 * (d * &(&env.h + &*f)).sum();
+        // The anchored long-range route's energy (0 elsewhere).
+        let e_elec_no_xc = e_elec_no_xc + jk.lr_e_corr;
         phases.stop(energy_t);
         let xc_t = phases.begin(if e_xc_joined.is_some() {
             "xc_fold"
