@@ -201,3 +201,16 @@ def test_certificate_names_the_short_range_route(setup, sr):
         assert "short range fitted" not in cert, cert
     else:
         assert "short range fitted (aux" in cert, cert
+
+
+def test_to_dict_writes_the_route_record(fitted, link):
+    """`rsh_lr` is serialized in full when a non-default route ran, and
+    as null for the default one."""
+    import json
+
+    import ferric.serialize as fs
+
+    assert fs.to_dict(fitted)["rsh_lr"] is None
+    d = fs.to_dict(link)
+    assert d["rsh_lr"] == link.rsh_lr
+    assert json.loads(fs.to_json(link))["rsh_lr"] == link.rsh_lr
