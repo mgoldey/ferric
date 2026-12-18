@@ -8893,7 +8893,10 @@ def run_rpax(
     auxbasis: BasisSet | None,
     rhf: RhfResult,
     frozen_core: int | str | None = None,
-    operator: str | tuple[str, float] | tuple[str, float | None, float | None] | None = None,
+    operator: str
+    | tuple[str, float]
+    | tuple[str, float | None, float | None]
+    | None = None,
 ) -> dict[str, object]:
     """RPAx (TDHF kernel) correlation energy on a closed-shell RHF result,
     ``1/2 [E_pl(singlet) + 3 E_pl(triplet)]`` by the dense plasmon formula.

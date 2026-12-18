@@ -544,7 +544,9 @@ def packed_pp(bvv, t, cplus_weight=1.0):
     cp = np.array(
         [
             [
-                w[a, b, c, c] if c == d else w[a, b, c, d] + cplus_weight * w[a, b, d, c]
+                w[a, b, c, c]
+                if c == d
+                else w[a, b, c, d] + cplus_weight * w[a, b, d, c]
                 for (c, d) in v_le
             ]
             for (a, b) in v_le
@@ -555,7 +557,10 @@ def packed_pp(bvv, t, cplus_weight=1.0):
     ).reshape(len(v_le), len(v_lt))
     tp = np.array(
         [
-            [t[i, j, c, c] if c == d else 0.5 * (t[i, j, c, d] + t[i, j, d, c]) for (c, d) in v_le]
+            [
+                t[i, j, c, c] if c == d else 0.5 * (t[i, j, c, d] + t[i, j, d, c])
+                for (c, d) in v_le
+            ]
             for (i, j) in o_le
         ]
     )
@@ -622,7 +627,11 @@ t_rand = rng.normal(size=(no_l, no_l, nv_l, nv_l))
 t_rand = t_rand + t_rand.transpose(1, 0, 3, 2)  # the pair symmetry T_ijab = T_jiba
 z_ref = np.einsum("acbd,ijcd->ijab", g[vl, vl, vl, vl], t_rand)
 dev = np.max(np.abs(packed_pp(Bl[:, vl, vl], t_rand) - z_ref))
-check("claim 8: packed pp ladder == sum_cd (ac|bd) T_ijcd", dev < 1e-13, f"(max dev {dev:.1e})")
+check(
+    "claim 8: packed pp ladder == sum_cd (ac|bd) T_ijcd",
+    dev < 1e-13,
+    f"(max dev {dev:.1e})",
+)
 control(
     "packed C+ with weight 1 on c<d",
     closed_shell_ri_linlccd("full", cplus_weight=0.0)[0],

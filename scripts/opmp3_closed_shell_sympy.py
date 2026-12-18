@@ -143,7 +143,9 @@ def cs_w(t):
             for a, b in itertools.product(VIR, repeat=2):
                 kk = g(j, a, k, b)
                 os_ += t[i, k, a, b] * kk
-                anti = t[i, k, a, b] - (0 if MUTATION == "ss_unsymmetrized" else t[i, k, b, a])
+                anti = t[i, k, a, b] - (
+                    0 if MUTATION == "ss_unsymmetrized" else t[i, k, b, a]
+                )
                 ss += anti * kk
         y_os[i, j], y_ss[i, j] = os_, ss
     sym = lambda y: {(i, j): (y[i, j] + y[j, i]) / 4 for i, j in y}  # noqa: E731
@@ -206,7 +208,9 @@ def so_w(t, spin):
             for k in OCC:
                 K = (kspin, k)
                 for A, B in itertools.product(SO_VIR, repeat=2):
-                    v += t[I, K, A, B] * phys(J, K, A, B) + t[J, K, A, B] * phys(I, K, A, B)
+                    v += t[I, K, A, B] * phys(J, K, A, B) + t[J, K, A, B] * phys(
+                        I, K, A, B
+                    )
             w[i, j] = v / 8
         out.append(w)
     return out[0], out[1]
@@ -241,14 +245,18 @@ for order, (tc, ts) in ((2, (t1, t1_so)), (3, (t2, t2_so))):
     claim = "C2" if order == 2 else "C3"
     for spin, name in ((A, "alpha"), (B, "beta")):
         ss_so, os_so = so_w(ts, spin)
-        check(f"{claim} W^({order}) SS {name} == spin-orbital k-in-sigma part (claim {claim})", same(ss, ss_so))
-        check(f"{claim} W^({order}) OS {name} == spin-orbital k-in-sigma-bar part", same(os_, os_so))
+        check(
+            f"{claim} W^({order}) SS {name} == spin-orbital k-in-sigma part (claim {claim})",
+            same(ss, ss_so),
+        )
+        check(
+            f"{claim} W^({order}) OS {name} == spin-orbital k-in-sigma-bar part",
+            same(os_, os_so),
+        )
     # C4: channel energies (u_mp3 conventions) from the spin-orbital route.
-    e_aa = sum(
-        tc_v * phys(*k)
-        for k, tc_v in ts.items()
-        if all(x[0] == A for x in k)
-    ) / 4
+    e_aa = (
+        sum(tc_v * phys(*k) for k, tc_v in ts.items() if all(x[0] == A for x in k)) / 4
+    )
     e_ab = sum(
         ts[(A, i), (B, j), (A, a), (B, b)] * g(i, a, j, b)
         for i, j in itertools.product(OCC, repeat=2)
@@ -256,7 +264,9 @@ for order, (tc, ts) in ((2, (t1, t1_so)), (3, (t2, t2_so))):
     )
     tr_ss = sum(y_ss[i, i] for i in OCC) / 2
     tr_os = sum(y_os[i, i] for i in OCC)
-    check(f"C4 order {order}: 1/2 Tr Y^SS == E_aa (= E_bb) (claim C4)", zero(tr_ss - e_aa))
+    check(
+        f"C4 order {order}: 1/2 Tr Y^SS == E_aa (= E_bb) (claim C4)", zero(tr_ss - e_aa)
+    )
     check(f"C4 order {order}: Tr Y^OS == E_ab", zero(tr_os - e_ab))
 
 print(f"{len(_SYM)} independent integral symbols; mutation {MUTATION or 'none'}")
