@@ -313,6 +313,14 @@ fn rsh_exchange_approximation(
         }
         crate::rsh_lr::RshLrExchange::Link => "exact erf LinK".to_string(),
     };
+    let sr = match lr.sr_ace {
+        Some(k) => format!(
+            "short range by adaptively compressed exchange refreshed every {k} builds ({} exact \
+             erfc LinK, {} frozen; energy exact at each refresh, first order between) (aux {a}{k_storage})",
+            lr.sr_exact_builds, lr.sr_frozen_builds
+        ),
+        None => sr,
+    };
     let anchored = if lr.anchored {
         ", anchored to exact erf LinK (energy exact at the anchor and through first order \
          from it)"

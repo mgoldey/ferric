@@ -152,7 +152,7 @@ impl Default for RshLrAnchor {
 ///
 /// A checkpoint stores it as JSON in its `meta` (unknown keys refused, the
 /// exchange spelled as [`RshLrExchange::as_str`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RshLrRecord {
     /// The builder used every iteration.
@@ -168,6 +168,18 @@ pub struct RshLrRecord {
     /// Gates that failed after a verification's exact build, while the SCF
     /// iterated on that anchor (the SCF keeps going; nothing is rebuilt).
     pub failed_verifications: usize,
+    /// `rsh_sr_ace`: the refresh interval of the short-range exchange
+    /// ([`crate::rsh_sr_ace`]); `None` = exact short range every iteration
+    /// (or fitted).
+    #[serde(default)]
+    pub sr_ace: Option<usize>,
+    /// Exact short-range (erfc LinK) builds of the route (0 when the short
+    /// range is fitted).
+    #[serde(default)]
+    pub sr_exact_builds: usize,
+    /// Short-range builds served by the frozen ACE operator.
+    #[serde(default)]
+    pub sr_frozen_builds: usize,
 }
 
 /// The closed-shell long-range builder: COSX (owned) or the env's erf fitter
@@ -180,6 +192,11 @@ pub(crate) struct RshLr<'a> {
     anchor: Option<AnchorState>,
     cheap_builds: usize,
     exact_builds: usize,
+    /// `rsh_sr_ace`: the short-range exchange's frozen-operator schedule.
+    sr: Option<crate::rsh_sr_ace::SrAce>,
+    /// Exact short-range builds when no schedule is on (counted for the
+    /// record).
+    sr_plain_builds: usize,
 }
 
 /// The anchor's state between Fock builds.
@@ -231,6 +248,7 @@ impl<'a> RshLr<'a> {
             return Ok(None);
         }
         check_route(config.rsh_lr_exchange, config.rsh_lr_anchor)?;
+        let sr = check_sr_ace(config, omega)?.map(crate::rsh_sr_ace::SrAce::new);
         let cosx = if config.rsh_lr_exchange == RshLrExchange::Cosx {
             refuse_final_grid_knobs(&config.cosx)?;
             let mut cfg = crate::fock_assembly::cosx_config_for_scf(&config.cosx, bounds_for_gc)?;
@@ -278,7 +296,46 @@ impl<'a> RshLr<'a> {
             anchor,
             cheap_builds: 0,
             exact_builds: 0,
+            sr,
+            sr_plain_builds: 0,
         }))
+    }
+
+    /// `K_sr(D)` for the short band of an exact-short-range route
+    /// (`rsh_sr_exchange = "link"`): exact erfc LinK, or under `rsh_sr_ace`
+    /// the frozen operator between exact builds ([`crate::rsh_sr_ace`]).
+    /// `d_occ` is the bare occupied block of `d = 2 c cᵀ` when the SCF has
+    /// it; `orth` is `(S, X, nocc)`.
+    pub(crate) fn sr_k(
+        &mut self,
+        sr: &crate::fock_assembly::ExactSr<'_>,
+        d: &Array2<f64>,
+        d_occ: Option<&Array2<f64>>,
+        orth: (&Array2<f64>, &Array2<f64>, usize),
+    ) -> Result<(Array2<f64>, usize), FerricError> {
+        match self.sr.as_mut() {
+            Some(ace) => {
+                let orb = crate::rsh_sr_ace::SrOrbitals {
+                    c_occ: d_occ,
+                    nocc: orth.2,
+                    s: orth.0,
+                    x: orth.1,
+                };
+                ace.build(sr, &orb, d)
+            }
+            None => {
+                self.sr_plain_builds += 1;
+                crate::fock_assembly::exact_sr_k(sr, d)
+            }
+        }
+    }
+
+    /// The short band's correction to the trace energy, in units of
+    /// `−¼ c_sr` (0 without `rsh_sr_ace` and after an exact build).
+    pub(crate) fn sr_energy_correction(&self) -> f64 {
+        self.sr
+            .as_ref()
+            .map_or(0.0, crate::rsh_sr_ace::SrAce::energy_correction)
     }
 
     /// `K_c(D)` for the closed-shell total density `d` (`c_occ` the bare
@@ -413,7 +470,25 @@ impl<'a> RshLr<'a> {
     /// else) and a pass stands, unless the density has moved more than the
     /// anchor threshold from the anchor (rms), which starts another
     /// verification.
+    ///
+    /// Under `rsh_sr_ace` the compressed short-range operator keeps the same
+    /// protocol (`SrAce::note_gate`) and a pass stands only when both agree;
+    /// both ask for their exact build on the same pass.
     pub(crate) fn note_gate(&mut self, passed: bool) -> bool {
+        let anchor_stands = self.note_anchor_gate(passed);
+        let sr_stands = self.sr.as_mut().is_none_or(|s| s.note_gate(passed));
+        // The anchor's distance check starts a verification on its own; the
+        // short range rebuilds exactly on the same pass.
+        if self.anchor.as_ref().is_some_and(|a| a.pending_exact) {
+            if let Some(s) = self.sr.as_mut() {
+                s.request_exact();
+            }
+        }
+        anchor_stands && sr_stands
+    }
+
+    /// The anchor's half of [`RshLr::note_gate`].
+    fn note_anchor_gate(&mut self, passed: bool) -> bool {
         let Some(a) = self.anchor.as_mut() else {
             return passed;
         };
@@ -452,6 +527,17 @@ impl<'a> RshLr<'a> {
             .is_some_and(|a| std::mem::take(&mut a.diis_reset))
     }
 
+    /// [`RshLr::take_diis_reset`] or the compressed short range refreshed its
+    /// operator; both flags are taken.
+    pub(crate) fn take_any_diis_reset(&mut self) -> bool {
+        let anchored = self.take_diis_reset();
+        let sr = self
+            .sr
+            .as_mut()
+            .is_some_and(crate::rsh_sr_ace::SrAce::take_diis_reset);
+        anchored | sr
+    }
+
     /// The record for `ScfResult::rsh_lr`.
     pub(crate) fn record(&self) -> RshLrRecord {
         let a = self.anchor.as_ref();
@@ -462,7 +548,24 @@ impl<'a> RshLr<'a> {
             cheap_builds: self.cheap_builds,
             anchors: a.map_or(0, |a| a.anchors),
             failed_verifications: a.map_or(0, |a| a.failed_verifications),
+            ..RshLrRecord::default()
         }
+    }
+
+    /// [`RshLr::record`] with the compressed short range's counters.
+    pub(crate) fn full_record(&self) -> RshLrRecord {
+        let mut r = self.record();
+        let (exact, frozen) = self
+            .sr
+            .as_ref()
+            .map_or((self.sr_plain_builds, 0), crate::rsh_sr_ace::SrAce::counts);
+        r.sr_exact_builds = exact;
+        r.sr_frozen_builds = frozen;
+        if let Some(sr) = self.sr.as_ref() {
+            r.sr_ace = Some(sr.refresh());
+            r.failed_verifications = r.failed_verifications.max(sr.failed_verifications());
+        }
+        r
     }
 }
 
@@ -512,8 +615,25 @@ fn exact_lr_k(
 }
 
 /// Whether `config` asks for a non-default long-range route (COSX or an
-/// anchor) and the functional is range-separated (`omega > 0`).
+/// anchor) and the functional is range-separated (`omega > 0`), or for
+/// `rsh_sr_ace`.
 pub(crate) fn nondefault_route(config: &crate::rhf::RhfConfig, omega: f64) -> bool {
+    // `rsh_sr_ace` counts at any omega: on a functional that is not
+    // range-separated it is an error ([`check_sr_ace`]), not a no-op.
+    config.rsh_sr_ace.is_some() || nondefault_lr_route(config, omega)
+}
+
+/// Whether `config` asks for any non-default exchange route (COSX, anchor
+/// or compressed short range), whatever the functional: they all build
+/// molecular integrals, which an injected exchange builder cannot use.
+pub(crate) fn molecular_exchange_route(config: &crate::rhf::RhfConfig) -> bool {
+    config.rsh_lr_exchange != RshLrExchange::Fitted
+        || config.rsh_lr_anchor.is_some()
+        || config.rsh_sr_ace.is_some()
+}
+
+/// The long-range half of [`nondefault_route`].
+fn nondefault_lr_route(config: &crate::rhf::RhfConfig, omega: f64) -> bool {
     omega > 0.0
         && (config.rsh_lr_exchange != RshLrExchange::Fitted || config.rsh_lr_anchor.is_some())
 }
@@ -532,7 +652,7 @@ pub(crate) fn refuse_nondefault(
     Err(FerricError::General(format!(
         "{} is not supported for {what}: the non-default long-range exchange routes are \
          implemented for the closed-shell RKS energy only. Use rsh_lr_exchange = \"fitted\" \
-         without rsh_lr_anchor.",
+         without rsh_lr_anchor and rsh_sr_ace.",
         route_name(config)
     )))
 }
@@ -548,26 +668,70 @@ pub(crate) fn refuse_result(rec: Option<&RshLrRecord>, what: &str) -> Result<(),
     let Some(r) = rec else {
         return Ok(());
     };
-    let anchor = if r.anchored {
-        " with rsh_lr_anchor = \"link\""
-    } else {
-        ""
-    };
+    let mut route = String::new();
+    if r.anchored {
+        route.push_str(" with rsh_lr_anchor = \"link\"");
+    }
+    if let Some(k) = r.sr_ace {
+        route.push_str(&format!(" with rsh_sr_ace = {k}"));
+    }
     Err(FerricError::General(format!(
-        "{what} is not supported for a result solved with rsh_lr_exchange = \"{}\"{anchor}: the \
+        "{what} is not supported for a result solved with rsh_lr_exchange = \"{}\"{route}: the \
          non-default long-range exchange routes are implemented for the closed-shell RKS energy \
-         only. Use rsh_lr_exchange = \"fitted\" without rsh_lr_anchor.",
+         only. Use rsh_lr_exchange = \"fitted\" without rsh_lr_anchor and rsh_sr_ace.",
         r.exchange.as_str()
     )))
 }
 
 /// `rsh_lr_exchange = "x"`, plus ` with rsh_lr_anchor = "link"` when anchored.
 fn route_name(config: &crate::rhf::RhfConfig) -> String {
+    let mut s = lr_route_name(config);
+    if let Some(k) = config.rsh_sr_ace {
+        s.push_str(&format!(" with rsh_sr_ace = {k}"));
+    }
+    s
+}
+
+/// The long-range half of [`route_name`].
+fn lr_route_name(config: &crate::rhf::RhfConfig) -> String {
     let mut s = format!("rsh_lr_exchange = \"{}\"", config.rsh_lr_exchange.as_str());
     if config.rsh_lr_anchor.is_some() {
         s.push_str(" with rsh_lr_anchor = \"link\"");
     }
     s
+}
+
+/// `check_sr_ace` for `config`'s own functional (what a binding runs before
+/// the SCF, so a bad request is an input error and not a solver failure).
+pub fn preflight_sr_ace(config: &crate::rhf::RhfConfig) -> Result<(), FerricError> {
+    check_sr_ace(config, config_omega(config)).map(|_| ())
+}
+
+/// The `rsh_sr_ace` refresh interval, validated against the functional and
+/// the short-range builder: it compresses the EXACT short-range exchange, so
+/// it needs a range-separated functional (`omega > 0`) and
+/// `rsh_sr_exchange = "link"`. `None` when unset.
+pub(crate) fn check_sr_ace(
+    config: &crate::rhf::RhfConfig,
+    omega: f64,
+) -> Result<Option<usize>, FerricError> {
+    let Some(k) = config.rsh_sr_ace else {
+        return Ok(None);
+    };
+    crate::rsh_sr_ace::check_refresh(k)?;
+    if omega <= 0.0 {
+        return Err(FerricError::General(format!(
+            "rsh_sr_ace = {k}: the functional is not range-separated (omega = 0), so there is \
+             no short-range exchange to compress"
+        )));
+    }
+    if config.rsh_sr_exchange != crate::fock_assembly::RshSrExchange::Link {
+        return Err(FerricError::General(format!(
+            "rsh_sr_ace = {k} compresses the exact short-range exchange: set \
+             rsh_sr_exchange = \"link\" (it is \"fitted\")"
+        )));
+    }
+    Ok(Some(k))
 }
 
 /// Refuse an anchor on the `"link"` builder: that long-range exchange is
@@ -769,6 +933,8 @@ mod tests {
             }),
             cheap_builds: 0,
             exact_builds: 0,
+            sr: None,
+            sr_plain_builds: 0,
         };
         // What `build` does to the state on each Fock build.
         let advance = |lr: &mut RshLr<'_>| {
@@ -811,6 +977,37 @@ mod tests {
         assert!(lr.note_gate(true) && !lr.note_gate(false));
     }
 
+    /// When the anchor's distance check starts a verification, the short
+    /// range rebuilds exactly on the same pass rather than standing on its
+    /// own earlier check.
+    #[test]
+    fn the_anchor_distance_check_also_rebuilds_the_short_range() {
+        let mut lr = RshLr {
+            exchange: RshLrExchange::Cosx,
+            cosx: None,
+            exact_bounds: None,
+            anchor: Some(AnchorState {
+                cfg: RshLrAnchor::default(),
+                kx_r: None,
+                d_r: None,
+                e_corr: 0.0,
+                verify: Some(1),
+                delta_rms: 2.0 * RshLrAnchor::DEFAULT_THRESHOLD,
+                anchors: 1,
+                failed_verifications: 0,
+                pending_exact: false,
+                diis_reset: false,
+            }),
+            cheap_builds: 0,
+            exact_builds: 0,
+            sr: Some(crate::rsh_sr_ace::SrAce::new(3).verifying(1)),
+            sr_plain_builds: 0,
+        };
+        assert!(!lr.note_gate(true));
+        assert!(lr.anchor.as_ref().unwrap().pending_exact);
+        assert!(lr.sr.as_ref().unwrap().wants_exact());
+    }
+
     #[test]
     fn an_anchor_on_link_is_refused() {
         let a = Some(RshLrAnchor::default());
@@ -845,5 +1042,26 @@ mod tests {
         for bad in [0.0, -1e-3, f64::NAN, f64::INFINITY] {
             assert!(RshLrAnchor::parse("link", Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    /// The checkpoint's record reads back its compressed short-range counters
+    /// and a file written before them (no such keys) as off.
+    #[test]
+    fn record_round_trips_and_reads_older_files() {
+        let r = RshLrRecord {
+            sr_ace: Some(3),
+            sr_exact_builds: 4,
+            sr_frozen_builds: 7,
+            ..RshLrRecord::default()
+        };
+        let back: RshLrRecord = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(back, r);
+        let old = r#"{"exchange":"cosx","anchored":true,"exact_builds":2,"cheap_builds":11,
+                      "anchors":2,"failed_verifications":1}"#;
+        let old: RshLrRecord = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            (old.sr_ace, old.sr_exact_builds, old.sr_frozen_builds),
+            (None, 0, 0)
+        );
     }
 }

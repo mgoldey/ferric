@@ -562,6 +562,14 @@ pub struct RhfConfig {
     /// builds the long-range exchange with `rsh_lr_exchange` alone. Ignored
     /// at omega = 0. Closed-shell RKS energies only.
     pub rsh_lr_anchor: Option<crate::rsh_lr::RshLrAnchor>,
+    /// `[scf] rsh_sr_ace`: the refresh interval `k` of the short-range
+    /// exchange's adaptively compressed operator ([`crate::rsh_sr_ace`]):
+    /// with `rsh_sr_exchange = "link"`, an exact erfc LinK build once every
+    /// `k` Fock builds and a frozen low-rank operator in between, with the
+    /// exact Fock matrix re-checked at the converged gate. `None` (the
+    /// default) builds the short range exactly every iteration. Needs a
+    /// range-separated functional; closed-shell RKS energies only.
+    pub rsh_sr_ace: Option<usize>,
     /// Internal: the slot through which this config's SCF hands its raw RI-JK
     /// tensor to the gradient that follows it ([`crate::raw_handoff`]).
     /// Installed by the drivers that run an SCF and then its gradient
@@ -684,9 +692,10 @@ impl Default for RhfConfig {
             symmetry: false,
             irrep_nelec: None,
             screening: crate::screening::ScreeningKind::default(),
-            rsh_sr_exchange: crate::fock_assembly::RshSrExchange::Fitted,
-            rsh_lr_exchange: crate::rsh_lr::RshLrExchange::Fitted,
+            rsh_sr_exchange: Default::default(),
+            rsh_lr_exchange: Default::default(),
             rsh_lr_anchor: None,
+            rsh_sr_ace: None,
             raw_handoff: None,
             eri: crate::incore_jk::EriMode::Auto,
             eri_route: Default::default(),
@@ -1763,13 +1772,12 @@ pub fn validate_injected(config: &RhfConfig) -> Result<(), InjectedConfigError> 
             "exchange comes from the injected KBuilder; molecular RI-K would replace it",
         );
     }
-    if config.rsh_lr_exchange != crate::rsh_lr::RshLrExchange::Fitted
-        || config.rsh_lr_anchor.is_some()
-    {
+    if crate::rsh_lr::molecular_exchange_route(config) {
         return reject(
             "rsh_lr_exchange",
             "exchange comes from the injected KBuilder; the long-range COSX, LinK and anchored \
-             routes (rsh_lr_exchange / rsh_lr_anchor) build molecular integrals",
+             routes and the compressed short range (rsh_lr_exchange / rsh_lr_anchor / \
+             rsh_sr_ace) build molecular integrals",
         );
     }
     if config.xc.is_some() {
@@ -3090,7 +3098,7 @@ impl<'a> RhfJk<'a> {
         if self
             .rsh_lr
             .as_mut()
-            .is_some_and(crate::rsh_lr::RshLr::take_diis_reset)
+            .is_some_and(crate::rsh_lr::RshLr::take_any_diis_reset)
         {
             diis.reset();
         }
@@ -3136,7 +3144,10 @@ impl<'a> RhfJk<'a> {
                 thresh: inp.config.integral_thresh,
                 budget: inp.env.ooc_budget,
             };
-            let (k_sr, q) = crate::fock_assembly::exact_sr_k(&sr, d)?;
+            // Exact LinK, or under `rsh_sr_ace` the frozen operator between
+            // exact builds (`crate::rsh_sr_ace`).
+            let lr = self.rsh_lr.as_mut().expect("rsh_lr");
+            let (k_sr, q) = lr.sr_k(&sr, d, d_occ, (&inp.env.s, inp.x, inp.nocc))?;
             self.total_quartets += q;
             f.scaled_add(-0.5 * k_mix.sr, &k_sr);
         } else {
@@ -3169,7 +3180,8 @@ impl<'a> RhfJk<'a> {
         let (k_lr, q) = lr.build(&lr_inp, d, d_occ, dp_rms)?;
         self.total_quartets += q;
         f.scaled_add(-0.5 * k_mix.lr, &k_lr);
-        self.lr_e_corr = -0.25 * k_mix.lr * lr.energy_correction();
+        self.lr_e_corr =
+            -0.25 * k_mix.lr * lr.energy_correction() - 0.25 * k_mix.sr * lr.sr_energy_correction();
         Ok(())
     }
 
@@ -4012,7 +4024,7 @@ impl RhfState {
             xc: None,
             cosx_final,
             cosx_schedule: crate::cosx_schedule::record(&jk.cosx_sched),
-            rsh_lr: jk.rsh_lr.as_ref().map(crate::rsh_lr::RshLr::record),
+            rsh_lr: jk.rsh_lr.as_ref().map(crate::rsh_lr::RshLr::full_record),
             convergence: self.last_report,
             precision: Default::default(),
             relativistic: None,
@@ -4060,7 +4072,7 @@ impl RhfState {
             xc: None,
             cosx_final: None,
             cosx_schedule,
-            rsh_lr: jk.rsh_lr.as_ref().map(crate::rsh_lr::RshLr::record),
+            rsh_lr: jk.rsh_lr.as_ref().map(crate::rsh_lr::RshLr::full_record),
             convergence: self.last_report,
             precision: Default::default(),
             relativistic: None,

@@ -562,9 +562,9 @@ pub(crate) fn validate_config(config: &RhfConfig) -> Result<(), FerricError> {
     }
     if crate::rsh_lr::nondefault_route(config, crate::rsh_lr::config_omega(config)) {
         return no(
-            "rsh_lr_exchange = \"cosx\" or rsh_lr_anchor",
+            "rsh_lr_exchange = \"cosx\", rsh_lr_anchor or rsh_sr_ace",
             "the COSX exchange grid is not wired to the symmetry frame, and the anchor's \
-             verification step is not in the blocked solver",
+             and the compressed short range's verification step is not in the blocked solver",
         );
     }
     if config.smearing_sigma.is_some() || config.fractional_occ {

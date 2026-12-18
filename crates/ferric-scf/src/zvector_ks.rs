@@ -264,8 +264,8 @@ fn rsh_route_reason(config: &RhfConfig, def: &ferric_dft::libxc::XcDef) -> Optio
     let omega = ferric_dft::libxc::k_mix_from_xc_def(def).omega;
     if crate::rsh_lr::nondefault_route(config, omega) {
         return Some(
-            "rsh_lr_exchange = \"cosx\" / rsh_lr_anchor: the response is not implemented for \
-             the COSX or anchored long-range exchange route"
+            "rsh_lr_exchange = \"cosx\" / rsh_lr_anchor / rsh_sr_ace: the response is not \
+             implemented for the COSX, anchored or compressed exchange routes"
                 .into(),
         );
     }

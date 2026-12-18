@@ -263,6 +263,7 @@ fn rsh_lr_record(spin: Spin) -> Option<crate::rsh_lr::RshLrRecord> {
         cheap_builds: 11,
         anchors: 2,
         failed_verifications: 1,
+        ..Default::default()
     })
 }
 
@@ -1173,6 +1174,9 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         ("rsh_lr_anchor", Route, |s| {
             s.config.rsh_lr_anchor = Some(crate::RshLrAnchor::default());
         }),
+        ("rsh_sr_ace", Route, |s| {
+            s.config.rsh_sr_ace = Some(3);
+        }),
         ("eri", Route, |s| {
             s.config.eri = crate::incore_jk::EriMode::Direct;
         }),
@@ -1387,11 +1391,13 @@ fn each_identity_mismatch_is_one_named_error_or_the_documented_guess_outcome() {
     assert!(quiet.warnings.is_empty() && quiet.logged.is_empty());
 }
 
-/// Water with the long-range route off its default (COSX, anchored).
+/// Water with the range-separated routes off their default (COSX,
+/// anchored, short-range ACE).
 fn off_default_lr_route() -> Scenario {
     let mut s = Scenario::water(Spin::Restricted);
     s.config.rsh_lr_exchange = crate::RshLrExchange::Cosx;
     s.config.rsh_lr_anchor = Some(crate::RshLrAnchor::default());
+    s.config.rsh_sr_ace = Some(3);
     s
 }
 
@@ -2933,11 +2939,17 @@ fn a_default_route_file_carries_no_rsh_lr_key() {
     ck.final_state.as_mut().unwrap().rsh_lr = None;
     let meta = String::from_utf8(super::format::encode_meta(&ck).unwrap()).unwrap();
     assert!(!meta.contains("rsh_lr"), "{meta}");
+    assert!(!meta.contains("rsh_sr_ace"), "{meta}");
 
     let mut ck = final_ck(Spin::Restricted);
     ck.identity = off_default_lr_route().identity();
     let meta = String::from_utf8(super::format::encode_meta(&ck).unwrap()).unwrap();
-    for key in ["\"rsh_lr\"", "rsh_lr_exchange", "rsh_lr_anchor"] {
+    for key in [
+        "\"rsh_lr\"",
+        "rsh_lr_exchange",
+        "rsh_lr_anchor",
+        "rsh_sr_ace",
+    ] {
         assert!(meta.contains(key), "{key}: {meta}");
     }
 }

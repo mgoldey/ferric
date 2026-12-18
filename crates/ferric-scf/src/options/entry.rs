@@ -95,10 +95,12 @@ pub enum ScfKnob {
     /// `rsh_lr_anchor=` / `rsh_lr_anchor_threshold=`
     /// ([`ScfKwargs::rsh_lr_anchor`]).
     RshLrAnchor,
+    /// `rsh_sr_ace=` ([`ScfKwargs::rsh_sr_ace`]).
+    RshSrAce,
 }
 
 /// Every [`ScfKnob`], for checks that walk them all.
-pub const ALL_SCF_KNOBS: [ScfKnob; 16] = [
+pub const ALL_SCF_KNOBS: [ScfKnob; 17] = [
     ScfKnob::Diis,
     ScfKnob::SmearingSigma,
     ScfKnob::Soscf,
@@ -115,6 +117,7 @@ pub const ALL_SCF_KNOBS: [ScfKnob; 16] = [
     ScfKnob::Screening,
     ScfKnob::RshLrExchange,
     ScfKnob::RshLrAnchor,
+    ScfKnob::RshSrAce,
 ];
 
 impl ScfKnob {
@@ -142,6 +145,7 @@ impl ScfKnob {
             ScfKnob::Screening => &["screening"],
             ScfKnob::RshLrExchange => &["rsh_lr_exchange"],
             ScfKnob::RshLrAnchor => &["rsh_lr_anchor", "rsh_lr_anchor_threshold"],
+            ScfKnob::RshSrAce => &["rsh_sr_ace"],
         }
     }
 
@@ -165,6 +169,7 @@ impl ScfKnob {
             ScfKnob::Screening => kw.screening.is_some(),
             ScfKnob::RshLrExchange => kw.rsh_lr_exchange.is_some(),
             ScfKnob::RshLrAnchor => kw.rsh_lr_anchor.is_some(),
+            ScfKnob::RshSrAce => kw.rsh_sr_ace.is_some(),
         }
     }
 }
@@ -205,6 +210,9 @@ const RSH_SR_CLOSED_SHELL: &str =
 const RSH_LR_CLOSED_SHELL: &str =
     "the COSX and anchored long-range exchange routes are closed-shell RKS only \
      (rsh_lr::refuse_nondefault refuses them in solve_uhf and solve_rohf)";
+const RSH_SR_ACE_CLOSED_SHELL: &str =
+    "the compressed short-range exchange route is closed-shell RKS only \
+     (rsh_lr::refuse_nondefault refuses it in solve_uhf and solve_rohf)";
 const SCREENING_DFT_ONLY: &str =
     "only run_dft prepares its system for a chosen quartet bound so far \
      (system::prepare_screened); the CLI's [scf] screening reaches every solver";
@@ -246,6 +254,7 @@ impl ScfEntryPoint {
                 (K::Screening, SCREENING_DFT_ONLY),
                 (K::RshLrExchange, HF_NO_RSH),
                 (K::RshLrAnchor, HF_NO_RSH),
+                (K::RshSrAce, HF_NO_RSH),
             ],
             ScfEntryPoint::Uhf => &[
                 (K::Diis, DIIS_RHF_ONLY),
@@ -260,6 +269,7 @@ impl ScfEntryPoint {
                 (K::Screening, SCREENING_DFT_ONLY),
                 (K::RshLrExchange, HF_NO_RSH),
                 (K::RshLrAnchor, HF_NO_RSH),
+                (K::RshSrAce, HF_NO_RSH),
             ],
             ScfEntryPoint::Rohf => &[
                 (K::Diis, DIIS_RHF_ONLY),
@@ -277,6 +287,7 @@ impl ScfEntryPoint {
                 (K::Screening, SCREENING_DFT_ONLY),
                 (K::RshLrExchange, HF_NO_RSH),
                 (K::RshLrAnchor, HF_NO_RSH),
+                (K::RshSrAce, HF_NO_RSH),
             ],
             ScfEntryPoint::Dft => &[
                 (K::Diis, LADDER_OWNS),
@@ -295,6 +306,7 @@ impl ScfEntryPoint {
                 (K::Screening, SCREENING_DFT_ONLY),
                 (K::RshLrExchange, RSH_LR_CLOSED_SHELL),
                 (K::RshLrAnchor, RSH_LR_CLOSED_SHELL),
+                (K::RshSrAce, RSH_SR_ACE_CLOSED_SHELL),
             ],
             ScfEntryPoint::Roks => &[
                 (K::Diis, DIIS_RHF_ONLY),
@@ -310,6 +322,7 @@ impl ScfEntryPoint {
                 (K::Screening, SCREENING_DFT_ONLY),
                 (K::RshLrExchange, RSH_LR_CLOSED_SHELL),
                 (K::RshLrAnchor, RSH_LR_CLOSED_SHELL),
+                (K::RshSrAce, RSH_SR_ACE_CLOSED_SHELL),
             ],
         }
     }
@@ -395,6 +408,7 @@ impl ScfEntryPoint {
             screening,
             rsh_lr_exchange,
             rsh_lr_anchor,
+            rsh_sr_ace,
         } = kw;
         let ks = self.is_kohn_sham();
         let xc = self.functional(functional)?.map(str::to_string);
@@ -468,6 +482,7 @@ impl ScfEntryPoint {
             rsh_sr_exchange,
             rsh_lr_exchange,
             rsh_lr_anchor,
+            rsh_sr_ace,
             verbose: None,
         })
     }
@@ -562,6 +577,8 @@ pub struct ScfKwargs<'a> {
     pub rsh_lr_exchange: Option<crate::rsh_lr::RshLrExchange>,
     /// `rsh_lr_anchor=` with `rsh_lr_anchor_threshold=` (`run_dft` only).
     pub rsh_lr_anchor: Option<crate::rsh_lr::RshLrAnchor>,
+    /// `rsh_sr_ace=` (`run_dft` only): the refresh interval.
+    pub rsh_sr_ace: Option<usize>,
 }
 
 /// [`ScfEntryPoint::options`]'s refusal.
@@ -659,6 +676,7 @@ mod tests {
             ScfKnob::Screening => kw.screening = Some(crate::screening::ScreeningKind::Csb),
             ScfKnob::RshLrExchange => kw.rsh_lr_exchange = Some(crate::RshLrExchange::Cosx),
             ScfKnob::RshLrAnchor => kw.rsh_lr_anchor = Some(crate::RshLrAnchor::default()),
+            ScfKnob::RshSrAce => kw.rsh_sr_ace = Some(3),
         };
         for entry in ALL {
             for &(knob, reason) in entry.refused() {

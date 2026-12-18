@@ -417,6 +417,7 @@ VALUES = {
     "rsh_lr_exchange": "cosx",
     "rsh_lr_anchor": "link",
     "rsh_lr_anchor_threshold": 1e-3,
+    "rsh_sr_ace": 3,
     "screening": "csb",
 }
 

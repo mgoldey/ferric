@@ -215,6 +215,7 @@ pub fn live_free_atom_volume_with(
     free_cfg.rsh_sr_exchange = ferric_scf::RshSrExchange::Fitted;
     free_cfg.rsh_lr_exchange = ferric_scf::RshLrExchange::Fitted;
     free_cfg.rsh_lr_anchor = None;
+    free_cfg.rsh_sr_ace = None;
     free_cfg.mom_after_iter = if mult > 1 { 5 } else { 0 };
     free_cfg.max_iter = free_cfg.max_iter.max(200);
     if mult > 1 && free_cfg.xc.is_some() {

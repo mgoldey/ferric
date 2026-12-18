@@ -1163,6 +1163,81 @@ validated, and the combinations above (`with_gradient=True`, for instance)
 are still refused. A checkpoint records them, and a file written before they
 existed reads as the default.
 
+### Compressed short-range exchange (`rsh_sr_ace`)
+
+With `rsh_sr_exchange = "link"` the short-range band `K[erfc]` is built
+exactly every iteration, which is most of the cost of a large range-separated
+hybrid once the long range is anchored. `[scf] rsh_sr_ace = k` (the same
+keyword on Python `run_dft`) builds it exactly once every `k` Fock builds and,
+in between, uses a frozen low-rank operator compressed from the last exact one
+(adaptively compressed exchange, Lin, JCTC 12, 2242 (2016);
+`ferric-scf/src/rsh_sr_ace.rs`). It implies `rsh_sr_exchange = "link"` (an
+explicit `"fitted"` is an error), and `k = 3` is the value measured.
+
+**The operator.** An exact `K = K[erfc](D_n)` at `D_n = 2 C Cᵀ` gives
+`W = K C` and `M = Cᵀ W`, and the Fock matrix of a frozen build uses
+
+```text
+K_ACE = W M⁻¹ Wᵀ,
+```
+
+which equals `K` on the occupied columns (`K_ACE C = K C`), is symmetric of
+rank at most `nocc`, and is a lower bound of `K` (`K − K_ACE` is a Schur
+complement). Only the `n × nocc` factor is stored. At the first build the
+density is a guess, and `C` is its `nocc` natural orbitals. DIIS restarts at
+every exact build, because Fock matrices from different operators do not
+belong in one subspace (kept across refreshes they stalled the extrapolation
+and cost 7 to 25 exact builds in the prototype).
+
+**The check.** A converged gate on a frozen Fock matrix is not trusted. The
+SCF rebuilds every frozen and anchored operator exactly at the current
+density, takes one step from that exact Fock matrix and lets a gate passed
+from the build after it stand, with the same protocol as the anchored
+long-range route (above; one check serves both when `rsh_lr_anchor` is also
+set). A failed gate there is counted and ends that check: the SCF iterates
+on, and its next passed gate asks for a new exact build rather than standing
+on the old one. When the long-range anchor's distance check starts a check,
+the short range is rebuilt exactly on the same pass. After three failed
+checks every build is exact (DIIS restarts once at the switch and then keeps
+its history), so the fixed point is the exact-short-range SCF.
+The energy of a frozen build is not the trace of `K_ACE`, which is not the
+exact energy away from `D_n`: it is `−¼ c [tr(D_n K(D_n)) + 2 tr((D − D_n)
+K_ACE)]`, exact at `D_n` with the exact first-order term and no
+second-order one, and the energy of every exact build, the verifying one
+included, is exact. A converged run can stop on a frozen build after its
+check, so its reported energy is this model, with an error second order in
+`D − D_n`. The orbitals and orbital energies a converged run returns
+come from its last Fock matrix: when that is a frozen one, the
+virtual-virtual exchange block is the compressed one.
+
+**Not for the long-range band.** Compressing `K[erf]` needed 9 builds
+against the 2 of the anchored route in the prototype, so there is no ACE
+option for it; the long-range band stays on `rsh_lr_exchange` and
+`rsh_lr_anchor`.
+
+**Scope.** Closed-shell RKS energies, with a range-separated functional. A
+refresh interval below 2, a functional that is not range-separated, an
+explicit `rsh_sr_exchange = "fitted"`, `with_gradient=True`, `symmetry`,
+`stability_descent`, an open shell and the response-based paths are errors.
+The J build of an iteration is the route's own (RI-J or DirectJ): on this
+route K is a separate pass from J. A checkpoint records the setting, and a
+file written before it existed reads as off. `DftResult.rsh_lr`, the printout
+and the JSON `run_end.extra.rsh_lr` report `sr_ace`, `sr_exact_builds` and
+`sr_frozen_builds` beside the long-range counts.
+
+**Measured** (wB97X/def2-SVP, COSX long range on the (10, 14) grid, CSB screening, `benchmarks/rsh-sr-ace/run.py`; linear alkanes of `testdata/molecules`, 4 threads on an otherwise idle 4-core box):
+
+| molecule | route | wall (s) | CPU (s) | box load | iters | exact SR | frozen SR | exact LR | failed checks | dE vs exact (Eh) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| alkane_8 | exact SR + exact LR every iteration | 22 | 75 | 2.7 | 10 | 10 | 0 | 10 | 0 | +0.0e+00 |
+| alkane_8 | exact SR, LR anchored | 19 | 74 | 3.0 | 13 | 13 | 0 | 2 | 0 | -9.1e-13 |
+| alkane_8 | SR ACE (k=3), LR anchored | 14 | 52 | 2.4 | 19 | 7 | 12 | 2 | 1 | -8.0e-12 |
+| alkane_32 | exact SR + exact LR every iteration | 290 | 1146 | 4.0 | 10 | 10 | 0 | 10 | 0 | +0.0e+00 |
+| alkane_32 | exact SR, LR anchored | 249 | 972 | 4.0 | 13 | 13 | 0 | 2 | 1 | +9.1e-12 |
+| alkane_32 | SR ACE (k=3), LR anchored | 190 | 730 | 3.9 | 20 | 8 | 12 | 2 | 2 | +5.3e-11 |
+
+The exact-every-iteration row is the reference for the energy difference. Runs used 4 threads on an otherwise idle 4-core box (load about 4 is the run itself). The anchored route needs 13 iterations where the exact one needs 10 because the SCF runs on the anchor until it is set, and the compressed route 19 to 20 because frozen builds converge more slowly per iteration; what it saves is exact short-range builds, 8 of the 20 iterations on C32 (2 failed checks, each followed by a new exact check build). On C32 the 13 exact SR builds of the anchored route become 8, and the wall time falls from 249 s to 190 s (CPU 972 s to 730 s), against 290 s (CPU 1146 s) for exact exchange every iteration, at an energy difference of 5e-11 Eh.
+
 ### In-core integrals (`[scf] eri`)
 
 Below about 200 basis functions the whole set of AO integrals fits in a few

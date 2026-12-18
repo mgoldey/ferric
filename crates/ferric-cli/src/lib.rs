@@ -844,6 +844,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
         // `[scf] rsh_lr_exchange` / `rsh_lr_anchor`: validated at load time.
         rsh_lr_exchange: s.rsh_lr_exchange_resolved().map_err(CliError::msg)?,
         rsh_lr_anchor: s.rsh_lr_anchor_resolved().map_err(CliError::msg)?,
+        rsh_sr_ace: s.rsh_sr_ace,
         verbose: Some(s.verbose),
     };
     // The one place the CLI picks the RI-J default by task: optimize and
@@ -2003,6 +2004,15 @@ fn note_run_precision(probe: &ferric_core::gpu::provenance::PrecisionProbe) {
 /// The record of a range-separated hybrid's long-range exchange route
 /// (`ScfResult::rsh_lr`): the builder and the exact and cheap build counts.
 fn rsh_lr_json(r: &ferric_scf::RshLrRecord) -> serde_json::Value {
+    let mut v = rsh_lr_route_json(r);
+    v["sr_ace"] = r.sr_ace.into();
+    v["sr_exact_builds"] = r.sr_exact_builds.into();
+    v["sr_frozen_builds"] = r.sr_frozen_builds.into();
+    v
+}
+
+/// The long-range half of [`rsh_lr_json`].
+fn rsh_lr_route_json(r: &ferric_scf::RshLrRecord) -> serde_json::Value {
     serde_json::json!({
         "exchange": r.exchange.as_str(),
         "anchored": r.anchored,
@@ -2017,12 +2027,30 @@ fn rsh_lr_json(r: &ferric_scf::RshLrRecord) -> serde_json::Value {
 /// the default route).
 fn print_rsh_lr(result: &ferric_scf::result::ScfResult) {
     let Some(r) = result.rsh_lr else { return };
+    print_lr_route(&r);
+    print_sr_ace(&r);
+}
+
+/// The long-range line of [`print_rsh_lr`].
+fn print_lr_route(r: &ferric_scf::RshLrRecord) {
     let anchor = if r.anchored { " + exact anchor" } else { "" };
     let name = r.exchange.as_str();
     println!(
         "  long-range exchange: {name}{anchor}, {} exact (erf LinK) and {} {name} builds, {} anchor(s)",
         r.exact_builds, r.cheap_builds, r.anchors
     );
+}
+
+/// The compressed short-range line of [`print_rsh_lr`] (none without
+/// `rsh_sr_ace`).
+fn print_sr_ace(r: &ferric_scf::RshLrRecord) {
+    if let Some(k) = r.sr_ace {
+        println!(
+            "  short-range exchange: compressed, refresh every {k} builds, {} exact \
+             (erfc LinK) and {} frozen builds",
+            r.sr_exact_builds, r.sr_frozen_builds
+        );
+    }
 }
 
 /// Print the two COSX energies of a final-grid pass (no-op without one).

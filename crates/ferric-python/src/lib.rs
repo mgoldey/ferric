@@ -1014,6 +1014,9 @@ fn rsh_lr_dict(
     d.set_item("cheap_builds", r.cheap_builds)?;
     d.set_item("anchors", r.anchors)?;
     d.set_item("failed_verifications", r.failed_verifications)?;
+    d.set_item("sr_ace", r.sr_ace)?;
+    d.set_item("sr_exact_builds", r.sr_exact_builds)?;
+    d.set_item("sr_frozen_builds", r.sr_frozen_builds)?;
     Ok(Some(d.into()))
 }
 

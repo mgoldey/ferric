@@ -15,6 +15,25 @@ the files only.
 
 ### Added
 
+- **Compressed short-range exchange for range-separated hybrids.**
+  `run_dft(..., rsh_sr_ace=k)` and `[scf] rsh_sr_ace = k` (default off) build
+  the exact short-range (erfc) LinK exchange once every `k` Fock builds
+  and, between those, use a frozen adaptively compressed operator
+  `W M⁻¹ Wᵀ` (`W = K C`, `M = Cᵀ W`) from the last exact build; DIIS restarts
+  at each exact build. A passed convergence gate is verified with every
+  frozen and anchored operator rebuilt exactly at the current density (the
+  anchored long-range check serves both), and after three failed checks all
+  builds are exact. The short-range energy is exact at each refresh
+  density and, between refreshes, a first-order model about the last one
+  (error second order in the distance from it); a converged SCF may stop on
+  a frozen build after its check, so the reported energy is that model
+  there (within 1e-9 Eh of exact on C8 and C32). It
+  implies `rsh_sr_exchange="link"` and combines with `rsh_lr_anchor`; there
+  is no compression of the long-range band. Closed-shell RKS energies only:
+  gradients, symmetry, open shells and non-range-separated functionals are
+  refused. `DftResult.rsh_lr` and `run_end.extra.rsh_lr` add `sr_ace`,
+  `sr_exact_builds` and `sr_frozen_builds`. Checkpoints record the setting
+  (a file from before reads as off). The default is unchanged bit for bit.
 - **Long-range exchange routes for range-separated hybrids.** `run_dft(...,
   rsh_lr_exchange="fitted"|"cosx"|"link", rsh_lr_anchor=None|"link",
   rsh_lr_anchor_threshold=None)` (the threshold applies only with an anchor,

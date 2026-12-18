@@ -423,8 +423,28 @@ pub struct ScfOptions {
     pub rsh_lr_exchange: Option<crate::rsh_lr::RshLrExchange>,
     /// [`RhfConfig::rsh_lr_anchor`] (`Some` turns the anchor on).
     pub rsh_lr_anchor: Option<crate::rsh_lr::RshLrAnchor>,
+    /// [`RhfConfig::rsh_sr_ace`] (`Some` turns the compression on; an unset
+    /// `rsh_sr_exchange` then lowers to `Link`).
+    pub rsh_sr_ace: Option<usize>,
     /// [`RhfConfig::verbose`].
     pub verbose: Option<bool>,
+}
+
+/// Lower `rsh_sr_ace`: the compression is of the exact short-range
+/// exchange, so an unset `rsh_sr_exchange` follows it to `Link` (an explicit
+/// "fitted" is refused by `rsh_lr::check_sr_ace`).
+fn lower_sr_ace(
+    c: &mut crate::rhf::RhfConfig,
+    rsh_sr_exchange: Option<crate::fock_assembly::RshSrExchange>,
+    rsh_sr_ace: Option<usize>,
+) {
+    if rsh_sr_ace.is_none() {
+        return;
+    }
+    c.rsh_sr_ace = rsh_sr_ace;
+    if rsh_sr_exchange.is_none() {
+        c.rsh_sr_exchange = crate::fock_assembly::RshSrExchange::Link;
+    }
 }
 
 impl ScfOptions {
@@ -490,6 +510,7 @@ impl ScfOptions {
             rsh_sr_exchange,
             rsh_lr_exchange,
             rsh_lr_anchor,
+            rsh_sr_ace,
             verbose,
         } = self;
 
@@ -611,6 +632,7 @@ impl ScfOptions {
         if rsh_lr_anchor.is_some() {
             c.rsh_lr_anchor = rsh_lr_anchor;
         }
+        lower_sr_ace(&mut c, rsh_sr_exchange, rsh_sr_ace);
         if let Some(v) = verbose {
             c.verbose = v;
         }
@@ -962,6 +984,7 @@ mod tests {
             rsh_sr_exchange: None,
             rsh_lr_exchange: None,
             rsh_lr_anchor: None,
+            rsh_sr_ace: None,
             screening: None,
         }
     }
@@ -1825,6 +1848,7 @@ mod tests {
             rsh_sr_exchange: _,           // lowered
             rsh_lr_exchange: _,           // lowered
             rsh_lr_anchor: _,             // lowered
+            rsh_sr_ace: _,                // lowered
             raw_handoff: _,               // default
             eri: _,                       // lowered
             gc_rotation: _,               // default (not an entry-point knob)
