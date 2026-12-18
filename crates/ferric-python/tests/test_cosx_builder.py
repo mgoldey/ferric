@@ -47,9 +47,7 @@ def test_builder_equals_cosx_k(butane):
     for _ in range(3):
         assert np.array_equal(ck.k(p), ref)
     q = p + _perturbation(p, 1e-3)
-    assert np.array_equal(
-        ck.k(q), ints.cosx_k(q, grid=GRID, operator="erf", omega=0.3)
-    )
+    assert np.array_equal(ck.k(q), ints.cosx_k(q, grid=GRID, operator="erf", omega=0.3))
     assert ck.nao == p.shape[0] and ck.npts > 0
     assert ck.cache_bytes > 0
     assert "CosxK" in repr(ck)
