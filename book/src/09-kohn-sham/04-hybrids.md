@@ -479,7 +479,7 @@ Hessian), and the result says so.
 | `rsh_sr_exchange = "link"` (Python `run_dft` only) | $K[\mathrm{erfc}]$ exactly by LinK, $K[\mathrm{erf}]$ fitted over `df_k_aux`; closed-shell RKS only (section @sec:hybrids-exact-sr-exchange) |
 | `screening = "csb"` | the bound of that LinK build; `"csam"` falls back to CSB for it |
 | `rsh_lr_exchange = "cosx"` / `"link"` (Python `run_dft`, CLI `[scf]`) | $K[\mathrm{erf}]$ by COSX on the erf kernel (no long-range RI-K tensor) or exactly by LinK every iteration; closed-shell RKS energies only |
-| `rsh_lr_anchor = "link"`, `rsh_lr_anchor_threshold` | $K[\mathrm{erf}] \approx K_x(D_r) + s\,K_c(\delta/s)$, $\delta = D - D_r$, $s = \max|\delta|$ (the cheap builder on the difference density, since COSX is not linear in $D$), with one exact LinK build at an anchor density and one after the SCF gate first passes; the energy is exact at the anchor and through first order in $\delta$, with the second-order term $-\tfrac{c}{4}\mathrm{tr}(\delta K_c(\delta))$ from the cheap builder (`ferric-scf/src/rsh_lr.rs`) |
+| `rsh_lr_anchor = "link"`, `rsh_lr_anchor_threshold` | $K[\mathrm{erf}] \approx K_x(D_r) + s\,K_c(\delta/s)$, $\delta = D - D_r$, $s = \max\lvert\delta\rvert$ (the cheap builder on the difference density, since COSX is not linear in $D$), with one exact LinK build at an anchor density and one after the SCF gate first passes; the energy is exact at the anchor and through first order in $\delta$, with the second-order term $-\tfrac{c}{4}\mathrm{tr}(\delta\, s\,K_c(\delta/s))$ from the cheap builder (`ferric-scf/src/rsh_lr.rs`) |
 | `tune_omega(continuation=, branch_tol=, check_cation_stability=)` | as above |
 
 ## Numerical anchors {#hybrids-numerical-anchors}

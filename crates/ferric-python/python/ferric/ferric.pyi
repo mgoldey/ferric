@@ -7243,7 +7243,7 @@ def run_dft(
     followed by one exact build (the new anchor) and stands only on the
     build after it, so the energy is the exact long-range one at the anchor
     and through first order in dD; the second-order term,
-    ``-c/4 tr(dD K_c(dD))``, comes from the cheap builder (below 1e-10 Ha
+    ``-c/4 tr(dD s K_c(dD / s))``, comes from the cheap builder (below 1e-10 Ha
     on the measured alkanes). ``DftResult.rsh_lr`` reports the build counts. Both options are closed-shell energy-only:
     ``with_gradient=True``, symmetry, stability analysis and response
     properties raise.

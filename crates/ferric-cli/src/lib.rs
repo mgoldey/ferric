@@ -6006,6 +6006,8 @@ fn run_wb97x_l_v_arm(
     );
     println!("  nbasis       = {}", prep.nbasis());
     println!("  SCF iters    = {}", ks.iterations);
+    // The reference reads `[scf] rsh_lr_*` (it is a range-separated RKS).
+    print_rsh_lr(&ks);
     // Components are printed separately on purpose: the DFT and WFT halves have
     // very different reliability characteristics, and one collapsed number makes
     // a bad SCF indistinguishable from a bad amplitude solve.

@@ -314,8 +314,10 @@ struct FinalMeta {
     /// Absent in checkpoints written before the field existed.
     #[serde(default)]
     writer_threads: Option<usize>,
-    /// Absent in checkpoints written before the field existed.
-    #[serde(default)]
+    /// Absent in checkpoints written before the field existed, and not
+    /// written on the default route (`None`), so such a file is the one a
+    /// build from before the field wrote and reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     rsh_lr: Option<RshLrRecord>,
     not_stored: Vec<String>,
 }

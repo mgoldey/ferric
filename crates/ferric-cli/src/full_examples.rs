@@ -191,10 +191,14 @@ impl Ctx {
     /// closed-shell range-separated RKS (wB97X-L-V), whose long-range
     /// exchange reads them, else not read.
     fn rsh_lr(&self, read: Line) -> Line {
+        self.rsh_lr_or(read, Off(RSH_LR))
+    }
+    /// `yes` on such a reference, else `no`.
+    fn rsh_lr_or(&self, yes: Line, no: Line) -> Line {
         if self.is(&["wb97x-l-v"]) && self.mult == 1 {
-            read
+            yes
         } else {
-            Off(RSH_LR)
+            no
         }
     }
     /// The run builds a Kohn-Sham grid (gw excepted: it refuses grid keys).
@@ -257,6 +261,13 @@ const OWN_START_CAS: &str = "refused: this kind runs its own reference SCF, whic
                              max_iter, energy_conv, density_conv, gc_rotation, jk_digest and \
                              gc_kernel";
 const COSX: &str = "only with k_builder = \"cosx\" or jk = \"rijcosx\"";
+/// [`COSX`] for a closed-shell range-separated reference, whose long-range
+/// COSX band (`rsh_lr_exchange = "cosx"`) reads the grid and kernel keys.
+const COSX_OR_LR: &str = "only with k_builder = \"cosx\", jk = \"rijcosx\" or \
+                          rsh_lr_exchange = \"cosx\"";
+/// The final-grid keys there: the long-range band has no final pass.
+const COSX_FINAL_LR: &str = "only with k_builder = \"cosx\" or jk = \"rijcosx\"; refused \
+                             with rsh_lr_exchange = \"cosx\"";
 const RSH_LR: &str = "only for a closed-shell range-separated hybrid energy";
 const FOUR_CENTRE: &str = "only on a four-centre exchange route; this run fits K";
 /// The direct J/K digest is read by a four-centre J build too (`DirectJ`
@@ -314,14 +325,14 @@ fn keys() -> Vec<Key> {
         key!("scf", "relativistic", "x2c1e: spin-free X2C-1e core Hamiltonian (energy only)", |c| {
             if c.energy() && X2C_KINDS.contains(&c.kind.as_str()) { Unset("nonrelativistic") } else { Off("energies of the X2C kinds only") }
         }),
-        key!("scf", "cosx_grid", "COSX SCF grid", |_| Off(COSX)),
-        key!("scf", "cosx_final_pass", "COSX final pass on a larger grid", |_| Off(COSX)),
-        key!("scf", "cosx_final_grid", "COSX final-pass grid", |_| Off(COSX)),
-        key!("scf", "cosx_grid_schedule", "coarse-then-production COSX grid", |_| Off(COSX)),
-        key!("scf", "cosx_overlap_fit", "COSX overlap fitting", |_| Off(COSX)),
-        key!("scf", "cosx_backend", "COSX kernel", |_| Off(COSX)),
-        key!("scf", "cosx_screen_thresh", "COSX screen", |_| Off(COSX)),
-        key!("scf", "cosx_half_transform", "COSX half transform", |_| Off(COSX)),
+        key!("scf", "cosx_grid", "COSX SCF grid", |c| c.rsh_lr_or(Off(COSX_OR_LR), Off(COSX))),
+        key!("scf", "cosx_final_pass", "COSX final pass on a larger grid", |c| c.rsh_lr_or(Off(COSX_FINAL_LR), Off(COSX))),
+        key!("scf", "cosx_final_grid", "COSX final-pass grid", |c| c.rsh_lr_or(Off(COSX_FINAL_LR), Off(COSX))),
+        key!("scf", "cosx_grid_schedule", "coarse-then-production COSX grid", |c| c.rsh_lr_or(Off(COSX_FINAL_LR), Off(COSX))),
+        key!("scf", "cosx_overlap_fit", "COSX overlap fitting", |c| c.rsh_lr_or(Off(COSX_OR_LR), Off(COSX))),
+        key!("scf", "cosx_backend", "COSX kernel", |c| c.rsh_lr_or(Off(COSX_OR_LR), Off(COSX))),
+        key!("scf", "cosx_screen_thresh", "COSX screen", |c| c.rsh_lr_or(Off(COSX_OR_LR), Off(COSX))),
+        key!("scf", "cosx_half_transform", "COSX half transform", |c| c.rsh_lr_or(Off(COSX_OR_LR), Off(COSX))),
         key!("scf", "cosx_fp64_multiplier", "COSX precision-router threshold", |_| Off(COSX)),
         key!("scf", "df_j_aux", "RI-J auxiliary basis; \"\" is exact J", |c| {
             if c.ri_default() { s(DEFAULT_SCF_JK_AUX) } else if c.fitted_jk() { Off("jk sets the fit on this kind; the two spellings cannot be combined") } else if c.double_hybrid() { Off("the double hybrid fixes its own RI-JK reference") } else { Unset("exact four-centre J") }

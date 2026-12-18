@@ -64,14 +64,14 @@ verbose = false             # one line per SCF iteration
 # jk_digest: direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair); not read here: only on a four-centre J or K route; this run fits both
 # gc_kernel: shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then auto); not read here: only on a four-centre exchange route; this run fits K
 # relativistic: x2c1e: spin-free X2C-1e core Hamiltonian (energy only); not read here: energies of the X2C kinds only
-# cosx_grid: COSX SCF grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
-# cosx_final_pass: COSX final pass on a larger grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
-# cosx_final_grid: COSX final-pass grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
-# cosx_grid_schedule: coarse-then-production COSX grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
-# cosx_overlap_fit: COSX overlap fitting; not read here: only with k_builder = "cosx" or jk = "rijcosx"
-# cosx_backend: COSX kernel; not read here: only with k_builder = "cosx" or jk = "rijcosx"
-# cosx_screen_thresh: COSX screen; not read here: only with k_builder = "cosx" or jk = "rijcosx"
-# cosx_half_transform: COSX half transform; not read here: only with k_builder = "cosx" or jk = "rijcosx"
+# cosx_grid: COSX SCF grid; not read here: only with k_builder = "cosx", jk = "rijcosx" or rsh_lr_exchange = "cosx"
+# cosx_final_pass: COSX final pass on a larger grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"; refused with rsh_lr_exchange = "cosx"
+# cosx_final_grid: COSX final-pass grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"; refused with rsh_lr_exchange = "cosx"
+# cosx_grid_schedule: coarse-then-production COSX grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"; refused with rsh_lr_exchange = "cosx"
+# cosx_overlap_fit: COSX overlap fitting; not read here: only with k_builder = "cosx", jk = "rijcosx" or rsh_lr_exchange = "cosx"
+# cosx_backend: COSX kernel; not read here: only with k_builder = "cosx", jk = "rijcosx" or rsh_lr_exchange = "cosx"
+# cosx_screen_thresh: COSX screen; not read here: only with k_builder = "cosx", jk = "rijcosx" or rsh_lr_exchange = "cosx"
+# cosx_half_transform: COSX half transform; not read here: only with k_builder = "cosx", jk = "rijcosx" or rsh_lr_exchange = "cosx"
 # cosx_fp64_multiplier: COSX precision-router threshold; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # df_j_aux: RI-J auxiliary basis; "" is exact J; not read here: the double hybrid fixes its own RI-JK reference
 # df_k_aux: RI-K auxiliary basis; "" is exact K; not read here: the double hybrid fixes its own RI-JK reference
