@@ -1,0 +1,3 @@
+ccsd -0.2114116407058135 17 no,nv 4 19 time 0.1
+E_T numpy -0.0030447856284027855 N 20 k8,k4 3 5 time/triple full 0.0015 tv8 0.00077 tv4 0.00094
+ferric run_ccsd_t: ccsd -0.2114116407  (T) -0.0030447857   numpy ccsd -0.2114116407 (T) -0.0030447856   |dT| = 3.08e-11  |dCCSD| = 2.55e-12

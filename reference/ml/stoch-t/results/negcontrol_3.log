@@ -1,0 +1,5 @@
+system 3 N 352 M 47 R 500 E_(T) -0.009705
+lin  in-sample (WRONG)  bias -9.75e-05 +- 1.5e-05 (-6.7 sigma)  rmse 3.41e-04
+lin  5-fold cross-fit   bias -1.31e-05 +- 1.5e-05 (-0.9 sigma)  rmse 3.32e-04
+krr  in-sample (WRONG)  bias -9.52e-05 +- 1.5e-05 (-6.4 sigma)  rmse 3.45e-04
+krr  5-fold cross-fit   bias +6.73e-06 +- 1.8e-05 (0.4 sigma)  rmse 3.93e-04
