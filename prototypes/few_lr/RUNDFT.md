@@ -61,7 +61,7 @@ DIIS restart, the first step is a plain Roothaan step. At C32 that step is large
 ## Results (wB97X/def2-SVP, linear alkanes, SR = exact erfc LinK + CSB in every row)
 
 2 threads; one SCF at a time on an otherwise idle 4-core box (the rows marked † shared it with
-another agent's SCFs and builds, so their wall time is inflated).
+another agent's SCFs or with cargo builds, so their wall time is inflated).
 Reference = exact erf LinK every iteration at run_dft's default criteria (density_conv 1e-6,
 energy_conv 1e-3); "tight" = the same converged to density_conv 1e-9 / energy_conv 1e-11. The
 spread default→tight is the size of the error that the convergence criteria themselves allow.
@@ -82,7 +82,10 @@ spread default→tight is the size of the error that the convergence criteria th
 | | link, tight † | 15 | 15 | 0 | −5.9e-12 | −1.8e-7 | 0 |
 | | **(C) anchored, L = 1e-3** | **13** | **2** | 11 | −7.2e-12 | −2.3e-7 | −1.3e-12 |
 | | (C) anchored, L = 1e-4 | 14 | 2 | 12 | −0.4e-12 | −1.3e-8 | +5.5e-12 |
-C64_ACCURACY_ROWS
+| C64 (1546) | (A) fitted LR | not run (the C32 tensor already does not fit) | | | | | |
+| | (B) COSX erf (10, 14) | 17 | 0 | 17 | −3.58e-2 | −559 | |
+| | link (reference) | 10 | 10 | 0 | 0 | 0 | C64_TL |
+| | **(C) anchored, L = 1e-3** | **13** | **2** | 11 | +2.2e-11 | +3.4e-7 | C64_TA |
 
 Every anchored energy is within 1e-11 Eh of the exact-every-iteration reference at the same
 criteria, and inside the default→tight spread of the reference itself (9e-12 at C8, 6e-12 at
@@ -103,7 +106,9 @@ The count is 2 exact LR builds at every size. The fitted LR route (A) is off by 
 | | link | 549.2 | 1094 | 3.91 | 1.0 |
 | | **(C) anchored 1e-3** | **394.1** | 779 | 3.97 | **1.39×** |
 | | (C) anchored 1e-4 | 412.3 | 815 | 3.98 | 1.33× |
-C64_TIME_ROWS
+| C64 | (B) COSX erf | 1096.7 † | 2158 | 7.42 | |
+| | link | 1597.6 | 3144 | 7.30 | 1.0 |
+| | **(C) anchored 1e-3** | **1077.2** | 2091 | 7.43 | **1.48×** |
 
 - At C8 the anchored route is no faster than link. With SR LinK in every route, each extra
   iteration costs a full SR erfc build (as much as an erf build at this size), and the anchored
