@@ -45,7 +45,10 @@ fn h2o() -> Molecule {
     .unwrap()
 }
 
-/// CONTRACT 1: a tiny budget is refused, and the error names the method.
+/// CONTRACT 1: a tiny budget is refused before the dense terms, with the plan
+/// breakdown. The shared basis-assembly check
+/// (`ferric_mp2::local_memory::check_basis_planes`) refuses it first, before
+/// any integral.
 #[test]
 fn amplitude_linlccd_fails_fast_under_tiny_budget() {
     let mol = h2o();
@@ -83,7 +86,7 @@ fn amplitude_linlccd_fails_fast_under_tiny_budget() {
     };
     let msg = err.to_string();
     assert!(
-        msg.contains("LinLCCD") && msg.contains("budget is"),
+        msg.contains("budget is") && msg.contains("refused before"),
         "unexpected: {msg}"
     );
     assert!(msg.contains("memory plan"), "no plan breakdown: {msg}");

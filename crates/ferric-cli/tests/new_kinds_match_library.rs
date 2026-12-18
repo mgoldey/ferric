@@ -67,7 +67,19 @@ const SCF: &str = "[scf]\nmax_iter = 200\ndensity_conv = 1e-10\ndf_guess = false
 /// sections after it, e.g. `[local]`), and return the stdout and every
 /// `result` record of the JSON run log, in order.
 fn run_cli(tag: &str, basis: &str, kind: &str, mp2: &str) -> (String, Vec<serde_json::Value>) {
+    run_cli_with_aux(tag, basis, kind, Some("cc-pvdz-ri"), mp2)
+}
+
+/// [`run_cli`] with the `[mp2] auxbasis` line set to `aux` (`None`: omitted).
+fn run_cli_with_aux(
+    tag: &str,
+    basis: &str,
+    kind: &str,
+    aux: Option<&str>,
+    mp2: &str,
+) -> (String, Vec<serde_json::Value>) {
     let root = workspace_root();
+    let aux_line = aux.map_or(String::new(), |a| format!("auxbasis = \"{a}\"\n"));
     let toml_path = root.join("target").join(format!("new_kinds_{tag}.toml"));
     let log_path = root.join("target").join(format!("new_kinds_{tag}.jsonl"));
     let _ = std::fs::remove_file(&log_path);
@@ -76,7 +88,7 @@ fn run_cli(tag: &str, basis: &str, kind: &str, mp2: &str) -> (String, Vec<serde_
          [basis]\nname = \"{basis}\"\n\n\
          [method]\nkind = \"{kind}\"\n\n\
          {SCF}\n\
-         [mp2]\nauxbasis = \"cc-pvdz-ri\"\n{mp2}\n"
+         [mp2]\n{aux_line}{mp2}\n"
     );
     std::fs::write(&toml_path, body).expect("write temp toml");
     let out = Command::new(ferric_cli_bin())
@@ -475,5 +487,41 @@ fn exact_linlccd_honours_the_variant() {
             r.correlation_energy,
             &format!("exact LinLCCD({}) corr", variant.as_str()),
         );
+        assert_eq!(c["integrals"], "ri", "{c}");
     }
+}
+
+/// `[mp2] linlccd_integrals = "exact"` runs the exact-integral spin-orbital
+/// `linlccd_exact` (no aux basis read), equal to the library call.
+#[test]
+fn exact_integral_linlccd_matches_the_library() {
+    let lib = library_setup("6-31g");
+    let cfg = CcConfig {
+        frozen_core: 1,
+        ..Default::default()
+    };
+    let (stdout, res) = run_cli_with_aux(
+        "linlccd_exact_integrals",
+        "6-31g",
+        "linlccd",
+        None,
+        "frozen_core = 1\nlinlccd_integrals = \"exact\"",
+    );
+    let r = ferric_cc::linlccd_exact::linlccd_exact(
+        &lib.mol,
+        &lib.obs,
+        Operator::coulomb(),
+        &lib.rhf,
+        &cfg,
+        LadderVariant::Hh,
+    )
+    .expect("library linlccd_exact");
+    let c = &res[0]["components"];
+    assert_eq!(c["integrals"], "exact", "{c}");
+    assert!(stdout.contains("(exact integrals)"), "{stdout}");
+    assert_close(
+        num(&c["e_corr"], "e_corr"),
+        r.correlation_energy,
+        "exact-integral LinLCCD(hh) corr",
+    );
 }

@@ -37,7 +37,7 @@
 //! bit-identical to the unbudgeted run: these are accounting changes only, and
 //! no numerical result may move.
 
-use ferric_cc::linlccd::{linlccd, LadderVariant};
+use ferric_cc::linlccd::{linlccd, linlccd_spin_orbital, LadderVariant};
 use ferric_cc::CcConfig;
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -159,46 +159,65 @@ fn linlccd_refusal_names_the_terms() {
 }
 
 /// The variant conditioning must be PRESERVED: `DriversOnly` and `Hh` never
-/// build the VVVV block, so charging it would refuse systems those variants run
-/// comfortably. Asserted by the breakdown's contents rather than by arithmetic.
+/// build a pp-ladder operand, and `DriversOnly` no hh operand either, so
+/// charging one would refuse systems those variants run comfortably.
+/// Asserted by the breakdown's contents rather than by arithmetic, for the
+/// closed-shell default (`linlccd`: "hh operand", "pp ladder") and the
+/// spin-orbital route (`linlccd_spin_orbital`: "v_oooo", "v_vvvv").
 #[test]
 fn linlccd_does_not_charge_blocks_the_variant_never_builds() {
     let s = setup(H2O, "sto-3g", "def2-qzvpp-rifit");
-    let refusal = |variant| {
-        let cfg = CcConfig {
-            frozen_core: 0,
-            max_iter: 1,
-            memory_budget_bytes: Some(1024),
-            ..Default::default()
+    type Solver = fn(
+        &Molecule,
+        &PreparedBasis,
+        &PreparedBasis,
+        Operator,
+        &ScfResult,
+        &CcConfig,
+        LadderVariant,
+    ) -> Result<ferric_cc::CcResult, ferric_core::error::FerricError>;
+    let solvers: [(&str, Solver, &str, &str); 2] = [
+        ("closed-shell", linlccd, "hh operand", "pp ladder"),
+        ("spin-orbital", linlccd_spin_orbital, "v_oooo", "v_vvvv"),
+    ];
+    for (what, solve, hh_label, pp_label) in solvers {
+        let refusal = |variant| {
+            let cfg = CcConfig {
+                frozen_core: 0,
+                max_iter: 1,
+                memory_budget_bytes: Some(1024),
+                ..Default::default()
+            };
+            solve(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &cfg, variant)
+                .expect_err("a 1 KB budget must be refused")
+                .to_string()
         };
-        linlccd(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &cfg, variant)
-            .expect_err("a 1 KB budget must be refused")
-            .to_string()
-    };
-
-    let drivers = refusal(LadderVariant::DriversOnly);
-    assert!(
-        !drivers.contains("v_vvvv") && !drivers.contains("v_oooo"),
-        "DriversOnly builds neither ladder block; charging one would refuse jobs \
-         that fit: {drivers}"
-    );
-
-    let hh = refusal(LadderVariant::Hh);
-    assert!(hh.contains("v_oooo"), "Hh DOES build the hh ladder: {hh}");
-    assert!(
-        !hh.contains("v_vvvv"),
-        "Hh never forms the VVVV block; charging it would refuse jobs that fit: {hh}"
-    );
-
-    let full = refusal(LadderVariant::Full);
-    assert!(
-        full.contains("v_vvvv"),
-        "Full DOES build the pp ladder: {full}"
-    );
-    assert!(
-        full.contains("v_oooo"),
-        "Full DOES build the hh ladder: {full}"
-    );
+        let drivers = refusal(LadderVariant::DriversOnly);
+        assert!(
+            !drivers.contains(hh_label) && !drivers.contains(pp_label),
+            "{what}: DriversOnly builds neither ladder operand; charging one would \
+             refuse jobs that fit: {drivers}"
+        );
+        let hh = refusal(LadderVariant::Hh);
+        assert!(
+            hh.contains(hh_label),
+            "{what}: Hh DOES build the hh ladder: {hh}"
+        );
+        assert!(
+            !hh.contains(pp_label),
+            "{what}: Hh never forms a pp operand; charging it would refuse jobs that \
+             fit: {hh}"
+        );
+        let full = refusal(LadderVariant::Full);
+        assert!(
+            full.contains(pp_label),
+            "{what}: Full DOES build the pp ladder: {full}"
+        );
+        assert!(
+            full.contains(hh_label),
+            "{what}: Full DOES build the hh ladder: {full}"
+        );
+    }
 }
 
 /// An ample budget must still run AND give the identical energy. This pass only

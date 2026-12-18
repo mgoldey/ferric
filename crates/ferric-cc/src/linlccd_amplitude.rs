@@ -69,6 +69,7 @@ use ferric_mp2::lmp2_direct::{
     assemble_boo_direct, assemble_pp_fitted_direct, assemble_ragged_direct_local, DirectConfig,
     DirectStats, OoGram, PpFitted,
 };
+use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
 use ferric_mp2::mo_transform::whitened_oo_vv;
 use ferric_mp2::ragged::{kept_fraction, matvec_indexed, solve_ragged_with, Ragged};
 
@@ -166,8 +167,73 @@ pub fn amplitude_linlccd(
     cfg: &AmplitudeLinLccdConfig,
     variant: LadderVariant,
 ) -> Result<AmplitudeLinLccdResult, FerricError> {
+    linlccd_memory_check((mol, dfbs, rhf), cfg, variant)?;
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "linlccd_amplitude")?;
     amplitude_linlccd_with_virtuals(mol, obs, dfbs, op, rhf, cfg, variant, &vvhv)
+}
+
+/// The ladder planes the in-core local LinLCCD holds beside the localized
+/// basis, declared on `plan`: `eri3_ao` (naux·nbas², built once for `oo_g`
+/// and again for `bvv_t` under `Full`; transient and non-overlapping, so
+/// charged once), `oo_g` (no⁴, resident) and `bvv_t` (naux·nv², resident,
+/// `Full` only). None has a streaming fallback in this driver, so this is
+/// also its smallest tier.
+fn reserve_ladders(plan: &mut MemoryPlan, s: &LocalShapes, variant: LadderVariant) {
+    let LocalShapes { nbas, naux, no, nv } = *s;
+    plan.reserve(
+        "eri3_ao (P|mn) (built once for oo_g, and again for bvv_t under Full — non-overlapping)",
+        naux.saturating_mul(nbas).saturating_mul(nbas),
+        Lifetime::Transient,
+    );
+    plan.reserve(
+        "oo_g (ik|jl) whitened Gram",
+        no.saturating_pow(2).saturating_mul(no.saturating_pow(2)),
+        Lifetime::Resident,
+    );
+    if variant.needs_vvvv_pub() {
+        plan.reserve(
+            "bvv_t whitened (naux, nv^2)",
+            naux.saturating_mul(nv.saturating_pow(2)),
+            Lifetime::Resident,
+        );
+    }
+}
+
+/// The local LinLCCD's part of the early memory check
+/// ([`ferric_mp2::local_memory::local_memory_check`]): on the global RI
+/// factor, with the ladder planes of `reserve_ladders` at any ε.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalLinLccdMemory {
+    /// The run's ε.
+    pub eps: f64,
+    /// The ladder variant (`Full` adds the VV block).
+    pub variant: LadderVariant,
+}
+
+impl LocalMemoryModel for LocalLinLccdMemory {
+    fn eps(&self) -> f64 {
+        self.eps
+    }
+
+    fn reserve_minimum(&self, s: &LocalShapes, plan: &mut MemoryPlan) -> String {
+        reserve_ladders(plan, s, self.variant);
+        format!("dense {:?} ladder blocks", self.variant)
+    }
+}
+
+/// The early memory check of a local LinLCCD run on the reference `rhf`,
+/// before the VV-HV space, the localization and any integral.
+fn linlccd_memory_check(
+    (mol, dfbs, rhf): (&Molecule, &PreparedBasis, &ScfResult),
+    cfg: &AmplitudeLinLccdConfig,
+    variant: LadderVariant,
+) -> Result<(), FerricError> {
+    let s = LocalShapes::of_reference(mol, rhf, dfbs.nbasis(), cfg.frozen_core)?;
+    let model = LocalLinLccdMemory {
+        eps: cfg.eps,
+        variant,
+    };
+    local_memory_check("amplitude LinLCCD", &model, &s, cfg.eri3_budget_bytes).map(drop)
 }
 
 /// Mutation-test entry point.
@@ -189,39 +255,23 @@ pub fn amplitude_linlccd_with_virtuals(
     // never formed (the lmp2 direct-assembly path, scale 1.0)
     let (rg, _gated) = assemble_ragged_direct(mol, dfbs, op, &lb, cfg.eps, 1.0, None, None)?;
 
-    // Fail-fast size guard for the dense terms THIS function allocates
-    // beyond `assemble_basis`/`assemble_ragged_direct` (which gate their own
-    // `eri3` blocking internally via `lcfg.eri3_budget_bytes`).
-    //
-    // Before this, none of the four public entry points in this file gated
-    // anything: `eri3_ao` (naux·nbas², built once for `oo_g` and, for
-    // `LadderVariant::Full`, a SECOND time for `bvv_t` — each transient and
-    // non-overlapping, so charged once as the dominant transient, not
-    // doubled), `oo_g` (no²·no², resident) and `bvv_t` (naux·nv², resident,
-    // Full only) were all unbounded allocations.
+    // The ladder planes THIS function allocates beyond the localized basis
+    // ([`reserve_ladders`], the planes the early check charged at entry),
+    // debited from the pool where they are built. The mutation entry point
+    // reaches here without the entry check, so this plan still checks the
+    // ladders against the budget.
     let naux = dfbs.nbasis();
-    let nbas = obs.nbasis();
     let mut plan = MemoryPlan::resolve(
         cfg.eri3_budget_bytes,
         format!("amplitude LinLCCD {variant:?} (no={no}, nv={nv}, naux={naux})"),
     );
-    plan.reserve(
-        "eri3_ao (P|mn) (built once for oo_g, and again for bvv_t under Full — non-overlapping)",
-        naux.saturating_mul(nbas).saturating_mul(nbas),
-        Lifetime::Transient,
-    );
-    plan.reserve(
-        "oo_g (ik|jl) whitened Gram",
-        no.saturating_pow(2).saturating_mul(no.saturating_pow(2)),
-        Lifetime::Resident,
-    );
-    if variant.needs_vvvv_pub() {
-        plan.reserve(
-            "bvv_t whitened (naux, nv^2)",
-            naux.saturating_mul(nv.saturating_pow(2)),
-            Lifetime::Resident,
-        );
-    }
+    let shapes = LocalShapes {
+        nbas: obs.nbasis(),
+        naux,
+        no,
+        nv,
+    };
+    reserve_ladders(&mut plan, &shapes, variant);
     // COMMIT against the process-global pool rather than merely CHECK against
     // a ceiling every other subsystem may re-read in full. `commit()` is
     // `check()` plus a DEBIT plus an RAII guard; with no pool installed it

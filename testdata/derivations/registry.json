@@ -37,6 +37,9 @@
       "drpa",
       "drpa-local"
     ],
+    "cli:rpax": [
+      "rpax"
+    ],
     "cli:dsd-pbep86": [
       "double-hybrid",
       "d3"
@@ -308,6 +311,9 @@
     "py:run_drpa": [
       "drpa",
       "drpa-local"
+    ],
+    "py:run_rpax": [
+      "rpax"
     ],
     "py:run_drpa_gamma": [
       "pbc-drpa"
@@ -1035,6 +1041,14 @@
         "scripts/rpa_quadrature_sympy.py"
       ]
     },
+    "rpax": {
+      "book": [
+        "book/src/18-rpa/07-rpax-plasmon.md#rpax-plasmon-second-order"
+      ],
+      "scripts": [
+        "scripts/rpax_plasmon_sympy.py"
+      ]
+    },
     "gw": {
       "book": [
         "book/src/20-gw-bse/03-correlation-self-energy.md#correlation-self-energy-frequency-integral",
@@ -1190,7 +1204,8 @@
     },
     "linlccd": {
       "book": [
-        "book/src/16-coupled-cluster/05-linlccd.md#linlccd-equations"
+        "book/src/16-coupled-cluster/05-linlccd.md#linlccd-equations",
+        "book/src/16-coupled-cluster/05-linlccd.md#linlccd-closed-shell-ri"
       ],
       "scripts": [
         "scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py"
@@ -1651,7 +1666,8 @@
       ],
       "scripts": [
         "scripts/opmp3_identities_sympy.py",
-        "scripts/ump3_spin_blocks_sympy.py"
+        "scripts/ump3_spin_blocks_sympy.py",
+        "scripts/opmp3_closed_shell_sympy.py"
       ]
     },
     "cosmo": {

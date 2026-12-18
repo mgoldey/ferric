@@ -73,6 +73,23 @@ pub fn pdep_rpa_certificate(
     c
 }
 
+/// RPAx (`method.kind = "rpax"`, [`crate::run_rpax`]): the dense plasmon
+/// formula over the singlet and triplet exchange-kernel channels, with
+/// nothing truncated. No energy anchor: the evidence is the identities and
+/// the prototype comparison in `tests/rpa_exchange_variants.rs`.
+pub fn rpax_certificate(
+    reference: &Certificate,
+    aux: &str,
+    frozen_core: usize,
+    op: &ferric_integrals::operator::Operator,
+) -> Certificate {
+    ferric_mp2::certificate::ri_correlation_certificate("rpax", reference, aux, frozen_core, op)
+        .with_route(
+            "rpa-energy",
+            "dense plasmon formula, 1/2 [E_pl(singlet) + 3 E_pl(triplet)]",
+        )
+}
+
 /// Exact dRPA (`method.kind = "drpa"` without `[local]`) on the frequency
 /// route: [`crate::exact_drpa_config`] run through
 /// [`crate::run_pdep_rpa_energy`], which names its route in `r`.
@@ -144,6 +161,18 @@ pub fn rs_mp2_rpa_certificate(
             format!("{:?}, {} points", q.scheme, q.n_points).to_lowercase(),
         );
     with_anchor_in_scope(c, "RS-MP2-RPA", in_rs_mp2_rpa_anchor_scope(reference, cfg))
+}
+
+/// Record the ε local approximation of `rs_mp2_rpa_local` on an RS-MP2-RPA
+/// certificate: the threshold and the masked ranges, through the shared
+/// [`ferric_mp2::certificate::with_local_masked_ranges`] (which also caps a
+/// finite ε to [`ferric_core::certificate::Grade::Ungraded`]).
+pub fn with_rs_mp2_rpa_local(c: Certificate, eps: f64) -> Certificate {
+    ferric_mp2::certificate::with_local_masked_ranges(
+        c,
+        eps,
+        "Coulomb, erf, erfc (MP2 and dRPA ring; RI fit unchanged)",
+    )
 }
 
 #[cfg(test)]
@@ -293,6 +322,7 @@ mod tests {
             frozen_core: 0,
             drpa: PdepRpaConfig::default(),
             formulation: crate::RsMp2RpaFormulation::DeltaLr,
+            rings: crate::RingSelection::Needed,
         };
         let c = rs_mp2_rpa_certificate(&Certificate::for_method_kind("rhf"), "a", &cfg);
         assert_eq!(c.grade, Grade::Proven);

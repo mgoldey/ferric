@@ -82,7 +82,7 @@ same table: `cc-pvdz-ri`, `cc-pvtz-rifit`, `aug-cc-pv{d,t,q}z-rifit`,
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
-| `kind` | string | **required** | `rhf` `uhf` `rohf` `ksdft` `rimp2` `mp3` `oo-rimp2` `att-rimp2` `mp2-v` `scs-mp2` `scs-mp2-2terfc` `laplace-mp2` `laplace-sos-mp2` `pdep-rpa` `rs-mp2-rpa` `gw` `bse-tda` `tdhf-static-polarizability` `ccsd` `ccd` `ccsd(t)` `eom-ccsd` `linlccd` `drpa` `wb97x-l-v` `b2plyp` `dsd-pbep86` `tda` `tddft` `casscf` `nevpt2` `opmp3` | Any other value is an error. Smoke- and Spike-grade kinds print a `[warning]` grade line on stderr; Proven kinds print none. `casscf` and `nevpt2` need a [`[cas]`](#cas) section; `opmp3` reads [`[opmp3]`](#opmp3). `rimp2`, `drpa` and `linlccd` name the method and are computed exactly unless [`[local]`](#local) sets a local approximation (see [Capabilities and validation](./validation.md#grades)). |
+| `kind` | string | **required** | `rhf` `uhf` `rohf` `ksdft` `rimp2` `mp3` `oo-rimp2` `att-rimp2` `mp2-v` `scs-mp2` `scs-mp2-2terfc` `laplace-mp2` `laplace-sos-mp2` `pdep-rpa` `rs-mp2-rpa` `gw` `bse-tda` `tdhf-static-polarizability` `ccsd` `ccd` `ccsd(t)` `eom-ccsd` `linlccd` `drpa` `rpax` `wb97x-l-v` `b2plyp` `dsd-pbep86` `tda` `tddft` `casscf` `nevpt2` `opmp3` | Any other value is an error. Smoke- and Spike-grade kinds print a `[warning]` grade line on stderr; Proven kinds print none. `casscf` and `nevpt2` need a [`[cas]`](#cas) section; `opmp3` reads [`[opmp3]`](#opmp3). `rimp2`, `drpa` and `linlccd` name the method and are computed exactly unless [`[local]`](#local) sets a local approximation (see [Capabilities and validation](./validation.md#grades)). |
 | `task` | string | `"energy"` | `energy` `optimize` `frequencies` `md` | `optimize`: `rhf` `ksdft` `uhf` `rohf` `rimp2` `scs-mp2` `oo-rimp2` `att-rimp2` `pdep-rpa` only (`rimp2` and `att-rimp2` (erfc only): closed shell, or an open shell on a UHF reference, `[scf] jk` `exact` or `rijk`; `scs-mp2`: closed shell, `[scf] jk` `exact` or `rijk`; `oo-rimp2`: closed shell, `[scf] jk = "exact"` or `"rijk"`, `frozen_core = 0`). `frequencies`: the same kinds, with the same restrictions (`rimp2` and `att-rimp2` also on an open-shell UHF reference); `rhf` `ksdft` `uhf` `rohf` use the SCF Hessian routes of `[frequencies] hessian`, and `rimp2` `scs-mp2` `oo-rimp2` `att-rimp2` `pdep-rpa` take central differences of the gradient `optimize` follows (`6 N_atoms` gradients). Any other kind is an error that lists these. `md`: Born-Oppenheimer molecular dynamics on `rhf` `ksdft` `uhf` `rohf` only, configured by [`[md]`](#md) (required with this task). |
 
 ## `[scf]`
@@ -180,7 +180,7 @@ as elsewhere.
 
 This section is shared by the whole MP2 family, `ccsd`, `ccd`, `ccsd(t)`,
 `linlccd`, `drpa`, the double hybrids and `tda`/`tddft`, all of which read
-`auxbasis` and `frozen_core` from here. `drpa`, `linlccd` and a local `rimp2`
+read nothing else from it (plus `linlccd_variant` and `linlccd_integrals` for `linlccd`, which reads no `auxbasis` under `linlccd_integrals = "exact"`); any other
 read nothing else from it (plus `linlccd_variant` for `linlccd`); any other
 `[mp2]` key on them is an error.
 
@@ -205,9 +205,11 @@ read nothing else from it (plus `linlccd_variant` for `linlccd`); any other
 | `r0_sweep` | array of floats | none | Å, > 0 | `rs-mp2-rpa` with `terf` only. Reuses one SCF for several r0 values. `r0` is then ignored with a warning. |
 | `omega_scan` | array of floats | none | Å⁻¹, > 0 | `rs-mp2-rpa`. Several ω in one job: one SCF and one ω-independent Coulomb stage, then the erf/erfc stage per ω. One result block per (ω, formulation), ω-major in the order given. Exclusive with `omega`, `r0_sweep` and `terf_omega`. With `attenuator = "terf"` the values are the seam sharpness at the fixed `r0`. |
 | `formulations` | array of strings | none | `delta-lr` `coupled-rings` | `rs-mp2-rpa`. Several formulations in one job (no empty list, no repeats). Exclusive with `formulation`. |
+| `rings` | string | `"needed"` | `needed` `all` | `rs-mp2-rpa` only. `needed` runs only the dRPA rings the formulations read; `all` also runs the Coulomb dRPA for B and the SR/LR rings for T, so plain dRPA, the attenuated MP2 and both formulations come from one run (one SCF, one Coulomb stage). The per-range block printed after the usual lines carries every ring. |
 | `r0_bonded` | float | `0.75` | Å | `scs-mp2-2terfc`. |
 | `r0_nonbonded` | float | `1.05` | Å, > `r0_bonded` | `scs-mp2-2terfc`. |
-| `linlccd_variant` | string | `"hh"` | `hh` `drivers-only` `full` | `linlccd` only (an error on any other kind), exact and local alike: it selects the method. `drivers-only` equals RI-MP2; `full` adds the pp ladder (CCD-like VVVV memory). Any other value is an error. |
+| `linlccd_variant` | string | `"hh"` | `hh` `drivers-only` `full` | `linlccd` only (an error on any other kind), exact and local alike: it selects the method. `drivers-only` equals RI-MP2; `full` adds the pp ladder (no stored VVVV block; see `linlccd_integrals`). Any other value is an error. |
+| `linlccd_integrals` | string | `"ri"` | `ri` `exact` | `linlccd` only (an error on any other kind). `ri`: the closed-shell spin-adapted RI solver under `auxbasis` (spatial amplitudes; the `full` pp ladder through the CCSD packed-pair ladder, dense or RI by the memory budget; the DIIS history shrinks to what the budget holds). `exact`: exact four-centre integrals in spin orbitals, the reference route for the RI error (no `auxbasis`, no `[local]`; small systems only). Both are preflighted before the SCF. Any other value is an error. |
 | `mp2v_r0` | float | `1.00` | Å, > 0 | `mp2-v`. Also sets the VV10 damping r0. It is correlated with `mp2v_b` in the published fit. |
 | `mp2v_b` | float | `11.0` | | `mp2-v`. |
 | `mp2v_c` | float | `0.0089` | | `mp2-v`. Fixed in the paper. Changing it leaves the published parameterization. |

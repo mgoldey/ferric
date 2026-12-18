@@ -102,6 +102,8 @@ mp2v_nlc_n_radial = 50       # MP2-V VV10 radial points
 mp2v_nlc_n_angular = 50      # MP2-V VV10 angular points
 # omega: erf/erfc range-separation omega, Angstrom^-1; not read here: att-rimp2 (erfc) and rs-mp2-rpa only
 # linlccd_variant: hh | drivers-only | full; not read here: linlccd only
+# linlccd_integrals: ri | exact; not read here: linlccd only
+# rings: needed | all; not read here: rs-mp2-rpa only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only
 # c_ss: same-spin scale; not read here: scs-mp2 and scs-mp2-2terfc only
