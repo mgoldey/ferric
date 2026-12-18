@@ -10,3 +10,5 @@ alkane_64: nao 1546 nocc 257 setup 26.8s cheap cosx:10:14:d naux None rss 4.65 G
   it  8 Sa  E=-2514.7997610166 rms 8.24e-07 max 3.38e-05 nS=8 nL=1 nC=7 t=699s
   it  9 Sa  E=-2514.7997609484 rms 1.07e-07 max 1.17e-05 nS=9 nL=1 nC=8 t=777s
   it 10 Sa  E=-2514.7997609508 rms 2.65e-08 max 3.53e-06 nS=10 nL=1 nC=9 t=854s
+  it 11 SL  E=-2514.7998603928 rms 1.94e-07 max 6.81e-06 nS=11 nL=2 nC=9 t=1032s
+DONE alkane_64

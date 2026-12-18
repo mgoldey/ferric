@@ -224,7 +224,8 @@ A response error of about 1–3% is enough. The 1-s-per-atom fit (1.9%) needed 3
 | | **SR ACE + LR anch cosx (10, 26)** | 13 | **5** | **2** | 11 | +0.0008 (+0.00002) | **325 (2.0×)** | 75 |
 | C64 | X | 9 | 9 | 9 | 0 | +0.0000 | 1904 | |
 | | **LR anch cosx (10, 26)** | 10 | 10 | **2** | 8 | +0.0003 (+0.000005) | **1012 (1.9×)** | 144 |
-C64_1014_ROW| | SR ACE + LR anch cosx (10, 26) | 14 | 6 | 3 | 11 | +0.0011 (+0.00002) | 1097 (1.7×) | 206 |
+| | LR anch cosx (10, 14) | 11 | 11 | **2** | 9 | +0.0009 (+0.00001) | 1032 (1.8×) | 96 |
+| | SR ACE + LR anch cosx (10, 26) | 14 | 6 | 3 | 11 | +0.0011 (+0.00002) | 1097 (1.7×) | 206 |
 
 - **The count stays at 2 exact LR builds at every size and in the dimer.** The dimer's counts are
   exactly one C8's.
