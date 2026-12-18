@@ -843,6 +843,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
         // `[scf] rsh_lr_exchange` / `rsh_lr_anchor`: validated at load time.
         rsh_lr_exchange: s.rsh_lr_exchange_resolved().map_err(CliError::msg)?,
         rsh_lr_anchor: s.rsh_lr_anchor_resolved().map_err(CliError::msg)?,
+        rsh_sr_ace: s.rsh_sr_ace,
         verbose: Some(s.verbose),
     };
     // The one place the CLI picks the RI-J default by task: optimize and
@@ -2010,6 +2011,9 @@ fn rsh_lr_json(r: &ferric_scf::RshLrRecord) -> serde_json::Value {
         "cheap_builds": r.cheap_builds,
         "anchors": r.anchors,
         "failed_verifications": r.failed_verifications,
+        "sr_ace": r.sr_ace,
+        "sr_exact_builds": r.sr_exact_builds,
+        "sr_frozen_builds": r.sr_frozen_builds,
     })
 }
 
@@ -2027,6 +2031,13 @@ fn print_cosx_final(result: &ferric_scf::result::ScfResult) {
             r.exchange.as_str(),
             r.anchors
         );
+        if let Some(k) = r.sr_ace {
+            println!(
+                "  short-range exchange: compressed, refresh every {k} builds, {} exact \
+                 (erfc LinK) and {} frozen builds",
+                r.sr_exact_builds, r.sr_frozen_builds
+            );
+        }
     }
     if let Some(f) = result.cosx_final {
         println!(

@@ -3023,11 +3023,14 @@ class DftResult:
         ...
 
     @property
-    def rsh_lr(self) -> dict[str, str | bool | int] | None:
-        """The long-range exchange route under ``rsh_lr_exchange="cosx"`` /
-        ``"link"`` or ``rsh_lr_anchor``: ``{"exchange", "anchored", "exact_builds",
-        "cheap_builds", "anchors", "failed_verifications"}``, or None on the
-        default route."""
+    def rsh_lr(self) -> dict[str, str | bool | int | None] | None:
+        """The exchange route under ``rsh_lr_exchange="cosx"`` / ``"link"``,
+        ``rsh_lr_anchor`` or ``rsh_sr_ace``: ``{"exchange", "anchored",
+        "exact_builds", "cheap_builds", "anchors", "failed_verifications",
+        "sr_ace", "sr_exact_builds", "sr_frozen_builds"}`` (the first six are
+        the long range; ``sr_ace`` is the refresh interval or None, and the
+        last two count the exact erfc LinK and frozen ACE short-range
+        builds), or None on the default route."""
         ...
 
     @property
@@ -7216,6 +7219,7 @@ def run_dft(
     rsh_lr_exchange: Literal["fitted", "cosx", "link"] | None = None,
     rsh_lr_anchor: Literal["link"] | None = None,
     rsh_lr_anchor_threshold: float | None = None,
+    rsh_sr_ace: int | None = None,
 ) -> DftResult:
     """Kohn-Sham DFT (closed-shell).
 
@@ -7245,6 +7249,17 @@ def run_dft(
     build counts. Both options are closed-shell energy-only:
     ``with_gradient=True``, symmetry, stability analysis and response
     properties raise.
+    rsh_sr_ace: an integer ``k >= 2``: compress the exact short-range
+    exchange (adaptively compressed exchange, ACE). One exact erfc LinK build
+    every ``k`` Fock builds, and in between a frozen rank-``nocc`` operator
+    ``W M^-1 W^T`` built from the last exact one; DIIS restarts at each
+    refresh. Implies ``rsh_sr_exchange="link"`` (an explicit ``"fitted"``
+    raises) and needs a range-separated functional. A converged gate is
+    re-checked against an exact Fock matrix at the current density (shared
+    with ``rsh_lr_anchor`` when both are set), so the energy is the
+    exact-operator one; ``DftResult.rsh_lr`` reports ``sr_exact_builds`` and
+    ``sr_frozen_builds``. Not offered for the long-range band. Same
+    restrictions as ``rsh_lr_exchange="cosx"``.
 
     fock_hook: as for run_rhf; with a
     hook every convergence-ladder rung runs with the hook applied and SOSCF
@@ -7427,6 +7442,7 @@ def run_dft(
     rsh_lr_exchange: Literal["fitted", "cosx", "link"] | None = None,
     rsh_lr_anchor: Literal["link"] | None = None,
     rsh_lr_anchor_threshold: float | None = None,
+    rsh_sr_ace: int | None = None,
 ) -> SymmetricRhfResult:
     """Point-group-blocked closed-shell RKS (see the ``symmetry=True``
     paragraph of the DftResult overload). Same density-fitting defaults:
@@ -7523,6 +7539,7 @@ def run_dft(
     rsh_lr_exchange: Literal["fitted", "cosx", "link"] | None = None,
     rsh_lr_anchor: Literal["link"] | None = None,
     rsh_lr_anchor_threshold: float | None = None,
+    rsh_sr_ace: int | None = None,
 ) -> DftResult | SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...

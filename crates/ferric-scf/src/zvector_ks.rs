@@ -284,8 +284,8 @@ pub fn unsupported_reason(config: &RhfConfig) -> Option<String> {
             ) =>
         {
             return Some(
-                "rsh_lr_exchange = \"cosx\" / rsh_lr_anchor: the response is not implemented \
-                 for the COSX or anchored long-range exchange route"
+                "rsh_lr_exchange = \"cosx\" / rsh_lr_anchor / rsh_sr_ace: the response is not \
+                 implemented for the COSX, anchored or compressed exchange routes"
                     .into(),
             )
         }

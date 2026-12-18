@@ -204,7 +204,7 @@ fn approximations(
                 "rsh-lr",
                 format!(
                     "range-separated, omega {w}: long-range exchange by {}{}; {} exact \
-                     (erf LinK) build(s); short range as before (aux {a}{k_storage})",
+                     (erf LinK) build(s); short range {} (aux {a}{k_storage})",
                     match lr.exchange {
                         crate::rsh_lr::RshLrExchange::Fitted => "the erf RI-K fitter".to_string(),
                         crate::rsh_lr::RshLrExchange::Cosx =>
@@ -216,7 +216,15 @@ fn approximations(
                     } else {
                         ""
                     },
-                    lr.exact_builds
+                    lr.exact_builds,
+                    match lr.sr_ace {
+                        Some(k) => format!(
+                            "by adaptively compressed exchange refreshed every {k} builds \
+                             ({} exact erfc LinK, {} frozen; energy at the exact Fock)",
+                            lr.sr_exact_builds, lr.sr_frozen_builds
+                        ),
+                        None => "as before".to_string(),
+                    }
                 ),
             )),
         }

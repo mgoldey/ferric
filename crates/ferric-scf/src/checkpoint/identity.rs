@@ -326,6 +326,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         rsh_sr_exchange,
         rsh_lr_exchange,
         rsh_lr_anchor,
+        rsh_sr_ace,
         eri,
         gc_rotation,
         jk_digest,
@@ -424,6 +425,10 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         // The anchor changes which density the exact long-range exchange is
         // built at, and the reported energy is exact rather than fitted.
         ("rsh_lr_anchor", format!("{rsh_lr_anchor:?}")),
+        // The refresh interval decides which Fock matrices are built with a
+        // frozen short-range operator, so which converged state is reached
+        // (to the gate) and which builds are exact.
+        ("rsh_sr_ace", format!("{rsh_sr_ace:?}")),
         // In-core and direct J/K differ in the last bits (summation order and
         // the screening the direct builder applies).
         ("eri", format!("{eri:?}")),
@@ -502,13 +507,16 @@ fn jk_digest_value(config: Option<crate::quartet_scatter::JkDigest>) -> String {
 /// `gc_kernel`: every earlier build ran libint throughout, `off`;
 /// `rsh_sr_exchange`: every earlier build fitted both bands, `Fitted`;
 /// `rsh_lr_exchange` / `rsh_lr_anchor`: every earlier build fitted the
-/// long-range band, `Fitted`, with no anchor, `None`.
-const ABSENT_IN_OLDER_FILES: [(&str, &str); 5] = [
+/// long-range band, `Fitted`, with no anchor, `None`;
+/// `rsh_sr_ace`: every earlier build built the short range exactly every
+/// iteration, `None`.
+const ABSENT_IN_OLDER_FILES: [(&str, &str); 6] = [
     ("jk_digest", "legacy"),
     ("gc_kernel", "off"),
     ("rsh_sr_exchange", "Fitted"),
     ("rsh_lr_exchange", "Fitted"),
     ("rsh_lr_anchor", "None"),
+    ("rsh_sr_ace", "None"),
 ];
 
 /// Environment switches an SCF reads directly, with raw values compared. None has

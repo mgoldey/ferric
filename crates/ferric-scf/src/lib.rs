@@ -258,6 +258,9 @@ pub mod rohf_trah;
 pub mod rsh_lr;
 /// Range-separated (SR/LR) exchange response for the orbital-Hessian matvecs.
 pub mod rsh_response;
+/// Short-range exchange of a range-separated hybrid by adaptively compressed
+/// exchange between exact builds.
+pub mod rsh_sr_ace;
 pub use rsh_lr::{RshLrAnchor, RshLrExchange, RshLrRecord};
 /// Internal stability analysis: is a converged SCF solution a minimum or a saddle?
 pub mod stability;

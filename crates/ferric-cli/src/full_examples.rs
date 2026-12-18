@@ -297,6 +297,7 @@ fn keys() -> Vec<Key> {
         key!("scf", "rsh_lr_exchange", "long-range exchange builder of a range-separated hybrid: fitted | cosx | link", |_| Off(RSH_LR)),
         key!("scf", "rsh_lr_anchor", "anchored exact long-range exchange: link", |_| Off(RSH_LR)),
         key!("scf", "rsh_lr_anchor_threshold", "rms dD at which the long-range anchor is set", |_| Off(RSH_LR)),
+        key!("scf", "rsh_sr_ace", "refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid", |_| Off(RSH_LR)),
         key!("scf", "eri", "four-centre J/K build: auto | direct | incore", |c| if c.exact_k() { s("auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "gc_rotation", "direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_GC_ROTATE, then auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "jk_digest", "direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_JK_DIGEST, then pair") } else { Off(FOUR_CENTRE_JK) }),

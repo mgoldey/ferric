@@ -562,6 +562,14 @@ pub struct RhfConfig {
     /// builds the long-range exchange with `rsh_lr_exchange` alone. Ignored
     /// at omega = 0. Closed-shell RKS energies only.
     pub rsh_lr_anchor: Option<crate::rsh_lr::RshLrAnchor>,
+    /// `[scf] rsh_sr_ace`: the refresh interval `k` of the short-range
+    /// exchange's adaptively compressed operator ([`crate::rsh_sr_ace`]):
+    /// with `rsh_sr_exchange = "link"`, an exact erfc LinK build once every
+    /// `k` Fock builds and a frozen low-rank operator in between, with the
+    /// exact Fock matrix re-checked at the converged gate. `None` (the
+    /// default) builds the short range exactly every iteration. Needs a
+    /// range-separated functional; closed-shell RKS energies only.
+    pub rsh_sr_ace: Option<usize>,
     /// Internal: the slot through which this config's SCF hands its raw RI-JK
     /// tensor to the gradient that follows it ([`crate::raw_handoff`]).
     /// Installed by the drivers that run an SCF and then its gradient
@@ -687,6 +695,7 @@ impl Default for RhfConfig {
             rsh_sr_exchange: crate::fock_assembly::RshSrExchange::Fitted,
             rsh_lr_exchange: crate::rsh_lr::RshLrExchange::Fitted,
             rsh_lr_anchor: None,
+            rsh_sr_ace: None,
             raw_handoff: None,
             eri: crate::incore_jk::EriMode::Auto,
             eri_route: Default::default(),
@@ -3220,7 +3229,10 @@ impl<'a> RhfJk<'a> {
                     thresh: inp.config.integral_thresh,
                     budget: inp.env.ooc_budget,
                 };
-                let (k_sr, q) = crate::fock_assembly::exact_sr_k(&sr, &st.d)?;
+                // Exact LinK, or under `rsh_sr_ace` the frozen operator
+                // between exact builds (`crate::rsh_sr_ace`).
+                let (k_sr, q) =
+                    lr.sr_k(&sr, &st.d, st.d_occ.as_ref(), (&inp.env.s, inp.x, inp.nocc))?;
                 self.total_quartets += q;
                 f.scaled_add(-0.5 * k_mix.sr, &k_sr);
             } else {
@@ -3252,7 +3264,8 @@ impl<'a> RhfJk<'a> {
             let (k_lr, q) = lr.build(&lr_inp, &st.d, st.d_occ.as_ref(), st.mon.dp_rms)?;
             self.total_quartets += q;
             f.scaled_add(-0.5 * k_mix.lr, &k_lr);
-            self.lr_e_corr = -0.25 * k_mix.lr * lr.energy_correction();
+            self.lr_e_corr = -0.25 * k_mix.lr * lr.energy_correction()
+                - 0.25 * k_mix.sr * lr.sr_energy_correction();
         } else if let (true, Some(sr_bounds)) = (k_mix.omega > 0.0, inp.env.sr_exact.as_ref()) {
             // `rsh_sr_exchange = "link"`: SR exactly (LinK on erfc), LR fitted.
             let mut dfk_lr = inp

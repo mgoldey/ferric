@@ -1,0 +1,20 @@
+# wB97X with the exact short-range (erfc) exchange compressed by adaptively
+# compressed exchange (ACE): an exact erfc LinK build once every 3 Fock builds,
+# a frozen rank-nocc operator in between, and the converged gate re-checked
+# against an exact Fock matrix, so the reported energy is the exact-operator
+# one. See "Compressed short-range exchange" in site/src/methods/scf.md.
+
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "HYB_GGA_XC_WB97X"
+
+[scf]
+rsh_sr_ace = 3

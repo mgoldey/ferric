@@ -688,6 +688,15 @@ pub(crate) fn run_double_hybrid(
 ///   re-anchors there if it fails, so the energy is the exact-LR energy.
 ///   `DftResult.rsh_lr` reports the exact and cheap build counts. Same
 ///   restrictions as `"cosx"`.
+/// - `rsh_sr_ace` (`None` default; an integer `k >= 2`): compress the exact
+///   short-range exchange (adaptively compressed exchange): an exact erfc
+///   LinK build once every `k` Fock builds, and a frozen rank-`nocc`
+///   operator in between. Implies `rsh_sr_exchange="link"` (an explicit
+///   `"fitted"` raises); needs a range-separated functional. A converged
+///   gate is re-checked against an exact Fock matrix (the anchored
+///   long-range check, shared when both are on). `DftResult.rsh_lr` reports
+///   the exact and frozen short-range build counts. Same restrictions as
+///   `"cosx"`; not offered for the long-range band.
 /// - `screening` (`"schwarz"` default, `"csb"`, `"csam"`): the shell-quartet
 ///   bound of the four-centre builds, as `[scf] screening` in the CLI.
 ///   `"csb"` is the one that pays for the short-range build above;
@@ -721,6 +730,7 @@ pub(crate) fn run_double_hybrid(
     gc_rotation=None, gc_kernel=None, df_guess=None,
     rsh_sr_exchange=None, screening=None,
     rsh_lr_exchange=None, rsh_lr_anchor=None, rsh_lr_anchor_threshold=None,
+    rsh_sr_ace=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_dft(
@@ -777,6 +787,7 @@ pub(crate) fn run_dft(
     rsh_lr_exchange: Option<&str>,
     rsh_lr_anchor: Option<&str>,
     rsh_lr_anchor_threshold: Option<f64>,
+    rsh_sr_ace: Option<usize>,
 ) -> PyResult<PyObject> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_dft", dm0.is_some(), guess, guess_basis)?;
@@ -808,19 +819,24 @@ pub(crate) fn run_dft(
     let rsh_lr_anchor = parse_rsh_lr_anchor(rsh_lr_anchor, rsh_lr_anchor_threshold)?;
     ferric_scf::rsh_lr::check_route(rsh_lr_exchange.unwrap_or_default(), rsh_lr_anchor)
         .map_err(crate::errors::input_err)?;
+    if let Some(k) = rsh_sr_ace {
+        ferric_scf::rsh_sr_ace::check_refresh(k).map_err(crate::errors::input_err)?;
+    }
     let lr_nondefault = rsh_lr_exchange.is_some_and(|x| x != ferric_scf::RshLrExchange::Fitted)
-        || rsh_lr_anchor.is_some();
+        || rsh_lr_anchor.is_some()
+        || rsh_sr_ace.is_some();
     if lr_nondefault && with_gradient {
         return Err(crate::errors::input_err(
-            "run_dft: rsh_lr_exchange=\"cosx\"/\"link\" / rsh_lr_anchor cannot be combined \
-             with with_gradient=True: the long-range COSX and LinK erf gradients are not wired",
+            "run_dft: rsh_lr_exchange=\"cosx\"/\"link\" / rsh_lr_anchor / rsh_sr_ace cannot \
+             be combined with with_gradient=True: the long-range COSX and LinK erf gradients \
+             and the compressed short-range exchange are not wired",
         ));
     }
     if lr_nondefault && stability_descent == Some(true) {
         return Err(crate::errors::input_err(
-            "run_dft: rsh_lr_exchange=\"cosx\"/\"link\" / rsh_lr_anchor cannot be combined \
-             with stability_descent=True: the orbital Hessian needs the fitted long-range \
-             exchange response",
+            "run_dft: rsh_lr_exchange=\"cosx\"/\"link\" / rsh_lr_anchor / rsh_sr_ace cannot \
+             be combined with stability_descent=True: the orbital Hessian needs the fitted \
+             long-range and exact short-range exchange response",
         ));
     }
     let sys = crate::system::prepare_screened(py, mol, basis_set, screening.unwrap_or_default())?;
@@ -917,6 +933,7 @@ pub(crate) fn run_dft(
         screening,
         rsh_lr_exchange,
         rsh_lr_anchor,
+        rsh_sr_ace,
         ..ScfKwargs::default()
     };
     let options = scf_options_from_kwargs(ScfEntryPoint::Dft, kw)?;
@@ -925,6 +942,7 @@ pub(crate) fn run_dft(
         .py()?;
     cfg.gc_rotation = crate::scf::parse_gc_rotation(gc_rotation)?;
     cfg.gc_kernel = crate::scf::parse_gc_kernel(gc_kernel)?;
+    ferric_scf::rsh_lr::preflight_sr_ace(&cfg).map_err(crate::errors::input_err)?;
     if cfg.symmetry {
         // The blocked solver has no pre-stage: an explicit df_guess=True is
         // refused (the plan names symmetry), an unset one stays off.
@@ -1401,6 +1419,7 @@ pub(crate) fn run_ksdft(
         None,
         // run_ksdft is the frozen pre-6b surface: none of run_dft's later
         // keywords.
+        None,
         None,
         None,
         None,

@@ -1159,6 +1159,9 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         ("rsh_lr_anchor", Route, |s| {
             s.config.rsh_lr_anchor = Some(crate::RshLrAnchor::default());
         }),
+        ("rsh_sr_ace", Route, |s| {
+            s.config.rsh_sr_ace = Some(3);
+        }),
         ("eri", Route, |s| {
             s.config.eri = crate::incore_jk::EriMode::Direct;
         }),

@@ -3692,6 +3692,14 @@ pub struct ScfCfg {
     /// rms ΔD below which the first anchor is set (default 1e-3). Only read
     /// with `rsh_lr_anchor`.
     pub rsh_lr_anchor_threshold: Option<f64>,
+    /// Refresh interval `k >= 2` of the adaptively compressed short-range
+    /// exchange of a range-separated hybrid: an exact erfc LinK build once
+    /// every `k` Fock builds, a frozen low-rank operator in between, and the
+    /// converged gate re-checked against an exact Fock matrix
+    /// (`ferric_scf::rsh_sr_ace`). Builds the short range exactly (as
+    /// `rsh_sr_exchange = "link"` does in Python). Omitted = off. Closed-shell
+    /// RKS energies only.
+    pub rsh_sr_ace: Option<usize>,
     /// How the exact four-centre route builds J and K: `"auto"` (default:
     /// hold the AO ERIs in memory when they fit a quarter of the memory
     /// budget), `"direct"` (integral-direct every build) or `"incore"` (always
@@ -4035,6 +4043,7 @@ impl Default for ScfCfg {
             rsh_lr_exchange: None,
             rsh_lr_anchor: None,
             rsh_lr_anchor_threshold: None,
+            rsh_sr_ace: None,
             eri: None,
             gc_rotation: None,
             jk_digest: None,
@@ -4825,6 +4834,9 @@ impl ScfCfg {
             self.rsh_lr_anchor_resolved()?,
         )
         .map_err(|e| format!("[scf] {e}"))?;
+        if let Some(k) = self.rsh_sr_ace {
+            ferric_scf::rsh_sr_ace::check_refresh(k).map_err(|e| format!("[scf] {e}"))?;
+        }
         for (i, rung) in self.ladder.iter().enumerate() {
             rung.use_sad_guess()
                 .map_err(|e| format!("[[scf.ladder]] rung {i}: {e}"))?;
@@ -16448,5 +16460,26 @@ mod rpa_gradient_default_tests {
         let c = rpa(None, Some(1e-3));
         assert_eq!(c.optimize_trunc_thresh(None), 1e-3);
         assert!(rpa(Some("numeric"), None).requested_gradient().is_err());
+    }
+    /// `[scf] rsh_sr_ace` round-trips through the TOML parse and the
+    /// load-time validation: an integer refresh interval of at least 2.
+    #[test]
+    fn rsh_sr_ace_parses_and_validates() {
+        let ok = cfg("ksdft", "energy", "[scf]\nrsh_sr_ace = 3\n");
+        assert_eq!(ok.scf.rsh_sr_ace, Some(3));
+        ok.scf.validate().expect("k = 3 is valid");
+        assert_eq!(cfg("ksdft", "energy", "").scf.rsh_sr_ace, None);
+        for bad in [0, 1] {
+            let c = cfg("ksdft", "energy", &format!("[scf]\nrsh_sr_ace = {bad}\n"));
+            let e = c.scf.validate().expect_err("below 2 must be refused");
+            assert!(e.contains("rsh_sr_ace"), "{e}");
+        }
+        let src = "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n\
+                   [basis]\nname = \"sto-3g\"\n[method]\nkind = \"ksdft\"\n\
+                   [scf]\nrsh_sr_ace = \"3\"\n";
+        assert!(
+            toml::from_str::<Config>(src).is_err(),
+            "a string is not an interval"
+        );
     }
 }
