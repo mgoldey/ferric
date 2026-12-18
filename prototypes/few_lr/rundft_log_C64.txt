@@ -1,0 +1,7 @@
+Mem:              15           6           5           0           4           9
+=== alkane_64 anchor1e-3 05:29:46
+warning: KS-DFT grid AO blocks recomputed every Fock build (bit-identical, slower): the screened AO blocks need 3.912 GB, which the memory budget cannot hold beside what is already resident
+Mem:              15           7           7           0           0           8
+=== alkane_64 link 05:34:15
+Mem:              15           5           9           0           0          10
+=== alkane_64 cosx 05:36:12

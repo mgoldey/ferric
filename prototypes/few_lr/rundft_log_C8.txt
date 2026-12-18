@@ -30,3 +30,19 @@ Mem:              15           0          13           0           1          14
 === alkane_8 anchorfit 03:52:33
 [scf-ladder] rung 0 -> Converged after 13/200 iters, E = -315.3949210013  CONVERGED
 {"mol": "alkane_8", "heavy": 8, "nao": 202, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "fitted", "grid": null, "L": 0.001, "tight": false, "converged": true, "iters": 13, "E": -315.3949210012823, "wall": 32.247301198999935, "peak_rss_GB": 0.794376, "rsh_lr": {"exchange": "fitted", "anchored": true, "exact_builds": 2, "cheap_builds": 13, "anchors": 2, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           4           7           0           3          11
+=== alkane_8 anchor1e-3 05:25:31
+[scf-ladder] rung 0 -> Converged after 14/200 iters, E = -315.3949210013  CONVERGED
+{"mol": "alkane_8", "heavy": 8, "nao": 202, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "cosx", "grid": "10:14", "L": 0.001, "tight": false, "converged": true, "iters": 14, "E": -315.39492100127796, "wall": 60.47213830400051, "peak_rss_GB": 0.594936, "rsh_lr": {"exchange": "cosx", "anchored": true, "exact_builds": 2, "cheap_builds": 12, "anchors": 2, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           6           5           0           3           9
+=== alkane_8 anchor1e-4 05:26:32
+[scf-ladder] rung 0 -> Converged after 14/200 iters, E = -315.3949210013  CONVERGED
+{"mol": "alkane_8", "heavy": 8, "nao": 202, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "cosx", "grid": "10:14", "L": 0.0001, "tight": false, "converged": true, "iters": 14, "E": -315.3949210012801, "wall": 74.48035973700007, "peak_rss_GB": 0.595312, "rsh_lr": {"exchange": "cosx", "anchored": true, "exact_builds": 2, "cheap_builds": 12, "anchors": 2, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           5           6           0           3           9
+=== alkane_8 anchorfit 05:27:46
+[scf-ladder] rung 0 -> Converged after 13/200 iters, E = -315.3949210013  CONVERGED
+{"mol": "alkane_8", "heavy": 8, "nao": 202, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "fitted", "grid": null, "L": 0.001, "tight": false, "converged": true, "iters": 13, "E": -315.3949210012826, "wall": 51.35086343399962, "peak_rss_GB": 0.801232, "rsh_lr": {"exchange": "fitted", "anchored": true, "exact_builds": 2, "cheap_builds": 11, "anchors": 2, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           4           7           0           4          10
+=== alkane_8 link 05:28:38
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -315.3949210013  CONVERGED
+{"mol": "alkane_8", "heavy": 8, "nao": 202, "route": "link", "sr": "link", "budget": 8.0, "cheap": null, "grid": null, "L": null, "tight": false, "converged": true, "iters": 10, "E": -315.39492100127296, "wall": 67.7805758430004, "peak_rss_GB": 0.587992, "rsh_lr": {"exchange": "link", "anchored": false, "exact_builds": 10, "cheap_builds": 0, "anchors": 0, "failed_verifications": 0}, "threads": "2"}
