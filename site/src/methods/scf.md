@@ -1130,13 +1130,16 @@ the cheap builder
 exactly symmetric; that trace left 1.5e-8 Ha on C8H18 / def2-SVP.
 
 When the SCF passes its own gate on an anchored Fock matrix, it does not stop.
-The next build is exact at that density, which also re-anchors there. One DIIS
-step from that exact Fock matrix is then checked against the same gate (rms
-and max ΔD, and the energy change against the anchored energy at the same
-density), and DIIS restarts. On a fail the SCF continues and its next
-converged gate is verified again; after three anchors every build is exact.
-On a pass the SCF takes one more step on the new anchor, and the next gate
-passed stands. The usual count is two exact builds, the anchor and the check.
+It takes its step, and the next build is exact at the new density, which
+becomes the new anchor; DIIS restarts there. The gate on that exact build
+measures the anchored step that led to it, so the SCF takes one step from the
+exact Fock matrix, and the gate passed on the build after that stands. If
+that gate fails, the SCF continues and its next passed gate starts another
+check; after three anchors every build is exact. No build repeats a density.
+DIIS must restart at the check: with the stored anchored Fock matrices, DIIS
+extrapolates back to the old anchor's fixed point and the gate passes there,
+which left 1.3e-10 Ha on C8H18 / def2-SVP. The usual count is two exact builds,
+the anchor and the check.
 `DftResult.rsh_lr` (Python), the printout and the JSON `run_end.extra.rsh_lr`
 (CLI) report `exact_builds`, `cheap_builds`, `anchors` and
 `failed_verifications`. Measurements on linear alkanes up to C64H130 are in

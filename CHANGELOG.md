@@ -27,10 +27,10 @@ the files only.
   carries noise that stalls the SCF near the anchor) and `K_x` exact erf
   LinK at an anchor density `D_r`, set once rms ΔD falls below the
   threshold. When the SCF passes its
-  own gate, the gate is checked again with an exact Fock matrix at that
-  density, which becomes the new anchor; the SCF then takes one more step
-  and stops at the next passed gate (or, on a failed check, continues and is
-  checked again). The reported energy is exact to second order in the
+  own gate, it takes its step as usual, builds the next Fock matrix exactly
+  (the new anchor, DIIS restarts) and stops at the gate passed on the build
+  after that (or, on a failed gate there, continues and is checked again).
+  The reported energy is exact to second order in the
   distance from the anchor: on C8H18/def2-SVP it is within 9e-12 Ha of exact
   long-range exchange every iteration at the same criteria, at two exact
   builds per SCF. `DftResult.rsh_lr` and the CLI's JSON

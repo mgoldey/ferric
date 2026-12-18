@@ -7239,9 +7239,9 @@ def run_dft(
     correction: the Fock matrix uses ``K_x(D_r) + s K_c(dD / s)`` with
     ``dD = D - D_r``, ``s = max|dD|``, ``K_c`` the ``rsh_lr_exchange``
     builder and ``K_x`` exact erf LinK at the anchor density ``D_r``, set once rms dD falls below
-    ``rsh_lr_anchor_threshold`` (default 1e-3). A converged gate is
-    re-checked against an exact Fock matrix (re-anchoring if it fails), so
-    the energy is the exact-LR energy; ``DftResult.rsh_lr`` reports the
+    ``rsh_lr_anchor_threshold`` (default 1e-3). A passed gate is
+    followed by one exact build (the new anchor) and stands only on the
+    build after it, so the energy is the exact-LR energy; ``DftResult.rsh_lr`` reports the
     build counts. Both options are closed-shell energy-only:
     ``with_gradient=True``, symmetry, stability analysis and response
     properties raise.

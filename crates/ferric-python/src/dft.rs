@@ -683,10 +683,10 @@ pub(crate) fn run_double_hybrid(
 ///   long-range correction. The Fock matrix uses `K_x(D_r) + s K_c(δ/s)`,
 ///   `δ = D - D_r`, `s = max|δ|`, with `K_c` the `rsh_lr_exchange` builder
 ///   and `K_x` exact erf LinK at the anchor density `D_r`, set once rms ΔD
-///   falls below the threshold (DIIS restarts there). A converged gate is
-///   re-checked against an exact Fock matrix at that density, which becomes
-///   the new anchor; the run then stops at the next passed gate, with the
-///   exact-LR energy to second order in `δ`.
+///   falls below the threshold (DIIS restarts there). A passed gate is
+///   followed by one exact build (the new anchor) and stands only on the
+///   build after it, so the energy is the exact-LR one to second order
+///   in `δ`.
 ///   `DftResult.rsh_lr` reports the exact and cheap build counts. Same
 ///   restrictions as `"cosx"`.
 /// - `screening` (`"schwarz"` default, `"csb"`, `"csam"`): the shell-quartet
