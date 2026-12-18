@@ -156,3 +156,40 @@ def test_provenance_records_builder(butane):
     ints, _ = butane
     ints.cosx_builder(grid=GRID)
     assert "cosx_builder" in str(ints.provenance())
+
+
+def test_last_timings_describe_the_last_call(butane):
+    ints, p = butane
+    ck = ints.cosx_builder(grid=GRID)
+    assert all(v == 0.0 for v in ck.last_timings.values())
+    ck.k(p)
+    one = ck.last_timings["total"]
+    assert one > 0
+    ck.k(np.stack([p, p]))
+    assert ck.last_timings["total"] > 1.2 * one  # two builds, summed
+    ck.k(np.zeros_like(p))
+    assert all(v == 0.0 for v in ck.last_timings.values())
+    ck.k(np.zeros((0, *p.shape)))
+    assert all(v == 0.0 for v in ck.last_timings.values())
+
+
+def test_symmetry_check_is_cosx_ks_for_every_member(butane):
+    ints, p = butane
+    ck = ints.cosx_builder(grid=GRID)
+    bad = p.copy()
+    bad[0, 1] += 1.0
+    with pytest.raises(ValueError, match="symmetric"):
+        ck.k(np.stack([p, bad]))
+    # Within cosx_k's relative tolerance (1e-10 * max(1, max|D|)).
+    ok = p.copy()
+    ok[0, 1] += 0.5e-10 * max(1.0, np.abs(p).max())
+    ck.k(ok)
+    ints.cosx_k(ok, grid=GRID)
+
+
+def test_provenance_separates_the_two_modes(butane):
+    ints, p = butane
+    ints.cosx_k(p, grid=GRID, unit_scale=True)
+    ints.cosx_k(p, grid=GRID, unit_scale=False)
+    text = str(ints.provenance())
+    assert "unit_scale=true" in text and "unit_scale=false" in text

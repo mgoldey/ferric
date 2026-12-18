@@ -1862,7 +1862,8 @@ impl<'a> CosxK<'a> {
     /// Let the SPARSE path keep up to `bytes` of density-independent block
     /// data (`X[A]`, the active-shell masks: the AO values on the grid) between
     /// builds, so a later build skips their evaluation. `0` (the default)
-    /// keeps nothing and drops what is held. Blocks fill in grid order on the
+    /// keeps nothing and drops what is held; a cap below the bytes already held
+    /// drops them too (the cache then refills up to the new cap). Blocks fill in grid order on the
     /// builds that meet them; one that would pass the cap is recomputed every
     /// time, so the cap bounds memory, never correctness: `K` is bitwise the
     /// same with and without the cache. The dense half transform
@@ -1871,7 +1872,7 @@ impl<'a> CosxK<'a> {
     pub fn set_basis_cache_bytes(&mut self, bytes: usize) {
         let c = self.xcache.get_mut().unwrap_or_else(|e| e.into_inner());
         c.cap_bytes = bytes;
-        if bytes == 0 {
+        if bytes == 0 || c.bytes > bytes {
             c.bytes = 0;
             c.blocks = Vec::new();
         }

@@ -283,9 +283,12 @@ second half transform per block and is not implemented.
 `AoIntegrals.cosx_builder(grid=, operator=, omega=, cache_gb=)` returns a
 `CosxK` that keeps the grid, the pair bounds, the $S_{\rm num}$ factor and,
 up to `cache_gb`, the AO values $X[A]$ on the grid and their active-shell
-masks, which depend on the grid block alone. Each `.k(D)` (or a stack of
-densities) then pays only the density-dependent work and returns exactly what
-`cosx_k` returns; the cache changes time and memory, never a result.
+masks, which depend on the grid block alone. The grid, pair bounds and
+overlap factor are reused on every call; only blocks already warm in the
+cache skip the AO evaluation and mask work, so with `cache_gb=0`, or for
+blocks past the cap, that work repeats on each call. Each `.k(D)` (or a
+stack of densities) returns exactly what `cosx_k` returns; the cache changes
+time and memory, never a result.
 
 ## CFMM {#link-cosx-cfmm-cfmm}
 

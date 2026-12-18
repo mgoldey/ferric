@@ -22,6 +22,9 @@ pub(super) struct PyCosxK {
     // Field order is drop order: the builder borrows from `ctx` and from the
     // molecule and basis inside `_owner`, so it goes first.
     inner: Mutex<CosxK<'static>>,
+    /// Phase seconds summed over the builds of the last `k` call:
+    /// total, ao_eval, kernel, blas, fit.
+    last: Mutex<[f64; 5]>,
     npts: usize,
     nao: usize,
     desc: String,
@@ -68,6 +71,7 @@ impl PyCosxK {
             nao,
             desc,
             inner: Mutex::new(ck),
+            last: Mutex::new([0.0; 5]),
             _ctx: ctx,
             _owner: owner,
         })
@@ -92,18 +96,17 @@ impl PyCosxK {
     fn cache_bytes(&self) -> usize {
         self.lock().basis_cache_bytes()
     }
-    /// Seconds spent in the last `k` call's phases, as a dict (`total`,
-    /// `ao_eval`, `kernel` = A-build, `blas`, `fit`).
+    /// Seconds spent in the last `k` call's phases, summed over the builds
+    /// of that call, as a dict (`total`, `ao_eval`, `kernel` = A-build,
+    /// `blas`, `fit`). All zero before the first call and for a call that
+    /// built nothing (a zero density, an empty stack).
     #[getter]
     fn last_timings<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
-        let g = self.lock();
-        let t = g.last_timings();
+        let t = *self.last.lock().unwrap_or_else(|e| e.into_inner());
         let d = pyo3::types::PyDict::new(py);
-        d.set_item("total", t.total_s)?;
-        d.set_item("ao_eval", t.ao_eval_s)?;
-        d.set_item("kernel", t.a_build_s)?;
-        d.set_item("blas", t.blas_s)?;
-        d.set_item("fit", t.fit_s)?;
+        for (name, v) in ["total", "ao_eval", "kernel", "blas", "fit"].iter().zip(t) {
+            d.set_item(name, v)?;
+        }
         Ok(d)
     }
     /// Exchange `K` of a symmetric AO density `(nao, nao)`, or of a stack
@@ -118,15 +121,39 @@ impl PyCosxK {
         density: PyReadonlyArrayDyn<'py, f64>,
         unit_scale: bool,
     ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
-        let ds = checked_densities(density, self.nao, Hermi::Symmetric)?;
+        let ds = checked_densities(density, self.nao, Hermi::General)?;
+        for d in &ds.mats {
+            check_symmetric(d)?;
+        }
         let n = self.nao;
         let ks = py
             .allow_threads(|| -> Result<Vec<Array2<f64>>, ferric_core::FerricError> {
                 let mut ck = self.lock();
-                ds.mats
+                let mut sum = [0.0; 5];
+                let ks = ds
+                    .mats
                     .iter()
-                    .map(|d| build_one(&mut ck, d, unit_scale))
-                    .collect()
+                    .map(|d| {
+                        let k = build_one(&mut ck, d, unit_scale)?;
+                        // A zero density under unit scaling builds nothing, so
+                        // `last_timings` of the builder is stale: skip it.
+                        if !unit_scale || d.iter().any(|&x| x != 0.0) {
+                            let t = ck.last_timings();
+                            for (s, v) in sum.iter_mut().zip([
+                                t.total_s,
+                                t.ao_eval_s,
+                                t.a_build_s,
+                                t.blas_s,
+                                t.fit_s,
+                            ]) {
+                                *s += v;
+                            }
+                        }
+                        Ok(k)
+                    })
+                    .collect::<Result<Vec<_>, ferric_core::FerricError>>()?;
+                *self.last.lock().unwrap_or_else(|e| e.into_inner()) = sum;
+                Ok(ks)
             })
             .map_err(make_err)?;
         Ok(shaped(py, ks, n, ds.stacked))
@@ -163,4 +190,15 @@ pub(super) fn build_one(
 pub(super) fn register_builders(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGridLrCoulomb>()?;
     m.add_class::<PyCosxK>()
+}
+
+/// `cosx_k`'s symmetry check: `max|D - D^T| <= 1e-10 * max(1, max|D|)`.
+pub(super) fn check_symmetric(d: &Array2<f64>) -> PyResult<()> {
+    let scale = d.iter().fold(0.0_f64, |m, x| m.max(x.abs())).max(1.0);
+    if (d - &d.t()).iter().any(|x| x.abs() > 1e-10 * scale) {
+        return Err(crate::errors::input_err(
+            "density must be symmetric (COSX symmetrizes K)",
+        ));
+    }
+    Ok(())
 }

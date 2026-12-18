@@ -903,12 +903,7 @@ impl PyAoIntegrals {
         if d.iter().any(|x| !x.is_finite()) {
             return Err(crate::errors::input_err("density has a non-finite entry"));
         }
-        let scale = d.iter().fold(0.0_f64, |m, x| m.max(x.abs())).max(1.0);
-        if (&d - &d.t()).iter().any(|x| x.abs() > 1e-10 * scale) {
-            return Err(crate::errors::input_err(
-                "density must be symmetric (COSX symmetrizes K)",
-            ));
-        }
+        cosx_builder::check_symmetric(&d)?;
         let (mol, prep) = (&self.mol, &self.prep);
         let k = py
             .allow_threads(|| -> Result<Array2<f64>, FerricError> {
@@ -917,8 +912,10 @@ impl PyAoIntegrals {
                 cosx_builder::build_one(&mut ck, &d, unit_scale)
             })
             .map_err(make_err)?;
-        self.log
-            .note(BlockUse::new("cosx_k").with_approximation("cosx_grid", label));
+        self.log.note(
+            BlockUse::new("cosx_k")
+                .with_approximation("cosx_grid", format!("{label}, unit_scale={unit_scale}")),
+        );
         Ok(PyArray2::from_owned_array(py, k))
     }
     /// A reusable COSX exchange builder: `CosxK` holds the grid, the pair
@@ -959,7 +956,10 @@ impl PyAoIntegrals {
             label.clone(),
         )?;
         this.log
-            .note(BlockUse::new("cosx_builder").with_approximation("cosx_grid", label));
+            .note(BlockUse::new("cosx_builder").with_approximation(
+                "cosx_grid",
+                format!("{label}, unit_scale chosen per k() call (default True)"),
+            ));
         Ok(built)
     }
     /// Kinetic energy T (nao × nao).

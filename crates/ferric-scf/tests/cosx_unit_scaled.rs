@@ -216,6 +216,22 @@ fn basis_cache_is_bitwise_and_bounded() {
     assert!(part > 0 && part <= held / 2, "cap {} held {part}", held / 2);
     assert_eq!(k_scaled(&mut capped, &d2), r2, "partly cached");
 
+    // Lowering the cap below what is held drops it, then refills within it.
+    cached.set_basis_cache_bytes(held / 2);
+    assert_eq!(
+        cached.basis_cache_bytes(),
+        0,
+        "held blocks survived a lower cap"
+    );
+    assert_eq!(k_scaled(&mut cached, &d), r1);
+    let refilled = cached.basis_cache_bytes();
+    assert!(
+        refilled > 0 && refilled <= held / 2,
+        "cap {} held {refilled}",
+        held / 2
+    );
+    assert_eq!(k_scaled(&mut cached, &d2), r2);
+
     cached.set_basis_cache_bytes(0);
     assert_eq!(cached.basis_cache_bytes(), 0);
     assert_eq!(k_scaled(&mut cached, &d2), r2, "cache dropped");
