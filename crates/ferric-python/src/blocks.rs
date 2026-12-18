@@ -881,10 +881,8 @@ impl PyAoIntegrals {
     /// `k_builder="cosx"` does (not homogeneous in `D`). The grid is rebuilt
     /// on every call; `cosx_builder` builds it once for many densities.
     #[pyo3(signature = (density, *, grid=None, overlap_fit=None, operator="coulomb", omega=None, unit_scale=true))]
-    #[allow(clippy::too_many_arguments)]
     fn cosx_k<'py>(
         &self,
-        py: Python<'py>,
         density: PyReadonlyArray2<'py, f64>,
         grid: Option<&Bound<'py, PyAny>>,
         overlap_fit: Option<bool>,
@@ -892,6 +890,7 @@ impl PyAoIntegrals {
         omega: Option<f64>,
         unit_scale: bool,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let py = density.py();
         let (cfg, label) = cosx_config(grid, overlap_fit, operator, omega)?;
         let n = self.prep.nbasis();
         let d = density.as_array().as_standard_layout().into_owned();
@@ -915,13 +914,7 @@ impl PyAoIntegrals {
             .allow_threads(|| -> Result<Array2<f64>, FerricError> {
                 let ctx = ParallelContext::default();
                 let mut ck = ferric_scf::cosx_k::CosxK::new(&ctx, mol, prep, cfg, 0)?;
-                let mut k = Array2::<f64>::zeros((n, n));
-                if unit_scale {
-                    ck.build_unit_scaled(&d, &mut k)?;
-                } else {
-                    ck.build(&d, &mut k)?;
-                }
-                Ok(k)
+                cosx_builder::build_one(&mut ck, &d, unit_scale)
             })
             .map_err(make_err)?;
         self.log
@@ -4148,8 +4141,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAoIntegrals>()?;
     m.add_class::<PyDfJk>()?;
     m.add_class::<PySplitRiJ>()?;
-    m.add_class::<PyGridLrCoulomb>()?;
-    m.add_class::<PyCosxK>()?;
+    cosx_builder::register_builders(m)?;
     m.add_class::<PyDfMoBatches>()?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;

@@ -1832,6 +1832,12 @@ impl<'a> CosxK<'a> {
         Ok(0)
     }
 
+    /// Index of the grid block whose points are `pts` (a chunk of `self.points`).
+    fn block_index(&self, pts: &[[f64; 3]]) -> usize {
+        let off = pts.as_ptr() as usize - self.points.as_ptr() as usize;
+        off / (std::mem::size_of::<[f64; 3]>() * COSX_BLOCK_POINTS)
+    }
+
     fn xcache_get(&self, blk: usize) -> Option<Arc<XBlock>> {
         let c = self.xcache.lock().unwrap_or_else(|e| e.into_inner());
         c.blocks.get(blk).and_then(Clone::clone)
@@ -2052,17 +2058,12 @@ impl<'a> CosxK<'a> {
         t.active_ao_frac_min = f64::INFINITY;
         t.active_ao_frac_max = 0.0;
         let want_snum = snum.is_some();
-        let group_len = self.block_group.max(1);
-        for (gi, group) in self.block_groups().into_iter().enumerate() {
+        for group in self.block_groups() {
             self.ctx.check_interrupted()?;
             let tok = self.tbegin("cosx:prep (ao_eval+masks+half, parallel)");
             let preps: Vec<SparsePrep> = group
                 .par_iter()
-                .enumerate()
-                .map(|(i, &(pts, sw))| {
-                    let blk = gi * group_len + i;
-                    self.prep_sparse(blk, pts, sw, d, &dmax, eps_ao, eps_d, want_snum)
-                })
+                .map(|&(pts, sw)| self.prep_sparse(pts, sw, d, &dmax, eps_ao, eps_d, want_snum))
                 .collect::<Result<_, FerricError>>()?;
             self.tstop(tok);
             let tok = self.tbegin("cosx:snum fold");
@@ -2139,7 +2140,6 @@ impl<'a> CosxK<'a> {
     #[allow(clippy::too_many_arguments)]
     fn prep_sparse(
         &self,
-        blk: usize,
         pts: &[[f64; 3]],
         sw: &[f64],
         d: &Array2<f64>,
@@ -2151,6 +2151,7 @@ impl<'a> CosxK<'a> {
         let nbf = self.prep.nbasis();
         let mut secs = [0.0; 4];
         let t0 = Instant::now();
+        let blk = self.block_index(pts);
         let cached = self.xcache_get(blk);
         let xb = match cached {
             Some(xb) => xb,

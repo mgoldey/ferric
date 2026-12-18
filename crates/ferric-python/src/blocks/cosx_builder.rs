@@ -124,15 +124,7 @@ impl PyCosxK {
                 let mut ck = self.lock();
                 ds.mats
                     .iter()
-                    .map(|d| {
-                        let mut k = Array2::<f64>::zeros((n, n));
-                        if unit_scale {
-                            ck.build_unit_scaled(d, &mut k)?;
-                        } else {
-                            ck.build(d, &mut k)?;
-                        }
-                        Ok(k)
-                    })
+                    .map(|d| build_one(&mut ck, d, unit_scale))
                     .collect()
             })
             .map_err(make_err)?;
@@ -147,4 +139,27 @@ impl PyCosxK {
     fn lock(&self) -> std::sync::MutexGuard<'_, CosxK<'static>> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// One K build, unit-scaled or at the density's absolute scale.
+pub(super) fn build_one(
+    ck: &mut CosxK<'_>,
+    d: &Array2<f64>,
+    unit_scale: bool,
+) -> Result<Array2<f64>, ferric_core::FerricError> {
+    let n = d.nrows();
+    let mut k = Array2::<f64>::zeros((n, n));
+    if unit_scale {
+        ck.build_unit_scaled(d, &mut k)?;
+    } else {
+        ck.build(d, &mut k)?;
+    }
+    Ok(k)
+}
+
+/// Register `GridLrCoulomb` and `CosxK` (the two builder objects `AoIntegrals`
+/// hands out), so the parent's `register` stays one call.
+pub(super) fn register_builders(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<super::PyGridLrCoulomb>()?;
+    m.add_class::<PyCosxK>()
 }
