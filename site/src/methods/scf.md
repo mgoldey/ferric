@@ -1133,16 +1133,21 @@ When the SCF passes its own gate on an anchored Fock matrix, it does not stop.
 It takes its step, and the next build is exact at the new density, which
 becomes the new anchor; DIIS restarts there. The gate on that exact build
 measures the anchored step that led to it, so the SCF takes one step from the
-exact Fock matrix, and the gate passed on the build after that stands. If
-that gate fails, the SCF continues and its next passed gate starts another
-check; after three anchors every build is exact. No build repeats a density.
+exact Fock matrix, and the first gate passed from the build after that on
+stands. A failed gate there means only that the SCF has not settled on the new
+anchor; it keeps iterating, and a passed gate starts another check only if the
+density is then more than the anchor threshold (rms) from the anchor. After
+three anchors every build is exact. (Counting the failed gate as a failed
+check cost C32H66 two more exact builds: the first step after DIIS restarts is
+a plain Roothaan step, larger than the gate.) No build repeats a density.
 DIIS must restart at the check: with the stored anchored Fock matrices, DIIS
 extrapolates back to the old anchor's fixed point and the gate passes there,
 which left 1.3e-10 Ha on C8H18 / def2-SVP. The usual count is two exact builds,
 the anchor and the check.
 `DftResult.rsh_lr` (Python), the printout and the JSON `run_end.extra.rsh_lr`
 (CLI) report `exact_builds`, `cheap_builds`, `anchors` and
-`failed_verifications`. Measurements on linear alkanes up to C64H130 are in
+`failed_verifications` (gates failed after a check's exact build, while the SCF
+settled on that anchor). Measurements on linear alkanes up to C64H130 are in
 `prototypes/few_lr/RUNDFT.md` on the prototypes branch.
 
 **Scope.** The non-default routes are closed-shell RKS energies. These are

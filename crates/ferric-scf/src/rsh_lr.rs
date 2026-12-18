@@ -38,10 +38,14 @@
 //! built exactly, the SCF takes its step and the next build is exact at the
 //! new density, which becomes the new anchor (DIIS restarts). The gate on that
 //! build measures the anchored step before it, so it does not stand: the SCF
-//! steps from the exact Fock matrix, and the gate on the build after that
-//! stands if it passes. If it fails, the SCF continues and its next passed
-//! gate starts another verification ([`RshLr::note_gate`]). No density is
-//! built twice. After
+//! steps from the exact Fock matrix, and the first gate passed from the build
+//! after that on stands ([`RshLr::note_gate`]). A failed gate there only
+//! means the SCF has not settled on the new anchor yet: it iterates on, and
+//! starts another verification only if it has moved more than the anchor
+//! threshold (rms) from the anchor by the time a gate passes. (Treating that
+//! failure as a failed verification cost C32H66 two more exact builds: the
+//! first step after the restart is a plain Roothaan step, larger than the
+//! gate.) No density is built twice. After
 //! [`RshLrAnchor::max_anchors`] anchors every remaining build is exact, so the
 //! fixed point is the exact-LR SCF in every case. The reported energy is
 //! exact to second order in `δ` ([`anchored_energy_correction`])
@@ -156,7 +160,8 @@ pub struct RshLrRecord {
     pub cheap_builds: usize,
     /// Anchors set (the first one and every re-anchor).
     pub anchors: usize,
-    /// Verifications whose gate failed on the build after the exact one.
+    /// Gates that failed after a verification's exact build, while the SCF
+    /// iterated on that anchor (the SCF keeps going; nothing is rebuilt).
     pub failed_verifications: usize,
 }
 
@@ -184,6 +189,8 @@ struct AnchorState {
     /// Builds since a verification's exact build (`None`: no verification
     /// in flight). A converged gate stands from 1 on ([`RshLr::note_gate`]).
     verify: Option<usize>,
+    /// `rms(D − D_r)` of the last build (0 after an exact one).
+    delta_rms: f64,
     anchors: usize,
     failed_verifications: usize,
     /// The next build is exact (a verification).
@@ -252,6 +259,7 @@ impl<'a> RshLr<'a> {
             d_r: None,
             e_corr: 0.0,
             verify: None,
+            delta_rms: 0.0,
             anchors: 0,
             failed_verifications: 0,
             pending_exact: false,
@@ -344,6 +352,7 @@ impl<'a> RshLr<'a> {
             let a = self.anchor.as_mut().expect("anchor");
             a.pending_exact = false;
             a.e_corr = 0.0;
+            a.delta_rms = 0.0;
             return Ok((k, q));
         }
         let first = a.kx_r.is_none();
@@ -354,6 +363,7 @@ impl<'a> RshLr<'a> {
             a.kx_r = Some(kx.clone());
             a.d_r = Some(d.clone());
             a.e_corr = 0.0;
+            a.delta_rms = 0.0;
             a.pending_exact = false;
             // DIIS restarts on every anchor. At a verification the stored
             // Fock matrices still extrapolate to the previous anchor's fixed
@@ -371,6 +381,7 @@ impl<'a> RshLr<'a> {
         };
         // The direct form (module doc): s K_c(δ / s), δ = D − D_r.
         let delta = d - d_r;
+        let delta_rms = (delta.iter().map(|x| x * x).sum::<f64>() / delta.len() as f64).sqrt();
         let s = delta.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
         let kc_delta = if s > 0.0 {
             let (mut k, _) = self.cheap(inp, &(&delta / s), None)?;
@@ -380,6 +391,7 @@ impl<'a> RshLr<'a> {
             Array2::<f64>::zeros(d.raw_dim())
         };
         let a = self.anchor.as_mut().expect("anchor");
+        a.delta_rms = delta_rms;
         a.e_corr =
             anchored_energy_correction(&delta, &kc_delta, &kx_r, a.d_r.as_ref().expect("d_r"));
         Ok((kx_r + kc_delta, 0))
@@ -390,9 +402,11 @@ impl<'a> RshLr<'a> {
     /// anchor every pass stands. With one (module doc, "Verification"): a
     /// pass with no verification in flight asks for the next build to be
     /// exact and iterates; the gate on that exact build iterates whatever it
-    /// says (one step on the new anchor first); from the build after it a
-    /// pass stands and a failure ends the verification (counted), so the next
-    /// pass starts another.
+    /// says (one step on the new anchor first). From the build after it the
+    /// SCF iterates on the new anchor (a failed gate is counted, nothing
+    /// else) and a pass stands, unless the density has moved more than the
+    /// anchor threshold from the anchor (rms), which starts another
+    /// verification.
     pub(crate) fn note_gate(&mut self, passed: bool) -> bool {
         let Some(a) = self.anchor.as_mut() else {
             return passed;
@@ -401,9 +415,14 @@ impl<'a> RshLr<'a> {
             Some(k) if k >= 1 => {
                 if !passed {
                     a.failed_verifications += 1;
-                    a.verify = None;
+                    return false;
                 }
-                passed
+                if a.delta_rms > a.cfg.threshold {
+                    a.verify = None;
+                    a.pending_exact = true;
+                    return false;
+                }
+                true
             }
             Some(_) => false,
             None => {
@@ -644,8 +663,9 @@ mod tests {
 
     /// The verification's gate sequence, driven as `build` advances it: a
     /// pass with nothing in flight asks for an exact build and iterates; the
-    /// gate on that exact build iterates even when it passes; the next gate
-    /// stands on a pass and, on a fail, is counted and restarts the cycle.
+    /// gate on that exact build iterates even when it passes; after it a
+    /// failed gate iterates on (counted) and a pass stands unless the density
+    /// is more than the anchor threshold from the anchor.
     #[test]
     fn a_passed_gate_stands_only_one_build_after_the_exact_one() {
         let mut lr = RshLr {
@@ -658,6 +678,7 @@ mod tests {
                 d_r: None,
                 e_corr: 0.0,
                 verify: None,
+                delta_rms: 0.0,
                 anchors: 1,
                 failed_verifications: 0,
                 pending_exact: false,
@@ -684,11 +705,22 @@ mod tests {
             "the gate on the exact build must not stand"
         );
         advance(&mut lr);
-        assert!(!lr.note_gate(false));
+        assert!(
+            !lr.note_gate(false),
+            "a failed gate iterates on the new anchor"
+        );
         assert_eq!(lr.record().failed_verifications, 1);
         advance(&mut lr);
-        assert!(!lr.note_gate(true), "a failed check restarts the cycle");
-        advance(&mut lr);
+        // Far from the anchor at a passed gate: verify again.
+        lr.anchor.as_mut().unwrap().delta_rms = 2.0 * RshLrAnchor::DEFAULT_THRESHOLD;
+        assert!(
+            !lr.note_gate(true),
+            "a pass far from the anchor must not stand"
+        );
+        assert!(lr.anchor.as_ref().unwrap().pending_exact);
+        advance(&mut lr); // the exact build
+        lr.anchor.as_mut().unwrap().delta_rms = 0.0;
+        assert!(!lr.note_gate(true));
         advance(&mut lr);
         assert!(lr.note_gate(true));
         // Without an anchor every pass stands.

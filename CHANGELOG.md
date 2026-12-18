@@ -29,7 +29,9 @@ the files only.
   threshold. When the SCF passes its
   own gate, it takes its step as usual, builds the next Fock matrix exactly
   (the new anchor, DIIS restarts) and stops at the gate passed on the build
-  after that (or, on a failed gate there, continues and is checked again).
+  after that (a failed gate there means the SCF keeps iterating on the new
+  anchor; it is checked again only if it moves more than the anchor
+  threshold away).
   The reported energy is exact to second order in the
   distance from the anchor: on C8H18/def2-SVP it is within 9e-12 Ha of exact
   long-range exchange every iteration at the same criteria, at two exact
