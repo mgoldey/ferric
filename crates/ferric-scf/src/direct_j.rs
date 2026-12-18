@@ -29,6 +29,11 @@ pub struct DirectJ<'a> {
     gc: crate::direct_jk::gc_rotation::BuilderGc,
     /// Engines on the rotated shells, owned like `pool`.
     rot_pool: Option<crate::engine_pool::EnginePool>,
+    /// Screen with the Coulomb-only density key `max(d12, d34)`
+    /// ([`crate::quartet_scatter::DensityScreen::JPair`]) instead of the
+    /// six-pairing key the fused J+K walk uses. Off by default so the SCF's
+    /// J build is unchanged.
+    j_pair_screen: bool,
 }
 
 impl<'a> std::fmt::Debug for DirectJ<'a> {
@@ -58,7 +63,18 @@ impl<'a> DirectJ<'a> {
             pool: None,
             gc: Default::default(),
             rot_pool: None,
+            j_pair_screen: false,
         }
+    }
+
+    /// Screen each quartet by `bound * max(|D12|, |D34|)`, the density blocks
+    /// the Coulomb contraction reads, rather than the six-pairing max of the
+    /// fused J+K sweep (whose four exchange blocks J never touches). A tighter
+    /// screen with the same threshold: every dropped quartet still
+    /// contributes less than `thresh` to each `J` element it touches.
+    pub fn with_j_pair_screen(mut self) -> Self {
+        self.j_pair_screen = true;
+        self
     }
 
     /// The build on the rotated shells of `bounds.gc` when the basis has
@@ -94,6 +110,7 @@ impl<'a> DirectJ<'a> {
             self.thresh,
             self.mem_budget,
         );
+        inner.j_pair_screen = self.j_pair_screen;
         inner.pool = self.rot_pool.take();
         let computed = <DirectJ as JBuilder>::build(&mut inner, &dr, &mut xr);
         self.rot_pool = inner.pool.take();
@@ -187,7 +204,11 @@ impl<'a> JBuilder for DirectJ<'a> {
         let nbf = prep.nbasis();
 
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
-        let screen = DensityScreen::SixPair(&d_max_shell);
+        let screen = if self.j_pair_screen {
+            DensityScreen::JPair(&d_max_shell)
+        } else {
+            DensityScreen::SixPair(&d_max_shell)
+        };
         // CSB screen (with its ket lists) when `[scf] screening = "csb"`
         // selected it; `None` (the default) leaves the hot loop on plain
         // Schwarz, byte-identical.

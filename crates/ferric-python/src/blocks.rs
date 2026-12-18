@@ -68,7 +68,7 @@ use ferric_integrals::threeindex::{coulomb_metric_2c, eri3_tensor};
 use ferric_scf::df_j::{DfJ, RiJPrecision};
 use ferric_scf::df_k::DfK;
 use ferric_scf::fock::{JBuilder, KBuilder};
-use ferric_scf::screening::SchwarzBounds;
+use ferric_scf::screening::{SchwarzBounds, ScreeningKind};
 use ferric_scf::PreparedSystem;
 use grid_lr::PyGridLrCoulomb;
 use jk_general::{ao_jk_multi, checked_densities, shaped, sym_part, Hermi};
@@ -1253,6 +1253,85 @@ impl PyAoIntegrals {
                 format!("{} threshold {thresh:e} (jk)", screening_label(kind)),
             ));
         Ok((shaped(py, js, n, stacked), shaped(py, ks, n, stacked)))
+    }
+    /// Coulomb matrix `J` alone of an AO density: the J-only integral-direct
+    /// build, no exchange work at all. `j(D)` equals `jk(D)[0]` to the
+    /// screening error and costs a fraction of `jk(D)` (the J-only direct
+    /// build). For a caller that has frozen exchange (an
+    /// ACE-compressed short-range K) and only needs J rebuilt.
+    ///
+    /// `J_μν = Σ (μν|λσ) D_λσ` for `operator` `"coulomb"`, `"erf"` or
+    /// `"erfc"` (the last two need `omega`). `density` is `(nao, nao)` or a
+    /// stack `(k, nao, nao)` (`J` comes back in the same shape; a stack is
+    /// `k` passes over the integrals, with one set of screening tables
+    /// reused). `hermi` is `jk`'s: 1 (default) a symmetric density, checked;
+    /// 0 any real density (`J[D] = J[(D + Dᵀ)/2]`); 2 an antisymmetric one
+    /// (`J = 0`, no integrals computed).
+    ///
+    /// `thresh` bounds the screening: a shell quartet `(μν|λσ)` is skipped
+    /// when `B · max(‖D_μν‖∞, ‖D_λσ‖∞) < thresh`, where `B` is the quartet's
+    /// bound (`screening="schwarz"`: `Q_μν Q_λσ`; `"csb"`: the smallest of
+    /// that and Thompson & Ochsenfeld's distance-aware `M_μλ M_νσ`,
+    /// `M_μσ M_νλ`, valid for every operator, see `csb_m()`) and the density
+    /// factor is the max over the two density blocks the Coulomb contraction
+    /// reads (`jk` also includes the four exchange blocks, which J never
+    /// touches). A skipped quartet's ERI block times the density block it is
+    /// contracted with is below `thresh` element for element, so the error
+    /// of a `J` element is at most `thresh` times (the number of skipped
+    /// shell quartets touching it) times the size of the shell blocks they
+    /// are summed over: a worst-case bound that grows with system size,
+    /// while the measured error stays far below it (the tests pin
+    /// `|J - jk(D)[0]| <= 1e-10` at `thresh=1e-12`). `"csam"` is a non-rigorous estimate, refused for `erfc`.
+    ///
+    /// The 8-fold symmetry of the integrals is exploited as in `jk`: each
+    /// unique shell quartet is computed once.
+    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, hermi=1, screening="schwarz"))]
+    fn j<'py>(
+        &self,
+        density: PyReadonlyArrayDyn<'py, f64>,
+        operator: &str,
+        omega: Option<f64>,
+        thresh: f64,
+        hermi: i64,
+        screening: &str,
+    ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+        use ferric_scf::direct_j::DirectJ;
+        let py = density.py();
+        let op = parse_operator(operator, omega)?;
+        let hermi = Hermi::parse(hermi)?;
+        let n = self.prep.nbasis();
+        let ds = checked_densities(density, n, hermi)?;
+        let prep = &self.prep;
+        let stacked = ds.stacked;
+        let kind = ScreeningKind::parse_config_str(screening).map_err(crate::errors::input_err)?;
+        let mats = ds.mats;
+        let js = py.allow_threads(|| -> PyResult<Vec<Array2<f64>>> {
+            let zero = || Array2::<f64>::zeros((n, n));
+            if mats.is_empty() || hermi == Hermi::Antisymmetric {
+                return Ok(mats.iter().map(|_| zero()).collect());
+            }
+            let ctx = ParallelContext::default();
+            let bounds = SchwarzBounds::compute_for_screening(op, prep, kind).map_err(make_err)?;
+            let mut dj = DirectJ::new(&ctx, prep, &bounds, thresh, usize::MAX).with_j_pair_screen();
+            mats.iter()
+                .map(|d| {
+                    let d = if hermi == Hermi::General {
+                        sym_part(d)
+                    } else {
+                        d.clone()
+                    };
+                    let mut j = zero();
+                    dj.build(&d, &mut j).map_err(make_err)?;
+                    Ok(j)
+                })
+                .collect()
+        })?;
+        self.log
+            .note(self.op_use("j", operator, omega, None).with_approximation(
+                "screening",
+                format!("{} threshold {thresh:e} (J only)", screening_label(kind)),
+            ));
+        Ok(shaped(py, js, n, stacked))
     }
     /// Exchange matrix `K` of a symmetric AO density from the LinK builder
     /// (the SCF's `k_builder = "link"`), plus its work counter.

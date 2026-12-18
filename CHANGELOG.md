@@ -15,6 +15,20 @@ the files only.
 
 ### Added
 
+- **J-only direct build.** `AoIntegrals.j(D, operator="coulomb"|"erf"|"erfc",
+  omega=None, thresh=1e-12, *, hermi=1, screening="schwarz")` builds the
+  Coulomb matrix alone, with no exchange work, for a caller that holds
+  exchange frozen (for example an ACE-compressed short-range K) and rebuilds
+  only J. It reuses the SCF's `DirectJ` behind a Coulomb-only density screen:
+  a quartet is skipped when its Schwarz or CSB bound times
+  `max(|D12|, |D34|)`, the two density blocks the Coulomb contraction reads,
+  is below `thresh` (`DensityScreen::JPair`; `jk` also includes the four
+  exchange blocks). `screening="csb"` (with its ket lists), a stack
+  `(k, nao, nao)` (k passes) and every `hermi` work, unlike `jk`'s
+  `screening=`, which takes a single symmetric density only. `j(D)` equals
+  `jk(D)[0]` to the screening error; the tests pin 1e-10 at `thresh=1e-12`
+  for each operator and screening. The SCF's own `DirectJ` is unchanged (the
+  Coulomb-only key is opt-in: `DirectJ::with_j_pair_screen`).
 - **Range-separated COSX exchange.** `AoIntegrals.cosx_k(D, *,
   operator="coulomb"|"erf"|"erfc", omega=None, ...)` builds the
   seminumerical exchange of the attenuated kernels `erf(ωr)/r` and

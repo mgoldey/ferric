@@ -251,6 +251,21 @@ impl<'d> JkMode<'d> {
         }
     }
 
+    /// Whether this mode accumulates an exchange matrix: the guard of the
+    /// J-only density key ([`DensityScreen::JPair`]), which omits the four
+    /// exchange pairings and is sound only where this is false. The
+    /// exhaustive `match` (no wildcard) forces a new K-bearing variant to be
+    /// listed here.
+    #[inline(always)]
+    pub(crate) fn accumulates_k(&self) -> bool {
+        match self {
+            JkMode::JOnly(_) => false,
+            JkMode::KOnly(_) | JkMode::Both(..) | JkMode::Uhf(..) => true,
+            JkMode::Multi(m) => m.kd.dim().2 > 0,
+            JkMode::Pair(p) => p.spec.has_k(),
+        }
+    }
+
     /// Short variant name for diagnostics — avoids `{:?}` on a mode, which
     /// would print entire `nbf×nbf` matrices into a panic message.
     #[inline(always)]
@@ -387,6 +402,23 @@ pub(crate) enum DensityScreen<'a> {
     /// density LinK serves is symmetric, making the table symmetric too:
     /// `t[(a,b)] == t[(b,a)]`.
     FourPairK(&'a Array2<f64>),
+    /// `dmax = max(d12, d34)` from the same shell-blocked table: the
+    /// COULOMB-ONLY pairings (`DirectJ`, via `AoIntegrals.j`).
+    ///
+    /// **J-only builders; using this where K is also accumulated
+    /// under-screens K.** The J contraction of a quartet `(s1 s2 | s3 s4)`
+    /// reads only `D[s3,s4]` (into `J[s1,s2]`) and `D[s1,s2]` (into
+    /// `J[s3,s4]`, by the bra-ket symmetry), so each of the quartet's J
+    /// contributions is bounded by `|(s1 s2|s3 s4)| * max(d12, d34)`. The
+    /// four exchange blocks `d13 d14 d23 d24` never enter, so omitting them
+    /// (which [`SixPair`](DensityScreen::SixPair) keeps for the fused J+K
+    /// sweep) is exact for J and discards at least as many quartets, each by
+    /// the same `bound * dmax < thresh` test. Enforced by a `debug_assert!` in
+    /// [`scatter_bra_pair`] against any K-accumulating mode.
+    ///
+    /// The CSB ket lists ([`CsbScreen`]) assume only `dmax <= max(table)`,
+    /// which holds for every variant, so they stay valid.
+    JPair(&'a Array2<f64>),
 }
 
 impl<'a> DensityScreen<'a> {
@@ -394,7 +426,7 @@ impl<'a> DensityScreen<'a> {
     /// a `max` over entries of it, so its largest entry bounds every `dmax`.
     pub(crate) fn table(&self) -> &'a Array2<f64> {
         match self {
-            DensityScreen::SixPair(t) | DensityScreen::FourPairK(t) => t,
+            DensityScreen::SixPair(t) | DensityScreen::FourPairK(t) | DensityScreen::JPair(t) => t,
         }
     }
 
@@ -425,6 +457,10 @@ impl<'a> DensityScreen<'a> {
                 let d23 = t[(s2, s3)];
                 let d24 = t[(s2, s4)];
                 d13.max(d14).max(d23).max(d24)
+            }
+            DensityScreen::JPair(t) => {
+                // The Coulomb pairings only; see the variant doc.
+                t[(s1, s2)].max(t[(s3, s4)])
             }
         }
     }
@@ -1001,6 +1037,17 @@ pub(crate) fn scatter_bra_pair_probed<const PROBE: bool>(
          over the four EXCHANGE pairings only and omits d12/d34, which are precisely the blocks \
          the J contraction reads — so this combination under-screens J. Use SixPair for any mode \
          that accumulates J.",
+        mode.label()
+    );
+
+    // INVARIANT: the Coulomb-only density key is valid only where K is not
+    // accumulated (see `DensityScreen::JPair`). Debug-only, static per call
+    // site, like the check above.
+    debug_assert!(
+        !(matches!(screen, DensityScreen::JPair(_)) && mode.accumulates_k()),
+        "DensityScreen::JPair used with a K-accumulating JkMode ({}). JPair takes the max over \
+         d12/d34 only and omits the exchange pairings, so this combination under-screens K. \
+         Use SixPair for any mode that accumulates K.",
         mode.label()
     );
 
@@ -2636,6 +2683,11 @@ impl<'a> PairSpec<'a> {
         !matches!(self.jd, PairJd::None)
     }
 
+    /// Whether any exchange channel is built.
+    fn has_k(&self) -> bool {
+        !self.kd.is_empty()
+    }
+
     /// The Coulomb density (standard layout), `None` for K only.
     fn jd(&self) -> Option<&Array2<f64>> {
         match &self.jd {
@@ -3724,6 +3776,60 @@ mod tests {
         );
     }
 
+    /// `JPair` reads only the Coulomb pairings: on a table whose weight is in
+    /// the exchange blocks it is orders of magnitude below `SixPair`, on a
+    /// J-heavy one equal, and never above it for any quartet.
+    #[test]
+    fn j_pair_reads_only_the_coulomb_pairings_and_never_exceeds_six_pair() {
+        let t = j_heavy_table();
+        assert_eq!(DensityScreen::JPair(&t).dmax(0, 1, 2, 3), 1.0);
+        // The same table with the weight moved to the exchange blocks.
+        let mut x = Array2::<f64>::from_elem((4, 4), 1e-9);
+        for (a, b) in [(0, 2), (0, 3), (1, 2), (1, 3)] {
+            x[(a, b)] = 1.0;
+            x[(b, a)] = 1.0;
+        }
+        assert_eq!(DensityScreen::SixPair(&x).dmax(0, 1, 2, 3), 1.0);
+        assert_eq!(DensityScreen::JPair(&x).dmax(0, 1, 2, 3), 1e-9);
+        for s1 in 0..4 {
+            for s2 in 0..4 {
+                for s3 in 0..4 {
+                    for s4 in 0..4 {
+                        assert!(
+                            DensityScreen::JPair(&x).dmax(s1, s2, s3, s4)
+                                <= DensityScreen::SixPair(&x).dmax(s1, s2, s3, s4)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The `JPair` guard fires on every K-accumulating mode and only there
+    /// (the predicate `scatter_bra_pair` asserts, as for `FourPairK`).
+    #[test]
+    fn j_pair_with_a_k_mode_is_detected_as_invalid() {
+        let t = j_heavy_table();
+        let screen = DensityScreen::JPair(&t);
+        let d_a = Array2::<f64>::zeros((1, 1));
+        let d_b = Array2::<f64>::zeros((1, 1));
+        let invalid =
+            |m: &JkMode<'_>| matches!(screen, DensityScreen::JPair(_)) && m.accumulates_k();
+        assert!(invalid(&JkMode::new_k(1)), "JPair + KOnly must be invalid");
+        assert!(
+            invalid(&JkMode::new_both(1)),
+            "JPair + Both must be invalid"
+        );
+        assert!(
+            invalid(&JkMode::new_uhf(1, &d_a, &d_b)),
+            "JPair + Uhf must be invalid"
+        );
+        assert!(
+            !invalid(&JkMode::new_j(1)),
+            "JPair + JOnly is the intended use"
+        );
+    }
+
     /// One walk of every screened bra pair of `csb`'s build into `mode`,
     /// probed: the mode, the computed-quartet count and the probe counters.
     fn csb_walk<'d>(
@@ -3788,7 +3894,11 @@ mod tests {
         let t = build_d_max_shell(&prep, &d);
         let thresh = 1e-10;
         let bits = |a: &Array2<f64>| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        for screen in [DensityScreen::SixPair(&t), DensityScreen::FourPairK(&t)] {
+        for screen in [
+            DensityScreen::SixPair(&t),
+            DensityScreen::FourPairK(&t),
+            DensityScreen::JPair(&t),
+        ] {
             let pruned = CsbScreen::new(q, m, &screen, thresh);
             assert!(pruned.kets.is_some(), "the guards must admit a real build");
             let full = CsbScreen {
@@ -3798,6 +3908,7 @@ mod tests {
             let new_mode = || match screen {
                 DensityScreen::SixPair(_) => JkMode::new_both(nbf),
                 DensityScreen::FourPairK(_) => JkMode::new_k(nbf),
+                DensityScreen::JPair(_) => JkMode::new_j(nbf),
             };
             let (a, na, ta) = csb_walk(&prep, q, &full, &screen, thresh, &d, new_mode());
             let (b, nb, tb) = csb_walk(&prep, q, &pruned, &screen, thresh, &d, new_mode());
@@ -3817,6 +3928,9 @@ mod tests {
                 }
                 (JkMode::KOnly(ka), JkMode::KOnly(kb)) => {
                     assert!(bits(&ka) == bits(&kb), "K differs");
+                }
+                (JkMode::JOnly(ja), JkMode::JOnly(jb)) => {
+                    assert!(bits(&ja) == bits(&jb), "J differs");
                 }
                 _ => unreachable!(),
             }
