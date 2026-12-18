@@ -1110,6 +1110,819 @@ density `D_r`. Until rms ΔD falls below `rsh_lr_anchor_threshold` (default
 1e-3), the cheap builder runs alone. At that point the first anchor is set and
 DIIS restarts, because the Fock matrices it holds belong to another operator.
 Only the response of `K_c` enters the SCF after that, so a crude grid serves.
+The reported energy is the exact long-range energy at `D_r` plus its exact
+first-order term in `δ = D - D_r`, with only the second-order term
+`tr(δ K_c(δ))` from the cheap builder
+(`ferric-scf/src/rsh_lr.rs::anchored_energy_correction`). The plain trace `tr(D K)` with the anchored K is
+first order in the COSX error instead, and COSX's bilinear form is not exactly
+symmetric; that form left 1.5e-8 Ha on C8H18 / def2-SVP.
+
+When the SCF passes its own gate on an anchored Fock matrix, it does not stop.
+The next build is exact at that density, which also re-anchors there. One DIIS
+step from that exact Fock matrix is then checked against the same gate (rms
+and max ΔD, and the energy change against the anchored energy at the same
+density), and DIIS restarts. On a fail the SCF continues and its next
+converged gate is verified again; after three anchors every build is exact.
+On a pass the SCF takes one more step on the new anchor, and the next gate
+passed stands. The usual count is two exact builds, the anchor and the check,
+and one or two iterations more than exact long-range exchange every iteration.
+`DftResult.rsh_lr` (Python), the printout and the JSON `run_end.extra.rsh_lr`
+(CLI) report `exact_builds`, `cheap_builds`, `anchors` and
+`failed_verifications`.
+
+Against `"link"` at the same (default) convergence criteria, C8H18 / def2-SVP
+ωB97X (`prototypes/few_lr/RUNDFT.md` in the prototypes branch has C32 and C64):
+
+| Route | Iterations | Exact LR builds | E − E(`"link"`) (Ha) |
+|---|---|---|---|
+| `"link"` | 10 | 10 | 0 |
+| `"link"`, `density_conv = 1e-9` | 15 | 15 | −7.9e-12 |
+| `"fitted"` | 10 | 0 | +3.2e-10 |
+| `"cosx"`, grid (10, 14) | 10 | 0 | −4.3e-3 |
+| `"cosx"` (10, 14) + anchor, threshold 1e-3 | 14 | 2 | −3.5e-12 |
+| `"cosx"` (10, 14) + anchor, threshold 1e-4 | 14 | 2 | −7.9e-12 |
+| `"fitted"` + anchor | 13 | 2 | −8.6e-12 |
+
+Stopping at the verified density, without the step on the new anchor, left
+1.4e-10 Ha (the square of the gate's density error); stopping after only the
+check's own step left 7e-11 Ha.
+
+**Scope.** The damping parameters are fitted per functional, so the key is
+refused on any method other than `ksdft`. Tabulated functionals, each equal
+to simple-dftd3 1.6.0's rational-damping entry: BLYP, BP86, B97-D, PBE, PBE0,
+revPBE, B3LYP, TPSS, TPSS0, B2PLYP, BHLYP, SCAN, r2SCAN, ωB97X. M06-2X has no
+D3(BJ) fit (only zero-damping D3(0)) and is an error. The `wb97x` row is
+ωB97X-D3(BJ) (Najibi and Goerigk, JCTC 14, 5725 (2018)): D3(BJ) fitted to
+replace the VV10 term of ωB97X-V, so it belongs to ωB97X-V's functional
+without VV10, not to the 2008 ωB97X (libxc `HYB_GGA_XC_WB97X`). It is not
+ωB97X-D3 (Lin, Li, Mao and Chai, JCTC 9, 263 (2013)), a separate functional
+fitted with zero damping, nor ωB97X-D (Chai and Head-Gordon, 2008).
+ferric cannot run ωB97X-D3(BJ) as published: `functional = "wB97X-V"` with
+`dispersion = "d3bj"` finds no `wb97x` row (the lookup uses the functional's
+own name), and `dispersion = "d3bj(wb97x)"` adds D3(BJ) on top of the VV10
+term instead of replacing it. ferric has no ωB97X-V-without-VV10 functional,
+so the `wb97x` row is tabulated for comparison with simple-dftd3 only.
+`task = "optimize"` works (the D3
+gradient is implemented; `ferric-d3/tests/gradient_vs_fd.rs`), and so does
+`task = "frequencies"` on RKS, UKS and ROKS: see
+[Frequencies with dispersion](#frequencies-with-dispersion).
+
+**Accuracy.** Energy and analytic gradient agree with simple-dftd3 1.6.0
+with the three-body term off and on, on nine molecules from water to benzene
+and CHBr3: 1.2e-13 Ha and 5.5e-13 Ha/Bohr on the totals, 2.6e-15 Ha on the
+three-body part (`ferric-d3/tests/vs_reference_dftd3_atm.rs`). The three-body
+term is 0.1% of the two-body energy at benzene and grows with size. Unlike
+simple-dftd3, no real-space cutoff is applied (it drops triples beyond
+40 Bohr), and the triple sum costs O(N³).
+
+## Dispersion correction: MBD@rsSCS
+
+**What it is.** The many-body dispersion energy of Ambrosetti et al. 2014
+(range-separated self-consistent screening), added post-SCF. Its per-atom
+inputs are Tkatchenko–Scheffler free-atom α, C6 and R_vdW scaled by Hirshfeld
+volume ratios v_A / v_A^free of the converged SCF density; the free-atom
+volumes come from live free-atom SCFs in the same basis and SCF settings,
+solved for the isolated atom: point charges, external fields, implicit
+solvent, polarizable sites and cDFT constraints of the molecular run are not
+applied to it. The
+model itself is described under
+[Polarizabilities and dispersion coefficients](./rpa-gw.md#polarizabilities-and-dispersion-coefficients).
+
+**Run it.** `[dft] dispersion = "mbd"` on a Kohn–Sham SCF
+(`examples/water-pbe-mbd.toml`) uses the β published for `[dft] functional`
+(PBE 0.83, PBE0 0.85, HSE06 0.85); `"mbd(pbe0)"` uses another functional's β.
+Any other functional is an error, not a default β. The printout gives
+`E(KS-DFT)`, `E(MBD@rsSCS)` with β and the functional, and the corrected
+total; the JSON run log's `run_end` record carries the corrected total as
+`energy`, with `scf_energy` and a `dispersion` object (`model`, `params`,
+`energy`, `beta`, `volume_ratios`) in `extra` (D3(BJ) runs log the same
+object without `beta` and `volume_ratios`). UKS/ROKS energy runs, which write
+no `run_end` record, write a `dispersion` record with the same fields. Python:
+`run_dft(..., dispersion="mbd")`, which also reports `DftResult.volume_ratios`.
+
+**Gradient.** `task = "optimize"` on an RKS, UKS or ROKS reference and
+`run_dft(with_gradient=True)` add the exact analytic MBD@rsSCS gradient: the
+explicit dependence on the nuclear positions, and the dependence through the
+Hirshfeld volumes, including how the SCF density itself responds to the
+displacement. That response is the orbital relaxation, obtained from one
+coupled-perturbed Kohn–Sham (Z-vector) solve per gradient; it costs about as
+much as a few SCF iterations. On a UKS reference the solve is coupled across
+the α and β orbital rotations (Coulomb couples the spins; exchange and the XC
+kernel are spin-resolved), and the orthonormality of each spin's occupied
+orbitals enters separately. On a ROKS reference the solve runs over the three
+rotation blocks of the shared orbitals (closed→virtual, open→virtual,
+closed→open) with the exact restricted-open-shell orbital Hessian, and the
+closed and open orbitals are kept orthonormal as one set, which adds a
+closed–open cross term to the orthonormality contribution. The volumes are
+integrated on a lattice anchored to the molecular centroid, and its motion is
+part of the gradient. Against finite differences of the full SCF + MBD
+calculation at 6-31G the gradient agrees to 6e-9 Hartree/Bohr for H2O with
+PBE, PBE0, HSE06 and PBE with RI-J, and to 9e-10 for NH3; the orbital
+relaxation alone is 1.0e-5 for H2O (11.5% of the largest MBD component). For
+UKS doublets and a triplet (NH2, OH, O2 at 6-31G with PBE, PBE0 and HSE06) it
+agrees to ≤ 1.9e-9, and to 6e-9 for OH with PBE + RI-J and PBE0 + RI-JK,
+against an orbital relaxation of 3e-6–1e-5. For ROKS doublets and triplets
+(HCO, NH2, CH2, O2 at 6-31G) it agrees to ≤ 2.1e-11 with PBE and PBE0, ≤ 4.5e-10
+with HSE06 and 7.5e-9 for HCO with PBE + RI-J, against an orbital relaxation
+of 2.7e-6–9.8e-6. For a linear radical whose state breaks the cylindrical
+symmetry (²Π: OH, NO, CH), a rotation of the electrons about the molecular
+axis is an orbital rotation that leaves the energy unchanged, so the orbital
+Hessian has a null mode; only the anisotropy of the XC grid gives it a small
+eigenvalue of either sign. The UKS and ROKS Z-vectors detect it on linear
+molecules and solve on its complement, which is exact for a property that is
+symmetric about the axis. On OH, NO and CH (STO-3G and 6-31G, PBE and PBE0)
+the gradient agrees with finite differences of the full pipeline to
+7e-12–5e-11 Hartree/Bohr. A state with any other negative or near-null
+orbital-Hessian direction is still refused (the UKS-PBE CH state is a saddle
+point and is refused). The relaxation term needs an LDA, GGA or hybrid-GGA
+functional without VV10, no implicit solvation, polarizable embedding or cDFT
+constraints, and integer aufbau occupation (no MOM). With COSX exchange the
+overlap fit must be off (`cosx_overlap_fit = false`); the UKS-PBE0 + COSX
+gradient on NH2/STO-3G agrees with finite differences of the full pipeline to
+2.3e-11. Other setups are refused rather than given an
+approximate gradient. Python's `run_dft` is closed-shell only; open-shell
+frequencies with MBD@rsSCS run through the CLI or `run_frequencies`.
+
+## Frequencies with dispersion
+
+**What it is.** Harmonic frequencies on the dispersion-corrected surface
+E(KS) + E(disp), on an RKS, UKS or ROKS reference.
+
+D3(BJ) depends on the geometry only. Its Hessian is analytic
+(`ferric_d3::d3bj_hessian`, derivation in `book/src/25-dispersion/01-d3bj.md#d3bj-hessian`). The run takes the Hessian route it would take without
+dispersion and adds the D3(BJ) Hessian: under `hessian = "auto"`, the analytic
+moving-grid KS Hessian (RKS or UKS; LDA, GGA, pure or global hybrid; ECPs
+allowed) plus the D3(BJ) Hessian, with no gradient evaluations. Where no
+analytic KS Hessian applies (ROKS, meta-GGA, VV10, range-separated hybrids),
+`auto` differences the KS + D3(BJ) gradient. An explicit
+`hessian = "analytic-moving-grid"` on one of those references is refused
+before the SCF. The ATM three-body term (`s9 != 0`, Rust API only) has no
+Hessian and is refused.
+
+MBD@rsSCS follows the density. Its Hessian is the central difference of the
+corrected analytic gradient: at each of the 6N displaced geometries the SCF
+of that reference is converged, the KS gradient and the MBD gradient are
+evaluated there, and their sum is differenced. The MBD gradient is the exact
+one above, with the Z-vector of the reference solved (RKS, UKS or ROKS), so
+the response of the Hirshfeld volumes to the displacement, through the SCF
+density, is in the Hessian. With MBD, `[frequencies] hessian = "analytic"` and
+`"analytic-moving-grid"` are errors and `"auto"` runs finite differences.
+
+**Run it.** `[dft] dispersion` with `method.task = "frequencies"` on a KS
+SCF: `ksdft`, or `rhf`/`uhf`/`rohf` with `[dft] functional`. The printout gives the corrected `energy`, `E(KS-DFT)`
+and the dispersion energy at the input geometry, and the JSON run log gets a
+`dispersion` record with the same fields as an energy run. Python:
+`run_frequencies(mol, basis, xc="PBE", dispersion="d3bj")`, which reports
+`.e_dispersion` and the corrected `.energy`; `reference="uhf"` or `"rohf"`
+selects UKS or ROKS.
+
+**Accuracy.** For PBE/STO-3G water, the D3(BJ) part of the Hessian agrees
+with 4-point second differences of the D3(BJ) energy to 5.3e-9 Hartree/Bohr²
+(largest element 1.9e-5), and the resulting frequencies with those of the KS
+Hessian plus that independent D3 Hessian to 1e-5 cm⁻¹. The MBD@rsSCS part
+agrees along three fixed directions with second differences of the full
+SCF + MBD energy to 1.5e-6 Hartree/Bohr² (0.8% of the largest curvature, 2.0e-4).
+That figure is set by noise in the energy differences, not by the Hessian
+construction. A gradient without the orbital-relaxation term misses by 3.2e-5.
+Dispersion leaves the Hessian's asymmetry (7.6e-6 Hartree/Bohr² for
+PBE/6-31G water) and the projected translation/rotation modes (below 1e-4
+cm⁻¹) where they are without it.
+
+On open shells (PBE/STO-3G, bent NH2 doublet on UKS, HCO doublet on ROKS), the
+D3(BJ) part agrees with 4-point second differences of the D3(BJ) energy to
+3.7e-9 and 6.5e-9 Hartree/Bohr² and the frequencies to 9.4e-6 and 3.0e-5 cm⁻¹;
+the D3 Hessian obeys the translational sum rule to 1e-11 and the rotational one
+(with the D3 gradient) to 3e-9. The MBD@rsSCS part agrees along three fixed
+directions with 5-point second differences of the full SCF + MBD energy to
+≤ 4.8e-8 Hartree/Bohr² for UKS NH2 and CH2 (triplet) and ROKS HCO and CH2,
+against curvatures of 6e-5–2e-4; without the orbital-relaxation term the
+misses are 8.3e-7–1.6e-5. A correction that does nothing reproduces the plain
+UKS or ROKS finite-difference Hessian bit for bit.
+
+The shifts are small for a single molecule. For PBE/6-31G water at its
+uncorrected PBE minimum (1594.35, 3500.27 and 3669.29 cm⁻¹), D3(BJ) shifts
+the three modes by +0.006, −0.077 and −0.095 cm⁻¹, and MBD@rsSCS by +0.107,
+−0.406 and −0.516 cm⁻¹.
+
+## Scalar relativity: X2C-1e
+
+`[scf] relativistic = "x2c1e"` (Python `relativistic="x2c1e"` on `run_rhf`,
+`run_uhf`, `run_rohf`, `run_dft`/`run_ksdft`, `run_uks`, `run_roks`) replaces
+`T + V` by the spin-free X2C-1e core Hamiltonian before the SCF: the
+one-electron Dirac equation of the nuclear potential is decoupled in the
+uncontracted basis (one shell per unique exponent and angular momentum) and
+contracted back, with c = 137.03599967994 a.u. These are the settings of
+PySCF `scf.RHF(mol).sfx2c1e()`. The two-electron interaction and property
+operators stay nonrelativistic (no picture change), and the guesses (SAD,
+MINAO, `basis2`) are nonrelativistic starting points only. The certificate
+lists `x2c1e` among its approximations and grades the run Ungraded; post-SCF
+certificates inherit it.
+
+| Check | System | Result |
+|---|---|---|
+| Driver vs block (constant Fock hook `h_X2C − h_NR`, `E = Tr[D dH]`) | HBr / cc-pVDZ RHF; HBr⁺ UHF, ROHF, UKS/PBE | 4.6e-13 to 9.1e-13 Ha (bar 2e-10) |
+| RHF vs PySCF `sfx2c1e()` | HBr, H2Se at cc-pVDZ and uncontracted cc-pVDZ | 6.7e-11 to 1.6e-10 Ha (bars 2.2e-10 to 2.3e-10); X2C shifts −21.9 to −32.0 Ha |
+| RI-MP2 on the X2C reference vs PySCF DF-MP2 | HBr / cc-pVDZ, `cc-pvdz-ri` | E_corr within 1.3e-11 Ha; X2C moves E_corr by 1.3e-3 Ha |
+| `None` | RHF, UKS, ROHF | energy bit-identical to the build without the option |
+
+What runs on an X2C reference: the SCF energies above, and post-SCF energies
+that read only the orbitals and orbital energies (CLI kinds `rimp2`,
+`scs-mp2`, `ccsd`, `ccsd(t)`). What is refused, with a message naming
+`relativistic = "x2c1e"`: analytic and finite-difference gradients, Hessians
+and frequencies, CLI `task = "optimize"`/`"frequencies"`, Python
+`with_gradient=True`, `run_optimize`/`run_frequencies(scf_relativistic=)`,
+saddle and IRC searches, Z-vector relaxed gradients, orbital-optimized MP2
+(it rebuilds the nonrelativistic core Hamiltonian), periodic cells, and CLI
+kinds outside the list above (`casscf` and `nevpt2` rebuild `h`). An atom
+carrying an ECP is an error: the ECP already holds the core's scalar
+relativity.
+
+## Implicit solvation
+
+Two independent implementations. Both are threaded uniformly through RHF, UHF,
+ROHF and the KS variants, and both leave the energy bit-identical to vacuum
+when unset.
+
+| Model | What it is | How to run it | Anchor |
+|---|---|---|---|
+| **IEF-PCM** (`ferric-pcm`) | Integral-equation PCM; modified Bondi radii (H 1.10 Å), atom-centred Lebedev spheres | CLI `[pcm] solvent = "water"` (or `epsilon`), energy runs of `rhf`, `uhf`, `rohf`, `ksdft` and `pdep-rpa` (`examples/water-pcm.toml`), and `task = "optimize"` for `rhf`, `uhf`, `rohf` and `ksdft`. Python `run_rhf(..., solvent=78.4)` or a solvent name; also `run_pdep_rpa`. | water / STO-3G, ε = 78.4: −3.813 vs PySCF IEF-PCM −3.8228 kcal/mol |
+| **COSMO** (`ferric_scf::cosmo`) | Conductor-like screening | CLI `[cosmo] epsilon = 78.39` | water / cc-pVDZ, ε = 78.39: −5.955 vs PySCF COSMO −5.94 kcal/mol (`ferric-scf/tests/cosmo_water.rs`) |
+
+Neither has cavitation, dispersion or repulsion terms. IEF-PCM has an
+analytic nuclear gradient (`ferric_pcm::pcm_gradient`: the tessera-charge
+potential term plus the S/D/area response term, switching-function
+derivatives included; equations in `book/src/22-implicit-solvation/04-gradient.md#gradient-derivative`), added
+to the RHF, UHF, ROHF and KS gradients whenever `RhfConfig.pcm` is set. It
+matches PySCF IEF-PCM `nuc_grad_method()` to 7e-11 Ha/Bohr on PySCF's
+302-point cavity and finite differences of the solvated SCF energy to
+3e-7 Ha/Bohr. It needs the cavity built from the molecule (an injected
+`PcmConfig::cavity` is refused). There is no PCM Hessian: frequencies with
+`[pcm]` are refused. COSMO has no gradient term and no Hessian: every
+analytic-gradient entry (the SCF gradient dispatchers, `optimize_geometry*`,
+`optimize_qmmm`, finite-difference frequencies, and CLI `task = "optimize"` or
+`"frequencies"` with `[cosmo]`) refuses a COSMO SCF with "COSMO has no analytic
+gradient; use [pcm] ... or finite differences". COSMO is energy-only; use
+`[pcm]` for geometry work. An unknown solvent name is an error, not a silent
+vacuum.
+
+## Gradients, optimization, frequencies, transition states
+
+**Gradients.** Analytic nuclear gradients for RHF, UHF, ROHF and KS-DFT
+(including meta-GGA, with grid response), checked against finite differences
+and, for DFT, against PySCF. RI-MP2 and SCS-MP2 also have analytic
+gradients, closed shell only (there is no unrestricted MP2 nuclear gradient).
+
+**Optimization.** `method.task = "optimize"` for `rhf`, `uhf`, `rohf`,
+`ksdft`, `rimp2`, `scs-mp2`, `oo-rimp2` and `pdep-rpa`
+(`examples/h2_opt.toml`, `examples/h2-lda-opt.toml`); on an open-shell
+molecule only `uhf`, `rohf` and `ksdft`. Python `ferric.run_optimize` covers
+the same SCF and MP2 routes (`reference=`, `xc=`, `dispersion=`, `solvent=`,
+`method="rimp2"`, `"scs-mp2"` (with `c_os=` / `c_ss=`) or `"oo-rimp2"`)
+through the same library drivers. The SCS-MP2 gradient is the relaxed RI-MP2
+gradient with the pair weight `(c_os + c_ss) t − c_ss t̄` in place of
+`2t − t̄` (derivation in `book/src/15-correlated-gradients/02-rimp2-gradient.md#rimp2-gradient-scs-mp2`), checked against
+finite differences of the SCS-MP2 energy.
+
+**Harmonic frequencies.** `method.task = "frequencies"` for `rhf`, `uhf`,
+`rohf` and `ksdft` (`examples/water-frequencies.toml`,
+`examples/nh2-rohf-frequencies.toml`); Python
+`ferric.run_frequencies(mol, basis_name, reference="rhf", xc=...)`. Mass-weighted,
+translations and rotations projected out. The Hessian is:
+
+- **Analytic** for closed-shell RHF and for UHF of any multiplicity, with
+  exact four-centre J/K or with density-fitted J and/or K (`df_j_aux` /
+  `df_k_aux`, Coulomb operator, no external potential on the fitted
+  routes, a well-conditioned fitting metric), no solvent or polarizable
+  embedding, and a basis up to f functions (RHF and UHF also with an ECP, on
+  the fitted routes too, and with exact J/K also with fixed external point or
+  smeared charges, or a uniform field),
+  and for ROHF with exact four-centre J/K or RI-J / RI-K, an ECP allowed, no
+  external potential and a basis up to f functions:
+  one SCF plus a coupled-perturbed HF solve per nuclear coordinate (for UHF,
+  one solve coupling the α and β orbital rotations; for ROHF, one solve over
+  the closed-virtual, open-virtual and closed-open rotations). This
+  needs a libint2 with second derivatives (the build
+  `scripts/install-libint.sh` installs).
+- **Analytic on the moving grid** for closed-shell Kohn-Sham (`ksdft`, or
+  `rhf` with a functional) and UKS: LDA and GGA functionals, pure or global
+  hybrid, exact or density-fitted J and K, Becke weight response included, so
+  it is the Hessian of the surface the KS gradient differentiates. One SCF plus
+  a coupled-perturbed KS solve (all nuclear coordinates solved together, one
+  J/K integral pass per iteration).
+- **Central finite differences of the analytic gradient** everywhere else
+  (ROKS, meta-GGA, VV10, range-separated hybrids, KS with an ECP or an
+  external potential, pruned grids, `[dft] dispersion`, RI J/K with an
+  external potential or an ill-conditioned fitting metric, solvent, polarizable
+  embedding, g functions, ROHF with an external potential): 6N gradient
+  evaluations. The displacement `[frequencies] delta` (default 5e-3 Bohr) is a
+  real accuracy knob; the printed Hessian asymmetry, zero in exact arithmetic,
+  is the check that it and the SCF thresholds suit the system.
+
+`[frequencies] hessian` (Python `hessian=`) selects it: `"auto"` (default,
+analytic where it applies, the moving-grid Hessian for closed-shell KS
+and UKS),
+`"analytic"` (the Hartree-Fock analytic Hessian; an error where it does not
+apply, including every KS reference), `"analytic-moving-grid"` (the
+KS one, RKS or UKS; an error where it does not apply) or `"fd"`. The output
+names the one that ran (`Hessian = analytic`, `analytic-moving-grid` or
+`finite-difference`; Python `.hessian_source`).
+
+The moving-grid KS Hessian agrees with `"fd"` up to the finite-difference
+error: ≤ 5e-7 cm⁻¹ against Richardson-extrapolated FD at a tight SCF
+(`density_conv` 1e-11) on water / STO-3G, for one SCF plus a
+coupled-perturbed KS solve instead of 6N gradients. Against the default
+`"fd"` (step 5e-3 Bohr, default SCF), which `"auto"` ran for KS before, the
+wavenumbers move by ≤ 0.071 cm⁻¹ (water / STO-3G, LDA, PBE, B3LYP). Under
+`"auto"`, ROKS, meta-GGA, VV10, range-separated hybrids, ECPs,
+external potentials, pruned grids, `[dft] dispersion`, COSX, implicit solvent,
+fractional occupations, MOM, and systems whose response AO table (basis
+functions × grid points × 4 for a GGA, 8 bytes each) exceeds 2 GiB (on the
+default 75×110 grid, a GGA above about 8,100 basis functions × atoms, e.g.
+about 30 atoms at def2-SVP) run finite differences; `"analytic-moving-grid"`
+refuses them before the SCF.
+
+For UKS, `"auto"` takes the analytic Hessian at every size: measured
+(def2-SVP, default grid, exact J/K, 6 cores, wall seconds including the SCF,
+median of 3 where shown) it is 2.4 to 4.4 times faster than `"fd"`:
+
+| radical | atoms | basis functions | PBE analytic / fd | B3LYP analytic / fd |
+|---|---|---|---|---|
+| NH2 | 3 | 24 | 0.96 / 3.38 | 1.09 / 4.42 |
+| CH3 | 4 | 29 | 1.56 / 6.16 | 1.77 / 7.69 |
+| C2H5 | 7 | 53 | 10.1 / 27.0 | 12.6 / 35.2 |
+| C6H5 | 11 | 109 | 103 / 330 (1 run) | 156 / 407 (1 run) |
+| C4H9 | 13 | 101 | 96.9 / 266 (1 run) | 137 / 331 (1 run) |
+| C9H11 | 20 | 181 | 763 / 2628 (1 run each) | — |
+
+There is no crossover to place: the finite-difference route never won.
+
+The coupled-perturbed KS solve applies the XC kernel to the occupied-virtual
+rotations directly and contracts every density of a block in one pass over the
+RI-J tensor; for closed-shell RHF and RKS the fitted K of the CPHF/CPKS blocks
+is formed from a factored occupied half-transform, so one tensor pass serves a
+whole block. Measured on butane with PBE, interleaved A B B A A B, three
+repetitions each: the Hessian took 43.1 s on def2-SVP and 106.0 s on def2-TZVP
+before the XC kernel change and 19.4 s and 40.3 s after it; the frequencies
+agree to the printed 0.01 cm⁻¹ in all six cases.
+
+The choice is made before the SCF. An error the analytic path raises after the
+SCF (for ROHF: the stored spin Fock matrices differing from those rebuilt from
+the final densities by more than 1e-4 Ha, which a loose `density_conv` can
+cause; a response solve that does not converge; non-positive orbital curvature;
+a first-order rotation above 10 rad/Bohr) is returned as an error under
+`"auto"` too, never retried with finite differences; the same holds for the
+moving-grid KS Hessian (a non-converged SCF included), with one exception: a
+UKS coupled-perturbed solve that fails (non-positive orbital curvature or no
+convergence) makes `"auto"` run `"fd"` instead, with a warning. The measured
+case is OH (²Π): its β π hole rotates about the bond at no energy cost, an
+exact zero mode of the orbital Hessian, and the solve meets a curvature of
+−1.9e-10; `"analytic-moving-grid"` still reports that error.
+
+### Thermochemistry and IR intensities
+
+Every frequency run also reports ideal-gas thermochemistry and, for the SCF
+kinds, IR intensities.
+
+**Thermochemistry.** The rigid-rotor / harmonic-oscillator model, with the
+conventions of PySCF `hessian.thermo`: translational, rotational,
+vibrational and electronic E, H, S and G, and the heat capacities, at
+`[frequencies] temperature` (K, default 298.15) and `pressure` (Pa, default
+101325, one atmosphere). Linear molecules use one rotational constant. The
+electronic entropy is `R ln(2S+1)`. Imaginary modes are left out of the
+vibrational terms with a warning. The masses are those of the frequency
+calculation (isotope-averaged standard atomic weights); the constants are
+CODATA 2018.
+
+The rotational symmetry number `[frequencies] symmetry_number` defaults to 1.
+ferric does not detect it, so set it: 2 for water or CO2, 3 for NH3, 12 for
+CH4. With the default, a molecule whose true number is σ gets an entropy too
+large by `R ln σ` (1.38 cal/(mol K) for σ = 2) and a G too low by `RT ln σ`.
+
+Python: `fr = ferric.run_frequencies(...)`, then
+`fr.thermo(temperature=298.15, pressure=101325.0, symmetry_number=2)`
+returns a dict of the parts (Hartree and Hartree/K per molecule; the
+`.pyi` lists the keys). The CLI prints a table and writes the same numbers
+to the `thermochemistry` field of the run log's `frequencies` record.
+
+Checked against PySCF's `thermo` on the same Hessian, geometry and masses
+(RHF/STO-3G water at 298.15 K and at 500 K, 2e5 Pa; linear CO2; UHF OH
+doublet): every E, H, TS and G term agrees to 8e-13 Hartree once PySCF's
+constants are set to CODATA 2018. With PySCF's own CODATA 2014 constants the
+difference is 8e-9 to 1.5e-8 Hartree, from k_B.
+
+**IR intensities.** The harmonic intensity of each mode in km/mol, from the
+dipole derivative along the normal mode. The dipole derivative comes from
+the analytic nuclear gradient of SCFs solved in a uniform field of ±1e-3
+a.u. (`dμ/dR = −∂²E/∂F∂R`): six extra SCF + gradient evaluations at any
+molecule size, with the SCF density threshold capped at 1e-9. The CLI adds
+an `IR (km/mol)` column and writes `ir_intensities_km_mol` and the dipole
+derivatives to the run log (`[frequencies] ir_intensities = false` skips
+them). Python: `fr.ir_intensities()`, computed on the first call.
+
+This covers `rhf`, `uhf`, `rohf` and `ksdft` (RKS, UKS, ROKS). The correlated
+kinds (`rimp2`, `scs-mp2`, `oo-rimp2`, `pdep-rpa`) have no dipole derivative
+in ferric: the CLI leaves the column out, and `ir_intensities = true` is an
+error. With `[dft] dispersion` the modes come from the corrected Hessian and
+the dipole derivative from the SCF alone.
+
+Checked against a second route, central differences of the SCF dipole along
+every Cartesian displacement, with a bar built from each route's
+Richardson truncation estimate and measured SCF-noise bounds. On water/6-31G
+(RHF, PBE) and OH/6-31G (UHF, ROHF, UKS-PBE) the two routes give dipole
+derivatives within 7.5e-6 to 1.5e-5 e of each other, against bars of 2.2e-5
+to 3.3e-5 e; the intensities agree to 1e-3 km/mol on modes of 1.7 to 98
+km/mol. The field route meets the translational sum rule to 3e-9 e.
+
+**Transition states and IRC (Python only, closed shell).**
+`ferric.run_saddle(mol, basis_name, xc=...)` searches for a first-order saddle
+by P-RFO, using two finite-difference Hessians with Bofill updates between
+them; it costs `2(6N + 1) + (n_steps + 1)` gradient evaluations and refuses to
+start from a geometry with no negative mode. `hessian="analytic"` (or `"auto"`,
+which falls back to finite differences where the analytic Hessian does not
+apply) swaps in the analytic RHF Hessian (with `xc`, `"auto"` takes the
+moving-grid KS Hessian), which needs no displaced gradients;
+`"analytic"` raises for KS `xc`, point charges / an external field, ECPs or a
+basis above the libint second-derivative limit, `delta=` is only valid with
+`"fd"`, and `result.hessian_source` says which ran. The default is `"fd"`. `result.is_transition_state()`
+requires both convergence and exactly one imaginary frequency.
+`ferric.run_irc(mol, basis_name, result.imaginary_mode)` then follows the
+reaction path both ways to show which minima the saddle connects (measured
+about 71 gradients per branch on NH3 inversion). Both refuse
+multiplicity ≠ 1.
+
+## Choosing how exchange is built
+
+Four ways to build K, and the choice is a real one, measured on this code.
+Butane, one thread; TZ is def2-TZVP (184 functions), QZ is def2-QZVP (528).
+
+| `[scf]` setting | What it is | Exact? | Scope |
+|---|---|---|---|
+| *(default)* | Schwarz-screened direct four-centre J + K | yes | all SCF types |
+| `k_builder = "link"` | LinK: pair-list-screened direct K | yes (== direct to 9e-12 Ha, butane/def2-SVP) | RHF, UHF, ROHF |
+| `df_j_aux` / `df_k_aux` | density-fitted J and K (RI-JK) | fitting error, grows with size (see *Kohn–Sham DFT* above) | all SCF types |
+| `k_builder = "cosx"` | seminumerical (COSX) K on a grid; with RI-J active this is RIJCOSX | grid-dependent error, see below | RHF/UHF/ROHF and their Kohn–Sham variants, Coulomb operator only; analytic gradient for all six (see below) |
+| `jk = "rijk"` | RI-J + RI-K for the reference SCF of an MP2-family kind, on `jk_aux` | fitting error, below the RI-MP2 fit error on the matched set (see *MP2*) | MP2-family kinds; the default with `jk` omitted for a closed-shell energy and for `rimp2` / `scs-mp2` / `oo-rimp2` optimizations, whose gradient checks its peak memory against `[memory] budget_gb` first |
+
+**Which route runs.** RHF, UHF and ROHF and their Kohn–Sham variants take
+J and K from one decision, made from `df_j_aux`, `df_k_aux`, `k_builder`, the
+functional's exact-exchange mix and the spin case. The run's `SCF J/K` line,
+the JSON log and the certificate state the route that ran, and the certificate
+lists LinK or COSX only when they actually run. For J, `name` is a fitting
+basis such as `def2-universal-jkfit`:
+
+| Functional | Spin | `df_j_aux` omitted | `df_j_aux = ""` | `df_j_aux = name` |
+|---|---|---|---|---|
+| none (Hartree–Fock) | any | four-centre J | four-centre J | RI-J on `name` |
+| any functional | closed shell | RI-J on `def2-universal-jkfit` | four-centre J | RI-J on `name` |
+| any functional | open shell | four-centre J (the CLI and the Python `run_uks` / `run_roks` / `run_dft` entry points name `def2-universal-jkfit`) | four-centre J | RI-J on `name` |
+
+J does not depend on the range-separation parameter ω, so a range-separated
+hybrid fits J exactly as a global hybrid does, for UKS and ROKS as for RKS.
+For K:
+
+| Functional | Spin | `df_k_aux` omitted | `df_k_aux = ""` | `df_k_aux = name` |
+|---|---|---|---|---|
+| none (Hartree–Fock) | any | exact K | exact K | RI-K on `name` |
+| global hybrid | closed shell | RI-K on `def2-universal-jkfit` | exact K | RI-K on `name` |
+| global hybrid | open shell | exact K (as for J, the entry points above name the fit) | exact K | RI-K on `name` |
+| pure (no exact exchange) | any | no K | no K | no K |
+| range-separated (ω > 0) | any | short-range / long-range pair on `def2-universal-jkfit` | error | pair on `name` |
+
+"Exact K" is the four-centre builder, or the one `k_builder` names. In Python,
+`run_optimize` and `run_frequencies` with `xc=` and no `df_*_aux` fit J and K on
+`def2-universal-jkfit` for RKS, UKS and ROKS alike, so a geometry run matches
+`run_uks`, `run_roks`, `run_dft` and the CLI for the same input. Under a
+range-separated hybrid in the CLI, UKS and ROKS therefore run RI-JK (NH2 /
+6-31G CAM-B3LYP moved from −55.8219504993 to −55.8219773531 Ha for UKS when
+J became fitted). `omega` tuning accepts a named `df_j_aux`.
+
+**Time for one exchange build** (seconds, butane, one thread):
+
+| Builder | What the time covers | def2-TZVP | def2-QZVP |
+|---|---|---:|---:|
+| direct | J and K together (one integral sweep) | not measured | 400 |
+| LinK | K | being re-measured | being re-measured |
+| RI-JK | K | 0.05 | 0.43 |
+| COSX | K | not measured | 90 |
+
+**Time for a full SCF** (seconds, butane, one thread):
+
+| Builder | def2-TZVP | def2-QZVP |
+|---|---:|---:|
+| direct | 98 | not measured |
+| LinK | being re-measured | being re-measured |
+| RI-JK | not measured | not measured |
+| COSX | 358 | not measured |
+
+**Threads.** COSX splits the grid into 1024-point blocks and each block
+into four 256-point kernel tasks. It runs the tasks of several blocks in one
+parallel region (about eight tasks per thread) and adds the blocks into K
+in grid order. K is bitwise the same for every thread count. The COSX kernel
+is most of the exchange build.
+
+**Start.** A closed-shell RIJCOSX SCF starts from the density-fitted
+pre-stage (`[scf] df_guess`), as the four-centre routes do: the fitted
+iterations cost a small fraction of a COSX build, so fewer COSX builds
+follow, at the same energy (water / cc-pVDZ at the default thresholds: 4
+COSX builds after 10 fitted iterations instead of 10 COSX builds, energies
+within 2e-12 Ha).
+
+**Generally contracted bases.** cc-pVXZ stores its contraction columns as
+separate shells over one exponent list, so the COSX kernel used to recompute
+the shared primitive pairs once per column. The kernel now runs on the
+contraction-rotated shells of `gc_rotation` (fewer primitives per column) and
+transforms back; unscreened the result is unchanged to round-off. The pair
+screen then runs on the rotated shells at 0.03 · `cosx_screen_thresh` /
+‖T‖∞. The factor is measured, not derived: it is the largest of 1, 0.3, 0.1,
+0.03 that left the rotated screen no looser than the unrotated one in both
+the largest K element error and the exchange energy on every system tried
+(converged RIJCOSX densities, errors against the unscreened build):
+
+| System / basis | Unrotated screen, max\|ΔK\| / ΔE_K (Ha) | Rotated, 0.03 |
+|---|---:|---:|
+| butane / cc-pVDZ | 2.0e-7 / −1.3e-9 | 6.9e-9 / +2.4e-10 |
+| benzene / cc-pVDZ | 5.2e-7 / −9.5e-9 | 1.1e-8 / −2.1e-10 |
+| naphthalene / cc-pVDZ | 1.1e-6 / −2.9e-8 | 4.1e-8 / −2.6e-9 |
+| (H2O)6 / cc-pVDZ | 1.1e-6 / +6.3e-9 | 1.2e-8 / −3.9e-10 |
+| CCl4 / cc-pVDZ | 6.2e-8 / −4.0e-9 | 8.1e-9 / +3.1e-10 |
+| acetate⁻ / cc-pVDZ | 1.1e-7 / −7.6e-10 | 3.4e-9 / −1.6e-10 |
+| acetate⁻ / aug-cc-pVDZ | 1.2e-7 / +7.7e-10 | 3.4e-9 / −7.5e-11 |
+| acetate⁻ / cc-pVTZ | 3.9e-7 / +3.1e-9 | 4.8e-9 / +7.9e-11 |
+| benzene / cc-pVTZ | 8.5e-7 / +4.3e-8 | 8.9e-9 / −4.4e-11 |
+
+The converged SCF energy moved by the same ΔE_K to three digits where both
+were measured, with unchanged iteration counts. C12H26 / cc-pVDZ RIJCOSX,
+6 threads, interleaved: 81 s (80.9–84.6 s, 3 runs) against 161 s (2 runs)
+unrotated, in 4 COSX iterations against 7, with an SCF-grid energy 3.4e-9 Ha
+from the unscreened build against −2.4e-7 for the unrotated screen; the
+exchange kernel took 47 s on the SCF grid (125 s unrotated) and 25 s in the
+final-grid pass. The unrotated runs were timed before the final-grid pass
+followed `gc_rotation`, so their final pass ran on the rotated shells too; a
+fully unrotated run is slower than 161 s. The final-grid pass now follows
+`gc_rotation` as the iterations do. On a segmented basis (def2)
+nothing changes.
+
+**Convergence plateau.** With the unrotated pair screen, C12H26 / cc-pVDZ
+RIJCOSX stalled at `dp_max` 1.5e-5, 1.4e-5, 1.0e-5 for three iterations
+before passing the 1e-5 gate and took 7 iterations; the unscreened build
+(`cosx_screen_thresh = 0.0`) and the rotated default converge in 4. The
+stall comes from the density-dependent pair screen, not from the grid or from
+f32 RI-J. It did not appear on the smaller systems above (acetate, its
+aug-cc-pVDZ variant, (H2O)6: same iteration count screened or not).
+
+**Energy error against exact exchange:**
+
+| Builder | System / basis | Error |
+|---|---|---:|
+| LinK | butane / def2-SVP | 9e-12 Ha |
+| COSX, default (sgx (35,194) + final pass on sgx (50,302)) | water / aug-cc-pVDZ | −8.1e-9 Ha |
+| COSX, default | butane / def2-SVP | −3.4e-5 Ha |
+| COSX, default | butane / def2-TZVP | −4.3e-6 Ha |
+| COSX, flat (50,110) | water / cc-pVDZ | 5e-6 Ha |
+| COSX, flat (50,110) | butane / def2-SVP | 1.7e-4 Ha |
+| COSX, flat (50,110) | butane / def2-TZVP | 1.2e-4 Ha |
+| RI-JK | — | not measured on these systems |
+
+**Start with density fitting** whenever its three-index tensor fits in memory
+(`n_aux × n_bf² × 8` bytes: 1 GB for butane/QZVP, 7 GB for octane/QZVP; half
+that when stored as the packed symmetric triangle). When it does not fit, J is
+built by Split-RI-J, which stores no tensor and on danuglipron PBE/def2-SVP
+took 81 s for the whole SCF against 46 s with the tensor in memory and about
+590 s spilling or recomputing it. A tensor K still needs is spilled to disk or
+recomputed each iteration, whichever a measurement on the machine says is
+cheaper (`[scf] jk_storage`). It is two to three orders of magnitude faster
+per build than anything else here. Its error is a fitting error, not zero, and
+it grows with system size.
+
+**Direct J/K against PySCF.** The direct four-centre builder digests integrals
+in shell-block tiles and streams its reduction. Measured with the same density,
+a Schwarz threshold of 1e-12 and 12 threads (paired, mean of 3, ferric's
+segmented shells in both codes), one J+K build took 5.20 s for octane /
+cc-pVDZ against 9.47 s for PySCF `get_jk`, and 47.8 s for octane / cc-pVTZ
+against 49.7 s. PySCF integrates cc-pVXZ sets as general contractions, which
+libint2 cannot, so its gap to ferric's segmented-shell timing at those sets
+is a property of the integral library, not of the digestion.
+
+**Need exact exchange?** Direct or LinK; both are exact to the screening
+threshold as *K builders* (butane/def2-SVP: `link` == direct to 9e-12 Ha).
+LinK's cost is being re-measured, so no LinK timing is quoted here.
+LinK runs on the contraction-rotated shells of `gc_rotation` (cc-pVXZ and
+similar; a segmented basis is unchanged), and after the first iterations it
+builds K from the density change ΔD and adds it to the previous K, on the
+same schedule as the direct builder's incremental build (a full rebuild every
+8 iterations; on when the convergence targets are at least 10⁴ and 10³ times
+`integral_thresh`, and `FERRIC_SCF_INCREMENTAL` forces it on or off). The
+direct J beside it follows the same schedule. COSX always builds from the full
+density: at its default screens K(D_last) + K(ΔD) does not reproduce K(D)
+closely enough.
+`k_builder` is honoured by UHF and ROHF as well as RHF: the open-shell solvers
+build K_α and K_β from one builder instance, refreshing its density-dependent
+state per spin. Whether LinK is the faster choice for a given system is a
+separate question from whether it is honoured; see the cost note above, which
+is being re-measured. `link` is skipped with a warning, never silently,
+whenever density-fitted J/K is active, and so is an explicit `direct` whenever
+exchange is not built by the direct four-centre builder (RI-K active, a pure
+functional, or a range-separated one); `direct` with RI-J alone is honoured.
+Both `link` and `cosx` are skipped with
+a warning when the functional uses no exact exchange or is range-separated
+(exchange then comes from the SR/LR fitters). For a Kohn–Sham hybrid, whose
+RI-J and RI-K are on by default, `direct` needs `df_k_aux = ""`; `link` needs
+`df_j_aux = ""` as well: the resolver keeps `link` only when J is not density
+fitted (COSX is the one K builder it pairs with RI-J), and with RI-J off J
+comes from the direct four-centre J builder.
+
+**RIJCOSX.** `k_builder = "cosx"` combines with density-fitted Coulomb: when
+RI-J is active (`df_j_aux` named, or the Kohn–Sham default), J comes from RI-J
+and K from COSX, as in ORCA's RIJCOSX and Psi4's DFDIRJ+COSX. COSX then
+replaces RI-K: the Kohn–Sham RI-K default is not applied, and an explicitly
+named `df_k_aux` next to `k_builder = "cosx"` is an error. `df_j_aux = ""`
+keeps exact J with COSX K. The two approximations add: on water/6-31G (HF) the
+COSX error is 7.140e-6 Ha with exact J and 7.141e-6 Ha with RI-J, and the
+cross term is second order (2.8–5.8 × the product of the two errors; 7.8e-10
+Ha at the (50,110) grid, 2.3e-11 Ha at (75,302)). Gradients take J from the
+RI-J derivative and K from the COSX derivative (FD agreement 1.7e-9 Ha/Bohr
+RHF, 3.6e-9 UHF).
+
+**COSX is for large basis sets on systems too big for RI-JK.** Its cost per
+grid point barely moves with angular momentum while analytic exchange grows
+roughly tenfold from SVP to QZVP, so it wins at high angular momentum, not at
+large system size. Measured on one thread at the flat (50,110) grid:
+
+- On butane, against exact direct exchange: at def2-TZVP the full COSX SCF is
+  3.7× slower (358 s vs 98 s); at def2-QZVP the COSX K build takes 90 s,
+  against about 400 s for the direct build's single J+K sweep, at a relative
+  K error of 5.4e-5.
+- On n-alkanes at def2-SVP, against LinK: slower at every size measured,
+  1.59× (C20), 1.09× (C32) and 1.22× (C48), with no trend toward parity. At
+  def2-TZVP on C20 it is faster (0.67×).
+
+Below quadruple zeta it is the wrong tool unless RI-JK's three-index tensor
+does not fit in memory.
+
+A density-driven pair screen (on the product of the integral bound and the
+local half-transformed density) keeps the K error below 2e-6 Ha at the default
+threshold, and the half-transforms `D·X` and `X·Gᵀ` run over per-batch sparse
+AO lists (`cosx_half_transform = "sparse"`, the default). At def2-SVP the K
+build grows as N^1.29–N^1.32 between C20 and C48; that is one family of
+molecules in one basis.
+
+On the flat (50,110) grid COSX's energy error is about 5e-6 Ha on water/cc-pVDZ
+(4.9e-6 in `cosx_k_anchors.rs`, 5.1e-6 in the ORCA comparison run),
+1.7e-4 Ha on butane/def2-SVP and 1.2e-4 Ha on butane/def2-TZVP (against exact
+exchange). ORCA 6.1.1's COSX at its own default grid gives 4.9e-6, 3.8e-5 and
+1.3e-5 Ha on the same systems and bases with about half as many points: ORCA's
+grids are pruned around a 194-point valence shell and it evaluates its final
+energy once on a finer grid. ferric's default does the same (`cosx_grid`
+pruning and `cosx_final_pass`, below). Refining the flat grid converges water to 3.4e-8 Ha,
+but butane/def2-SVP stays at 3.4e-5 Ha at Lebedev-302 for every radial grid.
+That residual is angular: an independent COSX (PySCF SGX, 75 radial shells) on
+the same system goes from 5.5e-5 Ha at 302 points per shell to -8.5e-6 at 434
+and 2.7e-6 at 590. ferric's COSX follows the same path at 75 radial shells:
+-3.4e-5 at 302, -5.6e-6 at 434 and +1.8e-6 at 590, for 1.8x and 2.2x the
+302-point wall time. Reaction energies cancel
+most of the error (0.02 kcal/mol on an isodesmic alkane reaction at the flat
+(50,110) grid); absolute energies do not. The knobs, all optional:
+
+- `cosx_grid = { radial = 35, angular = 194, prune = "sgx" }` is the default;
+  `{ radial = 50, angular = 110 }` is the flat grid. The angular order
+  matters most: on butane/def2-TZVP the error falls from
+  1.2e-4 Ha at 110 points per shell to 4.0e-6 Ha at 302, while going from 50
+  to 100 radial shells changes it by 1e-6 or less. Cost grows with the number
+  of points. `angular` takes any Lebedev order `grid_angular` does except the
+  negative-weight rules 74, 230 and 266. `prune = "sgx"` prunes the grid the way ORCA's GridX and PySCF's SGX
+  do: five radial regions per atom (NWChem boundaries on Bragg radii) with
+  Lebedev orders from one row, picked by the peak `angular` — at 194 the
+  regions get 26/50/110/194/110 points. ferric's pruned COSX energy equals
+  PySCF SGX on the same grid to 1.8e-12 Ha. A table without `prune` is flat.
+- `cosx_final_pass = true` (the default; `false` turns it off) re-evaluates exchange once on a
+  larger grid at the converged density and reports that energy; the SCF-grid
+  energy is printed and logged next to it. `cosx_final_grid` picks the grid
+  (default `{ radial = 50, angular = 302, prune = "sgx" }`). The pass is not
+  self-consistent, but it lands within 1.5e-7 Ha of an SCF converged on the
+  final grid (table below). It is energy-only: gradients and geometry tasks
+  run without it.
+- `cosx_grid_schedule = false` (default). `true` runs the early SCF
+  iterations on a coarse pruned `{ radial = 25, angular = 110, prune = "sgx" }`
+  grid and switches to `cosx_grid` once the largest density-matrix change
+  between iterations drops below 1e-3, restarting DIIS at the switch.
+  Convergence is only accepted after a full iteration on `cosx_grid`, so the
+  converged energy is the `cosx_grid` energy; the final pass is unchanged.
+  On water/cc-pVDZ the coarse grid has 4062 points against 10866, and the
+  scheduled SCF reaches the unscheduled energy to 1e-13 Ha in 15 iterations
+  (8 coarse, 7 on `cosx_grid`) against 12. Its wall time has not been
+  measured. RHF/UHF and their Kohn–Sham variants; ROHF refuses it.
+- `cosx_overlap_fit = true` (default) applies the Izsák–Neese overlap
+  correction. At the default grid it helps; on coarser grids it makes things
+  worse, and its benefit depends strongly on the molecule (large on water,
+  nil to negative on ethane), so the factor quoted in the literature does
+  not carry over.
+- `cosx_backend = "md3c1e"` (default) is the batched McMurchie–Davidson
+  integral kernel. `"cosx-a"` is the per-point libint2 path, about three times
+  slower and kept only as the cross-check the kernel is anchored against.
+- `cosx_screen_thresh = 1e-7` (default) is the density-driven pair-screening
+  threshold. `0.0` disables screening bit-identically; `1e-6` already fails a
+  1e-6 Ha K-error bar on butane. Not available with the `"cosx-a"` backend.
+
+Setting any `cosx_*` key without `k_builder = "cosx"`, or `k_builder = "cosx"`
+together with a named `df_k_aux`, is an error.
+
+**Which COSX grid.** Measured against exact exchange (exact J on both sides,
+RHF, overlap fit on unless noted), one run each, six threads; times are whole
+SCFs, indicative only. Errors, E − E_exact in Ha:
+
+| System | atoms | flat (50,110) | sgx (35,194) | sgx (35,194) + final sgx (50,302), default | sgx (50,302) | sgx (50,194) | flat (50,194) | sgx (35,194), no fit |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| water / aug-cc-pVDZ | 3 | +6.1e-6 | +1.9e-6 | −8.1e-9 | −8.1e-9 | +9.8e-7 | +1.6e-7 | +1.6e-6 |
+| butane / def2-SVP | 14 | +1.7e-4 | +4.6e-5 | −3.4e-5 | −3.4e-5 | +4.1e-5 | +5.0e-5 | −2.7e-4 |
+| butane / def2-TZVP | 14 | −1.2e-4 | −4.1e-5 | −4.3e-6 | −4.3e-6 | −3.2e-5 | −1.6e-5 | −1.2e-4 |
+| benzene / def2-SVP | 12 | +8.2e-5 | −4.8e-5 | +5.6e-6 | +5.6e-6 | −4.8e-5 | −4.0e-5 | −8.8e-5 |
+| sulfamethoxazole / def2-SVP | 28 | +2.5e-4 | −1.9e-5 | +2.2e-5 | +2.1e-5 | −2.3e-5 | −2.3e-5 | −1.9e-4 |
+| methane / cc-pVDZ | 5 | +8.0e-6 | +9.2e-6 | +6.5e-7 | +6.5e-7 | +1.0e-5 | +5.1e-6 | −1.9e-4 |
+| ethane / cc-pVDZ | 8 | +1.2e-4 | −4.3e-6 | −2.6e-6 | −2.6e-6 | −4.5e-6 | +1.7e-6 | −9.1e-5 |
+| propane / cc-pVDZ | 11 | +1.2e-4 | +1.9e-5 | −1.0e-5 | −1.0e-5 | +1.8e-5 | +1.8e-5 | −7.0e-5 |
+| C3H8 + CH4 → 2 C2H6, kcal/mol | | +0.074 | −0.023 | +0.003 | +0.003 | −0.024 | −0.012 | +0.052 |
+| points per atom | | 5500 | 3545–3629 | 3545–3629 SCF, 8109–8214 final | 8109–8214 | 4996–5068 | 9700 | 3545–3629 |
+
+Whole-SCF wall time relative to exact-K RHF on the same system (COSX is
+slower than exact exchange at all of these sizes and bases; see above for
+where it wins):
+
+| System | exact K | flat (50,110) | sgx (35,194) | sgx (35,194) + final | sgx (50,302) |
+|---|---:|---:|---:|---:|---:|
+| water / aug-cc-pVDZ | 0.3 s | 15.7× | 10.1× | 12.8× | 21.7× |
+| butane / def2-SVP | 2.6 s | 17.7× | 11.8× | 14.3× | 25.5× |
+| butane / def2-TZVP | 19.0 s | 5.4× | 3.9× | 4.4× | 7.5× |
+| benzene / def2-SVP | 3.2 s | 13.2× | 8.8× | 10.6× | 18.9× |
+| sulfamethoxazole / def2-SVP | 78.7 s | 7.2× | 5.9× | 6.5× | 14.4× |
+| methane / cc-pVDZ | 0.2 s | 27.0× | 20.5× | 22.5× | 40.2× |
+| ethane / cc-pVDZ | 1.0 s | 18.7× | 12.7× | 15.8× | 28.7× |
+| propane / cc-pVDZ | 3.6 s | 13.8× | 9.7× | 11.0× | 20.8× |
+
+What the table shows:
+
+- The pruned `sgx (35,194)` grid uses 0.65× the points of flat (50,110)
+  and is more accurate on seven of the eight molecules, by 1.7× (benzene) to
+  29× (ethane). On methane it is 1.15× worse (9.2e-6 against 8.0e-6 Ha).
+  Geometry tasks (optimize, frequencies) use this grid, since they
+  run without the final pass.
+- The final pass on `sgx (50,302)` reproduces an SCF converged on that grid to
+  4e-8 Ha on seven molecules and 1.5e-7 Ha on sulfamethoxazole, at 0.45–0.59×
+  of that SCF's cost. Together with the pruned SCF grid it is more accurate
+  than flat (50,110) on all eight molecules and on the reaction (0.003
+  against 0.074 kcal/mol), and faster on all eight (0.80–0.91× flat
+  (50,110)'s wall time). This pair is the default for energies; ROHF/ROKS has
+  no final pass and skips it with a note.
+- More radial shells (35 → 50) at a 194 peak buy little; removing the
+  pruning (flat 194) costs 2.7× the points for errors of the same size. The
+  overlap fit helps on every molecule but water (1.8× to 21×; on water it is
+  1.2× worse).
+
+**COSX gradients.**
+
+`task = "optimize"` and `task = "frequencies"` with
+`k_builder = "cosx"` differentiate the COSX energy itself (grid-function,
+ESP-integral and Becke-weight derivatives). With the default overlap fit the
+fitted exchange is not variational in the orbitals, so the gradient adds an
+orbital-response (Z-vector) term. The gradient is exact for RHF, RKS, UHF,
+UKS, ROHF and ROKS with `cosx_overlap_fit = false`, and for RHF and UHF with
+the default fit; measured against finite differences of the COSX energy it
+agrees to 2e-9–4e-9 Ha/Bohr, on flat and pruned (`sgx`) grids alike, and with
+RI-J (RIJCOSX). The open-shell exchange term is differentiated per spin; an
+exact-exchange gradient paired with the same COSX energy misses those finite
+differences by 4e-5–2e-4 Ha/Bohr (HO2 and NH2, B3LYP and ROHF, STO-3G). The
+MBD@rsSCS gradient's orbital-response term on a UKS or ROKS reference uses the
+same COSX derivative. The gradient differentiates the SCF-grid energy: with
+`cosx_final_pass` the reported energy is the final-grid one, so geometry tasks
+run without the pass and a gradient of a final-pass result is refused (an
+ORCA-style gradient evaluated on the final grid misses finite differences of
+the final-grid energy by 4.6e-7–7.3e-7 Ha/Bohr on water/6-31G, so it is not
+used). Refused for gradient tasks before the SCF runs: fitted COSX with a
+Kohn–Sham functional (RKS, UKS, ROKS; the fitted energy's response needs the
+nuclear derivative of the XC Fock matrix) and fitted COSX for ROHF (no
+restricted-open-shell response).
+
+### Long-range exchange of range-separated hybrids
+
+A range-separated hybrid needs two exchange matrices, `K[erfc]` (short range)
+and `K[erf]` (long range). By default the closed-shell RKS solve fits both on
+`df_k_aux`; `rsh_sr_exchange = "link"` (Python) builds the short-range one
+exactly. `[scf] rsh_lr_exchange` and `rsh_lr_anchor` (the same keywords on
+Python `run_dft`) choose the long-range builder
+(`ferric-scf/src/rsh_lr.rs`):
+
+| Setting | Long-range `K[erf]` | Error against exact erf exchange |
+|---|---|---|
+| `rsh_lr_exchange = "fitted"` (default) | erf RI-K fitter over `df_k_aux` | the fit error, 1.3e-10 Ha on water / 6-31G ωB97X |
+| `rsh_lr_exchange = "cosx"` | COSX on the erf kernel, `cosx_grid` grid, no long-range RI-K tensor | the grid error: 8.6e-6 Ha at (20, 50), 2.0e-9 Ha at (60, 302) unpruned, same molecule |
+| `rsh_lr_exchange = "link"` | exact erf LinK every iteration (CSB bounds under `screening = "csam"`) | none (the reference) |
+| `rsh_lr_anchor = "link"` with `"cosx"` or `"fitted"` | the cheap builder, anchored to exact erf LinK | below 1e-13 Ha on water against `"link"`: two exact builds per SCF |
+
+**The anchor.** The Fock matrix uses `K_c(D) + K_x(D_r) - K_c(D_r)`, with
+`K_c` the `rsh_lr_exchange` builder and `K_x` exact erf LinK at an anchor
+density `D_r`. Until rms ΔD falls below `rsh_lr_anchor_threshold` (default
+1e-3), the cheap builder runs alone. At that point the first anchor is set and
+DIIS restarts, because the Fock matrices it holds belong to another operator.
+Only the response of `K_c` enters the SCF after that, so a crude grid serves.
 When the SCF passes its own gate on an anchored Fock matrix, it is not done
 yet. The next build is exact at that density, which also re-anchors there.
 One DIIS step from that exact Fock matrix is then checked against the same

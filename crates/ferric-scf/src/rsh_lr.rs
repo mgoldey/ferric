@@ -169,6 +169,15 @@ struct AnchorState {
     cfg: RshLrAnchor,
     /// `ΔK_r = K_x(D_r) − K_c(D_r)`; `None` before the first anchor.
     dk: Option<Array2<f64>>,
+    /// The anchor density `D_r` of `dk`, and `K_c(D_r)`.
+    d_r: Option<Array2<f64>>,
+    kc_r: Option<Array2<f64>>,
+    /// [`RshLr::energy_correction`] of the last build.
+    e_corr: f64,
+    /// A verification passed: a converged gate stands once `polish` is 0.
+    verified: bool,
+    /// Converged gates still to iterate through after a passed verification.
+    polish: usize,
     anchors: usize,
     failed_verifications: usize,
     /// The next build is exact at the current density (a verification).
@@ -236,6 +245,11 @@ impl<'a> RshLr<'a> {
         let anchor = config.rsh_lr_anchor.map(|cfg| AnchorState {
             cfg,
             dk: None,
+            d_r: None,
+            kc_r: None,
+            e_corr: 0.0,
+            verified: false,
+            polish: 0,
             anchors: 0,
             failed_verifications: 0,
             pending_exact: false,
@@ -319,6 +333,7 @@ impl<'a> RshLr<'a> {
             let a = self.anchor.as_mut().expect("anchor");
             a.pending_exact = false;
             a.last_exact = true;
+            a.e_corr = 0.0;
             return Ok((k, q));
         }
         let anchor_now = a.pending_exact || (a.dk.is_none() && dp_rms < a.cfg.threshold);
@@ -328,6 +343,9 @@ impl<'a> RshLr<'a> {
             let a = self.anchor.as_mut().expect("anchor");
             a.anchors += 1;
             a.dk = Some(&kx - &kc);
+            a.d_r = Some(d.clone());
+            a.kc_r = Some(kc);
+            a.e_corr = 0.0;
             a.pending_exact = false;
             a.last_exact = true;
             a.diis_reset = true;
@@ -335,6 +353,10 @@ impl<'a> RshLr<'a> {
         }
         let a = self.anchor.as_mut().expect("anchor");
         a.last_exact = false;
+        a.e_corr = match (a.dk.as_ref(), a.d_r.as_ref(), a.kc_r.as_ref()) {
+            (Some(dk), Some(d_r), Some(kc_r)) => anchored_energy_correction(d, &kc, dk, d_r, kc_r),
+            _ => 0.0,
+        };
         let k = match a.dk.as_ref() {
             Some(dk) => kc + dk,
             None => kc,
@@ -354,7 +376,37 @@ impl<'a> RshLr<'a> {
     pub(crate) fn needs_verification(&self) -> bool {
         self.anchor
             .as_ref()
-            .is_some_and(|a| a.anchors < a.cfg.max_anchors || !a.last_exact)
+            .is_some_and(|a| !a.verified && (a.anchors < a.cfg.max_anchors || !a.last_exact))
+    }
+
+    /// A verification passed: the SCF continues on the anchor it set (at the
+    /// verified density) and its next converged gate stands.
+    pub(crate) fn mark_verified(&mut self) {
+        if let Some(a) = self.anchor.as_mut() {
+            a.verified = true;
+            a.polish = 1;
+        }
+    }
+
+    /// Whether a converged gate right after a passed verification must be
+    /// iterated through (once): that gate measures only the verification's
+    /// own step, taken from a DIIS history of the previous anchor, so one
+    /// more step on the new anchor is taken before the gate stands. Measured
+    /// on C8H18/def2-SVP with COSX (10, 14): stopping at that first gate left
+    /// 7e-11 Eh against exact LR every iteration converged to rms ΔD < 1e-9.
+    pub(crate) fn take_polish(&mut self) -> bool {
+        self.anchor.as_mut().is_some_and(|a| {
+            let p = a.polish > 0;
+            a.polish = a.polish.saturating_sub(1);
+            p
+        })
+    }
+
+    /// The last build's correction to the SCF's trace energy, in units of
+    /// `−¼ c_lr` (the caller scales it): 0 after an exact build, otherwise
+    /// [`anchored_energy_correction`].
+    pub(crate) fn energy_correction(&self) -> f64 {
+        self.anchor.as_ref().map_or(0.0, |a| a.e_corr)
     }
 
     /// Ask for the next build to be exact at the current density.
@@ -390,6 +442,41 @@ impl<'a> RshLr<'a> {
             failed_verifications: a.map_or(0, |a| a.failed_verifications),
         }
     }
+}
+
+/// The anchored long-range exchange energy's correction to the trace formula
+/// the SCF evaluates, in units of `−¼ c_lr`.
+///
+/// With `δ = D − D_r`, `K_x(D_r) = K_c(D_r) + ΔK_r` known exactly, and the
+/// cheap builder's `K_c(δ) = K_c(D) − K_c(D_r)`, the reported energy is
+/// `E(D) = −¼c[tr(D_r K_x(D_r)) + 2 tr(δ K_x(D_r)) + tr(δ K_c(δ))]`: the
+/// exact long-range energy at `D_r` plus its exact gradient term, with only
+/// the second-order term from the cheap builder, so `E − E_x = −¼c tr(δ (K_c
+/// − K_x)(δ))`. The trace formula with the anchored Fock matrix gives
+/// `−¼c tr(D (K_c(D) + ΔK_r))`; the difference is
+/// `tr(δ K_x(D_r)) − tr(D_r K_c(δ))` times `−¼c`. (The functional whose
+/// derivative is the anchored Fock matrix differs from this only by
+/// `tr(D_r K_c(δ)) − tr(δ K_c(D_r))`, which vanishes for a symmetric
+/// bilinear form; COSX's is not exactly symmetric, and that first-order
+/// remainder measured 1.5e-8 Eh on C8H18/def2-SVP on the (10, 14) grid.)
+fn anchored_energy_correction(
+    d: &Array2<f64>,
+    kc: &Array2<f64>,
+    dk: &Array2<f64>,
+    d_r: &Array2<f64>,
+    kc_r: &Array2<f64>,
+) -> f64 {
+    let mut acc = 0.0;
+    ndarray::Zip::from(d)
+        .and(kc)
+        .and(dk)
+        .and(d_r)
+        .and(kc_r)
+        .for_each(|&x, &c, &dk, &r, &cr| {
+            // tr(δ K_x(D_r)) − tr(D_r (K_c(D) − K_c(D_r)))
+            acc += (x - r) * (dk + cr) - r * (c - cr);
+        });
+    acc
 }
 
 /// `K[erf(ω)](D)` exactly, from LinK on `bounds`.

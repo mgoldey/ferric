@@ -2594,9 +2594,7 @@ fn solve_rhf_impl(
             .is_some_and(crate::rsh_lr::RshLr::take_diis_reset);
         if let Some(e_anchored) = st.lr_verify.take() {
             let de = (energy - e_anchored).abs();
-            if st.lr_verify_step(&inp, &mut jk, (iter, energy, de, err_max), &mut phases)? {
-                return st.converged(&inp, &mut jk, ScfExit::Converged, energy, iter);
-            }
+            st.lr_verify_step(&inp, &mut jk, (iter, energy, de, err_max), &mut phases)?;
             continue;
         }
         if lr_reset {
@@ -2609,6 +2607,12 @@ fn solve_rhf_impl(
                 let cosx = crate::cosx_schedule::record(&jk.cosx_sched);
                 return Ok(st.nonconverged(&inp, &jk, (exit, energy, iter), cosx));
             }
+            // One more step on the anchor a verification just set.
+            RhfGate::Converged(_)
+                if jk
+                    .rsh_lr
+                    .as_mut()
+                    .is_some_and(crate::rsh_lr::RshLr::take_polish) => {}
             RhfGate::Converged(exit) => match jk.rsh_lr.as_mut() {
                 Some(lr) if lr.needs_verification() => {
                     if !lr.last_build_exact() {
@@ -2620,9 +2624,7 @@ fn solve_rhf_impl(
                     // This build was an exact anchor: re-check on it.
                     let de = st.mon.signals(energy).de;
                     let step = (iter, energy, de, err_max);
-                    if st.lr_verify_step(&inp, &mut jk, step, &mut phases)? {
-                        return st.converged(&inp, &mut jk, exit, energy, iter);
-                    }
+                    st.lr_verify_step(&inp, &mut jk, step, &mut phases)?;
                     continue;
                 }
                 _ => return st.converged(&inp, &mut jk, exit, energy, iter),
@@ -2922,6 +2924,10 @@ struct RhfJk<'a> {
     /// `rsh_lr_exchange = "cosx"` or `rsh_lr_anchor` ([`crate::rsh_lr`]);
     /// `None` on the default route.
     rsh_lr: Option<crate::rsh_lr::RshLr<'a>>,
+    /// The anchored long-range energy's correction to the trace formula at
+    /// this iteration's density ([`crate::rsh_lr::RshLr::energy_correction`]
+    /// times `−¼ c_lr`); 0 off the anchored route and after an exact build.
+    lr_e_corr: f64,
 }
 
 impl<'a> RhfJk<'a> {
@@ -3099,6 +3105,7 @@ impl<'a> RhfJk<'a> {
             k_delta,
             total_quartets: 0,
             rsh_lr: None,
+            lr_e_corr: 0.0,
         })
     }
 
@@ -3245,6 +3252,7 @@ impl<'a> RhfJk<'a> {
             let (k_lr, q) = lr.build(&lr_inp, &st.d, st.d_occ.as_ref(), st.mon.dp_rms)?;
             self.total_quartets += q;
             f.scaled_add(-0.5 * k_mix.lr, &k_lr);
+            self.lr_e_corr = -0.25 * k_mix.lr * lr.energy_correction();
         } else if let (true, Some(sr_bounds)) = (k_mix.omega > 0.0, inp.env.sr_exact.as_ref()) {
             // `rsh_sr_exchange = "link"`: SR exactly (LinK on erfc), LR fitted.
             let mut dfk_lr = inp
@@ -3609,7 +3617,7 @@ impl RhfState {
         let (d, f) = (&self.d, &mut self.f);
         let env = inp.env;
         let energy_t = phases.begin("energy_trace");
-        let e_elec_no_xc: f64 = 0.5 * (d * &(&env.h + &*f)).sum();
+        let e_elec_no_xc: f64 = 0.5 * (d * &(&env.h + &*f)).sum() + jk.lr_e_corr;
         phases.stop(energy_t);
         let xc_t = phases.begin(if e_xc_joined.is_some() {
             "xc_fold"
@@ -3846,34 +3854,45 @@ impl RhfState {
 
     /// The re-checked gate of the anchored long-range exchange
     /// ([`crate::rsh_lr`]): this iteration's Fock matrix is exact at
-    /// `self.d`. One DIIS step from it must pass the SCF's own gate
-    /// ([`scf_converged`] on that step's ΔP and on `de`). `true`: `self.d` is
-    /// restored to the verified density for [`Self::converged`]. `false`: the
-    /// step is kept, DIIS restarts (the anchor moved) and the SCF continues.
+    /// `self.d`, which is also the new anchor. One DIIS step from it must
+    /// pass the SCF's own gate ([`scf_converged`] on that step's ΔP and on
+    /// `de`, the change from the anchored energy at the same density).
+    ///
+    /// DIIS restarts after the step in both outcomes, since the anchor moved.
+    /// Pass: the step is kept and the SCF continues on the new anchor until
+    /// the gate passes again, which then stands. That anchor sits within the
+    /// gate of the exact solution, so the density the SCF stops at is nearer
+    /// still, and the energy there (exact to second order in the distance
+    /// from the anchor, see `crate::rsh_lr::anchored_energy_correction`) is
+    /// the exact-long-range energy to far below the gate. Stopping at the verified density itself left
+    /// 1.4e-10 Eh on C8H18/def2-SVP, the square of the gate's density error.
+    /// Fail: the SCF continues; its next converged gate is verified again.
     fn lr_verify_step(
         &mut self,
         inp: &RhfInputs<'_, '_>,
         jk: &mut RhfJk<'_>,
         (iter, energy, de, err_max): (usize, f64, f64, f64),
         phases: &mut ferric_core::timing::PhaseAccumulator,
-    ) -> Result<bool, FerricError> {
-        let d_n = self.d.clone();
+    ) -> Result<(), FerricError> {
         self.diis_step(inp, iter, energy, err_max, phases)?;
         let sig = ConvergenceSignals {
             de,
             dp_rms: self.mon.dp_rms,
             dp_max: self.mon.dp_max,
         };
-        if scf_converged(sig, inp.config.energy_conv, inp.config.density_conv).is_some() {
-            self.d = d_n;
-            return Ok(true);
-        }
+        let passed = scf_converged(sig, inp.config.energy_conv, inp.config.density_conv).is_some();
         if let Some(lr) = jk.rsh_lr.as_mut() {
-            lr.note_failed_verification();
+            if passed {
+                lr.mark_verified();
+            } else {
+                lr.note_failed_verification();
+            }
         }
+        // The verification build moved the anchor either way: the Fock
+        // matrices DIIS holds belong to the previous operator.
         self.diis.reset();
         self.mon.note_energy(energy);
-        Ok(false)
+        Ok(())
     }
 
     /// Finalization at a converged exit: the f64 V_xc, a fresh

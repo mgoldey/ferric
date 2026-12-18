@@ -24,10 +24,13 @@ the files only.
   anchor builds the Fock matrix from `K_c(D) + K_x(D_r) - K_c(D_r)`, with
   `K_c` the chosen builder and `K_x` exact erf LinK at an anchor density
   `D_r`, set once rms ΔD falls below the threshold. When the SCF passes its
-  own gate, the gate is checked again with an exact Fock matrix at the
-  converged density, and the run re-anchors there if that check fails. The
-  reported energy is therefore the exact-long-range energy, at two exact
-  builds per SCF in the common case. `DftResult.rsh_lr` and the CLI's JSON
+  own gate, the gate is checked again with an exact Fock matrix at that
+  density, which becomes the new anchor; the SCF then takes one more step
+  and stops at the next passed gate (or, on a failed check, continues and is
+  checked again). The reported energy is exact to second order in the
+  distance from the anchor: on C8H18/def2-SVP it is within 9e-12 Ha of exact
+  long-range exchange every iteration at the same criteria, at two exact
+  builds per SCF. `DftResult.rsh_lr` and the CLI's JSON
   `run_end.extra.rsh_lr` give the build counts. The short-range band stays as
   `rsh_sr_exchange` sets it. The default (`"fitted"`, no anchor) is
   unchanged bit for bit, and so is every non-range-separated functional.
