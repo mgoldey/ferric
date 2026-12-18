@@ -1,0 +1,3 @@
+H4 n_spin_orb 8 E_FCI(ferric) -2.1663874508623877 E_HF -2.098545939169525
+trials 3000 violations(>1e-9) 0 max(bound-E_FCI) -0.7051048831890521 time 2.211092472076416
+trivial Y=0 bound -2.8714923340514398

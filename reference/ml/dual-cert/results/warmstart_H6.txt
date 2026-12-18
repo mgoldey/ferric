@@ -1,0 +1,4 @@
+H6 x=0.9: start bound loss 127.38 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 174 / 863 ; cold 1674 / None ; (warm end 0.143, cold end 0.595 mEh after 1218 / 2344 evals)
+H6 x=1.1: start bound loss 17.20 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 430 / 849 ; cold 1673 / None ; (warm end 0.142, cold end 0.352 mEh after 1117 / 2480 evals)
+H6 x=1.4: start bound loss 6.27 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 451 / None ; cold 1695 / None ; (warm end 0.234, cold end 0.354 mEh after 940 / 2357 evals)
+H6 x=1.7: start bound loss 87.28 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 707 / None ; cold 2072 / None ; (warm end 0.328, cold end 0.383 mEh after 1246 / 2480 evals)

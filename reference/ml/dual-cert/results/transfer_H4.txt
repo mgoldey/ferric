@@ -1,0 +1,8 @@
+H4: 19 geometries 0.7..1.6
+      transfer dR=0.05  n= 36  loss mEh median   57.614 max  520.463  gap(DQG) median   2.96  loss/gap median  21.43  P->DQG recovered min 0.3219  GO-frac 0.00  | polish5: median 16.373 max 96.900; polish15: median 3.550 max 6.943
+       transfer dR=0.1  n= 34  loss mEh median  116.416 max  986.130  gap(DQG) median   2.96  loss/gap median  43.19  P->DQG recovered min -0.3115  GO-frac 0.00  | polish5: median 35.849 max 215.559; polish15: median 9.331 max 29.520
+       transfer dR=0.2  n= 30  loss mEh median  241.178 max 1774.930  gap(DQG) median   2.96  loss/gap median  92.30  P->DQG recovered min -1.4458  GO-frac 0.00  | polish5: median 89.581 max 383.696; polish15: median 29.903 max 57.481
+       interp held-out  n= 17  loss mEh median    9.174 max   40.030  gap(DQG) median   2.96  loss/gap median   3.10  P->DQG recovered min 0.9478  GO-frac 0.00
+          gp2 held-out  n= 17  loss mEh median    2.913 max   52.268  gap(DQG) median   2.96  loss/gap median   1.48  P->DQG recovered min 0.9319  GO-frac 0.35
+          gp4 held-out  n= 17  loss mEh median    1.527 max    9.125  gap(DQG) median   2.96  loss/gap median   0.39  P->DQG recovered min 0.9866  GO-frac 0.59
+max violation (bound - E_FCI) over all evaluated bounds [Eh]: -0.0019438294192206662

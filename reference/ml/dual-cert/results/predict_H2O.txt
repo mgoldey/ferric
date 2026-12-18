@@ -1,0 +1,8 @@
+H2O: held-out prediction (loss = E_DQG - bound, mEh; GO needs loss <= 0.2*gap + 1 mEh; polish = 5/15 L-BFGS iterations)
+        loo-gp n=  4 loss median  319.900 max  734.792 | median gap  2.66 | GO-frac 0.00 | P->DQG rec. min 0.9910 | polish5 med 113.855 max 291.852 | polish15 med 52.079 max 136.588
+     loo-poly3 n=  4 loss median  200.763 max  820.848 | median gap  2.66 | GO-frac 0.00 | P->DQG rec. min 0.9900 | polish5 med 73.337 max 380.205 | polish15 med 38.008 max 206.291
+     loo-poly4 n=  4 loss median  390.796 max  921.752 | median gap  2.66 | GO-frac 0.00 | P->DQG rec. min 0.9888 | polish5 med 138.329 max 367.861 | polish15 med 63.150 max 178.999
+     loo-poly5 n=  4 loss median  390.796 max  921.752 | median gap  2.66 | GO-frac 0.00 | P->DQG rec. min 0.9888 | polish5 med 138.329 max 367.861 | polish15 med 63.150 max 178.999
+    sparse4-gp n=  2 loss median  470.355 max  725.626 | median gap  2.78 | GO-frac 0.00 | P->DQG rec. min 0.9912 | polish5 med 195.139 max 307.756 | polish15 med 105.221 max 172.506
+  sparse4-poly n=  2 loss median  514.242 max  802.880 | median gap  2.78 | GO-frac 0.00 | P->DQG rec. min 0.9902 | polish5 med 221.578 max 351.477 | polish15 med 109.268 max 180.687
+max violation (bound - E_FCI) [Eh]: -0.05684950951975054

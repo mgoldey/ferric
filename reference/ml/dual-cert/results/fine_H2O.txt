@@ -1,0 +1,3 @@
+H2O: Y*(1.0) -> 1.01  dR=0.010  loss 175.84 mEh  (gap 2.39 mEh)
+H2O: Y*(1.0) -> 1.02  dR=0.020  loss 347.81 mEh  (gap 2.45 mEh)
+H2O: interpolation of 1.0,1.02 -> 1.01: loss 2.25 mEh

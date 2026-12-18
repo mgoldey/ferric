@@ -1,0 +1,4 @@
+H2O x=0.9: start bound loss 455.77 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 577 / None ; cold None / None ; (warm end 0.844, cold end 26.465 mEh after 644 / 2099 evals)
+H2O x=1.0: start bound loss 55.56 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 338 / None ; cold None / None ; (warm end 0.529, cold end 25.702 mEh after 593 / 2261 evals)
+H2O x=1.1: start bound loss 235.48 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 537 / None ; cold None / None ; (warm end 0.724, cold end 25.098 mEh after 645 / 2175 evals)
+H2O x=1.2: start bound loss 801.54 mEh; evaluations to within 1 mEh / 0.2 mEh of E_DQG: warm 687 / None ; cold None / None ; (warm end 0.779, cold end 21.250 mEh after 830 / 2343 evals)
