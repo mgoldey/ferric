@@ -1106,8 +1106,9 @@ Python `run_dft`) choose the long-range builder
 
 **The anchor.** With `K_c` the `rsh_lr_exchange` builder and `K_x` exact
 erf LinK, the Fock matrix uses `K_x(D_r) + s K_c(δ/s)`, where `D_r` is the
-anchor density, `δ = D - D_r` and `s = max|δ|` (the same unit scaling LinK
-applies to its density). Until rms ΔD falls below `rsh_lr_anchor_threshold`
+anchor density, `δ = D - D_r` and `s = max|δ|`. (LinK also scales its density, but by
+`max(1, max|D|)`, and scales its screening threshold to match; the anchor's
+`s` puts `δ/s` at unit max norm so COSX screens it as a full density.) Until rms ΔD falls below `rsh_lr_anchor_threshold`
 (default 1e-3), the cheap builder runs alone. At that point the first anchor
 is set and DIIS restarts, because the Fock matrices it holds belong to another
 operator. Only the response of `K_c` enters the SCF after that, so a crude
@@ -1145,7 +1146,8 @@ extrapolates back to the old anchor's fixed point and the gate passes there,
 which left 1.3e-10 Ha on C8H18 / def2-SVP. The usual count is two exact builds,
 the anchor and the check.
 `DftResult.rsh_lr` (Python), the printout and the JSON `run_end.extra.rsh_lr`
-(CLI) report `exact_builds`, `cheap_builds`, `anchors` and
+(CLI; a `wb97x-l-v` run writes no `run_end` record and reports the counts of
+its reference SCF on stdout only) report `exact_builds`, `cheap_builds`, `anchors` and
 `failed_verifications` (gates failed after a check's exact build, while the SCF
 settled on that anchor). Measurements on linear alkanes up to C64H130 are in
 `prototypes/few_lr/RUNDFT.md` on the prototypes branch.
@@ -1156,7 +1158,9 @@ refused with an error: gradients (no COSX or LinK erf gradient is wired),
 An anchor on `"link"` is refused too, because that builder is already exact.
 `cosx_final_pass` and `cosx_grid_schedule` belong to `k_builder = "cosx"`; the
 long-range COSX band has neither. A functional without range separation
-ignores both keys. A checkpoint records them, and a file written before they
+builds its exchange as before with these keys set, but they are still
+validated, and the combinations above (`with_gradient=True`, for instance)
+are still refused. A checkpoint records them, and a file written before they
 existed reads as the default.
 
 ### In-core integrals (`[scf] eri`)
