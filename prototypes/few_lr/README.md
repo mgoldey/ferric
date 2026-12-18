@@ -17,9 +17,17 @@ SCF needs **5 exact SR + 2 exact LR builds instead of 8 + 8**. ACE alone on the 
 help (9 LR builds instead of 8): c_lr = 1 makes the frozen-out LR response too large.
 
 Wall time per SCF: C32 656 → 386 s (LR anchored, stored fit) → 348 s (+ SR ACE), 1.9×; C64 1904 →
-1256 → 1109 s, 1.7× (streamed fit: the stored one does not fit in memory at C64). What remains is
-the SR erfc pass (5–10 builds) and the cheap level's cost: every cheap level available in ferric
-is a global fit, N⁴ in time (k_occ / df_mo) and N³ in stored memory.
+1256 → 1109 s, 1.7× (streamed fit: the stored one does not fit in memory at C64).
+
+**Follow-up: COSX erf as the cheap level (ferric main, PR #794).** A crude seminumerical erf
+exchange on a (10, 26) grid, applied DIRECTLY to the unit-scaled difference density, also gives
+**2 exact LR builds at C8, C32, C64 and in the dimer**, costs 0.12–0.16 of an exact LinK build at
+C32–C96, needs no stored tensor (RSS unchanged), and grows like LinK (N^1.4–1.5), so the ratio
+stays flat with size instead of rising like the global fit's. Walls: C32 656 → 382 s (1.7×), C64
+1904 → 1012 s (**1.9×**), with SR ACE C32 325 s (2.0×). The usual difference form
+K_c(D) − K_c(D_r) FAILS with COSX (5–6 LR builds, 26 iterations): COSX screens on |D|, and that
+screening adds ~2e-7 of non-linear noise to K that stalls the SCF at the max|ΔD| gate. See
+"COSX erf as the cheap level" below.
 
 ## Method
 
@@ -161,6 +169,88 @@ Per-call costs at the guess density (`bench.jsonl`, `log_bench_C64.txt`):
   because at these sizes LinK's work is dominated by near pairs; loose-threshold LinK is not linear
   in D and makes the anchored SCF wander (few_builds).
 
+## COSX erf as the cheap level (follow-up, ferric main 322c0016)
+
+ferric main has `cosx_k(..., operator="erf", omega=0.3)` (PR #794). A wheel was built from
+origin/main into the scratchpad (`env_main.sh`). It gives the same energies as the earlier wheel
+(C8 reference identical, C32 first-iteration energy identical to 1e-10), so the earlier references
+are reused. Grids are `(radial, angular)` with ferric's default pruning. Cheap level names:
+`cosx:R:A` = difference form `K_c(D) − K_c(D_r)`, `cosx:R:A:d` = direct form
+`s · K_c((D − D_r)/s)`, s = max|D − D_r|.
+
+### Why the direct form
+
+COSX is not exactly linear in D: it screens with the density. At C8 (10, 14),
+`|K(D+P) − K(D) − K(P)|` = 1.9e-7 for a perturbation with |K(P)| = 7e-5. In the difference
+form that error comes from the full density and does not shrink as D → D_r, so the anchored SCF
+settles to rms ΔD ~1.5e-7 but max|ΔD| stays 1–2e-5. The verification fails, the SCF re-anchors,
+and it repeats (C32 (10, 14): 6 LR builds, 26 iterations; (10, 26): 5 and 26; (15, 38): verification
+failed at rms 2.3e-6, run stopped). Built directly from the unit-scaled difference, the screening
+is relative to ΔD and the noise shrinks with it. This is the loose-LinK failure of few_builds, and
+the fix is the scaling convention `link_k` already uses.
+
+### Response accuracy (`resp.py`)
+
+The metric is rel = ‖K_c(P) − K_ex(P)‖_F / ‖K_ex(P)‖_F for P = one SCF step from the guess
+(difference and direct forms agree to 3 digits).
+
+| cheap level | C8 rel | C32 rel | C8 exact LR builds |
+|---|---|---|---|
+| cosx (6, 14) | 4.2% | | 3 |
+| cosx (10, 14) | 2.6% | | 2 |
+| cosx (10, 26) | 0.96% | 1.05% | 2 |
+| cosx (15, 38) / (15, 50) | – / 0.22% | 0.46% / 0.23% | |
+| cosx (4, 6) | | | 7 (39 iterations) |
+| fit ω−1 / ω−2 / ω−3 | 0.06% / 0.65% / 1.9% | – / 0.54% | 2 / 2 / 3 |
+
+A response error of about 1–3% is enough. The 1-s-per-atom fit (1.9%) needed 3 builds and COSX
+(10, 14) (2.6%) needed 2, so the rel metric is only a rough guide.
+
+### Counts, error, wall (direct form)
+
+| system | schedule | Fock | exact SR | exact LR | cheap | error µEh (per heavy) | wall s (vs X) | cheap time s |
+|---|---|---|---|---|---|---|---|---|
+| C8 | X | 8 | 8 | 8 | 0 | +0.0003 | 34 | |
+| | LR anch cosx (10, 14) / (10, 26) | 10 | 10 | **2** | 8 | +0.0004 / +0.0001 | 31 / 32 | 2.7 / 4.8 |
+| | LR anch cosx (6, 14) | 12 | 12 | 3 | 9 | +0.0002 | 37 | 2.0 |
+| | SR ACE + LR anch cosx (10, 26) | 13 | **5** | **2** | 11 | +0.0002 | 27 | 6.6 |
+| C8 dimer, 50 bohr | X | 8 | 8 | 8 | 0 | +0.0005 | 86 | |
+| | LR anch cosx (10, 26) / (10, 14) | 10 | 10 | **2** | 8 | +0.0001 / +0.0007 | 76 / 77 | 12 / 7.5 |
+| | SR ACE + LR anch cosx (10, 26) | 13 | **5** | **2** | 11 | +0.0004 | 67 | 17 |
+| C32 | X | 8 | 8 | 8 | 0 | +0.0008 | 656 | |
+| | LR anch cosx (10, 14) | 11 | 11 | **2** | 9 | +0.0005 (+0.00001) | 380 (1.7×) | 35 |
+| | LR anch cosx (10, 26) | 10 | 10 | **2** | 8 | +0.0002 (+0.00001) | 382 (1.7×) | 55 |
+| | LR anch cosx (15, 38) | 10 | 10 | **2** | 8 | +0.0001 | 443 (1.5×) | 109 |
+| | **SR ACE + LR anch cosx (10, 26)** | 13 | **5** | **2** | 11 | +0.0008 (+0.00002) | **325 (2.0×)** | 75 |
+| C64 | X | 9 | 9 | 9 | 0 | +0.0000 | 1904 | |
+| | **LR anch cosx (10, 26)** | 10 | 10 | **2** | 8 | +0.0003 (+0.000005) | **1012 (1.9×)** | 144 |
+C64_1014_ROW| | SR ACE + LR anch cosx (10, 26) | 14 | 6 | 3 | 11 | +0.0011 (+0.00002) | 1097 (1.7×) | 206 |
+
+- **The count stays at 2 exact LR builds at every size and in the dimer.** The dimer's counts are
+  exactly one C8's.
+- At C64, SR ACE + COSX (10, 26) failed its first verification by a hair (max|ΔD| 1.03e-5 against
+  1e-5) and paid one more SR and LR build. The same schedule gave 5 + 2 at C8, C32 and in the
+  dimer. The LR-only schedule is the safer one at this grid. The tighter (15, 38) grid or a 2×
+  looser max gate on the approximate loop would cover it, but neither was run at C64.
+
+### Cost per cheap call and scaling (`cosx_cost.py`, guess density, 2 threads)
+
+| | C8 | C32 | C64 | C96 | exponent C32→C64 / C64→C96 |
+|---|---|---|---|---|---|
+| exact LR LinK (erf, csb) | 1.8 s | 36.2 s | 123.7 s | 221.9 s | 1.77 / 1.44 |
+| cosx (10, 14) | 0.35 s (0.20) | 3.48 s (0.096) | 8.96 s (0.072) | 16.8 s (0.076) | 1.38 / 1.56 |
+| cosx (10, 26) | 0.61 s (0.35) | 5.90 s (0.16) | 15.2 s (0.12) | 28.2 s (0.13) | 1.37 / 1.53 |
+| streamed fit ω−2 (`df_mo`) | 0.05 s | 4.0 s | 29.8 s | – | 2.9 / – |
+| fixed-density E_x error, cosx (10, 26) | −319 µEh | −1000 µEh | −1907 µEh | −2814 µEh | −30 µEh per heavy atom, extensive |
+
+Ratios to LinK are in parentheses. COSX erf is not near-linear here: it grows N^1.4–1.6 in this
+range, much like LinK. Its cost relative to LinK falls from C8 to C64 and then stays flat
+(0.12–0.13 at C64–C96). So **the wall-time gain holds with size instead of shrinking**: per SCF the
+LR part is 2 LinK + ~8 × 0.12 LinK ≈ 3 LinK-equivalents instead of 8–9. Memory stays flat (RSS
+0.5–0.8 GB for the COSX call alone at C64–C96), and no tensor is stored. For C96 no SCF was run:
+from the per-call costs, the X SCF needs ~9 × (120 + 222) s and the anchored COSX SCF
+~10 × 120 + 2 × 222 + 8 × 28 s, about 2× faster.
+
 ## Size-consistency of the schedule
 
 The C8 dimer at 50 bohr needs exactly the counts of one C8 in every schedule (2 LR; 5 SR + 2 LR;
@@ -183,14 +273,20 @@ C8 to C64.
 
 ## Verdict
 
-**Works for the count, partially for the time.** The number of exact LR builds drops from 8–9 to 2
-at every size and in the dimer, with no measurable energy error (≤ 0.00005 µEh per heavy atom), and
-with SR ACE both exchange parts are rebuilt rarely: 5 + 2 instead of 8 + 8. The hypothesis that LR
-needs fewer exact builds than SR holds only with a cheap linear response: frozen LR (ACE) is worse
-than frozen SR, the anchored LR is better (2 vs ACE's 5). The cheap level may be very crude, which
-makes it much cheaper than an accurate fit, but every builder ferric has is a global fit (N⁴ time,
-N³ memory), so the saving shrinks with size: 1.9× at C32 (stored fit) and 1.7× at C64 (streamed fit, whose 13 calls cost 344 s, more
-than the 2 exact LR builds, 237 s). The remaining exact cost is the SR erfc pass (5 builds with ACE).
+**Works for the count, and with COSX erf as the cheap level, for the time.** The number of exact LR
+builds drops from 8–9 to 2 at every size and in the dimer, with no measurable energy error
+(≤ 0.00005 µEh per heavy atom). With SR ACE both exchange parts are rebuilt rarely: 5 + 2 instead of
+8 + 8. The hypothesis that LR needs fewer exact builds than SR holds only with a cheap linear
+response. Frozen LR (ACE) does worse than frozen SR. Anchored LR does better (2 LR builds against
+SR ACE's 5). The cheap level may be very crude (about 1–3% response error).
+- **Global fits:** N⁴ time and N³ memory, so their saving shrinks with size (1.7× at C64, streamed).
+- **COSX erf on a (10, 26) grid, applied to the unit-scaled difference density:** costs
+  0.12–0.13 of a LinK build from C64 to C96, stores nothing, and gives **1.9× per SCF at C64**
+  (2.0× at C32 with SR ACE). That gain should hold at C96 (estimated ~2×).
+
+What is left is the SR erfc pass (10 builds, or 5 with ACE) plus 2 exact LR builds. LinK-like
+growth (N^1.4–1.5) of all three remains. COSX erf grows like LinK in this range, not
+near-linearly, so a larger gain would need a cheaper LR response builder or fewer SR builds.
 
 ## Ferric feature gaps
 
@@ -198,11 +294,15 @@ than the 2 exact LR builds, 237 s). The remaining exact cost is the SR erfc pass
    and at the verification, `K_ex(D_r) + K_fit(D) − K_fit(D_r)` in between, re-anchor + DIIS reset
    on a failed verification — and the SR ACE option already proposed in `../ace` ("exact K every
    few steps, frozen in between, DIIS reset"). Both need the verified-convergence step.
-2. **A cheap, linear, near-linear-scaling erf exchange** for the response only (accuracy ~1e-2 of
-   the response suffices): e.g. a pair-local crude fit with ω−1/ω−2 auxiliaries (pari_lr's fit is
-   O(N) and tiny; its contraction does not need to be accurate here), or erf support in `cosx_k`
-   (Coulomb only today). `df_jk` stores the dressed tensor as naux·nao² and `df_mo_batches`
-   recomputes the integrals per call; a sparse/local stored k_occ would remove the wall.
+2. **The cheap erf builder exists** (`cosx_k(..., operator="erf")`, main #794) and works as the
+   anchored cheap level on a (10, 26) grid. Two gaps remain:
+   - **Linearity.** COSX screens on |D|, so the anchored increment must be built from the
+     unit-scaled difference density (as `link_k` scales). A run_dft option should do this
+     internally, and an option to make the screen density-independent (fixed for one anchor) would
+     make the difference form safe too.
+   - **Grid set-up per call.** `cosx_k` rebuilds its grid on every call. A persistent COSX object
+     (grid and screening data built once per SCF) would cut the per-call cost.
+
 3. **A J-only erfc pass** (CSB-screened): while SR K is frozen, SR J still has to be built. The
    fused `jk` always builds both, so the prototype uses an anchored split-RI-J; a native J-only
    erfc builder would make the SR ACE cheap iterations exact in J.

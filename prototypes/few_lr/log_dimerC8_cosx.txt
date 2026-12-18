@@ -1,0 +1,40 @@
+=== --lr anch --cheap cosx:10:26:d
+dimer:alkane_8:50: nao 404 nocc 66 setup 1.2s cheap cosx:10:26:d naux None rss 0.94 GB
+  it  1 Sc  E=-630.3545196639 rms 5.51e-03 max 1.31e-01 nS=1 nL=0 nC=1 t=6s
+  it  2 Sc  E=-630.7811280906 rms 1.19e-03 max 2.51e-02 nS=2 nL=0 nC=2 t=12s
+  it  3 Sc  E=-630.7904829121 rms 2.30e-04 max 6.58e-03 nS=3 nL=0 nC=3 t=19s
+  it  4 Sc  E=-630.7907602825 rms 6.43e-05 max 1.26e-03 nS=4 nL=0 nC=4 t=25s
+  it  5 SL  E=-630.7894399419 rms 4.36e-05 max 9.93e-04 nS=5 nL=1 nC=4 t=33s
+  it  6 Sa  E=-630.7894398322 rms 9.86e-06 max 2.19e-04 nS=6 nL=1 nC=5 t=41s
+  it  7 Sa  E=-630.7894394833 rms 3.63e-06 max 7.94e-05 nS=7 nL=1 nC=6 t=49s
+  it  8 Sa  E=-630.7894391796 rms 8.07e-07 max 1.70e-05 nS=8 nL=1 nC=7 t=57s
+  it  9 Sa  E=-630.7894391322 rms 9.49e-08 max 2.41e-06 nS=9 nL=1 nC=8 t=65s
+  it 10 SL  E=-630.7894455145 rms 1.44e-07 max 3.97e-06 nS=10 nL=2 nC=8 t=76s
+=== --lr anch --cheap cosx:10:14:d
+dimer:alkane_8:50: nao 404 nocc 66 setup 1.5s cheap cosx:10:14:d naux None rss 0.94 GB
+  it  1 Sc  E=-630.3589583187 rms 5.51e-03 max 1.31e-01 nS=1 nL=0 nC=1 t=7s
+  it  2 Sc  E=-630.7882053409 rms 1.16e-03 max 2.50e-02 nS=2 nL=0 nC=2 t=13s
+  it  3 Sc  E=-630.7977830756 rms 2.24e-04 max 6.46e-03 nS=3 nL=0 nC=3 t=20s
+  it  4 Sc  E=-630.7980319861 rms 6.02e-05 max 1.24e-03 nS=4 nL=0 nC=4 t=27s
+  it  5 SL  E=-630.7894165448 rms 8.05e-05 max 1.81e-03 nS=5 nL=1 nC=4 t=36s
+  it  6 Sa  E=-630.7894220527 rms 1.99e-05 max 3.67e-04 nS=6 nL=1 nC=5 t=43s
+  it  7 Sa  E=-630.7894242016 rms 6.87e-06 max 1.55e-04 nS=7 nL=1 nC=6 t=51s
+  it  8 Sa  E=-630.7894226054 rms 1.56e-06 max 3.65e-05 nS=8 nL=1 nC=7 t=58s
+  it  9 Sa  E=-630.7894225871 rms 2.15e-07 max 6.23e-06 nS=9 nL=1 nC=8 t=66s
+  it 10 SL  E=-630.7894455139 rms 3.81e-07 max 8.64e-06 nS=10 nL=2 nC=8 t=77s
+=== --sr ace --lr anch --cheap cosx:10:26:d
+dimer:alkane_8:50: nao 404 nocc 66 setup 1.7s cheap cosx:10:26:d naux None rss 0.99 GB
+  it  1 Sc  E=-630.3545196639 rms 5.51e-03 max 1.31e-01 nS=1 nL=0 nC=1 t=10s
+  it  2 sc  E=-630.7984091991 rms 1.12e-03 max 2.47e-02 nS=1 nL=0 nC=2 t=13s
+  it  3 sc  E=-630.8137861438 rms 2.01e-04 max 7.13e-03 nS=1 nL=0 nC=3 t=16s
+  it  4 Sc  E=-630.7904711073 rms 1.35e-04 max 2.58e-03 nS=2 nL=0 nC=4 t=25s
+  it  5 sc  E=-630.7926144673 rms 4.32e-05 max 9.76e-04 nS=2 nL=0 nC=5 t=29s
+  it  6 sL  E=-630.7909930432 rms 4.23e-05 max 9.43e-04 nS=2 nL=1 nC=5 t=34s
+  it  7 Sa  E=-630.7894384579 rms 1.25e-05 max 4.20e-04 nS=3 nL=1 nC=6 t=41s
+  it  8 sa  E=-630.7892644259 rms 4.65e-06 max 2.08e-04 nS=3 nL=1 nC=7 t=43s
+  it  9 sa  E=-630.7893818992 rms 1.57e-06 max 4.00e-05 nS=3 nL=1 nC=8 t=46s
+  it 10 Sa  E=-630.7894395495 rms 7.57e-07 max 2.74e-05 nS=4 nL=1 nC=9 t=53s
+  it 11 sa  E=-630.7894304843 rms 3.26e-07 max 1.60e-05 nS=4 nL=1 nC=10 t=55s
+  it 12 sa  E=-630.7894389227 rms 1.23e-07 max 3.50e-06 nS=4 nL=1 nC=11 t=58s
+  it 13 SL  E=-630.7894455142 rms 1.90e-07 max 5.41e-06 nS=5 nL=2 nC=11 t=67s
+DONE dimer:alkane_8:50

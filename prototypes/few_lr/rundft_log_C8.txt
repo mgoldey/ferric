@@ -20,3 +20,13 @@ Mem:              15           0          14           0           1          15
 {"mol": "alkane_8", "heavy": 8, "nao": 202, "route": "link", "sr": "link", "budget": 8.0, "cheap": null, "grid": null, "L": null, "tight": true, "converged": true, "iters": 15, "E": -315.39492100128194, "wall": 53.79760481099993, "peak_rss_GB": 0.588916, "rsh_lr": {"exchange": "link", "anchored": false, "exact_builds": 15, "cheap_builds": 0, "anchors": 0, "failed_verifications": 0}, "threads": "2"}
 Mem:              15           0          14           0           1          15
 === alkane_8 anchor1e-3 03:51:21
+[scf-ladder] rung 0 -> Converged after 14/200 iters, E = -315.3949210013  CONVERGED
+{"mol": "alkane_8", "heavy": 8, "nao": 202, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "cosx", "grid": "10:14", "L": 0.001, "tight": false, "converged": true, "iters": 14, "E": -315.3949210012782, "wall": 35.90599760600003, "peak_rss_GB": 0.600204, "rsh_lr": {"exchange": "cosx", "anchored": true, "exact_builds": 2, "cheap_builds": 14, "anchors": 2, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           0          13           0           1          14
+=== alkane_8 anchor1e-4 03:51:57
+[scf-ladder] rung 0 -> Converged after 14/200 iters, E = -315.3949210013  CONVERGED
+{"mol": "alkane_8", "heavy": 8, "nao": 202, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "cosx", "grid": "10:14", "L": 0.0001, "tight": false, "converged": true, "iters": 14, "E": -315.3949210012815, "wall": 35.86140990199999, "peak_rss_GB": 0.60264, "rsh_lr": {"exchange": "cosx", "anchored": true, "exact_builds": 2, "cheap_builds": 14, "anchors": 2, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           0          13           0           1          14
+=== alkane_8 anchorfit 03:52:33
+[scf-ladder] rung 0 -> Converged after 13/200 iters, E = -315.3949210013  CONVERGED
+{"mol": "alkane_8", "heavy": 8, "nao": 202, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "fitted", "grid": null, "L": 0.001, "tight": false, "converged": true, "iters": 13, "E": -315.3949210012823, "wall": 32.247301198999935, "peak_rss_GB": 0.794376, "rsh_lr": {"exchange": "fitted", "anchored": true, "exact_builds": 2, "cheap_builds": 13, "anchors": 2, "failed_verifications": 0}, "threads": "2"}

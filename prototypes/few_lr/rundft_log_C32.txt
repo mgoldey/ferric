@@ -1,0 +1,10 @@
+Mem:              15           1          13           0           1          14
+=== alkane_32 cosx 03:53:17
+[scf-ladder] rung 0 -> Converged after 15/200 iters, E = -1258.0154777306  CONVERGED
+{"mol": "alkane_32", "heavy": 32, "nao": 778, "route": "cosx", "sr": "link", "budget": 8.0, "cheap": null, "grid": "10:14", "L": null, "tight": false, "converged": true, "iters": 15, "E": -1258.0154777305966, "wall": 377.94565964899994, "peak_rss_GB": 3.976064, "rsh_lr": {"exchange": "cosx", "anchored": false, "exact_builds": 0, "cheap_builds": 15, "anchors": 0, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           5           9           0           1          10
+=== alkane_32 anchor1e-3 03:59:35
+[scf-ladder] rung 0 -> Converged after 26/200 iters, E = -1257.9976812783  CONVERGED
+{"mol": "alkane_32", "heavy": 32, "nao": 778, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "cosx", "grid": "10:14", "L": 0.001, "tight": false, "converged": true, "iters": 26, "E": -1257.9976812783266, "wall": 706.4615074219998, "peak_rss_GB": 3.994408, "rsh_lr": {"exchange": "cosx", "anchored": true, "exact_builds": 2, "cheap_builds": 26, "anchors": 2, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           5           9           0           1          10
+=== alkane_32 link 04:11:21

@@ -1,1 +1,28 @@
 === --lr anch --cheap cosx:10:26:d
+alkane_8: nao 202 nocc 33 setup 1.3s cheap cosx:10:26:d naux None rss 0.50 GB
+  it  1 Sc  E=-315.1772598396 rms 7.79e-03 max 1.31e-01 nS=1 nL=0 nC=1 t=4s
+  it  2 Sc  E=-315.3905640601 rms 1.68e-03 max 2.51e-02 nS=2 nL=0 nC=2 t=7s
+  it  3 Sc  E=-315.3952414700 rms 3.26e-04 max 6.58e-03 nS=3 nL=0 nC=3 t=10s
+  it  4 Sc  E=-315.3953801559 rms 9.09e-05 max 1.26e-03 nS=4 nL=0 nC=4 t=12s
+  it  5 SL  E=-315.3947199828 rms 6.16e-05 max 9.93e-04 nS=5 nL=1 nC=4 t=16s
+  it  6 Sa  E=-315.3947199279 rms 1.39e-05 max 2.19e-04 nS=6 nL=1 nC=5 t=19s
+  it  7 Sa  E=-315.3947197534 rms 5.14e-06 max 7.94e-05 nS=7 nL=1 nC=6 t=22s
+  it  8 Sa  E=-315.3947196016 rms 1.14e-06 max 1.70e-05 nS=8 nL=1 nC=7 t=25s
+  it  9 Sa  E=-315.3947195779 rms 1.34e-07 max 2.41e-06 nS=9 nL=1 nC=8 t=28s
+  it 10 SL  E=-315.3947227690 rms 2.03e-07 max 3.97e-06 nS=10 nL=2 nC=8 t=32s
+=== --sr ace --lr anch --cheap cosx:10:26:d
+alkane_8: nao 202 nocc 33 setup 0.4s cheap cosx:10:26:d naux None rss 0.52 GB
+  it  1 Sc  E=-315.1772598396 rms 7.79e-03 max 1.31e-01 nS=1 nL=0 nC=1 t=3s
+  it  2 sc  E=-315.3992046197 rms 1.59e-03 max 2.47e-02 nS=1 nL=0 nC=2 t=4s
+  it  3 sc  E=-315.4068930874 rms 2.85e-04 max 7.13e-03 nS=1 nL=0 nC=3 t=5s
+  it  4 Sc  E=-315.3952355678 rms 1.90e-04 max 2.58e-03 nS=2 nL=0 nC=4 t=9s
+  it  5 sc  E=-315.3963072489 rms 6.11e-05 max 9.76e-04 nS=2 nL=0 nC=5 t=10s
+  it  6 sL  E=-315.3954965341 rms 5.98e-05 max 9.43e-04 nS=2 nL=1 nC=5 t=12s
+  it  7 Sa  E=-315.3947192407 rms 1.76e-05 max 4.20e-04 nS=3 nL=1 nC=6 t=15s
+  it  8 sa  E=-315.3946322248 rms 6.57e-06 max 2.08e-04 nS=3 nL=1 nC=7 t=16s
+  it  9 sa  E=-315.3946909614 rms 2.23e-06 max 4.00e-05 nS=3 nL=1 nC=8 t=17s
+  it 10 Sa  E=-315.3947197865 rms 1.07e-06 max 2.74e-05 nS=4 nL=1 nC=9 t=20s
+  it 11 sa  E=-315.3947152539 rms 4.62e-07 max 1.60e-05 nS=4 nL=1 nC=10 t=21s
+  it 12 sa  E=-315.3947194731 rms 1.74e-07 max 3.50e-06 nS=4 nL=1 nC=11 t=22s
+  it 13 SL  E=-315.3947227689 rms 2.68e-07 max 5.41e-06 nS=5 nL=2 nC=11 t=27s
+DONE alkane_8
