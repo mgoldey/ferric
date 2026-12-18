@@ -253,6 +253,9 @@ Limits:
   symmetric density (`hermi=1`, shape `(nao, nao)`). A stacked or
   non-symmetric density raises `InputError`; that build screens with
   Schwarz.
+- `j(D, ...)` is the J-only build (`jk`'s J without any exchange work, for a
+  caller that holds K frozen). It takes `screening=` (`"csb"` included) for
+  stacks and every `hermi`; a stack is one pass per density.
 - CSB is refused for terf and terfc operators.
 - In a 3-D cluster CSB removes fewer quartets than in a chain (the water
   row of the table: 381 M of 528 M kept, against 130 M of 304 M on C64).
