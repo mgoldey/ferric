@@ -486,7 +486,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         (FieldClass::Route, &route[..]),
         (FieldClass::StateSelecting, &state_selecting[..]),
     ] {
-        for (name, value) in group {
+        for (name, value) in group.iter().filter(|(n, v)| !omitted_at_default(n, v)) {
             field(out, name, class, value.clone());
         }
     }
@@ -518,6 +518,20 @@ const ABSENT_IN_OLDER_FILES: [(&str, &str); 6] = [
     ("rsh_lr_anchor", "None"),
     ("rsh_sr_ace", "None"),
 ];
+
+/// Fields written only when they differ from [`ABSENT_IN_OLDER_FILES`]'s
+/// value, so a default-route file is the one a build from before the field
+/// wrote, and that build still reads it (it would see an unknown field as a
+/// mismatch). The comparison reads an absent field as that value on both
+/// sides.
+const OMITTED_AT_DEFAULT: [&str; 3] = ["rsh_lr_exchange", "rsh_lr_anchor", "rsh_sr_ace"];
+
+fn omitted_at_default(name: &str, value: &str) -> bool {
+    OMITTED_AT_DEFAULT.contains(&name)
+        && ABSENT_IN_OLDER_FILES
+            .iter()
+            .any(|(n, v)| *n == name && *v == value)
+}
 
 /// Environment switches an SCF reads directly, with raw values compared. None has
 /// a measured effect on the answer here, so they are in on suspicion: a false
@@ -875,6 +889,25 @@ pub struct ReadVerdict {
     pub format_version: u64,
 }
 
+/// The value [`ABSENT_IN_OLDER_FILES`] gives a field a file lacks.
+fn implied(name: &str) -> Option<String> {
+    ABSENT_IN_OLDER_FILES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, v)| (*v).to_string())
+}
+
+/// The current side's value. It is filled in only for a field written just
+/// off its default ([`OMITTED_AT_DEFAULT`]): any other field absent from it
+/// is a real difference.
+fn current_value(field: Option<&IdentityField>, name: &str) -> Option<String> {
+    match field {
+        Some(f) => Some(f.value.clone()),
+        None if OMITTED_AT_DEFAULT.contains(&name) => implied(name),
+        None => None,
+    }
+}
+
 fn compare_fields(file: &ScfIdentity, current: &ScfIdentity) -> Vec<Mismatch> {
     let file_by_name: BTreeMap<&str, &IdentityField> =
         file.fields.iter().map(|f| (f.name.as_str(), f)).collect();
@@ -894,14 +927,8 @@ fn compare_fields(file: &ScfIdentity, current: &ScfIdentity) -> Vec<Mismatch> {
             let (a, b) = (file_by_name.get(name), current_by_name.get(name));
             let class = b.or(a).map(|f| f.class)?;
             // An older file's missing field reads as the value it ran under.
-            let implied = || {
-                ABSENT_IN_OLDER_FILES
-                    .iter()
-                    .find(|(n, _)| *n == name)
-                    .map(|(_, v)| (*v).to_string())
-            };
-            let file_value = a.map(|f| f.value.clone()).or_else(implied);
-            let current_value = b.map(|f| f.value.clone());
+            let file_value = a.map(|f| f.value.clone()).or_else(|| implied(name));
+            let current_value = current_value(b.copied(), name);
             (file_value != current_value).then(|| Mismatch {
                 name: name.to_string(),
                 class,

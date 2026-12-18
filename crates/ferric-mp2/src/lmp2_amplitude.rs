@@ -286,6 +286,19 @@ pub struct AmplitudeLmp2Config {
 /// §amplitude-lmp2-fock-screen-default.
 pub const FOCK_SCREEN_KAPPA_DEFAULT: f64 = 1.0;
 
+/// THE validator of an amplitude threshold ε (finite and ≥ 0; 0 keeps every
+/// amplitude). Every local method reads it: the local MP2 and dRPA entries,
+/// [`crate::local_operators::LocalEps`], local OP-MP3, the periodic Γ-point
+/// LMP2 and the CLI's `[local] eps` / `eps_sweep`. `what` names the setting
+/// in the message (`"[local] eps"`, `"local OP-MP3: eps"`, ...).
+pub fn check_eps(what: &str, eps: f64) -> Result<(), String> {
+    if eps.is_finite() && eps >= 0.0 {
+        Ok(())
+    } else {
+        Err(format!("{what} must be finite and >= 0 (got {eps})"))
+    }
+}
+
 impl Default for AmplitudeLmp2Config {
     fn default() -> Self {
         Self {
@@ -1273,6 +1286,7 @@ pub fn amplitude_lmp2(
     cfg: &AmplitudeLmp2Config,
 ) -> Result<AmplitudeLmp2Result, FerricError> {
     require_hf_reference(rhf, "lmp2_amplitude")?;
+    lmp2_memory_check((mol, dfbs, rhf), cfg, LocalMp2Memory::in_core(cfg))?;
     let (vvhv, t_spaces_s, report) =
         checked_vvhv_with(mol, obs, obs_bs, rhf, "lmp2_amplitude", &cfg.virtual_space)?;
     let mut r = amplitude_lmp2_with_virtuals(mol, obs, dfbs, op, rhf, cfg, &vvhv)?;
@@ -1280,6 +1294,89 @@ pub fn amplitude_lmp2(
     r.virtual_space = report;
     eprintln!("lmp2_amplitude: {}", r.virtual_space.log_line(&r.timings));
     Ok(r)
+}
+
+/// The local MP2's part of the early memory check
+/// ([`crate::local_memory::local_memory_check`]). In core it runs on the
+/// global RI factor (with per-pair domain fits when `fit_radius_bohr` is
+/// set, which form no global whitened copy); at ε = 0 the PCG holds its
+/// [`crate::ragged::PCG_RESIDENT_VECTORS`] amplitude vectors beside the full
+/// pair space, while the gather plan is optional (the plan-free matvec is
+/// the smallest tier). At ε > 0 the ragged sets scale with the pattern and
+/// the integral-direct strips with the locality maps; both are charged when
+/// they exist, so the smallest tier adds nothing here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalMp2Memory {
+    /// The run's ε.
+    pub eps: f64,
+    /// The shared integral planes of the route.
+    pub route: crate::local_memory::LocalRoute,
+}
+
+impl LocalMp2Memory {
+    /// The in-core route of `cfg`.
+    pub fn in_core(cfg: &AmplitudeLmp2Config) -> Self {
+        use crate::local_memory::LocalRoute;
+        Self {
+            eps: cfg.eps,
+            route: match cfg.fit_radius_bohr {
+                None => LocalRoute::GlobalFactor,
+                Some(_) => LocalRoute::GlobalFactorDomainFits,
+            },
+        }
+    }
+
+    /// The integral-direct route ([`crate::lmp2_direct`]).
+    pub fn direct(eps: f64) -> Self {
+        Self {
+            eps,
+            route: crate::local_memory::LocalRoute::OwnIntegrals,
+        }
+    }
+}
+
+impl crate::local_memory::LocalMemoryModel for LocalMp2Memory {
+    fn route(&self) -> crate::local_memory::LocalRoute {
+        self.route
+    }
+
+    fn eps(&self) -> f64 {
+        self.eps
+    }
+
+    fn reserve_minimum(
+        &self,
+        s: &crate::local_memory::LocalShapes,
+        plan: &mut ferric_core::memory::plan::MemoryPlan,
+    ) -> String {
+        if self.route == crate::local_memory::LocalRoute::OwnIntegrals {
+            return "integral-direct strips and pair blocks (charged after the locality maps)"
+                .into();
+        }
+        if self.eps != 0.0 {
+            return "eps-pattern plan-free PCG (charged by the solver)".into();
+        }
+        let amplitudes = (s.no * s.no).saturating_mul(s.nv * s.nv);
+        plan.reserve(
+            "exact PCG amplitude vectors",
+            crate::ragged::PCG_RESIDENT_VECTORS.saturating_mul(amplitudes),
+            ferric_core::memory::plan::Lifetime::Transient,
+        );
+        "exact (eps = 0) plan-free PCG".into()
+    }
+}
+
+/// The early memory check of a local MP2 run on the reference `rhf`
+/// ([`crate::local_memory::local_memory_check`] with `model`), before the
+/// VV-HV space, the localization and any integral.
+pub fn lmp2_memory_check(
+    (mol, dfbs, rhf): (&Molecule, &PreparedBasis, &ScfResult),
+    cfg: &AmplitudeLmp2Config,
+    model: LocalMp2Memory,
+) -> Result<(), FerricError> {
+    use crate::local_memory::{local_memory_check, LocalShapes};
+    let s = LocalShapes::of_reference(mol, rhf, dfbs.nbasis(), cfg.frozen_core)?;
+    local_memory_check("amplitude LMP2", &model, &s, cfg.eri3_budget_bytes).map(drop)
 }
 
 /// Number of probe vectors [`probe_vvhv`] applies.
@@ -1710,6 +1807,24 @@ pub fn assemble_basis(
     let t_loc0 = std::time::Instant::now();
     let sp = localized_spaces_lambda(mol, obs, rhf, cfg.frozen_core, vvhv, cfg.lambda_boys_spec())?;
     let t_loc_s = t_loc0.elapsed().as_secs_f64();
+    assemble_basis_on_spaces((obs, dfbs), op, (&sp, vvhv), cfg.eri3_budget_bytes, t_loc_s)
+}
+
+/// The operator-dependent half of [`assemble_basis`]: the unwhitened RI
+/// factor `(P|op|ia)` and the metric `(P|op|Q)` of `op` on already-built
+/// [`LocalizedSpaces`]. The spaces (Boys occupieds, VV-HV virtuals, Fock
+/// blocks, centroids) do not depend on the operator, so a caller that needs
+/// several operators on one localization (the ranges of a range-separated
+/// method) builds the spaces once and calls this per operator; each result is
+/// bit-identical to [`assemble_basis`] at that operator. `t_loc_s` is the
+/// localization wall time to record in the result.
+pub fn assemble_basis_on_spaces(
+    (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+    op: Operator,
+    (sp, vvhv): (&LocalizedSpaces, &VvHv),
+    eri3_budget: Option<usize>,
+    t_loc_s: f64,
+) -> Result<LocalizedBasis, FerricError> {
     let LocalizedSpaces {
         c_locc,
         f_oo,
@@ -1720,9 +1835,16 @@ pub fn assemble_basis(
         nv,
         lambda_boys,
         ..
-    } = sp;
+    } = sp.clone();
     let c_vloc = &vvhv.c_vloc;
-    let budget = eri3_budget_bytes(cfg.eri3_budget_bytes);
+    let shapes = crate::local_memory::LocalShapes {
+        nbas: obs.nbasis(),
+        naux: dfbs.nbasis(),
+        no,
+        nv,
+    };
+    crate::local_memory::check_basis_planes(&shapes, eri3_budget)?;
+    let budget = eri3_budget_bytes(eri3_budget);
     let b3 = eri3_mo_ov_blocked(op, obs, dfbs, &c_locc, c_vloc, budget)?;
     let naux = b3.shape()[0];
     let v2c = coulomb_metric_2c(op, dfbs)?;
@@ -2765,6 +2887,24 @@ pub fn amplitude_lmp2_with_virtuals(
     // ---- basis stage: NO 4-index object is formed here ----
     let t0 = std::time::Instant::now();
     let lb = assemble_basis(mol, obs, dfbs, op, rhf, cfg, vvhv)?;
+    amplitude_lmp2_from_basis((mol, obs, dfbs), op, rhf, (cfg, vvhv), &lb, t0)
+}
+
+/// [`amplitude_lmp2_with_virtuals`] from an already-assembled
+/// [`LocalizedBasis`] for `op` (the ε-dependent stage: ragged assembly, PCG
+/// solve, Hylleraas energy). `t_start` is when the caller began the basis
+/// stage, so the assembly timing keeps its meaning. Lets a caller share one
+/// localization across operators ([`assemble_basis_on_spaces`]).
+pub fn amplitude_lmp2_from_basis(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    op: Operator,
+    rhf: &ScfResult,
+    (cfg, vvhv): (&AmplitudeLmp2Config, &VvHv),
+    lb: &LocalizedBasis,
+    t_start: std::time::Instant,
+) -> Result<AmplitudeLmp2Result, FerricError> {
+    check_eps("amplitude LMP2: eps", cfg.eps).map_err(FerricError::General)?;
+    let t0 = t_start;
     let (no, nv) = (lb.no, lb.nv);
     let f_oo = &lb.f_oo;
 
@@ -2772,7 +2912,7 @@ pub fn amplitude_lmp2_with_virtuals(
         mol,
         dfbs,
         op,
-        &lb,
+        lb,
         cfg.eps,
         1.0,
         cfg.pair_gate_cal,

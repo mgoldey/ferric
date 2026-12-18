@@ -564,13 +564,15 @@ impl<'a> RshLr<'a> {
 /// The anchored long-range exchange energy's correction to the trace formula
 /// the SCF evaluates, in units of `−¼ c_lr`.
 ///
-/// With `δ = D − D_r`, the Fock matrix uses `K = K_x(D_r) + K_c(δ)` and the
-/// reported energy is `E(D) = −¼c[tr(D_r K_x(D_r)) + 2 tr(δ K_x(D_r)) +
-/// tr(δ K_c(δ))]`: the exact long-range energy at `D_r` plus its exact
-/// first-order term, with only the second-order term from the cheap builder,
-/// so `E − E_x = −¼c tr(δ (K_c − K_x)(δ))`. The trace formula with `K` gives
-/// `−¼c tr(D K)`; the difference is `tr(δ K_x(D_r)) − tr(D_r K_c(δ))` times
-/// `−¼c`. (The trace formula alone is first order in the cheap builder's
+/// With `δ = D − D_r` and `s = max|δ|`, the Fock matrix uses
+/// `K = K_x(D_r) + s K_c(δ/s)` (the direct form: `kc_delta` is `s K_c(δ/s)`,
+/// which equals `K_c(δ)` only for a linear builder) and the reported energy
+/// is `E(D) = −¼c[tr(D_r K_x(D_r)) + 2 tr(δ K_x(D_r)) + tr(δ s K_c(δ/s))]`:
+/// the exact long-range energy at `D_r` plus its exact first-order term, with
+/// only the second-order term from the cheap builder, so
+/// `E − E_x = −¼c tr(δ (s K_c(δ/s) − K_x(δ)))`. The trace formula with `K`
+/// gives `−¼c tr(D K)`; the difference is
+/// `tr(δ K_x(D_r)) − tr(D_r s K_c(δ/s))` times `−¼c`. (The trace formula alone is first order in the cheap builder's
 /// error, and COSX's bilinear form is not exactly symmetric: that left
 /// 1.5e-8 Eh on C8H18/def2-SVP on the (10, 14) grid.)
 fn anchored_energy_correction(

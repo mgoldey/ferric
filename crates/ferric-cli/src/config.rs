@@ -1509,7 +1509,43 @@ impl RiCfg {
     }
 }
 
-pub const LOCAL_KINDS: &[&str] = &["rimp2", "att-rimp2", "drpa", "linlccd", "opmp3"];
+pub const LOCAL_KINDS: &[&str] = &[
+    "rimp2",
+    "att-rimp2",
+    "drpa",
+    "linlccd",
+    "opmp3",
+    "rs-mp2-rpa",
+];
+
+/// The `[mp2]` keys `kind` reads beyond `frozen_core` when it reads a closed
+/// list (`None`: the kind's own validation covers its keys), and the phrase
+/// [`Config::validate_local`] names them by. `local`: a `[local]` run;
+/// `exact_linlccd`: `linlccd_integrals = "exact"`, which fits no aux basis.
+fn mp2_reads(
+    kind: &str,
+    local: bool,
+    exact_linlccd: bool,
+) -> Option<(&'static [&'static str], &'static str)> {
+    const AUX: (&[&str], &str) = (&["auxbasis"], "auxbasis and frozen_core");
+    match (kind, local) {
+        ("drpa" | "rpax", _) | ("rimp2", true) => Some(AUX),
+        ("linlccd", _) if exact_linlccd => Some((
+            &["linlccd_variant", "linlccd_integrals"],
+            "frozen_core, linlccd_variant and linlccd_integrals (the exact route fits no \
+             aux basis)",
+        )),
+        ("linlccd", _) => Some((
+            &["auxbasis", "linlccd_variant", "linlccd_integrals"],
+            "auxbasis, frozen_core, linlccd_variant and linlccd_integrals",
+        )),
+        ("att-rimp2", true) => Some((
+            &["auxbasis", "omega", "att_operator", "att_r0", "att_omega"],
+            "auxbasis and frozen_core",
+        )),
+        _ => None,
+    }
+}
 
 /// `[local] scheme`: the local approximation applied to the method's
 /// amplitudes.
@@ -2025,12 +2061,8 @@ impl LocalCfg {
             }
             return Ok(None);
         }
-        let check_eps = |what: &str, e: f64| -> Result<(), String> {
-            if e.is_finite() && e >= 0.0 {
-                Ok(())
-            } else {
-                Err(format!("[local] {what} must be finite and >= 0 (got {e})"))
-            }
+        let check_eps = |what: &str, e: f64| {
+            ferric_mp2::lmp2_amplitude::check_eps(&format!("[local] {what}"), e)
         };
         let (eps, is_sweep) = match (self.eps, &self.eps_sweep) {
             (Some(_), Some(_)) => {
@@ -2230,6 +2262,13 @@ pub struct Mp2Cfg {
     /// values are a hard error ([`Mp2Cfg::linlccd_variant`]), and so is the
     /// key on any other kind.
     pub linlccd_variant: Option<String>,
+    /// LinLCCD (`kind = "linlccd"`) integrals: `"ri"` (default, the
+    /// closed-shell spin-adapted RI solver under `[mp2] auxbasis`) or
+    /// `"exact"` (exact four-centre integrals in spin orbitals, the
+    /// reference route; reads no aux basis and has no `[local]` form).
+    /// Unknown values are a hard error ([`Mp2Cfg::linlccd_integrals`]), and
+    /// so is the key on any other kind.
+    pub linlccd_integrals: Option<String>,
     /// κ-regularized MP2 (Lee/Head-Gordon JCTC 2018) for `kind = "rimp2"`:
     /// damps every amplitude by (1 − e^{−κΔ})², κ in inverse Hartree
     /// (κ→∞ recovers plain MP2; the paper's recommended value is ~1.45).
@@ -2345,6 +2384,12 @@ pub struct Mp2Cfg {
     /// one job; exclusive with `formulation`. Pairs with `omega_scan` or runs
     /// alone at the single `omega`.
     pub formulations: Option<Vec<String>>,
+    /// `rs-mp2-rpa` only: which dRPA rings to compute. `"needed"` (default) runs
+    /// only the rings the formulations read; `"all"` also runs the Coulomb dRPA
+    /// for B and the SR/LR rings for T, so plain dRPA, the attenuated MP2 and
+    /// both formulations come from ONE run (one SCF, one Coulomb stage). The
+    /// per-range block printed after the usual lines carries every ring.
+    pub rings: Option<String>,
     /// Bonded (shorter-range) terfc cutoff **r0(1)** in **Å**, used ONLY by
     /// `method.kind = "scs-mp2-2terfc"`. Omitted: 0.75 Å for aug-cc-pVTZ (the
     /// SCS-MP2(2terfc, aTZ) fit, J. Phys. Chem. B 118, 6519 (2014)); any other
@@ -2583,6 +2628,34 @@ impl Mp2Cfg {
         Ok(())
     }
 
+    /// `[mp2] rings`: read by `method.kind = "rs-mp2-rpa"` only; `"needed"` or
+    /// `"all"`.
+    pub fn validate_rs_rings(&self, kind: &str) -> Result<(), String> {
+        let Some(r) = &self.rings else {
+            return Ok(());
+        };
+        if kind != "rs-mp2-rpa" {
+            return Err(format!(
+                "[mp2] rings is read by method.kind = \"rs-mp2-rpa\" only; \
+                 kind = \"{kind}\" would silently ignore it"
+            ));
+        }
+        match r.as_str() {
+            "needed" | "all" => Ok(()),
+            other => Err(format!(
+                "[mp2] rings: unknown \"{other}\"; expected \"needed\" or \"all\""
+            )),
+        }
+    }
+
+    /// The parsed `[mp2] rings` (validated by [`Mp2Cfg::validate_rs_rings`]).
+    pub fn rs_rings(&self) -> ferric_rpa::RingSelection {
+        match self.rings.as_deref() {
+            Some("all") => ferric_rpa::RingSelection::All,
+            _ => ferric_rpa::RingSelection::Needed,
+        }
+    }
+
     /// The `att-rimp2` short-range operator (`att_operator`), strictly parsed
     /// and checked against the keys only one operator reads: `att_r0` with
     /// erfc and `omega` with terfc are errors (each would be silently
@@ -2733,6 +2806,17 @@ impl Mp2Cfg {
             None => Ok(ferric_cc::linlccd::LadderVariant::Hh),
             Some(s) => ferric_cc::linlccd::LadderVariant::parse_config_str(s)
                 .map_err(|e| format!("[mp2] linlccd_variant: {e}")),
+        }
+    }
+
+    /// `[mp2] linlccd_integrals` for `kind = "linlccd"`, parsed strictly by
+    /// the shared [`ferric_cc::linlccd::LinLccdIntegrals::parse_config_str`]:
+    /// `"ri"` (default) or `"exact"`.
+    pub fn linlccd_integrals(&self) -> Result<ferric_cc::linlccd::LinLccdIntegrals, String> {
+        match self.linlccd_integrals.as_deref() {
+            None => Ok(ferric_cc::linlccd::LinLccdIntegrals::Ri),
+            Some(s) => ferric_cc::linlccd::LinLccdIntegrals::parse_config_str(s)
+                .map_err(|e| format!("[mp2] linlccd_integrals: {e}")),
         }
     }
 
@@ -5193,7 +5277,7 @@ const OPEN_SHELL_SCF_KINDS: &[&str] = &["uhf", "rohf", "ksdft"];
 /// stops before the basis is even loaded. (`run_optimize`/`run_frequencies`
 /// also refuse every kind they do not handle, but only after the geometry,
 /// basis and memory pool are set up.)
-const ENERGY_ONLY_KINDS: &[&str] = &["ccd", "ccsd(t)", "eom-ccsd", "drpa"];
+const ENERGY_ONLY_KINDS: &[&str] = &["ccd", "ccsd(t)", "eom-ccsd", "drpa", "rpax"];
 
 /// `method.kind`s whose Kohn-Sham reference is chosen by `[rpa] xc` (the same
 /// list `run()` uses to turn `[rpa] xc` into the SCF functional).
@@ -5570,7 +5654,9 @@ impl Config {
                 "kind = \"{kind}\" accepts an open-shell molecule (on a UHF reference) for \
                  task = \"energy\" only; there is no unrestricted OO-MP2 nuclear gradient"
             ),
-            "linlccd" => "open-shell LinLCCD(hh) is library-only (ferric_cc::linlccd_u::u_linlccd)"
+            "linlccd" => "open-shell LinLCCD is library-only (ferric_cc::linlccd_u::u_linlccd); \
+                 both [mp2] linlccd_integrals routes (the closed-shell RI default and \
+                 \"exact\") need a closed-shell RHF reference"
                 .to_string(),
             "ccsd" | "ccsd(t)" => format!(
                 "kind = \"{kind}\" accepts an open-shell molecule (on a UHF reference) for \
@@ -5581,6 +5667,9 @@ impl Config {
                  kind = \"ccsd\" or \"ccsd(t)\" (spin-blocked UCCSD on a UHF reference)",
                 if kind == "ccd" { "CCD" } else { "EOM-CCSD" }
             ),
+            "rpax" => "RPAx runs on a closed-shell RHF reference only (library: \
+                       ferric_rpa::run_rpax also takes a UHF reference)"
+                .to_string(),
             "drpa" => "dRPA (exact or local) runs on a single restricted occupied space; \
                        no open-shell variant exists in the CLI (open-shell RPA is \
                        kind = \"pdep-rpa\")"
@@ -5785,6 +5874,7 @@ impl Config {
         self.check_ri_j_precision_against_mixed_kernels()?;
         self.validate_guess_basis_keys()?;
         self.mp2.linlccd_variant()?;
+        self.mp2.linlccd_integrals()?;
         self.cc_ladder()?;
         self.cc_fno()?;
         self.local_model()?;
@@ -5793,6 +5883,57 @@ impl Config {
             Some(pcm) => pcm.to_pcm_config().map(|_| ()),
             None => Ok(()),
         }
+    }
+
+    /// What `[local]` on `method.kind = "rs-mp2-rpa"` does not support, each
+    /// refused by the key that asks for it (`ferric_rpa::rs_mp2_rpa_local`):
+    /// the terf split (the signed long-range factor has no path under
+    /// masking), so `attenuator`, `r0`, `r0_sweep` and `terf_omega`, and a
+    /// canonical reference. `integral_direct`, `virtual_space`, `lambda_boys`,
+    /// `fock_screen` and `eps_sweep` are refused by the shared rules above
+    /// and below; open shell by the closed-shell rule at the end of
+    /// [`Config::validate_local`].
+    fn validate_local_rs_mp2_rpa(&self, model: &LocalModel) -> Result<(), String> {
+        let m = &self.mp2;
+        let terf_keys = [
+            (
+                m.attenuator.as_deref().is_some_and(|a| a != "erf"),
+                "attenuator",
+            ),
+            (m.r0.is_some(), "r0"),
+            (m.r0_sweep.is_some(), "r0_sweep"),
+            (m.terf_omega.is_some(), "terf_omega"),
+        ];
+        // One point, one formulation: the local route is a single-point
+        // approximation, compared against the RI scan point by point.
+        let scan_keys = [
+            (m.omega_scan.is_some(), "omega_scan"),
+            (m.formulations.is_some(), "formulations"),
+        ];
+        if let Some((_, key)) = scan_keys.iter().find(|(set, _)| *set) {
+            return Err(format!(
+                "[local] with method.kind = \"rs-mp2-rpa\" runs one omega and one \
+                 formulation: [mp2] {key} is not supported under [local]. Run the points as \
+                 separate inputs, or remove [local] to scan exactly"
+            ));
+        }
+        if let Some((_, key)) = terf_keys.iter().find(|(set, _)| *set) {
+            return Err(format!(
+                "[local] with method.kind = \"rs-mp2-rpa\" supports the erf split only: \
+                 [mp2] {key} selects the terf split, whose long-range factor is the signed \
+                 [B_C; B_terfc] and has no path under the amplitude mask. Remove [mp2] {key} \
+                 (erf), or remove [local] to run terf exactly"
+            ));
+        }
+        if model.reference {
+            return Err(
+                "[local] reference = true is not supported with method.kind = \"rs-mp2-rpa\": \
+                 there is no canonical reference inside the local run; compare with the same \
+                 input without [local] (the RI scan), which is the eps -> 0 limit"
+                    .to_string(),
+            );
+        }
+        Ok(())
     }
 
     /// The integral-direct-specific `[local]` rules: the kind, and the
@@ -5818,7 +5959,8 @@ impl Config {
                         MP2,
                     ),
                     (
-                        l.cg_energy_target.is_some(),
+                        // rs-mp2-rpa's local MP2 ranges run the same PCG
+                        l.cg_energy_target.is_some() && kind != "rs-mp2-rpa",
                         "cg_energy_target",
                         "sets the energy-error stop of the local-MP2 amplitude solve",
                         ", which solves to its own tolerance",
@@ -6210,6 +6352,7 @@ impl Config {
         }
 
         self.mp2.validate_rs_scan_keys(kind)?;
+        self.mp2.validate_rs_rings(kind)?;
 
         if let Some(w) = self.mp2.terf_omega {
             if kind != "rs-mp2-rpa" || self.mp2.attenuator.as_deref() != Some("terf") {
@@ -6484,6 +6627,33 @@ impl Config {
         Ok(())
     }
 
+    /// The `[mp2]` LinLCCD keys are read by `kind = "linlccd"` only, and its
+    /// exact-integral route has no `[local]` form. Returns whether this run
+    /// is the exact-integral LinLCCD.
+    fn linlccd_key_scope(&self, kind: &str, local: bool) -> Result<bool, String> {
+        for (key, set) in [
+            ("linlccd_variant", self.mp2.linlccd_variant.is_some()),
+            ("linlccd_integrals", self.mp2.linlccd_integrals.is_some()),
+        ] {
+            if set && kind != "linlccd" {
+                return Err(format!(
+                    "[mp2] {key} is read by method.kind = \"linlccd\" only; kind = \
+                     \"{kind}\" would silently ignore it"
+                ));
+            }
+        }
+        let exact = kind == "linlccd"
+            && self.mp2.linlccd_integrals()? == ferric_cc::linlccd::LinLccdIntegrals::Exact;
+        if exact && local {
+            return Err(
+                "[mp2] linlccd_integrals = \"exact\" is the canonical exact-integral \
+                 LinLCCD; [local] runs its own localized RI solver. Remove one of them."
+                    .to_string(),
+            );
+        }
+        Ok(exact)
+    }
+
     /// The kind/task rules of `[local]` and of the `[mp2]` keys a correlated
     /// kind with a local variant does not read. Every refusal is a key the run
     /// would otherwise silently ignore, or a combination no code path
@@ -6495,10 +6665,12 @@ impl Config {
     /// * a local run with `task != "energy"` (no local gradient exists) or an
     ///   open-shell molecule (every local path localizes one restricted
     ///   occupied space);
-    /// * `[mp2] linlccd_variant` on any kind but `linlccd`;
-    /// * any other `[mp2]` key on `drpa`, `linlccd` or a local `rimp2`, which
-    ///   read only `auxbasis` and `frozen_core` (plus `linlccd_variant` for
-    ///   `linlccd`). The set of keys a file wrote comes from serde
+    /// * `[mp2] linlccd_variant` or `linlccd_integrals` on any kind but
+    ///   `linlccd`, and `linlccd_integrals = "exact"` with `[local]`;
+    /// * any other `[mp2]` key on `drpa`, `rpax`, `linlccd` or a local `rimp2`, which
+    ///   read only `auxbasis` and `frozen_core` (plus `linlccd_variant` and
+    ///   `linlccd_integrals` for `linlccd`, and no `auxbasis` on its exact
+    ///   route; [`mp2_reads`]). The set of keys a file wrote comes from serde
     ///   ([`Mp2Cfg::set_keys`]), so a new `[mp2]` field is covered without
     ///   touching this list.
     pub fn validate_local(&self) -> Result<(), String> {
@@ -6516,22 +6688,8 @@ impl Config {
             ));
         }
         let model = self.local_model()?;
-        if self.mp2.linlccd_variant.is_some() && kind != "linlccd" {
-            return Err(format!(
-                "[mp2] linlccd_variant is read by method.kind = \"linlccd\" only; kind = \
-                 \"{kind}\" would silently ignore it"
-            ));
-        }
-        let read: Option<&[&str]> = match (kind, &model) {
-            ("drpa", _) => Some(&["auxbasis"][..]),
-            ("linlccd", _) => Some(&["auxbasis", "linlccd_variant"][..]),
-            ("rimp2", Some(_)) => Some(&["auxbasis"][..]),
-            ("att-rimp2", Some(_)) => {
-                Some(&["auxbasis", "omega", "att_operator", "att_r0", "att_omega"][..])
-            }
-            _ => None,
-        };
-        if let Some(read) = read {
+        let exact_linlccd = self.linlccd_key_scope(kind, model.is_some())?;
+        if let Some((read, reads_phrase)) = mp2_reads(kind, model.is_some(), exact_linlccd) {
             let stray: Vec<String> = self
                 .mp2
                 .set_keys()
@@ -6549,15 +6707,11 @@ impl Config {
                     ""
                 };
                 return Err(format!(
-                    "[mp2] {} {} not read by {what}, which reads only [mp2] auxbasis and \
-                     frozen_core{}; the run would silently ignore {}{kappa_hint}",
+                    "[mp2] {} {} not read by {what}, which reads only [mp2] {}; the run \
+                     would silently ignore {}{kappa_hint}",
                     stray.join(", "),
                     if stray.len() == 1 { "is" } else { "are" },
-                    if kind == "linlccd" {
-                        " and linlccd_variant"
-                    } else {
-                        ""
-                    },
+                    reads_phrase,
                     if stray.len() == 1 { "it" } else { "them" },
                 ));
             }
@@ -6565,6 +6719,9 @@ impl Config {
         let Some(model) = model else {
             return Ok(());
         };
+        if kind == "rs-mp2-rpa" {
+            self.validate_local_rs_mp2_rpa(&model)?;
+        }
         if model.is_sweep && kind != "drpa" {
             return Err(format!(
                 "[local] eps_sweep is supported for method.kind = \"drpa\" only (got \
@@ -7839,6 +7996,58 @@ mod compat_guard_tests {
         }
     }
 
+    /// `[mp2] linlccd_integrals` is strict, read by `linlccd` only, and the
+    /// exact route reads no aux basis and has no `[local]` form.
+    #[test]
+    fn linlccd_integrals_parses_strictly_and_is_scoped() {
+        use ferric_cc::linlccd::LinLccdIntegrals;
+        let c = |kind: &str, mp2: &str| cfg(kind, "energy", &format!("[mp2]\n{mp2}"));
+        assert_eq!(
+            c("linlccd", "").mp2.linlccd_integrals(),
+            Ok(LinLccdIntegrals::Ri)
+        );
+        for (s, want) in [
+            ("ri", LinLccdIntegrals::Ri),
+            ("exact", LinLccdIntegrals::Exact),
+        ] {
+            let k = c("linlccd", &format!("linlccd_integrals = {s:?}"));
+            assert_eq!(k.mp2.linlccd_integrals(), Ok(want));
+            assert_eq!(k.validate_local(), Ok(()));
+        }
+        for bad in ["RI", "df", "exact4c", ""] {
+            let e = c("linlccd", &format!("linlccd_integrals = {bad:?}"))
+                .validate_loaded_values()
+                .expect_err(bad);
+            assert!(
+                e.contains("linlccd_integrals") && e.contains("'exact'"),
+                "{e}"
+            );
+        }
+        let e = c("rimp2", "linlccd_integrals = \"ri\"")
+            .validate_local()
+            .expect_err("linlccd_integrals on rimp2");
+        assert!(
+            e.contains("linlccd_integrals") && e.contains("\"rimp2\""),
+            "{e}"
+        );
+        let e = c(
+            "linlccd",
+            "linlccd_integrals = \"exact\"\nauxbasis = \"cc-pvdz-ri\"",
+        )
+        .validate_local()
+        .expect_err("auxbasis with the exact route");
+        assert!(e.contains("auxbasis") && e.contains("no aux basis"), "{e}");
+        let e = cfg(
+            "linlccd",
+            "energy",
+            "[mp2]\nlinlccd_integrals = \"exact\"\n\
+             [local]\nscheme = \"amplitude-threshold\"\neps = 1e-4",
+        )
+        .validate_local()
+        .expect_err("[local] with the exact route");
+        assert!(e.contains("exact") && e.contains("[local]"), "{e}");
+    }
+
     /// `[local]` rules that do not depend on the kind: the scheme is strict,
     /// `eps` is REQUIRED with the amplitude threshold (no default), every
     /// other key is refused under `scheme = "none"`, values are range-checked,
@@ -8210,6 +8419,76 @@ mod compat_guard_tests {
             .err()
             .expect("typo must not parse");
         assert!(e.to_string().contains("epsilon"), "{e}");
+    }
+
+    /// `[local]` on `rs-mp2-rpa` reads eps and `cg_energy_target` from the
+    /// shared model, requires an explicit eps, and refuses every key the
+    /// route cannot honour BY NAME: the MP2-only direct/virtual/lambda/fock
+    /// keys, the terf split, a canonical reference, a sweep, and open shell.
+    #[test]
+    fn local_rs_mp2_rpa_takes_eps_and_refuses_what_it_cannot_mask() {
+        let at = "[local]\nscheme = \"amplitude-threshold\"\n";
+        let run = |mp2: &str, local: &str| {
+            let body = format!("{mp2}{at}{local}");
+            cfg("rs-mp2-rpa", "energy", &body).validate_local()
+        };
+        run("", "eps = 1e-4\n").unwrap();
+        run(
+            "[mp2]\nomega = 0.42\nformulation = \"coupled-rings\"\n",
+            "eps = 0.0\n",
+        )
+        .unwrap();
+        run("", "eps = 1e-4\ncg_energy_target = \"strict\"\n").unwrap();
+        let e = run("", "").unwrap_err();
+        assert!(e.contains("requires eps"), "{e}");
+        for (mp2, local, key) in [
+            (
+                "",
+                "eps = 1e-4\nintegral_direct = true\n",
+                "integral_direct",
+            ),
+            (
+                "",
+                "eps = 1e-4\nvirtual_space = \"local\"\n",
+                "virtual_space",
+            ),
+            ("", "eps = 1e-4\nlambda_boys = 0.5\n", "lambda_boys"),
+            ("", "eps = 1e-4\nfock_screen = true\n", "fock_screen"),
+            ("", "eps_sweep = [1e-3, 1e-4]\n", "eps_sweep"),
+            ("", "eps = 1e-4\nreference = true\n", "reference"),
+            (
+                "[mp2]\nattenuator = \"terf\"\n",
+                "eps = 1e-4\n",
+                "attenuator",
+            ),
+            ("[mp2]\nr0 = 1.6\n", "eps = 1e-4\n", "r0"),
+            ("[mp2]\nterf_omega = 0.4\n", "eps = 1e-4\n", "terf_omega"),
+            (
+                "[mp2]\nomega_scan = [0.3, 0.4]\n",
+                "eps = 1e-4\n",
+                "omega_scan",
+            ),
+            (
+                "[mp2]\nformulations = [\"delta-lr\"]\n",
+                "eps = 1e-4\n",
+                "formulations",
+            ),
+        ] {
+            let e = run(mp2, local).expect_err(key);
+            assert!(e.contains(key), "{key}: {e}");
+        }
+        // attenuator = "erf" is the default spelled out, not a terf request
+        run("[mp2]\nattenuator = \"erf\"\n", "eps = 1e-4\n").unwrap();
+        let open = format!(
+            "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\nmultiplicity = 3\n\
+             [basis]\nname = \"sto-3g\"\n[method]\nkind = \"rs-mp2-rpa\"\ntask = \"energy\"\n\
+             {at}eps = 1e-4\n"
+        );
+        let e = toml::from_str::<Config>(&open)
+            .unwrap()
+            .validate_local()
+            .unwrap_err();
+        assert!(e.contains("closed-shell only"), "{e}");
     }
 
     /// `[local]` rules that depend on the kind/task/molecule, and the `[mp2]`
@@ -16152,6 +16431,28 @@ mod cli_wired_keys_tests {
                 "[mp2]\nattenuator = \"terf\"\nterf_omega = -1.0\n",
             ),
             "finite and > 0",
+        );
+    }
+
+    #[test]
+    fn rings_is_read_by_rs_mp2_rpa_only_and_strictly_parsed() {
+        for v in ["needed", "all"] {
+            cfg(
+                "rs-mp2-rpa",
+                "energy",
+                1,
+                &format!("[mp2]\nrings = \"{v}\"\n"),
+            )
+            .validate_cli_wired_keys()
+            .unwrap();
+        }
+        refused(
+            &cfg("rs-mp2-rpa", "energy", 1, "[mp2]\nrings = \"some\"\n"),
+            "expected \"needed\" or \"all\"",
+        );
+        refused(
+            &cfg("att-rimp2", "energy", 1, "[mp2]\nrings = \"all\"\n"),
+            "rs-mp2-rpa\" only",
         );
     }
 

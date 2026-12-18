@@ -130,6 +130,7 @@
   - [18.4 Open-shell dielectric](18-rpa/04-open-shell-dielectric.md)
   - [18.5 The Laplace form of $\chi_0$](18-rpa/05-laplace-ao-chi0.md)
   - [18.6 Ring amplitudes with a threshold: local dRPA](18-rpa/06-local-drpa.md)
+  - [18.7 RPA with exchange: the TDHF-kernel plasmon energy](18-rpa/07-rpax-plasmon.md)
 - [19. Time-dependent density functional theory](19-tddft/index.md)
   - [19.1 Response matrices, TDA and the Casida equations](19-tddft/01-response.md)
   - [19.2 Transition dipoles and oscillator strengths](19-tddft/02-oscillator-strengths.md)

@@ -1391,9 +1391,20 @@ fn each_identity_mismatch_is_one_named_error_or_the_documented_guess_outcome() {
     assert!(quiet.warnings.is_empty() && quiet.logged.is_empty());
 }
 
+/// Water with the range-separated routes off their default (COSX,
+/// anchored, short-range ACE).
+fn off_default_lr_route() -> Scenario {
+    let mut s = Scenario::water(Spin::Restricted);
+    s.config.rsh_lr_exchange = crate::RshLrExchange::Cosx;
+    s.config.rsh_lr_anchor = Some(crate::RshLrAnchor::default());
+    s.config.rsh_sr_ace = Some(3);
+    s
+}
+
 #[test]
 fn every_identity_field_has_a_row() {
-    let fields: BTreeSet<String> = Scenario::water(Spin::Restricted)
+    // The long-range route's fields are written only off their default.
+    let fields: BTreeSet<String> = off_default_lr_route()
         .identity()
         .fields
         .iter()
@@ -2915,4 +2926,30 @@ fn an_f32_ri_k_route_round_trips() {
     r.ri_k_precision = crate::df_k::RiKPrecision::F32;
     fin.df_jk = Some(r.clone());
     assert_eq!(round_trip(&ck).final_state.unwrap().df_jk, Some(r));
+}
+
+/// A default-route file (fitted long-range band, no anchor) carries no
+/// `rsh_lr` key, in its final state or its identity: it is the file a build
+/// from before the long-range routes wrote, which refuses unknown keys and
+/// reads an unknown identity field as a mismatch. A non-default route is
+/// written in both places.
+#[test]
+fn a_default_route_file_carries_no_rsh_lr_key() {
+    let mut ck = final_ck(Spin::Restricted);
+    ck.final_state.as_mut().unwrap().rsh_lr = None;
+    let meta = String::from_utf8(super::format::encode_meta(&ck).unwrap()).unwrap();
+    assert!(!meta.contains("rsh_lr"), "{meta}");
+    assert!(!meta.contains("rsh_sr_ace"), "{meta}");
+
+    let mut ck = final_ck(Spin::Restricted);
+    ck.identity = off_default_lr_route().identity();
+    let meta = String::from_utf8(super::format::encode_meta(&ck).unwrap()).unwrap();
+    for key in [
+        "\"rsh_lr\"",
+        "rsh_lr_exchange",
+        "rsh_lr_anchor",
+        "rsh_sr_ace",
+    ] {
+        assert!(meta.contains(key), "{key}: {meta}");
+    }
 }

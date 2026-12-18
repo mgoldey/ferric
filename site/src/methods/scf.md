@@ -1123,7 +1123,7 @@ in `crates/ferric-scf/src/rsh_lr.rs` checks the direct form and that the
 difference form fails the same check.
 
 The reported energy is the exact long-range energy at `D_r` plus its exact
-first-order term in `δ`, with only the second-order term `tr(δ K_c(δ))` from
+first-order term in `δ`, with only the second-order term `tr(δ s K_c(δ/s))` from
 the cheap builder
 (`ferric-scf/src/rsh_lr.rs::anchored_energy_correction`). The plain trace
 `tr(D K)` is first order in the COSX error, and COSX's bilinear form is not

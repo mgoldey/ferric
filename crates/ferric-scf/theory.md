@@ -30,6 +30,7 @@ The derivations, proofs and measurements for `ferric-scf` are in the ferric book
 | MP2-V: attenuated MP2 with a VV10 tail | `mp2-v` | [`book/src/10-mp2/08-mp2-v.md`](../../book/src/10-mp2/08-mp2-v.md) | — | — |
 | Closed-shell orbital-optimized RI-MP2 | `oo-rimp2` | [`book/src/12-oo-laplace/01-oo-rimp2.md`](../../book/src/12-oo-laplace/01-oo-rimp2.md) | — | — |
 | Amplitude-threshold local MP2 | `amplitude-lmp2` | [`book/src/13-local-mp2/01-amplitude-lmp2.md`](../../book/src/13-local-mp2/01-amplitude-lmp2.md) | — | — |
+| Amplitude-threshold local OP-MP3 | `local-opmp3` | [`book/src/13-local-mp2/04-local-opmp3.md`](../../book/src/13-local-mp2/04-local-opmp3.md) | — | — |
 | Hartree–Fock nuclear gradient | `hf-gradient` | [`book/src/14-derivatives/01-hf-gradient.md`](../../book/src/14-derivatives/01-hf-gradient.md) | `scripts/cosx_gradient_sympy.py`, `scripts/hf_gradient_sympy.py` | `scf.grad.cosx`, `scf.grad.cosx-fit`, `scf.grad.hf`, `scf.grad.pulay` |
 | Gradients of density-fitted J and K | `df-jk-gradient` | [`book/src/14-derivatives/02-df-jk-gradient.md`](../../book/src/14-derivatives/02-df-jk-gradient.md) | `scripts/df_jk_gradient_sympy.py` | `df.grad.jk` |
 | XC gradient: AO-derivative and grid-response terms | `xc-gradient` | [`book/src/14-derivatives/03-xc-gradient.md`](../../book/src/14-derivatives/03-xc-gradient.md) | `scripts/dft_mgga_tau_gradient_sympy.py`, `scripts/dft_vv10_gradient_sympy.py` | `ks.grad.ao-derivative`, `ks.grad.grid-response`, `ks.grad.vv10.ao`, `ks.grad.vv10.full` |

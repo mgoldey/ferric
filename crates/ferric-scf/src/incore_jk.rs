@@ -881,6 +881,15 @@ impl IncoreSlot {
 /// store the iterations use; the response solves that follow the SCF on the
 /// same bounds (CPHF, Z-vector, OO-MP2) still find it.
 pub fn begin_scf(bounds: &SchwarzBounds) {
+    release_store(bounds);
+}
+
+/// Detach any store from `bounds`, which frees its memory and returns its
+/// pool charge once no J/K builder still holds it. A stage after the SCF that
+/// builds no more J/K on these bounds calls this, so the store stops holding
+/// budget the stage needs. A later J/K build on the bounds goes direct, and a
+/// later SCF decides its own store.
+pub fn release_store(bounds: &SchwarzBounds) {
     bounds.incore.set(None);
 }
 

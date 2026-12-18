@@ -13,6 +13,10 @@
 //!   instability), which must be reported per channel, with dRPA and SOSEX
 //!   still evaluated (their channel has `A − B = Δ` and `A + B = Δ + 2K`,
 //!   positive for any reference with positive gaps).
+//! * RPAx plasmon (`run_rpax`): second order equal to RI-MP2 (Coulomb and
+//!   erfc), exchange-off singlet equal to the dRPA plasmon, water/aug-cc-pVDZ
+//!   against the Python prototype's channel energies, and the stretched-H2
+//!   triplet instability reported with its smallest Ω².
 
 use std::path::{Path, PathBuf};
 
@@ -24,7 +28,9 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::drpa_amplitude::{canonical_plasmon_drpa, AmplitudeDrpaConfig};
 use ferric_mp2::rimp2::{ri_mp2, RiMp2Config};
 use ferric_mp2::u_rimp2::u_ri_mp2;
-use ferric_rpa::{run_rpa_variants, RpaVariant, RpaVariantsConfig, RpaVariantsResult};
+use ferric_rpa::exchange_variants::build_ring_problem;
+use ferric_rpa::RingIntegrals::{Exact, Ri};
+use ferric_rpa::{run_rpa_variants, run_rpax, RpaVariant, RpaVariantsConfig, RpaVariantsResult};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::uhf::{solve_uhf, UhfConfig};
@@ -296,4 +302,277 @@ fn stretched_h2_reports_the_triplet_instability() {
         .find(|c| c.channel == "singlet-direct")
         .unwrap();
     assert!(direct.stable && direct.min_eig_a_minus_b > 0.0);
+}
+
+/// RPAx (TDHF kernel, `½[E_pl(S) + 3 E_pl(T)]`) on water/6-31G: its
+/// second-order term is RI-MP2 with exchange on the same integrals (a sharp
+/// identity), its plasmon energy is RPAx-II, and with exchange switched off
+/// (`J' = X' = 0`) the singlet plasmon is the canonical dRPA plasmon energy.
+#[test]
+fn rpax_second_order_is_ri_mp2_and_exchange_off_is_drpa() {
+    let s = water_631g();
+    let scf = rhf(&s);
+    for fc in [0usize, 1] {
+        let x = run_rpax(
+            &s.mol,
+            &s.obs,
+            Ri(&s.dfbs),
+            Operator::coulomb(),
+            &scf,
+            fc,
+            None,
+        )
+        .unwrap();
+        let mp2 = ri_mp2(
+            &s.mol,
+            &s.obs,
+            &s.dfbs,
+            Operator::coulomb(),
+            &scf,
+            &RiMp2Config {
+                frozen_core: fc,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .mp2_corr;
+        assert!(
+            (x.second_order - mp2).abs() < 1e-10,
+            "fc {fc}: RPAx E2 {} vs RI-MP2 {mp2}",
+            x.second_order
+        );
+        let e = x.energy().unwrap();
+        let ii = run(&s, &scf, fc).energy(RpaVariant::RpaxII).unwrap();
+        assert!((e - ii).abs() < 1e-10, "fc {fc}: RPAx {e} vs RPAx-II {ii}");
+
+        let mut p = build_ring_problem(
+            &s.mol,
+            &s.obs,
+            Ri(&s.dfbs),
+            Operator::coulomb(),
+            &scf,
+            fc,
+            None,
+        )
+        .unwrap();
+        let k = p.direct.k.clone().unwrap();
+        p.direct.a_x = k.clone();
+        p.direct.b_x = k;
+        let singlet = p.rpax(None).unwrap().channels[0].plasmon.unwrap();
+        let drpa = canonical_plasmon_drpa(
+            &s.mol,
+            &s.obs,
+            &s.dfbs,
+            Operator::coulomb(),
+            &scf,
+            &AmplitudeDrpaConfig {
+                frozen_core: fc,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            (singlet - drpa).abs() < 1e-11,
+            "fc {fc}: exchange-off singlet {singlet} vs dRPA plasmon {drpa}"
+        );
+    }
+}
+
+/// Water/aug-cc-pVDZ (aux aug-cc-pVDZ-RIFIT, frozen core 1, RHF with RI-JK
+/// def2-universal-jkfit, density_conv 1e-10; a monomer, so no CP question)
+/// against the Python prototype `benchmarks/srlr_fit/rpax/rsx_proto.py`
+/// (untracked; run 2026-12-17 on the rc14 wheel as `rsx_proto.py h2o.xyz
+/// --basis adz --omega-ang 0.5 --no-erf` with `run_rhf` patched to
+/// `density_conv=1e-10, max_iter=300`). It builds `J`, `J'`, `X'` from
+/// `compute_eri3_mo`/`compute_metric_2c` with a symmetric `V^-1/2` and
+/// diagonalizes the two channels itself. Values (Eh): Coulomb singlet
+/// plasmon −0.2052256527468046, triplet −0.1337035491150118, E_RPAx =
+/// ½(S + 3T) = −0.30316815004592; erfc at ω = 0.5 Å⁻¹ (0.2645886 bohr⁻¹;
+/// every block and the fitting metric erfc) singlet −0.16690295627554974,
+/// triplet −0.10093052821258652, E_RPAx = −0.23484727045665466. Its RI-MP2
+/// (−0.2193945766651983 Coulomb, −0.20756446195851602 erfc) equals
+/// ½[E2(S) + 3 E2(T)] to 1e-16 there.
+#[test]
+fn rpax_matches_the_prototype_on_water_adz() {
+    let s = sys(
+        &std::fs::read_to_string(workspace_root().join("testdata/molecules/validation/h2o.xyz"))
+            .unwrap(),
+        0,
+        1,
+        "aug-cc-pvdz",
+        "aug-cc-pvdz-rifit",
+    );
+    let jk = ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &s.obs).unwrap();
+    let cfg = RhfConfig::default()
+        .with_density_conv(1e-10)
+        .with_max_iter(300)
+        .with_df_j_aux(jk.clone())
+        .with_df_k_aux(jk);
+    let scf = solve_rhf(
+        &ParallelContext::default(),
+        &s.mol,
+        &s.obs,
+        op,
+        &bounds,
+        &cfg,
+    )
+    .unwrap();
+    assert!(scf.converged);
+    let omega = 0.5 * 0.529177210903;
+    for (op, want_s, want_t, want) in [
+        (
+            Operator::coulomb(),
+            -0.2052256527468046,
+            -0.1337035491150118,
+            -0.30316815004592,
+        ),
+        (
+            Operator::erfc(omega),
+            -0.16690295627554974,
+            -0.10093052821258652,
+            -0.23484727045665466,
+        ),
+    ] {
+        let x = run_rpax(&s.mol, &s.obs, Ri(&s.dfbs), op, &scf, 1, None).unwrap();
+        let (es, et) = (
+            x.channels[0].plasmon.unwrap(),
+            x.channels[1].plasmon.unwrap(),
+        );
+        let e = x.energy().unwrap();
+        eprintln!(
+            "{:?}: S {es:.12} ({:+.2e}) T {et:.12} ({:+.2e}) RPAx {e:.12} ({:+.2e}); \
+             min Omega^2 S {:?} T {:?}",
+            op.kind,
+            es - want_s,
+            et - want_t,
+            e - want,
+            x.channels[0].stability.min_omega_sq,
+            x.channels[1].stability.min_omega_sq,
+        );
+        for (got, want) in [(es, want_s), (et, want_t), (e, want)] {
+            assert!((got - want).abs() < PROTOTYPE_BAR, "{got} vs {want}");
+        }
+        assert!((x.second_order - x.mp2).abs() < 1e-12);
+    }
+}
+
+/// Agreement bar with the prototype (rc14 wheel, same SCF settings; its
+/// `V^-1/2` is symmetric with a 1e-10 relative eigenvalue cut, this one
+/// Cholesky). Measured 2026-12-17: 0 (Coulomb) and 1.3e-13 Eh (erfc), so
+/// 1e-10 leaves room for BLAS summation order only.
+const PROTOTYPE_BAR: f64 = 1e-10;
+
+/// erfc: the second-order term is the attenuated RI-MP2 of the same
+/// operator (every block, `J`, `J'`, `X'`, under erfc).
+#[test]
+fn rpax_erfc_second_order_is_attenuated_ri_mp2() {
+    let s = water_631g();
+    let scf = rhf(&s);
+    let op = Operator::erfc(0.3);
+    let x = run_rpax(&s.mol, &s.obs, Ri(&s.dfbs), op, &scf, 1, None).unwrap();
+    let mp2 = ri_mp2(
+        &s.mol,
+        &s.obs,
+        &s.dfbs,
+        op,
+        &scf,
+        &RiMp2Config {
+            frozen_core: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .mp2_corr;
+    assert!(
+        (x.second_order - mp2).abs() < 1e-10,
+        "erfc RPAx E2 {} vs attenuated RI-MP2 {mp2}",
+        x.second_order
+    );
+    let coulomb = run_rpax(
+        &s.mol,
+        &s.obs,
+        Ri(&s.dfbs),
+        Operator::coulomb(),
+        &scf,
+        1,
+        None,
+    )
+    .unwrap();
+    let (e, ec) = (x.energy().unwrap(), coulomb.energy().unwrap());
+    assert!(e < 0.0 && e > ec, "erfc {e} vs Coulomb {ec}");
+}
+
+/// Stretched H2/6-31G (3.0 Å): the RHF triplet RPAx channel is unstable.
+/// No energy, never a NaN: the error names the channel and its smallest Ω².
+#[test]
+fn rpax_reports_the_stretched_h2_triplet_instability() {
+    let st = h2(3.0);
+    let x = run_rpax(
+        &st.mol,
+        &st.obs,
+        Ri(&st.dfbs),
+        Operator::coulomb(),
+        &rhf(&st),
+        0,
+        None,
+    )
+    .unwrap();
+    let t = &x.channels[1];
+    eprintln!("stretched H2 triplet: {:?}", t.stability);
+    assert!(x.e_corr.is_none() && t.plasmon.is_none() && !t.stability.stable);
+    assert!(x.channels[0].plasmon.is_some_and(f64::is_finite));
+    let err = format!("{}", x.energy().unwrap_err());
+    assert!(err.contains("triplet-exchange"), "{err}");
+    let w2 = t
+        .stability
+        .min_omega_sq
+        .expect("one of A -+ B stays positive definite");
+    assert!(w2 < 0.0, "{w2}");
+}
+
+/// Exact four-centre route (`RingIntegrals::Exact`) on water/6-31G, frozen
+/// core 1: its second-order term is canonical (exact-ERI) MP2 to 1e-10 Eh,
+/// Coulomb and erfc(0.3). The RI-minus-exact RPAx difference (cc-pVDZ-RI) is
+/// reported next to the RI-MP2-minus-canonical-MP2 difference and must be of
+/// the same size: the fit error of the ring blocks is the fit error of MP2's.
+#[test]
+fn rpax_exact_route_is_canonical_mp2_and_ri_error_matches_mp2s() {
+    use ferric_mp2::canonical::canonical_mp2;
+    let s = water_631g();
+    let scf = rhf(&s);
+    for op in [Operator::coulomb(), Operator::erfc(0.3)] {
+        let exact = run_rpax(&s.mol, &s.obs, Exact, op, &scf, 1, None).unwrap();
+        let ri = run_rpax(&s.mol, &s.obs, Ri(&s.dfbs), op, &scf, 1, None).unwrap();
+        let mp2_exact = canonical_mp2(&s.mol, &s.obs, op, &scf, 1).unwrap();
+        assert!(
+            (exact.second_order - mp2_exact).abs() < 1e-10,
+            "{:?}: exact-route RPAx E2 {} vs canonical MP2 {mp2_exact}",
+            op.kind,
+            exact.second_order
+        );
+        let d_rpax = ri.energy().unwrap() - exact.energy().unwrap();
+        let d_mp2 = ri.second_order - mp2_exact;
+        eprintln!(
+            "{:?}: RPAx exact {:.12} RI {:.12} (RI - exact {d_rpax:+.3e}); \
+             MP2 exact {mp2_exact:.12} RI {:.12} (RI - exact {d_mp2:+.3e}); ratio {:.3}",
+            op.kind,
+            exact.energy().unwrap(),
+            ri.energy().unwrap(),
+            ri.second_order,
+            d_rpax / d_mp2
+        );
+        let ratio = (d_rpax / d_mp2).abs();
+        assert!(
+            d_mp2.abs() > 1e-7,
+            "{:?}: RI-MP2 fit error {d_mp2}",
+            op.kind
+        );
+        assert!(
+            (0.2..5.0).contains(&ratio),
+            "{:?}: RPAx RI error {d_rpax} vs MP2 RI error {d_mp2}",
+            op.kind
+        );
+    }
 }

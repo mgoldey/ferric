@@ -3,7 +3,7 @@
   "crates": {
     "benchmarks": 3,
     "ferric-cc": 9,
-    "ferric-cli": 22,
+    "ferric-cli": 21,
     "ferric-core": 3,
     "ferric-dft": 39,
     "ferric-gw": 20,

@@ -86,7 +86,7 @@ impl Opmp3Reference {
 }
 
 /// `(nocc_α, nocc_β)` from the electron count and multiplicity.
-fn occupations(mol: &Molecule) -> Result<(usize, usize), FerricError> {
+pub(crate) fn occupations(mol: &Molecule) -> Result<(usize, usize), FerricError> {
     let nelec = mol.nelec() as i64;
     let two_s = mol.multiplicity as i64 - 1;
     if two_s < 0 || nelec < two_s || (nelec + two_s) % 2 != 0 {

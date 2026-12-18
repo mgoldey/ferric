@@ -95,10 +95,32 @@ pub fn aux_route_charge_bytes(
     dfbs: &PreparedBasis,
     config: &PdepRpaConfig,
 ) -> Result<usize, FerricError> {
+    Ok(aux_route_charge(mol, obs, dfbs, config)?.total)
+}
+
+/// [`aux_route_charge_bytes`] with its phases and the AO tier the run takes
+/// ([`crate::budget::ScanCharge`]): the persistent planes plus the largest of
+/// the build phase (AO tensor at the tier the budget admits, plus the stream
+/// chunk) and the dRPA phase. The charge of the rs-mp2-rpa scan's Coulomb
+/// stage less its spin phase, by construction
+/// ([`crate::budget::phased_run_charge`]).
+pub fn aux_route_charge(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    config: &PdepRpaConfig,
+) -> Result<crate::budget::ScanCharge, FerricError> {
     let planes = crate::budget::EnergyRoutePlanes::AuxBasisLogDet;
-    Ok(crate::closed_shell_charge(mol, obs, dfbs, config, planes)?
-        .1
-        .total)
+    Ok(crate::closed_shell_charge(mol, obs, dfbs, config, planes)?.1)
+}
+
+/// [`aux_route_charge`] on the system `aux` was prepared on.
+pub fn aux_route_charge_on(
+    aux: &PreparedAux<'_>,
+    config: &PdepRpaConfig,
+) -> Result<crate::budget::ScanCharge, FerricError> {
+    let sys = aux.system();
+    aux_route_charge(sys.mol(), sys.basis(), aux.basis(), config)
 }
 
 /// The construction that produced a [`PdepRpaResult::e_rpa`].
@@ -193,7 +215,7 @@ pub fn run_pdep_rpa_energy(
         note_static_route(reason);
         return crate::run_pdep_rpa(mol, obs, dfbs, op, rhf, config);
     }
-    let pool_charge = crate::preflight_check_closed_shell(
+    let mut pool_charge = crate::preflight_check_closed_shell(
         mol,
         obs,
         dfbs,
@@ -203,14 +225,16 @@ pub fn run_pdep_rpa_energy(
     )?;
     let mp2_cfg = RiMp2Config {
         frozen_core: config.frozen_core,
-        memory_budget_bytes: config.memory_budget_bytes,
+        // The AO tier's budget (what the persistent planes leave).
+        memory_budget_bytes: Some(pool_charge.ao_budget()),
         ..Default::default()
     };
     let t_setup = crate::timing::Stage::start("pdep:rpa_intermediates(ERI3+metric+MOtransform)");
     let inter = compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
     t_setup.end();
+    let freq = pool_charge.reserve_drpa_phase()?;
     let (eps_occ, eps_vir) = active_energies(&inter, rhf);
-    aux_basis_log_det_energy(&inter, eps_occ, eps_vir, config, pool_charge.freq)
+    aux_basis_log_det_energy(&inter, eps_occ, eps_vir, config, freq)
 }
 
 /// [`run_pdep_rpa_energy`] from pre-built intermediates (the same contract as

@@ -78,6 +78,7 @@ pub mod quadrature;
 pub mod response_modes;
 /// Short-range MP2 + long-range RPA composite method.
 pub mod rs_mp2_rpa;
+pub mod rs_mp2_rpa_local;
 /// Boys-screened B-tile construction for sparse chi0.
 pub mod screen;
 /// Boys-localized seed vectors for the dielectric eigensolver (no production caller). Research route, feature `research`.
@@ -93,14 +94,15 @@ pub mod timing;
 pub use lanczos::{run_lanczos_full_rank, run_lanczos_seeded, LanczosResult};
 pub use rs_mp2_rpa::{
     rs_mp2_lr_rpa, rs_mp2_lr_rpa_erf_terf_scan, rs_mp2_lr_rpa_erf_terf_scan_on, rs_mp2_lr_rpa_on,
-    rs_mp2_lr_rpa_r0_scan, rs_mp2_lr_rpa_r0_scan_on, rs_mp2_lr_rpa_scan, rs_mp2_lr_rpa_scan_on,
-    ErfTerfGrid, RsMp2RpaConfig, RsMp2RpaFormulation, RsMp2RpaResult,
+    rs_mp2_lr_rpa_points, rs_mp2_lr_rpa_points_on, rs_mp2_lr_rpa_r0_scan, rs_mp2_lr_rpa_r0_scan_on,
+    rs_mp2_lr_rpa_scan, rs_mp2_lr_rpa_scan_on, ErfTerfGrid, RangeTerms, RingSelection,
+    RsMp2RpaConfig, RsMp2RpaFormulation, RsMp2RpaResult, ScanPoint,
 };
 
 pub use energy_route::{
-    aux_route_charge_bytes, aux_route_charge_bytes_on, exact_drpa_config, run_pdep_rpa_energy,
-    run_pdep_rpa_energy_from_intermediates, run_pdep_rpa_energy_on, RpaEnergyRoute,
-    EXACT_DRPA_QUAD_POINTS,
+    aux_route_charge, aux_route_charge_bytes, aux_route_charge_bytes_on, aux_route_charge_on,
+    exact_drpa_config, run_pdep_rpa_energy, run_pdep_rpa_energy_from_intermediates,
+    run_pdep_rpa_energy_on, RpaEnergyRoute, EXACT_DRPA_QUAD_POINTS,
 };
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -117,8 +119,8 @@ pub use dispersion::{
     DispersionPartition, DynamicPolarizability,
 };
 pub use exchange_variants::{
-    run_rpa_variants, ChannelStability, RingProblem, RpaVariant, RpaVariantsConfig,
-    RpaVariantsResult, VariantOutcome,
+    rpax_peak_bytes, run_rpa_variants, run_rpax, ChannelStability, RingIntegrals, RingProblem,
+    RpaVariant, RpaVariantsConfig, RpaVariantsResult, RpaxChannel, RpaxResult, VariantOutcome,
 };
 pub use screen::{build_screened_bov, build_screened_bov_boys, ScreenedBov};
 
@@ -388,36 +390,82 @@ impl std::fmt::Display for PdepRpaResult {
     }
 }
 
-/// RAII guards holding this run's pool charge for the RPA planes.
+/// RAII guards holding this run's pool charge for the RPA planes, phase by
+/// phase ([`budget::phased_run_charge`]).
 ///
-/// Two separate guards because the two halves are charged differently and the
-/// soft one may be absent:
+/// * `_persistent` covers the planes held for the whole run (metric buffers,
+///   the full `b_ov`, the retained inverse-dielectric stack). Over budget
+///   these REFUSE. It is reserved by the preflight.
+/// * `_drpa` covers the dRPA phase, reserved by
+///   [`RpaPoolCharge::reserve_drpa_phase`] once the intermediates are built:
+///   the static eigensolve planes (hard) and the per-worker
+///   frequency-quadrature scratch (soft), which `energy::quad_panel_width`
+///   already narrows when it does not fit, so a declined soft reservation
+///   means the loop runs panelled.
 ///
-/// * `_hard` covers the planes with NO streaming alternative (metric buffers,
-///   the full `b_ov`, the resident `(naux, nao, nao)` AO tensor, the assembled
-///   Lanczos matrix + eigenvectors, the `y` projection, the retained
-///   inverse-dielectric stack). Over budget, these REFUSE.
-/// * `_soft` covers the per-worker frequency-quadrature scratch, which
-///   `energy::quad_panel_width` already narrows and re-routes through
-///   `dielectric_matrix_from_projection_into_panelled` when it does not fit.
-///   `None` here means exactly that: the run proceeds panelled, which is what
-///   the pre-migration tree does on the same input. Hard-charging it would
-///   refuse jobs the current tree completes -- see this crate's migration
-///   report for the measured shapes.
+/// The `(naux, nao, nao)` AO tensor is charged by `ThreeIndexSource` itself
+/// for as long as it lives, at the tier the budget admits, and is gone before
+/// the dRPA phase starts. The guards are held by the CALLER for the whole
+/// solve: dropping them at the end of the preflight would credit the bytes
+/// back before a single plane was allocated.
 ///
-/// Both are held by the CALLER for the whole solve. Dropping them at the end
-/// of the preflight would credit the bytes back before a single plane was
-/// allocated, which makes the gate decoration.
-///
-/// `freq` is the allowance the frequency loop must size its panel against:
-/// what the budget leaves beside the hard planes and the AO tensor when the
-/// soft charge was taken, or what the pool actually had left beside the AO
-/// tensor when it was declined (a declined scratch still runs, so it must
-/// run at the width the pool can hold, not at full width).
+/// The panel allowance is what the budget leaves beside the planes resident
+/// through the dRPA phase, or, when the soft scratch was declined, what the
+/// pool actually has left.
 pub(crate) struct RpaPoolCharge {
-    _hard: ferric_core::memory::pool::Reservation,
-    _soft: Option<ferric_core::memory::pool::Reservation>,
-    pub(crate) freq: energy::PanelAllowance,
+    _persistent: ferric_core::memory::pool::Reservation,
+    /// The dRPA phase's reservations, taken by [`Self::reserve_drpa_phase`]
+    /// once the AO tensor has been dropped.
+    _drpa: Vec<ferric_core::memory::pool::Reservation>,
+    label: String,
+    charge: budget::ScanCharge,
+    allowance: energy::PanelAllowance,
+}
+
+impl RpaPoolCharge {
+    /// The budget the AO tier is chosen at: what the run's budget leaves
+    /// after the persistent planes and the stream chunk. Hand it to
+    /// `ThreeIndexSource::build` through `RiMp2Config::memory_budget_bytes`
+    /// (never 0, which reads as unset), so the tier built is the tier
+    /// charged.
+    pub(crate) fn ao_budget(&self) -> usize {
+        self.charge.ao_budget.max(1)
+    }
+
+    /// Reserve the dRPA phase and return the panel allowance its frequency
+    /// loop is sized against. Called AFTER `compute_rpa_intermediates`
+    /// returned: the AO tensor is dropped there, so the planes of this phase
+    /// are never co-resident with it, which is what the phased charge
+    /// ([`budget::phased_run_charge`]) assumes.
+    ///
+    /// The static eigensolve planes (hard) are reserved; the per-worker
+    /// frequency scratch (soft) is taken when the pool has it, and the loop
+    /// otherwise runs panelled to what the pool has left.
+    pub(crate) fn reserve_drpa_phase(&mut self) -> Result<energy::PanelAllowance, FerricError> {
+        use ferric_core::memory::pool;
+        if self.charge.drpa_hard > 0 {
+            self._drpa.push(pool::reserve_global(
+                &format!("{} [static eigensolve]", self.label),
+                self.charge.drpa_hard,
+            )?);
+        }
+        let soft_label = format!("{} [freq scratch]", self.label);
+        match pool::global() {
+            // Unbudgeted: the pool is inert, the loop sizes itself.
+            None => Ok(self.allowance),
+            Some(p) => match p.try_reserve(&soft_label, self.charge.drpa_soft) {
+                Some(r) => {
+                    self._drpa.push(r);
+                    Ok(self.allowance)
+                }
+                // Declined: the loop still runs, panelled to what is left.
+                None => Ok(match p.available_bytes() {
+                    0 => energy::PanelAllowance::NoRoom,
+                    rest => energy::PanelAllowance::Scratch(rest),
+                }),
+            },
+        }
+    }
 }
 
 /// The closed-shell preflight charge of `planes` for this molecule, with the
@@ -425,6 +473,12 @@ pub(crate) struct RpaPoolCharge {
 /// accessors, no ERI/GEMM work). See `budget.rs` for what the estimate covers;
 /// this is the closed-shell (`compute_rpa_intermediates`) formula for
 /// nocc/nvir.
+///
+/// The charge is the phased one ([`budget::phased_run_charge`]): the
+/// persistent planes, then the largest of the build phase (the AO tensor at
+/// the tier the budget admits, plus the stream chunk) and the dRPA phase.
+/// That is the rs-mp2-rpa scan's Coulomb stage without its spin phase, so a
+/// standalone dRPA is admitted wherever the scan is.
 pub(crate) fn closed_shell_charge(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -434,7 +488,7 @@ pub(crate) fn closed_shell_charge(
 ) -> Result<
     (
         budget::PeakEstimateShape,
-        budget::RunCharge,
+        budget::ScanCharge,
         energy::PanelAllowance,
     ),
     FerricError,
@@ -446,7 +500,7 @@ pub(crate) fn closed_shell_charge(
     let nocc = active_occ(nocc_total, config.frozen_core)?;
     let nvir = nbas.saturating_sub(nocc_total);
     let n_workers = rayon::current_num_threads().max(1);
-    let n_keep = naux; // trunc_thresh unknown pre-eigensolve; conservative upper bound
+    let n_keep = naux; // trunc_thresh unknown pre-eigensolver; conservative upper bound
     let shape = budget::PeakEstimateShape {
         naux,
         nocc,
@@ -455,9 +509,8 @@ pub(crate) fn closed_shell_charge(
         n_workers,
         n_keep,
         grid: None,
-        // The resident (naux, nao, nao) AO tensor that ThreeIndexSource holds
-        // while b_ov streams out of it. Charged at the in-core size, which is
-        // what this very budget admits.
+        // The (naux, nao, nao) AO tensor ThreeIndexSource holds while b_ov
+        // streams out of it, at the tier the budget admits.
         nao: nbas,
         // Read the live flag, not a constant: under it the per-frequency
         // inverse-dielectric stack is RETAINED, so n_quad multiplies peak bytes
@@ -466,36 +519,38 @@ pub(crate) fn closed_shell_charge(
     };
     // Charge the per-worker scratch at the width the frequency loop will
     // allocate. Under a SET budget (config, kwarg or environment) the panel
-    // is sized against what that budget leaves BESIDE the hard planes and the
-    // AO tensor ([`budget::panel_budget_beside`], as the rs-mp2-rpa scan
-    // does), so `hard + AO + scratch <= budget` whenever the width-1 floor
-    // fits. Sizing it against `budget - y` alone and then adding the hard
-    // planes and the AO tensor on top put every panelled run over the
-    // ceiling check: the panelled tier was unreachable under an explicit
-    // budget. Unbudgeted (auto-detected) runs keep the full width. The
-    // Laplace-chi0 loop is never panelled: full width.
-    let explicit = ferric_core::memory::resolve_budget(config.memory_budget_bytes).explicit_bytes();
-    let (charge, allowance) =
-        closed_shell_charge_of(shape, planes, frequency_loop_is_panelled(config), explicit);
+    // is sized against what that budget leaves BESIDE the planes resident
+    // through the dRPA phase ([`budget::panel_budget_beside`], as the
+    // rs-mp2-rpa scan does): the AO tensor is gone by then. Unbudgeted
+    // (auto-detected) runs keep the full width. The Laplace-chi0 loop is
+    // never panelled: full width.
+    let resolved = ferric_core::memory::resolve_budget(config.memory_budget_bytes);
+    let (charge, allowance) = closed_shell_charge_of(
+        shape,
+        planes,
+        frequency_loop_is_panelled(config),
+        (resolved.bytes, resolved.explicit_bytes()),
+    );
     Ok((shape, charge, allowance))
 }
 
 /// [`closed_shell_charge`] of a shape: the charge at the panel width the
 /// frequency loop will take, and the allowance that width is sized against.
-/// `panelled` is [`frequency_loop_is_panelled`]; `explicit` the SET budget
-/// (`None` when auto-detected or unset: full width).
+/// `panelled` is [`frequency_loop_is_panelled`]; `budget` the resolved budget
+/// and the SET one (`None` when auto-detected or unset: full width).
 pub(crate) fn closed_shell_charge_of(
     shape: budget::PeakEstimateShape,
     planes: budget::EnergyRoutePlanes,
     panelled: bool,
-    explicit: Option<usize>,
-) -> (budget::RunCharge, energy::PanelAllowance) {
+    (budget_bytes, explicit): (usize, Option<usize>),
+) -> (budget::ScanCharge, energy::PanelAllowance) {
     let nov = shape.nocc.saturating_mul(shape.nvir);
-    let resident = budget::closed_shell_run_charge(shape, planes, 1)
-        .hard
-        .saturating_add(budget::ao_tensor_bytes(shape));
+    let stream = ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
+    let at = |width: usize| budget::phased_run_charge(shape, planes, (budget_bytes, stream), width);
     let (allowance, panel_width) = if panelled {
-        let allowance = budget::panel_budget_beside(explicit, resident);
+        let floor = at(1);
+        let allowance =
+            budget::panel_budget_beside(explicit, floor.persistent.saturating_add(floor.drpa_hard));
         let width = energy::panel_width(
             shape.n_keep,
             nov,
@@ -506,12 +561,10 @@ pub(crate) fn closed_shell_charge_of(
     } else {
         (energy::PanelAllowance::Unbudgeted, nov.max(1))
     };
-    let mut charge = budget::closed_shell_run_charge(shape, planes, panel_width);
+    let mut charge = at(panel_width);
     if !panelled {
         // The Laplace kernel's own copies of the projection.
-        let extra = budget::laplace_kernel_extra_bytes(shape);
-        charge.soft = charge.soft.saturating_add(extra);
-        charge.total = charge.total.saturating_add(extra);
+        charge = budget::with_drpa_scratch(charge, budget::laplace_kernel_extra_bytes(shape));
     }
     (charge, allowance)
 }
@@ -528,7 +581,15 @@ pub(crate) fn frequency_loop_is_panelled(config: &PdepRpaConfig) -> bool {
 
 /// Pre-flight peak-memory gate shared by [`run_pdep_rpa`] and
 /// [`run_pdep_rpa_energy`]: the [`closed_shell_charge`] ceiling check, then
-/// the pool reservation, both before ANY large allocation.
+/// the reservation of the persistent planes, both before ANY large
+/// allocation.
+///
+/// The dRPA phase's planes are NOT reserved here: they are taken by
+/// [`RpaPoolCharge::reserve_drpa_phase`] after the intermediates are built,
+/// when the AO tensor has been dropped. Holding them through the build
+/// charged the AO tensor on top of the eigensolve planes and the frequency
+/// scratch, which the scan's phases never do (and which refused s22-15 at
+/// aug-cc-pVTZ at ~25 GiB where the scan needs ~10-14 GB).
 pub(crate) fn preflight_check_closed_shell(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -549,85 +610,24 @@ pub(crate) fn preflight_check_closed_shell(
     let label = format!(
         "{label_prefix} preflight (naux={naux}, nocc={nocc}, nvir={nvir}, n_workers={n_workers})"
     );
-    // The historical ceiling check, unchanged: it is what decides whether the
-    // job is admissible AT ALL, and removing it would relax the gate on the
-    // unbudgeted path (where the pool is inert).
-    ferric_core::memory::check_alloc(&label, charge.total, budget_bytes)?;
-
-    // Now debit the SHARED ledger, split hard/soft. Charging `est` as one
-    // hard lump would refuse a job the pre-migration tree completes: the
-    // soft half is the per-worker quadrature scratch, which
-    // `quad_panel_width` already narrows rather than failing on. See
-    // `budget::estimate_peak_split`.
-    let (hard, soft) = (charge.hard, charge.soft);
-    let _hard = ferric_core::memory::pool::reserve_global(&format!("{label} [in-core]"), hard)?;
-    // The soft charge must LEAVE ROOM for the downstream hard planes.
-    //
-    // # The defect this avoids (measured, 2026-09-18)
-    //
-    // A bare `try_reserve_global(soft)` is GREEDY: it takes the scratch
-    // whenever it happens to fit at that instant, with no regard for the
-    // mandatory allocation that asks next. Right after this preflight,
-    // `compute_rpa_intermediates` builds a `ThreeIndexSource`, which HARD-
-    // charges the `(naux, nao, nao)` AO tensor. So an optional plane could
-    // starve a mandatory one that has no fallback -- the run then dies on
-    // `"DF 3-index (P|mn) in-core"` at a capacity where the panelled path
-    // would have completed fine.
-    //
-    // Measured on water/cc-pVDZ (hard 522_816 B, AO tensor 387_072 B,
-    // per-worker scratch 120_288 B) with a bare `try_reserve`, binary-
-    // searching the smallest capacity that completes:
-    //
-    //   workers   soft       hard+AO   hard+soft+AO   measured minimum
-    //   2          240_576   909_888      1_150_464   1_150_834  (no fallback)
-    //   4          481_152   909_888      1_391_040   1_391_076  (no fallback)
-    //   12       1_443_456   909_888      2_353_344     910_380  (panelled)
-    //
-    // At 12 workers the scratch is big enough to fail on its own, the
-    // fallback engages, and the floor is `hard + AO` as intended. At 2 and 4
-    // the scratch is SMALL enough to succeed -- and then the AO tensor is
-    // refused. The soft gate stopped protecting the run precisely where the
-    // run was cheapest. That is an over-charge in the shared brief's sense:
-    // it refuses a job that fits.
-    //
-    // Reserving the AO-tensor headroom makes the floor `hard + AO` at EVERY
-    // worker count (verified 2, 4, 12), which is the honest soft-gate
-    // contract: take the scratch only when doing so still leaves the
-    // mandatory planes their bytes.
-    //
-    // `downstream_hard` uses the same `budget::ao_tensor_bytes` the split
-    // subtracts, so the two cannot drift: whatever this crate declines to
-    // charge because ferric-integrals charges it, it also declines to spend.
-    let downstream_hard = budget::ao_tensor_bytes(shape);
-    let soft_label = format!("{label} [freq scratch]");
-    let (_soft, freq) = match ferric_core::memory::pool::global() {
-        // Unbudgeted: `Some(inert)`, exactly as before -- the trivial limit.
-        None => (
-            Some(ferric_core::memory::pool::Reservation::inert(soft_label)),
-            allowance,
-        ),
-        Some(pool) => {
-            // Take the scratch only if the AO tensor still fits afterwards.
-            let taken = if soft.saturating_add(downstream_hard) <= pool.available_bytes() {
-                pool.try_reserve(&soft_label, soft)
-            } else {
-                None
-            };
-            match taken {
-                Some(r) => (Some(r), allowance),
-                // Declined: the loop still runs, so it must panel to what the
-                // pool has left beside the AO tensor, not run at full width.
-                None => (
-                    None,
-                    match pool.available_bytes().checked_sub(downstream_hard) {
-                        Some(0) | None => energy::PanelAllowance::NoRoom,
-                        Some(rest) => energy::PanelAllowance::Scratch(rest),
-                    },
-                ),
-            }
-        }
-    };
-    Ok(RpaPoolCharge { _hard, _soft, freq })
+    // The ceiling check decides whether the job is admissible AT ALL; it also
+    // gates the unbudgeted path, where the pool is inert.
+    ferric_core::memory::check_alloc(
+        &format!("{label} (AO tensor tier {})", charge.ao_tier.name()),
+        charge.total,
+        budget_bytes,
+    )?;
+    let _persistent = ferric_core::memory::pool::reserve_global(
+        &format!("{label} [in-core]"),
+        charge.persistent,
+    )?;
+    Ok(RpaPoolCharge {
+        _persistent,
+        _drpa: Vec::new(),
+        label,
+        charge,
+        allowance,
+    })
 }
 
 /// Default Davidson subspace cap, derived from the memory budget.
@@ -777,7 +777,7 @@ pub fn run_pdep_rpa_fitted(
     // Bound at FUNCTION scope: the planes stay resident through
     // `compute_rpa_intermediates` and the whole
     // `run_pdep_rpa_from_intermediates` solve below.
-    let pool_charge = preflight_check_closed_shell(
+    let mut pool_charge = preflight_check_closed_shell(
         mol,
         obs,
         dfbs,
@@ -790,21 +790,15 @@ pub fn run_pdep_rpa_fitted(
     // path requires.
     let mp2_cfg = RiMp2Config {
         frozen_core: config.frozen_core,
-        memory_budget_bytes: config.memory_budget_bytes,
+        // The AO tier's budget (what the persistent planes leave).
+        memory_budget_bytes: Some(pool_charge.ao_budget()),
         ..Default::default()
     };
     let _t_setup = crate::timing::Stage::start("pdep:rpa_intermediates(ERI3+metric+MOtransform)");
     let inter = compute_rpa_intermediates_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, fit)?;
     _t_setup.end();
-    run_pdep_rpa_from_intermediates_panelled(
-        &inter,
-        mol,
-        obs,
-        dfbs,
-        op,
-        rhf,
-        (config, pool_charge.freq),
-    )
+    let freq = pool_charge.reserve_drpa_phase()?;
+    run_pdep_rpa_from_intermediates_panelled(&inter, mol, obs, dfbs, op, rhf, (config, freq))
 }
 
 /// Output of the Davidson/Lanczos eigensolve stage (Steps 1-5 of

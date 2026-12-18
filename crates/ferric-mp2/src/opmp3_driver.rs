@@ -1,8 +1,14 @@
 //! One OP-MP3 run, shared by the CLI (`method.kind = "opmp3"`) and Python
 //! (`ferric.run_opmp3`): the restricted reference SCF (RHF/ROHF, or RKS/ROKS
 //! for a functional), the HF-Fock semicanonical reference with `E_HF[ρ]` and
-//! `E_NBS` ([`crate::opmp3_reference`]), the spin-blocked MP3 amplitudes
-//! ([`crate::u_mp3`]), `W^(2)`, `W^(3)` and every model ([`crate::opmp3`]).
+//! `E_NBS` ([`crate::opmp3_reference`]), the MP3 amplitudes, `W^(2)`,
+//! `W^(3)` and every model ([`crate::opmp3`]).
+//!
+//! The amplitude stage takes one of two routes ([`Opmp3Route`](crate::opmp3_driver::Opmp3Route)): a
+//! closed-shell (RHF/RKS) reference with RI integrals takes the spin-adapted
+//! spatial route of [`crate::opmp3_closed_shell`]; every other run (open
+//! shell, exact integrals) takes the spin-blocked unrestricted MP3 of
+//! [`crate::u_mp3`], which is also the closed-shell route's test oracle.
 //!
 //! Every total is `E_HF[ρ] + E_NBS + E_c(model)` (the paper's definition).
 //!
@@ -13,14 +19,17 @@
 //! build and the amplitudes all see one molecule and one basis.
 
 use crate::opmp3::{paper_x_ss, w_matrices, Opmp3Models, WMatrices, PAPER_X_SS};
-use crate::opmp3_reference::{opmp3_reference, Opmp3Reference};
+use crate::opmp3_closed_shell::{cs_opmp3_plan, cs_opmp3_w, CsOpmp3Shape};
+use crate::opmp3_reference::{occupations, opmp3_reference, Opmp3Reference};
 use crate::u_mp3::{
-    u_mp3_from_orbitals, UMp3Channels, UMp3Config, UMp3Dims, UMp3Eri, UMp3SpinReference,
+    u_mp3_from_orbitals, u_mp3_peak_bytes, UMp3Channels, UMp3Config, UMp3Dims, UMp3Eri,
+    UMp3SpinReference,
 };
+use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::operator::Operator;
 use ferric_scf::rhf::RhfConfig;
-use ferric_scf::{PreparedAux, PreparedSystem, ScfResult};
+use ferric_scf::{PreparedAux, PreparedSystem, ScfResult, Spin};
 
 /// SCF density-change threshold of the reference when none is given. The
 /// correlation energy moves to first order with the orbitals, so the run's
@@ -206,21 +215,141 @@ pub fn opmp3_scf(sys: &PreparedSystem, config: &Opmp3Config) -> Result<ScfResult
     Ok(scf)
 }
 
-/// OP-MP3 on an existing converged reference `scf` (any spin type).
+/// Which amplitude stage an OP-MP3 run takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opmp3Route {
+    /// Closed-shell (RHF/RKS) reference, RI integrals: the spin-adapted
+    /// spatial route ([`crate::opmp3_closed_shell`]).
+    ClosedShellRi,
+    /// The spin-blocked unrestricted MP3 ([`crate::u_mp3`]): any reference,
+    /// exact or RI integrals.
+    SpinBlocked,
+}
+
+impl Opmp3Route {
+    /// The default route: [`Self::ClosedShellRi`] for a restricted
+    /// closed-shell reference with RI integrals, else [`Self::SpinBlocked`].
+    pub fn select(scf: &ScfResult, integrals: Opmp3Integrals<'_>) -> Self {
+        match (scf.spin, integrals) {
+            (Spin::Restricted, Opmp3Integrals::Ri(_)) => Self::ClosedShellRi,
+            _ => Self::SpinBlocked,
+        }
+    }
+
+    /// The default route of a run planned from shapes alone (before the SCF):
+    /// [`opmp3_scf`] solves RHF/RKS for a singlet.
+    pub fn select_planned(mol: &Molecule, ri: bool) -> Self {
+        if ri && mol.multiplicity == 1 {
+            Self::ClosedShellRi
+        } else {
+            Self::SpinBlocked
+        }
+    }
+}
+
+/// OP-MP3 on an existing converged reference `scf` (any spin type), on the
+/// default route ([`Opmp3Route::select`]).
 pub fn opmp3_on(
     sys: &PreparedSystem,
     scf: &ScfResult,
     integrals: Opmp3Integrals<'_>,
     config: &Opmp3Config,
 ) -> Result<Opmp3Result, FerricError> {
+    let route = Opmp3Route::select(scf, integrals);
+    opmp3_on_route(sys, scf, integrals, config, route)
+}
+
+/// The amplitude-stage output both routes produce.
+struct Amplitudes {
+    w: WMatrices,
+    e2: UMp3Channels,
+    e3: UMp3Channels,
+    dims: UMp3Dims,
+    peak_bytes: usize,
+}
+
+/// The amplitude stage of `route` on the semicanonical reference `r`.
+fn amplitudes(
+    sys: &PreparedSystem,
+    r: &Opmp3Reference,
+    integrals: Opmp3Integrals<'_>,
+    config: &Opmp3Config,
+    route: Opmp3Route,
+) -> Result<Amplitudes, FerricError> {
+    let spin = |s: usize| UMp3SpinReference {
+        mos: &r.spins[s].mos,
+        eps: &r.spins[s].eps,
+        nocc: r.spins[s].nocc,
+    };
+    let aux = match integrals {
+        Opmp3Integrals::Exact => None,
+        Opmp3Integrals::Ri(aux) => Some(aux.basis_for(sys)?),
+    };
+    match (route, aux) {
+        (Opmp3Route::ClosedShellRi, None) => Err(FerricError::General(
+            "opmp3: the closed-shell route is RI only; exact integrals take the spin-blocked \
+             route"
+                .into(),
+        )),
+        (Opmp3Route::ClosedShellRi, Some(aux)) => {
+            let cs = cs_opmp3_w(
+                sys.basis(),
+                aux,
+                Operator::coulomb(),
+                spin(0),
+                config.frozen_core,
+                config.memory_budget_bytes,
+            )?;
+            Ok(Amplitudes {
+                w: cs.w,
+                e2: cs.e2,
+                e3: cs.e3,
+                dims: cs.dims,
+                peak_bytes: cs.peak_bytes,
+            })
+        }
+        (Opmp3Route::SpinBlocked, aux) => {
+            let ump3 = u_mp3_from_orbitals(
+                sys.basis(),
+                Operator::coulomb(),
+                [spin(0), spin(1)],
+                r.e_hf,
+                aux.map_or(UMp3Eri::Exact, |aux| UMp3Eri::Ri { aux }),
+                &UMp3Config {
+                    frozen_core: config.frozen_core,
+                    memory_budget_bytes: config.memory_budget_bytes,
+                },
+            )?;
+            Ok(Amplitudes {
+                w: w_matrices(&ump3),
+                e2: ump3.e2,
+                e3: ump3.e3,
+                dims: ump3.dims,
+                peak_bytes: ump3.peak_bytes,
+            })
+        }
+    }
+}
+
+/// [`opmp3_on`] on an explicit `route`. [`Opmp3Route::ClosedShellRi`] on a
+/// reference that is not restricted closed shell, or with exact integrals,
+/// is refused with the reason; [`Opmp3Route::SpinBlocked`] runs anything.
+pub fn opmp3_on_route(
+    sys: &PreparedSystem,
+    scf: &ScfResult,
+    integrals: Opmp3Integrals<'_>,
+    config: &Opmp3Config,
+    route: Opmp3Route,
+) -> Result<Opmp3Result, FerricError> {
     sys.check_reference(scf)?;
     let x_ss = config.resolved_x_ss()?;
-    let eri = match integrals {
-        Opmp3Integrals::Exact => UMp3Eri::Exact,
-        Opmp3Integrals::Ri(aux) => UMp3Eri::Ri {
-            aux: aux.basis_for(sys)?,
-        },
-    };
+    if route == Opmp3Route::ClosedShellRi && scf.spin != Spin::Restricted {
+        return Err(FerricError::General(format!(
+            "opmp3: the closed-shell RI route needs a restricted closed-shell (RHF/RKS) \
+             reference, got a {:?} one; open-shell references take the spin-blocked route",
+            scf.spin
+        )));
+    }
     let prep = sys.basis();
     let r: Opmp3Reference = opmp3_reference(
         sys.ctx(),
@@ -231,37 +360,76 @@ pub fn opmp3_on(
         scf,
     )?;
     let e_nbs = r.e_nbs(config.frozen_core)?;
-    let spin = |s: usize| UMp3SpinReference {
-        mos: &r.spins[s].mos,
-        eps: &r.spins[s].eps,
-        nocc: r.spins[s].nocc,
-    };
-    let ump3 = u_mp3_from_orbitals(
-        prep,
-        Operator::coulomb(),
-        [spin(0), spin(1)],
-        r.e_hf,
-        eri,
-        &UMp3Config {
-            frozen_core: config.frozen_core,
-            memory_budget_bytes: config.memory_budget_bytes,
-        },
-    )?;
-    let w = w_matrices(&ump3);
-    let models = Opmp3Models::evaluate(&w, x_ss)?;
+    let a = amplitudes(sys, &r, integrals, config, route)?;
+    let models = Opmp3Models::evaluate(&a.w, x_ss)?;
     Ok(Opmp3Result {
         e_scf: r.e_scf,
         e_hf: r.e_hf,
         e_nbs,
-        e2: ump3.e2,
-        e3: ump3.e3,
-        w,
+        e2: a.e2,
+        e3: a.e3,
+        w: a.w,
         models,
         max_ov: [r.spins[0].max_ov(), r.spins[1].max_ov()],
-        dims: ump3.dims,
-        peak_bytes: ump3.peak_bytes,
+        dims: a.dims,
+        peak_bytes: a.peak_bytes,
         scf_iterations: scf.iterations,
     })
+}
+
+/// The amplitude-stage peak (bytes) of an OP-MP3 run on `mol` with `nbas`
+/// basis functions, `naux` auxiliary functions (`None` = exact integrals)
+/// and `frozen_core`, from shapes alone (before the SCF), on the route the
+/// run will take ([`Opmp3Route::select_planned`]), checked against
+/// `budget_bytes`. Every basis function counts as an orbital (a linearly
+/// dependent basis drops some, so this can refuse a run the post-SCF check
+/// admits, never the reverse).
+///
+/// # Errors
+///
+/// The route's minimum does not fit (the closed-shell route at pp-panel
+/// width 1; the spin-blocked route's one peak), or impossible occupations.
+pub fn opmp3_preflight(
+    mol: &Molecule,
+    nbas: usize,
+    naux: Option<usize>,
+    frozen_core: usize,
+    budget_bytes: usize,
+) -> Result<usize, FerricError> {
+    let (na, nb) = occupations(mol)?;
+    let active = |n: usize| crate::rimp2::active_occ(n, frozen_core);
+    if Opmp3Route::select_planned(mol, naux.is_some()) == Opmp3Route::ClosedShellRi {
+        let shape = CsOpmp3Shape {
+            no: active(na)?,
+            nv: nbas.saturating_sub(na),
+            nbas,
+            naux: naux.unwrap_or(0),
+        };
+        let (_, plan) = cs_opmp3_plan(shape, budget_bytes);
+        plan.check()?;
+        return Ok(plan.peak_bytes());
+    }
+    let dims = UMp3Dims {
+        no_a: active(na)?,
+        no_b: active(nb)?,
+        nv_a: nbas.saturating_sub(na),
+        nv_b: nbas.saturating_sub(nb),
+        nbas,
+        naux: naux.unwrap_or(0),
+        frozen_core,
+    };
+    let peak = u_mp3_peak_bytes(&dims, naux.is_none());
+    let label = format!(
+        "U-MP3 ({} integrals; occ {}a/{}b, vir {}a/{}b, nbas {nbas}, naux {})",
+        if naux.is_some() { "Ri" } else { "Exact" },
+        dims.no_a,
+        dims.no_b,
+        dims.nv_a,
+        dims.nv_b,
+        dims.naux
+    );
+    ferric_core::memory::check_alloc(&label, peak, budget_bytes)?;
+    Ok(peak)
 }
 
 /// The whole run: [`opmp3_scf`], then [`opmp3_on`].

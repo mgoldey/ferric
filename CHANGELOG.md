@@ -48,11 +48,12 @@ the files only.
   anchor; it is checked again only if it moves more than the anchor
   threshold away).
   The reported energy is exact at the anchor and through first order in
-  `δ`; the second-order term `-c/4 tr(δ K_c(δ))` comes from the cheap
+  `δ`; the second-order term `-c/4 tr(δ s K_c(δ/s))` comes from the cheap
   builder: on C8H18/def2-SVP it is within 9e-12 Ha of exact
   long-range exchange every iteration at the same criteria, at two exact
   builds per SCF. `DftResult.rsh_lr` and the CLI's JSON
-  `run_end.extra.rsh_lr` give the build counts (`ferric.serialize.to_dict` of
+  `run_end.extra.rsh_lr` give the build counts (a `wb97x-l-v` run, which
+  writes no `run_end` record, prints them with its reference SCF) (`ferric.serialize.to_dict` of
   a `DftResult` gains an `rsh_lr` key, `null` unless a non-default route ran,
   like `cosx_final_pass`). The short-range band stays as
   `rsh_sr_exchange` sets it. The default (`"fitted"`, no anchor) is

@@ -211,8 +211,37 @@ contracted with (Ángyán et al. 2011; Toulouse et al. 2011):
 
 Second order, dRPA gives direct MP2 and every other variant gives MP2. A
 UHF, UKS or ROHF reference uses the spin-orbital form, where the spin-flip
-excitations enter RPAx-II; SO1 is closed shell only. It is a Rust API with no
-CLI kind or Python binding yet.
+excitations enter RPAx-II; SO1 is closed shell only. The set is a Rust API.
+
+RPAx-II alone is the TDHF-kernel (McLachlan–Ball) RPAx energy,
+½[E_pl(singlet) + 3 E_pl(triplet)] with E_pl = ½(ΣΩ − tr A) per channel, and
+has its own entry points: `ferric_rpa::run_rpax`, the CLI kind `rpax`
+(closed-shell RHF, Coulomb) and Python `run_rpax(mol, basis_set, auxbasis,
+rhf, frozen_core=None, operator=None)`, whose `operator` is `"coulomb"`,
+`("erf"|"erfc", omega)` or `("terf"|"terfc", omega, r0)`. J, J′ and X′ come
+from one factorization: RI in the `[mp2] auxbasis` (the CLI's route and the
+default use), or exact four-centre integrals with Python `auxbasis=None`
+(nbas⁴ memory; Coulomb, erf, erfc). On water / 6-31G the RI error of RPAx
+is within a factor of two of RI-MP2's. Each reports both
+channels' plasmon and second-order terms and their smallest Ω²; a channel
+with Ω² ≤ 0 has no energy and the run says so. The weighted second-order
+term is RI-MP2 (the unweighted sum would be twice MP2); see the book,
+section "RPA with exchange: the TDHF-kernel plasmon energy".
+
+```toml
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "rpax"
+
+[mp2]
+auxbasis = "cc-pvdz-ri"
+frozen_core = 1
+```
 
 **What it costs.** Each channel is a dense eigenproblem of dimension
 `no·nv` (doubled for the unrestricted spin-conserving block), O(N⁶) time and
