@@ -21,9 +21,12 @@ the files only.
   how the long-range (erf) exchange of a closed-shell RKS energy is built.
   `"cosx"` uses COSX on the erf kernel on the `cosx_grid` grid and builds no
   long-range RI-K tensor; `"link"` uses exact erf LinK every iteration. The
-  anchor builds the Fock matrix from `K_c(D) + K_x(D_r) - K_c(D_r)`, with
-  `K_c` the chosen builder and `K_x` exact erf LinK at an anchor density
-  `D_r`, set once rms ΔD falls below the threshold. When the SCF passes its
+  anchor builds the Fock matrix from `K_x(D_r) + s K_c(δ/s)`, with `K_c`
+  the chosen builder applied to the difference density `δ = D - D_r`
+  (scaled by `s = max|δ|`; COSX screens on `|D|`, so `K_c(D) - K_c(D_r)`
+  carries noise that stalls the SCF near the anchor) and `K_x` exact erf
+  LinK at an anchor density `D_r`, set once rms ΔD falls below the
+  threshold. When the SCF passes its
   own gate, the gate is checked again with an exact Fock matrix at that
   density, which becomes the new anchor; the SCF then takes one more step
   and stops at the next passed gate (or, on a failed check, continues and is
