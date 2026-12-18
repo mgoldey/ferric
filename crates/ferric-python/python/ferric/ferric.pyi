@@ -5295,11 +5295,17 @@ def run_rhf(
     unmet_criteria / convergence_summary say where the SCF stopped.
 
     cosx_grid / cosx_final_pass / cosx_final_grid / cosx_overlap_fit: COSX
-    knobs, read only with ``k_builder="cosx"`` (any of them with another
-    ``k_builder`` raises ValueError). A grid is ``(radial, angular)`` or
+    knobs, read with ``k_builder="cosx"`` (any of them with another
+    ``k_builder`` raises ValueError), except under
+    ``rsh_lr_exchange="cosx"``: that route reads ``cosx_grid`` and
+    ``cosx_overlap_fit`` for its long-range band without
+    ``k_builder="cosx"``, and refuses ``cosx_final_pass`` /
+    ``cosx_final_grid`` (the band has no final-grid pass) whatever
+    ``k_builder`` says. A grid is ``(radial, angular)`` or
     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
-    ``"nwchem"``. The default is the pruned sgx (35, 194) SCF grid plus one
-    final pass on the sgx (50, 302) grid.
+    ``"nwchem"``. With ``k_builder="cosx"`` the default is the pruned sgx
+    (35, 194) SCF grid plus one final pass on the sgx (50, 302) grid; the
+    long-range band uses the same SCF grid and no final pass.
     stability_descent: when True, check internal (singlet) stability and, at a
     saddle of the orbital Hessian, follow the downhill eigenvector and
     re-converge, keeping the lowest state. Default False.

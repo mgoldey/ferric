@@ -250,6 +250,7 @@ impl<'a> RshLr<'a> {
         check_route(config.rsh_lr_exchange, config.rsh_lr_anchor)?;
         let sr = check_sr_ace(config, omega)?.map(crate::rsh_sr_ace::SrAce::new);
         let cosx = if config.rsh_lr_exchange == RshLrExchange::Cosx {
+            refuse_final_grid_knobs(&config.cosx)?;
             let mut cfg = crate::fock_assembly::cosx_config_for_scf(&config.cosx, bounds_for_gc)?;
             cfg.operator = Operator::erf(omega);
             cfg.final_grid = None;
@@ -743,6 +744,25 @@ pub fn check_route(
     Ok(())
 }
 
+/// The long-range COSX band has no final-grid pass and no grid schedule:
+/// refuse a `CosxConfig` that asks for either (a final grid other than the
+/// default one, which the band does not run, or any schedule) rather than drop
+/// it. The CLI and Python refuse the keys that set them before this.
+pub(crate) fn refuse_final_grid_knobs(cosx: &crate::cosx_k::CosxConfig) -> Result<(), FerricError> {
+    let default_final = format!("{:?}", Some(crate::cosx_k::default_final_grid()));
+    let custom_final =
+        cosx.final_grid.is_some() && format!("{:?}", cosx.final_grid) != default_final;
+    if custom_final || cosx.schedule.is_some() {
+        return Err(FerricError::General(
+            "rsh_lr_exchange = \"cosx\" with CosxConfig::final_grid / schedule set \
+             (cosx_final_pass / cosx_final_grid / cosx_grid_schedule): the long-range COSX \
+             band has no final-grid pass or grid schedule. Leave them at their defaults."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// `omega` of `config.xc` (0 without a functional or for a non-RSH one;
 /// an unknown name is the SCF's own error, so 0 here).
 pub(crate) fn config_omega(config: &crate::rhf::RhfConfig) -> f64 {
@@ -763,6 +783,24 @@ pub(crate) fn config_omega(config: &crate::rhf::RhfConfig) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_long_range_band_refuses_final_grid_knobs() {
+        use crate::cosx_k::{grid_from_parts, CosxConfig};
+        // The default and no final pass pass (the band runs neither).
+        let mut c = CosxConfig::default();
+        assert!(refuse_final_grid_knobs(&c).is_ok());
+        c.final_grid = None;
+        assert!(refuse_final_grid_knobs(&c).is_ok());
+        // A final grid of its own, or a schedule, is refused by name.
+        c.final_grid = Some(grid_from_parts(75, 434, None).unwrap());
+        let e = refuse_final_grid_knobs(&c).unwrap_err().to_string();
+        assert!(e.contains("cosx_final_grid"), "{e}");
+        let mut c = CosxConfig::default();
+        c.schedule = Some(crate::cosx_schedule::CosxGridSchedule::default());
+        let e = refuse_final_grid_knobs(&c).unwrap_err().to_string();
+        assert!(e.contains("cosx_grid_schedule"), "{e}");
+    }
 
     #[test]
     fn parse_round_trips_and_refuses_unknown() {
