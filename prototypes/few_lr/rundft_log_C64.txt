@@ -17,3 +17,8 @@ warning: KS-DFT grid AO blocks recomputed every Fock build (bit-identical, slowe
 {"mol": "alkane_64", "heavy": 64, "nao": 1546, "route": "link", "sr": "link", "budget": 8.0, "cheap": null, "grid": null, "L": null, "tight": false, "converged": true, "iters": 10, "E": -2514.8013506486986, "wall": 1597.5905974659981, "cpu_s": 3144.411684, "scheme": "lookahead2", "peak_rss_GB": 7.300816, "rsh_lr": {"exchange": "link", "anchored": false, "exact_builds": 10, "cheap_builds": 0, "anchors": 0, "failed_verifications": 0}, "threads": "2"}
 Mem:              15           0          12           0           2          15
 === alkane_64 cosx 08:18:42
+warning: KS-DFT grid AO blocks recomputed every Fock build (bit-identical, slower): the screened AO blocks need 3.912 GB, which the memory budget cannot hold beside what is already resident
+[scf-ladder] rung 0 -> Converged after 17/200 iters, E = -2514.8371031141  CONVERGED
+{"mol": "alkane_64", "heavy": 64, "nao": 1546, "route": "cosx", "sr": "link", "budget": 8.0, "cheap": null, "grid": "10:14", "L": null, "tight": false, "converged": true, "iters": 17, "E": -2514.8371031141196, "wall": 1096.6547998159986, "cpu_s": 2158.460494, "scheme": "lookahead2", "peak_rss_GB": 7.417408, "rsh_lr": {"exchange": "cosx", "anchored": false, "exact_builds": 0, "cheap_builds": 17, "anchors": 0, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           1          10           0           4          13
+=== alkane_64 link_tight 08:37:06
