@@ -46,12 +46,14 @@
 //! (`shell_offsets()`), and `jk()` takes the TOTAL density, so the closed-shell
 //! Fock matrix is `hcore() + J - 0.5 * K`.
 
+mod cosx_builder;
 mod df_batches;
 mod grid_lr;
 mod jk_general;
 mod provenance;
 
 use super::{make_err, PyBasisSet, PyMolecule};
+use cosx_builder::PyCosxK;
 use df_batches::PyDfMoBatches;
 use ferric_core::basis::BasisSet;
 use ferric_core::certificate::BlockUse;
@@ -516,6 +518,35 @@ fn scatter_bra_pair(
     Ok(())
 }
 
+/// The COSX builder configuration `cosx_k` and `cosx_builder` share, and its
+/// provenance label: no final pass, the SCF's default screens.
+fn cosx_config(
+    grid: Option<&Bound<'_, PyAny>>,
+    overlap_fit: Option<bool>,
+    operator: &str,
+    omega: Option<f64>,
+) -> PyResult<(ferric_scf::cosx_k::CosxConfig, String)> {
+    let op = parse_operator(operator, omega)?;
+    let mut cfg = ferric_scf::cosx_k::CosxConfig::default();
+    cfg.final_grid = None;
+    if let Some(g) = grid {
+        cfg.grid = crate::parse_cosx_grid("grid", g)?;
+    }
+    if let Some(f) = overlap_fit {
+        cfg.overlap_fit = f;
+    }
+    cfg.operator = op;
+    let label = format!(
+        "({}, {}, {:?}), overlap_fit={}, operator={operator}{}",
+        cfg.grid.n_radial,
+        cfg.grid.n_angular,
+        cfg.grid.prune,
+        cfg.overlap_fit,
+        omega.map_or(String::new(), |w| format!(", omega={w}"))
+    );
+    Ok((cfg, label))
+}
+
 /// AO integrals and J/K builds for one molecule in one basis.
 ///
 /// Construct once per geometry; every method reuses the prepared basis. ECPs
@@ -840,19 +871,28 @@ impl PyAoIntegrals {
     /// screen and the overlap fit are operator-independent). `grid` is
     /// `(radial, angular)` or `(radial, angular, prune)` as `run_rhf`'s
     /// `cosx_grid` (default: the pruned sgx (35, 194) SCF grid, no final
-    /// pass); `overlap_fit` as `cosx_overlap_fit` (default True). The grid
-    /// is rebuilt on every call.
-    #[pyo3(signature = (density, *, grid=None, overlap_fit=None, operator="coulomb", omega=None))]
+    /// pass); `overlap_fit` as `cosx_overlap_fit` (default True).
+    ///
+    /// `unit_scale` (default False) builds `s * K(D / s)` with `s = max|D|`,
+    /// so the screens act on a unit-scale density whatever `D` is: `K(c D) =
+    /// c K(D)` to rounding, and a DIFFERENCE density (`D - D_ref`, max
+    /// 1e-4) is screened on its own scale instead of being screened away.
+    /// `False` (the default, unchanged from before `unit_scale` existed)
+    /// screens at the density's absolute scale, as the SCF's
+    /// `k_builder="cosx"` does (not homogeneous in `D`). The grid is rebuilt
+    /// on every call; `cosx_builder` builds it once for many densities.
+    #[pyo3(signature = (density, *, grid=None, overlap_fit=None, operator="coulomb", omega=None, unit_scale=false))]
     fn cosx_k<'py>(
         &self,
-        py: Python<'py>,
         density: PyReadonlyArray2<'py, f64>,
         grid: Option<&Bound<'py, PyAny>>,
         overlap_fit: Option<bool>,
         operator: &str,
         omega: Option<f64>,
+        unit_scale: bool,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        let op = parse_operator(operator, omega)?;
+        let py = density.py();
+        let (cfg, label) = cosx_config(grid, overlap_fit, operator, omega)?;
         let n = self.prep.nbasis();
         let d = density.as_array().as_standard_layout().into_owned();
         if d.dim() != (n, n) {
@@ -864,42 +904,64 @@ impl PyAoIntegrals {
         if d.iter().any(|x| !x.is_finite()) {
             return Err(crate::errors::input_err("density has a non-finite entry"));
         }
-        let scale = d.iter().fold(0.0_f64, |m, x| m.max(x.abs())).max(1.0);
-        if (&d - &d.t()).iter().any(|x| x.abs() > 1e-10 * scale) {
-            return Err(crate::errors::input_err(
-                "density must be symmetric (COSX symmetrizes K)",
-            ));
-        }
-        let mut cfg = ferric_scf::cosx_k::CosxConfig::default();
-        cfg.final_grid = None;
-        if let Some(g) = grid {
-            cfg.grid = crate::parse_cosx_grid("grid", g)?;
-        }
-        if let Some(f) = overlap_fit {
-            cfg.overlap_fit = f;
-        }
-        cfg.operator = op;
-        let label = format!(
-            "({}, {}, {:?}), overlap_fit={}, operator={operator}{}",
-            cfg.grid.n_radial,
-            cfg.grid.n_angular,
-            cfg.grid.prune,
-            cfg.overlap_fit,
-            omega.map_or(String::new(), |w| format!(", omega={w}"))
-        );
+        cosx_builder::check_symmetric(&d)?;
         let (mol, prep) = (&self.mol, &self.prep);
         let k = py
             .allow_threads(|| -> Result<Array2<f64>, FerricError> {
                 let ctx = ParallelContext::default();
                 let mut ck = ferric_scf::cosx_k::CosxK::new(&ctx, mol, prep, cfg, 0)?;
-                let mut k = Array2::<f64>::zeros((n, n));
-                ck.build(&d, &mut k)?;
-                Ok(k)
+                cosx_builder::build_one(&mut ck, &d, unit_scale)
             })
             .map_err(make_err)?;
-        self.log
-            .note(BlockUse::new("cosx_k").with_approximation("cosx_grid", label));
+        self.log.note(
+            BlockUse::new("cosx_k")
+                .with_approximation("cosx_grid", format!("{label}, unit_scale={unit_scale}")),
+        );
         Ok(PyArray2::from_owned_array(py, k))
+    }
+    /// A reusable COSX exchange builder: `CosxK` holds the grid, the pair
+    /// bounds, the overlap fit's factor and (up to `cache_gb`) the AO values
+    /// on the grid, built ONCE, so each `.k(D)` pays only the density-
+    /// dependent work. Same `grid` / `overlap_fit` / `operator` / `omega` as
+    /// `cosx_k`, and `.k(D)` equals `cosx_k(D, ...)` bit for bit (the cache
+    /// holds values `cosx_k` recomputes; it never changes a result).
+    ///
+    /// `cache_gb` (default 1.0) caps the kept AO values on the grid in GB; 0
+    /// keeps none (the grid, bounds and fit are still reused). The object
+    /// keeps this `AoIntegrals` alive and is NOT thread-safe to build on from
+    /// several Python threads at once (calls serialize).
+    #[pyo3(signature = (*, grid=None, overlap_fit=None, operator="coulomb", omega=None, cache_gb=1.0))]
+    fn cosx_builder<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+        grid: Option<&Bound<'py, PyAny>>,
+        overlap_fit: Option<bool>,
+        operator: &str,
+        omega: Option<f64>,
+        cache_gb: f64,
+    ) -> PyResult<PyCosxK> {
+        if !(cache_gb >= 0.0 && cache_gb.is_finite()) {
+            return Err(crate::errors::input_err(format!(
+                "cache_gb must be finite and >= 0, got {cache_gb}"
+            )));
+        }
+        let (cfg, label) = cosx_config(grid, overlap_fit, operator, omega)?;
+        let this = slf.get();
+        let cache_bytes = (cache_gb * 1e9) as usize;
+        let built = PyCosxK::build(
+            py,
+            slf.clone().unbind(),
+            this,
+            cfg,
+            cache_bytes,
+            label.clone(),
+        )?;
+        this.log
+            .note(BlockUse::new("cosx_builder").with_approximation(
+                "cosx_grid",
+                format!("{label}, unit_scale chosen per k() call (default False)"),
+            ));
+        Ok(built)
     }
     /// Kinetic energy T (nao × nao).
     fn kinetic<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
@@ -4168,7 +4230,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAoIntegrals>()?;
     m.add_class::<PyDfJk>()?;
     m.add_class::<PySplitRiJ>()?;
-    m.add_class::<PyGridLrCoulomb>()?;
+    cosx_builder::register_builders(m)?;
     m.add_class::<PyDfMoBatches>()?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;

@@ -27,7 +27,7 @@ three builders differ in what they give up:
 |---|---|
 | Rust | `ferric-scf/src/link_k.rs::LinkK`, `ferric-scf/src/cosx_k.rs::CosxK`, `ferric-scf/src/cfmm.rs::CfmmJ` |
 | CLI | `[scf] k_builder = "link"` or `"cosx"`, `cosx_grid`, `cosx_final_pass`, `cosx_final_grid` |
-| Python | `k_builder=` and the `cosx_*` keywords on the SCF entry points (`crates/ferric-python/python/ferric/ferric.pyi`); `AoIntegrals.link_k(D, operator, omega, thresh, screening=)` and `AoIntegrals.cosx_k` for one build |
+| Python | `k_builder=` and the `cosx_*` keywords on the SCF entry points (`crates/ferric-python/python/ferric/ferric.pyi`); `AoIntegrals.link_k(D, operator, omega, thresh, screening=)`, `AoIntegrals.cosx_k` for one build and `AoIntegrals.cosx_builder` for many |
 
 ## LinK and COSX {#link-cosx-cfmm-link-cosx}
 
@@ -258,6 +258,37 @@ $K[D]$, so the incremental build is LinK to the threshold. COSX does not take
 the incremental route: its grid screens are not linear in the density, and
 $K[D_{\rm last}] + K[\Delta D]$ would differ from $K[D]$ by more than the SCF
 convergence threshold.
+
+**Difference densities and reuse (`CosxK::build_unit_scaled`,
+`AoIntegrals.cosx_k` / `cosx_builder`).** The screens above compare absolute
+quantities (the pair bound times $\max|\Phi|$ against `screen_thresh`, and
+$\max|D|$ blocks against `eps_d`), so `build` is not homogeneous in $D$: a
+difference density $P = D - D_{\rm ref}$ with $\max|P| \sim 10^{-4}$ is
+screened as though it were as important as $D$, and a correction
+$K[D] - K[D_{\rm ref}]$ carries the screen's error twice over. Measured on
+$\text{C}_8$ with grid $(10, 14)$: $K[D+P] - K[D] - K[P] \approx 1.9\times10^{-7}$
+for a perturbation with a $7\times10^{-5}$ response, enough to stall a
+dual-level SCF at $\max|\Delta D| \sim 10^{-5}$. `build_unit_scaled` builds
+$s\,K[D/s]$ with $s = \max|D|$ (the scaling `link_k` applies), so every
+threshold acts on a unit-scale density and $K[cD] = cK[D]$ to rounding; the
+Python `cosx_k(D, unit_scale=True)` does this (the default, `False`, keeps the
+SCF's absolute screen, so existing results do not change). The screen error then scales with $\max|D|$, so the
+difference $K[D] - K[D_{\rm ref}]$ is best taken as $K[D - D_{\rm ref}]$,
+which is screened on its own scale; the map is still not exactly additive
+(adding two densities changes which pairs survive), only to the screen's
+error on the operands' own scale. An exactly linear map would need the screen
+fixed by the caller (for example from the anchor density), which costs a
+second half transform per block and is not implemented.
+
+`AoIntegrals.cosx_builder(grid=, operator=, omega=, cache_gb=)` returns a
+`CosxK` that keeps the grid, the pair bounds, the $S_{\rm num}$ factor and,
+up to `cache_gb`, the AO values $X[A]$ on the grid and their active-shell
+masks, which depend on the grid block alone. The grid, pair bounds and
+overlap factor are reused on every call; only blocks already warm in the
+cache skip the AO evaluation and mask work, so with `cache_gb=0`, or for
+blocks past the cap, that work repeats on each call. Each `.k(D)` (or a
+stack of densities) returns exactly what `cosx_k` returns; the cache changes
+time and memory, never a result.
 
 ## CFMM {#link-cosx-cfmm-cfmm}
 

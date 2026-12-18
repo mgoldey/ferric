@@ -186,6 +186,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         "density_alpha density_beta orbital_energies_alpha orbital_energies_beta",
     ),
     "ConformerEnsemble": _s(""),
+    "CosxK": _s("cache_bytes last_timings nao npts"),
     "Cphf": _s("", "density"),
     "DfJk": _s("naux"),
     "DfMoBatches": _s("aux_block aux_range batch_size naux path peak_gb"),
