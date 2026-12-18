@@ -34,3 +34,5 @@ Mem:              15           2           9           0           3          13
 === alkane_32 anchor1e-3 05:12:05
 [scf-ladder] rung 0 -> Converged after 14/200 iters, E = -1257.9976812783  CONVERGED
 {"mol": "alkane_32", "heavy": 32, "nao": 778, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "cosx", "grid": "10:14", "L": 0.001, "tight": false, "converged": true, "iters": 14, "E": -1257.9976812783448, "wall": 805.7594977930003, "peak_rss_GB": 3.968404, "rsh_lr": {"exchange": "cosx", "anchored": true, "exact_builds": 2, "cheap_builds": 12, "anchors": 2, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           0          14           0           0          15
+=== alkane_32 anchor1e-3 06:40:55

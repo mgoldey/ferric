@@ -61,6 +61,8 @@ if a.tight:
 t0 = time.perf_counter()
 res = ferric.run_dft(mol, bs, XC, **kw)
 wall = time.perf_counter() - t0
+ru = resource.getrusage(resource.RUSAGE_SELF)
+cpu = ru.ru_utime + ru.ru_stime
 peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6
 row = dict(
     mol=a.mol,
@@ -77,6 +79,8 @@ row = dict(
     iters=res.iterations,
     E=res.total_energy,
     wall=wall,
+    cpu_s=cpu,
+    scheme="lookahead",
     peak_rss_GB=peak,
     rsh_lr=res.rsh_lr,
     threads=os.environ.get("RAYON_NUM_THREADS"),
