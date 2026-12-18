@@ -1,1 +1,15 @@
 === --lr anch --cheap cosx:10:14
+alkane_32: nao 778 nocc 129 setup 5.8s cheap cosx:10:14 naux None rss 2.15 GB
+  it  1 Sc  E=-1257.1582751288 rms 4.43e-03 max 1.30e-01 nS=1 nL=0 nC=1 t=29s
+  it  2 Sc  E=-1257.9952002936 rms 9.10e-04 max 2.51e-02 nS=2 nL=0 nC=2 t=58s
+  it  3 Sc  E=-1258.0140611410 rms 1.77e-04 max 6.41e-03 nS=3 nL=0 nC=3 t=87s
+  it  4 Sc  E=-1258.0145748467 rms 4.72e-05 max 1.21e-03 nS=4 nL=0 nC=4 t=116s
+  it  5 SL  E=-1257.9968674324 rms 6.91e-05 max 2.05e-03 nS=5 nL=1 nC=5 t=183s
+  it  6 Sa  E=-1257.9968783509 rms 1.50e-05 max 3.78e-04 nS=6 nL=1 nC=6 t=212s
+  it  7 Sa  E=-1257.9968828658 rms 5.30e-06 max 1.59e-04 nS=7 nL=1 nC=7 t=241s
+  it  8 Sa  E=-1257.9968793884 rms 1.87e-06 max 1.00e-04 nS=8 nL=1 nC=8 t=269s
+  it  9 Sa  E=-1257.9968793498 rms 1.27e-06 max 9.16e-05 nS=9 nL=1 nC=9 t=297s
+  it 10 Sa  E=-1257.9968793502 rms 5.98e-07 max 3.37e-05 nS=10 nL=1 nC=10 t=326s
+  it 11 Sa  E=-1257.9968793545 rms 3.33e-07 max 1.95e-05 nS=11 nL=1 nC=11 t=355s
+  it 12 Sa  E=-1257.9968793581 rms 1.72e-07 max 1.47e-05 nS=12 nL=1 nC=12 t=383s
+  it 13 Sa  E=-1257.9968793596 rms 1.37e-07 max 8.89e-06 nS=13 nL=1 nC=13 t=412s
