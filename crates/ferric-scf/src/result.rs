@@ -18,7 +18,9 @@ pub enum Spin {
 /// Why the SCF loop stopped. Distinguishes the one acceptable exit
 /// (Converged) from failures the ladder should escalate past (Stalled,
 /// Diverged, MaxIter, NotCertified).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// A checkpoint stores it by variant name (`"Converged"`, ...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScfExit {
     /// Standard convergence: energy + orbital gradient below thresholds.
     Converged,

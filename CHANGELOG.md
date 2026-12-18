@@ -32,8 +32,9 @@ the files only.
   after that (a failed gate there means the SCF keeps iterating on the new
   anchor; it is checked again only if it moves more than the anchor
   threshold away).
-  The reported energy is exact to second order in the
-  distance from the anchor: on C8H18/def2-SVP it is within 9e-12 Ha of exact
+  The reported energy is exact at the anchor and through first order in
+  `δ`; the second-order term `-c/4 tr(δ K_c(δ))` comes from the cheap
+  builder: on C8H18/def2-SVP it is within 9e-12 Ha of exact
   long-range exchange every iteration at the same criteria, at two exact
   builds per SCF. `DftResult.rsh_lr` and the CLI's JSON
   `run_end.extra.rsh_lr` give the build counts. The short-range band stays as

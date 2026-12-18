@@ -61,7 +61,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 
 /// How a range-separated functional's long-range (erf) exchange is built
 /// every iteration ([`crate::rhf::RhfConfig::rsh_lr_exchange`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum RshLrExchange {
     /// The erf RI-K fitter (the SR/LR pair, or the LR fitter beside an exact
     /// SR band).
@@ -148,7 +149,11 @@ impl Default for RshLrAnchor {
 /// What a closed-shell RSH SCF did with its long-range exchange
 /// (`ScfResult::rsh_lr`). `None` on the default route (fitted, no anchor) and
 /// for every non-RSH run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// A checkpoint stores it as JSON in its `meta` (unknown keys refused, the
+/// exchange spelled as [`RshLrExchange::as_str`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RshLrRecord {
     /// The builder used every iteration.
     pub exchange: RshLrExchange,
@@ -529,6 +534,30 @@ pub(crate) fn refuse_nondefault(
     )))
 }
 
+/// Refuse a result the SCF solved on a non-default long-range route
+/// (`ScfResult::rsh_lr` is set) for `what`: the entry points that take a
+/// result without its config (e.g. `ks_gradient::ks_gradient_closed`) would
+/// otherwise differentiate the fitted erf exchange, which is not the exchange
+/// the energy used. Plain `"link"` is refused too, as
+/// [`refuse_nondefault`] does for the config: its gradient would be the
+/// fitted one, off by the fit error.
+pub(crate) fn refuse_result(rec: Option<&RshLrRecord>, what: &str) -> Result<(), FerricError> {
+    let Some(r) = rec else {
+        return Ok(());
+    };
+    let anchor = if r.anchored {
+        " with rsh_lr_anchor = \"link\""
+    } else {
+        ""
+    };
+    Err(FerricError::General(format!(
+        "{what} is not supported for a result solved with rsh_lr_exchange = \"{}\"{anchor}: the \
+         non-default long-range exchange routes are implemented for the closed-shell RKS energy \
+         only. Use rsh_lr_exchange = \"fitted\" without rsh_lr_anchor.",
+        r.exchange.as_str()
+    )))
+}
+
 /// `rsh_lr_exchange = "x"`, plus ` with rsh_lr_anchor = "link"` when anchored.
 fn route_name(config: &crate::rhf::RhfConfig) -> String {
     let mut s = format!("rsh_lr_exchange = \"{}\"", config.rsh_lr_exchange.as_str());
@@ -584,6 +613,9 @@ mod tests {
             RshLrExchange::Link,
         ] {
             assert_eq!(RshLrExchange::parse(e.as_str()).unwrap(), e);
+            // The checkpoint's spelling is the same one.
+            let json = serde_json::to_string(&e).unwrap();
+            assert_eq!(json, format!("\"{}\"", e.as_str()));
         }
         assert_eq!(RshLrExchange::parse("COSX").unwrap(), RshLrExchange::Cosx);
         let err = RshLrExchange::parse("exact").unwrap_err().to_string();

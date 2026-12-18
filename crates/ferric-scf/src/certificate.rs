@@ -193,33 +193,8 @@ fn approximations(
     if let Some(a) = route.and_then(|r| r.k_aux.as_ref()) {
         out.push(("ri-k", format!("aux {a}{k_storage}")));
     }
-    if let Some((a, w)) = route.and_then(|r| r.rsh_k.as_ref()) {
-        match result.rsh_lr {
-            // The default long-range route: both bands from the fitted pair.
-            None => out.push((
-                "ri-k",
-                format!("range-separated SR/LR pair, aux {a}, omega {w}{k_storage}"),
-            )),
-            Some(lr) => out.push((
-                "rsh-lr",
-                format!(
-                    "range-separated, omega {w}: long-range exchange by {}{}; {} exact \
-                     (erf LinK) build(s); short range as before (aux {a}{k_storage})",
-                    match lr.exchange {
-                        crate::rsh_lr::RshLrExchange::Fitted => "the erf RI-K fitter".to_string(),
-                        crate::rsh_lr::RshLrExchange::Cosx =>
-                            format!("COSX on grid {}", grid_text(&config.cosx.grid)),
-                        crate::rsh_lr::RshLrExchange::Link => "exact erf LinK".to_string(),
-                    },
-                    if lr.anchored {
-                        ", anchored to exact erf LinK (energy at the exact long-range Fock)"
-                    } else {
-                        ""
-                    },
-                    lr.exact_builds
-                ),
-            )),
-        }
+    if let Some(r) = route.filter(|r| r.rsh_k.is_some()) {
+        out.push(rsh_exchange_approximation(r, result, config, &k_storage));
     }
     // The pluggable exchange builder the solver ran: the route's decision,
     // so a `k_builder` that density fitting overrode is not certified.
@@ -301,6 +276,57 @@ fn approximations(
         out.push(("pcm", format!("IEF-PCM, epsilon {}", p.epsilon)));
     }
     out
+}
+
+/// The certificate line of a range-separated functional's exchange: the
+/// fitted SR/LR pair, or the long-range route of `ScfResult::rsh_lr`, with
+/// the short-range band named as it ran (`rsh_sr_exchange = "link"` makes it
+/// exact erfc LinK, so only the long-range band can be fitted).
+fn rsh_exchange_approximation(
+    r: &crate::result::DfJkRoute,
+    result: &ScfResult,
+    config: &RhfConfig,
+    k_storage: &str,
+) -> (&'static str, String) {
+    let Some((a, w)) = r.rsh_k.as_ref() else {
+        return ("ri-k", "range-separated exchange".to_string());
+    };
+    let sr = if r.rsh_sr_exact {
+        "short range by exact erfc LinK".to_string()
+    } else {
+        format!("short range fitted (aux {a}{k_storage})")
+    };
+    let Some(lr) = result.rsh_lr else {
+        // The default long-range route: both bands from the fitted pair, or
+        // the long-range fitter beside an exact short-range band.
+        let text = if r.rsh_sr_exact {
+            format!("range-separated, omega {w}: long range fitted (aux {a}{k_storage}); {sr}")
+        } else {
+            format!("range-separated SR/LR pair, aux {a}, omega {w}{k_storage}")
+        };
+        return ("ri-k", text);
+    };
+    let builder = match lr.exchange {
+        crate::rsh_lr::RshLrExchange::Fitted => "the erf RI-K fitter".to_string(),
+        crate::rsh_lr::RshLrExchange::Cosx => {
+            format!("COSX on grid {}", grid_text(&config.cosx.grid))
+        }
+        crate::rsh_lr::RshLrExchange::Link => "exact erf LinK".to_string(),
+    };
+    let anchored = if lr.anchored {
+        ", anchored to exact erf LinK (energy exact at the anchor and through first order \
+         from it)"
+    } else {
+        ""
+    };
+    (
+        "rsh-lr",
+        format!(
+            "range-separated, omega {w}: long-range exchange by {builder}{anchored}; {} exact \
+             (erf LinK) build(s); {sr}",
+            lr.exact_builds
+        ),
+    )
 }
 
 /// Caps a relativistic SCF at `Ungraded`: no validation row grades one.

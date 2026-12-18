@@ -7241,8 +7241,10 @@ def run_dft(
     builder and ``K_x`` exact erf LinK at the anchor density ``D_r``, set once rms dD falls below
     ``rsh_lr_anchor_threshold`` (default 1e-3). A passed gate is
     followed by one exact build (the new anchor) and stands only on the
-    build after it, so the energy is the exact-LR energy; ``DftResult.rsh_lr`` reports the
-    build counts. Both options are closed-shell energy-only:
+    build after it, so the energy is the exact long-range one at the anchor
+    and through first order in dD; the second-order term,
+    ``-c/4 tr(dD K_c(dD))``, comes from the cheap builder (below 1e-10 Ha
+    on the measured alkanes). ``DftResult.rsh_lr`` reports the build counts. Both options are closed-shell energy-only:
     ``with_gradient=True``, symmetry, stability analysis and response
     properties raise.
 

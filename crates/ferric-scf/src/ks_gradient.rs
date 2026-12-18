@@ -803,6 +803,7 @@ impl<'a> KsGradInputs<'a> {
         } = *self;
         crate::x2c::refuse_relativistic(result.relativistic, "analytic nuclear gradient")?;
         if spin == Spin::Restricted {
+            crate::rsh_lr::refuse_result(result.rsh_lr.as_ref(), "the analytic KS gradient")?;
             if let Some(cfg) = cosx {
                 crate::cosx_gradient::check_gradient_supported(cfg)?;
                 // Fitted COSX + KS needs the XC Fock derivative in its

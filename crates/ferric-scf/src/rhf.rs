@@ -1763,6 +1763,15 @@ pub fn validate_injected(config: &RhfConfig) -> Result<(), InjectedConfigError> 
             "exchange comes from the injected KBuilder; molecular RI-K would replace it",
         );
     }
+    if config.rsh_lr_exchange != crate::rsh_lr::RshLrExchange::Fitted
+        || config.rsh_lr_anchor.is_some()
+    {
+        return reject(
+            "rsh_lr_exchange",
+            "exchange comes from the injected KBuilder; the long-range COSX, LinK and anchored \
+             routes (rsh_lr_exchange / rsh_lr_anchor) build molecular integrals",
+        );
+    }
     if config.xc.is_some() {
         return reject(
             "xc",

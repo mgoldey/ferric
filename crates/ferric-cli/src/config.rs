@@ -4721,23 +4721,30 @@ impl ScfCfg {
     /// `jk = "rijcosx"` or `rsh_lr_exchange = "cosx"`), so the `cosx_*` keys
     /// are read.
     fn reads_cosx(&self) -> bool {
-        self.k_builder_is_cosx()
-            || self.jk.as_deref() == Some("rijcosx")
-            || self.rsh_lr_exchange.as_deref() == Some("cosx")
+        self.k_builder_is_cosx() || self.jk.as_deref() == Some("rijcosx") || self.lr_is_cosx()
     }
 
-    /// Refuse the final-grid keys when COSX builds only the long-range band
-    /// (`rsh_lr_exchange = "cosx"`), which has no final pass or schedule.
+    /// `rsh_lr_exchange` parses to `"cosx"` (in any case the parser accepts).
+    fn lr_is_cosx(&self) -> bool {
+        matches!(
+            self.rsh_lr_exchange_resolved(),
+            Ok(Some(ferric_scf::RshLrExchange::Cosx))
+        )
+    }
+
+    /// Refuse the final-grid keys with `rsh_lr_exchange = "cosx"`, whatever
+    /// `k_builder` says: a range-separated functional does not use the
+    /// pluggable K builder, and its long-range COSX band has no final-grid
+    /// pass or schedule, so the keys would be accepted and not run.
     fn check_lr_cosx_knobs(&self) -> Result<(), String> {
-        let lr_only = !self.k_builder_is_cosx() && self.jk.as_deref() != Some("rijcosx");
         let final_keys = self.cosx_final_pass.is_some()
             || self.cosx_final_grid.is_some()
             || self.cosx_grid_schedule.is_some();
-        if lr_only && final_keys {
+        if self.lr_is_cosx() && final_keys {
             return Err(
-                "[scf] cosx_final_pass / cosx_final_grid / cosx_grid_schedule are only \
-                 read with k_builder = \"cosx\": the long-range COSX band of \
-                 rsh_lr_exchange = \"cosx\" has no final-grid pass or schedule"
+                "[scf] cosx_final_pass / cosx_final_grid / cosx_grid_schedule are not read \
+                 with rsh_lr_exchange = \"cosx\": a range-separated functional does not use \
+                 k_builder, and the long-range COSX band has no final-grid pass or schedule"
                     .into(),
             );
         }
@@ -12715,6 +12722,43 @@ json = [1, 2]
             };
             assert!(err.contains(key), "error must name `{key}`: {err}");
         }
+    }
+
+    /// `[scf] rsh_lr_exchange = "cosx"` in any accepted spelling reads
+    /// `cosx_grid`, and refuses the final-grid keys even beside
+    /// `k_builder = "cosx"` (which a range-separated functional does not use).
+    #[test]
+    fn lr_cosx_reads_the_grid_and_refuses_the_final_keys() {
+        let parse = |scf: &str| -> Config {
+            toml::from_str(&format!(
+                "[molecule]\nxyz = \"w.xyz\"\n[basis]\nname = \"sto-3g\"\n[method]\nkind = \"rks\"\n[scf]\n{scf}"
+            ))
+            .unwrap()
+        };
+        let grid = "cosx_grid = { radial = 20, angular = 50 }\n";
+        for spelling in ["cosx", "COSX", "Cosx"] {
+            let lr = format!("rsh_lr_exchange = \"{spelling}\"\n");
+            assert!(
+                parse(&format!("{lr}{grid}")).scf.cosx_config(false).is_ok(),
+                "{spelling}"
+            );
+            for kb in ["", "k_builder = \"cosx\"\n"] {
+                for key in [
+                    "cosx_final_pass = true\n",
+                    "cosx_final_grid = { radial = 50, angular = 194 }\n",
+                    "cosx_grid_schedule = true\n",
+                ] {
+                    let e = parse(&format!("{lr}{kb}{key}"))
+                        .scf
+                        .cosx_config(false)
+                        .unwrap_err();
+                    assert!(e.contains("rsh_lr_exchange"), "{spelling} {kb} {key}: {e}");
+                }
+            }
+        }
+        // Without the long-range route the final pass stays a COSX key.
+        let ok = parse("k_builder = \"cosx\"\ncosx_final_pass = true\n");
+        assert!(ok.scf.cosx_config(false).is_ok());
     }
 
     /// `[scf] cosx_fp64_multiplier`: default 0 (router off), `1e5` only when

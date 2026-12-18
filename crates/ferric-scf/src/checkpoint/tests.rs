@@ -253,6 +253,19 @@ fn eri_route() -> crate::incore_jk::EriRoute {
     }
 }
 
+/// A long-range exchange record on the closed-shell state (the only spin
+/// whose SCF writes one).
+fn rsh_lr_record(spin: Spin) -> Option<crate::rsh_lr::RshLrRecord> {
+    (spin == Spin::Restricted).then_some(crate::rsh_lr::RshLrRecord {
+        exchange: crate::RshLrExchange::Cosx,
+        anchored: true,
+        exact_builds: 2,
+        cheap_builds: 11,
+        anchors: 2,
+        failed_verifications: 1,
+    })
+}
+
 fn final_state(spin: Spin, nao: usize) -> FinalState {
     let open = spin != Spin::Restricted;
     FinalState {
@@ -274,6 +287,7 @@ fn final_state(spin: Spin, nao: usize) -> FinalState {
         precision_json: Some(PrecisionRecord::f64().to_json().to_string()),
         eri_route: Some(eri_route()),
         writer_threads: Some(3),
+        rsh_lr: rsh_lr_record(spin),
         not_stored: Vec::new(),
     }
 }
@@ -330,16 +344,15 @@ fn same_final(a: &FinalState, b: &FinalState) -> bool {
         && same_opt(&a.fock_beta, &b.fock_beta)
         && same_spin_focks
         && a.df_jk == b.df_jk
-        && a.exit == b.exit
-        && a.converged == b.converged
-        && a.iterations == b.iterations
-        && a.computed_quartets == b.computed_quartets
+        && (a.exit, a.converged, a.iterations, a.computed_quartets)
+            == (b.exit, b.converged, b.iterations, b.computed_quartets)
         && same_report(&a.convergence, &b.convergence)
         && a.precision_summary == b.precision_summary
         && a.precision_detail == b.precision_detail
         && a.precision_json == b.precision_json
         && a.eri_route == b.eri_route
         && a.writer_threads == b.writer_threads
+        && a.rsh_lr == b.rsh_lr
         && a.not_stored == b.not_stored
 }
 
@@ -529,7 +542,7 @@ fn scf_result(spin: Spin) -> crate::result::ScfResult {
         xc: None,
         cosx_final: None,
         cosx_schedule: None,
-        rsh_lr: None,
+        rsh_lr: s.rsh_lr,
         convergence: s.convergence,
         guess_basis: None,
         precision: PrecisionRecord::f64(),
@@ -609,6 +622,7 @@ fn into_result_gives_back_the_stored_result_bit_for_bit() {
         assert_eq!(back.iterations, result.iterations);
         assert_eq!(back.computed_quartets, result.computed_quartets);
         assert_eq!(back.convergence, result.convergence);
+        assert_eq!(back.rsh_lr, result.rsh_lr, "{spin:?}");
         assert_eq!(back.xc.as_deref(), Some("PBE"));
         assert_eq!(back.precision, PrecisionRecord::f64());
         assert!(back.stability.is_none() && back.guess_basis.is_none());
