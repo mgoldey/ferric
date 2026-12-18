@@ -189,7 +189,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         (
             "certificate converged cosx_final_pass df_guess dispersion_model "
             "e_dispersion e_scf e_xc energy exit_reason fock_hooked guess_basis iterations "
-            "one_step_energy_drop precision ri_j_precision ri_k_precision "
+            "one_step_energy_drop precision ri_j_precision ri_k_precision rsh_lr "
             "stationarity_tol total_energy volume_ratios"
         ),
         "density mo_coefficients orbital_energies gradient",
