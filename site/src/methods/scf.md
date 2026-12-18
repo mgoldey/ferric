@@ -1194,14 +1194,19 @@ SCF rebuilds every frozen and anchored operator exactly at the current
 density, takes one step from that exact Fock matrix and lets a gate passed
 from the build after it stand, with the same protocol as the anchored
 long-range route (above; one check serves both when `rsh_lr_anchor` is also
-set). A failed gate there is counted and the SCF iterates on. After three
-failed checks every build is exact, so the fixed point is the
-exact-short-range SCF.
+set). A failed gate there is counted and ends that check: the SCF iterates
+on, and its next passed gate asks for a new exact build rather than standing
+on the old one. When the long-range anchor's distance check starts a check,
+the short range is rebuilt exactly on the same pass. After three failed
+checks every build is exact (DIIS restarts once at the switch and then keeps
+its history), so the fixed point is the exact-short-range SCF.
 The energy of a frozen build is not the trace of `K_ACE`, which is not the
 exact energy away from `D_n`: it is `−¼ c [tr(D_n K(D_n)) + 2 tr((D − D_n)
 K_ACE)]`, exact at `D_n` with the exact first-order term and no
 second-order one, and the energy of every exact build, the verifying one
-included, is exact. The orbitals and orbital energies a converged run returns
+included, is exact. A converged run can stop on a frozen build after its
+check, so its reported energy is this model, with an error second order in
+`D − D_n`. The orbitals and orbital energies a converged run returns
 come from its last Fock matrix: when that is a frozen one, the
 virtual-virtual exchange block is the compressed one.
 

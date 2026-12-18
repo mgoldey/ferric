@@ -41,8 +41,9 @@
 //! current density (every frozen and anchored operator together, the protocol
 //! of `crate::rsh_lr`'s verification), the SCF takes one step from that
 //! exact Fock matrix, and a gate passed from the build after it stands
-//! (`SrAce::note_gate`). A failed gate there is counted and the SCF
-//! iterates on. After `MAX_FAILED_VERIFICATIONS` failures every remaining
+//! (`SrAce::note_gate`). A failed gate there is counted and ends that
+//! verification: the SCF iterates on, and its next pass asks for a new exact
+//! build. After `MAX_FAILED_VERIFICATIONS` failures every remaining
 //! build is exact, so the fixed point is the exact-short-range SCF in every
 //! case.
 //!
@@ -57,7 +58,9 @@
 //! exact at `D_n` and with the exact first-order term (`K_ACE` equals `K` on
 //! the occupied columns), omitting only the second-order term. The SCF adds
 //! the difference from its trace formula (`SrAce::energy_correction`). The
-//! energy of every exact build, the verifying one included, is exact.
+//! energy of every exact build, the verifying one included, is exact; a
+//! converged SCF may stop on a frozen build after the verification, so its
+//! reported energy is this model, with an error second order in `D − D_n`.
 //!
 //! The J build of a frozen iteration is the route's own (RI-J or DirectJ):
 //! on this route K is a separate pass from J, so there is nothing to split
@@ -174,6 +177,9 @@ pub(crate) struct SrAce {
     failed_verifications: usize,
     /// After `MAX_FAILED_VERIFICATIONS` failures: exact every build.
     exact_only: bool,
+    /// Set on the switch to `exact_only`: the next (exact) build restarts DIIS
+    /// once, after which exact-only builds keep their history.
+    exact_only_reset: bool,
     /// The last build refreshed the operator: the caller restarts DIIS.
     diis_reset: bool,
     /// `tr(D K_ACE)` plus the anchor term, for the last build.
@@ -192,6 +198,7 @@ impl SrAce {
             verify: None,
             failed_verifications: 0,
             exact_only: false,
+            exact_only_reset: false,
             diis_reset: false,
             e_corr: 0.0,
             exact_builds: 0,
@@ -234,7 +241,9 @@ impl SrAce {
         self.exact_builds += 1;
         self.pending_exact = false;
         self.e_corr = 0.0;
-        self.diis_reset = true;
+        // Every build is exact once `exact_only`: one operator, so DIIS keeps
+        // its history after the restart at the switch.
+        self.diis_reset = !self.exact_only || std::mem::take(&mut self.exact_only_reset);
         self.in_cycle = 1;
         if self.exact_only {
             return Ok((k, q));
@@ -271,7 +280,9 @@ impl SrAce {
     /// matrix; returns whether a pass stands. A pass with no verification in
     /// flight asks for the next build to be exact and iterates; the gate on
     /// that exact build iterates whatever it says (one step first); from the
-    /// build after it a pass stands and a failed gate is counted. After
+    /// build after it a pass stands. A failed gate there is counted and ends
+    /// the verification, so the next pass asks for a new exact build (a
+    /// frozen operator is never trusted on an earlier check). After
     /// `MAX_FAILED_VERIFICATIONS` failures every build is exact and every
     /// pass stands.
     pub(crate) fn note_gate(&mut self, passed: bool) -> bool {
@@ -281,9 +292,11 @@ impl SrAce {
         match self.verify {
             Some(k) if k >= 1 => {
                 if !passed {
+                    self.verify = None;
                     self.failed_verifications += 1;
                     if self.failed_verifications >= MAX_FAILED_VERIFICATIONS {
                         self.exact_only = true;
+                        self.exact_only_reset = true;
                     }
                 }
                 passed
@@ -294,6 +307,27 @@ impl SrAce {
                 false
             }
         }
+    }
+
+    /// Asks for the next build to be exact at the current density (the
+    /// long-range anchor started a verification on this gate).
+    pub(crate) fn request_exact(&mut self) {
+        if !self.exact_only {
+            self.pending_exact = true;
+        }
+    }
+
+    /// Test hooks: a schedule mid-verification, and whether it asks for an
+    /// exact build.
+    #[cfg(test)]
+    pub(crate) fn verifying(mut self, k: usize) -> Self {
+        self.verify = Some(k);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wants_exact(&self) -> bool {
+        self.pending_exact
     }
 
     /// Whether the last build refreshed the operator (DIIS restarts); clears
@@ -405,11 +439,34 @@ mod tests {
         // One step after the exact build, a pass stands; failures count.
         a.verify = Some(1);
         assert!(a.note_gate(true));
-        for _ in 0..MAX_FAILED_VERIFICATIONS {
+        for i in 0..MAX_FAILED_VERIFICATIONS {
+            // A failed check ends the verification: a pass after it does not
+            // stand on the old check, it asks for a new exact build.
+            a.verify = Some(1);
             assert!(!a.note_gate(false));
+            assert_eq!(a.verify, None);
+            if i + 1 < MAX_FAILED_VERIFICATIONS {
+                assert!(!a.note_gate(true));
+                assert!(a.pending_exact);
+                a.pending_exact = false;
+            }
         }
         assert!(a.exact_only);
         assert_eq!(a.failed_verifications(), MAX_FAILED_VERIFICATIONS);
         assert!(a.note_gate(true), "exact-only: every pass stands");
+    }
+
+    #[test]
+    fn exact_only_restarts_diis_once() {
+        let mut a = SrAce::new(3);
+        a.exact_only = true;
+        a.exact_only_reset = true;
+        // `build` sets the flag the same way without needing integrals.
+        for want in [true, false, false] {
+            a.diis_reset = !a.exact_only || std::mem::take(&mut a.exact_only_reset);
+            assert_eq!(a.take_diis_reset(), want);
+        }
+        a.request_exact();
+        assert!(!a.pending_exact, "exact-only builds are already exact");
     }
 }

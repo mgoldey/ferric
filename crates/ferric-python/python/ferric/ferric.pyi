@@ -7375,8 +7375,10 @@ def run_dft(
     refresh. Implies ``rsh_sr_exchange="link"`` (an explicit ``"fitted"``
     raises) and needs a range-separated functional. A converged gate is
     re-checked against an exact Fock matrix at the current density (shared
-    with ``rsh_lr_anchor`` when both are set), so the energy is the
-    exact-operator one; ``DftResult.rsh_lr`` reports ``sr_exact_builds`` and
+    with ``rsh_lr_anchor`` when both are set). The short-range energy is
+    exact at each refresh and a first-order model about it in between
+    (error second order), and a converged SCF may stop on a frozen build,
+    so the energy is that model there; ``DftResult.rsh_lr`` reports ``sr_exact_builds`` and
     ``sr_frozen_builds``. Not offered for the long-range band. Same
     restrictions as ``rsh_lr_exchange="cosx"``.
 

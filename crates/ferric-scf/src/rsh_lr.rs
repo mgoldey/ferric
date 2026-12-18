@@ -477,6 +477,13 @@ impl<'a> RshLr<'a> {
     pub(crate) fn note_gate(&mut self, passed: bool) -> bool {
         let anchor_stands = self.note_anchor_gate(passed);
         let sr_stands = self.sr.as_mut().is_none_or(|s| s.note_gate(passed));
+        // The anchor's distance check starts a verification on its own; the
+        // short range rebuilds exactly on the same pass.
+        if self.anchor.as_ref().is_some_and(|a| a.pending_exact) {
+            if let Some(s) = self.sr.as_mut() {
+                s.request_exact();
+            }
+        }
         anchor_stands && sr_stands
     }
 
@@ -968,6 +975,37 @@ mod tests {
         // Without an anchor every pass stands.
         lr.anchor = None;
         assert!(lr.note_gate(true) && !lr.note_gate(false));
+    }
+
+    /// When the anchor's distance check starts a verification, the short
+    /// range rebuilds exactly on the same pass rather than standing on its
+    /// own earlier check.
+    #[test]
+    fn the_anchor_distance_check_also_rebuilds_the_short_range() {
+        let mut lr = RshLr {
+            exchange: RshLrExchange::Cosx,
+            cosx: None,
+            exact_bounds: None,
+            anchor: Some(AnchorState {
+                cfg: RshLrAnchor::default(),
+                kx_r: None,
+                d_r: None,
+                e_corr: 0.0,
+                verify: Some(1),
+                delta_rms: 2.0 * RshLrAnchor::DEFAULT_THRESHOLD,
+                anchors: 1,
+                failed_verifications: 0,
+                pending_exact: false,
+                diis_reset: false,
+            }),
+            cheap_builds: 0,
+            exact_builds: 0,
+            sr: Some(crate::rsh_sr_ace::SrAce::new(3).verifying(1)),
+            sr_plain_builds: 0,
+        };
+        assert!(!lr.note_gate(true));
+        assert!(lr.anchor.as_ref().unwrap().pending_exact);
+        assert!(lr.sr.as_ref().unwrap().wants_exact());
     }
 
     #[test]

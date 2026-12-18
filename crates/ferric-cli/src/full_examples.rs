@@ -278,7 +278,8 @@ const COSX_OR_LR: &str = "only with k_builder = \"cosx\", jk = \"rijcosx\" or \
 /// The final-grid keys there: the long-range band has no final pass.
 const COSX_FINAL_LR: &str = "only with k_builder = \"cosx\" or jk = \"rijcosx\"; refused \
                              with rsh_lr_exchange = \"cosx\"";
-const RSH_LR: &str = "only for a closed-shell range-separated hybrid energy";
+const RSH_LR: &str =
+    "only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)";
 const FOUR_CENTRE: &str = "only on a four-centre exchange route; this run fits K";
 /// The direct J/K digest is read by a four-centre J build too (`DirectJ`
 /// next to a fitted K); every run this note is printed for fits both.
@@ -328,7 +329,7 @@ fn keys() -> Vec<Key> {
         key!("scf", "rsh_lr_exchange", "long-range exchange builder of a range-separated hybrid: fitted | cosx | link", |c| c.rsh_lr(s("fitted"))),
         key!("scf", "rsh_lr_anchor", "anchored exact long-range exchange: link", |c| c.rsh_lr(Unset("no anchor: the long-range band uses rsh_lr_exchange alone"))),
         key!("scf", "rsh_lr_anchor_threshold", "rms dD at which the long-range anchor is set", |c| c.rsh_lr(Off("only with rsh_lr_anchor = \"link\" (default 1e-3)"))),
-        key!("scf", "rsh_sr_ace", "refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid", |c| c.rsh_lr(Unset("off: the short range is fitted, or exact every iteration with rsh_sr_exchange"))),
+        key!("scf", "rsh_sr_ace", "refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid", |c| c.rsh_lr(Unset("off: no short-range compression"))),
         key!("scf", "eri", "four-centre J/K build: auto | direct | incore", |c| if c.exact_k() { s("auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "gc_rotation", "direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_GC_ROTATE, then auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "jk_digest", "direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_JK_DIGEST, then pair") } else { Off(FOUR_CENTRE_JK) }),

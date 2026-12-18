@@ -59,7 +59,7 @@ verbose = false             # one line per SCF iteration
 # screening: four-centre screening: schwarz | csb | csam; not read here: only on a four-centre exchange route; this run fits K
 # rsh_lr_anchor: anchored exact long-range exchange: link; unset by default: no anchor: the long-range band uses rsh_lr_exchange alone
 # rsh_lr_anchor_threshold: rms dD at which the long-range anchor is set; not read here: only with rsh_lr_anchor = "link" (default 1e-3)
-# rsh_sr_ace: refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid; unset by default: off: the short range is fitted, or exact every iteration with rsh_sr_exchange
+# rsh_sr_ace: refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid; unset by default: off: no short-range compression
 # eri: four-centre J/K build: auto | direct | incore; not read here: only on a four-centre exchange route; this run fits K
 # gc_rotation: direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto); not read here: only on a four-centre exchange route; this run fits K
 # jk_digest: direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair); not read here: only on a four-centre J or K route; this run fits both

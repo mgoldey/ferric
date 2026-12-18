@@ -1,8 +1,9 @@
 # wB97X with the exact short-range (erfc) exchange compressed by adaptively
 # compressed exchange (ACE): an exact erfc LinK build once every 3 Fock builds,
 # a frozen rank-nocc operator in between, and the converged gate re-checked
-# against an exact Fock matrix, so the reported energy is the exact-operator
-# one. See "Compressed short-range exchange" in site/src/methods/scf.md.
+# against an exact Fock matrix. The short-range energy is exact at each
+# refresh and a first-order model about it in between, so a run that stops on
+# a frozen build reports that model (error second order). See "Compressed short-range exchange" in site/src/methods/scf.md.
 
 [molecule]
 xyz = "testdata/molecules/water.xyz"

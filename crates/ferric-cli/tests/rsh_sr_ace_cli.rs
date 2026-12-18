@@ -19,7 +19,18 @@ use std::process::Command;
 mod cli_bin;
 use cli_bin::ferric_cli_bin;
 
+/// The checkout this test runs in, found from the working directory (a
+/// nextest archive can run after the build checkout is gone, with
+/// `--workspace-remap`); the compile-time path is the local fallback.
 fn workspace_root() -> PathBuf {
+    let looks_like_root = |p: &Path| {
+        p.join("Cargo.toml").is_file() && p.join("examples").is_dir() && p.join("testdata").is_dir()
+    };
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Some(p) = cwd.ancestors().find(|p| looks_like_root(p)) {
+            return p.to_path_buf();
+        }
+    }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)

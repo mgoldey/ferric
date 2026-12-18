@@ -23,7 +23,11 @@ the files only.
   at each exact build. A passed convergence gate is verified with every
   frozen and anchored operator rebuilt exactly at the current density (the
   anchored long-range check serves both), and after three failed checks all
-  builds are exact; the reported energy is the exact-operator energy. It
+  builds are exact. The short-range energy is exact at each refresh
+  density and, between refreshes, a first-order model about the last one
+  (error second order in the distance from it); a converged SCF may stop on
+  a frozen build after its check, so the reported energy is that model
+  there (within 1e-9 Eh of exact on C8 and C32). It
   implies `rsh_sr_exchange="link"` and combines with `rsh_lr_anchor`; there
   is no compression of the long-range band. Closed-shell RKS energies only:
   gradients, symmetry, open shells and non-range-separated functionals are
