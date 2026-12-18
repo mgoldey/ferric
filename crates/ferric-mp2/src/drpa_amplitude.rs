@@ -468,7 +468,7 @@ pub fn amplitude_drpa_scan_timed(
 /// Eps-dependent stage shared by [`amplitude_drpa_with_virtuals`] and
 /// [`amplitude_drpa_scan`]: ragged assembly of B = 2(ia|jb) at `cfg.eps` +
 /// the (possibly DIIS/eps-rtol-accelerated) Riccati fixed-point solve, from
-/// an already-assembled [`LocalizedBasis`].
+/// an already-assembled [`LocalizedBasis`](crate::lmp2_amplitude::LocalizedBasis).
 fn amplitude_drpa_from_basis(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -482,7 +482,7 @@ fn amplitude_drpa_from_basis(
 }
 
 /// [`amplitude_drpa_scan`]'s per-ε stage on a caller-built
-/// [`LocalizedBasis`] for `op` (see
+/// [`LocalizedBasis`](crate::lmp2_amplitude::LocalizedBasis) for `op` (see
 /// [`crate::lmp2_amplitude::assemble_basis_on_spaces`]), optionally with the
 /// masked second-order energy of the same ring problem.
 ///

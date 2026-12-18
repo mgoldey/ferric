@@ -69,7 +69,7 @@ pub enum RsMp2RpaFormulation {
 /// identity `C = SR + LR` (erf/erfc, or terf/terfc).
 ///
 /// A formulation is `E_MP2[C] + Σ_k sign_k · Δ[range_k]` with
-/// `Δ[r] = E_ring[r] − dMP2[r]` ([`RsMp2RpaFormulation::terms`]), so which
+/// `Δ[r] = E_ring[r] − dMP2[r]` (`RsMp2RpaFormulation::terms`), so which
 /// ring energies a scan computes follows from the list of ranges alone
 /// ([`ranges_needed`]). The discriminant is the index into [`Rings`]' arrays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -147,7 +147,7 @@ pub enum Attenuator {
 
 /// Which dRPA ring energies a scan computes.
 ///
-/// A formulation reads only some ranges ([`RsMp2RpaFormulation::terms`]);
+/// A formulation reads only some ranges (`RsMp2RpaFormulation::terms`);
 /// the MP2 numbers of all three ranges are always computed. `All` also
 /// computes the ring of every other range, so plain Coulomb dRPA and the
 /// attenuated dRPAs come out of the same run as the formulations, sharing
@@ -1412,7 +1412,7 @@ fn signed_lr(ops: &[(Operator, Operator)], cfg: &RsMp2RpaConfig) -> Result<bool,
     Ok(n != 0)
 }
 
-/// Everything one [`Range`] contributes to a scan point: the operator's MP2
+/// Everything one `Range` contributes to a scan point: the operator's MP2
 /// numbers, and its dRPA ring energy when it was computed.
 ///
 /// The MP2 spin components follow the reference: closed shell `e_os` is the
@@ -1448,7 +1448,7 @@ pub struct RangeTerms {
     pub ring: Option<f64>,
 }
 
-/// Every number one (ω, formulation) result is assembled from, per [`Range`]
+/// Every number one (ω, formulation) result is assembled from, per `Range`
 /// (indexed by `range as usize`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Rings {

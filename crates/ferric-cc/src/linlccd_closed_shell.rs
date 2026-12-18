@@ -48,7 +48,7 @@
 //! spin-orbital solver held every `o²v²` tensor at `(2o)²(2v)²`, 16 times the
 //! size, plus `(2v)⁴` for Full.
 //!
-//! The DIIS depth is the soft knob ([`cs_linlccd_plan`]): the requested
+//! The DIIS depth is the soft knob ([`cs_linlccd_plan`](crate::linlccd_closed_shell::cs_linlccd_plan)): the requested
 //! `CcConfig::diis_subspace` when everything fits, else the deepest history
 //! that does (down to plain Jacobi, no history), with a warning. Only a
 //! budget that cannot hold the solve with no history at all is refused.

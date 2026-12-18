@@ -3,11 +3,11 @@
 //! symmetry `W_abcd = W_badc` and a `τ` with `τ_ijcd = τ_jidc`.
 //!
 //! Two routes share it. The dense route holds the packed `(ac|bd)` rows
-//! ([`packed_vacbd`], `nv²·nv(nv+1)/2`) and contracts them
-//! ([`packed_dense_ladder`]); the RI route never holds them and rebuilds
+//! ([`packed_vacbd`](crate::packed_ladder::packed_vacbd), `nv²·nv(nv+1)/2`) and contracts them
+//! ([`packed_dense_ladder`](crate::packed_ladder::packed_dense_ladder)); the RI route never holds them and rebuilds
 //! `W` from RI factors in pair-packed `a` panels of width `blk`
-//! ([`ri_ladder_panels`], [`ri_ladder_contract_bare`], panel memory
-//! [`ri_panel_elems`]). Closed-shell CCSD (`ferric_cc::ccsd_closed_shell`,
+//! ([`ri_ladder_panels`](crate::packed_ladder::ri_ladder_panels), [`ri_ladder_contract_bare`](crate::packed_ladder::ri_ladder_contract_bare), panel memory
+//! [`ri_panel_elems`](crate::packed_ladder::ri_panel_elems)). Closed-shell CCSD (`ferric_cc::ccsd_closed_shell`,
 //! whose t1-dressed `W` is `ferric_cc::ri_ladder::ri_ladder_contract`),
 //! closed-shell LinLCCD (`ferric_cc::linlccd_closed_shell`) and the
 //! closed-shell RI OP-MP3 ([`crate::opmp3_closed_shell`]) all call it.
@@ -450,7 +450,7 @@ pub fn flat_vv(
 
 /// The panel loop both RI ladders share: `W_abcd = Σ_P L[P,(a,c)] R[P,(b,d)]
 /// (+ Σ_P R[P,(a,c)] X[P,(b,d)])` formed in pair-packed `a` panels of width
-/// `blk` and contracted with the packed `τ±` (see [`fill_packed_w_rows`]).
+/// `blk` and contracted with the packed `τ±` (see `fill_packed_w_rows`).
 pub fn ri_ladder_panels(
     r_flat: &ArrayView2<f64>,
     l_flat: &ArrayView2<f64>,

@@ -880,7 +880,7 @@ const RING_SOLVE_MATRICES: usize = 10;
 
 /// Peak bytes of a closed-shell [`run_rpax`] with `no` active occupied, `nv`
 /// virtual orbitals and `naux` fitting functions under `op`: the larger of
-/// building the ring problem ([`construction_peak_bytes`]) and the channel
+/// building the ring problem (`construction_peak_bytes`) and the channel
 /// solve (the held blocks plus one channel's dense eigensolve). For a
 /// refusal before the SCF; [`run_rpax`] charges the same terms. RI route:
 /// the factor terms are `naux · (ov + o² + v²)` (the `(P|ab)` band, `naux ·
