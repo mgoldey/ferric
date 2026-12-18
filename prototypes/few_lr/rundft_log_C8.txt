@@ -62,3 +62,11 @@ Mem:              15           0          14           0           0          15
 === alkane_8 anchor1e-4 06:40:21
 [scf-ladder] rung 0 -> Converged after 13/200 iters, E = -315.3949210013  CONVERGED
 {"mol": "alkane_8", "heavy": 8, "nao": 202, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "cosx", "grid": "10:14", "L": 0.0001, "tight": false, "converged": true, "iters": 13, "E": -315.3949210012757, "wall": 34.29968041999928, "cpu_s": 67.990383, "scheme": "lookahead", "peak_rss_GB": 0.594712, "rsh_lr": {"exchange": "cosx", "anchored": true, "exact_builds": 2, "cheap_builds": 11, "anchors": 2, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           0          15           0           0          15
+=== alkane_8 anchor1e-3 07:14:44
+[scf-ladder] rung 0 -> Converged after 13/200 iters, E = -315.3949210013  CONVERGED
+{"mol": "alkane_8", "heavy": 8, "nao": 202, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "cosx", "grid": "10:14", "L": 0.001, "tight": false, "converged": true, "iters": 13, "E": -315.3949210012739, "wall": 34.746732149998934, "cpu_s": 68.777231, "scheme": "lookahead2", "peak_rss_GB": 0.594032, "rsh_lr": {"exchange": "cosx", "anchored": true, "exact_builds": 2, "cheap_builds": 11, "anchors": 2, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           0          15           0           0          15
+=== alkane_8 anchor1e-4 07:15:19
+[scf-ladder] rung 0 -> Converged after 13/200 iters, E = -315.3949210013  CONVERGED
+{"mol": "alkane_8", "heavy": 8, "nao": 202, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "cosx", "grid": "10:14", "L": 0.0001, "tight": false, "converged": true, "iters": 13, "E": -315.3949210012757, "wall": 34.866531273000874, "cpu_s": 69.077669, "scheme": "lookahead2", "peak_rss_GB": 0.596344, "rsh_lr": {"exchange": "cosx", "anchored": true, "exact_builds": 2, "cheap_builds": 11, "anchors": 2, "failed_verifications": 0}, "threads": "2"}

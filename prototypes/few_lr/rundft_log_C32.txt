@@ -36,3 +36,15 @@ Mem:              15           2           9           0           3          13
 {"mol": "alkane_32", "heavy": 32, "nao": 778, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "cosx", "grid": "10:14", "L": 0.001, "tight": false, "converged": true, "iters": 14, "E": -1257.9976812783448, "wall": 805.7594977930003, "peak_rss_GB": 3.968404, "rsh_lr": {"exchange": "cosx", "anchored": true, "exact_builds": 2, "cheap_builds": 12, "anchors": 2, "failed_verifications": 0}, "threads": "2"}
 Mem:              15           0          14           0           0          15
 === alkane_32 anchor1e-3 06:40:55
+[scf-ladder] rung 0 -> Converged after 15/200 iters, E = -1257.9976812784  CONVERGED
+{"mol": "alkane_32", "heavy": 32, "nao": 778, "route": "anchor", "sr": "link", "budget": 8.0, "cheap": "cosx", "grid": "10:14", "L": 0.001, "tight": false, "converged": true, "iters": 15, "E": -1257.9976812783584, "wall": 506.4354001119991, "cpu_s": 1002.688472, "scheme": "lookahead", "peak_rss_GB": 3.969556, "rsh_lr": {"exchange": "cosx", "anchored": true, "exact_builds": 4, "cheap_builds": 11, "anchors": 3, "failed_verifications": 1}, "threads": "2"}
+Mem:              15           0          14           0           0          15
+=== alkane_32 cosx 06:49:21
+[scf-ladder] rung 0 -> Converged after 15/200 iters, E = -1258.0154777306  CONVERGED
+{"mol": "alkane_32", "heavy": 32, "nao": 778, "route": "cosx", "sr": "link", "budget": 8.0, "cheap": null, "grid": "10:14", "L": null, "tight": false, "converged": true, "iters": 15, "E": -1258.0154777305966, "wall": 364.89184516299974, "cpu_s": 720.6366869999999, "scheme": "lookahead", "peak_rss_GB": 3.971072, "rsh_lr": {"exchange": "cosx", "anchored": false, "exact_builds": 0, "cheap_builds": 15, "anchors": 0, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           0          14           0           0          15
+=== alkane_32 link 06:55:26
+[scf-ladder] rung 0 -> Converged after 10/200 iters, E = -1257.9976812783  CONVERGED
+{"mol": "alkane_32", "heavy": 32, "nao": 778, "route": "link", "sr": "link", "budget": 8.0, "cheap": null, "grid": null, "L": null, "tight": false, "converged": true, "iters": 10, "E": -1257.997681278343, "wall": 549.2417502490007, "cpu_s": 1093.889382, "scheme": "lookahead", "peak_rss_GB": 3.914, "rsh_lr": {"exchange": "link", "anchored": false, "exact_builds": 10, "cheap_builds": 0, "anchors": 0, "failed_verifications": 0}, "threads": "2"}
+Mem:              15           0          15           0           0          15
+=== alkane_32 anchor1e-3 07:15:54
