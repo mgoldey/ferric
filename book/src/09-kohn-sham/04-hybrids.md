@@ -27,8 +27,8 @@ exchange itself.
 | Entry point | Location |
 |---|---|
 | Rust | `ferric-dft/src/libxc.rs::cam_coefficients`, `ferric-scf/src/fock_assembly.rs::{subtract_rsh_exchange,build_rsh_dfk_pair,subtract_rsh_exchange_sr_exact,exact_sr_k,exact_link_k}`, `ferric-scf/src/rsh_response.rs::exchange_response`, `ferric-scf/src/omega_tuning.rs::tune_omega`, `ferric-scf/src/rsh_lr.rs::RshLr` |
-| CLI | `[dft] functional`, `[scf] rsh_lr_exchange`, `rsh_lr_anchor` |
-| Python | `run_dft(functional=..., rsh_sr_exchange=..., rsh_lr_exchange=..., rsh_lr_anchor=..., screening=...)`, `tune_omega` |
+| CLI | `[dft] functional`, `[scf] rsh_lr_exchange`, `rsh_lr_anchor`, `rsh_sr_ace` |
+| Python | `run_dft(functional=..., rsh_sr_exchange=..., rsh_lr_exchange=..., rsh_lr_anchor=..., rsh_sr_ace=..., screening=...)`, `tune_omega` |
 
 ## Exact exchange {#hybrids-exact-exchange}
 
@@ -480,6 +480,7 @@ Hessian), and the result says so.
 | `screening = "csb"` | the bound of that LinK build; `"csam"` falls back to CSB for it |
 | `rsh_lr_exchange = "cosx"` / `"link"` (Python `run_dft`, CLI `[scf]`) | $K[\mathrm{erf}]$ by COSX on the erf kernel (no long-range RI-K tensor) or exactly by LinK every iteration; closed-shell RKS energies only |
 | `rsh_lr_anchor = "link"`, `rsh_lr_anchor_threshold` | $K[\mathrm{erf}] \approx K_x(D_r) + s\,K_c(\delta/s)$, $\delta = D - D_r$, $s = \max|\delta|$ (the cheap builder on the difference density, since COSX is not linear in $D$), with one exact LinK build at an anchor density and one where the SCF gate is re-checked; the energy is the exact long-range one to second order in $\delta$ (`ferric-scf/src/rsh_lr.rs`) |
+| `rsh_sr_ace = k` (Python `run_dft`, CLI `[scf]`) | $K[\mathrm{erfc}]$ exact every $k$-th Fock build and a frozen compressed operator $W M^{-1} W^{\mathsf T}$ ($W = KC$, $M = C^{\mathsf T}W$) between; DIIS restarts at each exact build, a passed gate is re-checked with exact operators; implies `rsh_sr_exchange = "link"`; closed-shell RKS energies only (`ferric-scf/src/rsh_sr_ace.rs`) |
 | `tune_omega(continuation=, branch_tol=, check_cation_stability=)` | as above |
 
 ## Numerical anchors {#hybrids-numerical-anchors}

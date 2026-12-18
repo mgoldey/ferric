@@ -16461,10 +16461,19 @@ mod rpa_gradient_default_tests {
         assert_eq!(c.optimize_trunc_thresh(None), 1e-3);
         assert!(rpa(Some("numeric"), None).requested_gradient().is_err());
     }
+
     /// `[scf] rsh_sr_ace` round-trips through the TOML parse and the
     /// load-time validation: an integer refresh interval of at least 2.
     #[test]
     fn rsh_sr_ace_parses_and_validates() {
+        let cfg = |kind: &str, task: &str, extra: &str| {
+            toml::from_str::<Config>(&format!(
+                "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n\
+                 [basis]\nname = \"sto-3g\"\n\
+                 [method]\nkind = \"{kind}\"\ntask = \"{task}\"\n{extra}"
+            ))
+            .expect("test config must parse")
+        };
         let ok = cfg("ksdft", "energy", "[scf]\nrsh_sr_ace = 3\n");
         assert_eq!(ok.scf.rsh_sr_ace, Some(3));
         ok.scf.validate().expect("k = 3 is valid");

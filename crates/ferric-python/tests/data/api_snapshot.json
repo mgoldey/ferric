@@ -7510,6 +7510,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "rsh_lr_anchor_threshold"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rsh_sr_ace"
    }
   ],
   "run_double_hybrid": [

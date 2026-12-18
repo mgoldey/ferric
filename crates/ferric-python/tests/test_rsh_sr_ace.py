@@ -123,13 +123,16 @@ def _dimer(tmp_path, separation):
 def test_far_separated_dimer_has_the_monomer_build_counts(water, tmp_path):
     mol, bs = water
     mono = ferric.run_dft(mol, bs, XC, rsh_sr_ace=K)
-    dimer = ferric.run_dft(_dimer(tmp_path, 40.0), bs, XC, rsh_sr_ace=K)
+    far = _dimer(tmp_path, 40.0)
+    dimer = ferric.run_dft(far, bs, XC, rsh_sr_ace=K)
     assert mono.converged and dimer.converged
     for key in ("sr_exact_builds", "sr_frozen_builds", "failed_verifications"):
         assert dimer.rsh_lr[key] == mono.rsh_lr[key], key
     assert dimer.iterations == mono.iterations
-    # Two non-interacting copies: twice the energy.
-    assert abs(dimer.total_energy - 2 * mono.total_energy) < 1e-6
+    # The compression changes nothing about the answer (the dimer's own
+    # dipole-dipole energy, ~3e-6 Ha, is in both).
+    exact = ferric.run_dft(far, bs, XC, rsh_sr_exchange="link")
+    assert abs(dimer.total_energy - exact.total_energy) < 1e-8
 
 
 @pytest.mark.parametrize("bad", [0, 1])
