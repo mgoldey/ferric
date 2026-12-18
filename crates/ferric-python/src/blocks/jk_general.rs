@@ -151,7 +151,8 @@ pub(super) fn checked_densities(
 
 /// `½(D + Dᵀ)`.
 pub(super) fn sym_part(d: &Array2<f64>) -> Array2<f64> {
-    0.5 * (d + &d.t())
+    // Halve before adding: D + Dᵀ overflows near 1e308.
+    0.5 * d + 0.5 * &d.t()
 }
 
 /// `½(D − Dᵀ)`.
