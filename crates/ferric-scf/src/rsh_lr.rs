@@ -741,6 +741,17 @@ pub fn check_route(
                 .into(),
         ));
     }
+    // `RshLrAnchor`'s fields are public, so a Rust caller can skip `parse`:
+    // a NaN or non-positive threshold would never trip the first anchor and
+    // would disable the distance check after each exact build.
+    if let Some(a) = anchor {
+        if !(a.threshold.is_finite() && a.threshold > 0.0) {
+            return Err(FerricError::General(format!(
+                "rsh_lr_anchor_threshold = {}: must be finite and > 0",
+                a.threshold
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -966,6 +977,17 @@ mod tests {
         assert!(check_route(RshLrExchange::Link, None).is_ok());
         assert!(check_route(RshLrExchange::Cosx, a).is_ok());
         assert!(check_route(RshLrExchange::Fitted, a).is_ok());
+    }
+
+    #[test]
+    fn a_directly_built_anchor_threshold_is_checked() {
+        for t in [f64::NAN, f64::INFINITY, 0.0, -1e-3] {
+            let a = Some(RshLrAnchor {
+                threshold: t,
+                ..RshLrAnchor::default()
+            });
+            assert!(check_route(RshLrExchange::Cosx, a).is_err(), "{t}");
+        }
     }
 
     #[test]
