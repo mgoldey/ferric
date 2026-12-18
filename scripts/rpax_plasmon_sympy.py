@@ -119,7 +119,9 @@ def one_mode():
     c3 = sp.simplify(ser.coeff(lam, 3))
     check(
         "one-mode-second-order",
-        c1 == 0 and sp.simplify(c2 + beta**2 / (4 * D)) == 0 and sp.diff(c2, alpha) == 0,
+        c1 == 0
+        and sp.simplify(c2 + beta**2 / (4 * D)) == 0
+        and sp.diff(c2, alpha) == 0,
         f"lam^2: {c2}; lam^3: {c3}",
     )
     check("one-mode-third-order-has-alpha", sp.diff(c3, alpha) != 0, f"{c3}")
@@ -127,7 +129,11 @@ def one_mode():
 
 def per_element():
     J, Xp = sp.symbols("J Xp", real=True)
-    lhs = sp.nsimplify(MB_HALF) * sp.Rational(1, 2) * ((2 * J - Xp) ** 2 + sp.nsimplify(TRIPLET_MULT) * Xp**2)
+    lhs = (
+        sp.nsimplify(MB_HALF)
+        * sp.Rational(1, 2)
+        * ((2 * J - Xp) ** 2 + sp.nsimplify(TRIPLET_MULT) * Xp**2)
+    )
     ok = sp.expand(lhs - (J**2 - J * Xp + Xp**2)) == 0
     # after sum X'^2/D = sum J^2/D: J^2 + J^2 - J X' = J (2J - X')
     ok = ok and sp.expand(sp.expand(lhs).subs(Xp**2, J**2) - J * (2 * J - Xp)) == 0
@@ -140,7 +146,9 @@ rng = np.random.default_rng(20261217)
 
 def model(no, nv, naux, scale=0.18):
     nmo = no + nv
-    eps = np.concatenate([np.sort(rng.uniform(-2.0, -0.7, no)), np.sort(rng.uniform(0.3, 2.2, nv))])
+    eps = np.concatenate(
+        [np.sort(rng.uniform(-2.0, -0.7, no)), np.sort(rng.uniform(0.3, 2.2, nv))]
+    )
     full = scale * rng.standard_normal((naux, nmo, nmo))
     full = 0.5 * (full + full.transpose(0, 2, 1))
     return eps, full
@@ -273,12 +281,18 @@ def numerical_checks():
         f"1/2[E2(S)+3E2(T)] {e2:.16f}, MP2 {mp2:.16f}, spin-orbital MP2 {mp2_so:.16f}",
     )
     naive = chans[0]["e2"] + 3.0 * chans[1]["e2"]
-    check("naive-is-twice-mp2", abs(naive - 2.0 * mp2) < 1e-14, f"{naive:.16f} vs 2 MP2")
+    check(
+        "naive-is-twice-mp2", abs(naive - 2.0 * mp2) < 1e-14, f"{naive:.16f} vs 2 MP2"
+    )
     # N5 lambda limit
     lam = 1e-4
     cl, _ = rpax(eps, full, no, lam)
     e_l = sum(c["weight"] * c["e"] for c in cl) / lam**2
-    check("lambda-limit", abs(e_l - mp2) < 1e-3 * abs(mp2), f"E(lam)/lam^2 {e_l:.10f} vs MP2 {mp2:.10f}")
+    check(
+        "lambda-limit",
+        abs(e_l - mp2) < 1e-3 * abs(mp2),
+        f"E(lam)/lam^2 {e_l:.10f} vs MP2 {mp2:.10f}",
+    )
     # N6 exchange off
     zero = np.zeros_like(j)
     (a_s0, b_s0), (a_t0, b_t0) = channels(j, zero, zero)
@@ -299,7 +313,11 @@ def numerical_checks():
         t = c["t"]
         a = np.diag(d) + a_x
         res = b + a @ t + t @ a + t @ b @ t
-        ok = ok and np.max(np.abs(res)) < 1e-11 and abs(0.5 * np.sum(b * t) - c["e"]) < 1e-12
+        ok = (
+            ok
+            and np.max(np.abs(res)) < 1e-11
+            and abs(0.5 * np.sum(b * t) - c["e"]) < 1e-12
+        )
     check("riccati-is-plasmon", ok, "1/2 tr(B T) == 1/2 (sum Omega - tr A) per channel")
     # N8 rccd_family second order (1:1 weights, same B)
     e2_rccd = chans[0]["e2"] + chans[1]["e2"]
