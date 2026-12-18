@@ -1,0 +1,30 @@
+Mem:              15           0          14           0           0          15
+=== alkane_32 fitted 03:42:46
+[jk_storage] auto: the raw 3-index tensor (8.70 GB packed) and DF-K's dressed band (8.70 GB) do not fit the memory budget (11.41 GB) together; raw is recomputed once to dress K and not held
+[ferric] warning: 3-index tensor (8.70 GB) exceeds the memory budget and is being spilled to disk in /tmp. This is a performance cliff, not just a memory tradeoff: every pass over it (each SCF iteration for RI-J, each read of a post-SCF stage) re-reads the ENTIRE spilled tensor, so each pass pays roughly (tensor size / disk bandwidth) in pure IO on top of its compute — at 8.70 GB and ~150 MB/s that is ~1 min per pass. Raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB to keep it in core, or use a smaller auxiliary basis.
+Traceback (most recent call last):
+  File "/home/user/ferric/prototypes/few_lr/rundft_bench.py", line 57, in <module>
+    res = ferric.run_dft(mol, bs, XC, **kw)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ferric.ComputationError: General error: 3-index disk spill needs 8.70 GB in /tmp but only 1.17 GB is free there (a 2.00 GB safety margin is reserved so the spill cannot fill the partition out from under the rest of the system). Remedies: raise the in-core ceiling so the tensor never spills ([memory] budget_gb / FERRIC_MEM_BUDGET_GB); point the spill elsewhere (TMPDIR=/path/with/room); recompute the integrals each pass instead of writing them (jk_storage = "direct"); or use a smaller auxiliary basis.
+Mem:              15           0          14           0           1          15
+=== alkane_32 cosx 03:43:58
+[jk_storage] auto: the raw 3-index tensor (8.70 GB packed) and DF-K's dressed band (8.70 GB) do not fit the memory budget (11.26 GB) together; raw is recomputed once to dress K and not held
+warning: KS-DFT grid AO blocks recomputed every Fock build (bit-identical, slower): the screened AO blocks need 1.909 GB, which the memory budget cannot hold beside what is already resident
+memory allocation of 4842272 bytes failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+Mem:              15           0          14           0           1          15
+=== alkane_32 anchor1e-3 03:45:20
+[jk_storage] auto: the raw 3-index tensor (8.70 GB packed) and DF-K's dressed band (8.70 GB) do not fit the memory budget (11.26 GB) together; raw is recomputed once to dress K and not held
+warning: KS-DFT grid AO blocks recomputed every Fock build (bit-identical, slower): the screened AO blocks need 1.909 GB, which the memory budget cannot hold beside what is already resident
+memory allocation of 4842272 bytes failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+Mem:              15           0          13           0           1          14
+=== alkane_32 anchor1e-4 03:46:42
+[jk_storage] auto: the raw 3-index tensor (8.70 GB packed) and DF-K's dressed band (8.70 GB) do not fit the memory budget (11.26 GB) together; raw is recomputed once to dress K and not held
+warning: KS-DFT grid AO blocks recomputed every Fock build (bit-identical, slower): the screened AO blocks need 1.909 GB, which the memory budget cannot hold beside what is already resident
+memory allocation of 4842272 bytes failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+Mem:              15           0          13           0           1          14
+=== alkane_32 anchorfit 03:48:02
+[jk_storage] auto: the raw 3-index tensor (8.70 GB packed) and DF-K's dressed band (8.70 GB) do not fit the memory budget (11.25 GB) together; raw is recomputed once to dress K and not held

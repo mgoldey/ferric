@@ -19,6 +19,7 @@ for r in $ROUTES; do
     anchor1e-4) args="--route anchor --cheap cosx --grid 10:14 --L 1e-4";;
     anchorfit) args="--route anchor --cheap fitted --L 1e-3";;
     fitted_tight) args="--route fitted --tight";;
+    allfit) args="--route fitted --sr fitted";;
   esac
   echo "=== $MOL $r $(date +%T)"
   $PY rundft_bench.py $MOL $args 2>&1 | grep -v "^\[scf-ladder\] rung 0/" 

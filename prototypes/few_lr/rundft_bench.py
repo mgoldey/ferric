@@ -7,8 +7,9 @@
   anchor   --cheap (cosx|fitted) LR exchange anchored to exact erf LinK at rms dD < --L,
            verified once at the converged density (run_dft's own gate, exact Fock)
 
-SR exchange stays on its fitter in every route (rsh_sr_exchange default), so the routes differ
-only in the LR band. --tight converges to density_conv 1e-9 / energy_conv 1e-11.
+SR exchange is exact LinK with CSB (rsh_sr_exchange="link") unless --sr fitted, in every route,
+so the routes differ only in the LR band; with --sr link no route but "fitted" holds an RI-K
+tensor (at C32 one def2-universal-jkfit K tensor is 8.7 GB). --tight converges to density_conv 1e-9 / energy_conv 1e-11.
 
 usage: rundft_bench.py alkane_8 --route anchor --cheap cosx --grid 10:14 --L 1e-3
            [--tight] [--out rundft_results.jsonl]
@@ -35,12 +36,16 @@ ap.add_argument("--cheap", choices=["cosx", "fitted"], default="cosx")
 ap.add_argument("--grid", default="10:14")
 ap.add_argument("--L", type=float, default=None)
 ap.add_argument("--tight", action="store_true")
+ap.add_argument("--sr", choices=["fitted", "link"], default="link")
+ap.add_argument("--budget", type=float, default=8.0)
 ap.add_argument("--out", default=str(HERE / "rundft_results.jsonl"))
 a = ap.parse_args()
 
 mol = ferric.Molecule.from_xyz(str(MOLDIR / f"{a.mol}.xyz"))
 bs = ferric.BasisSet.bundled("def2-svp")
-kw = {}
+kw = {"memory_budget_gb": a.budget}
+if a.sr == "link":
+    kw.update(rsh_sr_exchange="link", screening="csb")
 lr = a.cheap if a.route == "anchor" else a.route
 if lr != "fitted":
     kw["rsh_lr_exchange"] = lr
@@ -62,6 +67,8 @@ row = dict(
     heavy=int(a.mol.split("_")[1]),
     nao=bs.n_functions(mol),
     route=a.route,
+    sr=a.sr,
+    budget=a.budget,
     cheap=a.cheap if a.route == "anchor" else None,
     grid=a.grid if lr == "cosx" else None,
     L=(a.L if a.L is not None else 1e-3) if a.route == "anchor" else None,
