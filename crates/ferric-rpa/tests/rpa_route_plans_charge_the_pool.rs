@@ -4,9 +4,10 @@
 //! `budget` functions under test:
 //!
 //! * log-det route (`run_pdep_rpa_energy`, `trunc_thresh = 0`): the hard
-//!   planes `3 naux² + naux·nov` (metric buffers, `b_ov`), the per-worker
-//!   scratch `W·(naux·nov + naux²)` at full width, and the AO tensor
-//!   `naux·nao²` that `ThreeIndexSource` charges beside them. No static
+//!   planes `3 naux² + naux·nov` (metric buffers, `b_ov`), then the larger of
+//!   the per-worker scratch `W·(naux·nov + naux²)` at full width and the AO
+//!   tensor `naux·nao²` that `ThreeIndexSource` charges while `b_ov` streams
+//!   out of it (the AO tensor is dropped before the loop). No static
 //!   eigensolve planes and no route-level `naux²` (the keep-all certificate's
 //!   ε̃(0) was withdrawn in dbc5e9ace).
 //! * closed-shell scan, default configuration: the persistent planes plus the
@@ -166,10 +167,18 @@ fn rpa_energy_routes_charge_exactly_their_plans() {
     // Item 1: the log-det route's preflight.
     assert_eq!(m.route, Some(RpaEnergyRoute::AuxBasisLogDet));
     let hard = (3 * n * n + n * nov) * F64;
+    // PHASED: the AO tensor is dropped before the frequency loop, so the
+    // route holds the hard planes plus the larger of the two phases. Here the
+    // loop scratch dominates (asserted below), which is also exactly the
+    // scan's Coulomb stage (`drpa_standalone_tiers.rs`).
+    assert!(
+        loop_scratch > ao,
+        "fixture: the dRPA phase must dominate the AO build"
+    );
     assert_eq!(
         m.logdet,
-        hard + loop_scratch + ao,
-        "log-det route: hard {hard} + scratch {loop_scratch} + AO {ao}"
+        hard + loop_scratch.max(ao),
+        "log-det route: hard {hard} + max(scratch {loop_scratch}, AO {ao})"
     );
 
     // Item 2, closed shell: the public estimate equals the scan's charge,

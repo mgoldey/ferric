@@ -98,6 +98,8 @@ n_quad = 7               # Laplace quadrature points: 3 | 5 | 7
 sos_formulation = "mo"   # mo | ao | ao-sparse | local
 # omega: erf/erfc range-separation omega, Angstrom^-1; not read here: att-rimp2 (erfc) and rs-mp2-rpa only
 # linlccd_variant: hh | drivers-only | full; not read here: linlccd only
+# linlccd_integrals: ri | exact; not read here: linlccd only
+# rings: needed | all; not read here: rs-mp2-rpa only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # c_ss: same-spin scale; not read here: scs-mp2 and scs-mp2-2terfc only
 # domain_cutoff_bohr: ao-sparse/local radius, Bohr; not read here: only with sos_formulation = "ao-sparse" or "local"

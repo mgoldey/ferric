@@ -218,6 +218,73 @@ fn wrong_exchange_weight_or_axis_breaks_the_mp2_limit() {
     );
 }
 
+/// rCCD's second-order term, `½ Σ B_S T_S⁽¹⁾ + ½ Σ B_T T_T⁽¹⁾` on the
+/// first-order amplitudes `T_c⁽¹⁾ = −B_c/D`, is NOT MP2: it is
+/// `MP2 + E_SS = E_OS + 2 E_SS`, the same-spin pairs counted twice
+/// (`½[(2J − X')² + X'²] = 2J² − 2JX' + X'²` and `Σ X'²/D = Σ J²/D` under
+/// `a ↔ b`). The TDHF-kernel RPAx plasmon energy
+/// (`ferric_rpa::exchange_variants::RingProblem::rpax`) has MP2 exactly as its
+/// second-order term. A record of the difference, not a fix: the 1:1
+/// amplitude-contraction energy is what this module defines.
+#[test]
+fn rccd_second_order_is_mp2_plus_same_spin_not_mp2() {
+    let su = setup("water.xyz", "6-31g", "cc-pvdz-ri");
+    let cfg = RccdConfig {
+        frozen_core: 1,
+        ..Default::default()
+    };
+    let (lp, d2) = localized_problem_and_denominators(
+        &su.mol,
+        &su.obs,
+        &su.obs_bs,
+        &su.dfbs,
+        Operator::coulomb(),
+        &su.rhf,
+        &cfg,
+    )
+    .unwrap();
+    let (no, nv) = (lp.no, lp.nv);
+    let j4 = lp
+        .j_dense
+        .clone()
+        .into_shape_with_order((no, nv, no, nv))
+        .unwrap();
+    let x = j4
+        .view()
+        .permuted_axes([0, 3, 2, 1])
+        .as_standard_layout()
+        .into_owned()
+        .into_shape_with_order((no * nv, no * nv))
+        .unwrap(); // (ib|ja)
+    let b_s = &lp.j_dense.mapv(|v| 2.0 * v) - &x;
+    let b_t = -&x;
+    let half_bt = |b: &ndarray::Array2<f64>| {
+        let t = first_order_amplitude(b, &d2);
+        0.5 * b.iter().zip(t.iter()).map(|(b, t)| b * t).sum::<f64>()
+    };
+    let e2 = half_bt(&b_s) + half_bt(&b_t);
+    let (_, mp2) = mp2_limits_longhand(&lp.j_dense, &d2, no, nv);
+    // E_SS = Σ [(ia|jb) − (ib|ja)] (−(ia|jb)/D), longhand.
+    let e_ss: f64 = lp
+        .j_dense
+        .iter()
+        .zip(x.iter())
+        .zip(d2.iter())
+        .map(|((j, xx), d)| (j - xx) * (-j / d))
+        .sum();
+    eprintln!(
+        "water/6-31G fc1 (localized, cc-pvdz-ri): rCCD E2 = {e2:.12}, MP2 = {mp2:.12}, \
+         E_SS = {e_ss:.12}, E2 - MP2 = {:+.3e}",
+        e2 - mp2
+    );
+    assert!(
+        (e2 - (mp2 + e_ss)).abs() < 1e-12,
+        "rCCD E2 {e2} vs MP2 + E_SS {}",
+        mp2 + e_ss
+    );
+    assert!(e_ss.abs() > 1e-3, "vacuous: E_SS ~ 0");
+}
+
 /// Converged-amplitude references from an INDEPENDENT construction: the
 /// spin-orbital antisymmetrized Riccati oracle of notebook 15, re-run at
 /// ferric's OWN testdata geometries with EXACT (non-RI) integrals.

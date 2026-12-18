@@ -4498,6 +4498,29 @@
     }
    }
   },
+  "RangeTerms": {
+   "constructor": null,
+   "members": {
+    "dmp2": {
+     "kind": "attribute"
+    },
+    "e_mp2": {
+     "kind": "attribute"
+    },
+    "e_os": {
+     "kind": "attribute"
+    },
+    "e_ss": {
+     "kind": "attribute"
+    },
+    "e_ss_split": {
+     "kind": "attribute"
+    },
+    "ring": {
+     "kind": "attribute"
+    }
+   }
+  },
   "ResponseModes": {
    "constructor": null,
    "members": {
@@ -4723,10 +4746,16 @@
     "e_sr_mp2": {
      "kind": "attribute"
     },
+    "full": {
+     "kind": "attribute"
+    },
     "jk_auxbasis": {
      "kind": "attribute"
     },
     "jk_label": {
+     "kind": "attribute"
+    },
+    "lr": {
      "kind": "attribute"
     },
     "reference": {
@@ -4736,6 +4765,9 @@
      "kind": "attribute"
     },
     "scf_jk": {
+     "kind": "attribute"
+    },
+    "sr": {
      "kind": "attribute"
     },
     "total_energy": {
@@ -12223,6 +12255,34 @@
     "name": "neighbour_switch"
    }
   ],
+  "run_rpax": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "auxbasis"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rhf"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "frozen_core"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "operator"
+   }
+  ],
   "run_rs_mp2_rpa": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -12330,6 +12390,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rings"
    }
   ],
   "run_saddle": [

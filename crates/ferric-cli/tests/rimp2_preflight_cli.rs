@@ -45,6 +45,18 @@ const GIB: f64 = (1u64 << 30) as f64;
 /// Run `kind` on water/cc-pVDZ (charge/multiplicity as given) at `budget_gb`;
 /// returns the process output and the number of `scf_iter` run-log records.
 fn run(tag: &str, kind: &str, charge: i32, mult: usize, budget_gb: f64) -> (Output, usize) {
+    run_extra(tag, kind, charge, mult, budget_gb, "")
+}
+
+/// [`run`] with `extra` (further TOML sections) appended to the input.
+fn run_extra(
+    tag: &str,
+    kind: &str,
+    charge: i32,
+    mult: usize,
+    budget_gb: f64,
+    extra: &str,
+) -> (Output, usize) {
     let dir = std::env::temp_dir().join(format!("ferric_rimp2_preflight_{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create scratch dir");
     let (toml, log) = (
@@ -59,7 +71,7 @@ fn run(tag: &str, kind: &str, charge: i32, mult: usize, budget_gb: f64) -> (Outp
              multiplicity = {mult}\n\
              [basis]\nname = \"cc-pvdz\"\n\
              [method]\nkind = \"{kind}\"\n\
-             [memory]\nbudget_gb = {budget_gb:.12e}\n"
+             [memory]\nbudget_gb = {budget_gb:.12e}\n{extra}"
         ),
     )
     .expect("write toml");
@@ -161,5 +173,47 @@ fn open_shell_rimp2_that_cannot_fit_is_refused_before_the_scf() {
     assert_ran(
         "open-shell rimp2 at an ample budget",
         &run("urimp2_ample", "rimp2", 1, 2, 1.0),
+    );
+}
+
+/// `kind = "linlccd"` (closed-shell RI route, `full`) is refused BEFORE the
+/// SCF when even its no-history plan does not fit (`preflight_linlccd`); the
+/// floor is the library's own `cs_linlccd_plan` at this system's shapes.
+#[test]
+fn linlccd_that_cannot_fit_is_refused_before_the_scf() {
+    use ferric_cc::linlccd::{LadderVariant, LinLccdShape};
+    let (_, nbas, naux) = shapes();
+    let cc = ferric_cc::CcConfig::default();
+    let shape = LinLccdShape {
+        no: 5,
+        nv: nbas - 5,
+        nbas,
+        naux,
+        diis_subspace: cc.diis_subspace,
+    };
+    let need = floor(|b| {
+        ferric_cc::linlccd_closed_shell::cs_linlccd_plan(shape, LadderVariant::Full, &cc, b)
+            .is_ok_and(|p| p.plan.check().is_ok())
+    });
+    let tight = need as f64 * 0.5 / GIB;
+    let mp2 = "[mp2]\nlinlccd_variant = \"full\"\n";
+    assert_ran(
+        "rhf at the tight budget",
+        &run("lin_rhf_tight", "rhf", 0, 1, tight),
+    );
+    let out = run_extra("lin_tight", "linlccd", 0, 1, tight, mp2);
+    let stderr = String::from_utf8_lossy(&out.0.stderr);
+    assert!(
+        !out.0.status.success(),
+        "linlccd must be refused:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("refused before the SCF") && stderr.contains("\"linlccd\""),
+        "refusal must be the pre-SCF LinLCCD admission:\n{stderr}"
+    );
+    assert_eq!(out.1, 0, "no SCF iteration may run:\n{stderr}");
+    assert_ran(
+        "linlccd at an ample budget",
+        &run_extra("lin_ample", "linlccd", 0, 1, 1.0, mp2),
     );
 }

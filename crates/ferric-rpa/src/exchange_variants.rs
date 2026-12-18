@@ -31,6 +31,16 @@
 //! | RPAX2 | `¹T` from (`¹B`, `¹B`) | `½ tr(¹K ¹T)` | Heßelmann, PRA 85, 012517 (2012); Mussard, Szalay, Ángyán, arXiv:1503.00277, eqs. 10-11 |
 //! | RPAx-I | coupling-constant integral of the RPAx singlet response | `½ ∫₀¹ dα tr[(¹Q_α − 1) ¹K]` | Ángyán 2011 |
 //!
+//! RPAx-II is the McLachlan–Ball RPAx (TDHF-kernel) plasmon energy:
+//! `½ tr(B T)` of a channel is its plasmon energy `½ (Σ Ω − tr A)`, so
+//! RPAx-II `= ½ [E_pl(S) + 3 E_pl(T)]`. [`RingProblem::rpax`] /
+//! [`run_rpax`] evaluate it in that form with its parts (each channel's
+//! plasmon and second-order term, smallest `Ω²`); it is CLI
+//! `method.kind = "rpax"`, derived in
+//! `book/src/18-rpa/07-rpax-plasmon.md#rpax-plasmon`. Its second-order term
+//! is MP2 with exchange; the weight-free `E_pl(S) + 3 E_pl(T)` would give
+//! twice MP2.
+//!
 //! `tr(XY)` is `Σ X∘Y` here: every matrix is symmetric. `Q_α = (X+Y)(X+Y)ᵀ`
 //! at coupling `α` is `(A−B)^½ M^{−½} (A−B)^½` with
 //! `M = (A−B)^½ (A+B) (A−B)^½`.
@@ -196,6 +206,12 @@ pub struct ChannelStability {
     /// The ring equations have a real solution: no eigenvalue of `A − B` or
     /// `A + B` below `−ZERO_MODE_TOL`, and one of the two positive definite.
     pub stable: bool,
+    /// Smallest `Ω²`, the lowest eigenvalue of `P^½ Q P^½` with `P` the
+    /// positive definite one of `A ∓ B` and `Q` the other (the spectrum of
+    /// `(A − B)(A + B)`). Negative on an unstable channel whose `A − B` or
+    /// `A + B` is still positive definite; `None` when neither is (no real
+    /// `Ω²` problem exists) and on the coupling-constant (RPAx-I) solves.
+    pub min_omega_sq: Option<f64>,
 }
 
 /// The energy of one variant, or why it has none.
@@ -284,6 +300,9 @@ struct RingSolution {
     t: Array2<f64>,
     residual: f64,
     stability: ChannelStability,
+    /// `½ (Σ_n Ω_n − tr A)`: the channel's plasmon energy, from the same
+    /// eigenvalues the amplitudes are built from (equal to `½ tr(B T)`).
+    plasmon: f64,
 }
 
 /// Eigen-decomposition `(w, v)` of a symmetric matrix.
@@ -370,8 +389,22 @@ fn solve_ring(
         min_eig_a_plus_b: min_p,
         zero_modes: zeros(&w_m) + zeros(&w_p),
         stable: false,
+        min_omega_sq: None,
     };
     if min_m.min(min_p) < -ZERO_MODE_TOL || min_m.max(min_p) <= STABILITY_TOL {
+        // Report how deep the instability is: the lowest Ω² of P^½ Q P^½
+        // when one of A ∓ B is still positive definite.
+        let lowest = |w_pd: &[f64], v_pd: &Array2<f64>, w_o: &[f64], v_o: &Array2<f64>| {
+            let (s_half, _) = sqrt_pair(w_pd, v_pd);
+            min_eig(&s_half.dot(&rebuild(w_o, v_o)).dot(&s_half))
+        };
+        stability.min_omega_sq = if min_m > STABILITY_TOL {
+            Some(lowest(&w_m, &v_m, &w_p, &v_p)?)
+        } else if min_p > STABILITY_TOL {
+            Some(lowest(&w_p, &v_p, &w_m, &v_m)?)
+        } else {
+            None
+        };
         return Ok(Err(stability));
     }
     // Factor whichever of A ∓ B is better conditioned; sign = −1 swaps them.
@@ -388,19 +421,23 @@ fn solve_ring(
     } else {
         (-1.0, w_p, v_p, w_m, v_m)
     };
-    let mut vw = v_o.clone();
-    for (k, &wk) in w_o.iter().enumerate() {
-        let wk = if deflate && wk.abs() <= ZERO_MODE_TOL {
-            0.0
-        } else {
-            wk
-        };
-        vw.column_mut(k).mapv_inplace(|x| x * wk);
-    }
-    let other = vw.dot(&v_o.t());
+    let w_o: Vec<f64> = w_o
+        .iter()
+        .map(|&wk| {
+            if deflate && wk.abs() <= ZERO_MODE_TOL {
+                0.0
+            } else {
+                wk
+            }
+        })
+        .collect();
+    let other = rebuild(&w_o, &v_o);
     stability.stable = true;
     let (s_half, s_inv_half) = sqrt_pair(&w_pd, &v_pd);
     let (w, z) = eigh(&s_half.dot(&other).dot(&s_half))?;
+    stability.min_omega_sq = Some(w.iter().copied().fold(f64::INFINITY, f64::min));
+    let sum_omega: f64 = w.iter().map(|&wk| wk.max(0.0).sqrt()).sum();
+    let plasmon = 0.5 * (sum_omega - a.diag().sum());
     let sz = s_half.dot(&z);
     let mut siz = s_inv_half.dot(&z);
     for (k, &wk) in w.iter().enumerate() {
@@ -421,7 +458,17 @@ fn solve_ring(
         t,
         residual,
         stability,
+        plasmon,
     }))
+}
+
+/// `V diag(w) Vᵀ` from an eigen-decomposition.
+fn rebuild(w: &[f64], v: &Array2<f64>) -> Array2<f64> {
+    let mut vw = v.clone();
+    for (k, &wk) in w.iter().enumerate() {
+        vw.column_mut(k).mapv_inplace(|x| x * wk);
+    }
+    vw.dot(&v.t())
 }
 
 /// `Q_α = (A−B)^½ M^{−½} (A−B)^½` at coupling `alpha`, or `Err(stability)`.
@@ -449,6 +496,7 @@ fn ac_q(
             min_eig_a_plus_b: min_apb,
             zero_modes: 0,
             stable: false,
+            min_omega_sq: None,
         }));
     }
     let (s_half, _) = sqrt_pair(&w_m, &v_m);
@@ -744,6 +792,206 @@ impl RingProblem {
     }
 }
 
+/// One channel of the RPAx plasmon energy ([`RingProblem::rpax`]).
+#[derive(Clone, Debug)]
+pub struct RpaxChannel {
+    /// The channel's label, as in [`ChannelStability::channel`]
+    /// (`"singlet-exchange"`, `"triplet-exchange"`, or the unrestricted
+    /// `"spin-conserving-exchange"` / `"spin-flip-exchange"`).
+    pub channel: String,
+    /// Weight of the channel in `E_RPAx`: ½ singlet, 3/2 triplet (the
+    /// McLachlan–Ball ½ times the multiplicity), ½ per unrestricted block.
+    pub weight: f64,
+    /// Plasmon energy `½ (Σ_n Ω_n − tr A)` (Eh); `None` when the channel is
+    /// unstable (see [`RpaxChannel::stability`]), never a NaN.
+    pub plasmon: Option<f64>,
+    /// The channel's second-order term `−½ Σ_pq B_pq² / (Δ_p + Δ_q)` (Eh).
+    pub second_order: f64,
+    /// Stability of the channel, with its smallest `Ω²`.
+    pub stability: ChannelStability,
+}
+
+/// The RPAx (TDHF-kernel) correlation energy of [`RingProblem::rpax`].
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct RpaxResult {
+    /// Reference (SCF) total energy, Eh. `0` from [`RingProblem::rpax`].
+    pub reference_energy: f64,
+    /// Whether the spin-orbital (unrestricted) form was used.
+    pub unrestricted: bool,
+    /// The exchange channel of the direct block (singlet), then the
+    /// exchange-only block (triplet).
+    pub channels: Vec<RpaxChannel>,
+    /// `E_RPAx = Σ_c weight_c · plasmon_c` (closed shell
+    /// `½ [E_pl(S) + 3 E_pl(T)]`); `None` when a channel is unstable.
+    pub e_corr: Option<f64>,
+    /// `Σ_c weight_c · second_order_c`: the second-order term of `E_RPAx`,
+    /// which equals [`RpaxResult::mp2`] (MP2 with exchange) identically.
+    pub second_order: f64,
+    /// MP2 with exchange from the same integrals (Eh).
+    pub mp2: f64,
+}
+
+impl RpaxResult {
+    /// The correlation energy, or an error naming every unstable channel
+    /// and its smallest `Ω²`.
+    pub fn energy(&self) -> Result<f64, FerricError> {
+        self.e_corr.ok_or_else(|| {
+            let why: Vec<String> = self
+                .channels
+                .iter()
+                .filter(|c| c.plasmon.is_none())
+                .map(|c| {
+                    let w2 = c
+                        .stability
+                        .min_omega_sq
+                        .map_or("undefined".to_string(), |w| format!("{w:.3e}"));
+                    format!("{}; min Omega^2 = {w2}", unstable_reason(&c.stability))
+                })
+                .collect();
+            FerricError::General(format!(
+                "rpax: the reference is unstable in the RPAx kernel, so the plasmon energy \
+                 has no real value: {}",
+                why.join("; ")
+            ))
+        })
+    }
+
+    /// Reference plus correlation energy, when the correlation energy exists.
+    pub fn total_energy(&self) -> Option<f64> {
+        self.e_corr.map(|e| self.reference_energy + e)
+    }
+}
+
+/// Elements of the channel blocks a [`RingProblem`] holds (`K`, `A'`, `B` of
+/// the direct block, `A'`, `B` of the exchange-only one, and the gaps) for
+/// `n` direct and `m` exchange-only excitations.
+fn held_elems(n: usize, m: usize) -> usize {
+    let sq = |x: usize| x.saturating_mul(x);
+    sq(n)
+        .saturating_mul(3)
+        .saturating_add(sq(m).saturating_mul(2))
+        .saturating_add(n)
+        .saturating_add(m)
+}
+
+/// Dense `n × n` matrices one [`solve_ring`] holds at its peak (its `charge`).
+const RING_SOLVE_MATRICES: usize = 10;
+
+/// Peak bytes of a closed-shell [`run_rpax`] with `no` active occupied, `nv`
+/// virtual orbitals and `naux` fitting functions under `op`: the larger of
+/// building the ring problem (`construction_peak_bytes`) and the channel
+/// solve (the held blocks plus one channel's dense eigensolve). For a
+/// refusal before the SCF; [`run_rpax`] charges the same terms. RI route:
+/// the factor terms are `naux · (ov + o² + v²)` (the `(P|ab)` band, `naux ·
+/// v²`, is the largest), small next to the dense `(ov)²` blocks.
+pub fn rpax_peak_bytes(no: usize, nv: usize, naux: usize, op: Operator) -> usize {
+    let n = no.saturating_mul(nv);
+    let build = construction_peak_bytes(&[(no, nv)], naux, op);
+    let solve = held_elems(n, n)
+        .saturating_add(n.saturating_mul(n).saturating_mul(RING_SOLVE_MATRICES))
+        .saturating_mul(8);
+    build.max(solve)
+}
+
+impl RingProblem {
+    /// The same problem with `other`'s interaction blocks (`K`, `A'`, `B`)
+    /// subtracted; the gaps are kept. The blocks are linear in the
+    /// interaction, so the problems built from the Coulomb and the terfc RI
+    /// factors of the same orbitals give the terf problem as their
+    /// difference (the signed-factor form of [`ferric_mp2::rimp2::SignedBOv`]).
+    fn subtract_interaction(mut self, other: &RingProblem) -> Self {
+        let sub = |c: &mut RingChannel, o: &RingChannel| {
+            if let (Some(k), Some(ko)) = (c.k.as_mut(), o.k.as_ref()) {
+                *k -= ko;
+            }
+            c.a_x -= &o.a_x;
+            c.b_x -= &o.b_x;
+        };
+        sub(&mut self.direct, &other.direct);
+        sub(&mut self.exchange_only, &other.exchange_only);
+        self
+    }
+
+    /// The RPAx (TDHF-kernel) correlation energy by the plasmon formula,
+    /// `E_RPAx = ½ Σ_c g_c · ½ (Σ_n Ω_n^c − tr A_c)` over the singlet
+    /// (`g = 1`) and triplet (`g = 3`) channels of the exchange kernel
+    /// (`A + B = Δ + 4J − J' − X'`, `A − B = Δ − J' + X'` singlet;
+    /// `A + B = Δ − J' − X'`, `A − B = Δ − J' + X'` triplet;
+    /// `J = (ia|jb)`, `J' = (ij|ab)`, `X' = (ib|ja)`). The outer ½ is the
+    /// McLachlan–Ball normalization that makes the second-order term MP2
+    /// with exchange; `Σ_c g_c E_pl(c)` alone counts it twice. This is
+    /// [`RpaVariant::RpaxII`] (`½ tr(B T)` is a channel's plasmon energy)
+    /// with its parts reported. Derivation:
+    /// `book/src/18-rpa/07-rpax-plasmon.md#rpax-plasmon`.
+    ///
+    /// The channel blocks already held and the dense solve of one channel
+    /// are charged to the memory pool (`MemoryPlan::from_global_pool` under
+    /// `memory_budget_bytes`), and the call is refused over budget: a dense
+    /// `(o v)²` eigensolve has no smaller tier to fall back to.
+    pub fn rpax(&self, memory_budget_bytes: Option<usize>) -> Result<RpaxResult, FerricError> {
+        use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+        let (nd, nx) = (self.direct.delta.len(), self.exchange_only.delta.len());
+        let n = nd.max(nx);
+        let mut plan = MemoryPlan::from_global_pool(
+            memory_budget_bytes,
+            format!("RPAx plasmon energy ({n} excitations per channel)"),
+        );
+        plan.reserve(
+            "ring channel blocks (held)",
+            held_elems(nd, nx),
+            Lifetime::Resident,
+        );
+        plan.reserve(
+            "one channel's dense eigensolve",
+            n.saturating_mul(n).saturating_mul(RING_SOLVE_MATRICES),
+            Lifetime::Transient,
+        );
+        let _charge = plan.commit()?;
+        let budget = plan.budget_bytes();
+        let mut channels = Vec::with_capacity(2);
+        for c in [&self.direct, &self.exchange_only] {
+            let label = format!("{}-exchange", c.name);
+            let (plasmon, stability) = match solve_ring(label, &c.delta, &c.a_x, &c.b_x, budget)? {
+                Ok(sol) => (Some(sol.plasmon), sol.stability),
+                Err(st) => (None, st),
+            };
+            channels.push(RpaxChannel {
+                channel: stability.channel.clone(),
+                weight: 2.0 * c.rpax_ii_weight,
+                plasmon,
+                second_order: channel_second_order(c),
+                stability,
+            });
+        }
+        let e_corr = channels
+            .iter()
+            .map(|c| c.plasmon.map(|e| c.weight * e))
+            .sum::<Option<f64>>();
+        let second_order = channels.iter().map(|c| c.weight * c.second_order).sum();
+        Ok(RpaxResult {
+            reference_energy: 0.0,
+            unrestricted: self.unrestricted,
+            channels,
+            e_corr,
+            second_order,
+            mp2: self.second_order().0,
+        })
+    }
+}
+
+/// `−½ Σ_pq B_pq² / (Δ_p + Δ_q)`: the second-order term of a channel's
+/// plasmon energy (the `B²` term of `½ (Σ Ω − tr A)`; the coupling in `A`
+/// enters at third order).
+fn channel_second_order(c: &RingChannel) -> f64 {
+    let d = &c.delta;
+    -0.5 * c
+        .b_x
+        .indexed_iter()
+        .map(|((p, q), &b)| b * b / (d[p] + d[q]))
+        .sum::<f64>()
+}
+
 /// `(ia|jb)` from `b_l` (naux, o1·v1) and `b_r` (naux, o2·v2).
 fn coul(b_l: &Array2<f64>, b_r: &Array2<f64>) -> Array2<f64> {
     b_l.t().dot(b_r)
@@ -973,27 +1221,59 @@ fn construction_bytes(dims: &[(usize, usize)], naux: usize) -> usize {
             .saturating_add(sq(v));
         acc.saturating_add(naux.saturating_mul(pairs))
     });
+    let (n, m) = excitation_counts(dims);
     let blocks = match *dims {
-        [(o, v)] => sq(o.saturating_mul(v)).saturating_mul(8),
-        [(oa, va), (ob, vb)] => {
-            let n = (oa.saturating_mul(va)).saturating_add(ob.saturating_mul(vb));
-            let m = (oa.saturating_mul(vb)).saturating_add(ob.saturating_mul(va));
-            sq(n)
-                .saturating_mul(5)
-                .saturating_add(sq(m).saturating_mul(4))
-        }
-        _ => unreachable!("one spin (restricted) or two (unrestricted)"),
+        [_] => sq(n).saturating_mul(8),
+        _ => sq(n)
+            .saturating_mul(5)
+            .saturating_add(sq(m).saturating_mul(4)),
     };
     factors.saturating_add(blocks).saturating_mul(8)
 }
 
-/// Refuse a [`RingProblem`] whose construction does not fit in `budget` bytes.
+/// `(n, m)`: the excitations of the direct and of the exchange-only block
+/// for the per-spin active `(occupied, virtual)` counts `dims` (restricted
+/// `n = m = o v`; unrestricted spin-conserving and spin-flip counts).
+fn excitation_counts(dims: &[(usize, usize)]) -> (usize, usize) {
+    match *dims {
+        [(o, v)] => (o.saturating_mul(v), o.saturating_mul(v)),
+        [(oa, va), (ob, vb)] => (
+            (oa.saturating_mul(va)).saturating_add(ob.saturating_mul(vb)),
+            (oa.saturating_mul(vb)).saturating_add(ob.saturating_mul(va)),
+        ),
+        _ => unreachable!("one spin (restricted) or two (unrestricted)"),
+    }
+}
+
+/// Whether `op` is built as Coulomb RI minus terfc RI (terf: its metric is
+/// indefinite, see [`ferric_mp2::rimp2::metric_inverse_sqrt`]).
+fn is_signed(op: Operator) -> bool {
+    matches!(op.kind, ferric_integrals::operator::OperatorKind::Terf)
+}
+
+/// [`construction_bytes`] under `op`: for terf the finished Coulomb problem
+/// is held while the terfc one is built.
+fn construction_peak_bytes(dims: &[(usize, usize)], naux: usize, op: Operator) -> usize {
+    let (n, m) = excitation_counts(dims);
+    let held = if is_signed(op) {
+        held_elems(n, m).saturating_mul(8)
+    } else {
+        0
+    };
+    construction_bytes(dims, naux).saturating_add(held)
+}
+
+/// Refuse a [`RingProblem`] whose construction does not fit in `budget`
+/// bytes: `naux` factor rows per spin and `factor_build` bytes of setting the
+/// factors up ([`RingIntegrals::rank_bound`],
+/// [`RingIntegrals::factor_build_bytes`]).
 fn preflight_construction(
     dims: &[(usize, usize)],
-    naux: usize,
+    (naux, factor_build): (usize, usize),
+    op: Operator,
     budget: usize,
 ) -> Result<(), FerricError> {
-    let need = construction_bytes(dims, naux);
+    let need = construction_peak_bytes(dims, naux, op).saturating_add(factor_build);
     if need > budget {
         return Err(FerricError::General(format!(
             "rpa variants: building the dense ring blocks for {dims:?} active (occupied, \
@@ -1006,26 +1286,184 @@ fn preflight_construction(
     Ok(())
 }
 
-/// Whitened RI factors `(b_ov, b_oo, b_vv)` for one spin.
-fn spin_factors(
-    src: &mut ThreeIndexSource,
-    v_inv_sqrt: &Array2<f64>,
-    c_occ: &Array2<f64>,
-    c_vir: &Array2<f64>,
-    eps_o: Vec<f64>,
-    eps_v: Vec<f64>,
-) -> Result<SpinFactors, FerricError> {
-    use ferric_mp2::rimp2::stream_dressed_mo_band;
-    let b_ov = stream_dressed_mo_band(src, v_inv_sqrt, c_occ, c_vir, None)?;
-    let b_oo = stream_dressed_mo_band(src, v_inv_sqrt, c_occ, c_occ, None)?;
-    let b_vv = stream_dressed_mo_band(src, v_inv_sqrt, c_vir, c_vir, None)?;
-    Ok(SpinFactors {
-        eps_o,
-        eps_v,
-        b_ov,
-        b_oo,
-        b_vv,
-    })
+/// Which two-electron integrals the ring blocks `J`, `J'` and `X'` are
+/// built from. Both routes produce factors `L` with `(pq|rs) = Σ_P L_P,pq
+/// L_P,rs`, so every block of a problem comes from one factorization.
+#[derive(Debug, Clone, Copy)]
+pub enum RingIntegrals<'a> {
+    /// Density fitting in this auxiliary basis: `L = V^{-1/2} (P|op|pq)`
+    /// (the RI-MP2 factors, [`ferric_mp2::rimp2::stream_dressed_mo_band`]).
+    Ri(&'a PreparedBasis),
+    /// Exact four-centre integrals: the dense AO tensor
+    /// ([`ferric_mp2::canonical::dense_ao_eri`]) factorized exactly by a
+    /// symmetric eigendecomposition over AO pairs. `nbas⁴` memory and
+    /// `O(nbas⁶)` time: small molecules only. Needs an operator whose kernel
+    /// is positive semidefinite (Coulomb, erf, erfc); an indefinite one is
+    /// refused.
+    Exact,
+}
+
+impl RingIntegrals<'_> {
+    /// Factor rows of this route on `obs`: the aux count, or the number of AO
+    /// pairs `nbas (nbas + 1) / 2` that bounds the exact factorization's rank.
+    fn rank_bound(&self, obs: &PreparedBasis) -> usize {
+        match self {
+            RingIntegrals::Ri(dfbs) => dfbs.nbasis(),
+            RingIntegrals::Exact => ao_pairs(obs.nbasis()),
+        }
+    }
+
+    /// Bytes of building the factors, before any MO band exists: none
+    /// beyond the bands for RI (streamed); for the exact route the dense AO
+    /// tensor plus the packed pair matrix, its eigenvectors and the factors.
+    fn factor_build_bytes(&self, obs: &PreparedBasis) -> usize {
+        match self {
+            RingIntegrals::Ri(_) => 0,
+            RingIntegrals::Exact => exact_factor_bytes(obs.nbasis()),
+        }
+    }
+}
+
+/// `nbas (nbas + 1) / 2`.
+fn ao_pairs(nbas: usize) -> usize {
+    nbas.saturating_mul(nbas.saturating_add(1)) / 2
+}
+
+/// Peak bytes of [`exact_ao_factors`]: the `nbas⁴` AO tensor while the
+/// packed `P × P` pair matrix (`P = nbas (nbas + 1) / 2`) is filled, then
+/// that matrix, its eigenvectors and the eigensolver workspace (three
+/// `P × P`), plus the `P × nbas²` factors.
+fn exact_factor_bytes(nbas: usize) -> usize {
+    let n2 = nbas.saturating_mul(nbas);
+    let pairs = ao_pairs(nbas);
+    let pp = pairs.saturating_mul(pairs);
+    n2.saturating_mul(n2)
+        .saturating_add(pp)
+        .max(pp.saturating_mul(3))
+        .saturating_add(pairs.saturating_mul(n2))
+        .saturating_mul(8)
+}
+
+/// Relative size of the most negative eigenvalue of the AO pair matrix that
+/// is still read as rounding of a positive semidefinite kernel.
+const EXACT_PSD_TOL: f64 = 1e-10;
+
+/// Exact AO factors `L` (rank, nbas²) with `(μν|λσ) = Σ_P L_P,μν L_P,λσ`:
+/// the eigendecomposition `G = U diag(w) Uᵀ` of the packed pair matrix
+/// `G_(μ≥ν),(λ≥σ) = (μν|λσ)`, `L_P = √w_P U_P` unpacked symmetrically.
+/// Eigenvalues `w ≤ 0` (rounding of a semidefinite kernel) are dropped; a
+/// negative one beyond [`EXACT_PSD_TOL`] of the largest is an indefinite
+/// operator and an error.
+fn exact_ao_factors(obs: &PreparedBasis, op: Operator) -> Result<Array2<f64>, FerricError> {
+    let nbas = obs.nbasis();
+    let _charge = ferric_core::memory::pool::reserve_global(
+        &format!("exact ring-block integrals: dense AO ERI and pair factors (nbas={nbas})"),
+        exact_factor_bytes(nbas),
+    )?;
+    let pair_idx: Vec<(usize, usize)> = (0..nbas)
+        .flat_map(|m| (0..=m).map(move |n| (m, n)))
+        .collect();
+    let g = {
+        let ao = ferric_mp2::canonical::dense_ao_eri(obs, op)?;
+        let at = |(m, n): (usize, usize), (l, t): (usize, usize)| {
+            ao[((m * nbas + n) * nbas + l) * nbas + t]
+        };
+        Array2::from_shape_fn((pair_idx.len(), pair_idx.len()), |(p, q)| {
+            at(pair_idx[p], pair_idx[q])
+        })
+    };
+    let (w, u) = ferric_core::linalg::eigh_dc(&g, ferric_core::linalg::Uplo::Upper)?;
+    drop(g);
+    let w_max = w.iter().fold(0.0f64, |m, &x| m.max(x));
+    let w_min = w.iter().fold(0.0f64, |m, &x| m.min(x));
+    if w_min < -EXACT_PSD_TOL * w_max {
+        return Err(FerricError::General(format!(
+            "rpa ring blocks: the exact-integral route needs a positive semidefinite \
+             operator; the AO pair matrix of {op:?} has eigenvalue {w_min:.3e} \
+             (largest {w_max:.3e}). Use the RI route for this operator"
+        )));
+    }
+    let keep: Vec<usize> = (0..w.len()).filter(|&k| w[k] > 0.0).collect();
+    let mut l = Array2::<f64>::zeros((keep.len(), nbas * nbas));
+    for (r, &k) in keep.iter().enumerate() {
+        let sw = w[k].sqrt();
+        for (p, &(m, n)) in pair_idx.iter().enumerate() {
+            let x = sw * u[(p, k)];
+            l[(r, m * nbas + n)] = x;
+            l[(r, n * nbas + m)] = x;
+        }
+    }
+    Ok(l)
+}
+
+/// The factor source of one [`RingIntegrals`] route, set up once per
+/// problem and asked for MO bands `(naux, n_left · n_right)`, row-major in
+/// `(p, q)` like [`ferric_mp2::rimp2::stream_dressed_mo_band`].
+enum FactorSource {
+    Ri {
+        src: Box<ThreeIndexSource>,
+        v_inv_sqrt: Array2<f64>,
+    },
+    Exact {
+        nbas: usize,
+        l: Array2<f64>,
+    },
+}
+
+impl FactorSource {
+    fn new(
+        ints: RingIntegrals<'_>,
+        obs: &PreparedBasis,
+        op: Operator,
+        budget: usize,
+    ) -> Result<Self, FerricError> {
+        Ok(match ints {
+            RingIntegrals::Ri(dfbs) => {
+                let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
+                FactorSource::Ri {
+                    v_inv_sqrt: ferric_mp2::rimp2::metric_inverse_sqrt(&v2c, op)?,
+                    src: Box::new(ThreeIndexSource::build(op, obs, dfbs, budget)?),
+                }
+            }
+            RingIntegrals::Exact => FactorSource::Exact {
+                nbas: obs.nbasis(),
+                l: exact_ao_factors(obs, op)?,
+            },
+        })
+    }
+
+    /// `L_P,pq` for `p` over the columns of `c_left`, `q` over `c_right`.
+    fn band(
+        &mut self,
+        c_left: &Array2<f64>,
+        c_right: &Array2<f64>,
+    ) -> Result<Array2<f64>, FerricError> {
+        match self {
+            FactorSource::Ri { src, v_inv_sqrt } => {
+                ferric_mp2::rimp2::stream_dressed_mo_band(src, v_inv_sqrt, c_left, c_right, None)
+            }
+            FactorSource::Exact { nbas, l } => {
+                let (rank, nb) = (l.nrows(), *nbas);
+                let (nl, nr) = (c_left.ncols(), c_right.ncols());
+                // (P μ, ν) · C_right → (P μ, q), then C_leftᵀ per P.
+                let half = l
+                    .view()
+                    .into_shape_with_order((rank * nb, nb))
+                    .map_err(|e| FerricError::General(format!("exact factors reshape: {e}")))?
+                    .dot(c_right);
+                let mut out = Array2::<f64>::zeros((rank, nl * nr));
+                for p in 0..rank {
+                    let pq = c_left.t().dot(&half.slice(s![p * nb..(p + 1) * nb, ..]));
+                    out.row_mut(p).assign(
+                        &pq.into_shape_with_order(nl * nr).map_err(|e| {
+                            FerricError::General(format!("exact band reshape: {e}"))
+                        })?,
+                    );
+                }
+                Ok(out)
+            }
+        }
+    }
 }
 
 /// Rotate `c` (columns) to diagonalize `cᵀ F c`; returns the rotated
@@ -1065,7 +1503,7 @@ fn occupations(mol: &Molecule, scf: &ScfResult) -> (usize, usize) {
 pub fn build_ring_problem(
     mol: &Molecule,
     obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
+    ints: RingIntegrals<'_>,
     op: Operator,
     scf: &ScfResult,
     frozen_core: usize,
@@ -1086,13 +1524,39 @@ pub fn build_ring_problem(
             Spin::Restricted => vec![dim(na)?],
             _ => vec![dim(na)?, dim(nb)?],
         };
-        preflight_construction(&dims, dfbs.nbasis(), budget)?;
+        let factors = (ints.rank_bound(obs), ints.factor_build_bytes(obs));
+        preflight_construction(&dims, factors, op, budget)?;
     }
-    let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
-    let vis = ferric_mp2::rimp2::cholesky_inverse_sqrt(&v2c)?;
-    let mut src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
+    if mol.multiplicity != 1 && scf.spin == Spin::Restricted {
+        return Err(FerricError::General(
+            "rpa variants: a restricted reference must be closed shell".into(),
+        ));
+    }
+    let one = |op: Operator| ring_problem_for(mol, obs, ints, op, scf, frozen_core, budget);
+    if is_signed(op) {
+        // terf = Coulomb − terfc, each fitted in its own positive definite
+        // metric (rs-mp2-rpa forms its terf rings the same way).
+        let sr = Operator::terfc_with_omega(op.distance, op.omega);
+        Ok(one(Operator::coulomb())?.subtract_interaction(&one(sr)?))
+    } else {
+        one(op)
+    }
+}
+
+/// [`build_ring_problem`] for an operator with a positive definite RI
+/// metric, after the preflight.
+fn ring_problem_for(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    ints: RingIntegrals<'_>,
+    op: Operator,
+    scf: &ScfResult,
+    frozen_core: usize,
+    budget: usize,
+) -> Result<RingProblem, FerricError> {
+    let mut src = FactorSource::new(ints, obs, op, budget)?;
     let nmo = scf.mos_a().ncols();
-    let make = |src: &mut ThreeIndexSource,
+    let make = |src: &mut FactorSource,
                 c: &Array2<f64>,
                 f_ao: &Array2<f64>,
                 nocc: usize|
@@ -1100,16 +1564,17 @@ pub fn build_ring_problem(
         ferric_mp2::rimp2::active_occ(nocc, frozen_core)?;
         let (co, eo) = semicanonical(&c.slice(s![.., frozen_core..nocc]).to_owned(), f_ao)?;
         let (cv, ev) = semicanonical(&c.slice(s![.., nocc..nmo]).to_owned(), f_ao)?;
-        spin_factors(src, &vis, &co, &cv, eo, ev)
+        Ok(SpinFactors {
+            b_ov: src.band(&co, &cv)?,
+            b_oo: src.band(&co, &co)?,
+            b_vv: src.band(&cv, &cv)?,
+            eps_o: eo,
+            eps_v: ev,
+        })
     };
     let (na, nb) = occupations(mol, scf);
     match scf.spin {
         Spin::Restricted => {
-            if mol.multiplicity != 1 {
-                return Err(FerricError::General(
-                    "rpa variants: a restricted reference must be closed shell".into(),
-                ));
-            }
             let f = make(&mut src, scf.mos_r(), scf.fock_r(), na)?;
             Ok(RingProblem::restricted(
                 &f.eps_o, &f.eps_v, &f.b_ov, &f.b_oo, &f.b_vv,
@@ -1140,7 +1605,7 @@ pub fn run_rpa_variants(
     let problem = build_ring_problem(
         mol,
         obs,
-        dfbs,
+        RingIntegrals::Ri(dfbs),
         op,
         scf,
         cfg.frozen_core,
@@ -1148,6 +1613,27 @@ pub fn run_rpa_variants(
     )?;
     let mut res =
         problem.energies_within(&cfg.variants, cfg.coupling_points, cfg.memory_budget_bytes)?;
+    res.reference_energy = scf.energy;
+    Ok(res)
+}
+
+/// The RPAx (TDHF-kernel) correlation energy of an SCF reference under the
+/// interaction `op` (Coulomb, erf, erfc, terfc; terf as Coulomb minus terfc):
+/// [`build_ring_problem`], then [`RingProblem::rpax`]. Every block, `J`,
+/// `J'` and `X'`, comes from the same operator and the same integral route
+/// `ints` (RI in an aux basis, the default of the CLI and Python, or exact
+/// four-centre integrals for small molecules).
+pub fn run_rpax(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    ints: RingIntegrals<'_>,
+    op: Operator,
+    scf: &ScfResult,
+    frozen_core: usize,
+    memory_budget_bytes: Option<usize>,
+) -> Result<RpaxResult, FerricError> {
+    let problem = build_ring_problem(mol, obs, ints, op, scf, frozen_core, memory_budget_bytes)?;
+    let mut res = problem.rpax(memory_budget_bytes)?;
     res.reference_energy = scf.energy;
     Ok(res)
 }
@@ -1525,12 +2011,118 @@ mod tests {
             .is_err());
     }
 
+    /// The plasmon form `½ [E_pl(S) + 3 E_pl(T)]` is RPAx-II (`¼ tr(¹B ¹T) +
+    /// ¾ tr(³B ³T)`, amplitudes from the Riccati solve), restricted and
+    /// spin-orbital alike.
+    #[test]
+    fn rpax_plasmon_is_rpax_ii() {
+        for p in [restricted_toy(), unrestricted_copy_toy()] {
+            let x = p.rpax(None).unwrap();
+            let ii = p.energies(&[RpaVariant::RpaxII], 8).unwrap();
+            let (e, e_ii) = (x.e_corr.unwrap(), ii.energy(RpaVariant::RpaxII).unwrap());
+            assert!((e - e_ii).abs() < 1e-12, "plasmon {e} vs RPAx-II {e_ii}");
+            for c in &x.channels {
+                assert!(c.stability.stable && c.stability.min_omega_sq.unwrap() > 0.0);
+            }
+        }
+        let r = restricted_toy().rpax(None).unwrap();
+        let w: Vec<f64> = r.channels.iter().map(|c| c.weight).collect();
+        assert_eq!(w, [0.5, 1.5]);
+        let u = unrestricted_copy_toy().rpax(None).unwrap();
+        assert!((u.e_corr.unwrap() - r.e_corr.unwrap()).abs() < 1e-10);
+    }
+
+    /// Sharp identity: the second-order term `½ [E2(S) + 3 E2(T)]` is MP2
+    /// with exchange, and the weight-free `E2(S) + 3 E2(T)` is twice it
+    /// (the normalization bug this guards against). The `λ → 0` limit of
+    /// the full plasmon energy agrees.
+    #[test]
+    fn rpax_second_order_is_mp2() {
+        let p = restricted_toy();
+        let r = p.rpax(None).unwrap();
+        assert!(
+            (r.second_order - r.mp2).abs() < 1e-15,
+            "{} vs MP2 {}",
+            r.second_order,
+            r.mp2
+        );
+        let naive = r.channels[0].second_order + 3.0 * r.channels[1].second_order;
+        assert!((naive - 2.0 * r.mp2).abs() < 1e-15);
+        let lam = 1e-4;
+        let e = p.scaled(lam).rpax(None).unwrap().e_corr.unwrap() / (lam * lam);
+        assert!((e - r.mp2).abs() < 1e-3 * r.mp2.abs(), "{e} vs {}", r.mp2);
+    }
+
+    /// With exchange off (`J' = X' = 0`: singlet `A' = B = K`) the singlet
+    /// plasmon is the dRPA energy.
+    #[test]
+    fn rpax_singlet_without_exchange_is_drpa() {
+        let mut p = restricted_toy();
+        let k = p.direct.k.clone().unwrap();
+        p.direct.a_x = k.clone();
+        p.direct.b_x = k;
+        let drpa = p.energies(&[RpaVariant::Drpa], 8).unwrap();
+        let x = p.rpax(None).unwrap();
+        let (es, ed) = (
+            x.channels[0].plasmon.unwrap(),
+            drpa.energy(RpaVariant::Drpa).unwrap(),
+        );
+        assert!((es - ed).abs() < 1e-12, "singlet {es} vs dRPA {ed}");
+    }
+
+    /// An unstable triplet: no energy (never a NaN), an error naming the
+    /// channel, and its negative smallest `Ω²`; the singlet still has one.
+    #[test]
+    fn rpax_reports_a_triplet_instability() {
+        let mut p = restricted_toy();
+        for k in 0..p.exchange_only.delta.len() {
+            p.exchange_only.b_x[(k, k)] -= 3.0;
+        }
+        let r = p.rpax(None).unwrap();
+        assert!(r.e_corr.is_none() && r.total_energy().is_none());
+        let t = &r.channels[1];
+        assert!(t.plasmon.is_none() && !t.stability.stable);
+        let w2 = t
+            .stability
+            .min_omega_sq
+            .expect("A - B stays positive definite");
+        assert!(w2 < 0.0, "{w2}");
+        assert!(r.channels[0].plasmon.is_some());
+        let err = format!("{}", r.energy().unwrap_err());
+        assert!(
+            err.contains("triplet-exchange") && err.contains("Omega^2"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn rpax_is_refused_over_budget() {
+        let p = restricted_toy();
+        let n = p.direct.delta.len();
+        let need = (held_elems(n, n) + RING_SOLVE_MATRICES * n * n) * 8;
+        assert!(p.rpax(Some(need)).is_ok());
+        assert!(p.rpax(Some(need - 1)).is_err());
+        assert_eq!(rpax_peak_bytes(3, 4, 0, Operator::coulomb()), need);
+        // terf holds the Coulomb blocks while the terfc ones are built.
+        assert_eq!(
+            construction_peak_bytes(&[(3, 4)], 6, Operator::terf(1.0))
+                - construction_peak_bytes(&[(3, 4)], 6, Operator::erfc(0.3)),
+            held_elems(12, 12) * 8
+        );
+    }
+
     #[test]
     fn construction_preflight_counts_factors_and_blocks() {
         // Restricted, o = 10, v = 25, naux = 0: 8 blocks of 250×250 doubles.
         assert_eq!(construction_bytes(&[(10, 25)], 0), 8 * 250 * 250 * 8);
-        assert!(preflight_construction(&[(10, 25)], 0, 1 << 20).is_err());
-        assert!(preflight_construction(&[(10, 25)], 0, 8 * 250 * 250 * 8).is_ok());
+        assert!(preflight_construction(&[(10, 25)], (0, 0), Operator::coulomb(), 1 << 20).is_err());
+        assert!(preflight_construction(
+            &[(10, 25)],
+            (0, 0),
+            Operator::coulomb(),
+            8 * 250 * 250 * 8
+        )
+        .is_ok());
         // The factors: naux (ov + oo + vv) per spin.
         assert_eq!(
             construction_bytes(&[(2, 3)], 7) - construction_bytes(&[(2, 3)], 0),

@@ -615,33 +615,102 @@ pub fn scan_charge(
     panel_width: usize,
     stream_scratch: usize,
 ) -> ScanCharge {
-    let persistent = scan_persistent_bytes(shape);
-    let ao_budget = budget_bytes
-        .saturating_sub(persistent)
-        .saturating_sub(stream_scratch);
-    let (ao_tier, ao_resident) =
-        ferric_integrals::three_index_source::planned_residency(shape.nao, shape.naux, ao_budget);
     let spin_scratch = shape
         .nocc
         .saturating_mul(shape.nvir)
         .saturating_mul(shape.nvir)
         .saturating_mul(F64_BYTES)
         .saturating_mul(shape.n_workers.max(1));
-    let drpa_hard = static_eigensolve_bytes(shape);
-    let drpa_soft = quad_scratch_bytes_at_width(shape, panel_width);
+    phased_charge(
+        shape,
+        (budget_bytes, stream_scratch),
+        Phases {
+            persistent: scan_persistent_bytes(shape),
+            spin_scratch,
+            drpa_hard: static_eigensolve_bytes(shape),
+            drpa_soft: quad_scratch_bytes_at_width(shape, panel_width),
+        },
+    )
+}
+
+/// The byte figures of the three phases of one operator's set
+/// ([`ScanCharge`]), before the AO tier is planned.
+struct Phases {
+    persistent: usize,
+    spin_scratch: usize,
+    drpa_hard: usize,
+    drpa_soft: usize,
+}
+
+/// The one place the three-phase charge is assembled: the AO tier is planned
+/// at what `(budget_bytes, stream_scratch)` leave after the persistent planes,
+/// and the total is `persistent + max(build, spin, drpa)`. [`scan_charge`]
+/// (the rs-mp2-rpa scan) and [`phased_run_charge`] (a standalone closed-shell
+/// dRPA) both go through it, so the two cannot disagree on the tier or on
+/// the phase model: a standalone run is the scan's Coulomb stage without the
+/// spin phase.
+fn phased_charge(
+    shape: PeakEstimateShape,
+    (budget_bytes, stream_scratch): (usize, usize),
+    ph: Phases,
+) -> ScanCharge {
+    let ao_budget = budget_bytes
+        .saturating_sub(ph.persistent)
+        .saturating_sub(stream_scratch);
+    let (ao_tier, ao_resident) =
+        ferric_integrals::three_index_source::planned_residency(shape.nao, shape.naux, ao_budget);
     let build = ao_resident.saturating_add(stream_scratch);
-    let drpa = drpa_hard.saturating_add(drpa_soft);
+    let drpa = ph.drpa_hard.saturating_add(ph.drpa_soft);
     ScanCharge {
-        total: persistent.saturating_add(build.max(spin_scratch).max(drpa)),
-        persistent,
+        total: ph
+            .persistent
+            .saturating_add(build.max(ph.spin_scratch).max(drpa)),
+        persistent: ph.persistent,
         ao_budget,
         ao_tier,
         ao_resident,
         stream_scratch,
-        spin_scratch,
-        drpa_hard,
-        drpa_soft,
+        spin_scratch: ph.spin_scratch,
+        drpa_hard: ph.drpa_hard,
+        drpa_soft: ph.drpa_soft,
     }
+}
+
+/// [`ScanCharge`] of a standalone closed-shell energy run on `planes`
+/// (`run_pdep_rpa_energy`, `run_pdep_rpa`): the same build and dRPA phases as
+/// one operator of the scan, with the AO tensor at the tier
+/// `ThreeIndexSource::build` takes under the budget left after the
+/// persistent planes and the stream chunk, and no spin phase.
+///
+/// The persistent planes are [`closed_shell_run_charge`]'s hard planes less
+/// the static eigensolve (which a run on [`EnergyRoutePlanes::StaticEigenbasis`]
+/// allocates AFTER the AO tensor is dropped, and so charges in the dRPA phase
+/// as `drpa_hard`). With `need_inv_dielectric` off and no grid they are
+/// exactly [`scan_persistent_bytes`], which is why a standalone dRPA never
+/// needs more than the scan's Coulomb stage on the same system and budget.
+/// Before this the AO tensor was charged in core, on top of every other
+/// plane, whatever the budget.
+pub fn phased_run_charge(
+    shape: PeakEstimateShape,
+    planes: EnergyRoutePlanes,
+    (budget_bytes, stream_scratch): (usize, usize),
+    panel_width: usize,
+) -> ScanCharge {
+    let hard = closed_shell_run_charge(shape, planes, 1).hard;
+    let drpa_hard = match planes {
+        EnergyRoutePlanes::StaticEigenbasis => static_eigensolve_bytes(shape),
+        EnergyRoutePlanes::AuxBasisLogDet => 0,
+    };
+    phased_charge(
+        shape,
+        (budget_bytes, stream_scratch),
+        Phases {
+            persistent: hard.saturating_sub(drpa_hard),
+            spin_scratch: 0,
+            drpa_hard,
+            drpa_soft: quad_scratch_bytes_at_width(shape, panel_width),
+        },
+    )
 }
 
 /// [`ScanCharge`] of the open-shell rs-mp2-rpa driver: [`scan_charge`]'s

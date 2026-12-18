@@ -34,7 +34,7 @@ use ferric_cc::ccd::ccd_on;
 use ferric_cc::ccsd_closed_shell::ccsd_closed_shell_on;
 use ferric_cc::ccsd_t_closed_shell::ccsd_t_closed_shell_on;
 use ferric_cc::double_hybrid::{run_wb97x_l_v_on, DoubleHybridConfig};
-use ferric_cc::linlccd::linlccd_on;
+use ferric_cc::linlccd::{linlccd_on, LinLccdIntegrals};
 use ferric_cc::CcConfig;
 use ferric_core::basis;
 use ferric_core::basis::BasisSet;
@@ -211,6 +211,7 @@ pub const SUPPORTED_METHOD_KINDS: &[&str] = &[
     "eom-ccsd",
     "linlccd",
     "drpa",
+    "rpax",
     "wb97x-l-v",
     "b2plyp",
     "dsd-pbep86",
@@ -1535,10 +1536,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         return Ok(());
     }
 
-    // An exact `drpa`, or an RI-MP2-family energy whose MO side cannot fit,
-    // is refused here, before the SCF.
-    preflight_exact_drpa(&cfg, &sys, budget_bytes)?;
-    preflight_ri_mp2_mo_side(&cfg, &sys, method, budget_bytes)?;
+    preflight_correlation(&cfg, &sys, method, budget_bytes)?;
 
     // RHF and closed-shell KS-DFT both run through `solve_rhf` (KS-DFT is
     // `solve_rhf` with `cfg.xc` set), so both take the level-shift ladder. This
@@ -1834,6 +1832,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         "ccsd(t)" => run_ccsd_t(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
         "eom-ccsd" => run_eom_ccsd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
         "drpa" => run_drpa(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
+        "rpax" => run_rpax(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
         "laplace-mp2" => run_laplace_mp2(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
         "laplace-sos-mp2" => {
             run_laplace_sos_mp2(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?
@@ -1895,6 +1894,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         "eom-ccsd",
         "linlccd",
         "drpa",
+        "rpax",
         "mp2-v",
         "rs-mp2-rpa",
         "pdep-rpa",
@@ -4141,6 +4141,7 @@ fn run_rs_mp2_rpa(
 ) -> Result<(), CliError> {
     let (mol, prep) = (sys.mol(), sys.basis());
     let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
+    let local = cfg.local_model().map_err(CliError::msg)?;
     if cfg.mp2.omega_scan.is_some() || cfg.mp2.formulations.is_some() || cfg.mp2.r0_sweep.is_some()
     {
         let ctx = RsScanCtx {
@@ -4198,6 +4199,7 @@ fn run_rs_mp2_rpa(
             .map(|w| w * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV),
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         formulation,
+        rings: cfg.mp2.rs_rings(),
         ..Default::default()
     };
     // [rpa] trunc_thresh opts into PDEP truncation for the dRPA solves
@@ -4214,46 +4216,35 @@ fn run_rs_mp2_rpa(
         eprintln!("[warning] {line}");
     }
 
-    emit_rs_mp2_rpa_point(
-        cfg,
-        bs,
-        &dfbs,
-        &aux_name,
-        result,
-        &rs_cfg,
-        omega_ang_inv,
-        r0_ang,
-        scf_cert,
-    )?;
-    Ok(())
-}
-
-/// Solve and print ONE `rs-mp2-rpa` point at the r0 already set in `rs_cfg`.
-///
-/// The single-point path of [`run_rs_mp2_rpa`]; `[mp2] r0_sweep` now goes
-/// through [`run_rs_mp2_rpa_r0_sweep`], which shares the Coulomb stage.
-#[allow(clippy::too_many_arguments)]
-fn emit_rs_mp2_rpa_point(
-    cfg: &Config,
-    bs: &BasisSet,
-    dfbs: &PreparedAux<'_>,
-    aux_name: &str,
-    result: &ferric_scf::result::ScfResult,
-    rs_cfg: &ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig,
-    omega_ang_inv: f64,
-    r0_ang: f64,
-    scf_cert: &Certificate,
-) -> Result<(), CliError> {
-    let prep = dfbs.system().basis();
-    let r =
-        ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_on(dfbs, result, rs_cfg).map_err(CliError::msg)?;
+    let r = match &local {
+        None => ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_on(&dfbs, result, &rs_cfg)
+            .map_err(CliError::msg)?,
+        Some(m) => {
+            // eps and the PCG stop come from the shared `[local]` model; the
+            // library route refuses what it cannot mask (terf, open shell).
+            let l = ferric_mp2::local_operators::LocalEps {
+                eps: m.eps[0],
+                cg_energy_target: m.cg_energy_target,
+            };
+            let mut rs = ferric_rpa::rs_mp2_rpa_local::rs_mp2_lr_rpa_local_on(
+                &dfbs,
+                result,
+                &rs_cfg,
+                &l,
+                &[ferric_rpa::ScanPoint::erf(rs_cfg.omega)],
+                &[rs_cfg.formulation],
+            )
+            .map_err(CliError::msg)?;
+            rs.remove(0)
+        }
+    };
     print_rs_mp2_rpa_block(
         cfg,
         bs,
         prep,
-        aux_name,
+        &aux_name,
         result,
-        rs_cfg,
+        &rs_cfg,
         omega_ang_inv,
         r0_ang,
         scf_cert,
@@ -4362,14 +4353,22 @@ fn print_rs_mp2_rpa_block(
         }
     }
     println!("  Total energy         = {:>16.10} Hartree", r.total_energy);
-    let cert = print_certificate(&ferric_rpa::certificate::rs_mp2_rpa_certificate(
-        scf_cert, aux_name, rs_cfg,
-    ));
+    let mut cert = ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg);
+    if let Some(eps) = r.local_eps {
+        cert = ferric_rpa::certificate::with_rs_mp2_rpa_local(cert, eps);
+    }
+    let cert = print_certificate(&cert);
+    print_range_terms(r, [lr_name, sr_name]);
     if let Some(rl) = ferric_scf::runlog::log() {
         let mut detail = serde_json::json!({
             "e_mp2_full": r.e_mp2_full,
             "e_sr_mp2": r.e_sr_mp2,
             "e_lr_mp2": r.e_lr_mp2,
+            "ranges": {
+                "full": range_terms_json(&r.full),
+                "lr": range_terms_json(&r.lr),
+                "sr": range_terms_json(&r.sr),
+            },
             "reference": reference_name(result),
             "e_scf_reference": result.energy,
             "scf_converged": result.converged,
@@ -4387,6 +4386,36 @@ fn print_rs_mp2_rpa_block(
             detail["e_corr"] = serde_json::json!(r.e_corr);
         }
         rl.result("rs-mp2-rpa", r.total_energy, detail);
+    }
+}
+
+/// One range's terms as run-log JSON (`null` for a ring that was not run).
+fn range_terms_json(t: &ferric_rpa::RangeTerms) -> serde_json::Value {
+    serde_json::json!({
+        "e_mp2": t.e_mp2,
+        "e_os": t.e_os,
+        "e_ss": t.e_ss,
+        "e_ss_split": t.e_ss_split,
+        "dmp2": t.dmp2,
+        "e_drpa": t.ring,
+    })
+}
+
+/// The per-range block of an `rs-mp2-rpa` result, printed after every line
+/// the result block always had: for Coulomb, the long range and the short
+/// range, the MP2 total with its opposite- and same-spin parts, dMP2, and the
+/// dRPA ring energy when it was computed (`[mp2] rings = "all"` computes all
+/// three).
+fn print_range_terms(r: &ferric_rpa::RsMp2RpaResult, [lr_name, sr_name]: [&str; 2]) {
+    println!("  Per-range terms (Hartree; OS/SS = opposite/same-spin parts of MP2):");
+    for (name, t) in [("Coulomb", &r.full), (lr_name, &r.lr), (sr_name, &r.sr)] {
+        let ring = t
+            .ring
+            .map_or("not computed".to_string(), |e| format!("{e:.10}"));
+        println!(
+            "    {name:<8} MP2 = {:>16.10}  OS = {:>16.10}  SS = {:>16.10}  dMP2 = {:>16.10}  dRPA = {ring}",
+            t.e_mp2, t.e_os, t.e_ss, t.dmp2
+        );
     }
 }
 
@@ -4655,6 +4684,7 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
         attenuator,
         r0: r0_ang * ferric_core::units::ANGSTROM_TO_BOHR,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
+        rings: cfg.mp2.rs_rings(),
         ..Default::default()
     };
     if let Some(t) = cfg.rpa.trunc_thresh {
@@ -5145,8 +5175,11 @@ fn run_ccsd(
 /// (`hh` default = LinLCCD(hh); `drivers-only` reproduces RI-MP2; `full`
 /// adds the pp ladder with CCD-like VVVV memory).
 ///
-/// Exact by default: the canonical `ferric_cc::linlccd::linlccd`, which
-/// supports all three variants. With `[local] scheme = "amplitude-threshold"`
+/// Canonical by default: the closed-shell spin-adapted RI
+/// `ferric_cc::linlccd::linlccd` (`[mp2] linlccd_integrals = "ri"`), or the
+/// exact-integral spin-orbital `ferric_cc::linlccd_exact::linlccd_exact`
+/// (`"exact"`, no aux basis); both support all three variants and are
+/// preflighted before the SCF (`preflight_linlccd`). With `[local] scheme = "amplitude-threshold"`
 /// it is the amplitude-threshold LinLCCD in the localized basis
 /// (`ferric_cc::linlccd_amplitude`); `eps = 0` reproduces the exact method of
 /// the same variant. Aux basis as `run_ccsd` (`[mp2] auxbasis`, default
@@ -5171,72 +5204,31 @@ fn run_linlccd(
         ));
     }
     let variant = cfg.mp2.linlccd_variant().map_err(CliError::msg)?;
+    let integrals = cfg.mp2.linlccd_integrals().map_err(CliError::msg)?;
     let model = cfg.local_model().map_err(CliError::msg)?;
     let method = format!("LinLCCD({})", variant.as_str());
-    let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
-    let frozen_core = cfg.mp2.frozen_core.resolve(mol);
+    let aux = linlccd_aux(cfg, sys, integrals)?;
+    let dfbs = aux.as_ref().map(|(_, dfbs)| dfbs);
+    let cc_config = CcConfig {
+        frozen_core: cfg.mp2.frozen_core.resolve(mol),
+        memory_budget_bytes: budget_bytes,
+        ..Default::default()
+    };
+    let canonical = || linlccd_canonical(sys, result, dfbs, &cc_config, variant);
     let (e_corr, local, cg_converged) = match &model {
         None => {
-            let cc_config = CcConfig {
-                frozen_core,
-                memory_budget_bytes: budget_bytes,
-                ..Default::default()
-            };
-            let cc = linlccd_on(&dfbs, result, &cc_config, variant)?;
+            let e = canonical()?;
             println!("{}", model_label(&method, None));
-            (cc.correlation_energy, None, true)
+            (e, None, true)
         }
-        Some(m) => {
-            use ferric_cc::linlccd_amplitude::{amplitude_linlccd_on, AmplitudeLinLccdConfig};
-            let eps = m.eps[0];
-            let r = amplitude_linlccd_on(
-                &dfbs,
-                result,
-                &AmplitudeLinLccdConfig {
-                    eps,
-                    frozen_core,
-                    eri3_budget_bytes: budget_bytes,
-                    ..Default::default()
-                },
-                variant,
-            )?;
-            let local = LocalPrint {
-                eps,
-                keep_fraction: r.keep_fraction,
-                integral_direct: false,
-            };
-            println!("{}", model_label(&method, Some(&local)));
-            println!(
-                "  keep {:.4}  cg {}  relres {:.2e}  converged {}",
-                r.keep_fraction, r.cg_iterations, r.cg_relres, r.cg_converged
-            );
-            if !r.cg_converged {
-                eprintln!(
-                    "warning: local LinLCCD PCG did not converge (relres {:.2e} after {} \
-                     iterations)",
-                    r.cg_relres, r.cg_iterations
-                );
-            }
-            (r.e_corr, Some(local), r.cg_converged)
-        }
+        Some(m) => local_linlccd(m, dfbs, result, &cc_config, variant, &method)?,
     };
     // `[local] reference = true`: the exact LinLCCD of the same variant (the
     // canonical solve), and the local error against it.
     let e_ref = match &model {
-        Some(m) if m.reference => Some(
-            linlccd_on(
-                &dfbs,
-                result,
-                &CcConfig {
-                    frozen_core,
-                    memory_budget_bytes: budget_bytes,
-                    ..Default::default()
-                },
-                variant,
-            )
-            .map_err(|e| CliError::msg(format!("exact LinLCCD reference: {e}")))?
-            .correlation_energy,
-        ),
+        Some(m) if m.reference => {
+            Some(canonical().map_err(|e| CliError::msg(format!("exact LinLCCD reference: {e}")))?)
+        }
         _ => None,
     };
     if model.is_some() {
@@ -5250,9 +5242,12 @@ fn run_linlccd(
             println!("{line}");
         }
     }
+    let aux_name = aux.as_ref().map(|(name, _)| name.as_str());
     println!(
-        "{method}/{} (aux: {}) on {}",
-        bs.name, aux_name, cfg.molecule.xyz
+        "{method}/{} ({}) on {}",
+        bs.name,
+        aux_name.map_or("exact integrals".to_string(), |name| format!("aux: {name}")),
+        cfg.molecule.xyz
     );
     println!("  nbasis     = {}", prep.nbasis());
     println!("  RHF energy = {:.10} Hartree", result.energy);
@@ -5260,8 +5255,8 @@ fn run_linlccd(
     println!("  Total      = {:.10} Hartree", result.energy + e_corr);
     let cert = print_certificate(&ferric_cc::certificate::linlccd_certificate(
         scf_cert,
-        &aux_name,
-        frozen_core,
+        aux_name,
+        cc_config.frozen_core,
         variant,
         local.as_ref().map(|l| (l.eps, l.keep_fraction)),
         cg_converged,
@@ -5272,6 +5267,7 @@ fn run_linlccd(
             result.energy + e_corr,
             serde_json::json!({
                 "variant": variant.as_str(),
+                "integrals": integrals.as_str(),
                 "e_corr": e_corr,
                 // null unless a local run opted in to the exact reference
                 "e_corr_exact": e_ref,
@@ -5283,6 +5279,93 @@ fn run_linlccd(
         );
     }
     Ok(())
+}
+
+/// The RI aux basis of a `linlccd` run: [`correlation_aux`] under
+/// `linlccd_integrals = "ri"`, `None` under `"exact"` (which fits nothing).
+fn linlccd_aux<'s>(
+    cfg: &Config,
+    sys: &'s PreparedSystem,
+    integrals: LinLccdIntegrals,
+) -> Result<Option<(String, PreparedAux<'s>)>, CliError> {
+    match integrals {
+        LinLccdIntegrals::Ri => Ok(Some(correlation_aux(cfg, sys)?)),
+        LinLccdIntegrals::Exact => Ok(None),
+    }
+}
+
+/// The canonical LinLCCD correlation energy: the closed-shell RI solver on
+/// `dfbs`, or with no aux basis the exact-integral spin-orbital route.
+fn linlccd_canonical(
+    sys: &PreparedSystem,
+    result: &ferric_scf::result::ScfResult,
+    dfbs: Option<&PreparedAux<'_>>,
+    cc: &CcConfig,
+    variant: ferric_cc::linlccd::LadderVariant,
+) -> Result<f64, CliError> {
+    let r = match dfbs {
+        Some(dfbs) => linlccd_on(dfbs, result, cc, variant)?,
+        None => ferric_cc::linlccd_exact::linlccd_exact(
+            sys.mol(),
+            sys.basis(),
+            sys.op(),
+            result,
+            cc,
+            variant,
+        )?,
+    };
+    Ok(r.correlation_energy)
+}
+
+/// The `[local]` amplitude-threshold LinLCCD of `run_linlccd`: energy, the
+/// printed local record and whether the PCG converged. It needs the RI aux
+/// basis (`Config::validate_local` refuses `[local]` with the exact route
+/// first; this is the library-level guard).
+fn local_linlccd(
+    m: &config::LocalModel,
+    dfbs: Option<&PreparedAux<'_>>,
+    result: &ferric_scf::result::ScfResult,
+    cc: &CcConfig,
+    variant: ferric_cc::linlccd::LadderVariant,
+    method: &str,
+) -> Result<(f64, Option<LocalPrint>, bool), CliError> {
+    use ferric_cc::linlccd_amplitude::{amplitude_linlccd_on, AmplitudeLinLccdConfig};
+    let dfbs = dfbs.ok_or_else(|| {
+        CliError::msg(
+            "[local] LinLCCD runs on RI integrals; [mp2] linlccd_integrals = \"exact\" has \
+             no local form"
+                .to_string(),
+        )
+    })?;
+    let eps = m.eps[0];
+    let r = amplitude_linlccd_on(
+        dfbs,
+        result,
+        &AmplitudeLinLccdConfig {
+            eps,
+            frozen_core: cc.frozen_core,
+            eri3_budget_bytes: cc.memory_budget_bytes,
+            ..Default::default()
+        },
+        variant,
+    )?;
+    let local = LocalPrint {
+        eps,
+        keep_fraction: r.keep_fraction,
+        integral_direct: false,
+    };
+    println!("{}", model_label(method, Some(&local)));
+    println!(
+        "  keep {:.4}  cg {}  relres {:.2e}  converged {}",
+        r.keep_fraction, r.cg_iterations, r.cg_relres, r.cg_converged
+    );
+    if !r.cg_converged {
+        eprintln!(
+            "warning: local LinLCCD PCG did not converge (relres {:.2e} after {} iterations)",
+            r.cg_relres, r.cg_iterations
+        );
+    }
+    Ok((r.e_corr, Some(local), r.cg_converged))
 }
 
 /// The `[mp2] auxbasis` (default [`config::DEFAULT_CORRELATION_AUX`]) name and
@@ -5817,16 +5900,347 @@ fn run_exact_drpa(
     Ok(())
 }
 
+/// `method.kind = "rpax"`: the RPAx (TDHF-kernel) correlation energy, RI route
+/// (`[mp2] auxbasis`, the only CLI route; exact integrals are library and
+/// Python only), on a
+/// closed-shell RHF reference, `½[E_pl(S) + 3 E_pl(T)]` by the dense
+/// plasmon formula (`ferric_rpa::run_rpax`), Coulomb operator. Prints both
+/// channels, their smallest Ω² and the second-order term (MP2). An unstable
+/// channel has no energy: its Ω² is printed and the run is an error.
+fn run_rpax(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    bs: &BasisSet,
+    result: &ferric_scf::result::ScfResult,
+    budget_bytes: Option<usize>,
+    scf_cert: &Certificate,
+) -> Result<(), CliError> {
+    let (mol, op) = (sys.mol(), sys.op());
+    require_restricted(result, "rpax")?;
+    let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
+    dfbs.check_restricted_reference(result)?;
+    let fc = cfg.mp2.frozen_core.resolve(mol);
+    let r = ferric_rpa::run_rpax(
+        mol,
+        sys.basis(),
+        ferric_rpa::RingIntegrals::Ri(dfbs.basis()),
+        op,
+        result,
+        fc,
+        budget_bytes,
+    )?;
+    println!("RPAx (TDHF kernel, RI integrals, dense plasmon formula)");
+    println!("  basis / aux           = {} / {aux_name}", bs.name);
+    println!("  RHF energy            = {:.10} Ha", result.energy);
+    for c in &r.channels {
+        let e = c
+            .plasmon
+            .map_or("unstable".to_string(), |e| format!("{e:.10} Ha"));
+        let w2 = c
+            .stability
+            .min_omega_sq
+            .map_or("undefined".to_string(), |w| format!("{w:.6e}"));
+        println!(
+            "  {:<21} = {e} (weight {}; E2 {:.10}; min Omega^2 {w2})",
+            c.channel, c.weight, c.second_order
+        );
+    }
+    println!("  second order (= MP2)  = {:.10} Ha", r.second_order);
+    let e_corr = r.energy()?;
+    let e_total = result.energy + e_corr;
+    println!("  E_corr(RPAx)          = {e_corr:.10} Ha");
+    println!("  total energy          = {e_total:.10} Ha");
+    let cert = print_certificate(&ferric_rpa::certificate::rpax_certificate(
+        scf_cert, &aux_name, fc, &op,
+    ));
+    if let Some(rl) = ferric_scf::runlog::log() {
+        let channels: Vec<serde_json::Value> = r
+            .channels
+            .iter()
+            .map(|c| {
+                serde_json::json!({
+                    "channel": c.channel,
+                    "weight": c.weight,
+                    "plasmon": c.plasmon,
+                    "second_order": c.second_order,
+                    "min_omega_sq": c.stability.min_omega_sq,
+                })
+            })
+            .collect();
+        rl.result(
+            "rpax",
+            e_total,
+            serde_json::json!({
+                "e_corr": e_corr,
+                "second_order": r.second_order,
+                "channels": channels,
+                "e_scf_reference": result.energy,
+                "scf_converged": result.converged,
+                "certificate": cert,
+            }),
+        );
+    }
+    Ok(())
+}
+
+/// Refuse an `rpax` run whose dense channels cannot fit the memory budget,
+/// BEFORE the SCF: `ferric_rpa::rpax_peak_bytes`, the charge `run_rpax`
+/// makes after it. Every basis function counts as an orbital, so a linearly
+/// dependent basis can be refused here and admitted after the SCF, never
+/// the reverse.
+fn preflight_rpax(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    if cfg.method.kind != "rpax" {
+        return Ok(());
+    }
+    let mol = sys.mol();
+    let (_, dfbs) = correlation_aux(cfg, sys)?;
+    let nocc = (mol.nelec() as usize) / 2;
+    let no = nocc.saturating_sub(cfg.mp2.frozen_core.resolve(mol));
+    let nv = sys.basis().nbasis().saturating_sub(nocc);
+    let need = ferric_rpa::rpax_peak_bytes(no, nv, dfbs.basis().nbasis(), sys.op());
+    let have = ferric_core::memory::resolve_budget(budget);
+    if need > have.bytes {
+        let gib = |b: usize| b as f64 / (1024.0 * 1024.0 * 1024.0);
+        return Err(CliError::verbatim(format!(
+            "error: rpax needs ~{:.2} GiB for its dense (no*nv)^2 channels (no = {no}, \
+             nv = {nv}), over the {:.2} GiB memory budget [source: {}]; refused before the \
+             SCF. A smaller basis, more frozen core ([mp2] frozen_core) or a larger [memory] \
+             budget_gb reduce it; there is no lower-memory RPAx route.",
+            gib(need),
+            gib(have.bytes),
+            have.source.label()
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse a canonical `linlccd` run whose minimum cannot fit the memory
+/// budget, BEFORE the SCF: the plan the solver commits after it, from shapes
+/// alone (`ferric_cc::linlccd_closed_shell::cs_linlccd_plan` for the RI
+/// route, which already shrinks the DIIS history and the pp-ladder route to
+/// what fits, so only a budget that cannot hold the solve with no history is
+/// refused; `ferric_cc::linlccd_exact::exact_linlccd_memory_plan` for
+/// `"exact"`). Every basis function counts as an orbital, so a linearly
+/// dependent basis can be refused here and admitted after the SCF, never
+/// the reverse. A `[local]` run has its own budget and is not checked.
+fn preflight_linlccd(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    if cfg.method.kind != "linlccd" || !matches!(cfg.local_model(), Ok(None)) {
+        return Ok(());
+    }
+    let mol = sys.mol();
+    let variant = cfg.mp2.linlccd_variant().map_err(CliError::msg)?;
+    let integrals = cfg.mp2.linlccd_integrals().map_err(CliError::msg)?;
+    let nocc = (mol.nelec().max(0) as usize) / 2;
+    let nbas = sys.basis().nbasis();
+    let cc = CcConfig {
+        memory_budget_bytes: budget,
+        ..Default::default()
+    };
+    let shape = ferric_cc::linlccd::LinLccdShape {
+        no: nocc.saturating_sub(cfg.mp2.frozen_core.resolve(mol)),
+        nv: nbas.saturating_sub(nocc),
+        nbas,
+        naux: 0,
+        diis_subspace: cc.diis_subspace,
+    };
+    let bytes = ferric_core::memory::resolve_budget_bytes(budget);
+    let plan = match integrals {
+        LinLccdIntegrals::Ri => {
+            let (_, dfbs) = correlation_aux(cfg, sys)?;
+            let shape = ferric_cc::linlccd::LinLccdShape {
+                naux: dfbs.basis().nbasis(),
+                ..shape
+            };
+            ferric_cc::linlccd_closed_shell::cs_linlccd_plan(shape, variant, &cc, bytes)?.plan
+        }
+        LinLccdIntegrals::Exact => {
+            ferric_cc::linlccd_exact::exact_linlccd_memory_plan(shape, variant, bytes)
+        }
+    };
+    plan.check().map_err(|e| {
+        CliError::verbatim(format!(
+            "error: method.kind = \"linlccd\" ({} integrals, variant {}) does not fit the \
+             memory budget; refused before the SCF.\n{e}\nhint: more frozen core ([mp2] \
+             frozen_core), a smaller basis, variant \"hh\" instead of \"full\", or a larger \
+             [memory] budget_gb reduce it.",
+            integrals.as_str(),
+            variant.as_str()
+        ))
+    })
+}
+
 /// DIIS subspace of the CLI's `[local]` dRPA Riccati solve (the Python
 /// binding's default).
 const DRPA_DIIS_SUBSPACE: usize = 8;
 
+/// The local method `method` runs under `model`, as the shared early memory
+/// check sees it (`ferric_mp2::local_memory`): the route and solver settings
+/// the run takes after the SCF, at the smallest ε of the run. `None` for a
+/// kind with no local route here (`opmp3` is checked by [`preflight_opmp3`]).
+fn local_memory_model(
+    cfg: &Config,
+    method: &str,
+    model: &config::LocalModel,
+    (frozen_core, budget): (usize, Option<usize>),
+) -> Result<Option<Box<dyn ferric_mp2::local_memory::LocalMemoryModel>>, CliError> {
+    use ferric_mp2::drpa_amplitude::LocalDrpaMemory;
+    use ferric_mp2::lmp2_amplitude::LocalMp2Memory;
+    let eps = model.eps.iter().copied().fold(f64::INFINITY, f64::min);
+    Ok(Some(match method {
+        "rimp2" | "att-rimp2" => Box::new(match model.rimp2_configs(frozen_core, budget) {
+            (_, Some(_)) if model.direct.is_some() => LocalMp2Memory::direct(eps),
+            (lcfg, _) => LocalMp2Memory::in_core(&lcfg),
+        }),
+        "drpa" => Box::new(LocalDrpaMemory {
+            eps,
+            diis: Some(DRPA_DIIS_SUBSPACE),
+        }),
+        "rs-mp2-rpa" => Box::new(LocalDrpaMemory {
+            eps,
+            diis: Some(ferric_mp2::local_operators::DRPA_DIIS_SUBSPACE),
+        }),
+        "linlccd" => Box::new(ferric_cc::linlccd_amplitude::LocalLinLccdMemory {
+            eps,
+            variant: cfg.mp2.linlccd_variant().map_err(CliError::msg)?,
+        }),
+        _ => return Ok(None),
+    }))
+}
+
+/// The refusal of a `[local]` run whose smallest tier cannot fit, before the
+/// SCF.
+fn local_refusal(method: &str, e: ferric_core::FerricError) -> CliError {
+    CliError::verbatim(format!(
+        "error: method.kind = \"{method}\" with [local]: the local run does not fit the \
+         memory budget at its smallest tier; refused before the SCF.\n{e}"
+    ))
+}
+
+/// Refuse, BEFORE the SCF, a `[local]` run whose smallest tier cannot fit
+/// the memory budget: the shared early check every local method takes after
+/// the SCF (`ferric_mp2::local_memory::local_memory_check`), on the shapes
+/// known now. Every basis function counts as an orbital, so a linearly
+/// dependent basis can be refused here and admitted after the SCF, never the
+/// reverse.
+fn preflight_local(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    method: &str,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    let Ok(Some(model)) = cfg.local_model() else {
+        return Ok(());
+    };
+    let mol = sys.mol();
+    let frozen_core = cfg.mp2.frozen_core.resolve(mol);
+    let Some(mem) = local_memory_model(cfg, method, &model, (frozen_core, budget))? else {
+        return Ok(());
+    };
+    let (_, dfbs) = correlation_aux(cfg, sys)?;
+    let shapes = ferric_mp2::local_memory::LocalShapes::pre_scf(
+        mol,
+        sys.basis().nbasis(),
+        dfbs.basis().nbasis(),
+        frozen_core,
+    )?;
+    ferric_mp2::local_memory::local_memory_check(method, mem.as_ref(), &shapes, budget)
+        .map(drop)
+        .map_err(|e| local_refusal(method, e))
+}
+
+/// Every pre-SCF memory refusal of a correlation method, in one place: an
+/// exact `drpa`, an `rpax`, a `linlccd`, an `opmp3`, a `[local]` run of any
+/// kind, or an RI-MP2-family energy whose MO side cannot fit is refused
+/// here, before the SCF. Each check is a no-op for the kinds it does not
+/// cover.
+pub(crate) fn preflight_correlation(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    method: &str,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    preflight_exact_drpa(cfg, sys, budget)?;
+    preflight_rpax(cfg, sys, budget)?;
+    preflight_linlccd(cfg, sys, budget)?;
+    preflight_opmp3(cfg, sys, budget)?;
+    preflight_local(cfg, sys, method, budget)?;
+    preflight_ri_mp2_mo_side(cfg, sys, method, budget)
+}
+
+/// Refuse, BEFORE the SCF, a `kind = "opmp3"` run whose canonical amplitude
+/// stage cannot fit the memory budget: the check the run makes after the
+/// SCF ([`ferric_mp2::opmp3_driver::opmp3_preflight`]), on the route it will
+/// take (closed-shell RI for a singlet with `integrals = "ri"`, at the
+/// narrowest pp-ladder panel; the spin-blocked U-MP3 otherwise). A `[local]`
+/// run takes the shared early local check
+/// (`ferric_mp2::local_opmp3::local_opmp3_memory_check`) first, and the
+/// canonical one only with `[local] reference` (without it no canonical
+/// stage runs).
+fn preflight_opmp3(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    let Some(plan) = cfg.opmp3_plan.as_ref() else {
+        return Ok(());
+    };
+    let naux = plan
+        .auxbasis
+        .as_deref()
+        .map(|name| -> Result<usize, CliError> {
+            let a = basis::bundled(name).map_err(CliError::msg)?;
+            Ok(sys.prepare_aux(&a).map_err(CliError::msg)?.basis().nbasis())
+        })
+        .transpose()?;
+    if let (Some((lcfg, reference)), Some(naux)) = (&plan.local, naux) {
+        let shapes = ferric_mp2::local_memory::LocalShapes::pre_scf(
+            sys.mol(),
+            sys.basis().nbasis(),
+            naux,
+            plan.config.frozen_core,
+        )?;
+        ferric_mp2::local_opmp3::local_opmp3_memory_check(&shapes, &plan.config, lcfg)
+            .map_err(|e| local_refusal("opmp3", e))?;
+        if !reference {
+            return Ok(());
+        }
+    }
+    let bytes = ferric_core::memory::resolve_budget_bytes(budget);
+    ferric_mp2::opmp3_driver::opmp3_preflight(
+        sys.mol(),
+        sys.basis().nbasis(),
+        naux,
+        plan.config.frozen_core,
+        bytes,
+    )
+    .map(drop)
+    .map_err(|e| {
+        CliError::verbatim(format!(
+            "error: method.kind = \"opmp3\": the amplitude stage does not fit the memory \
+             budget; refused before the SCF.\n{e}\nhint: integrals = \"ri\" (closed shell: \
+             the spin-adapted route), more frozen core ([opmp3] frozen_core), a smaller \
+             basis, or a larger [memory] budget_gb reduce it."
+        ))
+    })
+}
+
 /// Where an exact dRPA that does not fit should go instead.
 const EXACT_DRPA_MEMORY_HINT: &str =
-    "hint: exact dRPA holds the dressed (P|ia) tensor, the aux metric and one naux x naux \
-     dielectric per worker. A smaller [mp2] auxbasis, more frozen core ([mp2] frozen_core), \
-     a larger [memory] budget_gb, or [local] scheme = \"amplitude-threshold\" with a stated eps \
-     (the local approximation) reduce it.";
+    "hint: exact dRPA holds the dressed (P|ia) tensor and the aux metric for the whole run, and \
+     one naux x naux dielectric per worker. While the tensor is built the (P|mn) AO tensor \
+     is held at the tier the budget admits (in core, packed, or spilled to disk), so a smaller \
+     budget already takes the cheaper tier before it refuses; the figure below is the \
+     cheapest tier's. A smaller [mp2] auxbasis, more frozen core ([mp2] frozen_core), a larger \
+     [memory] budget_gb, or [local] scheme = \"amplitude-threshold\" with a stated eps (the \
+     local approximation) reduce it.";
 
 /// Refuse an EXACT `drpa` run whose frequency route cannot fit the memory
 /// budget, BEFORE the SCF: the same charge `run_pdep_rpa_energy`'s preflight
@@ -5842,19 +6256,32 @@ fn preflight_exact_drpa(
     }
     let (_, dfbs) = correlation_aux(cfg, sys)?;
     let rpa_cfg = ferric_rpa::exact_drpa_config(cfg.mp2.frozen_core.resolve(mol), budget);
-    let need = ferric_rpa::aux_route_charge_bytes_on(&dfbs, &rpa_cfg)?;
+    let charge = ferric_rpa::aux_route_charge_on(&dfbs, &rpa_cfg)?;
     let have = ferric_core::memory::resolve_budget(budget);
-    if need > have.bytes {
-        let gib = |b: usize| b as f64 / (1024.0 * 1024.0 * 1024.0);
-        return Err(CliError::verbatim(format!(
-            "error: exact dRPA (kind = \"drpa\", no [local]) needs ~{:.2} GiB, over the {:.2} GiB \
-             memory budget [source: {}]; refused before the SCF.\n{EXACT_DRPA_MEMORY_HINT}",
-            gib(need),
-            gib(have.bytes),
-            have.source.label()
-        )));
+    if charge.total > have.bytes {
+        return Err(CliError::verbatim(exact_drpa_refusal(&charge, &have)));
     }
     Ok(())
+}
+
+/// The refusal text of [`preflight_exact_drpa`]: the figure, the AO tier it
+/// was planned at, the planes held for the whole run, and the budget.
+fn exact_drpa_refusal(
+    charge: &ferric_rpa::budget::ScanCharge,
+    have: &ferric_core::memory::BudgetResolution,
+) -> String {
+    let gib = |b: usize| b as f64 / (1024.0 * 1024.0 * 1024.0);
+    format!(
+        "error: exact dRPA (kind = \"drpa\", no [local]) needs ~{:.2} GiB at the {} AO tier \
+         ({:.2} GiB of planes held for the whole run, then the larger of the AO-tensor \
+         phase and the dRPA phase), over the {:.2} GiB memory budget [source: {}]; refused \
+         before the SCF.\n{EXACT_DRPA_MEMORY_HINT}",
+        gib(charge.total),
+        charge.ao_tier.name(),
+        gib(charge.persistent),
+        gib(have.bytes),
+        have.source.label()
+    )
 }
 
 /// Refuse, BEFORE the SCF, an energy run of a kind whose correlated stage is
