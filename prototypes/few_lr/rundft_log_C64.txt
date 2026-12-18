@@ -5,3 +5,5 @@ Mem:              15           7           7           0           0           8
 === alkane_64 link 05:34:15
 Mem:              15           5           9           0           0          10
 === alkane_64 cosx 05:36:12
+Mem:              15           1          13           0           1          14
+=== alkane_64 anchor1e-3 07:34:08
