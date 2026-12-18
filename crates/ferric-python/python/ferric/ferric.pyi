@@ -7240,9 +7240,9 @@ def run_dft(
     pass); ``"link"`` builds it exactly with erf LinK every iteration;
     ``"fitted"`` (the default, ``None``) fits it.
     rsh_lr_anchor: ``"link"`` adds the anchored exact long-range
-    correction: the Fock matrix uses ``K_c(D) + K_x(D_r) - K_c(D_r)`` with
-    ``K_c`` the ``rsh_lr_exchange`` builder and ``K_x`` exact erf LinK at
-    the anchor density ``D_r``, set once rms dD falls below
+    correction: the Fock matrix uses ``K_x(D_r) + s K_c(dD / s)`` with
+    ``dD = D - D_r``, ``s = max|dD|``, ``K_c`` the ``rsh_lr_exchange``
+    builder and ``K_x`` exact erf LinK at the anchor density ``D_r``, set once rms dD falls below
     ``rsh_lr_anchor_threshold`` (default 1e-3). A converged gate is
     re-checked against an exact Fock matrix (re-anchoring if it fails), so
     the energy is the exact-LR energy; ``DftResult.rsh_lr`` reports the

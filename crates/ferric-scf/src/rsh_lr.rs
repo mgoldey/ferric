@@ -18,25 +18,34 @@
 //! uses
 //!
 //! ```text
-//!   K_lr(D) = K_c(D) + ΔK_r,     ΔK_r = K_x(D_r) − K_c(D_r),
+//!   K_lr(D) = K_x(D_r) + s K_c(δ / s),     δ = D − D_r,  s = max|δ|,
 //! ```
 //!
 //! exact at `D = D_r`, with the response of `K_c` in between. Before the
-//! anchor `ΔK_r = 0`. The first anchor is set at the first build whose
-//! incoming `rms ΔD` is below [`RshLrAnchor::threshold`], and DIIS restarts
-//! there (the operator changed).
+//! anchor `K_c(D)` runs alone. The first anchor is set at the first build
+//! whose incoming `rms ΔD` is below [`RshLrAnchor::threshold`], and DIIS
+//! restarts there (the operator changed).
+//!
+//! **Why `K_c(δ)` and not `K_c(D) − K_c(D_r)`.** The two agree for a linear
+//! builder, but COSX screens on `|D|`, so it is not linear: the difference
+//! of two full-density builds carries screening noise that does not shrink
+//! as `D → D_r` (about 2e-7 on C8H18 / def2-SVP on the (10, 14) grid). The
+//! SCF then stalls at max|ΔD| ~1e-5, fails verification and re-anchors. The
+//! direct form builds `K_c` of the small difference density itself, scaled
+//! to unit size as LinK's density is (`s`), so its error is relative to `δ`.
 //!
 //! **Verification.** When the SCF's gate passes on a Fock matrix that was not
 //! built exactly, the next build is exact at the same density and re-anchors
-//! there. The gate is then re-checked against that exact Fock matrix: one
-//! Roothaan step from it must move the density by less than the SCF's
+//! there. The gate is then re-checked on one DIIS step from that exact Fock
+//! matrix: the step must move the density by less than the SCF's
 //! `density_conv` (rms; 10× for the max element), and the exact energy may not
-//! lie `energy_conv` or more above the anchored energy of the same density.
-//! Pass: the SCF converges with the exact energy at that density. Fail: the
-//! anchor stays at that density, DIIS restarts and the SCF continues. After
+//! differ by `energy_conv` or more from the anchored energy of the same
+//! density. DIIS restarts either way (the anchor moved). Pass: the SCF takes
+//! one more step on the new anchor and stops at the next passed gate. Fail:
+//! the SCF continues and its next converged gate is verified again. After
 //! [`RshLrAnchor::max_anchors`] anchors every remaining build is exact, so the
-//! fixed point is the exact-LR SCF in every case, and every reported energy
-//! comes from an exact long-range Fock matrix.
+//! fixed point is the exact-LR SCF in every case. The reported energy is
+//! exact to second order in `δ` ([`anchored_energy_correction`])
 
 use ndarray::Array2;
 
@@ -181,11 +190,10 @@ pub(crate) struct RshLr<'a> {
 /// The anchor's state between Fock builds.
 struct AnchorState {
     cfg: RshLrAnchor,
-    /// `ΔK_r = K_x(D_r) − K_c(D_r)`; `None` before the first anchor.
-    dk: Option<Array2<f64>>,
-    /// The anchor density `D_r` of `dk`, and `K_c(D_r)`.
+    /// `K_x(D_r)`; `None` before the first anchor.
+    kx_r: Option<Array2<f64>>,
+    /// The anchor density `D_r`.
     d_r: Option<Array2<f64>>,
-    kc_r: Option<Array2<f64>>,
     /// [`RshLr::energy_correction`] of the last build.
     e_corr: f64,
     /// A verification passed: a converged gate stands once `polish` is 0.
@@ -259,9 +267,8 @@ impl<'a> RshLr<'a> {
             };
         let anchor = config.rsh_lr_anchor.map(|cfg| AnchorState {
             cfg,
-            dk: None,
+            kx_r: None,
             d_r: None,
-            kc_r: None,
             e_corr: 0.0,
             verified: false,
             polish: 0,
@@ -390,32 +397,42 @@ impl<'a> RshLr<'a> {
             a.e_corr = 0.0;
             return Ok((k, q));
         }
-        let anchor_now = a.pending_exact || (a.dk.is_none() && dp_rms < a.cfg.threshold);
-        let (kc, _) = self.cheap(inp, d, c_occ)?;
+        let anchor_now = a.pending_exact || (a.kx_r.is_none() && dp_rms < a.cfg.threshold);
         if anchor_now {
             let (kx, q) = self.exact(inp, d)?;
             let a = self.anchor.as_mut().expect("anchor");
             a.anchors += 1;
-            a.dk = Some(&kx - &kc);
+            a.kx_r = Some(kx.clone());
             a.d_r = Some(d.clone());
-            a.kc_r = Some(kc);
             a.e_corr = 0.0;
             a.pending_exact = false;
             a.last_exact = true;
             a.diis_reset = true;
             return Ok((kx, q));
         }
+        let (Some(kx_r), Some(d_r)) = (a.kx_r.clone(), a.d_r.as_ref()) else {
+            // Before the first anchor: the cheap builder alone.
+            let (kc, _) = self.cheap(inp, d, c_occ)?;
+            let a = self.anchor.as_mut().expect("anchor");
+            a.last_exact = false;
+            a.e_corr = 0.0;
+            return Ok((kc, 0));
+        };
+        // The direct form (module doc): s K_c(δ / s), δ = D − D_r.
+        let delta = d - d_r;
+        let s = delta.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        let kc_delta = if s > 0.0 {
+            let (mut k, _) = self.cheap(inp, &(&delta / s), None)?;
+            k *= s;
+            k
+        } else {
+            Array2::<f64>::zeros(d.raw_dim())
+        };
         let a = self.anchor.as_mut().expect("anchor");
         a.last_exact = false;
-        a.e_corr = match (a.dk.as_ref(), a.d_r.as_ref(), a.kc_r.as_ref()) {
-            (Some(dk), Some(d_r), Some(kc_r)) => anchored_energy_correction(d, &kc, dk, d_r, kc_r),
-            _ => 0.0,
-        };
-        let k = match a.dk.as_ref() {
-            Some(dk) => kc + dk,
-            None => kc,
-        };
-        Ok((k, 0))
+        a.e_corr =
+            anchored_energy_correction(&delta, &kc_delta, &kx_r, a.d_r.as_ref().expect("d_r"));
+        Ok((kx_r + kc_delta, 0))
     }
 
     /// Whether the last Fock matrix's long-range exchange was exact (always
@@ -536,35 +553,27 @@ impl<'a> RshLr<'a> {
 /// The anchored long-range exchange energy's correction to the trace formula
 /// the SCF evaluates, in units of `−¼ c_lr`.
 ///
-/// With `δ = D − D_r`, `K_x(D_r) = K_c(D_r) + ΔK_r` known exactly, and the
-/// cheap builder's `K_c(δ) = K_c(D) − K_c(D_r)`, the reported energy is
-/// `E(D) = −¼c[tr(D_r K_x(D_r)) + 2 tr(δ K_x(D_r)) + tr(δ K_c(δ))]`: the
-/// exact long-range energy at `D_r` plus its exact gradient term, with only
-/// the second-order term from the cheap builder, so `E − E_x = −¼c tr(δ (K_c
-/// − K_x)(δ))`. The trace formula with the anchored Fock matrix gives
-/// `−¼c tr(D (K_c(D) + ΔK_r))`; the difference is
-/// `tr(δ K_x(D_r)) − tr(D_r K_c(δ))` times `−¼c`. (The functional whose
-/// derivative is the anchored Fock matrix differs from this only by
-/// `tr(D_r K_c(δ)) − tr(δ K_c(D_r))`, which vanishes for a symmetric
-/// bilinear form; COSX's is not exactly symmetric, and that first-order
-/// remainder measured 1.5e-8 Eh on C8H18/def2-SVP on the (10, 14) grid.)
+/// With `δ = D − D_r`, the Fock matrix uses `K = K_x(D_r) + K_c(δ)` and the
+/// reported energy is `E(D) = −¼c[tr(D_r K_x(D_r)) + 2 tr(δ K_x(D_r)) +
+/// tr(δ K_c(δ))]`: the exact long-range energy at `D_r` plus its exact
+/// first-order term, with only the second-order term from the cheap builder,
+/// so `E − E_x = −¼c tr(δ (K_c − K_x)(δ))`. The trace formula with `K` gives
+/// `−¼c tr(D K)`; the difference is `tr(δ K_x(D_r)) − tr(D_r K_c(δ))` times
+/// `−¼c`. (The trace formula alone is first order in the cheap builder's
+/// error, and COSX's bilinear form is not exactly symmetric: that left
+/// 1.5e-8 Eh on C8H18/def2-SVP on the (10, 14) grid.)
 fn anchored_energy_correction(
-    d: &Array2<f64>,
-    kc: &Array2<f64>,
-    dk: &Array2<f64>,
+    delta: &Array2<f64>,
+    kc_delta: &Array2<f64>,
+    kx_r: &Array2<f64>,
     d_r: &Array2<f64>,
-    kc_r: &Array2<f64>,
 ) -> f64 {
     let mut acc = 0.0;
-    ndarray::Zip::from(d)
-        .and(kc)
-        .and(dk)
+    ndarray::Zip::from(delta)
+        .and(kc_delta)
+        .and(kx_r)
         .and(d_r)
-        .and(kc_r)
-        .for_each(|&x, &c, &dk, &r, &cr| {
-            // tr(δ K_x(D_r)) − tr(D_r (K_c(D) − K_c(D_r)))
-            acc += (x - r) * (dk + cr) - r * (c - cr);
-        });
+        .for_each(|&x, &c, &k, &r| acc += x * k - r * c);
     acc
 }
 
@@ -709,6 +718,77 @@ mod tests {
         assert_eq!(RshLrExchange::parse("COSX").unwrap(), RshLrExchange::Cosx);
         let err = RshLrExchange::parse("exact").unwrap_err().to_string();
         assert!(err.contains("rsh_lr_exchange"), "{err}");
+    }
+
+    /// Near the anchor the anchored COSX exchange must be LINEAR in
+    /// `δ = D − D_r`: COSX screens on `|D|`, so the difference form
+    /// `K_c(D) − K_c(D_r)` carries screening noise that does not shrink with
+    /// `δ`, and an SCF on it stalls at max|ΔD| ~1e-5 and re-anchors
+    /// (measured in the prototypes on C32H66). The direct form `s K_c(δ / s)`
+    /// gives `(K − K_x(D_r)) / ε` independent of `ε`; the difference form
+    /// misses that by far more than the tolerance at `ε = 1e-6` (rounding of
+    /// `K − K_x(D_r)` alone is ~1e-10 relative there).
+    #[test]
+    fn anchored_cosx_exchange_is_linear_in_the_distance_from_the_anchor() {
+        use ferric_core::basis;
+        use ferric_core::mol::Molecule;
+        let mol = Molecule::load_xyz("../../testdata/molecules/alkane_4.xyz").unwrap();
+        let prep = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+        let ctx = ParallelContext::default();
+        let bounds = crate::screening::SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
+        let mut config = crate::rhf::RhfConfig {
+            rsh_lr_exchange: RshLrExchange::Cosx,
+            rsh_lr_anchor: Some(RshLrAnchor::default()),
+            ..Default::default()
+        };
+        config.cosx.grid = crate::cosx_k::grid_from_parts(10, 14, None).unwrap();
+        let omega = 0.3;
+        let mut lr = RshLr::new(&ctx, &mol, &prep, &config, &bounds, omega, usize::MAX)
+            .unwrap()
+            .expect("non-default route");
+        let inp = LrInputs {
+            ctx: &ctx,
+            prep: &prep,
+            omega,
+            thresh: 1e-12,
+            budget: usize::MAX,
+            dfk_lr: None,
+        };
+        let n = prep.nbasis();
+        // A guess density (atom blocks, zero between atoms: COSX's |D|
+        // screening sees elements on both sides of every threshold once a
+        // small δ fills them in) and a symmetric direction E.
+        let bs = basis::bundled("def2-svp").unwrap();
+        let d_r = crate::guess::minao_projection_guess(&mol, &prep, &bs).unwrap();
+        let e = Array2::from_shape_fn((n, n), |(i, j)| ((i * 7 + j * 7 + i * j) % 5) as f64 - 2.0);
+        // The anchor: the first build below the threshold is exact at D_r.
+        let (kx, _) = lr.build(&inp, &d_r, None, 0.0).unwrap();
+        assert!(lr.last_build_exact());
+        let slope = |lr: &mut RshLr<'_>, eps: f64| {
+            let (k, _) = lr.build(&inp, &(&d_r + &(&e * eps)), None, 0.0).unwrap();
+            assert!(!lr.last_build_exact());
+            (k - &kx) / eps
+        };
+        let s1 = slope(&mut lr, 1e-3);
+        let s2 = slope(&mut lr, 1e-6);
+        let scale = s1.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        let diff = (&s1 - &s2).iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        assert!(scale > 1e-3, "no response: {scale}");
+        assert!(
+            diff <= 1e-7 * scale,
+            "not linear in δ: {diff:e} of {scale:e}"
+        );
+        // The detector: the difference form on the same builder is not.
+        let k0 = lr.cheap(&inp, &d_r, None).unwrap().0;
+        let mut diff_slope =
+            |eps: f64| (lr.cheap(&inp, &(&d_r + &(&e * eps)), None).unwrap().0 - &k0) / eps;
+        let (t1, t2) = (diff_slope(1e-3), diff_slope(1e-6));
+        let diff_form = (&t1 - &t2).iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        eprintln!("direct {diff:e}, difference form {diff_form:e}, scale {scale:e}");
+        assert!(
+            diff_form > 1e-7 * scale,
+            "the difference form passes too: {diff_form:e} of {scale:e}"
+        );
     }
 
     #[test]
