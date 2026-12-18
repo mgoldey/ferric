@@ -38,3 +38,9 @@ alkane_64: nao 1546 nocc 257 setup 36.9s cheap dfmo:-2 naux 450 rss 4.98 GB
   it  9 sa  E=-2514.8000110601 rms 6.71e-07 max 3.52e-05 nS=3 nL=1 nC=9 t=702s
   it 10 Sa  E=-2514.7998370051 rms 2.77e-07 max 2.29e-05 nS=4 nL=1 nC=10 t=807s
   it 11 sa  E=-2514.7998309615 rms 1.22e-07 max 1.11e-05 nS=4 nL=1 nC=11 t=848s
+  it 12 sa  E=-2514.7998536556 rms 4.69e-08 max 2.74e-06 nS=4 nL=1 nC=12 t=889s
+  it 13 SL  E=-2514.7998603924 rms 8.65e-08 max 4.76e-06 nS=5 nL=2 nC=13 t=1109s
+=== --sr ace --lr exact
+alkane_64: nao 1546 nocc 257 setup 35.6s cheap - naux None rss 4.98 GB
+  it  1 SL  E=-2513.1077500854 rms 3.19e-03 max 1.30e-01 nS=1 nL=1 nC=0 t=201s
+  it  2 sL  E=-2514.8245490544 rms 6.27e-04 max 2.50e-02 nS=1 nL=2 nC=0 t=332s

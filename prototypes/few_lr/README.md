@@ -16,7 +16,8 @@ its response matters, the anchor removes its error. Combined with SR ACE (k = 3,
 SCF needs **5 exact SR + 2 exact LR builds instead of 8 + 8**. ACE alone on the LR part does NOT
 help (9 LR builds instead of 8): c_lr = 1 makes the frozen-out LR response too large.
 
-Wall time: C32 656 → 386 s (LR anchored) → 348 s (+ SR ACE); C64 see table. What remains is
+Wall time per SCF: C32 656 → 386 s (LR anchored, stored fit) → 348 s (+ SR ACE), 1.9×; C64 1904 →
+1256 → 1109 s, 1.7× (streamed fit: the stored one does not fit in memory at C64). What remains is
 the SR erfc pass (5–10 builds) and the cheap level's cost: every cheap level available in ferric
 is a global fit, N⁴ in time (k_occ / df_mo) and N³ in stored memory.
 
@@ -94,7 +95,10 @@ a anchored LR.
 | | SR ACE k3 + LR exact | 12 | 5 | 12 | 0 | +0.0011 | +0.00003 |
 | | SR ACE k3 + LR anch dfk:−1 / dfk:−2 | 13 | **5** | **2** | 13 | +0.0006 / +0.0012 | +0.00002 / +0.00004 |
 | | LR ACE k3 | 24 | 24 | 9 | 0 | +0.0009 | +0.00003 |
-C64_COUNTS
+| C64 (nao 1546) | X | 9 | 9 | 9 | 0 | +0.0000 | +0.00000 |
+| | LR anch dfmo:−2 | 10 | 10 | **2** | 10 | +0.0004 | +0.00001 |
+| | **SR ACE k3 + LR anch dfmo:−2** | 13 | **5** | **2** | 13 | +0.0014 | +0.00002 |
+| | SR ACE k3 + LR exact | killed by a session restart after 2 iterations; not rerun (slower than X at C32) | | | | | |
 
 - **2 exact LR builds, flat C8 → C32 → C64 and in the dimer** (the dimer needs exactly what one C8
   needs, with the same per-iteration rms sequence): one anchor, one verification. The verification
@@ -124,7 +128,9 @@ C64_COUNTS
 | | LR anch dfk:−2 | 386 (1.7×) | 273 | 89 | 7 | 0 | 17 |
 | | SR ACE + LR anch dfk:−2 | **348 (1.9×)** | 159 | 104 | 10 | 50 | 25 |
 | | SR ACE + LR exact | 779 (0.84×) | 149 | 566 | 0 | 43 | 21 |
-C64_WALL
+| C64 | X | 1904 | 635 | 1213 | 0 | 0 | 56 |
+| | LR anch dfmo:−2 (streamed) | 1256 (1.5×) | 675 | 241 | 280 | 0 | 59 |
+| | SR ACE + LR anch dfmo:−2 | **1109 (1.7×)** | 324 | 237 | 344 | 128 | 74 |
 
 Per-call costs at the guess density (`bench.jsonl`, `log_bench_C64.txt`):
 
@@ -183,8 +189,8 @@ with SR ACE both exchange parts are rebuilt rarely: 5 + 2 instead of 8 + 8. The 
 needs fewer exact builds than SR holds only with a cheap linear response: frozen LR (ACE) is worse
 than frozen SR, the anchored LR is better (2 vs ACE's 5). The cheap level may be very crude, which
 makes it much cheaper than an accurate fit, but every builder ferric has is a global fit (N⁴ time,
-N³ memory), so the saving shrinks with size: 1.7–1.9× at C32 (stored fit), see C64 for the streamed
-fit. The remaining exact cost is the SR erfc pass (5 builds with ACE).
+N³ memory), so the saving shrinks with size: 1.9× at C32 (stored fit) and 1.7× at C64 (streamed fit, whose 13 calls cost 344 s, more
+than the 2 exact LR builds, 237 s). The remaining exact cost is the SR erfc pass (5 builds with ACE).
 
 ## Ferric feature gaps
 
