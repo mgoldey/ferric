@@ -840,6 +840,9 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
         screening: Some(screening),
         // Python-only for now (`run_dft(rsh_sr_exchange=)`).
         rsh_sr_exchange: None,
+        // `[scf] rsh_lr_exchange` / `rsh_lr_anchor`: validated at load time.
+        rsh_lr_exchange: s.rsh_lr_exchange_resolved().map_err(CliError::msg)?,
+        rsh_lr_anchor: s.rsh_lr_anchor_resolved().map_err(CliError::msg)?,
         verbose: Some(s.verbose),
     };
     // The one place the CLI picks the RI-J default by task: optimize and
@@ -1779,6 +1782,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     let scf_exit = result.exit;
     let scf_iterations = result.iterations;
     let cosx_final = result.cosx_final;
+    let rsh_lr = result.rsh_lr;
     // A few small records (empty for an f64 run), not a matrix: cheap.
     let scf_precision = result.precision.to_json();
     // `[dft] dispersion` is admitted only on a Kohn-Sham SCF (guarded above),
@@ -1934,6 +1938,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         if let (Some(f), Some(obj)) = (cosx_final, extra.as_object_mut()) {
             obj.insert("cosx_final_pass".to_string(), cosx_final_json(&f));
         }
+        if let (Some(r), Some(obj)) = (rsh_lr, extra.as_object_mut()) {
+            obj.insert("rsh_lr".to_string(), rsh_lr_json(&r));
+        }
         // Precision provenance of the WHOLE run (every kernel, every caller:
         // the SCF, the method, and helpers such as SCS-MP2 or terfc RI-MP2
         // that carry no record of their own), and of the SCF alone
@@ -1993,8 +2000,34 @@ fn note_run_precision(probe: &ferric_core::gpu::provenance::PrecisionProbe) {
     }
 }
 
-/// Print the two COSX energies of a final-grid pass (no-op without one).
+/// The record of a range-separated hybrid's long-range exchange route
+/// (`ScfResult::rsh_lr`): the builder and the exact and cheap build counts.
+fn rsh_lr_json(r: &ferric_scf::RshLrRecord) -> serde_json::Value {
+    serde_json::json!({
+        "exchange": r.exchange.as_str(),
+        "anchored": r.anchored,
+        "exact_builds": r.exact_builds,
+        "cheap_builds": r.cheap_builds,
+        "anchors": r.anchors,
+        "failed_verifications": r.failed_verifications,
+    })
+}
+
+/// Print the two COSX energies of a final-grid pass (no-op without one),
+/// and the long-range exchange route of a range-separated hybrid (no-op on
+/// the default route).
 fn print_cosx_final(result: &ferric_scf::result::ScfResult) {
+    if let Some(r) = result.rsh_lr {
+        println!(
+            "  long-range exchange: {}{}, {} exact (erf LinK) and {} {} builds, {} anchor(s)",
+            r.exchange.as_str(),
+            if r.anchored { " + exact anchor" } else { "" },
+            r.exact_builds,
+            r.cheap_builds,
+            r.exchange.as_str(),
+            r.anchors
+        );
+    }
     if let Some(f) = result.cosx_final {
         println!(
             "  COSX final grid: E(SCF grid, {} pts) = {:.10}, E(final grid, {} pts) = {:.10} \

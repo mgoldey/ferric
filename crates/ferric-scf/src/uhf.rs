@@ -846,6 +846,7 @@ fn solve_uhf_impl(
     // into hcore once, byte-identical to plain hcore for all-electron bases),
     // V_nn(+external), COSMO/PCM contexts, resolved memory budget, RSH
     // fitters. One construction serving all six SCF variants (crate::driver).
+    crate::rsh_lr::refuse_nondefault(config, k_mix.omega, "unrestricted (UHF/UKS) SCF")?;
     let env = crate::driver::prepare_timed(
         &mut phases,
         ctx,
@@ -1795,6 +1796,7 @@ impl UhfState {
             xc: None,
             cosx_final,
             cosx_schedule: crate::cosx_schedule::record(&jk.cosx_sched),
+            rsh_lr: None,
             convergence: last_report,
             precision: Default::default(),
             relativistic: None,
@@ -1847,6 +1849,7 @@ impl UhfState {
             xc: None,
             cosx_final: None,
             cosx_schedule: crate::cosx_schedule::record(&jk.cosx_sched),
+            rsh_lr: None,
             convergence: self.last_report,
             precision: Default::default(),
             relativistic: None,

@@ -1,0 +1,522 @@
+//! Long-range (erf) exchange of a range-separated hybrid in the closed-shell
+//! SCF: the builder that supplies it every iteration (`rsh_lr_exchange`) and
+//! the optional anchored exact correction (`rsh_lr_anchor`).
+//!
+//! # Builders (`rsh_lr_exchange`)
+//!
+//! * [`RshLrExchange::Fitted`] (default): the erf RI-K fitter
+//!   (`fock_assembly::build_rsh_dfk_pair`).
+//! * [`RshLrExchange::Cosx`]: seminumerical exchange on the COSX SCF grid
+//!   (`cosx_k::CosxK` with `CosxConfig::operator = erf(ω)`). The erf
+//!   three-index tensor is not built. Neither the COSX final-grid pass nor the
+//!   grid schedule runs for this band: the reported energy is the SCF-grid
+//!   energy, or the exact one with an anchor.
+//!
+//! # Anchored exact correction (`rsh_lr_anchor`)
+//!
+//! With `K_c` the configured builder and `K_x` exact erf LinK, the Fock matrix
+//! uses
+//!
+//! ```text
+//!   K_lr(D) = K_c(D) + ΔK_r,     ΔK_r = K_x(D_r) − K_c(D_r),
+//! ```
+//!
+//! exact at `D = D_r`, with the response of `K_c` in between. Before the
+//! anchor `ΔK_r = 0`. The first anchor is set at the first build whose
+//! incoming `rms ΔD` is below [`RshLrAnchor::threshold`], and DIIS restarts
+//! there (the operator changed).
+//!
+//! **Verification.** When the SCF's gate passes on a Fock matrix that was not
+//! built exactly, the next build is exact at the same density and re-anchors
+//! there. The gate is then re-checked against that exact Fock matrix: one
+//! Roothaan step from it must move the density by less than the SCF's
+//! `density_conv` (rms; 10× for the max element), and the exact energy may not
+//! lie `energy_conv` or more above the anchored energy of the same density.
+//! Pass: the SCF converges with the exact energy at that density. Fail: the
+//! anchor stays at that density, DIIS restarts and the SCF continues. After
+//! [`RshLrAnchor::max_anchors`] anchors every remaining build is exact, so the
+//! fixed point is the exact-LR SCF in every case, and every reported energy
+//! comes from an exact long-range Fock matrix.
+
+use ndarray::Array2;
+
+use ferric_core::parallel::ParallelContext;
+use ferric_core::FerricError;
+use ferric_integrals::operator::Operator;
+
+use crate::fock::KBuilder;
+use ferric_integrals::basis_bridge::PreparedBasis;
+
+/// How a range-separated functional's long-range (erf) exchange is built
+/// every iteration ([`crate::rhf::RhfConfig::rsh_lr_exchange`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RshLrExchange {
+    /// The erf RI-K fitter (the SR/LR pair, or the LR fitter beside an exact
+    /// SR band).
+    #[default]
+    Fitted,
+    /// COSX on the erf kernel, on the SCF grid of `RhfConfig::cosx`.
+    Cosx,
+    /// Exact erf LinK every iteration (the reference the anchor converges
+    /// to; no fitter, no grid).
+    Link,
+}
+
+impl RshLrExchange {
+    /// `"fitted"`, `"cosx"` or `"link"` (case-insensitive).
+    pub fn parse(s: &str) -> Result<Self, FerricError> {
+        match s.to_ascii_lowercase().as_str() {
+            "fitted" => Ok(Self::Fitted),
+            "cosx" => Ok(Self::Cosx),
+            "link" => Ok(Self::Link),
+            other => Err(FerricError::General(format!(
+                "rsh_lr_exchange = {other:?}: expected \"fitted\", \"cosx\" or \"link\""
+            ))),
+        }
+    }
+
+    /// The spelling [`Self::parse`] accepts.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fitted => "fitted",
+            Self::Cosx => "cosx",
+            Self::Link => "link",
+        }
+    }
+}
+
+/// The anchored exact long-range correction
+/// ([`crate::rhf::RhfConfig::rsh_lr_anchor`]; module doc).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RshLrAnchor {
+    /// `rms ΔD` below which the first anchor is set.
+    pub threshold: f64,
+    /// Anchors (the first one included) before every remaining build is
+    /// exact.
+    pub max_anchors: usize,
+}
+
+impl RshLrAnchor {
+    /// 1e-3: the prototype measured 1e-2, 1e-3 and 1e-4 to give the same
+    /// exact-build count (2) on linear alkanes C8 to C64.
+    pub const DEFAULT_THRESHOLD: f64 = 1e-3;
+    /// 3 anchors, then exact every iteration.
+    pub const DEFAULT_MAX_ANCHORS: usize = 3;
+
+    /// `anchor` (`"link"`, the only exact builder) at `threshold` (`None` =
+    /// [`Self::DEFAULT_THRESHOLD`]). The threshold must be finite and > 0.
+    pub fn parse(anchor: &str, threshold: Option<f64>) -> Result<Self, FerricError> {
+        if !anchor.eq_ignore_ascii_case("link") {
+            return Err(FerricError::General(format!(
+                "rsh_lr_anchor = {anchor:?}: expected \"link\" (or unset)"
+            )));
+        }
+        let t = threshold.unwrap_or(Self::DEFAULT_THRESHOLD);
+        if !(t.is_finite() && t > 0.0) {
+            return Err(FerricError::General(format!(
+                "rsh_lr_anchor_threshold = {t}: must be finite and > 0"
+            )));
+        }
+        Ok(Self {
+            threshold: t,
+            max_anchors: Self::DEFAULT_MAX_ANCHORS,
+        })
+    }
+}
+
+impl Default for RshLrAnchor {
+    fn default() -> Self {
+        Self {
+            threshold: Self::DEFAULT_THRESHOLD,
+            max_anchors: Self::DEFAULT_MAX_ANCHORS,
+        }
+    }
+}
+
+/// What a closed-shell RSH SCF did with its long-range exchange
+/// (`ScfResult::rsh_lr`). `None` on the default route (fitted, no anchor) and
+/// for every non-RSH run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RshLrRecord {
+    /// The builder used every iteration.
+    pub exchange: RshLrExchange,
+    /// Whether the anchored exact correction was on.
+    pub anchored: bool,
+    /// Exact (erf LinK) long-range builds.
+    pub exact_builds: usize,
+    /// Builds with the configured builder (`K_c`).
+    pub cheap_builds: usize,
+    /// Anchors set (the first one and every re-anchor).
+    pub anchors: usize,
+    /// Verifications whose re-checked gate failed.
+    pub failed_verifications: usize,
+}
+
+/// The closed-shell long-range builder: COSX (owned) or the env's erf fitter
+/// (borrowed per call), and the anchor state.
+pub(crate) struct RshLr<'a> {
+    exchange: RshLrExchange,
+    cosx: Option<crate::cosx_k::CosxK<'a>>,
+    /// Screening bounds of `erf(ω)` for exact LinK (`Link`, or an anchor).
+    exact_bounds: Option<crate::screening::SchwarzBounds>,
+    anchor: Option<AnchorState>,
+    cheap_builds: usize,
+    exact_builds: usize,
+}
+
+/// The anchor's state between Fock builds.
+struct AnchorState {
+    cfg: RshLrAnchor,
+    /// `ΔK_r = K_x(D_r) − K_c(D_r)`; `None` before the first anchor.
+    dk: Option<Array2<f64>>,
+    anchors: usize,
+    failed_verifications: usize,
+    /// The next build is exact at the current density (a verification).
+    pending_exact: bool,
+    /// The last build was exact (anchor, verification or exact mode).
+    last_exact: bool,
+    /// The last build set an anchor: the caller restarts DIIS.
+    diis_reset: bool,
+}
+
+/// What [`RshLr::build`] needs from the solve.
+pub(crate) struct LrInputs<'r, 'a> {
+    pub ctx: &'r ParallelContext,
+    pub prep: &'r PreparedBasis,
+    pub omega: f64,
+    pub thresh: f64,
+    pub budget: usize,
+    /// The env's erf fitter (`Fitted` only).
+    pub dfk_lr: Option<&'r std::cell::RefCell<crate::df_k::DfK<'a>>>,
+}
+
+impl<'a> RshLr<'a> {
+    /// The state for `config`, or `None` on the default route (fitted, no
+    /// anchor), which keeps the pre-existing Fock assembly.
+    pub(crate) fn new(
+        ctx: &'a ParallelContext,
+        mol: &'a ferric_core::mol::Molecule,
+        prep: &'a PreparedBasis,
+        config: &crate::rhf::RhfConfig,
+        bounds_for_gc: &crate::screening::SchwarzBounds,
+        omega: f64,
+        budget: usize,
+    ) -> Result<Option<Self>, FerricError> {
+        if !nondefault_route(config, omega) {
+            return Ok(None);
+        }
+        check_route(config.rsh_lr_exchange, config.rsh_lr_anchor)?;
+        let cosx = if config.rsh_lr_exchange == RshLrExchange::Cosx {
+            let mut cfg = crate::fock_assembly::cosx_config_for_scf(&config.cosx, bounds_for_gc)?;
+            cfg.operator = Operator::erf(omega);
+            cfg.final_grid = None;
+            cfg.schedule = None;
+            Some(crate::cosx_k::CosxK::new(ctx, mol, prep, cfg, budget)?)
+        } else {
+            None
+        };
+        let exact_bounds =
+            if config.rsh_lr_exchange == RshLrExchange::Link || config.rsh_lr_anchor.is_some() {
+                // CSAM is not a rigorous bound for an attenuated kernel; use CSB
+                // there, as the exact short-range route does.
+                let kind = match config.screening {
+                    crate::screening::ScreeningKind::Csam => crate::screening::ScreeningKind::Csb,
+                    kind => kind,
+                };
+                let bounds = crate::screening::SchwarzBounds::compute_for_screening(
+                    Operator::erf(omega),
+                    prep,
+                    kind,
+                )?;
+                bounds.gc.set_request(config.gc_rotation);
+                Some(bounds)
+            } else {
+                None
+            };
+        let anchor = config.rsh_lr_anchor.map(|cfg| AnchorState {
+            cfg,
+            dk: None,
+            anchors: 0,
+            failed_verifications: 0,
+            pending_exact: false,
+            last_exact: false,
+            diis_reset: false,
+        });
+        Ok(Some(Self {
+            exchange: config.rsh_lr_exchange,
+            cosx,
+            exact_bounds,
+            anchor,
+            cheap_builds: 0,
+            exact_builds: 0,
+        }))
+    }
+
+    /// `K_c(D)` for the closed-shell total density `d` (`c_occ` the bare
+    /// occupied MOs of `d = 2 c_occ c_occᵀ` when known).
+    fn cheap(
+        &mut self,
+        inp: &LrInputs<'_, '_>,
+        d: &Array2<f64>,
+        c_occ: Option<&Array2<f64>>,
+    ) -> Result<(Array2<f64>, usize), FerricError> {
+        if self.exchange == RshLrExchange::Link {
+            return self.exact(inp, d);
+        }
+        self.cheap_builds += 1;
+        let mut k = Array2::<f64>::zeros(d.raw_dim());
+        match self.cosx.as_mut() {
+            Some(cosx) => {
+                cosx.build(d, &mut k)?;
+            }
+            None => {
+                let mut dfk = inp
+                    .dfk_lr
+                    .ok_or_else(|| {
+                        FerricError::General("rsh_lr: the erf fitter was not built".into())
+                    })?
+                    .borrow_mut();
+                if let Some(c) = c_occ {
+                    dfk.build_from_occ(c, &mut k)?;
+                    k *= 2.0;
+                } else {
+                    dfk.build(d, &mut k)?;
+                }
+            }
+        }
+        Ok((k, 0))
+    }
+
+    /// `K_x(D)`: exact erf LinK, counted.
+    fn exact(
+        &mut self,
+        inp: &LrInputs<'_, '_>,
+        d: &Array2<f64>,
+    ) -> Result<(Array2<f64>, usize), FerricError> {
+        let bounds = self
+            .exact_bounds
+            .as_ref()
+            .ok_or_else(|| FerricError::General("rsh_lr: no erf bounds for LinK".into()))?;
+        self.exact_builds += 1;
+        exact_lr_k(inp, bounds, d)
+    }
+
+    /// `K_lr(D)` for this iteration (module doc), for the total density `d`.
+    /// `dp_rms` is the incoming density change (INFINITY before the first
+    /// rebuild). Returns K and the exact build's shell quartets.
+    pub(crate) fn build(
+        &mut self,
+        inp: &LrInputs<'_, '_>,
+        d: &Array2<f64>,
+        c_occ: Option<&Array2<f64>>,
+        dp_rms: f64,
+    ) -> Result<(Array2<f64>, usize), FerricError> {
+        let Some(a) = self.anchor.as_ref() else {
+            return self.cheap(inp, d, c_occ);
+        };
+        if a.anchors >= a.cfg.max_anchors {
+            let (k, q) = self.exact(inp, d)?;
+            let a = self.anchor.as_mut().expect("anchor");
+            a.pending_exact = false;
+            a.last_exact = true;
+            return Ok((k, q));
+        }
+        let anchor_now = a.pending_exact || (a.dk.is_none() && dp_rms < a.cfg.threshold);
+        let (kc, _) = self.cheap(inp, d, c_occ)?;
+        if anchor_now {
+            let (kx, q) = self.exact(inp, d)?;
+            let a = self.anchor.as_mut().expect("anchor");
+            a.anchors += 1;
+            a.dk = Some(&kx - &kc);
+            a.pending_exact = false;
+            a.last_exact = true;
+            a.diis_reset = true;
+            return Ok((kx, q));
+        }
+        let a = self.anchor.as_mut().expect("anchor");
+        a.last_exact = false;
+        let k = match a.dk.as_ref() {
+            Some(dk) => kc + dk,
+            None => kc,
+        };
+        Ok((k, 0))
+    }
+
+    /// Whether the last Fock matrix's long-range exchange was exact (always
+    /// `true` without an anchor: there is nothing to verify).
+    pub(crate) fn last_build_exact(&self) -> bool {
+        self.anchor.as_ref().is_none_or(|a| a.last_exact)
+    }
+
+    /// Whether a converged gate must be re-checked against an exact Fock
+    /// matrix: an anchor is configured and the builds are not yet all exact
+    /// (after `max_anchors` every build is exact and the gate stands).
+    pub(crate) fn needs_verification(&self) -> bool {
+        self.anchor
+            .as_ref()
+            .is_some_and(|a| a.anchors < a.cfg.max_anchors || !a.last_exact)
+    }
+
+    /// Ask for the next build to be exact at the current density.
+    pub(crate) fn request_exact(&mut self) {
+        if let Some(a) = self.anchor.as_mut() {
+            a.pending_exact = true;
+        }
+    }
+
+    /// Whether the last build set an anchor (DIIS must restart); clears it.
+    pub(crate) fn take_diis_reset(&mut self) -> bool {
+        self.anchor
+            .as_mut()
+            .is_some_and(|a| std::mem::take(&mut a.diis_reset))
+    }
+
+    /// Record a failed verification.
+    pub(crate) fn note_failed_verification(&mut self) {
+        if let Some(a) = self.anchor.as_mut() {
+            a.failed_verifications += 1;
+        }
+    }
+
+    /// The record for `ScfResult::rsh_lr`.
+    pub(crate) fn record(&self) -> RshLrRecord {
+        let a = self.anchor.as_ref();
+        RshLrRecord {
+            exchange: self.exchange,
+            anchored: a.is_some(),
+            exact_builds: self.exact_builds,
+            cheap_builds: self.cheap_builds,
+            anchors: a.map_or(0, |a| a.anchors),
+            failed_verifications: a.map_or(0, |a| a.failed_verifications),
+        }
+    }
+}
+
+/// `K[erf(ω)](D)` exactly, from LinK on `bounds`.
+fn exact_lr_k(
+    inp: &LrInputs<'_, '_>,
+    bounds: &crate::screening::SchwarzBounds,
+    d: &Array2<f64>,
+) -> Result<(Array2<f64>, usize), FerricError> {
+    crate::fock_assembly::exact_link_k(
+        inp.ctx,
+        inp.prep,
+        bounds,
+        Operator::erf(inp.omega),
+        (inp.thresh, inp.budget),
+        d,
+    )
+}
+
+/// Whether `config` asks for a non-default long-range route (COSX or an
+/// anchor) and the functional is range-separated (`omega > 0`).
+pub(crate) fn nondefault_route(config: &crate::rhf::RhfConfig, omega: f64) -> bool {
+    omega > 0.0
+        && (config.rsh_lr_exchange != RshLrExchange::Fitted || config.rsh_lr_anchor.is_some())
+}
+
+/// Refuse a non-default long-range route for `what`: the open-shell solves,
+/// stability analysis and the response-based paths need the erf fitter every
+/// iteration, and an anchored energy is not variational.
+pub(crate) fn refuse_nondefault(
+    config: &crate::rhf::RhfConfig,
+    omega: f64,
+    what: &str,
+) -> Result<(), FerricError> {
+    if !nondefault_route(config, omega) {
+        return Ok(());
+    }
+    Err(FerricError::General(format!(
+        "{} is not supported for {what}: the non-default long-range exchange routes are \
+         implemented for the closed-shell RKS energy only. Use rsh_lr_exchange = \"fitted\" \
+         without rsh_lr_anchor.",
+        route_name(config)
+    )))
+}
+
+/// `rsh_lr_exchange = "x"`, plus ` with rsh_lr_anchor = "link"` when anchored.
+fn route_name(config: &crate::rhf::RhfConfig) -> String {
+    let mut s = format!("rsh_lr_exchange = \"{}\"", config.rsh_lr_exchange.as_str());
+    if config.rsh_lr_anchor.is_some() {
+        s.push_str(" with rsh_lr_anchor = \"link\"");
+    }
+    s
+}
+
+/// Refuse an anchor on the `"link"` builder: that long-range exchange is
+/// already exact every iteration, so there is nothing to anchor.
+pub fn check_route(
+    exchange: RshLrExchange,
+    anchor: Option<RshLrAnchor>,
+) -> Result<(), FerricError> {
+    if exchange == RshLrExchange::Link && anchor.is_some() {
+        return Err(FerricError::General(
+            "rsh_lr_anchor with rsh_lr_exchange = \"link\": the long-range exchange is \
+             already exact every iteration, there is nothing to anchor. Use \"fitted\" or \
+             \"cosx\" with the anchor."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// `omega` of `config.xc` (0 without a functional or for a non-RSH one;
+/// an unknown name is the SCF's own error, so 0 here).
+pub(crate) fn config_omega(config: &crate::rhf::RhfConfig) -> f64 {
+    let Some(def) = config
+        .xc
+        .as_deref()
+        .and_then(|x| ferric_dft::libxc::xc_def_from_name(x).ok())
+    else {
+        return 0.0;
+    };
+    let omega = ferric_dft::libxc::k_mix_from_xc_def(&def).omega;
+    match config.xc_omega {
+        Some(w) if omega > 0.0 => w,
+        _ => omega,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_round_trips_and_refuses_unknown() {
+        for e in [
+            RshLrExchange::Fitted,
+            RshLrExchange::Cosx,
+            RshLrExchange::Link,
+        ] {
+            assert_eq!(RshLrExchange::parse(e.as_str()).unwrap(), e);
+        }
+        assert_eq!(RshLrExchange::parse("COSX").unwrap(), RshLrExchange::Cosx);
+        let err = RshLrExchange::parse("exact").unwrap_err().to_string();
+        assert!(err.contains("rsh_lr_exchange"), "{err}");
+    }
+
+    #[test]
+    fn an_anchor_on_link_is_refused() {
+        let a = Some(RshLrAnchor::default());
+        assert!(check_route(RshLrExchange::Link, a).is_err());
+        assert!(check_route(RshLrExchange::Link, None).is_ok());
+        assert!(check_route(RshLrExchange::Cosx, a).is_ok());
+        assert!(check_route(RshLrExchange::Fitted, a).is_ok());
+    }
+
+    #[test]
+    fn anchor_parse_validates_name_and_threshold() {
+        assert_eq!(
+            RshLrAnchor::parse("link", None).unwrap(),
+            RshLrAnchor::default()
+        );
+        assert_eq!(
+            RshLrAnchor::parse("LinK", Some(1e-4)).unwrap().threshold,
+            1e-4
+        );
+        assert!(RshLrAnchor::parse("cosx", None).is_err());
+        for bad in [0.0, -1e-3, f64::NAN, f64::INFINITY] {
+            assert!(RshLrAnchor::parse("link", Some(bad)).is_err(), "{bad}");
+        }
+    }
+}

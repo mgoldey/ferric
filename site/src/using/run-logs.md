@@ -165,6 +165,13 @@ is the read reference's record (as the run that solved it wrote it), while
 `save_reference` writes a `scf_reference_saved` record with the path and
 checksum.
 
+A range-separated hybrid run with `[scf] rsh_lr_exchange = "cosx"` or
+`"link"`, or with `rsh_lr_anchor`, adds `extra.rsh_lr`: `exchange`,
+`anchored`, `exact_builds`, `cheap_builds`, `anchors` and
+`failed_verifications` (see
+[long-range exchange of range-separated hybrids](../methods/scf.md#long-range-exchange-of-range-separated-hybrids)).
+The default route writes no `rsh_lr` key.
+
 `run_end.extra.certificate` holds the validation certificate. Its measured
 error and envelope warnings depend on the run's settings; see
 [Certificates](../reference/validation.md#certificates).

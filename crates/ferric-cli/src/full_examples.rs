@@ -247,6 +247,7 @@ const OWN_START_CAS: &str = "refused: this kind runs its own reference SCF, whic
                              max_iter, energy_conv, density_conv, gc_rotation, jk_digest and \
                              gc_kernel";
 const COSX: &str = "only with k_builder = \"cosx\" or jk = \"rijcosx\"";
+const RSH_LR: &str = "only for a closed-shell range-separated hybrid energy";
 const FOUR_CENTRE: &str = "only on a four-centre exchange route; this run fits K";
 /// The direct J/K digest is read by a four-centre J build too (`DirectJ`
 /// next to a fitted K); every run this note is printed for fits both.
@@ -293,6 +294,9 @@ fn keys() -> Vec<Key> {
         key!("scf", "ri_k_precision", "RI-K tensor storage precision: f64 | f32", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s("f64") } else { Off("only with RI-K") }),
         key!("scf", "k_builder", "exchange builder: direct | link | cosx", |c| if c.exact_k() { s("direct") } else { Off(FOUR_CENTRE) }),
         key!("scf", "screening", "four-centre screening: schwarz | csb | csam", |c| if c.exact_k() { s("schwarz") } else { Off(FOUR_CENTRE) }),
+        key!("scf", "rsh_lr_exchange", "long-range exchange builder of a range-separated hybrid: fitted | cosx | link", |_| Off(RSH_LR)),
+        key!("scf", "rsh_lr_anchor", "anchored exact long-range exchange: link", |_| Off(RSH_LR)),
+        key!("scf", "rsh_lr_anchor_threshold", "rms dD at which the long-range anchor is set", |_| Off(RSH_LR)),
         key!("scf", "eri", "four-centre J/K build: auto | direct | incore", |c| if c.exact_k() { s("auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "gc_rotation", "direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_GC_ROTATE, then auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "jk_digest", "direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_JK_DIGEST, then pair") } else { Off(FOUR_CENTRE_JK) }),

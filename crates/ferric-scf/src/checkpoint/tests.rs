@@ -529,6 +529,7 @@ fn scf_result(spin: Spin) -> crate::result::ScfResult {
         xc: None,
         cosx_final: None,
         cosx_schedule: None,
+        rsh_lr: None,
         convergence: s.convergence,
         guess_basis: None,
         precision: PrecisionRecord::f64(),
@@ -1151,6 +1152,12 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         }),
         ("rsh_sr_exchange", Route, |s| {
             s.config.rsh_sr_exchange = crate::RshSrExchange::Link;
+        }),
+        ("rsh_lr_exchange", Route, |s| {
+            s.config.rsh_lr_exchange = crate::RshLrExchange::Cosx;
+        }),
+        ("rsh_lr_anchor", Route, |s| {
+            s.config.rsh_lr_anchor = Some(crate::RshLrAnchor::default());
         }),
         ("eri", Route, |s| {
             s.config.eri = crate::incore_jk::EriMode::Direct;

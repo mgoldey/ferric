@@ -15,6 +15,26 @@ the files only.
 
 ### Added
 
+- **Long-range exchange routes for range-separated hybrids.** `run_dft(...,
+  rsh_lr_exchange="fitted"|"cosx"|"link", rsh_lr_anchor=None|"link",
+  rsh_lr_anchor_threshold=1e-3)` and the same `[scf]` keys in the CLI choose
+  how the long-range (erf) exchange of a closed-shell RKS energy is built.
+  `"cosx"` uses COSX on the erf kernel on the `cosx_grid` grid and builds no
+  long-range RI-K tensor; `"link"` uses exact erf LinK every iteration. The
+  anchor builds the Fock matrix from `K_c(D) + K_x(D_r) - K_c(D_r)`, with
+  `K_c` the chosen builder and `K_x` exact erf LinK at an anchor density
+  `D_r`, set once rms ΔD falls below the threshold. When the SCF passes its
+  own gate, the gate is checked again with an exact Fock matrix at the
+  converged density, and the run re-anchors there if that check fails. The
+  reported energy is therefore the exact-long-range energy, at two exact
+  builds per SCF in the common case. `DftResult.rsh_lr` and the CLI's JSON
+  `run_end.extra.rsh_lr` give the build counts. The short-range band stays as
+  `rsh_sr_exchange` sets it. The default (`"fitted"`, no anchor) is
+  unchanged bit for bit, and so is every non-range-separated functional.
+  Checkpoints record both settings; a file from before this change reads as
+  the default. Refused under the non-default routes: `with_gradient=True`,
+  `symmetry=True`, `stability_descent=True`, open-shell and stability or
+  response paths, and an anchor on `"link"`.
 - **Range-separated COSX exchange.** `AoIntegrals.cosx_k(D, *,
   operator="coulomb"|"erf"|"erfc", omega=None, ...)` builds the
   seminumerical exchange of the attenuated kernels `erf(ωr)/r` and

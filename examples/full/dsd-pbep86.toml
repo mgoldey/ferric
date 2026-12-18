@@ -56,6 +56,9 @@ verbose = false          # one line per SCF iteration
 # trah_trigger: DIIS error below which the TRAH solver takes over; not read here: rhf and uhf only
 # k_builder: exchange builder: direct | link | cosx; not read here: only on a four-centre exchange route; this run fits K
 # screening: four-centre screening: schwarz | csb | csam; not read here: only on a four-centre exchange route; this run fits K
+# rsh_lr_exchange: long-range exchange builder of a range-separated hybrid: fitted | cosx | link; not read here: only for a closed-shell range-separated hybrid energy
+# rsh_lr_anchor: anchored exact long-range exchange: link; not read here: only for a closed-shell range-separated hybrid energy
+# rsh_lr_anchor_threshold: rms dD at which the long-range anchor is set; not read here: only for a closed-shell range-separated hybrid energy
 # eri: four-centre J/K build: auto | direct | incore; not read here: only on a four-centre exchange route; this run fits K
 # gc_rotation: direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto); not read here: only on a four-centre exchange route; this run fits K
 # jk_digest: direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair); not read here: only on a four-centre J or K route; this run fits both

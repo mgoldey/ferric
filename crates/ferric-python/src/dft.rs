@@ -171,6 +171,14 @@ impl PyDftResult {
     fn cosx_final_pass(&self, py: Python<'_>) -> PyResult<Option<Py<pyo3::types::PyDict>>> {
         cosx_final_dict(py, self.scf_data.cosx_final)
     }
+    /// The long-range exchange route of a range-separated hybrid under
+    /// `rsh_lr_exchange="cosx"`/`"link"` or `rsh_lr_anchor`: `{"exchange",
+    /// "anchored", "exact_builds", "cheap_builds", "anchors",
+    /// "failed_verifications"}`, or `None` on the default route.
+    #[getter]
+    fn rsh_lr(&self, py: Python<'_>) -> PyResult<Option<Py<pyo3::types::PyDict>>> {
+        crate::rsh_lr_dict(py, self.scf_data.rsh_lr)
+    }
     /// The secondary-basis guess (`guess_basis=`): `{"basis", "projection",
     /// "iterations", "energy", "nbasis_guess", "nbasis_target", "converged",
     /// "unconverged_reason", "used_as_guess"}` describing the secondary SCF,
@@ -662,6 +670,24 @@ pub(crate) fn run_double_hybrid(
 ///   unrestricted or open-shell run, stability analysis, Hessians and
 ///   response properties raise. The gradient differentiates the mixed
 ///   energy. No effect without a range-separated functional.
+/// - `rsh_lr_exchange` (`"fitted"` default, `"cosx"`, `"link"`): for a
+///   range-separated hybrid, `"cosx"` builds the long-range (erf) exchange
+///   by COSX on the `cosx_grid` grid (`cosx_overlap_fit` applies) and builds
+///   no long-range RI-K tensor; `"link"` builds it exactly with erf LinK
+///   every iteration (the reference of the anchor below). The short-range
+///   band stays as `rsh_sr_exchange` says. No final-grid pass. Closed-shell energies only:
+///   `with_gradient=True`, symmetry, stability analysis and the
+///   response-based properties raise.
+/// - `rsh_lr_anchor` (`None` default, `"link"`) and
+///   `rsh_lr_anchor_threshold` (default 1e-3): the anchored exact
+///   long-range correction. The Fock matrix uses `K_c(D) + K_x(D_r) -
+///   K_c(D_r)`, with `K_c` the `rsh_lr_exchange` builder and `K_x` exact erf
+///   LinK at the anchor density `D_r`, set once rms ΔD falls below the
+///   threshold (DIIS restarts there). A converged gate is re-checked
+///   against an exact Fock matrix at the converged density, and the run
+///   re-anchors there if it fails, so the energy is the exact-LR energy.
+///   `DftResult.rsh_lr` reports the exact and cheap build counts. Same
+///   restrictions as `"cosx"`.
 /// - `screening` (`"schwarz"` default, `"csb"`, `"csam"`): the shell-quartet
 ///   bound of the four-centre builds, as `[scf] screening` in the CLI.
 ///   `"csb"` is the one that pays for the short-range build above;
@@ -694,6 +720,7 @@ pub(crate) fn run_double_hybrid(
     stability_descent=None, aurora=None, trah_trigger=None,
     gc_rotation=None, gc_kernel=None, df_guess=None,
     rsh_sr_exchange=None, screening=None,
+    rsh_lr_exchange=None, rsh_lr_anchor=None, rsh_lr_anchor_threshold=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_dft(
@@ -747,6 +774,9 @@ pub(crate) fn run_dft(
     df_guess: Option<bool>,
     rsh_sr_exchange: Option<&str>,
     screening: Option<&str>,
+    rsh_lr_exchange: Option<&str>,
+    rsh_lr_anchor: Option<&str>,
+    rsh_lr_anchor_threshold: Option<f64>,
 ) -> PyResult<PyObject> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_dft", dm0.is_some(), guess, guess_basis)?;
@@ -771,6 +801,28 @@ pub(crate) fn run_dft(
         .map(ferric_scf::RshSrExchange::parse)
         .transpose()
         .map_err(crate::errors::input_err)?;
+    let rsh_lr_exchange = rsh_lr_exchange
+        .map(ferric_scf::RshLrExchange::parse)
+        .transpose()
+        .map_err(crate::errors::input_err)?;
+    let rsh_lr_anchor = parse_rsh_lr_anchor(rsh_lr_anchor, rsh_lr_anchor_threshold)?;
+    ferric_scf::rsh_lr::check_route(rsh_lr_exchange.unwrap_or_default(), rsh_lr_anchor)
+        .map_err(crate::errors::input_err)?;
+    let lr_nondefault = rsh_lr_exchange.is_some_and(|x| x != ferric_scf::RshLrExchange::Fitted)
+        || rsh_lr_anchor.is_some();
+    if lr_nondefault && with_gradient {
+        return Err(crate::errors::input_err(
+            "run_dft: rsh_lr_exchange=\"cosx\"/\"link\" / rsh_lr_anchor cannot be combined \
+             with with_gradient=True: the long-range COSX and LinK erf gradients are not wired",
+        ));
+    }
+    if lr_nondefault && stability_descent == Some(true) {
+        return Err(crate::errors::input_err(
+            "run_dft: rsh_lr_exchange=\"cosx\"/\"link\" / rsh_lr_anchor cannot be combined \
+             with stability_descent=True: the orbital Hessian needs the fitted long-range \
+             exchange response",
+        ));
+    }
     let sys = crate::system::prepare_screened(py, mol, basis_set, screening.unwrap_or_default())?;
     let (ctx, emol, prep, op) = (sys.ctx(), sys.mol(), sys.basis(), sys.op());
     // Parse the string/PyO3 kwargs in the order the pre-`ScfOptions`
@@ -791,8 +843,9 @@ pub(crate) fn run_dft(
         .transpose()?;
     let ri_j_precision = parse_ri_j_precision(ri_j_precision)?;
     let ri_k_precision = parse_ri_k_precision(ri_k_precision)?;
-    let cosx = resolve_cosx_kwargs(
+    let cosx = crate::resolve_cosx_kwargs_lr(
         k_builder,
+        rsh_lr_exchange == Some(ferric_scf::RshLrExchange::Cosx),
         cosx_grid,
         cosx_final_pass,
         cosx_final_grid,
@@ -862,6 +915,8 @@ pub(crate) fn run_dft(
         df_guess: df_guess.is_some(),
         rsh_sr_exchange,
         screening,
+        rsh_lr_exchange,
+        rsh_lr_anchor,
         ..ScfKwargs::default()
     };
     let options = scf_options_from_kwargs(ScfEntryPoint::Dft, kw)?;
@@ -1346,6 +1401,9 @@ pub(crate) fn run_ksdft(
         None,
         // run_ksdft is the frozen pre-6b surface: none of run_dft's later
         // keywords.
+        None,
+        None,
+        None,
         None,
         None,
         None,
@@ -2012,4 +2070,21 @@ pub(crate) fn mbd_rsscs_energy(
         r_vdw_rsscs: res.r_vdw_rsscs,
         omega_rsscs: res.omega_rsscs,
     })
+}
+
+/// `rsh_lr_anchor=` (`"link"` or `None`) with `rsh_lr_anchor_threshold=`; a
+/// threshold without an anchor is refused.
+pub(crate) fn parse_rsh_lr_anchor(
+    anchor: Option<&str>,
+    threshold: Option<f64>,
+) -> PyResult<Option<ferric_scf::RshLrAnchor>> {
+    match anchor {
+        Some(a) => ferric_scf::RshLrAnchor::parse(a, threshold)
+            .map(Some)
+            .map_err(crate::errors::input_err),
+        None if threshold.is_some() => Err(crate::errors::input_err(
+            "rsh_lr_anchor_threshold is only read with rsh_lr_anchor=\"link\"",
+        )),
+        None => Ok(None),
+    }
 }

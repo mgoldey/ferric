@@ -419,6 +419,10 @@ pub struct ScfOptions {
     pub screening: Option<crate::screening::ScreeningKind>,
     /// [`RhfConfig::rsh_sr_exchange`].
     pub rsh_sr_exchange: Option<crate::fock_assembly::RshSrExchange>,
+    /// [`RhfConfig::rsh_lr_exchange`].
+    pub rsh_lr_exchange: Option<crate::rsh_lr::RshLrExchange>,
+    /// [`RhfConfig::rsh_lr_anchor`] (`Some` turns the anchor on).
+    pub rsh_lr_anchor: Option<crate::rsh_lr::RshLrAnchor>,
     /// [`RhfConfig::verbose`].
     pub verbose: Option<bool>,
 }
@@ -484,6 +488,8 @@ impl ScfOptions {
             diis_switch_thresh,
             screening,
             rsh_sr_exchange,
+            rsh_lr_exchange,
+            rsh_lr_anchor,
             verbose,
         } = self;
 
@@ -598,6 +604,12 @@ impl ScfOptions {
         }
         if let Some(v) = rsh_sr_exchange {
             c.rsh_sr_exchange = v;
+        }
+        if let Some(v) = rsh_lr_exchange {
+            c.rsh_lr_exchange = v;
+        }
+        if rsh_lr_anchor.is_some() {
+            c.rsh_lr_anchor = rsh_lr_anchor;
         }
         if let Some(v) = verbose {
             c.verbose = v;
@@ -948,6 +960,8 @@ mod tests {
             df_guess: false,
             // Added after the oracles' surface: omitted.
             rsh_sr_exchange: None,
+            rsh_lr_exchange: None,
+            rsh_lr_anchor: None,
             screening: None,
         }
     }
@@ -1809,6 +1823,8 @@ mod tests {
             irrep_nelec: _,               // lowered
             screening: _,                 // lowered
             rsh_sr_exchange: _,           // lowered
+            rsh_lr_exchange: _,           // lowered
+            rsh_lr_anchor: _,             // lowered
             raw_handoff: _,               // default
             eri: _,                       // lowered
             gc_rotation: _,               // default (not an entry-point knob)

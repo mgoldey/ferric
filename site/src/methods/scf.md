@@ -1088,6 +1088,47 @@ Kohn–Sham functional (RKS, UKS, ROKS; the fitted energy's response needs the
 nuclear derivative of the XC Fock matrix) and fitted COSX for ROHF (no
 restricted-open-shell response).
 
+### Long-range exchange of range-separated hybrids
+
+A range-separated hybrid needs two exchange matrices, `K[erfc]` (short range)
+and `K[erf]` (long range). By default the closed-shell RKS solve fits both on
+`df_k_aux`; `rsh_sr_exchange = "link"` (Python) builds the short-range one
+exactly. `[scf] rsh_lr_exchange` and `rsh_lr_anchor` (the same keywords on
+Python `run_dft`) choose the long-range builder
+(`ferric-scf/src/rsh_lr.rs`):
+
+| Setting | Long-range `K[erf]` | Error against exact erf exchange |
+|---|---|---|
+| `rsh_lr_exchange = "fitted"` (default) | erf RI-K fitter over `df_k_aux` | the fit error, 1.3e-10 Ha on water / 6-31G ωB97X |
+| `rsh_lr_exchange = "cosx"` | COSX on the erf kernel, `cosx_grid` grid, no long-range RI-K tensor | the grid error: 8.6e-6 Ha at (20, 50), 2.0e-9 Ha at (60, 302) unpruned, same molecule |
+| `rsh_lr_exchange = "link"` | exact erf LinK every iteration (CSB bounds under `screening = "csam"`) | none (the reference) |
+| `rsh_lr_anchor = "link"` with `"cosx"` or `"fitted"` | the cheap builder, anchored to exact erf LinK | below 1e-13 Ha on water against `"link"`: two exact builds per SCF |
+
+**The anchor.** The Fock matrix uses `K_c(D) + K_x(D_r) - K_c(D_r)`, with
+`K_c` the `rsh_lr_exchange` builder and `K_x` exact erf LinK at an anchor
+density `D_r`. Until rms ΔD falls below `rsh_lr_anchor_threshold` (default
+1e-3), the cheap builder runs alone. At that point the first anchor is set and
+DIIS restarts, because the Fock matrices it holds belong to another operator.
+Only the response of `K_c` enters the SCF after that, so a crude grid serves.
+When the SCF passes its own gate on an anchored Fock matrix, it is not done
+yet. The next build is exact at that density, which also re-anchors there.
+One DIIS step from that exact Fock matrix is then checked against the same
+gate (rms and max ΔD, and the energy change against the anchored energy). On
+a pass the run stops at that density with the exact-long-range energy. On a
+fail it continues from the new anchor. After three anchors every build is
+exact. The usual count is two exact builds: the anchor and the check.
+`DftResult.rsh_lr` (Python), the printout and the JSON `run_end.extra.rsh_lr` (CLI)
+report `exact_builds`, `cheap_builds`, `anchors` and `failed_verifications`.
+
+**Scope.** The non-default routes are closed-shell RKS energies. These are
+refused with an error: gradients (no COSX or LinK erf gradient is wired),
+`symmetry`, `stability_descent`, an open shell, and the response-based paths.
+An anchor on `"link"` is refused too, because that builder is already exact.
+`cosx_final_pass` and `cosx_grid_schedule` belong to `k_builder = "cosx"`; the
+long-range COSX band has neither. A functional without range separation
+ignores both keys. A checkpoint records them, and a file written before they
+existed reads as the default.
+
 ### In-core integrals (`[scf] eri`)
 
 Below about 200 basis functions the whole set of AO integrals fits in a few

@@ -549,6 +549,19 @@ pub struct RhfConfig {
     /// paths (CPHF, Hessians) refuse it; the analytic gradient differentiates
     /// the same mixed energy.
     pub rsh_sr_exchange: crate::fock_assembly::RshSrExchange,
+    /// `[scf] rsh_lr_exchange`: how a range-separated functional's
+    /// LONG-range (erf) exchange is built every iteration. `Fitted` (the
+    /// default) is the erf RI-K fitter; `Cosx` is seminumerical exchange on
+    /// the erf kernel on the SCF grid of [`RhfConfig::cosx`], and no erf
+    /// three-index tensor is built. Ignored at omega = 0. Closed-shell RKS
+    /// energies only (see [`crate::rsh_lr`]).
+    pub rsh_lr_exchange: crate::rsh_lr::RshLrExchange,
+    /// `[scf] rsh_lr_anchor`: the anchored exact long-range correction
+    /// ([`crate::rsh_lr`]): exact erf LinK at an anchor density and at the
+    /// converged density, `rsh_lr_exchange` in between. `None` (the default)
+    /// builds the long-range exchange with `rsh_lr_exchange` alone. Ignored
+    /// at omega = 0. Closed-shell RKS energies only.
+    pub rsh_lr_anchor: Option<crate::rsh_lr::RshLrAnchor>,
     /// Internal: the slot through which this config's SCF hands its raw RI-JK
     /// tensor to the gradient that follows it ([`crate::raw_handoff`]).
     /// Installed by the drivers that run an SCF and then its gradient
@@ -672,6 +685,8 @@ impl Default for RhfConfig {
             irrep_nelec: None,
             screening: crate::screening::ScreeningKind::default(),
             rsh_sr_exchange: crate::fock_assembly::RshSrExchange::Fitted,
+            rsh_lr_exchange: crate::rsh_lr::RshLrExchange::Fitted,
+            rsh_lr_anchor: None,
             raw_handoff: None,
             eri: crate::incore_jk::EriMode::Auto,
             eri_route: Default::default(),
@@ -2426,6 +2441,7 @@ fn solve_rhf_impl(
     )?;
     if config.check_stability || config.scf_stability_descent {
         crate::driver::refuse_exact_sr(&env, "stability analysis")?;
+        crate::rsh_lr::refuse_nondefault(config, k_mix.omega, "stability analysis")?;
     }
     let rsh_response = crate::driver::rsh_response(&env, k_mix);
     let n = prep.nbasis();
@@ -2505,6 +2521,8 @@ fn solve_rhf_impl(
         (inj_jk, inj_xc, inj_k_consumed),
         xc_contrib,
     )?;
+    jk.rsh_lr =
+        crate::rsh_lr::RshLr::new(ctx, mol, prep, config, bounds, k_mix.omega, env.ooc_budget)?;
     // Mixed `dfj-pack`/`dfk-occ` builds only while the density moves, and an
     // f64 exit (see `crate::jk_ladder`); inert unless one is requested.
     let jk_ladder = crate::driver::jk_ladder(jk.df_j.is_some(), jk.df_k.is_some(), &env);
@@ -2567,6 +2585,23 @@ fn solve_rhf_impl(
         let energy = st.hold_root_state(ctx, energy);
         phases.stop(hold_t);
         let err_max = st.measure(&inp, &jk, iter, energy, &mut phases);
+        // Anchored long-range exchange (`crate::rsh_lr`): a new anchor changed
+        // the operator, so DIIS restarts, except on a verification build,
+        // whose step is the re-checked gate (it restarts only if that fails).
+        let lr_reset = jk
+            .rsh_lr
+            .as_mut()
+            .is_some_and(crate::rsh_lr::RshLr::take_diis_reset);
+        if let Some(e_anchored) = st.lr_verify.take() {
+            let de = (energy - e_anchored).abs();
+            if st.lr_verify_step(&inp, &mut jk, (iter, energy, de, err_max), &mut phases)? {
+                return st.converged(&inp, &mut jk, ScfExit::Converged, energy, iter);
+            }
+            continue;
+        }
+        if lr_reset {
+            st.diis.reset();
+        }
         match st.gate(&inp, &mut jk, (iter, &jk_ladder), energy, err_max)? {
             RhfGate::Iterate => {}
             RhfGate::Redo => continue,
@@ -2574,7 +2609,24 @@ fn solve_rhf_impl(
                 let cosx = crate::cosx_schedule::record(&jk.cosx_sched);
                 return Ok(st.nonconverged(&inp, &jk, (exit, energy, iter), cosx));
             }
-            RhfGate::Converged(exit) => return st.converged(&inp, &mut jk, exit, energy, iter),
+            RhfGate::Converged(exit) => match jk.rsh_lr.as_mut() {
+                Some(lr) if lr.needs_verification() => {
+                    if !lr.last_build_exact() {
+                        // Rebuild exactly at this density, then re-check.
+                        lr.request_exact();
+                        st.lr_verify = Some(energy);
+                        continue;
+                    }
+                    // This build was an exact anchor: re-check on it.
+                    let de = st.mon.signals(energy).de;
+                    let step = (iter, energy, de, err_max);
+                    if st.lr_verify_step(&inp, &mut jk, step, &mut phases)? {
+                        return st.converged(&inp, &mut jk, exit, energy, iter);
+                    }
+                    continue;
+                }
+                _ => return st.converged(&inp, &mut jk, exit, energy, iter),
+            },
         }
         st.mon.note_energy(energy);
         if crate::trah::trah_rho_trace() {
@@ -2866,6 +2918,10 @@ struct RhfJk<'a> {
     /// with exact Coulomb): on exactly when `k_delta` is.
     j_delta: crate::fock_assembly::DeltaFock,
     total_quartets: usize,
+    /// The long-range exchange of a range-separated hybrid under
+    /// `rsh_lr_exchange = "cosx"` or `rsh_lr_anchor` ([`crate::rsh_lr`]);
+    /// `None` on the default route.
+    rsh_lr: Option<crate::rsh_lr::RshLr<'a>>,
 }
 
 impl<'a> RhfJk<'a> {
@@ -3042,6 +3098,7 @@ impl<'a> RhfJk<'a> {
             j_delta: crate::fock_assembly::DeltaFock::new(k_delta.enabled()),
             k_delta,
             total_quartets: 0,
+            rsh_lr: None,
         })
     }
 
@@ -3144,7 +3201,51 @@ impl<'a> RhfJk<'a> {
         let f = &mut st.f;
         f.assign(&inp.env.h);
         *f += &self.j_buf;
-        if let (true, Some(sr_bounds)) = (k_mix.omega > 0.0, inp.env.sr_exact.as_ref()) {
+        if let (true, Some(lr)) = (k_mix.omega > 0.0, self.rsh_lr.as_mut()) {
+            // `rsh_lr_exchange = "cosx"` and/or `rsh_lr_anchor`: SR as
+            // configured (fitted or exact), LR from `crate::rsh_lr`.
+            if let Some(sr_bounds) = inp.env.sr_exact.as_ref() {
+                let sr = crate::fock_assembly::ExactSr {
+                    ctx: inp.ctx,
+                    prep: inp.prep,
+                    bounds: sr_bounds,
+                    omega: k_mix.omega,
+                    thresh: inp.config.integral_thresh,
+                    budget: inp.env.ooc_budget,
+                };
+                let (k_sr, q) = crate::fock_assembly::exact_sr_k(&sr, &st.d)?;
+                self.total_quartets += q;
+                f.scaled_add(-0.5 * k_mix.sr, &k_sr);
+            } else {
+                let mut dfk_sr = inp
+                    .env
+                    .dfk_sr
+                    .as_ref()
+                    .expect("dfk_sr built when omega>0")
+                    .borrow_mut();
+                let mut k_sr = Array2::<f64>::zeros(f.raw_dim());
+                // `build_from_occ` returns K(C C^T); D = 2 C C^T.
+                let scale = if let Some(c) = st.d_occ.as_ref() {
+                    dfk_sr.build_from_occ(c, &mut k_sr)?;
+                    1.0
+                } else {
+                    dfk_sr.build(&st.d, &mut k_sr)?;
+                    0.5
+                };
+                f.scaled_add(-scale * k_mix.sr, &k_sr);
+            }
+            let lr_inp = crate::rsh_lr::LrInputs {
+                ctx: inp.ctx,
+                prep: inp.prep,
+                omega: k_mix.omega,
+                thresh: inp.config.integral_thresh,
+                budget: inp.env.ooc_budget,
+                dfk_lr: inp.env.dfk_lr.as_ref(),
+            };
+            let (k_lr, q) = lr.build(&lr_inp, &st.d, st.d_occ.as_ref(), st.mon.dp_rms)?;
+            self.total_quartets += q;
+            f.scaled_add(-0.5 * k_mix.lr, &k_lr);
+        } else if let (true, Some(sr_bounds)) = (k_mix.omega > 0.0, inp.env.sr_exact.as_ref()) {
             // `rsh_sr_exchange = "link"`: SR exactly (LinK on erfc), LR fitted.
             let mut dfk_lr = inp
                 .env
@@ -3432,6 +3533,10 @@ struct RhfState {
     /// `config.polarizable` is off/empty) — threaded into every `ScfResult`
     /// (converged and non-converged exits alike).
     last_induced_dipoles: Option<Array2<f64>>,
+    /// `Some(E)` while the next Fock build is the exact long-range
+    /// verification of a density whose anchored energy was `E`
+    /// ([`crate::rsh_lr`]).
+    lr_verify: Option<f64>,
 }
 
 impl RhfState {
@@ -3479,6 +3584,7 @@ impl RhfState {
             last_smearing: None,
             last_report: None,
             last_induced_dipoles: None,
+            lr_verify: None,
         }
     }
 
@@ -3738,6 +3844,38 @@ impl RhfState {
         })
     }
 
+    /// The re-checked gate of the anchored long-range exchange
+    /// ([`crate::rsh_lr`]): this iteration's Fock matrix is exact at
+    /// `self.d`. One DIIS step from it must pass the SCF's own gate
+    /// ([`scf_converged`] on that step's ΔP and on `de`). `true`: `self.d` is
+    /// restored to the verified density for [`Self::converged`]. `false`: the
+    /// step is kept, DIIS restarts (the anchor moved) and the SCF continues.
+    fn lr_verify_step(
+        &mut self,
+        inp: &RhfInputs<'_, '_>,
+        jk: &mut RhfJk<'_>,
+        (iter, energy, de, err_max): (usize, f64, f64, f64),
+        phases: &mut ferric_core::timing::PhaseAccumulator,
+    ) -> Result<bool, FerricError> {
+        let d_n = self.d.clone();
+        self.diis_step(inp, iter, energy, err_max, phases)?;
+        let sig = ConvergenceSignals {
+            de,
+            dp_rms: self.mon.dp_rms,
+            dp_max: self.mon.dp_max,
+        };
+        if scf_converged(sig, inp.config.energy_conv, inp.config.density_conv).is_some() {
+            self.d = d_n;
+            return Ok(true);
+        }
+        if let Some(lr) = jk.rsh_lr.as_mut() {
+            lr.note_failed_verification();
+        }
+        self.diis.reset();
+        self.mon.note_energy(energy);
+        Ok(false)
+    }
+
     /// Finalization at a converged exit: the f64 V_xc, a fresh
     /// diagonalization, the one-step stationarity check, the opt-in
     /// stability analysis and COSX final-grid pass, the gradient hand-off,
@@ -3879,6 +4017,7 @@ impl RhfState {
             xc: None,
             cosx_final,
             cosx_schedule: crate::cosx_schedule::record(&jk.cosx_sched),
+            rsh_lr: jk.rsh_lr.as_ref().map(crate::rsh_lr::RshLr::record),
             convergence: self.last_report,
             precision: Default::default(),
             relativistic: None,
@@ -3926,6 +4065,7 @@ impl RhfState {
             xc: None,
             cosx_final: None,
             cosx_schedule,
+            rsh_lr: jk.rsh_lr.as_ref().map(crate::rsh_lr::RshLr::record),
             convergence: self.last_report,
             precision: Default::default(),
             relativistic: None,

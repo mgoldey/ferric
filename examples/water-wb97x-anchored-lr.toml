@@ -1,0 +1,23 @@
+# wB97X with the long-range (erf) exchange built by COSX on a crude grid and
+# anchored to exact erf LinK: two exact long-range builds per SCF (one anchor,
+# one verification at the converged density), and the reported energy is the
+# exact-long-range one. See "Long-range exchange of range-separated hybrids"
+# in site/src/methods/scf.md.
+
+[molecule]
+xyz = "testdata/molecules/water.xyz"
+
+[basis]
+name = "6-31g"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "HYB_GGA_XC_WB97X"
+
+[scf]
+rsh_lr_exchange = "cosx"
+cosx_grid = { radial = 20, angular = 50 }
+rsh_lr_anchor = "link"
+rsh_lr_anchor_threshold = 1e-3

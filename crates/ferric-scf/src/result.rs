@@ -182,6 +182,11 @@ pub struct ScfResult {
     /// COSX grid schedule (`CosxConfig::schedule`): the grid each iteration's
     /// K was built on and the switch iteration. `None` when no schedule ran.
     pub cosx_schedule: Option<crate::cosx_schedule::CosxScheduleRecord>,
+    /// The long-range exchange route of a closed-shell range-separated
+    /// hybrid with `rsh_lr_exchange = "cosx"` or `rsh_lr_anchor` set: the
+    /// builder, and the exact and cheap build counts ([`crate::rsh_lr`]).
+    /// `None` on the default route and for every other run.
+    pub rsh_lr: Option<crate::rsh_lr::RshLrRecord>,
     /// The convergence signals the gate judged at the FINAL SCF iteration and the thresholds
     /// they were judged against, so a failed (or barely passed) run is
     /// diagnosable without re-running under `FERRIC_SCF_TRACE`. Set by

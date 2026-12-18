@@ -364,6 +364,7 @@ fn make_scf_view(
         xc: None,
         cosx_final: None,
         cosx_schedule: None,
+        rsh_lr: None,
         convergence: None,
         precision: Default::default(),
         relativistic: None,

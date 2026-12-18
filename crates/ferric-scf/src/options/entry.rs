@@ -90,10 +90,15 @@ pub enum ScfKnob {
     RshSrExchange,
     /// `screening=` ([`ScfKwargs::screening`]).
     Screening,
+    /// `rsh_lr_exchange=` ([`ScfKwargs::rsh_lr_exchange`]).
+    RshLrExchange,
+    /// `rsh_lr_anchor=` / `rsh_lr_anchor_threshold=`
+    /// ([`ScfKwargs::rsh_lr_anchor`]).
+    RshLrAnchor,
 }
 
 /// Every [`ScfKnob`], for checks that walk them all.
-pub const ALL_SCF_KNOBS: [ScfKnob; 14] = [
+pub const ALL_SCF_KNOBS: [ScfKnob; 16] = [
     ScfKnob::Diis,
     ScfKnob::SmearingSigma,
     ScfKnob::Soscf,
@@ -108,6 +113,8 @@ pub const ALL_SCF_KNOBS: [ScfKnob; 14] = [
     ScfKnob::DfGuess,
     ScfKnob::RshSrExchange,
     ScfKnob::Screening,
+    ScfKnob::RshLrExchange,
+    ScfKnob::RshLrAnchor,
 ];
 
 impl ScfKnob {
@@ -133,6 +140,8 @@ impl ScfKnob {
             ScfKnob::DfGuess => &["df_guess"],
             ScfKnob::RshSrExchange => &["rsh_sr_exchange"],
             ScfKnob::Screening => &["screening"],
+            ScfKnob::RshLrExchange => &["rsh_lr_exchange"],
+            ScfKnob::RshLrAnchor => &["rsh_lr_anchor", "rsh_lr_anchor_threshold"],
         }
     }
 
@@ -154,6 +163,8 @@ impl ScfKnob {
             ScfKnob::DfGuess => kw.df_guess,
             ScfKnob::RshSrExchange => kw.rsh_sr_exchange.is_some(),
             ScfKnob::Screening => kw.screening.is_some(),
+            ScfKnob::RshLrExchange => kw.rsh_lr_exchange.is_some(),
+            ScfKnob::RshLrAnchor => kw.rsh_lr_anchor.is_some(),
         }
     }
 }
@@ -191,6 +202,9 @@ const HF_NO_RSH: &str = "Hartree-Fock has no range-separated exchange to split";
 const RSH_SR_CLOSED_SHELL: &str =
     "the exact short-range exchange route is closed-shell RKS only (driver::refuse_exact_sr \
      refuses it in solve_uhf and solve_rohf)";
+const RSH_LR_CLOSED_SHELL: &str =
+    "the COSX and anchored long-range exchange routes are closed-shell RKS only \
+     (rsh_lr::refuse_nondefault refuses them in solve_uhf and solve_rohf)";
 const SCREENING_DFT_ONLY: &str =
     "only run_dft prepares its system for a chosen quartet bound so far \
      (system::prepare_screened); the CLI's [scf] screening reaches every solver";
@@ -230,6 +244,8 @@ impl ScfEntryPoint {
                 (K::Dispersion, HF_NO_DISPERSION),
                 (K::RshSrExchange, HF_NO_RSH),
                 (K::Screening, SCREENING_DFT_ONLY),
+                (K::RshLrExchange, HF_NO_RSH),
+                (K::RshLrAnchor, HF_NO_RSH),
             ],
             ScfEntryPoint::Uhf => &[
                 (K::Diis, DIIS_RHF_ONLY),
@@ -242,6 +258,8 @@ impl ScfEntryPoint {
                 (K::DfGuess, DF_GUESS_CLOSED_SHELL),
                 (K::RshSrExchange, HF_NO_RSH),
                 (K::Screening, SCREENING_DFT_ONLY),
+                (K::RshLrExchange, HF_NO_RSH),
+                (K::RshLrAnchor, HF_NO_RSH),
             ],
             ScfEntryPoint::Rohf => &[
                 (K::Diis, DIIS_RHF_ONLY),
@@ -257,6 +275,8 @@ impl ScfEntryPoint {
                 (K::DfGuess, DF_GUESS_CLOSED_SHELL),
                 (K::RshSrExchange, HF_NO_RSH),
                 (K::Screening, SCREENING_DFT_ONLY),
+                (K::RshLrExchange, HF_NO_RSH),
+                (K::RshLrAnchor, HF_NO_RSH),
             ],
             ScfEntryPoint::Dft => &[
                 (K::Diis, LADDER_OWNS),
@@ -273,6 +293,8 @@ impl ScfEntryPoint {
                 (K::DfGuess, DF_GUESS_CLOSED_SHELL),
                 (K::RshSrExchange, RSH_SR_CLOSED_SHELL),
                 (K::Screening, SCREENING_DFT_ONLY),
+                (K::RshLrExchange, RSH_LR_CLOSED_SHELL),
+                (K::RshLrAnchor, RSH_LR_CLOSED_SHELL),
             ],
             ScfEntryPoint::Roks => &[
                 (K::Diis, DIIS_RHF_ONLY),
@@ -286,6 +308,8 @@ impl ScfEntryPoint {
                 (K::DfGuess, DF_GUESS_CLOSED_SHELL),
                 (K::RshSrExchange, RSH_SR_CLOSED_SHELL),
                 (K::Screening, SCREENING_DFT_ONLY),
+                (K::RshLrExchange, RSH_LR_CLOSED_SHELL),
+                (K::RshLrAnchor, RSH_LR_CLOSED_SHELL),
             ],
         }
     }
@@ -369,6 +393,8 @@ impl ScfEntryPoint {
             df_guess: _,
             rsh_sr_exchange,
             screening,
+            rsh_lr_exchange,
+            rsh_lr_anchor,
         } = kw;
         let ks = self.is_kohn_sham();
         let xc = self.functional(functional)?.map(str::to_string);
@@ -440,6 +466,8 @@ impl ScfEntryPoint {
             diis_switch_thresh: None,
             screening,
             rsh_sr_exchange,
+            rsh_lr_exchange,
+            rsh_lr_anchor,
             verbose: None,
         })
     }
@@ -530,6 +558,10 @@ pub struct ScfKwargs<'a> {
     /// `screening=` (`run_dft` only; the binding also prepares its system
     /// for it).
     pub screening: Option<crate::screening::ScreeningKind>,
+    /// `rsh_lr_exchange=` (`run_dft` only).
+    pub rsh_lr_exchange: Option<crate::rsh_lr::RshLrExchange>,
+    /// `rsh_lr_anchor=` with `rsh_lr_anchor_threshold=` (`run_dft` only).
+    pub rsh_lr_anchor: Option<crate::rsh_lr::RshLrAnchor>,
 }
 
 /// [`ScfEntryPoint::options`]'s refusal.
@@ -625,6 +657,8 @@ mod tests {
             ScfKnob::DfGuess => kw.df_guess = true,
             ScfKnob::RshSrExchange => kw.rsh_sr_exchange = Some(crate::RshSrExchange::Link),
             ScfKnob::Screening => kw.screening = Some(crate::screening::ScreeningKind::Csb),
+            ScfKnob::RshLrExchange => kw.rsh_lr_exchange = Some(crate::RshLrExchange::Cosx),
+            ScfKnob::RshLrAnchor => kw.rsh_lr_anchor = Some(crate::RshLrAnchor::default()),
         };
         for entry in ALL {
             for &(knob, reason) in entry.refused() {

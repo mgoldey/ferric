@@ -194,10 +194,32 @@ fn approximations(
         out.push(("ri-k", format!("aux {a}{k_storage}")));
     }
     if let Some((a, w)) = route.and_then(|r| r.rsh_k.as_ref()) {
-        out.push((
-            "ri-k",
-            format!("range-separated SR/LR pair, aux {a}, omega {w}{k_storage}"),
-        ));
+        match result.rsh_lr {
+            // The default long-range route: both bands from the fitted pair.
+            None => out.push((
+                "ri-k",
+                format!("range-separated SR/LR pair, aux {a}, omega {w}{k_storage}"),
+            )),
+            Some(lr) => out.push((
+                "rsh-lr",
+                format!(
+                    "range-separated, omega {w}: long-range exchange by {}{}; {} exact \
+                     (erf LinK) build(s); short range as before (aux {a}{k_storage})",
+                    match lr.exchange {
+                        crate::rsh_lr::RshLrExchange::Fitted => "the erf RI-K fitter".to_string(),
+                        crate::rsh_lr::RshLrExchange::Cosx =>
+                            format!("COSX on grid {}", grid_text(&config.cosx.grid)),
+                        crate::rsh_lr::RshLrExchange::Link => "exact erf LinK".to_string(),
+                    },
+                    if lr.anchored {
+                        ", anchored to exact erf LinK (energy at the exact long-range Fock)"
+                    } else {
+                        ""
+                    },
+                    lr.exact_builds
+                ),
+            )),
+        }
     }
     // The pluggable exchange builder the solver ran: the route's decision,
     // so a `k_builder` that density fitting overrode is not certified.

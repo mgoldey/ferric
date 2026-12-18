@@ -348,10 +348,17 @@ fn rsh_exchange<'a>(
         )));
     };
     let precision = crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis());
+    // `rsh_lr_exchange = "cosx"`: the long-range band comes from COSX on the
+    // erf kernel (`crate::rsh_lr`), so its fitter is not built.
+    let lr_fitted = config.rsh_lr_exchange == crate::rsh_lr::RshLrExchange::Fitted;
     let parts = if config.rsh_sr_exchange == crate::fock_assembly::RshSrExchange::Link {
-        let lr = crate::fock_assembly::build_rsh_lr_dfk(
-            ctx, mol, prep, &aux, omega, ooc_budget, precision,
-        )?;
+        let lr = if lr_fitted {
+            Some(RefCell::new(crate::fock_assembly::build_rsh_lr_dfk(
+                ctx, mol, prep, &aux, omega, ooc_budget, precision,
+            )?))
+        } else {
+            None
+        };
         // CSAM's estimate is not defined for a short-range kernel; the
         // paper (Thompson & Ochsenfeld 2017) recommends CSB there, which is
         // also rigorous. Schwarz and CSB pass through unchanged.
@@ -366,7 +373,14 @@ fn rsh_exchange<'a>(
         )?;
         // The rotation request rides on the bounds the K builder reads.
         sr.gc.set_request(config.gc_rotation);
-        (None, Some(RefCell::new(lr)), Some(sr))
+        (None, lr, Some(sr))
+    } else if !lr_fitted {
+        let sr = crate::raw_handoff::with_metric_capture(config, || {
+            crate::fock_assembly::build_rsh_sr_dfk(
+                ctx, mol, prep, &aux, omega, ooc_budget, precision,
+            )
+        })?;
+        (Some(RefCell::new(sr)), None, None)
     } else {
         let (sr, lr) = crate::raw_handoff::with_metric_capture(config, || {
             crate::fock_assembly::build_rsh_dfk_pair(

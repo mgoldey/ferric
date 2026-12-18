@@ -343,6 +343,7 @@ impl Checkpoint {
             stability,
             stability_external,
             cosx_schedule,
+            rsh_lr,
             guess_basis,
         } = result;
         let not_stored = [
@@ -351,6 +352,7 @@ impl Checkpoint {
             ("stability", stability.is_some()),
             ("stability_external", stability_external.is_some()),
             ("cosx_schedule", cosx_schedule.is_some()),
+            ("rsh_lr", rsh_lr.is_some()),
             ("guess_basis", guess_basis.is_some()),
         ]
         .iter()
@@ -558,6 +560,7 @@ impl Checkpoint {
             rohf_spin_focks,
             cosx_final: None,
             cosx_schedule: None,
+            rsh_lr: None,
             convergence,
             guess_basis: None,
             precision,

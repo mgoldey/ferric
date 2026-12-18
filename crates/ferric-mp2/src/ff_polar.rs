@@ -213,6 +213,7 @@ pub(crate) fn solve_rhf_with_external(
                 xc: None,
                 cosx_final: None,
                 cosx_schedule: None,
+                rsh_lr: None,
                 convergence: None,
                 precision: Default::default(),
                 relativistic: None,

@@ -277,6 +277,18 @@ pub fn unsupported_reason(config: &RhfConfig) -> Option<String> {
                  orbital Hessian"
             ))
         }
+        Ok(def)
+            if crate::rsh_lr::nondefault_route(
+                config,
+                ferric_dft::libxc::k_mix_from_xc_def(&def).omega,
+            ) =>
+        {
+            return Some(
+                "rsh_lr_exchange = \"cosx\" / rsh_lr_anchor: the response is not implemented \
+                 for the COSX or anchored long-range exchange route"
+                    .into(),
+            )
+        }
         Ok(def) if exact_sr_route(config, &def) => {
             return Some(
                 "rsh_sr_exchange = \"link\": the response is not implemented for the mixed \
