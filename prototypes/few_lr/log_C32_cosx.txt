@@ -13,3 +13,45 @@ alkane_32: nao 778 nocc 129 setup 5.8s cheap cosx:10:14 naux None rss 2.15 GB
   it 11 Sa  E=-1257.9968793545 rms 3.33e-07 max 1.95e-05 nS=11 nL=1 nC=11 t=355s
   it 12 Sa  E=-1257.9968793581 rms 1.72e-07 max 1.47e-05 nS=12 nL=1 nC=12 t=383s
   it 13 Sa  E=-1257.9968793596 rms 1.37e-07 max 8.89e-06 nS=13 nL=1 nC=13 t=412s
+  it 14 SL  E=-1257.9969285469 rms 8.87e-07 max 7.77e-05 nS=14 nL=2 nC=14 t=480s
+  it 15 Sa  E=-1257.9969284031 rms 5.19e-07 max 3.11e-05 nS=15 nL=2 nC=15 t=509s
+  it 16 Sa  E=-1257.9969283780 rms 3.22e-07 max 1.92e-05 nS=16 nL=2 nC=16 t=538s
+  it 17 Sa  E=-1257.9969283708 rms 1.77e-07 max 9.54e-06 nS=17 nL=2 nC=17 t=566s
+  it 18 SL  E=-1257.9969285475 rms 4.20e-07 max 2.47e-05 nS=18 nL=3 nC=18 t=632s
+  it 19 Sa  E=-1257.9969285449 rms 2.58e-07 max 1.68e-05 nS=19 nL=3 nC=19 t=661s
+  it 20 Sa  E=-1257.9969285441 rms 1.15e-07 max 9.31e-06 nS=20 nL=3 nC=20 t=689s
+  it 21 SL  E=-1257.9969285476 rms 2.58e-07 max 1.67e-05 nS=21 nL=4 nC=21 t=756s
+  it 22 Sa  E=-1257.9969285464 rms 1.68e-07 max 1.04e-05 nS=22 nL=4 nC=22 t=785s
+  it 23 Sa  E=-1257.9969285465 rms 1.87e-08 max 1.41e-06 nS=23 nL=4 nC=23 t=814s
+  it 24 SL  E=-1257.9969285476 rms 1.68e-07 max 1.04e-05 nS=24 nL=5 nC=24 t=881s
+  it 25 Sa  E=-1257.9969285477 rms 1.02e-07 max 8.10e-06 nS=25 nL=5 nC=25 t=910s
+  it 26 SL  E=-1257.9969285476 rms 2.10e-09 max 1.44e-07 nS=26 nL=6 nC=26 t=976s
+=== --lr anch --cheap cosx:10:26
+alkane_32: nao 778 nocc 129 setup 5.9s cheap cosx:10:26 naux None rss 2.15 GB
+  it  1 Sc  E=-1257.1482889749 rms 4.42e-03 max 1.30e-01 nS=1 nL=0 nC=1 t=32s
+  it  2 Sc  E=-1257.9805435435 rms 9.29e-04 max 2.53e-02 nS=2 nL=0 nC=2 t=64s
+  it  3 Sc  E=-1257.9991552558 rms 1.83e-04 max 6.53e-03 nS=3 nL=0 nC=3 t=97s
+  it  4 Sc  E=-1257.9997674858 rms 5.05e-05 max 1.26e-03 nS=4 nL=0 nC=4 t=128s
+  it  5 SL  E=-1257.9969170831 rms 3.42e-05 max 9.95e-04 nS=5 nL=1 nC=5 t=195s
+  it  6 Sa  E=-1257.9969164554 rms 7.32e-06 max 2.22e-04 nS=6 nL=1 nC=6 t=226s
+  it  7 Sa  E=-1257.9969156642 rms 2.83e-06 max 8.07e-05 nS=7 nL=1 nC=7 t=258s
+  it  8 Sa  E=-1257.9969149726 rms 1.65e-06 max 1.22e-04 nS=8 nL=1 nC=8 t=290s
+  it  9 Sa  E=-1257.9969148569 rms 1.02e-06 max 7.85e-05 nS=9 nL=1 nC=9 t=323s
+  it 10 Sa  E=-1257.9969148501 rms 4.31e-07 max 2.62e-05 nS=10 nL=1 nC=10 t=355s
+  it 11 Sa  E=-1257.9969148503 rms 2.75e-07 max 1.97e-05 nS=11 nL=1 nC=11 t=387s
+  it 12 Sa  E=-1257.9969148506 rms 2.09e-07 max 2.19e-05 nS=12 nL=1 nC=12 t=418s
+  it 13 Sa  E=-1257.9969148511 rms 1.64e-07 max 1.05e-05 nS=13 nL=1 nC=13 t=449s
+  it 14 Sa  E=-1257.9969148514 rms 1.33e-07 max 8.41e-06 nS=14 nL=1 nC=14 t=481s
+  it 15 SL  E=-1257.9969285471 rms 1.01e-06 max 8.58e-05 nS=15 nL=2 nC=15 t=550s
+  it 16 Sa  E=-1257.9969285483 rms 4.88e-07 max 2.56e-05 nS=16 nL=2 nC=16 t=581s
+  it 17 Sa  E=-1257.9969285479 rms 3.86e-07 max 2.39e-05 nS=17 nL=2 nC=17 t=612s
+  it 18 Sa  E=-1257.9969285478 rms 2.99e-07 max 2.18e-05 nS=18 nL=2 nC=18 t=643s
+  it 19 Sa  E=-1257.9969285477 rms 1.80e-07 max 1.03e-05 nS=19 nL=2 nC=19 t=674s
+  it 20 Sa  E=-1257.9969285478 rms 1.02e-07 max 6.04e-06 nS=20 nL=2 nC=20 t=705s
+  it 21 SL  E=-1257.9969285475 rms 4.66e-07 max 2.59e-05 nS=21 nL=3 nC=21 t=775s
+  it 22 Sa  E=-1257.9969285476 rms 3.03e-07 max 1.47e-05 nS=22 nL=3 nC=22 t=806s
+  it 23 Sa  E=-1257.9969285475 rms 1.45e-07 max 6.98e-06 nS=23 nL=3 nC=23 t=838s
+  it 24 SL  E=-1257.9969285476 rms 3.02e-07 max 1.48e-05 nS=24 nL=4 nC=24 t=907s
+  it 25 Sa  E=-1257.9969285476 rms 2.07e-07 max 9.67e-06 nS=25 nL=4 nC=25 t=938s
+  it 26 SL  E=-1257.9969285476 rms 4.09e-09 max 1.99e-07 nS=26 nL=5 nC=26 t=1006s
+=== --sr ace --lr anch --cheap cosx:10:14

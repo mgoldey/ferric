@@ -1,0 +1,4 @@
+=== --lr anch --cheap cosx:15:38
+alkane_32: nao 778 nocc 129 setup 5.7s cheap cosx:15:38 naux None rss 2.15 GB
+  it  1 Sc  E=-1257.1466819654 rms 4.43e-03 max 1.30e-01 nS=1 nL=0 nC=1 t=37s
+  it  2 Sc  E=-1257.9770250636 rms 9.24e-04 max 2.55e-02 nS=2 nL=0 nC=2 t=74s

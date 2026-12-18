@@ -1,0 +1,27 @@
+=== --lr anch --cheap cosx:10:14:d
+alkane_8: nao 202 nocc 33 setup 0.3s cheap cosx:10:14:d naux None rss 0.51 GB
+  it  1 Sc  E=-315.1794791656 rms 7.79e-03 max 1.31e-01 nS=1 nL=0 nC=1 t=3s
+  it  2 Sc  E=-315.3941026802 rms 1.65e-03 max 2.50e-02 nS=2 nL=0 nC=2 t=6s
+  it  3 Sc  E=-315.3988915448 rms 3.17e-04 max 6.46e-03 nS=3 nL=0 nC=3 t=8s
+  it  4 Sc  E=-315.3990159998 rms 8.52e-05 max 1.24e-03 nS=4 nL=0 nC=4 t=11s
+  it  5 SL  E=-315.3947082842 rms 1.14e-04 max 1.81e-03 nS=5 nL=1 nC=4 t=15s
+  it  6 Sa  E=-315.3947110382 rms 2.81e-05 max 3.67e-04 nS=6 nL=1 nC=5 t=18s
+  it  7 Sa  E=-315.3947121126 rms 9.71e-06 max 1.55e-04 nS=7 nL=1 nC=6 t=21s
+  it  8 Sa  E=-315.3947113145 rms 2.20e-06 max 3.65e-05 nS=8 nL=1 nC=7 t=24s
+  it  9 Sa  E=-315.3947113054 rms 3.04e-07 max 6.23e-06 nS=9 nL=1 nC=8 t=26s
+  it 10 SL  E=-315.3947227687 rms 5.38e-07 max 8.64e-06 nS=10 nL=2 nC=8 t=31s
+=== --lr anch --cheap cosx:6:14:d
+alkane_8: nao 202 nocc 33 setup 0.3s cheap cosx:6:14:d naux None rss 0.51 GB
+  it  1 Sc  E=-315.1808610433 rms 7.77e-03 max 1.30e-01 nS=1 nL=0 nC=1 t=3s
+  it  2 Sc  E=-315.3964206392 rms 1.65e-03 max 2.51e-02 nS=2 nL=0 nC=2 t=5s
+  it  3 Sc  E=-315.4013035235 rms 3.24e-04 max 6.32e-03 nS=3 nL=0 nC=3 t=8s
+  it  4 Sc  E=-315.4014247060 rms 8.37e-05 max 1.24e-03 nS=4 nL=0 nC=4 t=11s
+  it  5 SL  E=-315.3947023783 rms 1.66e-04 max 3.49e-03 nS=5 nL=1 nC=4 t=15s
+  it  6 Sa  E=-315.3946968538 rms 3.21e-05 max 4.74e-04 nS=6 nL=1 nC=5 t=18s
+  it  7 Sa  E=-315.3947037688 rms 1.20e-05 max 2.37e-04 nS=7 nL=1 nC=6 t=20s
+  it  8 Sa  E=-315.3947017622 rms 2.83e-06 max 4.86e-05 nS=8 nL=1 nC=7 t=23s
+  it  9 Sa  E=-315.3947017106 rms 3.38e-07 max 6.62e-06 nS=9 nL=1 nC=8 t=26s
+  it 10 SL  E=-315.3947227686 rms 5.17e-07 max 1.02e-05 nS=10 nL=2 nC=8 t=30s
+  it 11 Sa  E=-315.3947226997 rms 1.27e-07 max 4.37e-06 nS=11 nL=2 nC=9 t=33s
+  it 12 SL  E=-315.3947227689 rms 2.02e-07 max 6.95e-06 nS=12 nL=3 nC=9 t=37s
+DONE alkane_8

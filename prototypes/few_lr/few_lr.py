@@ -88,6 +88,11 @@ class Engine(Route):
         if cheap and cheap.startswith("cosx:"):
             # seminumerical erf exchange on a crude grid: cosx:RADIAL:ANGULAR[:PRUNE]
             parts = cheap.split(":")[1:]
+            # a trailing "d" = DIRECT anchored form: K_c(D - D_r) built from the difference
+            # density scaled to max|.| = 1 (COSX screens on |D|, so K_c(D) - K_c(D_r) carries
+            # screening noise at the level of the full density)
+            s.cheap_direct = parts[-1] == "d"
+            parts = [x for x in parts if x != "d"]
             s.cosx_grid = (int(parts[0]), int(parts[1])) + ((parts[2],) if len(parts) > 2 else ())
             s.naux_cheap = None
             s.cheap_mode = "cosx"
@@ -123,6 +128,16 @@ class Engine(Route):
         t0 = time.perf_counter()
         K = np.asarray(s.ints.link_k(D, operator="erf", omega=s.w, screening="csb")[0])
         s.t["lr_exact"] += time.perf_counter() - t0; s.n["lr_exact"] += 1
+        return K
+
+    def lr_cheap_delta(s, dD):
+        """COSX erf K of a (signed) difference density, built at unit scale."""
+        t0 = time.perf_counter()
+        sc = float(np.abs(dD).max()) or 1.0
+        K = sc * np.asarray(s.ints.cosx_k(np.ascontiguousarray(dD / sc), grid=s.cosx_grid,
+                                          operator="erf", omega=s.w))
+        K = 0.5 * (K + K.T)
+        s.t["lr_cheap"] += time.perf_counter() - t0; s.n["lr_cheap"] += 1
         return K
 
     def lr_cheap(s, C):
@@ -259,9 +274,14 @@ def run(eng, D0, lr="exact", sr="exact", k_lr=3, k_sr=3, L=1e-4, g=1e-6, maxit=8
             if lr == "ace":
                 st.update(Klr=ace(Klr, C), lr_age=1)
             elif lr == "anch":
-                st.update(Kex_r=Klr, Kc_r=s.lr_cheap(C), anchored=True)
+                if getattr(s, "cheap_direct", False):
+                    st.update(Kex_r=Klr, D_r=D.copy(), anchored=True)
+                else:
+                    st.update(Kex_r=Klr, Kc_r=s.lr_cheap(C), anchored=True)
         elif lr == "ace":
             Klr = st["Klr"]; st["lr_age"] += 1; tags.append("l")
+        elif st["anchored"] and getattr(s, "cheap_direct", False):
+            Klr = st["Kex_r"] + s.lr_cheap_delta(D - st["D_r"]); tags.append("a")
         else:
             Kc = s.lr_cheap(C)
             if st["anchored"]:
