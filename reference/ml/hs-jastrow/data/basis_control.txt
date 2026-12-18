@@ -1,0 +1,6 @@
+# output of `python basis_control.py` (cnoise=0.4, 10 starts, ranks 2,3,full; percent of correlation)
+H6 mo 2:-0.0 3:-0.0 full:13.9
+H6 boys 2:62.6 3:91.1 full:98.8
+H6 lowdin 2:63.0 3:91.4 full:99.0
+H2O mo 2:-0.0 3:-0.0 full:-0.0
+H2O boys 2:90.0 3:94.6 full:98.9
