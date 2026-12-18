@@ -728,7 +728,7 @@ class AoIntegrals:
         overlap_fit: bool | None = None,
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
-        unit_scale: bool = True,
+        unit_scale: bool = False,
     ) -> NDArray[np.float64]:
         """Seminumerical (COSX) exchange K = sum (mu lam|g|nu sig) D_lam,sig of
         a symmetric AO density (nao, nao), as run_rhf(k_builder="cosx") builds
@@ -736,11 +736,12 @@ class AoIntegrals:
         (default, no omega), "erf" or "erfc" with omega > 0 (Bohr^-1); only
         the point-charge potential integrals change. grid / overlap_fit as
         run_rhf's cosx_grid / cosx_overlap_fit (default: pruned sgx (35, 194),
-        overlap fit on, no final pass). unit_scale (default True) builds
+        overlap fit on, no final pass). unit_scale (default False) builds
         s * K(D / s) with s = max|D|, so the screens act on a unit-scale
         density: K(c D) = c K(D) to rounding, and a difference density is
-        screened on its own scale; False screens at the density's absolute
-        scale, as the SCF's k_builder="cosx" does. The grid is rebuilt on
+        screened on its own scale; False (the default, unchanged from before
+        unit_scale existed) screens at the density's absolute scale, as the
+        SCF's k_builder="cosx" does. The grid is rebuilt on
         every call; cosx_builder builds it once."""
         ...
     def cosx_builder(
@@ -1359,7 +1360,7 @@ class CosxK:
         (A-build), blas, fit."""
         ...
     def k(
-        self, density: NDArray[np.float64], *, unit_scale: bool = True
+        self, density: NDArray[np.float64], *, unit_scale: bool = False
     ) -> NDArray[np.float64]:
         """K of a symmetric density (nao, nao) or a stack (k, nao, nao), in
         the same shape; equals cosx_k(D, ...) bit for bit. unit_scale as in

@@ -873,14 +873,15 @@ impl PyAoIntegrals {
     /// `cosx_grid` (default: the pruned sgx (35, 194) SCF grid, no final
     /// pass); `overlap_fit` as `cosx_overlap_fit` (default True).
     ///
-    /// `unit_scale` (default True) builds `s * K(D / s)` with `s = max|D|`,
+    /// `unit_scale` (default False) builds `s * K(D / s)` with `s = max|D|`,
     /// so the screens act on a unit-scale density whatever `D` is: `K(c D) =
     /// c K(D)` to rounding, and a DIFFERENCE density (`D - D_ref`, max
     /// 1e-4) is screened on its own scale instead of being screened away.
-    /// `False` screens at the density's absolute scale, as the SCF's
+    /// `False` (the default, unchanged from before `unit_scale` existed)
+    /// screens at the density's absolute scale, as the SCF's
     /// `k_builder="cosx"` does (not homogeneous in `D`). The grid is rebuilt
     /// on every call; `cosx_builder` builds it once for many densities.
-    #[pyo3(signature = (density, *, grid=None, overlap_fit=None, operator="coulomb", omega=None, unit_scale=true))]
+    #[pyo3(signature = (density, *, grid=None, overlap_fit=None, operator="coulomb", omega=None, unit_scale=false))]
     fn cosx_k<'py>(
         &self,
         density: PyReadonlyArray2<'py, f64>,
@@ -958,7 +959,7 @@ impl PyAoIntegrals {
         this.log
             .note(BlockUse::new("cosx_builder").with_approximation(
                 "cosx_grid",
-                format!("{label}, unit_scale chosen per k() call (default True)"),
+                format!("{label}, unit_scale chosen per k() call (default False)"),
             ));
         Ok(built)
     }

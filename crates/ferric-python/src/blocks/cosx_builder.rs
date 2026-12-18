@@ -112,9 +112,9 @@ impl PyCosxK {
     /// Exchange `K` of a symmetric AO density `(nao, nao)`, or of a stack
     /// `(k, nao, nao)` (one build per density, the grid shared), in the same
     /// shape. Equals `AoIntegrals.cosx_k(D, ...)` with this builder's
-    /// settings bit for bit. `unit_scale` (default True) builds
+    /// settings bit for bit. `unit_scale` (default False) builds
     /// `s * K(D / s)`, `s = max|D|` (homogeneous in `D`; see `cosx_k`).
-    #[pyo3(signature = (density, *, unit_scale=true))]
+    #[pyo3(signature = (density, *, unit_scale=false))]
     fn k<'py>(
         &self,
         py: Python<'py>,

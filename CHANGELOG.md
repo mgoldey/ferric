@@ -21,9 +21,10 @@ the files only.
   and a difference density is screened on its own scale (`K[D+P] - K[D] - K[P]`
   was ~2e-7 at C8, grid (10, 14), for a 7e-5 response, which stalled a
   dual-level SCF near `max|dD|` 1e-5). `AoIntegrals.cosx_k(..., unit_scale=True)`
-  uses it by default (`unit_scale=False` is the SCF's absolute screen), and
+  opts into it (the default, `unit_scale=False`, is the SCF's absolute screen,
+  so existing `cosx_k` results are unchanged), and
   `AoIntegrals.cosx_builder(grid=, operator=, omega=, cache_gb=)` returns a
-  `CosxK` whose `.k(D)` (a matrix or a stack) reuses the grid, pair bounds,
+  `CosxK` whose `.k(D, unit_scale=False)` (a matrix or a stack) reuses the grid, pair bounds,
   overlap-fit factor and, up to `cache_gb`, the AO values on the grid
   (`CosxK::set_basis_cache_bytes`), returning exactly what `cosx_k` does.
   Additivity of the map stays at the screen's error; an exactly linear fixed

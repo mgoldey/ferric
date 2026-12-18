@@ -79,26 +79,27 @@ def test_stack_matches_single(butane):
 def test_homogeneous_in_density(butane, operator, omega):
     ints, p = butane
     ck = ints.cosx_builder(grid=GRID, operator=operator, omega=omega)
-    k1 = ck.k(p)
+    k1 = ck.k(p, unit_scale=True)
     for c in (1e-6, 1.0, 1e3):
-        kc = ck.k(c * p)
+        kc = ck.k(c * p, unit_scale=True)
         assert np.abs(kc - c * k1).max() <= 1e-12 * np.abs(c * k1).max()
-        one_shot = ints.cosx_k(c * p, grid=GRID, operator=operator, omega=omega)
+        one_shot = ints.cosx_k(
+            c * p, grid=GRID, operator=operator, omega=omega, unit_scale=True
+        )
         assert np.array_equal(kc, one_shot)
 
 
 def test_unscaled_mode_is_the_scf_screen(butane):
     ints, p = butane
     small = 1e-6 * p
-    # Screening at the absolute scale loses a small density: not homogeneous.
-    plain = ints.cosx_k(small, grid=GRID, unit_scale=False)
-    scaled = ints.cosx_k(small, grid=GRID)
+    # The default screens at the absolute scale, which loses a small density:
+    # not homogeneous.
+    plain = ints.cosx_k(small, grid=GRID)
+    assert np.array_equal(plain, ints.cosx_k(small, grid=GRID, unit_scale=False))
+    scaled = ints.cosx_k(small, grid=GRID, unit_scale=True)
     assert np.abs(plain - scaled).max() > 1e-4 * np.abs(scaled).max()
-    # The builder's unit_scale=False is cosx_k's.
-    assert np.array_equal(
-        ints.cosx_builder(grid=GRID).k(p, unit_scale=False),
-        ints.cosx_k(p, grid=GRID, unit_scale=False),
-    )
+    # The builder's default is cosx_k's.
+    assert np.array_equal(ints.cosx_builder(grid=GRID).k(p), ints.cosx_k(p, grid=GRID))
 
 
 def test_difference_correction_is_screened_on_its_own_scale(octane):
@@ -109,15 +110,16 @@ def test_difference_correction_is_screened_on_its_own_scale(octane):
     dp = _perturbation(d0, 1e-5)
     kw = dict(grid=GRID, operator="erf", omega=0.3)
     ck = ints.cosx_builder(**kw)
-    k_dp = ck.k(dp)
-    plain = ints.cosx_k(dp, unit_scale=False, **kw)
+    k_dp = ck.k(dp, unit_scale=True)
+    plain = ints.cosx_k(dp, **kw)
     assert np.abs(plain - k_dp).max() > 1e-8
     # K(c P) = c K(P) at every scale, so the correction does not depend on the
     # size of the step.
     for c in (1e-3, 1e3):
-        assert np.abs(ck.k(c * dp) - c * k_dp).max() <= 1e-12 * c * np.abs(k_dp).max()
+        kc = ck.k(c * dp, unit_scale=True)
+        assert np.abs(kc - c * k_dp).max() <= 1e-12 * c * np.abs(k_dp).max()
     # K(D0 + P) - K(D0) agrees with K(P) to the screen's error on D0 + P.
-    lhs = ck.k(d0 + dp) - ck.k(d0)
+    lhs = ck.k(d0 + dp, unit_scale=True) - ck.k(d0, unit_scale=True)
     assert np.abs(lhs - k_dp).max() < 1e-9
 
 
@@ -167,7 +169,8 @@ def test_last_timings_describe_the_last_call(butane):
     assert one > 0
     ck.k(np.stack([p, p]))
     assert ck.last_timings["total"] > 1.2 * one  # two builds, summed
-    ck.k(np.zeros_like(p))
+    # Unit scaling skips an all-zero density (s = 0) without a build.
+    ck.k(np.zeros_like(p), unit_scale=True)
     assert all(v == 0.0 for v in ck.last_timings.values())
     ck.k(np.zeros((0, *p.shape)))
     assert all(v == 0.0 for v in ck.last_timings.values())

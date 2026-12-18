@@ -271,8 +271,8 @@ for a perturbation with a $7\times10^{-5}$ response, enough to stall a
 dual-level SCF at $\max|\Delta D| \sim 10^{-5}$. `build_unit_scaled` builds
 $s\,K[D/s]$ with $s = \max|D|$ (the scaling `link_k` applies), so every
 threshold acts on a unit-scale density and $K[cD] = cK[D]$ to rounding; the
-Python `cosx_k(D)` does this by default (`unit_scale=False` is the SCF's
-absolute screen). The screen error then scales with $\max|D|$, so the
+Python `cosx_k(D, unit_scale=True)` does this (the default, `False`, keeps the
+SCF's absolute screen, so existing results do not change). The screen error then scales with $\max|D|$, so the
 difference $K[D] - K[D_{\rm ref}]$ is best taken as $K[D - D_{\rm ref}]$,
 which is screened on its own scale; the map is still not exactly additive
 (adding two densities changes which pairs survive), only to the screen's
