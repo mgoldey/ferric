@@ -40,9 +40,7 @@ kw = {"memory_budget_gb": a.budget, "screening": "csb"}
 if a.route == "exact":
     kw.update(rsh_sr_exchange="link", rsh_lr_exchange="link")
 else:
-    kw.update(
-        rsh_lr_exchange="cosx", cosx_grid=(10, 14), rsh_lr_anchor="link"
-    )
+    kw.update(rsh_lr_exchange="cosx", cosx_grid=(10, 14), rsh_lr_anchor="link")
     if a.route == "anchor":
         kw["rsh_sr_exchange"] = "link"
     else:

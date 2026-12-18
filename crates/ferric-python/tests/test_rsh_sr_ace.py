@@ -26,9 +26,9 @@ K = 3
 
 @pytest.fixture(scope="module")
 def water():
-    return ferric.Molecule.from_xyz(str(MOLECULES / "water.xyz")), ferric.BasisSet.bundled(
-        "def2-svp"
-    )
+    return ferric.Molecule.from_xyz(
+        str(MOLECULES / "water.xyz")
+    ), ferric.BasisSet.bundled("def2-svp")
 
 
 @pytest.fixture(scope="module")
