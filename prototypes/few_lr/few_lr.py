@@ -85,7 +85,13 @@ class Engine(Route):
         s.rij = s.ints.split_ri_j(ferric.BasisSet.bundled(JKFIT)) if need_rij else None
         s.cheap_kind = cheap
         s.dfk = None
-        if cheap and cheap.startswith("mask:"):
+        if cheap and cheap.startswith("cosx:"):
+            # seminumerical erf exchange on a crude grid: cosx:RADIAL:ANGULAR[:PRUNE]
+            parts = cheap.split(":")[1:]
+            s.cosx_grid = (int(parts[0]), int(parts[1])) + ((parts[2],) if len(parts) > 2 else ())
+            s.naux_cheap = None
+            s.cheap_mode = "cosx"
+        elif cheap and cheap.startswith("mask:"):
             # LinK erf of the density truncated to atom pairs closer than R bohr, at a
             # fixed threshold: linear in D (the mask is fixed), cost set by R, not D's reach
             _, R, th = cheap.split(":")
@@ -124,6 +130,10 @@ class Engine(Route):
         t0 = time.perf_counter()
         if s.cheap_mode == "dfk":
             K = 2.0 * np.asarray(s.dfk.k_occ(np.ascontiguousarray(C)))
+        elif s.cheap_mode == "cosx":
+            K = np.asarray(s.ints.cosx_k(np.ascontiguousarray(2.0 * (C @ C.T)), grid=s.cosx_grid,
+                                         operator="erf", omega=s.w))
+            K = 0.5 * (K + K.T)
         elif s.cheap_mode == "mask":
             Dm = np.ascontiguousarray(2.0 * (C @ C.T) * s.mask)
             K = np.asarray(s.ints.link_k(Dm, operator="erf", omega=s.w,
