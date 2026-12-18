@@ -88,7 +88,11 @@ def test_stack_equals_each_density_alone_and_jk(dimer, operator, omega, screenin
     rng = np.random.default_rng(7)
     n = ints.nao
     noise = rng.standard_normal((n, n))
-    d2 = 0.3 * (noise + noise.T) * np.exp(-0.2 * np.abs(np.subtract.outer(range(n), range(n))))
+    d2 = (
+        0.3
+        * (noise + noise.T)
+        * np.exp(-0.2 * np.abs(np.subtract.outer(range(n), range(n))))
+    )
     stack = np.stack([d, d2, 0.5 * d - d2])
     js = ints.j(stack, operator, omega, 1e-12, screening=screening)
     assert js.shape == stack.shape
