@@ -1803,6 +1803,11 @@ CASES = [
                 "iajb * (T - T.transpose(0, 3, 2, 1))",
                 "[FAIL] claim 6",
             ),
+            (
+                "[[w[a, b, c, d] - w[a, b, d, c] for (c, d) in v_lt]",
+                "[[w[a, b, c, d] + w[a, b, d, c] for (c, d) in v_lt]",
+                "[FAIL] claim 8",
+            ),
         ],
     ),
     (
@@ -2701,6 +2706,28 @@ CASES = [
                 "return 3.0 / np.pi * np.sum",
                 "return 3.0 / (2 * np.pi) * np.sum",
                 "FAIL P5",
+            ),
+        ],
+    ),
+    (
+        "rpax_plasmon_sympy.py",
+        15,
+        [
+            ("MB_HALF = 0.5", "MB_HALF = 1.0", "FAIL [e2-identity]"),
+            (
+                "TRIPLET_MULT = 3.0",
+                "TRIPLET_MULT = 1.0",
+                "FAIL [plasmon-vs-definition]",
+            ),
+            (
+                "singlet = (k - jp, k - xp)",
+                "singlet = (0.5 * k - jp, k - xp)",
+                "FAIL [plasmon-vs-definition]",
+            ),
+            (
+                "triplet = (-jp, -xp)",
+                "triplet = (jp, -xp)",
+                "FAIL [spectrum-vs-spin-orbital]",
             ),
         ],
     ),

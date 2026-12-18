@@ -197,6 +197,50 @@ fn cli_equals_the_driver_bit_for_bit() {
 
 const RI: &str = "integrals = \"ri\"\nauxbasis = \"cc-pvdz-ri\"";
 
+/// A closed-shell singlet with `integrals = "ri"` takes the spin-adapted
+/// closed-shell route (`ferric_mp2::opmp3_closed_shell`) in the CLI as in the
+/// library; frozen core 1 exercises the active-space slicing.
+#[test]
+fn cli_ri_closed_shell_equals_the_driver_bit_for_bit() {
+    let mol = Molecule::parse_xyz(&ch2_xyz(), 0, 1).unwrap();
+    let sys = PreparedSystem::new(mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+    let aux = sys
+        .prepare_aux(&basis::bundled("cc-pvdz-ri").unwrap())
+        .unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(CLI_THREADS)
+        .build()
+        .unwrap();
+    let toml = toml_with(&format!("{RI}\nfrozen_core = 1"), "").replace("multiplicity = 3", "");
+    let run = run_cli("ri_closed_shell", &toml);
+    assert!(run.ok, "{}\n{}", run.stdout, run.stderr);
+    let hits: Vec<&Value> = run.log.iter().filter(|r| r["record"] == "result").collect();
+    assert_eq!(hits.len(), 1, "{}", run.stderr);
+    let cfg = Opmp3Config {
+        frozen_core: 1,
+        ..Opmp3Config::new(Opmp3RefKind::Hf)
+    };
+    let lib = pool
+        .install(|| run_opmp3(&sys, Opmp3Integrals::Ri(&aux), &cfg))
+        .unwrap();
+    assert_eq!((lib.dims.no_a, lib.dims.no_b), (3, 3));
+    let m = &lib.models;
+    for (k, e) in [
+        ("MP2", m.mp2),
+        ("MP3", m.mp3),
+        ("P-MP3", m.p_mp3),
+        ("OP-MP3", m.op_mp3),
+        ("SOP-MP3", m.sop_mp3),
+        ("SSD-OPMP3", m.ssd_opmp3),
+    ] {
+        assert_eq!(
+            hits[0]["components"]["correlation"][k].as_f64(),
+            Some(e),
+            "{k}"
+        );
+    }
+}
+
 /// An OP-MP3 input on the CH2 geometry with `[opmp3]` body `opmp3`, an
 /// amplitude-threshold `[local]` at ε = 1e-4 plus `extra`, multiplicity `mult`.
 fn local_toml(opmp3: &str, extra: &str, mult: usize) -> String {
@@ -327,6 +371,16 @@ fn cli_refusals_are_named() {
             "local_open_shell",
             local_toml(RI, "", 3),
             "closed-shell only",
+        ),
+        (
+            "memory_closed_shell_ri",
+            toml_with(RI, "[memory]\nbudget_gb = 0.00001\n").replace("multiplicity = 3", ""),
+            "closed-shell RI OP-MP3",
+        ),
+        (
+            "memory_spin_blocked",
+            toml_with("", "[memory]\nbudget_gb = 0.00001\n"),
+            "refused before the SCF",
         ),
     ];
     for (tag, toml, want) in cases {

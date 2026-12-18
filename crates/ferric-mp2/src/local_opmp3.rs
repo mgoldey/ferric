@@ -37,6 +37,7 @@
 use crate::lmp2_amplitude::{
     checked_vvhv_with_fock, localized_spaces_with_fock, AmplitudeLmp2Config,
 };
+use crate::local_memory::{local_memory_check, LocalMemoryModel, LocalRoute, LocalShapes};
 use crate::opmp3::{w_channels, Opmp3Models, WMatrices};
 use crate::opmp3_driver::{Opmp3Config, Opmp3Result, OPMP3_FOCK_THRESH};
 use crate::opmp3_reference::opmp3_reference;
@@ -50,6 +51,7 @@ use crate::u_mp3::{
 };
 use crate::u_mp3_eri::SpinOrbitals;
 use crate::u_mp3_residual::mp3_residual;
+use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::FerricError;
 use ferric_integrals::operator::Operator;
 use ferric_scf::{PreparedAux, ScfResult, Spin};
@@ -94,6 +96,74 @@ impl LocalOpmp3Result {
     }
 }
 
+/// Local OP-MP3's part of the early memory check
+/// ([`crate::local_memory::local_memory_check`]): it builds its own RI
+/// source, so its smallest tier is the spin-blocked residual stage over the
+/// localized orbitals ([`u_mp3_peak_bytes`], RI), whatever ε.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalOpmp3Memory {
+    /// The pattern's ε.
+    pub eps: f64,
+    /// Spatial orbitals frozen.
+    pub frozen_core: usize,
+}
+
+impl LocalOpmp3Memory {
+    /// The model of a run with these settings.
+    pub fn of(local: &AmplitudeLmp2Config, config: &Opmp3Config) -> Self {
+        Self {
+            eps: local.eps,
+            frozen_core: config.frozen_core,
+        }
+    }
+
+    /// The residual stage's dimensions on `s` (both spins the closed-shell
+    /// localized spaces).
+    pub fn dims(&self, s: &LocalShapes) -> UMp3Dims {
+        UMp3Dims {
+            no_a: s.no,
+            no_b: s.no,
+            nv_a: s.nv,
+            nv_b: s.nv,
+            nbas: s.nbas,
+            naux: s.naux,
+            frozen_core: self.frozen_core,
+        }
+    }
+}
+
+impl LocalMemoryModel for LocalOpmp3Memory {
+    fn route(&self) -> LocalRoute {
+        LocalRoute::OwnIntegrals
+    }
+
+    fn eps(&self) -> f64 {
+        self.eps
+    }
+
+    fn reserve_minimum(&self, s: &LocalShapes, plan: &mut MemoryPlan) -> String {
+        plan.reserve_sized(
+            "RI residual stage (source, doubles integrals, amplitudes)",
+            u_mp3_peak_bytes(&self.dims(s), false),
+            1,
+            Lifetime::Resident,
+            1,
+        );
+        "RI residual stage".into()
+    }
+}
+
+/// The early memory check of a local OP-MP3 run on `shapes`, before the
+/// reference, the localization and any integral.
+pub fn local_opmp3_memory_check(
+    shapes: &LocalShapes,
+    config: &Opmp3Config,
+    local: &AmplitudeLmp2Config,
+) -> Result<(), FerricError> {
+    let model = LocalOpmp3Memory::of(local, config);
+    local_memory_check("local OP-MP3", &model, shapes, config.memory_budget_bytes).map(drop)
+}
+
 /// The [`AmplitudeLmp2Config`] fields local OP-MP3 reads are `eps`,
 /// `fock_screen`, `lambda_boys`, `virtual_space`, `cg_rtol`, `cg_max_iter`
 /// and `frozen_core` (which must equal the OP-MP3 one). The others select
@@ -110,12 +180,8 @@ fn check_local_config(
                 .to_string(),
         })
     };
-    if !(local.eps.is_finite() && local.eps >= 0.0) {
-        return Err(FerricError::General(format!(
-            "local OP-MP3: eps must be finite and >= 0, got {}",
-            local.eps
-        )));
-    }
+    crate::lmp2_amplitude::check_eps("local OP-MP3: eps", local.eps)
+        .map_err(FerricError::General)?;
     if local.frozen_core != config.frozen_core {
         return Err(FerricError::General(format!(
             "local OP-MP3: the local frozen_core ({}) differs from the OP-MP3 one ({})",
@@ -260,7 +326,18 @@ pub fn local_opmp3_on(
             reason: "the local pattern solves are closed-shell (RHF / RKS references)".to_string(),
         });
     }
+    local_opmp3_memory_check(
+        &LocalShapes::of_reference(mol, scf, aux.nbasis(), config.frozen_core)?,
+        config,
+        local,
+    )?;
     let r = opmp3_reference(ctx, mol, obs, bounds, OPMP3_FOCK_THRESH, scf)?;
+    // The reference's HF Fock build was the last J/K on these bounds. Release
+    // the exact-J/K SCF's in-core ERI store now. Otherwise it keeps its pool
+    // charge through the local stage, which the early check does not charge:
+    // any budget the store fits but the stage does not beside it would fail,
+    // while a smaller one (no store) passes.
+    ferric_scf::incore_jk::release_store(bounds);
     let e_nbs = r.e_nbs(config.frozen_core)?;
     let f_hf = &r.f_ao[0];
     // The semicanonical reference as an SCF result: same occupied and
@@ -296,25 +373,20 @@ pub fn local_opmp3_on(
         e_vir: diag(&sp.f_vv),
     };
     let orbs = [spin.clone(), spin];
-    let dims = UMp3Dims {
-        no_a: no,
-        no_b: no,
-        nv_a: nv,
-        nv_b: nv,
+    // Admitted by the early check at the top; debited from the pool here,
+    // where the stage begins.
+    let shapes = LocalShapes {
         nbas: obs.nbasis(),
         naux: aux.nbasis(),
-        frozen_core: config.frozen_core,
+        no,
+        nv,
     };
+    let dims = LocalOpmp3Memory::of(local, config).dims(&shapes);
     let label = format!(
         "local OP-MP3 (RI residual stage; occ {no}, vir {nv}, nbas {}, naux {})",
         dims.nbas, dims.naux
     );
     let peak = u_mp3_peak_bytes(&dims, false);
-    ferric_core::memory::check_alloc(
-        &label,
-        peak,
-        ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-    )?;
     let _peak_charge = crate::rimp2::charge_mo_side(&label, peak)?;
 
     let op = Operator::coulomb();
@@ -386,6 +458,14 @@ pub fn run_local_opmp3(
 ) -> Result<LocalOpmp3Result, FerricError> {
     config.resolved_x_ss()?;
     check_local_config(local, config)?;
-    let scf = crate::opmp3_driver::opmp3_scf(aux.system(), config)?;
+    let sys = aux.system();
+    let shapes = LocalShapes::pre_scf(
+        sys.mol(),
+        sys.basis().nbasis(),
+        aux.basis().nbasis(),
+        config.frozen_core,
+    )?;
+    local_opmp3_memory_check(&shapes, config, local)?;
+    let scf = crate::opmp3_driver::opmp3_scf(sys, config)?;
     local_opmp3_on(aux, &scf, config, local)
 }

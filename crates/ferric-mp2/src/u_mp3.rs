@@ -221,7 +221,7 @@ fn occupations(mol: &Molecule) -> Result<(usize, usize), FerricError> {
 }
 
 /// One spin's active orbitals from full MO coefficients and energies.
-fn spin_orbitals(
+pub(crate) fn spin_orbitals(
     c: &ndarray::Array2<f64>,
     eps: &[f64],
     nocc: usize,

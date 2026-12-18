@@ -847,6 +847,12 @@ with diffuse functions is not measured.
   cap from above.
 - The opt-in exact reference still forms the global tensor. Only the
   reference makes a run not reduced-cost.
+- The early memory check of every local method
+  (section @sec:amplitude-lmp2-reproducibility-memory) runs here too, before
+  the localization and, from the CLI, before the SCF. This path forms no
+  global tensor, so that check charges only the localized spaces; the strips,
+  metric blocks and pair blocks depend on the locality maps and are charged
+  by the path's own pre-flight once the maps exist, before any integral.
 
 ## Options that change the equation {#integral-direct-options-change-equation}
 

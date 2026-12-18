@@ -1397,7 +1397,8 @@ pub(crate) fn run_drpa(
         reference_file,
         read_reference_other_build,
     )?;
-    use ferric_mp2::drpa_amplitude::{amplitude_drpa_on, exact_drpa_peak_bytes};
+    use ferric_mp2::drpa_amplitude::{amplitude_drpa_on, LocalDrpaMemory};
+    use ferric_mp2::local_memory::{local_memory_check, LocalShapes};
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let model = local_model_from_kwargs(
         "run_drpa",
@@ -1418,43 +1419,9 @@ pub(crate) fn run_drpa(
         None => (0.0, false),
         Some(m) => (m.eps[0], m.reference),
     };
-    let fc = frozen_core.unwrap_or(0);
     let sys = prepare(py, mol, basis_set)?;
     let (mol, prep) = (sys.mol(), sys.basis());
-    if model.is_none() {
-        // Refuse an exact run that cannot fit, BEFORE the SCF.
-        let nocc = (mol.nelec() as usize) / 2;
-        let no = nocc.saturating_sub(fc);
-        let nv = prep.nbasis().saturating_sub(nocc);
-        let diis_sub = match diis.unwrap_or(8) {
-            0 => None,
-            n => Some(n),
-        };
-        let need = exact_drpa_peak_bytes(no, nv, diis_sub);
-        let have = ferric_core::memory::resolve_budget(budget_bytes_from_gb(memory_budget_gb));
-        if need > have.bytes {
-            let gib = |b: usize| b as f64 / (1024.0 * 1024.0 * 1024.0);
-            return Err(pyo3::exceptions::PyMemoryError::new_err(format!(
-                "run_drpa: exact dRPA needs ~{:.2} GiB for the Riccati solve (no = {no}, \
-                 nv = {nv}; the no^3*nv^2 ring-product plan dominates), over the {:.2} GiB \
-                 memory budget [source: {}]. run_pdep_rpa(..., trunc_thresh=0) computes the \
-                 same exact dRPA energy (to its frequency-quadrature error) at far lower \
-                 memory; local=\"amplitude-threshold\" with eps= is the local approximation.",
-                gib(need),
-                gib(have.bytes),
-                have.source.label()
-            )));
-        }
-    }
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
-    let (rhf, read_from) = local_rhf_reference(
-        &sys,
-        k_builder,
-        memory_budget_gb,
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
-        ("run_drpa", scf_df_guess),
-        reference_file.as_ref(),
-    )?;
     let cfg = drpa_config(
         Some(eps),
         frozen_core,
@@ -1463,6 +1430,29 @@ pub(crate) fn run_drpa(
         diis,
         eps_rtol_factor,
     );
+    // The shared early check of the local route (eps = 0 is the exact solve
+    // through it), BEFORE the SCF.
+    let shapes = LocalShapes::pre_scf(mol, prep.nbasis(), dfbs.basis().nbasis(), cfg.frozen_core)
+        .map_err(make_err)?;
+    let model_mem = LocalDrpaMemory {
+        eps,
+        diis: cfg.diis,
+    };
+    local_memory_check("run_drpa", &model_mem, &shapes, cfg.eri3_budget_bytes).map_err(|e| {
+        pyo3::exceptions::PyMemoryError::new_err(format!(
+            "{e}\nrun_pdep_rpa(..., trunc_thresh=0) computes the same exact dRPA energy (to its \
+             frequency-quadrature error) at far lower memory; local=\"amplitude-threshold\" \
+             with eps= is the local approximation."
+        ))
+    })?;
+    let (rhf, read_from) = local_rhf_reference(
+        &sys,
+        k_builder,
+        memory_budget_gb,
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ("run_drpa", scf_df_guess),
+        reference_file.as_ref(),
+    )?;
     let r = amplitude_drpa_on(&dfbs, &rhf, &cfg).map_err(make_err)?;
     let d = drpa_result_to_dict(py, &r, rhf.energy, compute_reference)?;
     let local_v = match &model {
@@ -1484,7 +1474,7 @@ pub(crate) fn run_drpa(
             read_from,
         ),
         &auxbasis.inner.name,
-        fc,
+        cfg.frozen_core,
         &Operator::coulomb(),
         model.as_ref().map(|_| (eps, r.keep_fraction)),
         r.converged,
@@ -1614,10 +1604,13 @@ pub(crate) fn run_drpa_scan(
 
 /// Linearized ladder CCD on an RHF reference (closed-shell). `variant`:
 /// `"hh"` (default, LinLCCD(hh)), `"drivers-only"` (no ladder; reproduces
-/// RI-MP2) or `"full"` (hh + pp ladders, CCD-like VVVV memory) — the CLI's
-/// `[mp2] linlccd_variant` spellings, parsed by the same strict parser.
+/// RI-MP2) or `"full"` (hh + pp ladders; the pp ladder through the CCSD
+/// packed-pair machinery) — the CLI's `[mp2] linlccd_variant` spellings,
+/// parsed by the same strict parser.
 ///
-/// EXACT by default (`ferric_cc::linlccd::linlccd`, the CLI `linlccd`).
+/// Canonical by default: the closed-shell spin-adapted RI
+/// `ferric_cc::linlccd::linlccd` (the CLI `linlccd` with `[mp2]
+/// linlccd_integrals = "ri"`; the exact-integral route is CLI/library only).
 /// `local="amplitude-threshold"` with `eps=` (required; no default) runs the
 /// amplitude-threshold LinLCCD in the localized basis; `eps=0` reproduces the
 /// exact method of the same variant. `compute_reference=True` (local only)
@@ -1775,7 +1768,7 @@ pub(crate) fn run_linlccd(
             ),
             read_from,
         ),
-        &auxbasis.inner.name,
+        Some(&auxbasis.inner.name),
         fc,
         var,
         local_cert,
