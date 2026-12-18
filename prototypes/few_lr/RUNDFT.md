@@ -84,12 +84,14 @@ spread default→tight is the size of the error that the convergence criteria th
 | | (C) anchored, L = 1e-4 | 14 | 2 | 12 | −0.4e-12 | −1.3e-8 | +5.5e-12 |
 | C64 (1546) | (A) fitted LR | not run (the C32 tensor already does not fit) | | | | | |
 | | (B) COSX erf (10, 14) | 17 | 0 | 17 | −3.58e-2 | −559 | |
-| | link (reference) | 10 | 10 | 0 | 0 | 0 | C64_TL |
-| | **(C) anchored, L = 1e-3** | **13** | **2** | 11 | +2.2e-11 | +3.4e-7 | C64_TA |
+| | link (reference) | 10 | 10 | 0 | 0 | 0 | −5.5e-12 |
+| | link, tight † | 17 | 17 | 0 | +5.5e-12 | +8.5e-8 | 0 |
+| | **(C) anchored, L = 1e-3** | **13** | **2** | 11 | +2.2e-11 | +3.4e-7 | +1.6e-11 |
 
 Every anchored energy is within 1e-11 Eh of the exact-every-iteration reference at the same
-criteria, and inside the default→tight spread of the reference itself (9e-12 at C8, 6e-12 at
-C32). It meets the 1e-8 Eh bar by three orders of magnitude.
+criteria, and inside or near the default→tight spread of the reference itself (9e-12 at C8,
+6e-12 at C32, 5.5e-12 at C64, where the anchored run is 1.6e-11 from tight, 3e-13 µEh per heavy
+atom). It meets the 1e-8 Eh bar by three orders of magnitude.
 The count is 2 exact LR builds at every size. The fitted LR route (A) is off by its fit error
 (3.2e-10 at C8), which is larger than the anchored route's error.
 
@@ -108,6 +110,7 @@ The count is 2 exact LR builds at every size. The fitted LR route (A) is off by 
 | | (C) anchored 1e-4 | 412.3 | 815 | 3.98 | 1.33× |
 | C64 | (B) COSX erf | 1096.7 † | 2158 | 7.42 | |
 | | link | 1597.6 | 3144 | 7.30 | 1.0 |
+| | link, tight (17 iterations) | 2840.4 † | 5632 | 7.32 | |
 | | **(C) anchored 1e-3** | **1077.2** | 2091 | 7.43 | **1.48×** |
 
 - At C8 the anchored route is no faster than link. With SR LinK in every route, each extra
