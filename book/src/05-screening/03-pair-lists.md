@@ -301,13 +301,17 @@ lists are unchanged: they assume only that the density factor is at most the
 largest table entry. A `debug_assert` refuses the key beside any
 K-accumulating mode, as `FourPairK` is refused beside any J-accumulating one.
 
-**Error limit.** Every skipped quartet has block elements below $\tau$ after
-the density factor, so each $J$ element it would have touched changes by less
-than $\tau$ times the size of the shell blocks summed over. The bound grows
-with the number of skipped quartets touching an element; the tests pin the
-measured error at $10^{-10}$ against `jk`'s $J$ and the dense contraction at
-$\tau = 10^{-12}$. The 8-fold symmetry is the combined builder's: each unique
-quartet is computed once, scattered to the eight index orders of $J$.
+**Error limit.** The screen bounds each skipped quartet's ERI-times-density
+product below $\tau$, rigorously for `screening="schwarz"` and `"csb"`; with
+`"csam"` the bound is a non-rigorous estimate. It does not bound a $J$
+element's accumulated error: that sums such products over the skipped quartets
+touching the element, times the shell-block size and the symmetry multiplicity
+of the scatter, a worst case that grows with the number of skipped quartets.
+The tests pin the measured error at $10^{-10}$ against `jk`'s $J$ and the dense
+contraction at $\tau = 10^{-12}$. The 8-fold symmetry is the combined builder's:
+each unique quartet is computed once, scattered to the eight index orders of
+$J$. A SIGINT during the walk raises ("Interrupted by user") instead of
+returning the partial matrix.
 
 **Cost.** One integral pass per density (a stack is that many passes, one set
 of screening tables and engines reused), against one pass for `jk`'s stack.

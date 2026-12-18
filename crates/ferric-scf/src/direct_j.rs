@@ -70,8 +70,12 @@ impl<'a> DirectJ<'a> {
     /// Screen each quartet by `bound * max(|D12|, |D34|)`, the density blocks
     /// the Coulomb contraction reads, rather than the six-pairing max of the
     /// fused J+K sweep (whose four exchange blocks J never touches). A tighter
-    /// screen with the same threshold: every dropped quartet still
-    /// contributes less than `thresh` to each `J` element it touches.
+    /// screen with the same threshold. It bounds each dropped quartet's
+    /// ERI-times-density product below `thresh` (rigorous for the Schwarz and
+    /// CSB bounds, an estimate for CSAM); a `J` element's accumulated error
+    /// is the sum of such products over the dropped quartets that touch it,
+    /// times the shell-block size and the symmetry multiplicity of the
+    /// scatter, so it is not itself bounded by `thresh`.
     pub fn with_j_pair_screen(mut self) -> Self {
         self.j_pair_screen = true;
         self

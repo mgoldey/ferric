@@ -162,3 +162,15 @@ def test_j_is_recorded_in_the_provenance():
     assert uses[0]["approximations"] == [
         {"name": "screening", "detail": "CSB threshold 1e-10 (J only)"}
     ]
+
+
+@pytest.mark.parametrize("hermi", [1, 2])
+def test_csam_erfc_is_refused_even_when_nothing_is_built(water, hermi):
+    ints, d = water
+    n = ints.nao
+    with pytest.raises(RuntimeError, match="csb"):
+        ints.j(np.zeros((n, n)), "erfc", 0.4, screening="csam", hermi=hermi)
+    with pytest.raises(RuntimeError, match="csb"):
+        ints.j(np.zeros((0, n, n)), "erfc", 0.4, screening="csam")
+    with pytest.raises(RuntimeError, match="csb"):
+        ints.j(d if hermi == 1 else 0 * d, "erfc", 0.4, screening="csam", hermi=hermi)

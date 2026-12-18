@@ -1275,11 +1275,11 @@ impl PyAoIntegrals {
     /// `M_μσ M_νλ`, valid for every operator, see `csb_m()`) and the density
     /// factor is the max over the two density blocks the Coulomb contraction
     /// reads (`jk` also includes the four exchange blocks, which J never
-    /// touches). A skipped quartet's ERI block times the density block it is
-    /// contracted with is below `thresh` element for element, so the error
-    /// of a `J` element is at most `thresh` times (the number of skipped
-    /// shell quartets touching it) times the size of the shell blocks they
-    /// are summed over: a worst-case bound that grows with system size,
+    /// touches). The screen bounds each skipped quartet's ERI times density
+    /// product (rigorous for `"schwarz"` and `"csb"`), not a `J` element's
+    /// accumulated error: that sums such products over the skipped quartets
+    /// touching the element, times the shell-block size and the symmetry
+    /// multiplicity of the scatter, a worst case that grows with system size
     /// while the measured error stays far below it (the tests pin
     /// `|J - jk(D)[0]| <= 1e-10` at `thresh=1e-12`). `"csam"` is a non-rigorous estimate, refused for `erfc`.
     ///
@@ -1307,10 +1307,18 @@ impl PyAoIntegrals {
         let mats = ds.mats;
         let js = py.allow_threads(|| -> PyResult<Vec<Array2<f64>>> {
             let zero = || Array2::<f64>::zeros((n, n));
+            if kind == ScreeningKind::Csam && operator == "erfc" {
+                // Refused by the table itself (naming "csb"), before the
+                // zero shortcuts below could skip it.
+                ferric_integrals::csam::csam_x_table(op, prep).map_err(make_err)?;
+            }
             if mats.is_empty() || hermi == Hermi::Antisymmetric {
                 return Ok(mats.iter().map(|_| zero()).collect());
             }
             let ctx = ParallelContext::default();
+            // A SIGINT leaves DirectJ's walk partial but `Ok`: raise instead
+            // of returning (and recording) a truncated J.
+            ctx.check_interrupted().map_err(make_err)?;
             let bounds = SchwarzBounds::compute_for_screening(op, prep, kind).map_err(make_err)?;
             let mut dj = DirectJ::new(&ctx, prep, &bounds, thresh, usize::MAX).with_j_pair_screen();
             mats.iter()
@@ -1322,6 +1330,7 @@ impl PyAoIntegrals {
                     };
                     let mut j = zero();
                     dj.build(&d, &mut j).map_err(make_err)?;
+                    ctx.check_interrupted().map_err(make_err)?;
                     Ok(j)
                 })
                 .collect()
