@@ -163,7 +163,7 @@ default `run_dft` density-fits both bands on `df_k_aux`
 | `screening` | `"schwarz"` (default), `"csb"`, `"csam"` | the bound that decides which shell quartets the four-centre builds compute |
 | `rsh_sr_exchange` | `"fitted"` (default), `"link"` | `"link"` builds the short-range band exactly with LinK each iteration; only the long-range band is fitted |
 | `rsh_lr_exchange` | `"fitted"` (default), `"cosx"`, `"link"` | the long-range band: fitted, COSX on the erf kernel on `cosx_grid` (no long-range RI-K tensor), or exact LinK each iteration |
-| `rsh_lr_anchor`, `rsh_lr_anchor_threshold` | `None` (default), `"link"`; `1e-3` | anchors the long-range builder to exact erf LinK: two exact builds per SCF, and the energy is the exact-long-range one (`DftResult.rsh_lr` has the counts) |
+| `rsh_lr_anchor`, `rsh_lr_anchor_threshold` | `None` (default), `"link"`; `1e-3` | anchors the long-range builder to exact erf LinK: two exact builds per SCF; the energy is exact at the anchor and through first order in `D - D_r`, with the second-order term from the cheap builder (`DftResult.rsh_lr` has the counts) |
 | `rsh_sr_ace` | `None` (default), an integer `k >= 2` | compresses the exact short-range exchange (implies `rsh_sr_exchange="link"`): one exact erfc LinK build every `k` Fock builds and a frozen rank-`nocc` operator in between, with the converged gate re-checked against an exact Fock matrix, so the energy is the exact-operator one (`DftResult.rsh_lr` has `sr_exact_builds` and `sr_frozen_builds`) |
 | `df_j_aux`, `df_k_aux` | a bundled name, or a `BasisSet` | the fitting basis; a `BasisSet` object is used as the basis itself |
 

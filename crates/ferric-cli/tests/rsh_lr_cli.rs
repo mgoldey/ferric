@@ -6,7 +6,8 @@
 //!   the JSON `rsh_lr` record is then missing;
 //! * an anchor that is not verified at the converged density, or that
 //!   re-anchors every iteration, changes `exact_builds` from 2;
-//! * an anchored energy that is not the exact-long-range one misses the
+//! * an anchored energy that is not the exact-long-range one (exact at the
+//!   anchor, the cheap builder only in the second-order term) misses the
 //!   `rsh_lr_exchange = "link"` run by more than 1e-8 Ha;
 //! * removing a load-time refusal lets a bad spelling start the run.
 
@@ -92,6 +93,7 @@ fn anchored_example_reports_two_exact_builds_and_the_exact_energy() {
     // The certificate names the long-range route that ran.
     let cert = end["extra"]["certificate"]["approximations"].to_string();
     assert!(cert.contains("anchored to exact erf LinK"), "{cert}");
+    assert!(cert.contains("short range fitted (aux"), "{cert}");
 
     let (_, link) = run_ok(
         "link",

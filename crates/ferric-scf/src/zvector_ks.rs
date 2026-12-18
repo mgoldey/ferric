@@ -257,6 +257,25 @@ fn exact_sr_route(config: &RhfConfig, def: &ferric_dft::libxc::XcDef) -> bool {
         && ferric_dft::libxc::k_mix_from_xc_def(def).omega > 0.0
 }
 
+/// Why a range-separated hybrid's non-default exchange route (`rsh_sr_exchange
+/// = "link"`, `rsh_lr_exchange = "cosx"` or `rsh_lr_anchor`) has no Z-vector,
+/// or `None` on the fitted route.
+fn rsh_route_reason(config: &RhfConfig, def: &ferric_dft::libxc::XcDef) -> Option<String> {
+    let omega = ferric_dft::libxc::k_mix_from_xc_def(def).omega;
+    if crate::rsh_lr::nondefault_route(config, omega) {
+        return Some(
+            "rsh_lr_exchange = \"cosx\" / rsh_lr_anchor / rsh_sr_ace: the response is not \
+             implemented for the COSX, anchored or compressed exchange routes"
+                .into(),
+        );
+    }
+    exact_sr_route(config, def).then(|| {
+        "rsh_sr_exchange = \"link\": the response is not implemented for the mixed exact-SR / \
+         fitted-LR exchange route"
+            .into()
+    })
+}
+
 /// Why a closed-shell Z-vector cannot be formed for `config`, or `None`.
 pub fn unsupported_reason(config: &RhfConfig) -> Option<String> {
     let xc = match config.xc.as_deref() {
@@ -277,26 +296,11 @@ pub fn unsupported_reason(config: &RhfConfig) -> Option<String> {
                  orbital Hessian"
             ))
         }
-        Ok(def)
-            if crate::rsh_lr::nondefault_route(
-                config,
-                ferric_dft::libxc::k_mix_from_xc_def(&def).omega,
-            ) =>
-        {
-            return Some(
-                "rsh_lr_exchange = \"cosx\" / rsh_lr_anchor / rsh_sr_ace: the response is not \
-                 implemented for the COSX, anchored or compressed exchange routes"
-                    .into(),
-            )
+        Ok(def) => {
+            if let Some(why) = rsh_route_reason(config, &def) {
+                return Some(why);
+            }
         }
-        Ok(def) if exact_sr_route(config, &def) => {
-            return Some(
-                "rsh_sr_exchange = \"link\": the response is not implemented for the mixed \
-                 exact-SR / fitted-LR exchange route"
-                    .into(),
-            )
-        }
-        Ok(_) => {}
     }
     if config.xc_omega.is_some() {
         return Some("an xc_omega override is not threaded into the orbital Hessian".into());

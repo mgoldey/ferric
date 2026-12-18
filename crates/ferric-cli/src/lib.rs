@@ -2004,6 +2004,15 @@ fn note_run_precision(probe: &ferric_core::gpu::provenance::PrecisionProbe) {
 /// The record of a range-separated hybrid's long-range exchange route
 /// (`ScfResult::rsh_lr`): the builder and the exact and cheap build counts.
 fn rsh_lr_json(r: &ferric_scf::RshLrRecord) -> serde_json::Value {
+    let mut v = rsh_lr_route_json(r);
+    v["sr_ace"] = r.sr_ace.into();
+    v["sr_exact_builds"] = r.sr_exact_builds.into();
+    v["sr_frozen_builds"] = r.sr_frozen_builds.into();
+    v
+}
+
+/// The long-range half of [`rsh_lr_json`].
+fn rsh_lr_route_json(r: &ferric_scf::RshLrRecord) -> serde_json::Value {
     serde_json::json!({
         "exchange": r.exchange.as_str(),
         "anchored": r.anchored,
@@ -2011,34 +2020,41 @@ fn rsh_lr_json(r: &ferric_scf::RshLrRecord) -> serde_json::Value {
         "cheap_builds": r.cheap_builds,
         "anchors": r.anchors,
         "failed_verifications": r.failed_verifications,
-        "sr_ace": r.sr_ace,
-        "sr_exact_builds": r.sr_exact_builds,
-        "sr_frozen_builds": r.sr_frozen_builds,
     })
 }
 
-/// Print the two COSX energies of a final-grid pass (no-op without one),
-/// and the long-range exchange route of a range-separated hybrid (no-op on
+/// Print the long-range exchange route of a range-separated hybrid (no-op on
 /// the default route).
-fn print_cosx_final(result: &ferric_scf::result::ScfResult) {
-    if let Some(r) = result.rsh_lr {
+fn print_rsh_lr(result: &ferric_scf::result::ScfResult) {
+    let Some(r) = result.rsh_lr else { return };
+    print_lr_route(&r);
+    print_sr_ace(&r);
+}
+
+/// The long-range line of [`print_rsh_lr`].
+fn print_lr_route(r: &ferric_scf::RshLrRecord) {
+    let anchor = if r.anchored { " + exact anchor" } else { "" };
+    let name = r.exchange.as_str();
+    println!(
+        "  long-range exchange: {name}{anchor}, {} exact (erf LinK) and {} {name} builds, {} anchor(s)",
+        r.exact_builds, r.cheap_builds, r.anchors
+    );
+}
+
+/// The compressed short-range line of [`print_rsh_lr`] (none without
+/// `rsh_sr_ace`).
+fn print_sr_ace(r: &ferric_scf::RshLrRecord) {
+    if let Some(k) = r.sr_ace {
         println!(
-            "  long-range exchange: {}{}, {} exact (erf LinK) and {} {} builds, {} anchor(s)",
-            r.exchange.as_str(),
-            if r.anchored { " + exact anchor" } else { "" },
-            r.exact_builds,
-            r.cheap_builds,
-            r.exchange.as_str(),
-            r.anchors
+            "  short-range exchange: compressed, refresh every {k} builds, {} exact \
+             (erfc LinK) and {} frozen builds",
+            r.sr_exact_builds, r.sr_frozen_builds
         );
-        if let Some(k) = r.sr_ace {
-            println!(
-                "  short-range exchange: compressed, refresh every {k} builds, {} exact \
-                 (erfc LinK) and {} frozen builds",
-                r.sr_exact_builds, r.sr_frozen_builds
-            );
-        }
     }
+}
+
+/// Print the two COSX energies of a final-grid pass (no-op without one).
+fn print_cosx_final(result: &ferric_scf::result::ScfResult) {
     if let Some(f) = result.cosx_final {
         println!(
             "  COSX final grid: E(SCF grid, {} pts) = {:.10}, E(final grid, {} pts) = {:.10} \
@@ -2156,6 +2172,7 @@ fn run_rhf(
     println!("  iterations = {}", result.iterations);
     println!("  converged  = {}", result.converged);
     println!("  energy     = {:.10} Hartree", result.energy);
+    print_rsh_lr(result);
     print_cosx_final(result);
     print!("{cert}");
 }
@@ -2297,6 +2314,7 @@ fn run_ksdft(
     println!("  iterations = {}", result.iterations);
     println!("  converged  = {}", result.converged);
     print_scf_energy(result.energy, dispersion);
+    print_rsh_lr(result);
     print_cosx_final(result);
     print!("{cert}");
 }
@@ -7519,6 +7537,7 @@ fn run_uhf(
     let dispersion =
         dispersion_correction(cfg, ctx, mol, bs, op, rhf_config, result.density_total())?;
     print_scf_energy(result.energy, dispersion.as_ref());
+    print_rsh_lr(&result);
     print_cosx_final(&result);
     log_scf_dispersion(result.energy, dispersion.as_ref());
     // Open-shell energy runs return before `try_run()`'s `run_end`, so the final

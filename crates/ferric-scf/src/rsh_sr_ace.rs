@@ -20,7 +20,7 @@
 //! so `K_ACE C = K C` exactly, `K_ACE` is symmetric of rank at most `nocc`,
 //! and `K − K_ACE` is a Schur complement, hence positive semidefinite. Only
 //! `ξ` (`n × nocc`) is stored. `M` is inverted through its eigendecomposition,
-//! dropping eigenvalues at or below [`RANK_TOL`] times the largest, so a
+//! dropping eigenvalues at or below `RANK_TOL` times the largest, so a
 //! screened `K` that is slightly indefinite on a null direction cannot make
 //! the factorization fail. At the very first build the density is a guess
 //! (not idempotent) and `C` is the `nocc` natural orbitals of `D`.
@@ -37,13 +37,14 @@
 //! # Verification and the energy
 //!
 //! The frozen operator is not the exact one away from `D_n`, so a converged
-//! gate on a frozen build is not trusted: the SCF rebuilds every frozen and
-//! anchored operator exactly at the current density and re-checks the gate on
-//! that Fock matrix ([`crate::rsh_lr`]'s verification, shared with the anchored
-//! long-range route). Passed, the SCF stops at the next converged gate; failed,
-//! it continues from that exact build. After [`MAX_FAILED_VERIFICATIONS`]
-//! failures every remaining build is exact, so the fixed point is the
-//! exact-short-range SCF in every case.
+//! gate on a frozen build is not trusted: the next build is exact at the
+//! current density (every frozen and anchored operator together, the protocol
+//! of `crate::rsh_lr`'s verification), the SCF takes one step from that
+//! exact Fock matrix, and a gate passed from the build after it stands
+//! (`SrAce::note_gate`). A failed gate there is counted and the SCF
+//! iterates on. After `MAX_FAILED_VERIFICATIONS` failures every remaining
+//! build is exact, so the fixed point is the exact-short-range SCF in every
+//! case.
 //!
 //! The Fock matrix of a frozen build carries `K_ACE`, whose trace energy
 //! `−¼ c tr(D K_ACE)` is not the exact energy away from `D_n`. The reported
@@ -55,7 +56,7 @@
 //!
 //! exact at `D_n` and with the exact first-order term (`K_ACE` equals `K` on
 //! the occupied columns), omitting only the second-order term. The SCF adds
-//! the difference from its trace formula ([`SrAce::energy_correction`]). The
+//! the difference from its trace formula (`SrAce::energy_correction`). The
 //! energy of every exact build, the verifying one included, is exact.
 //!
 //! The J build of a frozen iteration is the route's own (RI-J or DirectJ):
@@ -167,11 +168,11 @@ pub(crate) struct SrAce {
     in_cycle: usize,
     /// The next build is exact at the current density (a verification).
     pending_exact: bool,
-    last_exact: bool,
-    /// A verification passed (no more are needed).
-    verified: bool,
+    /// Builds since a verification's exact build (`None`: none in flight);
+    /// a converged gate stands from 1 on (`SrAce::note_gate`).
+    verify: Option<usize>,
     failed_verifications: usize,
-    /// After [`MAX_FAILED_VERIFICATIONS`] failures: exact every build.
+    /// After `MAX_FAILED_VERIFICATIONS` failures: exact every build.
     exact_only: bool,
     /// The last build refreshed the operator: the caller restarts DIIS.
     diis_reset: bool,
@@ -188,8 +189,7 @@ impl SrAce {
             frozen: None,
             in_cycle: 0,
             pending_exact: false,
-            last_exact: false,
-            verified: false,
+            verify: None,
             failed_verifications: 0,
             exact_only: false,
             diis_reset: false,
@@ -208,6 +208,12 @@ impl SrAce {
         orb: &SrOrbitals<'_>,
         d: &Array2<f64>,
     ) -> Result<(Array2<f64>, usize), FerricError> {
+        let verifying = self.pending_exact;
+        self.verify = if verifying {
+            Some(0)
+        } else {
+            self.verify.map(|k| k + 1)
+        };
         let exact = self.exact_only
             || self.pending_exact
             || self.frozen.is_none()
@@ -222,13 +228,11 @@ impl SrAce {
             self.e_corr = a + (d * &kf).sum();
             self.in_cycle += 1;
             self.frozen_builds += 1;
-            self.last_exact = false;
             return Ok((kf, 0));
         }
         let (k, q) = exact_sr_k(sr, d)?;
         self.exact_builds += 1;
         self.pending_exact = false;
-        self.last_exact = true;
         self.e_corr = 0.0;
         self.diis_reset = true;
         self.in_cycle = 1;
@@ -263,30 +267,32 @@ impl SrAce {
         self.e_corr
     }
 
-    pub(crate) fn last_build_exact(&self) -> bool {
-        self.last_exact
-    }
-
-    /// Whether a converged gate must be re-checked against an exact Fock
-    /// matrix.
-    pub(crate) fn needs_verification(&self) -> bool {
-        !self.verified && !self.exact_only
-    }
-
-    pub(crate) fn request_exact(&mut self) {
-        self.pending_exact = true;
-    }
-
-    pub(crate) fn mark_verified(&mut self) {
-        self.verified = true;
-    }
-
-    /// A verification failed; after [`MAX_FAILED_VERIFICATIONS`] every build
-    /// is exact.
-    pub(crate) fn note_failed_verification(&mut self) {
-        self.failed_verifications += 1;
-        if self.failed_verifications >= MAX_FAILED_VERIFICATIONS {
-            self.exact_only = true;
+    /// The SCF's gate passed (`passed`) or not on this iteration's Fock
+    /// matrix; returns whether a pass stands. A pass with no verification in
+    /// flight asks for the next build to be exact and iterates; the gate on
+    /// that exact build iterates whatever it says (one step first); from the
+    /// build after it a pass stands and a failed gate is counted. After
+    /// `MAX_FAILED_VERIFICATIONS` failures every build is exact and every
+    /// pass stands.
+    pub(crate) fn note_gate(&mut self, passed: bool) -> bool {
+        if self.exact_only {
+            return passed;
+        }
+        match self.verify {
+            Some(k) if k >= 1 => {
+                if !passed {
+                    self.failed_verifications += 1;
+                    if self.failed_verifications >= MAX_FAILED_VERIFICATIONS {
+                        self.exact_only = true;
+                    }
+                }
+                passed
+            }
+            Some(_) => false,
+            None => {
+                self.pending_exact |= passed;
+                false
+            }
         }
     }
 
@@ -393,12 +399,17 @@ mod tests {
     #[test]
     fn failed_verifications_end_in_exact_only() {
         let mut a = SrAce::new(3);
-        assert!(a.needs_verification());
+        // A pass on an unverified build asks for the exact build and iterates.
+        assert!(!a.note_gate(true));
+        assert!(a.pending_exact);
+        // One step after the exact build, a pass stands; failures count.
+        a.verify = Some(1);
+        assert!(a.note_gate(true));
         for _ in 0..MAX_FAILED_VERIFICATIONS {
-            a.note_failed_verification();
+            assert!(!a.note_gate(false));
         }
-        assert!(!a.needs_verification());
-        a.mark_verified();
+        assert!(a.exact_only);
         assert_eq!(a.failed_verifications(), MAX_FAILED_VERIFICATIONS);
+        assert!(a.note_gate(true), "exact-only: every pass stands");
     }
 }

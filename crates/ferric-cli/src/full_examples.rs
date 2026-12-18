@@ -187,6 +187,16 @@ impl Ctx {
     fn double_hybrid(&self) -> bool {
         self.is(&["wb97x-l-v", "b2plyp", "dsd-pbep86"])
     }
+    /// An `[scf] rsh_lr_*` key's line: `read` where the reference is a
+    /// closed-shell range-separated RKS (wB97X-L-V), whose long-range
+    /// exchange reads them, else not read.
+    fn rsh_lr(&self, read: Line) -> Line {
+        if self.is(&["wb97x-l-v"]) && self.mult == 1 {
+            read
+        } else {
+            Off(RSH_LR)
+        }
+    }
     /// The run builds a Kohn-Sham grid (gw excepted: it refuses grid keys).
     fn ks_grid(&self) -> bool {
         self.is(&["ksdft", "tda", "tddft"]) || self.double_hybrid()
@@ -294,10 +304,10 @@ fn keys() -> Vec<Key> {
         key!("scf", "ri_k_precision", "RI-K tensor storage precision: f64 | f32", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s("f64") } else { Off("only with RI-K") }),
         key!("scf", "k_builder", "exchange builder: direct | link | cosx", |c| if c.exact_k() { s("direct") } else { Off(FOUR_CENTRE) }),
         key!("scf", "screening", "four-centre screening: schwarz | csb | csam", |c| if c.exact_k() { s("schwarz") } else { Off(FOUR_CENTRE) }),
-        key!("scf", "rsh_lr_exchange", "long-range exchange builder of a range-separated hybrid: fitted | cosx | link", |_| Off(RSH_LR)),
-        key!("scf", "rsh_lr_anchor", "anchored exact long-range exchange: link", |_| Off(RSH_LR)),
-        key!("scf", "rsh_lr_anchor_threshold", "rms dD at which the long-range anchor is set", |_| Off(RSH_LR)),
-        key!("scf", "rsh_sr_ace", "refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid", |_| Off(RSH_LR)),
+        key!("scf", "rsh_lr_exchange", "long-range exchange builder of a range-separated hybrid: fitted | cosx | link", |c| c.rsh_lr(s("fitted"))),
+        key!("scf", "rsh_lr_anchor", "anchored exact long-range exchange: link", |c| c.rsh_lr(Unset("no anchor: the long-range band uses rsh_lr_exchange alone"))),
+        key!("scf", "rsh_lr_anchor_threshold", "rms dD at which the long-range anchor is set", |c| c.rsh_lr(Off("only with rsh_lr_anchor = \"link\" (default 1e-3)"))),
+        key!("scf", "rsh_sr_ace", "refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid", |c| c.rsh_lr(Unset("off: the short range is fitted, or exact every iteration with rsh_sr_exchange"))),
         key!("scf", "eri", "four-centre J/K build: auto | direct | incore", |c| if c.exact_k() { s("auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "gc_rotation", "direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_GC_ROTATE, then auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "jk_digest", "direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_JK_DIGEST, then pair") } else { Off(FOUR_CENTRE_JK) }),

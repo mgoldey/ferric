@@ -812,7 +812,7 @@ fn resolve_cosx_kwargs(
 /// [`resolve_cosx_kwargs`], where `lr_cosx` (`run_dft(rsh_lr_exchange=
 /// "cosx")`) also reads `cosx_grid` / `cosx_overlap_fit`. The long-range
 /// COSX band has no final-grid pass, so `cosx_final_pass` /
-/// `cosx_final_grid` stay `k_builder="cosx"` keywords.
+/// `cosx_final_grid` are refused with it, whatever `k_builder` says.
 fn resolve_cosx_kwargs_lr(
     k_builder: Option<&str>,
     lr_cosx: bool,
@@ -829,10 +829,14 @@ fn resolve_cosx_kwargs_lr(
     // it (`parse_k_builder`) after this check, which came first before.
     let cosx = k_builder.is_some_and(ferric_scf::options::KBuilderKind::spells_cosx);
     let final_kw = cosx_final_pass.is_some() || cosx_final_grid.is_some();
-    if lr_cosx && !cosx && final_kw {
+    // Refused whatever `k_builder` says: a range-separated functional does
+    // not use the pluggable K builder, so a final pass would be accepted and
+    // not run.
+    if lr_cosx && final_kw {
         return Err(crate::errors::input_err(
-            "cosx_final_pass / cosx_final_grid are only read with k_builder=\"cosx\": the \
-             long-range COSX band of rsh_lr_exchange=\"cosx\" has no final-grid pass",
+            "cosx_final_pass / cosx_final_grid are not read with rsh_lr_exchange=\"cosx\": a \
+             range-separated functional does not use k_builder, and the long-range COSX band \
+             has no final-grid pass",
         ));
     }
     if any && !cosx && !lr_cosx {

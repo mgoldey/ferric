@@ -800,9 +800,7 @@ pub fn restricted_scf_gradient(
     config: &crate::rhf::RhfConfig,
     result: &ScfResult,
 ) -> Result<Array2<f64>, FerricError> {
-    refuse_rsh_lr_gradient(config)?;
-    refuse_cosmo_gradient(config)?;
-    refuse_relativistic_gradient(config)?;
+    refuse_unsupported_gradient_config(config)?;
     refuse_final_pass_result(result)?;
     let ext = config.external_potential.as_ref();
     let cosx = crate::cosx_gradient::scf_exchange_is_cosx(config, false)?.then_some(&config.cosx);
@@ -962,13 +960,20 @@ pub fn refuse_rsh_lr_gradient(config: &crate::rhf::RhfConfig) -> Result<(), Ferr
     )
 }
 
+/// The configuration refusals every analytic gradient and every COSX
+/// preflight shares: the non-default long-range RSH routes, COSMO and the
+/// relativistic Hamiltonians.
+fn refuse_unsupported_gradient_config(config: &crate::rhf::RhfConfig) -> Result<(), FerricError> {
+    refuse_rsh_lr_gradient(config)?;
+    refuse_cosmo_gradient(config)?;
+    refuse_relativistic_gradient(config)
+}
+
 /// Closed-shell RHF/RKS: refuse BEFORE the SCF a COSX setup whose gradient is
 /// not implemented (an invalid grid; overlap fit with a KS functional), so a geometry driver
 /// fails fast instead of after a full SCF. `Ok(())` when exchange is not COSX.
 pub fn preflight_cosx_restricted(config: &crate::rhf::RhfConfig) -> Result<(), FerricError> {
-    refuse_rsh_lr_gradient(config)?;
-    refuse_cosmo_gradient(config)?;
-    refuse_relativistic_gradient(config)?;
+    refuse_unsupported_gradient_config(config)?;
     if crate::cosx_gradient::scf_exchange_is_cosx(config, false)? {
         crate::cosx_gradient::check_gradient_supported(&config.cosx)?;
         crate::cosx_gradient::check_fitted_ks_supported(&config.cosx, config.xc.as_deref())?;
@@ -980,9 +985,7 @@ pub fn preflight_cosx_restricted(config: &crate::rhf::RhfConfig) -> Result<(), F
 /// SCF, a COSX setup whose open-shell gradient is not implemented (a grid
 /// the gradient cannot differentiate; the overlap fit with a functional).
 pub fn preflight_cosx_unrestricted(config: &crate::rhf::RhfConfig) -> Result<(), FerricError> {
-    refuse_rsh_lr_gradient(config)?;
-    refuse_cosmo_gradient(config)?;
-    refuse_relativistic_gradient(config)?;
+    refuse_unsupported_gradient_config(config)?;
     if crate::cosx_gradient::scf_exchange_is_cosx(config, true)? {
         crate::cosx_gradient::check_gradient_supported(&config.cosx)?;
         crate::cosx_gradient::check_fitted_ks_supported(&config.cosx, config.xc.as_deref())?;
@@ -998,9 +1001,7 @@ pub fn preflight_cosx_unrestricted(config: &crate::rhf::RhfConfig) -> Result<(),
 /// need a ROHF Z-vector (Hartree-Fock) or the XC Fock nuclear derivative
 /// (Kohn-Sham), neither of which exists. `Ok(())` when exchange is not COSX.
 pub fn preflight_cosx_restricted_open(config: &crate::rhf::RhfConfig) -> Result<(), FerricError> {
-    refuse_rsh_lr_gradient(config)?;
-    refuse_cosmo_gradient(config)?;
-    refuse_relativistic_gradient(config)?;
+    refuse_unsupported_gradient_config(config)?;
     if crate::cosx_gradient::scf_exchange_is_cosx(config, true)? {
         crate::cosx_gradient::check_gradient_supported(&config.cosx)?;
         check_cosx_restricted_open_fit(&config.cosx)?;

@@ -35,17 +35,20 @@
 //! to unit size as LinK's density is (`s`), so its error is relative to `δ`.
 //!
 //! **Verification.** When the SCF's gate passes on a Fock matrix that was not
-//! built exactly, the next build is exact at the same density and re-anchors
-//! there. The gate is then re-checked on one DIIS step from that exact Fock
-//! matrix: the step must move the density by less than the SCF's
-//! `density_conv` (rms; 10× for the max element), and the exact energy may not
-//! differ by `energy_conv` or more from the anchored energy of the same
-//! density. DIIS restarts either way (the anchor moved). Pass: the SCF takes
-//! one more step on the new anchor and stops at the next passed gate. Fail:
-//! the SCF continues and its next converged gate is verified again. After
+//! built exactly, the SCF takes its step and the next build is exact at the
+//! new density, which becomes the new anchor (DIIS restarts). The gate on that
+//! build measures the anchored step before it, so it does not stand: the SCF
+//! steps from the exact Fock matrix, and the first gate passed from the build
+//! after that on stands (`RshLr::note_gate`). A failed gate there only
+//! means the SCF has not settled on the new anchor yet: it iterates on, and
+//! starts another verification only if it has moved more than the anchor
+//! threshold (rms) from the anchor by the time a gate passes. (Treating that
+//! failure as a failed verification cost C32H66 two more exact builds: the
+//! first step after the restart is a plain Roothaan step, larger than the
+//! gate.) No density is built twice. After
 //! [`RshLrAnchor::max_anchors`] anchors every remaining build is exact, so the
 //! fixed point is the exact-LR SCF in every case. The reported energy is
-//! exact to second order in `δ` ([`anchored_energy_correction`])
+//! exact to second order in `δ` (`anchored_energy_correction`)
 
 use ndarray::Array2;
 
@@ -58,7 +61,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 
 /// How a range-separated functional's long-range (erf) exchange is built
 /// every iteration ([`crate::rhf::RhfConfig::rsh_lr_exchange`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum RshLrExchange {
     /// The erf RI-K fitter (the SR/LR pair, or the LR fitter beside an exact
     /// SR band).
@@ -145,7 +149,11 @@ impl Default for RshLrAnchor {
 /// What a closed-shell RSH SCF did with its long-range exchange
 /// (`ScfResult::rsh_lr`). `None` on the default route (fitted, no anchor) and
 /// for every non-RSH run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// A checkpoint stores it as JSON in its `meta` (unknown keys refused, the
+/// exchange spelled as [`RshLrExchange::as_str`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RshLrRecord {
     /// The builder used every iteration.
     pub exchange: RshLrExchange,
@@ -157,16 +165,20 @@ pub struct RshLrRecord {
     pub cheap_builds: usize,
     /// Anchors set (the first one and every re-anchor).
     pub anchors: usize,
-    /// Verifications whose re-checked gate failed.
+    /// Gates that failed after a verification's exact build, while the SCF
+    /// iterated on that anchor (the SCF keeps going; nothing is rebuilt).
     pub failed_verifications: usize,
     /// `rsh_sr_ace`: the refresh interval of the short-range exchange
     /// ([`crate::rsh_sr_ace`]); `None` = exact short range every iteration
     /// (or fitted).
+    #[serde(default)]
     pub sr_ace: Option<usize>,
     /// Exact short-range (erfc LinK) builds of the route (0 when the short
     /// range is fitted).
+    #[serde(default)]
     pub sr_exact_builds: usize,
     /// Short-range builds served by the frozen ACE operator.
+    #[serde(default)]
     pub sr_frozen_builds: usize,
 }
 
@@ -194,23 +206,22 @@ struct AnchorState {
     kx_r: Option<Array2<f64>>,
     /// The anchor density `D_r`.
     d_r: Option<Array2<f64>>,
-    /// [`RshLr::energy_correction`] of the last build.
+    /// `RshLr::energy_correction` of the last build.
     e_corr: f64,
-    /// A verification passed: a converged gate stands once `polish` is 0.
-    verified: bool,
-    /// Converged gates still to iterate through after a passed verification.
-    polish: usize,
+    /// Builds since a verification's exact build (`None`: no verification
+    /// in flight). A converged gate stands from 1 on (`RshLr::note_gate`).
+    verify: Option<usize>,
+    /// `rms(D − D_r)` of the last build (0 after an exact one).
+    delta_rms: f64,
     anchors: usize,
     failed_verifications: usize,
-    /// The next build is exact at the current density (a verification).
+    /// The next build is exact (a verification).
     pending_exact: bool,
-    /// The last build was exact (anchor, verification or exact mode).
-    last_exact: bool,
     /// The last build set an anchor: the caller restarts DIIS.
     diis_reset: bool,
 }
 
-/// What [`RshLr::build`] needs from the solve.
+/// What `RshLr::build` needs from the solve.
 pub(crate) struct LrInputs<'r, 'a> {
     pub ctx: &'r ParallelContext,
     pub prep: &'r PreparedBasis,
@@ -270,12 +281,11 @@ impl<'a> RshLr<'a> {
             kx_r: None,
             d_r: None,
             e_corr: 0.0,
-            verified: false,
-            polish: 0,
+            verify: None,
+            delta_rms: 0.0,
             anchors: 0,
             failed_verifications: 0,
             pending_exact: false,
-            last_exact: false,
             diis_reset: false,
         });
         Ok(Some(Self {
@@ -389,24 +399,38 @@ impl<'a> RshLr<'a> {
         let Some(a) = self.anchor.as_ref() else {
             return self.cheap(inp, d, c_occ);
         };
+        let verifying = a.pending_exact;
+        {
+            let a = self.anchor.as_mut().expect("anchor");
+            a.verify = if verifying {
+                Some(0)
+            } else {
+                a.verify.map(|k| k + 1)
+            };
+        }
+        let a = self.anchor.as_ref().expect("anchor");
         if a.anchors >= a.cfg.max_anchors {
             let (k, q) = self.exact(inp, d)?;
             let a = self.anchor.as_mut().expect("anchor");
             a.pending_exact = false;
-            a.last_exact = true;
             a.e_corr = 0.0;
+            a.delta_rms = 0.0;
             return Ok((k, q));
         }
-        let anchor_now = a.pending_exact || (a.kx_r.is_none() && dp_rms < a.cfg.threshold);
-        if anchor_now {
+        let first = a.kx_r.is_none();
+        if verifying || (first && dp_rms < a.cfg.threshold) {
             let (kx, q) = self.exact(inp, d)?;
             let a = self.anchor.as_mut().expect("anchor");
             a.anchors += 1;
             a.kx_r = Some(kx.clone());
             a.d_r = Some(d.clone());
             a.e_corr = 0.0;
+            a.delta_rms = 0.0;
             a.pending_exact = false;
-            a.last_exact = true;
+            // DIIS restarts on every anchor. At a verification the stored
+            // Fock matrices still extrapolate to the previous anchor's fixed
+            // point, so without a restart the next gate measures that step
+            // instead of the exact Fock matrix's: 1.3e-10 Eh on C8H18.
             a.diis_reset = true;
             return Ok((kx, q));
         }
@@ -414,12 +438,12 @@ impl<'a> RshLr<'a> {
             // Before the first anchor: the cheap builder alone.
             let (kc, _) = self.cheap(inp, d, c_occ)?;
             let a = self.anchor.as_mut().expect("anchor");
-            a.last_exact = false;
             a.e_corr = 0.0;
             return Ok((kc, 0));
         };
         // The direct form (module doc): s K_c(δ / s), δ = D − D_r.
         let delta = d - d_r;
+        let delta_rms = (delta.iter().map(|x| x * x).sum::<f64>() / delta.len() as f64).sqrt();
         let s = delta.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
         let kc_delta = if s > 0.0 {
             let (mut k, _) = self.cheap(inp, &(&delta / s), None)?;
@@ -429,85 +453,76 @@ impl<'a> RshLr<'a> {
             Array2::<f64>::zeros(d.raw_dim())
         };
         let a = self.anchor.as_mut().expect("anchor");
-        a.last_exact = false;
+        a.delta_rms = delta_rms;
         a.e_corr =
             anchored_energy_correction(&delta, &kc_delta, &kx_r, a.d_r.as_ref().expect("d_r"));
         Ok((kx_r + kc_delta, 0))
     }
 
-    /// Whether the last Fock matrix's long-range exchange was exact (always
-    /// `true` without an anchor: there is nothing to verify).
-    pub(crate) fn last_build_exact(&self) -> bool {
-        self.anchor.as_ref().is_none_or(|a| a.last_exact)
-            && self
-                .sr
-                .as_ref()
-                .is_none_or(crate::rsh_sr_ace::SrAce::last_build_exact)
+    /// The SCF's gate passed (`passed`) or not on this iteration's Fock
+    /// matrix; returns whether a pass stands (the SCF stops). Without an
+    /// anchor every pass stands. With one (module doc, "Verification"): a
+    /// pass with no verification in flight asks for the next build to be
+    /// exact and iterates; the gate on that exact build iterates whatever it
+    /// says (one step on the new anchor first). From the build after it the
+    /// SCF iterates on the new anchor (a failed gate is counted, nothing
+    /// else) and a pass stands, unless the density has moved more than the
+    /// anchor threshold from the anchor (rms), which starts another
+    /// verification.
+    ///
+    /// Under `rsh_sr_ace` the compressed short-range operator keeps the same
+    /// protocol (`SrAce::note_gate`) and a pass stands only when both agree;
+    /// both ask for their exact build on the same pass.
+    pub(crate) fn note_gate(&mut self, passed: bool) -> bool {
+        let anchor_stands = self.note_anchor_gate(passed);
+        let sr_stands = self.sr.as_mut().is_none_or(|s| s.note_gate(passed));
+        anchor_stands && sr_stands
     }
 
-    /// Whether a converged gate must be re-checked against an exact Fock
-    /// matrix: an anchor is configured and the builds are not yet all exact
-    /// (after `max_anchors` every build is exact and the gate stands).
-    pub(crate) fn needs_verification(&self) -> bool {
-        self.anchor
-            .as_ref()
-            .is_some_and(|a| !a.verified && (a.anchors < a.cfg.max_anchors || !a.last_exact))
-            || self
-                .sr
-                .as_ref()
-                .is_some_and(crate::rsh_sr_ace::SrAce::needs_verification)
-    }
-
-    /// A verification passed: the SCF continues on the anchor it set (at the
-    /// verified density) and its next converged gate stands.
-    pub(crate) fn mark_verified(&mut self) {
-        if let Some(a) = self.anchor.as_mut() {
-            a.verified = true;
-            a.polish = 1;
+    /// The anchor's half of [`RshLr::note_gate`].
+    fn note_anchor_gate(&mut self, passed: bool) -> bool {
+        let Some(a) = self.anchor.as_mut() else {
+            return passed;
+        };
+        match a.verify {
+            Some(k) if k >= 1 => {
+                if !passed {
+                    a.failed_verifications += 1;
+                    return false;
+                }
+                if a.delta_rms > a.cfg.threshold {
+                    a.verify = None;
+                    a.pending_exact = true;
+                    return false;
+                }
+                true
+            }
+            Some(_) => false,
+            None => {
+                a.pending_exact |= passed;
+                false
+            }
         }
-        if let Some(s) = self.sr.as_mut() {
-            s.mark_verified();
-        }
-    }
-
-    /// Whether a converged gate right after a passed verification must be
-    /// iterated through (once): that gate measures only the verification's
-    /// own step, taken from a DIIS history of the previous anchor, so one
-    /// more step on the new anchor is taken before the gate stands. Measured
-    /// on C8H18/def2-SVP with COSX (10, 14): stopping at that first gate left
-    /// 7e-11 Eh against exact LR every iteration converged to rms ΔD < 1e-9.
-    pub(crate) fn take_polish(&mut self) -> bool {
-        self.anchor.as_mut().is_some_and(|a| {
-            let p = a.polish > 0;
-            a.polish = a.polish.saturating_sub(1);
-            p
-        })
     }
 
     /// The last build's correction to the SCF's trace energy, in units of
     /// `−¼ c_lr` (the caller scales it): 0 after an exact build, otherwise
-    /// [`anchored_energy_correction`].
+    /// `anchored_energy_correction`.
     pub(crate) fn energy_correction(&self) -> f64 {
         self.anchor.as_ref().map_or(0.0, |a| a.e_corr)
     }
 
-    /// Ask for the next build to be exact at the current density.
-    pub(crate) fn request_exact(&mut self) {
-        if let Some(a) = self.anchor.as_mut() {
-            a.pending_exact = true;
-        }
-        if let Some(s) = self.sr.as_mut() {
-            s.request_exact();
-        }
-    }
-
     /// Whether the last build set an anchor (DIIS must restart); clears it.
     pub(crate) fn take_diis_reset(&mut self) -> bool {
-        let anchored = self
-            .anchor
+        self.anchor
             .as_mut()
-            .is_some_and(|a| std::mem::take(&mut a.diis_reset));
-        // Both flags are taken: either operator changing restarts DIIS.
+            .is_some_and(|a| std::mem::take(&mut a.diis_reset))
+    }
+
+    /// [`RshLr::take_diis_reset`] or the compressed short range refreshed its
+    /// operator; both flags are taken.
+    pub(crate) fn take_any_diis_reset(&mut self) -> bool {
+        let anchored = self.take_diis_reset();
         let sr = self
             .sr
             .as_mut()
@@ -515,38 +530,34 @@ impl<'a> RshLr<'a> {
         anchored | sr
     }
 
-    /// Record a failed verification.
-    pub(crate) fn note_failed_verification(&mut self) {
-        if let Some(a) = self.anchor.as_mut() {
-            a.failed_verifications += 1;
-        }
-        if let Some(s) = self.sr.as_mut() {
-            s.note_failed_verification();
-        }
-    }
-
     /// The record for `ScfResult::rsh_lr`.
     pub(crate) fn record(&self) -> RshLrRecord {
         let a = self.anchor.as_ref();
-        let (sr_exact, sr_frozen) = self
-            .sr
-            .as_ref()
-            .map_or((self.sr_plain_builds, 0), crate::rsh_sr_ace::SrAce::counts);
         RshLrRecord {
             exchange: self.exchange,
             anchored: a.is_some(),
             exact_builds: self.exact_builds,
             cheap_builds: self.cheap_builds,
             anchors: a.map_or(0, |a| a.anchors),
-            failed_verifications: a.map_or(0, |a| a.failed_verifications).max(
-                self.sr
-                    .as_ref()
-                    .map_or(0, crate::rsh_sr_ace::SrAce::failed_verifications),
-            ),
-            sr_ace: self.sr.as_ref().map(crate::rsh_sr_ace::SrAce::refresh),
-            sr_exact_builds: sr_exact,
-            sr_frozen_builds: sr_frozen,
+            failed_verifications: a.map_or(0, |a| a.failed_verifications),
+            ..RshLrRecord::default()
         }
+    }
+
+    /// [`RshLr::record`] with the compressed short range's counters.
+    pub(crate) fn full_record(&self) -> RshLrRecord {
+        let mut r = self.record();
+        let (exact, frozen) = self
+            .sr
+            .as_ref()
+            .map_or((self.sr_plain_builds, 0), crate::rsh_sr_ace::SrAce::counts);
+        r.sr_exact_builds = exact;
+        r.sr_frozen_builds = frozen;
+        if let Some(sr) = self.sr.as_ref() {
+            r.sr_ace = Some(sr.refresh());
+            r.failed_verifications = r.failed_verifications.max(sr.failed_verifications());
+        }
+        r
     }
 }
 
@@ -599,9 +610,22 @@ fn exact_lr_k(
 pub(crate) fn nondefault_route(config: &crate::rhf::RhfConfig, omega: f64) -> bool {
     // `rsh_sr_ace` counts at any omega: on a functional that is not
     // range-separated it is an error ([`check_sr_ace`]), not a no-op.
-    config.rsh_sr_ace.is_some()
-        || (omega > 0.0
-            && (config.rsh_lr_exchange != RshLrExchange::Fitted || config.rsh_lr_anchor.is_some()))
+    config.rsh_sr_ace.is_some() || nondefault_lr_route(config, omega)
+}
+
+/// Whether `config` asks for any non-default exchange route (COSX, anchor
+/// or compressed short range), whatever the functional: they all build
+/// molecular integrals, which an injected exchange builder cannot use.
+pub(crate) fn molecular_exchange_route(config: &crate::rhf::RhfConfig) -> bool {
+    config.rsh_lr_exchange != RshLrExchange::Fitted
+        || config.rsh_lr_anchor.is_some()
+        || config.rsh_sr_ace.is_some()
+}
+
+/// The long-range half of [`nondefault_route`].
+fn nondefault_lr_route(config: &crate::rhf::RhfConfig, omega: f64) -> bool {
+    omega > 0.0
+        && (config.rsh_lr_exchange != RshLrExchange::Fitted || config.rsh_lr_anchor.is_some())
 }
 
 /// Refuse a non-default long-range route for `what`: the open-shell solves,
@@ -623,19 +647,51 @@ pub(crate) fn refuse_nondefault(
     )))
 }
 
+/// Refuse a result the SCF solved on a non-default long-range route
+/// (`ScfResult::rsh_lr` is set) for `what`: the entry points that take a
+/// result without its config (e.g. `ks_gradient::ks_gradient_closed`) would
+/// otherwise differentiate the fitted erf exchange, which is not the exchange
+/// the energy used. Plain `"link"` is refused too, as
+/// [`refuse_nondefault`] does for the config: its gradient would be the
+/// fitted one, off by the fit error.
+pub(crate) fn refuse_result(rec: Option<&RshLrRecord>, what: &str) -> Result<(), FerricError> {
+    let Some(r) = rec else {
+        return Ok(());
+    };
+    let mut route = String::new();
+    if r.anchored {
+        route.push_str(" with rsh_lr_anchor = \"link\"");
+    }
+    if let Some(k) = r.sr_ace {
+        route.push_str(&format!(" with rsh_sr_ace = {k}"));
+    }
+    Err(FerricError::General(format!(
+        "{what} is not supported for a result solved with rsh_lr_exchange = \"{}\"{route}: the \
+         non-default long-range exchange routes are implemented for the closed-shell RKS energy \
+         only. Use rsh_lr_exchange = \"fitted\" without rsh_lr_anchor and rsh_sr_ace.",
+        r.exchange.as_str()
+    )))
+}
+
 /// `rsh_lr_exchange = "x"`, plus ` with rsh_lr_anchor = "link"` when anchored.
 fn route_name(config: &crate::rhf::RhfConfig) -> String {
-    let mut s = format!("rsh_lr_exchange = \"{}\"", config.rsh_lr_exchange.as_str());
-    if config.rsh_lr_anchor.is_some() {
-        s.push_str(" with rsh_lr_anchor = \"link\"");
-    }
+    let mut s = lr_route_name(config);
     if let Some(k) = config.rsh_sr_ace {
         s.push_str(&format!(" with rsh_sr_ace = {k}"));
     }
     s
 }
 
-/// [`check_sr_ace`] for `config`'s own functional (what a binding runs before
+/// The long-range half of [`route_name`].
+fn lr_route_name(config: &crate::rhf::RhfConfig) -> String {
+    let mut s = format!("rsh_lr_exchange = \"{}\"", config.rsh_lr_exchange.as_str());
+    if config.rsh_lr_anchor.is_some() {
+        s.push_str(" with rsh_lr_anchor = \"link\"");
+    }
+    s
+}
+
+/// `check_sr_ace` for `config`'s own functional (what a binding runs before
 /// the SCF, so a bad request is an input error and not a solver failure).
 pub fn preflight_sr_ace(config: &crate::rhf::RhfConfig) -> Result<(), FerricError> {
     check_sr_ace(config, config_omega(config)).map(|_| ())
@@ -714,6 +770,9 @@ mod tests {
             RshLrExchange::Link,
         ] {
             assert_eq!(RshLrExchange::parse(e.as_str()).unwrap(), e);
+            // The checkpoint's spelling is the same one.
+            let json = serde_json::to_string(&e).unwrap();
+            assert_eq!(json, format!("\"{}\"", e.as_str()));
         }
         assert_eq!(RshLrExchange::parse("COSX").unwrap(), RshLrExchange::Cosx);
         let err = RshLrExchange::parse("exact").unwrap_err().to_string();
@@ -763,10 +822,10 @@ mod tests {
         let e = Array2::from_shape_fn((n, n), |(i, j)| ((i * 7 + j * 7 + i * j) % 5) as f64 - 2.0);
         // The anchor: the first build below the threshold is exact at D_r.
         let (kx, _) = lr.build(&inp, &d_r, None, 0.0).unwrap();
-        assert!(lr.last_build_exact());
+        assert_eq!(lr.record().exact_builds, 1);
         let slope = |lr: &mut RshLr<'_>, eps: f64| {
             let (k, _) = lr.build(&inp, &(&d_r + &(&e * eps)), None, 0.0).unwrap();
-            assert!(!lr.last_build_exact());
+            assert_eq!(lr.record().exact_builds, 1);
             (k - &kx) / eps
         };
         let s1 = slope(&mut lr, 1e-3);
@@ -789,6 +848,75 @@ mod tests {
             diff_form > 1e-7 * scale,
             "the difference form passes too: {diff_form:e} of {scale:e}"
         );
+    }
+
+    /// The verification's gate sequence, driven as `build` advances it: a
+    /// pass with nothing in flight asks for an exact build and iterates; the
+    /// gate on that exact build iterates even when it passes; after it a
+    /// failed gate iterates on (counted) and a pass stands unless the density
+    /// is more than the anchor threshold from the anchor.
+    #[test]
+    fn a_passed_gate_stands_only_one_build_after_the_exact_one() {
+        let mut lr = RshLr {
+            exchange: RshLrExchange::Cosx,
+            cosx: None,
+            exact_bounds: None,
+            anchor: Some(AnchorState {
+                cfg: RshLrAnchor::default(),
+                kx_r: None,
+                d_r: None,
+                e_corr: 0.0,
+                verify: None,
+                delta_rms: 0.0,
+                anchors: 1,
+                failed_verifications: 0,
+                pending_exact: false,
+                diis_reset: false,
+            }),
+            cheap_builds: 0,
+            exact_builds: 0,
+            sr: None,
+            sr_plain_builds: 0,
+        };
+        // What `build` does to the state on each Fock build.
+        let advance = |lr: &mut RshLr<'_>| {
+            let a = lr.anchor.as_mut().unwrap();
+            a.verify = if std::mem::take(&mut a.pending_exact) {
+                Some(0)
+            } else {
+                a.verify.map(|k| k + 1)
+            };
+        };
+        assert!(!lr.note_gate(false));
+        assert!(!lr.note_gate(true), "a cheap build's pass must not stand");
+        assert!(lr.anchor.as_ref().unwrap().pending_exact);
+        advance(&mut lr); // the exact build
+        assert!(
+            !lr.note_gate(true),
+            "the gate on the exact build must not stand"
+        );
+        advance(&mut lr);
+        assert!(
+            !lr.note_gate(false),
+            "a failed gate iterates on the new anchor"
+        );
+        assert_eq!(lr.record().failed_verifications, 1);
+        advance(&mut lr);
+        // Far from the anchor at a passed gate: verify again.
+        lr.anchor.as_mut().unwrap().delta_rms = 2.0 * RshLrAnchor::DEFAULT_THRESHOLD;
+        assert!(
+            !lr.note_gate(true),
+            "a pass far from the anchor must not stand"
+        );
+        assert!(lr.anchor.as_ref().unwrap().pending_exact);
+        advance(&mut lr); // the exact build
+        lr.anchor.as_mut().unwrap().delta_rms = 0.0;
+        assert!(!lr.note_gate(true));
+        advance(&mut lr);
+        assert!(lr.note_gate(true));
+        // Without an anchor every pass stands.
+        lr.anchor = None;
+        assert!(lr.note_gate(true) && !lr.note_gate(false));
     }
 
     #[test]
@@ -814,5 +942,26 @@ mod tests {
         for bad in [0.0, -1e-3, f64::NAN, f64::INFINITY] {
             assert!(RshLrAnchor::parse("link", Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    /// The checkpoint's record reads back its compressed short-range counters
+    /// and a file written before them (no such keys) as off.
+    #[test]
+    fn record_round_trips_and_reads_older_files() {
+        let r = RshLrRecord {
+            sr_ace: Some(3),
+            sr_exact_builds: 4,
+            sr_frozen_builds: 7,
+            ..RshLrRecord::default()
+        };
+        let back: RshLrRecord = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(back, r);
+        let old = r#"{"exchange":"cosx","anchored":true,"exact_builds":2,"cheap_builds":11,
+                      "anchors":2,"failed_verifications":1}"#;
+        let old: RshLrRecord = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            (old.sr_ace, old.sr_exact_builds, old.sr_frozen_builds),
+            (None, 0, 0)
+        );
     }
 }

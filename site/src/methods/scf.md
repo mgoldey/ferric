@@ -1130,16 +1130,24 @@ the cheap builder
 exactly symmetric; that trace left 1.5e-8 Ha on C8H18 / def2-SVP.
 
 When the SCF passes its own gate on an anchored Fock matrix, it does not stop.
-The next build is exact at that density, which also re-anchors there. One DIIS
-step from that exact Fock matrix is then checked against the same gate (rms
-and max ΔD, and the energy change against the anchored energy at the same
-density), and DIIS restarts. On a fail the SCF continues and its next
-converged gate is verified again; after three anchors every build is exact.
-On a pass the SCF takes one more step on the new anchor, and the next gate
-passed stands. The usual count is two exact builds, the anchor and the check.
+It takes its step, and the next build is exact at the new density, which
+becomes the new anchor; DIIS restarts there. The gate on that exact build
+measures the anchored step that led to it, so the SCF takes one step from the
+exact Fock matrix, and the first gate passed from the build after that on
+stands. A failed gate there means only that the SCF has not settled on the new
+anchor; it keeps iterating, and a passed gate starts another check only if the
+density is then more than the anchor threshold (rms) from the anchor. After
+three anchors every build is exact. (Counting the failed gate as a failed
+check cost C32H66 two more exact builds: the first step after DIIS restarts is
+a plain Roothaan step, larger than the gate.) No build repeats a density.
+DIIS must restart at the check: with the stored anchored Fock matrices, DIIS
+extrapolates back to the old anchor's fixed point and the gate passes there,
+which left 1.3e-10 Ha on C8H18 / def2-SVP. The usual count is two exact builds,
+the anchor and the check.
 `DftResult.rsh_lr` (Python), the printout and the JSON `run_end.extra.rsh_lr`
 (CLI) report `exact_builds`, `cheap_builds`, `anchors` and
-`failed_verifications`. Measurements on linear alkanes up to C64H130 are in
+`failed_verifications` (gates failed after a check's exact build, while the SCF
+settled on that anchor). Measurements on linear alkanes up to C64H130 are in
 `prototypes/few_lr/RUNDFT.md` on the prototypes branch.
 
 **Scope.** The non-default routes are closed-shell RKS energies. These are
@@ -1179,11 +1187,12 @@ and cost 7 to 25 exact builds in the prototype).
 
 **The check.** A converged gate on a frozen Fock matrix is not trusted. The
 SCF rebuilds every frozen and anchored operator exactly at the current
-density and re-checks the gate on that Fock matrix, with the same
-verification as the anchored long-range route (above; one check serves both
-when `rsh_lr_anchor` is also set). Passed, the SCF stops at the next
-converged gate. Failed, it continues from the exact build. After three failed
-checks every build is exact, so the fixed point is the exact-short-range SCF.
+density, takes one step from that exact Fock matrix and lets a gate passed
+from the build after it stand, with the same protocol as the anchored
+long-range route (above; one check serves both when `rsh_lr_anchor` is also
+set). A failed gate there is counted and the SCF iterates on. After three
+failed checks every build is exact, so the fixed point is the
+exact-short-range SCF.
 The energy of a frozen build is not the trace of `K_ACE`, which is not the
 exact energy away from `D_n`: it is `−¼ c [tr(D_n K(D_n)) + 2 tr((D − D_n)
 K_ACE)]`, exact at `D_n` with the exact first-order term and no

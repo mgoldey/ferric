@@ -142,10 +142,15 @@ def test_unsupported_combinations_raise(setup, kw):
         ferric.run_dft(mol, bs, XC, stability_descent=True, **kw)
 
 
-def test_final_pass_needs_k_builder_cosx(setup):
+@pytest.mark.parametrize("k_builder", [None, "cosx"])
+def test_final_pass_is_refused_with_lr_cosx(setup, k_builder):
+    # A range-separated functional does not use k_builder, so k_builder="cosx"
+    # must not make the final-pass keywords look read.
     mol, bs = setup
-    with pytest.raises(ValueError, match="final"):
-        ferric.run_dft(mol, bs, XC, rsh_lr_exchange="cosx", cosx_final_pass=True)
+    kb = {} if k_builder is None else {"k_builder": k_builder}
+    for kw in [{"cosx_final_pass": True}, {"cosx_final_grid": (50, 194)}]:
+        with pytest.raises(ValueError, match="final"):
+            ferric.run_dft(mol, bs, XC, rsh_lr_exchange="cosx", **kb, **kw)
 
 
 def test_no_effect_without_a_range_separated_functional(setup):
@@ -180,3 +185,19 @@ def test_fock_hook_adds_to_the_anchored_route(setup, link):
     assert res.converged and calls
     assert res.rsh_lr["exact_builds"] == 2
     assert abs(res.total_energy - (link.total_energy + lam * 10)) < 1e-8
+
+
+@pytest.mark.parametrize("sr", ["fitted", "link"])
+def test_certificate_names_the_short_range_route(setup, sr):
+    # The long-range record must not call an exact short-range band fitted.
+    mol, bs = setup
+    res = ferric.run_dft(
+        mol, bs, XC, rsh_lr_exchange="cosx", cosx_grid=CRUDE, rsh_sr_exchange=sr
+    )
+    cert = str(res.certificate)
+    assert "long-range exchange by COSX" in cert, cert
+    if sr == "link":
+        assert "short range by exact erfc LinK" in cert, cert
+        assert "short range fitted" not in cert, cert
+    else:
+        assert "short range fitted (aux" in cert, cert

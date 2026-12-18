@@ -683,10 +683,10 @@ pub(crate) fn run_double_hybrid(
 ///   long-range correction. The Fock matrix uses `K_x(D_r) + s K_c(δ/s)`,
 ///   `δ = D - D_r`, `s = max|δ|`, with `K_c` the `rsh_lr_exchange` builder
 ///   and `K_x` exact erf LinK at the anchor density `D_r`, set once rms ΔD
-///   falls below the threshold (DIIS restarts there). A converged gate is
-///   re-checked against an exact Fock matrix at that density, which becomes
-///   the new anchor; the run then stops at the next passed gate, with the
-///   exact-LR energy to second order in `δ`.
+///   falls below the threshold (DIIS restarts there). A passed gate is
+///   followed by one exact build (the new anchor) and stands only on the
+///   build after it, so the energy is the exact-LR one to second order
+///   in `δ`.
 ///   `DftResult.rsh_lr` reports the exact and cheap build counts. Same
 ///   restrictions as `"cosx"`.
 /// - `rsh_sr_ace` (`None` default; an integer `k >= 2`): compress the exact
@@ -813,33 +813,13 @@ pub(crate) fn run_dft(
         .map(ferric_scf::RshSrExchange::parse)
         .transpose()
         .map_err(crate::errors::input_err)?;
-    let rsh_lr_exchange = rsh_lr_exchange
-        .map(ferric_scf::RshLrExchange::parse)
-        .transpose()
-        .map_err(crate::errors::input_err)?;
-    let rsh_lr_anchor = parse_rsh_lr_anchor(rsh_lr_anchor, rsh_lr_anchor_threshold)?;
-    ferric_scf::rsh_lr::check_route(rsh_lr_exchange.unwrap_or_default(), rsh_lr_anchor)
-        .map_err(crate::errors::input_err)?;
-    if let Some(k) = rsh_sr_ace {
-        ferric_scf::rsh_sr_ace::check_refresh(k).map_err(crate::errors::input_err)?;
-    }
-    let lr_nondefault = rsh_lr_exchange.is_some_and(|x| x != ferric_scf::RshLrExchange::Fitted)
-        || rsh_lr_anchor.is_some()
-        || rsh_sr_ace.is_some();
-    if lr_nondefault && with_gradient {
-        return Err(crate::errors::input_err(
-            "run_dft: rsh_lr_exchange=\"cosx\"/\"link\" / rsh_lr_anchor / rsh_sr_ace cannot \
-             be combined with with_gradient=True: the long-range COSX and LinK erf gradients \
-             and the compressed short-range exchange are not wired",
-        ));
-    }
-    if lr_nondefault && stability_descent == Some(true) {
-        return Err(crate::errors::input_err(
-            "run_dft: rsh_lr_exchange=\"cosx\"/\"link\" / rsh_lr_anchor / rsh_sr_ace cannot \
-             be combined with stability_descent=True: the orbital Hessian needs the fitted \
-             long-range and exact short-range exchange response",
-        ));
-    }
+    let (rsh_lr_exchange, rsh_lr_anchor) = resolve_rsh_lr_kwargs(
+        rsh_lr_exchange,
+        (rsh_lr_anchor, rsh_lr_anchor_threshold),
+        with_gradient,
+        stability_descent == Some(true),
+        rsh_sr_ace,
+    )?;
     let sys = crate::system::prepare_screened(py, mol, basis_set, screening.unwrap_or_default())?;
     let (ctx, emol, prep, op) = (sys.ctx(), sys.mol(), sys.basis(), sys.op());
     // Parse the string/PyO3 kwargs in the order the pre-`ScfOptions`
@@ -2090,6 +2070,48 @@ pub(crate) fn mbd_rsscs_energy(
         r_vdw_rsscs: res.r_vdw_rsscs,
         omega_rsscs: res.omega_rsscs,
     })
+}
+
+/// `run_dft`'s `rsh_lr_*` kwargs parsed and checked: a supported route, and
+/// no gradient or stability descent on a non-default one.
+fn resolve_rsh_lr_kwargs(
+    exchange: Option<&str>,
+    (anchor, threshold): (Option<&str>, Option<f64>),
+    with_gradient: bool,
+    stability_descent: bool,
+    rsh_sr_ace: Option<usize>,
+) -> PyResult<(
+    Option<ferric_scf::RshLrExchange>,
+    Option<ferric_scf::RshLrAnchor>,
+)> {
+    let exchange = exchange
+        .map(ferric_scf::RshLrExchange::parse)
+        .transpose()
+        .map_err(crate::errors::input_err)?;
+    let anchor = parse_rsh_lr_anchor(anchor, threshold)?;
+    ferric_scf::rsh_lr::check_route(exchange.unwrap_or_default(), anchor)
+        .map_err(crate::errors::input_err)?;
+    if let Some(k) = rsh_sr_ace {
+        ferric_scf::rsh_sr_ace::check_refresh(k).map_err(crate::errors::input_err)?;
+    }
+    let nondefault = exchange.is_some_and(|x| x != ferric_scf::RshLrExchange::Fitted)
+        || anchor.is_some()
+        || rsh_sr_ace.is_some();
+    if nondefault && with_gradient {
+        return Err(crate::errors::input_err(
+            "run_dft: rsh_lr_exchange=\"cosx\"/\"link\" / rsh_lr_anchor / rsh_sr_ace cannot \
+             be combined with with_gradient=True: the long-range COSX and LinK erf gradients \
+             and the compressed short-range exchange are not wired",
+        ));
+    }
+    if nondefault && stability_descent {
+        return Err(crate::errors::input_err(
+            "run_dft: rsh_lr_exchange=\"cosx\"/\"link\" / rsh_lr_anchor / rsh_sr_ace cannot \
+             be combined with stability_descent=True: the orbital Hessian needs the fitted \
+             long-range and exact short-range exchange response",
+        ));
+    }
+    Ok((exchange, anchor))
 }
 
 /// `rsh_lr_anchor=` (`"link"` or `None`) with `rsh_lr_anchor_threshold=`; a

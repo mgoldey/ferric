@@ -430,6 +430,23 @@ pub struct ScfOptions {
     pub verbose: Option<bool>,
 }
 
+/// Lower `rsh_sr_ace`: the compression is of the exact short-range
+/// exchange, so an unset `rsh_sr_exchange` follows it to `Link` (an explicit
+/// "fitted" is refused by `rsh_lr::check_sr_ace`).
+fn lower_sr_ace(
+    c: &mut crate::rhf::RhfConfig,
+    rsh_sr_exchange: Option<crate::fock_assembly::RshSrExchange>,
+    rsh_sr_ace: Option<usize>,
+) {
+    if rsh_sr_ace.is_none() {
+        return;
+    }
+    c.rsh_sr_ace = rsh_sr_ace;
+    if rsh_sr_exchange.is_none() {
+        c.rsh_sr_exchange = crate::fock_assembly::RshSrExchange::Link;
+    }
+}
+
 impl ScfOptions {
     /// Lower these options onto [`RhfConfig::default`] (also the
     /// `UhfConfig` / `RohfConfig` aliases). Pure: no I/O, no environment.
@@ -608,11 +625,6 @@ impl ScfOptions {
         }
         if let Some(v) = rsh_sr_exchange {
             c.rsh_sr_exchange = v;
-        } else if rsh_sr_ace.is_some() {
-            // The compression is of the exact short-range exchange: an
-            // unset builder follows it (an explicit "fitted" is refused by
-            // `rsh_lr::check_sr_ace`).
-            c.rsh_sr_exchange = crate::fock_assembly::RshSrExchange::Link;
         }
         if let Some(v) = rsh_lr_exchange {
             c.rsh_lr_exchange = v;
@@ -620,9 +632,7 @@ impl ScfOptions {
         if rsh_lr_anchor.is_some() {
             c.rsh_lr_anchor = rsh_lr_anchor;
         }
-        if rsh_sr_ace.is_some() {
-            c.rsh_sr_ace = rsh_sr_ace;
-        }
+        lower_sr_ace(&mut c, rsh_sr_exchange, rsh_sr_ace);
         if let Some(v) = verbose {
             c.verbose = v;
         }
