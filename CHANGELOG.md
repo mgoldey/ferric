@@ -15,6 +15,19 @@ the files only.
 
 ### Added
 
+- **Linear, reusable COSX exchange.** `ferric_scf::cosx_k::CosxK::
+  build_unit_scaled` builds `s K[D/s]`, `s = max|D|`, so the absolute screens
+  (pair bound, `eps_d`) see a unit-scale density: `K[cD] = cK[D]` to rounding,
+  and a difference density is screened on its own scale (`K[D+P] - K[D] - K[P]`
+  was ~2e-7 at C8, grid (10, 14), for a 7e-5 response, which stalled a
+  dual-level SCF near `max|dD|` 1e-5). `AoIntegrals.cosx_k(..., unit_scale=True)`
+  uses it by default (`unit_scale=False` is the SCF's absolute screen), and
+  `AoIntegrals.cosx_builder(grid=, operator=, omega=, cache_gb=)` returns a
+  `CosxK` whose `.k(D)` (a matrix or a stack) reuses the grid, pair bounds,
+  overlap-fit factor and, up to `cache_gb`, the AO values on the grid
+  (`CosxK::set_basis_cache_bytes`), returning exactly what `cosx_k` does.
+  Additivity of the map stays at the screen's error; an exactly linear fixed
+  screen is not implemented. SCF drivers are unchanged.
 - **Range-separated COSX exchange.** `AoIntegrals.cosx_k(D, *,
   operator="coulomb"|"erf"|"erfc", omega=None, ...)` builds the
   seminumerical exchange of the attenuated kernels `erf(ωr)/r` and

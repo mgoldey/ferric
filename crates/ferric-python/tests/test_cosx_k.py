@@ -84,12 +84,19 @@ def test_range_separated_converges_to_link_k(water, operator):
 def test_erf_plus_erfc_is_coulomb(water):
     ints, p = water
     g = (50, 194, "none")
+    kc = ints.cosx_k(p, grid=g, unit_scale=False)
+    ks = ints.cosx_k(p, grid=g, operator="erfc", omega=OMEGA, unit_scale=False)
+    kl = ints.cosx_k(p, grid=g, operator="erf", omega=OMEGA, unit_scale=False)
+    # erfc screens with its own (attenuated) pair bound, so the identity holds
+    # to the screen's precision (1.8e-9 measured here), not to round-off.
+    # unit_scale=False is the SCF's absolute screen, at which that was measured.
+    assert np.abs(ks + kl - kc).max() < 1e-8
+    # The unit-scaled default divides this density (max|D| > 1) down before
+    # screening, so the same identity holds to a few times that (1.3e-8).
     kc = ints.cosx_k(p, grid=g)
     ks = ints.cosx_k(p, grid=g, operator="erfc", omega=OMEGA)
     kl = ints.cosx_k(p, grid=g, operator="erf", omega=OMEGA)
-    # erfc screens with its own (attenuated) pair bound, so the identity holds
-    # to the screen's precision (1.8e-9 measured here), not to round-off.
-    assert np.abs(ks + kl - kc).max() < 1e-8
+    assert np.abs(ks + kl - kc).max() < 3e-8
     # the short-range part is the smaller one at omega = 0.3
     assert np.abs(ks).max() < np.abs(kc).max()
 

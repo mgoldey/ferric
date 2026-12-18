@@ -728,6 +728,7 @@ class AoIntegrals:
         overlap_fit: bool | None = None,
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
+        unit_scale: bool = True,
     ) -> NDArray[np.float64]:
         """Seminumerical (COSX) exchange K = sum (mu lam|g|nu sig) D_lam,sig of
         a symmetric AO density (nao, nao), as run_rhf(k_builder="cosx") builds
@@ -735,7 +736,27 @@ class AoIntegrals:
         (default, no omega), "erf" or "erfc" with omega > 0 (Bohr^-1); only
         the point-charge potential integrals change. grid / overlap_fit as
         run_rhf's cosx_grid / cosx_overlap_fit (default: pruned sgx (35, 194),
-        overlap fit on, no final pass). The grid is rebuilt on every call."""
+        overlap fit on, no final pass). unit_scale (default True) builds
+        s * K(D / s) with s = max|D|, so the screens act on a unit-scale
+        density: K(c D) = c K(D) to rounding, and a difference density is
+        screened on its own scale; False screens at the density's absolute
+        scale, as the SCF's k_builder="cosx" does. The grid is rebuilt on
+        every call; cosx_builder builds it once."""
+        ...
+    def cosx_builder(
+        self,
+        *,
+        grid: tuple[int, int] | tuple[int, int, str] | None = None,
+        overlap_fit: bool | None = None,
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+        cache_gb: float = 1.0,
+    ) -> CosxK:
+        """A reusable COSX exchange builder (same grid / overlap_fit /
+        operator / omega as cosx_k): the grid, pair bounds, overlap-fit factor
+        and, up to cache_gb, the AO values on the grid are built once, and
+        .k(D) equals cosx_k(D, ...) bit for bit. The object keeps this
+        AoIntegrals alive."""
         ...
     def kinetic(self) -> NDArray[np.float64]: ...
     def nuclear(self) -> NDArray[np.float64]: ...
@@ -1314,6 +1335,35 @@ class SplitRiJ:
     def memory_bytes(self) -> int: ...
     def j(self, density: NDArray[np.float64]) -> NDArray[np.float64]:
         """(nao, nao) or a (k, nao, nao) stack, as AoIntegrals.jk."""
+        ...
+
+class CosxK:
+    """COSX exchange builder from AoIntegrals.cosx_builder(...): grid, pair
+    bounds, overlap-fit factor and (up to cache_gb) the AO values on the grid
+    are built once; k(D) is cosx_k(D, ...) without rebuilding them."""
+
+    @property
+    def nao(self) -> int: ...
+    @property
+    def npts(self) -> int:
+        """Points in the exchange grid."""
+        ...
+    @property
+    def cache_bytes(self) -> int:
+        """Bytes of AO values on the grid held for reuse (0 before the first
+        k, at most cache_gb)."""
+        ...
+    @property
+    def last_timings(self) -> dict[str, float]:
+        """Seconds of the last k call's phases: total, ao_eval, kernel
+        (A-build), blas, fit."""
+        ...
+    def k(
+        self, density: NDArray[np.float64], *, unit_scale: bool = True
+    ) -> NDArray[np.float64]:
+        """K of a symmetric density (nao, nao) or a stack (k, nao, nao), in
+        the same shape; equals cosx_k(D, ...) bit for bit. unit_scale as in
+        cosx_k."""
         ...
 
 class GridLrCoulomb:

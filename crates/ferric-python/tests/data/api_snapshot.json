@@ -103,6 +103,40 @@
       }
      ]
     },
+    "cosx_builder": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "grid"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "overlap_fit"
+      },
+      {
+       "default": "'coulomb'",
+       "kind": "KEYWORD_ONLY",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "KEYWORD_ONLY",
+       "name": "omega"
+      },
+      {
+       "default": "1.0",
+       "kind": "KEYWORD_ONLY",
+       "name": "cache_gb"
+      }
+     ]
+    },
     "cosx_k": {
      "kind": "method",
      "signature": [
@@ -133,6 +167,11 @@
        "default": "None",
        "kind": "KEYWORD_ONLY",
        "name": "omega"
+      },
+      {
+       "default": "True",
+       "kind": "KEYWORD_ONLY",
+       "name": "unit_scale"
       }
      ]
     },
@@ -1863,6 +1902,41 @@
    ],
    "constructor": null,
    "members": {}
+  },
+  "CosxK": {
+   "constructor": null,
+   "members": {
+    "cache_bytes": {
+     "kind": "attribute"
+    },
+    "k": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "density"
+      },
+      {
+       "default": "True",
+       "kind": "KEYWORD_ONLY",
+       "name": "unit_scale"
+      }
+     ]
+    },
+    "last_timings": {
+     "kind": "attribute"
+    },
+    "nao": {
+     "kind": "attribute"
+    },
+    "npts": {
+     "kind": "attribute"
+    }
+   }
   },
   "Cphf": {
    "constructor": null,

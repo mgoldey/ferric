@@ -123,7 +123,7 @@
 //! the prototype (Becke weights are non-negative in practice).
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ferric_core::mol::Molecule;
@@ -978,6 +978,9 @@ pub struct CosxK<'a> {
     /// Functions per shell.
     shell_dim: Vec<usize>,
     last: CosxTimings,
+    /// Density-independent per-block data of the sparse path kept between
+    /// builds ([`CosxK::set_basis_cache_bytes`]); empty and inert by default.
+    xcache: Mutex<XCache>,
     /// Grid blocks whose kernel sub-batches share one parallel region
     /// ([`block_group_len`]). Scheduling only: `K` does not depend on it.
     block_group: usize,
@@ -1166,6 +1169,7 @@ impl<'a> CosxK<'a> {
             shell_off: prep.shell_offsets()[..prep.nshells()].to_vec(),
             shell_dim: prep.shell_dims().to_vec(),
             last: CosxTimings::default(),
+            xcache: Mutex::new(XCache::default()),
             block_group,
             phases: Mutex::new(phases),
             sub_stats: Mutex::new(SubBatchStats::default()),
@@ -1828,6 +1832,92 @@ impl<'a> CosxK<'a> {
         Ok(0)
     }
 
+    fn xcache_get(&self, blk: usize) -> Option<Arc<XBlock>> {
+        let c = self.xcache.lock().unwrap_or_else(|e| e.into_inner());
+        c.blocks.get(blk).and_then(Clone::clone)
+    }
+
+    /// Keep `xb` for the next build when the cap allows (a no-op at cap 0).
+    fn xcache_put(&self, blk: usize, xb: &Arc<XBlock>) {
+        let mut c = self.xcache.lock().unwrap_or_else(|e| e.into_inner());
+        let n = xb.bytes();
+        if c.cap_bytes == 0 || c.bytes + n > c.cap_bytes {
+            return;
+        }
+        if c.blocks.len() <= blk {
+            c.blocks.resize(blk + 1, None);
+        }
+        if c.blocks[blk].is_none() {
+            c.bytes += n;
+            c.blocks[blk] = Some(Arc::clone(xb));
+        }
+    }
+
+    /// Let the SPARSE path keep up to `bytes` of density-independent block
+    /// data (`X[A]`, the active-shell masks: the AO values on the grid) between
+    /// builds, so a later build skips their evaluation. `0` (the default)
+    /// keeps nothing and drops what is held. Blocks fill in grid order on the
+    /// builds that meet them; one that would pass the cap is recomputed every
+    /// time, so the cap bounds memory, never correctness: `K` is bitwise the
+    /// same with and without the cache. The dense half transform
+    /// ([`CosxHalfTransform::Dense`]) holds nothing. Thread count and block
+    /// partition do not matter: an entry depends on its block alone.
+    pub fn set_basis_cache_bytes(&mut self, bytes: usize) {
+        let c = self.xcache.get_mut().unwrap_or_else(|e| e.into_inner());
+        c.cap_bytes = bytes;
+        if bytes == 0 {
+            c.bytes = 0;
+            c.blocks = Vec::new();
+        }
+    }
+
+    /// Bytes of block data currently held ([`CosxK::set_basis_cache_bytes`]).
+    pub fn basis_cache_bytes(&self) -> usize {
+        self.xcache.lock().unwrap_or_else(|e| e.into_inner()).bytes
+    }
+
+    /// `K[D]` with the density's own magnitude factored out: builds
+    /// `max|D| * K[D / max|D|]`, so every absolute threshold (the pair screen
+    /// `screen_thresh`, the sparse masks `eps_ao`/`eps_d`) is applied to a
+    /// density whose largest element is 1, whatever `D` is.
+    ///
+    /// [`KBuilder::build`] screens at an absolute scale, which makes `K`
+    /// nonlinear in `D`: for a difference density `P = D - D_ref` with
+    /// `max|P| ~ 1e-4` nearly every pair is screened out relative to what
+    /// `P` itself deserves, and `K[D + P] - K[D] - K[P]` is of order the
+    /// screen error (measured 1.9e-7 on C8, grid (10, 14), for a perturbation
+    /// with a 7e-5 response). This entry point makes the map homogeneous,
+    /// `K[c D] = c K[D]` to rounding for every `c` (the same unit scaling
+    /// `link_k` applies), so `K[D] - K[D_ref]` can be taken as `K[D - D_ref]`
+    /// with the screen error of the difference, not of the density. Additivity
+    /// in the direction is NOT exact (a fixed density-dependent screen would
+    /// be needed); it holds to the screen's own error on the scale of the
+    /// operands: ~`screen_thresh * max|D|` per element, the bar the unscaled
+    /// build meets at `max|D| ~ 1`.
+    ///
+    /// `D` must be finite; a zero density gives `K = 0` without a build.
+    /// The SCF drivers keep calling [`KBuilder::build`] (their `max|D|` is
+    /// O(1) and their energies are unchanged by this).
+    pub fn build_unit_scaled(
+        &mut self,
+        d: &Array2<f64>,
+        k: &mut Array2<f64>,
+    ) -> Result<usize, FerricError> {
+        if d.iter().any(|x| !x.is_finite()) {
+            return Err(FerricError::General(
+                "CosxK::build_unit_scaled: the density has a non-finite entry".into(),
+            ));
+        }
+        let s = d.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        if s == 0.0 {
+            k.fill(0.0);
+            return Ok(0);
+        }
+        let n = self.build(&(d / s), k)?;
+        k.mapv_inplace(|v| v * s);
+        Ok(n)
+    }
+
     /// The grid blocks, in grid order, in groups of `block_group`.
     fn block_groups(&self) -> Vec<Vec<(&[[f64; 3]], &[f64])>> {
         let blocks: Vec<(&[[f64; 3]], &[f64])> = self
@@ -1962,12 +2052,17 @@ impl<'a> CosxK<'a> {
         t.active_ao_frac_min = f64::INFINITY;
         t.active_ao_frac_max = 0.0;
         let want_snum = snum.is_some();
-        for group in self.block_groups() {
+        let group_len = self.block_group.max(1);
+        for (gi, group) in self.block_groups().into_iter().enumerate() {
             self.ctx.check_interrupted()?;
             let tok = self.tbegin("cosx:prep (ao_eval+masks+half, parallel)");
             let preps: Vec<SparsePrep> = group
                 .par_iter()
-                .map(|&(pts, sw)| self.prep_sparse(pts, sw, d, &dmax, eps_ao, eps_d, want_snum))
+                .enumerate()
+                .map(|(i, &(pts, sw))| {
+                    let blk = gi * group_len + i;
+                    self.prep_sparse(blk, pts, sw, d, &dmax, eps_ao, eps_d, want_snum)
+                })
                 .collect::<Result<_, FerricError>>()?;
             self.tstop(tok);
             let tok = self.tbegin("cosx:snum fold");
@@ -1976,14 +2071,14 @@ impl<'a> CosxK<'a> {
                 t.gather_s += p.secs[1];
                 t.snum_s += p.secs[2];
                 t.half_s += p.secs[3];
-                let fa = p.a.aos.len() as f64 / nbf as f64;
+                let fa = p.xb.a.aos.len() as f64 / nbf as f64;
                 t.n_blocks += 1;
                 t.active_ao_frac += fa;
                 t.active_ao_frac_min = t.active_ao_frac_min.min(fa);
                 t.active_ao_frac_max = t.active_ao_frac_max.max(fa);
                 t.lambda_frac += p.lam_aos as f64 / nbf as f64;
                 if let (Some(s), Some(s_aa)) = (snum.as_deref_mut(), p.s_aa.as_ref()) {
-                    scatter_add(s, &p.a.aos, &p.a.aos, s_aa);
+                    scatter_add(s, &p.xb.a.aos, &p.xb.a.aos, s_aa);
                 }
             }
             self.tstop(tok);
@@ -2013,7 +2108,7 @@ impl<'a> CosxK<'a> {
                     };
                     let prod = (!b_aos.is_empty()).then(|| {
                         let g_b = gather_rows_same_layout(g, &b_aos);
-                        preps[i].x_a.dot(&g_b.t())
+                        preps[i].xb.x_a.dot(&g_b.t())
                     });
                     (b_aos, prod, t0.elapsed().as_secs_f64())
                 })
@@ -2023,7 +2118,7 @@ impl<'a> CosxK<'a> {
             for (&i, (b_aos, prod, secs)) in live.iter().zip(&prods) {
                 t.out_ao_frac += b_aos.len() as f64 / nbf as f64;
                 if let Some(prod) = prod {
-                    scatter_add(ktilde, &preps[i].a.aos, b_aos, prod);
+                    scatter_add(ktilde, &preps[i].xb.a.aos, b_aos, prod);
                 }
                 t.ktilde_s += secs;
             }
@@ -2044,6 +2139,7 @@ impl<'a> CosxK<'a> {
     #[allow(clippy::too_many_arguments)]
     fn prep_sparse(
         &self,
+        blk: usize,
         pts: &[[f64; 3]],
         sw: &[f64],
         d: &Array2<f64>,
@@ -2055,21 +2151,31 @@ impl<'a> CosxK<'a> {
         let nbf = self.prep.nbasis();
         let mut secs = [0.0; 4];
         let t0 = Instant::now();
-        let x = self.eval_x_block(pts, sw)?;
-        secs[0] = t0.elapsed().as_secs_f64();
-
+        let cached = self.xcache_get(blk);
+        let xb = match cached {
+            Some(xb) => xb,
+            None => {
+                let x = self.eval_x_block(pts, sw)?;
+                secs[0] = t0.elapsed().as_secs_f64();
+                let t0 = Instant::now();
+                let a = active_shells(&x, eps_ao, &self.shell_off, &self.shell_dim);
+                let x_a = gather_rows(&x, &a.aos);
+                drop(x);
+                secs[1] = t0.elapsed().as_secs_f64();
+                let xb = Arc::new(XBlock { a, x_a });
+                self.xcache_put(blk, &xb);
+                xb
+            }
+        };
         let t0 = Instant::now();
-        let a = active_shells(&x, eps_ao, &self.shell_off, &self.shell_dim);
+        let a = &xb.a;
         let lam = lambda_shells(dmax, &a.shells, eps_d, &self.shell_off, &self.shell_dim);
-        let x_a = gather_rows(&x, &a.aos);
-        drop(x);
-        secs[1] = t0.elapsed().as_secs_f64();
+        secs[1] += t0.elapsed().as_secs_f64();
         let lam_aos = lam.aos.len();
         if a.aos.is_empty() {
             return Ok(SparsePrep {
-                a,
+                xb,
                 lam_aos,
-                x_a,
                 f: None,
                 s_aa: None,
                 secs,
@@ -2077,13 +2183,12 @@ impl<'a> CosxK<'a> {
         }
 
         let t0 = Instant::now();
-        let s_aa = want_snum.then(|| x_a.dot(&x_a.t()));
+        let s_aa = want_snum.then(|| xb.x_a.dot(&xb.x_a.t()));
         secs[2] = t0.elapsed().as_secs_f64();
         if lam.aos.is_empty() {
             return Ok(SparsePrep {
-                a,
+                xb,
                 lam_aos,
-                x_a,
                 f: None,
                 s_aa,
                 secs,
@@ -2092,16 +2197,15 @@ impl<'a> CosxK<'a> {
 
         let t0 = Instant::now();
         let d_la = gather_block(d, &lam.aos, &a.aos);
-        let f_la = d_la.dot(&x_a);
+        let f_la = d_la.dot(&xb.x_a);
         let mut f = Array2::<f64>::zeros((nbf, pts.len()));
         for (i, &lambda) in lam.aos.iter().enumerate() {
             f.row_mut(lambda).assign(&f_la.row(i));
         }
         secs[3] = t0.elapsed().as_secs_f64();
         Ok(SparsePrep {
-            a,
+            xb,
             lam_aos,
-            x_a,
             f: Some(f),
             s_aa,
             secs,
@@ -2147,16 +2251,40 @@ struct DensePrep {
 
 /// One block of the sparse loop up to the kernel.
 struct SparsePrep {
-    a: ShellMask,
+    /// The block's active shells and `X[A]` (shared with the build cache).
+    xb: Arc<XBlock>,
     /// `|Λ|` in AOs.
     lam_aos: usize,
-    x_a: Array2<f64>,
     /// `F` with rows outside `Λ` zero; `None` when `F == 0`.
     f: Option<Array2<f64>>,
     /// `X[A] X[A]^T` (first build with the fit only).
     s_aa: Option<Array2<f64>>,
     /// AO evaluation, masks + gather, `S_num` term, half transform.
     secs: [f64; 4],
+}
+
+/// The density-independent part of one sparse block: the active shells `A`
+/// and `X[A]` (`sqrt(w) chi` on the block's points, rows of `A` only). A
+/// function of the grid block and `eps_ao` alone, so it can be kept between
+/// builds ([`CosxK::set_basis_cache_bytes`]).
+struct XBlock {
+    a: ShellMask,
+    x_a: Array2<f64>,
+}
+
+impl XBlock {
+    fn bytes(&self) -> usize {
+        8 * self.x_a.len() + 8 * self.a.aos.len() + 8 * self.a.shells.len()
+    }
+}
+
+/// Per-block [`XBlock`] cache of one builder, filled in grid order up to a
+/// byte cap (a block that would pass it is recomputed on every build).
+#[derive(Default)]
+struct XCache {
+    cap_bytes: usize,
+    bytes: usize,
+    blocks: Vec<Option<Arc<XBlock>>>,
 }
 
 /// What a `build_with` call transforms: the density itself, or the occupied
