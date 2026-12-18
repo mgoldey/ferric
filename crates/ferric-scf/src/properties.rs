@@ -1122,6 +1122,8 @@ pub fn scf_proatom_provider<'a>(
         // Exact short-range exchange is a closed-shell RKS route (UKS refuses
         // it); a reference density is solved on the fitted route.
         acfg.rsh_sr_exchange = crate::fock_assembly::RshSrExchange::Fitted;
+        acfg.rsh_lr_exchange = crate::rsh_lr::RshLrExchange::Fitted;
+        acfg.rsh_lr_anchor = None;
         if mult != 1 {
             acfg.mom_after_iter = 5;
             // Pure HF free atoms do not need this (K is orbital-invariant in

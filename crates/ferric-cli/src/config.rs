@@ -3762,6 +3762,20 @@ pub struct ScfCfg {
     /// `k_builder = "cosx"` consumes no Schwarz table at all, so `screening`
     /// has no effect there — a property of COSX, not a gap in this wiring.
     pub screening: Option<String>,
+    /// Long-range (erf) exchange builder of a range-separated functional:
+    /// `"fitted"` (default, the erf RI-K fitter), `"cosx"` (COSX on the erf
+    /// kernel on the `cosx_grid` grid; `cosx_overlap_fit`, `cosx_backend`,
+    /// `cosx_screen_thresh` and `cosx_half_transform` apply; no final-grid
+    /// pass) or `"link"` (exact erf LinK every iteration). Closed-shell RKS energies only (`ferric_scf::rsh_lr`).
+    pub rsh_lr_exchange: Option<String>,
+    /// Anchored exact long-range correction: `"link"` builds the long-range
+    /// exchange exactly (erf LinK) at an anchor density and at the converged
+    /// density, `rsh_lr_exchange` in between (`ferric_scf::rsh_lr`). Omitted
+    /// = off. Closed-shell RKS energies only.
+    pub rsh_lr_anchor: Option<String>,
+    /// rms ΔD below which the first anchor is set (default 1e-3). Only read
+    /// with `rsh_lr_anchor`.
+    pub rsh_lr_anchor_threshold: Option<f64>,
     /// How the exact four-centre route builds J and K: `"auto"` (default:
     /// hold the AO ERIs in memory when they fit a quarter of the memory
     /// budget), `"direct"` (integral-direct every build) or `"incore"` (always
@@ -4102,6 +4116,9 @@ impl Default for ScfCfg {
             ri_k_precision: None,
             k_builder: None,
             screening: None,
+            rsh_lr_exchange: None,
+            rsh_lr_anchor: None,
+            rsh_lr_anchor_threshold: None,
             eri: None,
             gc_rotation: None,
             jk_digest: None,
@@ -4623,7 +4640,7 @@ impl ScfCfg {
         router_allowed: bool,
     ) -> Result<ferric_scf::cosx_k::CosxConfig, String> {
         use ferric_scf::cosx_k::{validate_grid, CosxBackend, CosxConfig, CosxHalfTransform};
-        let is_cosx = self.k_builder_is_cosx() || self.jk.as_deref() == Some("rijcosx");
+        let is_cosx = self.reads_cosx();
         let any_cosx_knob = self.cosx_grid.is_some()
             || self.cosx_final_pass.is_some()
             || self.cosx_final_grid.is_some()
@@ -4639,6 +4656,7 @@ impl ScfCfg {
                 self.k_builder
             ));
         }
+        self.check_lr_cosx_knobs()?;
         let mut cfg = CosxConfig::default();
         let grid = self
             .cosx_grid
@@ -4783,6 +4801,71 @@ impl ScfCfg {
             .transpose()
             .map_err(|e| format!("[scf] {e}"))
     }
+    /// Whether any exchange band is built by COSX (`k_builder = "cosx"`,
+    /// `jk = "rijcosx"` or `rsh_lr_exchange = "cosx"`), so the `cosx_*` keys
+    /// are read.
+    fn reads_cosx(&self) -> bool {
+        self.k_builder_is_cosx() || self.jk.as_deref() == Some("rijcosx") || self.lr_is_cosx()
+    }
+
+    /// `rsh_lr_exchange` parses to `"cosx"` (in any case the parser accepts).
+    fn lr_is_cosx(&self) -> bool {
+        matches!(
+            self.rsh_lr_exchange_resolved(),
+            Ok(Some(ferric_scf::RshLrExchange::Cosx))
+        )
+    }
+
+    /// Refuse the final-grid keys with `rsh_lr_exchange = "cosx"`, whatever
+    /// `k_builder` says: a range-separated functional does not use the
+    /// pluggable K builder, and its long-range COSX band has no final-grid
+    /// pass or schedule, so the keys would be accepted and not run.
+    fn check_lr_cosx_knobs(&self) -> Result<(), String> {
+        let final_keys = self.cosx_final_pass.is_some()
+            || self.cosx_final_grid.is_some()
+            || self.cosx_grid_schedule.is_some();
+        if self.lr_is_cosx() && final_keys {
+            return Err(
+                "[scf] cosx_final_pass / cosx_final_grid / cosx_grid_schedule are not read \
+                 with rsh_lr_exchange = \"cosx\": a range-separated functional does not use \
+                 k_builder, and the long-range COSX band has no final-grid pass or schedule"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The RI precision keys parse, and the `rsh_lr_*` keys parse and name a
+    /// supported route (an anchor on `"link"` is refused: it is already exact).
+    fn check_fit_and_exchange_keys(&self) -> Result<(), String> {
+        self.ri_j_precision_resolved()?;
+        self.ri_k_precision_resolved()?;
+        let exchange = self.rsh_lr_exchange_resolved()?.unwrap_or_default();
+        ferric_scf::rsh_lr::check_route(exchange, self.rsh_lr_anchor_resolved()?)
+            .map_err(|e| format!("[scf] {e}"))
+    }
+
+    /// `[scf] rsh_lr_exchange` parsed (`None` when omitted).
+    pub fn rsh_lr_exchange_resolved(&self) -> Result<Option<ferric_scf::RshLrExchange>, String> {
+        self.rsh_lr_exchange
+            .as_deref()
+            .map(ferric_scf::RshLrExchange::parse)
+            .transpose()
+            .map_err(|e| format!("[scf] {e}"))
+    }
+    /// `[scf] rsh_lr_anchor` with `rsh_lr_anchor_threshold` parsed (`None`
+    /// when omitted); a threshold without an anchor is an error.
+    pub fn rsh_lr_anchor_resolved(&self) -> Result<Option<ferric_scf::RshLrAnchor>, String> {
+        match self.rsh_lr_anchor.as_deref() {
+            Some(a) => ferric_scf::RshLrAnchor::parse(a, self.rsh_lr_anchor_threshold)
+                .map(Some)
+                .map_err(|e| format!("[scf] {e}")),
+            None if self.rsh_lr_anchor_threshold.is_some() => Err(
+                "[scf] rsh_lr_anchor_threshold is only read with rsh_lr_anchor = \"link\"".into(),
+            ),
+            None => Ok(None),
+        }
+    }
     /// The `[scf] ri_k_precision` value, strictly parsed (`None` = default).
     pub fn ri_k_precision_resolved(
         &self,
@@ -4849,8 +4932,7 @@ impl ScfCfg {
                 .map_err(|e| format!("[scf] eri_precision {p:e}: {e}"))?;
         }
         self.jk_storage_policy()?;
-        self.ri_j_precision_resolved()?;
-        self.ri_k_precision_resolved()?;
+        self.check_fit_and_exchange_keys()?;
         for (i, rung) in self.ladder.iter().enumerate() {
             rung.use_sad_guess()
                 .map_err(|e| format!("[[scf.ladder]] rung {i}: {e}"))?;
@@ -12919,6 +13001,43 @@ json = [1, 2]
             };
             assert!(err.contains(key), "error must name `{key}`: {err}");
         }
+    }
+
+    /// `[scf] rsh_lr_exchange = "cosx"` in any accepted spelling reads
+    /// `cosx_grid`, and refuses the final-grid keys even beside
+    /// `k_builder = "cosx"` (which a range-separated functional does not use).
+    #[test]
+    fn lr_cosx_reads_the_grid_and_refuses_the_final_keys() {
+        let parse = |scf: &str| -> Config {
+            toml::from_str(&format!(
+                "[molecule]\nxyz = \"w.xyz\"\n[basis]\nname = \"sto-3g\"\n[method]\nkind = \"rks\"\n[scf]\n{scf}"
+            ))
+            .unwrap()
+        };
+        let grid = "cosx_grid = { radial = 20, angular = 50 }\n";
+        for spelling in ["cosx", "COSX", "Cosx"] {
+            let lr = format!("rsh_lr_exchange = \"{spelling}\"\n");
+            assert!(
+                parse(&format!("{lr}{grid}")).scf.cosx_config(false).is_ok(),
+                "{spelling}"
+            );
+            for kb in ["", "k_builder = \"cosx\"\n"] {
+                for key in [
+                    "cosx_final_pass = true\n",
+                    "cosx_final_grid = { radial = 50, angular = 194 }\n",
+                    "cosx_grid_schedule = true\n",
+                ] {
+                    let e = parse(&format!("{lr}{kb}{key}"))
+                        .scf
+                        .cosx_config(false)
+                        .unwrap_err();
+                    assert!(e.contains("rsh_lr_exchange"), "{spelling} {kb} {key}: {e}");
+                }
+            }
+        }
+        // Without the long-range route the final pass stays a COSX key.
+        let ok = parse("k_builder = \"cosx\"\ncosx_final_pass = true\n");
+        assert!(ok.scf.cosx_config(false).is_ok());
     }
 
     /// `[scf] cosx_fp64_multiplier`: default 0 (router off), `1e5` only when

@@ -324,6 +324,8 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         integral_thresh,
         screening,
         rsh_sr_exchange,
+        rsh_lr_exchange,
+        rsh_lr_anchor,
         eri,
         gc_rotation,
         jk_digest,
@@ -418,6 +420,10 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         ("integral_thresh", format!("{integral_thresh:?}")),
         ("screening", format!("{screening:?}")),
         ("rsh_sr_exchange", format!("{rsh_sr_exchange:?}")),
+        ("rsh_lr_exchange", format!("{rsh_lr_exchange:?}")),
+        // The anchor changes which density the exact long-range exchange is
+        // built at, and the reported energy is exact rather than fitted.
+        ("rsh_lr_anchor", format!("{rsh_lr_anchor:?}")),
         // In-core and direct J/K differ in the last bits (summation order and
         // the screening the direct builder applies).
         ("eri", format!("{eri:?}")),
@@ -475,7 +481,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         (FieldClass::Route, &route[..]),
         (FieldClass::StateSelecting, &state_selecting[..]),
     ] {
-        for (name, value) in group {
+        for (name, value) in group.iter().filter(|(n, v)| !omitted_at_default(n, v)) {
             field(out, name, class, value.clone());
         }
     }
@@ -494,12 +500,30 @@ fn jk_digest_value(config: Option<crate::quartet_scatter::JkDigest>) -> String {
 /// was computed under: the comparison reads the absent field as that value.
 /// `jk_digest`: every earlier build ran the 8-fold scatter, `legacy`;
 /// `gc_kernel`: every earlier build ran libint throughout, `off`;
-/// `rsh_sr_exchange`: every earlier build fitted both bands, `Fitted`.
-const ABSENT_IN_OLDER_FILES: [(&str, &str); 3] = [
+/// `rsh_sr_exchange`: every earlier build fitted both bands, `Fitted`;
+/// `rsh_lr_exchange` / `rsh_lr_anchor`: every earlier build fitted the
+/// long-range band, `Fitted`, with no anchor, `None`.
+const ABSENT_IN_OLDER_FILES: [(&str, &str); 5] = [
     ("jk_digest", "legacy"),
     ("gc_kernel", "off"),
     ("rsh_sr_exchange", "Fitted"),
+    ("rsh_lr_exchange", "Fitted"),
+    ("rsh_lr_anchor", "None"),
 ];
+
+/// Fields written only when they differ from [`ABSENT_IN_OLDER_FILES`]'s
+/// value, so a default-route file is the one a build from before the field
+/// wrote, and that build still reads it (it would see an unknown field as a
+/// mismatch). The comparison reads an absent field as that value on both
+/// sides.
+const OMITTED_AT_DEFAULT: [&str; 2] = ["rsh_lr_exchange", "rsh_lr_anchor"];
+
+fn omitted_at_default(name: &str, value: &str) -> bool {
+    OMITTED_AT_DEFAULT.contains(&name)
+        && ABSENT_IN_OLDER_FILES
+            .iter()
+            .any(|(n, v)| *n == name && *v == value)
+}
 
 /// Environment switches an SCF reads directly, with raw values compared. None has
 /// a measured effect on the answer here, so they are in on suspicion: a false
@@ -857,6 +881,25 @@ pub struct ReadVerdict {
     pub format_version: u64,
 }
 
+/// The value [`ABSENT_IN_OLDER_FILES`] gives a field a file lacks.
+fn implied(name: &str) -> Option<String> {
+    ABSENT_IN_OLDER_FILES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, v)| (*v).to_string())
+}
+
+/// The current side's value. It is filled in only for a field written just
+/// off its default ([`OMITTED_AT_DEFAULT`]): any other field absent from it
+/// is a real difference.
+fn current_value(field: Option<&IdentityField>, name: &str) -> Option<String> {
+    match field {
+        Some(f) => Some(f.value.clone()),
+        None if OMITTED_AT_DEFAULT.contains(&name) => implied(name),
+        None => None,
+    }
+}
+
 fn compare_fields(file: &ScfIdentity, current: &ScfIdentity) -> Vec<Mismatch> {
     let file_by_name: BTreeMap<&str, &IdentityField> =
         file.fields.iter().map(|f| (f.name.as_str(), f)).collect();
@@ -876,14 +919,8 @@ fn compare_fields(file: &ScfIdentity, current: &ScfIdentity) -> Vec<Mismatch> {
             let (a, b) = (file_by_name.get(name), current_by_name.get(name));
             let class = b.or(a).map(|f| f.class)?;
             // An older file's missing field reads as the value it ran under.
-            let implied = || {
-                ABSENT_IN_OLDER_FILES
-                    .iter()
-                    .find(|(n, _)| *n == name)
-                    .map(|(_, v)| (*v).to_string())
-            };
-            let file_value = a.map(|f| f.value.clone()).or_else(implied);
-            let current_value = b.map(|f| f.value.clone());
+            let file_value = a.map(|f| f.value.clone()).or_else(|| implied(name));
+            let current_value = current_value(b.copied(), name);
             (file_value != current_value).then(|| Mismatch {
                 name: name.to_string(),
                 class,

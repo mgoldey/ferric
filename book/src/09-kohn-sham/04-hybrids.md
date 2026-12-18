@@ -26,9 +26,9 @@ exchange itself.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-dft/src/libxc.rs::cam_coefficients`, `ferric-scf/src/fock_assembly.rs::{subtract_rsh_exchange,build_rsh_dfk_pair,subtract_rsh_exchange_sr_exact,exact_sr_k}`, `ferric-scf/src/rsh_response.rs::exchange_response`, `ferric-scf/src/omega_tuning.rs::tune_omega` |
-| CLI | `[dft] functional` |
-| Python | `run_dft(functional=..., rsh_sr_exchange=..., screening=...)`, `tune_omega` |
+| Rust | `ferric-dft/src/libxc.rs::cam_coefficients`, `ferric-scf/src/fock_assembly.rs::{subtract_rsh_exchange,build_rsh_dfk_pair,subtract_rsh_exchange_sr_exact,exact_sr_k,exact_link_k}`, `ferric-scf/src/rsh_response.rs::exchange_response`, `ferric-scf/src/omega_tuning.rs::tune_omega`, `ferric-scf/src/rsh_lr.rs::RshLr` |
+| CLI | `[dft] functional`, `[scf] rsh_lr_exchange`, `rsh_lr_anchor` |
+| Python | `run_dft(functional=..., rsh_sr_exchange=..., rsh_lr_exchange=..., rsh_lr_anchor=..., screening=...)`, `tune_omega` |
 
 ## Exact exchange {#hybrids-exact-exchange}
 
@@ -296,22 +296,18 @@ against the whole memory budget, and the erfc bounds with `config.screening`;
 because CSAM is not defined for erfc. Each iteration
 `ferric-scf/src/fock_assembly.rs::subtract_rsh_exchange_sr_exact` subtracts
 both bands, and the short-range one comes from
-`ferric-scf/src/fock_assembly.rs::exact_sr_k`:
+`ferric-scf/src/fock_assembly.rs::exact_sr_k`, which is
+`ferric-scf/src/fock_assembly.rs::exact_link_k` with `op = Operator::erfc(ω)`
+(the anchored long-range route of `ferric-scf/src/rsh_lr.rs` calls it with
+`Operator::erf(ω)`):
 
-<!-- excerpt: ferric-scf/src/fock_assembly.rs::exact_sr_k -->
+<!-- excerpt: ferric-scf/src/fock_assembly.rs::exact_link_k -->
 ```rust
 let s = d.iter().fold(1.0_f64, |m, x| m.max(x.abs()));          // s = max(1, max|D|)
-let bound = crate::screening::LinkBound::SchwarzRef(sr.bounds); // erfc Schwarz or CSB
-let mut link = crate::link_k::LinkK::new(
-    sr.ctx,
-    sr.prep,
-    &bound,
-    Operator::erfc(sr.omega),                                   // the short-range kernel
-    sr.thresh / s,                                              // tau / s
-    sr.budget,
-);
+let bound = crate::screening::LinkBound::SchwarzRef(bounds);    // erfc Schwarz or CSB
+let mut link = crate::link_k::LinkK::new(ctx, prep, &bound, op, thresh / s, budget); // tau / s
 let mut k = Array2::<f64>::zeros(d.raw_dim());
-let quartets = link.build(&(d / s), &mut k)?;                   // K[erfc](D / s)
+let quartets = link.build(&(d / s), &mut k)?;                   // K[op](D / s)
 k *= s;                                                         // s K(D / s) = K(D)
 Ok((k, quartets))
 ```
@@ -482,6 +478,8 @@ Hessian), and the result says so.
 | `[scf] k_builder` | for $\omega > 0$ the two K matrices come from DF-K over `df_k_aux` (default `def2-universal-jkfit`) |
 | `rsh_sr_exchange = "link"` (Python `run_dft` only) | $K[\mathrm{erfc}]$ exactly by LinK, $K[\mathrm{erf}]$ fitted over `df_k_aux`; closed-shell RKS only (section @sec:hybrids-exact-sr-exchange) |
 | `screening = "csb"` | the bound of that LinK build; `"csam"` falls back to CSB for it |
+| `rsh_lr_exchange = "cosx"` / `"link"` (Python `run_dft`, CLI `[scf]`) | $K[\mathrm{erf}]$ by COSX on the erf kernel (no long-range RI-K tensor) or exactly by LinK every iteration; closed-shell RKS energies only |
+| `rsh_lr_anchor = "link"`, `rsh_lr_anchor_threshold` | $K[\mathrm{erf}] \approx K_x(D_r) + s\,K_c(\delta/s)$, $\delta = D - D_r$, $s = \max\lvert\delta\rvert$ (the cheap builder on the difference density, since COSX is not linear in $D$), with one exact LinK build at an anchor density and one after the SCF gate first passes; the energy is exact at the anchor and through first order in $\delta$, with the second-order term $-\tfrac{c}{4}\mathrm{tr}(\delta\, s\,K_c(\delta/s))$ from the cheap builder (`ferric-scf/src/rsh_lr.rs`) |
 | `tune_omega(continuation=, branch_tol=, check_cation_stability=)` | as above |
 
 ## Numerical anchors {#hybrids-numerical-anchors}

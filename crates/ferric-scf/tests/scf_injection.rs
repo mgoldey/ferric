@@ -407,6 +407,17 @@ fn rejected_cases() -> Vec<(&'static str, RhfConfig)> {
                 ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap(),
             ),
         ),
+        ("rsh_lr_exchange", {
+            let mut c = base();
+            c.rsh_lr_exchange = ferric_scf::RshLrExchange::Cosx;
+            c
+        }),
+        ("rsh_lr_exchange", {
+            // An anchor alone is refused under the same field.
+            let mut c = base();
+            c.rsh_lr_anchor = Some(ferric_scf::RshLrAnchor::default());
+            c
+        }),
         ("xc", base().with_xc("PBE")),
         ("newton_trigger", {
             let mut c = base();

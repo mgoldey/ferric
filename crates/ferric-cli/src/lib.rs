@@ -841,6 +841,9 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
         screening: Some(screening),
         // Python-only for now (`run_dft(rsh_sr_exchange=)`).
         rsh_sr_exchange: None,
+        // `[scf] rsh_lr_exchange` / `rsh_lr_anchor`: validated at load time.
+        rsh_lr_exchange: s.rsh_lr_exchange_resolved().map_err(CliError::msg)?,
+        rsh_lr_anchor: s.rsh_lr_anchor_resolved().map_err(CliError::msg)?,
         verbose: Some(s.verbose),
     };
     // The one place the CLI picks the RI-J default by task: optimize and
@@ -1777,6 +1780,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     let scf_exit = result.exit;
     let scf_iterations = result.iterations;
     let cosx_final = result.cosx_final;
+    let rsh_lr = result.rsh_lr;
     // A few small records (empty for an f64 run), not a matrix: cheap.
     let scf_precision = result.precision.to_json();
     // `[dft] dispersion` is admitted only on a Kohn-Sham SCF (guarded above),
@@ -1934,6 +1938,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         if let (Some(f), Some(obj)) = (cosx_final, extra.as_object_mut()) {
             obj.insert("cosx_final_pass".to_string(), cosx_final_json(&f));
         }
+        if let (Some(r), Some(obj)) = (rsh_lr, extra.as_object_mut()) {
+            obj.insert("rsh_lr".to_string(), rsh_lr_json(&r));
+        }
         // Precision provenance of the WHOLE run (every kernel, every caller:
         // the SCF, the method, and helpers such as SCS-MP2 or terfc RI-MP2
         // that carry no record of their own), and of the SCF alone
@@ -1991,6 +1998,31 @@ fn note_run_precision(probe: &ferric_core::gpu::provenance::PrecisionProbe) {
     if let Some(rl) = ferric_scf::runlog::log() {
         rl.note("precision", run_precision_json(probe));
     }
+}
+
+/// The record of a range-separated hybrid's long-range exchange route
+/// (`ScfResult::rsh_lr`): the builder and the exact and cheap build counts.
+fn rsh_lr_json(r: &ferric_scf::RshLrRecord) -> serde_json::Value {
+    serde_json::json!({
+        "exchange": r.exchange.as_str(),
+        "anchored": r.anchored,
+        "exact_builds": r.exact_builds,
+        "cheap_builds": r.cheap_builds,
+        "anchors": r.anchors,
+        "failed_verifications": r.failed_verifications,
+    })
+}
+
+/// Print the long-range exchange route of a range-separated hybrid (no-op on
+/// the default route).
+fn print_rsh_lr(result: &ferric_scf::result::ScfResult) {
+    let Some(r) = result.rsh_lr else { return };
+    let anchor = if r.anchored { " + exact anchor" } else { "" };
+    let name = r.exchange.as_str();
+    println!(
+        "  long-range exchange: {name}{anchor}, {} exact (erf LinK) and {} {name} builds, {} anchor(s)",
+        r.exact_builds, r.cheap_builds, r.anchors
+    );
 }
 
 /// Print the two COSX energies of a final-grid pass (no-op without one).
@@ -2112,6 +2144,7 @@ fn run_rhf(
     println!("  iterations = {}", result.iterations);
     println!("  converged  = {}", result.converged);
     println!("  energy     = {:.10} Hartree", result.energy);
+    print_rsh_lr(result);
     print_cosx_final(result);
     print!("{cert}");
 }
@@ -2253,6 +2286,7 @@ fn run_ksdft(
     println!("  iterations = {}", result.iterations);
     println!("  converged  = {}", result.converged);
     print_scf_energy(result.energy, dispersion);
+    print_rsh_lr(result);
     print_cosx_final(result);
     print!("{cert}");
 }
@@ -6399,6 +6433,8 @@ fn run_wb97x_l_v_arm(
     );
     println!("  nbasis       = {}", prep.nbasis());
     println!("  SCF iters    = {}", ks.iterations);
+    // The reference reads `[scf] rsh_lr_*` (it is a range-separated RKS).
+    print_rsh_lr(&ks);
     // Components are printed separately on purpose: the DFT and WFT halves have
     // very different reliability characteristics, and one collapsed number makes
     // a bad SCF indistinguishable from a bad amplitude solve.
@@ -7902,6 +7938,7 @@ fn run_uhf(
     let dispersion =
         dispersion_correction(cfg, ctx, mol, bs, op, rhf_config, result.density_total())?;
     print_scf_energy(result.energy, dispersion.as_ref());
+    print_rsh_lr(&result);
     print_cosx_final(&result);
     log_scf_dispersion(result.energy, dispersion.as_ref());
     // Open-shell energy runs return before `try_run()`'s `run_end`, so the final

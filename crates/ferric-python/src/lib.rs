@@ -799,6 +799,28 @@ fn resolve_cosx_kwargs(
     cosx_final_grid: Option<&Bound<'_, PyAny>>,
     cosx_overlap_fit: Option<bool>,
 ) -> PyResult<ferric_scf::cosx_k::CosxConfig> {
+    resolve_cosx_kwargs_lr(
+        k_builder,
+        false,
+        cosx_grid,
+        cosx_final_pass,
+        cosx_final_grid,
+        cosx_overlap_fit,
+    )
+}
+
+/// [`resolve_cosx_kwargs`], where `lr_cosx` (`run_dft(rsh_lr_exchange=
+/// "cosx")`) also reads `cosx_grid` / `cosx_overlap_fit`. The long-range
+/// COSX band has no final-grid pass, so `cosx_final_pass` /
+/// `cosx_final_grid` are refused with it, whatever `k_builder` says.
+fn resolve_cosx_kwargs_lr(
+    k_builder: Option<&str>,
+    lr_cosx: bool,
+    cosx_grid: Option<&Bound<'_, PyAny>>,
+    cosx_final_pass: Option<bool>,
+    cosx_final_grid: Option<&Bound<'_, PyAny>>,
+    cosx_overlap_fit: Option<bool>,
+) -> PyResult<ferric_scf::cosx_k::CosxConfig> {
     let any = cosx_grid.is_some()
         || cosx_final_pass.is_some()
         || cosx_final_grid.is_some()
@@ -806,7 +828,18 @@ fn resolve_cosx_kwargs(
     // `k_builder` as passed, quoted in the message; the entry point parses
     // it (`parse_k_builder`) after this check, which came first before.
     let cosx = k_builder.is_some_and(ferric_scf::options::KBuilderKind::spells_cosx);
-    if any && !cosx {
+    let final_kw = cosx_final_pass.is_some() || cosx_final_grid.is_some();
+    // Refused whatever `k_builder` says: a range-separated functional does
+    // not use the pluggable K builder, so a final pass would be accepted and
+    // not run.
+    if lr_cosx && final_kw {
+        return Err(crate::errors::input_err(
+            "cosx_final_pass / cosx_final_grid are not read with rsh_lr_exchange=\"cosx\": a \
+             range-separated functional does not use k_builder, and the long-range COSX band \
+             has no final-grid pass",
+        ));
+    }
+    if any && !cosx && !lr_cosx {
         return Err(crate::errors::input_err(format!(
             "cosx_grid / cosx_final_pass / cosx_final_grid / cosx_overlap_fit are only read with \
              k_builder=\"cosx\" (got k_builder={k_builder:?})"
@@ -962,6 +995,25 @@ fn cosx_final_dict(
     d.set_item("npts_scf_grid", f.npts_scf)?;
     d.set_item("npts_final_grid", f.npts_final)?;
     d.set_item("gradient_differentiates", "e_scf_grid")?;
+    Ok(Some(d.into()))
+}
+
+/// The long-range exchange record of a range-separated hybrid
+/// (`ScfResult::rsh_lr`) as a dict, or `None` on the default route.
+fn rsh_lr_dict(
+    py: Python<'_>,
+    r: Option<ferric_scf::RshLrRecord>,
+) -> PyResult<Option<Py<pyo3::types::PyDict>>> {
+    let Some(r) = r else {
+        return Ok(None);
+    };
+    let d = pyo3::types::PyDict::new(py);
+    d.set_item("exchange", r.exchange.as_str())?;
+    d.set_item("anchored", r.anchored)?;
+    d.set_item("exact_builds", r.exact_builds)?;
+    d.set_item("cheap_builds", r.cheap_builds)?;
+    d.set_item("anchors", r.anchors)?;
+    d.set_item("failed_verifications", r.failed_verifications)?;
     Ok(Some(d.into()))
 }
 

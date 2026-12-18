@@ -560,6 +560,13 @@ pub(crate) fn validate_config(config: &RhfConfig) -> Result<(), FerricError> {
             "the seminumerical exchange grid and its final-grid pass are not wired to the symmetry frame",
         );
     }
+    if crate::rsh_lr::nondefault_route(config, crate::rsh_lr::config_omega(config)) {
+        return no(
+            "rsh_lr_exchange = \"cosx\" or rsh_lr_anchor",
+            "the COSX exchange grid is not wired to the symmetry frame, and the anchor's \
+             verification step is not in the blocked solver",
+        );
+    }
     if config.smearing_sigma.is_some() || config.fractional_occ {
         return no("fractional occupation", "occupations are integer per irrep");
     }

@@ -15,6 +15,39 @@ the files only.
 
 ### Added
 
+- **Long-range exchange routes for range-separated hybrids.** `run_dft(...,
+  rsh_lr_exchange="fitted"|"cosx"|"link", rsh_lr_anchor=None|"link",
+  rsh_lr_anchor_threshold=None)` (the threshold applies only with an anchor,
+  default 1e-3 there) and the same `[scf]` keys in the CLI choose
+  how the long-range (erf) exchange of a closed-shell RKS energy is built.
+  `"cosx"` uses COSX on the erf kernel on the `cosx_grid` grid and builds no
+  long-range RI-K tensor; `"link"` uses exact erf LinK every iteration. The
+  anchor builds the Fock matrix from `K_x(D_r) + s K_c(δ/s)`, with `K_c`
+  the chosen builder applied to the difference density `δ = D - D_r`
+  (scaled by `s = max|δ|`; COSX screens on `|D|`, so `K_c(D) - K_c(D_r)`
+  carries noise that stalls the SCF near the anchor) and `K_x` exact erf
+  LinK at an anchor density `D_r`, set once rms ΔD falls below the
+  threshold. When the SCF passes its
+  own gate, it takes its step as usual, builds the next Fock matrix exactly
+  (the new anchor, DIIS restarts) and stops at the gate passed on the build
+  after that (a failed gate there means the SCF keeps iterating on the new
+  anchor; it is checked again only if it moves more than the anchor
+  threshold away).
+  The reported energy is exact at the anchor and through first order in
+  `δ`; the second-order term `-c/4 tr(δ s K_c(δ/s))` comes from the cheap
+  builder: on C8H18/def2-SVP it is within 9e-12 Ha of exact
+  long-range exchange every iteration at the same criteria, at two exact
+  builds per SCF. `DftResult.rsh_lr` and the CLI's JSON
+  `run_end.extra.rsh_lr` give the build counts (a `wb97x-l-v` run, which
+  writes no `run_end` record, prints them with its reference SCF) (`ferric.serialize.to_dict` of
+  a `DftResult` gains an `rsh_lr` key, `null` unless a non-default route ran,
+  like `cosx_final_pass`). The short-range band stays as
+  `rsh_sr_exchange` sets it. The default (`"fitted"`, no anchor) is
+  unchanged bit for bit, and so is every non-range-separated functional.
+  Checkpoints record both settings; a file from before this change reads as
+  the default. Refused under the non-default routes: `with_gradient=True`,
+  `symmetry=True`, `stability_descent=True`, open-shell and stability or
+  response paths, and an anchor on `"link"`.
 - **Linear, reusable COSX exchange.** `ferric_scf::cosx_k::CosxK::
   build_unit_scaled` builds `s K[D/s]`, `s = max|D|`, so the absolute screens
   (pair bound, `eps_d`) see a unit-scale density: `K[cD] = cK[D]` to rounding,

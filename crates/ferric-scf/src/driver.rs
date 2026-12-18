@@ -324,6 +324,29 @@ type RshExchangeParts<'a> = (
     Option<crate::screening::SchwarzBounds>,
 );
 
+/// The erfc screening bounds the exact short-range band (`rsh_sr_exchange =
+/// "link"`) is built on, carrying the rotation request the K builder reads.
+fn exact_sr_bounds(
+    prep: &PreparedBasis,
+    config: &RhfConfig,
+    omega: f64,
+) -> Result<crate::screening::SchwarzBounds, FerricError> {
+    // CSAM's estimate is not defined for a short-range kernel; the
+    // paper (Thompson & Ochsenfeld 2017) recommends CSB there, which is
+    // also rigorous. Schwarz and CSB pass through unchanged.
+    let sr_kind = match config.screening {
+        crate::screening::ScreeningKind::Csam => crate::screening::ScreeningKind::Csb,
+        kind => kind,
+    };
+    let sr = crate::screening::SchwarzBounds::compute_for_screening(
+        ferric_integrals::operator::Operator::erfc(omega),
+        prep,
+        sr_kind,
+    )?;
+    sr.gc.set_request(config.gc_rotation);
+    Ok(sr)
+}
+
 /// A range-separated functional's exchange (ω > 0): the fitted SR/LR pair,
 /// or under `rsh_sr_exchange = "link"` the LR fitter plus the erfc bounds
 /// LinK screens the exact SR band with.
@@ -348,25 +371,25 @@ fn rsh_exchange<'a>(
         )));
     };
     let precision = crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis());
+    // `rsh_lr_exchange = "cosx"`: the long-range band comes from COSX on the
+    // erf kernel (`crate::rsh_lr`), so its fitter is not built.
+    let lr_fitted = config.rsh_lr_exchange == crate::rsh_lr::RshLrExchange::Fitted;
     let parts = if config.rsh_sr_exchange == crate::fock_assembly::RshSrExchange::Link {
-        let lr = crate::fock_assembly::build_rsh_lr_dfk(
-            ctx, mol, prep, &aux, omega, ooc_budget, precision,
-        )?;
-        // CSAM's estimate is not defined for a short-range kernel; the
-        // paper (Thompson & Ochsenfeld 2017) recommends CSB there, which is
-        // also rigorous. Schwarz and CSB pass through unchanged.
-        let sr_kind = match config.screening {
-            crate::screening::ScreeningKind::Csam => crate::screening::ScreeningKind::Csb,
-            kind => kind,
+        let lr = if lr_fitted {
+            Some(RefCell::new(crate::fock_assembly::build_rsh_lr_dfk(
+                ctx, mol, prep, &aux, omega, ooc_budget, precision,
+            )?))
+        } else {
+            None
         };
-        let sr = crate::screening::SchwarzBounds::compute_for_screening(
-            ferric_integrals::operator::Operator::erfc(omega),
-            prep,
-            sr_kind,
-        )?;
-        // The rotation request rides on the bounds the K builder reads.
-        sr.gc.set_request(config.gc_rotation);
-        (None, Some(RefCell::new(lr)), Some(sr))
+        (None, lr, Some(exact_sr_bounds(prep, config, omega)?))
+    } else if !lr_fitted {
+        let sr = crate::raw_handoff::with_metric_capture(config, || {
+            crate::fock_assembly::build_rsh_sr_dfk(
+                ctx, mol, prep, &aux, omega, ooc_budget, precision,
+            )
+        })?;
+        (Some(RefCell::new(sr)), None, None)
     } else {
         let (sr, lr) = crate::raw_handoff::with_metric_capture(config, || {
             crate::fock_assembly::build_rsh_dfk_pair(

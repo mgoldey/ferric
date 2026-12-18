@@ -4,6 +4,7 @@ use super::identity::{BuildStamp, Fnv, ScfIdentity};
 use super::{Checkpoint, CheckpointError, FinalState, OrbitalState, FORMAT_VERSION};
 use crate::incore_jk::{EriMode, EriRoute};
 use crate::result::{ConvergenceReport, DfJkRoute, DiisFallback, GradientVetoes, ScfExit, Spin};
+use crate::rsh_lr::RshLrRecord;
 use ferric_integrals::operator::{Operator, OperatorKind};
 use ndarray::{arr1, Array1, Array2, ArrayD, Ix1, Ix2, IxDyn};
 use ndarray_npy::{NpzReader, NpzWriter};
@@ -296,7 +297,8 @@ struct FinalMeta {
     one_electron_energy: f64,
     nuclear_repulsion: f64,
     df_jk: Option<RouteMeta>,
-    exit: String,
+    /// The variant name (`"Converged"`, ...).
+    exit: ScfExit,
     converged: bool,
     iterations: usize,
     computed_quartets: usize,
@@ -312,6 +314,11 @@ struct FinalMeta {
     /// Absent in checkpoints written before the field existed.
     #[serde(default)]
     writer_threads: Option<usize>,
+    /// Absent in checkpoints written before the field existed, and not
+    /// written on the default route (`None`), so such a file is the one a
+    /// build from before the field wrote and reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rsh_lr: Option<RshLrRecord>,
     not_stored: Vec<String>,
 }
 
@@ -395,27 +402,6 @@ fn kind_from_name(name: &str) -> Result<OperatorKind, CheckpointError> {
                 "unknown operator kind {other:?}"
             )))
         }
-    })
-}
-
-fn exit_name(exit: ScfExit) -> &'static str {
-    match exit {
-        ScfExit::Converged => "Converged",
-        ScfExit::Stalled => "Stalled",
-        ScfExit::Diverged => "Diverged",
-        ScfExit::MaxIter => "MaxIter",
-        ScfExit::NotCertified => "NotCertified",
-    }
-}
-
-fn exit_from_name(name: &str) -> Result<ScfExit, CheckpointError> {
-    Ok(match name {
-        "Converged" => ScfExit::Converged,
-        "Stalled" => ScfExit::Stalled,
-        "Diverged" => ScfExit::Diverged,
-        "MaxIter" => ScfExit::MaxIter,
-        "NotCertified" => ScfExit::NotCertified,
-        other => return Err(CheckpointError::Format(format!("unknown exit {other:?}"))),
     })
 }
 
@@ -660,7 +646,7 @@ fn final_to_meta(state: &FinalState) -> FinalMeta {
         one_electron_energy: state.one_electron_energy,
         nuclear_repulsion: state.nuclear_repulsion,
         df_jk: state.df_jk.as_ref().map(route_to_meta),
-        exit: exit_name(state.exit).to_string(),
+        exit: state.exit,
         converged: state.converged,
         iterations: state.iterations,
         computed_quartets: state.computed_quartets,
@@ -670,6 +656,7 @@ fn final_to_meta(state: &FinalState) -> FinalMeta {
         precision_json: state.precision_json.clone(),
         eri_route: state.eri_route.as_ref().map(eri_route_to_meta),
         writer_threads: state.writer_threads,
+        rsh_lr: state.rsh_lr,
         not_stored: state.not_stored.clone(),
     }
 }
@@ -1037,7 +1024,7 @@ fn decode_final(
         fock_beta: take2(arrays, "fock_beta")?,
         rohf_spin_focks,
         df_jk: meta.df_jk.map(route_from_meta).transpose()?,
-        exit: exit_from_name(&meta.exit)?,
+        exit: meta.exit,
         converged: meta.converged,
         iterations: meta.iterations,
         computed_quartets: meta.computed_quartets,
@@ -1047,6 +1034,7 @@ fn decode_final(
         precision_json: meta.precision_json,
         eri_route: meta.eri_route.map(eri_route_from_meta).transpose()?,
         writer_threads: meta.writer_threads,
+        rsh_lr: meta.rsh_lr,
         not_stored: meta.not_stored,
     })
 }

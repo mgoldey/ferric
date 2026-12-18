@@ -126,3 +126,7 @@ site/book/
 cuest-gpu-check.log
 cuest-oe-report.json
 cuest-scf-report.json
+
+# Extension module that `maturin develop` builds into the python-source tree.
+crates/ferric-python/python/ferric/*.so
+crates/ferric-python/python/ferric/*.pyd

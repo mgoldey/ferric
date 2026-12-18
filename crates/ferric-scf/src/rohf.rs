@@ -958,6 +958,7 @@ fn solve_rohf_impl(
     // into hcore once, byte-identical to plain hcore for all-electron bases),
     // V_nn(+external), COSMO/PCM contexts, resolved memory budget, RSH
     // fitters. One construction serving all six SCF variants (crate::driver).
+    crate::rsh_lr::refuse_nondefault(config, k_mix.omega, "restricted open-shell (ROHF/ROKS) SCF")?;
     let env = crate::driver::prepare_timed(
         &mut phases,
         ctx,
@@ -1854,6 +1855,7 @@ impl RohfState {
             xc: None,
             cosx_final: None,
             cosx_schedule: None,
+            rsh_lr: None,
             convergence: None,
             precision: Default::default(),
             relativistic: None,
@@ -2167,6 +2169,7 @@ impl RohfState {
             xc: None,
             cosx_final: None,
             cosx_schedule: None,
+            rsh_lr: None,
             convergence: None,
             precision: Default::default(),
             relativistic: None,

@@ -549,6 +549,19 @@ pub struct RhfConfig {
     /// paths (CPHF, Hessians) refuse it; the analytic gradient differentiates
     /// the same mixed energy.
     pub rsh_sr_exchange: crate::fock_assembly::RshSrExchange,
+    /// `[scf] rsh_lr_exchange`: how a range-separated functional's
+    /// LONG-range (erf) exchange is built every iteration. `Fitted` (the
+    /// default) is the erf RI-K fitter; `Cosx` is seminumerical exchange on
+    /// the erf kernel on the SCF grid of [`RhfConfig::cosx`], and no erf
+    /// three-index tensor is built. Ignored at omega = 0. Closed-shell RKS
+    /// energies only (see [`crate::rsh_lr`]).
+    pub rsh_lr_exchange: crate::rsh_lr::RshLrExchange,
+    /// `[scf] rsh_lr_anchor`: the anchored exact long-range correction
+    /// ([`crate::rsh_lr`]): exact erf LinK at an anchor density and at the
+    /// converged density, `rsh_lr_exchange` in between. `None` (the default)
+    /// builds the long-range exchange with `rsh_lr_exchange` alone. Ignored
+    /// at omega = 0. Closed-shell RKS energies only.
+    pub rsh_lr_anchor: Option<crate::rsh_lr::RshLrAnchor>,
     /// Internal: the slot through which this config's SCF hands its raw RI-JK
     /// tensor to the gradient that follows it ([`crate::raw_handoff`]).
     /// Installed by the drivers that run an SCF and then its gradient
@@ -672,6 +685,8 @@ impl Default for RhfConfig {
             irrep_nelec: None,
             screening: crate::screening::ScreeningKind::default(),
             rsh_sr_exchange: crate::fock_assembly::RshSrExchange::Fitted,
+            rsh_lr_exchange: crate::rsh_lr::RshLrExchange::Fitted,
+            rsh_lr_anchor: None,
             raw_handoff: None,
             eri: crate::incore_jk::EriMode::Auto,
             eri_route: Default::default(),
@@ -1748,6 +1763,15 @@ pub fn validate_injected(config: &RhfConfig) -> Result<(), InjectedConfigError> 
             "exchange comes from the injected KBuilder; molecular RI-K would replace it",
         );
     }
+    if config.rsh_lr_exchange != crate::rsh_lr::RshLrExchange::Fitted
+        || config.rsh_lr_anchor.is_some()
+    {
+        return reject(
+            "rsh_lr_exchange",
+            "exchange comes from the injected KBuilder; the long-range COSX, LinK and anchored \
+             routes (rsh_lr_exchange / rsh_lr_anchor) build molecular integrals",
+        );
+    }
     if config.xc.is_some() {
         return reject(
             "xc",
@@ -2426,6 +2450,7 @@ fn solve_rhf_impl(
     )?;
     if config.check_stability || config.scf_stability_descent {
         crate::driver::refuse_exact_sr(&env, "stability analysis")?;
+        crate::rsh_lr::refuse_nondefault(config, k_mix.omega, "stability analysis")?;
     }
     let rsh_response = crate::driver::rsh_response(&env, k_mix);
     let n = prep.nbasis();
@@ -2505,6 +2530,8 @@ fn solve_rhf_impl(
         (inj_jk, inj_xc, inj_k_consumed),
         xc_contrib,
     )?;
+    jk.rsh_lr =
+        crate::rsh_lr::RshLr::new(ctx, mol, prep, config, bounds, k_mix.omega, env.ooc_budget)?;
     // Mixed `dfj-pack`/`dfk-occ` builds only while the density moves, and an
     // f64 exit (see `crate::jk_ladder`); inert unless one is requested.
     let jk_ladder = crate::driver::jk_ladder(jk.df_j.is_some(), jk.df_k.is_some(), &env);
@@ -2567,7 +2594,9 @@ fn solve_rhf_impl(
         let energy = st.hold_root_state(ctx, energy);
         phases.stop(hold_t);
         let err_max = st.measure(&inp, &jk, iter, energy, &mut phases);
-        match st.gate(&inp, &mut jk, (iter, &jk_ladder), energy, err_max)? {
+        jk.lr_reset_diis(&mut st.diis);
+        let gate = st.gate(&inp, &mut jk, (iter, &jk_ladder), energy, err_max)?;
+        match jk.lr_gate(gate) {
             RhfGate::Iterate => {}
             RhfGate::Redo => continue,
             RhfGate::Stop(exit) => {
@@ -2866,6 +2895,14 @@ struct RhfJk<'a> {
     /// with exact Coulomb): on exactly when `k_delta` is.
     j_delta: crate::fock_assembly::DeltaFock,
     total_quartets: usize,
+    /// The long-range exchange of a range-separated hybrid under
+    /// `rsh_lr_exchange = "cosx"` or `rsh_lr_anchor` ([`crate::rsh_lr`]);
+    /// `None` on the default route.
+    rsh_lr: Option<crate::rsh_lr::RshLr<'a>>,
+    /// The anchored long-range energy's correction to the trace formula at
+    /// this iteration's density (`crate::rsh_lr::RshLr::energy_correction`
+    /// times `−¼ c_lr`); 0 off the anchored route and after an exact build.
+    lr_e_corr: f64,
 }
 
 impl<'a> RhfJk<'a> {
@@ -3042,7 +3079,98 @@ impl<'a> RhfJk<'a> {
             j_delta: crate::fock_assembly::DeltaFock::new(k_delta.enabled()),
             k_delta,
             total_quartets: 0,
+            rsh_lr: None,
+            lr_e_corr: 0.0,
         })
+    }
+
+    /// Anchored long-range exchange (`crate::rsh_lr`): restart `diis` when the
+    /// last build set an anchor (the operator changed).
+    fn lr_reset_diis(&mut self, diis: &mut DiisDriver) {
+        if self
+            .rsh_lr
+            .as_mut()
+            .is_some_and(crate::rsh_lr::RshLr::take_diis_reset)
+        {
+            diis.reset();
+        }
+    }
+
+    /// The SCF's gate as the anchored long-range exchange reads it: a
+    /// converged gate that does not stand yet (`crate::rsh_lr::RshLr::note_gate`:
+    /// before the exact verification build and the step after it) iterates.
+    /// Unchanged off the non-default long-range route.
+    fn lr_gate(&mut self, gate: RhfGate) -> RhfGate {
+        let Some(lr) = self.rsh_lr.as_mut() else {
+            return gate;
+        };
+        match gate {
+            RhfGate::Iterate => {
+                lr.note_gate(false);
+                RhfGate::Iterate
+            }
+            RhfGate::Converged(_) if !lr.note_gate(true) => RhfGate::Iterate,
+            other => other,
+        }
+    }
+
+    /// The exchange of a range-separated hybrid on the non-default long-range
+    /// route (`rsh_lr_exchange = "cosx"` and/or `rsh_lr_anchor`): SR as
+    /// configured (fitted or exact), LR from `crate::rsh_lr`, subtracted from
+    /// `f`; sets `lr_e_corr`.
+    fn subtract_rsh_lr_route_exchange(
+        &mut self,
+        inp: &RhfInputs<'_, '_>,
+        d: &Array2<f64>,
+        d_occ: Option<&Array2<f64>>,
+        dp_rms: f64,
+        f: &mut Array2<f64>,
+    ) -> Result<(), FerricError> {
+        let k_mix = inp.k_mix;
+        if let Some(sr_bounds) = inp.env.sr_exact.as_ref() {
+            let sr = crate::fock_assembly::ExactSr {
+                ctx: inp.ctx,
+                prep: inp.prep,
+                bounds: sr_bounds,
+                omega: k_mix.omega,
+                thresh: inp.config.integral_thresh,
+                budget: inp.env.ooc_budget,
+            };
+            let (k_sr, q) = crate::fock_assembly::exact_sr_k(&sr, d)?;
+            self.total_quartets += q;
+            f.scaled_add(-0.5 * k_mix.sr, &k_sr);
+        } else {
+            let mut dfk_sr = inp
+                .env
+                .dfk_sr
+                .as_ref()
+                .expect("dfk_sr built when omega>0")
+                .borrow_mut();
+            let mut k_sr = Array2::<f64>::zeros(f.raw_dim());
+            // `build_from_occ` returns K(C C^T); D = 2 C C^T.
+            let scale = if let Some(c) = d_occ {
+                dfk_sr.build_from_occ(c, &mut k_sr)?;
+                1.0
+            } else {
+                dfk_sr.build(d, &mut k_sr)?;
+                0.5
+            };
+            f.scaled_add(-scale * k_mix.sr, &k_sr);
+        }
+        let lr_inp = crate::rsh_lr::LrInputs {
+            ctx: inp.ctx,
+            prep: inp.prep,
+            omega: k_mix.omega,
+            thresh: inp.config.integral_thresh,
+            budget: inp.env.ooc_budget,
+            dfk_lr: inp.env.dfk_lr.as_ref(),
+        };
+        let lr = self.rsh_lr.as_mut().expect("rsh_lr");
+        let (k_lr, q) = lr.build(&lr_inp, d, d_occ, dp_rms)?;
+        self.total_quartets += q;
+        f.scaled_add(-0.5 * k_mix.lr, &k_lr);
+        self.lr_e_corr = -0.25 * k_mix.lr * lr.energy_correction();
+        Ok(())
     }
 
     /// The Fock build stage: J and K from the selected builders into the
@@ -3144,7 +3272,10 @@ impl<'a> RhfJk<'a> {
         let f = &mut st.f;
         f.assign(&inp.env.h);
         *f += &self.j_buf;
-        if let (true, Some(sr_bounds)) = (k_mix.omega > 0.0, inp.env.sr_exact.as_ref()) {
+        if k_mix.omega > 0.0 && self.rsh_lr.is_some() {
+            // `rsh_lr_exchange = "cosx"` and/or `rsh_lr_anchor`.
+            self.subtract_rsh_lr_route_exchange(inp, &st.d, st.d_occ.as_ref(), st.mon.dp_rms, f)?;
+        } else if let (true, Some(sr_bounds)) = (k_mix.omega > 0.0, inp.env.sr_exact.as_ref()) {
             // `rsh_sr_exchange = "link"`: SR exactly (LinK on erfc), LR fitted.
             let mut dfk_lr = inp
                 .env
@@ -3504,6 +3635,8 @@ impl RhfState {
         let env = inp.env;
         let energy_t = phases.begin("energy_trace");
         let e_elec_no_xc: f64 = 0.5 * (d * &(&env.h + &*f)).sum();
+        // The anchored long-range route's energy (0 elsewhere).
+        let e_elec_no_xc = e_elec_no_xc + jk.lr_e_corr;
         phases.stop(energy_t);
         let xc_t = phases.begin(if e_xc_joined.is_some() {
             "xc_fold"
@@ -3879,6 +4012,7 @@ impl RhfState {
             xc: None,
             cosx_final,
             cosx_schedule: crate::cosx_schedule::record(&jk.cosx_sched),
+            rsh_lr: jk.rsh_lr.as_ref().map(crate::rsh_lr::RshLr::record),
             convergence: self.last_report,
             precision: Default::default(),
             relativistic: None,
@@ -3926,6 +4060,7 @@ impl RhfState {
             xc: None,
             cosx_final: None,
             cosx_schedule,
+            rsh_lr: jk.rsh_lr.as_ref().map(crate::rsh_lr::RshLr::record),
             convergence: self.last_report,
             precision: Default::default(),
             relativistic: None,

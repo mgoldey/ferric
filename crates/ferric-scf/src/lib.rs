@@ -253,8 +253,12 @@ pub(crate) mod rohf_occupation;
 /// stepping from the current orbitals; the injected (periodic) path's
 /// alternative to the DIIS loop.
 pub mod rohf_trah;
+/// Long-range exchange of a range-separated hybrid: COSX, and the anchored
+/// exact correction.
+pub mod rsh_lr;
 /// Range-separated (SR/LR) exchange response for the orbital-Hessian matvecs.
 pub mod rsh_response;
+pub use rsh_lr::{RshLrAnchor, RshLrExchange, RshLrRecord};
 /// Internal stability analysis: is a converged SCF solution a minimum or a saddle?
 pub mod stability;
 /// Trust-region augmented-Hessian (TRAH) orbital optimization.

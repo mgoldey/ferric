@@ -32,7 +32,8 @@ the schema whose getters return a list or dict (``frequencies``,
 ``normal_modes``, ``weights``, ``dm1``, ``ci_vector``...) are therefore filtered
 out and never emitted, and an optional dict (``cosx_final_pass``,
 ``guess_basis``...) appears only when it is ``None``; changing that is an
-output change left for its own release. A getter that raises
+output change left for its own release. ``certificate``, ``fno`` and
+``rsh_lr`` are the exceptions: their dicts are written in full. A getter that raises
 ``AttributeError`` or ``NotImplementedError`` is left out. Any other object
 (one ferric does not define, or a ferric exception) is read by reflection: its
 public non-callable attributes.
@@ -82,7 +83,7 @@ _PAIR_FIELDS = frozenset({"aux_range"})
 
 # Getters that return a dict (or None): written through ``_plain``. ``fno`` is
 # ``CcResult.fno``, None for a canonical result and a dict when FNO truncation ran.
-_STRUCTURED_FIELDS = frozenset({"certificate", "fno"})
+_STRUCTURED_FIELDS = frozenset({"certificate", "fno", "rsh_lr"})
 
 
 def _is_int_pair(value: Any) -> bool:
@@ -193,7 +194,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         (
             "certificate converged cosx_final_pass df_guess dispersion_model "
             "e_dispersion e_scf e_xc energy exit_reason fock_hooked guess_basis iterations "
-            "one_step_energy_drop precision ri_j_precision ri_k_precision "
+            "one_step_energy_drop precision ri_j_precision ri_k_precision rsh_lr "
             "stationarity_tol total_energy volume_ratios"
         ),
         "density mo_coefficients orbital_energies gradient",

@@ -3127,6 +3127,14 @@ class DftResult:
         ...
 
     @property
+    def rsh_lr(self) -> dict[str, str | bool | int] | None:
+        """The long-range exchange route under ``rsh_lr_exchange="cosx"`` /
+        ``"link"`` or ``rsh_lr_anchor``: ``{"exchange", "anchored", "exact_builds",
+        "cheap_builds", "anchors", "failed_verifications"}``, or None on the
+        default route."""
+        ...
+
+    @property
     def guess_basis(self) -> dict[str, float | int | str | bool | None] | None:
         """The secondary-basis guess (``guess_basis=``): ``{"basis",
         "projection", "iterations", "energy", "nbasis_guess",
@@ -5352,11 +5360,17 @@ def run_rhf(
     unmet_criteria / convergence_summary say where the SCF stopped.
 
     cosx_grid / cosx_final_pass / cosx_final_grid / cosx_overlap_fit: COSX
-    knobs, read only with ``k_builder="cosx"`` (any of them with another
-    ``k_builder`` raises ValueError). A grid is ``(radial, angular)`` or
+    knobs, read with ``k_builder="cosx"`` (any of them with another
+    ``k_builder`` raises ValueError), except under
+    ``rsh_lr_exchange="cosx"``: that route reads ``cosx_grid`` and
+    ``cosx_overlap_fit`` for its long-range band without
+    ``k_builder="cosx"``, and refuses ``cosx_final_pass`` /
+    ``cosx_final_grid`` (the band has no final-grid pass) whatever
+    ``k_builder`` says. A grid is ``(radial, angular)`` or
     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
-    ``"nwchem"``. The default is the pruned sgx (35, 194) SCF grid plus one
-    final pass on the sgx (50, 302) grid.
+    ``"nwchem"``. With ``k_builder="cosx"`` the default is the pruned sgx
+    (35, 194) SCF grid plus one final pass on the sgx (50, 302) grid; the
+    long-range band uses the same SCF grid and no final pass.
     stability_descent: when True, check internal (singlet) stability and, at a
     saddle of the orbital Hessian, follow the downhill eigenvector and
     re-converge, keeping the lowest state. Default False.
@@ -7316,6 +7330,9 @@ def run_dft(
     df_guess: bool | None = None,
     rsh_sr_exchange: Literal["fitted", "link"] | None = None,
     screening: Literal["schwarz", "csb", "csam"] | None = None,
+    rsh_lr_exchange: Literal["fitted", "cosx", "link"] | None = None,
+    rsh_lr_anchor: Literal["link"] | None = None,
+    rsh_lr_anchor_threshold: float | None = None,
 ) -> DftResult:
     """Kohn-Sham DFT (closed-shell).
 
@@ -7330,6 +7347,23 @@ def run_dft(
     what makes the exact short-range build pay, and ``"csam"``
     (non-rigorous) screens the Coulomb-side builds while the short-range
     build stays on ``"csb"`` (CSAM is not defined for erfc).
+    rsh_lr_exchange: for a range-separated hybrid, ``"cosx"`` builds the
+    long-range (erf) exchange by COSX on the ``cosx_grid`` grid instead of
+    the erf RI-K fitter (no long-range three-index tensor, no final-grid
+    pass); ``"link"`` builds it exactly with erf LinK every iteration;
+    ``"fitted"`` (the default, ``None``) fits it.
+    rsh_lr_anchor: ``"link"`` adds the anchored exact long-range
+    correction: the Fock matrix uses ``K_x(D_r) + s K_c(dD / s)`` with
+    ``dD = D - D_r``, ``s = max|dD|``, ``K_c`` the ``rsh_lr_exchange``
+    builder and ``K_x`` exact erf LinK at the anchor density ``D_r``, set once rms dD falls below
+    ``rsh_lr_anchor_threshold`` (default 1e-3). A passed gate is
+    followed by one exact build (the new anchor) and stands only on the
+    build after it, so the energy is the exact long-range one at the anchor
+    and through first order in dD; the second-order term,
+    ``-c/4 tr(dD s K_c(dD / s))``, comes from the cheap builder (below 1e-10 Ha
+    on the measured alkanes). ``DftResult.rsh_lr`` reports the build counts. Both options are closed-shell energy-only:
+    ``with_gradient=True``, symmetry, stability analysis and response
+    properties raise.
 
     fock_hook: as for run_rhf; with a
     hook every convergence-ladder rung runs with the hook applied and SOSCF
@@ -7509,6 +7543,9 @@ def run_dft(
     df_guess: Literal[False] | None = None,
     rsh_sr_exchange: Literal["fitted", "link"] | None = None,
     screening: Literal["schwarz", "csb", "csam"] | None = None,
+    rsh_lr_exchange: Literal["fitted", "cosx", "link"] | None = None,
+    rsh_lr_anchor: Literal["link"] | None = None,
+    rsh_lr_anchor_threshold: float | None = None,
 ) -> SymmetricRhfResult:
     """Point-group-blocked closed-shell RKS (see the ``symmetry=True``
     paragraph of the DftResult overload). Same density-fitting defaults:
@@ -7602,6 +7639,9 @@ def run_dft(
     df_guess: bool | None = None,
     rsh_sr_exchange: Literal["fitted", "link"] | None = None,
     screening: Literal["schwarz", "csb", "csam"] | None = None,
+    rsh_lr_exchange: Literal["fitted", "cosx", "link"] | None = None,
+    rsh_lr_anchor: Literal["link"] | None = None,
+    rsh_lr_anchor_threshold: float | None = None,
 ) -> DftResult | SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...

@@ -28,7 +28,7 @@
 //! recomputes it from this paragraph, with numpy as the reader.
 //!
 //! Optional `meta` keys added within version 1 (`one_step_energy_drop`,
-//! `precision_json`, `eri_route`, `writer_threads`) read as absent from an older
+//! `precision_json`, `eri_route`, `writer_threads`, `rsh_lr`) read as absent from an older
 //! file. The other direction fails closed: `meta` is parsed with unknown keys
 //! refused, so a build from before a key existed rejects a newer file with a
 //! [`CheckpointError::Format`] naming the unknown field, never misreads it.
@@ -273,6 +273,10 @@ pub struct FinalState {
     /// report (thread count is not part of the identity). `None` in files
     /// written before the field existed.
     pub writer_threads: Option<usize>,
+    /// `ScfResult::rsh_lr`: what the long-range exchange route did (builder,
+    /// anchor, exact and cheap build counts). `None` on the default route and
+    /// in files written before the field existed.
+    pub rsh_lr: Option<crate::rsh_lr::RshLrRecord>,
     /// Populated `ScfResult` fields this file does not store. `induced_dipoles`
     /// and `cosx_final` here make the state unusable under skip.
     pub not_stored: Vec<String>,
@@ -344,6 +348,8 @@ impl Checkpoint {
             stability_external,
             cosx_schedule,
             guess_basis,
+            // Stored: a restored result reports the long-range route that ran.
+            rsh_lr,
         } = result;
         let not_stored = [
             ("induced_dipoles", induced_dipoles.is_some()),
@@ -388,6 +394,7 @@ impl Checkpoint {
                 precision_json: Some(precision.to_json().to_string()),
                 eri_route: None,
                 writer_threads: Some(rayon::current_num_threads()),
+                rsh_lr: *rsh_lr,
                 not_stored,
             }),
             iteration: *iterations,
@@ -497,6 +504,7 @@ impl Checkpoint {
             eri_route,
             // A record of the writing process, for the caller to report.
             writer_threads: _,
+            rsh_lr,
             not_stored,
         } = state;
         let mut refused: Vec<String> = not_stored
@@ -558,6 +566,7 @@ impl Checkpoint {
             rohf_spin_focks,
             cosx_final: None,
             cosx_schedule: None,
+            rsh_lr,
             convergence,
             guess_basis: None,
             precision,

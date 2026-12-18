@@ -2218,6 +2218,9 @@
     "ri_k_precision": {
      "kind": "attribute"
     },
+    "rsh_lr": {
+     "kind": "attribute"
+    },
     "stationarity_tol": {
      "kind": "attribute"
     },
@@ -7636,6 +7639,21 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "screening"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rsh_lr_exchange"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rsh_lr_anchor"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rsh_lr_anchor_threshold"
    }
   ],
   "run_double_hybrid": [

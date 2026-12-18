@@ -412,6 +412,7 @@ impl SemicanonicalOrbitals {
             xc: rohf.xc.clone(),
             cosx_final: rohf.cosx_final,
             cosx_schedule: rohf.cosx_schedule.clone(),
+            rsh_lr: None,
             convergence: rohf.convergence,
             precision: rohf.precision.clone(),
             relativistic: rohf.relativistic,

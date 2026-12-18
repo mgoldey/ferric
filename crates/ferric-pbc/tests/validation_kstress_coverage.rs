@@ -263,6 +263,7 @@ fn gamma_scf(da: Array2<f64>, db: Option<Array2<f64>>) -> ScfResult {
         df_jk: None,
         cosx_final: None,
         cosx_schedule: None,
+        rsh_lr: None,
         convergence: None,
         rohf_spin_focks: None,
         xc: None,

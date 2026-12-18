@@ -217,6 +217,13 @@ the short-range build cheaper than a Coulomb one (closed-shell only; stability,
 Hessians and response properties raise under it). `screening="csam"` also works:
 the non-rigorous CSAM estimate screens the Coulomb-side builds, and the
 short-range build uses CSB, since CSAM is not defined for erfc.
+`rsh_lr_exchange="cosx"` builds the long-range band by COSX on the erf kernel
+(on `cosx_grid`) instead of fitting it, and `rsh_lr_exchange="link"` builds it
+exactly every iteration. `rsh_lr_anchor="link"` anchors the cheap long-range
+builder to exact LinK, which takes two exact builds per SCF and reports an
+energy exact at the anchor and through first order in the density change,
+with the second-order term from the cheap builder (see
+[long-range exchange of range-separated hybrids](../methods/scf.md#long-range-exchange-of-range-separated-hybrids)).
 Pass `df_j_aux="exact"` for conventional four-centre Coulomb when you
 compare against an exact-Coulomb code. `run_uks`, `run_roks`, `run_optimize` and
 `run_frequencies` with `xc=` take the same default for RKS, UKS and ROKS alike, so a

@@ -959,6 +959,30 @@ pub fn build_rsh_lr_dfk<'a>(
     )
 }
 
+/// The short-range (erfc) [`DfK`] fitter alone, for
+/// [`crate::rsh_lr::RshLrExchange::Cosx`]: the long-range part is built by
+/// COSX, so only this band is held (against the whole budget).
+pub fn build_rsh_sr_dfk<'a>(
+    ctx: &'a ParallelContext,
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    aux: &crate::FitBasis,
+    omega: f64,
+    ooc_budget: usize,
+    k_precision: crate::df_k::RiKPrecision,
+) -> Result<DfK<'a>, FerricError> {
+    install_tier_drop_note();
+    let dfbs_prep = aux.prepare(mol)?;
+    rsh_fitter(
+        ctx,
+        mol,
+        (prep, &dfbs_prep),
+        Operator::erfc(omega),
+        ooc_budget,
+        k_precision,
+    )
+}
+
 /// Build the geometry-only SR/LR [`DfK`] fitter pair for a range-separated
 /// hybrid: `(K[erfc(ω)], K[erf(ω)])`. Called once before the SCF loop; only
 /// the D-dependent contraction (see `subtract_rsh_exchange`) runs per
@@ -1512,27 +1536,41 @@ pub(crate) struct ExactSr<'r> {
     pub budget: usize,
 }
 
-/// K[erfc(ω)] of a symmetric density, exactly, from LinK, and the number of
-/// shell quartets it computed.
-///
-/// LinK's significant-pair list is judged without the density, which holds
-/// only for `max|D| <= 1`, so the build runs on `D / s` at `thresh / s` and is
-/// scaled back (`s = max(1, max|D|)`; a total RHF density reaches ~2).
+/// K[erfc(ω)] of a symmetric density, exactly, from LinK ([`exact_link_k`]),
+/// and the number of shell quartets it computed.
 pub(crate) fn exact_sr_k(
     sr: &ExactSr<'_>,
     d: &Array2<f64>,
 ) -> Result<(Array2<f64>, usize), FerricError> {
-    use crate::fock::KBuilder;
-    let s = d.iter().fold(1.0_f64, |m, x| m.max(x.abs()));
-    let bound = crate::screening::LinkBound::SchwarzRef(sr.bounds);
-    let mut link = crate::link_k::LinkK::new(
+    exact_link_k(
         sr.ctx,
         sr.prep,
-        &bound,
+        sr.bounds,
         Operator::erfc(sr.omega),
-        sr.thresh / s,
-        sr.budget,
-    );
+        (sr.thresh, sr.budget),
+        d,
+    )
+}
+
+/// K[`op`] of a symmetric density, exactly, from LinK on `bounds` (built for
+/// `op`), and the number of shell quartets it computed. `(thresh, budget)`
+/// are the integral threshold and the memory budget.
+///
+/// LinK's significant-pair list is judged without the density, which holds
+/// only for `max|D| <= 1`, so the build runs on `D / s` at `thresh / s` and is
+/// scaled back (`s = max(1, max|D|)`; a total RHF density reaches ~2).
+pub(crate) fn exact_link_k(
+    ctx: &ParallelContext,
+    prep: &PreparedBasis,
+    bounds: &crate::screening::SchwarzBounds,
+    op: Operator,
+    (thresh, budget): (f64, usize),
+    d: &Array2<f64>,
+) -> Result<(Array2<f64>, usize), FerricError> {
+    use crate::fock::KBuilder;
+    let s = d.iter().fold(1.0_f64, |m, x| m.max(x.abs()));
+    let bound = crate::screening::LinkBound::SchwarzRef(bounds);
+    let mut link = crate::link_k::LinkK::new(ctx, prep, &bound, op, thresh / s, budget);
     let mut k = Array2::<f64>::zeros(d.raw_dim());
     let quartets = link.build(&(d / s), &mut k)?;
     k *= s;
