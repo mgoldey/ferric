@@ -364,14 +364,41 @@ impl BeckeTable {
     /// point-atom distances into `scratch.r`): the products of
     /// [`becke_weights_all`] bit for bit, each stopped at an exact zero inside the
     /// domain argued on [`BeckeTable`]. Read them with [`BeckeScratch::cells`].
+    ///
+    /// # The nearest-atom prescreen
+    ///
+    /// Inside that domain every factor lies in `[+0.0, 1.0]`, so a cell holding
+    /// one exactly-zero factor is `+0.0` whatever order its factors multiply
+    /// in. The likeliest such factor is the pair with the atom nearest the point,
+    /// whose `μ` is closest to `+1` for every other cell. So each cell
+    /// first evaluates that one factor (the same expression as in the ascending
+    /// loop, hence the same bits) and is `+0.0` at once when it is; the others
+    /// run their full product in ascending order, as before.
     pub(crate) fn cells(&self, r: [f64; 3], scratch: &mut BeckeScratch) {
         let n = self.n;
         let BeckeScratch { r: rd, p: pc } = scratch;
         let may_stop = self.distances(r, rd);
+        // The atom nearest the point (first on ties); only read when may_stop.
+        let mut near = 0;
+        if may_stop {
+            for x in 1..n {
+                if rd[x] < rd[near] {
+                    near = x;
+                }
+            }
+        }
         for a in 0..n {
             let ra = rd[a];
             let rab = &self.r_ab[a * n..a * n + n];
             let ac = &self.a_corr[a * n..a * n + n];
+            if may_stop && a != near && rab[near] >= 1e-12 {
+                let mu = (ra - rd[near]) / rab[near];
+                let nu = mu + ac[near] * (1.0 - mu * mu);
+                if 0.5 * (1.0 - becke_smoothing(nu, 3)) == 0.0 {
+                    pc[a] = 0.0;
+                    continue;
+                }
+            }
             let mut p = 1.0_f64;
             for b in 0..n {
                 if a == b || rab[b] < 1e-12 {
@@ -2303,6 +2330,20 @@ pub(crate) mod partition_over_tests {
         assert_table_matches_reference(&one, &reach);
         let same = Molecule::parse_xyz("3\nsame\nH 0 0 0\nH 0 0 0\nH 0 0 1\n", 0, 2).unwrap();
         assert_table_matches_reference(&same, &reach);
+        // A water chain: heteroatomic pairs (unequal radii, a_corr != 0) on the
+        // nearest-atom prescreen, and an H as the nearest atom of many points.
+        let mut s = String::from("36\nwater chain\n");
+        for i in 0..12 {
+            let x = i as f64 * 2.85;
+            s.push_str(&format!(
+                "O {x} 0 0\nH {} 0 0\nH {} 0.926627 0\n",
+                x + 0.9572,
+                x - 0.239987
+            ));
+        }
+        let water = Molecule::parse_xyz(&s, 0, 1).unwrap();
+        let (zeros, _) = assert_table_matches_reference(&water, &reach);
+        assert!(zeros > 1000, "the prescreen was not exercised: {zeros}");
     }
 
     /// Atoms nearly on top of each other seen from far away leave the domain of
