@@ -2330,8 +2330,14 @@ pub(crate) mod partition_over_tests {
         assert_table_matches_reference(&one, &reach);
         let same = Molecule::parse_xyz("3\nsame\nH 0 0 0\nH 0 0 0\nH 0 0 1\n", 0, 2).unwrap();
         assert_table_matches_reference(&same, &reach);
-        // A water chain: heteroatomic pairs (unequal radii, a_corr != 0) on the
-        // nearest-atom prescreen, and an H as the nearest atom of many points.
+    }
+
+    /// A water chain: heteroatomic pairs (unequal radii, a_corr != 0) on the
+    /// nearest-atom prescreen of [`BeckeTable::cells`], and an H as the nearest
+    /// atom of many points.
+    #[test]
+    fn table_weight_keeps_the_bits_on_a_water_chain() {
+        let reach = [0.001, 0.3, 1.0, 2.5, 7.0, 40.0, 1e4];
         let mut s = String::from("36\nwater chain\n");
         for i in 0..12 {
             let x = i as f64 * 2.85;
