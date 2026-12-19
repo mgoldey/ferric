@@ -242,7 +242,8 @@ impl VecHistory {
     pub fn dots_with(&self, slots: &[usize], v: &[f64]) -> Result<Vec<f64>, FerricError> {
         match self.tier() {
             Tier::Memory => slots.par_iter().map(|&s| self.dot_with(s, v)).collect(),
-            Tier::Disk => slots.iter().map(|&s| self.dot_with(s, v)).collect(),
+            // A history is stored, never recomputed (PanelStore refuses Recompute).
+            Tier::Disk | Tier::Recompute => slots.iter().map(|&s| self.dot_with(s, v)).collect(),
         }
     }
 

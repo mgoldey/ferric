@@ -37,6 +37,12 @@ impl PanelStore {
         let backend = match r.tier {
             Tier::Memory => Backend::Memory(ferric_core::memory::vec_zeros_huge_paged(rows * cols)),
             Tier::Disk => Backend::Disk(SlabFile::create(rows, cols, what)?),
+            Tier::Recompute => {
+                return Err(FerricError::General(format!(
+                    "{what}: a recomputed tensor has no store; build it with \
+                     `store::Panels::build`, which calls its producer per panel"
+                )))
+            }
         };
         Ok(Self {
             rows,
