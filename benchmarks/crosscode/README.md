@@ -1,0 +1,189 @@
+# Cross-code timings: ferric, PySCF, Psi4, NWChem
+
+Water chain (H2O)_n, n = 1, 2, 4, 8, 16, the launch pack's geometry (one water
+at the origin, copies 2.85 Å apart along x; the parity/scaling thread uses the
+same chain). def2-SVP, 24 basis functions per water.
+
+## Setup
+
+- Machine: 4-core Intel Xeon @ 2.30 GHz VM, 15 GB RAM, Ubuntu 24.04. Each run is
+  one process with 4 threads (ferric `RAYON_NUM_THREADS=4`; PySCF and Psi4
+  `OMP_NUM_THREADS=4` and `OPENBLAS_NUM_THREADS=4`; NWChem 4 MPI ranks,
+  1 thread each). Runs were sequential, never two at once.
+- Versions: ferric 0.1.0rc15 (PyPI wheel, CLI), PySCF 2.15.1 (PyPI, its own
+  scipy-openblas), Psi4 1.3.2 and NWChem 7.2.2 (Ubuntu packages, linked to
+  Ubuntu's OpenBLAS 0.3.26 pthread build). The Ubuntu packages first ran on
+  Netlib reference BLAS; those numbers were thrown away and rerun on OpenBLAS.
+- Timing: wall time of the whole process, start-up included. Median of 3 runs
+  when a run took under 20 s, one run otherwise.
+- Matched settings: PBE0, flat 75 radial × 302 Lebedev grid in every code
+  (no pruning), SCF energy 1e-8 and density 1e-7 (PySCF: energy 1e-8, gradient
+  3e-5). Density fitting with def2-universal-JKFIT (Psi4's def2-svp-jkfit file
+  is that set), MP2 fit def2-SVP-RI, all electrons correlated.
+- Exact J/K is each code's usual exact route: ferric direct, PySCF in-core
+  four-index, Psi4 PK, NWChem direct. NWChem has no DF-K or def2-SVP-RI fit set
+  in its library, so it appears only in the exact-J/K table.
+
+## Results (2026-12-19)
+
+### PBE0/def2-SVP, exact four-centre J/K
+
+Wall time per run, seconds (whole process, 4 threads; median of 3 under 20 s):
+
+| n | atoms | nbf | ferric | pyscf | psi4 | nwchem |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 3 | 24 | 0.37 | 1.88 | 0.81 | 0.69 |
+| 2 | 6 | 48 | 0.93 | 3.61 | 1.16 | 0.96 |
+| 4 | 12 | 96 | 2.34 | 9.50 | 3.87 | 2.00 |
+| 8 | 24 | 192 | 7.42 | 24.49 | 19.38 | 5.32 |
+| 16 | 48 | 384 | 20.34 | 63.55 | 513.24 | 16.59 |
+
+Time relative to ferric (x slower):
+
+| n | pyscf | psi4 | nwchem |
+|---:|---:|---:|---:|
+| 1 | 5.1 | 2.2 | 1.9 |
+| 2 | 3.9 | 1.2 | 1.0 |
+| 4 | 4.1 | 1.7 | 0.9 |
+| 8 | 3.3 | 2.6 | 0.7 |
+| 16 | 3.1 | 25.2 | 0.8 |
+
+Local scaling exponent d ln t / d ln n:
+
+| n | ferric | pyscf | psi4 | nwchem |
+|---:|---:|---:|---:|---:|
+| 1->2 | 1.34 | 0.94 | 0.52 | 0.48 |
+| 2->4 | 1.33 | 1.40 | 1.74 | 1.05 |
+| 4->8 | 1.66 | 1.37 | 2.33 | 1.42 |
+| 8->16 | 1.46 | 1.38 | 4.73 | 1.64 |
+
+Energy minus ferric's, µHa:
+
+| n | ferric (Ha) | pyscf | psi4 | nwchem |
+|---:|---:|---:|---:|---:|
+| 1 | -76.27625174 | +0.2 | -0.2 | -0.1 |
+| 2 | -152.55710062 | +1.2 | +1.0 | +0.9 |
+| 4 | -305.12227761 | +3.5 | +3.5 | +3.3 |
+| 8 | -610.25450910 | +8.2 | +8.3 | +7.1 |
+| 16 | -1220.51972030 | +17.6 | +17.7 | +15.1 |
+
+### PBE0/def2-SVP, J/K density-fitted (def2-universal-JKFIT)
+
+Wall time per run, seconds (whole process, 4 threads; median of 3 under 20 s):
+
+| n | atoms | nbf | ferric | pyscf | psi4 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 3 | 24 | 0.23 | 1.91 | 0.89 |
+| 2 | 6 | 48 | 0.55 | 3.68 | 1.30 |
+| 4 | 12 | 96 | 1.44 | 10.21 | 3.81 |
+| 8 | 24 | 192 | 3.76 | 26.03 | 14.48 |
+| 16 | 48 | 384 | 12.13 | 71.89 | 47.47 |
+
+Time relative to ferric (x slower):
+
+| n | pyscf | psi4 |
+|---:|---:|---:|
+| 1 | 8.4 | 3.9 |
+| 2 | 6.6 | 2.3 |
+| 4 | 7.1 | 2.6 |
+| 8 | 6.9 | 3.9 |
+| 16 | 5.9 | 3.9 |
+
+Local scaling exponent d ln t / d ln n:
+
+| n | ferric | pyscf | psi4 |
+|---:|---:|---:|---:|
+| 1->2 | 1.28 | 0.94 | 0.55 |
+| 2->4 | 1.38 | 1.47 | 1.55 |
+| 4->8 | 1.38 | 1.35 | 1.93 |
+| 8->16 | 1.69 | 1.47 | 1.71 |
+
+Energy minus ferric's, µHa:
+
+| n | ferric (Ha) | pyscf | psi4 |
+|---:|---:|---:|---:|
+| 1 | -76.27625756 | +0.2 | -0.2 |
+| 2 | -152.55710770 | +1.2 | +1.0 |
+| 4 | -305.12228807 | +3.5 | +3.5 |
+| 8 | -610.25452592 | +8.2 | +8.3 |
+| 16 | -1220.51974966 | +17.6 | +17.7 |
+
+### RI-MP2/def2-SVP on DF-HF (all electrons)
+
+Wall time per run, seconds (whole process, 4 threads; median of 3 under 20 s):
+
+| n | atoms | nbf | ferric | pyscf | psi4 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 3 | 24 | 0.09 | 0.69 | 0.81 |
+| 2 | 6 | 48 | 0.11 | 0.73 | 1.09 |
+| 4 | 12 | 96 | 0.21 | 2.78 | 1.86 |
+| 8 | 24 | 192 | 0.96 | 6.34 | 5.50 |
+| 16 | 48 | 384 | 9.90 | 34.41 | 27.28 |
+
+Time relative to ferric (x slower):
+
+| n | pyscf | psi4 |
+|---:|---:|---:|
+| 1 | 7.2 | 8.5 |
+| 2 | 6.5 | 9.7 |
+| 4 | 13.5 | 9.0 |
+| 8 | 6.6 | 5.7 |
+| 16 | 3.5 | 2.8 |
+
+Local scaling exponent d ln t / d ln n:
+
+| n | ferric | pyscf | psi4 |
+|---:|---:|---:|---:|
+| 1->2 | 0.24 | 0.08 | 0.43 |
+| 2->4 | 0.88 | 1.94 | 0.77 |
+| 4->8 | 2.22 | 1.19 | 1.56 |
+| 8->16 | 3.36 | 2.44 | 2.31 |
+
+Energy minus ferric's, µHa:
+
+| n | ferric (Ha) | pyscf | psi4 |
+|---:|---:|---:|---:|
+| 1 | -76.16440682 | -0.0 | -0.0 |
+| 2 | -152.33231838 | -0.1 | +0.0 |
+| 4 | -304.67168451 | -0.0 | +0.0 |
+| 8 | -609.35222375 | -0.1 | +0.1 |
+| 16 | -1218.71401375 | -0.2 | +0.1 |
+
+
+## Notes on the numbers
+
+- **Psi4 exact J/K at n = 16 is not representative.** With 12 GB requested it
+  was killed for lack of memory; at 6 GB Psi4 switched from in-core PK to its
+  out-of-core reordering PK and took 513 s. Its n ≤ 8 numbers are in-core.
+- **DFT energies:** on the same nominal 75 × 302 grid, PySCF, Psi4 and NWChem
+  agree with each other to about 2.5 µHa at 48 atoms, and ferric is about
+  1.1 µHa per water lower (17.6 µHa at n = 16). Turning off ferric's grid
+  weight cutoff changes nothing (n = 4: same energy to 1e-10 Ha), so the
+  difference is in the grid construction itself (radial mapping or Becke
+  partition), not a bug in J/K. RI-MP2 energies agree within 0.2 µHa.
+- **RI-MP2 scaling:** ferric is 6 to 13 times faster than PySCF and Psi4
+  through n = 8, but its time grows faster from n = 8 to 16 (exponent 3.4
+  against 2.3 to 2.4), so the lead falls to about 3× at 48 atoms.
+- **Exact J/K:** NWChem's direct SCF is the fastest exact route from 12 atoms
+  up (0.7 to 0.9 of ferric's time). ferric's own default for KS-DFT is RI-J +
+  RI-K, the DF table.
+
+## Files
+
+- `inputs/<case>/<code>/w<n>.*`: one input per code, case and size, written by
+  `tools/gen_inputs.py` (rerunning it reproduces this folder exactly). ferric
+  `.toml` + `.xyz` (`ferric w8.toml`), PySCF `.py`, Psi4 `.in`
+  (`psi4 -n 4 w8.in w8.out`), NWChem `.nw` (`mpirun -np 4 nwchem w8.nw`).
+- ORCA (`.inp`), Q-Chem (`.qcin`) and Gaussian (`.gjf`, exact J/K only) inputs
+  are written for the same cases but were **not run**: those codes need
+  registration or a license. Their keywords follow each code's manual and have
+  not been checked against a run.
+- `results.json`: every timing and energy behind the tables.
+- `tools/run_timings.py inputs results.json CASES CODES NS --repeat-under 20`
+  runs them (`FERRIC_BIN`, `PYSCF_PY` and `PSI4_CMD` override the commands; on
+  Ubuntu 24.04 with a newer default Python, `PSI4_CMD="python3.12 /usr/bin/psi4"`).
+  It skips rows already in the results file.
+- `tools/summarize.py results.json` prints the tables above.
+
+The PySCF inputs here differ from the ones that ran only in their import lines
+(unused imports removed for lint); the calculations are the same.
