@@ -83,15 +83,18 @@ def test_rhf_matvec_equals_the_dense_orbital_hessian():
 def test_rhf_solve_converges_past_the_absolute_screen():
     """(A + B) U is linear down to the CG's shrinking directions.
 
-    The exact J/K of the matvec screen quartets by bound * max|D| < 1e-12 on
+    The exact J/K of the matvec screen quartets by bound * max|D| < 1e-14 on
     the response density normalized to max|D| in (1/2, 1], so A(sU) = s A(U)
     to round-off: |A U| is 42 here (max element) and the two differ by 4.5e-14
     (MEASURED 2026-11-13), a few hundred ulps of |A U|; bar 1e-12. A screen on the bare
-    density drops the two-electron part as max|D| falls below 1e-12 / bound,
+    density drops the two-electron part as max|D| falls below 1e-14 / bound,
     a change of order |A U| itself. The solve at tol 1e-13 then reaches its
     tolerance instead of reading the sign of a round-off curvature; the true
     residual |A x - b| is the recurrence residual plus the drift of CG's
-    updated residual, bar 1e-12.
+    updated residual, bar 1e-12. The screen also sets how symmetric (A + B)
+    is, which bounds that drift: 1.1e-13 to 1.5e-13 on 1, 2 and 4 threads
+    (MEASURED 2026-12-19); at the earlier 1e-12 screen, 4.6e-13 to 6.3e-12,
+    depending on which quartets the SCF's thread count put on either side.
     """
     mol, bs, ints = _ints(WATER, "cc-pvdz")
     e, c = _rhf_mos(mol, bs, ints)
