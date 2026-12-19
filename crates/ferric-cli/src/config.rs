@@ -442,9 +442,52 @@ pub struct MemoryCfg {
     /// `three_index_budget_gb` still parses. Prefer `budget_gb`. When both are
     /// present, `budget_gb` wins.
     pub three_index_budget_gb: Option<f64>,
+    /// Where tensors that do not fit the budget live: `"auto"` (memory when the
+    /// plan fits, else streamed from disk; the default), `"memory"` (never use
+    /// disk, refuse when memory does not fit) or `"disk"` (every movable tensor
+    /// on disk). Disk and memory give bit-identical results.
+    ///
+    /// Precedence (highest first): this key / the Python setter, then env
+    /// `FERRIC_STORAGE`, then `"auto"` — the same shape as `budget_gb`.
+    pub storage: Option<String>,
+    /// Directory for the scratch files of disk-backed tensors. Must exist and
+    /// be a directory. Precedence: this key / the Python setter, then env
+    /// `FERRIC_SCRATCH_DIR`, then `$TMPDIR` (else `/tmp`).
+    pub scratch_dir: Option<String>,
+}
+
+/// Parse a `[memory] storage` value; the error names the allowed values.
+pub fn parse_storage_policy(s: &str) -> Result<ferric_tensors::store::StoragePolicy, String> {
+    s.parse()
+        .map_err(|e: String| format!("[memory] {e}"))
+}
+
+/// Check that a `[memory] scratch_dir` exists and is a directory.
+pub fn check_scratch_dir(dir: &str) -> Result<std::path::PathBuf, String> {
+    let path = std::path::PathBuf::from(dir);
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_dir() => Ok(path),
+        Ok(_) => Err(format!("[memory] scratch_dir = {dir:?} is not a directory")),
+        Err(e) => Err(format!(
+            "[memory] scratch_dir = {dir:?} is not usable ({e}); create the directory first"
+        )),
+    }
 }
 
 impl MemoryCfg {
+    /// Install `storage` / `scratch_dir` process-wide (explicit config beats
+    /// env). Absent keys leave the env/default precedence untouched. Call after
+    /// [`MemoryCfg::validate`], before any method runs.
+    pub fn install_storage(&self) -> Result<(), String> {
+        if let Some(s) = &self.storage {
+            ferric_tensors::store::set_storage_policy(Some(parse_storage_policy(s)?));
+        }
+        if let Some(d) = &self.scratch_dir {
+            ferric_tensors::store::set_scratch_dir(Some(check_scratch_dir(d)?));
+        }
+        Ok(())
+    }
+
     /// The effective unified budget in GiB, preferring the new `budget_gb`
     /// field, else the deprecated `three_index_budget_gb`.
     pub fn budget_gb(&self) -> Option<f64> {
@@ -502,6 +545,12 @@ impl MemoryCfg {
     /// a nonzero byte count resolves to the identical value it did before. Only
     /// inputs that today silently mean "auto" begin to error.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(s) = &self.storage {
+            parse_storage_policy(s)?;
+        }
+        if let Some(d) = &self.scratch_dir {
+            check_scratch_dir(d)?;
+        }
         let Some(gb) = self.budget_gb() else {
             return Ok(()); // absent: auto-detect, as documented.
         };
@@ -14241,6 +14290,50 @@ three_index_budget_gb = 6.0
 "#;
         let cfg: Config = toml::from_str(toml_str).unwrap();
         assert_eq!(cfg.memory.budget_gb(), Some(20.0));
+    }
+
+    fn memory_toml(memory: &str) -> Config {
+        toml::from_str(&format!(
+            "[molecule]\nxyz = \"x.xyz\"\n[basis]\nname = \"cc-pvdz\"\n[method]\nkind = \"rhf\"\n[memory]\n{memory}\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn memory_storage_and_scratch_dir_parse_and_validate() {
+        let dir = std::env::temp_dir();
+        let cfg = memory_toml(&format!(
+            "storage = \"disk\"\nscratch_dir = {:?}",
+            dir.to_str().unwrap()
+        ));
+        assert!(cfg.memory.validate().is_ok());
+        for s in ["auto", "memory", "disk", "Disk"] {
+            let c = memory_toml(&format!("storage = \"{s}\""));
+            assert!(c.memory.validate().is_ok(), "{s}");
+        }
+        assert!(memory_toml("").memory.validate().is_ok());
+    }
+
+    #[test]
+    fn memory_storage_unknown_value_names_the_allowed_ones() {
+        let e = memory_toml("storage = \"tape\"").memory.validate().unwrap_err();
+        assert!(e.contains("tape") && e.contains("auto") && e.contains("memory") && e.contains("disk"), "{e}");
+    }
+
+    #[test]
+    fn memory_scratch_dir_must_exist_and_be_a_directory() {
+        let e = memory_toml("scratch_dir = \"/nonexistent/ferric/scratch\"")
+            .memory
+            .validate()
+            .unwrap_err();
+        assert!(e.contains("scratch_dir") && e.contains("/nonexistent/ferric/scratch"), "{e}");
+        // A regular file is not a directory.
+        let file = std::env::current_exe().unwrap();
+        let e = memory_toml(&format!("scratch_dir = {:?}", file.to_str().unwrap()))
+            .memory
+            .validate()
+            .unwrap_err();
+        assert!(e.contains("not a directory"), "{e}");
     }
 
     #[test]

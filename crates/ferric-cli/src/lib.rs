@@ -29,7 +29,7 @@ use crate::error::CliError;
 use config::{load_config, Config};
 /// The `[local]` model types, re-exported for the Python bindings, which
 /// apply the SAME rules to their `local=`/`eps=` kwargs.
-pub use config::{CgEnergyTargetSpec, LocalCfg, LocalDirectKnobs, LocalModel, LocalScheme, Mp2Cfg};
+pub use config::{check_scratch_dir, parse_storage_policy, CgEnergyTargetSpec, LocalCfg, LocalDirectKnobs, LocalModel, LocalScheme, Mp2Cfg};
 use ferric_cc::ccd::ccd_on;
 use ferric_cc::ccsd_closed_shell::ccsd_closed_shell_on;
 use ferric_cc::ccsd_t_closed_shell::ccsd_t_closed_shell_on;
@@ -1037,6 +1037,10 @@ fn load_and_install(cli: &CliArgs) -> Result<Config, CliError> {
         ferric_integrals::blas_threads::current_blas_threads(),
         ferric_integrals::blas_threads::opt_in_blas_threads(),
     );
+    // Tensor-store policy and scratch directory ([memory] storage /
+    // scratch_dir; explicit config beats FERRIC_STORAGE / FERRIC_SCRATCH_DIR),
+    // before any method runs.
+    cfg.memory.install_storage().map_err(CliError::msg)?;
     if let Err(e) = install_integral_settings(&cfg.scf) {
         return Err(CliError::msg(e));
     }

@@ -14348,11 +14348,24 @@
     "name": "electronic_temp"
    }
   ],
+  "scratch_dir": [],
   "set_blas_threads": [
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "n"
+   }
+  ],
+  "set_storage": [
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "storage"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scratch_dir"
    }
   ],
   "shell_info": [
@@ -14365,6 +14378,7 @@
     "name": "basis_set"
    }
   ],
+  "storage_policy": [],
   "tune_omega": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",

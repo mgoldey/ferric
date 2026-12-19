@@ -259,6 +259,38 @@ once, with this precedence (`ferric-core/src/memory.rs::resolve_budget_bytes`):
 In step 4, the available memory is the smaller of the process's cgroup limit
 and `MemAvailable`, and the factor 0.8 leaves headroom.
 
+### Tensors on disk
+
+A tensor that does not fit the budget can live in an unlinked scratch file and
+be read back in panels instead of the job being refused. Two keys control it:
+
+| Setting | Default | `[memory]` key | Python | Environment |
+|---|---|---|---|---|
+| Where movable tensors live | `auto` | `storage = "auto"`, `"memory"` or `"disk"` | `ferric.set_storage(storage=)` | `FERRIC_STORAGE` |
+| Scratch directory | `$TMPDIR`, else `/tmp` | `scratch_dir = "/path"` | `ferric.set_storage(scratch_dir=)` | `FERRIC_SCRATCH_DIR` |
+
+As for `budget_gb`, the explicit setting beats the environment, which beats the
+default. `auto` moves tensors to disk only when the plan does not fit; `memory`
+never does and refuses instead; `disk` moves every movable tensor (the setting
+the tests use). An unknown `storage` value, or a `scratch_dir` that does not
+exist or is not a directory, is an error at start-up.
+
+Disk and memory give identical bits. Every panel width and every summation
+order is a function of the problem shape and the budget only, never of the
+tier or the thread count, and the tests compare disk against memory with
+`f64::to_bits`.
+
+A write to scratch keeps the partition from filling: it leaves free the larger
+of 2 GB and 2% of the free space. A tensor that would eat into that margin is
+refused before anything is written, with a message of this form:
+
+```text
+needs 12.40 GB of scratch disk in /tmp but only 13.10 GB is free there (a 2.00 GB margin
+is kept so the write cannot fill the partition). Remedies: raise [memory] budget_gb /
+FERRIC_MEM_BUDGET_GB so it stays in memory, or point scratch at a larger disk
+([memory] scratch_dir / FERRIC_SCRATCH_DIR).
+```
+
 ### One pool for the whole process
 
 A ceiling alone is not enough. Suppose the budget is 4.72 GiB and two

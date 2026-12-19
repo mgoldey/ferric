@@ -118,6 +118,24 @@ def set_blas_threads(n: int | None = None) -> None:
     ``1`` gives results bit-identical across thread counts; other values move
     results at the last bit (about 1e-14 relative)."""
 
+def set_storage(storage: str | None = None, scratch_dir: str | None = None) -> None:
+    """Where tensors that do not fit the memory budget live, and the directory
+    for their scratch files, for the rest of the process (Python form of
+    ``[memory] storage`` / ``[memory] scratch_dir``).
+
+    ``storage``: ``"auto"`` (memory when it fits, else streamed from disk),
+    ``"memory"`` (never use disk) or ``"disk"`` (every movable tensor on disk);
+    disk and memory give bit-identical results. ``scratch_dir`` must exist and
+    be a directory. An argument left ``None`` is cleared back to
+    ``FERRIC_STORAGE`` / ``FERRIC_SCRATCH_DIR``, else ``auto`` / ``$TMPDIR``.
+    Raises ``ValueError`` on an unknown value or a missing directory."""
+
+def storage_policy() -> str:
+    """The storage policy in force: ``"auto"``, ``"memory"`` or ``"disk"``."""
+
+def scratch_dir() -> str:
+    """The directory scratch files are created in now."""
+
 def blas_threads() -> int:
     """The OpenBLAS thread count serial sections use now: the requested count
     clamped to the OpenBLAS build's ``MAX_THREADS`` (a request above it warns

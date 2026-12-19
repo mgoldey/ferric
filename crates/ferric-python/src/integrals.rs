@@ -608,7 +608,56 @@ pub(crate) fn add_build_identity(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build_info, m)?)?;
     m.add_function(wrap_pyfunction!(_set_libint_max_am_for_test, m)?)?;
     m.add_function(wrap_pyfunction!(set_blas_threads, m)?)?;
-    m.add_function(wrap_pyfunction!(blas_threads, m)?)
+    m.add_function(wrap_pyfunction!(blas_threads, m)?)?;
+    m.add_function(wrap_pyfunction!(set_storage, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_policy, m)?)?;
+    m.add_function(wrap_pyfunction!(scratch_dir, m)?)
+}
+
+/// Set where tensors that do not fit the memory budget live, and the directory
+/// for their scratch files, for the rest of the process (the Python form of
+/// ``[memory] storage`` / ``[memory] scratch_dir``).
+///
+/// ``storage`` is ``"auto"`` (memory when the plan fits, else streamed from
+/// disk), ``"memory"`` (never use disk) or ``"disk"`` (every movable tensor on
+/// disk); disk and memory give bit-identical results. ``scratch_dir`` must
+/// exist and be a directory. An argument left ``None`` is cleared back to the
+/// ``FERRIC_STORAGE`` / ``FERRIC_SCRATCH_DIR`` env, else the default (``auto``;
+/// ``$TMPDIR``, else ``/tmp``).
+#[pyfunction]
+#[pyo3(signature = (storage=None, scratch_dir=None))]
+pub(crate) fn set_storage(storage: Option<&str>, scratch_dir: Option<&str>) -> PyResult<()> {
+    let policy = storage
+        .map(ferric_cli::parse_storage_policy)
+        .transpose()
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let dir = scratch_dir
+        .map(ferric_cli::check_scratch_dir)
+        .transpose()
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    ferric_tensors::store::set_storage_policy(policy);
+    ferric_tensors::store::set_scratch_dir(dir);
+    Ok(())
+}
+
+/// The storage policy in force (``"auto"``, ``"memory"`` or ``"disk"``): the
+/// :func:`set_storage` value, else ``FERRIC_STORAGE``, else ``"auto"``.
+#[pyfunction]
+pub(crate) fn storage_policy() -> PyResult<&'static str> {
+    use ferric_tensors::store::StoragePolicy;
+    Ok(match ferric_tensors::store::storage_policy()? {
+        StoragePolicy::Auto => "auto",
+        StoragePolicy::Memory => "memory",
+        StoragePolicy::Disk => "disk",
+    })
+}
+
+/// The directory scratch files are created in now (see :func:`set_storage`).
+#[pyfunction]
+pub(crate) fn scratch_dir() -> String {
+    ferric_tensors::store::scratch_dir()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Set the OpenBLAS thread count for serial sections (the per-iteration Fock
