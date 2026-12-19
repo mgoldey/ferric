@@ -74,7 +74,8 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
-use ferric_integrals::threeindex;
+use ferric_mp2::metric_factor::{signed_split, MetricFactor};
+use ferric_mp2::mo_factors::MoPair;
 use ferric_scf::{ScfResult, Spin};
 use ndarray::{s, Array1, Array2, Zip};
 
@@ -1246,9 +1247,9 @@ fn excitation_counts(dims: &[(usize, usize)]) -> (usize, usize) {
 }
 
 /// Whether `op` is built as Coulomb RI minus terfc RI (terf: its metric is
-/// indefinite, see [`ferric_mp2::rimp2::metric_inverse_sqrt`]).
+/// indefinite, see [`MetricFactor`]).
 fn is_signed(op: Operator) -> bool {
-    matches!(op.kind, ferric_integrals::operator::OperatorKind::Terf)
+    signed_split(op).is_some()
 }
 
 /// [`construction_bytes`] under `op`: for terf the finished Coulomb problem
@@ -1292,7 +1293,8 @@ fn preflight_construction(
 #[derive(Debug, Clone, Copy)]
 pub enum RingIntegrals<'a> {
     /// Density fitting in this auxiliary basis: `L = V^{-1/2} (P|op|pq)`
-    /// (the RI-MP2 factors, [`ferric_mp2::rimp2::stream_dressed_mo_band`]).
+    /// (the RI-MP2 factors: [`MetricFactor::for_operator`] and one pass of
+    /// [`ferric_mp2::mo_factors::dressed_mo_blocks`]).
     Ri(&'a PreparedBasis),
     /// Exact four-centre integrals: the dense AO tensor
     /// ([`ferric_mp2::canonical::dense_ao_eri`]) factorized exactly by a
@@ -1398,7 +1400,7 @@ fn exact_ao_factors(obs: &PreparedBasis, op: Operator) -> Result<Array2<f64>, Fe
 
 /// The factor source of one [`RingIntegrals`] route, set up once per
 /// problem and asked for MO bands `(naux, n_left · n_right)`, row-major in
-/// `(p, q)` like [`ferric_mp2::rimp2::stream_dressed_mo_band`].
+/// `(p, q)` like [`ferric_mp2::mo_factors::dressed_mo_blocks`].
 enum FactorSource {
     Ri {
         src: Box<ThreeIndexSource>,
@@ -1418,13 +1420,18 @@ impl FactorSource {
         budget: usize,
     ) -> Result<Self, FerricError> {
         Ok(match ints {
-            RingIntegrals::Ri(dfbs) => {
-                let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
-                FactorSource::Ri {
-                    v_inv_sqrt: ferric_mp2::rimp2::metric_inverse_sqrt(&v2c, op)?,
-                    src: Box::new(ThreeIndexSource::build(op, obs, dfbs, budget)?),
-                }
-            }
+            RingIntegrals::Ri(dfbs) => FactorSource::Ri {
+                // terf never reaches here: `build_ring_problem` splits it into
+                // its Coulomb and terfc problems, and the signed factor is
+                // refused as a single dressing.
+                v_inv_sqrt: MetricFactor::for_operator(op, dfbs)?.into_matrix()?,
+                src: Box::new(ThreeIndexSource::build(
+                    op,
+                    obs,
+                    dfbs,
+                    crate::b_ov_store::ao_source_budget(budget, dfbs.nbasis(), obs.nbasis())?,
+                )?),
+            },
             RingIntegrals::Exact => FactorSource::Exact {
                 nbas: obs.nbasis(),
                 l: exact_ao_factors(obs, op)?,
@@ -1432,16 +1439,33 @@ impl FactorSource {
         })
     }
 
-    /// `L_P,pq` for `p` over the columns of `c_left`, `q` over `c_right`.
-    fn band(
-        &mut self,
+    /// `L_P,pq` for every `(c_left, c_right)` of `pairs`, `p` over the
+    /// columns of `c_left` and `q` over `c_right`, in pair order. The RI
+    /// route makes ONE pass over its AO source for all of them.
+    fn bands(&mut self, pairs: &[MoPair<'_>]) -> Result<Vec<Array2<f64>>, FerricError> {
+        match self {
+            FactorSource::Ri { src, v_inv_sqrt } => ferric_mp2::mo_factors::dressed_mo_blocks(
+                src,
+                v_inv_sqrt,
+                pairs,
+                None,
+                ferric_mp2::rimp2::MO_STREAM_CHUNK,
+            ),
+            FactorSource::Exact { .. } => pairs
+                .iter()
+                .map(|p| self.exact_band(p.left, p.right))
+                .collect(),
+        }
+    }
+
+    /// One band of the exact route.
+    fn exact_band(
+        &self,
         c_left: &Array2<f64>,
         c_right: &Array2<f64>,
     ) -> Result<Array2<f64>, FerricError> {
         match self {
-            FactorSource::Ri { src, v_inv_sqrt } => {
-                ferric_mp2::rimp2::stream_dressed_mo_band(src, v_inv_sqrt, c_left, c_right, None)
-            }
+            FactorSource::Ri { .. } => unreachable!("exact_band of the RI route"),
             FactorSource::Exact { nbas, l } => {
                 let (rank, nb) = (l.nrows(), *nbas);
                 let (nl, nr) = (c_left.ncols(), c_right.ncols());
@@ -1533,13 +1557,11 @@ pub fn build_ring_problem(
         ));
     }
     let one = |op: Operator| ring_problem_for(mol, obs, ints, op, scf, frozen_core, budget);
-    if is_signed(op) {
+    match signed_split(op) {
         // terf = Coulomb − terfc, each fitted in its own positive definite
         // metric (rs-mp2-rpa forms its terf rings the same way).
-        let sr = Operator::terfc_with_omega(op.distance, op.omega);
-        Ok(one(Operator::coulomb())?.subtract_interaction(&one(sr)?))
-    } else {
-        one(op)
+        Some((pos, neg)) => Ok(one(pos)?.subtract_interaction(&one(neg)?)),
+        None => one(op),
     }
 }
 
@@ -1564,10 +1586,18 @@ fn ring_problem_for(
         ferric_mp2::rimp2::active_occ(nocc, frozen_core)?;
         let (co, eo) = semicanonical(&c.slice(s![.., frozen_core..nocc]).to_owned(), f_ao)?;
         let (cv, ev) = semicanonical(&c.slice(s![.., nocc..nmo]).to_owned(), f_ao)?;
+        let [b_ov, b_oo, b_vv]: [Array2<f64>; 3] = src
+            .bands(&[
+                MoPair::new(&co, &cv),
+                MoPair::new(&co, &co),
+                MoPair::new(&cv, &cv),
+            ])?
+            .try_into()
+            .expect("three pairs in, three bands out");
         Ok(SpinFactors {
-            b_ov: src.band(&co, &cv)?,
-            b_oo: src.band(&co, &co)?,
-            b_vv: src.band(&cv, &cv)?,
+            b_ov,
+            b_oo,
+            b_vv,
             eps_o: eo,
             eps_v: ev,
         })

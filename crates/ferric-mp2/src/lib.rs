@@ -69,6 +69,7 @@ pub mod lmp2_pair_skip;
 pub mod local_pno;
 /// One AO-to-MO pass for every dressed RI factor a method needs.
 pub mod mo_factors;
+pub mod metric_factor;
 /// AO-to-MO integral transformation utilities.
 pub mod mo_transform;
 /// Third-order Moller-Plesset perturbation theory (MP3).

@@ -55,7 +55,8 @@ pub fn m_proj_rows_bytes(m_modes: usize, n_rows: usize, n_act: usize) -> usize {
 }
 
 /// The raw AO 3-index tensor `(naux, nao, nao)` that `ThreeIndexSource` holds
-/// in-core while `stream_dressed_mo_band` reads out of it.
+/// in-core while the AO→MO stream (`mo_b::build_mo_bs_from_source`) reads out
+/// of it.
 ///
 /// ferric-gw does NOT charge this -- `ferric_integrals::three_index_source`
 /// hard-charges it itself, inside `ThreeIndexSource::build`, and charging it
@@ -164,7 +165,7 @@ pub fn contour_worker_scratch_bytes(m_modes: usize, n_vir: usize) -> usize {
 /// # The defect this shape avoids
 ///
 /// This is the ferric-rpa starvation bug transplanted to GW's ordering. In
-/// `mo_b::build_mo_b_from_source` the order is:
+/// `mo_b::build_mo_bs_from_source` the order is:
 ///
 /// ```text
 ///   1. ThreeIndexSource::build          HARD, by ferric-integrals
@@ -177,8 +178,8 @@ pub fn contour_worker_scratch_bytes(m_modes: usize, n_vir: usize) -> usize {
 /// count them: `available_bytes()` has already been debited.
 ///
 /// `build_full_b_both_spins` is where it matters. One AO source is built and
-/// streamed TWICE, so at the β pass the pool holds the AO source AND α's
-/// `b_full`; a gate that re-subtracted `ao_source_bytes` there would refuse a
+/// both spins' `b_full` are charged before its one pass, so at the β charge
+/// the pool holds the AO source AND α's `b_full`; a gate that re-subtracted `ao_source_bytes` there would refuse a
 /// job that fits. Hence this helper takes `already_charged`: the caller passes
 /// the AO bytes only when they are NOT yet outstanding.
 ///

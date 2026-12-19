@@ -691,7 +691,7 @@ pub(crate) const PAR_MO_TRANSFORM_WORK_THRESHOLD: usize = 200_000;
 /// NOTE the MO-transform loop that fills `mo_blk` is order-INSENSITIVE (each
 /// `q` writes a disjoint output row, no accumulation), so only the dressing
 /// GEMM constrains this value.
-pub(crate) const MO_STREAM_CHUNK: usize = 256;
+pub const MO_STREAM_CHUNK: usize = 256;
 
 /// Bytes of the `mo_blk` chunk an unbudgeted [`stream_dressed_mo_band`] holds
 /// beside its output: at most `MO_STREAM_CHUNK` aux rows of `width` MO pairs

@@ -31,7 +31,7 @@ pub(crate) fn dielectric_lapack_err(what: &str, e: impl std::fmt::Display) -> Fe
 /// panel-width scratch sizing happens from the memory budget BEFORE calling
 /// this function, then the resulting shape is what `init` allocates per
 /// worker — the sizing step doesn't need its own parallel scaffold.
-fn per_frequency<S: Send, T: Send>(
+pub(crate) fn per_frequency<S: Send, T: Send>(
     quad_freqs: &[f64],
     init: impl Fn() -> S + Sync + Send,
     f: impl Fn(&mut S, f64) -> Result<T, FerricError> + Sync + Send,
@@ -459,7 +459,7 @@ pub(crate) fn panel_sizing_workers(live: usize) -> usize {
 }
 
 /// [`panel_sizing_workers`] for the live rayon pool.
-fn live_panel_sizing_workers() -> usize {
+pub(crate) fn live_panel_sizing_workers() -> usize {
     panel_sizing_workers(rayon::current_num_threads().max(1))
 }
 
@@ -706,7 +706,7 @@ pub(crate) fn eval_eigenvalues_panelled(
 /// `x_α` (see the body); the absolute error per mode is then `~u·x_α`,
 /// negligible in f64; a reduced-precision (f32) evaluation of this route
 /// would not be.
-fn dielectric_trace_log_summand(eps_proj: &Array2<f64>, what: &str) -> Result<f64, FerricError> {
+pub(crate) fn dielectric_trace_log_summand(eps_proj: &Array2<f64>, what: &str) -> Result<f64, FerricError> {
     let m = eps_proj.nrows();
     let log_det =
         ferric_core::linalg::logdet_lu(eps_proj).map_err(|e| dielectric_lapack_err(what, e))?;

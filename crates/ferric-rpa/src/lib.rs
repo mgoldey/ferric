@@ -27,6 +27,11 @@
 /// AO-basis RPA correlation energy (Laplace-transform formulation). Research route, feature `research`.
 #[cfg(feature = "research")]
 pub mod ao_rpa;
+/// `B(P|ia)` on the tensor store (memory, disk or recomputed ov panels).
+pub mod b_ov_store;
+/// The panel-outer frequency loop: one dielectric accumulator per frequency
+/// over the ov panels of `B(P|ia)` from any source (memory, disk, recomputed).
+pub mod panel_freq;
 /// Boys orbital localization for RPA seed construction.
 pub mod boys_localize;
 /// Memory budget estimation for PDEP-RPA stages.

@@ -74,8 +74,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
-use ferric_integrals::threeindex;
-use ferric_mp2::rimp2::{eri3_budget_bytes, metric_inverse_sqrt, stream_dressed_mo_band};
+use ferric_mp2::metric_factor::MetricFactor;
+use ferric_mp2::mo_factors::{dressed_mo_blocks, MoPair};
+use ferric_mp2::rimp2::{eri3_budget_bytes, MO_STREAM_CHUNK};
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, UPLO};
@@ -203,7 +204,7 @@ pub struct TddftConfig {
     /// A run whose declared reservations exceed it is refused with
     /// [`FerricError::MemoryExhausted`] and a per-term breakdown BEFORE the
     /// first large allocation (`build_b_tensors` declares the RI tensors and
-    /// calls `MemoryPlan::check` before `stream_dressed_mo_band` runs), so an
+    /// calls `MemoryPlan::check` before the AO→MO stream runs), so an
     /// over-large job fails in seconds instead of climbing until the OOM
     /// killer or an operator stops it. What was declared comes back in
     /// [`TddftResult::memory`].
@@ -549,36 +550,52 @@ pub(crate) fn build_b_tensors(
     need: RiNeed,
     plan: &mut MemoryPlan,
 ) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError> {
-    let (obs, dfbs, memory_budget_bytes, tag) = (ri.obs, ri.dfbs, ri.memory_budget_bytes, ri.tag);
     let empty = || Array2::<f64>::zeros((0, 0));
     if !need.ov && !need.exchange {
         return Ok((empty(), empty(), empty()));
     }
     let op = Operator::coulomb();
-    let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v2c_inv_sqrt = metric_inverse_sqrt(&v2c, op)?;
-    let budget = eri3_budget_bytes(memory_budget_bytes);
-    let mut src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
-
+    let m = MetricFactor::for_operator(op, ri.dfbs)?.into_matrix()?;
     // naux is only known once the metric is built, so the RI reservations are
     // declared here rather than at the entry point — still BEFORE the first
-    // large allocation (`stream_dressed_mo_band` below), which is the property
-    // that matters.
-    let naux = v2c_inv_sqrt.nrows();
+    // large allocation (the AO source and the stream below), which is the
+    // property that matters.
     let (nocc, nvir) = (c_occ.ncols(), c_vir.ncols());
-    reserve_ri_set(plan, &COULOMB_RI_LABELS, naux, nocc, nvir, need, tag);
+    reserve_ri_set(plan, &COULOMB_RI_LABELS, m.nrows(), nocc, nvir, need, ri.tag);
     plan.check()?;
-    let mut band = |want: bool, left: &Array2<f64>, right: &Array2<f64>| {
-        if want {
-            stream_dressed_mo_band(&mut src, &v2c_inv_sqrt, left, right, None)
-        } else {
-            Ok(empty())
-        }
+    stream_ri_set(ri, op, &m, (c_occ, c_vir), need)
+}
+
+/// The `(b_ov, b_oo, b_vv)` of `op` that `need` names, dressed by `m`, from
+/// ONE pass over `op`'s AO source ([`dressed_mo_blocks`], the shared AO→MO
+/// streamer, in its default aux chunks); the others come back as `(0, 0)`.
+/// The AO source is aux-blocked under the run's budget
+/// (`ThreeIndexSource::build` spills to disk rather than allocating past it).
+fn stream_ri_set(
+    ri: RiInputs<'_>,
+    op: Operator,
+    m: &Array2<f64>,
+    (c_occ, c_vir): (&Array2<f64>, &Array2<f64>),
+    need: RiNeed,
+) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError> {
+    let budget = eri3_budget_bytes(ri.memory_budget_bytes);
+    let mut src = ThreeIndexSource::build(op, ri.obs, ri.dfbs, budget)?;
+    let wanted = [
+        (need.ov, c_occ, c_vir),
+        (need.exchange, c_occ, c_occ),
+        (need.exchange, c_vir, c_vir),
+    ];
+    let pairs: Vec<MoPair<'_>> = wanted
+        .iter()
+        .filter(|(want, ..)| *want)
+        .map(|&(_, l, r)| MoPair::new(l, r))
+        .collect();
+    let mut blocks = dressed_mo_blocks(&mut src, m, &pairs, None, MO_STREAM_CHUNK)?.into_iter();
+    let mut take = |want: bool| match want {
+        true => blocks.next().expect("one block per wanted pair"),
+        false => Array2::<f64>::zeros((0, 0)),
     };
-    let b_ov = band(need.ov, c_occ, c_vir)?;
-    let b_oo = band(need.exchange, c_occ, c_occ)?;
-    let b_vv = band(need.exchange, c_vir, c_vir)?;
-    Ok((b_ov, b_oo, b_vv))
+    Ok((take(need.ov), take(need.exchange), take(need.exchange)))
 }
 
 /// Which Coulomb-metric RI tensors a run reads.
@@ -670,7 +687,7 @@ pub(crate) fn reserve_ri_set(
 /// The erf(ωr)/r tensors of a range-separated hybrid (`book/src/19-tddft/04-rsh.md#rsh-split`):
 /// `B^ω = M_ω (Q|erf|pq)` with `M_ωᵀ M_ω` the pseudo-inverse of the erf
 /// metric `(P|erf|Q)` (eigendecomposition, near-null modes dropped:
-/// [`metric_inverse_sqrt`] for the erf operator), over the same auxiliary
+/// [`MetricFactor::for_operator`] for the erf operator), over the same auxiliary
 /// basis and in the same `ov`, `oo`, `vv` layout as [`build_b_tensors`].
 pub(crate) fn build_lr_tensors(
     ri: RiInputs<'_>,
@@ -679,14 +696,12 @@ pub(crate) fn build_lr_tensors(
     omega: f64,
     plan: &mut MemoryPlan,
 ) -> Result<RiTensors, FerricError> {
-    let (obs, dfbs, memory_budget_bytes, tag) = (ri.obs, ri.dfbs, ri.memory_budget_bytes, ri.tag);
     let op = Operator::erf(omega);
     let (nocc, nvir) = (c_occ.ncols(), c_vir.ncols());
     // The metric (naux², small) first: its pseudo-inverse drops near-null
     // modes, so the tensors have `m.nrows() <= naux` rows, and that is what
     // is charged — before the first tensor is streamed.
-    let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
-    let m = metric_inverse_sqrt(&v2c, op)?;
+    let m = MetricFactor::for_operator(op, ri.dfbs)?.into_matrix()?;
     reserve_ri_set(
         plan,
         &ERF_RI_LABELS,
@@ -694,15 +709,14 @@ pub(crate) fn build_lr_tensors(
         nocc,
         nvir,
         RiNeed::ALL,
-        tag,
+        ri.tag,
     );
     plan.check()?;
-    let mut src = ThreeIndexSource::build(op, obs, dfbs, eri3_budget_bytes(memory_budget_bytes))?;
-    let std = |b: Array2<f64>| b.as_standard_layout().into_owned();
+    let (b_ov, b_oo, b_vv) = stream_ri_set(ri, op, &m, (c_occ, c_vir), RiNeed::ALL)?;
     Ok(RiTensors {
-        b_ov: std(stream_dressed_mo_band(&mut src, &m, c_occ, c_vir, None)?),
-        b_oo: std(stream_dressed_mo_band(&mut src, &m, c_occ, c_occ, None)?),
-        b_vv: std(stream_dressed_mo_band(&mut src, &m, c_vir, c_vir, None)?),
+        b_ov,
+        b_oo,
+        b_vv,
         lr: None,
     })
 }
