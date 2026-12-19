@@ -443,9 +443,10 @@ pub struct MemoryCfg {
     /// present, `budget_gb` wins.
     pub three_index_budget_gb: Option<f64>,
     /// Where tensors that do not fit the budget live: `"auto"` (memory when the
-    /// plan fits, else streamed from disk; the default), `"memory"` (never use
-    /// disk, refuse when memory does not fit) or `"disk"` (every movable tensor
-    /// on disk). Disk and memory give bit-identical results.
+    /// plan fits, else disk, else recomputed; the default), `"memory"` (never use
+    /// disk, refuse when memory does not fit), `"disk"` (every movable tensor on
+    /// disk) or `"recompute"` (every recomputable tensor regenerated per panel,
+    /// the rest on disk). All modes give bit-identical results.
     ///
     /// Precedence (highest first): this key / the Python setter, then env
     /// `FERRIC_STORAGE`, then `"auto"` — the same shape as `budget_gb`.
@@ -14307,7 +14308,7 @@ three_index_budget_gb = 6.0
             dir.to_str().unwrap()
         ));
         assert!(cfg.memory.validate().is_ok());
-        for s in ["auto", "memory", "disk", "Disk"] {
+        for s in ["auto", "memory", "disk", "recompute", "Disk"] {
             let c = memory_toml(&format!("storage = \"{s}\""));
             assert!(c.memory.validate().is_ok(), "{s}");
         }
@@ -14317,7 +14318,7 @@ three_index_budget_gb = 6.0
     #[test]
     fn memory_storage_unknown_value_names_the_allowed_ones() {
         let e = memory_toml("storage = \"tape\"").memory.validate().unwrap_err();
-        assert!(e.contains("tape") && e.contains("auto") && e.contains("memory") && e.contains("disk"), "{e}");
+        assert!(e.contains("tape") && e.contains("auto") && e.contains("memory") && e.contains("disk") && e.contains("recompute"), "{e}");
     }
 
     #[test]

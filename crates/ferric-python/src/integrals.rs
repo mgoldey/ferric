@@ -618,9 +618,10 @@ pub(crate) fn add_build_identity(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// for their scratch files, for the rest of the process (the Python form of
 /// ``[memory] storage`` / ``[memory] scratch_dir``).
 ///
-/// ``storage`` is ``"auto"`` (memory when the plan fits, else streamed from
-/// disk), ``"memory"`` (never use disk) or ``"disk"`` (every movable tensor on
-/// disk); disk and memory give bit-identical results. ``scratch_dir`` must
+/// ``storage`` is ``"auto"`` (memory when the plan fits, else disk, else
+/// recomputed), ``"memory"`` (never use disk), ``"disk"`` (every movable tensor
+/// on disk) or ``"recompute"`` (every recomputable tensor regenerated per panel,
+/// the rest on disk); all modes give bit-identical results. ``scratch_dir`` must
 /// exist and be a directory. An argument left ``None`` is cleared back to the
 /// ``FERRIC_STORAGE`` / ``FERRIC_SCRATCH_DIR`` env, else the default (``auto``;
 /// ``$TMPDIR``, else ``/tmp``).
@@ -640,15 +641,16 @@ pub(crate) fn set_storage(storage: Option<&str>, scratch_dir: Option<&str>) -> P
     Ok(())
 }
 
-/// The storage policy in force (``"auto"``, ``"memory"`` or ``"disk"``): the
+/// The storage policy in force (``"auto"``, ``"memory"``, ``"disk"`` or ``"recompute"``): the
 /// :func:`set_storage` value, else ``FERRIC_STORAGE``, else ``"auto"``.
 #[pyfunction]
 pub(crate) fn storage_policy() -> PyResult<&'static str> {
     use ferric_tensors::store::StoragePolicy;
-    Ok(match ferric_tensors::store::storage_policy()? {
+    Ok(match ferric_tensors::store::storage_policy().map_err(make_err)? {
         StoragePolicy::Auto => "auto",
         StoragePolicy::Memory => "memory",
         StoragePolicy::Disk => "disk",
+        StoragePolicy::Recompute => "recompute",
     })
 }
 

@@ -261,21 +261,25 @@ and `MemAvailable`, and the factor 0.8 leaves headroom.
 
 ### Tensors on disk
 
-A tensor that does not fit the budget can live in an unlinked scratch file and
-be read back in panels instead of the job being refused. Two keys control it:
+A tensor that does not fit the budget need not refuse the job. It can be in
+memory, on disk in an unlinked scratch file (random row access), streamed from
+disk (read ahead, panel by panel), or streamed recomputed: not stored at all,
+and regenerated panel by panel each time it is read. Two keys control it:
 
 | Setting | Default | `[memory]` key | Python | Environment |
 |---|---|---|---|---|
-| Where movable tensors live | `auto` | `storage = "auto"`, `"memory"` or `"disk"` | `ferric.set_storage(storage=)` | `FERRIC_STORAGE` |
+| Where movable tensors live | `auto` | `storage = "auto"`, `"memory"`, `"disk"` or `"recompute"` | `ferric.set_storage(storage=)` | `FERRIC_STORAGE` |
 | Scratch directory | `$TMPDIR`, else `/tmp` | `scratch_dir = "/path"` | `ferric.set_storage(scratch_dir=)` | `FERRIC_SCRATCH_DIR` |
 
 As for `budget_gb`, the explicit setting beats the environment, which beats the
-default. `auto` moves tensors to disk only when the plan does not fit; `memory`
-never does and refuses instead; `disk` moves every movable tensor (the setting
-the tests use). An unknown `storage` value, or a `scratch_dir` that does not
+default. `auto` moves tensors to disk only when the plan does not fit, and recomputes
+the ones a method can regenerate when the scratch directory has no room;
+`memory` never uses disk and refuses instead; `disk` moves every movable
+tensor (the setting the tests use); `recompute` regenerates every recomputable
+tensor and puts the other movable ones on disk. An unknown `storage` value, or a `scratch_dir` that does not
 exist or is not a directory, is an error at start-up.
 
-Disk and memory give identical bits. Every panel width and every summation
+All four modes give identical bits. Every panel width and every summation
 order is a function of the problem shape and the budget only, never of the
 tier or the thread count, and the tests compare disk against memory with
 `f64::to_bits`.

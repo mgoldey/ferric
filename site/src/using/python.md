@@ -795,11 +795,11 @@ a `MemoryBudgetError` naming it (for example `run_rimp2` and `run_ccsd`).
 Unset, the budget is `FERRIC_MEM_BUDGET_GB`, else 0.8 × available memory.
 
 `ferric.set_storage(storage=None, scratch_dir=None)` is the process-wide form of
-`[memory] storage` (`"auto"`, `"memory"` or `"disk"`) and `[memory] scratch_dir`.
+`[memory] storage` (`"auto"`, `"memory"`, `"disk"` or `"recompute"`) and `[memory] scratch_dir`.
 It applies to every later call; an argument left `None` returns to
 `FERRIC_STORAGE` / `FERRIC_SCRATCH_DIR`, else `auto` and `$TMPDIR`. An unknown
 value or a missing directory raises `ValueError`. `ferric.storage_policy()` and
-`ferric.scratch_dir()` report what is in force. Disk and memory give identical
+`ferric.scratch_dir()` report what is in force. All storage modes give identical
 bits; a disk-backed tensor needs the larger of 2 GB and 2% of the scratch free
 space as headroom, and a run that cannot have it is refused naming
 `scratch_dir`.

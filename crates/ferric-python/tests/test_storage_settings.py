@@ -14,7 +14,7 @@ def _reset():
 
 def test_policy_round_trips_and_none_restores_the_default(monkeypatch):
     monkeypatch.delenv("FERRIC_STORAGE", raising=False)
-    for value in ("auto", "memory", "disk"):
+    for value in ("auto", "memory", "disk", "recompute"):
         ferric.set_storage(value)
         assert ferric.storage_policy() == value
     ferric.set_storage(None)
@@ -30,7 +30,7 @@ def test_explicit_policy_beats_the_environment(monkeypatch):
 
 
 def test_unknown_policy_names_the_allowed_values():
-    with pytest.raises(ValueError, match="auto.*memory.*disk"):
+    with pytest.raises(ValueError, match="auto.*memory.*disk.*recompute"):
         ferric.set_storage("tape")
 
 

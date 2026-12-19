@@ -579,7 +579,7 @@ fn keys() -> Vec<Key> {
         // ---- [memory] / [parallel] / [gpu] / [precision] / [output]
         key!("memory", "budget_gb", "memory budget, GB", |_| Unset("FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written")),
         key!("memory", "three_index_budget_gb", "", |_| Off("deprecated alias of budget_gb")),
-        key!("memory", "storage", "tensor storage: auto | memory | disk", |_| s("auto")),
+        key!("memory", "storage", "tensor storage: auto | memory | disk | recompute", |_| s("auto")),
         key!("memory", "scratch_dir", "directory for disk-backed tensors", |_| Unset("FERRIC_SCRATCH_DIR, else $TMPDIR, else /tmp; machine-dependent, so not written")),
         key!("parallel", "blas_threads", "OpenBLAS threads of the serial sections", |_| Unset("FERRIC_BLAS_THREADS, else the rayon thread count; machine-dependent, so not written")),
         key!("gpu", "preset", "off | auto | on | mixed | auto-mixed", |_| s("off")),

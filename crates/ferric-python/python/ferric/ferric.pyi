@@ -123,15 +123,16 @@ def set_storage(storage: str | None = None, scratch_dir: str | None = None) -> N
     for their scratch files, for the rest of the process (Python form of
     ``[memory] storage`` / ``[memory] scratch_dir``).
 
-    ``storage``: ``"auto"`` (memory when it fits, else streamed from disk),
-    ``"memory"`` (never use disk) or ``"disk"`` (every movable tensor on disk);
-    disk and memory give bit-identical results. ``scratch_dir`` must exist and
+    ``storage``: ``"auto"`` (memory when it fits, else disk, else recomputed),
+    ``"memory"`` (never use disk), ``"disk"`` (every movable tensor on disk) or
+    ``"recompute"`` (recomputable tensors regenerated per panel, the rest on
+    disk); all modes give bit-identical results. ``scratch_dir`` must exist and
     be a directory. An argument left ``None`` is cleared back to
     ``FERRIC_STORAGE`` / ``FERRIC_SCRATCH_DIR``, else ``auto`` / ``$TMPDIR``.
     Raises ``ValueError`` on an unknown value or a missing directory."""
 
 def storage_policy() -> str:
-    """The storage policy in force: ``"auto"``, ``"memory"`` or ``"disk"``."""
+    """The storage policy in force: ``"auto"``, ``"memory"``, ``"disk"`` or ``"recompute"``."""
 
 def scratch_dir() -> str:
     """The directory scratch files are created in now."""

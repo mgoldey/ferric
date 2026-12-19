@@ -164,8 +164,10 @@ metric = "coulomb"  # coulomb | erfc
 # omega_bohr: omega-RI attenuation, Bohr^-1; not read here: only with metric = "erfc", where it is required
 
 [memory]
+storage = "auto"  # tensor storage: auto | memory | disk | recompute
 # budget_gb: memory budget, GB; unset by default: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written
 # three_index_budget_gb: not read here: deprecated alias of budget_gb
+# scratch_dir: directory for disk-backed tensors; unset by default: FERRIC_SCRATCH_DIR, else $TMPDIR, else /tmp; machine-dependent, so not written
 
 [parallel]
 # blas_threads: OpenBLAS threads of the serial sections; unset by default: FERRIC_BLAS_THREADS, else the rayon thread count; machine-dependent, so not written
