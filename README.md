@@ -90,6 +90,40 @@ OPENBLAS_NUM_THREADS=1 ferric water-rhf.toml
 Continue with [Your first calculation](https://matthew.thegoldeys.com/ferric/using/quickstart.html)
 and the [Sharp bits](https://matthew.thegoldeys.com/ferric/using/sharp-bits.html).
 
+## How it compares to PySCF
+
+The same nine jobs in both codes, def2-SVP, with every setting that moves an
+energy matched: exact J and K, one shared unpruned 75x302 XC grid for PBE0,
+and a four-centre RHF reference with the def2-SVP RI set for RI-MP2, all
+electrons correlated.
+
+| System | Method | abs dE vs PySCF (uHa) | ferric (s) | PySCF 2.15.1 (s) |
+|:---|:---|---:|---:|---:|
+| H2O | RHF | 0.0000 | 0.04 | 0.05 |
+| H2O | PBE0 | 0.0001 | 0.37 | 1.65 |
+| H2O | RI-MP2 | 0.0004 | 0.07 | 0.06 |
+| (H2O)2 | RHF | 0.0000 | 0.09 | 0.07 |
+| (H2O)2 | PBE0 | 0.0001 | 0.96 | 3.82 |
+| (H2O)2 | RI-MP2 | 0.0005 | 0.15 | 0.17 |
+| Benzene | RHF | 0.0000 | 1.13 | 3.09 |
+| Benzene | PBE0 | 0.0001 | 4.38 | 12.51 |
+| Benzene | RI-MP2 | 0.0020 | 1.14 | 3.13 |
+
+Wall time is the median of 3 runs on a 4-core Xeon at 2.1 GHz, each code on
+all 4 cores in its own process. Out of the box ferric's PBE0 density-fits J
+and K on a pruned 75x110 grid: benzene then takes 0.72 s, against 7.33 s for
+PySCF's default RKS, and the two default energies differ by 394 uHa (351 of
+it from ferric's coarser default grid, 40 from the fit). A nightly workflow
+fails if a matched row drifts past 1 uHa (RHF), 15 uHa (PBE0) or 5 uHa
+(RI-MP2). Settings, machine and the script:
+[benchmarks/pyscf-parity](benchmarks/pyscf-parity/README.md).
+
+Analytic gradients (RHF, UHF, PBE0 and RI-MP2 on def2-SVP, among others) are
+checked against central finite differences of their own energies to
+1e-6 Ha/Bohr in `crates/ferric-python/tests/test_python_gradients.py`; they
+agree to 1.6e-7. How the exchange builders scale with system size:
+[benchmarks/water-chain-scaling](benchmarks/water-chain-scaling/README.md).
+
 ## What it does
 
 | Family | Examples | Page |
