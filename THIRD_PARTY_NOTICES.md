@@ -53,8 +53,12 @@ reports the libint2 version, its angular-momentum limits and whether it is
 - macOS and Windows wheels carry the texts for libint2 (`LICENSE`, `COPYING`,
   `COPYING.LESSER`), libxc, OpenBLAS, Eigen, libecpint and Faddeeva under
   `ferric-<version>.dist-info/licenses/third-party/`.
-- The Linux wheels do not yet carry third-party license texts inside the
-  wheel. Each GitHub release attaches the libint2 texts
+- Linux wheels built after 0.1.0rc15 carry the same texts in the same place,
+  plus the GCC runtime texts for the bundled libgfortran and libquadmath
+  (`gcc-COPYING3.txt`, `gcc-COPYING.RUNTIME.txt`,
+  `libquadmath-COPYING.LIB.txt`). The large-libint wheel's libint2 texts are
+  conda-forge's. The 0.1.0rc15 Linux wheels and earlier carry none.
+- Each GitHub release also attaches the libint2 texts
   (`libint2-LICENSE.txt`, `libint2-COPYING.LESSER.txt`), covered by its
   `SHA256SUMS`.
 
