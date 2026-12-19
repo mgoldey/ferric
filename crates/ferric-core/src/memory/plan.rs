@@ -76,6 +76,71 @@ use crate::FerricError;
 /// Bytes per `f64` — the element type of every large ferric tensor.
 pub const F64_BYTES: usize = 8;
 
+/// The admissible widths of a panel, chunk or band: `min..=max`, multiples of
+/// `align` (a `min` that is not a multiple stays admissible as the floor).
+///
+/// A width that k-blocks an accumulation changes the last bits, so a width
+/// must be a function of the shape and the bytes it may use, never of the
+/// thread count or the storage tier. Every width helper goes through
+/// [`width_within`](WidthRule::width_within) (or [`widest_fitting`] when its
+/// cost is not linear in the width) so the rule is stated once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WidthRule {
+    /// Smallest width, returned when even it does not fit.
+    pub min: usize,
+    /// Largest width (the full extent, or a cap past which width buys nothing).
+    pub max: usize,
+    /// Widths are rounded down to a multiple of this.
+    pub align: usize,
+}
+
+impl WidthRule {
+    /// Widths `1..=max`, any alignment.
+    pub fn up_to(max: usize) -> Self {
+        WidthRule {
+            min: 1,
+            max: max.max(1),
+            align: 1,
+        }
+    }
+
+    /// The widest admissible width `w` with `w × per_unit_bytes ≤ avail_bytes`,
+    /// or `min` when none fits.
+    pub fn width_within(self, avail_bytes: usize, per_unit_bytes: usize) -> usize {
+        let raw = avail_bytes.checked_div(per_unit_bytes).unwrap_or(usize::MAX);
+        let clamped = raw.max(self.min).min(self.max.max(self.min));
+        let align = self.align.max(1);
+        (clamped - clamped % align).max(self.min)
+    }
+}
+
+/// The widest `w` in `1..=max` for which `fits(w)` holds, or 1 when even
+/// `fits(1)` does not (the caller's plan check then refuses, naming its
+/// terms). `fits` must be monotone: true up to some width, false past it.
+///
+/// For a plan whose peak is not linear in the width (several transients, a
+/// panel whose rows shrink with the index), this bisects the plan's own
+/// accept/refuse decision instead of re-deriving its byte sum.
+pub fn widest_fitting(max: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let max = max.max(1);
+    if fits(max) {
+        return max;
+    }
+    if !fits(1) {
+        return 1;
+    }
+    let (mut lo, mut hi) = (1usize, max); // fits(lo), !fits(hi)
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if fits(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
 /// How long an allocation stays live, which determines how it contributes to
 /// the peak.
 ///
@@ -367,6 +432,14 @@ impl MemoryPlan {
         (self.remaining() / per_unit).max(1)
     }
 
+    /// [`fit_width`](MemoryPlan::fit_width) for one worker under a
+    /// [`WidthRule`]: the widest width in the rule's range, a multiple of its
+    /// alignment, whose `width × per_unit_elems` f64 fit in
+    /// [`remaining`](MemoryPlan::remaining).
+    pub fn fit_width_aligned(&self, per_unit_elems: usize, rule: WidthRule) -> usize {
+        rule.width_within(self.remaining(), per_unit_elems.saturating_mul(F64_BYTES))
+    }
+
     /// Fail fast if the declared peak exceeds the budget, with a
     /// per-reservation breakdown.
     ///
@@ -495,6 +568,45 @@ mod tests {
     use crate::memory::pool::MemoryPool;
 
     const GB: usize = 1_000_000_000;
+
+    #[test]
+    fn width_within_clamps_aligns_and_floors() {
+        let r = WidthRule {
+            min: 32,
+            max: 256,
+            align: 2,
+        };
+        assert_eq!(r.width_within(1000, 10), 100);
+        assert_eq!(r.width_within(1010, 10), 100); // 101 rounds down to even
+        assert_eq!(r.width_within(10, 10), 32); // below the floor
+        assert_eq!(r.width_within(usize::MAX, 10), 256); // capped
+        assert_eq!(r.width_within(5, 0), 256); // free units: widest
+        let u = WidthRule::up_to(7);
+        assert_eq!(u.width_within(0, 8), 1);
+        assert_eq!(u.width_within(40, 8), 5);
+    }
+
+    #[test]
+    fn widest_fitting_bisects_a_monotone_predicate() {
+        for cut in 0..=20 {
+            let w = widest_fitting(17, |w| w <= cut);
+            assert_eq!(w, cut.clamp(1, 17), "cut {cut}");
+        }
+        assert_eq!(widest_fitting(0, |_| true), 1);
+    }
+
+    #[test]
+    fn fit_width_aligned_uses_the_remaining_bytes() {
+        let mut p = MemoryPlan::with_budget_bytes(1000 * F64_BYTES, "t");
+        p.reserve("resident", 400, Lifetime::Resident);
+        assert_eq!(p.fit_width_aligned(10, WidthRule::up_to(1000)), 60);
+        let r = WidthRule {
+            min: 1,
+            max: 1000,
+            align: 8,
+        };
+        assert_eq!(p.fit_width_aligned(10, r), 56);
+    }
 
     #[test]
     fn peak_sums_resident_and_takes_largest_transient() {

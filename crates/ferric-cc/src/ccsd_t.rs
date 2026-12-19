@@ -222,7 +222,7 @@ fn unique_occ_triples(no2: usize) -> Vec<(usize, usize, usize)> {
 /// thread count.
 fn triple_chunk_len(nv2: usize, band_budget_bytes: usize) -> usize {
     let per_triple = peak_triple_block_bytes(nv2).max(1);
-    (band_budget_bytes / per_triple).max(1)
+    ferric_core::memory::plan::WidthRule::up_to(usize::MAX).width_within(band_budget_bytes, per_triple)
 }
 
 /// The band width [`ccsd_t`] will actually use, as one named function of

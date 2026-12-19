@@ -1,0 +1,124 @@
+//! Where scratch files go, and whether the disk there can hold them.
+//!
+//! One place for the scratch directory and the free-space preflight, shared by
+//! every file-backed tensor ([`super::SlabFile`]) and by ferric-integrals' 3-index
+//! spill.
+//!
+//! Directory precedence: [`set_scratch_dir`] (the CLI's `[memory] scratch_dir`, the
+//! Python keyword), then `FERRIC_SCRATCH_DIR`, then `std::env::temp_dir()`
+//! (`$TMPDIR`, else `/tmp`).
+
+use super::os::free_bytes_at;
+use ferric_core::error::FerricError;
+use std::path::PathBuf;
+use std::sync::RwLock;
+
+/// Env var naming the scratch directory when no explicit one is set.
+pub const SCRATCH_DIR_ENV: &str = "FERRIC_SCRATCH_DIR";
+
+/// Absolute headroom floor: never leave the scratch partition with less than this.
+///
+/// 2 GB is larger than the working set of the things that share a `/tmp` with a
+/// ferric run and break badly when it fills (OS and journal scratch, other jobs'
+/// temp files, cargo/rustc incremental scratch). Being 2 GB conservative on a large
+/// write costs nothing; being 0 GB conservative wedges the box.
+pub const HEADROOM_BYTES: u64 = 2_000_000_000;
+
+/// Proportional headroom: never use more than `1 - this` of the free space. On a
+/// multi-TB scratch filesystem a flat 2 GB is noise, and filesystems degrade well
+/// before literal zero. Below 100 GB free the flat floor is the larger arm.
+pub const HEADROOM_FRACTION: f64 = 0.02;
+
+static EXPLICIT_DIR: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Set the scratch directory for the rest of the process (`None` restores the
+/// env/default precedence). Called once at startup by the CLI and Python.
+pub fn set_scratch_dir(dir: Option<PathBuf>) {
+    *EXPLICIT_DIR.write().unwrap_or_else(|e| e.into_inner()) = dir;
+}
+
+/// The directory scratch files are created in (see the module doc for precedence).
+pub fn scratch_dir() -> PathBuf {
+    scratch_dir_with(
+        EXPLICIT_DIR
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+        |k| std::env::var_os(k),
+    )
+}
+
+/// [`scratch_dir`] with the explicit value and the env lookup injected (tests
+/// must not mutate the process environment).
+pub fn scratch_dir_with(
+    explicit: Option<PathBuf>,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> PathBuf {
+    explicit
+        .or_else(|| env(SCRATCH_DIR_ENV).filter(|v| !v.is_empty()).map(PathBuf::from))
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// The headroom kept free on a partition with `free` bytes available.
+pub fn headroom_bytes(free: u64) -> u64 {
+    HEADROOM_BYTES.max((free as f64 * HEADROOM_FRACTION) as u64)
+}
+
+/// Whether `needed` bytes fit in `free` with [`headroom_bytes`] to spare.
+pub fn disk_fits(needed: u64, free: u64) -> bool {
+    needed.saturating_add(headroom_bytes(free)) <= free
+}
+
+/// Free bytes in `dir`, or `None` when it cannot be measured.
+pub fn free_bytes(dir: &std::path::Path) -> Option<u64> {
+    free_bytes_at(dir)
+}
+
+/// Refuse a scratch write of `needed` bytes for `what` that the scratch directory
+/// cannot hold with headroom. An unmeasurable directory proceeds (the write itself
+/// will fail loudly if the disk really is full), as the 3-index spill always has.
+pub fn preflight(needed: u64, what: &str) -> Result<(), FerricError> {
+    let dir = scratch_dir();
+    match free_bytes(&dir) {
+        Some(free) if !disk_fits(needed, free) => Err(FerricError::General(format!(
+            "{what} needs {:.2} GB of scratch disk in {} but only {:.2} GB is free there \
+             (a {:.2} GB margin is kept so the write cannot fill the partition). Remedies: \
+             raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB so it stays in memory, or point \
+             scratch at a larger disk ([memory] scratch_dir / {SCRATCH_DIR_ENV}).",
+            needed as f64 / 1e9,
+            dir.display(),
+            free as f64 / 1e9,
+            headroom_bytes(free) as f64 / 1e9,
+        ))),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_beats_env_beats_temp() {
+        let env = |k: &str| (k == SCRATCH_DIR_ENV).then(|| "/from/env".into());
+        assert_eq!(
+            scratch_dir_with(Some("/explicit".into()), env),
+            PathBuf::from("/explicit")
+        );
+        assert_eq!(scratch_dir_with(None, env), PathBuf::from("/from/env"));
+        assert_eq!(scratch_dir_with(None, |_| None), std::env::temp_dir());
+        // An empty env value is "unset", not the current directory.
+        assert_eq!(
+            scratch_dir_with(None, |_| Some("".into())),
+            std::env::temp_dir()
+        );
+    }
+
+    #[test]
+    fn headroom_is_the_larger_arm() {
+        assert_eq!(headroom_bytes(10_000_000_000), HEADROOM_BYTES);
+        assert_eq!(headroom_bytes(1_000_000_000_000), 20_000_000_000);
+        assert!(disk_fits(1_000_000_000, 4_000_000_000));
+        assert!(!disk_fits(2_000_000_001, 4_000_000_000));
+    }
+}

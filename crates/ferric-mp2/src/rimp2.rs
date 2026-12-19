@@ -772,15 +772,17 @@ pub(crate) fn mo_stream_chunk_for(width: usize, budget_bytes: usize) -> usize {
     // Two rows of `width` per chunk row: the MO block being filled, and an
     // allowance. The raw AO slab belongs to the source's block, not to this share.
     let per_row_bytes = width.max(1).saturating_mul(8).saturating_mul(2);
-    let share = budget_bytes / 8;
-    let raw = (share / per_row_bytes.max(1)).max(MO_STREAM_CHUNK_MIN);
     // Never exceed the historical default: a wider chunk buys no accuracy and
     // only enlarges the transient. Keeping the ceiling at MO_STREAM_CHUNK also
     // means an ample budget reproduces the pre-existing numerics EXACTLY, so
-    // only memory-constrained runs see any change at all.
-    let capped = raw.min(MO_STREAM_CHUNK);
-    // Round DOWN to even (see property 2 above); the floor keeps it >= 32.
-    (capped & !1).max(MO_STREAM_CHUNK_MIN)
+    // only memory-constrained runs see any change at all. Even (see property 2
+    // above), never below MO_STREAM_CHUNK_MIN.
+    ferric_core::memory::plan::WidthRule {
+        min: MO_STREAM_CHUNK_MIN,
+        max: MO_STREAM_CHUNK,
+        align: 2,
+    }
+    .width_within(budget_bytes / 8, per_row_bytes)
 }
 
 /// Canonical streamed + dressed MO 3-index tensor builder: `B^P_{pq} = Σ_Q
@@ -902,7 +904,6 @@ pub fn stream_dressed_mo_band_budgeted(
 ) -> Result<Array2<f64>, FerricError> {
     let naux = src.naux();
     let (band_p0, band_p1) = output_band.unwrap_or((0, naux));
-    let band = band_p1 - band_p0;
     let nleft = c_left.ncols();
     let nright = c_right.ncols();
     let width = nleft * nright;
@@ -934,27 +935,17 @@ pub fn stream_dressed_mo_band_budgeted(
             );
         }
     }
-    let dress = DressRows::of(v_inv_sqrt);
-    let mut b_flat: Array2<f64> = ferric_core::memory::zeros_huge_paged((band, width));
-    src.for_each_block(|blk| {
-        let qb = blk.data.shape()[0];
-        let mut q0 = 0;
-        while q0 < qb {
-            let q1 = (q0 + chunk).min(qb);
-            let mo_blk =
-                mo_transform_rows(blk.data.slice(ndarray::s![q0..q1, .., ..]), c_left, c_right);
-            dress.chunk(
-                v_inv_sqrt,
-                (band_p0, band_p1),
-                (blk.p0 + q0, blk.p0 + q1),
-                &mo_blk.view(),
-                &mut b_flat,
-            );
-            q0 = q1;
-        }
-        Ok(())
-    })?;
-    Ok(b_flat)
+    // Chunks sit at global multiples of `chunk` (crate::mo_factors), so the
+    // source's block size, and so its tier, does not change the bits.
+    let pair = [crate::mo_factors::MoPair::new(c_left, c_right)];
+    let mut out = crate::mo_factors::dressed_mo_blocks(
+        src,
+        v_inv_sqrt,
+        &pair,
+        Some((band_p0, band_p1)),
+        chunk,
+    )?;
+    Ok(out.pop().expect("one pair in, one block out"))
 }
 
 /// MO-transform raw AO rows: `mo[q, l·nright + r] = (c_leftᵀ (Q|μν) c_right)[l, r]`

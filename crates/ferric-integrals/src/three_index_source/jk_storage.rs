@@ -17,13 +17,12 @@
 //! answers.
 
 use super::{
-    charge_three_index_soft, drop_page_cache, open_direct, pack_lower_triangle, packed_pair_len,
-    read_spill_block, running_spill_block_naux, spill_block_naux_for, Backend, Operator,
-    PreparedBasis, ThreeIndexSource,
+    charge_three_index_soft, pack_lower_triangle, packed_pair_len, running_spill_block_naux,
+    spill_block_naux_for, Backend, Operator, PreparedBasis, ThreeIndexSource,
 };
 use ferric_core::FerricError;
+use ferric_tensors::store::SlabFile;
 use ndarray::Array3;
-use std::io::Write;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -449,21 +448,20 @@ pub fn calibrate(
 fn measure_io(sample: &[f64], pair: usize, band: usize, max_bytes: usize) -> Option<(f64, f64)> {
     let io_bytes = CALIBRATION_IO_BYTES.min(max_bytes);
     let io_rows = (io_bytes / (pair * 8)).clamp(1, band);
-    let mut file = tempfile::tempfile().ok()?;
+    let mut file = SlabFile::create_preflighted(io_rows, pair, "spill I/O calibration").ok()?;
     let t = Instant::now();
     let mut written = 0usize;
     while written < io_rows {
         let n = (sample.len() / pair).min(io_rows - written);
-        file.write_all(bytemuck::cast_slice(&sample[..n * pair]))
-            .ok()?;
+        file.write_rows(written, &sample[..n * pair]).ok()?;
         written += n;
     }
-    file.sync_data().ok()?;
+    file.file().sync_data().ok()?;
     let write_s = t.elapsed().as_secs_f64().max(1e-9);
-    drop_page_cache(&file);
-    let direct = open_direct(&file, io_rows * pair);
+    // Cold read: drop the written pages and open the direct handle first.
+    file.finish_writes();
     let t = Instant::now();
-    read_spill_block(&file, direct.as_ref(), pair, (0, io_rows)).ok()?;
+    file.read_block(0, io_rows).ok()?;
     let read_s = t.elapsed().as_secs_f64().max(1e-9);
     let bytes = (io_rows * pair * 8) as f64;
     Some((bytes / write_s, bytes / read_s))
@@ -557,7 +555,7 @@ impl ThreeIndexSource {
                 let dir = super::spill_dir();
                 let key = (nao, dfbs.nbasis(), band_p0, budget_bytes, dir.clone());
                 cached_calibration(key, || {
-                    let free = super::free_bytes_at(&dir);
+                    let free = ferric_tensors::store::scratch::free_bytes(&dir);
                     calibrate(op, obs, dfbs, (band_p0, band_p1), (budget_bytes, free))
                 })
             },

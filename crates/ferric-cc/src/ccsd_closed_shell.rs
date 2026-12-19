@@ -282,30 +282,6 @@ fn labelled_plan(
     plan
 }
 
-/// The widest RI ladder block `1..=nv` for which `fits` holds, or 1 when even
-/// `blk = 1` does not (the caller's `check()` then refuses, naming the
-/// scratch). The peak is monotone in the width, so this bisects the plan's
-/// own accept/refuse decision instead of re-deriving its byte sum.
-fn widest_fitting_block(nv: usize, fits: impl Fn(usize) -> bool) -> usize {
-    let nv = nv.max(1);
-    if fits(nv) {
-        return nv;
-    }
-    let (mut lo, mut hi) = (1usize, nv); // invariant: !fits(hi)
-    if !fits(lo) {
-        return 1;
-    }
-    while lo + 1 < hi {
-        let mid = lo + (hi - lo) / 2;
-        if fits(mid) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    lo
-}
-
 /// Resolve [`CcConfig::ladder`] and [`CcConfig::ri_ladder_block`] into a route
 /// and its plan, against an already-resolved `budget_bytes`.
 ///
@@ -352,7 +328,7 @@ pub(crate) fn resolve_ladder(
     };
     let ri = || {
         let block = cfg.ri_ladder_block.unwrap_or_else(|| {
-            widest_fitting_block(nv, |block| {
+            ferric_core::memory::plan::widest_fitting(nv, |block| {
                 plan_for(LadderRoute::Ri { block }, None).check().is_ok()
             })
         });

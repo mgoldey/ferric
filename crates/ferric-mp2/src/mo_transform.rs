@@ -196,7 +196,6 @@ pub fn dress_flat(m: &Array2<f64>, x: ArrayView2<'_, f64>) -> Array2<f64> {
 pub struct DressedRi {
     eri3_ao: Array3<f64>,
     m: Array2<f64>,
-    rows: DressRows,
 }
 
 impl DressedRi {
@@ -216,8 +215,7 @@ impl DressedRi {
     /// From a caller-built AO tensor `(naux, nao, nao)` (e.g. a screened one)
     /// and dressing factor `m` (`MᵀM = V⁻¹`).
     pub fn from_parts(eri3_ao: Array3<f64>, m: Array2<f64>) -> Self {
-        let rows = DressRows::of(&m);
-        Self { eri3_ao, m, rows }
+        Self { eri3_ao, m }
     }
 
     /// Number of auxiliary functions.
@@ -227,14 +225,33 @@ impl DressedRi {
 
     /// The dressed block flattened to `(naux, nleft·nright)`.
     pub fn flat(&self, c_left: &Array2<f64>, c_right: &Array2<f64>) -> Array2<f64> {
-        let width = c_left.ncols() * c_right.ncols();
-        dress_rows(&self.m, &self.rows, width, |q0, q1| {
-            CowArray::from(crate::rimp2::mo_transform_rows(
-                self.eri3_ao.slice(ndarray::s![q0..q1, .., ..]),
-                c_left,
-                c_right,
-            ))
-        })
+        self.flats(&[crate::mo_factors::MoPair::new(c_left, c_right)])
+            .pop()
+            .expect("one pair in, one block out")
+    }
+
+    /// Every pair's dressed block, flattened to `(naux, nleft·nright)`, from
+    /// one pass over the AO tensor (each the bits of [`flat`](Self::flat)).
+    pub fn flats(&self, pairs: &[crate::mo_factors::MoPair<'_>]) -> Vec<Array2<f64>> {
+        crate::mo_factors::dressed_mo_blocks_dense(
+            self.eri3_ao.view(),
+            &self.m,
+            pairs,
+            MO_STREAM_CHUNK,
+        )
+    }
+
+    /// [`flats`](Self::flats) shaped `(naux, nleft, nright)`.
+    pub fn blocks(&self, pairs: &[crate::mo_factors::MoPair<'_>]) -> Vec<Array3<f64>> {
+        let naux = self.naux();
+        self.flats(pairs)
+            .into_iter()
+            .zip(pairs)
+            .map(|(f, p)| {
+                f.into_shape_with_order((naux, p.left.ncols(), p.right.ncols()))
+                    .expect("(naux, nleft*nright) is contiguous")
+            })
+            .collect()
     }
 
     /// The dressed block `(naux, nleft, nright)`.

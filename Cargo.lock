@@ -596,6 +596,7 @@ dependencies = [
  "ferric-core",
  "ferric-cuest",
  "ferric-quadrature",
+ "ferric-tensors",
  "ferric-testkit",
  "libc",
  "ndarray",
@@ -806,15 +807,18 @@ dependencies = [
 name = "ferric-tensors"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "ferric-core",
  "ferric-einsum-spec",
  "ferric-tensor-macro",
+ "libc",
  "log",
  "ndarray",
  "ndarray-linalg",
  "openblas-src",
  "rayon",
  "serde",
+ "tempfile",
  "thiserror 2.0.18",
 ]
 

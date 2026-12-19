@@ -8,7 +8,6 @@ pub mod dressed_packed;
 pub mod f32_store;
 pub mod jk_storage;
 pub mod pair_screen;
-mod spill_os;
 pub use dressed_packed::{DressedLayout, DressedRows, PackedDressOutcome};
 pub use f32_store::{
     local_f32_vote, F32Declined, F32Outcome, F32Rounding, F32Vote, F32_UNDERFLOW_ABS,
@@ -20,10 +19,8 @@ use crate::basis_bridge::PreparedBasis;
 use crate::operator::Operator;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::FerricError;
+use ferric_tensors::store::{scratch, SlabFile};
 use ndarray::{Array2, Array3, ArrayView3};
-use spill_os::{free_bytes_at, Advice};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
 
 /// A 3-index tensor that did not get the storage the budget alone would give
 /// it: a dressed band that fits the budget but not beside what is resident
@@ -930,7 +927,7 @@ fn dress_band_in_core(
 fn dress_band_to_spill(
     raw: &mut ThreeIndexSource,
     m: &Array2<f64>,
-    file: &mut File,
+    file: &mut SlabFile,
     (band_p0, band_p1): (usize, usize),
     accum_rows: usize,
 ) -> Result<(), FerricError> {
@@ -939,29 +936,11 @@ fn dress_band_to_spill(
         let slice = packed
             .as_slice()
             .ok_or_else(|| FerricError::General("dress out: non-contiguous".into()))?;
-        file.write_all(bytemuck::cast_slice(slice))
-            .map_err(|e| FerricError::General(format!("dress write: {e}")))?;
-        drop_page_cache(file);
+        file.write_rows(a0, slice)?;
+        // The cgroup-charged page cache must not hold the whole (>budget) file.
+        file.drop_written_pages();
     }
     Ok(())
-}
-
-/// Evict the file's pages from the OS page cache.
-///
-/// CRITICAL for memory safety under a cgroup budget: written/read file pages are
-/// charged to the cgroup's `memory.current` (the `file` component of
-/// `memory.stat`) until the kernel reclaims them. When spilling a tensor far
-/// larger than the budget (e.g. a 15 GB temp file under an 8 GB cap), that page
-/// cache accumulates unbounded and OOM-kills the process even though our heap
-/// (`anon`) stays within budget. We flush dirty pages to disk then advise the
-/// kernel to drop the whole file from cache, keeping the cgroup footprint bound
-/// to the heap working set. Best-effort: errors are ignored (cache eviction is
-/// an optimization, not a correctness requirement on systems where it's a no-op).
-fn drop_page_cache(file: &File) {
-    // DONTNEED only drops CLEAN pages; flush dirty pages to disk first.
-    let _ = file.sync_data();
-    // offset 0, len 0 == "to end of file". Advisory; a no-op off Linux.
-    spill_os::fadvise(file, 0, 0, Advice::DontNeed);
 }
 
 // ---------------------------------------------------------------------------
@@ -982,26 +961,9 @@ fn drop_page_cache(file: &File) {
 // degraded instead. That asymmetry is what is fixed here.
 // ---------------------------------------------------------------------------
 
-/// Absolute headroom floor: never leave the spill partition with less than this.
-///
-/// 2 GB is chosen to be larger than the working set of the things that share a
-/// `/tmp` with a ferric run and break badly when it fills — the OS/journal
-/// scratch, other jobs' temp files, and (on many boxes) the cargo/rustc
-/// incremental scratch. Filling the last byte of a shared partition does not
-/// just fail *this* job, it fails every unrelated process that needs to write,
-/// which is exactly the collateral-damage mode ferric already fights with
-/// `scripts/ferric-limited`. This is deliberately NOT tuned to any measurement:
-/// the cost of being 2 GB conservative on a 400 GB write is nil, and the cost of
-/// being 0 GB conservative is a wedged box.
-const SPILL_HEADROOM_BYTES: u64 = 2_000_000_000;
-
-/// Proportional headroom: also never consume more than `1 - this` of the free
-/// space. On a multi-TB scratch filesystem a flat 2 GB is noise, and filesystems
-/// (ext4/XFS/btrfs) degrade in allocation quality and can fail metadata writes
-/// well before literal zero. 2% is the smaller of the two arms on anything under
-/// 100 GB free, so on the small partitions where the flat floor matters it is the
-/// flat floor that binds; the fraction only takes over on large ones.
-const SPILL_HEADROOM_FRACTION: f64 = 0.02;
+// The headroom rule (2 GB floor, 2 % of free space) and the free-space probe
+// are the tensor store's (`ferric_tensors::store::scratch`), shared with every
+// other file-backed tensor; only the 3-index messages and remedies live here.
 
 /// Once-latch for the "you are now spilling to disk" warning. The spill loop
 /// runs once per aux BLOCK (thousands of times on a large tensor), so the
@@ -1025,25 +987,19 @@ enum SpillKind {
     RiKDressed,
 }
 
-/// The directory the spill file is created in.
-///
-/// `tempfile::tempfile()` (used below) creates an unlinked file in
-/// `std::env::temp_dir()`, which on unix is `$TMPDIR` when set and `/tmp`
-/// otherwise. There is NO ferric-specific spill-directory variable — `TMPDIR` is
-/// the only override, and this function exists so the preflight stats exactly
-/// the directory the writer will use rather than assuming `/tmp`.
+/// The directory the spill file is created in: the tensor store's scratch
+/// directory (`[memory] scratch_dir`, then `FERRIC_SCRATCH_DIR`, then
+/// `TMPDIR`), so the preflight stats exactly the directory the writer uses.
 fn spill_dir() -> std::path::PathBuf {
-    std::env::temp_dir()
+    scratch::scratch_dir()
 }
-
-// `free_bytes_at` (the free-space probe) lives in `spill_os`.
 
 /// The spill preflight: refuse a write that the destination cannot hold with
 /// headroom to spare.
 ///
 /// Split out as a PURE function of `(needed, free, dir)` so it is testable
 /// without filling a real disk — the live path supplies `free` from
-/// [`free_bytes_at`]. The message names the size, the free space and the path,
+/// [`scratch::free_bytes`]. The message names the size, the free space and the path,
 /// and lists every remedy, so a user never has to read this file to understand
 /// the refusal (the standard `cosx_k::check_budget` sets).
 fn check_spill_disk(needed: u64, free: u64, dir: &std::path::Path) -> Result<(), FerricError> {
@@ -1059,16 +1015,17 @@ fn check_spill_disk_kind(
     dir: &std::path::Path,
     kind: SpillKind,
 ) -> Result<(), FerricError> {
-    let headroom = SPILL_HEADROOM_BYTES.max((free as f64 * SPILL_HEADROOM_FRACTION) as u64);
-    if needed.saturating_add(headroom) <= free {
+    if scratch::disk_fits(needed, free) {
         return Ok(());
     }
+    let headroom = scratch::headroom_bytes(free);
     Err(FerricError::General(format!(
         "3-index disk spill needs {:.2} GB in {} but only {:.2} GB is free there \
          (a {:.2} GB safety margin is reserved so the spill cannot fill the partition \
          out from under the rest of the system). Remedies: raise the in-core ceiling so \
          the tensor never spills ([memory] budget_gb / FERRIC_MEM_BUDGET_GB); point the \
-         spill elsewhere (TMPDIR=/path/with/room); {}use a smaller auxiliary basis.",
+         spill elsewhere ([memory] scratch_dir / FERRIC_SCRATCH_DIR=/path/with/room); \
+         {}use a smaller auxiliary basis.",
         needed as f64 / 1e9,
         dir.display(),
         free as f64 / 1e9,
@@ -1196,7 +1153,7 @@ fn preflight_spill(needed_bytes: usize, kind: SpillKind) -> Result<(), FerricErr
     let dir = spill_dir();
     let needed = needed_bytes as u64;
     warn_spill_once_for(needed, &dir, kind);
-    match free_bytes_at(&dir) {
+    match scratch::free_bytes(&dir) {
         Some(free) => check_spill_disk_for(needed, free, &dir, kind),
         // Could not measure: proceed (the pre-existing behaviour) rather than
         // refuse a job on an unreadable statvfs. The warning above already told
@@ -1331,7 +1288,8 @@ enum Backend {
         scratch: Option<Array3<f64>>,
     },
     DiskSpill {
-        file: File,
+        /// One row per aux function of the band, each the packed μν triangle.
+        file: SlabFile,
         scratch: Array3<f64>,
     },
     /// The whole band resident, but only the AO pairs that survive a Schwarz
@@ -1803,8 +1761,8 @@ impl ThreeIndexSource {
             .saturating_mul(8);
         preflight_spill(spill_bytes as usize, SpillKind::Raw)?;
         let block_naux = running_spill_block_naux(budget_bytes, nao, band);
-        let mut file =
-            tempfile::tempfile().map_err(|e| FerricError::General(format!("tempfile: {e}")))?;
+        let pair = packed_pair_len(nao);
+        let mut file = SlabFile::create_preflighted(band, pair, "DF 3-index (P|mn) spill")?;
 
         // Channel carries either a computed block or a producer-side error.
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Array3<f64>, FerricError>>(0);
@@ -1829,6 +1787,7 @@ impl ThreeIndexSource {
             });
 
             // Consumer (this thread): write each block as it arrives. Pure I/O.
+            let mut row = 0usize;
             for blk in rx.iter() {
                 let mut blk = blk?;
                 // Store the PACKED μν triangle: half the bytes written, and
@@ -1839,22 +1798,20 @@ impl ThreeIndexSource {
                 // pipeline is sized for.
                 let b = blk.shape()[0];
                 let n = pack_lower_triangle_in_place(&mut blk, nao)?;
-                debug_assert_eq!(n, b * packed_pair_len(nao));
+                debug_assert_eq!(n, b * pair);
                 let flat = blk
                     .as_slice()
                     .ok_or_else(|| FerricError::General("spill: non-contiguous block".into()))?;
-                let bytes: &[u8] = bytemuck::cast_slice(&flat[..n]);
-                file.write_all(bytes)
-                    .map_err(|e| FerricError::General(format!("spill write: {e}")))?;
+                file.write_rows(row, &flat[..n])?;
+                row += b;
                 // Evict just-written pages so the cgroup-charged page cache does
-                // not accumulate the whole (>budget) file. See drop_page_cache.
-                drop_page_cache(&file);
+                // not accumulate the whole (>budget) file.
+                file.drop_written_pages();
             }
             Ok(())
         })?;
 
-        file.flush().ok();
-        drop_page_cache(&file);
+        file.finish_writes();
         // The spilled tensor lives on DISK; what is RESIDENT is the one
         // read-back scratch block, so that is what is charged.
         let _charge = charge_three_index_soft(
@@ -2138,7 +2095,7 @@ impl ThreeIndexSource {
         } else {
             None
         };
-        let mut file: Option<File> = if in_core {
+        let mut file: Option<SlabFile> = if in_core {
             None
         } else {
             // Same preflight as the raw path, and for the same reason
@@ -2150,7 +2107,11 @@ impl ThreeIndexSource {
             let spill_bytes = band.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
             preflight_spill(spill_bytes, SpillKind::RiKDressed)
                 .map_err(|e| spill_refusal(e, memory_refused))?;
-            Some(tempfile::tempfile().map_err(|e| FerricError::General(format!("tempfile: {e}")))?)
+            Some(SlabFile::create_preflighted(
+                band,
+                packed_pair_len(nao),
+                "DF-K dressed 3-index spill",
+            )?)
         };
         // FAST PATH: raw and output both fully in core. The dressing is
         // ~107 GFLOP at benzene/aug-cc-pVTZ and BLAS is pinned to one thread
@@ -2239,8 +2200,8 @@ impl ThreeIndexSource {
         }
         let backend = match (out_incore, file) {
             (Some(arr), _) => Backend::InCore(arr),
-            (None, Some(f)) => {
-                f.sync_all().ok();
+            (None, Some(mut f)) => {
+                f.finish_writes();
                 Backend::DiskSpill {
                     file: f,
                     scratch: unallocated_block(nao),
@@ -2530,7 +2491,7 @@ impl ThreeIndexSource {
             }
             Backend::InCorePacked { packed, .. } => stream_packed_whole(packed, band_p0, f),
             Backend::DiskSpill { file, .. } => {
-                stream_spill_packed(file, packed_pair_len(nao), (band, band_p0, rows), f)
+                stream_spill_packed(file, packed_pair_len(nao), (band_p0, rows), f)
             }
             Backend::Recompute {
                 op,
@@ -2789,162 +2750,23 @@ fn stream_packed_whole(
     })
 }
 
-/// Direct-IO alignment (bytes) for the spill reads.
-const DIRECT_ALIGN: usize = 4096;
-
-/// A read-only `O_DIRECT` handle on the same (unlinked) spill file, or `None`
-/// when the filesystem refuses direct IO (tmpfs, some network mounts) or the
-/// probe read fails. Direct reads bypass the page cache: MEASURED on the dev
-/// SATA SSD, buffered 64 MiB reads ran at 359 MB/s and direct ones at 515 MB/s,
-/// and the cgroup-charged cache never fills with spill pages.
-fn open_direct(file: &File, probe_len: usize) -> Option<File> {
-    let direct = spill_os::open_direct_handle(file)?;
-    if probe_len == 0 {
-        return None;
-    }
-    let mut raw = vec![0.0_f64; (DIRECT_ALIGN + DIRECT_ALIGN) / 8];
-    let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut raw[..]);
-    let s0 = bytes.as_ptr().align_offset(DIRECT_ALIGN);
-    spill_os::read_at(&direct, &mut bytes[s0..s0 + DIRECT_ALIGN], 0)
-        .ok()
-        .map(|_| direct)
-}
-
-/// One block of packed rows read from the spill file: the `Vec` plus the
-/// element index at which the block's `b * pair` values start (direct reads
-/// land at an aligned address inside an over-allocated buffer).
-struct SpillRead {
-    l0: usize,
-    buf: Vec<f64>,
-    start: usize,
-}
-
-/// Read packed rows `[l0, l0+b)`: direct when a direct handle exists, else a
-/// buffered `pread` of exactly the block.
-fn read_spill_block(
-    file: &File,
-    direct: Option<&File>,
-    pair: usize,
-    (l0, b): (usize, usize),
-) -> Result<SpillRead, FerricError> {
-    let err = |e: std::io::Error| FerricError::General(format!("spill read: {e}"));
-    let off = l0 * pair * 8;
-    let len = b * pair * 8;
-    let Some(direct) = direct else {
-        let mut buf = vec![0.0_f64; b * pair];
-        spill_os::read_exact_at(file, bytemuck::cast_slice_mut(&mut buf[..]), off as u64)
-            .map_err(err)?;
-        return Ok(SpillRead { l0, buf, start: 0 });
-    };
-    let off_a = off / DIRECT_ALIGN * DIRECT_ALIGN;
-    let total = (off + len).div_ceil(DIRECT_ALIGN) * DIRECT_ALIGN - off_a;
-    let mut buf = vec![0.0_f64; (total + DIRECT_ALIGN) / 8];
-    let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut buf[..]);
-    let s0 = bytes.as_ptr().align_offset(DIRECT_ALIGN);
-    let need = off + len - off_a;
-    let mut done = 0usize;
-    while done < need {
-        // A short read is legal at the end of the file; zero progress is not.
-        let got = spill_os::read_at(
-            direct,
-            &mut bytes[s0 + done..s0 + total],
-            (off_a + done) as u64,
-        )
-        .map_err(err)?;
-        if got == 0 {
-            return Err(FerricError::General(
-                "spill read: unexpected end of file".into(),
-            ));
-        }
-        done += got;
-    }
-    Ok(SpillRead {
-        l0,
-        buf,
-        start: (s0 + off - off_a) / 8,
-    })
-}
-
-/// Packed streaming over the spill file. A helper thread reads large
-/// sequential blocks (direct IO when the filesystem allows it) and hands them
-/// over a one-slot channel, so the read of block N+1 runs while the consumer
-/// works on block N. The buffered fallback drops each block's pages from the
-/// page cache as soon as they are read, keeping the cgroup-charged cache
-/// bounded to a few blocks (see `drop_page_cache`).
+/// Packed streaming over the spill file through the tensor store's
+/// [`SlabFile::stream`]: a helper thread reads large sequential blocks (direct IO
+/// when the filesystem allows it) while the consumer works on the previous one,
+/// and every row is checked to arrive.
 fn stream_spill_packed(
-    file: &mut File,
+    file: &SlabFile,
     pair: usize,
-    (band, band_p0, rows): (usize, usize, usize),
-    f: impl FnMut(PackedBlock<'_>) -> Result<(), FerricError>,
-) -> Result<(), FerricError> {
-    let file: &File = file;
-    let direct = open_direct(file, band * pair);
-    if direct.is_none() {
-        spill_os::fadvise(file, 0, 0, Advice::Sequential);
-    }
-    let read = |l0: usize, b: usize| {
-        let got = read_spill_block(file, direct.as_ref(), pair, (l0, b));
-        if direct.is_none() {
-            // DONTNEED on a range already copied out (advisory).
-            spill_os::fadvise(
-                file,
-                (l0 * pair * 8) as u64,
-                (b * pair * 8) as u64,
-                Advice::DontNeed,
-            );
-        }
-        got
-    };
-    stream_read_ahead(read, pair, (band, band_p0, rows), f)
-}
-
-/// The read-ahead pipeline behind [`stream_spill_packed`], generic over the
-/// block reader so its failure paths can be driven without a broken disk.
-///
-/// A reader error is forwarded to the consumer and stops the reader; a
-/// consumer error drops the channel, which stops the reader at its next send,
-/// and the scope joins it before returning. The consumer also checks it
-/// received exactly `band` rows, so a reader that quietly stops early cannot
-/// produce a short, silently wrong contraction.
-fn stream_read_ahead(
-    read: impl Fn(usize, usize) -> Result<SpillRead, FerricError> + Sync,
-    pair: usize,
-    (band, band_p0, rows): (usize, usize, usize),
+    (band_p0, rows): (usize, usize),
     mut f: impl FnMut(PackedBlock<'_>) -> Result<(), FerricError>,
 ) -> Result<(), FerricError> {
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<SpillRead, FerricError>>(1);
-    let read = &read;
-    std::thread::scope(|s| -> Result<(), FerricError> {
-        s.spawn(move || {
-            let mut l0 = 0usize;
-            while l0 < band {
-                let b = rows.min(band - l0);
-                let got = read(l0, b);
-                let failed = got.is_err();
-                if tx.send(got).is_err() || failed {
-                    return;
-                }
-                l0 += b;
-            }
-        });
-        let mut received = 0usize;
-        for item in rx {
-            let SpillRead { l0, buf, start } = item?;
-            let b = rows.min(band - l0);
-            let data = ndarray::ArrayView2::from_shape((b, pair), &buf[start..start + b * pair])
-                .map_err(|e| FerricError::General(format!("packed block shape: {e}")))?;
-            f(PackedBlock {
-                p0: band_p0 + l0,
-                data,
-            })?;
-            received += b;
-        }
-        if received != band {
-            return Err(FerricError::General(format!(
-                "packed stream ended after {received} of {band} aux rows"
-            )));
-        }
-        Ok(())
+    file.stream(rows, |l0, s| {
+        let data = ndarray::ArrayView2::from_shape((s.len() / pair, pair), s)
+            .map_err(|e| FerricError::General(format!("packed block shape: {e}")))?;
+        f(PackedBlock {
+            p0: band_p0 + l0,
+            data,
+        })
     })
 }
 
@@ -3016,8 +2838,11 @@ fn stream_recompute(
 /// `for_each_block` for the disk spill: the file holds the PACKED triangle;
 /// read that, then expand into `scratch` so the yielded view keeps its
 /// historical `(b, nao, nao)` shape and every consumer is untouched.
+/// Unpacked streaming over the spill file. Synchronous (no read-ahead): the
+/// charged footprint is the one unpacked block plus its packed read buffer, and a
+/// read-ahead block would be a third. Each read drops its pages from the cache.
 fn stream_spill(
-    file: &mut File,
+    file: &SlabFile,
     scratch: &mut Array3<f64>,
     nao: usize,
     band: usize,
@@ -3025,8 +2850,6 @@ fn stream_spill(
     step: usize,
     mut f: impl FnMut(AuxBlock<'_>) -> Result<(), FerricError>,
 ) -> Result<(), FerricError> {
-    file.seek(SeekFrom::Start(0))
-        .map_err(|e| FerricError::General(format!("seek: {e}")))?;
     let mut packbuf: Vec<f64> = Vec::new();
     let pair = packed_pair_len(nao);
     for i in 0..band.div_ceil(step) {
@@ -3035,9 +2858,7 @@ fn stream_spill(
         let b = l1 - l0;
         let elems = b * pair;
         packbuf.resize(elems, 0.0);
-        let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut packbuf[..elems]);
-        file.read_exact(bytes)
-            .map_err(|e| FerricError::General(format!("spill read: {e}")))?;
+        file.read_rows(l0, &mut packbuf[..elems])?;
         unpack_lower_triangle(&packbuf[..elems], nao, b, scratch);
         let view = scratch.slice(ndarray::s![0..b, .., ..]);
         f(AuxBlock {
@@ -3045,9 +2866,6 @@ fn stream_spill(
             data: view,
         })?;
     }
-    // Reads also populate the cgroup-charged page cache; drop them so a full
-    // streaming pass doesn't pull the entire file into cache.
-    drop_page_cache(file);
     Ok(())
 }
 
@@ -3835,7 +3653,7 @@ mod tests {
             "must name the budget knob: {msg}"
         );
         assert!(
-            msg.contains("TMPDIR"),
+            msg.contains("FERRIC_SCRATCH_DIR"),
             "must name the spill-dir override: {msg}"
         );
     }
@@ -4136,10 +3954,10 @@ mod tests {
     #[test]
     fn free_space_probe_reports_real_paths_and_declines_missing_ones() {
         let tmp = std::env::temp_dir();
-        let free = free_bytes_at(&tmp).expect("the temp dir must report free space");
+        let free = scratch::free_bytes(&tmp).expect("the temp dir must report free space");
         assert!(free > 0, "{} reported 0 bytes free", tmp.display());
         assert_eq!(
-            free_bytes_at(std::path::Path::new("/nonexistent-ferric-anchor-path")),
+            scratch::free_bytes(std::path::Path::new("/nonexistent-ferric-anchor-path")),
             None,
             "a missing path must decline (None), not fabricate a free-space figure"
         );
@@ -4330,23 +4148,15 @@ mod tests {
             "direct/default spill stream != packed dense"
         );
 
-        // The same blocks through the buffered (no O_DIRECT) reader.
+        // The same blocks through the store's positional reads (direct IO when
+        // the spill directory allows it; the store's own tests cover both legs).
         if let Backend::DiskSpill { file, .. } = &spilled.backend {
             for (l0, b) in [(0, 5), (5, 17), (naux - 3, 3)] {
-                let r = read_spill_block(file, None, pair, (l0, b)).unwrap();
-                assert!(r.buf[r.start..r.start + b * pair] == want[l0 * pair..(l0 + b) * pair]);
-                match open_direct(file, naux * pair) {
-                    Some(d) => {
-                        let r = read_spill_block(file, Some(&d), pair, (l0, b)).unwrap();
-                        assert!(
-                            r.buf[r.start..r.start + b * pair] == want[l0 * pair..(l0 + b) * pair]
-                        );
-                    }
-                    None => eprintln!(
-                        "SKIPPED: O_DIRECT is not available on the spill directory; \
-                         the direct-read leg of this test did not run"
-                    ),
-                }
+                let r = file.read_block(l0, b).unwrap();
+                assert!(r.rows() == &want[l0 * pair..(l0 + b) * pair]);
+                let mut out = vec![0.0; b * pair];
+                file.read_rows(l0, &mut out).unwrap();
+                assert!(out[..] == want[l0 * pair..(l0 + b) * pair]);
             }
         } else {
             unreachable!();
@@ -4381,64 +4191,8 @@ mod tests {
         assert!(full.for_each_packed_block(5, |_| Ok(())).is_err());
     }
 
-    fn read_of(pair: usize) -> impl Fn(usize, usize) -> Result<SpillRead, FerricError> + Sync {
-        move |l0, b| {
-            Ok(SpillRead {
-                l0,
-                buf: vec![l0 as f64; b * pair],
-                start: 0,
-            })
-        }
-    }
-
-    #[test]
-    fn read_ahead_delivers_every_row_once_in_order() {
-        let (pair, band) = (3, 23);
-        let mut seen = Vec::new();
-        stream_read_ahead(read_of(pair), pair, (band, 100, 5), |blk| {
-            seen.push((blk.p0, blk.data.nrows()));
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(seen, vec![(100, 5), (105, 5), (110, 5), (115, 5), (120, 3)]);
-    }
-
-    #[test]
-    fn read_ahead_propagates_an_injected_reader_error() {
-        let pair = 3;
-        let read = move |l0: usize, b: usize| {
-            if l0 >= 10 {
-                Err(FerricError::General("injected read failure".into()))
-            } else {
-                read_of(pair)(l0, b)
-            }
-        };
-        let mut blocks = 0;
-        let err = stream_read_ahead(read, pair, (40, 0, 5), |_| {
-            blocks += 1;
-            Ok(())
-        })
-        .unwrap_err();
-        assert!(err.to_string().contains("injected read failure"), "{err}");
-        assert_eq!(blocks, 2, "only the blocks before the failure are consumed");
-    }
-
-    #[test]
-    fn read_ahead_joins_cleanly_when_the_consumer_fails_mid_stream() {
-        let pair = 3;
-        let mut blocks = 0;
-        let err = stream_read_ahead(read_of(pair), pair, (400, 0, 5), |_| {
-            blocks += 1;
-            if blocks == 2 {
-                Err(FerricError::General("consumer failure".into()))
-            } else {
-                Ok(())
-            }
-        })
-        .unwrap_err();
-        assert!(err.to_string().contains("consumer failure"), "{err}");
-        assert_eq!(blocks, 2);
-    }
+    // The read-ahead pipeline's ordering and error paths are tested where it
+    // lives, in `ferric_tensors::store::slab_file`.
 
     #[test]
     fn a_truncated_spill_file_is_an_error_not_a_short_contraction() {
@@ -4451,13 +4205,13 @@ mod tests {
             ThreeIndexSource::build(Operator::coulomb(), &obs, &dfbs, nao * nao * 8 * 6).unwrap();
         assert!(src.is_spilled_for_test());
         if let Backend::DiskSpill { file, .. } = &src.backend {
-            let len = file.metadata().unwrap().len();
-            file.set_len(len / 2).unwrap();
+            let len = file.file().metadata().unwrap().len();
+            file.file().set_len(len / 2).unwrap();
         }
         let err = src
             .for_each_packed_block(4, |_| Ok(()))
             .expect_err("a truncated spill must fail loudly");
-        assert!(err.to_string().contains("spill read"), "{err}");
+        assert!(err.to_string().contains("scratch read"), "{err}");
     }
 
     #[test]

@@ -527,7 +527,7 @@ pub(crate) fn quad_panel_width_beside(
     let out_bytes = m.saturating_mul(m).saturating_mul(8);
     let scratch_for_k = per_worker_budget.saturating_sub(out_bytes);
     let per_col_bytes = m.saturating_mul(8).max(1);
-    (scratch_for_k / per_col_bytes).clamp(1, nov)
+    ferric_core::memory::plan::WidthRule::up_to(nov).width_within(scratch_for_k, per_col_bytes)
 }
 
 /// The panel width of a loop over an `(m, nov)` projection under

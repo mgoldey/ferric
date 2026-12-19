@@ -158,22 +158,11 @@ pub fn cs_opmp3_memory_plan(shape: CsOpmp3Shape, block: usize, budget_bytes: usi
 /// width (up to `nv`) whose plan fits, or the width-1 plan, whose `check()`
 /// then refuses naming the terms.
 pub fn cs_opmp3_plan(shape: CsOpmp3Shape, budget_bytes: usize) -> (usize, MemoryPlan) {
-    let fits = |b: usize| cs_opmp3_memory_plan(shape, b, budget_bytes).check().is_ok();
-    let (mut lo, mut hi) = (1usize, shape.nv.max(1));
-    if !fits(lo) || fits(hi) {
-        let b = if fits(hi) { hi } else { lo };
-        return (b, cs_opmp3_memory_plan(shape, b, budget_bytes));
-    }
-    // fits(lo) and !fits(hi): the peak grows with the width.
-    while hi - lo > 1 {
-        let mid = lo + (hi - lo) / 2;
-        if fits(mid) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    (lo, cs_opmp3_memory_plan(shape, lo, budget_bytes))
+    // The peak grows with the width.
+    let b = ferric_core::memory::plan::widest_fitting(shape.nv, |b| {
+        cs_opmp3_memory_plan(shape, b, budget_bytes).check().is_ok()
+    });
+    (b, cs_opmp3_memory_plan(shape, b, budget_bytes))
 }
 
 /// What the closed-shell route hands back: the W matrices (both spins
@@ -210,10 +199,15 @@ impl RiFactors {
     ) -> Result<Self, FerricError> {
         let ri = DressedRi::new(op, obs, aux)?;
         let (o, v) = (orbs.coeffs(Space::Occ), orbs.coeffs(Space::Vir));
+        use crate::mo_factors::MoPair;
+        let [b_ov, b_oo, b_vv]: [Array3<f64>; 3] = ri
+            .blocks(&[MoPair::new(o, v), MoPair::new(o, o), MoPair::new(v, v)])
+            .try_into()
+            .expect("three pairs in, three blocks out");
         Ok(RiFactors {
-            b_ov: ri.block(o, v),
-            b_oo: ri.block(o, o),
-            b_vv: ri.block(v, v).into_dyn(),
+            b_ov,
+            b_oo,
+            b_vv: b_vv.into_dyn(),
         })
     }
 
