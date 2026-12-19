@@ -1175,12 +1175,12 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     }
     // The open-shell SCF drivers read neither `[scf] diis` (energy-based
     // flavours) nor `smearing_sigma`: refuse them rather than ignore them.
-    if let Err(e) = cfg.validate_open_shell_scf_keys(mol.multiplicity) {
-        return Err(CliError::msg(e));
-    }
-    // What is left of the route capability table after the tailored checks
-    // above (`Config::validate_route`): still before the basis is loaded.
-    if let Err(e) = cfg.validate_route(mol.multiplicity) {
+    // Then what is left of the route capability table after the tailored
+    // checks above (`Config::validate_route`), still before the basis loads.
+    if let Err(e) = cfg
+        .validate_open_shell_scf_keys(mol.multiplicity)
+        .and_then(|()| cfg.validate_route(mol.multiplicity))
+    {
         return Err(CliError::msg(e));
     }
     let bs = if let Some(name) = &cfg.basis.name {
@@ -1190,21 +1190,6 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     } else {
         Err(ferric_core::FerricError::Basis("no basis specified".into()))
     }?;
-
-    // SCS-MP2(2terfc) has fitted parameters for some bases only; an untabulated
-    // basis needs both r0 set. The arm resolves them (`scs_2terfc_config`),
-    // but only after the reference SCF: resolve them here, once the basis name
-    // is known, so a missing r0 is refused before any integral.
-    if cfg.method.kind == "scs-mp2-2terfc" {
-        ferric_mp2::terfc_r0::resolve_scs_2terfc(
-            &bs.name,
-            cfg.mp2.r0_bonded,
-            cfg.mp2.r0_nonbonded,
-            cfg.mp2.c_os,
-            cfg.mp2.c_ss,
-        )
-        .map_err(|e| CliError::verbatim(format!("config error: [mp2] {e}")))?;
-    }
 
     // The basis set's ECP core counts go on the molecule here (no-op without
     // an ECP), so nelec()/nuclear_repulsion() use the effective valence
@@ -1241,7 +1226,6 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     let sys = prepare_system(&cfg, ecp, ctx)?;
     let (ctx, mol, prep, op, bounds) = (sys.ctx(), sys.mol(), sys.basis(), sys.op(), sys.bounds());
     let screening_kind = sys.screening();
-    refuse_tddft_xc_without_kernel(&cfg, method)?;
     // Unified memory budget from [memory] (bytes), threaded into EVERY method
     // config below. `None` → each method's resolver auto-detects (0.8 × RAM).
     // Log the resolved value + source once, up front, so runs are auditable.
@@ -1273,9 +1257,8 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         ferric_core::memory::pool::install_global(pool);
         eprintln!("[ferric] {}", resolution.audit_line());
     }
-    // GW / BSE: size the planes their guards would refuse after the SCF,
-    // the screening and (BSE) an all-MO G0W0, before any of that runs.
-    preflight_gw_bse(&cfg, &sys, method, budget_bytes)?;
+    // Refusals that need the prepared system or the budget, before the SCF.
+    refuse_before_scf(&cfg, &sys, &bs, method, budget_bytes)?;
     // GPU backend: resolve + probe + install the device pool, or refuse an
     // explicit `on` that cannot be honoured (no device, bad ordinal, or a build
     // without the gpu feature). Runs before anything calls `gpu::status()` so
@@ -7486,6 +7469,32 @@ fn bse_tda_pdep_config(
         verbose: cfg.scf.verbose,
     };
     Ok((rpa_cfg, bse_frozen_core))
+}
+
+/// The refusals `try_run` makes once the system is prepared and the memory
+/// budget resolved, before the reference SCF: a TDDFT functional with no
+/// kernel ([`refuse_tddft_xc_without_kernel`]), an SCS-MP2(2terfc) basis
+/// with no fit and no r0 (the arm resolves the parameters, but only after the
+/// SCF), and the GW / BSE memory pre-flight ([`preflight_gw_bse`]).
+fn refuse_before_scf(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    bs: &BasisSet,
+    method: &str,
+    budget_bytes: Option<usize>,
+) -> Result<(), CliError> {
+    refuse_tddft_xc_without_kernel(cfg, method)?;
+    if cfg.method.kind == "scs-mp2-2terfc" {
+        ferric_mp2::terfc_r0::resolve_scs_2terfc(
+            &bs.name,
+            cfg.mp2.r0_bonded,
+            cfg.mp2.r0_nonbonded,
+            cfg.mp2.c_os,
+            cfg.mp2.c_ss,
+        )
+        .map_err(|e| CliError::verbatim(format!("config error: [mp2] {e}")))?;
+    }
+    preflight_gw_bse(cfg, sys, method, budget_bytes)
 }
 
 /// The closed-shell `"gw"` / `"bse-tda"` memory pre-flight
