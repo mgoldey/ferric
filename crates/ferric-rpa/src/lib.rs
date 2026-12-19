@@ -610,7 +610,9 @@ fn closed_shell_ceiling(
 /// route's charge against the budget), with nothing reserved. Every shape it
 /// reads comes from the molecule, the two bases and `config` (`nbf` stands in
 /// for the MO count, as it does on entry), so a caller can run it before the
-/// reference SCF: `ferric_gw::preflight` does, for GW's screening.
+/// reference SCF: `ferric_gw::preflight` does, for GW's screening. A budget
+/// refusal is [`FerricError::MemoryExhausted`]; any other error (a frozen
+/// core that leaves no occupied orbital) is the one `run_pdep_rpa` returns.
 pub fn preflight_ceiling_closed_shell(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -624,7 +626,14 @@ pub fn preflight_ceiling_closed_shell(
         config,
         budget::EnergyRoutePlanes::StaticEigenbasis,
     )?;
-    closed_shell_ceiling(shape, &charge, config, "PDEP-RPA").map(|_| ())
+    // Only the ceiling check is a memory refusal; a shape error above (no
+    // active occupied orbital, ...) propagates as it is.
+    closed_shell_ceiling(shape, &charge, config, "PDEP-RPA")
+        .map(|_| ())
+        .map_err(|e| match e {
+            FerricError::General(msg) => FerricError::MemoryExhausted(msg),
+            other => other,
+        })
 }
 
 /// Pre-flight peak-memory gate shared by [`run_pdep_rpa`] and

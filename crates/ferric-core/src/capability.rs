@@ -182,26 +182,37 @@ pub const X2C_KINDS: &[&str] = &[
 pub enum Task {
     /// A single-point energy.
     Energy,
-    /// An analytic nuclear gradient (`task = "optimize"` / `"frequencies"`,
-    /// Python `with_gradient=True`).
+    /// An analytic nuclear gradient (`task = "optimize"`, Python
+    /// `with_gradient=True`).
     Gradient,
+    /// Harmonic frequencies (`task = "frequencies"`): a gradient, by finite
+    /// differences of it or an analytic Hessian. IEF-PCM is wired into the
+    /// optimize gradient only, so a solvated frequency run is refused.
+    Frequencies,
 }
 
 impl Task {
-    /// The CLI's `method.task`: `"optimize"` and `"frequencies"` both need the
-    /// gradient; `"energy"` (and anything else, which the CLI refuses on its
-    /// own) is an energy.
+    /// The CLI's `method.task`: `"optimize"` needs the gradient,
+    /// `"frequencies"` the gradient and no solvent; `"energy"` (and anything
+    /// else, which the CLI refuses on its own) is an energy.
     pub fn from_cli(task: &str) -> Self {
         match task {
-            "optimize" | "frequencies" => Task::Gradient,
+            "optimize" => Task::Gradient,
+            "frequencies" => Task::Frequencies,
             _ => Task::Energy,
         }
+    }
+
+    /// Whether the task needs a nuclear gradient.
+    pub fn needs_gradient(self) -> bool {
+        !matches!(self, Task::Energy)
     }
 
     fn name(self) -> &'static str {
         match self {
             Task::Energy => "energy",
             Task::Gradient => "nuclear gradient",
+            Task::Frequencies => "frequencies",
         }
     }
 }
@@ -249,7 +260,8 @@ pub struct Capabilities {
     pub open_shell_gradient: bool,
     /// An IEF-PCM energy ([`PCM_KINDS`]).
     pub solvent_energy: bool,
-    /// An IEF-PCM gradient ([`PCM_OPTIMIZE_KINDS`]).
+    /// An IEF-PCM gradient for `task = "optimize"` ([`PCM_OPTIMIZE_KINDS`];
+    /// no kind runs solvated frequencies).
     pub solvent_gradient: bool,
     /// An X2C-1e energy ([`X2C_KINDS`]; energies only).
     pub relativistic_energy: bool,
@@ -280,7 +292,7 @@ pub fn table() -> Vec<Capabilities> {
 /// The first axis of `route` that `caps` refuses, as (what was asked, why);
 /// `None` when the row admits the whole route.
 fn refusal(caps: &Capabilities, route: &Route<'_>) -> Option<(String, &'static str)> {
-    let gradient = route.task == Task::Gradient;
+    let gradient = route.task.needs_gradient();
     if gradient && !caps.gradient {
         return Some((
             "a nuclear gradient".into(),
@@ -301,10 +313,11 @@ fn refusal(caps: &Capabilities, route: &Route<'_>) -> Option<(String, &'static s
         }
     }
     if route.solvent {
-        let ok = if gradient {
-            caps.solvent_gradient
-        } else {
-            caps.solvent_energy
+        let ok = match route.task {
+            Task::Energy => caps.solvent_energy,
+            Task::Gradient => caps.solvent_gradient,
+            // The IEF-PCM gradient term is wired into optimize only.
+            Task::Frequencies => false,
         };
         if !ok {
             return Some((
@@ -460,6 +473,31 @@ mod tests {
             msg.ends_with("kinds that run this combination: \"uhf\", \"rohf\", \"ksdft\""),
             "{msg}"
         );
+    }
+
+    #[test]
+    fn solvated_frequencies_are_refused_for_every_kind() {
+        let r = Route {
+            task: Task::Frequencies,
+            solvent: true,
+            ..Route::energy("rhf")
+        };
+        let msg = check(&r).unwrap_err().to_string();
+        assert!(
+            msg.contains("IEF-PCM solvent with the frequencies"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("no method kind runs this combination"),
+            "{msg}"
+        );
+        let opt = Route {
+            task: Task::Gradient,
+            ..r
+        };
+        assert!(check(&opt).is_ok());
+        assert_eq!(Task::from_cli("frequencies"), Task::Frequencies);
+        assert_eq!(Task::from_cli("optimize"), Task::Gradient);
     }
 
     #[test]

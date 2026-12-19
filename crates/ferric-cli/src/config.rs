@@ -5708,7 +5708,7 @@ impl Config {
             relativistic: matches!(self.scf.relativistic_resolved(), Ok(Some(_))),
         };
         check(&route).map_err(|e| {
-            if route.task == Task::Gradient
+            if route.task.needs_gradient()
                 && !ferric_core::capability::GRADIENT_KINDS.contains(&kind)
             {
                 format!("method.task = \"{task}\" needs a method.kind with a nuclear gradient: {e}")

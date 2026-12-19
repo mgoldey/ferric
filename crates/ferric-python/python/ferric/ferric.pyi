@@ -122,8 +122,8 @@ def check_route(
     A table lookup (no computation): the route capability table `ferric run`
     applies to a config before it loads the basis. The message names the
     refused axis (gradient, open shell, solvent, X2C-1e) and every kind that
-    would run the whole combination. `task` is "energy" or a gradient task
-    ("gradient", "optimize", "frequencies").
+    would run the whole combination. `task` is "energy", a gradient task
+    ("gradient", "optimize") or "frequencies" (a gradient task with no IEF-PCM).
     """
     ...
 

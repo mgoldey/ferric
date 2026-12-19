@@ -12,8 +12,8 @@ use ferric_core::capability::{self, Route, Task};
 /// refused axis and every kind that would run it; return `None` otherwise.
 /// An unknown `kind` is refused the same way, with every kind listed.
 ///
-/// `task` is `"energy"` or a gradient task (`"gradient"`, `"optimize"`,
-/// `"frequencies"`); `multiplicity > 1` asks for an open-shell reference;
+/// `task` is `"energy"`, a gradient task (`"gradient"`, `"optimize"`) or
+/// `"frequencies"` (a gradient task with no IEF-PCM); `multiplicity > 1` asks for an open-shell reference;
 /// `solvent=True` for IEF-PCM; `relativistic=True` for X2C-1e. Nothing is
 /// computed: this is a table lookup, the same one `ferric run` applies to a
 /// config before it loads the basis.
@@ -28,7 +28,8 @@ pub(crate) fn check_route(
 ) -> PyResult<()> {
     let task = match task {
         "energy" => Task::Energy,
-        "gradient" | "optimize" | "frequencies" => Task::Gradient,
+        "gradient" | "optimize" => Task::Gradient,
+        "frequencies" => Task::Frequencies,
         other => {
             return Err(crate::errors::input_err(format!(
                 "check_route: unknown task {other:?}; expected \"energy\", \"gradient\", \

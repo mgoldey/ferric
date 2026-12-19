@@ -59,6 +59,10 @@ def test_refusal_names_the_axis_and_the_alternatives():
     )
     with pytest.raises(ferric.UnsupportedError, match="no method kind runs"):
         ferric.check_route("rhf", task="gradient", relativistic=True)
+    # IEF-PCM is wired into the optimize gradient, not frequencies.
+    assert ferric.check_route("rhf", task="optimize", solvent=True) is None
+    with pytest.raises(ferric.UnsupportedError, match="solvent with the frequencies"):
+        ferric.check_route("rhf", task="frequencies", solvent=True)
 
 
 def test_unknown_kind_and_task():

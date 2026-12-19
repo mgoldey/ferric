@@ -35,14 +35,16 @@ const WATER: &str =
 /// number of SCF iteration records in the run log.
 fn run(tag: &str, body: &str) -> (Output, usize) {
     let dir = scratch();
-    let xyz = dir.join("water.xyz");
+    // One file per run: parallel tests never read a file another rewrites.
+    let xyz = dir.join(format!("{tag}.xyz"));
     std::fs::write(&xyz, WATER).expect("write xyz");
     let toml_path = dir.join(format!("{tag}.toml"));
     let log = dir.join(format!("{tag}.jsonl"));
     let _ = std::fs::remove_file(&log);
     std::fs::write(
         &toml_path,
-        format!("[molecule]\nxyz = \"{}\"\n{body}", xyz.display()),
+        // A TOML literal string, so a Windows path's backslashes stay as they are.
+        format!("[molecule]\nxyz = '{}'\n{body}", xyz.display()),
     )
     .expect("write toml");
     let out = Command::new(ferric_cli_bin())

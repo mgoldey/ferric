@@ -74,9 +74,11 @@ fn qp_window(shape: &Shape, gw_cfg: &GwConfig) -> std::ops::Range<usize> {
 }
 
 /// Bytes of the inverse-dielectric stack when its size is fixed by the
-/// inputs (full rank, `m_modes == naux`); 0 otherwise.
+/// inputs (full rank, `m_modes == naux`, at `trunc_thresh <= 0`); 0
+/// otherwise.
 fn full_rank_stack_bytes(shape: &Shape, pdep_cfg: &PdepRpaConfig) -> usize {
-    if pdep_cfg.trunc_thresh == 0.0 {
+    // `PdepRpaConfig::n_kept_modes` keeps every mode at `trunc_thresh <= 0`.
+    if pdep_cfg.trunc_thresh <= 0.0 {
         shape
             .naux
             .saturating_mul(shape.naux)
@@ -150,12 +152,11 @@ fn screening(
         &crate::with_inv_dielectric(pdep_cfg),
     )
     .map_err(|e| match e {
-        FerricError::General(msg) | FerricError::MemoryExhausted(msg) => {
-            FerricError::MemoryExhausted(format!(
-                "{who}: refused before the reference SCF: the PDEP-RPA screening it runs first \
+        // Only the budget refusal; a configuration error passes through.
+        FerricError::MemoryExhausted(msg) => FerricError::MemoryExhausted(format!(
+            "{who}: refused before the reference SCF: the PDEP-RPA screening it runs first \
                  does not fit: {msg}"
-            ))
-        }
+        )),
         other => other,
     })
 }
@@ -238,16 +239,17 @@ pub fn bse_planes(
     let nocc = shape.nocc.saturating_sub(frozen_core);
     let nvir = shape.nbf.saturating_sub(shape.nocc);
     let n = nocc.saturating_mul(nvir);
-    let n_mats = crate::bse::dense_matrix_count(method, opts);
+    // `check_dense_response_alloc` adds the eigensolver's output to the
+    // matrices `dense_matrix_count` counts.
+    let n_mats = crate::bse::dense_matrix_count(method, opts) + 1;
     let need = budget::dense_ab_bytes(n, n_mats);
-    let matrices = if n_mats == 1 { "matrix" } else { "matrices" };
     if need <= budget_bytes {
         return Ok(());
     }
     Err(FerricError::MemoryExhausted(format!(
         "{who}: refused before the reference SCF: the dense solver holds {n_mats} (ia) \
-         {matrices} of {n}x{n} f64 (nocc={nocc} x nvir={nvir}, estimated with nbf = {} in place \
-         of the MO count) = {:.2} GB, but the memory budget is {:.2} GB. To fit: \
+         matrices, the eigensolver's output included, of {n}x{n} f64 (nocc={nocc} x \
+         nvir={nvir}, estimated with nbf = {} in place of the MO count) = {:.2} GB, but the memory budget is {:.2} GB. To fit: \
          solver=\"davidson\" in Python's run_bse_tda / run_bse_full (matrix-free, the lowest \
          n_roots roots), a larger frozen_core, a smaller basis, or {RAISE}.",
         shape.nbf,
@@ -317,14 +319,15 @@ mod tests {
     #[test]
     fn the_dense_count_is_the_late_guards() {
         // Exactly at the TDA budget: accepted; one byte under: refused, the
-        // same `n^2 * n_mats * 8 <= budget` the post-SCF guard evaluates.
+        // same `n^2 * (n_mats + 1) * 8 <= budget` the post-SCF guard
+        // (`check_dense_response_alloc`, eigensolver output included) evaluates.
         let s = Shape {
             nbf: 30,
             naux: 1,
             nocc: 10,
         };
         let n = 10 * 20;
-        let at = budget::dense_ab_bytes(n, 1);
+        let at = budget::dense_ab_bytes(n, 2);
         let b_full = budget::b_full_rows_bytes(1, 30, 30);
         assert!(b_full < at);
         assert!(bse_planes(
@@ -362,6 +365,8 @@ mod tests {
         };
         // Truncated PDEP: b_full alone.
         assert!(gw_planes(&s, &pdep(1e-4, 0), &with_budget(b_full)).is_ok());
+        // A negative threshold keeps every mode too.
+        assert!(gw_planes(&s, &pdep(-1.0, 0), &with_budget(b_full)).is_err());
         // Full rank: b_full + stack.
         let e = gw_planes(&s, &pdep(0.0, 0), &with_budget(b_full)).unwrap_err();
         assert!(e.to_string().contains("inverse-dielectric stack"), "{e}");
