@@ -6,8 +6,10 @@ functionals.
 
 **Documentation: <https://matthew.thegoldeys.com/ferric/>**
 
-ferric is the bottom layer of a three-repository stack with
-[smeltery](https://github.com/mgoldey/smeltery) and [attestation](https://github.com/mgoldey/attestation); see the [stack overview](docs/stack.md).
+ferric is the bottom layer of a three-repository stack: ferric computes,
+[smeltery](https://github.com/mgoldey/smeltery) runs a tiered drug-screening
+funnel on it, and [attestation](https://github.com/mgoldey/attestation) checks
+what was run. ferric imports neither. See the [stack overview](docs/stack.md).
 
 ## Install
 
@@ -15,36 +17,13 @@ ferric is the bottom layer of a three-repository stack with
 pip install ferric      # Linux x86_64, macOS arm64, Windows x86_64; CPython 3.10–3.13
 ```
 
-The wheel needs no compiler. To change ferric itself or to use MPI, build from
-source; see [Installation](https://matthew.thegoldeys.com/ferric/using/installation.html).
-
-| Platform (CPython 3.10–3.13) | Wheel on PyPI | Source build |
-|---|---|---|
-| Linux x86_64 (`manylinux_2_28`) | yes | yes (the reference platform) |
-| macOS arm64, macOS 11+ | yes, after 0.1.0rc11 | tested in CI |
-| Windows x86_64 | yes, after 0.1.0rc11 | tested in CI |
-| Linux aarch64, macOS x86_64 | no | not tested |
-
-The x86_64 wheels need a CPU with AVX2 and FMA (Intel Haswell / AMD Zen or
-later); see [Installation](https://matthew.thegoldeys.com/ferric/using/installation.html).
-
-Each release also publishes an sdist, but it is not a self-contained build:
-it compiles only where libint2 (2.13.1 or the 2.7.2 export the wheels use),
-OpenBLAS/LAPACK, libxc, Eigen3 and a Rust toolchain are already installed
-(`LIBINT2_PREFIX` points at libint2).
-`pip install` on a platform without a wheel falls back to the sdist and fails
-without them. Details:
-[Installation](https://matthew.thegoldeys.com/ferric/using/installation.html#building-from-the-sdist).
-
-Starting with 0.1.0rc8, each [GitHub release](https://github.com/mgoldey/ferric/releases)
-also carries a large-libint wheel (per CPython, `ferric-<version>-1largeam-cp3NN-...whl`,
-up to 0.1.0rc12; one stable-ABI `...-1largeam-cp310-abi3-...whl` after): the same version and commit,
-built against conda-forge's libint2 2.13.1 (l = 7 shells, analytic 3- and
-2-centre second derivatives, G12/F12 integrals) instead of the PyPI wheel's
-smaller libint2. It is not a strict superset (the PyPI wheel goes higher in
-one-electron second derivatives), and RI Hessians do not need it. `ferric.build_info()["libint_max_am"]`
-shows which one is loaded. Details:
-[Installation](https://matthew.thegoldeys.com/ferric/using/installation.html#the-large-libint-wheel-github-releases).
+The wheel needs no compiler. The x86_64 wheels need a CPU with AVX2 and FMA
+(Intel Haswell / AMD Zen or later). Linux aarch64 and macOS x86_64 have no
+wheel; there, or to change ferric itself or use MPI, build from source. Each
+[GitHub release](https://github.com/mgoldey/ferric/releases) also carries a
+large-libint wheel (l = 7 shells, analytic 3- and 2-centre second derivatives,
+G12/F12 integrals). [Installation](https://matthew.thegoldeys.com/ferric/using/installation.html)
+covers the platforms, the sdist's build requirements and which wheel to pick.
 
 ## A first calculation
 
