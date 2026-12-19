@@ -50,7 +50,9 @@ def test_refusal_names_the_axis_and_the_alternatives():
     # Also a NotImplementedError, as every UnsupportedError is.
     assert isinstance(ei.value, NotImplementedError)
 
-    with pytest.raises(ferric.UnsupportedError, match="open-shell nuclear gradient") as ei:
+    with pytest.raises(
+        ferric.UnsupportedError, match="open-shell nuclear gradient"
+    ) as ei:
         ferric.check_route("pdep-rpa", task="gradient", multiplicity=2, solvent=True)
     assert str(ei.value).endswith(
         'kinds that run this combination: "uhf", "rohf", "ksdft"'
@@ -72,12 +74,12 @@ def test_table_agrees_with_check_route():
     for r in rows:
         k = r["kind"]
         cases = [
-            (dict(task="gradient"), r["gradient"]),
-            (dict(multiplicity=2), r["open_shell_energy"]),
-            (dict(task="gradient", multiplicity=2), r["open_shell_gradient"]),
-            (dict(solvent=True), r["solvent_energy"]),
-            (dict(task="gradient", solvent=True), r["solvent_gradient"]),
-            (dict(relativistic=True), r["relativistic_energy"]),
+            ({"task": "gradient"}, r["gradient"]),
+            ({"multiplicity": 2}, r["open_shell_energy"]),
+            ({"task": "gradient", "multiplicity": 2}, r["open_shell_gradient"]),
+            ({"solvent": True}, r["solvent_energy"]),
+            ({"task": "gradient", "solvent": True}, r["solvent_gradient"]),
+            ({"relativistic": True}, r["relativistic_energy"]),
         ]
         for kw, ok in cases:
             if ok:
@@ -115,7 +117,9 @@ def test_gw_qp_window_past_the_basis_refused_before_the_scf(system):
     mol, bs, aux = system
     out, events = scf_events(lambda: ferric.run_gw(mol, bs, aux, qp_mos=(0, 25)))
     assert isinstance(out, ferric.FerricError), out
-    assert "qp_mos upper bound 25" in str(out) and "before the reference SCF" in str(out)
+    assert "qp_mos upper bound 25" in str(out) and "before the reference SCF" in str(
+        out
+    )
     assert events == []
 
 
