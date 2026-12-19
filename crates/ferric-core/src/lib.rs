@@ -22,6 +22,10 @@ pub mod blas_ffi;
 /// OpenBLAS thread counts (parallel-region baseline, serial sections) and
 /// thread stack sizes.
 pub mod blas_threads;
+/// The route capability table: which (method, task, reference, solvent,
+/// relativistic) combinations run ([`capability::check`]), read by the CLI's
+/// config checks and the Python bindings.
+pub mod capability;
 pub mod certificate;
 /// Typed configuration descriptors (`ConfigVar`).
 pub mod config;

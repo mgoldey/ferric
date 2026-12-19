@@ -15,6 +15,25 @@ the files only.
 
 ### Added
 
+- **Route capability table and up-front refusals.** The method-kind route
+  lists the CLI checks (gradient, open-shell, IEF-PCM and X2C-1e kinds) moved
+  unchanged into `ferric_core::capability`, the one table the CLI and the
+  Python bindings both read. `ferric.check_route(kind, task=, multiplicity=,
+  solvent=, relativistic=)` raises `UnsupportedError` naming the refused axis
+  and every kind that runs the whole combination; `ferric.route_capabilities()`
+  returns the table. The CLI now refuses `optimize` / `frequencies` for every
+  kind without a nuclear gradient in its config check, before the basis is
+  loaded (it used to wait for the optimizer dispatch for all but five).
+- **GW and BSE memory pre-flight.** `run_gw`, `run_bse_tda`, `run_bse_full`
+  and the CLI `"gw"` / `"bse-tda"` kinds size `b_full` (beside the
+  full-rank inverse-dielectric stack when `trunc_thresh = 0`) and the dense
+  BSE `(ia)` matrices from the bases before the reference SCF, and refuse
+  with `MemoryBudgetError` naming what would fit (`solver="davidson"`, a
+  larger `frozen_core`, a smaller basis, a larger budget). The same
+  inequalities the guards evaluate after the SCF, the screening and (BSE) an
+  all-MO G0W0, with the basis-function count in place of the MO count. A
+  `qp_mos` window past the last basis function is refused before the SCF too.
+
 - **Compressed short-range exchange for range-separated hybrids.**
   `run_dft(..., rsh_sr_ace=k)` and `[scf] rsh_sr_ace = k` (default off) build
   the exact short-range (erfc) LinK exchange once every `k` Fock builds

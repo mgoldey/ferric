@@ -315,8 +315,37 @@ pub(crate) fn run_gw(
 
     let gw_method = parse_gw_method(method)?;
 
+    let pdep_cfg = PdepArgs {
+        frozen_core: frozen_core.unwrap_or(0),
+        n_quad,
+        quadrature,
+        u0,
+        trunc_thresh,
+        eigensolver_conv_thresh,
+        chi0_sparsity,
+        memory_budget_gb,
+    }
+    .config(ferric_gw::DEFAULT_N_QUAD)?;
+    let gw_cfg = with_continuation(
+        gw_config(
+            gw_method,
+            qp_mos,
+            max_ev_iter,
+            ev_conv_thresh,
+            pade_npts,
+            qp_newton_damp,
+            &pdep_cfg,
+        ),
+        qp_continuation,
+        contour_max_w_evals,
+    )?;
+
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
+    // The qp_mos window, the b_full / full-rank stack planes and the
+    // screening's entry check, sized from the bases before the reference SCF
+    // (`ferric_gw::preflight`).
+    ferric_gw::preflight::gw(&dfbs, &pdep_cfg, &gw_cfg).map_err(make_err)?;
     let mol = sys.mol();
 
     // `scf_ri_j_precision` is read (and parsed) only with a KS reference.
@@ -361,31 +390,6 @@ pub(crate) fn run_gw(
             solve_rhf_reference(reference_file.as_ref(), "run_gw", &sys, &cfg, &df_guess)?;
         (scf, cfg, None, read_from)
     };
-
-    let pdep_cfg = PdepArgs {
-        frozen_core: frozen_core.unwrap_or(0),
-        n_quad,
-        quadrature,
-        u0,
-        trunc_thresh,
-        eigensolver_conv_thresh,
-        chi0_sparsity,
-        memory_budget_gb,
-    }
-    .config(ferric_gw::DEFAULT_N_QUAD)?;
-    let gw_cfg = with_continuation(
-        gw_config(
-            gw_method,
-            qp_mos,
-            max_ev_iter,
-            ev_conv_thresh,
-            pade_npts,
-            qp_newton_damp,
-            &pdep_cfg,
-        ),
-        qp_continuation,
-        contour_max_w_evals,
-    )?;
 
     // The closure borrows only Rust values (the prepared system and locals
     // built above), so nothing Python-borrowed crosses the boundary; safe to
@@ -1050,8 +1054,36 @@ macro_rules! bse_pyfunction {
                 crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
             let _pool = crate::memory_scope::enter(memory_budget_gb);
 
+            let fc = frozen_core.unwrap_or(0);
+            let pdep_cfg = PdepArgs {
+                frozen_core: fc,
+                n_quad,
+                quadrature,
+                u0,
+                trunc_thresh,
+                eigensolver_conv_thresh,
+                chi0_sparsity,
+                memory_budget_gb,
+            }
+            .config(20)?;
+            let bse_opts = ferric_gw::bse::BseOptions {
+                solver: bse_solver,
+                pcm: bse_pcm,
+            };
+
             let sys = prepare(py, mol, basis_set)?;
             let dfbs = prepare_aux(py, &sys, auxbasis)?;
+            // The all-MO b_full of the G0W0 step, with the dense solver the
+            // (ia) matrices, and the screening's entry check, sized before
+            // the reference SCF.
+            ferric_gw::preflight::bse(
+                &dfbs,
+                &pdep_cfg,
+                fc,
+                $method,
+                &bse_opts,
+            )
+            .map_err(make_err)?;
             let mut cfg = rhf_config_conv(
                 k_builder,
                 budget_bytes_from_gb(memory_budget_gb),
@@ -1098,28 +1130,12 @@ macro_rules! bse_pyfunction {
             };
             let mol = sys.mol();
 
-            let fc = frozen_core.unwrap_or(0);
-            let pdep_cfg = PdepArgs {
-                frozen_core: fc,
-                n_quad,
-                quadrature,
-                u0,
-                trunc_thresh,
-                eigensolver_conv_thresh,
-                chi0_sparsity,
-                memory_budget_gb,
-            }
-            .config(20)?;
-
             let r = ferric_gw::bse::run_bse_solver_on(
                 &dfbs,
                 &scf,
                 vxc_diag.as_ref(),
                 $method,
-                &ferric_gw::bse::BseOptions {
-                    solver: bse_solver,
-                    pcm: bse_pcm,
-                },
+                &bse_opts,
                 &pdep_cfg,
                 fc,
             )

@@ -579,6 +579,54 @@ pub(crate) fn frequency_loop_is_panelled(config: &PdepRpaConfig) -> bool {
     matches!(config.chi0_backend, Chi0Backend::Dense)
 }
 
+/// The ceiling check of [`preflight_check_closed_shell`]: the whole charge
+/// against the resolved budget. Returns the label the reservation reuses.
+fn closed_shell_ceiling(
+    shape: budget::PeakEstimateShape,
+    charge: &budget::ScanCharge,
+    config: &PdepRpaConfig,
+    label_prefix: &str,
+) -> Result<String, FerricError> {
+    let budget::PeakEstimateShape {
+        naux,
+        nocc,
+        nvir,
+        n_workers,
+        ..
+    } = shape;
+    let budget_bytes = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
+    let label = format!(
+        "{label_prefix} preflight (naux={naux}, nocc={nocc}, nvir={nvir}, n_workers={n_workers})"
+    );
+    ferric_core::memory::check_alloc(
+        &format!("{label} (AO tensor tier {})", charge.ao_tier.name()),
+        charge.total,
+        budget_bytes,
+    )?;
+    Ok(label)
+}
+
+/// The ceiling check [`run_pdep_rpa`] runs on entry (the static-eigenbasis
+/// route's charge against the budget), with nothing reserved. Every shape it
+/// reads comes from the molecule, the two bases and `config` (`nbf` stands in
+/// for the MO count, as it does on entry), so a caller can run it before the
+/// reference SCF: `ferric_gw::preflight` does, for GW's screening.
+pub fn preflight_ceiling_closed_shell(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    config: &PdepRpaConfig,
+) -> Result<(), FerricError> {
+    let (shape, charge, _) = closed_shell_charge(
+        mol,
+        obs,
+        dfbs,
+        config,
+        budget::EnergyRoutePlanes::StaticEigenbasis,
+    )?;
+    closed_shell_ceiling(shape, &charge, config, "PDEP-RPA").map(|_| ())
+}
+
 /// Pre-flight peak-memory gate shared by [`run_pdep_rpa`] and
 /// [`run_pdep_rpa_energy`]: the [`closed_shell_charge`] ceiling check, then
 /// the reservation of the persistent planes, both before ANY large
@@ -599,24 +647,9 @@ pub(crate) fn preflight_check_closed_shell(
     planes: budget::EnergyRoutePlanes,
 ) -> Result<RpaPoolCharge, FerricError> {
     let (shape, charge, allowance) = closed_shell_charge(mol, obs, dfbs, config, planes)?;
-    let budget::PeakEstimateShape {
-        naux,
-        nocc,
-        nvir,
-        n_workers,
-        ..
-    } = shape;
-    let budget_bytes = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
-    let label = format!(
-        "{label_prefix} preflight (naux={naux}, nocc={nocc}, nvir={nvir}, n_workers={n_workers})"
-    );
     // The ceiling check decides whether the job is admissible AT ALL; it also
     // gates the unbudgeted path, where the pool is inert.
-    ferric_core::memory::check_alloc(
-        &format!("{label} (AO tensor tier {})", charge.ao_tier.name()),
-        charge.total,
-        budget_bytes,
-    )?;
+    let label = closed_shell_ceiling(shape, &charge, config, label_prefix)?;
     let _persistent = ferric_core::memory::pool::reserve_global(
         &format!("{label} [in-core]"),
         charge.persistent,

@@ -5742,6 +5742,32 @@
     "name": "reference"
    }
   ],
+  "check_route": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "kind"
+   },
+   {
+    "default": "'energy'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "task"
+   },
+   {
+    "default": "1",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "multiplicity"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "solvent"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "relativistic"
+   }
+  ],
   "chelpg_charges": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -6289,6 +6315,7 @@
     "name": "memory_budget_gb"
    }
   ],
+  "route_capabilities": [],
   "run_adc2": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",

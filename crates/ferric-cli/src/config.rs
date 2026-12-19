@@ -1,4 +1,11 @@
 use ferric_core::mol::Molecule;
+// The method-kind route lists live in `ferric_core::capability`, the one
+// table the CLI's checks and the Python bindings both read.
+pub use ferric_core::capability::X2C_KINDS;
+use ferric_core::capability::{
+    COSX_GRADIENT_KINDS, ENERGY_ONLY_KINDS, OPEN_SHELL_ENERGY_KINDS, OPEN_SHELL_OPTIMIZE_KINDS,
+    OPEN_SHELL_SCF_KINDS, PCM_KINDS, PCM_OPTIMIZE_KINDS,
+};
 use serde::{Deserialize, Serialize};
 
 /// Correlation (RI) auxiliary basis used when `[mp2] auxbasis` / `[rpa]
@@ -5227,58 +5234,6 @@ fn open_shell_kinds(task: &str) -> &'static [&'static str] {
     }
 }
 
-/// Kinds with an open-shell route for `task = "energy"`.
-const OPEN_SHELL_ENERGY_KINDS: &[&str] = &[
-    "uhf",
-    "rohf",
-    "ksdft",
-    "rimp2",
-    "oo-rimp2",
-    "att-rimp2",
-    "scs-mp2",
-    "scs-mp2-2terfc",
-    "rs-mp2-rpa",
-    "pdep-rpa",
-    "gw",
-    "mp2-v",
-    "tda",
-    "tddft",
-    // The MP2-based double hybrids run on a UKS reference.
-    "b2plyp",
-    "dsd-pbep86",
-    // Spin-blocked UCCSD / UCCSD(T) on a UHF reference.
-    "ccsd",
-    "ccsd(t)",
-];
-
-/// Kinds with an open-shell analytic gradient for `task = "optimize"` and
-/// (by finite differences of it) `task = "frequencies"`; `rimp2` is the
-/// unrestricted RI-MP2 gradient on a UHF reference
-/// (`ferric_mp2::u_rimp2_gradient`), `att-rimp2` its erfc- and
-/// terfc-attenuated forms
-/// (`ferric_mp2::att_rimp2_gradient::total_u_att_rimp2_gradient_on`,
-/// `total_u_terfc_rimp2_gradient_on`), `scs-mp2-2terfc` its two-cutoff
-/// spin-scaled form
-/// (`ferric_mp2::scs_2terfc_gradient::total_u_scs_mp2_2terfc_gradient_on`).
-const OPEN_SHELL_OPTIMIZE_KINDS: &[&str] = &[
-    "uhf",
-    "rohf",
-    "ksdft",
-    "rimp2",
-    "att-rimp2",
-    "scs-mp2-2terfc",
-];
-
-/// Kinds with an open-shell route for every other task.
-const OPEN_SHELL_SCF_KINDS: &[&str] = &["uhf", "rohf", "ksdft"];
-
-/// Correlated `method.kind`s with no nuclear gradient, refused up front by
-/// [`Config::validate_task_compat`] for `optimize`/`frequencies` so the run
-/// stops before the basis is even loaded. (`run_optimize`/`run_frequencies`
-/// also refuse every kind they do not handle, but only after the geometry,
-/// basis and memory pool are set up.)
-const ENERGY_ONLY_KINDS: &[&str] = &["ccd", "ccsd(t)", "eom-ccsd", "drpa", "rpax"];
-
 /// `method.kind`s whose Kohn-Sham reference is chosen by `[rpa] xc` (the same
 /// list `run()` uses to turn `[rpa] xc` into the SCF functional).
 const RPA_XC_KINDS: &[&str] = &["pdep-rpa", "gw", "tdhf-static-polarizability"];
@@ -5726,6 +5681,42 @@ impl Config {
         }
         Ok(())
     }
+    /// The route capability table (`ferric_core::capability::check`) on the
+    /// run as configured: kind, task (`optimize` / `frequencies` need a
+    /// gradient), an open-shell molecule, `[pcm]` and `[scf] relativistic`.
+    /// `try_run` calls it right after [`Config::validate_multiplicity`] and
+    /// the open-shell key check, before the basis is loaded, so the
+    /// tailored messages of those checks (and of `validate_task_compat`)
+    /// come first and this is what is left: chiefly a gradient task on a kind
+    /// with no gradient outside `ENERGY_ONLY_KINDS`, which
+    /// `run_optimize` / `run_frequencies` refused only after the basis and
+    /// memory pool were set up. The message names every kind that runs the
+    /// whole route.
+    pub fn validate_route(&self, multiplicity: usize) -> Result<(), String> {
+        use ferric_core::capability::{capabilities, check, Route, Task};
+        let kind = self.method.kind.as_str();
+        let task = self.method.task.as_str();
+        if capabilities(kind).is_none() || !matches!(task, "energy" | "optimize" | "frequencies") {
+            // Unknown kinds and tasks have their own messages in `try_run`.
+            return Ok(());
+        }
+        let route = Route {
+            kind,
+            task: Task::from_cli(task),
+            open_shell: multiplicity > 1,
+            solvent: self.pcm.is_some(),
+            relativistic: matches!(self.scf.relativistic_resolved(), Ok(Some(_))),
+        };
+        check(&route).map_err(|e| {
+            if route.task == Task::Gradient
+                && !ferric_core::capability::GRADIENT_KINDS.contains(&kind)
+            {
+                format!("method.task = \"{task}\" needs a method.kind with a nuclear gradient: {e}")
+            } else {
+                format!("method.kind = \"{kind}\" (task = \"{task}\"): {e}")
+            }
+        })
+    }
 
     /// Refuse a `[scf]`/`[rpa]` setting that the selected `method.task` path
     /// never reads, or reads inconsistently.
@@ -5765,6 +5756,17 @@ impl Config {
                 ));
             }
         }
+        // The TDHF static polarizability is wired and checked on a Kohn-Sham
+        // reference only. The arm refused a missing `[rpa] xc` too, but only
+        // after the (HF) reference SCF had run.
+        if kind == "tdhf-static-polarizability" && self.rpa.xc.is_none() {
+            return Err(
+                "method.kind = \"tdhf-static-polarizability\" requires [rpa] xc \
+                 (e.g. xc = \"PBE\") -- this path is only wired and checked for a \
+                 Kohn-Sham reference"
+                    .to_string(),
+            );
+        }
         if task != "energy" && ENERGY_ONLY_KINDS.contains(&kind) {
             return Err(format!(
                 "method.kind = \"{kind}\" supports task = \"energy\" only (got \"{task}\"): \
@@ -5786,37 +5788,6 @@ impl Config {
         Ok(())
     }
 }
-
-/// `method.kind`s whose optimize / frequencies tasks differentiate COSX
-/// exchange (`ferric_scf::gradient::restricted_scf_gradient` /
-/// `unrestricted_scf_gradient` / `restricted_open_scf_gradient` behind
-/// `optimize_geometry*` and the frequency driver): RHF/RKS, UHF/UKS and
-/// ROHF/ROKS (the library refuses the overlap fit with a functional, and for
-/// ROHF/ROKS, before the SCF). Every other kind's gradient ignores `k_builder`.
-const COSX_GRADIENT_KINDS: &[&str] = &["rhf", "ksdft", "uhf", "rohf"];
-
-/// `method.kind`s whose run honours `[pcm]`: the SCF-only kinds (the
-/// reported energy IS the solvated SCF energy; `solve_rhf`/`solve_uhf`/
-/// `solve_rohf` all fold the IEF-PCM reaction field into the Fock matrix every
-/// iteration) and `pdep-rpa`, whose total is that solvated reference plus the
-/// RPA correlation evaluated on its orbitals (the same scope as the Python
-/// `run_pdep_rpa(solvent=)`; the correlation itself carries no reaction-field
-/// response term).
-const PCM_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft", "pdep-rpa", "tda", "tddft"];
-
-/// The kinds `[scf] relativistic` (X2C-1e) runs with: the SCF energies and
-/// the post-SCF energies that read the reference's orbitals and orbital
-/// energies and never rebuild the core Hamiltonian. Kinds that rebuild it
-/// (OO-RI-MP2, CASSCF, NEVPT2) or are not checked against it are refused.
-pub const X2C_KINDS: &[&str] = &[
-    "rhf", "uhf", "rohf", "ksdft", "rimp2", "scs-mp2", "ccsd", "ccsd(t)",
-];
-
-/// `method.kind`s whose `task = "optimize"` honours `[pcm]`: the SCF kinds,
-/// whose gradients (`restricted_scf_gradient` / `unrestricted_scf_gradient` /
-/// `restricted_open_scf_gradient`) add the analytic IEF-PCM term
-/// (`ferric_pcm::pcm_gradient`).
-const PCM_OPTIMIZE_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft"];
 
 impl Config {
     /// The typed `[gpu]` + `[precision]` request (call after
@@ -7959,6 +7930,33 @@ mod compat_guard_tests {
             assert_eq!(cfg(kind, "energy", "").validate_task_compat(), Ok(()));
         }
         assert_eq!(cfg("rimp2", "optimize", "").validate_task_compat(), Ok(()));
+    }
+
+    /// Every kind the capability table gives no gradient refuses
+    /// `optimize`/`frequencies` in `validate_route`, before the basis, and the
+    /// message names the kinds that do have one; every kind it gives a
+    /// gradient passes. Before the table, the kinds outside
+    /// `ENERGY_ONLY_KINDS` reached `run_optimize` / `run_frequencies` first.
+    #[test]
+    fn capability_table_refuses_gradient_tasks_up_front() {
+        use ferric_core::capability::{GRADIENT_KINDS, SUPPORTED_METHOD_KINDS};
+        for kind in SUPPORTED_METHOD_KINDS {
+            for task in ["optimize", "frequencies"] {
+                let r = cfg(kind, task, "").validate_route(1);
+                if GRADIENT_KINDS.contains(kind) {
+                    assert_eq!(r, Ok(()), "{kind}/{task}");
+                    continue;
+                }
+                let e = r.expect_err(kind);
+                assert!(
+                    e.contains("needs a method.kind with a nuclear gradient")
+                        && e.contains(&format!("a nuclear gradient for method kind \"{kind}\""))
+                        && e.contains("\"rimp2\"")
+                        && e.contains(task),
+                    "{kind}/{task}: {e}"
+                );
+            }
+        }
     }
 
     /// `[mp2] linlccd_variant` is strict. Each accepted spelling is checked
