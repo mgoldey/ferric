@@ -1,0 +1,55 @@
+{
+  "version": "1",
+  "metadata": {
+    "marimo_version": "0.26.1",
+    "script_metadata_hash": "75a90e2d543e700f66c1b144baf3f619"
+  },
+  "cells": [
+    {
+      "id": "Hbol",
+      "code_hash": "c50f8f20ddb4b289baff4d0df5c06837",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/plain": ""
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "MJUe",
+      "code_hash": "10dc89e05215b650827724488ff5ba89",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/html": "<div style='display: flex;flex: 1;flex-direction: row;justify-content: space-between;align-items: normal;flex-wrap: nowrap;gap: 0.5rem'><marimo-ui-element object-id='MJUe-0' random-id='d0b35dd5-3070-66e9-4c2c-f8d5c773c440'><marimo-dropdown data-initial-value='&#91;&quot;def2-svp&quot;&#93;' data-label='&quot;&#92;u003cspan class=&#92;&quot;markdown prose dark:prose-invert contents&#92;&quot;&#92;u003e&#92;u003cspan class=&#92;&quot;paragraph&#92;&quot;&#92;u003eBasis set&#92;u003c/span&#92;u003e&#92;u003c/span&#92;u003e&quot;' data-options='&#91;&quot;def2-svp&quot;,&quot;def2-tzvp&quot;,&quot;cc-pvdz&quot;&#93;' data-allow-select-none='false' data-searchable='false' data-full-width='false' data-disabled='false'></marimo-dropdown></marimo-ui-element><marimo-ui-element object-id='MJUe-1' random-id='ca4f94f5-9819-6492-ebb5-9415567cfec2'><marimo-slider data-initial-value='0.96' data-label='&quot;&#92;u003cspan class=&#92;&quot;markdown prose dark:prose-invert contents&#92;&quot;&#92;u003e&#92;u003cspan class=&#92;&quot;paragraph&#92;&quot;&#92;u003eO-H bond length (Angstrom)&#92;u003c/span&#92;u003e&#92;u003c/span&#92;u003e&quot;' data-start='0.85' data-stop='1.15' data-step='0.01' data-steps='&#91;&#93;' data-debounce='false' data-disabled='false' data-orientation='&quot;horizontal&quot;' data-show-value='false' data-include-input='false' data-full-width='false'></marimo-slider></marimo-ui-element></div>"
+          }
+        }
+      ],
+      "console": []
+    },
+    {
+      "id": "vblA",
+      "code_hash": "5e1f76ff4f603f1f32ae6e57b0a924ad",
+      "outputs": [
+        {
+          "type": "data",
+          "data": {
+            "text/html": "<div style='display: flex;flex: 1;flex-direction: column;justify-content: flex-start;align-items: normal;flex-wrap: nowrap;gap: 0.5rem'><span class=\"markdown prose dark:prose-invert contents\"><h3 id=\"h2o-bending-scan-def2-svp-r_oh-096-a\">H2O bending scan (def2-svp, r_OH = 0.96 A)</h3>\n<span class=\"paragraph\">Lowest point on the grid: RHF 105.0 deg, RI-MP2 105.0 deg, PBE0 105.0 deg. 13 geometries in 1.7 s.</span></span><marimo-ui-element object-id='vblA-0' random-id='e956bc07-acbe-137b-389c-402f94fc86d3'><marimo-table data-initial-value='&#91;&#93;' data-label='null' data-data='&quot;&#91;{&#92;&quot;angle_deg&#92;&quot;:80.0,&#92;&quot;RHF_Ha&#92;&quot;:-75.94246571,&#92;&quot;RI_MP2_Ha&#92;&quot;:-76.1499901,&#92;&quot;PBE0_Ha&#92;&quot;:-76.26093206,&#92;&quot;dRHF_kcal&#92;&quot;:11.54,&#92;&quot;dMP2_kcal&#92;&quot;:9.08,&#92;&quot;dPBE0_kcal&#92;&quot;:9.62},{&#92;&quot;angle_deg&#92;&quot;:85.0,&#92;&quot;RHF_Ha&#92;&quot;:-75.9494427,&#92;&quot;RI_MP2_Ha&#92;&quot;:-76.1560147,&#92;&quot;PBE0_Ha&#92;&quot;:-76.26717675,&#92;&quot;dRHF_kcal&#92;&quot;:7.16,&#92;&quot;dMP2_kcal&#92;&quot;:5.3,&#92;&quot;dPBE0_kcal&#92;&quot;:5.7},{&#92;&quot;angle_deg&#92;&quot;:90.0,&#92;&quot;RHF_Ha&#92;&quot;:-75.95467393,&#92;&quot;RI_MP2_Ha&#92;&quot;:-76.16034446,&#92;&quot;PBE0_Ha&#92;&quot;:-76.27168376,&#92;&quot;dRHF_kcal&#92;&quot;:3.88,&#92;&quot;dMP2_kcal&#92;&quot;:2.58,&#92;&quot;dPBE0_kcal&#92;&quot;:2.87},{&#92;&quot;angle_deg&#92;&quot;:95.0,&#92;&quot;RHF_Ha&#92;&quot;:-75.95825024,&#92;&quot;RI_MP2_Ha&#92;&quot;:-76.16311177,&#92;&quot;PBE0_Ha&#92;&quot;:-76.27458905,&#92;&quot;dRHF_kcal&#92;&quot;:1.63,&#92;&quot;dMP2_kcal&#92;&quot;:0.84,&#92;&quot;dPBE0_kcal&#92;&quot;:1.05},{&#92;&quot;angle_deg&#92;&quot;:100.0,&#92;&quot;RHF_Ha&#92;&quot;:-75.96027166,&#92;&quot;RI_MP2_Ha&#92;&quot;:-76.16444203,&#92;&quot;PBE0_Ha&#92;&quot;:-76.27606705,&#92;&quot;dRHF_kcal&#92;&quot;:0.36,&#92;&quot;dMP2_kcal&#92;&quot;:0.01,&#92;&quot;dPBE0_kcal&#92;&quot;:0.12},{&#92;&quot;angle_deg&#92;&quot;:105.0,&#92;&quot;RHF_Ha&#92;&quot;:-75.96085035,&#92;&quot;RI_MP2_Ha&#92;&quot;:-76.16445828,&#92;&quot;PBE0_Ha&#92;&quot;:-76.27626043,&#92;&quot;dRHF_kcal&#92;&quot;:0.0,&#92;&quot;dMP2_kcal&#92;&quot;:0.0,&#92;&quot;dPBE0_kcal&#92;&quot;:0.0},{&#92;&quot;angle_deg&#92;&quot;:110.0,&#92;&quot;RHF_Ha&#92;&quot;:-75.96011016,&#92;&quot;RI_MP2_Ha&#92;&quot;:-76.16328353,&#92;&quot;PBE0_Ha&#92;&quot;:-76.27527241,&#92;&quot;dRHF_kcal&#92;&quot;:0.46,&#92;&quot;dMP2_kcal&#92;&quot;:0.74,&#92;&quot;dPBE0_kcal&#92;&quot;:0.62},{&#92;&quot;angle_deg&#92;&quot;:115.0,&#92;&quot;RHF_Ha&#92;&quot;:-75.95818519,&#92;&quot;RI_MP2_Ha&#92;&quot;:-76.16104318,&#92;&quot;PBE0_Ha&#92;&quot;:-76.27322512,&#92;&quot;dRHF_kcal&#92;&quot;:1.67,&#92;&quot;dMP2_kcal&#92;&quot;:2.14,&#92;&quot;dPBE0_kcal&#92;&quot;:1.9},{&#92;&quot;angle_deg&#92;&quot;:120.0,&#92;&quot;RHF_Ha&#92;&quot;:-75.95521921,&#92;&quot;RI_MP2_Ha&#92;&quot;:-76.15786793,&#92;&quot;PBE0_Ha&#92;&quot;:-76.27027568,&#92;&quot;dRHF_kcal&#92;&quot;:3.53,&#92;&quot;dMP2_kcal&#92;&quot;:4.14,&#92;&quot;dPBE0_kcal&#92;&quot;:3.76},{&#92;&quot;angle_deg&#92;&quot;:125.0,&#92;&quot;RHF_Ha&#92;&quot;:-75.95136636,&#92;&quot;RI_MP2_Ha&#92;&quot;:-76.15389696,&#92;&quot;PBE0_Ha&#92;&quot;:-76.2665736,&#92;&quot;dRHF_kcal&#92;&quot;:5.95,&#92;&quot;dMP2_kcal&#92;&quot;:6.63,&#92;&quot;dPBE0_kcal&#92;&quot;:6.08}&#93;&quot;' data-total-rows='13' data-total-columns='7' data-max-columns='50' data-banner-text='&quot;&quot;' data-pagination='true' data-page-size='10' data-show-filters='false' data-show-download='true' data-show-search='true' data-show-column-summaries='true' data-show-data-types='true' data-show-page-size-selector='true' data-show-column-explorer='true' data-show-chart-builder='true' data-row-headers='&#91;&#93;' data-hidden-columns='&#91;&#93;' data-has-stable-row-id='false' data-lazy='false' data-preload='false'></marimo-table></marimo-ui-element></div>"
+          }
+        }
+      ],
+      "console": [
+        {
+          "type": "stream",
+          "name": "stderr",
+          "text": "[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)\n[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -76.2609320646  CONVERGED\n[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)\n[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -76.2671767465  CONVERGED\n[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)\n[scf-ladder] rung 0 -> Converged after 9/200 iters, E = -76.2716837625  CONVERGED\n[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)\n[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.2745890548  CONVERGED\n[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)\n[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.2760670469  CONVERGED\n[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)\n[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.2762604327  CONVERGED\n[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)\n[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.2752724135  CONVERGED\n[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)\n[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.2732251153  CONVERGED\n[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)\n[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.2702756843  CONVERGED\n[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)\n[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.2665735978  CONVERGED\n[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)\n[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.2622614017  CONVERGED\n[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)\n[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.2575159498  CONVERGED\n[scf-ladder] rung 0/4: DIIS(Pulay) + MINAO guess (max_iter 200)\n[scf-ladder] rung 0 -> Converged after 8/200 iters, E = -76.2525327379  CONVERGED\n",
+          "mimetype": "text/plain"
+        }
+      ]
+    }
+  ]
+}

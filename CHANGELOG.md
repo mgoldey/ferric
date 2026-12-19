@@ -15,6 +15,17 @@ the files only.
 
 ### Added
 
+- **Integration examples.** `examples/integrations/rdkit_rerank.py` re-ranks
+  RDKit ETKDG/MMFF94 conformers with `run_dft` single points, handing each
+  conformer over through `ferric.rdkit.from_rdkit(mol, conf_id=...)`, and
+  prints the Spearman rank correlation between the two orderings.
+  `examples/integrations/pes_scan_marimo.py` is a reactive marimo notebook
+  (PEP 723 header) that scans the water bending angle with RI-MP2 (and its
+  RHF reference) and PBE0. `crates/ferric/examples/rust_native_scf.rs` runs
+  RHF, RI-MP2 and PBE0 through the `ferric` facade crate alone; the new
+  `crates/ferric/tests/facade_native_scf.rs` runs the same path against
+  PySCF reference energies, so the example cannot silently break.
+
 - **Compressed short-range exchange for range-separated hybrids.**
   `run_dft(..., rsh_sr_ace=k)` and `[scf] rsh_sr_ace = k` (default off) build
   the exact short-range (erfc) LinK exchange once every `k` Fock builds
