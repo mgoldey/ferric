@@ -19,7 +19,8 @@ pip install ferric      # Linux x86_64, macOS arm64, Windows x86_64; CPython 3.1
 
 The wheel needs no compiler. The x86_64 wheels need a CPU with AVX2 and FMA
 (Intel Haswell / AMD Zen or later). Linux aarch64 and macOS x86_64 have no
-wheel; there, or to change ferric itself or use MPI, build from source. Each
+wheel; there, or to change ferric itself or use MPI, build from source.
+Starting with 0.1.0rc8, each
 [GitHub release](https://github.com/mgoldey/ferric/releases) also carries a
 large-libint wheel (l = 7 shells, analytic 3- and 2-centre second derivatives,
 G12/F12 integrals). [Installation](https://matthew.thegoldeys.com/ferric/using/installation.html)
