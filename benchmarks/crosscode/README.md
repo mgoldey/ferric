@@ -185,5 +185,7 @@ Energy minus ferric's, µHa:
   It skips rows already in the results file.
 - `tools/summarize.py results.json` prints the tables above.
 
-The PySCF inputs here differ from the ones that ran only in their import lines
-(unused imports removed for lint); the calculations are the same.
+The PySCF inputs here differ from the ones that ran only in layout (imports
+first, unused imports removed, the `gto.M` call split over lines, for lint);
+the calculations are the same. `INTERNAL_SECONDS` in their output now starts
+after the imports.

@@ -1,10 +1,11 @@
 import time
 
-t0 = time.perf_counter()
 from pyscf import df, gto, scf
 from pyscf.mp import dfmp2
 
-mol = gto.M(atom="""
+t0 = time.perf_counter()
+mol = gto.M(
+    atom="""
     O 0.00000000 0.00000000 0.00000000
     H 0.95720000 0.00000000 0.00000000
     H -0.23998700 0.92662700 0.00000000
@@ -29,7 +30,12 @@ mol = gto.M(atom="""
     O 19.95000000 0.00000000 0.00000000
     H 20.90720000 0.00000000 0.00000000
     H 19.71001300 0.92662700 0.00000000
-""", basis="def2-svp", unit="Angstrom", verbose=0, max_memory=12000)
+""",
+    basis="def2-svp",
+    unit="Angstrom",
+    verbose=0,
+    max_memory=12000,
+)
 mf = scf.RHF(mol).density_fit(auxbasis="def2-universal-jkfit")
 mf.conv_tol = 1e-8
 mf.conv_tol_grad = 3e-5

@@ -129,12 +129,18 @@ e = mf.e_tot + pt.e_corr"""
     )
     (d / f"w{n}.py").write_text(f'''import time
 
-t0 = time.perf_counter()
 {imports}
 
-mol = gto.M(atom="""
+t0 = time.perf_counter()
+mol = gto.M(
+    atom="""
 {atom}
-""", basis="def2-svp", unit="Angstrom", verbose=0, max_memory=12000)
+""",
+    basis="def2-svp",
+    unit="Angstrom",
+    verbose=0,
+    max_memory=12000,
+)
 {calc}
 print(f"FINAL_ENERGY {{e:.10f}}")
 print(f"INTERNAL_SECONDS {{time.perf_counter() - t0:.3f}}")
