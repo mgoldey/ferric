@@ -4937,6 +4937,35 @@ pub(crate) mod store_tests {
         }
     }
 
+    /// OO-RI-MP2 (its macro-iterations read `b_full` panels and t2 slabs)
+    /// and its nuclear gradient under every storage policy: the same bits.
+    #[test]
+    fn oo_rimp2_memory_equals_disk_equals_recompute() {
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let (mol, obs, dfbs, rhf) = water();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let cfg = crate::oo_rimp2::OoRiMp2Config::default();
+        let run = |p| {
+            with_policy(p, || {
+                let r =
+                    crate::oo_rimp2::oo_ri_mp2(&mol, &obs, &dfbs, op, &bounds, &rhf, &cfg, None)
+                        .unwrap();
+                let g = crate::oo_rimp2_gradient::oo_ri_mp2_gradient(
+                    &mol, &obs, &dfbs, op, &bounds, &r, 0, None,
+                )
+                .unwrap();
+                std::iter::once(r.total_energy)
+                    .chain(g.iter().copied())
+                    .map(f64::to_bits)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let mem = run(StoragePolicy::Memory);
+        assert_eq!(run(StoragePolicy::Disk), mem, "disk vs memory");
+        assert_eq!(run(StoragePolicy::Recompute), mem, "recompute vs memory");
+    }
+
     /// The static relaxed RI-MP2 density (CPKS polarizability; its
     /// Lagrangian reads `b_full` panels) under every storage policy: the
     /// same bits.

@@ -979,7 +979,7 @@ pub fn build_imat_ri_panels(
             b.cols()
         )));
     }
-    if b.panel_rows() < nmo && b.panel_rows() % IMAT_ROW_BLOCK != 0 {
+    if b.panel_rows() < nmo && !b.panel_rows().is_multiple_of(IMAT_ROW_BLOCK) {
         return Err(FerricError::General(format!(
             "Imat: b_full panels of {} rows straddle the {IMAT_ROW_BLOCK}-row GEMM blocks",
             b.panel_rows()
@@ -1056,7 +1056,10 @@ fn imat_fill_panel(
     use rayon::prelude::*;
     let nmo = imat.ncols();
     let nq = panel.ncols() / nmo.max(1);
-    debug_assert!(q0 % IMAT_ROW_BLOCK == 0, "panels start on a GEMM row block");
+    debug_assert!(
+        q0.is_multiple_of(IMAT_ROW_BLOCK),
+        "panels start on a GEMM row block"
+    );
     let a_vir = ops.a_vir();
     imat.slice_mut(s![q0..q0 + nq, ..])
         .axis_chunks_iter_mut(Axis(0), IMAT_ROW_BLOCK)
