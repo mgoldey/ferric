@@ -7,1457 +7,2835 @@
 // locals int_1, int_2, m_01y1, m_11y0, m_12y0_ab).
 #![allow(clippy::too_many_lines)]
 
-use super::adc3::{ein_n, Adc3Ints, M11Builder};
+use super::adc3::{ein_n, Adc3Ints, Op, Target, Term};
 use ferric_core::FerricError;
 use ndarray::ArrayD;
 
 /// Every term of PySCF `get_imds` past the zeroth order (the orbital-energy
-/// diagonal is set by [`M11Builder::new`]).
-pub(super) fn m11_terms(m: &mut M11Builder, g: &Adc3Ints) -> Result<(), FerricError> {
-    m.full(-1.0, &ein_n("ILAD->IDLA", &[&g.oovv])?);
-    m.full(1.0, &ein_n("LADI->IDLA", &[&g.ovvo])?);
-    m.full(1.0, &ein_n("LADI->IDLA", &[&g.ovvo])?);
-    m.full(2.0, &ein_n("IiDa,LAai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(-1.0, &ein_n("IiDa,iAaL->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(2.0, &ein_n("LiAa,IDai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(-1.0, &ein_n("LiAa,iDaI->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(-1.0, &ein_n("iIDa,LAai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(1.0, &ein_n("iIDa,iAaL->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(-1.0, &ein_n("iLAa,IDai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(1.0, &ein_n("iLAa,iDaI->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(-1.0, &ein_n("LAai,IiDa->IDLA", &[&g.ovvo, &g.t2_1])?);
-    m.full(0.5, &ein_n("LAai,iIDa->IDLA", &[&g.ovvo, &g.t2_1])?);
-    m.full(0.5, &ein_n("iAaL,IiDa->IDLA", &[&g.ovvo, &g.t2_1])?);
-    m.full(-0.5, &ein_n("iAaL,iIDa->IDLA", &[&g.ovvo, &g.t2_1])?);
-    m.full(-1.0, &ein_n("LiAa,IDai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(0.5, &ein_n("LiAa,iDaI->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(0.5, &ein_n("iLAa,IDai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(-0.5, &ein_n("iLAa,iDaI->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(-1.0, &ein_n("IiDa,LAai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(0.5, &ein_n("IiDa,iAaL->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(0.5, &ein_n("iIDa,LAai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.vir_diag(-2.0, &ein_n("Iiab,Labi->IL", &[&g.t2_1, &g.ovvo])?);
-    m.vir_diag(1.0, &ein_n("Iiab,Lbai->IL", &[&g.t2_1, &g.ovvo])?);
-    m.vir_diag(-2.0, &ein_n("Liab,Iabi->IL", &[&g.t2_1, &g.ovvo])?);
-    m.vir_diag(1.0, &ein_n("Liab,Ibai->IL", &[&g.t2_1, &g.ovvo])?);
-    m.occ_diag(-2.0, &ein_n("ijAa,iDaj->DA", &[&g.t2_1, &g.ovvo])?);
-    m.occ_diag(1.0, &ein_n("ijAa,jDai->DA", &[&g.t2_1, &g.ovvo])?);
-    m.occ_diag(-2.0, &ein_n("ijDa,iAaj->DA", &[&g.t2_1, &g.ovvo])?);
-    m.occ_diag(1.0, &ein_n("ijDa,jAai->DA", &[&g.t2_1, &g.ovvo])?);
-    m.occ_diag(1.0, &ein_n("iAaj,ijDa->DA", &[&g.ovvo, &g.t2_1])?);
-    m.occ_diag(-0.5, &ein_n("iAaj,jiDa->DA", &[&g.ovvo, &g.t2_1])?);
-    m.occ_diag(1.0, &ein_n("ijAa,iDaj->DA", &[&g.t2_1, &g.ovvo])?);
-    m.occ_diag(-0.5, &ein_n("ijAa,jDai->DA", &[&g.t2_1, &g.ovvo])?);
-    m.vir_diag(1.0, &ein_n("Iabi,Liab->IL", &[&g.ovvo, &g.t2_1])?);
-    m.vir_diag(-0.5, &ein_n("Iabi,Liba->IL", &[&g.ovvo, &g.t2_1])?);
-    m.vir_diag(1.0, &ein_n("Iiab,Labi->IL", &[&g.t2_1, &g.ovvo])?);
-    m.vir_diag(-0.5, &ein_n("Iiab,Lbai->IL", &[&g.t2_1, &g.ovvo])?);
-    m.full(2.0, &ein_n("IiDa,LAai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(-1.0, &ein_n("IiDa,iAaL->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(2.0, &ein_n("LiAa,IDai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(-1.0, &ein_n("LiAa,iDaI->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(-1.0, &ein_n("iIDa,LAai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(-1.0, &ein_n("iLAa,IDai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(-1.0, &ein_n("LiAa,IDai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(0.5, &ein_n("LiAa,iDaI->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(0.5, &ein_n("iLAa,IDai->IDLA", &[&g.t2_1, &g.ovvo])?);
-    m.full(1.0, &ein_n("Ia,LADa->IDLA", &[&g.t1_2, &g.ovvv])?);
-    m.full(-1.0, &ein_n("Ia,LaDA->IDLA", &[&g.t1_2, &g.ovvv])?);
-    m.full(1.0, &ein_n("La,IDAa->IDLA", &[&g.t1_2, &g.ovvv])?);
-    m.full(-1.0, &ein_n("La,IaAD->IDLA", &[&g.t1_2, &g.ovvv])?);
-    m.occ_diag(-1.0, &ein_n("ia,iADa->DA", &[&g.t1_2, &g.ovvv])?);
-    m.occ_diag(-1.0, &ein_n("ia,iDAa->DA", &[&g.t1_2, &g.ovvv])?);
-    m.occ_diag(2.0, &ein_n("ia,iaAD->DA", &[&g.t1_2, &g.ovvv])?);
-    m.occ_diag(2.0, &ein_n("ia,iaDA->DA", &[&g.t1_2, &g.ovvv])?);
-    m.full(1.0, &ein_n("Ia,LADa->IDLA", &[&g.t1_2, &g.ovvv])?);
-    m.full(1.0, &ein_n("La,IDAa->IDLA", &[&g.t1_2, &g.ovvv])?);
-    m.full(
-        -2.0,
-        &ein_n("AaDb,Iiac,Libc->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("AaDb,Iiac,Licb->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("AaDb,Iica,Libc->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("AaDb,Iica,Licb->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("AbaD,Iibc,Liac->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("AbaD,Iibc,Lica->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("AbaD,Iicb,Liac->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("AbaD,Iicb,Lica->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("Abac,IiDb,Liac->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Abac,IiDb,Lica->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Abac,iIDb,Liac->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Abac,iIDb,Lica->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("Dbac,LiAb,Iiac->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Dbac,LiAb,Iica->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Dbac,iLAb,Iiac->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Dbac,iLAb,Iica->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -2.0,
-        &ein_n("acbd,Iiac,Libd->IL", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        1.0,
-        &ein_n("acbd,Iiac,Lidb->IL", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        4.0,
-        &ein_n("AaDb,ijac,ijbc->DA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -2.0,
-        &ein_n("AaDb,ijac,jibc->DA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -2.0,
-        &ein_n("AbaD,ijbc,ijac->DA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        1.0,
-        &ein_n("AbaD,ijbc,jiac->DA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -2.0,
-        &ein_n("Abac,ijDb,ijac->DA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        1.0,
-        &ein_n("Abac,ijDb,jiac->DA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -2.0,
-        &ein_n("Dbac,ijAb,ijac->DA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        1.0,
-        &ein_n("Dbac,ijAb,jiac->DA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("AbaD,Iibc,Liac->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("AbaD,Iibc,Lica->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("AbaD,Iicb,Liac->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("Abac,IiDb,Liac->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Abac,IiDb,Lica->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Abac,iIDb,Liac->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("Dbac,LiAb,Iiac->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Dbac,LiAb,Iica->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Dbac,iLAb,Iiac->IDLA", &[&g.vvvv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(2.0, &ein_n("IiDa,LAai->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(-1.0, &ein_n("IiDa,iAaL->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(2.0, &ein_n("LiAa,IDai->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(-1.0, &ein_n("LiAa,iDaI->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(1.0, &ein_n("iA,iDIL->IDLA", &[&g.t1_2, &g.ovoo])?);
-    m.full(-1.0, &ein_n("iA,IDiL->IDLA", &[&g.t1_2, &g.ovoo])?);
-    m.full(1.0, &ein_n("iD,iALI->IDLA", &[&g.t1_2, &g.ovoo])?);
-    m.full(-1.0, &ein_n("iD,LAiI->IDLA", &[&g.t1_2, &g.ovoo])?);
-    m.full(-1.0, &ein_n("iIDa,LAai->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(1.0, &ein_n("iIDa,iAaL->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(-1.0, &ein_n("iLAa,IDai->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(1.0, &ein_n("iLAa,iDaI->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(
-        1.0,
-        &ein_n("A,IiDa,LiAa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("A,IiDa,iLAa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("A,iIDa,LiAa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("A,iIDa,iLAa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("D,LiAa,IiDa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("D,LiAa,iIDa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("D,iLAa,IiDa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("D,iLAa,iIDa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("I,LiAa,IiDa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("I,LiAa,iIDa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("I,iLAa,IiDa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("I,iLAa,iIDa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("L,IiDa,LiAa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("L,IiDa,iLAa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("L,iIDa,LiAa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("L,iIDa,iLAa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(-0.5, &ein_n("IDai,LiAa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(
-        -0.5,
-        &ein_n("a,LiAa,iIDa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("a,iIDa,iLAa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("a,iLAa,iIDa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(-0.5, &ein_n("IDai,LiAa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(0.5, &ein_n("IDai,iLAa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(-0.5, &ein_n("LAai,IiDa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(-0.5, &ein_n("LAai,IiDa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(
-        0.5,
-        &ein_n("i,LiAa,iIDa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(0.5, &ein_n("LAai,iIDa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(0.5, &ein_n("iDaI,LiAa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(
-        -0.5,
-        &ein_n("i,iIDa,iLAa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(-0.5, &ein_n("iDaI,iLAa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(0.5, &ein_n("iAaL,IiDa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(
-        -0.5,
-        &ein_n("i,iLAa,iIDa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(-0.5, &ein_n("iAaL,iIDa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.vir_diag(-2.0, &ein_n("Iiab,Labi->IL", &[&g.t2_2, &g.ovvo])?);
-    m.vir_diag(1.0, &ein_n("Iiab,Lbai->IL", &[&g.t2_2, &g.ovvo])?);
-    m.vir_diag(-2.0, &ein_n("Liab,Iabi->IL", &[&g.t2_2, &g.ovvo])?);
-    m.vir_diag(1.0, &ein_n("Liab,Ibai->IL", &[&g.t2_2, &g.ovvo])?);
-    m.vir_diag(-2.0, &ein_n("ia,iaIL->IL", &[&g.t1_2, &g.ovoo])?);
-    m.vir_diag(-2.0, &ein_n("ia,iaLI->IL", &[&g.t1_2, &g.ovoo])?);
-    m.vir_diag(1.0, &ein_n("ia,LaiI->IL", &[&g.t1_2, &g.ovoo])?);
-    m.vir_diag(1.0, &ein_n("ia,IaiL->IL", &[&g.t1_2, &g.ovoo])?);
-    m.occ_diag(-2.0, &ein_n("ijAa,iDaj->DA", &[&g.t2_2, &g.ovvo])?);
-    m.occ_diag(1.0, &ein_n("ijAa,jDai->DA", &[&g.t2_2, &g.ovvo])?);
-    m.occ_diag(-2.0, &ein_n("ijDa,iAaj->DA", &[&g.t2_2, &g.ovvo])?);
-    m.occ_diag(1.0, &ein_n("ijDa,jAai->DA", &[&g.t2_2, &g.ovvo])?);
-    m.full(
-        -1.0,
-        &ein_n("IDaL,ijab,ijAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("IDaL,ijab,jiAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("IDai,ijab,LjAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("IDai,ijab,jLAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("IDai,ijba,LjAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("IDai,ijba,jLAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ILAa,ijab,ijDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("ILAa,ijab,jiDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("ILij,ikAa,jkDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ILij,ikAa,kjDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ILij,kiAa,jkDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("ILij,kiAa,kjDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Iabi,ijDb,LjAa->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Iabi,ijDb,jLAa->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("Iabi,jiDb,LjAa->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("Iabi,jiDb,jLAa->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("IiAD,ijab,Ljab->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("IiAD,ijab,Ljba->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("IiAa,Ljab,ijDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("IiAa,Ljab,jiDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("IiAa,Ljba,ijDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("IiAa,Ljba,jiDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("Iiab,ijDa,LjAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Iiab,ijDa,jLAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Iiab,jiDa,LjAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Iiab,jiDa,jLAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("IijL,jkAa,ikDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("IijL,jkAa,kiDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("IijL,kjAa,ikDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("IijL,kjAa,kiDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("Iijk,LjAa,ikDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Iijk,LjAa,kiDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Iijk,jLAa,ikDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Iijk,jLAa,kiDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("LADi,ijab,Ijab->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("LADi,ijab,Ijba->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("LAaI,ijab,ijDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("LAaI,ijab,jiDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("LAai,ijab,IjDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("LAai,ijab,jIDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("LAai,ijba,IjDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("LAai,ijba,jIDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("LIDa,ijab,ijAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("LIDa,ijab,jiAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Labi,ijAb,IjDa->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Labi,ijAb,jIDa->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("Labi,jiAb,IjDa->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("Labi,jiAb,jIDa->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("LiDa,Ijab,ijAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("LiDa,Ijab,jiAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("LiDa,Ijba,ijAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("LiDa,Ijba,jiAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("Liab,ijAa,IjDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Liab,ijAa,jIDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Liab,jiAa,IjDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Liab,jiAa,jIDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("Lijk,IjDa,ikAa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Lijk,IjDa,kiAa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Lijk,jIDa,ikAa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Lijk,jIDa,kiAa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("iADI,ijab,Ljab->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("iADI,ijab,Ljba->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("iADj,Ljab,Iiab->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("iADj,Ljab,Iiba->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("iAaI,ijDb,Ljab->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("iAaI,ijDb,Ljba->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("iAaI,jiDb,Ljab->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("iAaI,jiDb,Ljba->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("iAaj,Ljab,IiDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("iAaj,Ljab,iIDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("iAaj,Ljba,IiDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("iAaj,Ljba,iIDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("iDaL,ijAb,Ijab->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("iDaL,ijAb,Ijba->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("iDaL,jiAb,Ijab->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("iDaL,jiAb,Ijba->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("iDaj,Ijab,LiAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("iDaj,Ijab,iLAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("iDaj,Ijba,LiAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("iDaj,Ijba,iLAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("iIDa,ijab,LjAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("iIDa,ijab,jLAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("iIDa,ijba,LjAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("iIDa,ijba,jLAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("iLAD,ijab,Ijab->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("iLAD,ijab,Ijba->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("iLAa,ijab,IjDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("iLAa,ijab,jIDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("iLAa,ijba,IjDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("iLAa,ijba,jIDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        4.0,
-        &ein_n("iabj,LiAa,IjDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("iabj,LiAa,jIDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("iabj,iLAa,IjDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("iabj,iLAa,jIDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("ijAD,Liab,Ijab->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("ijAD,Liab,Ijba->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("ijAa,Liab,IjDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ijAa,Liab,jIDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ijAa,Liba,IjDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("ijAa,Liba,jIDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("ijDa,Iiab,LjAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ijDa,Iiab,jLAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ijDa,Iiba,LjAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("ijDa,Iiba,jLAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("ijab,LjAa,IiDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ijab,LjAa,iIDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ijab,jLAa,IiDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("ijab,jLAa,iIDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(-1.0, &ein_n("A,ijAa,ijDa->DA", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(0.5, &ein_n("A,ijAa,jiDa->DA", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(-1.0, &ein_n("A,ijDa,ijAa->DA", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(0.5, &ein_n("A,ijDa,jiAa->DA", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(-1.0, &ein_n("D,ijAa,ijDa->DA", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(0.5, &ein_n("D,ijAa,jiDa->DA", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(-1.0, &ein_n("D,ijDa,ijAa->DA", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(0.5, &ein_n("D,ijDa,jiAa->DA", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(1.0, &ein_n("I,Iiab,Liab->IL", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(-0.5, &ein_n("I,Iiab,Liba->IL", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(1.0, &ein_n("I,Liab,Iiab->IL", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(-0.5, &ein_n("I,Liab,Iiba->IL", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(1.0, &ein_n("L,Iiab,Liab->IL", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(-0.5, &ein_n("L,Iiab,Liba->IL", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(1.0, &ein_n("L,Liab,Iiab->IL", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(-0.5, &ein_n("L,Liab,Iiba->IL", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(-2.0, &ein_n("a,Iiab,Liab->IL", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(1.0, &ein_n("a,Iiab,Liba->IL", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(1.0, &ein_n("a,Iiba,Liab->IL", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(-2.0, &ein_n("a,Iiba,Liba->IL", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(-2.0, &ein_n("a,Liab,Iiab->IL", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(1.0, &ein_n("a,Liab,Iiba->IL", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(1.0, &ein_n("a,Liba,Iiab->IL", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(-2.0, &ein_n("a,Liba,Iiba->IL", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(-2.0, &ein_n("a,ijAa,ijDa->DA", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(1.0, &ein_n("a,ijAa,jiDa->DA", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(-2.0, &ein_n("a,ijDa,ijAa->DA", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(1.0, &ein_n("a,ijDa,jiAa->DA", &[&g.ev, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(2.0, &ein_n("i,Iiab,Liab->IL", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(-1.0, &ein_n("i,Iiab,Liba->IL", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(2.0, &ein_n("i,Liab,Iiab->IL", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(-1.0, &ein_n("i,Liab,Iiba->IL", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(2.0, &ein_n("i,ijAa,ijDa->DA", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(-1.0, &ein_n("i,ijAa,jiDa->DA", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(2.0, &ein_n("i,ijDa,ijAa->DA", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(-1.0, &ein_n("i,ijDa,jiAa->DA", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(-1.0, &ein_n("i,jiAa,ijDa->DA", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(2.0, &ein_n("i,jiAa,jiDa->DA", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(-1.0, &ein_n("i,jiDa,ijAa->DA", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.occ_diag(2.0, &ein_n("i,jiDa,jiAa->DA", &[&g.eo, &g.t2_1, &g.t2_2])?);
-    m.vir_diag(
-        -4.0,
-        &ein_n("ILab,ijac,ijbc->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("ILab,ijac,jibc->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        4.0,
-        &ein_n("ILij,ikab,jkab->IL", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -2.0,
-        &ein_n("ILij,ikab,jkba->IL", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("IabL,ijbc,ijac->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -1.0,
-        &ein_n("IabL,ijbc,jiac->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -4.0,
-        &ein_n("Iabi,ijbc,Ljac->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("Iabi,ijbc,Ljca->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("Iabi,jibc,Ljac->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -1.0,
-        &ein_n("Iabi,jibc,Ljca->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("Iiab,ijac,Ljbc->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -1.0,
-        &ein_n("Iiab,ijac,Ljcb->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -1.0,
-        &ein_n("Iiab,jiac,Ljbc->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("Iiab,jiac,Ljcb->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -2.0,
-        &ein_n("IijL,jkab,ikab->IL", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        1.0,
-        &ein_n("IijL,jkab,ikba->IL", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -2.0,
-        &ein_n("Iijk,Ljab,ikab->IL", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        1.0,
-        &ein_n("Iijk,Ljab,ikba->IL", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -4.0,
-        &ein_n("Labi,ijbc,Ijac->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("Labi,ijbc,Ijca->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("Labi,jibc,Ijac->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -1.0,
-        &ein_n("Labi,jibc,Ijca->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("Liab,ijac,Ijbc->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -1.0,
-        &ein_n("Liab,ijac,Ijcb->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -1.0,
-        &ein_n("Liab,jiac,Ijbc->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("Liab,jiac,Ijcb->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -2.0,
-        &ein_n("Lijk,Ijab,ikab->IL", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        1.0,
-        &ein_n("Lijk,Ijab,ikba->IL", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -1.0,
-        &ein_n("iabj,Iiac,Ljbc->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("iabj,Iiac,Ljcb->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("iabj,Iica,Ljbc->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -4.0,
-        &ein_n("iabj,Iica,Ljcb->IL", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("ijab,Iibc,Ljac->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -1.0,
-        &ein_n("ijab,Iibc,Ljca->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        -1.0,
-        &ein_n("ijab,Iicb,Ljac->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.vir_diag(
-        2.0,
-        &ein_n("ijab,Iicb,Ljca->IL", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("iADj,jkab,ikab->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -1.0,
-        &ein_n("iADj,jkab,ikba->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -4.0,
-        &ein_n("iAaj,jkab,ikDb->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("iAaj,jkab,kiDb->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("iAaj,jkba,ikDb->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -1.0,
-        &ein_n("iAaj,jkba,kiDb->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -4.0,
-        &ein_n("iDaj,jkab,ikAb->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("iDaj,jkab,kiAb->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("iDaj,jkba,ikAb->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -1.0,
-        &ein_n("iDaj,jkba,kiAb->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -1.0,
-        &ein_n("iabj,ikAa,jkDb->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("iabj,ikAa,kjDb->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("iabj,kiAa,jkDb->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -4.0,
-        &ein_n("iabj,kiAa,kjDb->DA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -4.0,
-        &ein_n("ijAD,ikab,jkab->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("ijAD,ikab,jkba->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("ijAa,ikab,jkDb->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -1.0,
-        &ein_n("ijAa,ikab,kjDb->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -1.0,
-        &ein_n("ijAa,ikba,jkDb->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("ijAa,ikba,kjDb->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("ijDa,ikab,jkAb->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -1.0,
-        &ein_n("ijDa,ikab,kjAb->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -1.0,
-        &ein_n("ijDa,ikba,jkAb->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("ijDa,ikba,kjAb->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("ijab,jkAa,ikDb->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -1.0,
-        &ein_n("ijab,jkAa,kiDb->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -1.0,
-        &ein_n("ijab,kjAa,ikDb->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        2.0,
-        &ein_n("ijab,kjAa,kiDb->DA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        -2.0,
-        &ein_n("ijkl,ikAa,jlDa->DA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.occ_diag(
-        1.0,
-        &ein_n("ijkl,ikAa,ljDa->DA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(2.0, &ein_n("IiDa,LAai->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(-1.0, &ein_n("IiDa,iAaL->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(2.0, &ein_n("LiAa,IDai->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(-1.0, &ein_n("LiAa,iDaI->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(-1.0, &ein_n("iA,IDiL->IDLA", &[&g.t1_2, &g.ovoo])?);
-    m.full(-1.0, &ein_n("iD,LAiI->IDLA", &[&g.t1_2, &g.ovoo])?);
-    m.full(-1.0, &ein_n("iIDa,LAai->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(-1.0, &ein_n("iLAa,IDai->IDLA", &[&g.t2_2, &g.ovvo])?);
-    m.full(
-        1.0,
-        &ein_n("A,IiDa,LiAa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("A,IiDa,iLAa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("A,LiAa,iIDa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("A,iIDa,LiAa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(0.5, &ein_n("IDai,iLAa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(
-        1.0,
-        &ein_n("D,LiAa,IiDa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("D,LiAa,iIDa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -0.5,
-        &ein_n("D,iLAa,IiDa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(-0.5, &ein_n("IDai,LiAa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(-0.5, &ein_n("IDai,LiAa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(
-        -1.0,
-        &ein_n("I,LiAa,IiDa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("I,LiAa,iIDa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(0.5, &ein_n("iDaI,LiAa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(
-        0.5,
-        &ein_n("I,iLAa,IiDa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("L,IiDa,LiAa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("L,IiDa,iLAa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(-0.5, &ein_n("LAai,IiDa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(-0.5, &ein_n("LAai,IiDa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(
-        0.5,
-        &ein_n("L,LiAa,iIDa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("L,iIDa,LiAa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(0.5, &ein_n("iAaL,IiDa->IDLA", &[&g.ovvo, &g.t2_2])?);
-    m.full(
-        2.0,
-        &ein_n("a,IiDa,LiAa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("a,IiDa,iLAa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("a,LiAa,IiDa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("a,LiAa,iIDa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("a,iIDa,LiAa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("a,iLAa,IiDa->IDLA", &[&g.ev, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("i,IiDa,LiAa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("i,IiDa,iLAa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("i,LiAa,IiDa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("i,LiAa,iIDa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("i,iIDa,LiAa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("i,iLAa,IiDa->IDLA", &[&g.eo, &g.t2_1, &g.t2_2])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("IDaL,ijab,ijAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("IDaL,ijab,jiAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("IDai,ijab,LjAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("IDai,ijab,jLAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("IDai,ijba,LjAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("IDai,ijba,jLAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Iabi,ijDb,LjAa->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("Iabi,jiDb,LjAa->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("IiAa,Ljab,ijDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("IiAa,Ljab,jiDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("IiAa,Ljba,ijDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("Iiab,ijDa,LjAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Iiab,ijDa,jLAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Iiab,jiDa,LjAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("IijL,jkAa,ikDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("IijL,jkAa,kiDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("IijL,kjAa,ikDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("Iijk,LjAa,ikDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Iijk,LjAa,kiDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Iijk,jLAa,ikDa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("LADi,ijab,Ijab->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("LADi,ijab,Ijba->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("LAaI,ijab,ijDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("LAaI,ijab,jiDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("LAai,ijab,IjDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("LAai,ijab,jIDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("LAai,ijba,IjDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("LAai,ijba,jIDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Labi,ijAb,IjDa->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("Labi,jiAb,IjDa->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("LiDa,Ijab,ijAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("LiDa,Ijab,jiAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("LiDa,Ijba,ijAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("Liab,ijAa,IjDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Liab,ijAa,jIDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("Liab,jiAa,IjDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        2.0,
-        &ein_n("Lijk,IjDa,ikAa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Lijk,IjDa,kiAa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("Lijk,jIDa,ikAa->IDLA", &[&g.oooo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("iADI,ijab,Ljab->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("iADI,ijab,Ljba->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("iADj,Ljab,Iiba->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("iAaI,jiDb,Ljba->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("iAaj,Ljab,IiDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("iAaj,Ljba,IiDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("iDaL,jiAb,Ijba->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("iDaj,Ijab,LiAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("iDaj,Ijba,LiAb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("iIDa,ijab,LjAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("iIDa,ijab,jLAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("iIDa,ijba,LjAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -1.0,
-        &ein_n("iLAa,ijab,IjDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("iLAa,ijab,jIDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        0.5,
-        &ein_n("iLAa,ijba,IjDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        4.0,
-        &ein_n("iabj,LiAa,IjDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("iabj,LiAa,jIDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("iabj,iLAa,IjDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("iabj,iLAa,jIDb->IDLA", &[&g.ovvo, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("ijAa,Liab,IjDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ijAa,Liab,jIDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ijAa,Liba,IjDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("ijDa,Iiab,LjAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ijDa,Iiab,jLAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ijDa,Iiba,LjAb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        -2.0,
-        &ein_n("ijab,LjAa,IiDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ijab,LjAa,iIDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    m.full(
-        1.0,
-        &ein_n("ijab,jLAa,IiDb->IDLA", &[&g.oovv, &g.t2_1, &g.t2_1])?,
-    );
-    Ok(())
-}
+/// diagonal is set by `M11Builder::new`), in PySCF's order; evaluated by
+/// `adc3::m11_from_terms`.
+pub(super) const M11_TERMS: &[Term] = &[
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "ILAD->IDLA",
+        ops: &[Op::Oovv],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "LADI->IDLA",
+        ops: &[Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "LADI->IDLA",
+        ops: &[Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "IiDa,LAai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IiDa,iAaL->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "LiAa,IDai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LiAa,iDaI->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iIDa,LAai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iIDa,iAaL->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iLAa,IDai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iLAa,iDaI->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LAai,IiDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "LAai,iIDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iAaL,IiDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "iAaL,iIDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LiAa,IDai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "LiAa,iDaI->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iLAa,IDai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "iLAa,iDaI->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IiDa,LAai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "IiDa,iAaL->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iIDa,LAai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "Iiab,Labi->IL",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "Iiab,Lbai->IL",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "Liab,Iabi->IL",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "Liab,Ibai->IL",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -2.0,
+        spec: "ijAa,iDaj->DA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 1.0,
+        spec: "ijAa,jDai->DA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -2.0,
+        spec: "ijDa,iAaj->DA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 1.0,
+        spec: "ijDa,jAai->DA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 1.0,
+        spec: "iAaj,ijDa->DA",
+        ops: &[Op::Ovvo, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -0.5,
+        spec: "iAaj,jiDa->DA",
+        ops: &[Op::Ovvo, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 1.0,
+        spec: "ijAa,iDaj->DA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -0.5,
+        spec: "ijAa,jDai->DA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "Iabi,Liab->IL",
+        ops: &[Op::Ovvo, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -0.5,
+        spec: "Iabi,Liba->IL",
+        ops: &[Op::Ovvo, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "Iiab,Labi->IL",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -0.5,
+        spec: "Iiab,Lbai->IL",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "IiDa,LAai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IiDa,iAaL->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "LiAa,IDai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LiAa,iDaI->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iIDa,LAai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iLAa,IDai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LiAa,IDai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "LiAa,iDaI->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iLAa,IDai->IDLA",
+        ops: &[Op::T2_1, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Ia,LADa->IDLA",
+        ops: &[Op::T1_2, Op::Ovvv],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Ia,LaDA->IDLA",
+        ops: &[Op::T1_2, Op::Ovvv],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "La,IDAa->IDLA",
+        ops: &[Op::T1_2, Op::Ovvv],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "La,IaAD->IDLA",
+        ops: &[Op::T1_2, Op::Ovvv],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "ia,iADa->DA",
+        ops: &[Op::T1_2, Op::Ovvv],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "ia,iDAa->DA",
+        ops: &[Op::T1_2, Op::Ovvv],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "ia,iaAD->DA",
+        ops: &[Op::T1_2, Op::Ovvv],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "ia,iaDA->DA",
+        ops: &[Op::T1_2, Op::Ovvv],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Ia,LADa->IDLA",
+        ops: &[Op::T1_2, Op::Ovvv],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "La,IDAa->IDLA",
+        ops: &[Op::T1_2, Op::Ovvv],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "AaDb,Iiac,Libc->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "AaDb,Iiac,Licb->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "AaDb,Iica,Libc->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "AaDb,Iica,Licb->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "AbaD,Iibc,Liac->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "AbaD,Iibc,Lica->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "AbaD,Iicb,Liac->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "AbaD,Iicb,Lica->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "Abac,IiDb,Liac->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Abac,IiDb,Lica->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Abac,iIDb,Liac->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Abac,iIDb,Lica->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "Dbac,LiAb,Iiac->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Dbac,LiAb,Iica->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Dbac,iLAb,Iiac->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Dbac,iLAb,Iica->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "acbd,Iiac,Libd->IL",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "acbd,Iiac,Lidb->IL",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 4.0,
+        spec: "AaDb,ijac,ijbc->DA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -2.0,
+        spec: "AaDb,ijac,jibc->DA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -2.0,
+        spec: "AbaD,ijbc,ijac->DA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 1.0,
+        spec: "AbaD,ijbc,jiac->DA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -2.0,
+        spec: "Abac,ijDb,ijac->DA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 1.0,
+        spec: "Abac,ijDb,jiac->DA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -2.0,
+        spec: "Dbac,ijAb,ijac->DA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 1.0,
+        spec: "Dbac,ijAb,jiac->DA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "AbaD,Iibc,Liac->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "AbaD,Iibc,Lica->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "AbaD,Iicb,Liac->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "Abac,IiDb,Liac->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Abac,IiDb,Lica->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Abac,iIDb,Liac->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "Dbac,LiAb,Iiac->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Dbac,LiAb,Iica->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Dbac,iLAb,Iiac->IDLA",
+        ops: &[Op::Vvvv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "IiDa,LAai->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IiDa,iAaL->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "LiAa,IDai->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LiAa,iDaI->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iA,iDIL->IDLA",
+        ops: &[Op::T1_2, Op::Ovoo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iA,IDiL->IDLA",
+        ops: &[Op::T1_2, Op::Ovoo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iD,iALI->IDLA",
+        ops: &[Op::T1_2, Op::Ovoo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iD,LAiI->IDLA",
+        ops: &[Op::T1_2, Op::Ovoo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iIDa,LAai->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iIDa,iAaL->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iLAa,IDai->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iLAa,iDaI->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "A,IiDa,LiAa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "A,IiDa,iLAa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "A,iIDa,LiAa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "A,iIDa,iLAa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "D,LiAa,IiDa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "D,LiAa,iIDa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "D,iLAa,IiDa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "D,iLAa,iIDa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "I,LiAa,IiDa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "I,LiAa,iIDa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "I,iLAa,IiDa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "I,iLAa,iIDa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "L,IiDa,LiAa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "L,IiDa,iLAa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "L,iIDa,LiAa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "L,iIDa,iLAa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "IDai,LiAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "a,LiAa,iIDa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "a,iIDa,iLAa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "a,iLAa,iIDa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "IDai,LiAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "IDai,iLAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "LAai,IiDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "LAai,IiDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "i,LiAa,iIDa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "LAai,iIDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iDaI,LiAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "i,iIDa,iLAa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "iDaI,iLAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iAaL,IiDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "i,iLAa,iIDa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "iAaL,iIDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "Iiab,Labi->IL",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "Iiab,Lbai->IL",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "Liab,Iabi->IL",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "Liab,Ibai->IL",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "ia,iaIL->IL",
+        ops: &[Op::T1_2, Op::Ovoo],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "ia,iaLI->IL",
+        ops: &[Op::T1_2, Op::Ovoo],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "ia,LaiI->IL",
+        ops: &[Op::T1_2, Op::Ovoo],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "ia,IaiL->IL",
+        ops: &[Op::T1_2, Op::Ovoo],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -2.0,
+        spec: "ijAa,iDaj->DA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 1.0,
+        spec: "ijAa,jDai->DA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -2.0,
+        spec: "ijDa,iAaj->DA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 1.0,
+        spec: "ijDa,jAai->DA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IDaL,ijab,ijAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "IDaL,ijab,jiAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "IDai,ijab,LjAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IDai,ijab,jLAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IDai,ijba,LjAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "IDai,ijba,jLAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ILAa,ijab,ijDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "ILAa,ijab,jiDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "ILij,ikAa,jkDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ILij,ikAa,kjDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ILij,kiAa,jkDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "ILij,kiAa,kjDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Iabi,ijDb,LjAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Iabi,ijDb,jLAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "Iabi,jiDb,LjAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "Iabi,jiDb,jLAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "IiAD,ijab,Ljab->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "IiAD,ijab,Ljba->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "IiAa,Ljab,ijDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "IiAa,Ljab,jiDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "IiAa,Ljba,ijDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IiAa,Ljba,jiDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "Iiab,ijDa,LjAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Iiab,ijDa,jLAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Iiab,jiDa,LjAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Iiab,jiDa,jLAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "IijL,jkAa,ikDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IijL,jkAa,kiDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IijL,kjAa,ikDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "IijL,kjAa,kiDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "Iijk,LjAa,ikDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Iijk,LjAa,kiDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Iijk,jLAa,ikDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Iijk,jLAa,kiDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LADi,ijab,Ijab->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "LADi,ijab,Ijba->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LAaI,ijab,ijDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "LAaI,ijab,jiDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "LAai,ijab,IjDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LAai,ijab,jIDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LAai,ijba,IjDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "LAai,ijba,jIDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "LIDa,ijab,ijAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "LIDa,ijab,jiAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Labi,ijAb,IjDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Labi,ijAb,jIDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "Labi,jiAb,IjDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "Labi,jiAb,jIDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "LiDa,Ijab,ijAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "LiDa,Ijab,jiAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "LiDa,Ijba,ijAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LiDa,Ijba,jiAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "Liab,ijAa,IjDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Liab,ijAa,jIDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Liab,jiAa,IjDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Liab,jiAa,jIDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "Lijk,IjDa,ikAa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Lijk,IjDa,kiAa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Lijk,jIDa,ikAa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Lijk,jIDa,kiAa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iADI,ijab,Ljab->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iADI,ijab,Ljba->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iADj,Ljab,Iiab->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iADj,Ljab,Iiba->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "iAaI,ijDb,Ljab->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iAaI,ijDb,Ljba->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iAaI,jiDb,Ljab->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iAaI,jiDb,Ljba->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iAaj,Ljab,IiDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iAaj,Ljab,iIDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "iAaj,Ljba,IiDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "iAaj,Ljba,iIDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "iDaL,ijAb,Ijab->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iDaL,ijAb,Ijba->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iDaL,jiAb,Ijab->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iDaL,jiAb,Ijba->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iDaj,Ijab,LiAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iDaj,Ijab,iLAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "iDaj,Ijba,LiAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "iDaj,Ijba,iLAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iIDa,ijab,LjAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iIDa,ijab,jLAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iIDa,ijba,LjAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "iIDa,ijba,jLAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iLAD,ijab,Ijab->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "iLAD,ijab,Ijba->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iLAa,ijab,IjDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iLAa,ijab,jIDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iLAa,ijba,IjDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "iLAa,ijba,jIDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 4.0,
+        spec: "iabj,LiAa,IjDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "iabj,LiAa,jIDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "iabj,iLAa,IjDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iabj,iLAa,jIDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "ijAD,Liab,Ijab->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "ijAD,Liab,Ijba->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "ijAa,Liab,IjDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ijAa,Liab,jIDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ijAa,Liba,IjDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "ijAa,Liba,jIDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "ijDa,Iiab,LjAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ijDa,Iiab,jLAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ijDa,Iiba,LjAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "ijDa,Iiba,jLAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "ijab,LjAa,IiDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ijab,LjAa,iIDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ijab,jLAa,IiDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "ijab,jLAa,iIDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "A,ijAa,ijDa->DA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 0.5,
+        spec: "A,ijAa,jiDa->DA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "A,ijDa,ijAa->DA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 0.5,
+        spec: "A,ijDa,jiAa->DA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "D,ijAa,ijDa->DA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 0.5,
+        spec: "D,ijAa,jiDa->DA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "D,ijDa,ijAa->DA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 0.5,
+        spec: "D,ijDa,jiAa->DA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "I,Iiab,Liab->IL",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -0.5,
+        spec: "I,Iiab,Liba->IL",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "I,Liab,Iiab->IL",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -0.5,
+        spec: "I,Liab,Iiba->IL",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "L,Iiab,Liab->IL",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -0.5,
+        spec: "L,Iiab,Liba->IL",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "L,Liab,Iiab->IL",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -0.5,
+        spec: "L,Liab,Iiba->IL",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "a,Iiab,Liab->IL",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "a,Iiab,Liba->IL",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "a,Iiba,Liab->IL",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "a,Iiba,Liba->IL",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "a,Liab,Iiab->IL",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "a,Liab,Iiba->IL",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "a,Liba,Iiab->IL",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "a,Liba,Iiba->IL",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -2.0,
+        spec: "a,ijAa,ijDa->DA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 1.0,
+        spec: "a,ijAa,jiDa->DA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -2.0,
+        spec: "a,ijDa,ijAa->DA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 1.0,
+        spec: "a,ijDa,jiAa->DA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "i,Iiab,Liab->IL",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -1.0,
+        spec: "i,Iiab,Liba->IL",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "i,Liab,Iiab->IL",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -1.0,
+        spec: "i,Liab,Iiba->IL",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "i,ijAa,ijDa->DA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "i,ijAa,jiDa->DA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "i,ijDa,ijAa->DA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "i,ijDa,jiAa->DA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "i,jiAa,ijDa->DA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "i,jiAa,jiDa->DA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "i,jiDa,ijAa->DA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "i,jiDa,jiAa->DA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -4.0,
+        spec: "ILab,ijac,ijbc->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "ILab,ijac,jibc->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 4.0,
+        spec: "ILij,ikab,jkab->IL",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "ILij,ikab,jkba->IL",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "IabL,ijbc,ijac->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -1.0,
+        spec: "IabL,ijbc,jiac->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -4.0,
+        spec: "Iabi,ijbc,Ljac->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "Iabi,ijbc,Ljca->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "Iabi,jibc,Ljac->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -1.0,
+        spec: "Iabi,jibc,Ljca->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "Iiab,ijac,Ljbc->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -1.0,
+        spec: "Iiab,ijac,Ljcb->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -1.0,
+        spec: "Iiab,jiac,Ljbc->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "Iiab,jiac,Ljcb->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "IijL,jkab,ikab->IL",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "IijL,jkab,ikba->IL",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "Iijk,Ljab,ikab->IL",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "Iijk,Ljab,ikba->IL",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -4.0,
+        spec: "Labi,ijbc,Ijac->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "Labi,ijbc,Ijca->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "Labi,jibc,Ijac->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -1.0,
+        spec: "Labi,jibc,Ijca->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "Liab,ijac,Ijbc->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -1.0,
+        spec: "Liab,ijac,Ijcb->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -1.0,
+        spec: "Liab,jiac,Ijbc->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "Liab,jiac,Ijcb->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -2.0,
+        spec: "Lijk,Ijab,ikab->IL",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 1.0,
+        spec: "Lijk,Ijab,ikba->IL",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -1.0,
+        spec: "iabj,Iiac,Ljbc->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "iabj,Iiac,Ljcb->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "iabj,Iica,Ljbc->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -4.0,
+        spec: "iabj,Iica,Ljcb->IL",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "ijab,Iibc,Ljac->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -1.0,
+        spec: "ijab,Iibc,Ljca->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: -1.0,
+        spec: "ijab,Iicb,Ljac->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::VirDiag,
+        coef: 2.0,
+        spec: "ijab,Iicb,Ljca->IL",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "iADj,jkab,ikab->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "iADj,jkab,ikba->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -4.0,
+        spec: "iAaj,jkab,ikDb->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "iAaj,jkab,kiDb->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "iAaj,jkba,ikDb->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "iAaj,jkba,kiDb->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -4.0,
+        spec: "iDaj,jkab,ikAb->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "iDaj,jkab,kiAb->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "iDaj,jkba,ikAb->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "iDaj,jkba,kiAb->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "iabj,ikAa,jkDb->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "iabj,ikAa,kjDb->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "iabj,kiAa,jkDb->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -4.0,
+        spec: "iabj,kiAa,kjDb->DA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -4.0,
+        spec: "ijAD,ikab,jkab->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "ijAD,ikab,jkba->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "ijAa,ikab,jkDb->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "ijAa,ikab,kjDb->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "ijAa,ikba,jkDb->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "ijAa,ikba,kjDb->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "ijDa,ikab,jkAb->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "ijDa,ikab,kjAb->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "ijDa,ikba,jkAb->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "ijDa,ikba,kjAb->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "ijab,jkAa,ikDb->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "ijab,jkAa,kiDb->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -1.0,
+        spec: "ijab,kjAa,ikDb->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 2.0,
+        spec: "ijab,kjAa,kiDb->DA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: -2.0,
+        spec: "ijkl,ikAa,jlDa->DA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::OccDiag,
+        coef: 1.0,
+        spec: "ijkl,ikAa,ljDa->DA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "IiDa,LAai->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IiDa,iAaL->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "LiAa,IDai->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LiAa,iDaI->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iA,IDiL->IDLA",
+        ops: &[Op::T1_2, Op::Ovoo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iD,LAiI->IDLA",
+        ops: &[Op::T1_2, Op::Ovoo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iIDa,LAai->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iLAa,IDai->IDLA",
+        ops: &[Op::T2_2, Op::Ovvo],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "A,IiDa,LiAa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "A,IiDa,iLAa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "A,LiAa,iIDa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "A,iIDa,LiAa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "IDai,iLAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "D,LiAa,IiDa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "D,LiAa,iIDa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "D,iLAa,IiDa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "IDai,LiAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "IDai,LiAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "I,LiAa,IiDa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "I,LiAa,iIDa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iDaI,LiAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "I,iLAa,IiDa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "L,IiDa,LiAa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "L,IiDa,iLAa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "LAai,IiDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -0.5,
+        spec: "LAai,IiDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "L,LiAa,iIDa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "L,iIDa,LiAa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iAaL,IiDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "a,IiDa,LiAa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "a,IiDa,iLAa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "a,LiAa,IiDa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "a,LiAa,iIDa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "a,iIDa,LiAa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "a,iLAa,IiDa->IDLA",
+        ops: &[Op::Ev, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "i,IiDa,LiAa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "i,IiDa,iLAa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "i,LiAa,IiDa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "i,LiAa,iIDa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "i,iIDa,LiAa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "i,iLAa,IiDa->IDLA",
+        ops: &[Op::Eo, Op::T2_1, Op::T2_2],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IDaL,ijab,ijAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "IDaL,ijab,jiAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "IDai,ijab,LjAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IDai,ijab,jLAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IDai,ijba,LjAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "IDai,ijba,jLAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Iabi,ijDb,LjAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "Iabi,jiDb,LjAa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "IiAa,Ljab,ijDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "IiAa,Ljab,jiDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "IiAa,Ljba,ijDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "Iiab,ijDa,LjAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Iiab,ijDa,jLAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Iiab,jiDa,LjAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "IijL,jkAa,ikDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IijL,jkAa,kiDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "IijL,kjAa,ikDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "Iijk,LjAa,ikDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Iijk,LjAa,kiDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Iijk,jLAa,ikDa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LADi,ijab,Ijab->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "LADi,ijab,Ijba->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LAaI,ijab,ijDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "LAaI,ijab,jiDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "LAai,ijab,IjDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LAai,ijab,jIDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "LAai,ijba,IjDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "LAai,ijba,jIDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Labi,ijAb,IjDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "Labi,jiAb,IjDa->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "LiDa,Ijab,ijAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "LiDa,Ijab,jiAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "LiDa,Ijba,ijAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "Liab,ijAa,IjDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Liab,ijAa,jIDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "Liab,jiAa,IjDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 2.0,
+        spec: "Lijk,IjDa,ikAa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Lijk,IjDa,kiAa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "Lijk,jIDa,ikAa->IDLA",
+        ops: &[Op::Oooo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iADI,ijab,Ljab->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iADI,ijab,Ljba->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iADj,Ljab,Iiba->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iAaI,jiDb,Ljba->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iAaj,Ljab,IiDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "iAaj,Ljba,IiDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iDaL,jiAb,Ijba->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iDaj,Ijab,LiAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "iDaj,Ijba,LiAb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iIDa,ijab,LjAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iIDa,ijab,jLAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iIDa,ijba,LjAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -1.0,
+        spec: "iLAa,ijab,IjDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iLAa,ijab,jIDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 0.5,
+        spec: "iLAa,ijba,IjDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 4.0,
+        spec: "iabj,LiAa,IjDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "iabj,LiAa,jIDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "iabj,iLAa,IjDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "iabj,iLAa,jIDb->IDLA",
+        ops: &[Op::Ovvo, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "ijAa,Liab,IjDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ijAa,Liab,jIDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ijAa,Liba,IjDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "ijDa,Iiab,LjAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ijDa,Iiab,jLAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ijDa,Iiba,LjAb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: -2.0,
+        spec: "ijab,LjAa,IiDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ijab,LjAa,iIDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+    Term {
+        target: Target::Full,
+        coef: 1.0,
+        spec: "ijab,jLAa,IiDb->IDLA",
+        ops: &[Op::Oovv, Op::T2_1, Op::T2_1],
+    },
+];
 
 /// Every term of PySCF `matvec` past the M11 product and the doubles
 /// diagonal: adds into `s1` (o, v) and `s2` (o, o, v, v) for the singles part

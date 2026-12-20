@@ -19,8 +19,9 @@
 //! Davidson of EOM-CCSD ([`crate::eom_davidson`]); its roots are real.
 //!
 //! Every contraction past the zeroth order lives in the generated
-//! [`crate::adc3_terms`], one Rust call per einsum of PySCF's in-core
-//! `get_imds` and `matvec` (`scripts/gen_adc3_terms.py`). This module holds
+//! [`crate::adc3_terms`]: PySCF's in-core `get_imds` as a table of terms
+//! (`M11_TERMS`, evaluated by `m11_from_terms`) and its `matvec` as one Rust
+//! call per einsum (`scripts/gen_adc3_terms.py`). This module holds
 //! what PySCF writes outside those einsums: the integral blocks, the
 //! amplitudes, the zeroth-order diagonals and the solver.
 //!
@@ -32,7 +33,7 @@
 //! same order as one EOM-CCSD product; memory is EOM-like (dense `vvvv`, and
 //! `o² v²` per Davidson vector).
 
-use crate::adc3_terms::{m11_terms, sigma_terms};
+use crate::adc3_terms::{sigma_terms, M11_TERMS};
 use crate::eom_ccsd::{ein, perm};
 use crate::eom_davidson::{davidson_nonsymmetric, NonsymDavidsonSettings};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
@@ -321,6 +322,74 @@ pub(crate) struct Adc3Ints {
     pub(crate) t1_2: ArrayD<f64>,
 }
 
+/// An operand of a generated `M11` term: one field of [`Adc3Ints`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Op {
+    T2_1,
+    T2_2,
+    T1_2,
+    Oooo,
+    Ovoo,
+    Oovv,
+    Ovvo,
+    Ovvv,
+    Vvvv,
+    Eo,
+    Ev,
+}
+
+impl Adc3Ints {
+    fn op(&self, o: Op) -> &ArrayD<f64> {
+        match o {
+            Op::T2_1 => &self.t2_1,
+            Op::T2_2 => &self.t2_2,
+            Op::T1_2 => &self.t1_2,
+            Op::Oooo => &self.oooo,
+            Op::Ovoo => &self.ovoo,
+            Op::Oovv => &self.oovv,
+            Op::Ovvo => &self.ovvo,
+            Op::Ovvv => &self.ovvv,
+            Op::Vvvv => &self.vvvv,
+            Op::Eo => &self.eo,
+            Op::Ev => &self.ev,
+        }
+    }
+}
+
+/// Where a generated `M11` term lands (see [`M11Builder`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Target {
+    /// The whole `M[I,D,L,A]`.
+    Full,
+    /// `M[I,a,L,a]` for every virtual `a` (PySCF `M_ab[:, vir, :, vir]`).
+    VirDiag,
+    /// `M[i,D,i,A]` for every occupied `i` (PySCF `M_ab[occ, :, occ, :]`).
+    OccDiag,
+}
+
+/// One generated `M11` term: `M (target) += coef · einsum(spec, ops)`.
+#[derive(Debug)]
+pub(crate) struct Term {
+    pub(crate) target: Target,
+    pub(crate) coef: f64,
+    pub(crate) spec: &'static str,
+    pub(crate) ops: &'static [Op],
+}
+
+/// Add every term of the generated table to `m`.
+fn m11_from_terms(m: &mut M11Builder, g: &Adc3Ints) -> Result<(), FerricError> {
+    for t in M11_TERMS {
+        let ops: Vec<&ArrayD<f64>> = t.ops.iter().map(|&o| g.op(o)).collect();
+        let x = ein_n(t.spec, &ops)?;
+        match t.target {
+            Target::Full => m.full(t.coef, &x),
+            Target::VirDiag => m.vir_diag(t.coef, &x),
+            Target::OccDiag => m.occ_diag(t.coef, &x),
+        }
+    }
+    Ok(())
+}
+
 /// `x / (Σ ε_occ − Σ ε_vir)` elementwise over a `(o.., v..)` tensor.
 fn divide_by_denominator(x: &mut ArrayD<f64>, eo: &[f64], ev: &[f64], n_occ_axes: usize) {
     for (idx, val) in x.indexed_iter_mut() {
@@ -526,7 +595,7 @@ impl Adc3Operator {
         g.t2_2 = t2_2;
 
         let mut m = M11Builder::new(&eo, &ev);
-        m11_terms(&mut m, &g)?;
+        m11_from_terms(&mut m, &g)?;
         let nov = no * nv;
         let m11 =
             m.m.into_shape_with_order((nov, nov))

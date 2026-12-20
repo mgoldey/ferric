@@ -21,7 +21,7 @@ The text also has 2149 distinct backticked snake_case names that are not in this
 | `ferric-cc/src/adc3.rs::adc3_singlets` | function | [16.11](16-coupled-cluster/11-adc3.md) |
 | `ferric-cc/src/adc3.rs::ein_n` | function | [16.11](16-coupled-cluster/11-adc3.md) |
 | `ferric-cc/src/adc3.rs::second_order_amplitudes` | function | [16.11](16-coupled-cluster/11-adc3.md) |
-| `ferric-cc/src/adc3_terms.rs::m11_terms` | function | [16.11](16-coupled-cluster/11-adc3.md) |
+| `ferric-cc/src/adc3_terms.rs::M11_TERMS` | constant | [16.11](16-coupled-cluster/11-adc3.md) |
 | `ferric-cc/src/adc3_terms.rs::sigma_terms` | function | [16.11](16-coupled-cluster/11-adc3.md) |
 | `ferric-cc/src/ccd.rs::ccd` | function | [16.1](16-coupled-cluster/01-ccd-ccsd-spin-orbital.md) |
 | `ferric-cc/src/ccd.rs::ccd_spinorbital` | function | [16.1](16-coupled-cluster/01-ccd-ccsd-spin-orbital.md) |
