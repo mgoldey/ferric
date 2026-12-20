@@ -76,6 +76,12 @@ fn lda(energy_conv: f64, density_conv: f64) -> RhfConfig {
         .with_energy_conv(energy_conv)
         .with_density_conv(density_conv)
         .with_max_iter(60)
+        // The SCF landscape this file measures was recorded on the 75 x 110
+        // production grid, the default until Dec 2026; pin it.
+        .with_dft_grid(ferric_dft::grid::AtomicGridConfig::production_sized(
+            ferric_dft::grid::DEFAULT_GRID_RADIAL,
+            ferric_dft::grid::DEFAULT_GRID_ANGULAR_V0,
+        ))
         // The flip splits at the 1e-6..1e-9 Ha level, below f32 RI-J rounding.
         .with_ri_j_precision(RiJPrecision::F64)
 }

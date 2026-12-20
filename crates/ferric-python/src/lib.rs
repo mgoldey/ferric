@@ -1024,7 +1024,7 @@ fn rsh_lr_dict(
 /// `grid_weight_cut` kwargs into the main KS grid config (`RhfConfig::dft_grid`).
 ///
 /// All `None` returns `None`, which every KS path resolves to
-/// `AtomicGridConfig::production()` (75x110, nwchem-radial, 1e-14 weight
+/// `AtomicGridConfig::production()` (75x302, nwchem-radial, 1e-14 weight
 /// cutoff). Any one set materialises an explicit config: unset sizes from that
 /// same grid, and an unset `grid_prune` / `grid_weight_cut` keeps the default
 /// scheme / cutoff (`AtomicGridConfig::production_sized`); `"none"` / `0.0`

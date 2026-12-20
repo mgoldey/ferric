@@ -3,7 +3,7 @@
 `PruneScheme::NwchemLike` existed in ferric-dft (and the CLI's `[dft]
 grid_prune`) but no Python caller could reach it. These pin:
 
-  1. The trivial limit: spelling out the default grid (75, 110,
+  1. The trivial limit: spelling out the default grid (75, 302,
      "nwchem-radial", weight cutoff 1e-14) is BYTE-identical to passing nothing.
   2. Pruning really reaches the grid (fewer points) and the SCF (a different,
      but close, energy).
@@ -39,8 +39,9 @@ PRUNE_TOL = 1e-7
 # "RI-J tensor precision").
 SCF = dict(energy_conv=1e-10, density_conv=1e-8, ri_j_precision="f64")
 
-# The flat 75 x 110 grid: no pruning and no weight cutoff.
-FLAT = dict(grid_prune="none", grid_weight_cut=0.0)
+# The flat 75 x 110 grid: no pruning and no weight cutoff. 110, not the 302
+# default, because PRUNE_TOL above was measured at 110.
+FLAT = dict(grid_angular=110, grid_prune="none", grid_weight_cut=0.0)
 
 
 @pytest.fixture(scope="module")
@@ -62,7 +63,7 @@ def test_explicit_default_grid_is_byte_identical_to_no_kwargs(water, sto3g):
         sto3g,
         "PBE",
         grid_radial=75,
-        grid_angular=110,
+        grid_angular=302,
         grid_prune="nwchem-radial",
         grid_weight_cut=1e-14,
         **SCF,
@@ -76,13 +77,17 @@ def test_pruned_grid_has_fewer_points(water):
     flat = ferric.dft_grid_point_count(water, **FLAT)
     assert flat == 3 * 75 * 110  # no weight screening between build and use
     pruned = ferric.dft_grid_point_count(
-        water, grid_prune="nwchem", grid_weight_cut=0.0
+        water, grid_angular=110, grid_prune="nwchem", grid_weight_cut=0.0
     )
     saved = 1.0 - pruned / flat
     assert saved > 0.15, f"pruning removed only {100 * saved:.1f}% of {flat} points"
-    # The default also thins the hydrogens' radial shells, so it is smaller still.
+    # The default also thins the hydrogens' radial shells, so it is smaller than
+    # angular-only pruning at the default size.
     default = ferric.dft_grid_point_count(water)
-    assert default < pruned, (default, pruned)
+    pruned_default_size = ferric.dft_grid_point_count(
+        water, grid_prune="nwchem", grid_weight_cut=0.0
+    )
+    assert default < pruned_default_size, (default, pruned_default_size)
 
 
 @pytest.mark.parametrize("run", ["run_dft", "run_ksdft"])
@@ -93,7 +98,13 @@ def test_pruned_energy_is_close_but_really_pruned(water, sto3g, run):
     fn = getattr(ferric, run)
     e_flat = fn(water, sto3g, "PBE", **FLAT, **SCF).total_energy
     e_pruned = fn(
-        water, sto3g, "PBE", grid_prune="nwchem", grid_weight_cut=0.0, **SCF
+        water,
+        sto3g,
+        "PBE",
+        grid_angular=110,
+        grid_prune="nwchem",
+        grid_weight_cut=0.0,
+        **SCF,
     ).total_energy
     d = abs(e_pruned - e_flat)
     assert e_pruned != e_flat, "grid_prune='nwchem' did not change the SCF grid"

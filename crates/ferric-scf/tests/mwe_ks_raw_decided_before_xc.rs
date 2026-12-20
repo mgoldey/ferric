@@ -86,6 +86,12 @@ fn cfg(budget: usize, max_iter: usize) -> RhfConfig {
         .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_max_iter(max_iter);
     c.three_index_budget_bytes = budget;
+    // The pool ratios below were sized on the 75 x 110 production grid that
+    // was the default until Dec 2026; pin it so the tiers they reach stay put.
+    c.dft_grid = Some(AtomicGridConfig::production_sized(
+        ferric_dft::grid::DEFAULT_GRID_RADIAL,
+        ferric_dft::grid::DEFAULT_GRID_ANGULAR_V0,
+    ));
     c
 }
 

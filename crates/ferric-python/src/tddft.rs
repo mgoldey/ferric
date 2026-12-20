@@ -298,7 +298,7 @@ fn check_hartree_kernel(
 ///     Grid: the grid_* kwargs mean what they mean in run_dft. With none set, a
 ///     meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X) runs
 ///     on 150x434 nwchem-radial (default
-///     weight cut), every other functional on the production 75x110
+///     weight cut), every other functional on the production 75x302
 ///     nwchem-radial grid. On 75x110, r2SCAN water roots sit up to 2.1e-3 eV
 ///     from a flat 150x590 grid; on 150x434, within 1e-4 eV. Any grid_* kwarg
 ///     replaces that default. With functional=None a grid_* kwarg is a

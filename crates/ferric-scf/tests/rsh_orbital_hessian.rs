@@ -274,6 +274,12 @@ fn omega_zero_hybrid_newton_still_matches_diis() {
         .with_energy_conv(1e-9)
         .with_density_conv(1e-7)
         .with_max_iter(300)
+        // The SCF landscape this file measures was recorded on the 75 x 110
+        // production grid, the default until Dec 2026; pin it.
+        .with_dft_grid(ferric_dft::grid::AtomicGridConfig::production_sized(
+            ferric_dft::grid::DEFAULT_GRID_RADIAL,
+            ferric_dft::grid::DEFAULT_GRID_ANGULAR_V0,
+        ))
         // The stationarity bound is ~2e-9 Ha, below f32 RI-J rounding: pin f64.
         // The 1.7e-6 CI gap (DIIS −75.7319370340, Newton −75.7319387216) was
         // NOT RI-J: the guess left the β π hole's orientation to LAPACK

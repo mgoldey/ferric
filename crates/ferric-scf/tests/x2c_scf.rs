@@ -63,7 +63,13 @@ const HBR: &str = "H 0 0 0\nBr 0 0 1.414";
 fn tight(xc: Option<&str>) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_energy_conv(ENERGY_CONV)
-        .with_density_conv(1e-8);
+        .with_density_conv(1e-8)
+        // The SCF landscape this file measures was recorded on the 75 x 110
+        // production grid, the default until Dec 2026; pin it.
+        .with_dft_grid(ferric_dft::grid::AtomicGridConfig::production_sized(
+            ferric_dft::grid::DEFAULT_GRID_RADIAL,
+            ferric_dft::grid::DEFAULT_GRID_ANGULAR_V0,
+        ));
     c.xc = xc.map(str::to_string);
     c
 }

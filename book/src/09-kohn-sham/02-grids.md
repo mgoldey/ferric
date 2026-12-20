@@ -163,8 +163,8 @@ The default scheme, `NwchemRadial`, also shortens the radial grid of the
 light elements. `ferric-dft/src/prune.rs::radial_shells` gives
 $\lfloor(n_r m + 37)/75\rfloor$ shells, with $m = 50$ for H and He and
 $m = 66$ for Li to Ne (so 50 and 66 at $n_r = 75$), and the full $n_r$
-beyond Ne. With both reductions, water's default grid at $75\times110$
-has 14,060 points against 24,750 flat (weight cut off), 43% fewer.
+beyond Ne. With both reductions, water's default grid at $75\times302$
+has 33,260 points against 67,950 flat (weight cut off), 51% fewer.
 
 Two more schemes use their own region tables. `Sgx`
 (`sgx_region_orders`) is the grid of seminumerical exchange (COSX, section
@@ -182,7 +182,7 @@ code uses:
 
 | Constructor | Radial $\times$ angular | Prune | Weight cut | Used for |
 |---|---|---|---|---|
-| `AtomicGridConfig::production()` | $75\times110$ | `NwchemRadial` | $10^{-14}$ | every KS path when no grid is set |
+| `AtomicGridConfig::production()` | $75\times302$ | `NwchemRadial` | $10^{-14}$ | every KS path when no grid is set |
 | `AtomicGridConfig::default()` | $75\times110$ | none | none | analysis grids, flat-grid tests |
 | `AtomicGridConfig::default_nlc()` | $50\times50$ | none | none | the VV10 nonlocal grid |
 | `AtomicGridConfig::meta_gga_response()` | $150\times434$ | `NwchemRadial` | $10^{-14}$ | `response_default_grid` when any component is a meta-GGA (TDDFT) |
@@ -237,6 +237,21 @@ $\mathbf r$ closer to $A$ than to $B$?".
    is therefore integrated on a different partition from PySCF's. Both
    converge to the same energy as the grid grows; at a fixed grid they agree
    only to the grid error, which has not been measured for these atoms.
+   The adjustment itself is Becke's: $\chi_{AB}$ is the ratio of the radii,
+   PySCF's `becke_atomic_radii_adjust`. PySCF's default
+   (`treutler_atomic_radii_adjust`) and Psi4's use Treutler and Ahlrichs'
+   $\chi_{AB} = (R^{\rm BS}_A/R^{\rm BS}_B)^{1/2}$, which moves the O–H
+   boundary less. On the same radial and angular grid the two partitions
+   differ by their grid errors, and those errors add up across hydrogen
+   bonds: on a chain of waters 2.85 Å apart, PBE0/def2-SVP on a flat
+   $75\times302$ grid, ferric's energy sits 0.2, 0.6, 0.9, 1.0 and
+   1.1 µHa per water below PySCF's and Psi4's defaults at 1, 2, 4, 8 and
+   16 waters. Neither is the more accurate one. For four waters the
+   Becke-adjusted energy is 1.4 µHa below the flat $200\times1202$ limit
+   and the Treutler-adjusted one 2.2 µHa above it; at $99\times590$ both
+   are within 0.1 µHa. PySCF with `becke_atomic_radii_adjust` reproduces
+   ferric's energy to 0.01 µHa, which is why
+   `benchmarks/pyscf-parity` sets it.
    The added term vanishes at $\mu = \pm1$, so the nuclei stay at
    $\nu = \pm1$. Its derivative is $\partial\nu/\partial\mu = 1 - 2a_{AB}\mu$,
    which the clip keeps non-negative on $\lvert\mu\rvert \le 1$: $\nu$ stays
@@ -365,7 +380,7 @@ differ from PySCF's by the grid error.
 
 | Option | Values | Default |
 |---|---|---|
-| `grid_radial`, `grid_angular` | any $n_r$; a supported Lebedev order | 75, 110 |
+| `grid_radial`, `grid_angular` | any $n_r$; a supported Lebedev order | 75, 302 |
 | `grid_prune` | `nwchem-radial`, `nwchem`, `defgrid1`–`defgrid3`, `none` (`sgx` is refused: it is the COSX grid's scheme) | `nwchem-radial` |
 | `grid_weight_cut` | a non-negative number; 0 keeps every point | $10^{-14}$ |
 | TDDFT with a meta-GGA | `response_default_grid` raises the grid to $150\times434$ unless set | |

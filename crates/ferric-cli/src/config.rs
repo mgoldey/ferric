@@ -607,7 +607,7 @@ pub struct DftCfg {
     /// gradient as for the energy.
     pub grid_radial: Option<usize>,
     /// Lebedev order (angular points per radial shell) on the MAIN DFT grid.
-    /// Omitted = the library default (110). Must be a supported Lebedev order
+    /// Omitted = the library default (302). Must be a supported Lebedev order
     /// (`ferric_dft::prune::SUPPORTED_LEBEDEV_ORDERS`); anything else is an
     /// error here rather than a panic inside the grid build.
     pub grid_angular: Option<usize>,
@@ -678,7 +678,7 @@ impl DftCfg {
     /// config's `weight_cut`.
     ///
     /// All four unset returns `None`: the production grid
-    /// (`AtomicGridConfig::production`, 75x110, nwchem-radial, 1e-14 weight
+    /// (`AtomicGridConfig::production`, 75x302, nwchem-radial, 1e-14 weight
     /// cutoff), which every KS path resolves `None` to. Any one set
     /// materialises an explicit config: unset sizes from that grid, and an
     /// unset `grid_prune` / `grid_weight_cut` keeps its scheme / cutoff
@@ -6945,16 +6945,16 @@ mod compat_guard_tests {
         let cases = [
             (
                 "grid_radial = 99\n",
-                (99, 110, Some(PruneScheme::NwchemRadial), cut),
+                (99, 302, Some(PruneScheme::NwchemRadial), cut),
             ),
             (
-                "grid_angular = 302\n",
-                (75, 302, Some(PruneScheme::NwchemRadial), cut),
+                "grid_angular = 434\n",
+                (75, 434, Some(PruneScheme::NwchemRadial), cut),
             ),
-            ("grid_prune = \"none\"\n", (75, 110, None, cut)),
+            ("grid_prune = \"none\"\n", (75, 302, None, cut)),
             (
                 "grid_weight_cut = 0\n",
-                (75, 110, Some(PruneScheme::NwchemRadial), None),
+                (75, 302, Some(PruneScheme::NwchemRadial), None),
             ),
         ];
         for (keys, want) in cases {

@@ -233,6 +233,21 @@ the files only.
   the certificate records `pcm-full-cohsex`. There is no solute screening of the
   reaction field, and the Coulomb-hole sum depends on the basis.
 
+### Changed
+
+- **The default Kohn-Sham grid is now 75 x 302 (was 75 x 110).** Every KS
+  path with no grid set (SCF, gradients, Hessians, response, TDDFT; CLI with
+  no `[dft]` grid keys, Python with the `grid_*` kwargs `None`) now runs on
+  `AtomicGridConfig::production()` at peak Lebedev order 302, still
+  `nwchem-radial` pruned with the 1e-14 weight cut, the class of PySCF's
+  level-3 default. Against a flat 150 x 974 grid (PBE0/def2-SVP,
+  `benchmarks/xc-grid/`) the error falls from 354 to 2.6 uHa on benzene,
+  273 to 12 uHa on aspirin, 106 to 3.5 uHa on (H2O)8 and 40 to 0.9 uHa on
+  the water dimer; caffeine is 26 uHa (19 before). SCF wall time rises 1.4x
+  to 1.8x. `grid_angular = 434` or `grid_prune = "defgrid3"` are tighter. **Default-grid
+  absolute energies change** at the uHa level; `grid_angular = 110`
+  reproduces the old grid.
+
 ### Fixed
 
 - **The auto memory budget under a cgroup-v1 limit ignored the cgroup's other

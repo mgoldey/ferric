@@ -7420,7 +7420,7 @@ def run_dft(
     a zero correction".
 
     `grid_radial` / `grid_angular` / `grid_prune` set the main XC grid. All
-    `None` (the default) is the production grid: 75x110 pruned with
+    `None` (the default) is the production grid: 75x302 pruned with
     `"nwchem-radial"` (50 radial shells for H/He, 66 for Li-Ne) and a 1e-14
     weight cutoff. A size given alone keeps that scheme at that size. `grid_angular`
     must be a supported Lebedev order: 6, 14, 26, 38, 50, 74, 86, 110, 146,
@@ -8774,7 +8774,7 @@ def run_tddft(
     Grid: the grid_* kwargs mean what they mean in run_dft. With none set, a
     meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X) runs
     on 150x434 nwchem-radial (default
-    weight cut), every other functional on the production 75x110
+    weight cut), every other functional on the production 75x302
     nwchem-radial grid. On 75x110, r2SCAN water roots sit up to 2.1e-3 eV
     from a flat 150x590 grid; on 150x434, within 1e-4 eV. Any grid_* kwarg
     replaces that default. With functional=None a grid_* kwarg is a

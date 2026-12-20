@@ -221,6 +221,19 @@ pub struct AtomicGridConfig {
     pub weight_cut: Option<f64>,
 }
 
+/// Radial shells per atom of the production KS grid ([`AtomicGridConfig::production`])
+/// before [`PruneScheme::NwchemRadial`] thins H/He and Li-Ne.
+pub const DEFAULT_GRID_RADIAL: usize = 75;
+
+/// Peak Lebedev order of the production KS grid ([`AtomicGridConfig::production`]).
+pub const DEFAULT_GRID_ANGULAR: usize = 302;
+
+/// The production KS grid's peak Lebedev order before Dec 2026 (110). Kept so
+/// tests whose pinned numbers were measured on that grid can still build it
+/// (`AtomicGridConfig::production_sized(DEFAULT_GRID_RADIAL, DEFAULT_GRID_ANGULAR_V0)`),
+/// and so the docs can name it.
+pub const DEFAULT_GRID_ANGULAR_V0: usize = 110;
+
 /// The production KS grid's weight cutoff ([`AtomicGridConfig::weight_cut`]):
 /// ORCA's `WeightCut` value.
 pub const DEFAULT_WEIGHT_CUT: f64 = 1e-14;
@@ -246,13 +259,24 @@ impl AtomicGridConfig {
     /// The KS SCF's default XC grid, used wherever a KS code path finds no
     /// explicit grid (`RhfConfig::dft_grid = None`: the SCF, its gradients,
     /// Hessians, response and TDDFT, so they all see the same grid): 75 radial
-    /// × 110 angular per atom, pruned with [`PruneScheme::NwchemRadial`] (H/He
-    /// 50 and Li-Ne 66 radial shells, NWChem angular regions) and a
-    /// [`DEFAULT_WEIGHT_CUT`] weight cutoff. 42-47% fewer points than the flat
-    /// 75x110 grid on organic molecules. Measured on live PBE/def2-SVP SCFs:
-    /// within 2e-7 to 4e-6 Ha of the flat grid, whose own error against a
-    /// 99x590 grid is 4.5e-4 to 3.3e-3 Ha on C10-C32 alkanes; the cutoff moved
-    /// energies by under 1e-9 Ha.
+    /// x 302 angular per atom, pruned with [`PruneScheme::NwchemRadial`] (H/He
+    /// 50 and Li-Ne 66 radial shells; angular regions `[26, 110, 302, 302,
+    /// 302]`) and a [`DEFAULT_WEIGHT_CUT`] weight cutoff. The same class as
+    /// PySCF's level-3 default (H 50x302, C-Ne 75x302, NWChem pruning).
+    ///
+    /// Measured on live PBE0/def2-SVP SCFs against a flat, uncut 150x974 grid
+    /// (`benchmarks/xc-grid/`): |error| 0.2 to 3.5 uHa on H2O, (H2O)2, benzene
+    /// and (H2O)8, 12 uHa on aspirin and 26 uHa on caffeine, within 0.2 uHa
+    /// of the flat 75x302 grid, for 1.4x to 1.8x the SCF wall time of the old
+    /// default. Until Dec 2026 the default peak order was 110
+    /// ([`DEFAULT_GRID_ANGULAR_V0`]), whose error on the same set was 2 to 354
+    /// uHa (benzene 354, aspirin 273, (H2O)8 106, water dimer 40, caffeine
+    /// 19). Changing it moved every default-grid KS energy, so absolute
+    /// energies from earlier releases differ at the uHa level; set
+    /// `grid_angular = 110` to reproduce them. `grid_angular = 434` (at most
+    /// 6 uHa on the set, 1.2x to 1.4x this grid's time) and
+    /// `grid_prune = "defgrid3"` (at most 1.1 uHa, about 1.2x) are the tighter
+    /// choices.
     ///
     /// [`Default`] stays the flat, uncut 75x110 grid: the analysis quadratures
     /// (Hirshfeld volumes, partitions, property grids) and the tests that pin
@@ -260,8 +284,8 @@ impl AtomicGridConfig {
     #[must_use]
     pub fn production() -> Self {
         Self {
-            n_radial: 75,
-            n_angular: 110,
+            n_radial: DEFAULT_GRID_RADIAL,
+            n_angular: DEFAULT_GRID_ANGULAR,
             prune: Some(PruneScheme::NwchemRadial),
             weight_cut: Some(DEFAULT_WEIGHT_CUT),
         }
