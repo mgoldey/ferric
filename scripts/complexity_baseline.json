@@ -8768,7 +8768,7 @@
     "mi": 107.0800999188241
   },
   "crates/ferric-cli/src/lib.rs::try_run": {
-    "cc": 160.0,
+    "cc": 164.0,
     "mi": -28.410931174615527
   },
   "crates/ferric-cli/src/lib.rs::try_run::<anonymous>": {
