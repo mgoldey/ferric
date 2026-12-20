@@ -9253,6 +9253,34 @@ def ri_ov_pair_blocks(
     ValueError on shapes that are not ``nocc x nvir``."""
     ...
 
+def decide_tier_dependent(
+    plan_for: Callable[
+        [list[str]],
+        tuple[int, list[tuple[str, int, str]], list[tuple[str, int, int, int, bool]]],
+    ],
+    policy: str = "auto",
+    disk_free: int | None = None,
+) -> tuple[int, list[str]]:
+    """The tensor-store decision for a memory plan whose own terms depend on
+    where its stores land (a build band charged only off memory, a store
+    absent from an early stage, a recompute path's integral block).
+    ``plan_for(tiers)`` returns ``(budget_bytes, terms, wants)``: ``terms`` are
+    ``(label, f64_elems, "resident" | "transient")``, ``wants`` the stores
+    ``(label, rows, cols, panel_rows, recomputable)`` in the order they leave
+    memory, and ``tiers`` (``"memory"``, ``"disk"`` or ``"recompute"`` per
+    want; empty on the first call) is where the plan may assume they end.
+    Rounds deepen the assumption to the tiers chosen until they agree; a
+    refusal is retried at the deepest tiers ``policy`` allows. Returns
+    ``(peak_bytes, tiers)``; MemoryError when nothing fits. ``disk_free``:
+    free scratch bytes (None: ample)."""
+    ...
+
+def ri_store_pack_elems(nv: int, blk: int) -> int:
+    """f64 elements of the per-job ``nv**2`` packing rows the store pp ladder
+    may hold at once at pp block width ``blk`` (16 shape-fixed GEMM jobs per
+    block, plus one per ``a`` of the block)."""
+    ...
+
 def syrk_upper_accumulate(
     a: NDArray[np.float64],
     c: NDArray[np.float64],

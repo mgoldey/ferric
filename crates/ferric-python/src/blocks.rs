@@ -57,6 +57,7 @@ mod t2_slabs;
 mod provenance;
 mod ragged_store;
 mod stored_solvers;
+mod store_plans;
 
 use super::{make_err, PyBasisSet, PyMolecule};
 use cosx_builder::PyCosxK;
@@ -4237,6 +4238,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     cosx_builder::register_builders(m)?;
     stored_solvers::register(m)?;
     gemm_batches::register_gemm_batches(m)?;
+    store_plans::register(m)?;
     m.add_class::<PyDfMoBatches>()?;
     ragged_store::register(m)?;
     m.add_class::<PyXcFunctional>()?;

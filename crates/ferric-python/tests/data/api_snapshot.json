@@ -6421,6 +6421,22 @@
     "name": "storage"
    }
   ],
+  "decide_tier_dependent": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "plan_for"
+   },
+   {
+    "default": "'auto'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "policy"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "disk_free"
+   }
+  ],
   "density_second_moment": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -6879,6 +6895,16 @@
     "default": "1",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "wave"
+   }
+  ],
+  "ri_store_pack_elems": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "blk"
    }
   ],
   "run_adc2": [
