@@ -1753,7 +1753,7 @@ impl UhfState {
                     ],
                     // RIJCOSX: `j_buf` holds the fitted J(D_a + D_b) of the
                     // same build.
-                    jk.df_j.is_some().then(|| crate::cosx_k::FinalPassJ {
+                    jk.df_j.is_some().then_some(crate::cosx_k::FinalPassJ {
                         d_total: &density_total,
                         j_scf: &jk.j_buf,
                         bounds: inp.bounds,

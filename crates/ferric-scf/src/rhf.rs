@@ -3985,7 +3985,7 @@ impl RhfState {
                     energy,
                     &[(&d, &jk.k_buf, -0.25 * inp.k_mix.sr)],
                     // RIJCOSX: `j_buf` holds the fitted J(d) of the same build.
-                    jk.df_j.is_some().then(|| crate::cosx_k::FinalPassJ {
+                    jk.df_j.is_some().then_some(crate::cosx_k::FinalPassJ {
                         d_total: &d,
                         j_scf: &jk.j_buf,
                         bounds: inp.bounds,
