@@ -257,16 +257,18 @@ fn fill_packed_w_rows(
     out: &mut [f64],
     tmp: &mut [f64],
 ) -> Result<(), FerricError> {
-    w_rows_gemm(a, nv, r_flat, l_flat, x_flat, out, 0.0)?;
-    pack_w_rows(nv, out, tmp);
+    w_rows_gemm((a, a, nv), nv, r_flat, l_flat, x_flat, out, 0.0)?;
+    pack_w_rows(nv, out, tmp, true);
     Ok(())
 }
 
 /// The GEMM half of [`fill_packed_w_rows`]: `out[(b,d), c] = beta·out +
-/// Σ_P R[P,(b,d)] L[P,(a,c)] (+ Σ_P X[P,(b,d)] R[P,(a,c)])` over the rows `P`
-/// of the views given. `beta = 1` accumulates one more aux panel.
+/// Σ_P R[P,(b,d)] L[P,(a,c)] (+ Σ_P X[P,(b,d)] R[P,(a,c)])` for `b = b0..b1`
+/// over the rows `P` of the views given. `beta = 1` accumulates one more aux
+/// panel. Each element is one dot product over `P` whatever the `b` range,
+/// so splitting the rows into ranges never changes a bit.
 fn w_rows_gemm(
-    a: usize,
+    (a, b0, b1): (usize, usize, usize),
     nv: usize,
     r_flat: &ArrayView2<f64>,
     l_flat: &ArrayView2<f64>,
@@ -274,7 +276,7 @@ fn w_rows_gemm(
     out: &mut [f64],
     beta: f64,
 ) -> Result<(), FerricError> {
-    let m = (nv - a) * nv;
+    let m = (b1 - b0) * nv;
     let gemm_err = |e| FerricError::General(format!("packed ladder W rows: {e}"));
     let mut o = ArrayViewMut2::from_shape((m, nv), &mut *out)
         .map_err(|e| FerricError::General(format!("packed ladder W rows: {e}")))?;
@@ -282,7 +284,7 @@ fn w_rows_gemm(
     // out[(b,d), c] = Σ_P R[P,(b,d)] L[P,(a,c)]
     einsum_dyn_into(
         "pm,pn->mn",
-        r_flat.slice(s![.., a * nv..]).into_dyn(),
+        r_flat.slice(s![.., b0 * nv..b1 * nv]).into_dyn(),
         l_flat.slice(s![.., ac.clone()]).into_dyn(),
         o.view_mut().into_dyn(),
         1.0,
@@ -293,7 +295,7 @@ fn w_rows_gemm(
         // += Σ_P X[P,(b,d)] R[P,(a,c)]
         einsum_dyn_into(
             "pm,pn->mn",
-            x.slice(s![.., a * nv..]).into_dyn(),
+            x.slice(s![.., b0 * nv..b1 * nv]).into_dyn(),
             r_flat.slice(s![.., ac]).into_dyn(),
             o.view_mut().into_dyn(),
             1.0,
@@ -305,9 +307,9 @@ fn w_rows_gemm(
 }
 
 /// The packing half of [`fill_packed_w_rows`]: each `nv²` block `W_ab··` of
-/// `out` (`[d][c]`, the first block `b = a`) becomes its `C⁺ | C⁻` row in
-/// place, through `tmp` (`nv²` elements).
-fn pack_w_rows(nv: usize, out: &mut [f64], tmp: &mut [f64]) {
+/// `out` (`[d][c]`; the first block is `b = a` when `diag_first`) becomes its
+/// `C⁺ | C⁻` row in place, through `tmp` (`nv²` elements).
+fn pack_w_rows(nv: usize, out: &mut [f64], tmp: &mut [f64], diag_first: bool) {
     let nvv = nv * nv;
     let pv = npair(nv);
     for (bl, block) in out.chunks_exact_mut(nvv).enumerate() {
@@ -323,7 +325,7 @@ fn pack_w_rows(nv: usize, out: &mut [f64], tmp: &mut [f64]) {
                 r += 1;
             }
         }
-        if bl == 0 {
+        if bl == 0 && diag_first {
             // a = b: W_aacd = W_aadc, so the antisymmetric row is zero.
             minus.fill(0.0);
         } else {
@@ -700,9 +702,12 @@ fn unpack_block_into(
 /// accumulated over the store's aux panels (`beta = 0` on the first), packed,
 /// contracted with `τ±` into the block's own `Z±` rows and unpacked straight
 /// into `out`, so `Z±` is never formed whole. With one aux panel (`panel_rows
-/// = naux`) every GEMM is the one [`ri_ladder_contract_bare`] runs, so the
-/// result is its bits; narrower panels k-block the sum over `P`, which is the
-/// same on every tier. `B_vv` is read (or recomputed) once per block.
+/// = naux`) every element is the dot product [`ri_ladder_contract_bare`]
+/// forms (to roundoff: the job cuts may round differently); narrower panels
+/// k-block the sum over `P`, which is the same on every tier. `B_vv` is read (or recomputed) once
+/// per block. Inside a block the rows are cut into [`PP_BLOCK_JOBS`] large
+/// GEMM jobs ([`block_jobs`]), so even `blk = 1` runs in parallel, with bits
+/// independent of the thread count and of the tier.
 pub fn ri_ladder_bare_store_into(
     b_vv: &mut Panels<'_>,
     (no, nv): (usize, usize),
@@ -726,41 +731,39 @@ pub fn ri_ladder_bare_store_into(
     let mut g_panel = vec![0.0f64; ri_panel_elems(nv, blk)];
     let zrows = z_block_rows(nv, blk);
     let (mut zp, mut zm) = (vec![0.0f64; zrows * po], vec![0.0f64; zrows * pom]);
+    let err = |e| FerricError::General(format!("RI ladder: {e}"));
     let mut a0 = 0usize;
     while a0 < nv {
         let alen = blk.min(nv - a0);
         let rows: usize = (a0..a0 + alen).map(|a| nv - a).sum();
-        let mut slots = split_a_rows(&mut g_panel, a0, a0 + alen, nv, nvv);
+        let jobs = block_jobs(a0, alen, nv);
+        let mut slots = split_job_rows(&mut g_panel, &jobs, nvv);
         let mut beta = 0.0;
         b_vv.for_each_panel(|_, chunk| {
             with_blas_threads(1, || {
-                slots
-                    .par_iter_mut()
-                    .map(|(a, slot)| w_rows_gemm(*a, nv, &chunk, &chunk, None, slot, beta))
+                jobs.par_iter()
+                    .zip(slots.par_iter_mut())
+                    .map(|(&job, slot)| w_rows_gemm(job, nv, &chunk, &chunk, None, slot, beta))
                     .collect::<Result<Vec<()>, FerricError>>()
             })?;
             beta = 1.0;
             Ok(())
         })?;
-        let zp_rows = split_a_rows(&mut zp[..rows * po], a0, a0 + alen, nv, po);
-        let zm_rows = split_a_rows(&mut zm[..rows * pom], a0, a0 + alen, nv, pom);
-        let jobs: Vec<_> = slots
-            .into_iter()
-            .zip(zp_rows)
-            .zip(zm_rows)
-            .map(|(((a, slot), (_, zpr)), (_, zmr))| (a, slot, zpr, zmr))
-            .collect();
+        let zp_rows = split_job_rows(&mut zp[..rows * po], &jobs, po);
+        let zm_rows = split_job_rows(&mut zm[..rows * pom], &jobs, pom);
         with_blas_threads(1, || {
-            jobs.into_par_iter()
-                .map(|(a, slot, zpr, zmr)| {
-                    let rows = nv - a;
+            jobs.par_iter()
+                .zip(slots)
+                .zip(zp_rows)
+                .zip(zm_rows)
+                .map(|(((&(a, b0, b1), slot), zpr), zmr)| {
+                    let n = b1 - b0;
                     let mut tmp = vec![0.0; nvv];
-                    pack_w_rows(nv, slot, &mut tmp);
-                    let err = |e| FerricError::General(format!("RI ladder: {e}"));
-                    let c = ArrayView2::from_shape((rows, nvv), &*slot).map_err(err)?;
-                    let zp_a = ArrayViewMut2::from_shape((rows, po), zpr).map_err(err)?;
-                    let zm_a = ArrayViewMut2::from_shape((rows, pom), zmr).map_err(err)?;
-                    packed_ladder_gemms(&c, tp, tm, zp_a, zm_a)
+                    pack_w_rows(nv, slot, &mut tmp, b0 == a);
+                    let c = ArrayView2::from_shape((n, nvv), &*slot).map_err(err)?;
+                    let zp_j = ArrayViewMut2::from_shape((n, po), zpr).map_err(err)?;
+                    let zm_j = ArrayViewMut2::from_shape((n, pom), zmr).map_err(err)?;
+                    packed_ladder_gemms(&c, tp, tm, zp_j, zm_j)
                 })
                 .collect::<Result<Vec<()>, FerricError>>()
         })?;
@@ -774,6 +777,57 @@ pub fn ri_ladder_bare_store_into(
         a0 += alen;
     }
     Ok(())
+}
+
+/// Parallel jobs per pp `a` block of [`ri_ladder_bare_store_into`]: the
+/// block's packed `W` rows `(a, b ≥ a)` and their `Z±` rows are cut into
+/// about this many row ranges (never across an `a`), each one `W` GEMM and
+/// two `Z` GEMMs. A constant, so the cuts follow the shape and the block
+/// width alone, never the thread count, and the bits never follow the thread
+/// count. (The BLAS may round a row range differently from the whole GEMM:
+/// the cuts move the last bits with the block width, at roundoff.) A block
+/// of width 1 (the narrowest budget) still runs this many large GEMMs side
+/// by side instead of one.
+pub const PP_BLOCK_JOBS: usize = 16;
+
+/// The `(a, b0, b1)` row ranges of the block `a0..a0+alen`, in packed order:
+/// each `a`'s rows `b = a..nv` in pieces of `⌈rows / PP_BLOCK_JOBS⌉` (`rows`
+/// the block's packed rows), so at most `PP_BLOCK_JOBS + alen` jobs.
+fn block_jobs(a0: usize, alen: usize, nv: usize) -> Vec<(usize, usize, usize)> {
+    let rows: usize = (a0..a0 + alen).map(|a| nv - a).sum();
+    let piece = rows.div_ceil(PP_BLOCK_JOBS).max(1);
+    let mut jobs = Vec::new();
+    for a in a0..a0 + alen {
+        let mut b0 = a;
+        while b0 < nv {
+            let b1 = (b0 + piece).min(nv);
+            jobs.push((a, b0, b1));
+            b0 = b1;
+        }
+    }
+    jobs
+}
+
+/// `buf` split into the jobs' consecutive row groups (`b1 − b0` rows of
+/// `width` each).
+fn split_job_rows<'b>(
+    mut buf: &'b mut [f64],
+    jobs: &[(usize, usize, usize)],
+    width: usize,
+) -> Vec<&'b mut [f64]> {
+    jobs.iter()
+        .map(|&(_, b0, b1)| {
+            let (head, tail) = std::mem::take(&mut buf).split_at_mut((b1 - b0) * width);
+            buf = tail;
+            head
+        })
+        .collect()
+}
+
+/// The per-job `nv²` packing rows [`ri_ladder_bare_store_into`] may hold at
+/// once at block width `blk` (one per job, [`PP_BLOCK_JOBS`]` + blk` at most).
+pub fn ri_store_pack_elems(nv: usize, blk: usize) -> usize {
+    (PP_BLOCK_JOBS + blk.clamp(1, nv.max(1))).saturating_mul(nv.saturating_mul(nv))
 }
 
 #[cfg(test)]
@@ -827,37 +881,36 @@ mod tests {
             .install(f)
     }
 
-    /// The store ladder in one aux panel is the in-memory ladder
-    /// [`ri_ladder_bare_into`] (one GEMM per `a` over all of `P`) bit for
-    /// bit at every block width, `blk = 1` included, at 1 and 4 threads; in
-    /// narrow disk panels at `blk = 1` it is the same at 1 and 4 threads.
+    /// The store ladder's bits follow the block width and the panel rows
+    /// only: equal at 1 and 4 threads and on every tier, at every block
+    /// width (`blk = 1` included); and it is the dense ladder
+    /// [`ri_ladder_bare_into`] to roundoff.
     #[test]
-    fn store_ladder_is_thread_count_free_and_matches_the_dense_ladder() {
+    fn store_ladder_is_thread_count_and_tier_free() {
         let (naux, no, nv) = (23, 3, 29);
         let (b, t) = case(naux, no, nv);
-        let mut want = ArrayD::zeros(IxDyn(&[no, no, nv, nv]));
-        ri_ladder_bare_into(&b, &t, nv, &mut want).expect("dense ladder");
-        let want: Vec<u64> = want.iter().map(|x| x.to_bits()).collect();
-        let disk = Residency {
-            tier: Tier::Disk,
-            panel_rows: 7,
-        };
-        let mut disk_bits = None;
-        for threads in [1, 4] {
-            for blk in [1, 4, nv] {
-                let one = in_pool(threads, || {
-                    store_ladder(&b, &t, Residency::memory(naux), blk)
-                });
-                assert!(
-                    one == want,
-                    "blk {blk}, {threads} threads: one panel != dense"
-                );
+        let mut dense = ArrayD::zeros(IxDyn(&[no, no, nv, nv]));
+        ri_ladder_bare_into(&b, &t, nv, &mut dense).expect("dense ladder");
+        let at = |tier, panel_rows| Residency { tier, panel_rows };
+        for blk in [1, 2, 4, 7, nv] {
+            for rows in [naux, 7] {
+                let want = store_ladder(&b, &t, at(Tier::Memory, rows), blk);
+                for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
+                    for threads in [1, 4] {
+                        let got = in_pool(threads, || store_ladder(&b, &t, at(tier, rows), blk));
+                        assert!(
+                            got == want,
+                            "blk {blk}, panel {rows}, {tier:?}, {threads} threads"
+                        );
+                    }
+                }
+                let err = want
+                    .iter()
+                    .zip(dense.iter())
+                    .map(|(x, y)| (f64::from_bits(*x) - y).abs())
+                    .fold(0.0, f64::max);
+                assert!(err < 1e-13, "blk {blk}, panel {rows}: {err:e} from dense");
             }
-            let d = in_pool(threads, || store_ladder(&b, &t, disk, 1));
-            if let Some(prev) = &disk_bits {
-                assert!(*prev == d, "disk panels at blk 1: 1 vs 4 threads differ");
-            }
-            disk_bits = Some(d);
         }
     }
 }
