@@ -273,8 +273,13 @@ the files only.
   2.8e-5 Ha/Bohr from the partition (water dimer, benzene, anti butane),
   against 3e-4 to 6e-4 Ha/Bohr between two grids; the analytic SSF
   gradient matches finite differences as the Becke one does (3.5e-7 Ha/Bohr
-  at 1e-3 Bohr steps on the water dimer). SCF wall time rises 1.4x to 1.8x for the larger grid, less the
-  weight savings.
+  at 1e-3 Bohr steps on the water dimer). **Rotational variance** is about
+  the same: the energy's spread over five random orientations on the new
+  default is 22.5 uHa (Becke) and 26.5 uHa (SSF) for benzene, 0.7 and 0.9 uHa
+  for the water dimer. SCF wall time rises 1.4x to 1.8x for the larger grid,
+  less the weight savings. The double-hybrid notice now quotes 5.9e-5 Ha
+  (B2PLYP) and 4.6e-5 Ha (DSD-PBEP86) as the shift of the default from the
+  flat 75 x 110 grid their PySCF validation runs on.
 
   **To get the old behaviour back**, set the grid and the partition
   explicitly: in Python `grid_angular=110, grid_partition="becke"`; in the
