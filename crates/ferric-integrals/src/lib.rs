@@ -75,6 +75,9 @@ pub mod pvp;
 pub mod qqr3;
 /// Schwarz upper bounds for integral screening.
 pub mod schwarz;
+/// Coulomb kernel for the low-`l` quartets of segmented s and p shells (the
+/// direct J/K builder's unrotated walk, `FERRIC_SEG_KERNEL`).
+pub mod seg_kernel;
 /// [`SiteBasis`](site_basis::SiteBasis): one Gaussian per MM site as a fake auxiliary
 /// `PreparedBasis`, used for Gaussian-smeared QM/MM charge potentials and their gradients.
 pub mod site_basis;

@@ -2,6 +2,7 @@
 //! carrying each rung's final density into the next, aborting a stuck rung early.
 
 use crate::basis2::GuessBasisReport;
+use crate::df_guess_cost::PreStagePolicy;
 use crate::options::AuxBasis;
 use crate::result::{ScfExit, ScfResult};
 use crate::rhf::{solve_rhf, RhfConfig};
@@ -290,10 +291,15 @@ pub struct DfGuessed<T> {
     /// started from its own guess instead. It may have failed mid-iteration, so
     /// `df_iterations` = 0 means "no pre-stage density was used", not "no DF work".
     pub fallback: Option<String>,
-    /// `true` when the pre-stage did not run because the SCF itself fits J
-    /// and K on the pre-stage's auxiliary basis ([`df_guess_repeats_the_scf`]):
-    /// `result` is then the single fitted SCF, and `df_iterations` is 0.
+    /// `true` when the pre-stage did not run: the SCF itself fits J and K on
+    /// the pre-stage's auxiliary basis ([`df_guess_repeats_the_scf`]), or a
+    /// defaulted pre-stage was estimated not to pay
+    /// ([`crate::df_guess_cost`]). `result` is then the SCF from its own
+    /// guess, and `df_iterations` is 0. [`skip_reason`](Self::skip_reason)
+    /// says which.
     pub skipped: bool,
+    /// Why the pre-stage was skipped (`None` when it was not).
+    pub skip_reason: Option<String>,
 }
 
 /// [`solve_rhf_with_df_guess`]'s outcome: the exact stage's `ScfResult`.
@@ -302,7 +308,7 @@ pub type DfGuessResult = DfGuessed<ScfResult>;
 impl<T> DfGuessed<T> {
     /// The result of a run whose pre-stage was skipped
     /// ([`df_guess_repeats_the_scf`]): `result` is the SCF itself.
-    fn pre_stage_skipped(result: T) -> Self {
+    fn pre_stage_skipped(result: T, reason: String) -> Self {
         Self {
             result,
             df_iterations: 0,
@@ -310,6 +316,7 @@ impl<T> DfGuessed<T> {
             df_energy: f64::NAN,
             fallback: None,
             skipped: true,
+            skip_reason: Some(reason),
         }
     }
 
@@ -323,6 +330,7 @@ impl<T> DfGuessed<T> {
             df_energy,
             fallback,
             skipped,
+            skip_reason,
         } = self;
         let pre = DfGuessed {
             result: (),
@@ -331,6 +339,7 @@ impl<T> DfGuessed<T> {
             df_energy,
             fallback,
             skipped,
+            skip_reason,
         };
         (result, pre)
     }
@@ -598,9 +607,13 @@ fn with_df_pre_stage<T>(
         df_aux,
         start,
     } = stage;
-    if df_guess_repeats_the_scf(base, df_aux) {
-        return exact(None).map(DfGuessed::pre_stage_skipped);
-    }
+    let aux = df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX);
+    let tight = match pre_stage_policy(mol, prep, bounds, base, df_aux) {
+        PreStagePolicy::Skip(why) => {
+            return exact(None).map(|r| DfGuessed::pre_stage_skipped(r, why))
+        }
+        p => p == PreStagePolicy::Tight,
+    };
     let t = ferric_core::timing::Stage::start("scf:df-pre-stage");
     let pre_stage = match start {
         _ if PRE_STAGE_REFUSED.with(std::cell::Cell::get) => Err(FerricError::MemoryExhausted(
@@ -608,13 +621,10 @@ fn with_df_pre_stage<T>(
              `with_df_pre_stage_refused` (a test seam)"
                 .into(),
         )),
-        None => run_df_guess_pre_stage(ctx, mol, prep, op, bounds, base, df_aux),
-        Some(d) => df_pre_stage_config(base, df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX)).and_then(
-            |mut df_cfg| {
-                df_cfg.init_guess_density = Some(d.clone());
-                solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
-            },
-        ),
+        _ => df_pre_stage_config(base, aux, tight).and_then(|mut df_cfg| {
+            df_cfg.init_guess_density = start.cloned();
+            solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
+        }),
     };
     t.end();
     match pre_stage {
@@ -625,6 +635,7 @@ fn with_df_pre_stage<T>(
             df_energy: df.energy,
             fallback: None,
             skipped: false,
+            skip_reason: None,
         }),
         Err(FerricError::MemoryExhausted(reason)) if ctx.size <= 1 => {
             warn_df_guess_fallback(base, start.is_some(), &reason);
@@ -635,6 +646,7 @@ fn with_df_pre_stage<T>(
                 df_energy: f64::NAN,
                 fallback: Some(reason),
                 skipped: false,
+                skip_reason: None,
             })
         }
         Err(e) => Err(e),
@@ -722,6 +734,125 @@ fn warn_df_guess_fallback(base: &RhfConfig, seeded: bool, reason: &str) {
     }
 }
 
+/// The main DFT grid of a Kohn-Sham pre-stage: [`DF_GUESS_GRID`] (radial x
+/// angular, the production pruning and weight cut), or the exact stage's own
+/// grid `user` (`None`: the production grid) when that is no finer in
+/// either direction.
+///
+/// The pre-stage only chooses a starting density, and its XC cost is paid on
+/// every fitted iteration plus one grid build. MEASURED 2026-12-19
+/// (PBE0/def2-SVP water chains on a flat 75x302 grid, 4 threads): the
+/// pre-stage's own grid build took 1.5 s at 16 waters, 4.4 s at 24 and 27 s
+/// at 48, its XC 0.39-2.0 s per iteration; on 50x110 the build is 0.22 s at
+/// 16 waters and 0.68 s at 24, and the exact stage after it still converges
+/// in the same 5 (tight) or 6 (loose) iterations.
+pub fn pre_stage_grid(
+    user: Option<&ferric_dft::grid::AtomicGridConfig>,
+) -> ferric_dft::grid::AtomicGridConfig {
+    let (r, a) = DF_GUESS_GRID;
+    match user {
+        Some(g) if g.n_radial <= r && g.n_angular <= a => g.clone(),
+        _ => ferric_dft::grid::AtomicGridConfig::production_sized(r, a),
+    }
+}
+
+/// `(radial, angular)` points of [`pre_stage_grid`].
+pub const DF_GUESS_GRID: (usize, usize) = (50, 110);
+
+thread_local! {
+    /// [`with_df_guess_requested`]'s switch on this thread.
+    static PRE_STAGE_REQUESTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with every DF-guess pre-stage started on THIS thread treated as
+/// explicitly requested (`df_guess = true`) when `requested` holds: the cost
+/// estimate still picks its stopping point but never skips it. Restored when
+/// `f` returns or unwinds.
+pub fn with_df_guess_requested<R>(requested: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PRE_STAGE_REQUESTED.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(PRE_STAGE_REQUESTED.with(|c| c.replace(requested)));
+    f()
+}
+
+/// How the pre-stage on `df_aux` (`None`: [`DF_GUESS_DEFAULT_AUX`]) runs
+/// for `base` on `mol`: skipped where it would repeat the SCF
+/// ([`df_guess_repeats_the_scf`]) or where a fitted iteration is estimated
+/// to cost about as much as an exact one ([`crate::df_guess_cost`]), unless
+/// explicitly requested ([`with_df_guess_requested`]), where it runs loose
+/// instead. The cost decision and its numbers are noted in the run log
+/// (`df_guess_cost` record). The record leaves the request out: a full
+/// input that spells `df_guess = true` and a minimal one that leaves it
+/// unset log the same run wherever the estimate does not skip
+/// (`ferric-cli/tests/full_examples_anchor.rs`).
+fn pre_stage_policy(
+    mol: &Molecule,
+    prep: &PreparedBasis,
+    bounds: &SchwarzBounds,
+    base: &RhfConfig,
+    df_aux: Option<&str>,
+) -> PreStagePolicy {
+    if df_guess_repeats_the_scf(base, df_aux) {
+        return PreStagePolicy::Skip("the SCF already fits J and K on the pre-stage aux".into());
+    }
+    let aux = df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX);
+    let Some(naux) = crate::df_guess_cost::aux_function_count(mol, aux) else {
+        // `df_pre_stage_config` reports an aux that does not load.
+        return PreStagePolicy::Tight;
+    };
+    let nocc = usize::try_from(mol.nelec() / 2).unwrap_or(0);
+    let cost = crate::df_guess_cost::estimate(prep, bounds, nocc, naux, base.integral_thresh);
+    let requested = PRE_STAGE_REQUESTED.with(std::cell::Cell::get);
+    let policy = as_requested(cost.policy(), requested);
+    if let Some(rl) = crate::runlog::log() {
+        rl.note(
+            "df_guess_cost",
+            serde_json::json!({
+                "exact_work": cost.exact_work,
+                "fitted_work": cost.fitted_work,
+                "ratio": cost.ratio(),
+                "policy": match &policy {
+                    PreStagePolicy::Tight => "tight",
+                    PreStagePolicy::Loose => "loose",
+                    PreStagePolicy::Skip(_) => "skip",
+                },
+            }),
+        );
+    }
+    if ferric_core::timing::enabled() {
+        eprintln!(
+            "[timing] df-guess-cost exact_work {:.4e} fitted_work {:.4e} ratio {:.4e} policy {policy:?}",
+            cost.exact_work,
+            cost.fitted_work,
+            cost.ratio(),
+        );
+    }
+    policy
+}
+
+/// `policy` under an explicit request: a requested pre-stage is never
+/// skipped, it runs loose where the estimate would skip it.
+fn as_requested(policy: PreStagePolicy, requested: bool) -> PreStagePolicy {
+    match policy {
+        PreStagePolicy::Skip(_) if requested => PreStagePolicy::Loose,
+        p => p,
+    }
+}
+
+/// `FERRIC_DF_GUESS_TIGHT`: `Some(false)` for `0`/`off`/`false`,
+/// `Some(true)` for `1`/`on`/`true`, `None` when unset or anything else.
+fn tight_override() -> Option<bool> {
+    match std::env::var("FERRIC_DF_GUESS_TIGHT").ok()?.as_str() {
+        "0" | "off" | "false" => Some(false),
+        "1" | "on" | "true" => Some(true),
+        _ => None,
+    }
+}
+
 /// Shared DF pre-stage construction: builds the loosened DF-J/DF-K `RhfConfig`
 /// (same aux/looseness convention documented on [`solve_rhf_with_df_guess`])
 /// and runs it, returning the DF stage's raw `ScfResult` (fitted energy,
@@ -738,7 +869,7 @@ pub(crate) fn run_df_guess_pre_stage(
     base: &RhfConfig,
     df_aux: Option<&str>,
 ) -> Result<ScfResult, FerricError> {
-    let df_cfg = df_pre_stage_config(base, df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX))?;
+    let df_cfg = df_pre_stage_config(base, df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX), true)?;
     solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
 }
 
@@ -747,7 +878,12 @@ pub(crate) fn run_df_guess_pre_stage(
 /// It carries no raw hand-off ([`crate::raw_handoff::without_handoff`]): a
 /// gradient that follows the exact stage reads that stage's tensors only, so
 /// the fitted pre-stage must never deposit a tensor or metric into its slot.
-fn df_pre_stage_config(base: &RhfConfig, aux: &str) -> Result<RhfConfig, FerricError> {
+///
+/// `tight` runs the pre-stage to its stall point (the caller's own
+/// thresholds, capped at [`DF_GUESS_TIGHT_MAX_ITER`]); otherwise it stops at
+/// the loosened gate. `FERRIC_DF_GUESS_TIGHT` overrides `tight` either way.
+/// A Kohn-Sham pre-stage runs on [`pre_stage_grid`].
+fn df_pre_stage_config(base: &RhfConfig, aux: &str, tight: bool) -> Result<RhfConfig, FerricError> {
     let fit = match AuxBasis::parse(aux)? {
         AuxBasis::Fit(fit) => fit,
         AuxBasis::Off => {
@@ -798,13 +934,17 @@ fn df_pre_stage_config(base: &RhfConfig, aux: &str) -> Result<RhfConfig, FerricE
     // correct energies, and quietly giving back the 1.18x. Both callers now
     // share one definition so they cannot drift.
     //
-    // Default ON; `FERRIC_DF_GUESS_TIGHT=0` restores the loosened policy for
+    // That trade holds only while a fitted iteration is far cheaper than an
+    // exact one. MEASURED 2026-12-19 (PBE0/def2-SVP water chains, 4 threads,
+    // pre-stage on the coarse grid): at 16 waters, where a fitted J/K build
+    // is ~1/4 of an exact one, the tight run was 13.73 s and the loose one
+    // 14.11 s; at 24 waters (~1/2) tight 38.16 s, loose 36.16 s. So the
+    // caller picks `tight` by the cost estimate
+    // ([`crate::df_guess_cost::PreStagePolicy`]).
+    //
+    // `FERRIC_DF_GUESS_TIGHT=0` / `=1` forces the loosened / tight policy for
     // A/B without a rebuild.
-    let tight_df = !matches!(
-        std::env::var("FERRIC_DF_GUESS_TIGHT").ok().as_deref(),
-        Some("0") | Some("off") | Some("false")
-    );
-    if tight_df {
+    if tight_override().unwrap_or(tight) {
         // Inherit base.density_conv / base.energy_conv verbatim; the cap still
         // stops a fitted Fock that cannot reach the exact thresholds, so this
         // degrades to "best DF density available" rather than spinning.
@@ -815,6 +955,10 @@ fn df_pre_stage_config(base: &RhfConfig, aux: &str) -> Result<RhfConfig, FerricE
         df_cfg.energy_conv =
             (base.energy_conv * DF_GUESS_ENERGY_CONV_LOOSEN).max(DF_GUESS_ENERGY_CONV_FLOOR);
         df_cfg.max_iter = base.max_iter.min(DF_GUESS_MAX_ITER);
+    }
+
+    if df_cfg.xc.is_some() {
+        df_cfg.dft_grid = Some(pre_stage_grid(base.dft_grid.as_ref()));
     }
 
     // The DF stage still wants its own fast route to a starting density,
@@ -908,6 +1052,10 @@ pub fn df_guess_blocker(base: &RhfConfig, mol: &Molecule, df_aux: Option<&str>) 
 pub struct DfGuessPlan {
     /// Why it does not run (`None` when it does).
     pub reason: Option<String>,
+    /// The caller's `df_guess` (`None` = unset). An explicit `Some(true)`
+    /// runs the pre-stage even where the cost estimate would skip it
+    /// ([`with_df_guess_requested`]).
+    pub requested: Option<bool>,
     /// The pre-stage's aux basis.
     pub aux: String,
 }
@@ -916,6 +1064,12 @@ impl DfGuessPlan {
     /// The pre-stage runs: no [`reason`](Self::reason) against it.
     pub fn run(&self) -> bool {
         self.reason.is_none()
+    }
+
+    /// Run `f` (a solve behind the pre-stage) under this plan's request:
+    /// inside [`with_df_guess_requested`] when `df_guess = true` was explicit.
+    pub fn scope<R>(&self, f: impl FnOnce() -> R) -> R {
+        with_df_guess_requested(self.requested == Some(true), f)
     }
 
     /// Decide for `base` on `mol`: `requested` is the caller's `df_guess`
@@ -951,7 +1105,11 @@ impl DfGuessPlan {
             },
             None => blocker(),
         };
-        let plan = Self { reason, aux };
+        let plan = Self {
+            reason,
+            requested,
+            aux,
+        };
         if let Some(rl) = crate::runlog::log() {
             rl.note(
                 "df_guess",
@@ -1139,7 +1297,7 @@ mod tests {
     fn the_pre_stage_config_carries_no_raw_handoff() {
         let base = crate::raw_handoff::with_fresh_handoff(&RhfConfig::default());
         assert!(base.raw_handoff.is_some());
-        let df = df_pre_stage_config(&base, DF_GUESS_DEFAULT_AUX).unwrap();
+        let df = df_pre_stage_config(&base, DF_GUESS_DEFAULT_AUX, true).unwrap();
         assert!(df.raw_handoff.is_none());
         assert_eq!(
             df.df_j_aux.as_ref().map(crate::options::AuxBasis::label),
@@ -1149,6 +1307,56 @@ mod tests {
             df.df_k_aux.as_ref().map(crate::options::AuxBasis::label),
             Some(DF_GUESS_DEFAULT_AUX)
         );
+    }
+
+    #[test]
+    fn a_requested_pre_stage_is_never_skipped() {
+        let skip = PreStagePolicy::Skip("too costly".into());
+        assert_eq!(as_requested(skip.clone(), true), PreStagePolicy::Loose);
+        assert_eq!(as_requested(skip.clone(), false), skip);
+        for p in [PreStagePolicy::Tight, PreStagePolicy::Loose] {
+            assert_eq!(as_requested(p.clone(), true), p);
+            assert_eq!(as_requested(p.clone(), false), p);
+        }
+        assert!(!PRE_STAGE_REQUESTED.with(std::cell::Cell::get));
+        let inside = |requested| {
+            with_df_guess_requested(requested, || PRE_STAGE_REQUESTED.with(std::cell::Cell::get))
+        };
+        assert!(inside(true));
+        assert!(!inside(false));
+        assert!(!PRE_STAGE_REQUESTED.with(std::cell::Cell::get));
+    }
+
+    /// A Kohn-Sham pre-stage integrates on the coarse grid unless the SCF's
+    /// own grid is no finer; the iteration policy follows `tight`.
+    #[test]
+    fn the_pre_stage_runs_on_the_coarse_grid_and_the_given_policy() {
+        use ferric_dft::grid::AtomicGridConfig;
+        let (r, a) = DF_GUESS_GRID;
+        let size = |g: &AtomicGridConfig| (g.n_radial, g.n_angular);
+        assert_eq!(size(&pre_stage_grid(None)), (r, a));
+        let fine = AtomicGridConfig::production_sized(99, 590);
+        assert_eq!(size(&pre_stage_grid(Some(&fine))), (r, a));
+        let small = AtomicGridConfig::production_sized(40, 86);
+        assert_eq!(size(&pre_stage_grid(Some(&small))), (40, 86));
+
+        let ks = RhfConfig {
+            xc: Some("PBE0".into()),
+            dft_grid: Some(AtomicGridConfig::production_sized(75, 302)),
+            ..RhfConfig::default()
+        };
+        if std::env::var_os("FERRIC_DF_GUESS_TIGHT").is_none() {
+            let tight = df_pre_stage_config(&ks, DF_GUESS_DEFAULT_AUX, true).unwrap();
+            assert_eq!(tight.dft_grid.as_ref().map(size), Some((r, a)));
+            assert_eq!(tight.density_conv, ks.density_conv);
+            assert_eq!(tight.max_iter, DF_GUESS_TIGHT_MAX_ITER);
+            let loose = df_pre_stage_config(&ks, DF_GUESS_DEFAULT_AUX, false).unwrap();
+            assert!(loose.density_conv > ks.density_conv);
+            assert_eq!(loose.max_iter, DF_GUESS_MAX_ITER);
+        }
+        // Hartree-Fock has no grid to coarsen.
+        let hf = df_pre_stage_config(&RhfConfig::default(), DF_GUESS_DEFAULT_AUX, true).unwrap();
+        assert!(hf.dft_grid.is_none());
     }
 
     #[test]

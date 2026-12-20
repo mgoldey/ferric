@@ -1,0 +1,23 @@
+# Psi4's def2-svp-jkfit is the def2-universal-JKFIT set (checked against ferric's copy).
+memory 12 gb
+molecule {
+0 1
+O      0.00000000     0.00000000     0.00000000
+H      0.95720000     0.00000000     0.00000000
+H     -0.23998700     0.92662700     0.00000000
+symmetry c1
+no_reorient
+no_com
+}
+set {
+  basis def2-svp
+  scf_type df
+  df_basis_scf def2-svp-jkfit
+  mp2_type df
+  df_basis_mp2 def2-svp-ri
+  freeze_core false
+  e_convergence 1e-8
+  d_convergence 1e-7
+}
+e = energy('mp2')
+print_out("FINAL_ENERGY %.10f\n" % e)

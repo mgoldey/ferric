@@ -140,9 +140,12 @@ fn report(label: &str, direct: &ScfResult, other: &ScfResult) -> (f64, i64) {
     (de, di)
 }
 
-/// (a)/(b) LinK: exact to the screen → 1e-9, ±2 iterations, AND a different
-/// quartet count than the combined direct pass (the "was it used" tell).
-fn check_link(label: &str, direct: &ScfResult, link: &ScfResult) {
+/// (a)/(b) LinK: exact to the screen → 1e-9, ±2 iterations, AND LinK's
+/// fused J/K walk ran (the "was it used" tell; `fused_builds` is how many
+/// the LinK solve started on this thread). The fused walk computes the same
+/// quartets as the combined direct pass, so the quartet count no longer
+/// tells the two apart.
+fn check_link(label: &str, direct: &ScfResult, link: &ScfResult, fused_builds: usize) {
     let (de, di) = report(label, direct, link);
     assert!(
         de.abs() <= 1e-9,
@@ -154,10 +157,17 @@ fn check_link(label: &str, direct: &ScfResult, link: &ScfResult) {
         link.iterations,
         direct.iterations
     );
-    assert_ne!(
-        link.computed_quartets, direct.computed_quartets,
-        "{label}: LinK run walked exactly the direct path's quartet count — k_builder was NOT consumed"
+    assert!(
+        fused_builds > 0,
+        "{label}: no LinK J/K walk ran — k_builder was NOT consumed"
     );
+}
+
+/// The LinK solve `run`, and how many fused LinK J/K walks it started.
+fn with_fused_builds(run: impl FnOnce() -> ScfResult) -> (ScfResult, usize) {
+    let before = ferric_scf::link_k::link_probe::counts().1;
+    let out = run();
+    (out, ferric_scf::link_k::link_probe::counts().1 - before)
 }
 
 /// (a)/(b) COSX: within the grid bar, ±3 iterations, AND measurably NOT the
@@ -185,8 +195,8 @@ fn check_cosx(label: &str, direct: &ScfResult, cosx: &ScfResult) {
 #[test]
 fn uhf_link_matches_direct_ch3_ccpvdz() {
     let direct = run_uhf_ch3(None);
-    let link = run_uhf_ch3(Some("link"));
-    check_link("UHF CH3/cc-pVDZ link", &direct, &link);
+    let (link, fused) = with_fused_builds(|| run_uhf_ch3(Some("link")));
+    check_link("UHF CH3/cc-pVDZ link", &direct, &link, fused);
 }
 
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
@@ -202,8 +212,8 @@ fn uhf_cosx_within_grid_error_ch3_ccpvdz() {
 #[test]
 fn rohf_link_matches_direct_ch3_ccpvdz() {
     let direct = run_rohf_ch3(None);
-    let link = run_rohf_ch3(Some("link"));
-    check_link("ROHF CH3/cc-pVDZ link", &direct, &link);
+    let (link, fused) = with_fused_builds(|| run_rohf_ch3(Some("link")));
+    check_link("ROHF CH3/cc-pVDZ link", &direct, &link, fused);
 }
 
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]

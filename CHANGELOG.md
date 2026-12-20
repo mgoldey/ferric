@@ -13,7 +13,41 @@ the files only.
 
 ## [Unreleased]
 
+### Changed
+
+- **Exact closed-shell J/K defaults to fused LinK.** With `k_builder`
+  unset, an RHF/RKS solve on the exact four-centre route (no RI-J/RI-K,
+  Coulomb operator, global hybrid or HF) builds J and K with LinK's fused
+  walk instead of the combined direct builder, unless the in-core ERI store
+  serves the run (`eri = "incore"`, or `auto` on a compact molecule). The
+  fused walk computes the same quartets and digests exchange only where its
+  key passes; energies match the direct builder to about 1e-10 Eh. PBE0 /
+  def2-SVP water chains, 4 threads: 96 atoms 65.5 s direct against 62.9 s
+  fused. `k_builder = "direct"` (`[scf] k_builder`, Python
+  `k_builder="direct"`) keeps the direct builder, as do an explicit
+  `eri = "direct"` / `"incore"` and a `jk_digest` choice (config or
+  `FERRIC_JK_DIGEST`); the certificate lists
+  `link` when the default took it. Open-shell solves are unchanged.
+- **Faster exact J/K builds, same bits.** The pair digest folds only the
+  rows each reduction group wrote, and the Schwarz-screened direct walk
+  visits only ket pairs that can pass the screen: J/K time over a 96-atom
+  PBE0/def2-SVP SCF 59.9 s to 46.9 s, energies unchanged bit for bit.
+- **`eri = "auto"` skips the in-core store on sparse systems.** The store
+  is taken only when at least 35% of the integrals pass the Schwarz screen;
+  (H2O)8 / def2-SVP (16%) now runs direct, 7.5 s to 5.0 s.
+
 ### Added
+
+- **Integration examples.** `examples/integrations/rdkit_rerank.py` re-ranks
+  RDKit ETKDG/MMFF94 conformers with `run_dft` single points, handing each
+  conformer over through `ferric.rdkit.from_rdkit(mol, conf_id=...)`, and
+  prints the Spearman rank correlation between the two orderings.
+  `examples/integrations/pes_scan_marimo.py` is a reactive marimo notebook
+  (PEP 723 header) that scans the water bending angle with RI-MP2 (and its
+  RHF reference) and PBE0. `crates/ferric/examples/rust_native_scf.rs` runs
+  RHF, RI-MP2 and PBE0 through the `ferric` facade crate alone; the new
+  `crates/ferric/tests/facade_native_scf.rs` runs the same path against
+  PySCF reference energies, so the example cannot silently break.
 
 - **Compressed short-range exchange for range-separated hybrids.**
   `run_dft(..., rsh_sr_ace=k)` and `[scf] rsh_sr_ace = k` (default off) build
@@ -248,8 +282,47 @@ the files only.
   tasks are unchanged. `cosx_final_pass` gains `delta_k` and `delta_j` (the
   two corrections; `delta_j` is `None` without RI-J) in Python and the run
   log. `cosx_final_pass = false` restores the SCF-grid, fitted-J energy.
+- **The SCF exit no longer requires the largest density change to be below
+  10 × `density_conv`.** It stops on the RMS density change and the energy
+  change alone, as NWChem and PySCF do, which saves a Fock build or two per
+  SCF: PBE0/def2-SVP (H2O)32 now stops after 10 iterations instead of 12
+  (59.6 s to 51.6 s, 4 threads) at the same energy to 1e-10 Eh. The old test is
+  available as `[scf] density_max_conv` (library `ScfOptions` /
+  `RhfConfig::density_max_conv`); `10 × density_conv` reproduces the old
+  gate. Checkpoints written before this change report their gate as
+  `10 × density_conv`.
+
+### Performance
+
+- **Direct J/K: low-`l` quartets of segmented bases without libint2.** On
+  the unrotated direct walk (segmented bases such as def2-SVP), quartets of
+  s and Cartesian p shells with `l1 + l2 + l3 + l4 <= 2` are computed by a
+  Rust Obara-Saika kernel from shell-pair data built once per builder
+  (`ferric_integrals::seg_kernel`): 3x libint2 per quartet on `(ss|ss)` and
+  the one-p classes, 1.6x on `L = 2`. PBE0/def2-SVP, 48-atom water chain,
+  exact J/K without the DF pre-stage: 16.5 s to 14.9 s on 4 cores, energy
+  unchanged to 1e-10 Ha. Integrals agree with libint2 to `1e-13 |I| + 1e-15`.
+  `FERRIC_SEG_KERNEL=off` (or `DirectJK::with_seg_kernel(false)`) restores
+  libint2 for every quartet.
+- **RI-MP2 / DF: the packed in-core `(P|mn)` build packs in parallel.** The
+  lower-triangle packing ran serially; on a 96-atom water chain
+  (def2-SVP-RIFIT, 768 bf) the `3c AO (P|mn)` phase drops from 6.3 s to
+  3.3 s, bitwise the same tensor.
 
 ### Fixed
+
+- **Open-shell SCF that stalls under DIIS now turns on a level shift.** A
+  default UHF/UKS run whose DIIS error stops falling (the running minimum of
+  `err_max` over five iterations not below 0.9x that of the five before)
+  shifts the virtual orbitals by 0.5 Eh for the rest of the solve, ramped
+  down with `err_max` like `level_shift`, so the converged state is the
+  unshifted one. A PBE0/def2-SVP (H2O)32+ chain did not converge in 200
+  iterations and now converges in 128. A run whose DIIS error keeps falling
+  is unchanged; one that stalls and recovers by itself can take a few more
+  iterations ((H2O)16+: 65 to 69, same energy). It stays off when the input
+  sets its own aid (`level_shift`, `soscf`, `trah_trigger`, MOM, smearing,
+  fractional occupation), and for cDFT, symmetry-blocked and periodic runs.
+  An explicit `level_shift = 0` switches it off.
 
 - **The auto memory budget under a cgroup-v1 limit ignored the cgroup's other
   processes.** It read the static `memory.limit_in_bytes`, so a job sharing a
@@ -272,6 +345,21 @@ the files only.
   (C12H26 wB97X/def2-SVP at `memory_budget_gb=4`: peak 1.54 GB, then 2.20 GB).
   Closing the outermost memory-pool scope (the end of each Python entry point)
   now hands the free heap back (`malloc_trim`, ~50 ms per GB).
+
+### Changed
+
+- **The default DF-guess pre-stage pays for itself or is skipped.** Left
+  unset, `df_guess` now estimates before any SCF iteration how a fitted J/K
+  build compares with an exact one (Schwarz-surviving quartets against
+  `naux·nbf²·nocc`; run log `df_guess_cost`). Where fitted builds are very
+  cheap it runs to its stall point as before; where they are only cheap it
+  stops at the loose threshold; where they cost about as much as exact ones
+  (long, sparse systems in small bases) it is skipped, with a stderr line
+  saying so. An explicit `df_guess = true` always runs it. A Kohn-Sham
+  pre-stage now integrates XC on a coarse 50 x 110 grid. PBE0/def2-SVP water
+  chains, exact J/K, 4 threads: 24 waters 49.7 s -> 37.7 s, 48 waters
+  320.4 s -> 185.0 s (skipped); dodecane and benzene keep the pre-stage
+  (see the SCF page).
 
 ## [0.1.0rc13] - 2026-12-08
 

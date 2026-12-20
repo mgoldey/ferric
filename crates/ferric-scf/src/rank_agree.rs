@@ -57,6 +57,9 @@ pub mod stage {
     pub const DIRECT_JK: &str = "direct J/K: the J/K reduction";
     /// A LinK exchange build, settled in its reduction.
     pub const LINK_K: &str = "LinK: the K reduction";
+    /// LinK's fused J+K build (`LinkK::build_jk`), settled in its first
+    /// reduction.
+    pub const LINK_JK: &str = "LinK: the J/K reduction";
     /// The J/K digest (and anything rank-local before it), agreed at the
     /// first vote of a four-centre build.
     pub const JK_DIGEST: &str = "J/K digest";

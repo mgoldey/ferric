@@ -285,7 +285,7 @@ pub(crate) fn df_guess_dict(
     let pre = info.pre.as_ref();
     let ran = pre.is_some_and(|p| !p.skipped && p.fallback.is_none());
     let reason = match pre {
-        Some(p) if p.skipped => Some("the SCF already fits J and K on the pre-stage aux".into()),
+        Some(p) if p.skipped => p.skip_reason.clone(),
         Some(p) => p.fallback.clone(),
         None => info.plan.reason.clone(),
     };

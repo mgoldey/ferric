@@ -1,0 +1,18 @@
+[molecule]
+xyz = "w4.xyz"
+
+[basis]
+name = "def2-svp"
+
+[method]
+kind = "rimp2"
+
+[mp2]
+auxbasis = "def2-svp-rifit"
+
+[scf]
+max_iter = 200
+energy_conv = 1e-8
+density_conv = 1e-7
+df_j_aux = "def2-universal-jkfit"
+df_k_aux = "def2-universal-jkfit"

@@ -806,6 +806,7 @@ fn solve_uhf_impl(
 ) -> Result<ScfResult, FerricError> {
     crate::mom::check_reference(config, "UHF", true)?;
     crate::incore_jk::begin_scf(bounds);
+    config.k_builder_route.set(None);
     // The response, Newton and stability builds on these bounds follow the
     // SCF's contraction rotation (`direct_jk::gc_rotation::GcSlot`).
     bounds.gc.set_request(config.gc_rotation);
@@ -1002,6 +1003,11 @@ fn solve_uhf_impl(
         c_k,
         effective_level_shift: crate::driver::effective_level_shift(config),
         fractional_blocks_second_order,
+        stall_rescue: stall_rescue_eligible(
+            config,
+            fractional_blocks_second_order,
+            fock_mod.is_some() || jk.inj_jk.is_some() || sym.is_some(),
+        ),
         fock_mod,
         pluggable_k_kind,
         df_jk_route,
@@ -1242,6 +1248,8 @@ struct UhfInputs<'r, 'e> {
     effective_level_shift: f64,
     /// See `second_order_blocked_by_fractional_occ`.
     fractional_blocks_second_order: bool,
+    /// Whether a stalled DIIS may turn on a level shift ([`StallRescue`]).
+    stall_rescue: bool,
     /// The cDFT (or other external) Fock modifier.
     fock_mod: Option<UhfFockMod<'r>>,
     pluggable_k_kind: Option<KBuilderKind>,
@@ -1315,6 +1323,8 @@ struct UhfState {
     /// Trust-region augmented-Hessian state; the undo pair is the α/β MOs
     /// the pending step departed from.
     trah: crate::driver::TrahLoop<(Array2<f64>, Array2<f64>)>,
+    /// Turns on a level shift when a default DIIS run stalls.
+    stall: StallRescue,
 }
 
 impl UhfState {
@@ -1365,6 +1375,7 @@ impl UhfState {
             last_report: None,
             last_induced_dipoles: None,
             trah: crate::driver::TrahLoop::new(config),
+            stall: StallRescue::new(inp.stall_rescue),
         }
     }
 
@@ -1504,6 +1515,7 @@ impl UhfState {
             err_max,
             energy_conv: config.energy_conv,
             density_conv: config.density_conv,
+            density_max_conv: config.density_max_conv,
             // The open-shell solvers rebuild J/K from the full density every
             // iteration by default (measured: rounding-level dE). The opt-in
             // incremental path (`FERRIC_SCF_UHF_INCREMENTAL`) is not characterised.
@@ -1891,6 +1903,13 @@ impl UhfState {
         jk: &mut crate::driver::OpenShellJk<'_>,
         (iter, energy, err_max): (usize, f64, f64),
     ) -> Result<UhfStep, FerricError> {
+        if self.stall.observe(err_max) && inp.config.verbose {
+            eprintln!(
+                "[uhf] iter {iter}: DIIS error stopped falling (err_max {err_max:.2e}); \
+                 shifting the virtual orbitals by {STALL_LEVEL_SHIFT} Eh (ramped down \
+                 with err_max) for the rest of the solve"
+            );
+        }
         let (step, after_rejection, collapsed) =
             self.trah_step(inp, xc, jk, (iter, energy, err_max))?;
         if let Some(step) = step {
@@ -2220,15 +2239,19 @@ impl UhfState {
         // anchored to the unshifted Fock. Ramped by err_max
         // (`driver::open_shell_level_shift_ramp`) so the converged Fock is the
         // unshifted stationary point.
-        if inp.effective_level_shift > 0.0 && iter > 1 {
+        let level_shift = if self.stall.armed {
+            inp.effective_level_shift.max(STALL_LEVEL_SHIFT)
+        } else {
+            inp.effective_level_shift
+        };
+        if level_shift > 0.0 && iter > 1 {
             let err_max = self
                 .err_a
                 .iter()
                 .chain(self.err_b.iter())
                 .map(|v| v.abs())
                 .fold(0.0_f64, f64::max);
-            let shift_eff =
-                crate::driver::open_shell_level_shift_ramp(inp.effective_level_shift, err_max);
+            let shift_eff = crate::driver::open_shell_level_shift_ramp(level_shift, err_max);
             if shift_eff > 0.0 {
                 let (shift_a, shift_b) =
                     virtual_level_shift_terms(&self.c_a, &self.c_b, nocc_a, nocc_b, s, shift_eff);
@@ -2695,7 +2718,7 @@ impl UhfExitGate {
             .prev_err_max
             .replace(it.err_max)
             .unwrap_or(f64::INFINITY);
-        let plain = crate::rhf::scf_converged(it.sig, econv, dconv);
+        let plain = crate::rhf::scf_converged(it.sig, econv, dconv, config.density_max_conv);
         // A degenerate flip engages the occupation pin instead of being
         // accepted (see `FlipPin`); once held, no flip is left to accept.
         let ks = it.xc_active.contains(&true);
@@ -3206,6 +3229,88 @@ fn density_fractional(c: &Array2<f64>, eps: &[f64], nocc: usize) -> Option<Array
         d += &outer;
     }
     Some(d)
+}
+
+/// The virtual-block level shift (Eh) a stalled UHF/UKS run turns on, ramped
+/// down with `err_max` like an explicit `level_shift`
+/// ([`crate::driver::open_shell_level_shift_ramp`]), so the converged state is
+/// the unshifted one. 0.5 Eh is NWChem's default open-shell shift.
+pub(crate) const STALL_LEVEL_SHIFT: f64 = 0.5;
+
+/// The stall window over `err_max` ([`crate::rhf::stall_detected`]): the
+/// running minimum of the last five iterations has not dropped below 0.9x
+/// that of the five before.
+const STALL_RESCUE_WINDOW: usize = 5;
+
+/// Whether a default UHF/UKS run may turn on a level shift when DIIS stalls.
+///
+/// Only when the input chose no convergence aid of its own: no `level_shift`
+/// (an explicit 0 included, which is how to switch the rescue off), no
+/// `newton_trigger` or `trah_trigger`, no fractional occupation
+/// or smearing, no MOM, and none of `blocked` (a cDFT Fock modifier, injected
+/// periodic operators, a symmetry-blocked solve).
+fn stall_rescue_eligible(
+    config: &UhfConfig,
+    fractional_blocks_second_order: bool,
+    blocked: bool,
+) -> bool {
+    // `meta_gga_auto_level_shift` is cleared whenever `level_shift` was given,
+    // so an explicit `level_shift = 0` keeps the solve unshifted.
+    config.level_shift <= 0.0
+        && config.meta_gga_auto_level_shift
+        && config.newton_trigger <= 0.0
+        && config.trah_trigger.is_none()
+        && !config.fractional_occ
+        && !fractional_blocks_second_order
+        && !config.smearing_sigma.is_some_and(|s| s > 0.0)
+        && config.mom_after_iter == 0
+        && config.mom_reference != crate::mom::MomReference::Initial
+        && !blocked
+}
+
+/// Turns on a level shift once a default UHF/UKS DIIS run stops reducing its
+/// error.
+///
+/// Open-shell cations of weakly bound clusters, like (H2O)n+, have a hole that
+/// can sit on any of several nearly degenerate fragment orbitals. Coupled
+/// α/β DIIS moves it between them, so the error plateaus: on a chain of 32
+/// waters (PBE0/def2-SVP) it stayed between 5e-2 and 0.2 while the energy
+/// climbed to 0.2 Eh above its best, and the run never converged. With the
+/// shift on from iteration 11 it converges in 128 iterations, 59 mEh below
+/// the lowest energy DIIS reached. A larger DIIS subspace, ADIIS/EDIIS and a
+/// smaller guess basis did not help; MOM converged to higher states;
+/// second-order steps (Newton, TRAH) cut iterations but each cost 20 to 40
+/// DIIS steps of wall time.
+///
+/// A run whose DIIS error keeps falling never trips the window, so its
+/// iterations and its energy stay exactly as before. A run that stalls and
+/// recovers by itself can take a few more iterations: (H2O)16+ trips at
+/// iteration 19 and takes 69 iterations instead of 65, to the same energy.
+#[derive(Debug)]
+struct StallRescue {
+    eligible: bool,
+    history: Vec<f64>,
+    armed: bool,
+}
+
+impl StallRescue {
+    fn new(eligible: bool) -> Self {
+        Self {
+            eligible,
+            history: Vec::new(),
+            armed: false,
+        }
+    }
+
+    /// Record this iteration's `err_max`; `true` on the iteration that arms.
+    fn observe(&mut self, err_max: f64) -> bool {
+        if !self.eligible || self.armed {
+            return false;
+        }
+        self.history.push(err_max);
+        self.armed = crate::rhf::stall_detected(&self.history, STALL_RESCUE_WINDOW, err_max);
+        self.armed
+    }
 }
 
 /// Whether `fractional_occ` keeps the second-order (Newton / TRAH) steps off.
@@ -4611,6 +4716,127 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The DIIS `err_max` of the PBE0/def2-SVP (H2O)16+ doublet (RI-JK,
+    /// default SAD guess), iterations 1 to 24, before the rescue existed.
+    const WATER16_CATION_ERR: [f64; 24] = [
+        0.0821, 0.261, 0.156, 0.125, 0.0775, 0.0681, 0.0640, 0.0611, 0.0423, 0.114, 0.0582, 0.0868,
+        0.0408, 0.0143, 0.0516, 0.0996, 0.0928, 0.103, 0.0241, 0.0351, 0.0204, 0.0125, 0.0155,
+        0.00769,
+    ];
+
+    #[test]
+    fn stall_rescue_arms_on_the_water_cation_plateau() {
+        let mut r = StallRescue::new(true);
+        let armed_at = WATER16_CATION_ERR
+            .iter()
+            .enumerate()
+            .find_map(|(i, &e)| r.observe(e).then_some(i + 1));
+        // Best 1.43e-2 at iteration 14, nothing below 0.9x that through 19.
+        assert_eq!(armed_at, Some(19));
+        assert!(r.armed);
+        // Once armed it stays armed and reports the arming only once.
+        assert!(!r.observe(0.03));
+        assert!(r.armed);
+    }
+
+    #[test]
+    fn stall_rescue_never_arms_on_a_converging_run() {
+        // Neutral water's trace (DIIS, PBE0/def2-SVP): each window drops by
+        // far more than 10%, then the 1e-4 floor keeps the tail out.
+        let healthy = [
+            0.547, 0.195, 0.0144, 0.00252, 0.00106, 2.19e-4, 3.36e-5, 2.18e-6, 1.57e-7,
+        ];
+        let slow: Vec<f64> = (0..40).map(|i| 0.05 * 0.85f64.powi(i)).collect();
+        for trace in [&healthy[..], &slow[..]] {
+            let mut r = StallRescue::new(true);
+            for (i, &e) in trace.iter().enumerate() {
+                assert!(!r.observe(e), "armed at iteration {}", i + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn stall_rescue_stays_off_when_ineligible() {
+        let mut r = StallRescue::new(false);
+        assert!(WATER16_CATION_ERR.iter().all(|&e| !r.observe(e)));
+    }
+
+    #[test]
+    fn stall_rescue_eligibility_defers_to_explicit_choices() {
+        let base = UhfConfig::default();
+        assert!(stall_rescue_eligible(&base, false, false));
+        let cases: [(&str, UhfConfig); 7] = [
+            (
+                "level_shift",
+                UhfConfig {
+                    level_shift: 0.2,
+                    ..Default::default()
+                },
+            ),
+            (
+                "explicit level_shift = 0",
+                UhfConfig {
+                    meta_gga_auto_level_shift: false,
+                    ..Default::default()
+                },
+            ),
+            (
+                "newton_trigger",
+                UhfConfig {
+                    newton_trigger: 1e-3,
+                    ..Default::default()
+                },
+            ),
+            (
+                "trah_trigger",
+                UhfConfig {
+                    trah_trigger: Some(0.1),
+                    ..Default::default()
+                },
+            ),
+            (
+                "fractional_occ",
+                UhfConfig {
+                    fractional_occ: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "smearing",
+                UhfConfig {
+                    smearing_sigma: Some(0.01),
+                    ..Default::default()
+                },
+            ),
+            (
+                "mom",
+                UhfConfig {
+                    mom_after_iter: 3,
+                    ..Default::default()
+                },
+            ),
+        ];
+        for (name, c) in cases {
+            assert!(!stall_rescue_eligible(&c, false, false), "{name}");
+        }
+        let initial = UhfConfig {
+            mom_reference: crate::mom::MomReference::Initial,
+            ..Default::default()
+        };
+        assert!(
+            !stall_rescue_eligible(&initial, false, false),
+            "mom initial"
+        );
+        assert!(
+            !stall_rescue_eligible(&base, true, false),
+            "fractional blocks"
+        );
+        assert!(
+            !stall_rescue_eligible(&base, false, true),
+            "cdft/injected/symmetry"
+        );
     }
 
     #[test]

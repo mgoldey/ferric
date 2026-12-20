@@ -737,6 +737,12 @@ pub(crate) struct OpenShellJk<'a> {
     /// The same schedule for the DirectJ beside a ΔD-fed pluggable K (one
     /// channel, the total density): on exactly when `k_delta` is.
     pub(crate) j_delta: crate::fock_assembly::DeltaFock,
+    /// The pluggable K builder also builds J[D_α + D_β] in its own integral
+    /// pass ([`crate::fock::KBuilder::fuses_coulomb`]: LinK on the Coulomb
+    /// operator), so the exact-J route runs one walk per iteration instead
+    /// of DirectJ plus two K walks; `k_delta` then carries J, K_α and K_β
+    /// as its three channels.
+    pub(crate) fused_jk: bool,
     /// The iteration [`Self::begin_iteration`] last started.
     k_iter: usize,
     pub(crate) j_buf: Array2<f64>,
@@ -798,7 +804,7 @@ impl<'a> OpenShellJk<'a> {
             inj_jk,
             df_j,
             df_k,
-            started_k: (cosx_sched, pluggable_k),
+            started_k: (cosx_sched, mut pluggable_k),
             need_k,
             omega,
         } = setup;
@@ -847,6 +853,16 @@ impl<'a> OpenShellJk<'a> {
                     pluggable_k.as_deref(),
                 ),
         );
+        // Exact J beside a builder that can build it in the same pass: asked
+        // once, before the loop (a configuration decision, the same on every
+        // rank).
+        let fused_jk = direct_j.is_some()
+            && need_k
+            && omega == 0.0
+            && !injected
+            && pluggable_k
+                .as_deref_mut()
+                .is_some_and(crate::fock::KBuilder::fuses_coulomb);
         Ok(OpenShellJk {
             inj_jk,
             df_j,
@@ -861,6 +877,7 @@ impl<'a> OpenShellJk<'a> {
             d_last_fock: None,
             j_delta: crate::fock_assembly::DeltaFock::new(k_delta.enabled()),
             k_delta,
+            fused_jk,
             k_iter: 0,
             j_buf: Array2::<f64>::zeros((n, n)),
             k_a_buf: Array2::<f64>::zeros((n, n)),
@@ -967,6 +984,20 @@ impl<'a> OpenShellJk<'a> {
             self.d_last_fock = Some((d_a.clone(), d_b.clone()));
         } else if let Some(dfj) = self.df_j.as_mut() {
             dfj.build(d_total, &mut self.j_buf)?;
+        } else if self.fused_jk {
+            // J, K_α and K_β in one walk (on ΔD_σ when this iteration is
+            // incremental); `build_k` finds K filled.
+            let pk = self.pluggable_k.as_mut().expect("fused J/K builder");
+            let (j, ka, kb) = (&mut self.j_buf, &mut self.k_a_buf, &mut self.k_b_buf);
+            self.total_quartets += self.k_delta.build_fused(
+                self.k_iter,
+                &[d_a, d_b],
+                &mut [j, ka, kb],
+                |src, out| match out {
+                    [j, ka, kb] => pk.build_jk_open((src[0], src[1]), j, (ka, kb)),
+                    _ => unreachable!("open-shell fused build: J, K_α and K_β"),
+                },
+            )?;
         } else {
             let dj = self.direct_j.as_mut().expect("DirectJ built before loop");
             self.total_quartets += self.j_delta.build(
@@ -996,8 +1027,9 @@ impl<'a> OpenShellJk<'a> {
         if let Some((_, ik)) = self.inj_jk.as_mut() {
             self.total_quartets +=
                 crate::fock_assembly::build_open_shell_pluggable_k(ik.as_mut(), d_a, d_b, ka, kb)?;
-        } else if self.direct_jk.is_some() {
-            // K_α/K_β already filled by the combined single-pass build.
+        } else if self.direct_jk.is_some() || self.fused_jk {
+            // K_α/K_β already filled by the combined single-pass build, or
+            // by the pluggable builder's fused J/K walk in `build_j`.
         } else if let Some(pk) = self.pluggable_k.as_mut() {
             // Per spin `update_density(src)` + `build(src)` (see
             // `fock_assembly::build_open_shell_pluggable_k`), on ΔD_σ when this
