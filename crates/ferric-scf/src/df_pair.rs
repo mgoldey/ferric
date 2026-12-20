@@ -151,8 +151,8 @@ impl PairLayout {
     }
 
     /// The pure part of [`Self::schwarz`]: the full square of shell pairs
-    /// that [`PairCut::above`]`(thresh, [q_aux_max])` keeps, with `thresh ≤ 0`
-    /// keeping all. `q` must be symmetric (a Schwarz table is).
+    /// that [`PairCut::above`]`(thresh, [q_aux_max])` keeps (`thresh ≤ 0`
+    /// keeps all). `q` must be symmetric (a Schwarz table is).
     pub fn from_shell_bounds(
         q: &Array2<f64>,
         dims: &[usize],
@@ -164,7 +164,7 @@ impl PairLayout {
         let nao = (0..nsh).map(|s| offs[s] + dims[s]).max().unwrap_or(0);
         let set = ShellPairSet::build(
             q.view(),
-            &PairCut::above(thresh, &[q_aux_max]).keep_all_at_nonpositive(),
+            &PairCut::above(thresh, &[q_aux_max]),
             Triangle::Full,
             PairOrder::RowMajor,
         );

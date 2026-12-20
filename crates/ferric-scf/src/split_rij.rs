@@ -988,12 +988,11 @@ impl std::fmt::Debug for SplitRiJ {
     }
 }
 
-/// The keep rule of one (shell pair, aux shell) block: the pair's Schwarz
-/// factor times the aux shell's `qk` above `thresh`, every block kept at
-/// `thresh <= 0` (the shell-pair rule with the aux shell's own factor).
+/// The keep rule of one (shell pair, aux shell) block: the shell-pair rule
+/// with the aux shell's own factor `qk` (every block kept at `thresh <= 0`).
 #[inline]
 fn block_cut(thresh: f64, qk: &f64) -> PairCut<'_> {
-    PairCut::above(thresh, std::slice::from_ref(qk)).keep_all_at_nonpositive()
+    PairCut::above(thresh, std::slice::from_ref(qk))
 }
 
 impl SplitRiJ {
@@ -1055,10 +1054,10 @@ impl SplitRiJ {
         let nsh = obs_sh.len();
         let mut kept_blocks = 0usize;
         let total_blocks = packed_len(nsh) * aux_sh.len();
-        // PairScreen's rule, with `thresh <= 0` keeping every pair.
+        // The one shell-pair rule (PairScreen's).
         let kept_pairs = ShellPairSet::build(
             q.view(),
-            &PairCut::above(thresh, &[q_aux_max]).keep_all_at_nonpositive(),
+            &PairCut::above(thresh, &[q_aux_max]),
             Triangle::Lower,
             PairOrder::RowMajor,
         );

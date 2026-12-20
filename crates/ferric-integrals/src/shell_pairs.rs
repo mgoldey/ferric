@@ -42,51 +42,22 @@ pub enum PairOrder {
     BoundDescending,
 }
 
-/// What a pair whose scaled bound equals the threshold does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ties {
-    /// Strict `>`: a pair exactly at the threshold is dropped.
-    Drop,
-    /// `>=`: a pair exactly at the threshold is kept.
-    Keep,
-}
-
-/// The keep rule of a [`ShellPairSet`]: keep `(s1, s2)` iff
-/// `((q[s1, s2] · f₀) · f₁) · … > thresh` (`>=` under [`Ties::Keep`]), with
-/// the factors multiplied left to right so a port reproduces its caller's
-/// product bit for bit. With [`Self::keep_all_at_nonpositive`], a threshold
-/// `≤ 0` keeps every pair without reading the table.
+/// The one keep rule of a [`ShellPairSet`]: keep `(s1, s2)` iff
+/// `((q[s1, s2] · f₀) · f₁) · … > thresh`, with the factors multiplied left to
+/// right; a threshold `≤ 0` keeps every pair without reading the table.
+///
+/// Strict `>`: a pair whose scaled bound equals the threshold is dropped, so
+/// every dropped pair has `q · Π f ≤ thresh`. A NaN product is dropped.
 #[derive(Clone, Copy, Debug)]
 pub struct PairCut<'a> {
     factors: &'a [f64],
     thresh: f64,
-    ties: Ties,
-    all_at_nonpositive: bool,
 }
 
 impl<'a> PairCut<'a> {
-    /// Keep a pair iff `q · factors… > thresh` (strict; a threshold `≤ 0`
-    /// still reads the table, so at `0` a zero bound is dropped).
+    /// Keep a pair iff `q · factors… > thresh`; `thresh ≤ 0` keeps all.
     pub fn above(thresh: f64, factors: &'a [f64]) -> Self {
-        Self {
-            factors,
-            thresh,
-            ties: Ties::Drop,
-            all_at_nonpositive: false,
-        }
-    }
-
-    /// The same cut with the tie rule `ties`.
-    pub fn with_ties(self, ties: Ties) -> Self {
-        Self { ties, ..self }
-    }
-
-    /// The same cut, keeping every pair when the threshold is `≤ 0`.
-    pub fn keep_all_at_nonpositive(self) -> Self {
-        Self {
-            all_at_nonpositive: true,
-            ..self
-        }
+        Self { factors, thresh }
     }
 
     /// The threshold.
@@ -97,14 +68,7 @@ impl<'a> PairCut<'a> {
     /// Whether a pair with table value `q` is kept.
     #[inline]
     pub fn keeps(&self, q: f64) -> bool {
-        if self.all_at_nonpositive && self.thresh <= 0.0 {
-            return true;
-        }
-        let x = self.factors.iter().fold(q, |a, &f| a * f);
-        match self.ties {
-            Ties::Drop => x > self.thresh,
-            Ties::Keep => x >= self.thresh,
-        }
+        self.thresh <= 0.0 || self.factors.iter().fold(q, |a, &f| a * f) > self.thresh
     }
 }
 
@@ -412,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cut_matches_the_rule_and_the_ties() {
+    fn the_cut_is_strict_and_nonpositive_keeps_all() {
         let q = table(6);
         let f = [0.5];
         let strict = ShellPairSet::build(
@@ -421,36 +385,22 @@ mod tests {
             Triangle::Lower,
             PairOrder::RowMajor,
         );
-        let ties = ShellPairSet::build(
-            q.view(),
-            &PairCut::above(0.25, &f).with_ties(Ties::Keep),
-            Triangle::Lower,
-            PairOrder::RowMajor,
-        );
+        let mut at_cut = 0;
         for (a, b) in ShellPairSet::all(6, Triangle::Lower).iter() {
             let x = q[(a, b)] * 0.5;
+            at_cut += usize::from(x == 0.25);
             assert_eq!(strict.to_vec().contains(&(a, b)), x > 0.25);
-            assert_eq!(ties.to_vec().contains(&(a, b)), x >= 0.25);
         }
-        assert!(
-            ties.len() > strict.len(),
-            "the table has pairs exactly at the cut"
-        );
-        // Threshold 0: strict drops the zero bound, keep-all keeps it.
-        let zero = ShellPairSet::build(
+        assert!(at_cut > 0, "the table has pairs exactly at the cut");
+        // Threshold 0 keeps every pair, the zero bound included.
+        let all = ShellPairSet::build(
             q.view(),
             &PairCut::above(0.0, &[]),
             Triangle::Lower,
             PairOrder::RowMajor,
         );
-        assert!(!zero.to_vec().contains(&(3, 0)));
-        let all = ShellPairSet::build(
-            q.view(),
-            &PairCut::above(0.0, &[]).keep_all_at_nonpositive(),
-            Triangle::Lower,
-            PairOrder::RowMajor,
-        );
         assert_eq!(all.len(), packed_len(6));
+        assert!(all.to_vec().contains(&(3, 0)));
     }
 
     #[test]

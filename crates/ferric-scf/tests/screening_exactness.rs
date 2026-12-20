@@ -631,16 +631,24 @@ fn significant_pairs_actually_screens_alkane_8() {
     // a genuine second witness to the same property
     // `link_k_matches_dense_in_the_trivial_limit` checks through LinK's output,
     // one level lower down at the pair list itself.
-    let sp_zero = SignificantPairs::build(bound.as_dyn(), nsh, 0.0);
+    // The pair list keeps every pair at thresh <= 0 by rule, so the
+    // zero-detector reads the stored diagonal bounds the list screens on.
+    let sp_zero_count = (0..nsh)
+        .flat_map(|i| (0..nsh).map(move |j| (i, j)))
+        .filter(|&(i, j)| bound.as_dyn().estimate(i, j, i, j).sqrt() > 0.0)
+        .count();
     assert_eq!(
-        sp_zero.total_pairs(),
-        full_square,
+        SignificantPairs::build(bound.as_dyn(), nsh, 0.0).total_pairs(),
+        full_square
+    );
+    assert_eq!(
+        sp_zero_count, full_square,
         "alkane_8/cc-pVDZ: at thresh=0 only {} of {full_square} ordered shell pairs survive. \
          Because the comparison is a strict `>`, a stored Q of exactly 0.0 makes its pair \
          unreachable at EVERY threshold, so the screen has no off switch and the trivial limit \
          does not exist. Check SCHWARZ_TABLE_PRECISION and SCHWARZ_Q_FLOOR in \
          crates/ferric-integrals/src/schwarz.rs.",
-        sp_zero.total_pairs()
+        sp_zero_count
     );
 }
 

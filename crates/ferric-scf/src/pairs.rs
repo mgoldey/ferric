@@ -38,8 +38,9 @@ impl SignificantPairs {
     /// `0.37·sqrt(threshold)` (butane/def2-SVP: 3.7e-7 at 1e-12, 3.7e-9 at
     /// 1e-16, 5.6e-11 at 1e-20) instead of at threshold scale.
     ///
-    /// Non-positive thresholds keep every pair whose bound is positive
-    /// (thresh 0) or every pair outright (negative), as before.
+    /// The keep rule is the one shell-pair rule
+    /// ([`ferric_integrals::shell_pairs::PairCut`]): strict `>`, and a
+    /// non-positive threshold keeps every pair.
     pub fn build(bound: &dyn Bound, nshells: usize, threshold: f64) -> Self {
         let q = ShellBounds::from_table(Array2::from_shape_fn((nshells, nshells), |(i, j)| {
             bound.estimate(i, j, i, j).sqrt()

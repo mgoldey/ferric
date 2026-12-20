@@ -93,9 +93,8 @@ impl PairScreen {
     /// bound table `q` (`nsh × nsh`), the shell sizes and offsets.
     ///
     /// The keep rule is [`PairCut::above`]`(thresh, [q_aux_max])`: strict
-    /// `>`, so at `thresh = 0` a pair whose bound is exactly zero is dropped
-    /// and a NaN product is always dropped (DF-J never builds a screen at
-    /// `thresh <= 0`).
+    /// `>`, a NaN product dropped, `thresh <= 0` keeping every pair (DF-J
+    /// never builds a screen at `thresh <= 0`).
     pub fn from_shell_bounds(
         q: &Array2<f64>,
         dims: &[usize],

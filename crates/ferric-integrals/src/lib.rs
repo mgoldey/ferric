@@ -104,7 +104,7 @@ pub fn libint_version() -> &'static str {
 
 pub use engine::libint_max_deriv_order;
 pub use schwarz::{BoundFlavor, ShellBounds};
-pub use shell_pairs::{packed_index, packed_len, PairCut, PairOrder, ShellPairSet, Ties, Triangle};
+pub use shell_pairs::{packed_index, packed_len, PairCut, PairOrder, ShellPairSet, Triangle};
 
 /// Integral classes reported by [`libint_max_am`], in the shim's `cls` order
 /// (the order `ferric --version` prints them in).
