@@ -51,7 +51,14 @@ def ferric(case, n, atoms, d):
         f"{len(atoms)}\nwater chain n={n}\n{xyz_lines(atoms)}\n"
     )
     common_scf = "max_iter = 200\nenergy_conv = 1e-8\ndensity_conv = 1e-7\n"
-    if case == "pbe0-exact":
+    if case in ("pbe0-exact", "pbe0-exact-link"):
+        # pbe0-exact-link: the NWChem comparison's ferric settings (one-pass
+        # LinK J/K, #812 and #816; no density-fitted pre-stage).
+        link = (
+            'k_builder = "link"\ndf_guess = false\n'
+            if case == "pbe0-exact-link"
+            else ""
+        )
         body = f"""[method]
 kind = "ksdft"
 
@@ -64,7 +71,7 @@ grid_prune = "none"
 [scf]
 {common_scf}df_j_aux = ""
 df_k_aux = ""
-"""
+{link}"""
     elif case == "pbe0-df":
         body = f"""[method]
 kind = "ksdft"
@@ -275,4 +282,16 @@ for case, (desc, codes) in CASES.items():
         d.mkdir(parents=True, exist_ok=True)
         for n in NS:
             WRITERS[code](case, n, chain(n), d)
+
+# The exact-integral rerun against NWChem (README "NWChem rerun"): ferric with
+# fused LinK and no DF pre-stage, and NWChem, at 48 and 96 atoms.
+if len(sys.argv) <= 2:
+    for case, code, ns in (
+        ("pbe0-exact-link", "ferric", (16, 32)),
+        ("pbe0-exact", "nwchem", (32,)),
+    ):
+        d = OUT / case / code
+        d.mkdir(parents=True, exist_ok=True)
+        for n in ns:
+            WRITERS[code](case if code == "ferric" else "pbe0-exact", n, chain(n), d)
 print("wrote inputs under", OUT)

@@ -150,6 +150,40 @@ Energy minus ferric's, µHa:
 | 16 | -1218.71401375 | -0.2 | +0.1 |
 
 
+## NWChem rerun, exact J/K (2026-12-20)
+
+A second side-by-side run of exact-integral PBE0 against NWChem, after the
+one-pass LinK J/K build and the exact J/K fold (#812 and #816). ferric was
+built from source at the head of #816 (stacked on #812), with libint2 2.13.1,
+libxc 7.0.0 and Ubuntu's OpenBLAS. Same VM class as above (4-core Xeon
+@ 2.30 GHz, 15 GB), runs one at a time, interleaved between the codes.
+
+Inputs: `inputs/pbe0-exact-link/ferric/` (the exact inputs plus
+`k_builder = "link"` and `df_guess = false`) and `inputs/pbe0-exact/nwchem/`.
+Every run is in `results-nwchem-rerun.json`.
+
+| Water chain | ferric, LinK, no DF pre-stage (s) | NWChem 7.2.2 (s) | ferric, defaults (s) |
+|---|---:|---:|---:|
+| (H2O)16, 48 atoms, 384 bf | 14.45 (14.28, 14.45, 14.75) | 15.91 (15.75, 15.91, 18.27) | 16.92 |
+| (H2O)32, 96 atoms, 768 bf | 56.63 (55.34, 56.63, 56.92) | 57.46 (56.05, 57.46, 58.17) | 86.76 |
+
+Median first, then every run. "Defaults" is `inputs/pbe0-exact/ferric/`
+on the same build: `direct` exchange and the density-fitted pre-stage, one
+run each.
+
+- At 48 atoms ferric was faster in every run, by about 9% at the median.
+- At 96 atoms the two are level: the run ranges overlap.
+- ferric screens at Schwarz 1e-12 and takes 12 SCF iterations; NWChem sets
+  its Schwarz threshold to 1e-9 from the energy target and takes 10.
+- Energies: ferric -2441.0504461 Ha, NWChem -2441.0504151 Ha at 96 atoms
+  (31 µHa, the grid difference noted above).
+- A run of the same comparison on another VM of the same class by the
+  Fock-build work measured 62.9 s against 68.2 s at 96 atoms; machine-to-machine
+  spread is of that order, so compare codes on one machine.
+
+To repeat it with a source build of ferric:
+`FERRIC_BIN=/path/to/ferric tools/run_timings.py inputs rerun.json pbe0-exact-link,pbe0-exact ferric,nwchem 16,32 --repeat-under 100`.
+
 ## Notes on the numbers
 
 - **Psi4 exact J/K at n = 16 is not representative.** With 12 GB requested it
