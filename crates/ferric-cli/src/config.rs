@@ -16278,14 +16278,9 @@ mod cli_wired_keys_tests {
             .validate_dft_section()
             .unwrap_err();
         assert!(e.contains("no Kohn-Sham grid"), "{e}");
-        let e = cfg(
-            "gw",
-            "energy",
-            1,
-            "[dft]\ngrid_partition = \"becke\"\n",
-        )
-        .validate_dft_section()
-        .unwrap_err();
+        let e = cfg("gw", "energy", 1, "[dft]\ngrid_partition = \"becke\"\n")
+            .validate_dft_section()
+            .unwrap_err();
         assert!(e.contains("grid_partition"), "{e}");
     }
 

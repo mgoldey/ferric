@@ -6724,26 +6724,26 @@ fn double_hybrid_notices(method: &str, d3bj: bool, open_shell: bool) -> Vec<Stri
     let (parameters, shift) = match (method, d3bj) {
         ("b2plyp", false) => (
             "Grimme's 2006 set (0.53 HF, 0.47 B88, 0.73 LYP, 0.27 PT2)".to_string(),
-            "1.0e-6",
+            "5.9e-5",
         ),
         ("b2plyp", true) => (
             "Grimme's 2006 set (0.53 HF, 0.47 B88, 0.73 LYP, 0.27 PT2) plus D3(BJ) with the \
              B2PLYP row of Goerigk and Grimme 2011"
                 .to_string(),
-            "1.0e-6",
+            "5.9e-5",
         ),
         (_, false) => (
             "the no-dispersion set of Kozuch and Martin 2013 (0.72 HF, 0.28 PBE, 0.44 P86, \
              c_os = 0.51, c_ss = 0.36); the 2011 DSD-PBEP86-D2 set is not available"
                 .to_string(),
-            "1.2e-6",
+            "4.6e-5",
         ),
         (_, true) => (
             "the D3(BJ) refit set of Kozuch and Martin 2013 (0.69 HF, 0.31 PBE, 0.44 P86, \
              c_os = 0.52, c_ss = 0.22, D3(BJ) s6 = 0.48, a1 = 0, s8 = 0, a2 = 5.6); the 2011 \
              DSD-PBEP86-D2 set is not available"
                 .to_string(),
-            "1.2e-6",
+            "4.6e-5",
         ),
     };
     let scope = if open_shell {
@@ -6751,9 +6751,9 @@ fn double_hybrid_notices(method: &str, d3bj: bool, open_shell: bool) -> Vec<Stri
          validation_udh_pyscf.rs); the closed-shell grid and storage shifts are not measured \
          for it."
     } else {
-        "The energy is validated against PySCF on the flat (75, 110) grid with f64 RI-J storage; \
-         the default pruned grid and f32 RI-J storage shift the total by a measured {shift} Ha \
-         at most on the validation systems."
+        "The energy is validated against PySCF on the flat (75, 110) Becke grid with f64 RI-J \
+         storage; the finer default grid (75, 302 pruned, SSF partition) and f32 RI-J storage \
+         shift the total by a measured {shift} Ha at most on the validation systems."
     };
     let scope = scope.replace("{shift}", shift);
     vec![format!(
