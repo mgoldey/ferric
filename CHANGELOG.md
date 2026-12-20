@@ -235,6 +235,18 @@ the files only.
 
 ### Fixed
 
+- **Open-shell SCF that stalls under DIIS now turns on a level shift.** A
+  default UHF/UKS run whose DIIS error stops falling (the running minimum of
+  `err_max` over five iterations not below 0.9x that of the five before)
+  shifts the virtual orbitals by 0.5 Eh for the rest of the solve, ramped
+  down with `err_max` like `level_shift`, so the converged state is the
+  unshifted one. A PBE0/def2-SVP (H2O)32+ chain did not converge in 200
+  iterations and now converges in 128. A run whose DIIS error keeps falling
+  is unchanged; one that stalls and recovers by itself can take a few more
+  iterations ((H2O)16+: 65 to 69, same energy). It stays off when the input
+  sets its own aid (`level_shift`, `soscf`, `trah_trigger`, MOM, smearing,
+  fractional occupation), and for cDFT, symmetry-blocked and periodic runs.
+
 - **The auto memory budget under a cgroup-v1 limit ignored the cgroup's other
   processes.** It read the static `memory.limit_in_bytes`, so a job sharing a
   v1 cgroup with others budgeted 0.8 x the whole limit (or of the host's
