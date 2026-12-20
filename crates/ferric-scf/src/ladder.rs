@@ -607,20 +607,13 @@ fn with_df_pre_stage<T>(
         df_aux,
         start,
     } = stage;
-    if df_guess_repeats_the_scf(base, df_aux) {
-        return exact(None).map(|r| {
-            DfGuessed::pre_stage_skipped(
-                r,
-                "the SCF already fits J and K on the pre-stage aux".into(),
-            )
-        });
-    }
     let aux = df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX);
-    let policy = pre_stage_policy(mol, prep, bounds, base, aux);
-    if let PreStagePolicy::Skip(why) = policy {
-        return exact(None).map(|r| DfGuessed::pre_stage_skipped(r, why));
-    }
-    let tight = policy == PreStagePolicy::Tight;
+    let tight = match pre_stage_policy(mol, prep, bounds, base, df_aux) {
+        PreStagePolicy::Skip(why) => {
+            return exact(None).map(|r| DfGuessed::pre_stage_skipped(r, why))
+        }
+        p => p == PreStagePolicy::Tight,
+    };
     let t = ferric_core::timing::Stage::start("scf:df-pre-stage");
     let pre_stage = match start {
         _ if PRE_STAGE_REFUSED.with(std::cell::Cell::get) => Err(FerricError::MemoryExhausted(
@@ -628,10 +621,8 @@ fn with_df_pre_stage<T>(
              `with_df_pre_stage_refused` (a test seam)"
                 .into(),
         )),
-        None => df_pre_stage_config(base, aux, tight)
-            .and_then(|df_cfg| solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)),
-        Some(d) => df_pre_stage_config(base, aux, tight).and_then(|mut df_cfg| {
-            df_cfg.init_guess_density = Some(d.clone());
+        _ => df_pre_stage_config(base, aux, tight).and_then(|mut df_cfg| {
+            df_cfg.init_guess_density = start.cloned();
             solve_rhf(ctx, mol, prep, op, bounds, &df_cfg)
         }),
     };
@@ -774,32 +765,38 @@ thread_local! {
 }
 
 /// Run `f` with every DF-guess pre-stage started on THIS thread treated as
-/// explicitly requested (`df_guess = true`): the cost estimate still picks
-/// its stopping point but never skips it. Restored when `f` returns or
-/// unwinds.
-pub fn with_df_guess_requested<R>(f: impl FnOnce() -> R) -> R {
+/// explicitly requested (`df_guess = true`) when `requested` holds: the cost
+/// estimate still picks its stopping point but never skips it. Restored when
+/// `f` returns or unwinds.
+pub fn with_df_guess_requested<R>(requested: bool, f: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
             PRE_STAGE_REQUESTED.with(|c| c.set(self.0));
         }
     }
-    let _restore = Restore(PRE_STAGE_REQUESTED.with(|c| c.replace(true)));
+    let _restore = Restore(PRE_STAGE_REQUESTED.with(|c| c.replace(requested)));
     f()
 }
 
-/// How the pre-stage on `aux` runs for `base` on `mol`
-/// ([`crate::df_guess_cost`]): skipped where a fitted iteration is estimated
-/// to cost about as much as an exact one, unless explicitly requested
-/// ([`with_df_guess_requested`]), where it runs loose instead. The decision
-/// and its numbers are noted in the run log (`df_guess_cost` record).
+/// How the pre-stage on `df_aux` (`None`: [`DF_GUESS_DEFAULT_AUX`]) runs
+/// for `base` on `mol`: skipped where it would repeat the SCF
+/// ([`df_guess_repeats_the_scf`]) or where a fitted iteration is estimated
+/// to cost about as much as an exact one ([`crate::df_guess_cost`]), unless
+/// explicitly requested ([`with_df_guess_requested`]), where it runs loose
+/// instead. The cost decision and its numbers are noted in the run log
+/// (`df_guess_cost` record).
 fn pre_stage_policy(
     mol: &Molecule,
     prep: &PreparedBasis,
     bounds: &SchwarzBounds,
     base: &RhfConfig,
-    aux: &str,
+    df_aux: Option<&str>,
 ) -> PreStagePolicy {
+    if df_guess_repeats_the_scf(base, df_aux) {
+        return PreStagePolicy::Skip("the SCF already fits J and K on the pre-stage aux".into());
+    }
+    let aux = df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX);
     let Some(naux) = crate::df_guess_cost::aux_function_count(mol, aux) else {
         // `df_pre_stage_config` reports an aux that does not load.
         return PreStagePolicy::Tight;
@@ -841,6 +838,16 @@ fn as_requested(policy: PreStagePolicy, requested: bool) -> PreStagePolicy {
     match policy {
         PreStagePolicy::Skip(_) if requested => PreStagePolicy::Loose,
         p => p,
+    }
+}
+
+/// `FERRIC_DF_GUESS_TIGHT`: `Some(false)` for `0`/`off`/`false`,
+/// `Some(true)` for `1`/`on`/`true`, `None` when unset or anything else.
+fn tight_override() -> Option<bool> {
+    match std::env::var("FERRIC_DF_GUESS_TIGHT").ok()?.as_str() {
+        "0" | "off" | "false" => Some(false),
+        "1" | "on" | "true" => Some(true),
+        _ => None,
     }
 }
 
@@ -935,12 +942,7 @@ fn df_pre_stage_config(base: &RhfConfig, aux: &str, tight: bool) -> Result<RhfCo
     //
     // `FERRIC_DF_GUESS_TIGHT=0` / `=1` forces the loosened / tight policy for
     // A/B without a rebuild.
-    let tight_df = match std::env::var("FERRIC_DF_GUESS_TIGHT").ok().as_deref() {
-        Some("0") | Some("off") | Some("false") => false,
-        Some("1") | Some("on") | Some("true") => true,
-        _ => tight,
-    };
-    if tight_df {
+    if tight_override().unwrap_or(tight) {
         // Inherit base.density_conv / base.energy_conv verbatim; the cap still
         // stops a fitted Fock that cannot reach the exact thresholds, so this
         // degrades to "best DF density available" rather than spinning.
@@ -1065,11 +1067,7 @@ impl DfGuessPlan {
     /// Run `f` (a solve behind the pre-stage) under this plan's request:
     /// inside [`with_df_guess_requested`] when `df_guess = true` was explicit.
     pub fn scope<R>(&self, f: impl FnOnce() -> R) -> R {
-        if self.requested == Some(true) {
-            with_df_guess_requested(f)
-        } else {
-            f()
-        }
+        with_df_guess_requested(self.requested == Some(true), f)
     }
 
     /// Decide for `base` on `mol`: `requested` is the caller's `df_guess`
@@ -1319,9 +1317,11 @@ mod tests {
             assert_eq!(as_requested(p.clone(), false), p);
         }
         assert!(!PRE_STAGE_REQUESTED.with(std::cell::Cell::get));
-        assert!(with_df_guess_requested(
-            || PRE_STAGE_REQUESTED.with(std::cell::Cell::get)
-        ));
+        let inside = |requested| {
+            with_df_guess_requested(requested, || PRE_STAGE_REQUESTED.with(std::cell::Cell::get))
+        };
+        assert!(inside(true));
+        assert!(!inside(false));
         assert!(!PRE_STAGE_REQUESTED.with(std::cell::Cell::get));
     }
 
