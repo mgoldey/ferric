@@ -750,8 +750,8 @@ impl Walk<'_> {
         scales: &mut Option<Vec<f64>>,
     ) -> Result<usize, FerricError> {
         use crate::quartet_scatter::{
-            build_d_max_shell_spin_sum, scatter_bra_pair, CsbScreen, DensityScreen, JkMode,
-            PairSpec,
+            build_d_max_shell_spin_sum, scatter_bra_pair_with_kets, CsbScreen, DensityScreen,
+            JkMode, PairSpec,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -802,6 +802,11 @@ impl Walk<'_> {
         // build; see `CsbScreen`).
         let csb = m_table.map(|m| CsbScreen::new(q_table, m, &screen, thresh));
         let csb = csb.as_ref();
+        // Without CSB, the Schwarz ket lists (same quartets, fewer tests).
+        let kets = csb
+            .is_none()
+            .then(|| crate::quartet_scatter::SchwarzKets::new(q_table, &screen, thresh));
+        let kets = kets.as_ref();
 
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
         // One group's bra pairs scattered into `mode`.
@@ -812,9 +817,9 @@ impl Walk<'_> {
                     continue;
                 }
                 pool.with(|engine| {
-                    local_count += scatter_bra_pair(
-                        engine, prep, dims, offs, q_table, csb, x_table, &screen, thresh, d_total,
-                        s1, s2, mode, true,
+                    local_count += scatter_bra_pair_with_kets(
+                        engine, prep, dims, offs, q_table, csb, kets, x_table, &screen, thresh,
+                        d_total, s1, s2, mode, true,
                     );
                 });
             }
@@ -974,6 +979,10 @@ impl Walk<'_> {
         // The CSB screen over `m_table`, with its ket lists (built once per
         // build; see `CsbScreen`).
         let csb = m_table.map(|m| CsbScreen::new(q_table, m, &screen, self.thresh));
+        // Without CSB, the Schwarz ket lists (same quartets, fewer tests).
+        let kets = csb
+            .is_none()
+            .then(|| crate::quartet_scatter::SchwarzKets::new(q_table, &screen, self.thresh));
 
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
         let profile = profile_t0.map(|t0| BuildProfile::new(t0, n_pairs, n_groups, digest));
@@ -982,6 +991,7 @@ impl Walk<'_> {
             prep,
             q_table,
             csb: csb.as_ref(),
+            kets: kets.as_ref(),
             x_table,
             screen: &screen,
             thresh: self.thresh,
@@ -1080,6 +1090,7 @@ struct GroupJob<'g> {
     prep: &'g PreparedBasis,
     q_table: &'g Array2<f64>,
     csb: Option<&'g crate::quartet_scatter::CsbScreen<'g>>,
+    kets: Option<&'g crate::quartet_scatter::SchwarzKets<'g>>,
     x_table: Option<&'g Array2<f64>>,
     screen: &'g crate::quartet_scatter::DensityScreen<'g>,
     thresh: f64,
@@ -1097,7 +1108,7 @@ impl GroupJob<'_> {
         profile: Option<&BuildProfile>,
         mode: &mut crate::quartet_scatter::JkMode<'_>,
     ) -> usize {
-        use crate::quartet_scatter::{scatter_bra_pair, scatter_bra_pair_probed};
+        use crate::quartet_scatter::{scatter_bra_pair_probed, scatter_bra_pair_with_kets};
         use std::sync::atomic::Ordering;
         let t_group = std::time::Instant::now();
         let (prep, d) = (self.prep, self.d);
@@ -1108,9 +1119,10 @@ impl GroupJob<'_> {
             if ferric_core::INTERRUPT.load(Ordering::Relaxed) {
                 continue;
             }
-            let (q, m, x, scr, t) = (
+            let (q, m, k, x, scr, t) = (
                 self.q_table,
                 self.csb,
+                self.kets,
                 self.x_table,
                 self.screen,
                 self.thresh,
@@ -1118,11 +1130,11 @@ impl GroupJob<'_> {
             self.pool.with(|engine| {
                 count += match profile {
                     Some(_) => scatter_bra_pair_probed::<true>(
-                        engine, prep, dims, offs, q, m, x, scr, t, d, s1, s2, mode, true,
+                        engine, prep, dims, offs, q, m, k, x, scr, t, d, s1, s2, mode, true,
                         &mut times,
                     ),
-                    None => scatter_bra_pair(
-                        engine, prep, dims, offs, q, m, x, scr, t, d, s1, s2, mode, true,
+                    None => scatter_bra_pair_with_kets(
+                        engine, prep, dims, offs, q, m, k, x, scr, t, d, s1, s2, mode, true,
                     ),
                 };
             });
