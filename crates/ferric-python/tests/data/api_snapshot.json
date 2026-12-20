@@ -6857,6 +6857,39 @@
     "name": "memory_budget_gb"
    }
   ],
+  "ri_imat_panels": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "x_ov"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_full"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nocc"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nocc_total"
+   },
+   {
+    "default": "0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "first_occ"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "panel_rows"
+   },
+   {
+    "default": "'memory'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "storage"
+   }
+  ],
   "ri_ov_pair_blocks": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -6905,6 +6938,39 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "blk"
+   }
+  ],
+  "rows_residency": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "cols"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "resident_bytes"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "1",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "align"
+   },
+   {
+    "default": "2",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "live"
+   },
+   {
+    "default": "True",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "recomputable"
    }
   ],
   "run_adc2": [

@@ -9231,6 +9231,41 @@ def mp2_t2_densities(
     shapes or an unknown storage."""
     ...
 
+def ri_imat_panels(
+    x_ov: NDArray[np.float64],
+    b_full: NDArray[np.float64],
+    nocc: int,
+    nocc_total: int,
+    first_occ: int = 0,
+    panel_rows: int | None = None,
+    storage: Literal["memory", "disk", "recompute"] = "memory",
+) -> NDArray[np.float64]:
+    """The RI-MP2 Lagrangian matrix ``Imat`` ``(nmo, nmo)`` from ``x_ov``
+    ``(naux, nocc*nvir)`` and the dressed ``b_full`` ``(naux, nmo, nmo)``:
+    ``Imat[q, i] = -2 sum_{P,a} x_ov[P,ia] b_full[P,q,a]``,
+    ``Imat[q, a] = -2 sum_{P,i} x_ov[P,ia] b_full[P,q,i]`` (active occupied
+    from ``first_occ``, virtuals from ``nocc_total``; other columns zero).
+    ``b_full`` is held as MO-row panels of ``panel_rows`` rows (default all;
+    else a multiple of 8) at the tier ``storage``; neither changes a bit.
+    ValueError on inconsistent shapes or an unknown storage."""
+    ...
+
+def rows_residency(
+    rows: int,
+    cols: int,
+    resident_bytes: int,
+    budget_bytes: int,
+    align: int = 1,
+    live: int = 2,
+    recomputable: bool = True,
+) -> tuple[str, int]:
+    """Where a ``rows x cols`` f64 tensor lives beside ``resident_bytes``
+    under ``budget_bytes``, as ``(storage, panel_rows)``: one panel when it
+    fits, else the widest multiple of ``align`` whose ``live`` panels fit;
+    the storage ("memory", "disk" or "recompute") follows the process
+    storage policy. Raises when nothing fits."""
+    ...
+
 def ri_ov_pair_blocks(
     b_left: NDArray[np.float64],
     nvir_left: int,

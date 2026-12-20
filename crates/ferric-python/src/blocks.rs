@@ -53,6 +53,7 @@ mod grid_lr;
 mod jk_general;
 mod layout;
 mod ov_pair;
+mod b_full_panels;
 mod t2_slabs;
 mod provenance;
 mod ragged_store;
@@ -60,6 +61,7 @@ mod stored_solvers;
 mod store_plans;
 
 use super::{make_err, PyBasisSet, PyMolecule};
+use b_full_panels::{ri_imat_panels, rows_residency};
 use cosx_builder::PyCosxK;
 use ov_pair::ri_ov_pair_blocks;
 use t2_slabs::mp2_t2_densities;
@@ -4248,5 +4250,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(certificate_from_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(ri_ov_pair_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(mp2_t2_densities, m)?)?;
+    m.add_function(wrap_pyfunction!(ri_imat_panels, m)?)?;
+    m.add_function(wrap_pyfunction!(rows_residency, m)?)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)
 }
