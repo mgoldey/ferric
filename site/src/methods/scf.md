@@ -1454,19 +1454,25 @@ flat 75 × 302 grid, the others on the default grid):
 | dodecane, HF/cc-pVDZ | tight | 18.89 s | 19.35 s | 35.45 s |
 | dodecane, PBE0/def2-SVP | tight | 16.56 s | 15.81 s | 30.52 s |
 | C24H50, HF/cc-pVDZ | tight | 90.41 s | 93.30 s | 181.57 s |
+| ferrocene, PBE0/def2-SVP | tight | 13.35 s | 11.47 s | 22.68 s |
+| Mo(CO)6, PBE0/def2-SVP (Mo ECP) | tight | 7.98 s | 7.44 s | 9.28 s |
 
 The Hartree-Fock rows run the same pre-stage before and after (no grid to
 coarsen, same policy), so their differences are run-to-run noise. Final
-energies agree within 5e-10 Ha across the three columns.
+energies agree within 5e-10 Ha across the three columns. Ferrocene needs 22
+exact iterations from the atomic guess and 6 after the pre-stage. Water with
+both O-H bonds stretched to 1.5x and N2 at 1.5x its bond length (HF and PBE0,
+def2-SVP/TZVP) reach the same energy with and without it, in 5 or 6 exact
+iterations after it against 10 to 12 without.
 
 **When to set it yourself.** Leave it unset for single-point energies. Set
 `df_guess = false` when you supply a good starting point another way (a
 reference file, `guess_basis`, a nearby geometry) or when you time the exact
 SCF alone. An explicit `df_guess = true` always runs the pre-stage, loosely
-where the estimate would have skipped it. The estimate was calibrated on
-well-behaved closed shells; a system whose SCF needs many more iterations
-than usual from the atomic guess moves the balance toward the pre-stage, so
-try `df_guess = true` there if the skip line appears.
+where the estimate would have skipped it. A system whose SCF needs many more
+iterations than usual from the atomic guess (ferrocene above: 22) moves the
+balance toward the pre-stage, so try `df_guess = true` there if the skip line
+appears.
 
 ### Secondary-basis guess (Q-Chem `BASIS2`)
 
