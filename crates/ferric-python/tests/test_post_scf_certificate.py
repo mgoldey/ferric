@@ -255,9 +255,9 @@ def test_tddft_certificate_reports_the_grid_it_ran_on():
     c = r.certificate
     assert c["capability"] == "tddft"
     assert c["grade"] == "proven_narrow"
-    assert r.grid == (75, 110, "nwchem-radial", 1e-14)
+    assert r.grid == (75, 302, "nwchem-radial", 1e-14)
     grid = next(a for a in c["approximations"] if a["name"] == "response-grid")
-    assert grid["detail"] == "(75, 110), nwchemradial, weight cut 1e-14 [default]"
+    assert grid["detail"] == "(75, 302), nwchemradial, weight cut 1e-14, ssf partition [default]"
     # The only warnings are the reference's (water / STO-3G is outside the
     # RKS anchor).
     assert _own_warnings(c) == []
