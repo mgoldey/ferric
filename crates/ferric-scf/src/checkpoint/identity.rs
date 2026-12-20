@@ -363,6 +363,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         raw_handoff: _,
         // A record the solver writes of the route it took: moves no number.
         eri_route: _,
+        k_builder_route: _,
     } = config;
     // An empty potential is the same physics as none: every consumer treats it as
     // a no-op, and QM/MM with no MM atoms produces either.
@@ -437,9 +438,12 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         ("gc_rotation", format!("{gc_rotation:?}")),
         // The direct J/K digest moves energies by about 1e-12 Ha (summation
         // order; `quartet_scatter::JkDigest`). Recorded resolved (config,
-        // then `FERRIC_JK_DIGEST`, then `pair`), so an unset key and `pair`
-        // are one identity and the variable needs no entry of its own. A
-        // file written before the field existed ran the legacy digest
+        // then `FERRIC_JK_DIGEST`, then `pair`), so the variable needs no
+        // entry of its own, and marked `(unset)` when neither names it: an
+        // unset digest lets a restricted exact solve default to fused LinK
+        // (`rhf::default_exact_k_builder`), a named one keeps the direct
+        // builder, and the two differ by about 1e-10 Ha. A file written
+        // before the field existed ran the legacy digest
         // (`ABSENT_IN_OLDER_FILES`).
         ("jk_digest", jk_digest_value(*jk_digest)),
         // The rotated walk's shared-primitive kernel moves energies by about
@@ -498,8 +502,19 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
 /// `FERRIC_JK_DIGEST`, else `pair`), canonically spelled. A malformed
 /// variable keeps its raw text (the SCF itself refuses it).
 fn jk_digest_value(config: Option<crate::quartet_scatter::JkDigest>) -> String {
-    crate::quartet_scatter::JkDigest::resolved_label(config)
+    let label = crate::quartet_scatter::JkDigest::resolved_label(config);
+    let named = config.is_some()
+        || ferric_core::config::env_lookup(crate::quartet_scatter::JK_DIGEST_ENV).is_some();
+    if named {
+        label
+    } else {
+        format!("{label}{JK_DIGEST_UNSET}")
+    }
 }
+
+/// The mark [`jk_digest_value`] puts after a digest neither the config nor
+/// `FERRIC_JK_DIGEST` named.
+const JK_DIGEST_UNSET: &str = " (unset)";
 
 /// Fields a file written before they existed lacks, with the value that file
 /// was computed under: the comparison reads the absent field as that value.
@@ -861,6 +876,13 @@ pub(super) fn describe(mismatches: &[Mismatch]) -> String {
 fn with_hint(m: &Mismatch) -> String {
     let changed_default = ABSENT_IN_OLDER_FILES.iter().any(|(n, _)| *n == m.name);
     match (&m.file, changed_default && m.current.is_some()) {
+        // A file whose digest nobody named resumes with none named.
+        (Some(file), true) if m.name == "jk_digest" && file.ends_with(JK_DIGEST_UNSET) => {
+            format!(
+                "{m} (leave jk_digest and FERRIC_JK_DIGEST unset to resume this file, \
+                 or rerun the SCF without it)"
+            )
+        }
         (Some(file), true) => format!(
             "{m} (set {} = \"{file}\" to resume this file, or rerun the SCF without it)",
             m.name

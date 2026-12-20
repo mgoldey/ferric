@@ -587,6 +587,11 @@ pub struct RhfConfig {
     /// from, for the certificate. Written by the solver.
     #[doc(hidden)]
     pub eri_route: crate::incore_jk::EriRouteRecord,
+    /// Internal: the exchange builder the last restricted SCF on this config
+    /// took by default (`k_builder` unset), for the certificate. Written by
+    /// the solver.
+    #[doc(hidden)]
+    pub k_builder_route: crate::options::KBuilderRecord,
     /// The internal contraction rotation of generally contracted shells
     /// (cc-pVXZ) in the exact four-centre J/K builds
     /// ([`crate::direct_jk::GcRotate`]; `crate::direct_jk::gc_rotation`):
@@ -699,6 +704,7 @@ impl Default for RhfConfig {
             raw_handoff: None,
             eri: crate::incore_jk::EriMode::Auto,
             eri_route: Default::default(),
+            k_builder_route: Default::default(),
             gc_rotation: None,
             jk_digest: None,
             gc_kernel: None,
@@ -2477,13 +2483,22 @@ fn solve_rhf_impl(
         config.diis_flavor != crate::diis::DiisFlavor::Pulay && config.diis_switch_thresh > 0.0,
         env.ooc_budget,
     );
-    let (route, df_j, df_k) = RhfRoute::resolve(
+    let (mut route, df_j, df_k) = RhfRoute::resolve(
         &mut phases,
         (ctx, mol, op, prep, config),
         &env,
         k_mix,
         xc_contrib.is_some(),
     )?;
+    route.pluggable_k = default_exact_k_builder(
+        &route,
+        (ctx, op, prep, bounds, config),
+        env.ooc_budget,
+        inj_jk.is_some(),
+    );
+    config
+        .k_builder_route
+        .set(route.pluggable_k.filter(|_| config.k_builder.is_none()));
 
     // `LinkBound::SchwarzRef` applies whichever refinement the wrapped value
     // carries — CSB's Eq. (8) `min` for `csb_m`, CSAM's multiplicative factor
@@ -2495,8 +2510,10 @@ fn solve_rhf_impl(
     // which reads no bound at all).
     let link_schwarz = link_screen(route.pluggable_k, op, prep, config)?;
     if let Some(ls) = &link_schwarz {
-        // LinK follows the SCF's contraction-rotation request, as DirectJ/K do.
+        // LinK follows the SCF's contraction-rotation request and its
+        // shared-primitive kernel setting, as DirectJ/K do.
         ls.gc.copy_request_from(&bounds.gc);
+        ls.gc_kernel.copy_from(&bounds.gc_kernel);
     }
     let link_bound =
         crate::screening::LinkBound::SchwarzRef(link_schwarz.as_ref().unwrap_or(bounds));
@@ -2674,6 +2691,51 @@ fn rhf_initial_density(
     };
     phases.stop(guess_t);
     Ok(d)
+}
+
+/// The exchange builder of a closed-shell SCF whose `k_builder` is unset:
+/// fused LinK ([`crate::link_k::LinkK`], J and K in one pass) on the exact
+/// four-centre route with the Coulomb operator, unless the in-core store will
+/// serve the run (`eri = "incore"`, or `auto` on a compact molecule, where
+/// the store's dense J/K is faster). The fused walk computes the same
+/// quartets as `DirectJK` and digests exchange only where its key passes
+/// (energies equal to the direct builder's to about 1e-10 Ha): measured on
+/// PBE0/def2-SVP water chains, 4 threads, 96 atoms 65.5 s direct against
+/// 62.9 s fused, a tie at 48 atoms. `k_builder = "direct"` keeps the
+/// combined direct builder, and so does `eri = "direct"` or `"incore"` or a
+/// `jk_digest` choice, in the config or `FERRIC_JK_DIGEST` (each names one
+/// of its routes). A named builder, a density-fitted route, an injected J/K
+/// pair or a range-separated / pure functional keep what the route resolved.
+fn default_exact_k_builder(
+    route: &RhfRoute,
+    (ctx, op, prep, bounds, config): (
+        &ParallelContext,
+        Operator,
+        &PreparedBasis,
+        &SchwarzBounds,
+        &RhfConfig,
+    ),
+    budget_bytes: usize,
+    injected: bool,
+) -> Option<KBuilderKind> {
+    // An explicit `eri` ("direct" or "incore") or `jk_digest`, in the config
+    // or in `FERRIC_JK_DIGEST`, names the combined direct builder's own
+    // routes, so either keeps it.
+    let exact = config.k_builder.is_none()
+        && config.eri == crate::incore_jk::EriMode::Auto
+        && config.jk_digest.is_none()
+        && ferric_core::config::env_lookup(crate::quartet_scatter::JK_DIGEST_ENV).is_none()
+        && route.pluggable_k.is_none()
+        && !route.df_any
+        && route.k_buf_consumed
+        && !injected
+        && op == Operator::coulomb()
+        && bounds.op == Operator::coulomb();
+    if exact && !crate::incore_jk::store_would_serve(ctx, prep, bounds, config, budget_bytes) {
+        Some(KBuilderKind::Link)
+    } else {
+        route.pluggable_k
+    }
 }
 
 /// The LinK screening bound for `KBuilderKind::Link`, else `None`.
@@ -2902,6 +2964,12 @@ struct RhfJk<'a> {
     /// The same schedule for the DirectJ beside a ΔD-fed pluggable K (LinK
     /// with exact Coulomb): on exactly when `k_delta` is.
     j_delta: crate::fock_assembly::DeltaFock,
+    /// The pluggable K builder also builds the four-centre J in its own
+    /// integral pass ([`KBuilder::fuses_coulomb`]: LinK on the Coulomb
+    /// operator), so the exact-J route runs one walk per iteration instead
+    /// of DirectJ plus a K walk. Both buffers then follow `k_delta`'s
+    /// schedule, as two channels of one source.
+    fused_jk: bool,
     total_quartets: usize,
     /// The long-range exchange of a range-separated hybrid under
     /// `rsh_lr_exchange = "cosx"` or `rsh_lr_anchor` ([`crate::rsh_lr`]);
@@ -2937,7 +3005,7 @@ impl<'a> RhfJk<'a> {
             Option<crate::split_rij::RiJ<'a>>,
             Option<crate::df_k::DfK<'a>>,
         ),
-        (cosx_sched, k_builder): crate::cosx_schedule::StartedK<'a>,
+        (cosx_sched, mut k_builder): crate::cosx_schedule::StartedK<'a>,
         (inj_jk, inj_xc, inj_k_consumed): (
             Option<(Box<dyn JBuilder + 'a>, Box<dyn KBuilder + 'a>)>,
             Option<Box<dyn XcBuilder + 'a>>,
@@ -3066,6 +3134,16 @@ impl<'a> RhfJk<'a> {
                     k_builder.as_deref(),
                 ),
         );
+        // Exact J beside a builder that can build it in the same pass:
+        // asked once, before the loop (a configuration decision, the same on
+        // every rank).
+        let fused_jk = direct_j.is_some()
+            && !route.df_any
+            && route.k_buf_consumed
+            && inj_jk.is_none()
+            && k_builder
+                .as_deref_mut()
+                .is_some_and(KBuilder::fuses_coulomb);
         Ok(RhfJk {
             xc_contrib,
             inj_jk,
@@ -3086,6 +3164,7 @@ impl<'a> RhfJk<'a> {
             d_last_fock: None,
             j_delta: crate::fock_assembly::DeltaFock::new(k_delta.enabled()),
             k_delta,
+            fused_jk,
             total_quartets: 0,
             rsh_lr: None,
             lr_e_corr: 0.0,
@@ -3235,6 +3314,21 @@ impl<'a> RhfJk<'a> {
             let e_xc_joined = self.build_df_j(d, st.d_occ.as_ref(), phases)?;
             self.build_df_route_k(iter, d, st.d_occ.as_ref(), phases)?;
             e_xc_joined
+        } else if self.fused_jk {
+            let kb = self.k_builder.as_mut().expect("fused J/K builder");
+            self.total_quartets += self.k_delta.build_fused(
+                iter,
+                &[d],
+                &mut [&mut self.j_buf, &mut self.k_buf],
+                |src, out| match out {
+                    [j, k] => kb.build_jk(src[0], j, k),
+                    _ => unreachable!("closed-shell fused build: J and K"),
+                },
+            )?;
+            if crate::link_k::link_debug() {
+                link_debug_check(inp, iter, d, &self.k_buf)?;
+            }
+            None
         } else if self.k_builder.is_some() {
             let dj = self.direct_j.as_mut().expect("DirectJ built before loop");
             self.total_quartets +=

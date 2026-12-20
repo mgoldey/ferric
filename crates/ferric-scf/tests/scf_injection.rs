@@ -146,12 +146,16 @@ fn assert_bitwise(label: &str, a: &ScfResult, b: &ScfResult) {
 }
 
 #[test]
-fn injected_molecular_link_pair_reproduces_solve_rhf_bitwise() {
+fn injected_molecular_link_pair_reproduces_solve_rhf() {
     let su = setup("cc-pvdz");
     let cfg = full_build_config();
     let budget = resolve_three_index_budget(cfg.three_index_budget_bytes);
 
-    // Reference: molecular solve_rhf through the pluggable-K arm (DirectJ + LinkK).
+    // Reference: molecular solve_rhf through the pluggable-K arm. LinK there
+    // builds J and K in one walk (`KBuilder::build_jk`), while the injected
+    // pair below keeps DirectJ beside the K-only LinK walk: the same
+    // integrals and screens, summed in a different order, so the two agree
+    // to rounding rather than bit for bit.
     let ref_cfg = full_build_config().with_k_builder(ferric_scf::options::KBuilderKind::Link);
     let reference =
         solve_rhf(&su.ctx, &su.mol, &su.prep, su.op, &su.bounds, &ref_cfg).expect("reference");
@@ -190,7 +194,16 @@ fn injected_molecular_link_pair_reproduces_solve_rhf_bitwise() {
     };
     let injected = solve_rhf_injected(&su.ctx, &su.mol, &su.prep, su.op, &su.bounds, &cfg, inj)
         .expect("injected");
-    assert_bitwise("water/cc-pVDZ link", &reference, &injected);
+    assert!(reference.converged && injected.converged);
+    assert_eq!(reference.iterations, injected.iterations, "iterations");
+    let de = (reference.energy - injected.energy).abs();
+    let dd = (&reference.density_total - &injected.density_total)
+        .mapv(f64::abs)
+        .fold(0.0f64, |a, &b| a.max(b));
+    assert!(
+        de < 1e-11 && dd < 1e-9,
+        "water/cc-pVDZ link: |dE| {de:.2e}, max|dD| {dd:.2e}"
+    );
 }
 
 #[test]
