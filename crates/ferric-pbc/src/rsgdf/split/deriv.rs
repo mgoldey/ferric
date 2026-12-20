@@ -97,19 +97,6 @@ fn pair_reim(p: &Array3<Complex64>) -> (Array2<f64>, Array2<f64>) {
     (re, im)
 }
 
-/// AO → atom of `prep`.
-fn ao_atoms(prep: &PreparedBasis) -> Vec<usize> {
-    let sh2at = prep.shell_to_atom();
-    let (dims, offs) = (prep.shell_dims(), prep.shell_offsets());
-    let mut out = vec![0usize; prep.nbasis()];
-    for sh in 0..prep.nshells() {
-        for k in 0..dims[sh] {
-            out[offs[sh] + k] = sh2at[sh];
-        }
-    }
-    out
-}
-
 /// `(2/Ω) dv_LR/dG²`, `(2/Ω) dv_SR/dG²` from the weights of
 /// [`kernel_weights`]; `sr_kernel = false` (the stress mutant) zeroes the
 /// SR one.
@@ -927,7 +914,7 @@ impl SplitPlan {
         let n2 = n * n;
         let naux = st.aux.nbasis();
         let (vol, omega) = (st.cell.volume(), st.omega);
-        let aoat = ao_atoms(st.obs);
+        let aoat = st.obs.ao_to_atom();
         let pair_thresh = (0.01 * st.thresh).min(DEFAULT_PAIR_FT_THRESH);
         // P re/im + Σ_P Y Wt re/im (4 × 8 n²); X, X_s, X_c complex + their
         // re/im, Wt, Σ Y P, and the three Wm products (≈ 26 × 8 naux).
@@ -1008,7 +995,7 @@ impl SplitPlan {
         let ns2 = ns * ns;
         let (vol, omega) = (st.cell.volume(), st.omega);
         let yss = Self::smooth_y(sm, y, st.obs.nbasis());
-        let aoat = ao_atoms(&sm.prep);
+        let aoat = sm.prep.ao_to_atom();
         let pair_thresh = (0.01 * st.thresh).min(DEFAULT_PAIR_FT_THRESH);
         let extra_per_g = ns2
             .saturating_mul(32)
@@ -1106,7 +1093,7 @@ impl SplitPlan {
         let n2 = n * n;
         let naux = st.aux.nbasis();
         let (vol, omega) = (st.cell.volume(), st.omega);
-        let aoat = ao_atoms(st.obs);
+        let aoat = st.obs.ao_to_atom();
         let pair_thresh = (0.01 * st.thresh).min(DEFAULT_PAIR_FT_THRESH);
         // P re/im + Σ_P Y Wt re/im (4 × 8 n²); X, X_s, X_c complex + their
         // re/im, Wt, Σ Y P, and the three Wm products (≈ 26 × 8 naux).
@@ -1166,7 +1153,7 @@ impl SplitPlan {
         let ns2 = sm.prep.nbasis() * sm.prep.nbasis();
         let (vol, omega) = (st.cell.volume(), st.omega);
         let yss = Self::smooth_y(sm, y, st.obs.nbasis());
-        let aoat = ao_atoms(&sm.prep);
+        let aoat = sm.prep.ao_to_atom();
         let pair_thresh = (0.01 * st.thresh).min(DEFAULT_PAIR_FT_THRESH);
         let extra_per_g = ns2
             .saturating_mul(32)

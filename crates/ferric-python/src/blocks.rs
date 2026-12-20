@@ -811,11 +811,7 @@ impl PyAoIntegrals {
     }
     /// Atom index of each AO.
     fn ao_atoms(&self) -> Vec<usize> {
-        let mut out = Vec::with_capacity(self.prep.nbasis());
-        for (&atom, &dim) in self.prep.shell_to_atom().iter().zip(self.prep.shell_dims()) {
-            out.extend(std::iter::repeat_n(atom, dim));
-        }
-        out
+        self.prep.ao_to_atom()
     }
     /// Overlap S (nao × nao).
     fn overlap<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {

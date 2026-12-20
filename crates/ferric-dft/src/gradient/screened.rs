@@ -1012,7 +1012,7 @@ fn screened_xc_gradient_k(
         #[cfg(test)]
         Weight1Rows::Stored => Some(build_atomic_grid_with_response(mol, grid_cfg)?.1),
     };
-    let map = bf_to_atom(shell_to_atom, shell_offsets, shell_dims, nbf);
+    let map = ao_atom_map(shell_to_atom, shell_offsets, shell_dims);
     let located = crate::ao_grid::collect_shells(mol, bs)?;
     let shells = owned_shells(&located);
     let hess = dens.needs_hess();

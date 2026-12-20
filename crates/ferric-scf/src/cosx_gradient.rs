@@ -342,7 +342,7 @@ pub fn cosx_exchange_gradient_bilinear_with_q(
     let (grid, weight1) = build_atomic_grid_with_response_pruned(mol, &cfg.grid)?;
     let shells = collect_shells(mol, prep.basis_set())
         .map_err(|e| FerricError::General(format!("cosx_exchange_gradient AO shells: {e:?}")))?;
-    let ao_atom = ao_to_atom(prep);
+    let ao_atom = prep.ao_to_atom();
 
     // Fit: S, the Cholesky factor of S_num, and M_k = Y_k Q = (S_num^{-1} S Y_k)^T.
     let fitdata = if fit {
@@ -482,19 +482,6 @@ fn check_symmetric(d: &Array2<f64>, nbf: usize) -> Result<(), FerricError> {
         )));
     }
     Ok(())
-}
-
-fn ao_to_atom(prep: &PreparedBasis) -> Vec<usize> {
-    let dims = prep.shell_dims();
-    let offs = prep.shell_offsets();
-    let sh2at = prep.shell_to_atom();
-    let mut ao_atom = vec![0usize; prep.nbasis()];
-    for s in 0..prep.nshells() {
-        for i in 0..dims[s] {
-            ao_atom[offs[s] + i] = sh2at[s];
-        }
-    }
-    ao_atom
 }
 
 /// Cholesky factor of `S_num` with two-triangular-solve application of

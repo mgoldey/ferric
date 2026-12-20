@@ -331,6 +331,32 @@ impl PreparedBasis {
     pub fn shell_to_atom(&self) -> &[usize] {
         &self.shell_to_atom
     }
+    /// Atom index of each basis function (length nbasis).
+    pub fn ao_to_atom(&self) -> Vec<usize> {
+        ferric_core::layout::expand_labels(&self.shell_to_atom, &self.shell_dims)
+    }
+    /// The basis functions of each atom as one contiguous range (length
+    /// natoms; empty for an atom with no functions). Shells are grouped by
+    /// atom in every `PreparedBasis` order, so each atom's functions are one
+    /// range.
+    pub fn atom_ao_ranges(&self) -> Vec<std::ops::Range<usize>> {
+        let mut out = vec![0..0; self.atoms.len()];
+        let mut seen = vec![false; self.atoms.len()];
+        for (s, &a) in self.shell_to_atom.iter().enumerate() {
+            let (lo, hi) = (
+                self.shell_offsets[s],
+                self.shell_offsets[s] + self.shell_dims[s],
+            );
+            if seen[a] {
+                assert_eq!(out[a].end, lo, "atom {a}: shells are not contiguous");
+                out[a].end = hi;
+            } else {
+                seen[a] = true;
+                out[a] = lo..hi;
+            }
+        }
+        out
+    }
     /// Number of atoms.
     pub fn natoms(&self) -> usize {
         self.atoms.len()

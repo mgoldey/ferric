@@ -46,7 +46,7 @@
 //! Under `FERRIC_TIMING` a phase table is printed to stderr (RI tensors,
 //! kernel setup, assembly / products, eigensolve, oscillator strengths).
 
-use crate::character::{ao_atoms, x_minus_y, AtomPartitioner};
+use crate::character::{x_minus_y, AtomPartitioner};
 pub use crate::character::{
     AtomCharacter, AtomCharacterSet, AtomPartition, Excitation, PairSpin, RootAmplitudes,
 };
@@ -2043,7 +2043,7 @@ pub(crate) fn atom_character(
     }
     acc.time("atom-resolved character", || {
         let s = oneelectron::overlap(obs);
-        let aoat = ao_atoms(obs);
+        let aoat = obs.ao_to_atom();
         let mut out: Vec<AtomCharacterSet> = Vec::new();
         for &partition in &config.atom_character {
             if out.iter().any(|set| set.partition == partition) {
