@@ -74,6 +74,7 @@ fn grid_cfg() -> AtomicGridConfig {
         n_angular: 110,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     }
 }
 

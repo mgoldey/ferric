@@ -385,6 +385,7 @@ fn keys() -> Vec<Key> {
         key!("dft", "grid_prune", "none | nwchem | nwchem-radial | defgrid1..3", |c| if c.ks_grid() { s("nwchem-radial") } else { Off(NO_GRID) }),
         key!("dft", "grid_radial", "radial points per atom", |c| if c.ks_grid() { n("75") } else { Off(NO_GRID) }),
         key!("dft", "grid_angular", "Lebedev order", |c| if c.ks_grid() { n("302") } else { Off(NO_GRID) }),
+        key!("dft", "grid_partition", "ssf | becke", |c| if c.ks_grid() { s("ssf") } else { Off(NO_GRID) }),
         key!("dft", "grid_weight_cut", "drop grid points with |weight| below this; 0 = off", |c| if c.ks_grid() { n("1e-14") } else { Off(NO_GRID) }),
         key!("dft", "dispersion", "d3bj | d3bj(<functional>) | mbd | mbd(<functional>)", |c| {
             if c.is(&["ksdft", "b2plyp", "dsd-pbep86"]) && (c.energy() || c.is(&["ksdft"])) { Unset("no dispersion correction") } else { Off("Kohn-Sham SCF and the MP2 double hybrids only") }

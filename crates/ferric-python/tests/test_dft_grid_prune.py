@@ -159,3 +159,32 @@ def test_grid_kwargs_gradient_is_that_of_the_grid(water, sto3g, tmp_path):
             energies.append(ferric.run_dft(mol, sto3g, "PBE", **kw).total_energy)
         fd = (energies[0] - energies[1]) / (2 * h)
         assert abs(g[atom, 2] - fd) < 1e-6, (atom, g[atom, 2], fd)
+
+
+def test_grid_partition_default_is_ssf_and_becke_is_selectable(water, sto3g):
+    """`grid_partition`: the default is SSF (spelling it out is bit-identical),
+    "becke" is the partition of earlier releases (a different, close energy:
+    the two differ by the grid's quadrature error, measured 1.0e-6 Ha here),
+    and the SSF grid drops more points under the default weight cut (29,768
+    against 32,808), because its cells are exactly zero away from their atom."""
+    e_none = ferric.run_dft(water, sto3g, "PBE", **SCF).total_energy
+    e_ssf = ferric.run_dft(
+        water, sto3g, "PBE", grid_partition="ssf", **SCF
+    ).total_energy
+    e_becke = ferric.run_dft(
+        water, sto3g, "PBE", grid_partition="becke", **SCF
+    ).total_energy
+    assert e_none == e_ssf, f"{e_none!r} != {e_ssf!r}"
+    assert e_becke != e_ssf, "grid_partition='becke' did not change the SCF grid"
+    assert abs(e_becke - e_ssf) < 1e-5, (e_becke, e_ssf)
+    n_ssf = ferric.dft_grid_point_count(water, grid_partition="ssf")
+    n_becke = ferric.dft_grid_point_count(water, grid_partition="becke")
+    assert n_ssf < n_becke, (n_ssf, n_becke)
+
+
+@pytest.mark.parametrize("bad", ["hirshfeld", "", "voronoi"])
+def test_bad_grid_partition_raises_value_error(water, sto3g, bad):
+    with pytest.raises(ValueError):
+        ferric.run_dft(water, sto3g, "PBE", grid_partition=bad)
+    with pytest.raises(ValueError):
+        ferric.dft_grid_point_count(water, grid_partition=bad)

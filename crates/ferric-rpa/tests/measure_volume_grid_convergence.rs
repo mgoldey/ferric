@@ -197,6 +197,7 @@ fn measure_volume_grid_convergence() {
                     n_angular: na,
                     prune: None,
                     weight_cut: None,
+                    partition: ferric_dft::becke::PartitionScheme::Becke,
                 };
                 let (v, n_e, npts) = volumes_on(&mol, &bs, &d, &tabs, &cfg);
                 let worst = v
@@ -245,6 +246,7 @@ fn measure_volume_grid_convergence() {
                     n_angular: na,
                     prune: None,
                     weight_cut: None,
+                    partition: ferric_dft::becke::PartitionScheme::Becke,
                 };
                 let (v, _n, npts) = volumes_on(&mol, &bs, &d, &empty, &cfg);
                 // The reference `volume_dense_grid` applies NO Hirshfeld

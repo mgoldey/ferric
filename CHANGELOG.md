@@ -235,18 +235,54 @@ the files only.
 
 ### Changed
 
-- **The default Kohn-Sham grid is now 75 x 302 (was 75 x 110).** Every KS
-  path with no grid set (SCF, gradients, Hessians, response, TDDFT; CLI with
-  no `[dft]` grid keys, Python with the `grid_*` kwargs `None`) now runs on
-  `AtomicGridConfig::production()` at peak Lebedev order 302, still
-  `nwchem-radial` pruned with the 1e-14 weight cut, the class of PySCF's
-  level-3 default. Against a flat 150 x 974 grid (PBE0/def2-SVP,
-  `benchmarks/xc-grid/`) the error falls from 354 to 2.6 uHa on benzene,
-  273 to 12 uHa on aspirin, 106 to 3.5 uHa on (H2O)8 and 40 to 0.9 uHa on
-  the water dimer; caffeine is 26 uHa (19 before). SCF wall time rises 1.4x
-  to 1.8x. `grid_angular = 434` or `grid_prune = "defgrid3"` are tighter. **Default-grid
-  absolute energies change** at the uHa level; `grid_angular = 110`
-  reproduces the old grid.
+- **The default Kohn-Sham grid is now 75 x 302 on the SSF partition (was
+  75 x 110 on the Becke partition).** Every KS path with no grid set (SCF,
+  gradients, Hessians, response, TDDFT; the CLI with no `[dft]` grid keys,
+  Python with the `grid_*` keywords `None`) changes in two ways:
+  - **Grid:** peak Lebedev order 302 instead of 110, still `nwchem-radial`
+    pruned with the 1e-14 weight cut: the class of PySCF's level-3 default.
+  - **Partition:** Stratmann-Scuseria-Frisch (SSF) cells instead of Becke's.
+    Both use Becke's atomic-size adjustment. SSF cells are exactly zero away
+    from their atom, so the grid weights cost about O(atoms) per point: 9x
+    faster for 32 waters (96 atoms, 10.7 s to 1.2 s on the default grid,
+    18.9 s to 1.8 s on a flat 75 x 302 grid). PySCF with
+    `grids.becke_scheme = stratmann` and `radii_adjust =
+    becke_atomic_radii_adjust` matches it to 1e-10 Ha.
+
+  **Absolute energies change.** PBE0/def2-SVP, new default minus old default,
+  with the part due to the partition alone (on the new grid):
+
+  | System | Atoms | Total shift (uHa) | Partition alone (uHa) | New default's error (uHa) | Old default's error (uHa) |
+  |:---|---:|---:|---:|---:|---:|
+  | H2O | 3 | -2.5 | +0.1 | -0.1 | +2.4 |
+  | (H2O)2 | 6 | +41.4 | +0.0 | +0.9 | -40.5 |
+  | Benzene | 12 | +353.7 | +2.6 | +0.0 | -353.7 |
+  | n-Butane, anti | 14 | -1067.1 | +12.7 | +47.7 | +1114.8 |
+  | n-Butane, gauche | 14 | -536.8 | +4.7 | +22.9 | +559.7 |
+  | Aspirin | 21 | -259.0 | +2.0 | +13.9 | +272.9 |
+  | (H2O)8 | 24 | -109.2 | +0.7 | -2.8 | +106.4 |
+  | Caffeine | 24 | -52.4 | -8.1 | -33.7 | +18.8 |
+
+  Errors are against a flat 150 x 974 grid. The partition alone moves each
+  energy by less than the grid's own error (also +1.4 and +2.8 uHa on chains
+  of 16 and 32 waters). **Relative energies** move far less than absolute
+  ones: from the partition, the water dimer's binding energy by 0.2 uHa and
+  butane's gauche-anti gap by 8 uHa (0.005 kcal/mol). The grid matters more:
+  that gap reads 211 uHa on the old default, 742 on the new one and 766 on
+  the 150 x 974 grid. **Gradients** move by at most
+  2.8e-5 Ha/Bohr from the partition (water dimer, benzene, anti butane),
+  against 3e-4 to 6e-4 Ha/Bohr between two grids; the analytic SSF
+  gradient matches finite differences as the Becke one does (3.5e-7 Ha/Bohr
+  at 1e-3 Bohr steps on the water dimer). SCF wall time rises 1.4x to 1.8x for the larger grid, less the
+  weight savings.
+
+  **To get the old behaviour back**, set the grid and the partition
+  explicitly: in Python `grid_angular=110, grid_partition="becke"`; in the
+  CLI `[dft] grid_angular = 110` and `grid_partition = "becke"`; in Rust
+  `AtomicGridConfig::production_v0()`. Either key alone restores that half.
+  `grid_partition` (`"ssf"` | `"becke"`) is new and works on every KS path
+  that takes the other grid keys; analysis grids (cDFT populations,
+  Hirshfeld volumes) and the VV10 grid stay on the Becke partition.
 
 ### Fixed
 

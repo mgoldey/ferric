@@ -2057,6 +2057,7 @@ mod degenerate_somo_investigation {
                 n_angular: ang,
                 prune: None,
                 weight_cut: None,
+                partition: ferric_dft::becke::PartitionScheme::Becke,
             }),
             ..Default::default()
         };

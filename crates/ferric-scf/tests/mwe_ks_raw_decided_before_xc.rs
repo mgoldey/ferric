@@ -247,6 +247,7 @@ fn the_raw_tier_does_not_read_the_thread_count() {
         n_angular: 50,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     };
     let p = s.tensor * 95 / 100;
     let mut rows = Vec::new();
@@ -321,6 +322,7 @@ fn vv10_cfg(budget: usize, max_iter: usize) -> RhfConfig {
             n_angular: 50,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         });
     c.three_index_budget_bytes = budget;
     c.nlc_grid = Some(AtomicGridConfig {
@@ -328,6 +330,7 @@ fn vv10_cfg(budget: usize, max_iter: usize) -> RhfConfig {
         n_angular: 14,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     });
     c
 }

@@ -113,9 +113,16 @@ SYSTEMS: dict[str, list[tuple[str, float, float, float]]] = {
 }
 
 # Grid kwargs for ferric.run_dft. "default" is whatever the installed ferric
-# builds with no grid set; "v0" is the default before Dec 2026.
+# builds with no grid set; "v0" is the default before Dec 2026 (75 x 110,
+# Becke partition); "default-becke" is the default grid on the Becke partition.
 GRIDS: dict[str, dict] = {
-    "v0": {"grid_radial": 75, "grid_angular": 110, "grid_prune": "nwchem-radial"},
+    "v0": {
+        "grid_radial": 75,
+        "grid_angular": 110,
+        "grid_prune": "nwchem-radial",
+        "grid_partition": "becke",
+    },
+    "default-becke": {"grid_partition": "becke"},
     "default": {},
     "75x194": {"grid_radial": 75, "grid_angular": 194, "grid_prune": "nwchem-radial"},
     "75x302": {"grid_radial": 75, "grid_angular": 302, "grid_prune": "nwchem-radial"},
@@ -125,6 +132,7 @@ GRIDS: dict[str, dict] = {
     "flat-75x302": {"grid_radial": 75, "grid_angular": 302, "grid_prune": "none"},
 }
 REFERENCE = {
+    "grid_partition": "becke",
     "grid_radial": 150,
     "grid_angular": 974,
     "grid_prune": "none",

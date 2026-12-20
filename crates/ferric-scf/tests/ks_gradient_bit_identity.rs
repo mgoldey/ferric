@@ -142,12 +142,14 @@ fn coarse_grids() -> KsGradGrids {
             n_angular: 86,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         },
         nlc: AtomicGridConfig {
             n_radial: 30,
             n_angular: 50,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         },
     }
 }

@@ -180,12 +180,12 @@ ORCA's `WeightCut`).
 **Four grids.** The constructors of `AtomicGridConfig` name the grids the
 code uses:
 
-| Constructor | Radial $\times$ angular | Prune | Weight cut | Used for |
-|---|---|---|---|---|
-| `AtomicGridConfig::production()` | $75\times302$ | `NwchemRadial` | $10^{-14}$ | every KS path when no grid is set |
-| `AtomicGridConfig::default()` | $75\times110$ | none | none | analysis grids, flat-grid tests |
-| `AtomicGridConfig::default_nlc()` | $50\times50$ | none | none | the VV10 nonlocal grid |
-| `AtomicGridConfig::meta_gga_response()` | $150\times434$ | `NwchemRadial` | $10^{-14}$ | `response_default_grid` when any component is a meta-GGA (TDDFT) |
+| Constructor | Radial $\times$ angular | Prune | Weight cut | Partition | Used for |
+|---|---|---|---|---|---|
+| `AtomicGridConfig::production()` | $75\times302$ | `NwchemRadial` | $10^{-14}$ | SSF | every KS path when no grid is set |
+| `AtomicGridConfig::default()` | $75\times110$ | none | none | Becke | analysis grids, flat-grid tests |
+| `AtomicGridConfig::default_nlc()` | $50\times50$ | none | none | Becke | the VV10 nonlocal grid |
+| `AtomicGridConfig::meta_gga_response()` | $150\times434$ | `NwchemRadial` | $10^{-14}$ | SSF | `response_default_grid` when any component is a meta-GGA (TDDFT) |
 
 A Kohn–Sham calculation with no grid set (`RhfConfig::dft_grid = None`, the
 CLI `[dft]` grid keys absent, the Python grid keywords `None`) runs on
@@ -294,6 +294,26 @@ p_cell[a] *= s_ab;
 After the loop the function divides each `p_cell` by their sum, and returns
 all zeros if the sum is below $10^{-30}$.
 
+**The SSF partition.** Stratmann, Scuseria and Frisch replace step 3's
+$f^{(3)}$ with a polynomial that reaches $\pm1$ at $\nu = \pm a$,
+$a = 0.64$, and stays there:
+$$ g(\nu) = \tfrac{1}{16}\bigl(35m - 35m^3 + 21m^5 - 5m^7\bigr),\quad m = \nu/a,
+\qquad g = \pm1 \text{ for } \lvert\nu\rvert \ge a , $$
+with $s_{AB} = \tfrac12(1 - g(\nu_{AB}))$ and the same size adjustment.
+$g'$ and $g''$ vanish at $\pm a$, so the weight has continuous first and
+second nuclear derivatives. Because $s_{AB}$ is exactly 0 once $\nu_{AB} \ge a$,
+the cell of an atom far from the point is exactly zero after its factor
+with the atom nearest the point, so `BeckeTable::cells` stops there and the
+weights cost about $O(N_{\rm atoms})$ per point instead of
+$O(N_{\rm atoms}^2)$. It is PySCF's `grids.becke_scheme = stratmann`, and
+with `radii_adjust = becke_atomic_radii_adjust` PySCF reproduces ferric's
+SSF energies to $10^{-10}$ Ha (PBE0/def2-SVP, H2O, (H2O)2, benzene, flat
+$75\times302$). `AtomicGridConfig::partition` chooses it; the KS default
+(`DEFAULT_PARTITION`) is SSF, and the analysis grids (`default()`, cDFT,
+Hirshfeld) stay on Becke's partition, on which those populations are
+defined. On one grid the two partitions differ by quadrature error; the
+measurements are in `benchmarks/xc-grid/README.md`.
+
 **The nuclear derivative.** Gradients and Hessians need
 $\partial w^A/\partial\mathbf R_C$, because moving a nucleus moves the
 partition. `ferric-dft/src/becke.rs::becke_weights_and_grad` codes it by the
@@ -383,6 +403,7 @@ differ from PySCF's by the grid error.
 | `grid_radial`, `grid_angular` | any $n_r$; a supported Lebedev order | 75, 302 |
 | `grid_prune` | `nwchem-radial`, `nwchem`, `defgrid1`–`defgrid3`, `none` (`sgx` is refused: it is the COSX grid's scheme) | `nwchem-radial` |
 | `grid_weight_cut` | a non-negative number; 0 keeps every point | $10^{-14}$ |
+| `grid_partition` | `ssf` (or `stratmann`), `becke` | `ssf` |
 | TDDFT with a meta-GGA | `response_default_grid` raises the grid to $150\times434$ unless set | |
 
 The value tables are in `site/src/reference/input.md`.

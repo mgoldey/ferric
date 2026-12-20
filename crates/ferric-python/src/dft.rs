@@ -731,7 +731,7 @@ pub(crate) fn run_double_hybrid(
     gc_rotation=None, gc_kernel=None, df_guess=None,
     rsh_sr_exchange=None, screening=None,
     rsh_lr_exchange=None, rsh_lr_anchor=None, rsh_lr_anchor_threshold=None,
-    rsh_sr_ace=None,
+    rsh_sr_ace=None, grid_partition=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_dft(
@@ -789,6 +789,7 @@ pub(crate) fn run_dft(
     rsh_lr_anchor: Option<&str>,
     rsh_lr_anchor_threshold: Option<f64>,
     rsh_sr_ace: Option<usize>,
+    grid_partition: Option<&str>,
 ) -> PyResult<PyObject> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_dft", dm0.is_some(), guess, guess_basis)?;
@@ -852,8 +853,13 @@ pub(crate) fn run_dft(
     // `ksdft_ladder` clones `cfg`, so every rung uses it. `grid_weight_cut=`
     // (off by default) rides the same config, so the gradient's grid response
     // drops the same points as the SCF grid.
-    let dft_grid =
-        resolve_dft_grid_with_cut(grid_radial, grid_angular, grid_prune, grid_weight_cut)?;
+    let dft_grid = resolve_dft_grid_with_cut(
+        grid_radial,
+        grid_angular,
+        grid_prune,
+        grid_weight_cut,
+        grid_partition,
+    )?;
     let eri = crate::scf::parse_eri(eri)?;
     let use_sad_guess = parse_guess(guess)?;
     let pcm = build_pcm_config(solvent, pcm_lebedev_order)?;
@@ -1128,16 +1134,23 @@ pub(crate) fn refuse_dft_symmetry_extras(
 /// point's Becke weight (streamed, no grid allocated), so it costs about as
 /// much as building the grid.
 #[pyfunction]
-#[pyo3(signature = (mol, grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None))]
+#[pyo3(signature = (mol, grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None, grid_partition=None))]
 pub(crate) fn dft_grid_point_count(
     mol: &PyMolecule,
     grid_radial: Option<usize>,
     grid_angular: Option<usize>,
     grid_prune: Option<&str>,
     grid_weight_cut: Option<f64>,
+    grid_partition: Option<&str>,
 ) -> PyResult<usize> {
-    let cfg = resolve_dft_grid_with_cut(grid_radial, grid_angular, grid_prune, grid_weight_cut)?
-        .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+    let cfg = resolve_dft_grid_with_cut(
+        grid_radial,
+        grid_angular,
+        grid_prune,
+        grid_weight_cut,
+        grid_partition,
+    )?
+    .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
     ferric_dft::grid::atomic_grid_point_count(&mol.inner, &cfg, cfg.prune).map_err(make_err)
 }
 
@@ -1419,6 +1432,7 @@ pub(crate) fn run_ksdft(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -1465,6 +1479,7 @@ struct OpenKsKwargs<'a, 'py> {
     grid_angular: Option<usize>,
     grid_prune: Option<&'a str>,
     grid_weight_cut: Option<f64>,
+    grid_partition: Option<&'a str>,
     guess: Option<&'a str>,
     dm0: Option<&'a Bound<'py, PyAny>>,
     relativistic: Option<&'a str>,
@@ -1524,6 +1539,7 @@ fn run_open_ks(
         grid_angular,
         grid_prune,
         grid_weight_cut,
+        grid_partition,
         guess,
         dm0,
         relativistic,
@@ -1562,8 +1578,13 @@ fn run_open_ks(
     let relativistic = crate::scf::parse_relativistic(relativistic)?;
     let ri_j_precision = parse_ri_j_precision(ri_j_precision)?;
     let ri_k_precision = parse_ri_k_precision(ri_k_precision)?;
-    let dft_grid =
-        resolve_dft_grid_with_cut(grid_radial, grid_angular, grid_prune, grid_weight_cut)?;
+    let dft_grid = resolve_dft_grid_with_cut(
+        grid_radial,
+        grid_angular,
+        grid_prune,
+        grid_weight_cut,
+        grid_partition,
+    )?;
     let hook = crate::scf::parse_fock_hook(who, fock_hook, fock_hook_grad, with_gradient)?;
     let guess_basis = parse_guess_basis(guess_basis, guess_projection)?;
     let eri = crate::scf::parse_eri(eri)?;
@@ -1711,7 +1732,7 @@ fn run_open_ks(
     cosx_grid=None, cosx_final_pass=None, cosx_final_grid=None, cosx_overlap_fit=None,
     trah_trigger=None, guess_basis=None, guess_projection=None, mom_reference=None,
     fock_hook=None, fock_hook_grad=None,
-    gc_rotation=None, gc_kernel=None,
+    gc_rotation=None, gc_kernel=None, grid_partition=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_uks<'py>(
@@ -1760,6 +1781,7 @@ pub(crate) fn run_uks<'py>(
     fock_hook_grad: Option<&Bound<'py, PyAny>>,
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
+    grid_partition: Option<&str>,
 ) -> PyResult<PyUhfResult> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kw = OpenKsKwargs {
@@ -1782,6 +1804,7 @@ pub(crate) fn run_uks<'py>(
         grid_angular,
         grid_prune,
         grid_weight_cut,
+        grid_partition,
         guess,
         dm0,
         relativistic,
@@ -1834,7 +1857,7 @@ pub(crate) fn run_uks<'py>(
     smeared_charges=None, solvent=None, pcm_lebedev_order=None,
     cosx_grid=None, cosx_final_pass=None, cosx_final_grid=None, cosx_overlap_fit=None,
     guess_basis=None, guess_projection=None, fock_hook=None, fock_hook_grad=None,
-    gc_rotation=None, gc_kernel=None,
+    gc_rotation=None, gc_kernel=None, grid_partition=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_roks<'py>(
@@ -1880,6 +1903,7 @@ pub(crate) fn run_roks<'py>(
     fock_hook_grad: Option<&Bound<'py, PyAny>>,
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
+    grid_partition: Option<&str>,
 ) -> PyResult<PyUhfResult> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kw = OpenKsKwargs {
@@ -1902,6 +1926,7 @@ pub(crate) fn run_roks<'py>(
         grid_angular,
         grid_prune,
         grid_weight_cut,
+        grid_partition,
         guess,
         dm0,
         relativistic,

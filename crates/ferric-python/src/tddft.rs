@@ -422,7 +422,7 @@ fn check_hartree_kernel(
     solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None, pcm_lebedev_order=None,
     amplitudes=false, atom_character=None, memory_budget_gb=None,
     save_reference=None, read_reference=None, reference_file=None,
-    read_reference_other_build=false, kernel="full",
+    read_reference_other_build=false, kernel="full", grid_partition=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
@@ -459,6 +459,7 @@ pub(crate) fn run_tddft(
     reference_file: Option<String>,
     read_reference_other_build: bool,
     kernel: &str,
+    grid_partition: Option<&str>,
 ) -> PyResult<PyTddftResult> {
     use crate::reference_file::{
         solve_ks_ladder_reference, solve_open_shell_reference, solve_rhf_reference,
@@ -543,11 +544,13 @@ pub(crate) fn run_tddft(
         && (grid_radial.is_some()
             || grid_angular.is_some()
             || grid_prune.is_some()
-            || grid_weight_cut.is_some())
+            || grid_weight_cut.is_some()
+            || grid_partition.is_some())
     {
         return Err(crate::errors::input_err(
-            "run_tddft: grid_radial / grid_angular / grid_prune / grid_weight_cut size the \
-             Kohn-Sham grid, and functional=None (an HF reference) builds none",
+            "run_tddft: grid_radial / grid_angular / grid_prune / grid_weight_cut / \
+             grid_partition set the Kohn-Sham grid, and functional=None (an HF reference) \
+             builds none",
         ));
     }
     // Fixed classical charges are a one-electron operator: they enter the
@@ -569,9 +572,14 @@ pub(crate) fn run_tddft(
         let cfg = &mut scf_cfg;
         // Explicit grid kwargs win; with none, a meta-GGA gets the finer
         // response grid, everything else the production grid.
-        cfg.dft_grid =
-            resolve_dft_grid_with_cut(grid_radial, grid_angular, grid_prune, grid_weight_cut)?
-                .or_else(|| ferric_dft::grid::response_default_grid(Some(xc_name)));
+        cfg.dft_grid = resolve_dft_grid_with_cut(
+            grid_radial,
+            grid_angular,
+            grid_prune,
+            grid_weight_cut,
+            grid_partition,
+        )?
+        .or_else(|| ferric_dft::grid::response_default_grid(Some(xc_name)));
         let grid = cfg
             .dft_grid
             .clone()
@@ -669,7 +677,8 @@ pub(crate) fn run_tddft(
         grid_radial.is_some()
             || grid_angular.is_some()
             || grid_prune.is_some()
-            || grid_weight_cut.is_some(),
+            || grid_weight_cut.is_some()
+            || grid_partition.is_some(),
     );
 
     Ok(PyTddftResult {

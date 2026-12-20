@@ -1886,6 +1886,7 @@ impl PyAoIntegrals {
     /// density.
     #[pyo3(signature = (
         functional, grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None,
+        grid_partition=None,
     ))]
     fn xc_functional(
         &self,
@@ -1895,6 +1896,7 @@ impl PyAoIntegrals {
         grid_angular: Option<usize>,
         grid_prune: Option<&str>,
         grid_weight_cut: Option<f64>,
+        grid_partition: Option<&str>,
     ) -> PyResult<PyXcFunctional> {
         use ferric_dft::xc_trait::XcContribution;
         let main = super::resolve_dft_grid_with_cut(
@@ -1902,6 +1904,7 @@ impl PyAoIntegrals {
             grid_angular,
             grid_prune,
             grid_weight_cut,
+            grid_partition,
         )?
         .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
         let grids = ferric_scf::ks_gradient::KsGradGrids {

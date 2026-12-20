@@ -477,6 +477,7 @@ fn cosx_flat() -> ferric_scf::cosx_k::CosxConfig {
             n_angular: 110,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         },
         final_grid: None,
         ..ferric_scf::cosx_k::CosxConfig::flat_reference()

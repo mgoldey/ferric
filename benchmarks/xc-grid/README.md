@@ -1,8 +1,12 @@
 # Default XC grid
 
 Why ferric's default Kohn-Sham grid is 75 x 302 (`nwchem-radial` pruning,
-1e-14 weight cut), what it costs, and why ferric's PBE0 energies differ from
-PySCF's and Psi4's defaults by about 1 uHa per water even on a matched grid.
+1e-14 weight cut) on the SSF partition, what each costs, and why ferric's
+Becke-partition PBE0 energies differ from PySCF's and Psi4's defaults by about
+1 uHa per water even on a matched grid.
+
+The first two tables below were measured on the Becke partition (the default
+until Dec 2026), before the partition section.
 
 ## Grid error and cost
 
@@ -53,6 +57,57 @@ from PySCF's default on H2O, (H2O)2 and benzene (the old one: 2.4, 41 and
 354 uHa). For tighter energies set `grid_angular = 434`, or
 `grid_prune = "defgrid3"` (ORCA's DEFGRID3, which fixes its own sizes).
 
+## Becke vs SSF partition
+
+`grid_partition` chooses how the grid's points are shared among the atoms:
+`"becke"` (Becke 1988) or `"ssf"` (Stratmann, Scuseria and Frisch, the
+default). Both use Becke's atomic-size adjustment. ferric's SSF energies
+match PySCF's `grids.becke_scheme = stratmann` (with
+`radii_adjust = becke_atomic_radii_adjust`) to 1e-10 Ha on H2O, (H2O)2 and
+benzene (PBE0/def2-SVP, exact J/K, flat 75 x 302), as its Becke ones match
+`original_becke`.
+
+PBE0/def2-SVP on the default 75 x 302 grid, ferric's default J/K; errors
+against a flat 150 x 974 grid on the Becke partition, in uHa:
+
+| System | Atoms | SSF - Becke | Becke error | SSF error |
+|:---|---:|---:|---:|---:|
+| H2O | 3 | +0.10 | -0.24 | -0.14 |
+| (H2O)2 | 6 | +0.04 | +0.86 | +0.90 |
+| Benzene | 12 | +2.61 | -2.58 | +0.03 |
+| n-Butane, anti | 14 | +12.68 | +35.1 | +47.7 |
+| n-Butane, gauche | 14 | +4.68 | +18.3 | +22.9 |
+| Aspirin | 21 | +2.03 | +11.9 | +13.9 |
+| (H2O)8 | 24 | +0.69 | -3.5 | -2.8 |
+| Caffeine | 24 | -8.13 | -25.5 | -33.7 |
+| (H2O)16 | 48 | +1.40 | | |
+| (H2O)32 | 96 | +2.83 | | |
+
+The switch moves each energy by less than the grid's own error. Relative
+energies move less: the water dimer's binding energy (against its two
+monomers at the dimer geometry) by 0.2 uHa, and butane's gauche-anti gap by
+8.0 uHa (742 against 750 uHa; 766 on the fine grid). Analytic gradients move
+by at most 1.5e-5 (water dimer, benzene) and 2.8e-5 Ha/Bohr (anti butane),
+and the SSF gradient matches central finite differences (1e-3 Bohr) of the
+SSF energy to 3.5e-7 Ha/Bohr on the water dimer, as the Becke gradient does.
+Butane is RDKit ETKDG + MMFF (seed 3) with the C-C-C-C dihedral held at 180
+and 65 degrees.
+
+Grid-weight time (`FERRIC_TIMING=1`, `xc:becke_grid`), water chains, 4
+threads, on a machine shared with a test run (absolute times are high; the
+ratio is the point):
+
+| Waters | Atoms | Grid | Becke (s) | SSF (s) |
+|---:|---:|:---|---:|---:|
+| 16 | 48 | default 75 x 302 | 1.98 | 0.37 |
+| 16 | 48 | flat 75 x 302 | 3.15 | 0.62 |
+| 32 | 96 | default 75 x 302 | 10.66 | 1.22 |
+| 32 | 96 | flat 75 x 302 | 18.92 | 1.76 |
+
+SSF's cells are exactly zero away from their atom, so each cell stops after
+its factor with the atom nearest the point (#811's prescreen) and the cost
+per point is about linear in the atom count.
+
 ## The ~1 uHa per water offset from PySCF and Psi4
 
 `benchmarks/crosscode` found ferric's PBE0 on a chain of waters 2.85 A apart,
@@ -79,6 +134,7 @@ partition is 1.37 uHa low on 75 x 302 and the Treutler one 2.18 uHa high; on
 99 x 590 they are -0.09 and -0.03 uHa. ferric keeps Becke's adjustment: the
 cDFT populations are defined on this partition (book section on the Becke
 partition), and `benchmarks/pyscf-parity` already matches it on the PySCF side.
+The SSF partition uses the same Becke adjustment.
 
 ## Run
 

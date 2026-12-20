@@ -173,6 +173,7 @@ fn test_grid() -> AtomicGridConfig {
         n_angular: 26,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     }
 }
 

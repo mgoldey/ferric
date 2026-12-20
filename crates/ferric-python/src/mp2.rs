@@ -3639,6 +3639,7 @@ pub(crate) fn run_vv10_variants(
         n_angular: 50,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     };
     if let Some((nr, na)) = nlc_grid {
         grid.n_radial = nr;

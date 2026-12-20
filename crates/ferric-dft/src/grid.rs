@@ -25,7 +25,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use rayon::prelude::*;
 
-use crate::becke::{BeckeGradScratch, BeckeScratch, BeckeTable};
+use crate::becke::{BeckeGradScratch, BeckeScratch, BeckeTable, PartitionScheme};
 use crate::lebedev::lebedev;
 use crate::prune::{angular_orders_for_atom, PruneScheme};
 use crate::radial::treutler_ahlrichs_m4;
@@ -219,7 +219,30 @@ pub struct AtomicGridConfig {
     /// the KS default, [`AtomicGridConfig::production`], sets
     /// [`DEFAULT_WEIGHT_CUT`].
     pub weight_cut: Option<f64>,
+    /// How space is split among the atoms: the cell smoothing of the fuzzy
+    /// partition (see [`crate::becke`]).
+    ///
+    /// [`PartitionScheme::Becke`] is Becke 1988 (three iterations of
+    /// `f(x) = (3x - x^3)/2`): every atom's cell reaches every point, so the
+    /// weights cost `O(natoms^2)` per point. [`PartitionScheme::Ssf`] is
+    /// Stratmann, Scuseria and Frisch (CPL 257, 213 (1996)): a polynomial step
+    /// that is exactly 0 or 1 outside `|nu| < 0.64`, so a cell far from the point
+    /// is exactly zero and drops out after one factor (PySCF's
+    /// `grids.becke_scheme = stratmann`). Both use Becke's atomic-size
+    /// adjustment, and both converge to the same energy with the grid; on one
+    /// grid they differ by quadrature error.
+    ///
+    /// The KS default ([`AtomicGridConfig::production`]) is
+    /// [`DEFAULT_PARTITION`]; [`AtomicGridConfig::default`] (analysis grids,
+    /// cDFT populations, Hirshfeld volumes) stays Becke. The SCF, its
+    /// gradient and its Hessian all integrate on the same partition. Settable
+    /// from the CLI via `[dft] grid_partition` and from Python via
+    /// `grid_partition=`.
+    pub partition: PartitionScheme,
 }
+
+/// The production KS grid's partition ([`AtomicGridConfig::partition`]).
+pub const DEFAULT_PARTITION: PartitionScheme = PartitionScheme::Ssf;
 
 /// Radial shells per atom of the production KS grid ([`AtomicGridConfig::production`])
 /// before [`PruneScheme::NwchemRadial`] thins H/He and Li-Ne.
@@ -249,6 +272,8 @@ impl Default for AtomicGridConfig {
             prune: None,
             // No weight cutoff: every (shell, angular point) pair is kept.
             weight_cut: None,
+            // Becke: the analysis partitions (cDFT, Hirshfeld) are defined on it.
+            partition: PartitionScheme::Becke,
         }
     }
 }
@@ -286,6 +311,7 @@ impl AtomicGridConfig {
             n_angular: DEFAULT_GRID_ANGULAR,
             prune: Some(PruneScheme::NwchemRadial),
             weight_cut: Some(DEFAULT_WEIGHT_CUT),
+            partition: DEFAULT_PARTITION,
         }
     }
 
@@ -304,15 +330,20 @@ impl AtomicGridConfig {
             n_angular,
             prune,
             weight_cut: p.weight_cut,
+            partition: p.partition,
         }
     }
 
     /// The KS default grid before Dec 2026: [`production`](Self::production)
-    /// at peak order [`DEFAULT_GRID_ANGULAR_V0`] (75 x 110). For tests whose
-    /// pinned numbers, pool sizes or SCF landscapes were measured on it.
+    /// at peak order [`DEFAULT_GRID_ANGULAR_V0`] (75 x 110) on the Becke
+    /// partition. For tests whose pinned numbers, pool sizes or SCF landscapes
+    /// were measured on it, and for reproducing earlier releases' energies.
     #[must_use]
     pub fn production_v0() -> Self {
-        Self::production_sized(DEFAULT_GRID_RADIAL, DEFAULT_GRID_ANGULAR_V0)
+        Self {
+            partition: PartitionScheme::Becke,
+            ..Self::production_sized(DEFAULT_GRID_RADIAL, DEFAULT_GRID_ANGULAR_V0)
+        }
     }
 
     /// The default main grid of a meta-GGA TDA/TDDFT run (reference SCF and
@@ -333,6 +364,8 @@ impl AtomicGridConfig {
             n_angular: 50,
             prune: None,
             weight_cut: None,
+
+            partition: PartitionScheme::Becke,
         }
     }
 
@@ -349,6 +382,8 @@ impl AtomicGridConfig {
             n_angular: 110,
             prune: Some(PruneScheme::NwchemLike),
             weight_cut: None,
+
+            partition: PartitionScheme::Becke,
         }
     }
 }
@@ -375,7 +410,7 @@ pub fn build_atomic_grid(mol: &Molecule, cfg: &AtomicGridConfig) -> Vec<GridPoin
     let cut = active_weight_cut(cfg);
     let pre = flat_quadrature_points(mol, cfg);
 
-    apply_weight_cut(weigh_points(mol, &pre), cut)
+    apply_weight_cut(weigh_points(mol, &pre, cfg.partition), cut)
 }
 
 /// The active weight cutoff of `cfg`: `Ok(None)` when off (`weight_cut` unset
@@ -420,8 +455,12 @@ fn apply_weight_cut(mut grid: Vec<GridPoint>, cut: Option<f64>) -> Vec<GridPoint
 
 /// `w_rl * becke_weights_all(mol, xyz)[home]` for each point of `pre`, in order,
 /// with the same bits, through one [`BeckeTable`] and per-thread scratch.
-fn weigh_points(mol: &Molecule, pre: &[(usize, [f64; 3], f64)]) -> Vec<GridPoint> {
-    let table = BeckeTable::new(mol);
+fn weigh_points(
+    mol: &Molecule,
+    pre: &[(usize, [f64; 3], f64)],
+    scheme: PartitionScheme,
+) -> Vec<GridPoint> {
+    let table = BeckeTable::new_with(mol, scheme);
     let build_point =
         |s: &mut BeckeScratch, &(a_idx, xyz, w_rl): &(usize, [f64; 3], f64)| GridPoint {
             xyz,
@@ -478,7 +517,7 @@ pub fn atomic_quadrature_points(
 ) -> Vec<(usize, [f64; 3], f64)> {
     let mut pre = uncut_quadrature_points(mol, cfg);
     if let Some(cut) = active_weight_cut(cfg) {
-        let weighed = weigh_points(mol, &pre);
+        let weighed = weigh_points(mol, &pre, cfg.partition);
         let mut weights = weighed.iter().map(|p| p.weight);
         // `retain` visits every element once, in order.
         pre.retain(|_| survives_weight_cut(weights.next().expect("same length"), cut));
@@ -561,7 +600,10 @@ pub fn build_atomic_grid_pruned(
         return Ok(build_atomic_grid(mol, cfg));
     };
     let pre = pruned_quadrature_points(mol, cfg, scheme)?;
-    Ok(apply_weight_cut(weigh_points(mol, &pre), cut))
+    Ok(apply_weight_cut(
+        weigh_points(mol, &pre, cfg.partition),
+        cut,
+    ))
 }
 
 /// [`build_atomic_grid_pruned`] with the Becke weights -- the whole cost of
@@ -600,7 +642,10 @@ pub fn build_atomic_grid_pruned_on(
         };
         let (lo, hi) = ranks.aux_band(pre.len());
         let mut w = vec![0.0_f64; pre.len()];
-        for (wi, p) in w[lo..hi].iter_mut().zip(weigh_points(mol, &pre[lo..hi])) {
+        for (wi, p) in w[lo..hi]
+            .iter_mut()
+            .zip(weigh_points(mol, &pre[lo..hi], cfg.partition))
+        {
             *wi = p.weight;
         }
         Ok((cut, pre, w))
@@ -780,7 +825,7 @@ fn count_points_surviving_cut(
         }
     }
 
-    let table = BeckeTable::new(mol);
+    let table = BeckeTable::new_with(mol, cfg.partition);
     let count_shell = |s: &mut BeckeScratch, &(a_idx, r, w_r, rule): &(usize, f64, f64, usize)| {
         let atom = &mol.atoms[a_idx];
         let (_, lebedev_pts, lebedev_w) = &rules[rule];
@@ -982,7 +1027,7 @@ fn build_response_grid_unchecked(
 ) -> Result<ResponseGrid, FerricError> {
     let cut = weight_cut_threshold(cfg)?;
     let pre = response_staging(mol, cfg, npts)?;
-    let table = BeckeTable::new_for_grad(mol);
+    let table = BeckeTable::new_for_grad_with(mol, cfg.partition);
     let weigh = |s: &mut BeckeScratch, &(home_atom, xyz, scale): &(usize, [f64; 3], f64)| {
         let weight = scale * table.weight(xyz, home_atom, s);
         let keep = cut.is_none_or(|c| survives_weight_cut(weight, c));
@@ -1121,6 +1166,7 @@ mod tests {
                 n_angular: 194,
                 prune,
                 weight_cut: None,
+                partition: crate::becke::PartitionScheme::Becke,
             };
             let e = build_atomic_grid_pruned(&mol, &cfg, cfg.prune).unwrap();
             let (g, w1) = build_atomic_grid_with_response_pruned(&mol, &cfg).unwrap();
@@ -1144,6 +1190,7 @@ mod tests {
             n_angular: 194,
             prune: None,
             weight_cut: None,
+            partition: crate::becke::PartitionScheme::Becke,
         };
         let sgx = AtomicGridConfig {
             prune: Some(PruneScheme::Sgx),
@@ -1719,6 +1766,7 @@ mod tests {
                 n_angular,
                 prune,
                 weight_cut: None,
+                partition: crate::becke::PartitionScheme::Becke,
             };
             let full = build_atomic_grid_pruned(&mol, &base, prune).unwrap();
             let (full_g, full_w1) = build_atomic_grid_with_response_pruned(&mol, &base).unwrap();
