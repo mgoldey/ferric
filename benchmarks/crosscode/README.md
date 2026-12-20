@@ -181,8 +181,8 @@ run each.
   Fock-build work measured 62.9 s against 68.2 s at 96 atoms; machine-to-machine
   spread is of that order, so compare codes on one machine.
 
-To repeat it with a source build of ferric:
-`FERRIC_BIN=/path/to/ferric tools/run_timings.py inputs rerun.json pbe0-exact-link,pbe0-exact ferric,nwchem 16,32 --repeat-under 100`.
+To repeat it with a source build of ferric (see "Reproducing" below):
+`FERRIC_BIN=/path/to/ferric python3 tools/run_nwchem_compare.py inputs rerun.json pbe0-exact-link`.
 
 ## NWChem rerun on ferric's defaults (2026-12-20)
 
@@ -204,6 +204,10 @@ skip threshold of 500) and runs 12 exact iterations. Energies are those of
 the runs above. NWChem ran about 4 s slower here than in the previous
 section on the same inputs, so only same-session comparisons count.
 
+ferric's 96-atom input is `inputs/pbe0-exact/ferric/w32.toml`, the same
+settings as the smaller exact inputs. To repeat it:
+`FERRIC_BIN=/path/to/ferric python3 tools/run_nwchem_compare.py inputs defaults.json`.
+
 ## Notes on the numbers
 
 - **Psi4 exact J/K at n = 16 is not representative.** With 12 GB requested it
@@ -222,9 +226,38 @@ section on the same inputs, so only same-session comparisons count.
   up (0.7 to 0.9 of ferric's time). ferric's own default for KS-DFT is RI-J +
   RI-K, the DF table.
 
+## Reproducing
+
+1. ferric. The 2026-12-19 tables used the PyPI wheel:
+   `pip install ferric==0.1.0rc15` puts the `ferric` CLI on the path. The two
+   NWChem reruns used a source build with the commits named in each section
+   (or `main` once #812, #816 and #819 have merged), built as the top-level
+   README says: `scripts/install-libint.sh ~/.local/libint2-2.13.1`,
+   `export LIBINT2_PREFIX=~/.local/libint2-2.13.1`, `cargo build --release`;
+   then `FERRIC_BIN=target/release/ferric`.
+2. PySCF 2.15.1: `pip install pyscf==2.15.1`; set `PYSCF_PY` to that Python.
+3. Psi4 1.3.2 and NWChem 7.2.2 on Ubuntu 24.04:
+   `apt install psi4 nwchem libopenblas0-pthread`. Check with
+   `update-alternatives --display libblas.so.3-x86_64-linux-gnu` that
+   OpenBLAS, not the reference BLAS, is selected. NWChem runs under
+   `mpirun -np 4` with `OMP_NUM_THREADS=1` and `OPENBLAS_NUM_THREADS=1`.
+4. From this folder, regenerate the inputs if you like (`python3 tools/gen_inputs.py inputs`
+   writes exactly the files committed here), then run
+   `python3 tools/run_timings.py` for the scaling tables and
+   `python3 tools/run_nwchem_compare.py` for the two NWChem reruns. Each run is one
+   process with 4 threads, and nothing else should run at the same time.
+5. Compare against `results.json`, `results-nwchem-rerun.json` and
+   `results-nwchem-defaults.json`. Only timings from one machine and one
+   session compare; energies should agree to the digits recorded.
+
+Run outputs (ferric's `.jsonl` event logs, NWChem scratch files, `.log` and
+`.out` files, `logs/`) land beside the inputs and are ignored by git.
+
 ## Files
 
-- `inputs/<case>/<code>/w<n>.*`: one input per code, case and size, written by
+- `inputs/<case>/<code>/w<n>.*`: one input per code, case and size (n = 1 to
+  16 for every case; `pbe0-exact` also has n = 32, 96 atoms, for every code;
+  `pbe0-exact-link` is ferric only, n = 16 and 32), written by
   `tools/gen_inputs.py` (rerunning it reproduces this folder exactly). ferric
   `.toml` + `.xyz` (`ferric w8.toml`), PySCF `.py`, Psi4 `.in`
   (`psi4 -n 4 w8.in w8.out`), NWChem `.nw` (`mpirun -np 4 nwchem w8.nw`).
@@ -233,11 +266,14 @@ section on the same inputs, so only same-session comparisons count.
   registration or a license. Their keywords follow each code's manual and have
   not been checked against a run.
 - `results.json`: every timing and energy behind the tables.
-- `tools/run_timings.py inputs results.json CASES CODES NS --repeat-under 20`
+- `python3 tools/run_timings.py inputs results.json CASES CODES NS --repeat-under 20`
   runs them (`FERRIC_BIN`, `PYSCF_PY` and `PSI4_CMD` override the commands; on
   Ubuntu 24.04 with a newer default Python, `PSI4_CMD="python3.12 /usr/bin/psi4"`).
   It skips rows already in the results file.
-- `tools/summarize.py results.json` prints the tables above.
+- `python3 tools/run_nwchem_compare.py inputs out.json [pbe0-exact|pbe0-exact-link]`
+  runs the two NWChem reruns: 48 and 96 atoms, 3 rounds, ferric then NWChem
+  in each round (`FERRIC_BIN` and `NWCHEM_CMD` override the commands).
+- `python3 tools/summarize.py results.json` prints the tables above.
 
 The PySCF inputs here differ from the ones that ran only in layout (imports
 first, unused imports removed, the `gto.M` call split over lines, for lint);

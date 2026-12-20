@@ -283,15 +283,17 @@ for case, (desc, codes) in CASES.items():
         for n in NS:
             WRITERS[code](case, n, chain(n), d)
 
-# The exact-integral rerun against NWChem (README "NWChem rerun"): ferric with
-# fused LinK and no DF pre-stage, and NWChem, at 48 and 96 atoms.
+# The exact-integral reruns against NWChem (README "NWChem rerun" sections):
+# every code's exact-integral input at 96 atoms (w32; ferric's is the pure-
+# defaults input), plus ferric with fused LinK and no DF pre-stage at 48 and 96
+# atoms for the first rerun.
 if len(sys.argv) <= 2:
-    for case, code, ns in (
-        ("pbe0-exact-link", "ferric", (16, 32)),
-        ("pbe0-exact", "nwchem", (32,)),
-    ):
-        d = OUT / case / code
+    for code in CASES["pbe0-exact"][1]:
+        d = OUT / "pbe0-exact" / code
         d.mkdir(parents=True, exist_ok=True)
-        for n in ns:
-            WRITERS[code](case if code == "ferric" else "pbe0-exact", n, chain(n), d)
+        WRITERS[code]("pbe0-exact", 32, chain(32), d)
+    d = OUT / "pbe0-exact-link" / "ferric"
+    d.mkdir(parents=True, exist_ok=True)
+    for n in (16, 32):
+        ferric("pbe0-exact-link", n, chain(n), d)
 print("wrote inputs under", OUT)
