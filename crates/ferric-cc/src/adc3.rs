@@ -18,8 +18,8 @@
 //! the plain dot product and the eigenproblem goes to the non-symmetric
 //! Davidson of EOM-CCSD ([`crate::eom_davidson`]); its roots are real.
 //!
-//! Every contraction past the zeroth order lives in the generated
-//! [`crate::adc3_terms`]: PySCF's in-core `get_imds` as a table of terms
+//! Every contraction past the zeroth order lives in the private generated
+//! module `adc3_terms`: PySCF's in-core `get_imds` as a table of terms
 //! (`M11_TERMS`, evaluated by `m11_from_terms`) and its `matvec` as one Rust
 //! call per einsum (`scripts/gen_adc3_terms.py`). This module holds
 //! what PySCF writes outside those einsums: the integral blocks, the
@@ -183,7 +183,7 @@ pub fn adc3_memory_plan(shape: Adc3Shape, budget_bytes: usize) -> MemoryPlan {
 pub struct Adc3Storage {
     /// Davidson subspace columns the plan charges (vectors and products each),
     /// at most the matrix dimension; see
-    /// [`nonsym_max_space`](crate::eom_davidson::nonsym_max_space).
+    /// [`crate::eom_davidson::nonsym_max_space`].
     pub max_space: usize,
     /// Memory budget override in bytes; `None` takes the process default.
     pub memory_budget_bytes: Option<usize>,
