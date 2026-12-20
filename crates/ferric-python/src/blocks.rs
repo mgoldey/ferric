@@ -50,6 +50,7 @@ mod cosx_builder;
 mod df_batches;
 mod grid_lr;
 mod jk_general;
+mod ov_pair;
 mod provenance;
 
 use super::{make_err, PyBasisSet, PyMolecule};
@@ -4236,5 +4237,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCphf>()?;
     m.add_class::<PyUcphf>()?;
     m.add_function(wrap_pyfunction!(certificate_from_blocks, m)?)?;
+    m.add_function(wrap_pyfunction!(ov_pair::ri_ov_pair_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)
 }

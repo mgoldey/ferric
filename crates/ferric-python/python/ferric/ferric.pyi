@@ -9167,6 +9167,28 @@ def certificate_from_blocks(
     a malformed record or reference."""
     ...
 
+def ri_ov_pair_blocks(
+    b_left: NDArray[np.float64],
+    nvir_left: int,
+    b_right: NDArray[np.float64] | None = None,
+    nvir_right: int | None = None,
+    triangular: bool = True,
+    panel_rows: int | None = None,
+    storage: Literal["memory", "disk", "recompute"] = "memory",
+    wave: int = 1,
+) -> list[NDArray[np.float64]]:
+    """The RI pair blocks of the production occupied-panel pair loop, one per
+    occupied ``i`` of ``b_left``: ``g_i[a, (j - j0)*nvir_right + b] =
+    sum_P b_left[P, i*nvir_left + a] * b_right[P, j*nvir_right + b]`` for
+    ``j >= j0`` (``j0 = i`` when ``triangular``, else 0). ``b_left`` and
+    ``b_right`` are aux-major ``(naux, nocc*nvir)`` (as ``AoIntegrals.df_mo``);
+    ``b_right=None`` pairs ``b_left`` with itself. ``panel_rows`` occupied
+    orbitals per panel (default all: the in-memory GEMM shapes), ``storage``
+    the tier the factors are held at, ``wave`` orbitals formed at once. The
+    tier and the wave change no bit; the panel height sets the GEMM shapes.
+    ValueError on shapes that are not ``nocc x nvir``."""
+    ...
+
 def einsum(
     spec: str,
     *operands: NDArray[np.float64],

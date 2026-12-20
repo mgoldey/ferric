@@ -6289,6 +6289,46 @@
     "name": "memory_budget_gb"
    }
   ],
+  "ri_ov_pair_blocks": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_left"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nvir_left"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_right"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nvir_right"
+   },
+   {
+    "default": "True",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "triangular"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "panel_rows"
+   },
+   {
+    "default": "'memory'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "storage"
+   },
+   {
+    "default": "1",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "wave"
+   }
+  ],
   "run_adc2": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
