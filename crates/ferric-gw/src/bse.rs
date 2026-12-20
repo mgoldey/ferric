@@ -1197,12 +1197,150 @@ impl BseFactors {
         d
     }
 
-    /// `(C x, S_A x, S_B x)` for one `(ia)` vector: the Coulomb term
-    /// `C x = Σ_P L^P_ia (L^P·x)`, and the screened exchanges
-    /// `S_A = Σ_Q w_Q L^Q_oo X L^Q_vv` (the `(ab|W|ij)` of `A`) and
-    /// `S_B = Σ_Q w_Q L^Q_ov Xᵀ L^Q_ov` (the `(ib|W|aj)` of `B`).
-    fn products(&self, x: &Array1<f64>, with_b: bool) -> (Array1<f64>, Array2<f64>, Array2<f64>) {
-        use rayon::prelude::*;
+    /// `(C X, S_A X, S_B X)` for a block of `(ia)` vectors `x` `(n, nvec)`:
+    /// the Coulomb term `C x = Σ_P L^P_ia (L^P·x)`, and the screened
+    /// exchanges `S_A = Σ_Q w_Q L^Q_oo X L^Q_vv` (the `(ab|W|ij)` of `A`) and
+    /// `S_B = Σ_Q w_Q L^Q_ov Xᵀ L^Q_ov` (the `(ib|W|aj)` of `B`, `None`
+    /// unless `with_b`). Each is `(n, nvec)`.
+    ///
+    /// Batched over the factors and the whole block of vectors, so every
+    /// contraction is a large GEMM ([`ferric_core::linalg::par_gemm`]: fixed
+    /// column blocks, so the bits do not depend on the thread count):
+    ///
+    /// * Coulomb: `G = L_ov X` `(naux, nvec)`, `C = L_ovᵀ G` (K = `n`, then `naux`).
+    /// * `S_A`, per chunk of `qc` factors: `Y = X_(n,i),a · [L^q_ab]_a,(q,b)`
+    ///   (K = `v`), then `S_A += [w_q L^q_ij]_i,(q,j) · Y_(q,j),(n,b)` (K = `qc·o`).
+    /// * `S_B`, per chunk: `T = [L^q_ia]_(q,i),a · Xᵀ_a,(n,j)` (K = `v`), then
+    ///   `S_B += [w_q T]_(n,i),(q,j) · [L^q_jb]_(q,j),b` (K = `qc·o`).
+    ///
+    /// The factor sum runs in fixed chunks in order (`qc` from the shape and
+    /// the budget, [`Self::factor_chunk`]), replacing a rayon fold whose
+    /// tree depended on the worker count. Cost: the same FLOPs as the
+    /// per-factor products, `≈ 2·nq·nvec·o·v·(o + v)` for `S_A` and `4·nq·nvec·o²·v`
+    /// for `S_B`; memory `≈ 3·qc·nvec·o·v` doubles of chunk intermediates.
+    fn products_block(&self, x: &Array2<f64>, with_b: bool) -> (Array2<f64>, Array2<f64>, Option<Array2<f64>>) {
+        use ferric_core::linalg::par_gemm;
+        let (o, v) = (self.nocc, self.nvir);
+        let (n, nvec) = x.dim();
+        assert_eq!(n, o * v, "BSE products: x is (nocc*nvir, nvec)");
+        let nq = self.w.len();
+        // Coulomb.
+        let lov_all = self
+            .ov
+            .view()
+            .into_shape_with_order((nq, n))
+            .expect("ov is contiguous");
+        let l = lov_all.slice(ndarray::s![..self.naux, ..]);
+        let mut g = Array2::<f64>::zeros((self.naux, nvec));
+        par_gemm(1.0, &l, &x.view(), 0.0, &mut g);
+        let mut c = Array2::<f64>::zeros((n, nvec));
+        par_gemm(1.0, &l.t(), &g.view(), 0.0, &mut c);
+        // The block as X_(n,i),a and Xᵀ_a,(n,j).
+        let mut xs = Array2::<f64>::zeros((nvec * o, v));
+        let mut xt = Array2::<f64>::zeros((v, nvec * o));
+        for k in 0..nvec {
+            for i in 0..o {
+                for a in 0..v {
+                    let val = x[(i * v + a, k)];
+                    xs[(k * o + i, a)] = val;
+                    xt[(a, k * o + i)] = val;
+                }
+            }
+        }
+        let mut sa = Array2::<f64>::zeros((o, nvec * v)); // [i, (n,b)]
+        let mut sb = Array2::<f64>::zeros((nvec * o, v)); // [(n,i), b]
+        let qc = self.factor_chunk(nvec);
+        let mut q0 = 0;
+        while q0 < nq {
+            let q1 = (q0 + qc).min(nq);
+            let k = q1 - q0;
+            // S_A.
+            let mut lvv = Array2::<f64>::zeros((v, k * v)); // [a, (q,b)]
+            let mut loo = Array2::<f64>::zeros((o, k * o)); // [i, (q,j)], weighted
+            for (dq, q) in (q0..q1).enumerate() {
+                lvv.slice_mut(ndarray::s![.., dq * v..(dq + 1) * v])
+                    .assign(&self.vv.index_axis(Axis(0), q));
+                loo.slice_mut(ndarray::s![.., dq * o..(dq + 1) * o])
+                    .assign(&(&self.oo.index_axis(Axis(0), q) * self.w[q]));
+            }
+            let mut y = Array2::<f64>::zeros((nvec * o, k * v)); // [(n,j), (q,b)]
+            par_gemm(1.0, &xs.view(), &lvv.view(), 0.0, &mut y);
+            drop(lvv);
+            let mut z = Array2::<f64>::zeros((k * o, nvec * v)); // [(q,j), (n,b)]
+            for nn in 0..nvec {
+                for j in 0..o {
+                    for dq in 0..k {
+                        z.slice_mut(ndarray::s![dq * o + j, nn * v..(nn + 1) * v])
+                            .assign(&y.slice(ndarray::s![nn * o + j, dq * v..(dq + 1) * v]));
+                    }
+                }
+            }
+            drop(y);
+            par_gemm(1.0, &loo.view(), &z.view(), 1.0, &mut sa);
+            drop(z);
+            // S_B.
+            if with_b {
+                let lov = lov_all
+                    .slice(ndarray::s![q0..q1, ..])
+                    .into_shape_with_order((k * o, v))
+                    .expect("ov chunk is contiguous");
+                let mut t = Array2::<f64>::zeros((k * o, nvec * o)); // [(q,i), (n,j)]
+                par_gemm(1.0, &lov, &xt.view(), 0.0, &mut t);
+                let mut aw = Array2::<f64>::zeros((nvec * o, k * o)); // [(n,i), (q,j)]
+                for dq in 0..k {
+                    let wq = self.w[q0 + dq];
+                    for i in 0..o {
+                        for nn in 0..nvec {
+                            for j in 0..o {
+                                aw[(nn * o + i, dq * o + j)] = wq * t[(dq * o + i, nn * o + j)];
+                            }
+                        }
+                    }
+                }
+                drop(t);
+                par_gemm(1.0, &aw.view(), &lov, 1.0, &mut sb);
+            }
+            q0 = q1;
+        }
+        // Back to (n, nvec) columns.
+        let mut sa_out = Array2::<f64>::zeros((n, nvec));
+        let mut sb_out = with_b.then(|| Array2::<f64>::zeros((n, nvec)));
+        for nn in 0..nvec {
+            for i in 0..o {
+                for b in 0..v {
+                    sa_out[(i * v + b, nn)] = sa[(i, nn * v + b)];
+                    if let Some(sbo) = sb_out.as_mut() {
+                        sbo[(i * v + b, nn)] = sb[(nn * o + i, b)];
+                    }
+                }
+            }
+        }
+        (c, sa_out, sb_out)
+    }
+
+    /// Factors per chunk of [`Self::products_block`]: the most whose chunk
+    /// intermediates (`Y`, `Z`, `T`, the weighted copy and the sliced
+    /// factors: about `3·nvec·o·v + v² + 2·nvec·o² + o²` doubles per factor)
+    /// fit an eighth of the memory budget. From the shape and the budget
+    /// only; it sets where the ordered factor sum is cut into GEMMs.
+    fn factor_chunk(&self, nvec: usize) -> usize {
+        let (o, v) = (self.nocc, self.nvir);
+        let per_q = 3usize
+            .saturating_mul(nvec)
+            .saturating_mul(o * v)
+            .saturating_add(v * v)
+            .saturating_add(2usize.saturating_mul(nvec).saturating_mul(o * o))
+            .saturating_add(o * o)
+            .saturating_mul(8);
+        let budget = ferric_core::memory::resolve_budget_bytes(None);
+        ferric_core::memory::plan::WidthRule::up_to(self.w.len().max(1))
+            .width_within(budget / 8, per_q.max(1))
+    }
+
+    /// The per-factor products of one vector, factor by factor in order: the
+    /// reference [`Self::products_block`] is checked against.
+    #[cfg(test)]
+    fn products_reference(&self, x: &Array1<f64>) -> (Array1<f64>, Array2<f64>, Array2<f64>) {
         let (nocc, nvir) = (self.nocc, self.nvir);
         let xm = x
             .view()
@@ -1210,39 +1348,27 @@ impl BseFactors {
             .expect("x is (nocc*nvir)")
             .to_owned();
         let xt = xm.t().to_owned();
-        let zero = || {
-            (
-                Array1::<f64>::zeros(nocc * nvir),
-                Array2::<f64>::zeros((nocc, nvir)),
-                Array2::<f64>::zeros((nocc, nvir)),
-            )
-        };
-        (0..self.w.len())
-            .into_par_iter()
-            .fold(zero, |mut acc, q| {
-                let lov = self.ov.index_axis(Axis(0), q);
-                if q < self.naux {
-                    let g: f64 = lov.iter().zip(xm.iter()).map(|(l, v)| l * v).sum();
-                    acc.0
-                        .iter_mut()
-                        .zip(lov.iter())
-                        .for_each(|(c, l)| *c += g * l);
-                }
-                let w = self.w[q];
-                let loo = self.oo.index_axis(Axis(0), q);
-                let lvv = self.vv.index_axis(Axis(0), q);
-                acc.1.scaled_add(w, &loo.dot(&xm.dot(&lvv)));
-                if with_b {
-                    acc.2.scaled_add(w, &lov.dot(&xt.dot(&lov)));
-                }
-                acc
-            })
-            .reduce(zero, |mut a, b| {
-                a.0 += &b.0;
-                a.1 += &b.1;
-                a.2 += &b.2;
-                a
-            })
+        let mut acc = (
+            Array1::<f64>::zeros(nocc * nvir),
+            Array2::<f64>::zeros((nocc, nvir)),
+            Array2::<f64>::zeros((nocc, nvir)),
+        );
+        for q in 0..self.w.len() {
+            let lov = self.ov.index_axis(Axis(0), q);
+            if q < self.naux {
+                let g: f64 = lov.iter().zip(xm.iter()).map(|(l, v)| l * v).sum();
+                acc.0
+                    .iter_mut()
+                    .zip(lov.iter())
+                    .for_each(|(c, l)| *c += g * l);
+            }
+            let w = self.w[q];
+            let loo = self.oo.index_axis(Axis(0), q);
+            let lvv = self.vv.index_axis(Axis(0), q);
+            acc.1.scaled_add(w, &loo.dot(&xm.dot(&lvv)));
+            acc.2.scaled_add(w, &lov.dot(&xt.dot(&lov)));
+        }
+        acc
     }
 }
 
@@ -1338,11 +1464,11 @@ fn bse_davidson(
         BseMethod::Tda => davidson_tda(
             |x: &Array2<f64>| {
                 let mut out = Array2::<f64>::zeros(x.raw_dim());
+                let (c_all, sa_all, _) = f.products_block(&x.as_standard_layout().to_owned(), false);
                 for (k, col) in x.columns().into_iter().enumerate() {
                     let col = col.to_owned();
-                    let (c, sa, _) = f.products(&col, false);
-                    let sa = sa.into_shape_with_order(n).expect("contiguous");
-                    let mut y = &delta * &col + 2.0 * &c - &sa;
+                    let (c, sa) = (c_all.column(k), sa_all.column(k));
+                    let mut y = &delta * &col + 2.0 * &c - sa;
                     if let Some(p) = pcm {
                         // c_J = 2 (singlet) times the PCM term.
                         y.scaled_add(2.0, &p.apply(&col));
@@ -1360,14 +1486,14 @@ fn bse_davidson(
             |x: &Array2<f64>| {
                 let mut apb = Array2::<f64>::zeros(x.raw_dim());
                 let mut amb = Array2::<f64>::zeros(x.raw_dim());
+                let (c_all, sa_all, sb_all) = f.products_block(&x.as_standard_layout().to_owned(), true);
+                let sb_all = sb_all.expect("with_b");
                 for (k, col) in x.columns().into_iter().enumerate() {
                     let col = col.to_owned();
-                    let (c, sa, sb) = f.products(&col, true);
-                    let sa = sa.into_shape_with_order(n).expect("contiguous");
-                    let sb = sb.into_shape_with_order(n).expect("contiguous");
+                    let (c, sa, sb) = (c_all.column(k), sa_all.column(k), sb_all.column(k));
                     let dx = &delta * &col;
-                    let mut sum = &dx + 4.0 * &c - &sa - &sb;
-                    let mut dif = &dx - &sa + &sb;
+                    let mut sum = &dx + 4.0 * &c - sa - sb;
+                    let mut dif = &dx - &sa + sb;
                     if let Some(p) = pcm {
                         // A and B both carry 2 (L^T Q L): (A+B) gets 4, (A-B) none.
                         sum.scaled_add(4.0, &p.apply(&col));
@@ -2640,6 +2766,79 @@ mod tests {
     // FERRIC_MEM_BUDGET_GB is process-global; serialize env-mutating tests
     // (blas_threads.rs / ferric-core memory.rs pattern).
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The batched BSE products are within the a-priori rounding bound of a
+    /// compensated reference sum, element by element (as is the former
+    /// factor-by-factor product, for comparison), and the same bits at 1 and
+    /// 4 threads (fixed GEMM column blocks, no fold).
+    #[test]
+    fn batched_bse_products_match_a_compensated_reference() {
+        use ferric_core::linalg::{compensated_sum_with_abs, contraction_tolerance};
+        let (naux, nm, nocc, nvir, nvec) = (23, 9, 4, 11, 5);
+        let nmo = nocc + nvir;
+        let mut x = 3u64;
+        let mut next = || {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((x >> 11) as f64 / (1u64 << 53) as f64) - 0.5
+        };
+        let b = Array3::from_shape_fn((naux, nmo, nmo), |_| next());
+        let m = Array3::from_shape_fn((nm, nmo, nmo), |_| next());
+        let w_red: Vec<f64> = (0..nm).map(|k| 0.3 + 0.05 * k as f64).collect();
+        let f = BseFactors::new(&b, &m, &w_red, nocc, nvir);
+        let xb = Array2::from_shape_fn((nocc * nvir, nvec), |_| next());
+        let at = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| f.products_block(&xb, true))
+        };
+        let (c1, sa1, sb1) = at(1);
+        let (c4, sa4, sb4) = at(4);
+        let bits = |a: &Array2<f64>| a.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&c1), bits(&c4));
+        assert_eq!(bits(&sa1), bits(&sa4));
+        assert_eq!(bits(&sb1.clone().unwrap()), bits(&sb4.unwrap()));
+        let sb1 = sb1.unwrap();
+        let (o, v, nq) = (nocc, nvir, naux + nm);
+        let (lov, loo, lvv, w) = (&f.ov, &f.oo, &f.vv, &f.w);
+        let mut worst = 0.0_f64;
+        let mut check = |got: f64, old: f64, (exact, abs): (f64, f64), n_terms: usize, what: &str| {
+            let tol = contraction_tolerance(n_terms, 4, abs);
+            let err = (got - exact).abs();
+            assert!(err <= tol, "{what}: {err:e} > {tol:e}");
+            assert!((old - exact).abs() <= tol, "{what} (per-factor reference)");
+            worst = worst.max(err / tol);
+        };
+        for k in 0..nvec {
+            let xk = xb.column(k);
+            let (c, sa, sb) = f.products_reference(&xk.to_owned());
+            for i in 0..o {
+                for a in 0..v {
+                    let ia = i * v + a;
+                    let cref = compensated_sum_with_abs((0..naux).flat_map(|p| {
+                        (0..o * v).map(move |jb| lov[(p, i, a)] * lov[(p, jb / v, jb % v)] * xk[jb])
+                    }));
+                    check(c1[(ia, k)], c[ia], cref, naux * o * v, "C");
+                    // S_A[i,b] = Σ_q w_q Σ_j Σ_a L_oo[q,i,j] X[j,a] L_vv[q,a,b] (b = a here).
+                    let saref = compensated_sum_with_abs((0..nq).flat_map(|q| {
+                        (0..o * v).map(move |jc| {
+                            w[q] * loo[(q, i, jc / v)] * xk[jc] * lvv[(q, jc % v, a)]
+                        })
+                    }));
+                    check(sa1[(ia, k)], sa[(i, a)], saref, nq * o * v, "S_A");
+                    // S_B[i,b] = Σ_q w_q Σ_j Σ_c L_ov[q,i,c] X[j,c] L_ov[q,j,b].
+                    let sbref = compensated_sum_with_abs((0..nq).flat_map(|q| {
+                        (0..o * v).map(move |jc| {
+                            w[q] * lov[(q, i, jc % v)] * xk[jc] * lov[(q, jc / v, a)]
+                        })
+                    }));
+                    check(sb1[(ia, k)], sb[(i, a)], sbref, nq * o * v, "S_B");
+                }
+            }
+        }
+        assert!(worst > 0.0, "vacuous: every element exact");
+    }
 
     // ── alpha-diagonal positivity guard (unit level) ──────────────────────
     //
