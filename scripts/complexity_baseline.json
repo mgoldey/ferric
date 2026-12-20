@@ -64985,7 +64985,7 @@
   },
   "crates/ferric-scf/src/direct_jk.rs::impl:DirectJK<'a>#1::new": {
     "cc": 1.0,
-    "mi": 100.13350678937188
+    "mi": 94.5
   },
   "crates/ferric-scf/src/direct_jk.rs::impl:DirectJK<'a>#1::screened_bra_pairs": {
     "cc": 7.0,

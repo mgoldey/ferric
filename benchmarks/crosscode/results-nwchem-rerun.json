@@ -1,0 +1,125 @@
+{
+ "date": "2026-12-20",
+ "machine": "4-core Intel Xeon @ 2.30GHz VM, 15 GB",
+ "ferric": "source build of PR #816 (stacked on #812), head 64732cf, libint2 2.13.1, libxc 7.0.0, Ubuntu OpenBLAS",
+ "nwchem": "7.2.2 Ubuntu 24.04 package, OpenBLAS 0.3.26 pthread, mpirun -np 4, OMP 1",
+ "cases": {
+  "ferric-link": "inputs/pbe0-exact-link/ferric",
+  "nwchem": "inputs/pbe0-exact/nwchem",
+  "ferric-default-exact": "inputs/pbe0-exact/ferric (direct, df_guess default on)"
+ },
+ "runs": [
+  {
+   "n": 16,
+   "kind": "ferric-link",
+   "round": 0,
+   "rc": 0,
+   "seconds": 14.28,
+   "energy": -1220.5197203003
+  },
+  {
+   "n": 16,
+   "kind": "nwchem",
+   "round": 0,
+   "rc": 0,
+   "seconds": 18.27,
+   "energy": -1220.519705194214
+  },
+  {
+   "n": 16,
+   "kind": "ferric-default-exact",
+   "round": 0,
+   "rc": 0,
+   "seconds": 16.92,
+   "energy": -1220.5197203002
+  },
+  {
+   "n": 16,
+   "kind": "ferric-link",
+   "round": 1,
+   "rc": 0,
+   "seconds": 14.75,
+   "energy": -1220.5197203003
+  },
+  {
+   "n": 16,
+   "kind": "nwchem",
+   "round": 1,
+   "rc": 0,
+   "seconds": 15.75,
+   "energy": -1220.519705194209
+  },
+  {
+   "n": 16,
+   "kind": "ferric-link",
+   "round": 2,
+   "rc": 0,
+   "seconds": 14.45,
+   "energy": -1220.5197203003
+  },
+  {
+   "n": 16,
+   "kind": "nwchem",
+   "round": 2,
+   "rc": 0,
+   "seconds": 15.91,
+   "energy": -1220.519705194206
+  },
+  {
+   "n": 32,
+   "kind": "ferric-link",
+   "round": 0,
+   "rc": 0,
+   "seconds": 56.63,
+   "energy": -2441.0504461046
+  },
+  {
+   "n": 32,
+   "kind": "nwchem",
+   "round": 0,
+   "rc": 0,
+   "seconds": 56.05,
+   "energy": -2441.050415061086
+  },
+  {
+   "n": 32,
+   "kind": "ferric-default-exact",
+   "round": 0,
+   "rc": 0,
+   "seconds": 86.76,
+   "energy": -2441.0504461044
+  },
+  {
+   "n": 32,
+   "kind": "ferric-link",
+   "round": 1,
+   "rc": 0,
+   "seconds": 56.92,
+   "energy": -2441.0504461046
+  },
+  {
+   "n": 32,
+   "kind": "nwchem",
+   "round": 1,
+   "rc": 0,
+   "seconds": 58.17,
+   "energy": -2441.050415061114
+  },
+  {
+   "n": 32,
+   "kind": "nwchem",
+   "round": 2,
+   "rc": 0,
+   "seconds": 57.46,
+   "energy": -2441.050415061092
+  },
+  {
+   "n": 32,
+   "kind": "ferric-link",
+   "round": 2,
+   "rc": 0,
+   "seconds": 55.34,
+   "energy": -2441.0504461046
+  }
+ ]
+}

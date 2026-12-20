@@ -130,3 +130,6 @@ cuest-scf-report.json
 # Extension module that `maturin develop` builds into the python-source tree.
 crates/ferric-python/python/ferric/*.so
 crates/ferric-python/python/ferric/*.pyd
+
+# marimo session cache (written by `marimo edit/export` next to a notebook)
+__marimo__/
