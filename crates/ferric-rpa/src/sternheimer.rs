@@ -66,7 +66,11 @@ fn syrk_operand(a: ArrayView2<f64>, c: &Array2<f64>) -> (usize, usize, usize) {
         (strides[1] == 1 || kdim <= 1) && (m <= 1 || strides[0] >= kdim as isize),
         "syrk: input must be row-major with unit column stride"
     );
-    let lda = if m <= 1 { kdim.max(1) } else { strides[0] as usize };
+    let lda = if m <= 1 {
+        kdim.max(1)
+    } else {
+        strides[0] as usize
+    };
     (m, kdim, lda.max(1))
 }
 
@@ -623,7 +627,6 @@ pub(crate) fn dielectric_matrix_of_channels_into(
     finish_panelled_dielectric(out);
 }
 
-
 /// Open-shell ε̃_U(iω) = I + Π_α + Π_β in the subspace whose PRECOMPUTED
 /// projections are `y_σ = Vᵀ B_σ` (each `(m, nov_σ)`), with `scale_σ` the
 /// per-spin `sqrt(2 e_ia / (ω² + e_ia²))` factors
@@ -805,7 +808,11 @@ mod tests {
     /// ragged last tile and an odd `k`.
     #[test]
     fn tiled_syrk_is_the_one_call_bits() {
-        for &(m, k, width) in &[(SYRK_TILE + 37, 129, 133), (2 * SYRK_TILE + 1, 64, 64), (700, 7, 9)] {
+        for &(m, k, width) in &[
+            (SYRK_TILE + 37, 129, 133),
+            (2 * SYRK_TILE + 1, 64, 64),
+            (700, 7, 9),
+        ] {
             let buf = Array2::from_shape_fn((m, width), |(i, j)| {
                 ((i * 37 + j * 11) % 23) as f64 * 0.137 - 1.3
             });
@@ -815,7 +822,10 @@ mod tests {
                 let (mut tiled, mut one) = (seed.clone(), seed.clone());
                 syrk_upper_accumulate(a, &mut tiled, beta);
                 syrk_upper_one_call(a, &mut one, beta);
-                let same = tiled.iter().zip(&one).all(|(x, y)| x.to_bits() == y.to_bits());
+                let same = tiled
+                    .iter()
+                    .zip(&one)
+                    .all(|(x, y)| x.to_bits() == y.to_bits());
                 assert!(same, "m {m}, k {k}, beta {beta}");
                 assert_ne!(tiled, seed, "vacuous");
             }

@@ -1015,7 +1015,8 @@ pub fn estimate_peak_bytes(shape: PeakEstimateShape) -> usize {
         .saturating_add(per_worker_width.saturating_mul(per_worker_width))
         .saturating_mul(F64_BYTES);
     // The frequency loop holds at most NOMINAL_PANEL_WORKERS scratch sets.
-    let quad_scratch_peak = per_worker_scratch.saturating_mul(crate::energy::frequency_scratch_workers(n_workers));
+    let quad_scratch_peak =
+        per_worker_scratch.saturating_mul(crate::energy::frequency_scratch_workers(n_workers));
 
     // The b_ov held by the intermediate the eigensolve/quadrature stages
     // borrow from is already counted in eri3_and_bov_bytes above (it's the

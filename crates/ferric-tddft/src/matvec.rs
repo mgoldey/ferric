@@ -137,8 +137,12 @@ impl ResponseOperator<'_> {
             partial_bytes,
             |g| {
                 let (p0, p1) = (g * rows, ((g + 1) * rows).min(naux));
-                let oa = want.a.then(|| self.exchange_a_group(t, (p0, p1), &xj, nvec));
-                let ob = want.b.then(|| self.exchange_b_group(t, (p0, p1), &xj, nvec));
+                let oa = want
+                    .a
+                    .then(|| self.exchange_a_group(t, (p0, p1), &xj, nvec));
+                let ob = want
+                    .b
+                    .then(|| self.exchange_b_group(t, (p0, p1), &xj, nvec));
                 (
                     oa.unwrap_or_else(|| Array2::zeros((nocc, 0))),
                     ob.unwrap_or_else(|| Array2::zeros((nocc, 0))),
@@ -264,10 +268,16 @@ impl ResponseOperator<'_> {
         let mut ka = Array2::<f64>::zeros((nocc, width));
         let mut kb = Array2::<f64>::zeros((nocc, width));
         for p in 0..t.b_ov.nrows() {
-            let xr = xj.view().into_shape_with_order((nocc * nvec, nvir)).unwrap();
+            let xr = xj
+                .view()
+                .into_shape_with_order((nocc * nvec, nvir))
+                .unwrap();
             let bvv = t.b_vv.row(p).into_shape_with_order((nvir, nvir)).unwrap();
             let boo = t.b_oo.row(p).into_shape_with_order((nocc, nocc)).unwrap();
-            let tt = xr.dot(&bvv.t()).into_shape_with_order((nocc, nvec * nvir)).unwrap();
+            let tt = xr
+                .dot(&bvv.t())
+                .into_shape_with_order((nocc, nvec * nvir))
+                .unwrap();
             ndarray::linalg::general_mat_mul(1.0, &boo, &tt, 1.0, &mut ka);
             let bp = t.b_ov.row(p).into_shape_with_order((nocc, nvir)).unwrap();
             let m = xj.t().dot(&bp);
@@ -364,7 +374,9 @@ mod tests {
         let (naux, nocc, nvir, nvec) = (37, 5, 13, 3);
         let mut s = 9u64;
         let mut next = || {
-            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((s >> 11) as f64 / (1u64 << 53) as f64) - 0.5
         };
         let b_ov = Array2::from_shape_fn((naux, nocc * nvir), |_| next());

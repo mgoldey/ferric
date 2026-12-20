@@ -103,7 +103,10 @@ pub fn dielectrics_over_panels(
     // At most `NOMINAL_PANEL_WORKERS` ordered groups of frequencies, one
     // scaled scratch each, whatever the pool (the scratch the plans charge);
     // a wider pool works inside each SYRK's tiles.
-    let group = scales.len().div_ceil(crate::energy::NOMINAL_PANEL_WORKERS).max(1);
+    let group = scales
+        .len()
+        .div_ceil(crate::energy::NOMINAL_PANEL_WORKERS)
+        .max(1);
     src.for_each_panel(&mut |c0, c1, panel| {
         with_blas_threads(1, || {
             accs.par_chunks_mut(group)
@@ -133,7 +136,9 @@ mod tests {
     fn dense_panels_give_the_in_core_bits() {
         let (naux, nocc, nvir) = (13, 2, 9);
         let nov = nocc * nvir;
-        let b = Array2::from_shape_fn((naux, nov), |(p, c)| ((p * 31 + c * 7) % 17) as f64 * 0.01 - 0.08);
+        let b = Array2::from_shape_fn((naux, nov), |(p, c)| {
+            ((p * 31 + c * 7) % 17) as f64 * 0.01 - 0.08
+        });
         let eo = [-1.1, -0.7];
         let ev: Vec<f64> = (0..nvir).map(|a| 0.3 + 0.2 * a as f64).collect();
         let freqs = [0.1, 0.9, 4.0];
@@ -141,9 +146,14 @@ mod tests {
         for target in [nov, 7] {
             let allowance = PanelAllowance::Scratch(8 * (naux * target + naux * naux) * 8);
             let w = crate::energy::panel_width(naux, nov, workers, allowance);
-            let want = eval_trace_log_summands_aux_panelled(&b, &eo, &ev, &freqs, allowance).unwrap();
-            let scales: Vec<_> = freqs.iter().map(|&w| build_scale_factors(&eo, &ev, w)).collect();
-            let eps = dielectrics_over_panels(&mut DenseOvPanels::new(b.view(), w), &scales).unwrap();
+            let want =
+                eval_trace_log_summands_aux_panelled(&b, &eo, &ev, &freqs, allowance).unwrap();
+            let scales: Vec<_> = freqs
+                .iter()
+                .map(|&w| build_scale_factors(&eo, &ev, w))
+                .collect();
+            let eps =
+                dielectrics_over_panels(&mut DenseOvPanels::new(b.view(), w), &scales).unwrap();
             for (k, e) in eps.iter().enumerate() {
                 assert_eq!(e, &e.t(), "not symmetric");
                 let got = crate::energy::dielectric_trace_log_summand(e, "test").unwrap();
@@ -155,7 +165,8 @@ mod tests {
     #[test]
     fn a_scale_of_the_wrong_length_is_refused() {
         let b = Array2::<f64>::zeros((3, 4));
-        let err = dielectrics_over_panels(&mut DenseOvPanels::new(b.view(), 2), &[Array1::zeros(3)]);
+        let err =
+            dielectrics_over_panels(&mut DenseOvPanels::new(b.view(), 2), &[Array1::zeros(3)]);
         assert!(err.is_err());
     }
 }

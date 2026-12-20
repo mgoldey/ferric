@@ -576,7 +576,10 @@ pub fn screened_elements_rows(
             w.column_mut(k).assign(&col);
         }
         for s in 0..chunk.len() {
-            out.push(w.slice(ndarray::s![s * n_act..(s + 1) * n_act, ..]).to_owned());
+            out.push(
+                w.slice(ndarray::s![s * n_act..(s + 1) * n_act, ..])
+                    .to_owned(),
+            );
         }
     }
     out
@@ -1896,8 +1899,7 @@ pub fn run_evgw(
             let w_nk = match cache.as_ref() {
                 Some(c) => c.state(idx),
                 None => {
-                    w_nk_owned =
-                        screened_elements_timed(state_rows[idx], &m_proj, inv_diel_freq);
+                    w_nk_owned = screened_elements_timed(state_rows[idx], &m_proj, inv_diel_freq);
                     &w_nk_owned
                 }
             };
@@ -1993,7 +1995,9 @@ mod tests {
         let (m_modes, n_states, n_act, n_quad) = (97, 6, 53, 4);
         let mut x = 7u64;
         let mut next = || {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((x >> 11) as f64 / (1u64 << 53) as f64) - 0.5
         };
         let m_proj = ndarray::Array3::from_shape_fn((m_modes, n_states, n_act), |_| next());
@@ -2014,9 +2018,15 @@ mod tests {
         };
         let batched = at(4);
         let bits = |v: &[Array2<f64>]| {
-            v.iter().flat_map(|a| a.iter().map(|x| x.to_bits())).collect::<Vec<_>>()
+            v.iter()
+                .flat_map(|a| a.iter().map(|x| x.to_bits()))
+                .collect::<Vec<_>>()
         };
-        assert_eq!(bits(&batched), bits(&at(1)), "batch depends on the thread count");
+        assert_eq!(
+            bits(&batched),
+            bits(&at(1)),
+            "batch depends on the thread count"
+        );
         let mut worst = 0.0_f64;
         for (b, &r) in batched.iter().zip(&rows) {
             let one = screened_elements(r, &m_proj, &w_tilde);
@@ -2025,9 +2035,7 @@ mod tests {
                 for (k, w) in w_tilde.iter().enumerate() {
                     let (exact, abs) = compensated_sum_with_abs((0..m_modes).flat_map(|al| {
                         let mp = &m_proj;
-                        (0..m_modes).map(move |be| {
-                            mp[(al, r, n)] * w[(al, be)] * mp[(be, r, n)]
-                        })
+                        (0..m_modes).map(move |be| mp[(al, r, n)] * w[(al, be)] * mp[(be, r, n)])
                     }));
                     let tol = contraction_tolerance(2 * m_modes, 2, abs);
                     for (got, what) in [(b[(n, k)], "batched"), (one[(n, k)], "single")] {

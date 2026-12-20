@@ -720,7 +720,10 @@ pub(crate) fn eval_eigenvalues_panelled(
 /// `x_α` (see the body); the absolute error per mode is then `~u·x_α`,
 /// negligible in f64; a reduced-precision (f32) evaluation of this route
 /// would not be.
-pub(crate) fn dielectric_trace_log_summand(eps_proj: &Array2<f64>, what: &str) -> Result<f64, FerricError> {
+pub(crate) fn dielectric_trace_log_summand(
+    eps_proj: &Array2<f64>,
+    what: &str,
+) -> Result<f64, FerricError> {
     let m = eps_proj.nrows();
     let log_det =
         ferric_core::linalg::logdet_lu(eps_proj).map_err(|e| dielectric_lapack_err(what, e))?;

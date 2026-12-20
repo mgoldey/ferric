@@ -1218,7 +1218,11 @@ impl BseFactors {
     /// tree depended on the worker count. Cost: the same FLOPs as the
     /// per-factor products, `≈ 2·nq·nvec·o·v·(o + v)` for `S_A` and `4·nq·nvec·o²·v`
     /// for `S_B`; memory `≈ 3·qc·nvec·o·v` doubles of chunk intermediates.
-    fn products_block(&self, x: &Array2<f64>, with_b: bool) -> (Array2<f64>, Array2<f64>, Option<Array2<f64>>) {
+    fn products_block(
+        &self,
+        x: &Array2<f64>,
+        with_b: bool,
+    ) -> (Array2<f64>, Array2<f64>, Option<Array2<f64>>) {
         use ferric_core::linalg::par_gemm;
         let (o, v) = (self.nocc, self.nvir);
         let (n, nvec) = x.dim();
@@ -1464,7 +1468,8 @@ fn bse_davidson(
         BseMethod::Tda => davidson_tda(
             |x: &Array2<f64>| {
                 let mut out = Array2::<f64>::zeros(x.raw_dim());
-                let (c_all, sa_all, _) = f.products_block(&x.as_standard_layout().to_owned(), false);
+                let (c_all, sa_all, _) =
+                    f.products_block(&x.as_standard_layout().to_owned(), false);
                 for (k, col) in x.columns().into_iter().enumerate() {
                     let col = col.to_owned();
                     let (c, sa) = (c_all.column(k), sa_all.column(k));
@@ -1486,7 +1491,8 @@ fn bse_davidson(
             |x: &Array2<f64>| {
                 let mut apb = Array2::<f64>::zeros(x.raw_dim());
                 let mut amb = Array2::<f64>::zeros(x.raw_dim());
-                let (c_all, sa_all, sb_all) = f.products_block(&x.as_standard_layout().to_owned(), true);
+                let (c_all, sa_all, sb_all) =
+                    f.products_block(&x.as_standard_layout().to_owned(), true);
                 let sb_all = sb_all.expect("with_b");
                 for (k, col) in x.columns().into_iter().enumerate() {
                     let col = col.to_owned();
@@ -2778,7 +2784,9 @@ mod tests {
         let nmo = nocc + nvir;
         let mut x = 3u64;
         let mut next = || {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((x >> 11) as f64 / (1u64 << 53) as f64) - 0.5
         };
         let b = Array3::from_shape_fn((naux, nmo, nmo), |_| next());
@@ -2803,13 +2811,14 @@ mod tests {
         let (o, v, nq) = (nocc, nvir, naux + nm);
         let (lov, loo, lvv, w) = (&f.ov, &f.oo, &f.vv, &f.w);
         let mut worst = 0.0_f64;
-        let mut check = |got: f64, old: f64, (exact, abs): (f64, f64), n_terms: usize, what: &str| {
-            let tol = contraction_tolerance(n_terms, 4, abs);
-            let err = (got - exact).abs();
-            assert!(err <= tol, "{what}: {err:e} > {tol:e}");
-            assert!((old - exact).abs() <= tol, "{what} (per-factor reference)");
-            worst = worst.max(err / tol);
-        };
+        let mut check =
+            |got: f64, old: f64, (exact, abs): (f64, f64), n_terms: usize, what: &str| {
+                let tol = contraction_tolerance(n_terms, 4, abs);
+                let err = (got - exact).abs();
+                assert!(err <= tol, "{what}: {err:e} > {tol:e}");
+                assert!((old - exact).abs() <= tol, "{what} (per-factor reference)");
+                worst = worst.max(err / tol);
+            };
         for k in 0..nvec {
             let xk = xb.column(k);
             let (c, sa, sb) = f.products_reference(&xk.to_owned());
