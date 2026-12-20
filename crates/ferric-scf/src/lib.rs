@@ -185,6 +185,8 @@ pub mod cosx_k;
 pub mod cosx_schedule;
 /// The aux-major RI-JK tensors of several MPI ranks from one distributed fill.
 pub mod df_aux_dist;
+/// Cost estimate behind the DF-guess pre-stage decision.
+pub mod df_guess_cost;
 /// Density-fitted Coulomb (J) matrix builder (RI-J).
 pub mod df_j;
 #[cfg(feature = "gpu")]

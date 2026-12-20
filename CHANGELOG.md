@@ -13,6 +13,29 @@ the files only.
 
 ## [Unreleased]
 
+### Changed
+
+- **Exact closed-shell J/K defaults to fused LinK.** With `k_builder`
+  unset, an RHF/RKS solve on the exact four-centre route (no RI-J/RI-K,
+  Coulomb operator, global hybrid or HF) builds J and K with LinK's fused
+  walk instead of the combined direct builder, unless the in-core ERI store
+  serves the run (`eri = "incore"`, or `auto` on a compact molecule). The
+  fused walk computes the same quartets and digests exchange only where its
+  key passes; energies match the direct builder to about 1e-10 Eh. PBE0 /
+  def2-SVP water chains, 4 threads: 96 atoms 65.5 s direct against 62.9 s
+  fused. `k_builder = "direct"` (`[scf] k_builder`, Python
+  `k_builder="direct"`) keeps the direct builder, as do an explicit
+  `eri = "direct"` / `"incore"` and a `jk_digest` choice (config or
+  `FERRIC_JK_DIGEST`); the certificate lists
+  `link` when the default took it. Open-shell solves are unchanged.
+- **Faster exact J/K builds, same bits.** The pair digest folds only the
+  rows each reduction group wrote, and the Schwarz-screened direct walk
+  visits only ket pairs that can pass the screen: J/K time over a 96-atom
+  PBE0/def2-SVP SCF 59.9 s to 46.9 s, energies unchanged bit for bit.
+- **`eri = "auto"` skips the in-core store on sparse systems.** The store
+  is taken only when at least 35% of the integrals pass the Schwarz screen;
+  (H2O)8 / def2-SVP (16%) now runs direct, 7.5 s to 5.0 s.
+
 ### Added
 
 - **Integration examples.** `examples/integrations/rdkit_rerank.py` re-ranks
@@ -308,6 +331,21 @@ the files only.
   (C12H26 wB97X/def2-SVP at `memory_budget_gb=4`: peak 1.54 GB, then 2.20 GB).
   Closing the outermost memory-pool scope (the end of each Python entry point)
   now hands the free heap back (`malloc_trim`, ~50 ms per GB).
+
+### Changed
+
+- **The default DF-guess pre-stage pays for itself or is skipped.** Left
+  unset, `df_guess` now estimates before any SCF iteration how a fitted J/K
+  build compares with an exact one (Schwarz-surviving quartets against
+  `naux·nbf²·nocc`; run log `df_guess_cost`). Where fitted builds are very
+  cheap it runs to its stall point as before; where they are only cheap it
+  stops at the loose threshold; where they cost about as much as exact ones
+  (long, sparse systems in small bases) it is skipped, with a stderr line
+  saying so. An explicit `df_guess = true` always runs it. A Kohn-Sham
+  pre-stage now integrates XC on a coarse 50 x 110 grid. PBE0/def2-SVP water
+  chains, exact J/K, 4 threads: 24 waters 49.7 s -> 37.7 s, 48 waters
+  320.4 s -> 185.0 s (skipped); dodecane and benzene keep the pre-stage
+  (see the SCF page).
 
 ## [0.1.0rc13] - 2026-12-08
 
