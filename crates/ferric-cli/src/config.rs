@@ -3622,6 +3622,12 @@ pub struct ScfCfg {
     pub energy_conv_set: bool,
     #[serde(default = "default_density_conv")]
     pub density_conv: f64,
+    /// Optional exit test on the largest element of the density change
+    /// (ORCA's `TolMaxP`). Unset (the default): the SCF stops on
+    /// `density_conv` and `energy_conv` alone, as NWChem and PySCF do. Set it
+    /// to `10 × density_conv` for the gate Ferric used before 2026-12-20.
+    #[serde(default)]
+    pub density_max_conv: Option<f64>,
     #[serde(default = "default_diis_size")]
     pub diis_size: usize,
     /// DIIS family: "pulay" (default), "adiis", or "ediis". ADIIS/EDIIS use an
@@ -4107,6 +4113,7 @@ impl Default for ScfCfg {
             energy_conv: 1e-3,
             energy_conv_set: false,
             density_conv: 1e-6,
+            density_max_conv: None,
             diis_size: 8,
             diis: None,
             diis_switch_thresh: None,

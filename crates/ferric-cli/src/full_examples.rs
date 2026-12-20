@@ -307,6 +307,7 @@ fn keys() -> Vec<Key> {
         key!("scf", "density_conv", "density-change threshold, the convergence signal", |c| {
             n(if c.is(&["opmp3"]) { "1e-8" } else { "1e-6" })
         }),
+        key!("scf", "density_max_conv", "exit test on the largest density change (ORCA TolMaxP)", |_| Unset("the exit tests density_conv and energy_conv only")),
         key!("scf", "diis_size", "DIIS subspace size", |_| n("8")),
         key!("scf", "diis", "pulay | adiis | ediis", |c| if c.mult == 1 { s("pulay") } else { Off("the open-shell SCF runs Pulay DIIS; adiis/ediis are refused") }),
         key!("scf", "diis_switch_thresh", "error level where ADIIS/EDIIS hand over to Pulay", |_| Off("only with diis = \"adiis\" or \"ediis\" (default 1e-1)")),

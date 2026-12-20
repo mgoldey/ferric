@@ -226,6 +226,7 @@ fn report() -> ConvergenceReport {
         err_max: 4e-6,
         energy_conv: 1e-3,
         density_conv: 1e-6,
+        density_max_conv: None,
         de_noise_floor: Some(2e-5),
         diis_fallback: Some(DiisFallback {
             iteration: 3,
@@ -2853,8 +2854,10 @@ fn golden_path() -> PathBuf {
 fn golden_ck() -> Checkpoint {
     let mut ck = final_ck(Spin::RestrictedOpen);
     // The v1 file predates `one_step_energy_drop`; it must read back as None.
+    // It also predates `density_max_conv`, and its gate was 10 × density_conv.
     if let Some(rep) = ck.final_state.as_mut().and_then(|f| f.convergence.as_mut()) {
         rep.one_step_energy_drop = None;
+        rep.density_max_conv = Some(10.0 * rep.density_conv);
     }
     // ... and `precision_json`, which reads back as None (an f64 record
     // restores without it).

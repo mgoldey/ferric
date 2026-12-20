@@ -348,6 +348,9 @@ pub struct ScfOptions {
     pub energy_conv: Option<f64>,
     /// [`RhfConfig::density_conv`].
     pub density_conv: Option<f64>,
+    /// [`RhfConfig::density_max_conv`]: `Some(x)` also gates the exit on
+    /// the largest density change being below `x`.
+    pub density_max_conv: Option<f64>,
     /// [`RhfConfig::diis_size`].
     pub diis_size: Option<usize>,
     /// [`RhfConfig::diis_flavor`].
@@ -476,6 +479,7 @@ impl ScfOptions {
             max_iter,
             energy_conv,
             density_conv,
+            density_max_conv,
             diis_size,
             diis_flavor,
             integral_thresh,
@@ -523,6 +527,14 @@ impl ScfOptions {
         }
         if let Some(v) = density_conv {
             c.density_conv = v;
+        }
+        if let Some(m) = density_max_conv {
+            if !(m.is_finite() && m > 0.0) {
+                return Err(FerricError::General(format!(
+                    "density_max_conv must be a positive number, got {m}"
+                )));
+            }
+            c.density_max_conv = Some(m);
         }
         if let Some(v) = diis_size {
             c.diis_size = v;
@@ -1796,6 +1808,7 @@ mod tests {
             max_iter: _,                  // lowered
             energy_conv: _,               // lowered
             density_conv: _,              // lowered
+            density_max_conv: _,          // lowered
             diis_size: _,                 // lowered
             diis_flavor: _,               // lowered
             diis_switch_thresh: _,        // lowered

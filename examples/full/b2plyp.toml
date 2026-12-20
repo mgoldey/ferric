@@ -48,6 +48,7 @@ ri_j_precision = "f64"   # RI-J tensor storage precision: f32 | f64 (omitted: f6
 ri_k_precision = "f64"   # RI-K tensor storage precision: f64 | f32
 mom_after_iter = 0       # maximum-overlap pinning after this many iterations; 0 = aufbau
 verbose = false          # one line per SCF iteration
+# density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: the exit tests density_conv and energy_conv only
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: only with diis = "adiis" or "ediis" (default 1e-1)
 # smearing_sigma: Fermi-Dirac smearing width, Hartree; unset by default: integer occupations
 # guess_basis: secondary-basis guess: converge in this basis first, then project; unset by default: no secondary-basis guess

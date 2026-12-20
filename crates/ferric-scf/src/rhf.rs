@@ -44,9 +44,14 @@ pub struct RhfConfig {
     /// in the SCF convergence gate: a "not still descending" check, not the
     /// accuracy target. Default 1e-3.
     pub energy_conv: f64,
-    /// Convergence threshold on the RMS density change; the max element of
-    /// the change must also be below `10 × density_conv`. Default 1e-6.
+    /// Convergence threshold on the RMS density change. Default 1e-6.
     pub density_conv: f64,
+    /// Optional threshold on the largest element of the density change
+    /// (ORCA's `TolMaxP`): when set, an exit also needs `dp_max` below it.
+    /// Default `None`: the exit tests `density_conv` and `energy_conv` only,
+    /// as NWChem and PySCF do. Before 2026-12-20 the gate always required
+    /// `dp_max < 10 × density_conv`; set `Some(10.0 * density_conv)` for that.
+    pub density_max_conv: Option<f64>,
     /// Maximum number of DIIS history vectors. Default 8.
     pub diis_size: usize,
     /// DIIS family: `Pulay` (default, plain commutator DIIS — historical
@@ -642,6 +647,7 @@ impl Default for RhfConfig {
             max_iter: crate::options::DEFAULT_SCF_MAX_ITER,
             energy_conv: crate::options::DEFAULT_SCF_ENERGY_CONV,
             density_conv: crate::options::DEFAULT_SCF_DENSITY_CONV,
+            density_max_conv: None,
             diis_size: crate::options::DEFAULT_DIIS_SIZE,
             diis_flavor: crate::diis::DiisFlavor::Pulay,
             diis_switch_thresh: 1e-1,
@@ -1245,8 +1251,9 @@ pub(crate) struct ConvergenceSignals {
 ///
 /// Converged ⟺ density settled **and** energy not actively descending:
 /// - `dp_rms < density_conv`         (primary, tight — the real signal)
-/// - `dp_max < 10·density_conv`      (ORCA `TolMaxP` companion: guards a single
-///   still-moving element while the RMS looks settled)
+/// - `dp_max < density_max_conv`     (optional, off by default: ORCA's `TolMaxP`
+///   companion, guarding a single still-moving element while the RMS looks
+///   settled; NWChem and PySCF stop without it)
 /// - `de   < energy_conv`            (LOOSE sanity bound, default 1e-3 — well
 ///   above the ~2e-5 DF energy floor, so it excludes a descending run without
 ///   demanding an unreachable tight ΔE)
@@ -1265,9 +1272,10 @@ pub(crate) fn scf_converged(
     sig: ConvergenceSignals,
     energy_conv: f64,
     density_conv: f64,
+    density_max_conv: Option<f64>,
 ) -> Option<crate::result::ScfExit> {
     let dp_rms_ok = sig.dp_rms < density_conv;
-    let dp_max_ok = sig.dp_max < 10.0 * density_conv;
+    let dp_max_ok = density_max_conv.is_none_or(|m| sig.dp_max < m);
     let energy_not_descending = sig.de < energy_conv;
     if dp_rms_ok && dp_max_ok && energy_not_descending {
         Some(crate::result::ScfExit::Converged)
@@ -3760,6 +3768,7 @@ impl RhfState {
             err_max,
             energy_conv: config.energy_conv,
             density_conv: config.density_conv,
+            density_max_conv: config.density_max_conv,
             de_noise_floor: crate::noise_floor::floor_for_config(
                 config,
                 energy.abs(),
@@ -3822,7 +3831,12 @@ impl RhfState {
             &mut jk.cosx_sched,
             iter,
             sig.dp_max,
-            scf_converged(sig, config.energy_conv, config.density_conv),
+            scf_converged(
+                sig,
+                config.energy_conv,
+                config.density_conv,
+                config.density_max_conv,
+            ),
         );
         let (conv_exit, fallback) =
             veto_stalled_energy_diis(conv_exit, &mut self.diis, err_max, iter, config.diis_flavor);
@@ -6170,7 +6184,8 @@ mod tests {
         assert_eq!(c.iteration, r.iterations);
         assert_eq!(c.energy_conv, config.energy_conv);
         assert_eq!(c.density_conv, config.density_conv);
-        assert!(c.dp_rms < c.density_conv && c.dp_max < 10.0 * c.density_conv);
+        assert!(c.dp_rms < c.density_conv);
+        assert_eq!(c.density_max_conv, None);
         assert!(c.unmet().is_empty(), "{}", c.describe());
     }
 
@@ -6906,7 +6921,7 @@ mod tests {
     #[test]
     fn scf_converged_accepts_settled_density_and_nondescending_energy() {
         // ΔP under the tight tol AND ΔE under the loose sanity bound → Converged.
-        let r = scf_converged(sig(2e-5, 5e-7, 4e-6), E_CONV, D_CONV);
+        let r = scf_converged(sig(2e-5, 5e-7, 4e-6), E_CONV, D_CONV, Some(10.0 * D_CONV));
         assert_eq!(r, Some(ScfExit::Converged));
     }
 
@@ -6917,7 +6932,7 @@ mod tests {
         // ~1e-9. The gate accepts on ΔP; the loose ΔE bound (1e-3) clears the
         // 2e-5 energy floor. This is the whole point of the redesign: BOTH the
         // gradient and ΔE floor with naux, only ΔP converges.
-        let r = scf_converged(sig(2e-5, 1e-9, 9e-8), E_CONV, D_CONV);
+        let r = scf_converged(sig(2e-5, 1e-9, 9e-8), E_CONV, D_CONV, Some(10.0 * D_CONV));
         assert_eq!(
             r,
             Some(ScfExit::Converged),
@@ -6928,7 +6943,7 @@ mod tests {
     #[test]
     fn scf_converged_rejects_still_descending_density() {
         // Density still moving (dp_rms ≫ density_conv): a mid-descent iteration.
-        let r = scf_converged(sig(2e-5, 3e-5, 1e-3), E_CONV, D_CONV);
+        let r = scf_converged(sig(2e-5, 3e-5, 1e-3), E_CONV, D_CONV, Some(10.0 * D_CONV));
         assert_eq!(r, None, "a still-moving density must not be accepted");
     }
 
@@ -6937,7 +6952,7 @@ mod tests {
         // Density looks settled but the energy is still dropping fast (ΔE ≫ the
         // loose bound) — an early iteration where DIIS briefly stalls the density
         // while the energy is far from settled. The loose ΔE bound still catches it.
-        let r = scf_converged(sig(1e-2, 5e-7, 4e-6), E_CONV, D_CONV);
+        let r = scf_converged(sig(1e-2, 5e-7, 4e-6), E_CONV, D_CONV, Some(10.0 * D_CONV));
         assert_eq!(
             r, None,
             "an actively-descending energy must not be accepted"
@@ -6948,7 +6963,7 @@ mod tests {
     fn scf_converged_dp_max_companion_guards_a_single_moving_element() {
         // dp_rms looks settled but one density element is still swinging
         // (dp_max > 10·density_conv) → reject (ORCA TolMaxP guard).
-        let r = scf_converged(sig(2e-5, 5e-7, 5e-5), E_CONV, D_CONV);
+        let r = scf_converged(sig(2e-5, 5e-7, 5e-5), E_CONV, D_CONV, Some(10.0 * D_CONV));
         assert_eq!(
             r, None,
             "dp_max companion must reject a single moving element"

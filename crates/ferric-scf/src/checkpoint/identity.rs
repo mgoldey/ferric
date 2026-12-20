@@ -352,6 +352,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         // judges where it ended. The rest are resources.
         max_iter: _,
         stall_window: _,
+        density_max_conv: _,
         divergence_tol: _,
         cdft_max_outer: _,
         three_index_budget_bytes: _,

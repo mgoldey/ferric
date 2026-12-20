@@ -92,6 +92,10 @@ struct ConvergenceMeta {
     energy_conv: f64,
     #[serde(with = "float_bits")]
     density_conv: f64,
+    /// `RhfConfig::density_max_conv`, infinite when off. Absent in checkpoints
+    /// written before the field existed, whose gate was `10 × density_conv`.
+    #[serde(default, with = "opt_float_bits")]
+    density_max_conv: Option<f64>,
     #[serde(with = "opt_float_bits")]
     de_noise_floor: Option<f64>,
     diis_fallback: Option<FallbackMeta>,
@@ -551,6 +555,7 @@ fn convergence_to_meta(report: &ConvergenceReport) -> ConvergenceMeta {
         err_max,
         energy_conv,
         density_conv,
+        density_max_conv,
         de_noise_floor,
         diis_fallback,
         gradient_vetoes,
@@ -564,6 +569,7 @@ fn convergence_to_meta(report: &ConvergenceReport) -> ConvergenceMeta {
         err_max,
         energy_conv,
         density_conv,
+        density_max_conv: Some(density_max_conv.unwrap_or(f64::INFINITY)),
         de_noise_floor,
         diis_fallback: diis_fallback.map(|f| {
             let DiisFallback {
@@ -628,6 +634,11 @@ fn convergence_from_meta(meta: ConvergenceMeta) -> Result<ConvergenceReport, Che
         err_max: meta.err_max,
         energy_conv: meta.energy_conv,
         density_conv: meta.density_conv,
+        density_max_conv: match meta.density_max_conv {
+            None => Some(10.0 * meta.density_conv),
+            Some(m) if m.is_infinite() => None,
+            Some(m) => Some(m),
+        },
         de_noise_floor: meta.de_noise_floor,
         diis_fallback,
         gradient_vetoes: meta.gradient_vetoes.map(|v| GradientVetoes {

@@ -783,6 +783,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
         max_iter: Some(s.max_iter),
         energy_conv: Some(s.energy_conv),
         density_conv: Some(s.density_conv),
+        density_max_conv: s.density_max_conv,
         diis_size: Some(s.diis_size),
         diis_flavor: Some(diis_flavor),
         integral_thresh: Some(s.integral_thresh),
