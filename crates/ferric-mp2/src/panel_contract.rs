@@ -46,15 +46,71 @@ fn depth(t: Tier) -> u8 {
     }
 }
 
-/// The deepest tier `policy` may put `w` at.
-fn floor_tier(w: &StoreWant, policy: StoragePolicy) -> Tier {
+/// The deepest tiers `policy` may leave the wants at: one candidate per
+/// policy, two under [`StoragePolicy::Auto`] (every movable want on disk,
+/// when the scratch has room for all of them; and the recomputable ones
+/// recomputed, the rest on disk if there is room). The cheapest is not
+/// always the deepest: a recomputed store holds its producer's scratch.
+fn floor_candidates(
+    wants: &[StoreWant],
+    policy: StoragePolicy,
+    disk_free: Option<u64>,
+) -> Vec<Vec<Tier>> {
+    let room = |pick: &dyn Fn(&StoreWant) -> bool| {
+        let need: u64 = wants
+            .iter()
+            .filter(|w| pick(w))
+            .map(|w| {
+                (w.rows as u64)
+                    .saturating_mul(w.cols as u64)
+                    .saturating_mul(8)
+            })
+            .sum();
+        disk_free.is_none_or(|f| ferric_tensors::store::scratch::disk_fits(need, f))
+    };
+    let all = |f: &dyn Fn(&StoreWant) -> Tier| wants.iter().map(f).collect::<Vec<Tier>>();
+    let disk = |w: &StoreWant| if w.movable { Tier::Disk } else { Tier::Memory };
+    let rec = |disk_ok: bool| {
+        move |w: &StoreWant| match (w.recomputable, w.movable && disk_ok) {
+            (true, _) => Tier::Recompute,
+            (false, true) => Tier::Disk,
+            _ => Tier::Memory,
+        }
+    };
     match policy {
-        StoragePolicy::Memory => Tier::Memory,
-        StoragePolicy::Disk if w.movable => Tier::Disk,
-        StoragePolicy::Auto | StoragePolicy::Recompute if w.recomputable => Tier::Recompute,
-        StoragePolicy::Auto | StoragePolicy::Recompute if w.movable => Tier::Disk,
-        _ => Tier::Memory,
+        StoragePolicy::Memory => vec![all(&|_| Tier::Memory)],
+        StoragePolicy::Disk => vec![all(&disk)],
+        StoragePolicy::Recompute => vec![all(&rec(true))],
+        StoragePolicy::Auto => {
+            let mut out = Vec::new();
+            if room(&|w| w.movable) {
+                out.push(all(&disk));
+            }
+            out.push(all(&rec(room(&|w| w.movable && !w.recomputable))));
+            out
+        }
     }
+}
+
+/// The plan `plan_for(tiers)` with each want declared at its tier, checked.
+fn declared(
+    plan_for: &mut impl FnMut(&[Tier]) -> (MemoryPlan, Vec<StoreWant>),
+    tiers: &[Tier],
+) -> (MemoryPlan, Result<Vec<Residency>, FerricError>) {
+    let (mut plan, wants) = plan_for(tiers);
+    for (w, &t) in wants.iter().zip(tiers) {
+        plan.reserve(&w.label, w.charged_elems(t), Lifetime::Resident);
+    }
+    let res = wants
+        .iter()
+        .zip(tiers)
+        .map(|(w, &tier)| Residency {
+            tier,
+            panel_rows: w.panel_rows,
+        })
+        .collect();
+    let r = plan.check().map(|_| res);
+    (plan, r)
 }
 
 /// [`decide_all_with`] for a plan whose own terms depend on where its stores
@@ -66,77 +122,57 @@ fn floor_tier(w: &StoreWant, policy: StoragePolicy) -> Tier {
 /// want back up), until a round chooses nothing deeper. The wants are then
 /// declared at the assumed tiers: each charges no more there than at the
 /// tier the round chose, and the plan's own terms are the assumed tiers', so
-/// the plan is exact for what runs. A refused round is retried at the
-/// deepest tiers the policy allows; a refusal there returns that plan (its
-/// peak is the true minimum, and it names the terms). Under
-/// [`StoragePolicy::Auto`], `notice` hears each want that left memory (as
-/// from [`ferric_tensors::store::decide_all`]).
+/// the plan is exact for what runs. When a round is refused, the cheapest
+/// floor the policy allows is tried with its own terms
+/// ([`floor_candidates`]): it runs if it fits, else its plan is the refusal
+/// (the minimum, naming the terms). Under [`StoragePolicy::Auto`], `notice`
+/// hears each want that left memory (as from
+/// [`ferric_tensors::store::decide_all`]).
 pub fn decide_tier_dependent(
     mut plan_for: impl FnMut(&[Tier]) -> (MemoryPlan, Vec<StoreWant>),
     policy: StoragePolicy,
     disk_free: Option<u64>,
     notice: &mut dyn FnMut(&StoreWant, Tier),
 ) -> (MemoryPlan, Result<Vec<Residency>, FerricError>) {
-    let n = plan_for(&[]).1.len();
-    let mut assumed = vec![Tier::Memory; n];
-    loop {
+    let wants0 = plan_for(&[]).1;
+    let mut assumed = vec![Tier::Memory; wants0.len()];
+    let (plan, r) = loop {
         let (mut plan, wants) = plan_for(&assumed);
-        let r = decide_all_with(&mut plan, &wants, policy, disk_free, &mut |_, _| {});
-        let res = match r {
-            Ok(res) => res,
-            Err(e) => {
-                // Refused: retry once at the deepest tiers the policy allows,
-                // with their own terms, so a refusal names the true floor.
-                let floor: Vec<Tier> = wants
+        match decide_all_with(&mut plan, &wants, policy, disk_free, &mut |_, _| {}) {
+            Ok(res) => {
+                let next: Vec<Tier> = assumed
                     .iter()
-                    .zip(&assumed)
-                    .map(|(w, &a)| {
-                        let f = floor_tier(w, policy);
-                        if depth(f) > depth(a) {
-                            f
-                        } else {
-                            a
-                        }
-                    })
+                    .zip(&res)
+                    .map(|(&a, d)| if depth(d.tier) > depth(a) { d.tier } else { a })
                     .collect();
-                if floor == assumed {
-                    return (plan, Err(e));
+                if next == assumed {
+                    break declared(&mut plan_for, &assumed);
                 }
-                assumed = floor;
-                continue;
+                assumed = next;
             }
-        };
-        let next: Vec<Tier> = assumed
-            .iter()
-            .zip(&res)
-            .map(|(&a, d)| if depth(d.tier) > depth(a) { d.tier } else { a })
-            .collect();
-        if next != assumed {
-            assumed = next;
-            continue;
-        }
-        let (mut plan, wants) = plan_for(&assumed);
-        for (w, &t) in wants.iter().zip(&assumed) {
-            plan.reserve(&w.label, w.charged_elems(t), Lifetime::Resident);
-        }
-        let res = wants
-            .iter()
-            .zip(&assumed)
-            .map(|(w, &tier)| Residency {
-                tier,
-                panel_rows: w.panel_rows,
-            })
-            .collect();
-        let r = plan.check().map(|_| res);
-        if r.is_ok() && policy == StoragePolicy::Auto {
-            for (w, &t) in wants.iter().zip(&assumed) {
-                if t != Tier::Memory {
-                    notice(w, t);
-                }
+            Err(e) => {
+                // Refused: the cheapest floor the policy allows, each with
+                // its own terms; it may fit where the rounds did not.
+                let best = floor_candidates(&wants, policy, disk_free)
+                    .into_iter()
+                    .map(|t| declared(&mut plan_for, &t))
+                    .min_by_key(|(p, _)| p.peak_bytes());
+                break match best {
+                    Some((p, Ok(res))) => (p, Ok(res)),
+                    Some((p, Err(_))) => (p, Err(e)),
+                    None => (plan, Err(e)),
+                };
             }
         }
-        return (plan, r);
+    };
+    if let (Ok(res), StoragePolicy::Auto) = (&r, policy) {
+        for (w, res) in wants0.iter().zip(res) {
+            if res.tier != Tier::Memory {
+                notice(w, res.tier);
+            }
+        }
     }
+    (plan, r)
 }
 
 /// Where a dressed-factor producer reads the AO rows `(P|μν)`.
