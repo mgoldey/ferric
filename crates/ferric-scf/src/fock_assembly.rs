@@ -1547,9 +1547,11 @@ impl DeltaFock {
         let q = {
             let mut refs: Vec<&mut Array2<f64>> = scratch.iter_mut().collect();
             if incremental {
-                let last = self.last.as_ref().expect("incremental implies a last density");
-                let deltas: Vec<Array2<f64>> =
-                    ds.iter().zip(last).map(|(d, l)| *d - l).collect();
+                let last = self
+                    .last
+                    .as_ref()
+                    .expect("incremental implies a last density");
+                let deltas: Vec<Array2<f64>> = ds.iter().zip(last).map(|(d, l)| *d - l).collect();
                 let delta_refs: Vec<&Array2<f64>> = deltas.iter().collect();
                 build(&delta_refs, &mut refs)?
             } else {

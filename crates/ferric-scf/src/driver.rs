@@ -989,14 +989,15 @@ impl<'a> OpenShellJk<'a> {
             // incremental); `build_k` finds K filled.
             let pk = self.pluggable_k.as_mut().expect("fused J/K builder");
             let (j, ka, kb) = (&mut self.j_buf, &mut self.k_a_buf, &mut self.k_b_buf);
-            self.total_quartets +=
-                self.k_delta
-                    .build_fused(self.k_iter, &[d_a, d_b], &mut [j, ka, kb], |src, out| {
-                        match out {
-                            [j, ka, kb] => pk.build_jk_open((src[0], src[1]), j, (ka, kb)),
-                            _ => unreachable!("open-shell fused build: J, K_α and K_β"),
-                        }
-                    })?;
+            self.total_quartets += self.k_delta.build_fused(
+                self.k_iter,
+                &[d_a, d_b],
+                &mut [j, ka, kb],
+                |src, out| match out {
+                    [j, ka, kb] => pk.build_jk_open((src[0], src[1]), j, (ka, kb)),
+                    _ => unreachable!("open-shell fused build: J, K_α and K_β"),
+                },
+            )?;
         } else {
             let dj = self.direct_j.as_mut().expect("DirectJ built before loop");
             self.total_quartets += self.j_delta.build(

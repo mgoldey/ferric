@@ -316,7 +316,7 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
         true
     }
 
-    /// The fused J+K walk ([`FusedWalk`]) needs the Coulomb operator. An
+    /// The fused J+K walk (`FusedWalk`) needs the Coulomb operator. An
     /// attenuated one (the short-range exchange of a range-separated hybrid)
     /// shares no integrals with J, so it keeps the K-only walk.
     fn fuses_coulomb(&mut self) -> bool {
@@ -711,8 +711,8 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
 ///   only ket pairs whose Schwarz factor can pass with the largest density
 ///   block, and skips a whole `s3` row when its best pair cannot.
 /// * **Exchange screened on its own key.** A quartet is computed when either
-///   key passes, `Q·max(D12, D34) ≥ τ` (J, [`DensityScreen::JPair`]) or
-///   `Q·max(D13, D14, D23, D24) ≥ τ` (K, [`DensityScreen::FourPairK`]) —
+///   key passes, `Q·max(D12, D34) ≥ τ` (J, `DensityScreen::JPair`) or
+///   `Q·max(D13, D14, D23, D24) ≥ τ` (K, `DensityScreen::FourPairK`) —
 ///   exactly `DirectJK`'s six-pairing test, so the same quartets are
 ///   computed. But the exchange part of the digest, four times the Coulomb
 ///   part's work, runs only where the exchange key passes. On a long chain
@@ -765,7 +765,9 @@ impl<Bw: Bound> FusedWalk<'_, Bw> {
                 d_total = *d_a + *d_b;
                 let ta = build_d_max_shell(self.prep, d_a);
                 let tb = build_d_max_shell(self.prep, d_b);
-                let tk = ndarray::Zip::from(&ta).and(&tb).map_collect(|a, b| a.max(*b));
+                let tk = ndarray::Zip::from(&ta)
+                    .and(&tb)
+                    .map_collect(|a, b| a.max(*b));
                 let tj = build_d_max_shell(self.prep, &d_total);
                 (&d_total, tj, tk)
             }
@@ -1294,7 +1296,10 @@ mod tests {
     #[test]
     fn test_link_fused_jk_open_shell_matches_direct_jk() {
         use crate::direct_jk::DirectJK;
-        for (name, text) in [("H2O+", water_chain_xyz(1)), ("(H2O)3+", water_chain_xyz(3))] {
+        for (name, text) in [
+            ("H2O+", water_chain_xyz(1)),
+            ("(H2O)3+", water_chain_xyz(3)),
+        ] {
             let mol = Molecule::parse_xyz(&text, 1, 2).unwrap();
             let bs = basis::bundled("def2-svp").unwrap();
             let prep = PreparedBasis::new(&mol, &bs).unwrap();
@@ -1403,6 +1408,43 @@ mod tests {
             .max(max_abs_diff(&kb, &kbd));
         eprintln!("rotated open-shell fused LinK vs direct: worst element {worst:.2e}");
         assert!(worst < 1e-10);
+    }
+
+    /// Rank striping of the fused walk: the per-rank J and K partials (no
+    /// MPI here, so each rank keeps its own) sum to the one-rank build.
+    #[test]
+    fn test_link_fused_jk_rank_sharding_sums_to_full() {
+        let benzene = std::fs::read_to_string("../../testdata/molecules/benzene.xyz").unwrap();
+        let mol = Molecule::parse_xyz(&benzene, 0, 1).unwrap();
+        let bs = basis::bundled("def2-svp").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let op = Operator::coulomb();
+        let s = ferric_integrals::oneelectron::overlap(&prep);
+        let h = ferric_integrals::oneelectron::hcore(&prep);
+        let nocc = usize::try_from(mol.nelec()).unwrap() / 2;
+        let d = crate::guess::hcore_guess(&s, &h, nocc).unwrap();
+        let n = prep.nbasis();
+        let sb = SchwarzBounds::compute(op, &prep).unwrap();
+        let fused = |ctx: ferric_core::parallel::ParallelContext| {
+            let mut link = LinkK::new(&ctx, &prep, &sb, op, 1e-12, usize::MAX);
+            let (mut j, mut k) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+            link.build_jk(&d, &mut j, &mut k).unwrap();
+            (j, k)
+        };
+        let (j, k) = fused(ferric_core::parallel::ParallelContext::default());
+        let (j0, k0) = fused(ferric_core::parallel::ParallelContext::for_rank(0, 3));
+        let (j1, k1) = fused(ferric_core::parallel::ParallelContext::for_rank(1, 3));
+        let (j2, k2) = fused(ferric_core::parallel::ParallelContext::for_rank(2, 3));
+        let dj = (&(&(&j0 + &j1) + &j2) - &j)
+            .mapv(f64::abs)
+            .fold(0.0f64, |a, &b| a.max(b));
+        let dk = (&(&(&k0 + &k1) + &k2) - &k)
+            .mapv(f64::abs)
+            .fold(0.0f64, |a, &b| a.max(b));
+        assert!(
+            dj < 1e-10 && dk < 1e-10,
+            "rank partials: dJ {dj:.2e} dK {dk:.2e}"
+        );
     }
 
     /// An attenuated operator (the short-range exchange of a range-separated
