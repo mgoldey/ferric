@@ -33,6 +33,7 @@ import ctypes
 import glob
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -98,6 +99,11 @@ def has_avx512() -> bool:
 def child(path: str) -> int:
     """Runs in a process whose OPENBLAS_CORETYPE is already set."""
     import numpy as np
+
+    # The grafted library carries no RPATH: its own dependencies (the
+    # renamed libgfortran/libquadmath next to it) are found only through the
+    # extension's, so load it the way ferric does, by importing ferric first.
+    import ferric  # noqa: F401
 
     lib = ctypes.CDLL(path)
     lib.openblas_get_corename.restype = ctypes.c_char_p
@@ -231,6 +237,15 @@ def child(path: str) -> int:
     return 0
 
 
+def ferric_cli() -> str:
+    """The wheel's console script: next to this interpreter, else on PATH."""
+    here = os.path.join(os.path.dirname(sys.executable), "ferric")
+    found = here if os.path.exists(here) else shutil.which("ferric")
+    if not found:
+        raise SystemExit("FAIL: the ferric console script is not installed")
+    return found
+
+
 def ferric_energy(env: dict[str, str]) -> tuple[float | None, str]:
     """The RI-MP2 total energy, or None and the end of ferric's output."""
     with tempfile.TemporaryDirectory() as d:
@@ -239,7 +254,7 @@ def ferric_energy(env: dict[str, str]) -> tuple[float | None, str]:
         with open(os.path.join(d, "w2.toml"), "w") as f:
             f.write(WATER2_TOML)
         res = subprocess.run(
-            ["ferric", "w2.toml"], cwd=d, env=env, text=True, capture_output=True
+            [ferric_cli(), "w2.toml"], cwd=d, env=env, text=True, capture_output=True
         )
     for line in res.stdout.splitlines():
         parts = line.split()
@@ -250,6 +265,7 @@ def ferric_energy(env: dict[str, str]) -> tuple[float | None, str]:
 
 
 def main(argv: list[str]) -> int:
+    sys.stdout.reconfigure(line_buffering=True)
     if argv[:1] == ["--child"]:
         return child(argv[1])
     if argv:
@@ -306,21 +322,23 @@ def main(argv: list[str]) -> int:
                 f"{forced}: RI-MP2 energy {e:.10f} differs from {WATER2_REF:.10f}"
             )
 
-    default = subprocess.run(
+    probe = subprocess.run(
         [
             sys.executable,
             "-c",
-            "import ctypes,sys; l=ctypes.CDLL(sys.argv[1]); "
-            "l.openblas_get_corename.restype=ctypes.c_char_p; "
+            "import ctypes, sys, ferric; l = ctypes.CDLL(sys.argv[1]); "
+            "l.openblas_get_corename.restype = ctypes.c_char_p; "
             "print(l.openblas_get_corename().decode())",
             path,
         ],
         env={k: v for k, v in os.environ.items() if k != "OPENBLAS_CORETYPE"},
         text=True,
         capture_output=True,
-        check=True,
-    ).stdout.strip()
-    print(f"unforced, this runner selects: {default}")
+    )
+    if probe.returncode == 0:
+        print(f"unforced, this runner selects: {probe.stdout.strip()}")
+    else:
+        failures.append(f"unforced load failed\n{probe.stderr}")
 
     if failures:
         for f in failures:
