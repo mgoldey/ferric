@@ -405,11 +405,11 @@ jobs:
           # #6224).
           #
           # Forcing OPENBLAS_CORETYPE=Haswell is unsupported on AVX-512 AMD
-          # CPUs: on Zen 4 (EPYC 9V74) and Zen 5 (EPYC 9V45) smoke runners the
-          # forced Haswell DGEMM of this build died with SIGSEGV (runs
-          # 50597838187, 50614464219; root cause not found), while the
-          # unforced SKYLAKEX set passed there. Unforced, those CPUs never run
-          # Haswell.
+          # CPUs: on one Zen 4 (EPYC 9V74) and one Zen 5 (EPYC 9V45) smoke
+          # runner the forced Haswell DGEMM of this build died with SIGSEGV
+          # (runs 50597838187, 50614464219), though it passed on another
+          # 9V45 host; root cause not found. The unforced SKYLAKEX set passed
+          # on every AVX-512 host. Unforced, those CPUs never run Haswell.
           cd /tmp
           wget -q https://github.com/OpenMathLib/OpenBLAS/releases/download/v${OPENBLAS_VERSION}/OpenBLAS-${OPENBLAS_VERSION}.tar.gz
           tar xzf OpenBLAS-${OPENBLAS_VERSION}.tar.gz

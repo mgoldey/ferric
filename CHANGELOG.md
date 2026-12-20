@@ -267,8 +267,8 @@ the files only.
   executes AVX-512 at AVX2 width, so expect little change there (not
   measured). The minimum CPU is unchanged (AVX2 and FMA). Do not set
   `OPENBLAS_CORETYPE=Haswell` on an AMD CPU with AVX-512 (Zen 4 or later):
-  the AVX2 set's DGEMM crashed there in CI, while the set the library picks
-  by itself passed. The bundled OpenBLAS
+  the AVX2 set's DGEMM crashed on some Zen 4 and Zen 5 CI hosts, while the
+  set the library picks by itself passed on all of them. The bundled OpenBLAS
   0.3.27 also carries a backport of OpenBLAS #6235 (threaded SYRK and POTRF
   wrote past their work area for large N).
 

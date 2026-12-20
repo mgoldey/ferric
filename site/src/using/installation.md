@@ -31,7 +31,7 @@ source against an OpenBLAS built for it. The Linux wheel's OpenBLAS picks one
 of two kernel sets when it loads: SkylakeX (AVX-512) on CPUs with AVX-512,
 including AMD Zen 4 and later, and Haswell (AVX2) on the rest. Leave
 `OPENBLAS_CORETYPE` unset: forcing the Haswell set on an AMD CPU with AVX-512
-crashed OpenBLAS's DGEMM on Zen 4 and Zen 5 CI runners. The Windows wheel's OpenBLAS is
+crashed OpenBLAS's DGEMM on some Zen 4 and Zen 5 CI hosts. The Windows wheel's OpenBLAS is
 built for the Haswell set only. The macOS wheel needs Apple Silicon (OpenBLAS
 target VORTEX).
 

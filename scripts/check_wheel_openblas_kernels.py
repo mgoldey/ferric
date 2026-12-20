@@ -25,11 +25,11 @@ The configurations:
   COOPERLAKE DGEMM was the 2026-08-28 CI incident).
 
 Forcing Haswell on a CPU with AVX-512 is NOT checked, because the wheel never
-does it and it is not supported: on AMD Zen 4 (EPYC 9V74) and Zen 5 (EPYC
-9V45) runners a forced-Haswell DGEMM in this OpenBLAS 0.3.27 build died with
-SIGSEGV (wheels.yml runs 50597838187 and 50614464219, 2026-12-20; root cause
-not found), while it passes on Intel AVX-512 and the unforced sets pass on
-both.
+does it and it is not supported: on one AMD Zen 4 (EPYC 9V74) and one Zen 5
+(EPYC 9V45) runner a forced-Haswell DGEMM in this OpenBLAS 0.3.27 build died
+with SIGSEGV (wheels.yml runs 50597838187 and 50614464219, 2026-12-20), though
+it passed on another 9V45 host and on Intel AVX-512; root cause not found.
+The unforced sets passed on every host.
 
 The library also must report DYNAMIC_ARCH in ``openblas_get_config()``.
 
