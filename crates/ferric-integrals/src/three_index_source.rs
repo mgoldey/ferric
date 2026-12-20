@@ -1217,21 +1217,35 @@ fn packed_pair_len(nao: usize) -> usize {
 
 /// Pack `src` (b, nao, nao) into `dst` (b * packed_pair_len(nao)) lower
 /// triangle, row-major in (μ, ν≤μ) order.
+///
+/// A pure copy, one aux row per rayon task, like [`unpack_lower_triangle`]:
+/// it ran serially, and on the RI-MP2 packed in-core build of a 96-atom
+/// water chain (def2-SVP / def2-SVP-RIFIT, 768 bf) the `3c AO (P|mn)` phase
+/// ran at 2.05 threads busy of 4 (MEASURED 2026-12-20). Each packed row is
+/// filled from its own source plane only, so the result does not depend on
+/// the thread count.
 fn pack_lower_triangle(src: &ArrayView3<'_, f64>, nao: usize, dst: &mut [f64]) {
+    use rayon::prelude::*;
     let b = src.shape()[0];
     let pair = packed_pair_len(nao);
-    debug_assert!(dst.len() >= b * pair);
-    for pl in 0..b {
-        let base = pl * pair;
-        let mut k = 0usize;
-        for mu in 0..nao {
-            for nu in 0..=mu {
-                dst[base + k] = src[(pl, mu, nu)];
-                k += 1;
-            }
-        }
-        debug_assert_eq!(k, pair);
+    assert!(dst.len() >= b * pair);
+    if pair == 0 {
+        return;
     }
+    dst[..b * pair]
+        .par_chunks_exact_mut(pair)
+        .enumerate()
+        .for_each(|(pl, row)| {
+            let plane = src.index_axis(ndarray::Axis(0), pl);
+            let mut k = 0usize;
+            for mu in 0..nao {
+                for nu in 0..=mu {
+                    row[k] = plane[(mu, nu)];
+                    k += 1;
+                }
+            }
+            debug_assert_eq!(k, pair);
+        });
 }
 
 /// [`pack_lower_triangle`] over `blk`'s own storage, returning the packed length.
