@@ -16282,7 +16282,7 @@ mod cli_wired_keys_tests {
             "gw",
             "energy",
             1,
-            "[dft]\nfunctional = \"PBE\"\ngrid_partition = \"becke\"\n",
+            "[dft]\ngrid_partition = \"becke\"\n",
         )
         .validate_dft_section()
         .unwrap_err();

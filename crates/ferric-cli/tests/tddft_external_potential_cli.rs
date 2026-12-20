@@ -64,6 +64,7 @@ fn input(geometry: &str) -> String {
         "{geometry}\n[basis]\nname = \"6-31g\"\n[method]\nkind = \"tda\"\n[tddft]\nn_roots = {N}\n\
          xc = \"B3LYP\"\nsolver = \"dense\"\n[mp2]\nauxbasis = \"cc-pvdz-ri\"\n[dft]\n\
          grid_radial = 75\ngrid_angular = 110\ngrid_prune = \"none\"\ngrid_weight_cut = 0\n\
+         grid_partition = \"becke\"\n\
          [scf]\nri_j_precision = \"f64\"\ndensity_conv = 1e-8\n"
     )
 }
