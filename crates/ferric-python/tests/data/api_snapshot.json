@@ -2030,6 +2030,56 @@
     }
    }
   },
+  "CurveFrame": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "atoms"
+    },
+    {
+     "default": "Ellipsis",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "cell_bohr"
+    }
+   ],
+   "members": {
+    "cell": {
+     "kind": "attribute"
+    },
+    "cell_of": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "p"
+      }
+     ]
+    },
+    "dims": {
+     "kind": "attribute"
+    },
+    "key": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "p"
+      }
+     ]
+    },
+    "lo": {
+     "kind": "attribute"
+    }
+   }
+  },
   "DfJk": {
    "constructor": null,
    "members": {
@@ -2944,6 +2994,61 @@
      "kind": "attribute"
     },
     "z_factor": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "IndexRuns": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "ids"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "n"
+    }
+   ],
+   "members": {
+    "indices": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "local_of": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "i"
+      }
+     ]
+    },
+    "runs": {
+     "kind": "attribute"
+    },
+    "union": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "other"
+      }
+     ]
+    },
+    "universe": {
      "kind": "attribute"
     }
    }
@@ -4066,6 +4171,45 @@
     }
    }
   },
+  "OrbitalSet": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "ints"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "c"
+    }
+   ],
+   "members": {
+    "c": {
+     "kind": "attribute"
+    },
+    "centers": {
+     "kind": "attribute"
+    },
+    "order": {
+     "kind": "attribute"
+    },
+    "sorted": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "frame"
+      }
+     ]
+    },
+    "spreads": {
+     "kind": "attribute"
+    }
+   }
+  },
   "PdepRpaResult": {
    "constructor": null,
    "members": {
@@ -4233,6 +4377,134 @@
     },
     "written_files": {
      "kind": "attribute"
+    }
+   }
+  },
+  "Permutation": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "order"
+    }
+   ],
+   "members": {
+    "expand": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "block_sizes"
+      }
+     ]
+    },
+    "gather": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "a"
+      },
+      {
+       "default": "0",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "axis"
+      }
+     ]
+    },
+    "identity": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "n"
+      }
+     ]
+    },
+    "inverse": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "is_identity": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "new_of": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "old"
+      }
+     ]
+    },
+    "old_of": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "new"
+      }
+     ]
+    },
+    "order": {
+     "kind": "attribute"
+    },
+    "scatter": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "a"
+      },
+      {
+       "default": "0",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "axis"
+      }
+     ]
+    },
+    "then": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "next"
+      }
+     ]
     }
    }
   },
@@ -5642,6 +5914,12 @@
   "DEFAULT_TEMPERATURE_K": "298.15"
  },
  "functions": {
+  "atom_ao_ranges": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ints"
+   }
+  ],
   "auto_gdf_omega": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -14416,6 +14694,16 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "basis_set"
+   }
+  ],
+  "spatial_order": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "points"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "frame"
    }
   ],
   "storage_policy": [],
