@@ -516,15 +516,18 @@ fn view2(data: &[f64], shape: (usize, usize), strides: (usize, usize)) -> ArrayV
     ArrayView2::from_shape(shape.strides(strides), data).expect("in-bounds strided view")
 }
 
-fn view2_mut(
-    data: &mut [f64],
-    shape: (usize, usize),
-) -> ndarray::ArrayViewMut2<'_, f64> {
+fn view2_mut(data: &mut [f64], shape: (usize, usize)) -> ndarray::ArrayViewMut2<'_, f64> {
     ndarray::ArrayViewMut2::from_shape(shape, data).expect("contiguous output block")
 }
 
 /// Fill `sc` with the raw blocks of `(a, b, c)` for `c` in `c0..c0 + nc`.
-fn raw_w_batch(k: &KernelInputs<'_>, sc: &mut RawBlocks, (a, b): (usize, usize), c0: usize, nc: usize) {
+fn raw_w_batch(
+    k: &KernelInputs<'_>,
+    sc: &mut RawBlocks,
+    (a, b): (usize, usize),
+    c0: usize,
+    nc: usize,
+) {
     let (no, nv, ints) = (k.no, k.nv, k.ints);
     let (o2, o3) = (no * no, no * no * no);
     let blk = nc * o3;
@@ -664,7 +667,11 @@ fn triple_energy(
 }
 
 /// The fused `V`, `W̃` and energy pass of [`triple_energy`] on a filled `W`.
-fn energy_of_w(k: &KernelInputs<'_>, sc: &mut EnergyScratch, (a, b, c): (usize, usize, usize)) -> f64 {
+fn energy_of_w(
+    k: &KernelInputs<'_>,
+    sc: &mut EnergyScratch,
+    (a, b, c): (usize, usize, usize),
+) -> f64 {
     let (no, ints) = (k.no, k.ints);
 
     k.clock.time(STEP_ENERGY, || {
@@ -728,7 +735,8 @@ fn pair_job_energy(k: &KernelInputs<'_>, (a, b): (usize, usize)) -> f64 {
         raw_w_batch(k, &mut raw, (a, b), c0, nc);
         for cc in 0..nc {
             let c = c0 + cc;
-            sum += triple_multiplicity(a, b, c) * triple_energy(k, &raw, &mut sc, (a, b, c), (cc, nc));
+            sum +=
+                triple_multiplicity(a, b, c) * triple_energy(k, &raw, &mut sc, (a, b, c), (cc, nc));
         }
         c0 += nc;
     }

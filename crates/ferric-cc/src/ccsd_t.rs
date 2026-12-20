@@ -99,9 +99,9 @@ use ferric_mp2::mo_transform::DressedRi;
 use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::{asym_phys, ri_ov_oo_vv, transpose_b};
 use ferric_scf::ScfResult;
+use ferric_tensors::einsum;
 #[cfg(test)]
 use ferric_tensors::permute_to_owned;
-use ferric_tensors::einsum;
 #[cfg(test)]
 use ndarray::IxDyn;
 use ndarray::{Array2, Array3, ArrayD, Axis as NdAxis};
@@ -222,7 +222,8 @@ fn unique_occ_triples(no2: usize) -> Vec<(usize, usize, usize)> {
 /// thread count.
 fn triple_chunk_len(nv2: usize, band_budget_bytes: usize) -> usize {
     let per_triple = peak_triple_block_bytes(nv2).max(1);
-    ferric_core::memory::plan::WidthRule::up_to(usize::MAX).width_within(band_budget_bytes, per_triple)
+    ferric_core::memory::plan::WidthRule::up_to(usize::MAX)
+        .width_within(band_budget_bytes, per_triple)
 }
 
 /// The band width [`ccsd_t`] will actually use, as one named function of

@@ -31,10 +31,16 @@ use ndarray::{Array2, Array4};
 /// `subspace = 0` charges one slot, not none: every driver constructs with
 /// `cfg.diis_subspace.max(1)`, so the charge must match what the code does
 /// rather than what the config literally says.
+///
+/// Each history is a [`VecHistory`](ferric_tensors::store::VecHistory), whose
+/// in-memory slots are whole store chunks, so a slot is `per_tensor_elems`
+/// rounded up to a chunk ([`VecHistory::capacity_elems`](
+/// ferric_tensors::store::VecHistory::capacity_elems)): exactly what
+/// [`plan_diis`] charges under the same label, so a plan that fits here fits
+/// there.
 pub fn diis_history_elems(per_tensor_elems: usize, subspace: usize) -> usize {
-    per_tensor_elems
+    ferric_tensors::store::VecHistory::capacity_elems(subspace.max(1), per_tensor_elems)
         .saturating_mul(2)
-        .saturating_mul(subspace.max(1))
 }
 
 /// The plan label of an amplitude DIIS history ([`diis_history_elems`]).

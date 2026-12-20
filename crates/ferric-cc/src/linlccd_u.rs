@@ -210,8 +210,7 @@ pub fn u_linlccd(
         plan = plan.with_pool(&pool);
     }
     let ao = plan_ao_tensor(&mut plan, naux, nbas)?;
-    let mut diis =
-        crate::plan_diis(&mut plan, crate::DIIS_LABEL, oovv_elems, cfg.diis_subspace)?;
+    let mut diis = crate::plan_diis(&mut plan, crate::DIIS_LABEL, oovv_elems, cfg.diis_subspace)?;
     let _charge = plan.commit()?;
 
     let eps_a = &scf.eps_alpha;

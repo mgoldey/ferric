@@ -80,7 +80,10 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
     let c_occ = c.slice(ndarray::s![.., ..no]).to_owned();
     let c_vir = c.slice(ndarray::s![.., no..]).to_owned();
     let pairs = [MoPair::new(&c_occ, &c_vir), MoPair::new(&c_vir, &c_vir)];
-    let dense = DressedRi::new(op, &obs, &dfbs).unwrap().flats(&pairs).unwrap();
+    let dense = DressedRi::new(op, &obs, &dfbs)
+        .unwrap()
+        .flats(&pairs)
+        .unwrap();
     for tier in [Tier::Disk, Tier::Recompute] {
         let r = Residency {
             tier,
@@ -140,8 +143,8 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
     });
 
     same_bits_on_every_tier("spin-orbital LinLCCD", || {
-        let r = linlccd_spin_orbital(&mol, &obs, &dfbs, op, &rhf, &cfg, LadderVariant::Full)
-            .unwrap();
+        let r =
+            linlccd_spin_orbital(&mol, &obs, &dfbs, op, &rhf, &cfg, LadderVariant::Full).unwrap();
         vec![r.correlation_energy]
     });
 

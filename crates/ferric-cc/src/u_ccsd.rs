@@ -955,8 +955,12 @@ pub fn u_ccsd(
         plan = plan.with_pool(&pool);
     }
     let ao = plan_ao_tensor(&mut plan, dfbs.nbasis(), obs.nbasis())?;
-    let diis =
-        crate::plan_diis(&mut plan, crate::DIIS_LABEL, u_amp_elems(no, nv), cfg.diis_subspace)?;
+    let diis = crate::plan_diis(
+        &mut plan,
+        crate::DIIS_LABEL,
+        u_amp_elems(no, nv),
+        cfg.diis_subspace,
+    )?;
     // HARD: every block is dense with no streaming fallback.
     let _charge = plan.commit()?;
 

@@ -236,8 +236,17 @@ pub fn cs_linlccd_plan(
             let mut trial = choice.plan.clone();
             let oovv = shape.no.pow(2) * shape.nv.pow(2);
             let want = VecHistory::want(crate::DIIS_LABEL, n, oovv, 2);
-            let free = ferric_tensors::store::scratch::free_bytes(&ferric_tensors::store::scratch_dir());
-            if decide_all_with(&mut trial, &[want], StoragePolicy::Auto, free, &mut |_, _| {}).is_ok() {
+            let free =
+                ferric_tensors::store::scratch::free_bytes(&ferric_tensors::store::scratch_dir());
+            if decide_all_with(
+                &mut trial,
+                &[want],
+                StoragePolicy::Auto,
+                free,
+                &mut |_, _| {},
+            )
+            .is_ok()
+            {
                 return Ok(CsLinLccdPlan {
                     plan: trial,
                     ..choice
@@ -322,7 +331,12 @@ pub(crate) fn cs_linlccd(
     }
     let mut diis = match diis_subspace {
         0 => None,
-        n => Some(crate::plan_diis(&mut plan, crate::DIIS_LABEL, no * no * nv * nv, n)?),
+        n => Some(crate::plan_diis(
+            &mut plan,
+            crate::DIIS_LABEL,
+            no * no * nv * nv,
+            n,
+        )?),
     };
     let _charge = plan.commit()?;
     if diis_subspace < requested {
@@ -353,8 +367,12 @@ pub(crate) fn cs_linlccd(
     let mut b = ri_bs(&ri, &specs)?.into_iter();
     drop(ri);
     let b_ov = b.next().expect("b_ov was requested");
-    let b_oo = variant.needs_oooo().then(|| b.next().expect("b_oo was requested"));
-    let b_vv = variant.needs_vvvv().then(|| b.next().expect("b_vv was requested"));
+    let b_oo = variant
+        .needs_oooo()
+        .then(|| b.next().expect("b_oo was requested"));
+    let b_vv = variant
+        .needs_vvvv()
+        .then(|| b.next().expect("b_vv was requested"));
 
     // (ia|jb) at [i,j,a,b]: the GEMM image at [i,a,j,b], then one gather.
     let v = {
