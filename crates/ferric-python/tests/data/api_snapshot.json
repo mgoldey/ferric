@@ -5309,6 +5309,71 @@
     }
    }
   },
+  "SortedBasis": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "mol"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "basis_set"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "frame"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "atoms"
+    }
+   ],
+   "members": {
+    "aos": {
+     "kind": "attribute"
+    },
+    "atoms": {
+     "kind": "attribute"
+    },
+    "molecule": {
+     "kind": "attribute"
+    },
+    "nao": {
+     "kind": "attribute"
+    },
+    "shells": {
+     "kind": "attribute"
+    },
+    "to_input": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "m"
+      }
+     ]
+    },
+    "to_sorted": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "m"
+      }
+     ]
+    }
+   }
+  },
   "SosMp2Result": {
    "constructor": null,
    "members": {

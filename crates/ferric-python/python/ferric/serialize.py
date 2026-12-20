@@ -116,6 +116,7 @@ NOT_SERIALIZED: dict[str, frozenset[str]] = {
     # The per-range terms are RangeTerms objects; serialize them with
     # to_dict(result.full) etc.
     "RsMp2RpaResult": frozenset({"full", "lr", "sr"}),
+    "SortedBasis": frozenset({"aos", "atoms", "molecule", "shells"}),
 }
 
 # The result schema (roadmap item 13), generated from the reflected field set
@@ -417,6 +418,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "scf_jk sos_corr total_energy"
         ),
     ),
+    "SortedBasis": _s("nao"),
     "SplitRiJ": _s("memory_bytes naux"),
     "SymmetricRhfResult": _s(
         (

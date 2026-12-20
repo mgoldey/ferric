@@ -29,7 +29,7 @@ fn to_points(a: &PyReadonlyArray2<'_, f64>, who: &str) -> PyResult<Vec<[f64; 3]>
 #[pyclass(frozen)]
 #[pyo3(name = "Permutation")]
 pub(super) struct PyPermutation {
-    inner: Permutation,
+    pub(super) inner: Permutation,
 }
 
 impl PyPermutation {
@@ -157,7 +157,7 @@ fn check_index(i: usize, n: usize) -> PyResult<()> {
 #[pyclass(frozen)]
 #[pyo3(name = "CurveFrame")]
 pub(super) struct PyCurveFrame {
-    inner: CurveFrame,
+    pub(super) inner: CurveFrame,
 }
 
 #[pymethods]

@@ -1402,6 +1402,42 @@ class MpiWorld:
         naux % size ranks take one extra; (0, naux) at size 1."""
         ...
 
+class SortedBasis:
+    """The basis of `mol` with its atoms permuted: sorted atom k is input
+    atom atoms.order[k], and likewise shells and aos. Shells stay grouped by
+    atom in file order. Build AO quantities on `molecule` (the permuted
+    molecule) and bring them back with to_input, or one axis with
+    aos.scatter; the gathers are exact."""
+
+    def __init__(
+        self,
+        mol: Molecule,
+        basis_set: BasisSet,
+        frame: CurveFrame | None = None,
+        atoms: Permutation | None = None,
+    ) -> None:
+        """Atoms in curve order on `frame` (default: 2-bohr cells around the
+        atoms), or by the explicit permutation `atoms`; not both."""
+        ...
+    @property
+    def nao(self) -> int: ...
+    @property
+    def atoms(self) -> Permutation: ...
+    @property
+    def shells(self) -> Permutation: ...
+    @property
+    def aos(self) -> Permutation: ...
+    @property
+    def molecule(self) -> Molecule:
+        """The atom-permuted molecule the sorted basis is built on."""
+        ...
+    def to_sorted(self, m: NDArray[np.float64]) -> NDArray[np.float64]:
+        """An input-order AO matrix (nao, nao) in sorted order."""
+        ...
+    def to_input(self, m: NDArray[np.float64]) -> NDArray[np.float64]:
+        """A sorted AO matrix (nao, nao) back in input order."""
+        ...
+
 class SplitRiJ:
     """Split-RI-J Coulomb builder from AoIntegrals.split_ri_j(aux): fitted J
     of a TOTAL symmetric density with no stored 3-index tensor."""

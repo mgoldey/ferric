@@ -57,6 +57,7 @@ mod b_full_panels;
 mod t2_slabs;
 mod provenance;
 mod ragged_store;
+mod sorted_basis;
 mod stored_solvers;
 mod store_plans;
 
@@ -90,6 +91,7 @@ use numpy::{PyArray2, PyArray3, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadon
 use provenance::certificate_from_blocks;
 use pyo3::prelude::*;
 use rayon::prelude::*;
+use sorted_basis::PySortedBasis;
 
 /// `AoIntegrals.eri3_block`'s result: the block and its aux / left / right
 /// function indices.
@@ -4247,6 +4249,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCphf>()?;
     m.add_class::<PyUcphf>()?;
     layout::register(m)?;
+    m.add_class::<PySortedBasis>()?;
     m.add_function(wrap_pyfunction!(certificate_from_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(ri_ov_pair_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(mp2_t2_densities, m)?)?;
