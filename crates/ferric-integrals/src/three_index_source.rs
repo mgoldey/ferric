@@ -1226,26 +1226,30 @@ fn packed_pair_len(nao: usize) -> usize {
 /// the thread count.
 fn pack_lower_triangle(src: &ArrayView3<'_, f64>, nao: usize, dst: &mut [f64]) {
     use rayon::prelude::*;
-    let b = src.shape()[0];
     let pair = packed_pair_len(nao);
+    let plane = nao * nao;
+    let b = src.shape()[0];
     assert!(dst.len() >= b * pair);
-    if pair == 0 {
+    if plane == 0 {
         return;
     }
+    let flat = src.as_slice().expect("pack source is standard layout");
     dst[..b * pair]
         .par_chunks_exact_mut(pair)
-        .enumerate()
-        .for_each(|(pl, row)| {
-            let plane = src.index_axis(ndarray::Axis(0), pl);
-            let mut k = 0usize;
-            for mu in 0..nao {
-                for nu in 0..=mu {
-                    row[k] = plane[(mu, nu)];
-                    k += 1;
-                }
-            }
-            debug_assert_eq!(k, pair);
-        });
+        .zip(flat[..b * plane].par_chunks_exact(plane))
+        .for_each(|(packed, row)| pack_plane(row, nao, packed));
+}
+
+/// One aux row of [`pack_lower_triangle`]: the `(μ, ν ≤ μ)` values of the
+/// `nao × nao` plane `row` into `packed`.
+fn pack_plane(row: &[f64], nao: usize, packed: &mut [f64]) {
+    let mut k = 0usize;
+    for mu in 0..nao {
+        for nu in 0..=mu {
+            packed[k] = row[mu * nao + nu];
+            k += 1;
+        }
+    }
 }
 
 /// [`pack_lower_triangle`] over `blk`'s own storage, returning the packed length.
