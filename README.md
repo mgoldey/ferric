@@ -103,26 +103,31 @@ page.
 ## Speed against NWChem, Psi4 and PySCF
 
 Exact-integral PBE0 (no density fitting) against NWChem 7.2.2, on linear
-water chains with def2-SVP. Whole-process wall time in seconds, 4 threads per
-code, runs one at a time on the same 4-core Intel Xeon (2.30 GHz) VM with
-15 GB of RAM, median of 3 runs:
+water chains with def2-SVP, ferric on its default settings. Whole-process
+wall time in seconds, 4 threads per code, runs one at a time and alternating
+between the codes on the same 4-core Intel Xeon (2.30 GHz) VM with 15 GB of
+RAM, median of 3 runs:
 
 | Water chain | Basis functions | ferric | NWChem |
 |---|---:|---:|---:|
-| (H2O)16, 48 atoms | 384 | 14.5 | 15.9 |
-| (H2O)32, 96 atoms | 768 | 56.6 | 57.5 |
+| (H2O)16, 48 atoms | 384 | 13.2 | 16.2 |
+| (H2O)32, 96 atoms | 768 | 57.3 | 61.4 |
 
-At 48 atoms ferric was faster in every run (14.3 to 14.8 s against 15.8 to
-18.3 s). At 96 atoms the two are level: the runs overlap (ferric 55.3 to
-56.9 s, NWChem 56.1 to 58.2 s).
+ferric was faster in every run: 12.8 to 15.5 s against 16.0 to 20.0 s at
+48 atoms, and 55.3 to 58.1 s against 60.9 to 61.4 s at 96 atoms. Timings of
+the same inputs moved by several seconds between VMs of this class, so
+compare the two codes on one machine.
 
-These numbers hold only for these settings:
+The setup behind these numbers:
 
-- **ferric:** built from source with the one-pass LinK J/K build and the
-  exact J/K fold (#812 and #816), run with `k_builder = "link"` and
-  `df_guess = false`. With the defaults (`direct`
-  exchange and the density-fitted pre-stage) the 96-atom run took 86.8 s.
-  Schwarz threshold 1e-12; 12 SCF iterations.
+- **ferric:** built from source with the one-pass LinK J/K build, the exact
+  J/K fold and the DF-guess cost check (#812, #816 and #819). Its input
+  sets only what the comparison needs (density fitting off with
+  `df_j_aux = ""` and `df_k_aux = ""`, the grid and the thresholds below);
+  everything else is default. By default it then runs fused LinK
+  exchange; at 48 atoms it runs the density-fitted pre-stage and 5 exact
+  iterations, at 96 atoms it skips the pre-stage and runs 12. Schwarz
+  threshold 1e-12.
 - **NWChem:** Ubuntu 24.04's package linked to Ubuntu's OpenBLAS, 4 MPI
   ranks with 1 thread each, `direct`. It sets its Schwarz threshold to 1e-9
   from the energy target and stops after 10 iterations.
