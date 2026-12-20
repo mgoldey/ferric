@@ -244,6 +244,23 @@ the files only.
   the certificate records `pcm-full-cohsex`. There is no solute screening of the
   reaction field, and the Coulomb-hole sum depends on the basis.
 
+### Performance
+
+- **Direct J/K: low-`l` quartets of segmented bases without libint2.** On
+  the unrotated direct walk (segmented bases such as def2-SVP), quartets of
+  s and Cartesian p shells with `l1 + l2 + l3 + l4 <= 2` are computed by a
+  Rust Obara-Saika kernel from shell-pair data built once per builder
+  (`ferric_integrals::seg_kernel`): 3x libint2 per quartet on `(ss|ss)` and
+  the one-p classes, 1.6x on `L = 2`. PBE0/def2-SVP, 48-atom water chain,
+  exact J/K without the DF pre-stage: 16.5 s to 14.9 s on 4 cores, energy
+  unchanged to 1e-10 Ha. Integrals agree with libint2 to `1e-13 |I| + 1e-15`.
+  `FERRIC_SEG_KERNEL=off` (or `DirectJK::with_seg_kernel(false)`) restores
+  libint2 for every quartet.
+- **RI-MP2 / DF: the packed in-core `(P|mn)` build packs in parallel.** The
+  lower-triangle packing ran serially; on a 96-atom water chain
+  (def2-SVP-RIFIT, 768 bf) the `3c AO (P|mn)` phase drops from 6.3 s to
+  3.3 s, bitwise the same tensor.
+
 ### Fixed
 
 - **The auto memory budget under a cgroup-v1 limit ignored the cgroup's other

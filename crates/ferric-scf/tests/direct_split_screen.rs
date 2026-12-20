@@ -118,8 +118,12 @@ fn direct_j_is_the_combined_builders_j_bitwise() {
         let b = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
         let n = prep.nbasis();
         let (mut jc, mut kc) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+        // libint2 throughout, as `DirectJ` (the segmented low-`l` kernel
+        // moves integrals at the 1e-15 level; its own anchor is
+        // `tests/seg_kernel_jk.rs`).
         DirectJK::new(&ctx, &prep, &b, THRESH, usize::MAX / 4)
             .with_gc_rotation(GcRotate::Off)
+            .with_seg_kernel(false)
             .build(&d, &mut jc, &mut kc)
             .unwrap();
         let same = j

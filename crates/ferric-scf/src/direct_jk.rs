@@ -13,6 +13,47 @@ pub use gc_kernel::{GcKernel, GC_KERNEL_ENV};
 pub use gc_rotation::{GcRotate, GC_ROTATE_ENV};
 use gc_rotation::{GcState, RotatedJk};
 
+/// Environment variable switching the segmented low-`l` kernel
+/// ([`ferric_integrals::seg_kernel`]) of the unrotated direct walk: `auto`
+/// (the default) or `off`.
+pub const SEG_KERNEL_ENV: &str = "FERRIC_SEG_KERNEL";
+
+/// `FERRIC_SEG_KERNEL`: `auto`/`on` (true) or `off` (false),
+/// case-insensitive; anything else is refused. Unset means `auto`.
+static SEG_KERNEL: ferric_core::config::ConfigVar<bool> = ferric_core::config::ConfigVar {
+    env_name: SEG_KERNEL_ENV,
+    default: true,
+    parse: |s| match s.trim().to_ascii_lowercase().as_str() {
+        "auto" | "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(format!("unknown value {other:?} (expected auto or off)")),
+    },
+    validate: |_| Ok(()),
+};
+
+/// Whether the unrotated direct walk serves the covered low-`l` quartets
+/// from the segmented kernel (`FERRIC_SEG_KERNEL`, default `auto`).
+pub fn seg_kernel_enabled() -> Result<bool, FerricError> {
+    SEG_KERNEL
+        .resolve(None, ferric_core::config::env_lookup)
+        .map(|r| r.value)
+        .map_err(|e| FerricError::General(format!("{SEG_KERNEL_ENV}: {e}")))
+}
+
+/// The segmented kernel of a builder, built at its first unrotated walk.
+enum SegSlot {
+    /// Not decided yet: `Some(on)` from [`DirectJK::with_seg_kernel`],
+    /// `None` to follow `FERRIC_SEG_KERNEL`.
+    Pending(Option<bool>),
+    /// Off, not applicable, or its memory charge was refused.
+    Off,
+    /// Built: the kernel and its memory-pool charge.
+    On(
+        std::sync::Arc<ferric_integrals::seg_kernel::SegKernel>,
+        #[allow(dead_code)] ferric_core::memory::pool::Reservation,
+    ),
+}
+
 /// `energy_conv` below this multiple of `integral_thresh` turns the
 /// closed-shell incremental Fock build off by default (#415). The measured dE
 /// noise of the incremental path is up to ~250x `integral_thresh` (table on
@@ -187,6 +228,8 @@ pub struct DirectJK<'a> {
     /// pair digest's symmetry check on an incremental build's `ΔD`
     /// ([`crate::quartet_scatter::SymScale::Delta`]).
     sym_ref: Option<Vec<f64>>,
+    /// The segmented low-`l` kernel of the unrotated walk.
+    seg: SegSlot,
 }
 
 impl<'a> std::fmt::Debug for DirectJK<'a> {
@@ -223,6 +266,7 @@ impl<'a> DirectJK<'a> {
             gc: GcState::Pending(None),
             rot_pool: None,
             sym_ref: None,
+            seg: SegSlot::Pending(None),
         }
     }
 
@@ -243,6 +287,19 @@ impl<'a> DirectJK<'a> {
     pub fn with_gc_request(mut self, mode: Option<GcRotate>) -> Self {
         if let GcState::Pending(_) = self.gc {
             self.gc = GcState::Pending(Some(mode));
+        }
+        self
+    }
+
+    /// Choose the segmented low-`l` kernel ([`ferric_integrals::seg_kernel`])
+    /// of the unrotated walk for this builder, whatever `FERRIC_SEG_KERNEL`
+    /// says: `false` takes every quartet from libint2, as before the kernel
+    /// existed; `true` runs the kernel (its memory charge still has to be
+    /// granted). A builder that has built already keeps its choice.
+    #[must_use]
+    pub fn with_seg_kernel(mut self, on: bool) -> Self {
+        if let SegSlot::Pending(_) = self.seg {
+            self.seg = SegSlot::Pending(Some(on));
         }
         self
     }
@@ -285,6 +342,7 @@ impl<'a> DirectJK<'a> {
             mem_budget: self.mem_budget,
             pool: &mut self.pool,
             rot: None,
+            seg: Some(&mut self.seg),
         }
     }
 
@@ -552,6 +610,7 @@ impl<'a> DirectJK<'a> {
                 mem_budget,
                 pool: &mut self.rot_pool,
                 rot: Some(r),
+                seg: None,
             },
             &dr,
             &mut xr,
@@ -625,6 +684,9 @@ struct Walk<'w> {
     /// The rotation this walk runs on (`None`: the unrotated walk); the
     /// shared-primitive kernel ([`gc_kernel`]) runs only on a rotated walk.
     rot: Option<&'w RotatedJk>,
+    /// The builder's segmented-kernel slot (`None` on a rotated walk, where
+    /// the shared-primitive kernel serves the low-`l` classes instead).
+    seg: Option<&'w mut SegSlot>,
 }
 
 impl Walk<'_> {
@@ -667,6 +729,66 @@ impl Walk<'_> {
             return Ok(None);
         }
         kb.map(Some)
+    }
+
+    /// The segmented low-`l` kernel ([`ferric_integrals::seg_kernel`]) this
+    /// build runs: on the unrotated walk with the pair digest and the
+    /// Coulomb operator, when `FERRIC_SEG_KERNEL` is `auto` (the default)
+    /// and its pair data's memory charge is granted. Built once per builder.
+    fn seg_kernel(
+        &mut self,
+        digest: JkDigest,
+    ) -> Result<Option<std::sync::Arc<ferric_integrals::seg_kernel::SegKernel>>, FerricError> {
+        let Some(slot) = self.seg.as_deref_mut() else {
+            return Ok(None);
+        };
+        if digest != JkDigest::Pair
+            || self.bounds.op != ferric_integrals::operator::Operator::coulomb()
+        {
+            return Ok(None);
+        }
+        if let SegSlot::Pending(request) = *slot {
+            let on = match request {
+                Some(on) => on,
+                None => seg_kernel_enabled()?,
+            };
+            *slot = if on {
+                let t0 = std::time::Instant::now();
+                let k = ferric_integrals::seg_kernel::SegKernel::new(
+                    self.prep,
+                    ferric_integrals::engine_pool::eri_precision(),
+                );
+                match ferric_core::memory::pool::reserve_global(
+                    &format!(
+                        "direct J/K segmented kernel pair data (n={})",
+                        self.prep.nbasis()
+                    ),
+                    k.bytes(),
+                ) {
+                    Ok(charge) => {
+                        if ferric_core::timing::enabled() {
+                            eprintln!(
+                                "[timing] direct-jk seg kernel: pair data {:.1} MB in {:.4} s, \
+                                 once per builder",
+                                k.bytes() as f64 / 1e6,
+                                t0.elapsed().as_secs_f64()
+                            );
+                        }
+                        SegSlot::On(std::sync::Arc::new(k), charge)
+                    }
+                    Err(e) => {
+                        eprintln!("note: direct J/K segmented kernel off: {e}");
+                        SegSlot::Off
+                    }
+                }
+            } else {
+                SegSlot::Off
+            };
+        }
+        Ok(match slot {
+            SegSlot::On(k, _) => Some(k.clone()),
+            _ => None,
+        })
     }
 
     /// Record a rotated pair-digest build's kernel counts for the test probe.
@@ -766,6 +888,7 @@ impl Walk<'_> {
         let spec = (digest == JkDigest::Pair)
             .then(|| PairSpec::uhf(self.prep.nbasis(), dims, d_total, d_a, d_b, sym));
         let kernel = self.kernel(digest, spec.as_ref().map_or(0, PairSpec::charged_bytes))?;
+        let seg = self.seg_kernel(digest)?;
         let (shell_pairs, partition) = self.screened_bra_pairs(&d_max_shell, kernel.as_deref());
 
         let q_table = &self.bounds.q;
@@ -846,7 +969,8 @@ impl Walk<'_> {
             JkDigest::Pair => {
                 let mut spec = spec
                     .expect("planned for the pair digest")
-                    .with_gc_kernel(kernel.as_deref());
+                    .with_gc_kernel(kernel.as_deref())
+                    .with_seg_kernel(seg.as_deref());
                 spec.sum_groups(self.ctx, n_groups, band_bytes, None, run)
                     .map(|out| {
                         *scales = Some(spec.scales());
@@ -927,6 +1051,7 @@ impl Walk<'_> {
         let spec = (digest == JkDigest::Pair)
             .then(|| PairSpec::both(self.prep.nbasis(), self.prep.shell_dims(), d, sym));
         let kernel = self.kernel(digest, spec.as_ref().map_or(0, PairSpec::charged_bytes))?;
+        let seg = self.seg_kernel(digest)?;
         let (shell_pairs, partition) = self.screened_bra_pairs(&d_max_shell, kernel.as_deref());
 
         let q_table = &self.bounds.q;
@@ -1019,7 +1144,8 @@ impl Walk<'_> {
                 // so it commutes with the rank reduction below).
                 let mut spec = spec
                     .expect("planned for the pair digest")
-                    .with_gc_kernel(kernel.as_deref());
+                    .with_gc_kernel(kernel.as_deref())
+                    .with_seg_kernel(seg.as_deref());
                 spec.sum_groups(
                     self.ctx,
                     n_groups,
@@ -1228,6 +1354,8 @@ impl BuildProfile {
         );
         let kernel_part = if gck.is_some() {
             format!(" + gc kernel {:.3}", s(sum.kernel_ns))
+        } else if sum.kernel_ns > 0 {
+            format!(" + seg kernel {:.3}", s(sum.kernel_ns))
         } else {
             String::new()
         };

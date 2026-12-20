@@ -1217,20 +1217,38 @@ fn packed_pair_len(nao: usize) -> usize {
 
 /// Pack `src` (b, nao, nao) into `dst` (b * packed_pair_len(nao)) lower
 /// triangle, row-major in (μ, ν≤μ) order.
+///
+/// A pure copy, one aux row per rayon task, like [`unpack_lower_triangle`]:
+/// it ran serially, and on the RI-MP2 packed in-core build of a 96-atom
+/// water chain (def2-SVP / def2-SVP-RIFIT, 768 bf) the `3c AO (P|mn)` phase
+/// ran at 2.05 threads busy of 4 (MEASURED 2026-12-20). Each packed row is
+/// filled from its own source plane only, so the result does not depend on
+/// the thread count.
 fn pack_lower_triangle(src: &ArrayView3<'_, f64>, nao: usize, dst: &mut [f64]) {
-    let b = src.shape()[0];
+    use rayon::prelude::*;
     let pair = packed_pair_len(nao);
-    debug_assert!(dst.len() >= b * pair);
-    for pl in 0..b {
-        let base = pl * pair;
-        let mut k = 0usize;
-        for mu in 0..nao {
-            for nu in 0..=mu {
-                dst[base + k] = src[(pl, mu, nu)];
-                k += 1;
-            }
+    let plane = nao * nao;
+    let b = src.shape()[0];
+    assert!(dst.len() >= b * pair);
+    if plane == 0 {
+        return;
+    }
+    let flat = src.as_slice().expect("pack source is standard layout");
+    dst[..b * pair]
+        .par_chunks_exact_mut(pair)
+        .zip(flat[..b * plane].par_chunks_exact(plane))
+        .for_each(|(packed, row)| pack_plane(row, nao, packed));
+}
+
+/// One aux row of [`pack_lower_triangle`]: the `(μ, ν ≤ μ)` values of the
+/// `nao × nao` plane `row` into `packed`.
+fn pack_plane(row: &[f64], nao: usize, packed: &mut [f64]) {
+    let mut k = 0usize;
+    for mu in 0..nao {
+        for nu in 0..=mu {
+            packed[k] = row[mu * nao + nu];
+            k += 1;
         }
-        debug_assert_eq!(k, pair);
     }
 }
 
