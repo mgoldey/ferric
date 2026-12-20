@@ -233,6 +233,22 @@ the files only.
   the certificate records `pcm-full-cohsex`. There is no solute screening of the
   reaction field, and the Coulomb-hole sum depends on the basis.
 
+### Changed
+
+- **COSX energies are more accurate by default.** The final pass now
+  replaces RI-J's fitted Coulomb energy by four-centre J on the converged
+  density when J is fitted (RIJCOSX), and its grid is
+  `{ radial = 50, angular = 434, prune = "sgx" }` (was 302). On PBE0/def2-SVP
+  water chains the RIJCOSX error against exact J and K went from −26.3 to
+  −0.02 µHa per water; COSX itself was already +0.03 µHa per water, so the
+  error was the Coulomb fit. On eight molecules (HF) the worst final-grid
+  error went from 2.5 to 0.44 µHa per atom (butane/def2-SVP −3.4e-5 →
+  −6.1e-6 Ha). Cost: one J-only direct build plus +7–9% whole-SCF wall time.
+  Both halves are energy-only, like the pass itself; gradients and geometry
+  tasks are unchanged. `cosx_final_pass` gains `delta_k` and `delta_j` (the
+  two corrections; `delta_j` is `None` without RI-J) in Python and the run
+  log. `cosx_final_pass = false` restores the SCF-grid, fitted-J energy.
+
 ### Fixed
 
 - **The auto memory budget under a cgroup-v1 limit ignored the cgroup's other

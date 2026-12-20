@@ -862,9 +862,12 @@ aug-cc-pVDZ variant, (H2O)6: same iteration count screened or not).
 | Builder | System / basis | Error |
 |---|---|---:|
 | LinK | butane / def2-SVP | 9e-12 Ha |
-| COSX, default (sgx (35,194) + final pass on sgx (50,302)) | water / aug-cc-pVDZ | −8.1e-9 Ha |
-| COSX, default | butane / def2-SVP | −3.4e-5 Ha |
-| COSX, default | butane / def2-TZVP | −4.3e-6 Ha |
+| COSX, default (sgx (35,194) + final pass on sgx (50,434)) | water / aug-cc-pVDZ | −1.4e-8 Ha |
+| COSX, default | butane / def2-SVP | −6.1e-6 Ha |
+| COSX, default | butane / def2-TZVP | +1.2e-6 Ha |
+| COSX, final pass on sgx (50,302) (the default before 2026-12-19) | butane / def2-SVP | −3.4e-5 Ha |
+| RIJCOSX, default (final pass with exact J), PBE0 | (H2O)₁₆ / def2-SVP | −2.7e-7 Ha (−0.02 µHa per water) |
+| RIJCOSX without the exact-J term, PBE0 | (H2O)₁₆ / def2-SVP | −4.2e-4 Ha (−26 µHa per water; the RI-J fit) |
 | COSX, flat (50,110) | water / cc-pVDZ | 5e-6 Ha |
 | COSX, flat (50,110) | butane / def2-SVP | 1.7e-4 Ha |
 | COSX, flat (50,110) | butane / def2-TZVP | 1.2e-4 Ha |
@@ -930,6 +933,35 @@ Ha at the (50,110) grid, 2.3e-11 Ha at (75,302)). Gradients take J from the
 RI-J derivative and K from the COSX derivative (FD agreement 1.7e-9 Ha/Bohr
 RHF, 3.6e-9 UHF).
 
+With the default final pass, a RIJCOSX energy reports four-centre J: after
+the SCF converges, one J-only direct build on the converged density replaces
+the fitted Coulomb energy, `ΔE_J = ½ (tr[D J_exact] − tr[D J_RI])`, which
+also removes the f32 RI-J rounding. It is not self-consistent; the orbitals
+stay those of the fitted J, so what remains is second order in the density
+change. The record (`cosx_final_pass["delta_j"]` in Python, `delta_j` in
+the run log) carries the term, and `cosx_final_pass = false` drops it with
+the grid half. The reason is size: the Coulomb-metric fit always lowers the
+energy, and on PBE0/def2-SVP water chains it was −26.3 µHa per water with
+`def2-universal-jkfit` while COSX itself (exact J, default grids) was +0.03
+µHa per water, so the fit was all of the RIJCOSX error. RI-JK hides most of
+it because the RI-K fit error has the other sign (−1.8 µHa per water
+together).
+
+Error per water against exact J and exact K on the same XC grid
+(PBE0/def2-SVP, chains spaced 2.85 Å, `def2-universal-jkfit`, 4 threads,
+2026-12-19). "Before" is fitted J with the sgx (50,302) final grid; "after"
+is the default now (exact-J term, sgx (50,434) final grid):
+
+| n | atoms | RIJCOSX before (µHa) | RIJCOSX after (µHa) | RI-JK (µHa) | time before | time after |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 3 | −28.40 | +0.006 | −5.82 | 0.17 s | 0.19 s |
+| 4 | 12 | −26.74 | −0.010 | −2.62 | 2.50 s | 2.83 s |
+| 16 | 48 | −26.31 | −0.017 | −1.84 | 23.0 s | 26.2 s |
+| 48 | 144 | −26.25 | −0.019 | −1.66 | 279 s | 303 s |
+
+COSX with exact J was +0.03 µHa per water at n = 16 with the old final grid,
+and RI-J with exact K −26.3: the fit was the whole RIJCOSX error.
+
 **COSX is for large basis sets on systems too big for RI-JK.** Its cost per
 grid point barely moves with angular momentum while analytic exchange grows
 roughly tenfold from SVP to QZVP, so it wins at high angular momentum, not at
@@ -984,10 +1016,12 @@ most of the error (0.02 kcal/mol on an isodesmic alkane reaction at the flat
 - `cosx_final_pass = true` (the default; `false` turns it off) re-evaluates exchange once on a
   larger grid at the converged density and reports that energy; the SCF-grid
   energy is printed and logged next to it. `cosx_final_grid` picks the grid
-  (default `{ radial = 50, angular = 302, prune = "sgx" }`). The pass is not
+  (default `{ radial = 50, angular = 434, prune = "sgx" }`). The pass is not
   self-consistent, but it lands within 1.5e-7 Ha of an SCF converged on the
-  final grid (table below). It is energy-only: gradients and geometry tasks
-  run without it.
+  final grid (table below). With RI-J on (RIJCOSX) the same pass also
+  replaces the fitted Coulomb energy by the four-centre one on the converged
+  density (one J-only direct build; see *RIJCOSX* above). It is energy-only:
+  gradients and geometry tasks run without it.
 - `cosx_grid_schedule = false` (default). `true` runs the early SCF
   iterations on a coarse pruned `{ radial = 25, angular = 110, prune = "sgx" }`
   grid and switches to `cosx_grid` once the largest density-matrix change
@@ -1017,7 +1051,7 @@ together with a named `df_k_aux`, is an error.
 RHF, overlap fit on unless noted), one run each, six threads; times are whole
 SCFs, indicative only. Errors, E − E_exact in Ha:
 
-| System | atoms | flat (50,110) | sgx (35,194) | sgx (35,194) + final sgx (50,302), default | sgx (50,302) | sgx (50,194) | flat (50,194) | sgx (35,194), no fit |
+| System | atoms | flat (50,110) | sgx (35,194) | sgx (35,194) + final sgx (50,302), the default until 2026-12-19 | sgx (50,302) | sgx (50,194) | flat (50,194) | sgx (35,194), no fit |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | water / aug-cc-pVDZ | 3 | +6.1e-6 | +1.9e-6 | −8.1e-9 | −8.1e-9 | +9.8e-7 | +1.6e-7 | +1.6e-6 |
 | butane / def2-SVP | 14 | +1.7e-4 | +4.6e-5 | −3.4e-5 | −3.4e-5 | +4.1e-5 | +5.0e-5 | −2.7e-4 |
@@ -1052,13 +1086,39 @@ What the table shows:
   29× (ethane). On methane it is 1.15× worse (9.2e-6 against 8.0e-6 Ha).
   Geometry tasks (optimize, frequencies) use this grid, since they
   run without the final pass.
-- The final pass on `sgx (50,302)` reproduces an SCF converged on that grid to
+- The final pass on `sgx (50,302)` (the default until 2026-12-19) reproduces an SCF converged on that grid to
   4e-8 Ha on seven molecules and 1.5e-7 Ha on sulfamethoxazole, at 0.45–0.59×
   of that SCF's cost. Together with the pruned SCF grid it is more accurate
   than flat (50,110) on all eight molecules and on the reaction (0.003
   against 0.074 kcal/mol), and faster on all eight (0.80–0.91× flat
   (50,110)'s wall time). This pair is the default for energies; ROHF/ROKS has
   no final pass and skips it with a note.
+- The final pass's error is the final grid's own, and it is set by the
+  peak angular order: on butane/def2-SVP, radial 50 → 75 moved it from
+  −3.4e-5 to −3.2e-5 Ha, while peak 302 → 434 → 590 took it to −6.1e-6 and
+  +1.0e-6 Ha. Measured 2026-12-19 on the same eight molecules (SCF grid sgx
+  (35,194), HF, exact J; errors in Ha):
+
+  | System | final sgx (50,302) | final sgx (50,434), default | final sgx (50,590) |
+  |---|---:|---:|---:|
+  | water / aug-cc-pVDZ | −8.1e-9 | −1.4e-8 | −1.7e-8 |
+  | butane / def2-SVP | −3.4e-5 | −6.1e-6 | +1.0e-6 |
+  | butane / def2-TZVP | −4.3e-6 | +1.2e-6 | +6.0e-7 |
+  | benzene / def2-SVP | +5.6e-6 | −2.8e-6 | +5.6e-7 |
+  | sulfamethoxazole / def2-SVP | +2.2e-5 | −1.0e-5 | −4.4e-6 |
+  | methane / cc-pVDZ | +6.5e-7 | +1.9e-7 | +2.4e-8 |
+  | ethane / cc-pVDZ | −2.6e-6 | +2.9e-7 | −1.0e-8 |
+  | propane / cc-pVDZ | −1.0e-5 | −2.1e-6 | +7.7e-7 |
+  | C3H8 + CH4 → 2 C2H6, kcal/mol | +0.003 | +0.002 | −0.0005 |
+  | worst error per atom | 2.5 µHa | 0.44 µHa | 0.16 µHa |
+  | final-grid points per atom | 8109–8214 | 12059–12201 | 17209–17387 |
+  | whole SCF, butane / def2-SVP HF | 7.49 s | 8.18 s (+9%) | 9.02 s (+20%) |
+  | whole SCF, (H2O)₁₆ / def2-SVP PBE0 RIJCOSX | 24.2 s | 25.9 s (+7%) | 28.9 s (+20%) |
+
+  Times are medians of three, 4 threads. The 434 peak is the default: it
+  meets a 0.5 µHa-per-atom bar on all eight for under a tenth more time.
+  `cosx_final_grid = { radial = 50, angular = 590, prune = "sgx" }` buys
+  another factor of about three for a fifth more time.
 - More radial shells (35 → 50) at a 194 peak buy little; removing the
   pruning (flat 194) costs 2.7× the points for errors of the same size. The
   overlap fit helps on every molecule but water (1.8× to 21×; on water it is

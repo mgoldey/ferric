@@ -33,7 +33,7 @@
 //! # Grid, blocking, determinism
 //!
 //! The builder owns its OWN Becke–Lebedev grid (`CosxConfig::grid`, default
-//! the pruned sgx (35,194) grid plus a final pass on sgx (50,302); see
+//! the pruned sgx (35,194) grid plus a final pass on sgx (50,434); see
 //! `CosxConfig::grid` for the measurement. Among FLAT grids, the
 //! composed-budget audit found grids coarser than (50,110) fail the 0.1
 //! kcal/mol isodesmic reaction-energy bar, and at (50,110) the overlap fit took
@@ -389,7 +389,7 @@ pub fn default_final_grid() -> AtomicGridConfig {
 /// `cosx_final_pass = true` selects. See `site/src/methods/scf.md`
 /// ("Choosing how exchange is built") for the measurement behind it.
 pub const COSX_DEFAULT_FINAL_GRID: (usize, usize, Option<ferric_dft::prune::PruneScheme>) =
-    (50, 302, Some(ferric_dft::prune::PruneScheme::Sgx));
+    (50, 434, Some(ferric_dft::prune::PruneScheme::Sgx));
 
 /// `(radial, peak angular, prune)` of the default COSX SCF grid. See
 /// [`CosxConfig::grid`] for the measurement behind it.
@@ -401,16 +401,20 @@ pub const COSX_DEFAULT_GRID: (usize, usize, Option<ferric_dft::prune::PruneSchem
 pub struct CosxConfig {
     /// The exchange (SCF) grid. Default: the pruned `sgx` (35,194) grid
     /// ([`COSX_DEFAULT_GRID`]), together with a final-grid pass on sgx
-    /// (50,302) ([`CosxConfig::final_grid`]).
+    /// (50,434) ([`CosxConfig::final_grid`]).
     ///
     /// Measured against exact exchange on eight molecules
     /// (`scripts/cosx_grid_sweep.py`, table in `site/src/methods/scf.md`):
-    /// with the final pass it is more accurate than flat (50,110) on all eight
-    /// and on the isodesmic C3H8 + CH4 -> 2 C2H6 reaction (+0.003 vs +0.074
-    /// kcal/mol), at 0.80-0.91x its wall time. Geometry drivers run without
-    /// the final pass (it is energy-only), so their energies and gradients use
-    /// the sgx (35,194) grid alone: more accurate than flat (50,110) on seven
-    /// of the eight, 1.15x worse on methane/cc-pVDZ (9.2e-6 vs 8.0e-6 Ha).
+    /// the SCF grid alone is more accurate than flat (50,110) on seven of
+    /// the eight, 1.15x worse on methane/cc-pVDZ (9.2e-6 vs 8.0e-6 Ha); geometry
+    /// drivers run without the final pass (it is energy-only), so their
+    /// energies and gradients use it alone. The final pass decides the
+    /// reported energy, and its error is that of the final grid's angular
+    /// order (radial 50 -> 75 changed nothing): the worst per-atom HF error
+    /// on the eight molecules is 2.5 uHa at a 302 peak (butane/def2-SVP,
+    /// -3.4e-5 Ha), 0.44 uHa at 434 (-6.1e-6 Ha) and 0.16 uHa at 590, for
+    /// +7-9% and +20% whole-SCF wall time over 302 (butane/def2-SVP HF,
+    /// (H2O)16 PBE0/def2-SVP RIJCOSX; 2026-12-19). 434 is the default.
     /// [`CosxConfig::flat_reference`] is the flat (50,110) grid with no final
     /// pass.
     pub grid: AtomicGridConfig,
@@ -587,6 +591,29 @@ pub struct CosxConfig {
     /// [`Default`]. ROHF/ROKS has no final pass: an explicit request there is
     /// an error, the default one is dropped with a note.
     pub final_pass_explicit: bool,
+    /// EXACT-J half of the final pass (RIJCOSX only): when the SCF fitted J
+    /// (RI-J) and a final pass runs ([`CosxConfig::final_grid`] is `Some`),
+    /// the pass also replaces the fitted Coulomb energy by the four-centre
+    /// one on the converged density,
+    ///
+    /// ```text
+    ///   dE_J = 1/2 ( tr[D J_exact(D)] - tr[D J_scf(D)] )
+    /// ```
+    ///
+    /// (`D` the total density, `J_scf` the SCF's own fitted J, so the f32
+    /// RI-J rounding is removed with the fit error). One J-only direct build
+    /// ([`crate::direct_j::DirectJ`] at `integral_thresh`). Non-self-consistent
+    /// and energy-only, like the grid half: gradients and geometry drivers
+    /// are unchanged. Default `true`.
+    ///
+    /// MEASURED (2026-12-19, PBE0/def2-SVP water chains, 2.85 A spacing,
+    /// `def2-universal-jkfit`, against exact J + exact K): the RIJCOSX error
+    /// was -26.3 uHa per water, of which COSX itself (exact J, default
+    /// grids) was +0.03 uHa per water; the rest is the RI-J fit (Coulomb
+    /// metric, so always negative) and f32 RI-J rounding. With this term the
+    /// error is the COSX error alone, for one J build (about 3% of the
+    /// (H2O)16 SCF). Without RI-J (exact J already) it is skipped.
+    pub final_exact_j: bool,
     /// Optional SCF grid SCHEDULE (ORCA style): early iterations on
     /// [`crate::cosx_schedule::CosxGridSchedule::coarse_grid`], then
     /// [`CosxConfig::grid`] once the incoming `max|ΔD|` falls below its
@@ -638,6 +665,44 @@ pub struct CosxFinalPass {
     pub npts_scf: usize,
     /// Exchange-grid points of the final grid.
     pub npts_final: usize,
+    /// The final-grid exchange correction, `sum_s c_s (tr[D_s K_final] -
+    /// tr[D_s K_scf])`.
+    pub delta_k: f64,
+    /// The exact-J correction `1/2 (tr[D J_exact] - tr[D J_scf])`
+    /// ([`CosxConfig::final_exact_j`]); `None` when J was not fitted or the
+    /// term is off. `e_final = e_scf_grid + delta_k + delta_j`.
+    pub delta_j: Option<f64>,
+}
+
+/// The exact-J half of a final pass ([`CosxConfig::final_exact_j`]): the
+/// total density, the J the SCF built from it (its fitted RI-J) and what a
+/// four-centre J-only build needs.
+pub struct FinalPassJ<'x> {
+    /// The converged total density (`D_alpha + D_beta`).
+    pub d_total: &'x Array2<f64>,
+    /// `J_scf(d_total)`: the SCF's last J, built from `d_total`.
+    pub j_scf: &'x Array2<f64>,
+    /// Schwarz bounds of the SCF (the direct builders' screen).
+    pub bounds: &'x crate::screening::SchwarzBounds,
+    /// The SCF's `integral_thresh`.
+    pub thresh: f64,
+}
+
+/// `1/2 (tr[D J_exact(D)] - tr[D J_scf])` for [`FinalPassJ`]: one J-only
+/// direct build. The two traces are accumulated in the same element order.
+pub fn final_pass_exact_j_delta(
+    ctx: &ParallelContext,
+    prep: &PreparedBasis,
+    mem_budget: usize,
+    xj: &FinalPassJ<'_>,
+) -> Result<f64, FerricError> {
+    let n = prep.nbasis();
+    let mut j = Array2::<f64>::zeros((n, n));
+    let mut dj = crate::direct_j::DirectJ::new(ctx, prep, xj.bounds, xj.thresh, mem_budget);
+    crate::fock::JBuilder::build(&mut dj, xj.d_total, &mut j)?;
+    let te: f64 = (xj.d_total * &j).sum();
+    let ts: f64 = (xj.d_total * xj.j_scf).sum();
+    Ok(0.5 * (te - ts))
 }
 
 /// Run the final-grid pass for converged densities.
@@ -689,20 +754,39 @@ pub fn run_final_pass(
     mem_budget: usize,
     e_scf: f64,
     terms: &[(&Array2<f64>, &Array2<f64>, f64)],
+    exact_j: Option<FinalPassJ<'_>>,
 ) -> Result<CosxFinalPass, FerricError> {
-    let (delta, npts_final) = final_pass_delta(ctx, mol, prep, cfg, final_grid, mem_budget, terms)?;
+    let (delta_k, npts_final) =
+        final_pass_delta(ctx, mol, prep, cfg, final_grid, mem_budget, terms)?;
+    let delta_j = match exact_j.as_ref().filter(|_| cfg.final_exact_j) {
+        Some(xj) => Some(final_pass_exact_j_delta(ctx, prep, mem_budget, xj)?),
+        None => None,
+    };
     let npts_scf = ferric_dft::grid::atomic_grid_point_count(mol, &cfg.grid, cfg.grid.prune)?;
     let rec = CosxFinalPass {
         e_scf_grid: e_scf,
-        e_final: e_scf + delta,
+        e_final: e_scf + delta_k + delta_j.unwrap_or(0.0),
         npts_scf,
         npts_final,
+        delta_k,
+        delta_j,
     };
     eprintln!(
         "[ferric] COSX final grid: E(SCF grid, {} pts) = {:.10}  E(final grid, {} pts) = {:.10}  \
          dE = {:+.3e} Ha (non-self-consistent; reported energy = final)",
-        rec.npts_scf, rec.e_scf_grid, rec.npts_final, rec.e_final, delta
+        rec.npts_scf,
+        rec.e_scf_grid,
+        rec.npts_final,
+        rec.e_scf_grid + delta_k,
+        delta_k
     );
+    if let Some(dj) = delta_j {
+        eprintln!(
+            "[ferric] RIJCOSX exact J: fitted J replaced by four-centre J on the converged \
+             density, dE = {dj:+.3e} Ha; reported energy = {:.10}",
+            rec.e_final
+        );
+    }
     Ok(rec)
 }
 
@@ -804,6 +888,7 @@ impl CosxConfig {
             f32_route: None,
             final_grid: None,
             final_pass_explicit: false,
+            final_exact_j: true,
             schedule: None,
             gc_rotation: None,
             operator: Operator::coulomb(),
@@ -3049,7 +3134,7 @@ mod tests {
         assert_eq!((c.grid.n_radial, c.grid.n_angular), (35, 194));
         assert_eq!(c.grid.prune, Some(ferric_dft::prune::PruneScheme::Sgx));
         let f = c.final_grid.as_ref().expect("final pass on by default");
-        assert_eq!((f.n_radial, f.n_angular), (50, 302));
+        assert_eq!((f.n_radial, f.n_angular), (50, 434));
         assert_eq!(f.prune, Some(ferric_dft::prune::PruneScheme::Sgx));
         assert!(!c.final_pass_explicit);
         let flat = CosxConfig::flat_reference();
