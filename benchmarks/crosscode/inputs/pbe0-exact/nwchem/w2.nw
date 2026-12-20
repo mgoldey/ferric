@@ -1,0 +1,21 @@
+start w2
+memory total 12000 mb
+geometry units angstrom noautoz nocenter noautosym
+O      0.00000000     0.00000000     0.00000000
+H      0.95720000     0.00000000     0.00000000
+H     -0.23998700     0.92662700     0.00000000
+O      2.85000000     0.00000000     0.00000000
+H      3.80720000     0.00000000     0.00000000
+H      2.61001300     0.92662700     0.00000000
+end
+basis spherical
+  * library def2-svp
+end
+dft
+  xc pbe0
+  grid lebedev 75 11
+  convergence energy 1e-8 density 1e-7
+  direct
+  noprint "final vectors analysis"
+end
+task dft energy
