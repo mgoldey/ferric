@@ -38,7 +38,6 @@
 use crate::basis_bridge::PreparedBasis;
 use crate::engine::Engine;
 use crate::operator::Operator;
-use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ndarray::Array2;
@@ -94,9 +93,13 @@ impl std::fmt::Debug for QqrBounds3 {
 
 impl QqrBounds3 {
     /// Build the QQR-3 bounds for an obs/aux basis pair under operator `op`.
+    ///
+    /// Every shell datum comes from `obs` and `aux` in their own shell order;
+    /// `_mol` is unused and kept only so the current callers compile (drop it
+    /// when they next change).
     pub fn new(
         op: Operator,
-        mol: &Molecule,
+        _mol: &Molecule,
         obs: &PreparedBasis,
         aux: &PreparedBasis,
     ) -> Result<Self, FerricError> {
@@ -106,13 +109,12 @@ impl QqrBounds3 {
         let q3 = q3_aux_tight(op, aux)?;
         let q_obs = q_obs_tight(op, obs)?;
 
-        // Per-shell minimum exponent and atom center for each basis, mirroring
-        // the construction in ferric_scf::qqr::QqrBounds::new. Basis sets are
-        // recovered from the PreparedBasis (which retains a reference to them).
-        let (obs_min, obs_origin) = collect_min_exponents_and_origins(mol, obs.basis_set());
-        let (aux_min, aux_origin) = collect_min_exponents_and_origins(mol, aux.basis_set());
-        assert_eq!(obs_min.len(), obs.nshells());
-        assert_eq!(aux_min.len(), aux.nshells());
+        // Per-shell minimum exponent and centre for each basis, read from the
+        // PreparedBasis in ITS shell order (as ferric_scf::qqr::QqrBounds
+        // does), never re-enumerated from `mol` × the element templates: that
+        // would pair the wrong shells for a sorted or contraction-rotated basis.
+        let (obs_min, obs_origin) = (obs.shell_min_exponents(), obs.shell_centers());
+        let (aux_min, aux_origin) = (aux.shell_min_exponents(), aux.shell_centers());
         let nsh_obs = obs.nshells();
         let nsh_aux = aux.nshells();
 
@@ -416,20 +418,6 @@ fn q_obs_tight(op: Operator, obs: &PreparedBasis) -> Result<Array2<f64>, FerricE
     Ok(q)
 }
 
-fn collect_min_exponents_and_origins(mol: &Molecule, bs: &BasisSet) -> (Vec<f64>, Vec<[f64; 3]>) {
-    let mut min_exps = Vec::new();
-    let mut origins = Vec::new();
-    for atom in &mol.atoms {
-        let shells = bs.for_element(atom.z).unwrap();
-        for sh in shells {
-            let alpha_min = sh.exponents.iter().cloned().fold(f64::INFINITY, f64::min);
-            min_exps.push(alpha_min);
-            origins.push([atom.x, atom.y, atom.zpos]);
-        }
-    }
-    (min_exps, origins)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,6 +551,46 @@ mod tests {
                         "QQR3({p},{s1},{s2}) = {q} > Schwarz3 = {schwarz3}"
                     );
                 }
+            }
+        }
+    }
+
+    /// The per-shell tables read from `PreparedBasis` are bitwise the old
+    /// ones re-enumerated from `mol.atoms` × `for_element`, so every bound is
+    /// unchanged for an input-order basis.
+    #[test]
+    fn shell_tables_bitwise_match_atom_enumeration() {
+        fn old(mol: &Molecule, bs: &ferric_core::basis::BasisSet) -> (Vec<u64>, Vec<[u64; 3]>) {
+            let (mut m, mut o) = (Vec::new(), Vec::new());
+            for atom in &mol.atoms {
+                for sh in bs.for_element(atom.z).unwrap() {
+                    let a = sh.exponents.iter().cloned().fold(f64::INFINITY, f64::min);
+                    m.push(a.to_bits());
+                    o.push([atom.x.to_bits(), atom.y.to_bits(), atom.zpos.to_bits()]);
+                }
+            }
+            (m, o)
+        }
+        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        let obs_bs = basis::bundled("cc-pvdz").unwrap();
+        let aux_bs = basis::bundled("cc-pvdz-ri").unwrap();
+        let obs = PreparedBasis::new(&mol, &obs_bs).unwrap();
+        let aux = PreparedBasis::new(&mol, &aux_bs).unwrap();
+        let b = QqrBounds3::new(Operator::erfc(0.4), &mol, &obs, &aux).unwrap();
+        let (aux_m, aux_o) = old(&mol, &aux_bs);
+        let bits3 = |c: [f64; 3]| c.map(f64::to_bits);
+        assert_eq!(b.aux_min_exp.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), aux_m);
+        assert_eq!(b.aux_centers.iter().map(|&c| bits3(c)).collect::<Vec<_>>(), aux_o);
+        let (obs_m, obs_o) = old(&mol, &obs_bs);
+        let n = b.nsh_obs;
+        for i in 0..n {
+            for j in 0..n {
+                let (ai, aj) = (f64::from_bits(obs_m[i]), f64::from_bits(obs_m[j]));
+                let (ri, rj) = (obs_o[i].map(f64::from_bits), obs_o[j].map(f64::from_bits));
+                let sum = ai + aj;
+                let c = [0, 1, 2].map(|k| (ai * ri[k] + aj * rj[k]) / sum);
+                assert_eq!(bits3(b.obs_pair_centers[i * n + j]), bits3(c));
+                assert_eq!(b.obs_pair_alpha[i * n + j].to_bits(), sum.to_bits());
             }
         }
     }

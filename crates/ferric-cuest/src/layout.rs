@@ -52,42 +52,40 @@ pub struct AoLayout {
 impl AoLayout {
     /// Build the layout, refusing what cuEST cannot represent.
     pub fn new(mol: &Molecule, bs: &BasisSet) -> Result<Self> {
+        // The one ferric shell order (`BasisSet::shells_on`, which
+        // `PreparedBasis::new` also builds from).
+        let located = bs
+            .shells_on(mol)
+            .map_err(|e| CuestError::Unsupported(e.to_string()))?;
         let mut high_pure: Option<bool> = None;
-        for atom in &mol.atoms {
-            let shells = bs.for_element(atom.z).ok_or_else(|| {
-                CuestError::Unsupported(format!("basis {:?} has no Z={}", bs.name, atom.z))
-            })?;
-            for sh in shells.iter().filter(|s| s.l >= 2) {
-                match high_pure {
-                    None => high_pure = Some(sh.pure),
-                    Some(p) if p != sh.pure => {
-                        return Err(CuestError::Unsupported(format!(
-                            "basis {:?} mixes spherical and Cartesian l>=2 shells on this molecule",
-                            bs.name
-                        )))
-                    }
-                    _ => {}
+        for (_, sh) in located.iter().filter(|(_, s)| s.l >= 2) {
+            match high_pure {
+                None => high_pure = Some(sh.pure),
+                Some(p) if p != sh.pure => {
+                    return Err(CuestError::Unsupported(format!(
+                        "basis {:?} mixes spherical and Cartesian l>=2 shells on this molecule",
+                        bs.name
+                    )))
                 }
+                _ => {}
             }
         }
         // No l>=2 shell: s/p only, Cartesian == ferric's convention.
         let cuest_pure = high_pure.unwrap_or(false);
         let mut out = Vec::new();
         let mut offset = 0;
-        for (ai, atom) in mol.atoms.iter().enumerate() {
-            for sh in bs.for_element(atom.z).unwrap_or_default() {
-                // The pure flag only changes the function count for l>=2, where
-                // it agrees with ferric's by construction, so offsets match.
-                let info = ShellInfo {
-                    atom: ai,
-                    l: sh.l,
-                    ferric_pure: sh.pure,
-                    cuest_pure,
-                    offset,
-                };
-                offset += info.nfunc();
-                out.push(info);
-            }
+        for (ai, sh) in located {
+            // The pure flag only changes the function count for l>=2, where
+            // it agrees with ferric's by construction, so offsets match.
+            let info = ShellInfo {
+                atom: ai,
+                l: sh.l,
+                ferric_pure: sh.pure,
+                cuest_pure,
+                offset,
+            };
+            offset += info.nfunc();
+            out.push(info);
         }
         Ok(Self {
             shells: out,

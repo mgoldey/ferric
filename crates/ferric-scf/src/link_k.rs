@@ -617,7 +617,7 @@ mod tests {
         let prep = PreparedBasis::new(mol, &bs).unwrap();
         let op = Operator::coulomb();
         let schwarz = SchwarzBounds::compute(op, &prep).unwrap();
-        let qqr = QqrBounds::new(schwarz, mol, &bs, &prep, op);
+        let qqr = QqrBounds::new(schwarz, &prep, op);
         let n = prep.nbasis();
         let thresh = 1e-14;
         let mut link = LinkK::new(ctx, &prep, &qqr, op, thresh, usize::MAX);

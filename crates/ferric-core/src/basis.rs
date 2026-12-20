@@ -141,6 +141,34 @@ impl BasisSet {
         parts.join(", ")
     }
 
+    /// Every shell of this basis on `mol`, as `(atom index, shell template)`
+    /// in the ONE shell order ferric uses for an unsorted basis: atoms in
+    /// `mol` order, then each element's shells in file order. A ghost atom
+    /// keeps its real element's shells.
+    ///
+    /// `PreparedBasis::new` (ferric-integrals) builds its shells from this
+    /// list, so any loader that needs per-shell template data for a
+    /// `(mol, basis)` pair without a `PreparedBasis` in hand reads it here
+    /// instead of re-enumerating `mol.atoms` × [`for_element`](Self::for_element).
+    /// A loader that HAS a `PreparedBasis` reads that instead: its shell order
+    /// is the one that counts once a basis is sorted.
+    ///
+    /// Errors with [`missing_element_error`](Self::missing_element_error) on
+    /// the first atom whose element the basis does not cover.
+    pub fn shells_on<'a>(
+        &'a self,
+        mol: &crate::mol::Molecule,
+    ) -> Result<Vec<(usize, &'a Shell)>, FerricError> {
+        let mut out = Vec::new();
+        for (ai, atom) in mol.atoms.iter().enumerate() {
+            let tmpls = self
+                .for_element(atom.z)
+                .ok_or_else(|| self.missing_element_error(atom.z))?;
+            out.extend(tmpls.iter().map(|sh| (ai, sh)));
+        }
+        Ok(out)
+    }
+
     /// The error for an atom whose element this basis does not cover. Names
     /// the element, the basis and what the basis does cover, so the user can
     /// pick another set instead of guessing.

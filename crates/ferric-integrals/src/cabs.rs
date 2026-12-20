@@ -5,13 +5,12 @@
 //! one-body engine can take shells from two bases, but ferric's shim only
 //! exposes single-basis 1e blocks (`scf_compute_1e_block(eng, bs, s1, s2)`).
 //!
-//! Rather than extend the FFI, we MERGE OBS and RIBS into one `BasisSet`
-//! (per element: OBS shells followed by RIBS shells), build a single
-//! `PreparedBasis`, compute the full (nobs+nri)² overlap, and slice out the
-//! OBS×RIBS off-diagonal block. Shells are laid out atom-major
-//! (`PreparedBasis::new`), so OBS functions are NOT globally contiguous — they
-//! interleave per atom. We therefore return an index partition alongside the
-//! block so callers can map merged indices back to OBS / RIBS spaces.
+//! Rather than extend the FFI, we MERGE OBS and RIBS into one basis
+//! ([`PreparedBasis::union`]: per atom, OBS shells followed by RIBS shells),
+//! compute the full (nobs+nri)² overlap, and slice out the OBS×RIBS
+//! off-diagonal block. OBS functions are NOT globally contiguous — they
+//! interleave per atom — so the block is gathered through the per-AO
+//! provenance `union` returns.
 //!
 //! Cost: one (nobs+nri)² overlap instead of a tight nobs×nri rectangle. At our
 //! sizes that's negligible, and it keeps the whole thing FFI-free. A dedicated
@@ -19,11 +18,10 @@
 
 use crate::basis_bridge::PreparedBasis;
 use crate::oneelectron;
-use ferric_core::basis::{num_functions, BasisSet, Shell};
+use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ndarray::Array2;
-use std::collections::HashMap;
 
 /// Result of the merged-basis cross-overlap construction.
 #[derive(Debug)]
@@ -36,59 +34,17 @@ pub struct CrossOverlap {
     pub nri: usize,
 }
 
-/// Merge two basis sets into one. For each element present in *either* set, the
-/// merged shell list is `obs_shells ++ ri_shells` (OBS first). Elements absent
-/// from one set contribute only the other's shells.
-fn merge_basis_sets(obs: &BasisSet, ri: &BasisSet) -> BasisSet {
-    let mut shells: HashMap<i32, Vec<Shell>> = HashMap::new();
-    for (&z, obs_sh) in &obs.shells {
-        shells.entry(z).or_default().extend(obs_sh.iter().cloned());
-    }
-    for (&z, ri_sh) in &ri.shells {
-        shells.entry(z).or_default().extend(ri_sh.iter().cloned());
-    }
-    BasisSet {
-        name: format!("{}+{}", obs.name, ri.name),
-        shells,
-        ecps: HashMap::new(),
-    }
-}
-
-/// Build the function-level provenance mask for the MERGED basis: for each
-/// global merged basis function, `true` if it came from OBS, `false` if RIBS.
-///
-/// Mirrors `PreparedBasis::new`'s atom-major layout: for each atom, emit the
-/// element's OBS shells (mask=true) then its RIBS shells (mask=false), counting
-/// `num_functions(l, pure)` functions per shell.
-fn obs_function_mask(mol: &Molecule, obs: &BasisSet, ri: &BasisSet) -> Vec<bool> {
-    let mut mask = Vec::new();
-    for atom in &mol.atoms {
-        if let Some(obs_sh) = obs.for_element(atom.z) {
-            let nfunc: usize = obs_sh.iter().map(|sh| num_functions(sh.l, sh.pure)).sum();
-            mask.resize(mask.len() + nfunc, true);
-        }
-        if let Some(ri_sh) = ri.for_element(atom.z) {
-            let nfunc: usize = ri_sh.iter().map(|sh| num_functions(sh.l, sh.pure)).sum();
-            mask.resize(mask.len() + nfunc, false);
-        }
-    }
-    mask
-}
-
 /// Compute the cross-basis overlap S_OR = ⟨OBS | RIBS⟩ on a shared molecule.
 ///
-/// Builds a merged OBS+RIBS basis, computes its full overlap, and extracts the
-/// OBS-row × RIBS-column block using the atom-major provenance mask.
+/// Builds the merged OBS+RIBS basis, computes its full overlap, and extracts
+/// the OBS-row × RIBS-column block using the union's per-AO provenance.
 pub fn cross_overlap(
     mol: &Molecule,
     obs: &BasisSet,
     ri: &BasisSet,
 ) -> Result<CrossOverlap, FerricError> {
-    let merged = merge_basis_sets(obs, ri);
-    let prep = PreparedBasis::new(mol, &merged)?;
+    let (prep, mask) = PreparedBasis::union(mol, obs, ri)?;
     let s_full = oneelectron::overlap(&prep); // (nmerged, nmerged)
-
-    let mask = obs_function_mask(mol, obs, ri);
     debug_assert_eq!(
         mask.len(),
         prep.nbasis(),
@@ -168,5 +124,50 @@ mod tests {
         // (normalized contracted Gaussians; Cauchy–Schwarz on the overlap).
         let max_abs = cx.s_or.iter().fold(0.0_f64, |m, &v| m.max(v.abs()));
         assert!(max_abs <= 1.0 + 1e-10, "max |S_OR| = {max_abs} exceeds 1");
+    }
+
+    /// `cross_overlap` on [`PreparedBasis::union`] is bitwise the old
+    /// construction: a merged `BasisSet` through `PreparedBasis::new` and a
+    /// provenance mask from re-enumerating `mol.atoms` × `for_element`.
+    #[test]
+    fn cross_overlap_bitwise_matches_atom_enumeration() {
+        use ferric_core::basis::num_functions;
+        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        let obs = basis::bundled("cc-pvdz").unwrap();
+        let ri = basis::bundled("cc-pvdz-ri").unwrap();
+
+        let mut shells = std::collections::HashMap::new();
+        for set in [&obs, &ri] {
+            for (&z, shs) in &set.shells {
+                shells
+                    .entry(z)
+                    .or_insert_with(Vec::new)
+                    .extend(shs.iter().cloned());
+            }
+        }
+        let merged = BasisSet {
+            name: "old".into(),
+            shells,
+            ecps: Default::default(),
+        };
+        let s_full = oneelectron::overlap(&PreparedBasis::new(&mol, &merged).unwrap());
+        let mut mask = Vec::new();
+        for atom in &mol.atoms {
+            for (tag, set) in [(true, &obs), (false, &ri)] {
+                for sh in set.for_element(atom.z).unwrap_or_default() {
+                    mask.extend(std::iter::repeat_n(tag, num_functions(sh.l, sh.pure)));
+                }
+            }
+        }
+        let obs_idx: Vec<usize> = (0..mask.len()).filter(|&i| mask[i]).collect();
+        let ri_idx: Vec<usize> = (0..mask.len()).filter(|&i| !mask[i]).collect();
+
+        let cx = cross_overlap(&mol, &obs, &ri).unwrap();
+        assert_eq!(cx.s_or.dim(), (obs_idx.len(), ri_idx.len()));
+        for (a, &i) in obs_idx.iter().enumerate() {
+            for (b, &j) in ri_idx.iter().enumerate() {
+                assert_eq!(cx.s_or[(a, b)].to_bits(), s_full[(i, j)].to_bits());
+            }
+        }
     }
 }

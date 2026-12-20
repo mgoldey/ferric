@@ -374,7 +374,8 @@ pub struct EcpInputs {
 }
 
 /// [`ecp_potential`]'s shells and ECP centres plus their atom indices;
-/// `None` when the basis carries no ECPs or no non-ghost atom carries one.
+/// `None` when the basis carries no ECPs, no non-ghost atom carries one, or
+/// the basis lacks an element of `mol` (no `PreparedBasis` exists then).
 pub fn ecp_inputs_with_atoms(mol: &Molecule, bs: &BasisSet) -> Option<EcpInputs> {
     if bs.ecps.is_empty() {
         return None;
@@ -383,26 +384,27 @@ pub fn ecp_inputs_with_atoms(mol: &Molecule, bs: &BasisSet) -> Option<EcpInputs>
     let mut ecps: Vec<EcpCenter> = Vec::new();
     let mut shell_atom: Vec<usize> = Vec::new();
     let mut ecp_atom: Vec<usize> = Vec::new();
+    // Gaussian shells (real Z → real basis) in the one PreparedBasis order
+    // (`BasisSet::shells_on`), gto_norm folded per primitive. A basis that
+    // misses an element has no PreparedBasis for V_ECP to be added to.
+    for (ia, sh) in bs.shells_on(mol).ok()? {
+        let atom = &mol.atoms[ia];
+        let coefs: Vec<f64> = sh
+            .exponents
+            .iter()
+            .zip(sh.coefficients.iter())
+            .map(|(&a, &c)| c * gto_norm(sh.l, a))
+            .collect();
+        shell_atom.push(ia);
+        shells.push(EcpGaussianShell {
+            l: sh.l,
+            center: [atom.x, atom.y, atom.zpos],
+            exponents: sh.exponents.clone(),
+            coefficients: coefs,
+        });
+    }
     for (ia, atom) in mol.atoms.iter().enumerate() {
         let center = [atom.x, atom.y, atom.zpos];
-        // Gaussian shells (real Z → real basis), gto_norm folded per primitive.
-        if let Some(tmpls) = bs.for_element(atom.z) {
-            for sh in tmpls {
-                let coefs: Vec<f64> = sh
-                    .exponents
-                    .iter()
-                    .zip(sh.coefficients.iter())
-                    .map(|(&a, &c)| c * gto_norm(sh.l, a))
-                    .collect();
-                shell_atom.push(ia);
-                shells.push(EcpGaussianShell {
-                    l: sh.l,
-                    center,
-                    exponents: sh.exponents.clone(),
-                    coefficients: coefs,
-                });
-            }
-        }
         // ECP center for a real atom, if any (a ghost is basis-only). Flatten
         // EcpDef channels into the (am, n, exp, coef) lists libecpint expects.
         if let Some(def) = bs.ecp_for_element(atom.z).filter(|_| !atom.ghost) {

@@ -69,7 +69,7 @@ fn report(stem: &str, basis_name: &str) {
     let prep = PreparedBasis::new(&mol, &bs).expect("prep");
     let op = Operator::coulomb();
     let sb = SchwarzBounds::compute(op, &prep).expect("schwarz");
-    let qb = QqrBounds::new(sb.clone(), &mol, &bs, &prep, op);
+    let qb = QqrBounds::new(sb.clone(), &prep, op);
     let nsh = prep.nshells();
 
     println!("\n=== {stem} / {basis_name}: {nsh} shells ===");

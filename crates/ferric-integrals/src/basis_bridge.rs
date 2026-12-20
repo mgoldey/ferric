@@ -8,6 +8,7 @@ use crate::ffi::{self, CAtom, CShell};
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
+use std::collections::HashMap;
 use std::os::raw::{c_int, c_void};
 use std::sync::Once;
 
@@ -104,6 +105,15 @@ impl PreparedBasis {
     ///
     /// Initializes libint2 on first call and constructs the internal C++ basis handle.
     pub fn new(mol: &Molecule, bs: &BasisSet) -> Result<Self, FerricError> {
+        let c_atoms = Self::libint_atoms(mol, bs)?;
+        let located = bs.shells_on(mol)?;
+        Self::from_located(c_atoms, &located, bs.clone())
+    }
+
+    /// The setup checks every basis on `mol` passes, then the libint atom
+    /// list with effective nuclear charges from `bs`'s ECP table. Shared by
+    /// [`new`](Self::new) and [`union`](Self::union).
+    fn libint_atoms(mol: &Molecule, bs: &BasisSet) -> Result<Vec<CAtom>, FerricError> {
         // Every calculation prepares a basis before any kernel runs, so this
         // is where a `configure_precision` request that no `configure_gpu`
         // installed is refused, in every front end, instead of being dropped.
@@ -137,15 +147,55 @@ impl PreparedBasis {
                 }
             })
             .collect();
+        Ok(c_atoms)
+    }
 
-        let mut located: Vec<(usize, &ferric_core::basis::Shell)> = Vec::new();
-        for (ai, atom) in mol.atoms.iter().enumerate() {
-            let tmpls = bs
-                .for_element(atom.z)
-                .ok_or_else(|| bs.missing_element_error(atom.z))?;
-            located.extend(tmpls.iter().map(|sh| (ai, sh)));
+    /// The union basis of `first` and `second` on `mol`: per atom, `first`'s
+    /// shells for the element, then `second`'s (an element one set lacks
+    /// contributes only the other's shells). No ECPs. Returns the basis and,
+    /// per AO, `true` if the function came from `first`.
+    ///
+    /// The one place that knows which union function came from which set
+    /// (the CABS cross overlap and the F12 RI basis), so callers read the
+    /// provenance here instead of re-enumerating the atoms.
+    pub fn union(
+        mol: &Molecule,
+        first: &BasisSet,
+        second: &BasisSet,
+    ) -> Result<(Self, Vec<bool>), FerricError> {
+        let mut shells: HashMap<i32, Vec<ferric_core::basis::Shell>> = HashMap::new();
+        for set in [first, second] {
+            for (&z, shs) in &set.shells {
+                shells.entry(z).or_default().extend(shs.iter().cloned());
+            }
         }
-        Self::from_located(c_atoms, &located, bs.clone())
+        let merged = BasisSet {
+            name: format!("{}+{}", first.name, second.name),
+            shells,
+            ecps: HashMap::new(),
+        };
+        let c_atoms = Self::libint_atoms(mol, &merged)?;
+        let mut located: Vec<(usize, &ferric_core::basis::Shell)> = Vec::new();
+        let mut shell_from_first: Vec<bool> = Vec::new();
+        for (ai, atom) in mol.atoms.iter().enumerate() {
+            let (a, b) = (first.for_element(atom.z), second.for_element(atom.z));
+            if a.is_none() && b.is_none() {
+                return Err(merged.missing_element_error(atom.z));
+            }
+            for (tag, shs) in [(true, a), (false, b)] {
+                for sh in shs.unwrap_or_default() {
+                    located.push((ai, sh));
+                    shell_from_first.push(tag);
+                }
+            }
+        }
+        let prep = Self::from_located(c_atoms, &located, merged.clone())?;
+        let ao_from_first = shell_from_first
+            .iter()
+            .zip(prep.shell_dims())
+            .flat_map(|(&tag, &n)| std::iter::repeat_n(tag, n))
+            .collect();
+        Ok((prep, ao_from_first))
     }
 
     /// The same atoms, shell order and shell-to-atom map as `self`, with each
@@ -379,6 +429,14 @@ impl PreparedBasis {
             })
             .collect()
     }
+    /// Smallest primitive exponent of each shell, in shell order (its most
+    /// diffuse primitive; the QQR pair centres and extents are built from it).
+    pub fn shell_min_exponents(&self) -> Vec<f64> {
+        self.shell_exps
+            .iter()
+            .map(|e| e.iter().copied().fold(f64::INFINITY, f64::min))
+            .collect()
+    }
     /// The shells of this basis, in `PreparedBasis` shell order, as located
     /// shells (angular momentum, pure flag, primitive exponents and the
     /// contraction coefficients exactly as stored in the `BasisSet`, i.e.
@@ -529,5 +587,123 @@ mod tests {
         let prep = PreparedBasis::new(&mol, &sph).unwrap();
         let v = crate::oneelectron::ecp_potential(&mol, &sph).unwrap();
         assert_eq!(v.nrows(), prep.nbasis());
+    }
+
+    fn bits(v: &[f64]) -> Vec<u64> {
+        v.iter().map(|x| x.to_bits()).collect()
+    }
+
+    /// The old loader walk: `mol.atoms` × `for_element`, as (atom, shell).
+    fn old_walk<'a>(mol: &Molecule, bs: &'a BasisSet) -> Vec<(usize, &'a basis::Shell)> {
+        let mut out = Vec::new();
+        for (ai, atom) in mol.atoms.iter().enumerate() {
+            for sh in bs.for_element(atom.z).unwrap() {
+                out.push((ai, sh));
+            }
+        }
+        out
+    }
+
+    /// `shells_on`, `located_shells` and `shell_min_exponents` are bitwise
+    /// the old `mol.atoms` × `for_element` walk (with a ghost atom).
+    #[test]
+    fn shell_order_bitwise_matches_atom_walk() {
+        let mut mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        mol.atoms[2].ghost = true;
+        let bs = basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let old = old_walk(&mol, &bs);
+        let new = bs.shells_on(&mol).unwrap();
+        assert_eq!(old.len(), new.len());
+        let located = prep.located_shells();
+        let mins = prep.shell_min_exponents();
+        for (s, &(ai, sh)) in old.iter().enumerate() {
+            assert_eq!(new[s].0, ai);
+            assert!(std::ptr::eq(new[s].1, sh));
+            assert_eq!(prep.shell_to_atom()[s], ai);
+            let a = &mol.atoms[ai];
+            assert_eq!(bits(&located[s].center), bits(&[a.x, a.y, a.zpos]));
+            assert_eq!(bits(located[s].exponents), bits(&sh.exponents));
+            assert_eq!(bits(located[s].coefficients), bits(&sh.coefficients));
+            let m = sh.exponents.iter().cloned().fold(f64::INFINITY, f64::min);
+            assert_eq!(mins[s].to_bits(), m.to_bits());
+        }
+    }
+
+    /// `union` builds bitwise the basis the old merged `BasisSet` built,
+    /// with the per-AO provenance the old atom walk computed.
+    #[test]
+    fn union_bitwise_matches_merged_basis_and_mask() {
+        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        let obs = basis::bundled("cc-pvdz").unwrap();
+        let ri = basis::bundled("cc-pvdz-ri").unwrap();
+        let mut shells: HashMap<i32, Vec<basis::Shell>> = HashMap::new();
+        for set in [&obs, &ri] {
+            for (&z, shs) in &set.shells {
+                shells.entry(z).or_default().extend(shs.iter().cloned());
+            }
+        }
+        let merged = BasisSet {
+            name: "merged".into(),
+            shells,
+            ecps: HashMap::new(),
+        };
+        let old = PreparedBasis::new(&mol, &merged).unwrap();
+        let mut old_mask = Vec::new();
+        for atom in &mol.atoms {
+            for (tag, set) in [(true, &obs), (false, &ri)] {
+                for sh in set.for_element(atom.z).unwrap_or_default() {
+                    old_mask.extend(std::iter::repeat_n(
+                        tag,
+                        basis::num_functions(sh.l, sh.pure),
+                    ));
+                }
+            }
+        }
+        let (prep, mask) = PreparedBasis::union(&mol, &obs, &ri).unwrap();
+        assert_eq!(mask, old_mask);
+        assert_eq!(prep.shell_to_atom(), old.shell_to_atom());
+        assert_eq!(prep.shell_dims(), old.shell_dims());
+        for (a, b) in prep.located_shells().iter().zip(old.located_shells()) {
+            assert_eq!((a.l, a.pure), (b.l, b.pure));
+            assert_eq!(bits(a.exponents), bits(b.exponents));
+            assert_eq!(bits(a.coefficients), bits(b.coefficients));
+            assert_eq!(bits(&a.center), bits(&b.center));
+        }
+        let (s_new, s_old) = (
+            crate::oneelectron::overlap(&prep),
+            crate::oneelectron::overlap(&old),
+        );
+        assert!(s_new
+            .iter()
+            .zip(&s_old)
+            .all(|(x, y)| x.to_bits() == y.to_bits()));
+    }
+
+    /// The ECP inputs' Gaussian shells, now from `shells_on`, are bitwise
+    /// the old walk's (HI with a real ECP on I).
+    #[test]
+    fn ecp_inputs_bitwise_match_atom_walk() {
+        let sph = hi_user_basis("gto_spherical");
+        let mut mol = Molecule::parse_xyz("2\nHI\nH 0 0 0\nI 0 0 1.609\n", 0, 1).unwrap();
+        mol.apply_ecp(&sph);
+        let inp = crate::oneelectron::ecp_inputs_with_atoms(&mol, &sph).unwrap();
+        let old = old_walk(&mol, &sph);
+        assert_eq!(inp.shells.len(), old.len());
+        for (g, &(ai, sh)) in inp.shells.iter().zip(&old) {
+            let a = &mol.atoms[ai];
+            assert_eq!(g.l, sh.l);
+            assert_eq!(bits(&g.center), bits(&[a.x, a.y, a.zpos]));
+            assert_eq!(bits(&g.exponents), bits(&sh.exponents));
+            let c: Vec<f64> = sh
+                .exponents
+                .iter()
+                .zip(&sh.coefficients)
+                .map(|(&e, &c)| c * crate::ecp::gto_norm(sh.l, e))
+                .collect();
+            assert_eq!(bits(&g.coefficients), bits(&c));
+        }
+        assert_eq!(inp.shell_atom, old.iter().map(|p| p.0).collect::<Vec<_>>());
+        assert_eq!(inp.ecp_atom, vec![1]);
     }
 }
