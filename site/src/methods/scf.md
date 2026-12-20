@@ -893,8 +893,7 @@ is a property of the integral library, not of the digestion.
 
 **Need exact exchange?** Direct or LinK; both are exact to the screening
 threshold as *K builders* (butane/def2-SVP: `link` == direct to 9e-12 Ha).
-For a closed-shell SCF with exact J, LinK builds J and K in one integral
-pass: each quartet is computed once, as in the direct builder, but the ket
+For an SCF with exact J, LinK builds J and K in one integral pass: each quartet is computed once, as in the direct builder, but the ket
 pairs come from LinK's significant-pair list and the exchange half of the
 digest runs only where the exchange density key passes. It computes the same
 quartets as the direct builder and gives the same energy to the screening
@@ -911,9 +910,19 @@ J/K time summed over the SCF:
 
 Before the single pass, LinK ran beside a separate direct-J pass that
 recomputed every exchange integral, and it was never faster than `direct`.
-Open-shell SCFs, contraction-rotated bases (cc-pVXZ) and the short-range
-exchange of range-separated hybrids still take that route: LinK builds K
-alone and J comes from the direct J builder.
+The single pass covers RHF/RKS and the open-shell solvers, UHF/UKS and
+ROHF/ROKS (J of the total density, K of each spin; the exchange key is the
+larger of the two spins' blocks), on segmented and contraction-rotated
+(cc-pVXZ) shells alike; on rotated shells it uses the shared-primitive
+kernel of `gc_kernel`, as the direct builder does. Measured the same way
+(J/K time over the SCF, 4 threads): UKS on the `(H2O)_n⁺` doublet chain at
+def2-SVP, 12.5 s against 6.7 s at 8 waters and 63.2 s against 49.7 s at 16;
+RKS at cc-pVDZ, 3.8 s against 2.7 s at 8 waters and 13.0 s against 11.4 s at
+16 (direct against LinK). The direct builder's in-core ERI store, which it
+uses for small systems, is still faster below that: 0.3 s against 0.8 s for
+four waters at cc-pVDZ. The exact short-range
+exchange of a range-separated hybrid (`rsh_sr_exchange = "link"`) shares no
+integrals with J, so LinK builds it alone.
 LinK runs on the contraction-rotated shells of `gc_rotation` (cc-pVXZ and
 similar; a segmented basis is unchanged), and after the first iterations it
 builds K from the density change ΔD and adds it to the previous K, on the
@@ -926,8 +935,7 @@ density: at its default screens K(D_last) + K(ΔD) does not reproduce K(D)
 closely enough.
 `k_builder` is honoured by UHF and ROHF as well as RHF: the open-shell solvers
 build K_α and K_β from one builder instance, refreshing its density-dependent
-state per spin. The single J+K pass, and its timings above, are closed-shell
-only. `link` is skipped with a warning, never silently,
+state per spin. `link` is skipped with a warning, never silently,
 whenever density-fitted J/K is active, and so is an explicit `direct` whenever
 exchange is not built by the direct four-centre builder (RI-K active, a pure
 functional, or a range-separated one); `direct` with RI-J alone is honoured.

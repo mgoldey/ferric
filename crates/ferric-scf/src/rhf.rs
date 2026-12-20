@@ -3312,11 +3312,14 @@ impl<'a> RhfJk<'a> {
             e_xc_joined
         } else if self.fused_jk {
             let kb = self.k_builder.as_mut().expect("fused J/K builder");
-            self.total_quartets += self.k_delta.build_jk(
+            self.total_quartets += self.k_delta.build_fused(
                 iter,
-                d,
-                (&mut self.j_buf, &mut self.k_buf),
-                |src, j, k| kb.build_jk(src, j, k),
+                &[d],
+                &mut [&mut self.j_buf, &mut self.k_buf],
+                |src, out| match out {
+                    [j, k] => kb.build_jk(src[0], j, k),
+                    _ => unreachable!("closed-shell fused build: J and K"),
+                },
             )?;
             if crate::link_k::link_debug() {
                 link_debug_check(inp, iter, d, &self.k_buf)?;

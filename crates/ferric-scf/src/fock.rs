@@ -88,10 +88,11 @@ pub trait KBuilder {
     }
 
     /// Whether this builder can also build the four-centre Coulomb matrix in
-    /// the same integral pass as K ([`KBuilder::build_jk`]). A closed-shell
-    /// SCF with exact J asks once, before its loop, and then builds J and K
-    /// together every iteration instead of running a separate direct-J pass
-    /// that recomputes the exchange quartets. `false` by default.
+    /// the same integral pass as K ([`KBuilder::build_jk`],
+    /// [`KBuilder::build_jk_open`]). An SCF with exact J asks once, before
+    /// its loop, and then builds J and K together every iteration instead of
+    /// running a separate direct-J pass that recomputes the exchange
+    /// quartets. `false` by default.
     fn fuses_coulomb(&mut self) -> bool {
         false
     }
@@ -105,6 +106,20 @@ pub trait KBuilder {
         _d: &Array2<f64>,
         _j: &mut Array2<f64>,
         _k: &mut Array2<f64>,
+    ) -> Result<usize, FerricError> {
+        Err(FerricError::General(
+            "this exchange builder does not build J".into(),
+        ))
+    }
+
+    /// The open-shell [`KBuilder::build_jk`]: `J[D_α + D_β]`, `K[D_α]` and
+    /// `K[D_β]` in one integral pass, OVERWRITING all three. Called only when
+    /// [`KBuilder::fuses_coulomb`] said `true`.
+    fn build_jk_open(
+        &mut self,
+        _d: (&Array2<f64>, &Array2<f64>),
+        _j: &mut Array2<f64>,
+        _k: (&mut Array2<f64>, &mut Array2<f64>),
     ) -> Result<usize, FerricError> {
         Err(FerricError::General(
             "this exchange builder does not build J".into(),
