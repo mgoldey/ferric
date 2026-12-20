@@ -23,7 +23,7 @@ pub use panel::PanelStore;
 pub use panels::{Panels, Producer};
 pub use ragged::{RaggedStore, RowProducer};
 pub use residency::{
-    decide_all, decide_all_with, set_storage_policy, storage_policy, Residency, StoragePolicy,
+    decide_all, decide_all_with, move_notice, set_storage_policy, storage_policy, Residency, StoragePolicy,
     StoreWant, Tier,
 };
 pub use scratch::{scratch_dir, set_scratch_dir};

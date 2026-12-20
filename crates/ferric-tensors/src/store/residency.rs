@@ -153,8 +153,8 @@ impl StoreWant {
         self.panel_rows.saturating_mul(self.cols).min(self.elems())
     }
 
-    /// Memory charged at `tier`.
-    fn charged_elems(&self, tier: Tier) -> usize {
+    /// Memory charged at `tier` (what [`decide_all`] declares for it).
+    pub fn charged_elems(&self, tier: Tier) -> usize {
         match tier {
             Tier::Memory => self.elems(),
             // Current read panel plus the read-ahead panel.
@@ -199,21 +199,29 @@ pub fn decide_all(
     wants: &[StoreWant],
 ) -> Result<Vec<Residency>, FerricError> {
     let method = plan.label().to_string();
-    let dir = super::scratch::scratch_dir();
-    let free = super::scratch::free_bytes(&dir);
+    let free = super::scratch::free_bytes(&super::scratch::scratch_dir());
     decide_all_with(plan, wants, storage_policy()?, free, &mut |w, tier| {
-        let whence = match tier {
-            Tier::Disk => format!("it is kept on scratch disk in {}", dir.display()),
-            _ => "it is recomputed".to_string(),
-        };
-        eprintln!(
-            "[ferric] {} ({:.2} GB) does not fit the memory budget beside the rest of \
-             {method}; {whence}, in panels of {} rows",
-            w.label,
-            w.bytes() as f64 / 1e9,
-            w.panel_rows,
-        )
+        move_notice(&method, w, tier)
     })
+}
+
+/// The line [`decide_all`] prints when `w` of `method` leaves memory for
+/// `tier`.
+pub fn move_notice(method: &str, w: &StoreWant, tier: Tier) {
+    let whence = match tier {
+        Tier::Disk => format!(
+            "it is kept on scratch disk in {}",
+            super::scratch::scratch_dir().display()
+        ),
+        _ => "it is recomputed".to_string(),
+    };
+    eprintln!(
+        "[ferric] {} ({:.2} GB) does not fit the memory budget beside the rest of \
+         {method}; {whence}, in panels of {} rows",
+        w.label,
+        w.bytes() as f64 / 1e9,
+        w.panel_rows,
+    )
 }
 
 /// [`decide_all`] with the policy, the free scratch bytes (`None`: unknown,

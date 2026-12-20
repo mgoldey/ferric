@@ -19,10 +19,13 @@
 use crate::mo_factors::{DressStream, MoPair};
 use crate::rimp2::MO_STREAM_CHUNK;
 use crate::u_mp3_eri::gemm_acc;
+use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_tensors::store::{PanelStore, Panels, Residency, Tier};
+use ferric_tensors::store::{
+    decide_all_with, PanelStore, Panels, Residency, StoragePolicy, StoreWant, Tier,
+};
 use ndarray::{s, Array2, Array3, ArrayView2, ArrayViewMut2};
 
 /// `r`, or in memory for an empty tensor, where it costs nothing and needs
@@ -32,6 +35,107 @@ pub fn placed(rows: usize, cols: usize, r: Residency) -> Residency {
         Residency::memory(r.panel_rows)
     } else {
         r
+    }
+}
+
+fn depth(t: Tier) -> u8 {
+    match t {
+        Tier::Memory => 0,
+        Tier::Disk => 1,
+        Tier::Recompute => 2,
+    }
+}
+
+/// The deepest tier `policy` may put `w` at.
+fn floor_tier(w: &StoreWant, policy: StoragePolicy) -> Tier {
+    match policy {
+        StoragePolicy::Memory => Tier::Memory,
+        StoragePolicy::Disk if w.movable => Tier::Disk,
+        StoragePolicy::Auto | StoragePolicy::Recompute if w.recomputable => Tier::Recompute,
+        StoragePolicy::Auto | StoragePolicy::Recompute if w.movable => Tier::Disk,
+        _ => Tier::Memory,
+    }
+}
+
+/// [`decide_all_with`] for a plan whose own terms depend on where its stores
+/// land: a build band charged only off memory, a store charged only from the
+/// stage that creates it, a recompute path's integral block. `plan_for(tiers)`
+/// builds the plan and its wants assuming the wants end at `tiers` (parallel
+/// to the wants). Starting from all [`Tier::Memory`], each round decides
+/// under the assumption and deepens it to the tiers chosen (never moving a
+/// want back up), until a round chooses nothing deeper. The wants are then
+/// declared at the assumed tiers: each charges no more there than at the
+/// tier the round chose, and the plan's own terms are the assumed tiers', so
+/// the plan is exact for what runs. A refused round is retried at the
+/// deepest tiers the policy allows; a refusal there returns that plan (its
+/// peak is the true minimum, and it names the terms). Under
+/// [`StoragePolicy::Auto`], `notice` hears each want that left memory (as
+/// from [`ferric_tensors::store::decide_all`]).
+pub fn decide_tier_dependent(
+    mut plan_for: impl FnMut(&[Tier]) -> (MemoryPlan, Vec<StoreWant>),
+    policy: StoragePolicy,
+    disk_free: Option<u64>,
+    notice: &mut dyn FnMut(&StoreWant, Tier),
+) -> (MemoryPlan, Result<Vec<Residency>, FerricError>) {
+    let n = plan_for(&[]).1.len();
+    let mut assumed = vec![Tier::Memory; n];
+    loop {
+        let (mut plan, wants) = plan_for(&assumed);
+        let r = decide_all_with(&mut plan, &wants, policy, disk_free, &mut |_, _| {});
+        let res = match r {
+            Ok(res) => res,
+            Err(e) => {
+                // Refused: retry once at the deepest tiers the policy allows,
+                // with their own terms, so a refusal names the true floor.
+                let floor: Vec<Tier> = wants
+                    .iter()
+                    .zip(&assumed)
+                    .map(|(w, &a)| {
+                        let f = floor_tier(w, policy);
+                        if depth(f) > depth(a) {
+                            f
+                        } else {
+                            a
+                        }
+                    })
+                    .collect();
+                if floor == assumed {
+                    return (plan, Err(e));
+                }
+                assumed = floor;
+                continue;
+            }
+        };
+        let next: Vec<Tier> = assumed
+            .iter()
+            .zip(&res)
+            .map(|(&a, d)| if depth(d.tier) > depth(a) { d.tier } else { a })
+            .collect();
+        if next != assumed {
+            assumed = next;
+            continue;
+        }
+        let (mut plan, wants) = plan_for(&assumed);
+        for (w, &t) in wants.iter().zip(&assumed) {
+            plan.reserve(&w.label, w.charged_elems(t), Lifetime::Resident);
+        }
+        let res = wants
+            .iter()
+            .zip(&assumed)
+            .map(|(w, &tier)| Residency {
+                tier,
+                panel_rows: w.panel_rows,
+            })
+            .collect();
+        let r = plan.check().map(|_| res);
+        if r.is_ok() && policy == StoragePolicy::Auto {
+            for (w, &t) in wants.iter().zip(&assumed) {
+                if t != Tier::Memory {
+                    notice(w, t);
+                }
+            }
+        }
+        return (plan, r);
     }
 }
 
@@ -106,7 +210,8 @@ impl<'a> AoRows<'a> {
 /// GEMM's rows, which may move the last bits, so the band must come from
 /// (shape, budget) like every other width. A recomputed panel re-runs the
 /// integrals (when `ao` is direct) and the transform of every aux row, so it
-/// is the last resort. Holds one band beside its panel while producing.
+/// is the last resort. Holds one band beside its panel while producing,
+/// except in memory in one band, where the dressed block becomes the store.
 pub fn dressed_factor_panels<'a>(
     ao: AoRows<'a>,
     m: Array2<f64>,
@@ -117,6 +222,17 @@ pub fn dressed_factor_panels<'a>(
     let naux = m.nrows();
     let cols = left.ncols() * right.ncols();
     let r = placed(naux, cols, r);
+    if r.tier == Tier::Memory && r.panel_rows >= naux {
+        // One band in memory: the dressed block IS the store (no band copy).
+        let pairs = [MoPair::new(&left, &right)];
+        let mut stream = DressStream::new(&m, &pairs, (0, naux), MO_STREAM_CHUNK);
+        ao.feed(naux, &mut stream)?;
+        let block = stream.finish().pop().expect("one pair in, one block out");
+        let (data, _) = block.into_raw_vec_and_offset();
+        return Ok(Panels::stored(PanelStore::from_vec(
+            naux, cols, naux, what, data,
+        )?));
+    }
     Panels::build(naux, cols, what, &r, move |p0, mut out| {
         let pairs = [MoPair::new(&left, &right)];
         let mut stream = DressStream::new(&m, &pairs, (p0, p0 + out.nrows()), MO_STREAM_CHUNK);
@@ -221,6 +337,49 @@ mod tests {
     }
 
     const TIERS: [Tier; 3] = [Tier::Memory, Tier::Disk, Tier::Recompute];
+
+    /// A disk store whose build needs a band beside it does not fit where
+    /// one recomputed panel (no band) does: the tier-dependent decision
+    /// finds the recomputed tier and its plan is exact; plain
+    /// `decide_all_with` on the band-free plan would pick disk and overrun.
+    #[test]
+    fn tier_dependent_terms_are_charged_for_the_tier_that_runs() {
+        let budget = 1000 * 8;
+        let want = StoreWant::new("A", 100, 10, 10).recomputable(); // 1000, panel 100
+        let plan_for = |tiers: &[Tier]| {
+            let mut p = MemoryPlan::with_budget_bytes(budget, "t");
+            p.reserve("fixed", 400, Lifetime::Resident);
+            if tiers.first() == Some(&Tier::Disk) {
+                p.reserve("band", 450, Lifetime::Transient);
+            }
+            (p, vec![want.clone()])
+        };
+        let (mut naive, wants) = plan_for(&[Tier::Memory]);
+        let r = decide_all_with(
+            &mut naive,
+            &wants,
+            StoragePolicy::Auto,
+            None,
+            &mut |_, _| {},
+        );
+        assert_eq!(r.expect("fits")[0].tier, Tier::Disk);
+        let (plan, r) = decide_tier_dependent(plan_for, StoragePolicy::Auto, None, &mut |_, _| {});
+        assert_eq!(r.expect("fits")[0].tier, Tier::Recompute);
+        assert_eq!(plan.peak_bytes(), (400 + 100) * 8);
+        // Without the band, disk is kept.
+        let (plan, r) = decide_tier_dependent(
+            |_: &[Tier]| {
+                let mut p = MemoryPlan::with_budget_bytes(budget, "t");
+                p.reserve("fixed", 400, Lifetime::Resident);
+                (p, vec![want.clone()])
+            },
+            StoragePolicy::Auto,
+            None,
+            &mut |_, _| {},
+        );
+        assert_eq!(r.expect("fits")[0].tier, Tier::Disk);
+        assert_eq!(plan.peak_bytes(), (400 + 200) * 8);
+    }
 
     fn res(tier: Tier, panel_rows: usize) -> Residency {
         Residency { tier, panel_rows }
