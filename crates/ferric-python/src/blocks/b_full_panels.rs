@@ -51,7 +51,7 @@ pub(super) fn ri_imat_panels<'py>(
     let x = x_ov.as_array().as_standard_layout().to_owned();
     let b = b_full.as_array().as_standard_layout().to_owned();
     let (naux, nmo, nmo2) = b.dim();
-    if nmo != nmo2 || x.nrows() != naux || nocc == 0 || x.ncols() % nocc != 0 {
+    if nmo != nmo2 || x.nrows() != naux || nocc == 0 || !x.ncols().is_multiple_of(nocc) {
         return Err(PyValueError::new_err(format!(
             "b_full is {:?} and x_ov {:?}: need (naux, nmo, nmo) and (naux, nocc*nvir) \
              with nocc={nocc}",
