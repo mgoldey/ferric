@@ -9253,6 +9253,31 @@ def ri_ov_pair_blocks(
     ValueError on shapes that are not ``nocc x nvir``."""
     ...
 
+def syrk_upper_accumulate(
+    a: NDArray[np.float64],
+    c: NDArray[np.float64],
+    beta: float = 1.0,
+) -> NDArray[np.float64]:
+    """``beta*c + a @ a.T`` on the upper triangle (the lower triangle of ``c``
+    is returned as given), the dielectric SYRK of the RPA/GW frequency loops:
+    fixed 256-square tiles above 256 rows, run in parallel, each element in
+    the one-call K order (the same bits as one dsyrk at any thread count).
+    ``a`` is ``(m, k)``, ``c`` ``(m, m)``. ValueError on mismatched shapes."""
+    ...
+
+def gw_screened_elements_rows(
+    rows: list[int],
+    m_proj: NDArray[np.float64],
+    w_tilde: list[NDArray[np.float64]],
+) -> list[NDArray[np.float64]]:
+    """GW screened elements of several states, one GEMM per frequency over
+    all their columns: for each ``r`` in ``rows`` an ``(n_act, n_freq)`` array
+    ``w[n, k] = sum_ab m_proj[a, r, n] w_tilde[k][a, b] m_proj[b, r, n]``.
+    ``m_proj`` is ``(m_modes, n_states, n_act)``, each ``w_tilde[k]``
+    ``(m_modes, m_modes)``. ValueError on a row out of range or a misshapen
+    ``w_tilde`` block."""
+    ...
+
 class StoreDiis:
     """Pulay DIIS on 2-D float64 arrays, the drivers' own (SCF, CCSD,
     LinLCCD), with its value and error histories in memory or on scratch

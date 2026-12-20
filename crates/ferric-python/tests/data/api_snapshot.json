@@ -6617,6 +6617,20 @@
    }
   ],
   "gpu_status": [],
+  "gw_screened_elements_rows": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "m_proj"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "w_tilde"
+   }
+  ],
   "hirshfeld_charges": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -14967,6 +14981,21 @@
    }
   ],
   "storage_policy": [],
+  "syrk_upper_accumulate": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "a"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "c"
+   },
+   {
+    "default": "1.0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "beta"
+   }
+  ],
   "tune_omega": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",

@@ -48,6 +48,7 @@
 
 mod cosx_builder;
 mod df_batches;
+mod gemm_batches;
 mod grid_lr;
 mod jk_general;
 mod layout;
@@ -4235,6 +4236,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySplitRiJ>()?;
     cosx_builder::register_builders(m)?;
     stored_solvers::register(m)?;
+    gemm_batches::register_gemm_batches(m)?;
     m.add_class::<PyDfMoBatches>()?;
     ragged_store::register(m)?;
     m.add_class::<PyXcFunctional>()?;
