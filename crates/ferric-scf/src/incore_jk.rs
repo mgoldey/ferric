@@ -980,6 +980,48 @@ impl EriRoute {
     }
 }
 
+/// Whether [`attach_for_scf`] would serve an exact closed-shell SCF on
+/// `bounds` from the in-core store: `eri = "incore"`, or `auto` on one rank
+/// with a store already attached, or one the Schwarz fraction and the budget
+/// admit. Read before the route is fixed, so the default exchange builder
+/// ([`crate::options::KBuilderKind`]) can leave such runs on the store.
+pub(crate) fn store_would_serve(
+    ctx: &ParallelContext,
+    prep: &PreparedBasis,
+    bounds: &SchwarzBounds,
+    config: &RhfConfig,
+    budget_bytes: usize,
+) -> bool {
+    match config.eri {
+        EriMode::Direct => return false,
+        EriMode::Incore => return true,
+        EriMode::Auto => {}
+    }
+    if ctx.size > 1 {
+        return false;
+    }
+    if bounds
+        .incore
+        .get()
+        .is_some_and(|s| s.serves(prep, bounds.op))
+    {
+        return true;
+    }
+    if bounds.op != Operator::coulomb()
+        || schwarz_quartet_fraction(prep, &bounds.q, config.integral_thresh)
+            < AUTO_MIN_SCHWARZ_FRACTION
+    {
+        return false;
+    }
+    let Ok(plan) = IncoreEri::plan(prep, budget_bytes) else {
+        return false;
+    };
+    let store_bytes = store_elems(prep.nbasis())
+        .unwrap_or(usize::MAX)
+        .saturating_mul(8);
+    store_bytes <= plan.budget_bytes() / AUTO_BUDGET_DIVISOR
+}
+
 /// The exact four-centre builder for an SCF, with the in-core store attached
 /// first ([`attach_for_scf`]); `None` when the route is not `direct_route`.
 pub fn direct_builder_for_scf<'a>(

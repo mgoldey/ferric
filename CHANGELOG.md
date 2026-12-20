@@ -13,6 +13,27 @@ the files only.
 
 ## [Unreleased]
 
+### Changed
+
+- **Exact closed-shell J/K defaults to fused LinK.** With `k_builder`
+  unset, an RHF/RKS solve on the exact four-centre route (no RI-J/RI-K,
+  Coulomb operator, global hybrid or HF) builds J and K with LinK's fused
+  walk instead of the combined direct builder, unless the in-core ERI store
+  serves the run (`eri = "incore"`, or `auto` on a compact molecule). The
+  fused walk computes the same quartets and digests exchange only where its
+  key passes; energies match the direct builder to about 1e-10 Eh. PBE0 /
+  def2-SVP water chains, 4 threads: 96 atoms 65.5 s direct against 62.9 s
+  fused. `k_builder = "direct"` (`[scf] k_builder`, Python
+  `k_builder="direct"`) keeps the direct builder; the certificate lists
+  `link` when the default took it. Open-shell solves are unchanged.
+- **Faster exact J/K builds, same bits.** The pair digest folds only the
+  rows each reduction group wrote, and the Schwarz-screened direct walk
+  visits only ket pairs that can pass the screen: J/K time over a 96-atom
+  PBE0/def2-SVP SCF 59.9 s to 46.9 s, energies unchanged bit for bit.
+- **`eri = "auto"` skips the in-core store on sparse systems.** The store
+  is taken only when at least 35% of the integrals pass the Schwarz screen;
+  (H2O)8 / def2-SVP (16%) now runs direct, 7.5 s to 5.0 s.
+
 ### Added
 
 - **Compressed short-range exchange for range-separated hybrids.**

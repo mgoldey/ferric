@@ -363,6 +363,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         raw_handoff: _,
         // A record the solver writes of the route it took: moves no number.
         eri_route: _,
+        k_builder_route: _,
     } = config;
     // An empty potential is the same physics as none: every consumer treats it as
     // a no-op, and QM/MM with no MM atoms produces either.

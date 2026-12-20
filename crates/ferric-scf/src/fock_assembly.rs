@@ -47,7 +47,10 @@
 //!   under any RI-J or RI-K. A closed-shell solve builds J in LinK's own
 //!   pass (`KBuilder::build_jk`); the open-shell solvers run DirectJ beside
 //!   it.
-//! - `"direct"`: the default builder, named.
+//! - `"direct"`: the combined direct four-centre builder, named. Unset, a
+//!   closed-shell solve on the exact route takes fused LinK unless the
+//!   in-core ERI store serves it (`rhf::default_exact_k_builder`); the
+//!   open-shell solvers take the direct builder.
 //!
 //! The open-shell solvers take no auto default because their callers (CLI,
 //! Python `run_uks`/`run_roks`/`run_dft`, the geometry drivers) name the KS
