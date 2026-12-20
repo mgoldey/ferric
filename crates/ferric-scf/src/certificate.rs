@@ -198,7 +198,10 @@ fn approximations(
     }
     // The pluggable exchange builder the solver ran: the route's decision,
     // so a `k_builder` that density fitting overrode is not certified.
-    let pluggable = scf_jk_route(result, config).and_then(|r| r.pluggable_k(config.k_builder));
+    // With `k_builder` unset, the default a restricted solve recorded.
+    let pluggable = scf_jk_route(result, config)
+        .and_then(|r| r.pluggable_k(config.k_builder))
+        .or_else(|| config.k_builder_route.get());
     match pluggable {
         Some(KBuilderKind::Link) => out.push(("link", "LinK screened exchange".to_string())),
         Some(KBuilderKind::Cosx) => {

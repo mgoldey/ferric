@@ -227,8 +227,8 @@ pub struct ScfResult {
 
 /// The convergence signals the gate judged at the final iteration, plus the thresholds in force
 /// (see [`ScfResult::convergence`]). Magnitudes, as gated by
-/// `rhf::scf_converged`: `dp_rms < density_conv`, `dp_max < 10*density_conv`,
-/// `de < energy_conv`. `err_max` (the DIIS commutator) is a diagnostic, never
+/// `rhf::scf_converged`: `dp_rms < density_conv`, `dp_max < density_max_conv`
+/// when that is set, `de < energy_conv`. `err_max` (the DIIS commutator) is a diagnostic, never
 /// a gate, EXCEPT under ADIIS/EDIIS: there a density-settled exit is refused
 /// while `err_max` is above the energy-to-Pulay crossover and the run restarts
 /// on plain Pulay DIIS (see [`DiisFallback`] and `rhf::veto_stalled_energy_diis`).
@@ -249,6 +249,8 @@ pub struct ConvergenceReport {
     pub energy_conv: f64,
     /// `RhfConfig::density_conv` in force.
     pub density_conv: f64,
+    /// `RhfConfig::density_max_conv` in force (`None`: `dp_max` not gated).
+    pub density_max_conv: Option<f64>,
     /// Estimated noise floor of `de` for this system
     /// ([`crate::noise_floor::de_noise_floor`]), or `None` when it is not
     /// estimable: functionals, the LinK / COSX exchange builders, PCM / COSMO,
@@ -400,7 +402,7 @@ impl ConvergenceReport {
         if !(self.dp_rms < self.density_conv) {
             u.push("dp_rms");
         }
-        if !(self.dp_max < 10.0 * self.density_conv) {
+        if self.density_max_conv.is_some_and(|m| !(self.dp_max < m)) {
             u.push("dp_max");
         }
         if !(self.de < self.energy_conv) {
@@ -460,14 +462,18 @@ impl ConvergenceReport {
             }
             _ => String::new(),
         };
+        let dp_max_need = match self.density_max_conv {
+            Some(m) => format!("need < {m:.1e}"),
+            None => "not gated".to_string(),
+        };
         format!(
-            "iteration {}: dp_rms={:.3e} (need < {:.1e}), dp_max={:.3e} (need < {:.1e}), \
+            "iteration {}: dp_rms={:.3e} (need < {:.1e}), dp_max={:.3e} ({}), \
              dE={:.3e} (need < {:.1e}), DIIS err_max={:.3e}; {}{}{}{}",
             self.iteration,
             self.dp_rms,
             self.density_conv,
             self.dp_max,
-            10.0 * self.density_conv,
+            dp_max_need,
             self.de,
             self.energy_conv,
             self.err_max,
@@ -698,6 +704,7 @@ mod convergence_report_tests {
             err_max: 1e-5,
             energy_conv: 1e-10,
             density_conv: 1e-8,
+            density_max_conv: Some(1e-7),
             de_noise_floor: None,
             diis_fallback: None,
             gradient_vetoes: None,
@@ -706,7 +713,8 @@ mod convergence_report_tests {
     }
 
     /// The criteria mirror `rhf::scf_converged` exactly: dp_rms < dc,
-    /// dp_max < 10 dc, dE < ec, each strict, reported in gate order.
+    /// dp_max < density_max_conv when set, dE < ec, each strict, reported in
+    /// gate order.
     #[test]
     fn unmet_mirrors_the_gate_strictly_and_in_order() {
         assert!(rep(1e-11, 1e-9, 1e-8).unmet().is_empty());
@@ -724,8 +732,29 @@ mod convergence_report_tests {
             dp_rms: r.dp_rms,
             dp_max: r.dp_max,
         };
-        assert!(crate::rhf::scf_converged(sig, r.energy_conv, r.density_conv).is_none());
+        assert!(
+            crate::rhf::scf_converged(sig, r.energy_conv, r.density_conv, r.density_max_conv)
+                .is_none()
+        );
         assert_eq!(r.unmet(), vec!["dp_rms", "dp_max"]);
+    }
+
+    /// Off (the default): dp_max is reported but never unmet, in the report
+    /// and in the gate alike.
+    #[test]
+    fn an_unset_density_max_conv_leaves_dp_max_ungated() {
+        let off = ConvergenceReport {
+            density_max_conv: None,
+            ..rep(1e-11, 1e-9, 1e-1)
+        };
+        assert!(off.unmet().is_empty());
+        let sig = crate::rhf::ConvergenceSignals {
+            de: off.de,
+            dp_rms: off.dp_rms,
+            dp_max: off.dp_max,
+        };
+        assert!(crate::rhf::scf_converged(sig, off.energy_conv, off.density_conv, None).is_some());
+        assert!(off.describe().contains("not gated"), "{}", off.describe());
     }
 
     #[test]

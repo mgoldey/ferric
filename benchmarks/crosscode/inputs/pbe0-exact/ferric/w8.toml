@@ -1,0 +1,21 @@
+[molecule]
+xyz = "w8.xyz"
+
+[basis]
+name = "def2-svp"
+
+[method]
+kind = "ksdft"
+
+[dft]
+functional = "PBE0"
+grid_radial = 75
+grid_angular = 302
+grid_prune = "none"
+
+[scf]
+max_iter = 200
+energy_conv = 1e-8
+density_conv = 1e-7
+df_j_aux = ""
+df_k_aux = ""

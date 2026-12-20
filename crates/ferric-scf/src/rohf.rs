@@ -923,6 +923,7 @@ fn solve_rohf_impl(
 ) -> Result<ScfResult, FerricError> {
     crate::mom::check_reference(config, "ROHF", false)?;
     crate::incore_jk::begin_scf(bounds);
+    config.k_builder_route.set(None);
     // The response, Newton and stability builds on these bounds follow the
     // SCF's contraction rotation (`direct_jk::gc_rotation::GcSlot`).
     bounds.gc.set_request(config.gc_rotation);
@@ -1701,7 +1702,12 @@ impl RohfState {
     ) -> Result<Option<bool>, FerricError> {
         let config = inp.config;
         let (nocc_double, nocc_open) = inp.nocc;
-        let conv_exit = crate::rhf::scf_converged(m.sig, config.energy_conv, config.density_conv);
+        let conv_exit = crate::rhf::scf_converged(
+            m.sig,
+            config.energy_conv,
+            config.density_conv,
+            config.density_max_conv,
+        );
         // A converged exit after a mixed J/K build is refused: this iteration
         // is redone in f64 at the same density, from a clean DIIS history and
         // with ΔP/ΔE invalidated (see `crate::jk_ladder::JkExit`).

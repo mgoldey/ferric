@@ -202,8 +202,9 @@ impl<'d> JkMode<'d> {
     }
 
     /// The half partials of a [`JkMode::Pair`], in [`PairSpec::n_partials`]
-    /// order. Panics on any other mode.
-    pub(crate) fn into_pair_partials(self) -> Vec<Array2<f64>> {
+    /// order, with the region they hold ([`PairPartials`]). Panics on any
+    /// other mode.
+    pub(crate) fn into_pair_partials(self) -> PairPartials {
         match self {
             JkMode::Pair(p) => {
                 p.spec
@@ -216,7 +217,10 @@ impl<'d> JkMode<'d> {
                         k.add(&mine);
                     }
                 }
-                p.mats
+                PairPartials {
+                    mats: p.mats,
+                    ext: p.ext,
+                }
             }
             other => unreachable!("a pair-digest walk got JkMode::{}", other.label()),
         }
@@ -699,6 +703,123 @@ impl<'k> BraKets<'k> {
     }
 }
 
+/// The Schwarz ket lists of one direct build: `pairs(b) = { c <= b :
+/// fl(fl(Qmax·Q[b,c])·D) >= thresh }`, ascending, condition 1. of
+/// [`CsbScreen`]'s type docs without the `M` table, for the default
+/// (Schwarz) screen.
+///
+/// # Why
+///
+/// The canonical ket loop tests every `(s3, s4)` with `s3 <= s1` for each
+/// bra pair: `O(nsh²)` candidates per pair. For the gate to keep a quartet
+/// its ket pair must pass the same Schwarz prefilter as the bra pairs, so
+/// on a 96-atom water chain (def2-SVP, 768 functions) 8 of 9 candidates
+/// fail on `Q[s3,s4]` alone and their tests cost a sixth of the build's
+/// thread time.
+///
+/// # Bit identity
+///
+/// The gate keeps a candidate only when `fl(fl(b12·b34)·dmax) >= thresh`
+/// (CSAM's factor `<= 1` can only lower the product), with `b12 <= Qmax`
+/// and `dmax <= D`, so by monotone rounding of non-negative operands every
+/// kept quartet has `s4 ∈ pairs(s3)`. The loop visits those in the
+/// canonical ascending order and runs the unchanged gate on each, so the
+/// quartets computed, their order, and J and K are bit for bit those of the
+/// full loop. Built only when every entry of `Q` and the density table is
+/// finite and `>= 0`, `fl(fl(Qmax·Qmax)·D)` is finite and `thresh > 0`;
+/// otherwise the walk is the full one.
+#[derive(Debug)]
+pub(crate) struct SchwarzKets<'a> {
+    q: &'a Array2<f64>,
+    table: &'a Array2<f64>,
+    thresh: f64,
+    lists: Option<SchwarzKetLists>,
+}
+
+/// The lists of [`SchwarzKets`].
+#[derive(Debug)]
+pub(crate) struct SchwarzKetLists {
+    /// `pairs(b)` = `pairs[start[b]..start[b + 1]]`, ascending.
+    start: Vec<usize>,
+    pairs: Vec<usize>,
+    /// The memory-pool charge for `start` and `pairs`.
+    _charge: ferric_core::memory::pool::Reservation,
+}
+
+impl<'a> SchwarzKets<'a> {
+    /// The lists of a build that screens with `q`, `screen` and `thresh`:
+    /// the same three arguments it passes to
+    /// [`scatter_bra_pair_probed`].
+    pub(crate) fn new(q: &'a Array2<f64>, screen: &DensityScreen<'a>, thresh: f64) -> Self {
+        let table = screen.table();
+        let lists = Self::build(q, table, thresh, |label, bytes| {
+            ferric_core::memory::pool::try_reserve_global(label, bytes)
+        });
+        SchwarzKets {
+            q,
+            table,
+            thresh,
+            lists,
+        }
+    }
+
+    fn build(
+        q: &Array2<f64>,
+        table: &Array2<f64>,
+        thresh: f64,
+        reserve: impl FnOnce(&str, usize) -> Option<ferric_core::memory::pool::Reservation>,
+    ) -> Option<SchwarzKetLists> {
+        let nsh = q.nrows();
+        let q_max = finite_nonneg_max(q)?;
+        let d_max = finite_nonneg_max(table)?;
+        let usable = q.dim() == (nsh, nsh)
+            && table.dim() == (nsh, nsh)
+            && ((q_max * q_max) * d_max).is_finite()
+            && thresh > 0.0;
+        if !usable {
+            return None;
+        }
+        let words = nsh.checked_mul(nsh + 1)? / 2 + nsh + 1;
+        let charge = reserve(
+            "direct J/K Schwarz ket lists",
+            words.checked_mul(std::mem::size_of::<usize>())?,
+        )?;
+        let mut start = Vec::with_capacity(nsh + 1);
+        let mut pairs = Vec::new();
+        start.push(0);
+        for b in 0..nsh {
+            let row = q.row(b);
+            pairs.extend((0..=b).filter(|&c| (q_max * row[c]) * d_max >= thresh));
+            start.push(pairs.len());
+        }
+        Some(SchwarzKetLists {
+            start,
+            pairs,
+            _charge: charge,
+        })
+    }
+
+    /// Whether these lists were built for `q`, `screen` and `thresh`.
+    fn built_for(&self, q: &Array2<f64>, screen: &DensityScreen, thresh: f64) -> bool {
+        std::ptr::eq(self.q, q)
+            && std::ptr::eq(self.table, screen.table())
+            && self.thresh.to_bits() == thresh.to_bits()
+    }
+
+    fn lists(&self) -> Option<&SchwarzKetLists> {
+        self.lists.as_ref()
+    }
+}
+
+impl SchwarzKetLists {
+    /// `pairs(s3)` up to `s4max`.
+    #[inline(always)]
+    fn s4s(&self, s3: usize, s4max: usize) -> KetShells<'_> {
+        let all = &self.pairs[self.start[s3]..self.start[s3 + 1]];
+        KetShells(Some(&all[..all.partition_point(|&c| c <= s4max)]))
+    }
+}
+
 /// The `s4` shells a ket loop visits under one `s3`: `0..=s4max` (`None`,
 /// the canonical loop) or an ascending list from [`BraKets::s4s`].
 #[derive(Clone, Copy)]
@@ -951,6 +1072,7 @@ pub(crate) fn scatter_bra_pair(
         offs,
         q_table,
         csb,
+        None,
         x_table,
         screen,
         thresh,
@@ -972,7 +1094,8 @@ pub(crate) struct ScatterTimes {
     /// Contracting the returned block into J/K (the 8-fold digestion).
     pub(crate) digest_ns: u64,
     /// The shared-primitive kernel (`[scf] gc_kernel`): group-block
-    /// evaluation and the gather of each column quartet.
+    /// evaluation and the gather of each column quartet; or, on the
+    /// unrotated walk, the segmented low-`l` kernel (`FERRIC_SEG_KERNEL`).
     pub(crate) kernel_ns: u64,
     /// Quartets that passed the screen (computed or zero-screened by libint2).
     pub(crate) survivors: u64,
@@ -1011,6 +1134,7 @@ pub(crate) fn scatter_bra_pair_probed<const PROBE: bool>(
     offs: &[usize],
     q_table: &Array2<f64>,
     csb: Option<&CsbScreen<'_>>,
+    kets: Option<&SchwarzKets>,
     x_table: Option<&Array2<f64>>,
     screen: &DensityScreen,
     thresh: f64,
@@ -1091,6 +1215,16 @@ pub(crate) fn scatter_bra_pair_probed<const PROBE: bool>(
     );
     // The CSB ket lists of this bra pair: `None` walks every candidate.
     let bra_kets = csb.and_then(|c| c.bra(s1, s2));
+    debug_assert!(
+        kets.is_none_or(|k| k.built_for(q_table, screen, thresh)),
+        "SchwarzKets built for another Q table, density table or threshold"
+    );
+    // Without CSB's (tighter) lists, the Schwarz ket lists, if any.
+    let sig_kets = if bra_kets.is_none() {
+        kets.and_then(SchwarzKets::lists)
+    } else {
+        None
+    };
 
     // Hoisted CSAM `X` rows, on exactly the same terms as the CSB `M` rows
     // above (same once-per-bra-pair slicing, same contiguity reasoning — every
@@ -1125,9 +1259,11 @@ pub(crate) fn scatter_bra_pair_probed<const PROBE: bool>(
         let s4max = if s3 == s1 { s2 } else { s3 };
         // Every `s4 <= s4max`, or only those `CsbScreen`'s type docs prove a
         // kept quartet can use (ascending, so the order is unchanged).
-        let s4s = bra_kets
-            .as_ref()
-            .map_or(KetShells(None), |b| b.s4s(s3, s4max));
+        let s4s = match (&bra_kets, sig_kets) {
+            (Some(b), _) => b.s4s(s3, s4max),
+            (None, Some(k)) => k.s4s(s3, s4max),
+            (None, None) => KetShells(None),
+        };
         for i4 in 0..s4s.len(s4max) {
             let s4 = s4s.at(i4);
             if PROBE {
@@ -1201,6 +1337,13 @@ pub(crate) fn scatter_bra_pair_probed<const PROBE: bool>(
             if let (Some((bra, l12)), JkMode::Pair(p)) = (kbra, &mut *mode) {
                 if p.kernel_quartet::<PROBE>(bra, l12, [s1, s2, s3, s4], dims, offs, times) {
                     local_count += 1;
+                    continue;
+                }
+            }
+            // The segmented low-`l` kernel (unrotated walk).
+            if let JkMode::Pair(p) = &mut *mode {
+                if let Some(done) = p.seg_quartet::<PROBE>([s1, s2, s3, s4], dims, offs, times) {
+                    local_count += usize::from(done);
                     continue;
                 }
             }
@@ -2490,12 +2633,20 @@ pub(crate) struct PairSpec<'a> {
     /// The shared-primitive kernel of a rotated walk (`[scf] gc_kernel`):
     /// every group accumulator serves the `l <= 1` quartets from it.
     gck: Option<&'a ferric_integrals::gc_kernel::GcKernelBasis>,
+    /// The segmented low-`l` kernel of an unrotated walk
+    /// (`FERRIC_SEG_KERNEL`): every group accumulator serves the covered
+    /// quartets from it.
+    seg: Option<&'a ferric_integrals::seg_kernel::SegKernel>,
     /// Its counts, summed from the group accumulators.
     kernel: std::sync::Mutex<crate::direct_jk::gc_kernel::KernelCounts>,
     /// The densities are prepared ([`PairSpec::materialize`]).
     prepared: bool,
     /// Time spent preparing the densities (`FERRIC_TIMING`).
     prep_ns: u64,
+    /// Group accumulators returned by the fold, already zero
+    /// ([`PairPartials::fold_into`]): the next group takes one instead of
+    /// allocating `n_partials` fresh `nbf²` matrices.
+    pool: std::sync::Mutex<Vec<PairPartials>>,
 }
 
 /// J and K of one pair-digest build ([`PairSpec::sum_groups`]), with the
@@ -2544,9 +2695,11 @@ impl<'a> PairSpec<'a> {
             max_dim: dims.iter().copied().max().unwrap_or(1),
             quartets: std::sync::atomic::AtomicUsize::new(0),
             gck: None,
+            seg: None,
             kernel: Default::default(),
             prepared: false,
             prep_ns: ns_since(t0),
+            pool: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -2643,6 +2796,16 @@ impl<'a> PairSpec<'a> {
         self
     }
 
+    /// Serve the covered low-`l` quartets of an unrotated walk from the
+    /// segmented kernel `sk` (built for the walk's basis).
+    pub(crate) fn with_seg_kernel(
+        mut self,
+        sk: Option<&'a ferric_integrals::seg_kernel::SegKernel>,
+    ) -> Self {
+        self.seg = sk;
+        self
+    }
+
     /// The kernel's counts over the build (zero without the kernel).
     pub(crate) fn kernel_counts(&self) -> crate::direct_jk::gc_kernel::KernelCounts {
         self.kernel.lock().map(|k| *k).unwrap_or_default()
@@ -2727,9 +2890,19 @@ impl<'a> PairSpec<'a> {
     /// A fresh group accumulator (on a materialized spec).
     pub(crate) fn mode(&self) -> JkMode<'_> {
         debug_assert!(self.prepared, "pair digest: mode() before materialize()");
+        let PairPartials { mats, ext } = self
+            .pool
+            .lock()
+            .ok()
+            .and_then(|mut p| p.pop())
+            .unwrap_or_else(|| PairPartials {
+                mats: self.zeros(),
+                ext: PairExtent::new(self.nbf),
+            });
         JkMode::Pair(Box::new(PairJk {
             spec: self,
-            mats: self.zeros(),
+            mats,
+            ext,
             jb: vec![0.0; self.max_dim * self.max_dim],
             e12: vec![0.0; self.max_dim * self.max_dim],
             e34: vec![0.0; self.max_dim * self.max_dim],
@@ -2739,6 +2912,7 @@ impl<'a> PairSpec<'a> {
             gck: self
                 .gck
                 .map(|kb| Box::new(crate::direct_jk::gc_kernel::KernelCache::new(kb))),
+            seg: self.seg,
         }))
     }
 
@@ -2774,15 +2948,28 @@ impl<'a> PairSpec<'a> {
         )?;
         self.materialize();
         let mut halves = self.zeros();
-        crate::reduce::ordered_stream_sum_many(
+        let has_j = self.has_j();
+        let window = crate::reduce::band_width(self.nbf, band_bytes / self.n_partials().max(1));
+        // The ordered sum of `ordered_stream_sum_many`, folding only the
+        // region each group wrote (`PairPartials::fold_into`): the partials
+        // are zero elsewhere, so the sums are the full-matrix fold's, bit for
+        // bit, without its `n_groups · n_partials · nbf²` adds (serial, in
+        // group order) and the as many zeroed allocations.
+        let this = &*self;
+        crate::reduce::ordered_stream_sum(
             &mut halves,
             n_groups,
-            self.nbf,
-            band_bytes,
+            window,
             |g| {
-                let mut mode = self.mode();
+                let mut mode = this.mode();
                 run(g, &mut mode);
                 Ok(mode.into_pair_partials())
+            },
+            |acc: &mut Vec<Array2<f64>>, mut part: PairPartials| {
+                part.fold_into(acc, has_j);
+                if let Ok(mut pool) = this.pool.lock() {
+                    pool.push(part);
+                }
             },
             times,
         )?;
@@ -2898,6 +3085,117 @@ pub mod pair_probe {
     }
 }
 
+/// A group's half partials ([`PairSpec::n_partials`] order) and the
+/// region they hold.
+#[derive(Debug)]
+pub(crate) struct PairPartials {
+    mats: Vec<Array2<f64>>,
+    ext: PairExtent,
+}
+
+impl PairPartials {
+    /// Add the written region into `accs` (same order as `mats`), zero that
+    /// region again and forget it, leaving every partial zero for the next
+    /// group. `has_j`: `mats[0]` is `Jh`.
+    ///
+    /// Outside the region every partial is exactly zero (nothing wrote
+    /// there), so the sums equal the full `*acc += part`, bit for bit.
+    fn fold_into(&mut self, accs: &mut [Array2<f64>], has_j: bool) {
+        debug_assert_eq!(accs.len(), self.mats.len(), "one partial per accumulator");
+        let e = &self.ext;
+        for (i, (acc, part)) in accs.iter_mut().zip(self.mats.iter_mut()).enumerate() {
+            let (rows, end) = if has_j && i == 0 {
+                (&e.j_rows, &e.j_end)
+            } else {
+                (&e.k_rows, &e.k_end)
+            };
+            let n = acc.ncols();
+            let a = acc
+                .as_slice_mut()
+                .expect("pair digest: accumulator not in standard layout");
+            let p = part
+                .as_slice_mut()
+                .expect("pair digest: partial not in standard layout");
+            for &(o, len) in rows {
+                let w = end[o];
+                for r in o..o + len {
+                    let (ar, pr) = (&mut a[r * n..r * n + w], &mut p[r * n..r * n + w]);
+                    for (x, y) in ar.iter_mut().zip(pr.iter_mut()) {
+                        *x += *y;
+                        *y = 0.0;
+                    }
+                }
+            }
+        }
+        self.ext.clear();
+    }
+}
+
+/// The region a group wrote into its half partials, by shell row block:
+/// rows `o..o + len` of `Jh` (the shell starting at row `o`) hold nonzeros
+/// only in columns `0..j_end[o]`, and likewise every exchange partial
+/// (`Kb`, `Kt`) with `k_end[o]`. The pair digest writes `Jh` in the ket's
+/// row block and the exchange partials in the bra's two row blocks
+/// ([`pair_quartet`]), so a group of a few bra pairs touches a small part
+/// of each `nbf²` partial.
+#[derive(Debug)]
+struct PairExtent {
+    /// `Jh` column end per row-block start (0: untouched).
+    j_end: Vec<usize>,
+    /// The touched `Jh` row blocks, `(start, len)`.
+    j_rows: Vec<(usize, usize)>,
+    /// Exchange column end per row-block start (0: untouched).
+    k_end: Vec<usize>,
+    /// The touched exchange row blocks, `(start, len)`.
+    k_rows: Vec<(usize, usize)>,
+}
+
+impl PairExtent {
+    fn new(nbf: usize) -> Self {
+        PairExtent {
+            j_end: vec![0; nbf],
+            j_rows: Vec::new(),
+            k_end: vec![0; nbf],
+            k_rows: Vec::new(),
+        }
+    }
+
+    /// Rows `o..o + n` of `Jh` written up to column `end`.
+    #[inline(always)]
+    fn touch_j(&mut self, o: usize, n: usize, end: usize) {
+        Self::touch(&mut self.j_end, &mut self.j_rows, o, n, end);
+    }
+
+    /// Rows `o..o + n` of every exchange partial written up to column `end`.
+    #[inline(always)]
+    fn touch_k(&mut self, o: usize, n: usize, end: usize) {
+        Self::touch(&mut self.k_end, &mut self.k_rows, o, n, end);
+    }
+
+    #[inline(always)]
+    fn touch(ends: &mut [usize], rows: &mut Vec<(usize, usize)>, o: usize, n: usize, end: usize) {
+        let cur = &mut ends[o];
+        if *cur == 0 {
+            rows.push((o, n));
+        }
+        if end > *cur {
+            *cur = end;
+        }
+    }
+
+    /// Forget every touched block.
+    fn clear(&mut self) {
+        for &(o, _) in &self.j_rows {
+            self.j_end[o] = 0;
+        }
+        for &(o, _) in &self.k_rows {
+            self.k_end[o] = 0;
+        }
+        self.j_rows.clear();
+        self.k_rows.clear();
+    }
+}
+
 /// The current bra pair of a [`PairJk`].
 #[derive(Debug, Default, Clone, Copy)]
 struct PairBra {
@@ -2914,6 +3212,8 @@ struct PairBra {
 pub(crate) struct PairJk<'d> {
     spec: &'d PairSpec<'d>,
     mats: Vec<Array2<f64>>,
+    /// The region of `mats` written so far.
+    ext: PairExtent,
     /// Bra J accumulator `J_bra[μν]`, written once per bra pair.
     jb: Vec<f64>,
     /// `E12 = D[μν] (+ D[νμ])` of the current bra pair.
@@ -2927,9 +3227,47 @@ pub(crate) struct PairJk<'d> {
     quartets: usize,
     /// The shared-primitive kernel's block cache (`[scf] gc_kernel`).
     gck: Option<Box<crate::direct_jk::gc_kernel::KernelCache<'d>>>,
+    /// The segmented low-`l` kernel (`FERRIC_SEG_KERNEL`).
+    seg: Option<&'d ferric_integrals::seg_kernel::SegKernel>,
 }
 
 impl PairJk<'_> {
+    /// Serve quartet `s` (of the current bra pair) from the segmented
+    /// kernel and digest it: `None` when the kernel does not cover it,
+    /// `Some(true)` when a block was digested, `Some(false)` when the
+    /// kernel found it zero (libint2's screened `None`).
+    #[inline]
+    fn seg_quartet<const PROBE: bool>(
+        &mut self,
+        s: [usize; 4],
+        dims: &[usize],
+        offs: &[usize],
+        times: &mut ScatterTimes,
+    ) -> Option<bool> {
+        let sk = self.seg?;
+        let t = PROBE.then(std::time::Instant::now);
+        let mut q = [0.0f64; 9];
+        let n = match sk.eval(s, &mut q) {
+            ferric_integrals::seg_kernel::Eval::NotCovered => return None,
+            ferric_integrals::seg_kernel::Eval::Zero => {
+                if let Some(t) = t {
+                    times.kernel_ns += ns_since(t);
+                }
+                return Some(false);
+            }
+            ferric_integrals::seg_kernel::Eval::Done(n) => n,
+        };
+        let t_dig = PROBE.then(std::time::Instant::now);
+        if let (Some(a), Some(b)) = (t, t_dig) {
+            times.kernel_ns += u64::try_from((b - a).as_nanos()).unwrap_or(u64::MAX);
+        }
+        self.quartet(&q[..n], dims, offs, s[2], s[3]);
+        if let Some(t) = t_dig {
+            times.digest_ns += ns_since(t);
+        }
+        Some(true)
+    }
+
     /// Start bra pair `(s1, s2)`: zero the bra J accumulator and form `E12`.
     pub(crate) fn begin(&mut self, dims: &[usize], offs: &[usize], s1: usize, s2: usize) {
         let (n1, n2) = (dims[s1], dims[s2]);
@@ -2965,6 +3303,7 @@ impl PairJk<'_> {
         let [n1, n2] = self.bra.n;
         let [o1, o2] = self.bra.o;
         let w12 = if self.bra.sym12 { 1.0 } else { 0.5 };
+        self.ext.touch_j(o1, n1, o2 + n2);
         let jh = &mut self.mats[0];
         for a in 0..n1 {
             for b in 0..n2 {
@@ -3011,6 +3350,49 @@ impl PairJk<'_> {
         true
     }
 
+    /// The shared-primitive kernel's bucket for bra pair `(s1, s2)`, after
+    /// [`PairJk::begin`]: `None` when the spec carries no kernel or the
+    /// kernel does not serve this bra. For a walk of its own (LinK's fused
+    /// J+K walk) that drives [`PairJk::kernel_quartet_masked`].
+    pub(crate) fn kernel_begin(
+        &mut self,
+        s1: usize,
+        s2: usize,
+    ) -> Option<(ferric_integrals::gc_kernel::PairId, i32)> {
+        self.gck.as_mut().and_then(|c| c.begin(s1, s2))
+    }
+
+    /// [`PairJk::kernel_quartet`] for a walk of its own: digests J and K
+    /// (`with_k`) or J only ([`PairJk::quartet_j_only`]); `false` (nothing
+    /// done) when the kernel does not cover the quartet, which then goes to
+    /// libint.
+    pub(crate) fn kernel_quartet_masked(
+        &mut self,
+        (bra, l12): (ferric_integrals::gc_kernel::PairId, i32),
+        s: [usize; 4],
+        dims: &[usize],
+        offs: &[usize],
+        with_k: bool,
+    ) -> bool {
+        let Some(mut c) = self.gck.take() else {
+            return false;
+        };
+        let served = c.covers(l12, s[2], s[3])
+            && match c.gather(bra, s) {
+                Some(n) => {
+                    if with_k {
+                        self.quartet(&c.q[..n], dims, offs, s[2], s[3]);
+                    } else {
+                        self.quartet_j_only(&c.q[..n], dims, offs, s[2], s[3]);
+                    }
+                    true
+                }
+                None => false,
+            };
+        self.gck = Some(c);
+        served
+    }
+
     /// Digest one computed block `(s1 s2|s3 s4)` of the current bra pair.
     pub(crate) fn quartet(
         &mut self,
@@ -3038,6 +3420,31 @@ impl PairJk<'_> {
         }
     }
 
+    /// Digest one computed block `(s1 s2|s3 s4)` of the current bra pair into
+    /// J only, on a spec that builds J and one exchange channel: the exchange
+    /// half partials are left untouched. For a walk that screens J and K
+    /// separately per quartet (LinK's fused J+K walk,
+    /// [`crate::link_k::LinkK`]) and computed this block for J alone: its
+    /// exchange contribution is below `integral_thresh` by the exchange key.
+    ///
+    /// Any number of exchange channels (closed shell, or J of the total
+    /// density beside K_α and K_β).
+    pub(crate) fn quartet_j_only(
+        &mut self,
+        q: &[f64],
+        dims: &[usize],
+        offs: &[usize],
+        s3: usize,
+        s4: usize,
+    ) {
+        assert!(
+            self.spec.has_j(),
+            "pair digest: quartet_j_only needs a spec that builds J"
+        );
+        self.quartets += 1;
+        self.quartet_t::<true, 0, false>(q, dims, offs, s3, s4);
+    }
+
     #[inline(always)]
     fn quartet_t<const J: bool, const NK: usize, const GEN: bool>(
         &mut self,
@@ -3059,13 +3466,27 @@ impl PairJk<'_> {
             sym34: s3 != s4,
             sym1234: (self.bra.s[0], self.bra.s[1]) != (s3, s4),
         };
+        // The region this quartet writes (see `pair_quartet`): `Jh` rows of
+        // `s3` up to the end of `s4`; exchange rows of `s1` and `s2` up to
+        // the later of `s3`'s and `s4`'s ends.
+        if J && g.sym1234 {
+            self.ext.touch_j(g.o[2], n3, g.o[3] + n4);
+        }
+        if NK > 0 {
+            let kend = (g.o[2] + n3).max(g.o[3] + n4);
+            self.ext.touch_k(g.o[0], n1, kend);
+            self.ext.touch_k(g.o[1], n2, kend);
+        }
         let nj = usize::from(J);
         let mut kb = [std::ptr::null_mut::<f64>(); 2];
         let mut kt = [std::ptr::null_mut::<f64>(); 2];
         let mut dk = [std::ptr::null::<f64>(); 2];
         let mut dkt = [std::ptr::null::<f64>(); 2];
         let mut jh = std::ptr::null_mut::<f64>();
-        for (i, m) in self.mats.iter_mut().enumerate() {
+        // A J-only digest on a J+K spec (`quartet_j_only`, NK = 0) reads Jh
+        // alone: the exchange partials after it are not this call's.
+        let live = nj + if NK == 0 { 0 } else { self.mats.len() - nj };
+        for (i, m) in self.mats.iter_mut().enumerate().take(live) {
             let p = m.as_mut_ptr();
             if J && i == 0 {
                 jh = p;
@@ -3856,6 +4277,7 @@ mod tests {
                 q,
                 Some(csb),
                 None,
+                None,
                 screen,
                 thresh,
                 d,
@@ -3935,6 +4357,199 @@ mod tests {
                 _ => unreachable!(),
             }
         }
+    }
+
+    /// One Coulomb walk of every screened bra pair into `mode`, probed,
+    /// with or without the Schwarz ket lists `kets`.
+    fn schwarz_walk<'d>(
+        prep: &PreparedBasis,
+        q: &Array2<f64>,
+        kets: Option<&SchwarzKets>,
+        screen: &DensityScreen,
+        thresh: f64,
+        d: &Array2<f64>,
+        mut mode: JkMode<'d>,
+    ) -> (JkMode<'d>, usize, ScatterTimes) {
+        let op = ferric_integrals::operator::Operator::coulomb();
+        let mut engine = Engine::new_2e(op, prep, 1e-14).unwrap();
+        let max_d = screen.table().iter().copied().fold(0.0f64, f64::max);
+        let (dims, offs) = (prep.shell_dims(), prep.shell_offsets());
+        let mut times = ScatterTimes::default();
+        let mut count = 0;
+        for (s1, s2) in screened_canonical_bra_pairs(q, max_d, thresh) {
+            count += scatter_bra_pair_probed::<true>(
+                &mut engine,
+                prep,
+                dims,
+                offs,
+                q,
+                None,
+                kets,
+                None,
+                screen,
+                thresh,
+                d,
+                s1,
+                s2,
+                &mut mode,
+                false,
+                &mut times,
+            );
+        }
+        (mode, count, times)
+    }
+
+    /// The Schwarz ket lists change only which candidates are LOOKED at: on
+    /// C12H26/STO-3G with the Coulomb operator, J and K of the listed walk
+    /// are bit for bit those of the full canonical walk, the same quartets
+    /// survive, and fewer candidates are checked — for the J+K, K-only and
+    /// J-only density keys.
+    #[test]
+    fn schwarz_ket_lists_are_bit_identical_and_prune() {
+        use crate::screening::SchwarzBounds;
+        use ferric_core::{basis, mol::Molecule};
+        let mol = Molecule::load_xyz("../../testdata/molecules/alkane_12.xyz").unwrap();
+        let prep = PreparedBasis::new(&mol, &basis::bundled("sto-3g").unwrap()).unwrap();
+        let op = ferric_integrals::operator::Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+        let q = &bounds.q;
+        let nbf = prep.nbasis();
+        // A density that decays with distance in the basis order, like a
+        // real one on a chain, so the screen keeps a fraction of the kets.
+        let mut d = sym_matrix(nbf, 7);
+        for ((i, j), x) in d.indexed_iter_mut() {
+            *x *= (-0.15 * (i as f64 - j as f64).abs()).exp();
+        }
+        let t = build_d_max_shell(&prep, &d);
+        let thresh = 1e-10;
+        let bits = |a: &Array2<f64>| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for screen in [
+            DensityScreen::SixPair(&t),
+            DensityScreen::FourPairK(&t),
+            DensityScreen::JPair(&t),
+        ] {
+            let kets = SchwarzKets::new(q, &screen, thresh);
+            assert!(kets.lists.is_some(), "the guards must admit a real build");
+            let new_mode = || match screen {
+                DensityScreen::SixPair(_) => JkMode::new_both(nbf),
+                DensityScreen::FourPairK(_) => JkMode::new_k(nbf),
+                DensityScreen::JPair(_) => JkMode::new_j(nbf),
+            };
+            let (a, na, ta) = schwarz_walk(&prep, q, None, &screen, thresh, &d, new_mode());
+            let (b, nb, tb) = schwarz_walk(&prep, q, Some(&kets), &screen, thresh, &d, new_mode());
+            assert_eq!(na, nb, "computed quartets");
+            assert_eq!(ta.survivors, tb.survivors, "survivors");
+            assert!(tb.survivors > 0);
+            assert!(
+                tb.candidates < ta.candidates,
+                "the lists must prune: {} of {} candidates",
+                tb.candidates,
+                ta.candidates
+            );
+            match (a, b) {
+                (JkMode::Both(ja, ka), JkMode::Both(jb, kb)) => {
+                    assert!(bits(&ja) == bits(&jb), "J differs");
+                    assert!(bits(&ka) == bits(&kb), "K differs");
+                }
+                (JkMode::KOnly(ka), JkMode::KOnly(kb)) => {
+                    assert!(bits(&ka) == bits(&kb), "K differs");
+                }
+                (JkMode::JOnly(ja), JkMode::JOnly(jb)) => {
+                    assert!(bits(&ja) == bits(&jb), "J differs");
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    /// The Schwarz ket lists exist only under the guards that make the
+    /// pruning provable.
+    #[test]
+    fn schwarz_ket_lists_need_finite_nonnegative_tables() {
+        let ok = Array2::from_shape_fn((3, 3), |(i, j)| 1.0 / (1.0 + (i + j) as f64));
+        let t = Array2::from_elem((3, 3), 0.5);
+        let screen = DensityScreen::SixPair(&t);
+        assert!(SchwarzKets::new(&ok, &screen, 1e-10).lists.is_some());
+        for thresh in [0.0, -1.0, f64::NAN] {
+            assert!(SchwarzKets::new(&ok, &screen, thresh).lists.is_none());
+        }
+        for bad in [f64::NAN, f64::INFINITY, -1e-3] {
+            let mut x = ok.clone();
+            x[(1, 2)] = bad;
+            assert!(SchwarzKets::new(&x, &screen, 1e-10).lists.is_none());
+            let tb = Array2::from_elem((3, 3), bad);
+            let sb = DensityScreen::SixPair(&tb);
+            assert!(SchwarzKets::new(&ok, &sb, 1e-10).lists.is_none());
+        }
+    }
+
+    /// The pair digest's region fold: for each group of a real walk
+    /// (C12H26/STO-3G, groups of three bra pairs, accumulators recycled
+    /// through the spec's pool), folding only the written region gives the
+    /// full-matrix fold's sums, and leaves the partials zero for reuse.
+    #[test]
+    fn pair_digest_region_fold_matches_the_full_fold() {
+        use crate::screening::SchwarzBounds;
+        use ferric_core::{basis, mol::Molecule};
+        let mol = Molecule::load_xyz("../../testdata/molecules/alkane_12.xyz").unwrap();
+        let prep = PreparedBasis::new(&mol, &basis::bundled("sto-3g").unwrap()).unwrap();
+        let op = ferric_integrals::operator::Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+        let q = &bounds.q;
+        let (nbf, dims, offs) = (prep.nbasis(), prep.shell_dims(), prep.shell_offsets());
+        let d = sym_matrix(nbf, 3);
+        let t = build_d_max_shell(&prep, &d);
+        let screen = DensityScreen::SixPair(&t);
+        let thresh = 1e-10;
+        let max_d = t.iter().copied().fold(0.0f64, f64::max);
+        let pairs = screened_canonical_bra_pairs(q, max_d, thresh);
+        let mut engine = Engine::new_2e(op, &prep, 1e-14).unwrap();
+        let mut spec = PairSpec::both(nbf, dims, &d, SymScale::Own);
+        spec.materialize();
+        let mut full = spec.zeros();
+        let mut region = spec.zeros();
+        let mut reused = 0usize;
+        for group in pairs.chunks(3) {
+            let mut mode = spec.mode();
+            for &(s1, s2) in group {
+                scatter_bra_pair(
+                    &mut engine,
+                    &prep,
+                    dims,
+                    offs,
+                    q,
+                    None,
+                    None,
+                    &screen,
+                    thresh,
+                    &d,
+                    s1,
+                    s2,
+                    &mut mode,
+                    false,
+                );
+            }
+            let mut part = mode.into_pair_partials();
+            for (acc, m) in full.iter_mut().zip(&part.mats) {
+                *acc += m;
+            }
+            part.fold_into(&mut region, true);
+            assert!(
+                part.mats.iter().all(|m| m.iter().all(|&x| x == 0.0)),
+                "the fold must leave the partials zero"
+            );
+            assert!(part.ext.j_rows.is_empty() && part.ext.k_rows.is_empty());
+            spec.pool.lock().unwrap().push(part);
+            reused += 1;
+        }
+        assert!(reused > 10, "a real walk has many groups");
+        for (a, b) in full.iter().zip(&region) {
+            assert!(
+                a.iter().zip(b.iter()).all(|(x, y)| x == y),
+                "region fold differs"
+            );
+        }
+        assert!(full[0].iter().any(|&x| x != 0.0) && full[1].iter().any(|&x| x != 0.0));
     }
 
     /// The ket lists exist only under the guards that make the pruning

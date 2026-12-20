@@ -226,6 +226,7 @@ fn report() -> ConvergenceReport {
         err_max: 4e-6,
         energy_conv: 1e-3,
         density_conv: 1e-6,
+        density_max_conv: None,
         de_noise_floor: Some(2e-5),
         diis_fallback: Some(DiisFallback {
             iteration: 3,
@@ -287,6 +288,7 @@ fn final_state(spin: Spin, nao: usize) -> FinalState {
         precision_detail: format!("{:?}", PrecisionRecord::f64()),
         precision_json: Some(PrecisionRecord::f64().to_json().to_string()),
         eri_route: Some(eri_route()),
+        k_builder_route: Some(crate::options::KBuilderKind::Link),
         writer_threads: Some(3),
         rsh_lr: rsh_lr_record(spin),
         not_stored: Vec::new(),
@@ -352,6 +354,7 @@ fn same_final(a: &FinalState, b: &FinalState) -> bool {
         && a.precision_detail == b.precision_detail
         && a.precision_json == b.precision_json
         && a.eri_route == b.eri_route
+        && a.k_builder_route == b.k_builder_route
         && a.writer_threads == b.writer_threads
         && a.rsh_lr == b.rsh_lr
         && a.not_stored == b.not_stored
@@ -559,11 +562,14 @@ fn from_result_carries_every_stored_field_to_disk() {
         let mut ck =
             Checkpoint::from_result(&result, -122.5, 9.25, identity, clean_build()).unwrap();
         let state = ck.final_state.as_mut().unwrap();
-        // The writer's thread count, and no ERI route (the caller sets it).
+        // The writer's thread count, and no ERI route or defaulted builder
+        // (the caller sets them).
         assert_eq!(state.writer_threads, Some(rayon::current_num_threads()));
         assert_eq!(state.eri_route, None);
+        assert_eq!(state.k_builder_route, None);
         state.writer_threads = Some(3);
         state.eri_route = Some(eri_route());
+        state.k_builder_route = Some(crate::options::KBuilderKind::Link);
         let back = round_trip(&ck);
         assert!(same_state(&final_ck(spin), &back), "{spin:?}");
         let state = back.final_state.unwrap();
@@ -642,6 +648,26 @@ fn into_result_records_the_stored_eri_route_on_the_config() {
     assert_eq!(back.final_state.as_ref().unwrap().writer_threads, Some(3));
     let _ = back.into_result(&config).unwrap();
     assert_eq!(config.eri_route.get(), Some(eri_route()));
+}
+
+/// The builder a restricted solve took by default comes back on the config
+/// the result is restored into, so its certificate lists it; a file without
+/// the record clears whatever an earlier solve on that config left.
+#[test]
+fn into_result_records_the_stored_default_builder_on_the_config() {
+    use crate::options::KBuilderKind;
+    let config = RhfConfig::default();
+    let back = round_trip(&final_ck(Spin::Restricted));
+    assert_eq!(
+        back.final_state.as_ref().unwrap().k_builder_route,
+        Some(KBuilderKind::Link)
+    );
+    let _ = back.into_result(&config).unwrap();
+    assert_eq!(config.k_builder_route.get(), Some(KBuilderKind::Link));
+    let mut ck = final_ck(Spin::Restricted);
+    ck.final_state.as_mut().unwrap().k_builder_route = None;
+    let _ = round_trip(&ck).into_result(&config).unwrap();
+    assert_eq!(config.k_builder_route.get(), None);
 }
 
 #[test]
@@ -1044,6 +1070,9 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         ("FERRIC_DF_LAYOUT", Route, |s| {
             s.process.env[11] = Some("aux".to_string());
         }),
+        ("FERRIC_SEG_KERNEL", Route, |s| {
+            s.process.env[12] = Some("off".to_string());
+        }),
         ("use_sad_guess", StateSelecting, |s| {
             s.config.use_sad_guess = false;
         }),
@@ -1420,8 +1449,10 @@ fn every_identity_field_has_a_row() {
 }
 
 /// `jk_digest` is recorded resolved: an unset key is the digest the run
-/// uses (`FERRIC_JK_DIGEST`, then `pair`), so unset and that value are one
-/// identity, and the canonical spelling is what is stored.
+/// uses (`FERRIC_JK_DIGEST`, then `pair`), and the canonical spelling is
+/// what is stored. A digest neither the config nor the variable named is
+/// marked `(unset)`: it lets a restricted exact solve default to fused LinK,
+/// which a named `pair` does not.
 #[test]
 fn jk_digest_identity_is_the_resolved_digest() {
     use crate::quartet_scatter::JkDigest;
@@ -1439,7 +1470,12 @@ fn jk_digest_identity_is_the_resolved_digest() {
             .clone()
     };
     let env = JkDigest::env_setting().unwrap();
-    assert_eq!(identity(None), identity(Some(env)));
+    if std::env::var_os(crate::quartet_scatter::JK_DIGEST_ENV).is_some() {
+        assert_eq!(identity(None), identity(Some(env)));
+    } else {
+        assert_ne!(identity(None), identity(Some(env)));
+        assert_eq!(field(&identity(None)), "pair (unset)");
+    }
     assert_eq!(field(&identity(Some(JkDigest::Pair))), "pair");
     assert_eq!(field(&identity(Some(JkDigest::Legacy))), "legacy");
 }
@@ -2106,6 +2142,7 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
             "FERRIC_GPU_MIXED_K_PANEL",
         ),
         ("FERRIC_DF_LAYOUT", "aux", "FERRIC_DF_LAYOUT"),
+        ("FERRIC_SEG_KERNEL", "off", "FERRIC_SEG_KERNEL"),
         // Recorded through the resolved config field.
         ("FERRIC_JK_DIGEST", "legacy", "jk_digest"),
         // The default is `auto`, so the value that moves the identity is `off`.
@@ -2159,16 +2196,9 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
         .find(|f| f.name == "FERRIC_GC_ROTATE")
         .unwrap();
     assert_eq!(gc.value, format!("{:?}", Some("none")));
-    // FERRIC_JK_DIGEST is recorded through the resolved `jk_digest`: unset
-    // and `pair` are one identity, and the variable's `legacy` is the
-    // config's.
-    for value in ["pair", " PAIR "] {
-        assert_eq!(
-            key(&[("FERRIC_JK_DIGEST", value)]).fields,
-            base.fields,
-            "FERRIC_JK_DIGEST={value:?}"
-        );
-    }
+    // FERRIC_JK_DIGEST is recorded through the resolved `jk_digest`: the
+    // variable's `pair` and `legacy` are the config's, and a digest nobody
+    // named is marked `(unset)` (it may default to fused LinK).
     let digest = |id: &ScfIdentity| {
         id.fields
             .iter()
@@ -2177,7 +2207,14 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
             .value
             .clone()
     };
-    assert_eq!(digest(&base), "pair");
+    assert_eq!(digest(&base), "pair (unset)");
+    for value in ["pair", " PAIR "] {
+        assert_eq!(
+            digest(&key(&[("FERRIC_JK_DIGEST", value)])),
+            "pair",
+            "FERRIC_JK_DIGEST={value:?}"
+        );
+    }
     assert_eq!(digest(&key(&[("FERRIC_JK_DIGEST", "legacy")])), "legacy");
     let field = |name: &str| base.fields.iter().find(|f| f.name == name).unwrap();
     assert_eq!(
@@ -2347,6 +2384,36 @@ fn skip_needs_a_file_at_least_as_tight_and_guess_ignores_it() {
             (Ok(_), None) => {}
             (Err(CheckpointError::Looser { field, .. }), Some(name)) => assert_eq!(field, name),
             (other, _) => panic!("{req_e} {req_d}: {other:?}"),
+        }
+        assert!(ck.check(&current, &clean_build(), ReadMode::Guess).is_ok());
+    }
+}
+
+/// A requested `density_max_conv` holds a skip to the stored report's
+/// achieved `dp_max`; a guess ignores it.
+#[test]
+fn skip_holds_a_requested_density_max_conv_to_the_stored_dp_max() {
+    let base = Scenario::water(Spin::Restricted);
+    let mut ck = final_ck(Spin::Restricted);
+    ck.identity = base.identity();
+    let dp_max = ck
+        .final_state
+        .as_ref()
+        .and_then(|f| f.convergence)
+        .expect("the fixture carries a report")
+        .dp_max;
+    for (req, fails) in [
+        (None, false),
+        (Some(dp_max * 2.0), false),
+        (Some(dp_max), true),
+    ] {
+        let mut s = base.clone();
+        s.config.density_max_conv = req;
+        let current = s.identity();
+        match (ck.check(&current, &clean_build(), CLASSES_SKIP), fails) {
+            (Ok(_), false) => {}
+            (Err(CheckpointError::Looser { field, .. }), true) => assert_eq!(field, "dp_max"),
+            (other, _) => panic!("{req:?}: {other:?}"),
         }
         assert!(ck.check(&current, &clean_build(), ReadMode::Guess).is_ok());
     }
@@ -2853,14 +2920,17 @@ fn golden_path() -> PathBuf {
 fn golden_ck() -> Checkpoint {
     let mut ck = final_ck(Spin::RestrictedOpen);
     // The v1 file predates `one_step_energy_drop`; it must read back as None.
+    // It also predates `density_max_conv`, and its gate was 10 × density_conv.
     if let Some(rep) = ck.final_state.as_mut().and_then(|f| f.convergence.as_mut()) {
         rep.one_step_energy_drop = None;
+        rep.density_max_conv = Some(10.0 * rep.density_conv);
     }
     // ... and `precision_json`, which reads back as None (an f64 record
     // restores without it).
     if let Some(state) = ck.final_state.as_mut() {
         state.precision_json = None;
         state.eri_route = None;
+        state.k_builder_route = None;
         state.writer_threads = None;
     }
     ck

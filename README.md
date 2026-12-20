@@ -6,8 +6,10 @@ functionals.
 
 **Documentation: <https://matthew.thegoldeys.com/ferric/>**
 
-ferric is the bottom layer of a three-repository stack with
-[smeltery](https://github.com/mgoldey/smeltery) and [attestation](https://github.com/mgoldey/attestation); see the [stack overview](docs/stack.md).
+ferric is the bottom layer of a three-repository stack: ferric computes,
+[smeltery](https://github.com/mgoldey/smeltery) runs a tiered drug-screening
+funnel on it, and [attestation](https://github.com/mgoldey/attestation) checks
+what was run. ferric imports neither. See the [stack overview](docs/stack.md).
 
 ## Install
 
@@ -15,36 +17,14 @@ ferric is the bottom layer of a three-repository stack with
 pip install ferric      # Linux x86_64, macOS arm64, Windows x86_64; CPython 3.10–3.13
 ```
 
-The wheel needs no compiler. To change ferric itself or to use MPI, build from
-source; see [Installation](https://matthew.thegoldeys.com/ferric/using/installation.html).
-
-| Platform (CPython 3.10–3.13) | Wheel on PyPI | Source build |
-|---|---|---|
-| Linux x86_64 (`manylinux_2_28`) | yes | yes (the reference platform) |
-| macOS arm64, macOS 11+ | yes, after 0.1.0rc11 | tested in CI |
-| Windows x86_64 | yes, after 0.1.0rc11 | tested in CI |
-| Linux aarch64, macOS x86_64 | no | not tested |
-
-The x86_64 wheels need a CPU with AVX2 and FMA (Intel Haswell / AMD Zen or
-later); see [Installation](https://matthew.thegoldeys.com/ferric/using/installation.html).
-
-Each release also publishes an sdist, but it is not a self-contained build:
-it compiles only where libint2 (2.13.1 or the 2.7.2 export the wheels use),
-OpenBLAS/LAPACK, libxc, Eigen3 and a Rust toolchain are already installed
-(`LIBINT2_PREFIX` points at libint2).
-`pip install` on a platform without a wheel falls back to the sdist and fails
-without them. Details:
-[Installation](https://matthew.thegoldeys.com/ferric/using/installation.html#building-from-the-sdist).
-
-Starting with 0.1.0rc8, each [GitHub release](https://github.com/mgoldey/ferric/releases)
-also carries a large-libint wheel (per CPython, `ferric-<version>-1largeam-cp3NN-...whl`,
-up to 0.1.0rc12; one stable-ABI `...-1largeam-cp310-abi3-...whl` after): the same version and commit,
-built against conda-forge's libint2 2.13.1 (l = 7 shells, analytic 3- and
-2-centre second derivatives, G12/F12 integrals) instead of the PyPI wheel's
-smaller libint2. It is not a strict superset (the PyPI wheel goes higher in
-one-electron second derivatives), and RI Hessians do not need it. `ferric.build_info()["libint_max_am"]`
-shows which one is loaded. Details:
-[Installation](https://matthew.thegoldeys.com/ferric/using/installation.html#the-large-libint-wheel-github-releases).
+The wheel needs no compiler. The x86_64 wheels need a CPU with AVX2 and FMA
+(Intel Haswell / AMD Zen or later). Linux aarch64 and macOS x86_64 have no
+wheel; there, or to change ferric itself or use MPI, build from source.
+Starting with 0.1.0rc8, each
+[GitHub release](https://github.com/mgoldey/ferric/releases) also carries a
+large-libint wheel (l = 7 shells, analytic 3- and 2-centre second derivatives,
+G12/F12 integrals). [Installation](https://matthew.thegoldeys.com/ferric/using/installation.html)
+covers the platforms, the sdist's build requirements and which wheel to pick.
 
 ## A first calculation
 
@@ -90,6 +70,40 @@ OPENBLAS_NUM_THREADS=1 ferric water-rhf.toml
 Continue with [Your first calculation](https://matthew.thegoldeys.com/ferric/using/quickstart.html)
 and the [Sharp bits](https://matthew.thegoldeys.com/ferric/using/sharp-bits.html).
 
+## How it compares to PySCF
+
+The same nine jobs in both codes, def2-SVP, with every setting that moves an
+energy matched: exact J and K, one shared unpruned 75x302 XC grid for PBE0,
+and a four-centre RHF reference with the def2-SVP RI set for RI-MP2, all
+electrons correlated.
+
+| System | Method | abs dE vs PySCF (uHa) | ferric (s) | PySCF 2.15.1 (s) |
+|:---|:---|---:|---:|---:|
+| H2O | RHF | 0.0000 | 0.04 | 0.05 |
+| H2O | PBE0 | 0.0001 | 0.37 | 1.65 |
+| H2O | RI-MP2 | 0.0004 | 0.07 | 0.06 |
+| (H2O)2 | RHF | 0.0000 | 0.09 | 0.07 |
+| (H2O)2 | PBE0 | 0.0001 | 0.96 | 3.82 |
+| (H2O)2 | RI-MP2 | 0.0005 | 0.15 | 0.17 |
+| Benzene | RHF | 0.0000 | 1.13 | 3.09 |
+| Benzene | PBE0 | 0.0001 | 4.38 | 12.51 |
+| Benzene | RI-MP2 | 0.0020 | 1.14 | 3.13 |
+
+Wall time is the median of 3 runs on a 4-core Xeon at 2.1 GHz, each code on
+all 4 cores in its own process. Out of the box ferric's PBE0 density-fits J
+and K on a pruned 75x110 grid: benzene then takes 0.72 s, against 7.33 s for
+PySCF's default RKS, and the two default energies differ by 394 uHa (351 of
+it from ferric's coarser default grid, 40 from the fit). A nightly workflow
+fails if a matched row drifts past 1 uHa (RHF), 15 uHa (PBE0) or 5 uHa
+(RI-MP2). Settings, machine and the script:
+[benchmarks/pyscf-parity](benchmarks/pyscf-parity/README.md).
+
+Analytic gradients (RHF, UHF, PBE0 and RI-MP2 on def2-SVP, among others) are
+checked against central finite differences of their own energies to
+1e-6 Ha/Bohr in `crates/ferric-python/tests/test_python_gradients.py`; they
+agree to 1.6e-7. How the exchange builders scale with system size:
+[benchmarks/water-chain-scaling](benchmarks/water-chain-scaling/README.md).
+
 ## What it does
 
 | Family | Examples | Page |
@@ -119,6 +133,149 @@ optimization, animated frequencies, molecular orbitals, and a ferric input
 generator. See the
 [Avogadro plugin](https://matthew.thegoldeys.com/ferric/using/avogadro.html)
 page.
+
+## Speed against NWChem, Psi4 and PySCF
+
+Exact-integral PBE0 (no density fitting) against NWChem 7.2.2, on linear
+water chains with def2-SVP, ferric on its default settings. Whole-process
+wall time in seconds, 4 threads per code, runs one at a time and alternating
+between the codes on the same 4-core Intel Xeon (2.30 GHz) VM with 15 GB of
+RAM, median of 3 runs:
+
+| Water chain | Basis functions | ferric | NWChem |
+|---|---:|---:|---:|
+| (H2O)16, 48 atoms | 384 | 13.2 | 16.2 |
+| (H2O)32, 96 atoms | 768 | 57.3 | 61.4 |
+
+ferric was faster in every run: 12.8 to 15.5 s against 16.0 to 20.0 s at
+48 atoms, and 55.3 to 58.1 s against 60.9 to 61.4 s at 96 atoms. Timings of
+the same inputs moved by several seconds between VMs of this class, so
+compare the two codes on one machine.
+
+The setup behind these numbers:
+
+- **ferric:** built from source with the one-pass LinK J/K build, the exact
+  J/K fold and the DF-guess cost check (#812, #816 and #819). Its input
+  sets only what the comparison needs (density fitting off with
+  `df_j_aux = ""` and `df_k_aux = ""`, the grid and the thresholds below);
+  everything else is default. By default it then runs fused LinK
+  exchange; at 48 atoms it runs the density-fitted pre-stage and 5 exact
+  iterations, at 96 atoms it skips the pre-stage and runs 12. Schwarz
+  threshold 1e-12.
+- **NWChem:** Ubuntu 24.04's package linked to Ubuntu's OpenBLAS, 4 MPI
+  ranks with 1 thread each, `direct`. It sets its Schwarz threshold to 1e-9
+  from the energy target and stops after 10 iterations.
+- **Both:** a flat 75 × 302 grid (NWChem `grid lebedev 75 11`), energy
+  convergence 1e-8, density 1e-7. The final energies differ by 31 µHa at
+  96 atoms, which is the grid difference described in the benchmark notes.
+
+With density-fitted J and K, ferric 0.1.0rc15 took 12.1 s at 48 atoms against
+47.5 s for Psi4 1.3.2 and 71.9 s for PySCF 2.15.1, and RI-MP2 took 9.9 s
+against 27.3 s and 34.4 s. NWChem has no density-fitted exchange to compare.
+The inputs for every code (the NWChem comparison included), the scripts
+that run and tabulate them, the measured results and the caveats are in
+[benchmarks/crosscode](benchmarks/crosscode/README.md).
+
+## Integrations and Python workflows
+
+The wheel includes adapters for common Python tools. Each optional dependency
+is an extra (`pip install "ferric[ase]"`, `"ferric[rdkit]"`,
+`"ferric[qcschema]"`) or a plain `pip install` of that package.
+
+- **ASE:** `ferric.ase.FerricCalculator` returns energies, forces and, for 3-D
+  periodic cells, stress from ferric's analytic derivatives, so ASE's
+  optimizers, NEB and MD run on ferric forces. See
+  [ASE](https://matthew.thegoldeys.com/ferric/using/ase.html).
+- **RDKit:** `ferric.rdkit` converts between `rdkit.Chem.Mol` and
+  `ferric.Molecule`; `from_smiles` adds hydrogens and embeds one ETKDG + MMFF
+  conformer.
+- **QCSchema:** `ferric.qcschema.run` takes a MolSSI `AtomicInput` dict and
+  returns an `AtomicResult` (or `FailedOperation`) dict. See
+  [QCSchema](https://matthew.thegoldeys.com/ferric/using/qcschema.html).
+- **MLIP training data:** `ferric.mlip.write_extxyz` and `write_asedb` write
+  energies and forces (eV, eV/Angstrom) from QCSchema gradient results or ASE
+  atoms. See [MLIP export](https://matthew.thegoldeys.com/ferric/using/mlip.html).
+- **QM/MM parameters:** `ferric.openmm` reads AMBER-form parameters from an
+  OpenMM force field for ferric's MM layer. See
+  [QM/MM](https://matthew.thegoldeys.com/ferric/using/qmmm.html).
+- **Files for other codes:** `ferric.molden` and `ferric.fcidump` write Molden
+  and FCIDUMP files. See [Export](https://matthew.thegoldeys.com/ferric/using/export.html).
+- **Jupyter:** five notebooks in [`examples/notebooks/`](examples/notebooks/)
+  cover a first run, orbitals and the ESP, solvent and QM/MM, a periodic cell,
+  and ML features.
+- **Coming from PySCF:** [For PySCF users](https://matthew.thegoldeys.com/ferric/using/pyscf-users.html)
+  maps the common calls.
+- **Agents:** ferric has no MCP server of its own. smeltery ships one
+  (`smeltery[mcp]`), and [ferric for agents](https://matthew.thegoldeys.com/ferric/using/agents.html)
+  is the routing page for an agent driving ferric directly.
+- **Rust:** [`crates/ferric`](crates/ferric/) is a facade crate that re-exports
+  the public Rust API. It is not on crates.io, where the name `ferric` belongs
+  to an unrelated project, so `cargo add ferric` installs the wrong crate. Use
+  a git dependency (`ferric = { git = "https://github.com/mgoldey/ferric" }`)
+  and install libint2, libxc and OpenBLAS as for a
+  [source build](#building-from-source-and-contributing).
+
+## Hardware, BLAS and threads
+
+**CPU and GPU.** The PyPI wheels are CPU-only: `ferric.gpu_status()` reports
+`compiled: False`. The CUDA backend is a source build
+(`cargo build --release -p ferric-cli --features ferric-cli/gpu`), off by
+default even when built in, and covers dense contractions in the
+coupled-cluster and MP2-family drivers and the closed-shell RI-MP2 energy. See
+[GPU (CUDA)](https://matthew.thegoldeys.com/ferric/using/installation.html#gpu-cuda).
+
+**BLAS.** Every wheel bundles OpenBLAS as a shared library, including on macOS
+(not Apple Accelerate) and Windows (not MKL). Which libraries each wheel
+contains, and how they are linked, is in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+**Threads.** rayon owns ferric's parallelism. ferric runs OpenBLAS at one
+thread inside parallel regions and widens it only in serial sections, so leave
+`OPENBLAS_NUM_THREADS` unset (setting it to 1 changes nothing) and set
+`RAYON_NUM_THREADS`, usually to the physical core count. Setting
+`OPENBLAS_NUM_THREADS` above 1 oversubscribes the cores: benzene RI-JK RHF took
+31 s at 1 and did not finish in 1800 s at 12. For many molecules, run many
+processes with `RAYON_NUM_THREADS=1`. Details:
+[Sharp bits](https://matthew.thegoldeys.com/ferric/using/sharp-bits.html).
+
+## Basis sets, ECPs and solvation
+
+`ferric.BasisSet.bundled_names()` lists the 64 bundled sets: Pople, Dunning
+(with -PP, -F12 and fitting sets), def2 (with RI and universal JK fitting) and
+pcseg. Any other basis loads from a
+[Basis Set Exchange](https://www.basissetexchange.org) JSON file:
+
+```python
+import pathlib, tempfile
+import basis_set_exchange as bse  # pip install basis_set_exchange
+import ferric
+
+path = pathlib.Path(tempfile.mkdtemp()) / "cc-pvdz.json"
+path.write_text(bse.get_basis("cc-pVDZ", elements=["H", "O"], fmt="json"))
+basis = ferric.BasisSet.from_bse_json(str(path))
+```
+
+The def2 sets carry their effective core potentials for Rb through Rn
+(Z = 37 to 86); `basis.ecp_core_electrons(z)` gives the core size. RHF, UHF,
+RKS, UKS, ROKS and RI-MP2 energies and gradients with def2 ECPs are checked
+against PySCF (and ORCA for HF and RI-MP2) on iodine, rubidium and tin
+compounds
+([validation](https://matthew.thegoldeys.com/ferric/reference/validation.html)).
+
+Implicit solvation is IEF-PCM: pass `solvent=` a dielectric constant or a
+solvent name, for example `ferric.run_dft(mol, basis, functional="pbe0", solvent="water")`.
+Its checks against PySCF are on the
+[validation page](https://matthew.thegoldeys.com/ferric/reference/validation.html).
+
+## API stability
+
+ferric is pre-1.0. In the Python API, `run_*` parameter names, order and
+default values, result attribute names, `certificate()` keys and units
+(Angstrom in, Hartree out) change only by addition. A committed snapshot,
+checked by `crates/ferric-python/tests/test_api_snapshot.py`, fails any
+removal, rename or changed default unless it is a deliberate breaking change.
+The Rust crates have no stated stability policy yet. Notable changes are in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Why it exists
 
@@ -165,12 +322,15 @@ at your option.
 `crates/ferric-integrals/shim/libecpint/LICENSE`.
 
 ferric links against external libraries with their own licenses, notably
-libint2 (LGPL-3.0-or-later), libxc (MPL-2.0), OpenBLAS/LAPACK (BSD), and
+libint2 (LGPL-3.0), libxc (MPL-2.0), OpenBLAS/LAPACK (BSD), and
 optionally xtb (LGPL-3.0), which govern redistribution of binaries built
 against them. libint2 is a required dependency, so
 distributing a compiled ferric binary means distributing LGPL-linked code, which
 carries obligations (relinking, source availability) beyond ferric's own MIT/
 Apache-2.0 terms. Building from source for your own use is unaffected.
+The PyPI wheels link libint2 statically; [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+lists what each wheel contains, how each library is linked, and where its
+license text is.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in the work by you, as defined in the Apache-2.0 license, shall
