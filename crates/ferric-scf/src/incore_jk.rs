@@ -104,7 +104,7 @@ pub const ERI_MODES: &[&str] = &["auto", "direct", "incore"];
 pub const AUTO_BUDGET_DIVISOR: usize = 4;
 
 /// `auto` takes the store only when at least this fraction of the integrals
-/// passes the Schwarz screen ([`schwarz_quartet_fraction`]): the store holds
+/// passes the Schwarz screen (`schwarz_quartet_fraction`): the store holds
 /// and contracts every integral, while a direct build computes only the
 /// screened ones (and, incrementally, fewer each iteration). Measured
 /// (PBE0, exact J/K, 4 threads, whole SCF incl. the store build, 2026-12-20),

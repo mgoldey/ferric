@@ -73393,7 +73393,7 @@
   },
   "crates/ferric-scf/src/rhf.rs::impl:RhfConfig::default": {
     "cc": 1.0,
-    "mi": 69.41486113605079
+    "mi": 64.1
   },
   "crates/ferric-scf/src/rhf.rs::incremental_default_follows_convergence_thresholds": {
     "cc": 2.0,

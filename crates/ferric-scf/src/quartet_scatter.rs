@@ -749,7 +749,7 @@ pub(crate) struct SchwarzKetLists {
 impl<'a> SchwarzKets<'a> {
     /// The lists of a build that screens with `q`, `screen` and `thresh`:
     /// the same three arguments it passes to
-    /// [`scatter_bra_pair_with_kets`].
+    /// [`scatter_bra_pair_probed`].
     pub(crate) fn new(q: &'a Array2<f64>, screen: &DensityScreen<'a>, thresh: f64) -> Self {
         let table = screen.table();
         let lists = Self::build(q, table, thresh, |label, bytes| {
@@ -1073,49 +1073,6 @@ pub(crate) fn scatter_bra_pair(
         q_table,
         csb,
         None,
-        x_table,
-        screen,
-        thresh,
-        d,
-        s1,
-        s2,
-        mode,
-        check_interrupt,
-        &mut ScatterTimes::default(),
-    )
-}
-
-/// [`scatter_bra_pair`] whose ket loop visits only the `s4` of
-/// [`SchwarzKets`] `kets` (built for the same `q_table`, `screen` and
-/// `thresh`): the same quartets in the same order, so the same J and K bit
-/// for bit, without testing the ket pairs the gate would reject on Schwarz
-/// alone.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn scatter_bra_pair_with_kets(
-    engine: &mut Engine,
-    prep: &PreparedBasis,
-    dims: &[usize],
-    offs: &[usize],
-    q_table: &Array2<f64>,
-    csb: Option<&CsbScreen<'_>>,
-    kets: Option<&SchwarzKets>,
-    x_table: Option<&Array2<f64>>,
-    screen: &DensityScreen,
-    thresh: f64,
-    d: &Array2<f64>,
-    s1: usize,
-    s2: usize,
-    mode: &mut JkMode<'_>,
-    check_interrupt: bool,
-) -> usize {
-    scatter_bra_pair_probed::<false>(
-        engine,
-        prep,
-        dims,
-        offs,
-        q_table,
-        csb,
-        kets,
         x_table,
         screen,
         thresh,

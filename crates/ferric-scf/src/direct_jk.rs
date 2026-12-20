@@ -750,8 +750,8 @@ impl Walk<'_> {
         scales: &mut Option<Vec<f64>>,
     ) -> Result<usize, FerricError> {
         use crate::quartet_scatter::{
-            build_d_max_shell_spin_sum, scatter_bra_pair_with_kets, CsbScreen, DensityScreen,
-            JkMode, PairSpec,
+            build_d_max_shell_spin_sum, scatter_bra_pair_probed, CsbScreen, DensityScreen, JkMode,
+            PairSpec,
         };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -817,9 +817,23 @@ impl Walk<'_> {
                     continue;
                 }
                 pool.with(|engine| {
-                    local_count += scatter_bra_pair_with_kets(
-                        engine, prep, dims, offs, q_table, csb, kets, x_table, &screen, thresh,
-                        d_total, s1, s2, mode, true,
+                    local_count += scatter_bra_pair_probed::<false>(
+                        engine,
+                        prep,
+                        dims,
+                        offs,
+                        q_table,
+                        csb,
+                        kets,
+                        x_table,
+                        &screen,
+                        thresh,
+                        d_total,
+                        s1,
+                        s2,
+                        mode,
+                        true,
+                        &mut crate::quartet_scatter::ScatterTimes::default(),
                     );
                 });
             }
@@ -1108,7 +1122,7 @@ impl GroupJob<'_> {
         profile: Option<&BuildProfile>,
         mode: &mut crate::quartet_scatter::JkMode<'_>,
     ) -> usize {
-        use crate::quartet_scatter::{scatter_bra_pair_probed, scatter_bra_pair_with_kets};
+        use crate::quartet_scatter::scatter_bra_pair_probed;
         use std::sync::atomic::Ordering;
         let t_group = std::time::Instant::now();
         let (prep, d) = (self.prep, self.d);
@@ -1133,8 +1147,23 @@ impl GroupJob<'_> {
                         engine, prep, dims, offs, q, m, k, x, scr, t, d, s1, s2, mode, true,
                         &mut times,
                     ),
-                    None => scatter_bra_pair_with_kets(
-                        engine, prep, dims, offs, q, m, k, x, scr, t, d, s1, s2, mode, true,
+                    None => scatter_bra_pair_probed::<false>(
+                        engine,
+                        prep,
+                        dims,
+                        offs,
+                        q,
+                        m,
+                        k,
+                        x,
+                        scr,
+                        t,
+                        d,
+                        s1,
+                        s2,
+                        mode,
+                        true,
+                        &mut ScatterTimes::default(),
                     ),
                 };
             });
