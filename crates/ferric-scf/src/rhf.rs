@@ -2510,8 +2510,10 @@ fn solve_rhf_impl(
     // which reads no bound at all).
     let link_schwarz = link_screen(route.pluggable_k, op, prep, config)?;
     if let Some(ls) = &link_schwarz {
-        // LinK follows the SCF's contraction-rotation request, as DirectJ/K do.
+        // LinK follows the SCF's contraction-rotation request and its
+        // shared-primitive kernel setting, as DirectJ/K do.
         ls.gc.copy_request_from(&bounds.gc);
+        ls.gc_kernel.copy_from(&bounds.gc_kernel);
     }
     let link_bound =
         crate::screening::LinkBound::SchwarzRef(link_schwarz.as_ref().unwrap_or(bounds));
@@ -2701,9 +2703,9 @@ fn rhf_initial_density(
 /// PBE0/def2-SVP water chains, 4 threads, 96 atoms 65.5 s direct against
 /// 62.9 s fused, a tie at 48 atoms. `k_builder = "direct"` keeps the
 /// combined direct builder, and so does `eri = "direct"` or `"incore"` or a
-/// `jk_digest` choice (each names one of its routes). A named builder, a
-/// density-fitted route, an injected J/K pair or a range-separated / pure
-/// functional keep what the route resolved.
+/// `jk_digest` choice, in the config or `FERRIC_JK_DIGEST` (each names one
+/// of its routes). A named builder, a density-fitted route, an injected J/K
+/// pair or a range-separated / pure functional keep what the route resolved.
 fn default_exact_k_builder(
     route: &RhfRoute,
     (ctx, op, prep, bounds, config): (
@@ -2716,11 +2718,13 @@ fn default_exact_k_builder(
     budget_bytes: usize,
     injected: bool,
 ) -> Option<KBuilderKind> {
-    // An explicit `eri` ("direct" or "incore") or `jk_digest` names the
-    // combined direct builder's own routes, so either keeps it.
+    // An explicit `eri` ("direct" or "incore") or `jk_digest`, in the config
+    // or in `FERRIC_JK_DIGEST`, names the combined direct builder's own
+    // routes, so either keeps it.
     let exact = config.k_builder.is_none()
         && config.eri == crate::incore_jk::EriMode::Auto
         && config.jk_digest.is_none()
+        && ferric_core::config::env_lookup(crate::quartet_scatter::JK_DIGEST_ENV).is_none()
         && route.pluggable_k.is_none()
         && !route.df_any
         && route.k_buf_consumed

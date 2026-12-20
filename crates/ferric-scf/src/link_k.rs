@@ -433,6 +433,7 @@ impl<B: Bound + Sync> LinkK<'_, B> {
                         mem_budget: self.mem_budget,
                         pool: &rot.pool,
                         kernel: kernel.as_deref(),
+                        probe_kernel: true,
                     }
                     .run(&dr_refs, &mut xr_refs)?
                 };
@@ -467,6 +468,7 @@ impl<B: Bound + Sync> LinkK<'_, B> {
             mem_budget: self.mem_budget,
             pool,
             kernel: None,
+            probe_kernel: false,
         }
         .run(ds, outs)
     }
@@ -794,6 +796,9 @@ struct FusedWalk<'w, Bw: Bound> {
     /// gc_kernel`), which serves the `l1 + l2 + l3 + l4 <= 1` quartets it
     /// covers in place of libint, as in the direct builder; `None` unrotated.
     kernel: Option<&'w ferric_integrals::gc_kernel::GcKernelBasis>,
+    /// A rotated build: record its kernel counts for the test probe
+    /// (`gc_kernel::kernel_probe`), all zero with the kernel off.
+    probe_kernel: bool,
 }
 
 impl<Bw: Bound> FusedWalk<'_, Bw> {
@@ -948,6 +953,11 @@ impl<Bw: Bound> FusedWalk<'_, Bw> {
         let kernel = out
             .as_ref()
             .map_or_else(|_| "none".to_string(), |o| o.kernel.to_string());
+        // A rotated build records its kernel counts for the test probe, as
+        // the direct builder's rotated pair-digest builds do.
+        if self.probe_kernel && out.is_ok() {
+            crate::direct_jk::gc_kernel::kernel_probe::record(spec.kernel_counts());
+        }
         if ferric_core::timing::enabled() {
             eprintln!(
                 "[timing] link-jk build: nbf {nbf} nsh {nsh} spins {} bra pairs {n_pairs} groups \
