@@ -228,10 +228,8 @@ pub const DEFAULT_GRID_RADIAL: usize = 75;
 /// Peak Lebedev order of the production KS grid ([`AtomicGridConfig::production`]).
 pub const DEFAULT_GRID_ANGULAR: usize = 302;
 
-/// The production KS grid's peak Lebedev order before Dec 2026 (110). Kept so
-/// tests whose pinned numbers were measured on that grid can still build it
-/// (`AtomicGridConfig::production_sized(DEFAULT_GRID_RADIAL, DEFAULT_GRID_ANGULAR_V0)`),
-/// and so the docs can name it.
+/// The production KS grid's peak Lebedev order before Dec 2026 (110); see
+/// [`AtomicGridConfig::production_v0`].
 pub const DEFAULT_GRID_ANGULAR_V0: usize = 110;
 
 /// The production KS grid's weight cutoff ([`AtomicGridConfig::weight_cut`]):
@@ -307,6 +305,14 @@ impl AtomicGridConfig {
             prune,
             weight_cut: p.weight_cut,
         }
+    }
+
+    /// The KS default grid before Dec 2026: [`production`](Self::production)
+    /// at peak order [`DEFAULT_GRID_ANGULAR_V0`] (75 x 110). For tests whose
+    /// pinned numbers, pool sizes or SCF landscapes were measured on it.
+    #[must_use]
+    pub fn production_v0() -> Self {
+        Self::production_sized(DEFAULT_GRID_RADIAL, DEFAULT_GRID_ANGULAR_V0)
     }
 
     /// The default main grid of a meta-GGA TDA/TDDFT run (reference SCF and

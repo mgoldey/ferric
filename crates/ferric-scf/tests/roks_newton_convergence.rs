@@ -99,10 +99,7 @@ fn run_tol(
         .with_max_iter(200)
         // The SCF landscape this file measures was recorded on the 75 x 110
         // production grid, the default until Dec 2026; pin it.
-        .with_dft_grid(ferric_dft::grid::AtomicGridConfig::production_sized(
-            ferric_dft::grid::DEFAULT_GRID_RADIAL,
-            ferric_dft::grid::DEFAULT_GRID_ANGULAR_V0,
-        ));
+        .with_dft_grid(ferric_dft::grid::AtomicGridConfig::production_v0());
     cfg.df_j_aux = aux
         .clone()
         .map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
