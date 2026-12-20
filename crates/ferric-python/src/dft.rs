@@ -1316,7 +1316,7 @@ pub(crate) fn evaluate_dispersion(
 }
 
 /// Kohn-Sham DFT (closed-shell). Alias of run_dft (same grid_* kwargs,
-///     grid_weight_cut included).
+///     grid_weight_cut and grid_partition included).
 ///
 ///     `dispersion` adds a dispersion correction to the SCF energy (and, with
 ///     `with_gradient=True`, its analytic gradient to the gradient):
@@ -1341,6 +1341,7 @@ pub(crate) fn evaluate_dispersion(
     grid_radial=None, grid_angular=None, grid_prune=None,
     symmetry=false, irrep_nelec=None, guess_basis=None, guess_projection=None,
     grid_weight_cut=None, ri_j_precision=None, dm0=None, relativistic=None,
+    grid_partition=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ksdft(
@@ -1373,6 +1374,7 @@ pub(crate) fn run_ksdft(
     ri_j_precision: Option<&str>,
     dm0: Option<numpy::PyReadonlyArray2<'_, f64>>,
     relativistic: Option<&str>,
+    grid_partition: Option<&str>,
 ) -> PyResult<PyObject> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     run_dft(
@@ -1432,7 +1434,7 @@ pub(crate) fn run_ksdft(
         None,
         None,
         None,
-        None,
+        grid_partition,
     )
 }
 
