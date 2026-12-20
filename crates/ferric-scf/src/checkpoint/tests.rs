@@ -1044,6 +1044,9 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         ("FERRIC_DF_LAYOUT", Route, |s| {
             s.process.env[11] = Some("aux".to_string());
         }),
+        ("FERRIC_SEG_KERNEL", Route, |s| {
+            s.process.env[12] = Some("off".to_string());
+        }),
         ("use_sad_guess", StateSelecting, |s| {
             s.config.use_sad_guess = false;
         }),
@@ -2106,6 +2109,7 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
             "FERRIC_GPU_MIXED_K_PANEL",
         ),
         ("FERRIC_DF_LAYOUT", "aux", "FERRIC_DF_LAYOUT"),
+        ("FERRIC_SEG_KERNEL", "off", "FERRIC_SEG_KERNEL"),
         // Recorded through the resolved config field.
         ("FERRIC_JK_DIGEST", "legacy", "jk_digest"),
         // The default is `auto`, so the value that moves the identity is `off`.

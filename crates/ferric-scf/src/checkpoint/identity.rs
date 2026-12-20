@@ -542,7 +542,7 @@ fn omitted_at_default(name: &str, value: &str) -> bool {
 /// `FERRIC_*` variable the SCF-path crates read is in exactly one of this list,
 /// [`ENV_RECORDED_AS_FIELD`] and [`ENV_NOT_IN_IDENTITY`]
 /// (`checkpoint::tests::every_scf_path_environment_variable_is_classified`).
-pub(super) const ENV_SWITCHES: [(&str, FieldClass); 12] = [
+pub(super) const ENV_SWITCHES: [(&str, FieldClass); 13] = [
     ("FERRIC_SCF_INCREMENTAL", FieldClass::Route),
     ("FERRIC_SCF_UHF_INCREMENTAL", FieldClass::Route),
     ("FERRIC_SCF_COMBINED_JK", FieldClass::Route),
@@ -564,6 +564,11 @@ pub(super) const ENV_SWITCHES: [(&str, FieldClass); 12] = [
     // a skip: the unset default was `aux` before 2026-11-27 and `pair` after,
     // so its absence names neither.
     ("FERRIC_DF_LAYOUT", FieldClass::Route),
+    // The segmented low-`l` kernel of the direct J/K walk
+    // (`direct_jk::SEG_KERNEL_ENV`): `auto` vs `off` moves J/K at the 1e-14
+    // relative level, not bitwise. A file written before this entry has no
+    // value for it and is refused on a skip.
+    ("FERRIC_SEG_KERNEL", FieldClass::Route),
     // `FERRIC_JK_DIGEST` and `FERRIC_GC_KERNEL` are not here: the config
     // fields `jk_digest` and `gc_kernel` are recorded resolved, the variable
     // included ([`ENV_RECORDED_AS_FIELD`]).

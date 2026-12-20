@@ -972,7 +972,8 @@ pub(crate) struct ScatterTimes {
     /// Contracting the returned block into J/K (the 8-fold digestion).
     pub(crate) digest_ns: u64,
     /// The shared-primitive kernel (`[scf] gc_kernel`): group-block
-    /// evaluation and the gather of each column quartet.
+    /// evaluation and the gather of each column quartet; or, on the
+    /// unrotated walk, the segmented low-`l` kernel (`FERRIC_SEG_KERNEL`).
     pub(crate) kernel_ns: u64,
     /// Quartets that passed the screen (computed or zero-screened by libint2).
     pub(crate) survivors: u64,
@@ -1201,6 +1202,13 @@ pub(crate) fn scatter_bra_pair_probed<const PROBE: bool>(
             if let (Some((bra, l12)), JkMode::Pair(p)) = (kbra, &mut *mode) {
                 if p.kernel_quartet::<PROBE>(bra, l12, [s1, s2, s3, s4], dims, offs, times) {
                     local_count += 1;
+                    continue;
+                }
+            }
+            // The segmented low-`l` kernel (unrotated walk).
+            if let JkMode::Pair(p) = &mut *mode {
+                if let Some(done) = p.seg_quartet::<PROBE>([s1, s2, s3, s4], dims, offs, times) {
+                    local_count += usize::from(done);
                     continue;
                 }
             }
@@ -2490,6 +2498,10 @@ pub(crate) struct PairSpec<'a> {
     /// The shared-primitive kernel of a rotated walk (`[scf] gc_kernel`):
     /// every group accumulator serves the `l <= 1` quartets from it.
     gck: Option<&'a ferric_integrals::gc_kernel::GcKernelBasis>,
+    /// The segmented low-`l` kernel of an unrotated walk
+    /// (`FERRIC_SEG_KERNEL`): every group accumulator serves the covered
+    /// quartets from it.
+    seg: Option<&'a ferric_integrals::seg_kernel::SegKernel>,
     /// Its counts, summed from the group accumulators.
     kernel: std::sync::Mutex<crate::direct_jk::gc_kernel::KernelCounts>,
     /// The densities are prepared ([`PairSpec::materialize`]).
@@ -2544,6 +2556,7 @@ impl<'a> PairSpec<'a> {
             max_dim: dims.iter().copied().max().unwrap_or(1),
             quartets: std::sync::atomic::AtomicUsize::new(0),
             gck: None,
+            seg: None,
             kernel: Default::default(),
             prepared: false,
             prep_ns: ns_since(t0),
@@ -2643,6 +2656,16 @@ impl<'a> PairSpec<'a> {
         self
     }
 
+    /// Serve the covered low-`l` quartets of an unrotated walk from the
+    /// segmented kernel `sk` (built for the walk's basis).
+    pub(crate) fn with_seg_kernel(
+        mut self,
+        sk: Option<&'a ferric_integrals::seg_kernel::SegKernel>,
+    ) -> Self {
+        self.seg = sk;
+        self
+    }
+
     /// The kernel's counts over the build (zero without the kernel).
     pub(crate) fn kernel_counts(&self) -> crate::direct_jk::gc_kernel::KernelCounts {
         self.kernel.lock().map(|k| *k).unwrap_or_default()
@@ -2739,6 +2762,7 @@ impl<'a> PairSpec<'a> {
             gck: self
                 .gck
                 .map(|kb| Box::new(crate::direct_jk::gc_kernel::KernelCache::new(kb))),
+            seg: self.seg,
         }))
     }
 
@@ -2927,9 +2951,47 @@ pub(crate) struct PairJk<'d> {
     quartets: usize,
     /// The shared-primitive kernel's block cache (`[scf] gc_kernel`).
     gck: Option<Box<crate::direct_jk::gc_kernel::KernelCache<'d>>>,
+    /// The segmented low-`l` kernel (`FERRIC_SEG_KERNEL`).
+    seg: Option<&'d ferric_integrals::seg_kernel::SegKernel>,
 }
 
 impl PairJk<'_> {
+    /// Serve quartet `s` (of the current bra pair) from the segmented
+    /// kernel and digest it: `None` when the kernel does not cover it,
+    /// `Some(true)` when a block was digested, `Some(false)` when the
+    /// kernel found it zero (libint2's screened `None`).
+    #[inline]
+    fn seg_quartet<const PROBE: bool>(
+        &mut self,
+        s: [usize; 4],
+        dims: &[usize],
+        offs: &[usize],
+        times: &mut ScatterTimes,
+    ) -> Option<bool> {
+        let sk = self.seg?;
+        let t = PROBE.then(std::time::Instant::now);
+        let mut q = [0.0f64; 9];
+        let n = match sk.eval(s, &mut q) {
+            ferric_integrals::seg_kernel::Eval::NotCovered => return None,
+            ferric_integrals::seg_kernel::Eval::Zero => {
+                if let Some(t) = t {
+                    times.kernel_ns += ns_since(t);
+                }
+                return Some(false);
+            }
+            ferric_integrals::seg_kernel::Eval::Done(n) => n,
+        };
+        let t_dig = PROBE.then(std::time::Instant::now);
+        if let (Some(a), Some(b)) = (t, t_dig) {
+            times.kernel_ns += u64::try_from((b - a).as_nanos()).unwrap_or(u64::MAX);
+        }
+        self.quartet(&q[..n], dims, offs, s[2], s[3]);
+        if let Some(t) = t_dig {
+            times.digest_ns += ns_since(t);
+        }
+        Some(true)
+    }
+
     /// Start bra pair `(s1, s2)`: zero the bra J accumulator and form `E12`.
     pub(crate) fn begin(&mut self, dims: &[usize], offs: &[usize], s1: usize, s2: usize) {
         let (n1, n2) = (dims[s1], dims[s2]);
