@@ -880,6 +880,13 @@ jobs:
           name: libint-large
           path: libint-large
 
+      - name: Download the large libint2's licence texts (largeam)
+        if: matrix.variant == 'largeam'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: libint-licenses
+          path: libint-licenses
+
       # The small libint2 must be GONE from the native prefix, not just
       # shadowed: CPATH and LIBRARY_PATH below still name native-deps-cache
       # (for OpenBLAS and libxc), so its 2.7.2 headers or libint2.a would
@@ -1058,6 +1065,42 @@ jobs:
               strip --strip-unneeded "$lib"
               echo "strip --strip-unneeded $lib: $before -> $(stat -c %s "$lib") bytes"
             done
+
+      # The libraries compiled into or bundled with the Linux wheel carry
+      # their licence texts in dist-info/licenses/third-party/, as the macOS
+      # and Windows wheels already do (wheels-macwin.yml): libint2 (LGPL-3.0,
+      # static in pypi, a bundled shared library in largeam), libxc, Eigen,
+      # libecpint, Faddeeva, OpenBLAS, and the GCC runtime (libgfortran,
+      # libquadmath) the repair bundles. Each text is taken from the source
+      # pinned in this file's env; largeam uses conda-forge's libint2 texts.
+      # Runs before the advzip repack, which then recompresses these members
+      # too and checks RECORD over them.
+      - name: Add the bundled libraries' licence texts
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          lic="$RUNNER_TEMP/third-party-licences"
+          rm -rf "$lic"
+          if [ "$VARIANT" = largeam ]; then
+            scripts/wheels/collect-licenses-linux.sh "$lic" largeam "$PWD/libint-licenses"
+          else
+            scripts/wheels/collect-licenses-linux.sh "$lic" pypi
+          fi
+          whl="$(ls dist/*.whl)"
+          python3 -I scripts/wheels/add_licenses.py "$whl" "$lic"/*.txt
+          python3 -I - "$whl" "$lic" << 'PY'
+          import os, sys, zipfile
+          whl, lic = sys.argv[1], sys.argv[2]
+          want = sorted(os.listdir(lic))
+          z = zipfile.ZipFile(whl)
+          got = sorted(n.rsplit("/", 1)[1] for n in z.namelist() if "/licenses/third-party/" in n)
+          if got != want:
+              sys.exit(f"::error::third-party licence texts in the wheel {got} != collected {want}")
+          if z.testzip() is not None:
+              sys.exit("::error::wheel fails its CRC check after adding licence texts")
+          print(f"{len(got)} third-party licence texts in {os.path.basename(whl)}")
+          PY
 
       # pypi only: rewrite every member with advzip -3 (7-Zip's deflate
       # encoder). Not the strongest deflate there is: -4 (zopfli) is, but on
