@@ -24,14 +24,15 @@ Earlier releases carry one wheel per CPython (`cp3NN-cp3NN`).
 | Windows x86_64 | yes | tested in CI (platform-tests; clang-cl, not cl.exe) |
 | Linux aarch64, macOS x86_64 | no | not tested |
 
-**CPU requirement (x86_64 wheels).** The Linux and Windows wheels' OpenBLAS is
-built for one fixed kernel set, Haswell, so they need a CPU with AVX2 and FMA:
-Intel Haswell (2013) or later, AMD Excavator / Zen or later. On an older x86-64
-CPU they stop with an illegal-instruction error. The wheels do
-not use OpenBLAS's runtime CPU dispatch (`DYNAMIC_ARCH`), which once gave wrong
-numbers on a Zen 4 CI runner. On such a CPU, build from source against an
-OpenBLAS built for it. The macOS wheel needs Apple Silicon (OpenBLAS target
-VORTEX).
+**CPU requirement (x86_64 wheels).** The x86_64 wheels need a CPU with AVX2
+and FMA: Intel Haswell (2013) or later, AMD Excavator / Zen or later. On an
+older x86-64 CPU they stop with an illegal-instruction error; build from
+source against an OpenBLAS built for it. The Linux wheel's OpenBLAS picks one
+of two kernel sets when it loads: SkylakeX (AVX-512) on CPUs with AVX-512,
+including AMD Zen 4 and later, and Haswell (AVX2) on the rest.
+`OPENBLAS_CORETYPE=Haswell` pins the AVX2 set. The Windows wheel's OpenBLAS is
+built for the Haswell set only. The macOS wheel needs Apple Silicon (OpenBLAS
+target VORTEX).
 
 libint2 and libxc are statically linked into the extension,
 and OpenBLAS ships inside the wheel as a bundled shared library, so nothing

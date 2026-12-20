@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Check each kernel set of the OpenBLAS bundled in an INSTALLED ferric wheel.
+
+    python check_wheel_openblas_kernels.py
+
+The Linux wheel's OpenBLAS dispatches at run time between two kernel sets,
+Haswell (AVX2) and SkylakeX (AVX-512) (wheels.yml, build-native-deps). This
+check forces each one with ``OPENBLAS_CORETYPE`` in a fresh process (the
+variable is read once, when the library loads) and, in each, compares
+against NumPy's own BLAS:
+
+1. DGEMM at four shapes (one is the 48-atom RI-MP2 pair GEMM), DSYRK, DPOTRF
+   and DSYEVD, at 1, 2 and 4 OpenBLAS threads, to 1e-10 relative;
+2. a two-water RI-MP2/def2-SVP energy from ferric itself, to 1e-8 Ha of the
+   reference (PySCF 2.15.1 agrees to 1e-7 Ha, launch pack 2026-12-19).
+
+The SkylakeX set needs an AVX-512 CPU. On a runner without one it is skipped
+with a notice (forcing it there would end in an illegal instruction), so this
+step covers it only on AVX-512 runners. With AVX-512, ``Cooperlake`` is also
+forced and must report SkylakeX: that is the set Zen 4 and Sapphire Rapids
+receive (OpenBLAS detects them as Cooperlake / SapphireRapids and, neither
+being compiled, remaps them), and COOPERLAKE itself must never be in the
+wheel (OpenBLAS 0.3.20's COOPERLAKE DGEMM was the 2026-08-28 CI incident).
+
+The library also must report DYNAMIC_ARCH in ``openblas_get_config()``.
+
+Needs NumPy (a ferric dependency). Run it outside any ferric source tree.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import glob
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+# Two waters 2.85 Å apart (the launch pack's water chain, n = 2).
+WATER2_XYZ = """6
+water dimer chain
+O 0.00000000 0.00000000 0.00000000
+H 0.95720000 0.00000000 0.00000000
+H -0.23998700 0.92662700 0.00000000
+O 2.85000000 0.00000000 0.00000000
+H 3.80720000 0.00000000 0.00000000
+H 2.61001300 0.92662700 0.00000000
+"""
+WATER2_TOML = """[molecule]
+xyz = "w2.xyz"
+
+[basis]
+name = "def2-svp"
+
+[method]
+kind = "rimp2"
+
+[mp2]
+auxbasis = "def2-svp-rifit"
+
+[scf]
+max_iter = 200
+energy_conv = 1e-8
+density_conv = 1e-7
+df_j_aux = "def2-universal-jkfit"
+df_k_aux = "def2-universal-jkfit"
+"""
+# ferric 0.1.0rc15 and main (2026-12-19) on Haswell and SkylakeX kernels.
+WATER2_REF = -152.332318379
+ENERGY_TOL = 1e-8
+BLAS_TOL = 1e-10
+
+
+def bundled_openblas() -> str:
+    import ferric  # loads the bundled OpenBLAS (as a dependency of the extension)
+
+    pkg = os.path.dirname(os.path.abspath(ferric.__file__))
+    site = os.path.dirname(pkg)
+    patterns = [
+        os.path.join(site, "ferric.libs", "*openblas*"),  # auditwheel, delvewheel
+        os.path.join(pkg, ".dylibs", "*openblas*"),  # delocate
+    ]
+    found = sorted(p for pat in patterns for p in glob.glob(pat))
+    if len(found) != 1:
+        raise SystemExit(f"FAIL: expected one bundled OpenBLAS, found {found}")
+    return found[0]
+
+
+def has_avx512() -> bool:
+    try:
+        with open("/proc/cpuinfo") as f:
+            return any(
+                line.startswith("flags") and " avx512f" in line for line in f
+            )
+    except OSError:
+        return False
+
+
+def child(path: str) -> int:
+    """Runs in a process whose OPENBLAS_CORETYPE is already set."""
+    import numpy as np
+
+    lib = ctypes.CDLL(path)
+    lib.openblas_get_corename.restype = ctypes.c_char_p
+    lib.openblas_get_config.restype = ctypes.c_char_p
+    lib.openblas_set_num_threads.argtypes = [ctypes.c_int]
+    dp = ctypes.POINTER(ctypes.c_double)
+    ip = ctypes.POINTER(ctypes.c_int)
+
+    def ptr(a):
+        return a.ctypes.data_as(dp)
+
+    def by(v):
+        return ctypes.byref(v)
+
+    rng = np.random.default_rng(7)
+    worst: dict[str, float] = {}
+
+    def rec(name: str, err: float) -> None:
+        worst[name] = max(worst.get(name, 0.0), err)
+
+    uplo = ctypes.c_char(b"L")
+    jobz = ctypes.c_char(b"V")
+    for nt in (1, 2, 4):
+        lib.openblas_set_num_threads(nt)
+        for m, n, k in [(1000, 700, 900), (304, 24320, 1216), (37, 513, 2049), (1500, 1500, 1500)]:
+            a = np.asfortranarray(rng.standard_normal((m, k)))
+            b = np.asfortranarray(rng.standard_normal((k, n)))
+            c = np.zeros((m, n), order="F")
+            lib.cblas_dgemm(102, 111, 111, m, n, k, ctypes.c_double(1.0), ptr(a), m,
+                            ptr(b), k, ctypes.c_double(0.0), ptr(c), m)
+            ref = a @ b
+            rec("dgemm", float(np.abs(c - ref).max() / np.abs(ref).max()))
+        n, k = 1200, 900
+        a = np.asfortranarray(rng.standard_normal((n, k)))
+        c = np.zeros((n, n), order="F")
+        lib.cblas_dsyrk(102, 121, 111, n, k, ctypes.c_double(1.0), ptr(a), n,
+                        ctypes.c_double(0.0), ptr(c), n)
+        ref = a @ a.T
+        rec("dsyrk", float(np.abs(np.triu(c) - np.triu(ref)).max() / np.abs(ref).max()))
+        spd = ref + n * np.eye(n)
+        s = np.asfortranarray(spd)
+        nn, info = ctypes.c_int(n), ctypes.c_int(0)
+        lib.dpotrf_(by(uplo), by(nn), ptr(s), by(nn), by(info))
+        low = np.tril(s)
+        rec("dpotrf", float(np.abs(low @ low.T - spd).max() / np.abs(spd).max())
+            if info.value == 0 else float("inf"))
+        h0 = rng.standard_normal((n, n))
+        h0 = h0 + h0.T
+        h = np.asfortranarray(h0)
+        w = np.zeros(n)
+        wq = np.zeros(1)
+        iwq = np.zeros(1, dtype=np.int32)
+        m1 = ctypes.c_int(-1)
+        lib.dsyevd_(by(jobz), by(uplo), by(nn), ptr(h), by(nn), ptr(w), ptr(wq), by(m1),
+                    iwq.ctypes.data_as(ip), by(m1), by(info))
+        work = np.zeros(int(wq[0]))
+        iwork = np.zeros(int(iwq[0]), dtype=np.int32)
+        lw, liw = ctypes.c_int(work.size), ctypes.c_int(iwork.size)
+        lib.dsyevd_(by(jobz), by(uplo), by(nn), ptr(h), by(nn), ptr(w), ptr(work), by(lw),
+                    iwork.ctypes.data_as(ip), by(liw), by(info))
+        if info.value != 0:
+            rec("dsyevd", float("inf"))
+        else:
+            rec("dsyevd", float(np.abs(h0 @ h - h * w).max() / np.abs(w).max()))
+            rec("dsyevd_orth", float(np.abs(h.T @ h - np.eye(n)).max()))
+    print(json.dumps({
+        "core": lib.openblas_get_corename().decode(),
+        "config": lib.openblas_get_config().decode(),
+        "worst": worst,
+    }))
+    return 0
+
+
+def ferric_energy(env: dict[str, str]) -> tuple[float | None, str]:
+    """The RI-MP2 total energy, or None and the end of ferric's output."""
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "w2.xyz"), "w") as f:
+            f.write(WATER2_XYZ)
+        with open(os.path.join(d, "w2.toml"), "w") as f:
+            f.write(WATER2_TOML)
+        res = subprocess.run(["ferric", "w2.toml"], cwd=d, env=env, text=True,
+                             capture_output=True)
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if res.returncode == 0 and parts[:2] == ["Total", "="]:
+            return float(parts[2]), ""
+    tail = "\n".join((res.stdout + res.stderr).strip().splitlines()[-5:])
+    return None, f"ferric exited {res.returncode}: {tail}"
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] == ["--child"]:
+        return child(argv[1])
+    if argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    path = bundled_openblas()
+    avx512 = has_avx512()
+    runs = [("Haswell", "Haswell")]
+    if avx512:
+        runs += [("SkylakeX", "SkylakeX"), ("Cooperlake", "SkylakeX")]
+    else:
+        print("::notice::no AVX-512 on this runner: the SkylakeX kernel set is not exercised here")
+
+    failures = []
+    for forced, expect in runs:
+        env = dict(os.environ, OPENBLAS_CORETYPE=forced, OPENBLAS_NUM_THREADS="1")
+        res = subprocess.run([sys.executable, os.path.abspath(__file__), "--child", path],
+                             env=env, text=True, capture_output=True)
+        if res.returncode != 0:
+            failures.append(f"{forced}: child failed\n{res.stderr}")
+            continue
+        r = json.loads(res.stdout.strip().splitlines()[-1])
+        print(f"OPENBLAS_CORETYPE={forced}: core {r['core']}; "
+              + ", ".join(f"{k} {v:.1e}" for k, v in r["worst"].items()))
+        if "DYNAMIC_ARCH" not in r["config"]:
+            failures.append(f"not a DYNAMIC_ARCH build: {r['config']!r}")
+        if r["core"].lower() != expect.lower():
+            failures.append(f"OPENBLAS_CORETYPE={forced} ran core {r['core']}, expected {expect}")
+        bad = {k: v for k, v in r["worst"].items() if not v < BLAS_TOL}
+        if bad:
+            failures.append(f"{forced}: BLAS/LAPACK off by more than {BLAS_TOL:g}: {bad}")
+        e, why = ferric_energy(env)
+        if e is None:
+            failures.append(f"{forced}: two-water RI-MP2 failed: {why}")
+            continue
+        print(f"OPENBLAS_CORETYPE={forced}: two-water RI-MP2 {e:.10f} Ha "
+              f"(reference {WATER2_REF:.10f}, |diff| {abs(e - WATER2_REF):.1e})")
+        if not abs(e - WATER2_REF) < ENERGY_TOL:
+            failures.append(f"{forced}: RI-MP2 energy {e:.10f} differs from {WATER2_REF:.10f}")
+
+    default = subprocess.run(
+        [sys.executable, "-c",
+         "import ctypes,sys; l=ctypes.CDLL(sys.argv[1]); "
+         "l.openblas_get_corename.restype=ctypes.c_char_p; "
+         "print(l.openblas_get_corename().decode())", path],
+        env={k: v for k, v in os.environ.items() if k != "OPENBLAS_CORETYPE"},
+        text=True, capture_output=True, check=True).stdout.strip()
+    print(f"unforced, this runner selects: {default}")
+
+    if failures:
+        for f in failures:
+            print(f"FAIL: {f}")
+        return 1
+    print("Bundled OpenBLAS kernel sets OK.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

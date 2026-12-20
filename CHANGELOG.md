@@ -257,6 +257,19 @@ the files only.
   Closing the outermost memory-pool scope (the end of each Python entry point)
   now hands the free heap back (`malloc_trim`, ~50 ms per GB).
 
+### Performance
+
+- **The Linux wheel's OpenBLAS runs AVX-512 kernels on CPUs that have them.**
+  It is built with runtime dispatch between two kernel sets, Haswell (AVX2)
+  and SkylakeX (AVX-512), the list NumPy and SciPy ship; before, it ran the
+  Haswell set on every CPU. On a 4-core AVX-512 Xeon, RI-MP2 on a 48-atom
+  water chain takes 7.4 s instead of 9.5 s, with the same energy. AMD Zen 4
+  executes AVX-512 at AVX2 width, so expect little change there (not
+  measured). The minimum CPU is unchanged (AVX2 and FMA), and
+  `OPENBLAS_CORETYPE=Haswell` now pins the AVX2 set. The bundled OpenBLAS
+  0.3.27 also carries a backport of OpenBLAS #6235 (threaded SYRK and POTRF
+  wrote past their work area for large N).
+
 ## [0.1.0rc13] - 2026-12-08
 
 Everything merged since 0.1.0rc12 (2026-11-16), by pull request.
