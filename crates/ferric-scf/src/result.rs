@@ -737,7 +737,12 @@ mod convergence_report_tests {
                 .is_none()
         );
         assert_eq!(r.unmet(), vec!["dp_rms", "dp_max"]);
-        // Off (the default): dp_max is reported but never unmet, in both.
+    }
+
+    /// Off (the default): dp_max is reported but never unmet, in the report
+    /// and in the gate alike.
+    #[test]
+    fn an_unset_density_max_conv_leaves_dp_max_ungated() {
         let off = ConvergenceReport {
             density_max_conv: None,
             ..rep(1e-11, 1e-9, 1e-1)

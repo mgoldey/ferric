@@ -614,6 +614,13 @@ fn fallback_flavor(name: &str) -> Result<&'static str, CheckpointError> {
     }
 }
 
+/// The stored `density_max_conv`: absent in a checkpoint that predates the
+/// field (its gate was `10 × density_conv`), infinite when the gate was off.
+fn density_max_conv_from_meta(stored: Option<f64>, density_conv: f64) -> Option<f64> {
+    let m = stored.unwrap_or(10.0 * density_conv);
+    m.is_finite().then_some(m)
+}
+
 fn convergence_from_meta(meta: ConvergenceMeta) -> Result<ConvergenceReport, CheckpointError> {
     let diis_fallback = meta
         .diis_fallback
@@ -634,11 +641,7 @@ fn convergence_from_meta(meta: ConvergenceMeta) -> Result<ConvergenceReport, Che
         err_max: meta.err_max,
         energy_conv: meta.energy_conv,
         density_conv: meta.density_conv,
-        density_max_conv: match meta.density_max_conv {
-            None => Some(10.0 * meta.density_conv),
-            Some(m) if m.is_infinite() => None,
-            Some(m) => Some(m),
-        },
+        density_max_conv: density_max_conv_from_meta(meta.density_max_conv, meta.density_conv),
         de_noise_floor: meta.de_noise_floor,
         diis_fallback,
         gradient_vetoes: meta.gradient_vetoes.map(|v| GradientVetoes {
