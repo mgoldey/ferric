@@ -78,9 +78,9 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::mo_transform::{plan_ao_tensor, AoTier, DressedRi};
 use ferric_mp2::rimp2::active_occ;
-use ferric_mp2::spinorbital::{ri_b, transpose_b};
+use ferric_mp2::spinorbital::{ri_ov_oo_vv, transpose_b};
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::{
     combine4, combine4_into, compose, einsum, permute_to_owned, Axis, PermSrc, Tensor,
@@ -145,8 +145,9 @@ pub struct LadderChoice {
 /// Lifetimes are chosen deliberately in BOTH directions (an over-estimating
 /// guard refuses jobs that would have fit, which is also a bug):
 ///
-/// * `eri3_ao` is TRANSIENT: held inside the `DressedRi` the `ri_b` blocks are streamed from, and dropped
-///   explicitly before the chemist blocks are formed.
+/// * `eri3_ao` is TRANSIENT: held inside the `DressedRi` the `b_*` blocks are streamed from, and dropped
+///   explicitly before the chemist blocks are formed. When the setup stage does not fit it moves
+///   to scratch disk and is re-charged at two read blocks (`plan_ao_tensor`, at commit).
 /// * The dressed `b_*` blocks and the chemist blocks are RESIDENT, and so is
 ///   one more `no·nv³` + `no²·nv²` + `no³·nv` buffer for the operand layout
 ///   gathered from them per use (an `ovvv` layout is `no·nv³`, the size the
@@ -201,7 +202,7 @@ fn labelled_plan(
     let no2 = no.saturating_pow(2);
     let mut plan = MemoryPlan::with_budget_bytes(budget_bytes, label);
     plan.reserve(
-        "eri3_ao (P|mn)",
+        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );
@@ -241,7 +242,7 @@ fn labelled_plan(
     );
     // DIIS ring on the PACKED (t1,t2) vector: see `crate::diis_history_elems`.
     plan.reserve(
-        "DIIS packed (t1,t2) amplitude + error history (2 x diis_subspace)",
+        CS_CCSD_DIIS_LABEL,
         crate::diis_history_elems(
             no.saturating_mul(nv)
                 .saturating_add(no2.saturating_mul(nv2)),
@@ -433,23 +434,30 @@ pub fn closed_shell_ladder_route(
     Ok(plan_ladder(shape, cfg, budget)?.route)
 }
 
+/// The plan label of closed-shell CCSD's DIIS history ([`crate::plan_diis`]).
+const CS_CCSD_DIIS_LABEL: &str =
+    "DIIS packed (t1,t2) amplitude + error history (2 x diis_subspace)";
+
+/// What [`commit_ladder_plan`] fixed: the route, the committed plan, where the
+/// AO tensor and the DIIS history live, and the pool charge.
+struct CommittedPlan {
+    route: LadderRoute,
+    plan: MemoryPlan,
+    ao: AoTier,
+    diis: ferric_scf::diis::Diis,
+    charge: ferric_core::memory::pool::Reservation,
+}
+
 /// Resolve the route and COMMIT its plan against the process-global pool
 /// (`check()` plus a debit plus an RAII guard; see `MemoryPlan::commit`).
+/// Before committing, the AO tensor ([`plan_ao_tensor`]) and the DIIS
+/// history ([`crate::plan_diis`]) move to scratch disk if the plan does not
+/// fit with them in memory.
 ///
-/// HARD, because every reservation is a dense tensor with no streaming
+/// HARD, because every other reservation is a dense tensor with no streaming
 /// fallback in the driver. The caller holds the returned guard until the
 /// tensors it charges for die, and keeps the plan for its RSS stage seams.
-fn commit_ladder_plan(
-    shape: CsCcsdShape,
-    cfg: &CcConfig,
-) -> Result<
-    (
-        LadderRoute,
-        MemoryPlan,
-        ferric_core::memory::pool::Reservation,
-    ),
-    FerricError,
-> {
+fn commit_ladder_plan(shape: CsCcsdShape, cfg: &CcConfig) -> Result<CommittedPlan, FerricError> {
     let pool = ferric_core::memory::pool::global();
     let budget = ladder_budget_bytes(cfg.memory_budget_bytes, pool.as_ref());
     let LadderChoice { route, mut plan } = plan_ladder(shape, cfg, budget)?;
@@ -458,8 +466,22 @@ fn commit_ladder_plan(
     if let Some(pool) = pool {
         plan = plan.with_pool(&pool);
     }
+    let ao = plan_ao_tensor(&mut plan, shape.naux, shape.nbas)?;
+    let (no, nv) = (shape.no, shape.nv);
+    let diis = crate::plan_diis(
+        &mut plan,
+        CS_CCSD_DIIS_LABEL,
+        no * nv + no * no * nv * nv,
+        shape.diis_subspace,
+    )?;
     let charge = plan.commit()?;
-    Ok((route, plan, charge))
+    Ok(CommittedPlan {
+        route,
+        plan,
+        ao,
+        diis,
+        charge,
+    })
 }
 
 /// `[a,k,i,c] -> [a,i,k,c]`: the order the ring GEMMs read `Wvoov` in.
@@ -800,7 +822,13 @@ pub fn ccsd_closed_shell_with_kernel(
 
     // Fail-fast size guard: the plan and the route are one decision (see
     // `cs_ccsd_memory_plan`, `plan_ladder`). `_charge` lives to the end.
-    let (route, plan, _charge) = commit_ladder_plan(shape, cfg)?;
+    let CommittedPlan {
+        route,
+        plan,
+        ao,
+        diis,
+        charge: _charge,
+    } = commit_ladder_plan(shape, cfg)?;
     if kernel == LadderKernel::Reference && route != LadderRoute::Dense {
         return Err(FerricError::General(format!(
             "closed-shell CCSD: the reference ladder kernel runs on the dense route only \
@@ -814,14 +842,11 @@ pub fn ccsd_closed_shell_with_kernel(
 
     // V^{-1/2} metric and AO 3-center integrals, then dressed RI MO blocks.
     let tok = phases.begin("setup: metric + AO 3-index");
-    let ri = DressedRi::new(op, obs, dfbs)?;
+    let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
     phases.stop(tok);
 
-    use Axis::{O, V};
     let tok = phases.begin("setup: RI B blocks");
-    let b_ov = ri_b(&ri, &c_occ, &c_vir, O, V);
-    let b_oo = ri_b(&ri, &c_occ, &c_occ, O, O);
-    let b_vv = ri_b(&ri, &c_vir, &c_vir, V, V);
+    let (b_ov, b_oo, b_vv) = ri_ov_oo_vv(&ri, &c_occ, &c_vir)?;
     drop(ri); // charged as Transient by the plan
     let b_vo = transpose_b(&b_ov);
     phases.stop(tok);
@@ -905,7 +930,7 @@ pub fn ccsd_closed_shell_with_kernel(
     let mut tau1 = tau_t1t1(&t1);
     let mut tau = combine4(&[PermSrc::id(&t2), PermSrc::id(&tau1)], |v| v[0] + v[1]);
 
-    let mut diis = ferric_scf::diis::Diis::new(cfg.diis_subspace.max(1));
+    let mut diis = diis;
     let mut e_old = 0.0;
     phases.stop(tok);
 
@@ -1307,7 +1332,7 @@ pub fn ccsd_closed_shell_with_kernel(
         // The DIIS error is the increment t_new - t (t is last pass's
         // extrapolated amplitude, which is what the history holds).
         let tok = phases.begin("iter: update + DIIS");
-        (t1, t2) = diis_step_two(&mut diis, &r1, &dia, &t1, &r2, &dijab, &t2);
+        (t1, t2) = diis_step_two(&mut diis, &r1, &dia, &t1, &r2, &dijab, &t2)?;
         drop(r2);
         phases.stop(tok);
 
@@ -1388,11 +1413,11 @@ fn diis_step_two(
     r2: &ArrayD<f64>,
     d2: &ArrayD<f64>,
     t2: &ArrayD<f64>,
-) -> (ArrayD<f64>, ArrayD<f64>) {
-    let mut out = diis_jacobi_step(diis, &[(r1, d1, t1), (r2, d2, t2)]).into_iter();
+) -> Result<(ArrayD<f64>, ArrayD<f64>), FerricError> {
+    let mut out = diis_jacobi_step(diis, &[(r1, d1, t1), (r2, d2, t2)])?.into_iter();
     let t1_ext = out.next().expect("two parts in, two out");
     let t2_ext = out.next().expect("two parts in, two out");
-    (t1_ext, t2_ext)
+    Ok((t1_ext, t2_ext))
 }
 
 /// One Jacobi update `t_new = r / D` with DIIS over the concatenation of the
@@ -1407,7 +1432,7 @@ fn diis_step_two(
 pub(crate) fn diis_jacobi_step(
     diis: &mut ferric_scf::diis::Diis,
     parts: &[(&ArrayD<f64>, &ArrayD<f64>, &ArrayD<f64>)],
-) -> Vec<ArrayD<f64>> {
+) -> Result<Vec<ArrayD<f64>>, FerricError> {
     use rayon::prelude::*;
     const CHUNK: usize = 1 << 14;
     let total: usize = parts.iter().map(|(_, _, t)| t.len()).sum();
@@ -1437,17 +1462,17 @@ pub(crate) fn diis_jacobi_step(
                 });
         }
     }
-    let ext = diis.step(&val, &err);
+    let ext = diis.try_step(&val, &err)?;
     drop((val, err));
     if let [(_, _, t)] = parts {
         // One part: reshape the column in place rather than copy it.
-        return vec![ext
+        return Ok(vec![ext
             .into_shape_with_order(IxDyn(t.shape()))
-            .expect("DIIS column has the part's length")];
+            .expect("DIIS column has the part's length")]);
     }
     let ext = ext.as_slice().expect("DIIS returns a contiguous column");
     let mut k0 = 0;
-    parts
+    Ok(parts
         .iter()
         .map(|(_, _, t)| {
             let n = t.len();
@@ -1456,7 +1481,7 @@ pub(crate) fn diis_jacobi_step(
             k0 += n;
             part
         })
-        .collect()
+        .collect())
 }
 
 /// Expand this module's **spatial-orbital** CCSD amplitudes into the
@@ -1860,9 +1885,12 @@ mod tests {
         let packed_elems = no * nv + no2 * nv2;
         let diis_bytes = crate::diis_history_elems(packed_elems, diis_subspace) * 8;
 
-        // Holds everything else with room to spare, but only a quarter of
-        // the DIIS ring on top: must be refused once the ring is charged.
-        let budget_between = non_diis_bytes + diis_bytes / 4;
+        // Holds everything else with room to spare, but less than an eighth
+        // of the DIIS ring (one of its 2 x 4 vectors) on top: must be refused
+        // once the ring is charged. On scratch disk the ring still charges
+        // two stored chunks (two vectors here), so that tier does not fit
+        // either.
+        let budget_between = non_diis_bytes + diis_bytes / 8 - 8;
 
         let cfg = CcConfig {
             frozen_core: 0,
@@ -1879,7 +1907,7 @@ mod tests {
         assert!(
             refused,
             "a budget covering every non-DIIS reservation plus only a \
-             quarter of the DIIS ring (subspace={diis_subspace}) was \
+             eighth of the DIIS ring (subspace={diis_subspace}) was \
              accepted — the packed (t1,t2) ring is still uncharged"
         );
     }

@@ -14,6 +14,8 @@
 //! need to be recomputed, and the rest of the cache is reused verbatim.
 //! `remove(0)` array shifting is replaced by index arithmetic.
 
+use ferric_core::error::FerricError;
+use ferric_tensors::store::{LaneDot, Tier, VecHistory};
 use ndarray::Array2;
 
 /// Fixed-capacity ring buffer of history vectors, addressed by physical slot.
@@ -80,27 +82,113 @@ impl<T> RingHistory<T> {
         self.slots[slot].as_ref().expect("slot must be occupied")
     }
 
+    /// The newest entry (the tests' serial reference DIIS).
+    #[cfg(test)]
     fn last(&self) -> &T {
         let last_slot = (self.next_slot + self.capacity - 1) % self.capacity;
         self.get(last_slot)
     }
 }
 
-impl RingHistory<Array2<f64>> {
-    /// [`RingHistory::push`] of a copy of `value`. Once the ring is full the
-    /// evicted entry's buffer is overwritten in place (a parallel copy, no
-    /// allocation) instead of being dropped and replaced by a fresh clone.
-    fn push_copy(&mut self, value: &Array2<f64>) -> usize {
-        let slot = self.next_slot;
-        match self.slots[slot].as_mut() {
-            Some(buf) if buf.dim() == value.dim() && buf.is_standard_layout() => {
-                par_assign(buf, value);
-            }
-            _ => self.slots[slot] = Some(value.clone()),
+/// A DIIS history of equal-shape matrices, held as a [`VecHistory`] in memory
+/// or on scratch disk (the tier the caller's memory plan chose).
+///
+/// The [`VecHistory`] is created at the first push, when the length is known.
+/// Its inner products are [`LaneDot`]s (the bits of [`unrolled_dot`]) and its
+/// linear combination accumulates `0 + c_0 v_0 + c_1 v_1 + …` in slot order,
+/// so the extrapolation is the same bits on either tier and as the in-memory
+/// ring of owned matrices this replaced.
+struct MatHistory {
+    capacity: usize,
+    tier: Tier,
+    what: &'static str,
+    shape: (usize, usize),
+    hist: Option<VecHistory>,
+}
+
+impl MatHistory {
+    fn new(capacity: usize, tier: Tier, what: &'static str) -> Self {
+        MatHistory {
+            capacity,
+            tier,
+            what,
+            shape: (0, 0),
+            hist: None,
         }
-        self.next_slot = (self.next_slot + 1) % self.capacity;
-        self.total_pushed += 1;
-        slot
+    }
+
+    fn clear(&mut self) {
+        if let Some(h) = &mut self.hist {
+            h.clear();
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.hist.as_ref().map_or(0, VecHistory::len)
+    }
+
+    fn logical_order(&self) -> Vec<usize> {
+        self.hist
+            .as_ref()
+            .map_or_else(Vec::new, VecHistory::logical_order)
+    }
+
+    fn live(&self) -> &VecHistory {
+        self.hist.as_ref().expect("a pushed DIIS history")
+    }
+
+    /// Store a copy of `m`. Returns its slot. A shape other than the one the
+    /// history holds is an error (reset first).
+    fn push(&mut self, m: &Array2<f64>) -> Result<usize, FerricError> {
+        if self.hist.is_none() || self.len() == 0 {
+            if self.hist.as_ref().is_none_or(|h| h.dim() != m.len()) {
+                self.hist = Some(VecHistory::new(
+                    self.capacity,
+                    m.len(),
+                    self.what,
+                    self.tier,
+                )?);
+            }
+            self.shape = m.dim();
+        } else if m.dim() != self.shape {
+            return Err(FerricError::General(format!(
+                "{}: a {:?} matrix pushed onto a history of {:?}",
+                self.what,
+                m.dim(),
+                self.shape
+            )));
+        }
+        let h = self.hist.as_mut().expect("created above");
+        match m.as_slice() {
+            Some(s) => h.push(s),
+            None => h.push(m.as_standard_layout().as_slice().expect("standard layout")),
+        }
+    }
+
+    /// `<entry s, m>` for each slot of `slots`.
+    fn dots_with(&self, slots: &[usize], m: &Array2<f64>) -> Result<Vec<f64>, FerricError> {
+        match m.as_slice() {
+            Some(s) => self.live().dots_with(slots, s),
+            None => self
+                .live()
+                .dots_with(slots, m.as_standard_layout().as_slice().expect("standard")),
+        }
+    }
+
+    /// `Σ_i c_i · entry(slots_i)` (only the first `slots.len()` of `c`).
+    fn combine(&self, c: &[f64], slots: &[usize]) -> Result<Array2<f64>, FerricError> {
+        let mut out = Array2::<f64>::zeros(self.shape);
+        let o = out.as_slice_mut().expect("fresh array");
+        self.live().combine(&c[..slots.len()], slots, o)?;
+        Ok(out)
+    }
+
+    /// The newest entry.
+    fn last(&self) -> Result<Array2<f64>, FerricError> {
+        let mut out = Array2::<f64>::zeros(self.shape);
+        let h = self.live();
+        h.read(h.last_slot(), out.as_slice_mut().expect("fresh array"))?;
+        Ok(out)
     }
 }
 
@@ -126,27 +214,10 @@ impl GramCache {
         self.values.iter_mut().for_each(|v| *v = 0.0);
     }
 
-    /// Recompute the row/column for `new_slot` against all currently-live slots
-    /// (including itself), using `vecs` to look up stored vectors by slot.
-    ///
-    /// The inner products are independent, so they run on the rayon pool,
-    /// one per live slot, each a serial `dot_fn` (same bits at any thread
-    /// count).
-    fn update_slot<T: Sync>(
-        &mut self,
-        new_slot: usize,
-        live_slots: &[usize],
-        vecs: &RingHistory<T>,
-        dot_fn: impl Fn(&T, &T) -> f64 + Sync,
-    ) {
-        use rayon::prelude::*;
+    /// Store the row/column of `new_slot`: `dots[k] = <new, live_slots[k]>`.
+    fn set_slot(&mut self, new_slot: usize, live_slots: &[usize], dots: &[f64]) {
         let cap = self.capacity;
-        let new_vec = vecs.get(new_slot);
-        let dots: Vec<f64> = live_slots
-            .par_iter()
-            .map(|&other| dot_fn(new_vec, vecs.get(other)))
-            .collect();
-        for (&other, d) in live_slots.iter().zip(dots) {
+        for (&other, &d) in live_slots.iter().zip(dots) {
             self.values[new_slot * cap + other] = d;
             self.values[other * cap + new_slot] = d;
         }
@@ -158,13 +229,17 @@ impl GramCache {
 }
 
 /// DIIS extrapolator with a fixed-size rolling subspace.
+///
+/// Its value and error histories are [`VecHistory`]s at the tier given to
+/// [`Diis::with_tier`] ([`Diis::new`]: in memory), so a solver whose memory
+/// plan moves the DIIS subspace to scratch disk gets the same bits.
 pub struct Diis {
-    fock_hist: RingHistory<Array2<f64>>,
-    err_hist: RingHistory<Array2<f64>>,
+    fock_hist: MatHistory,
+    err_hist: MatHistory,
     /// Optional β-spin history used by `step_pair` for coupled UHF DIIS.
     /// Kept parallel to `fock_hist`/`err_hist` when in pair mode.
-    fock_hist_b: RingHistory<Array2<f64>>,
-    err_hist_b: RingHistory<Array2<f64>>,
+    fock_hist_b: MatHistory,
+    err_hist_b: MatHistory,
     /// Cached <err_i, err_j> Gram matrix (α-only for `step`; α-contribution
     /// for `step_pair`), addressed by physical slot.
     gram: GramCache,
@@ -255,14 +330,22 @@ impl HistoryReset for DiisDriver {
 }
 
 impl Diis {
-    /// Create a DIIS accelerator with the given maximum subspace size.
+    /// Create a DIIS accelerator with the given maximum subspace size, its
+    /// history in memory.
     pub fn new(max_subspace: usize) -> Self {
+        Self::with_tier(max_subspace, Tier::Memory)
+    }
+
+    /// [`new`](Self::new) with the history at `tier` (from the caller's
+    /// memory plan, via `ferric_tensors::store::decide_all`). Same bits on
+    /// either tier.
+    pub fn with_tier(max_subspace: usize, tier: Tier) -> Self {
         let cap = max_subspace.max(1);
         Diis {
-            fock_hist: RingHistory::new(cap),
-            err_hist: RingHistory::new(cap),
-            fock_hist_b: RingHistory::new(cap),
-            err_hist_b: RingHistory::new(cap),
+            fock_hist: MatHistory::new(cap, tier, "DIIS value history"),
+            err_hist: MatHistory::new(cap, tier, "DIIS error history"),
+            fock_hist_b: MatHistory::new(cap, tier, "DIIS beta value history"),
+            err_hist_b: MatHistory::new(cap, tier, "DIIS beta error history"),
             gram: GramCache::new(cap),
             gram_b: GramCache::new(cap),
         }
@@ -280,25 +363,40 @@ impl Diis {
 
     /// Add a Fock matrix and error vector to the history, return the extrapolated Fock matrix.
     ///
-    /// The history copies, the new B-matrix row and the extrapolation run on
-    /// the rayon pool, element-wise or one inner product per task, with the
+    /// The new B-matrix row (one [`LaneDot`] per live entry, in parallel in
+    /// memory) and the extrapolation (element-wise in slot order) have the
     /// arithmetic of the serial loop element for element: the result is the
-    /// same bits at any thread count and as the serial form
+    /// same bits at any thread count, on either tier, and as the serial form
     /// (`tests::step_is_bitwise_the_serial_reference`).
+    ///
+    /// # Panics
+    ///
+    /// On a scratch-disk IO error of a disk-tier history; such callers use
+    /// [`try_step`](Self::try_step).
     pub fn step(&mut self, f: &Array2<f64>, err: &Array2<f64>) -> Array2<f64> {
-        self.fock_hist.push_copy(f);
-        let new_slot = self.err_hist.push_copy(err);
+        self.try_step(f, err)
+            .unwrap_or_else(|e| panic!("DIIS history: {e}"))
+    }
+
+    /// [`step`](Self::step), returning a history IO error.
+    pub fn try_step(
+        &mut self,
+        f: &Array2<f64>,
+        err: &Array2<f64>,
+    ) -> Result<Array2<f64>, FerricError> {
+        self.fock_hist.push(f)?;
+        let new_slot = self.err_hist.push(err)?;
         let live = self.err_hist.logical_order();
-        self.gram.update_slot(new_slot, &live, &self.err_hist, dot);
+        let dots = self.err_hist.dots_with(&live, err)?;
+        self.gram.set_slot(new_slot, &live, &dots);
 
         if live.len() < 2 {
-            return f.clone();
+            return Ok(f.clone());
         }
         let Some((c, kept)) = solve_diis_coeffs(&live, |si, sj| self.gram.get(si, sj)) else {
-            return self.fock_hist.last().clone();
+            return self.fock_hist.last();
         };
-        let vs: Vec<&Array2<f64>> = kept.iter().map(|&si| self.fock_hist.get(si)).collect();
-        linear_combination(&c, &vs)
+        self.fock_hist.combine(&c, &kept)
     }
 
     /// Coupled UHF DIIS step. Stores (F_α, F_β, err_α, err_β) pairs and
@@ -309,6 +407,10 @@ impl Diis {
     /// On the first call (no history), returns the inputs unchanged. The
     /// inner B-matrix is the sum of per-spin err inner products, equivalent
     /// to block-diagonal err vectors.
+    ///
+    /// # Panics
+    ///
+    /// On a scratch-disk IO error of a disk-tier history.
     pub fn step_pair(
         &mut self,
         f_a: &Array2<f64>,
@@ -316,23 +418,36 @@ impl Diis {
         err_a: &Array2<f64>,
         err_b: &Array2<f64>,
     ) -> (Array2<f64>, Array2<f64>) {
+        self.try_step_pair(f_a, f_b, err_a, err_b)
+            .unwrap_or_else(|e| panic!("DIIS history: {e}"))
+    }
+
+    /// [`step_pair`](Self::step_pair), returning a history IO error.
+    pub fn try_step_pair(
+        &mut self,
+        f_a: &Array2<f64>,
+        f_b: &Array2<f64>,
+        err_a: &Array2<f64>,
+        err_b: &Array2<f64>,
+    ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
         // Reuse fock_hist/err_hist for α; keep β in parallel ring buffers.
-        self.fock_hist.push_copy(f_a);
-        let new_slot = self.err_hist.push_copy(err_a);
-        self.fock_hist_b.push_copy(f_b);
-        let new_slot_b = self.err_hist_b.push_copy(err_b);
+        self.fock_hist.push(f_a)?;
+        let new_slot = self.err_hist.push(err_a)?;
+        self.fock_hist_b.push(f_b)?;
+        let new_slot_b = self.err_hist_b.push(err_b)?;
         debug_assert_eq!(
             new_slot, new_slot_b,
             "α/β ring buffers must stay in lockstep"
         );
 
         let live = self.err_hist.logical_order();
-        self.gram.update_slot(new_slot, &live, &self.err_hist, dot);
-        self.gram_b
-            .update_slot(new_slot_b, &live, &self.err_hist_b, dot);
+        let dots = self.err_hist.dots_with(&live, err_a)?;
+        self.gram.set_slot(new_slot, &live, &dots);
+        let dots_b = self.err_hist_b.dots_with(&live, err_b)?;
+        self.gram_b.set_slot(new_slot_b, &live, &dots_b);
 
         if live.len() < 2 {
-            return (f_a.clone(), f_b.clone());
+            return Ok((f_a.clone(), f_b.clone()));
         }
         // Joint inner product = α-block + β-block (block-diagonal err vector).
         // Same oldest-first shrink-and-retry as `step` — see `solve_diis_coeffs`.
@@ -340,29 +455,26 @@ impl Diis {
             self.gram.get(si, sj) + self.gram_b.get(si, sj)
         });
         let Some((c, kept)) = solved else {
-            return (
-                self.fock_hist.last().clone(),
-                self.fock_hist_b.last().clone(),
-            );
+            return Ok((self.fock_hist.last()?, self.fock_hist_b.last()?));
         };
-        let va: Vec<&Array2<f64>> = kept.iter().map(|&si| self.fock_hist.get(si)).collect();
-        let vb: Vec<&Array2<f64>> = kept.iter().map(|&si| self.fock_hist_b.get(si)).collect();
-        (linear_combination(&c, &va), linear_combination(&c, &vb))
+        Ok((
+            self.fock_hist.combine(&c, &kept)?,
+            self.fock_hist_b.combine(&c, &kept)?,
+        ))
     }
 } // impl Diis
 
 /// `<a, b> = Σ_k a_k b_k`, bit-identical to `(a * b).sum()` and without its
 /// temporary.
 ///
-/// `(a * b).sum()` allocated a full product array per call, and `Diis::step`
-/// makes one call per live history entry per step (the CC amplitude vectors
-/// are ~1e6-1e8 long). For two standard-layout operands the product array is
-/// standard layout too, and ndarray's `sum` folds its memory-order slice with
+/// For two standard-layout operands the product array is standard layout
+/// too, and ndarray's `sum` folds its memory-order slice with
 /// `numeric_util::unrolled_fold` (eight lane accumulators, combined as
 /// `((((0 + (p0+p4)) + (p1+p5)) + (p2+p6)) + (p3+p7))`, then at most seven
 /// tail elements). [`unrolled_dot`] is that fold over the products formed on
 /// the fly, so every rounding is the same. Any other layout keeps the old
-/// expression.
+/// expression. [`Diis`] itself dots through its [`VecHistory`], whose
+/// [`LaneDot`] is the same fold fed chunk by chunk.
 fn dot(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
     match (a.as_slice(), b.as_slice()) {
         (Some(x), Some(y)) if a.dim() == b.dim() => unrolled_dot(x, y),
@@ -371,87 +483,10 @@ fn dot(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
 }
 
 /// ndarray 0.16's `numeric_util::unrolled_fold` applied to `x_k * y_k` (see
-/// [`dot`]). Pinned against `(a * b).sum()` bit for bit by
+/// [`dot`]): [`LaneDot::dot`]. Pinned against `(a * b).sum()` bit for bit by
 /// `tests::dot_is_bitwise_the_product_sum`.
 fn unrolled_dot(x: &[f64], y: &[f64]) -> f64 {
-    debug_assert_eq!(x.len(), y.len());
-    let mut p = [0.0f64; 8];
-    // Same lanes, same order as the `chunks_exact(8)` form: eight running
-    // partial sums over whole chunks, combined pairwise, then the tail.
-    let (xc, x_tail) = x.as_chunks::<8>();
-    let (yc, y_tail) = y.as_chunks::<8>();
-    for (xs, ys) in xc.iter().zip(yc) {
-        for l in 0..8 {
-            p[l] += xs[l] * ys[l];
-        }
-    }
-    let mut acc = 0.0f64;
-    acc += p[0] + p[4];
-    acc += p[1] + p[5];
-    acc += p[2] + p[6];
-    acc += p[3] + p[7];
-    for (a, b) in x_tail.iter().zip(y_tail) {
-        acc += a * b;
-    }
-    acc
-}
-
-/// Elements per task of the parallel element-wise passes over a history
-/// vector (copy-in, extrapolation). Each element's arithmetic is the same
-/// whatever the chunking, so this only sets the task granularity.
-const ELEMENTWISE_CHUNK: usize = 1 << 15;
-
-/// `dst = src` element-wise on the rayon pool (both standard layout and the
-/// same shape), else a serial assign. Bit-exact either way.
-fn par_assign(dst: &mut Array2<f64>, src: &Array2<f64>) {
-    use rayon::prelude::*;
-    match (dst.as_slice_mut(), src.as_slice()) {
-        (Some(d), Some(s)) if d.len() == s.len() => d
-            .par_chunks_mut(ELEMENTWISE_CHUNK)
-            .zip(s.par_chunks(ELEMENTWISE_CHUNK))
-            .for_each(|(dc, sc)| dc.copy_from_slice(sc)),
-        _ => dst.assign(src),
-    }
-}
-
-/// `Σ_i c_i v_i`, each element accumulated as `0 + c_0 v_0[k] + c_1 v_1[k] +
-/// …` in `i` order: the bits of a zeroed array followed by `scaled_add(c_i,
-/// v_i)` for each `i` in turn (ndarray's `scaled_add` is `y = y + alpha * x`).
-/// Element-wise independent, so the chunks run on the rayon pool with the
-/// same bits at any thread count.
-fn linear_combination(c: &[f64], vs: &[&Array2<f64>]) -> Array2<f64> {
-    use rayon::prelude::*;
-    // `solve_diis_coeffs` returns the Lagrange multiplier as a trailing entry
-    // (length m + 1 for m vectors); only the first `vs.len()` are weights.
-    debug_assert!(c.len() >= vs.len());
-    let c = &c[..vs.len()];
-    let dim = vs[0].dim();
-    let mut out = Array2::<f64>::zeros(dim);
-    let slices: Option<Vec<&[f64]>> = vs
-        .iter()
-        .map(|v| v.as_slice().filter(|_| v.dim() == dim))
-        .collect();
-    match (slices, out.as_slice_mut()) {
-        (Some(srcs), Some(o)) => {
-            o.par_chunks_mut(ELEMENTWISE_CHUNK)
-                .enumerate()
-                .for_each(|(chunk, oc)| {
-                    let k0 = chunk * ELEMENTWISE_CHUNK;
-                    for (ci, src) in c.iter().zip(&srcs) {
-                        let sc = &src[k0..k0 + oc.len()];
-                        for (y, &x) in oc.iter_mut().zip(sc) {
-                            *y += ci * x;
-                        }
-                    }
-                });
-        }
-        _ => {
-            for (&ci, v) in c.iter().zip(vs) {
-                out.scaled_add(ci, *v);
-            }
-        }
-    }
-    out
+    LaneDot::dot(x, y)
 }
 
 // ===========================================================================
@@ -2352,7 +2387,7 @@ mod tests {
 
     /// `Diis::step` and `step_pair` return the pre-change bits on 1, 3 and 6
     /// threads, through several ring evictions, for a CC-like long column
-    /// (longer than `ELEMENTWISE_CHUNK`, length not a multiple of 8) and a
+    /// (longer than the element-wise task chunk, length not a multiple of 8) and a
     /// small square SCF-like matrix.
     #[test]
     fn step_is_bitwise_the_serial_reference() {

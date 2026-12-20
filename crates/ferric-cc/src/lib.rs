@@ -15,15 +15,9 @@ use ndarray::{Array2, Array4};
 
 /// Elements held by an amplitude DIIS ring at steady state.
 ///
-/// `Diis::step` clones BOTH of its arguments into SEPARATE ring histories on
-/// every call (`ferric_scf::diis` :231-233):
-///
-/// ```text
-/// self.fock_hist.push(f.clone());
-/// let new_slot = self.err_hist.push(err.clone());
-/// ```
-///
-/// so a subspace of `n` holds `2n` full-size tensors, not `n`. For the CC
+/// `Diis::step` copies BOTH of its arguments into SEPARATE histories on
+/// every call (`ferric_scf::diis`, value and error), so a subspace of `n`
+/// holds `2n` full-size tensors, not `n`. For the CC
 /// amplitude drivers each argument is one `oovv_elems`
 /// (`(no2·nv2, no2·nv2)`), giving 12 copies at the default
 /// `diis_subspace = 6` — against the 5 the plans charged:
@@ -41,6 +35,30 @@ pub fn diis_history_elems(per_tensor_elems: usize, subspace: usize) -> usize {
     per_tensor_elems
         .saturating_mul(2)
         .saturating_mul(subspace.max(1))
+}
+
+/// The plan label of an amplitude DIIS history ([`diis_history_elems`]).
+pub(crate) const DIIS_LABEL: &str = "DIIS amplitude + error history (2 x diis_subspace)";
+
+/// Decide where an amplitude DIIS history lives and build it: the plan's
+/// DIIS reservation `label` ([`diis_history_elems`] of `per_tensor_elems`)
+/// becomes the [`VecHistory`](ferric_tensors::store::VecHistory) want of the
+/// value and error histories, decided by
+/// [`decide_all`](ferric_tensors::store::decide_all) against the rest of
+/// `plan`: in memory when the plan fits (charged at the stored, chunk-padded
+/// size), else on scratch disk at two chunks. The DIIS extrapolation is the
+/// same bits on either tier. Call before `commit`. Refuses (with the plan's
+/// breakdown) only when the plan does not fit with the history on disk.
+pub(crate) fn plan_diis(
+    plan: &mut ferric_core::memory::plan::MemoryPlan,
+    label: &str,
+    per_tensor_elems: usize,
+    subspace: usize,
+) -> Result<ferric_scf::diis::Diis, ferric_core::FerricError> {
+    use ferric_tensors::store::{decide_all, VecHistory};
+    let want = VecHistory::want(label, subspace.max(1), per_tensor_elems, 2);
+    let tier = decide_all(plan, std::slice::from_ref(&want))?[0].tier;
+    Ok(ferric_scf::diis::Diis::with_tier(subspace.max(1), tier))
 }
 
 /// Strict ADC(2) singlet excitation energies (closed-shell RHF, RI).

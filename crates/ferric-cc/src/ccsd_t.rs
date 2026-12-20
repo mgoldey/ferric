@@ -97,11 +97,11 @@ use ferric_integrals::blas_threads::with_blas_threads;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::DressedRi;
 use ferric_mp2::rimp2::active_occ;
-use ferric_mp2::spinorbital::{asym_phys, ri_b, transpose_b};
+use ferric_mp2::spinorbital::{asym_phys, ri_ov_oo_vv, transpose_b};
 use ferric_scf::ScfResult;
 #[cfg(test)]
 use ferric_tensors::permute_to_owned;
-use ferric_tensors::{einsum, Axis};
+use ferric_tensors::einsum;
 #[cfg(test)]
 use ndarray::IxDyn;
 use ndarray::{Array2, Array3, ArrayD, Axis as NdAxis};
@@ -515,9 +515,7 @@ pub fn ccsd_t(
 
     // Dressed RI 3-index MO blocks (same construction as the CCSD driver).
     let ri = DressedRi::new(op, obs, dfbs)?;
-    let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
-    let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
-    let b_vv = ri_b(&ri, &c_vir, &c_vir, Axis::V, Axis::V);
+    let (b_ov, b_oo, b_vv) = ri_ov_oo_vv(&ri, &c_occ, &c_vir)?;
     let b_vo = transpose_b(&b_ov);
     drop(ri); // the AO tensor; every block it feeds is built
 
@@ -1105,11 +1103,9 @@ mod tests {
         let c_occ = c.slice(ndarray::s![.., first_occ..nocc_total]).to_owned();
         let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
         let ri = DressedRi::new(op, &obs, &dfbs).unwrap();
-        let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
-        let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
-        let b_vv = ri_b(&ri, &c_vir, &c_vir, Axis::V, Axis::V);
+        let (b_ov, b_oo, b_vv) = ri_ov_oo_vv(&ri, &c_occ, &c_vir).unwrap();
         let b_vo = transpose_b(&b_ov);
-        use Axis::{O, V};
+        use ferric_tensors::Axis::{O, V};
 
         let bcei = {
             let d: ArrayD<f64> = einsum!("Pbe,Pci->beci", &b_vv, &b_vo);

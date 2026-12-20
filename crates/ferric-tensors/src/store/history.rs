@@ -14,7 +14,7 @@
 //! extrapolation does. Neither depends on the tier or the thread count.
 
 use super::panel::PanelStore;
-use super::residency::{Residency, Tier};
+use super::residency::{Residency, StoreWant, Tier};
 use ferric_core::error::FerricError;
 use rayon::prelude::*;
 
@@ -117,6 +117,17 @@ impl VecHistory {
         cap.max(1) * dim.div_ceil(chunk).max(1) * chunk
     }
 
+    /// The [`StoreWant`] of `histories` histories of `cap` vectors of length
+    /// `dim` (e.g. 2 for DIIS values and errors), for a method's
+    /// [`decide_all`](super::decide_all). In memory it charges
+    /// [`capacity_elems`](Self::capacity_elems) per history; on disk, two
+    /// stored chunks.
+    pub fn want(label: impl Into<String>, cap: usize, dim: usize, histories: usize) -> StoreWant {
+        let chunk = HISTORY_CHUNK.min(dim.div_ceil(8) * 8).max(8);
+        let rows = histories.max(1) * Self::capacity_elems(cap, dim) / chunk;
+        StoreWant::new(label, rows, chunk, 1)
+    }
+
     /// Vector length.
     pub fn dim(&self) -> usize {
         self.dim
@@ -214,15 +225,24 @@ impl VecHistory {
             .with_rows(slot * self.nchunk + k, 1, buf, |p| f(&p.as_slice().expect("row")[..n]))
     }
 
+    /// `f(entry slot)` on the whole entry as one slice: zero-copy in memory,
+    /// read into `buf` (one entry long) on disk.
+    pub fn with_entry<R>(
+        &self,
+        slot: usize,
+        buf: &mut Vec<f64>,
+        f: impl FnOnce(&[f64]) -> R,
+    ) -> Result<R, FerricError> {
+        let dim = self.dim;
+        self.store.with_rows(slot * self.nchunk, self.nchunk, buf, |v| {
+            f(&v.as_slice().expect("whole rows are contiguous")[..dim])
+        })
+    }
+
     /// Copy entry `slot` into `out`.
     pub fn read(&self, slot: usize, out: &mut [f64]) -> Result<(), FerricError> {
         self.check_len(out.len())?;
-        let mut buf = Vec::new();
-        for k in 0..self.nchunk {
-            let r = self.piece(k);
-            self.with_piece(slot, k, &mut buf, |p| out[r].copy_from_slice(p))?;
-        }
-        Ok(())
+        self.with_entry(slot, &mut Vec::new(), |s| out.copy_from_slice(s))
     }
 
     /// `<entry slot, v>`, the same bits as [`LaneDot::dot`] over whole vectors.

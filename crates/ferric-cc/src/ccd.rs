@@ -4,9 +4,9 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::mo_transform::{plan_ao_tensor, DressedRi};
 use ferric_mp2::rimp2::active_occ;
-use ferric_mp2::spinorbital::{asym_oovv, asym_ovvo, asym_same, ri_b, transpose_b};
+use ferric_mp2::spinorbital::{asym_oovv, asym_ovvo, asym_same, ri_ov_oo_vv, transpose_b};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, permute_to_owned, Axis, Tensor};
@@ -114,7 +114,7 @@ pub fn ccd_spinorbital(
         format!("CCD (no={no}, nv={nv} spatial; {no2}o/{nv2}v spin-orbital)"),
     );
     plan.reserve(
-        "eri3_ao (P|mn)",
+        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );
@@ -159,12 +159,12 @@ pub fn ccd_spinorbital(
             .saturating_mul(6),
         Lifetime::Resident,
     );
-    // DIIS ring on flattened t (no2*nv2, no2*nv2): `Diis::step` clones BOTH
+    // DIIS ring on flattened t (no2*nv2, no2*nv2): `Diis::step` copies BOTH
     // arguments into separate histories every call, so a subspace of n holds
     // 2n full-size copies of this driver's `oovv`-shaped amplitude tensor.
     // See `crate::diis_history_elems`'s doc for the general derivation.
     plan.reserve(
-        "DIIS amplitude + error history (2 x diis_subspace)",
+        crate::DIIS_LABEL,
         crate::diis_history_elems(
             no2.saturating_pow(2).saturating_mul(nv2.saturating_pow(2)),
             cfg.diis_subspace,
@@ -184,15 +184,20 @@ pub fn ccd_spinorbital(
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
+    let ao = plan_ao_tensor(&mut plan, dfbs.nbasis(), obs.nbasis())?;
+    let mut diis = crate::plan_diis(
+        &mut plan,
+        crate::DIIS_LABEL,
+        no2.pow(2) * nv2.pow(2),
+        cfg.diis_subspace,
+    )?;
     let _charge = plan.commit()?;
 
     // V^{-1/2} metric and AO 3-center integrals.
-    let ri = DressedRi::new(op, obs, dfbs)?;
+    let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
 
-    // Spatial dressed RI 3-index MO blocks.
-    let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
-    let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
-    let b_vv = ri_b(&ri, &c_vir, &c_vir, Axis::V, Axis::V);
+    // Spatial dressed RI 3-index MO blocks, in one pass.
+    let (b_ov, b_oo, b_vv) = ri_ov_oo_vv(&ri, &c_occ, &c_vir)?;
     let b_vo = transpose_b(&b_ov);
     drop(ri); // the AO tensor; every block it feeds is built
 
@@ -261,7 +266,7 @@ pub fn ccd_spinorbital(
 
     // DIIS on amplitudes flattened to (no2*nv2, no2*nv2).
     let dim = no2 * nv2;
-    let mut diis = ferric_scf::diis::Diis::new(cfg.diis_subspace.max(1));
+
     let mut e_old = 0.0;
 
     for iter in 0..cfg.max_iter {
@@ -360,7 +365,7 @@ pub fn ccd_spinorbital(
             .into_shape_with_order((dim, dim))
             .unwrap()
             .to_owned();
-        let t_ext = diis.step(&t_flat, &err_flat);
+        let t_ext = diis.try_step(&t_flat, &err_flat)?;
         t = t_ext
             .into_shape_with_order(IxDyn(&[no2, no2, nv2, nv2]))
             .unwrap();
@@ -547,7 +552,7 @@ mod tests {
 
     /// The DIIS amplitude/error history must be charged.
     ///
-    /// `Diis::step` clones BOTH its arguments into separate ring histories
+    /// `Diis::step` copies BOTH its arguments into separate ring histories
     /// every call, so a subspace of n holds 2n full `oovv`-shaped tensors —
     /// against the 6 the working-set line already charges. Rather than
     /// guess a discriminating budget, this reconstructs the OTHER
@@ -593,9 +598,12 @@ mod tests {
         let diis_bytes = crate::diis_history_elems(oovv_elems, diis_subspace) * 8;
 
         // Budget holds everything else with room to spare, but less than
-        // half the DIIS ring on top: must be refused once the ring is
+        // an eighth of the DIIS ring on top: must be refused once the ring is
         // charged, and would have been ACCEPTED by a guard that omits it.
-        let budget_between = non_diis_bytes + diis_bytes / 4;
+        // (An eighth of 2 x 4 slots is one vector: less than the two stored
+        // chunks the ring charges even on scratch disk, so the disk tier does
+        // not fit either.)
+        let budget_between = non_diis_bytes + diis_bytes / 8 - 8;
 
         let cfg = CcConfig {
             frozen_core: 0,
@@ -611,7 +619,7 @@ mod tests {
         assert!(
             refused,
             "a budget covering every non-DIIS reservation plus only a \
-             quarter of the DIIS ring (subspace={diis_subspace}) was \
+             eighth of the DIIS ring (subspace={diis_subspace}) was \
              accepted — the ring is still uncharged"
         );
     }

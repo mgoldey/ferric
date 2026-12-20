@@ -763,6 +763,7 @@ dependencies = [
  "ferric-mm",
  "ferric-pcm",
  "ferric-quadrature",
+ "ferric-tensors",
  "ferric-testkit",
  "mpi",
  "ndarray",

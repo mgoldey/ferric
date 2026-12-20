@@ -27,7 +27,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::mo_factors::MoPair;
+use ferric_mp2::mo_transform::{plan_ao_tensor, AoTier, DressedRi};
 use ferric_mp2::rimp2::active_occ;
 use ferric_scf::result::Spin;
 use ferric_scf::{PreparedAux, ScfResult};
@@ -226,6 +227,20 @@ impl URiBlocks {
         scf: &ScfResult,
         frozen_core: usize,
     ) -> Result<Self, FerricError> {
+        Self::build_with(mol, obs, dfbs, op, scf, frozen_core, AoTier::Dense)
+    }
+
+    /// [`build`](Self::build) with the AO tensor at the tier the method's
+    /// plan chose ([`ferric_mp2::mo_transform::plan_ao_tensor`]).
+    pub fn build_with(
+        mol: &Molecule,
+        obs: &PreparedBasis,
+        dfbs: &PreparedBasis,
+        op: Operator,
+        scf: &ScfResult,
+        frozen_core: usize,
+        ao: AoTier,
+    ) -> Result<Self, FerricError> {
         let (nocc, nmo) = uhf_counts(mol, scf)?;
         let no = [
             active_occ(nocc[0], frozen_core)?,
@@ -234,37 +249,37 @@ impl URiBlocks {
         let nv = [nmo[0] - nocc[0], nmo[1] - nocc[1]];
         let mos = [scf.mos_a(), scf.mos_b()];
         let eps = [scf.eps_a(), scf.eps_b()];
-        let ri = DressedRi::new(op, obs, dfbs)?;
-        let mut b_ov = Vec::with_capacity(2);
-        let mut b_oo = Vec::with_capacity(2);
-        let mut b_vv = Vec::with_capacity(2);
-        let mut eo = Vec::with_capacity(2);
-        let mut ev = Vec::with_capacity(2);
-        for s in 0..2 {
-            let c = mos[s];
-            let c_occ = c.slice(ndarray::s![.., frozen_core..nocc[s]]).to_owned();
-            let c_vir = c.slice(ndarray::s![.., nocc[s]..nmo[s]]).to_owned();
-            b_ov.push(ri.block(&c_occ, &c_vir));
-            b_oo.push(ri.block(&c_occ, &c_occ));
-            b_vv.push(ri.block(&c_vir, &c_vir));
-            eo.push(eps[s][frozen_core..nocc[s]].to_vec());
-            ev.push(eps[s][nocc[s]..nmo[s]].to_vec());
-        }
-        let pair = |mut v: Vec<Array3<f64>>| {
-            let b = v.pop().expect("beta");
-            let a = v.pop().expect("alpha");
-            [a, b]
-        };
-        let [eo_a, eo_b]: [Vec<f64>; 2] = eo.try_into().expect("two spins");
-        let [ev_a, ev_b]: [Vec<f64>; 2] = ev.try_into().expect("two spins");
+        let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
+        let occ: [Array2<f64>; 2] = std::array::from_fn(|s| {
+            mos[s]
+                .slice(ndarray::s![.., frozen_core..nocc[s]])
+                .to_owned()
+        });
+        let vir: [Array2<f64>; 2] =
+            std::array::from_fn(|s| mos[s].slice(ndarray::s![.., nocc[s]..nmo[s]]).to_owned());
+        // Every block of both spins in one pass over the AO tensor.
+        let pairs: Vec<MoPair<'_>> = (0..2)
+            .flat_map(|s| {
+                [
+                    MoPair::new(&occ[s], &vir[s]),
+                    MoPair::new(&occ[s], &occ[s]),
+                    MoPair::new(&vir[s], &vir[s]),
+                ]
+            })
+            .collect();
+        let mut blocks = ri.blocks(&pairs)?.into_iter();
+        drop(ri);
+        let mut next = || blocks.next().expect("six pairs in, six blocks out");
+        let [ov_a, oo_a, vv_a] = [next(), next(), next()];
+        let [ov_b, oo_b, vv_b] = [next(), next(), next()];
         Ok(Self {
             no,
             nv,
-            eo: [eo_a, eo_b],
-            ev: [ev_a, ev_b],
-            b_ov: pair(b_ov),
-            b_oo: pair(b_oo),
-            b_vv: pair(b_vv),
+            eo: std::array::from_fn(|s| eps[s][frozen_core..nocc[s]].to_vec()),
+            ev: std::array::from_fn(|s| eps[s][nocc[s]..nmo[s]].to_vec()),
+            b_ov: [ov_a, ov_b],
+            b_oo: [oo_a, oo_b],
+            b_vv: [vv_a, vv_b],
         })
     }
 
@@ -821,6 +836,16 @@ pub struct UCcsdShape {
     pub diis_subspace: usize,
 }
 
+/// Elements of one packed UCCSD amplitude set (`t2aa`, `t2ab`, `t2bb`, `t1a`,
+/// `t1b`): the length of the DIIS vector.
+fn u_amp_elems([oa, ob]: [usize; 2], [va, vb]: [usize; 2]) -> usize {
+    let m = |xs: &[usize]| xs.iter().fold(1usize, |acc, &x| acc.saturating_mul(x));
+    m(&[oa, oa, va, va])
+        .saturating_add(m(&[oa, ob, va, vb]))
+        .saturating_add(m(&[ob, ob, vb, vb]))
+        .saturating_add(oa * va + ob * vb)
+}
+
 /// The UCCSD [`MemoryPlan`] for `shape`.
 ///
 /// Charged: the AO 3-index tensor (transient), the per-spin RI blocks, every
@@ -843,7 +868,7 @@ pub fn u_ccsd_memory_plan(shape: UCcsdShape, budget_bytes: Option<usize>) -> Mem
     );
     let m = |xs: &[usize]| xs.iter().fold(1usize, |acc, &x| acc.saturating_mul(x));
     plan.reserve(
-        "eri3_ao (P|mn)",
+        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
         m(&[naux, nbas, nbas]),
         Lifetime::Transient,
     );
@@ -875,17 +900,14 @@ pub fn u_ccsd_memory_plan(shape: UCcsdShape, budget_bytes: Option<usize>) -> Mem
         ovov.saturating_mul(4),
         Lifetime::Resident,
     );
-    let amps = m(&[oa, oa, va, va])
-        .saturating_add(m(&[oa, ob, va, vb]))
-        .saturating_add(m(&[ob, ob, vb, vb]))
-        .saturating_add(oa * va + ob * vb);
+    let amps = u_amp_elems(no, nv);
     plan.reserve(
         "amplitude working set (x8: t, update, previous, denominators, W intermediates)",
         amps.saturating_mul(8),
         Lifetime::Resident,
     );
     plan.reserve(
-        "DIIS amplitude + error history (2 x diis_subspace)",
+        crate::DIIS_LABEL,
         crate::diis_history_elems(amps, diis_subspace),
         Lifetime::Resident,
     );
@@ -932,13 +954,16 @@ pub fn u_ccsd(
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
+    let ao = plan_ao_tensor(&mut plan, dfbs.nbasis(), obs.nbasis())?;
+    let diis =
+        crate::plan_diis(&mut plan, crate::DIIS_LABEL, u_amp_elems(no, nv), cfg.diis_subspace)?;
     // HARD: every block is dense with no streaming fallback.
     let _charge = plan.commit()?;
 
-    let ri = URiBlocks::build(mol, obs, dfbs, op, scf, cfg.frozen_core)?;
+    let ri = URiBlocks::build_with(mol, obs, dfbs, op, scf, cfg.frozen_core, ao)?;
     let eris = UEris::build(&ri);
     let den = Denoms::new(&ri);
-    solve(&eris, &den, cfg)
+    solve(&eris, &den, cfg, diis)
 }
 
 /// [`u_ccsd`] on the system `aux` was prepared on; see [`PreparedAux`] for
@@ -953,7 +978,12 @@ pub fn u_ccsd_on(
     u_ccsd(sys.mol(), sys.basis(), aux.basis(), sys.op(), scf, cfg)
 }
 
-fn solve(eris: &UEris, den: &Denoms, cfg: &CcConfig) -> Result<UCcsdResult, FerricError> {
+fn solve(
+    eris: &UEris,
+    den: &Denoms,
+    cfg: &CcConfig,
+    mut diis: ferric_scf::diis::Diis,
+) -> Result<UCcsdResult, FerricError> {
     // MP2 guess: t1 = 0, t2 = <ij||ab> / D.
     let ovov_ijab = tr(&eris.ovov, &[0, 2, 1, 3]);
     let ovov_b_ijab = tr(&eris.ovov_b, &[0, 2, 1, 3]);
@@ -964,7 +994,6 @@ fn solve(eris: &UEris, den: &Denoms, cfg: &CcConfig) -> Result<UCcsdResult, Ferr
         t2ab: tr(&eris.ov_ov, &[0, 2, 1, 3]) / &den.d2ab,
         t2bb: (&ovov_b_ijab - &tr(&ovov_b_ijab, &[0, 1, 3, 2])) / &den.d2bb,
     };
-    let mut diis = ferric_scf::diis::Diis::new(cfg.diis_subspace.max(1));
     let mut e_old = {
         let (a, b, c) = energy(&t, eris);
         a + b + c
@@ -974,7 +1003,7 @@ fn solve(eris: &UEris, den: &Denoms, cfg: &CcConfig) -> Result<UCcsdResult, Ferr
         let t_new = update_amps(&t, eris, den);
         let v_new = t_new.to_column();
         let err = &v_new - &t.to_column();
-        let ext = diis.step(&v_new, &err);
+        let ext = diis.try_step(&v_new, &err)?;
         let t_next = t.unflatten_like(&ext);
         let step = t_next.max_abs_diff(&t);
         t = t_next;

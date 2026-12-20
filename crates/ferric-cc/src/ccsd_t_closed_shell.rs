@@ -152,10 +152,10 @@ use ferric_integrals::blas_threads::with_blas_threads;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::DressedRi;
 use ferric_mp2::rimp2::active_occ;
-use ferric_mp2::spinorbital::ri_b;
+use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
-use ferric_tensors::{einsum, Axis};
+use ferric_tensors::einsum;
 use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, Array3, Array4};
 use rayon::prelude::*;
@@ -662,11 +662,8 @@ pub fn ccsd_t_closed_shell(
     let tok = phases.begin("setup: metric + AO 3-index");
     let ri = DressedRi::new(op, obs, dfbs)?;
     phases.stop(tok);
-    use Axis::{O, V};
     let tok = phases.begin("setup: RI B blocks");
-    let b_ov = ri_b(&ri, &c_occ, &c_vir, O, V);
-    let b_oo = ri_b(&ri, &c_occ, &c_occ, O, O);
-    let b_vv = ri_b(&ri, &c_vir, &c_vir, V, V);
+    let (b_ov, b_oo, b_vv) = ri_ov_oo_vv(&ri, &c_occ, &c_vir)?;
     drop(ri);
     phases.stop(tok);
 
