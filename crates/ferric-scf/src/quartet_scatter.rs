@@ -3038,6 +3038,31 @@ impl PairJk<'_> {
         }
     }
 
+    /// Digest one computed block `(s1 s2|s3 s4)` of the current bra pair into
+    /// J only, on a spec that builds J and one exchange channel: the exchange
+    /// half partials are left untouched. For a walk that screens J and K
+    /// separately per quartet (LinK's fused J+K walk,
+    /// [`crate::link_k::LinkK`]) and computed this block for J alone: its
+    /// exchange contribution is below `integral_thresh` by the exchange key.
+    ///
+    /// One exchange channel at most (the closed-shell spec): the pointer
+    /// layout of `quartet_t::<true, 0, _>` covers at most three partials.
+    pub(crate) fn quartet_j_only(
+        &mut self,
+        q: &[f64],
+        dims: &[usize],
+        offs: &[usize],
+        s3: usize,
+        s4: usize,
+    ) {
+        assert!(
+            self.spec.has_j() && self.spec.kd.len() <= 1,
+            "pair digest: quartet_j_only needs a J spec with at most one exchange channel"
+        );
+        self.quartets += 1;
+        self.quartet_t::<true, 0, false>(q, dims, offs, s3, s4);
+    }
+
     #[inline(always)]
     fn quartet_t<const J: bool, const NK: usize, const GEN: bool>(
         &mut self,

@@ -315,6 +315,63 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
     fn incremental_exact(&self) -> bool {
         true
     }
+
+    /// The fused J+K walk ([`LinkWalk::run_jk`]) runs on the unrotated
+    /// Coulomb operator. A rotated basis or an attenuated operator (the
+    /// short-range exchange of a range-separated hybrid, whose J is not
+    /// wanted) keeps the K-only walk beside a separate J.
+    fn fuses_coulomb(&mut self) -> bool {
+        self.op == Operator::coulomb() && matches!(self.rotation(), Ok(None))
+    }
+
+    fn build_jk(
+        &mut self,
+        d: &Array2<f64>,
+        j: &mut Array2<f64>,
+        k: &mut Array2<f64>,
+    ) -> Result<usize, FerricError> {
+        let nbf = self.prep.nbasis();
+        let pre = crate::quartet_scatter::check_nbf_shapes(
+            "LinkK::build_jk",
+            nbf,
+            &[("d", d.dim()), ("j", j.dim()), ("k", k.dim())],
+        )
+        .and_then(|()| self.ctx.check_interrupted())
+        .and_then(|()| match self.pool {
+            Some(_) => Ok(()),
+            None => crate::engine_pool::EnginePool::new(
+                self.op,
+                self.prep,
+                ferric_integrals::engine_pool::eri_precision(),
+            )
+            .map(|p| self.pool = Some(p)),
+        });
+        if let Err(e) = pre {
+            // The walk's only collective is its J/K reduction; a rank that
+            // failed the steps above still enters it, carrying the failure.
+            return match crate::reduce::reduce_partials_across_ranks::<2>(
+                self.ctx,
+                Err(e),
+                (nbf, nbf),
+                crate::rank_agree::stage::LINK_JK,
+            ) {
+                Err(e) => Err(e),
+                Ok(_) => unreachable!("a failed partial is an error"),
+            };
+        }
+        let pool = self.pool.as_ref().expect("pool initialized above");
+        // The fused walk screens every quartet on the density table itself,
+        // so it reads no density-pair list.
+        FusedWalk {
+            ctx: self.ctx,
+            prep: self.prep,
+            bound: self.bound,
+            thresh: self.thresh,
+            mem_budget: self.mem_budget,
+            pool,
+        }
+        .run(d, j, k)
+    }
 }
 
 impl<Bw: Bound> LinkWalk<'_, Bw> {
@@ -545,6 +602,193 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
         k.assign(&k_out);
 
         Ok(count_acc.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// LinK's fused J+K walk ([`KBuilder::build_jk`]): one integral pass that
+/// builds the four-centre Coulomb matrix and the exchange matrix together,
+/// screening each with its own density key.
+///
+/// # Why LinK needs this to beat the default builder
+///
+/// With exact J, the K-only walk ran beside a separate direct-J pass. J is
+/// long-range: a bra pair at one end of a water chain still couples to a ket
+/// pair at the other end through `D[λσ]`, so J keeps `O(N²)` quartets while
+/// LinK's exchange keeps `O(N)`. The default `DirectJK` gets K from the same
+/// integrals it computes for J, so a separate J pass plus a separate K pass
+/// computed every exchange quartet twice: measured on PBE0/def2-SVP water
+/// chains, the K-only LinK route was 23% slower than `direct` at 16 waters and
+/// level at 32, and never ahead.
+///
+/// The fused walk computes each quartet once, as `DirectJK` does, and keeps
+/// LinK's two advantages over it:
+///
+/// * **Kets from the significant-pair list.** `DirectJK` walks every
+///   canonical `(s3, s4)` with `s3 <= s1` and tests each; this walk visits
+///   only ket pairs whose Schwarz factor can pass with the largest density
+///   block, and skips a whole `s3` row when its best pair cannot.
+/// * **Exchange screened on its own key.** A quartet is computed when either
+///   key passes, `Q·max(D12, D34) ≥ τ` (J, [`DensityScreen::JPair`]) or
+///   `Q·max(D13, D14, D23, D24) ≥ τ` (K, [`DensityScreen::FourPairK`]) —
+///   exactly `DirectJK`'s six-pairing test, so the same quartets are
+///   computed. But the exchange part of the digest, four times the Coulomb
+///   part's work, runs only where the exchange key passes. On a long chain
+///   most computed quartets are far-field Coulomb ones whose exchange is
+///   below `τ` (`D13`, `D14`, `D23`, `D24` couple shells many ångström
+///   apart), and the default builder digests their exchange anyway.
+///
+/// Every dropped contribution is bounded by `integral_thresh`, as in
+/// `DirectJK`, so J and K agree with it to that threshold and the walk is
+/// exact for `ΔD` as well ([`KBuilder::incremental_exact`]).
+struct FusedWalk<'w, Bw: Bound> {
+    ctx: &'w ParallelContext,
+    prep: &'w PreparedBasis,
+    bound: &'w Bw,
+    thresh: f64,
+    mem_budget: usize,
+    pool: &'w crate::engine_pool::EnginePool,
+}
+
+impl<Bw: Bound> FusedWalk<'_, Bw> {
+    /// The fused walk; OVERWRITES `j` and `k`.
+    fn run(
+        &self,
+        d: &Array2<f64>,
+        j: &mut Array2<f64>,
+        k: &mut Array2<f64>,
+    ) -> Result<usize, FerricError> {
+        use crate::quartet_scatter::{build_d_max_shell, DensityScreen, PairSpec};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let t_walk = std::time::Instant::now();
+        let nbf = self.prep.nbasis();
+        let nsh = self.prep.nshells();
+        let dims = self.prep.shell_dims();
+        let offs = self.prep.shell_offsets();
+        let thresh = self.thresh;
+        let pool = self.pool;
+
+        let d_max_shell = build_d_max_shell(self.prep, d);
+        let jscreen = DensityScreen::JPair(&d_max_shell);
+        let kscreen = DensityScreen::FourPairK(&d_max_shell);
+        // Every density key is a max over blocks of this table, so no
+        // quartet's key exceeds its largest entry.
+        let d_top = d_max_shell.iter().fold(0.0f64, |a, &b| a.max(b));
+
+        // Schwarz factors of the shell pairs (the diagonal estimate is exact
+        // for every bound: Cauchy-Schwarz is an equality there).
+        let q = Array2::from_shape_fn((nsh, nsh), |(a, b)| {
+            self.bound.estimate(a, b, a, b).max(0.0).sqrt()
+        });
+        let q_top = q.iter().fold(0.0f64, |a, &b| a.max(b));
+        // Canonical pairs (s3 >= s4) that can pass any quartet test: the
+        // estimate is at most Q12·Q34 and the key at most `d_top`, so a pair
+        // with Q34·q_top·d_top < τ is in no computed quartet as bra or ket.
+        let rows: Vec<Vec<usize>> = (0..nsh)
+            .map(|a| {
+                (0..=a)
+                    .filter(|&b| q[(a, b)] * q_top * d_top >= thresh)
+                    .collect()
+            })
+            .collect();
+        let row_top: Vec<f64> = rows
+            .iter()
+            .enumerate()
+            .map(|(a, r)| r.iter().fold(0.0f64, |m, &b| m.max(q[(a, b)])))
+            .collect();
+
+        // Bra pairs in canonical order, rank-striped (see `ParallelContext::stripe`).
+        let all_pairs: Vec<(usize, usize)> = (0..nsh)
+            .flat_map(|a| rows[a].iter().map(move |&b| (a, b)))
+            .collect();
+        let ij_pairs: Vec<(usize, usize)> = self.ctx.stripe(all_pairs);
+
+        // Deterministic reduction, as in the K-only walk: the group partition
+        // is a pure function of the bra-pair list.
+        let n_pairs = ij_pairs.len();
+        let group_size = crate::reduce::deterministic_group_size(n_pairs);
+        let n_groups = n_pairs.div_ceil(group_size);
+        let count_acc = AtomicUsize::new(0);
+        let k_acc = AtomicUsize::new(0);
+        let visited_acc = AtomicUsize::new(0);
+
+        let run = |g: usize, mode: &mut crate::quartet_scatter::JkMode<'_>| {
+            let acc = mode.pair_mut();
+            let lo = g * group_size;
+            let hi = (lo + group_size).min(n_pairs);
+            let (mut count, mut with_k, mut visited) = (0usize, 0usize, 0usize);
+            for &(ish, jsh) in &ij_pairs[lo..hi] {
+                let b12 = q[(ish, jsh)];
+                acc.begin(dims, offs, ish, jsh);
+                pool.with(|engine| {
+                    for ksh in 0..=ish {
+                        // No ket pair in this row can pass either key.
+                        if b12 * row_top[ksh] * d_top < thresh {
+                            continue;
+                        }
+                        // Canonical ownership: (ksh, lsh) <= (ish, jsh).
+                        let lmax = if ksh == ish { jsh } else { ksh };
+                        for &lsh in &rows[ksh] {
+                            if lsh > lmax {
+                                break;
+                            }
+                            visited += 1;
+                            let est = self.bound.estimate(ish, jsh, ksh, lsh);
+                            let k_pass = est * kscreen.dmax(ish, jsh, ksh, lsh) >= thresh;
+                            if !k_pass && est * jscreen.dmax(ish, jsh, ksh, lsh) < thresh {
+                                continue;
+                            }
+                            if let Some(blk) = engine.compute_quartet(self.prep, ish, jsh, ksh, lsh)
+                            {
+                                count += 1;
+                                if k_pass {
+                                    with_k += 1;
+                                    acc.quartet(blk, dims, offs, ksh, lsh);
+                                } else {
+                                    acc.quartet_j_only(blk, dims, offs, ksh, lsh);
+                                }
+                            }
+                        }
+                    }
+                });
+                acc.end();
+            }
+            count_acc.fetch_add(count, Ordering::Relaxed);
+            k_acc.fetch_add(with_k, Ordering::Relaxed);
+            visited_acc.fetch_add(visited, Ordering::Relaxed);
+        };
+        let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
+        let out = PairSpec::both(nbf, dims, d, crate::quartet_scatter::SymScale::Own)
+            .sum_groups(self.ctx, n_groups, band_bytes, None, run);
+        let kernel = out
+            .as_ref()
+            .map_or_else(|_| "none".to_string(), |o| o.kernel.to_string());
+        let built = out.map(|mut o| {
+            let kk = o.k.pop().expect("the J+K pair digest builds K");
+            let jj = o.j.take().expect("the J+K pair digest builds J");
+            [jj, kk]
+        });
+        if ferric_core::timing::enabled() {
+            eprintln!(
+                "[timing] link-jk build: nbf {nbf} nsh {nsh} bra pairs {n_pairs} groups {n_groups} \
+                 digest pair (K kernel {kernel}); wall {:.3} s; ket candidates {} computed {} \
+                 with exchange {}",
+                t_walk.elapsed().as_secs_f64(),
+                visited_acc.load(Ordering::Relaxed),
+                count_acc.load(Ordering::Relaxed),
+                k_acc.load(Ordering::Relaxed),
+            );
+        }
+        // Reduce the rank-local partials, then overwrite (see the K-only walk).
+        let [j_out, k_out] = crate::reduce::reduce_partials_across_ranks(
+            self.ctx,
+            built,
+            (nbf, nbf),
+            crate::rank_agree::stage::LINK_JK,
+        )?;
+        j.assign(&j_out);
+        k.assign(&k_out);
+        Ok(count_acc.load(Ordering::Relaxed))
     }
 }
 
@@ -835,6 +1079,90 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The fused J+K walk (`KBuilder::build_jk`) against the default direct
+    /// J/K builder: the same J and K to 1e-10 at a full guess density and at
+    /// a small ΔD, on benzene/def2-SVP and a four-water chain/def2-SVP (long
+    /// enough that some computed quartets carry J but no exchange, so the
+    /// J-only digest runs), and bitwise identical at 1 and 4 threads.
+    #[test]
+    fn test_link_fused_jk_matches_direct_jk() {
+        let mut chain = String::from("12\nwater chain\n");
+        for i in 0..4 {
+            let x = 2.85 * f64::from(i);
+            chain.push_str(&format!(
+                "O {x:.6} 0 0\nH {:.6} 0 0\nH {:.6} 0.926627 0\n",
+                x + 0.9572,
+                x - 0.239987
+            ));
+        }
+        let benzene = std::fs::read_to_string("../../testdata/molecules/benzene.xyz").unwrap();
+        for (name, text) in [("benzene", benzene.as_str()), ("(H2O)4", chain.as_str())] {
+            let mol = Molecule::parse_xyz(text, 0, 1).unwrap();
+            let bs = basis::bundled("def2-svp").unwrap();
+            let prep = PreparedBasis::new(&mol, &bs).unwrap();
+            let op = Operator::coulomb();
+            let s = ferric_integrals::oneelectron::overlap(&prep);
+            let h = ferric_integrals::oneelectron::hcore(&prep);
+            let nocc = usize::try_from(mol.nelec()).unwrap() / 2;
+            let d = crate::guess::hcore_guess(&s, &h, nocc).unwrap();
+            let dd = &d * 1e-4;
+            let n = prep.nbasis();
+            let thresh = 1e-12;
+            let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+            for x in [&d, &dd] {
+                let ctx = ferric_core::parallel::ParallelContext::default();
+                let (mut jd, mut kd) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+                build_jk(&ctx, &prep, &bounds, thresh, x, &mut jd, &mut kd).unwrap();
+                let fused = |threads: usize| {
+                    let pool = rayon::ThreadPoolBuilder::new()
+                        .num_threads(threads)
+                        .build()
+                        .unwrap();
+                    pool.install(|| {
+                        let ctx = ferric_core::parallel::ParallelContext::default();
+                        let sb = SchwarzBounds::compute(op, &prep).unwrap();
+                        let mut link = LinkK::new(&ctx, &prep, &sb, op, thresh, usize::MAX);
+                        assert!(link.fuses_coulomb(), "{name}: LinK should fuse J");
+                        // Overwrites: start from garbage.
+                        let (mut j, mut k) = (
+                            Array2::from_elem((n, n), 7.0),
+                            Array2::from_elem((n, n), 7.0),
+                        );
+                        let q = link.build_jk(x, &mut j, &mut k).unwrap();
+                        assert!(q > 0);
+                        (j, k)
+                    })
+                };
+                let (j1, k1) = fused(1);
+                let dj = (&j1 - &jd).mapv(f64::abs).fold(0.0f64, |a, &b| a.max(b));
+                let dk = (&k1 - &kd).mapv(f64::abs).fold(0.0f64, |a, &b| a.max(b));
+                eprintln!("{name}: fused LinK vs direct max|dJ| = {dj:.2e}, max|dK| = {dk:.2e}");
+                assert!(dj < 1e-10 && dk < 1e-10, "{name}: dJ {dj:.2e} dK {dk:.2e}");
+                let (j4, k4) = fused(4);
+                assert!(
+                    j4.iter().zip(&j1).all(|(a, b)| a.to_bits() == b.to_bits())
+                        && k4.iter().zip(&k1).all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "{name}: fused J/K bits differ between 1 and 4 threads"
+                );
+            }
+        }
+    }
+
+    /// An attenuated operator (the short-range exchange of a range-separated
+    /// hybrid) never fuses J: its Coulomb matrix is not wanted.
+    #[test]
+    fn test_link_erfc_does_not_fuse_coulomb() {
+        let water_xyz = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
+        let mol = Molecule::parse_xyz(water_xyz, 0, 1).unwrap();
+        let bs = basis::bundled("def2-svp").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let op = Operator::erfc(0.3);
+        let sb = SchwarzBounds::compute(op, &prep).unwrap();
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        let mut link = LinkK::new(&ctx, &prep, &sb, op, 1e-12, usize::MAX);
+        assert!(!link.fuses_coulomb());
     }
 
     #[test]

@@ -86,6 +86,30 @@ pub trait KBuilder {
     fn incremental_exact(&self) -> bool {
         false
     }
+
+    /// Whether this builder can also build the four-centre Coulomb matrix in
+    /// the same integral pass as K ([`KBuilder::build_jk`]). A closed-shell
+    /// SCF with exact J asks once, before its loop, and then builds J and K
+    /// together every iteration instead of running a separate direct-J pass
+    /// that recomputes the exchange quartets. `false` by default.
+    fn fuses_coulomb(&mut self) -> bool {
+        false
+    }
+
+    /// Build J and K of the symmetric density `d` in one integral pass,
+    /// OVERWRITING `j` and `k`; returns the number of quartets computed.
+    /// Called only when [`KBuilder::fuses_coulomb`] said `true`, after
+    /// [`KBuilder::update_density`] on the same `d`.
+    fn build_jk(
+        &mut self,
+        _d: &Array2<f64>,
+        _j: &mut Array2<f64>,
+        _k: &mut Array2<f64>,
+    ) -> Result<usize, FerricError> {
+        Err(FerricError::General(
+            "this exchange builder does not build J".into(),
+        ))
+    }
 }
 
 /// A density-dependent open-shell Fock term for

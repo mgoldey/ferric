@@ -2902,6 +2902,12 @@ struct RhfJk<'a> {
     /// The same schedule for the DirectJ beside a ΔD-fed pluggable K (LinK
     /// with exact Coulomb): on exactly when `k_delta` is.
     j_delta: crate::fock_assembly::DeltaFock,
+    /// The pluggable K builder also builds the four-centre J in its own
+    /// integral pass ([`KBuilder::fuses_coulomb`]: LinK on the Coulomb
+    /// operator), so the exact-J route runs one walk per iteration instead
+    /// of DirectJ plus a K walk. Both buffers then follow `k_delta`'s
+    /// schedule, as two channels of one source.
+    fused_jk: bool,
     total_quartets: usize,
     /// The long-range exchange of a range-separated hybrid under
     /// `rsh_lr_exchange = "cosx"` or `rsh_lr_anchor` ([`crate::rsh_lr`]);
@@ -2937,7 +2943,7 @@ impl<'a> RhfJk<'a> {
             Option<crate::split_rij::RiJ<'a>>,
             Option<crate::df_k::DfK<'a>>,
         ),
-        (cosx_sched, k_builder): crate::cosx_schedule::StartedK<'a>,
+        (cosx_sched, mut k_builder): crate::cosx_schedule::StartedK<'a>,
         (inj_jk, inj_xc, inj_k_consumed): (
             Option<(Box<dyn JBuilder + 'a>, Box<dyn KBuilder + 'a>)>,
             Option<Box<dyn XcBuilder + 'a>>,
@@ -3066,6 +3072,16 @@ impl<'a> RhfJk<'a> {
                     k_builder.as_deref(),
                 ),
         );
+        // Exact J beside a builder that can build it in the same pass:
+        // asked once, before the loop (a configuration decision, the same on
+        // every rank).
+        let fused_jk = direct_j.is_some()
+            && !route.df_any
+            && route.k_buf_consumed
+            && inj_jk.is_none()
+            && k_builder
+                .as_deref_mut()
+                .is_some_and(KBuilder::fuses_coulomb);
         Ok(RhfJk {
             xc_contrib,
             inj_jk,
@@ -3086,6 +3102,7 @@ impl<'a> RhfJk<'a> {
             d_last_fock: None,
             j_delta: crate::fock_assembly::DeltaFock::new(k_delta.enabled()),
             k_delta,
+            fused_jk,
             total_quartets: 0,
             rsh_lr: None,
             lr_e_corr: 0.0,
@@ -3235,6 +3252,18 @@ impl<'a> RhfJk<'a> {
             let e_xc_joined = self.build_df_j(d, st.d_occ.as_ref(), phases)?;
             self.build_df_route_k(iter, d, st.d_occ.as_ref(), phases)?;
             e_xc_joined
+        } else if self.fused_jk {
+            let kb = self.k_builder.as_mut().expect("fused J/K builder");
+            self.total_quartets += self.k_delta.build_jk(
+                iter,
+                d,
+                (&mut self.j_buf, &mut self.k_buf),
+                |src, j, k| kb.build_jk(src, j, k),
+            )?;
+            if crate::link_k::link_debug() {
+                link_debug_check(inp, iter, d, &self.k_buf)?;
+            }
+            None
         } else if self.k_builder.is_some() {
             let dj = self.direct_j.as_mut().expect("DirectJ built before loop");
             self.total_quartets +=

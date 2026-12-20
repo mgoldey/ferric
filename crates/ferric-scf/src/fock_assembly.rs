@@ -43,8 +43,10 @@
 //!   default included), with RI-J kept where the J row above fits it (the
 //!   RIJCOSX composite). A NAMED `df_k_aux` next to it is an error. Ignored
 //!   (with a warning) for pure and range-separated functionals.
-//! - `"link"`: needs exact J as well as exact K (it rides the four-centre J
-//!   pass); ignored, with a warning, under any RI-J or RI-K.
+//! - `"link"`: needs exact J as well as exact K; ignored, with a warning,
+//!   under any RI-J or RI-K. A closed-shell solve builds J in LinK's own
+//!   pass (`KBuilder::build_jk`); the open-shell solvers run DirectJ beside
+//!   it.
 //! - `"direct"`: the default builder, named.
 //!
 //! The open-shell solvers take no auto default because their callers (CLI,
@@ -1519,6 +1521,51 @@ impl DeltaFock {
             o.assign(&self.acc[s]);
         }
         self.last = Some(ds.iter().map(|d| (*d).clone()).collect());
+        Ok(q)
+    }
+
+    /// [`DeltaFock::build`] for a builder that makes two matrices of ONE
+    /// density in one call (J and K of LinK's fused walk): `out.0 = M_J`,
+    /// `out.1 = M_K` after this iteration's update. `build(src, j, k)`
+    /// overwrites both scratch matrices from `src` (the density, or ΔD on an
+    /// incremental iteration) and returns its work count. The two running
+    /// sums are this schedule's two channels.
+    pub(crate) fn build_jk(
+        &mut self,
+        iter: usize,
+        d: &Array2<f64>,
+        out: (&mut Array2<f64>, &mut Array2<f64>),
+        build: impl FnOnce(
+            &Array2<f64>,
+            &mut Array2<f64>,
+            &mut Array2<f64>,
+        ) -> Result<usize, FerricError>,
+    ) -> Result<usize, FerricError> {
+        let (oj, ok) = out;
+        if !self.enabled {
+            return build(d, oj, ok);
+        }
+        let incremental = self.incremental(iter);
+        let mut sj = Array2::<f64>::zeros(d.raw_dim());
+        let mut sk = Array2::<f64>::zeros(d.raw_dim());
+        let q = if incremental {
+            let last = &self
+                .last
+                .as_ref()
+                .expect("incremental implies a last density")[0];
+            let delta = d - last;
+            let q = build(&delta, &mut sj, &mut sk)?;
+            self.acc[0] += &sj;
+            self.acc[1] += &sk;
+            q
+        } else {
+            let q = build(d, &mut sj, &mut sk)?;
+            self.acc = vec![sj, sk];
+            q
+        };
+        oj.assign(&self.acc[0]);
+        ok.assign(&self.acc[1]);
+        self.last = Some(vec![d.clone()]);
         Ok(q)
     }
 }
