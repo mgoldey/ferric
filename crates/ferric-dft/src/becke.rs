@@ -2420,6 +2420,26 @@ pub(crate) mod partition_over_tests {
         assert!(zeros > 1000, "the prescreen was not exercised: {zeros}");
     }
 
+    /// A water chain: heteroatomic pairs (unequal radii, a_corr != 0) on the
+    /// nearest-atom prescreen of [`BeckeTable::cells`], and an H as the nearest
+    /// atom of many points.
+    #[test]
+    fn table_weight_keeps_the_bits_on_a_water_chain() {
+        let reach = [0.001, 0.3, 1.0, 2.5, 7.0, 40.0, 1e4];
+        let mut s = String::from("36\nwater chain\n");
+        for i in 0..12 {
+            let x = i as f64 * 2.85;
+            s.push_str(&format!(
+                "O {x} 0 0\nH {} 0 0\nH {} 0.926627 0\n",
+                x + 0.9572,
+                x - 0.239987
+            ));
+        }
+        let water = Molecule::parse_xyz(&s, 0, 1).unwrap();
+        let (zeros, _) = assert_table_matches_reference(&water, &reach);
+        assert!(zeros > 1000, "the prescreen was not exercised: {zeros}");
+    }
+
     /// Atoms nearly on top of each other seen from far away leave the domain of
     /// the argument on [`BeckeTable`]: rounding pushes |μ| far past 1 and a factor
     /// can go negative. The guard must then run every factor, so the sign of a

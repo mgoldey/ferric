@@ -70,6 +70,40 @@ OPENBLAS_NUM_THREADS=1 ferric water-rhf.toml
 Continue with [Your first calculation](https://matthew.thegoldeys.com/ferric/using/quickstart.html)
 and the [Sharp bits](https://matthew.thegoldeys.com/ferric/using/sharp-bits.html).
 
+## How it compares to PySCF
+
+The same nine jobs in both codes, def2-SVP, with every setting that moves an
+energy matched: exact J and K, one shared unpruned 75x302 XC grid for PBE0,
+and a four-centre RHF reference with the def2-SVP RI set for RI-MP2, all
+electrons correlated.
+
+| System | Method | abs dE vs PySCF (uHa) | ferric (s) | PySCF 2.15.1 (s) |
+|:---|:---|---:|---:|---:|
+| H2O | RHF | 0.0000 | 0.04 | 0.05 |
+| H2O | PBE0 | 0.0001 | 0.37 | 1.65 |
+| H2O | RI-MP2 | 0.0004 | 0.07 | 0.06 |
+| (H2O)2 | RHF | 0.0000 | 0.09 | 0.07 |
+| (H2O)2 | PBE0 | 0.0001 | 0.96 | 3.82 |
+| (H2O)2 | RI-MP2 | 0.0005 | 0.15 | 0.17 |
+| Benzene | RHF | 0.0000 | 1.13 | 3.09 |
+| Benzene | PBE0 | 0.0001 | 4.38 | 12.51 |
+| Benzene | RI-MP2 | 0.0020 | 1.14 | 3.13 |
+
+Wall time is the median of 3 runs on a 4-core Xeon at 2.1 GHz, each code on
+all 4 cores in its own process. Out of the box ferric's PBE0 density-fits J
+and K on a pruned 75x110 grid: benzene then takes 0.72 s, against 7.33 s for
+PySCF's default RKS, and the two default energies differ by 394 uHa (351 of
+it from ferric's coarser default grid, 40 from the fit). A nightly workflow
+fails if a matched row drifts past 1 uHa (RHF), 15 uHa (PBE0) or 5 uHa
+(RI-MP2). Settings, machine and the script:
+[benchmarks/pyscf-parity](benchmarks/pyscf-parity/README.md).
+
+Analytic gradients (RHF, UHF, PBE0 and RI-MP2 on def2-SVP, among others) are
+checked against central finite differences of their own energies to
+1e-6 Ha/Bohr in `crates/ferric-python/tests/test_python_gradients.py`; they
+agree to 1.6e-7. How the exchange builders scale with system size:
+[benchmarks/water-chain-scaling](benchmarks/water-chain-scaling/README.md).
+
 ## What it does
 
 | Family | Examples | Page |
@@ -99,6 +133,48 @@ optimization, animated frequencies, molecular orbitals, and a ferric input
 generator. See the
 [Avogadro plugin](https://matthew.thegoldeys.com/ferric/using/avogadro.html)
 page.
+
+## Speed against NWChem, Psi4 and PySCF
+
+Exact-integral PBE0 (no density fitting) against NWChem 7.2.2, on linear
+water chains with def2-SVP, ferric on its default settings. Whole-process
+wall time in seconds, 4 threads per code, runs one at a time and alternating
+between the codes on the same 4-core Intel Xeon (2.30 GHz) VM with 15 GB of
+RAM, median of 3 runs:
+
+| Water chain | Basis functions | ferric | NWChem |
+|---|---:|---:|---:|
+| (H2O)16, 48 atoms | 384 | 13.2 | 16.2 |
+| (H2O)32, 96 atoms | 768 | 57.3 | 61.4 |
+
+ferric was faster in every run: 12.8 to 15.5 s against 16.0 to 20.0 s at
+48 atoms, and 55.3 to 58.1 s against 60.9 to 61.4 s at 96 atoms. Timings of
+the same inputs moved by several seconds between VMs of this class, so
+compare the two codes on one machine.
+
+The setup behind these numbers:
+
+- **ferric:** built from source with the one-pass LinK J/K build, the exact
+  J/K fold and the DF-guess cost check (#812, #816 and #819). Its input
+  sets only what the comparison needs (density fitting off with
+  `df_j_aux = ""` and `df_k_aux = ""`, the grid and the thresholds below);
+  everything else is default. By default it then runs fused LinK
+  exchange; at 48 atoms it runs the density-fitted pre-stage and 5 exact
+  iterations, at 96 atoms it skips the pre-stage and runs 12. Schwarz
+  threshold 1e-12.
+- **NWChem:** Ubuntu 24.04's package linked to Ubuntu's OpenBLAS, 4 MPI
+  ranks with 1 thread each, `direct`. It sets its Schwarz threshold to 1e-9
+  from the energy target and stops after 10 iterations.
+- **Both:** a flat 75 × 302 grid (NWChem `grid lebedev 75 11`), energy
+  convergence 1e-8, density 1e-7. The final energies differ by 31 µHa at
+  96 atoms, which is the grid difference described in the benchmark notes.
+
+With density-fitted J and K, ferric 0.1.0rc15 took 12.1 s at 48 atoms against
+47.5 s for Psi4 1.3.2 and 71.9 s for PySCF 2.15.1, and RI-MP2 took 9.9 s
+against 27.3 s and 34.4 s. NWChem has no density-fitted exchange to compare.
+The inputs for every code (the NWChem comparison included), the scripts
+that run and tabulate them, the measured results and the caveats are in
+[benchmarks/crosscode](benchmarks/crosscode/README.md).
 
 ## Integrations and Python workflows
 
