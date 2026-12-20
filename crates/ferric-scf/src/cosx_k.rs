@@ -764,10 +764,7 @@ pub fn run_final_pass(
 ) -> Result<CosxFinalPass, FerricError> {
     let (delta_k, npts_final) =
         final_pass_delta(ctx, mol, prep, cfg, final_grid, mem_budget, terms)?;
-    let delta_j = match exact_j.as_ref().filter(|_| cfg.final_exact_j) {
-        Some(xj) => Some(final_pass_exact_j_delta(ctx, prep, mem_budget, xj)?),
-        None => None,
-    };
+    let delta_j = final_pass_j_term(ctx, prep, cfg, mem_budget, exact_j.as_ref())?;
     let npts_scf = ferric_dft::grid::atomic_grid_point_count(mol, &cfg.grid, cfg.grid.prune)?;
     let rec = CosxFinalPass {
         e_scf_grid: e_scf,
@@ -777,23 +774,44 @@ pub fn run_final_pass(
         delta_k,
         delta_j,
     };
+    report_final_pass(&rec);
+    Ok(rec)
+}
+
+/// The exact-J term of [`run_final_pass`]: `Some` when the solver passed one
+/// (J was fitted) and [`CosxConfig::final_exact_j`] is on.
+fn final_pass_j_term(
+    ctx: &ParallelContext,
+    prep: &PreparedBasis,
+    cfg: &CosxConfig,
+    mem_budget: usize,
+    exact_j: Option<&FinalPassJ<'_>>,
+) -> Result<Option<f64>, FerricError> {
+    exact_j
+        .filter(|_| cfg.final_exact_j)
+        .map(|xj| final_pass_exact_j_delta(ctx, prep, mem_budget, xj))
+        .transpose()
+}
+
+/// The printed lines of a final pass: the grid half, then the exact-J half
+/// when it ran.
+fn report_final_pass(rec: &CosxFinalPass) {
     eprintln!(
         "[ferric] COSX final grid: E(SCF grid, {} pts) = {:.10}  E(final grid, {} pts) = {:.10}  \
          dE = {:+.3e} Ha (non-self-consistent; reported energy = final)",
         rec.npts_scf,
         rec.e_scf_grid,
         rec.npts_final,
-        rec.e_scf_grid + delta_k,
-        delta_k
+        rec.e_scf_grid + rec.delta_k,
+        rec.delta_k
     );
-    if let Some(dj) = delta_j {
+    if let Some(dj) = rec.delta_j {
         eprintln!(
             "[ferric] RIJCOSX exact J: fitted J replaced by four-centre J on the converged \
              density, dE = {dj:+.3e} Ha; reported energy = {:.10}",
             rec.e_final
         );
     }
-    Ok(rec)
 }
 
 /// Default density-driven screen threshold (`CosxConfig::screen_thresh`).

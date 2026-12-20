@@ -2061,12 +2061,17 @@ fn print_cosx_final(result: &ferric_scf::result::ScfResult) {
              Hartree (reported; gradients use the SCF grid)",
             f.npts_scf, f.e_scf_grid, f.npts_final, f.e_final
         );
-        if let Some(dj) = f.delta_j {
-            println!(
-                "  RIJCOSX exact J: {dj:+.3e} Hartree (fitted J replaced by four-centre J on the \
-                 converged density; included above)"
-            );
-        }
+        print_cosx_exact_j(f.delta_j);
+    }
+}
+
+/// The RIJCOSX exact-J line of a final pass (no-op without the term).
+fn print_cosx_exact_j(delta_j: Option<f64>) {
+    if let Some(dj) = delta_j {
+        println!(
+            "  RIJCOSX exact J: {dj:+.3e} Hartree (fitted J replaced by four-centre J on the \
+             converged density; included above)"
+        );
     }
 }
 
