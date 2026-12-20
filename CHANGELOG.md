@@ -257,6 +257,21 @@ the files only.
   Closing the outermost memory-pool scope (the end of each Python entry point)
   now hands the free heap back (`malloc_trim`, ~50 ms per GB).
 
+### Changed
+
+- **The default DF-guess pre-stage pays for itself or is skipped.** Left
+  unset, `df_guess` now estimates before any SCF iteration how a fitted J/K
+  build compares with an exact one (Schwarz-surviving quartets against
+  `naux·nbf²·nocc`; run log `df_guess_cost`). Where fitted builds are very
+  cheap it runs to its stall point as before; where they are only cheap it
+  stops at the loose threshold; where they cost about as much as exact ones
+  (long, sparse systems in small bases) it is skipped, with a stderr line
+  saying so. An explicit `df_guess = true` always runs it. A Kohn-Sham
+  pre-stage now integrates XC on a coarse 50 x 110 grid. PBE0/def2-SVP water
+  chains, exact J/K, 4 threads: 24 waters 49.7 s -> 37.7 s, 48 waters
+  320.4 s -> 185.0 s (skipped); dodecane and benzene keep the pre-stage
+  (see the SCF page).
+
 ## [0.1.0rc13] - 2026-12-08
 
 Everything merged since 0.1.0rc12 (2026-11-16), by pull request.
