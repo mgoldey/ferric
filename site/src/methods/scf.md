@@ -1091,8 +1091,9 @@ What the table shows:
   of that SCF's cost. Together with the pruned SCF grid it is more accurate
   than flat (50,110) on all eight molecules and on the reaction (0.003
   against 0.074 kcal/mol), and faster on all eight (0.80–0.91× flat
-  (50,110)'s wall time). This pair is the default for energies; ROHF/ROKS has
-  no final pass and skips it with a note.
+  (50,110)'s wall time). This pair was the default for energies until the
+  434 peak below replaced it; ROHF/ROKS has no final pass and skips it with
+  a note.
 - The final pass's error is the final grid's own, and it is set by the
   peak angular order: on butane/def2-SVP, radial 50 → 75 moved it from
   −3.4e-5 to −3.2e-5 Ha, while peak 302 → 434 → 590 took it to −6.1e-6 and

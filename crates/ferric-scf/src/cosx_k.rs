@@ -574,6 +574,7 @@ pub struct CosxConfig {
     ///
     /// ```text
     ///   E_final = E_scf + sum_s c_s ( tr[D_s K_final(D_s)] - tr[D_s K_scf(D_s)] )
+    ///                   [ + dE_J, RI-J only: see CosxConfig::final_exact_j ]
     /// ```
     ///
     /// (`c = -c_x/4` for the closed-shell total density, `-c_x/2` per spin).
@@ -582,8 +583,9 @@ pub struct CosxConfig {
     /// = no final pass. The record is [`CosxFinalPass`] on
     /// `ScfResult::cosx_final`; analytic gradients differentiate the SCF-grid
     /// energy and the geometry drivers run without the pass (see
-    /// [`CosxFinalPass`]). With `final_grid == grid` the pass reproduces
-    /// `E_scf` bit for bit (anchored).
+    /// [`CosxFinalPass`]). With `final_grid == grid` and no exact-J term (exact J,
+    /// or `final_exact_j = false`) the pass reproduces `E_scf` bit for bit
+    /// (anchored).
     pub final_grid: Option<AtomicGridConfig>,
     /// `true` when the final pass was asked for explicitly (CLI
     /// `cosx_final_pass` / `cosx_final_grid`, Python `cosx_final_pass=` /
@@ -658,7 +660,8 @@ pub struct CosxConfig {
 pub struct CosxFinalPass {
     /// The SCF energy on the SCF grid (`ScfResult::energy` without the pass).
     pub e_scf_grid: f64,
-    /// `e_scf_grid` plus the final-grid exchange correction; this is what
+    /// `e_scf_grid` plus the final-grid exchange correction and, under RI-J,
+    /// the exact-J correction (`delta_k + delta_j`); this is what
     /// `ScfResult::energy` reports.
     pub e_final: f64,
     /// Exchange-grid points of the SCF grid.
@@ -700,6 +703,9 @@ pub fn final_pass_exact_j_delta(
     let mut j = Array2::<f64>::zeros((n, n));
     let mut dj = crate::direct_j::DirectJ::new(ctx, prep, xj.bounds, xj.thresh, mem_budget);
     crate::fock::JBuilder::build(&mut dj, xj.d_total, &mut j)?;
+    // A SIGINT leaves DirectJ's walk partial but `Ok`: refuse the partial J
+    // rather than report an energy built from it.
+    ctx.check_interrupted()?;
     let te: f64 = (xj.d_total * &j).sum();
     let ts: f64 = (xj.d_total * xj.j_scf).sum();
     Ok(0.5 * (te - ts))
