@@ -24,7 +24,8 @@ the files only.
   key passes; energies match the direct builder to about 1e-10 Eh. PBE0 /
   def2-SVP water chains, 4 threads: 96 atoms 65.5 s direct against 62.9 s
   fused. `k_builder = "direct"` (`[scf] k_builder`, Python
-  `k_builder="direct"`) keeps the direct builder; the certificate lists
+  `k_builder="direct"`) keeps the direct builder, as do an explicit
+  `eri = "direct"` / `"incore"` and a `jk_digest` choice; the certificate lists
   `link` when the default took it. Open-shell solves are unchanged.
 - **Faster exact J/K builds, same bits.** The pair digest folds only the
   rows each reduction group wrote, and the Schwarz-screened direct walk

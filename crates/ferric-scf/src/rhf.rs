@@ -2700,9 +2700,10 @@ fn rhf_initial_density(
 /// (energies equal to the direct builder's to about 1e-10 Ha): measured on
 /// PBE0/def2-SVP water chains, 4 threads, 96 atoms 65.5 s direct against
 /// 62.9 s fused, a tie at 48 atoms. `k_builder = "direct"` keeps the
-/// combined direct builder. A named builder, a density-fitted route, an
-/// injected J/K pair or a range-separated / pure functional keep what the
-/// route resolved.
+/// combined direct builder, and so does `eri = "direct"` or `"incore"` or a
+/// `jk_digest` choice (each names one of its routes). A named builder, a
+/// density-fitted route, an injected J/K pair or a range-separated / pure
+/// functional keep what the route resolved.
 fn default_exact_k_builder(
     route: &RhfRoute,
     (ctx, op, prep, bounds, config): (
@@ -2715,7 +2716,11 @@ fn default_exact_k_builder(
     budget_bytes: usize,
     injected: bool,
 ) -> Option<KBuilderKind> {
+    // An explicit `eri` ("direct" or "incore") or `jk_digest` names the
+    // combined direct builder's own routes, so either keeps it.
     let exact = config.k_builder.is_none()
+        && config.eri == crate::incore_jk::EriMode::Auto
+        && config.jk_digest.is_none()
         && route.pluggable_k.is_none()
         && !route.df_any
         && route.k_buf_consumed
