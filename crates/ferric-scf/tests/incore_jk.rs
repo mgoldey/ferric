@@ -446,3 +446,36 @@ fn incore_with_a_df_guess_pre_stage_applies_to_the_exact_stage() {
     assert!(bounds.incore.get().is_some());
     assert_eq!(cfg.eri_route.get().map(|r| r.nbasis), Some(prep.nbasis()));
 }
+
+/// With `k_builder` and `jk_digest` unset and `eri = "auto"`, an exact
+/// closed-shell SCF on a sparse molecule (C32H66 / STO-3G, where the in-core
+/// store is refused) runs the fused LinK walk: the solver records it, the
+/// certificate lists it, and the energy is the direct builder's within 1e-9
+/// Ha. On compact water / cc-pVDZ the store serves the run instead, and
+/// `eri = "direct"` keeps the combined direct builder.
+#[test]
+fn auto_defaults_sparse_closed_shell_to_fused_link() {
+    let ctx = ParallelContext::default();
+    let op = Operator::coulomb();
+    let solve = |xyz: &str, basis: &str, eri: EriMode| {
+        let (mol, prep) = setup(xyz, basis);
+        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+        let mut cfg = RhfConfig::default();
+        cfg.eri = eri;
+        let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
+        assert!(r.converged);
+        let c = ferric_scf::certificate::scf_certificate(&mol, &r, &cfg);
+        let link = c.approximations.iter().any(|a| a.name == "link");
+        (r.energy, cfg.k_builder_route.get(), link)
+    };
+    let (e_auto, k_auto, cert_auto) = solve("alkane_32.xyz", "sto-3g", EriMode::Auto);
+    assert_eq!(k_auto, Some(ferric_scf::options::KBuilderKind::Link));
+    assert!(cert_auto, "the certificate names the default LinK walk");
+    let (e_direct, k_direct, cert_direct) = solve("alkane_32.xyz", "sto-3g", EriMode::Direct);
+    assert_eq!(k_direct, None);
+    assert!(!cert_direct);
+    assert!((e_auto - e_direct).abs() < 1e-9, "{e_auto} vs {e_direct}");
+    let (_, k_water, cert_water) = solve("water.xyz", "cc-pvdz", EriMode::Auto);
+    assert_eq!(k_water, None, "the in-core store serves compact water");
+    assert!(!cert_water);
+}
