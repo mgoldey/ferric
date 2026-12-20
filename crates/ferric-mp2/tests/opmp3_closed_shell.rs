@@ -345,6 +345,7 @@ fn memory_disk_and_recompute_give_identical_bits() {
         pp_block: 3,
         vv_rows: 10,
         t1_rows: 5,
+        k_batch: 3,
     };
     let base = run(narrow, [m, m]);
     for t in &all[1..] {
@@ -388,4 +389,50 @@ fn s22_5_fits_4_29_gb_with_stores_on_disk() {
         l.plan.peak_bytes() as f64 / 1e9,
         l.plan.report()
     );
+}
+
+/// Water cc-pVDZ (frozen core 1) at an ample budget and at 808,800 B, which
+/// the pre-store route (lane base e6800f1d0) ran all in memory at its
+/// narrowest pp width and which must still run all in memory: the energies
+/// are the old route's (E3 OS `bf865f57e9325bd4`, E3 SS `3f5f202df13ab085`)
+/// to roundoff (the in-block GEMM jobs and the k-batched `J` may round the
+/// last bits differently; they never follow the thread count or the tier).
+#[test]
+fn water_keeps_the_pre_store_bits_at_ample_and_808800_bytes() {
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let sys = PreparedSystem::new(mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+    let aux = sys
+        .prepare_aux(&basis::bundled("cc-pvdz-ri").unwrap())
+        .unwrap();
+    let auxb = aux.basis_for(&sys).unwrap();
+    let scf = opmp3_scf(&sys, &Opmp3Config::new(Opmp3RefKind::Hf)).unwrap();
+    let spin = UMp3SpinReference {
+        mos: &scf.mos_alpha,
+        eps: &scf.eps_alpha,
+        nocc: 5,
+    };
+    let shape = CsOpmp3Shape {
+        no: 4,
+        nv: 19,
+        nbas: 24,
+        naux: 84,
+    };
+    let l = cs_opmp3_layout(shape, 808_800, StoragePolicy::Auto);
+    assert_eq!(l.tiers, Some([Tier::Memory, Tier::Memory]), "{l:?}");
+    for budget in [None, Some(808_800)] {
+        let a = cs_opmp3_w(sys.basis(), auxb, Operator::coulomb(), spin, 1, budget).unwrap();
+        for (got, old) in [
+            (a.e3.ab, f64::from_bits(0xbf86_5f57_e932_5bd4)),
+            (a.e3.aa, f64::from_bits(0x3f5f_202d_f13a_b085)),
+        ] {
+            eprintln!(
+                "budget {budget:?}: E3 {got:e} ({:#018x}), old {old:e}",
+                got.to_bits()
+            );
+            assert!(
+                (got - old).abs() <= 4.0 * f64::EPSILON * old.abs(),
+                "{got} vs {old}"
+            );
+        }
+    }
 }

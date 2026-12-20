@@ -83,10 +83,11 @@ use crate::mo_factors::MoPair;
 use crate::opmp3::{WChannels, WMatrices};
 use crate::packed_ladder::{
     pack_tau_store, packed_tau_elems, ri_ladder_bare_store_into, ri_panel_elems, ri_panel_z_elems,
+    ri_store_pack_elems,
 };
 use crate::panel_contract::{
-    aux_panels_tgemm_acc, dressed_factor_panels, placed, row_panels_gemm_acc, with_pair_slab,
-    write_pair_column, AoRows,
+    aux_panels_tgemm_acc, decide_tier_dependent, dressed_factor_panels, placed,
+    row_panels_gemm_acc, with_pair_slab, write_pair_column, AoRows,
 };
 use crate::rimp2::MO_STREAM_CHUNK;
 use crate::u_mp3::{UMp3Channels, UMp3Dims, UMp3SpinReference};
@@ -96,10 +97,10 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_tensors::store::{
-    decide_all, decide_all_with, storage_policy, PanelStore, Panels, Residency, StoragePolicy,
+    move_notice, scratch_dir, storage_policy, PanelStore, Panels, Residency, StoragePolicy,
     StoreWant, Tier,
 };
-use ndarray::{s, Array2, Array3, ArrayD, ArrayView2, ArrayViewMut2, IxDyn};
+use ndarray::{s, Array2, Array3, ArrayD, ArrayView2, ArrayViewMut2, IxDyn, ShapeBuilder};
 use rayon::prelude::*;
 
 /// Orbital and basis counts of a closed-shell RI OP-MP3 run.
@@ -128,7 +129,8 @@ impl CsOpmp3Shape {
 }
 
 /// The widths of a run. `vv_rows` and `t1_rows` k-block sums, so they set the
-/// last bits; all three are functions of (shape, budget) only
+/// last bits; `pp_block` and `k_batch` only group whole dot products (never
+/// a bit). All four are functions of (shape, budget) only
 /// ([`cs_opmp3_widths`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CsOpmp3Widths {
@@ -139,26 +141,41 @@ pub struct CsOpmp3Widths {
     pub vv_rows: usize,
     /// `(k,l)` rows per `T1` panel: the k-block of the hh ladder.
     pub t1_rows: usize,
+    /// Ring `k` per `B_vv` pass: `J_k` of this many `k` is one GEMM
+    /// (`M = k_batch·no`) per `B_vv` panel, so `B_vv` is read `⌈no /
+    /// k_batch⌉` times in the rings.
+    pub k_batch: usize,
 }
 
 impl CsOpmp3Widths {
-    /// One panel per store (the historical, all-in-memory arithmetic).
+    /// One panel per store (the historical, all-in-memory arithmetic), all
+    /// ring `k` in one `J` GEMM.
     pub fn full(shape: CsOpmp3Shape, pp_block: usize) -> Self {
         CsOpmp3Widths {
             pp_block,
             vv_rows: shape.naux.max(1),
             t1_rows: (shape.no * shape.no).max(1),
+            k_batch: shape.no.max(1),
         }
     }
 
-    /// `rows` rows per panel of either store (clamped to its extent).
-    fn panels(shape: CsOpmp3Shape, pp_block: usize, rows: usize) -> Self {
+    /// `vv_rows` and `t1_rows` rows per panel (clamped to each store's
+    /// extent).
+    fn panels(shape: CsOpmp3Shape, pp_block: usize, (vv, t1): (usize, usize)) -> Self {
         let full = Self::full(shape, pp_block);
         CsOpmp3Widths {
-            pp_block,
-            vv_rows: rows.clamp(1, full.vv_rows),
-            t1_rows: rows.clamp(1, full.t1_rows),
+            vv_rows: vv.clamp(1, full.vv_rows),
+            t1_rows: t1.clamp(1, full.t1_rows),
+            ..full
         }
+    }
+
+    fn with_pp_block(self, pp_block: usize) -> Self {
+        CsOpmp3Widths { pp_block, ..self }
+    }
+
+    fn with_k_batch(self, k_batch: usize) -> Self {
+        CsOpmp3Widths { k_batch, ..self }
     }
 }
 
@@ -173,24 +190,38 @@ const VV_LABEL: &str = "B_vv (P|ab), rows P";
 const T1_LABEL: &str = "T1 (i,j)-slabs [i][j][a][b]";
 
 /// The whole-run plan of the closed-shell RI route at `widths`, WITHOUT its
-/// two stores, and the stores as [`StoreWant`]s in the order they move to
-/// disk (`B_vv`, read once per pp block and per ring `k`; then `T1`).
-/// [`decide_all`] declares them.
+/// two stores, assuming they end at `tiers` (`[T1, B_vv]`, see below), and
+/// the stores as [`StoreWant`]s in the order they leave memory: `T1` first
+/// (written once, then read in four passes: hh ladder, `τ±` packing and
+/// twice slab by slab in the rings), then `B_vv` (read once per pp block
+/// and per ring `k` batch; recomputable). Keeping `B_vv` in memory longest
+/// also keeps the `P` sums of the pp-ladder `W` and `J_k` GEMMs whole.
+/// [`decide_tier_dependent`] declares them.
 ///
-/// Excluded: O(n) vectors, the per-chunk scratch of the RI transform, and the
-/// per-`a` `nv²` packing row of the pp panel loop beyond `pp_block` of them.
+/// The tier-dependent terms: `T1` does not exist during the RI setup, so
+/// the setup is credited `T1`'s charge (it is charged from `W^(2)` on);
+/// the `B_vv` build holds one output band beside its panel only when it
+/// is built in bands (off memory, or `vv_rows < naux`); a recomputed `B_vv`
+/// holds one AO block of `vv_rows` aux rows and one dressed band whenever
+/// it is read.
+///
+/// Excluded: O(n) vectors and the per-chunk scratch of the RI transform.
 pub fn cs_opmp3_memory_plan(
     shape: CsOpmp3Shape,
     widths: CsOpmp3Widths,
     budget_bytes: usize,
+    tiers: [Tier; 2],
 ) -> (MemoryPlan, [StoreWant; 2]) {
     let CsOpmp3Shape { no, nv, nbas, naux } = shape;
     let block = widths.pp_block.clamp(1, nv.max(1));
+    let kb = widths.k_batch.clamp(1, no.max(1));
+    let [t1_tier, vv_tier] = tiers;
     let mut plan = MemoryPlan::with_budget_bytes(
         budget_bytes,
         format!(
             "closed-shell RI OP-MP3 (no={no}, nv={nv}, nbas={nbas}, naux={naux}; pp ladder \
-             panel width {block}, B_vv panel {} of {naux} rows, T1 panel {} of {} rows)",
+             panel width {block}, B_vv panel {} of {naux} rows, T1 panel {} of {} rows, \
+             ring k batch {kb})",
             widths.vv_rows,
             widths.t1_rows,
             no * no
@@ -198,6 +229,10 @@ pub fn cs_opmp3_memory_plan(
     );
     let (oovv, ovv, nvv) = (shape.oovv(), shape.ovv(), nv.saturating_mul(nv));
     let a2 = naux.saturating_pow(2);
+    let wants = [
+        StoreWant::new(T1_LABEL, no * no, nvv, widths.t1_rows),
+        StoreWant::new(VV_LABEL, naux, nvv, widths.vv_rows).recomputable(),
+    ];
     plan.reserve(
         "MO coefficients (active occupied + virtual)",
         nbas.saturating_mul(no + nv),
@@ -208,15 +243,26 @@ pub fn cs_opmp3_memory_plan(
         naux.saturating_mul(no * no + no * nv),
         Lifetime::Resident,
     );
-    // The B_vv producer dresses one output band beside the AO tensor, then
-    // copies it into its panel (in memory, the whole tensor when one band).
-    let vv_band = widths.vv_rows.saturating_mul(nvv);
+    let vv_band = widths.vv_rows.min(naux).saturating_mul(nvv);
+    if vv_tier == Tier::Recompute {
+        plan.reserve(
+            "B_vv recomputed per read: one AO block (P|mn) of vv_rows rows + one dressed band",
+            widths
+                .vv_rows
+                .min(naux)
+                .saturating_mul(nbas.saturating_pow(2))
+                .saturating_add(vv_band),
+            Lifetime::Resident,
+        );
+    }
+    let banded = vv_tier == Tier::Disk || (vv_tier == Tier::Memory && widths.vv_rows < naux);
     plan.reserve(
         "RI setup: metric, its Cholesky factor and L^-1, then L^-1 + V + eri3_ao (P|mn) \
-         + one B_vv output band",
+         (+ one B_vv output band when built in bands), less T1 (not yet formed)",
         a2.saturating_mul(3)
             .max(a2.saturating_mul(2) + naux.saturating_mul(nbas.saturating_pow(2)))
-            .saturating_add(vv_band),
+            .saturating_add(if banded { vv_band } else { 0 })
+            .saturating_sub(wants[0].charged_elems(t1_tier)),
         Lifetime::Transient,
     );
     plan.reserve(
@@ -230,17 +276,17 @@ pub fn cs_opmp3_memory_plan(
         Lifetime::Transient,
     );
     plan.reserve(
-        "R + pp ladder: packed tau+-, W panel and its Z+- rows, per-a packing rows",
+        "R + pp ladder: packed tau+-, W panel and its Z+- rows, per-job packing rows",
         oovv.saturating_add(packed_tau_elems(no, nv))
             .saturating_add(ri_panel_elems(nv, block))
             .saturating_add(ri_panel_z_elems(no, nv, block))
-            .saturating_add(block.saturating_mul(nvv)),
+            .saturating_add(ri_store_pack_elems(nv, block)),
         Lifetime::Transient,
     );
     plan.reserve(
-        "R + rings: per-k (kc|jb), (kj|bc) and its copy, 2(kc|jb)-(kj|bc); per-i X, C; \
+        "R + rings: J of one k batch, per-k (kc|jb), (kj|bc), 2(kc|jb)-(kj|bc); per-i X, C; \
          two T1 slabs",
-        oovv.saturating_add(ovv.saturating_mul(6))
+        oovv.saturating_add(ovv.saturating_mul(5 + kb))
             .saturating_add(nvv.saturating_mul(2)),
         Lifetime::Transient,
     );
@@ -249,57 +295,112 @@ pub fn cs_opmp3_memory_plan(
         oovv.saturating_add(ovv.saturating_mul(2)),
         Lifetime::Transient,
     );
-    let wants = [
-        StoreWant::new(VV_LABEL, naux, nvv, widths.vv_rows).recomputable(),
-        StoreWant::new(T1_LABEL, no * no, nvv, widths.t1_rows),
-    ];
     (plan, wants)
 }
 
-/// The plan at `widths` with its stores decided under `policy` (silently),
-/// and the residencies, or the refusal.
+/// The plan at `widths` with its stores decided under `policy` (silently,
+/// [`decide_tier_dependent`]) and the residencies `[B_vv, T1]`, or the
+/// refusal. `disk_free`: free scratch bytes (`None`: assumed ample).
 fn decided(
     shape: CsOpmp3Shape,
     widths: CsOpmp3Widths,
     budget_bytes: usize,
     policy: StoragePolicy,
-) -> (MemoryPlan, Result<Vec<Residency>, FerricError>) {
-    let (mut plan, wants) = cs_opmp3_memory_plan(shape, widths, budget_bytes);
-    let r = decide_all_with(&mut plan, &wants, policy, None, &mut |_, _| {});
-    (plan, r)
+    disk_free: Option<u64>,
+    notice: &mut dyn FnMut(&StoreWant, Tier),
+) -> (MemoryPlan, Result<[Residency; 2], FerricError>) {
+    let (plan, r) = decide_tier_dependent(
+        |t: &[Tier]| {
+            let tiers = [
+                t.first().copied().unwrap_or(Tier::Memory),
+                t.get(1).copied().unwrap_or(Tier::Memory),
+            ];
+            let (plan, wants) = cs_opmp3_memory_plan(shape, widths, budget_bytes, tiers);
+            (plan, wants.to_vec())
+        },
+        policy,
+        disk_free,
+        notice,
+    );
+    (plan, r.map(|r| [r[1], r[0]]))
 }
 
-fn fits(shape: CsOpmp3Shape, w: CsOpmp3Widths, budget: usize, policy: StoragePolicy) -> bool {
-    decided(shape, w, budget, policy).1.is_ok()
+/// The run's decision: the policy in force, the room in the scratch
+/// directory, and one notice per store that left memory.
+fn decided_noted(
+    shape: CsOpmp3Shape,
+    widths: CsOpmp3Widths,
+    budget_bytes: usize,
+) -> Result<(MemoryPlan, [Residency; 2]), FerricError> {
+    let free = ferric_tensors::store::scratch::free_bytes(&scratch_dir());
+    let policy = storage_policy()?;
+    let (plan, r) = decided(shape, widths, budget_bytes, policy, free, &mut |w, t| {
+        move_notice("closed-shell RI OP-MP3", w, t)
+    });
+    Ok((plan, r?))
+}
+
+/// Whether `w` fits under `policy` with `B_vv` at a tier `vv_ok` accepts.
+fn fits_with(
+    shape: CsOpmp3Shape,
+    w: CsOpmp3Widths,
+    budget: usize,
+    policy: StoragePolicy,
+    vv_ok: impl Fn(Tier) -> bool,
+) -> bool {
+    decided(shape, w, budget, policy, None, &mut |_, _| {})
+        .1
+        .is_ok_and(|r| vv_ok(r[0].tier))
 }
 
 /// The widths of a run under `budget_bytes`, from the shape and the budget
-/// alone (never the storage tier, so both tiers compute the same sums):
+/// alone (never the storage tier or the scratch room, so every tier computes
+/// the same sums). The order buys the widest GEMMs first: the `P` sums
+/// (`vv_rows`: the `K` of the pp-ladder `W` GEMMs, `naux·nv⁴`, the dominant
+/// cost, and of `J_k`), then the pp block (fewer `B_vv` passes) and the ring
+/// `k` batch (`J_k`'s `M`):
 ///
-/// 1. If everything fits in memory at pp width 1 with one panel per store,
-///    the historical route: one panel each and the widest pp width that fits.
-/// 2. Otherwise the stores' disk panels, sized for every store on disk:
-///    first the widest common panel row count (capped at
-///    [`DISK_PANEL_ROWS_MAX`]) at pp width 1, then the widest pp width.
-///    Below the all-disk width-1 plan everything is 1 ([`decide_all`] may
-///    still fit it by recomputing `B_vv` in one panel).
+/// 1. Everything in memory at pp width 1, one `k` per `J` GEMM: one panel
+///    per store (the historical route), then the widest pp width, then the
+///    widest `k` batch.
+/// 2. Otherwise `B_vv` whole in memory and `T1` (cheap to stream: four
+///    passes) in disk panels: the widest `T1` panel at width 1, then the pp
+///    width and the `k` batch.
+/// 3. Otherwise both stores in disk panels of a common row count (capped at
+///    [`DISK_PANEL_ROWS_MAX`]) at width 1, then the pp width and the `k`
+///    batch. Below the all-disk width-1 plan everything is 1 ([`ferric_tensors::store::decide_all`]
+///    may still fit it by recomputing `B_vv` in one panel).
+///
+/// The pp width and the `k` batch only group whole dot products, so their
+/// growth never moves a bit; the panel rows do (k-blocking).
 pub fn cs_opmp3_widths(shape: CsOpmp3Shape, budget_bytes: usize) -> CsOpmp3Widths {
-    let full = |b| CsOpmp3Widths::full(shape, b);
-    if fits(shape, full(1), budget_bytes, StoragePolicy::Memory) {
-        let b = widest_fitting(shape.nv, |b| {
-            fits(shape, full(b), budget_bytes, StoragePolicy::Memory)
-        });
-        return full(b);
+    let grow = |base: CsOpmp3Widths, policy: StoragePolicy, vv_ok: &dyn Fn(Tier) -> bool| {
+        let fit = |w: CsOpmp3Widths| fits_with(shape, w, budget_bytes, policy, vv_ok);
+        let b = widest_fitting(shape.nv, |b| fit(base.with_pp_block(b)));
+        let base = base.with_pp_block(b);
+        let kb = widest_fitting(shape.no, |k| fit(base.with_k_batch(k)));
+        base.with_k_batch(kb)
+    };
+    let one = |w: CsOpmp3Widths| w.with_pp_block(1).with_k_batch(1);
+    let full = one(CsOpmp3Widths::full(shape, 1));
+    if fits_with(shape, full, budget_bytes, StoragePolicy::Memory, |_| true) {
+        return grow(full, StoragePolicy::Memory, &|_| true);
     }
-    let at = |b, rows| CsOpmp3Widths::panels(shape, b, rows);
+    let in_mem = |t: Tier| t == Tier::Memory;
+    let t1_max = (shape.no * shape.no).min(DISK_PANEL_ROWS_MAX);
+    let at_t1 = |r| one(CsOpmp3Widths::panels(shape, 1, (shape.naux, r)));
+    if fits_with(shape, at_t1(1), budget_bytes, StoragePolicy::Auto, in_mem) {
+        let r = widest_fitting(t1_max, |r| {
+            fits_with(shape, at_t1(r), budget_bytes, StoragePolicy::Auto, in_mem)
+        });
+        return grow(at_t1(r), StoragePolicy::Auto, &in_mem);
+    }
+    let at = |r| one(CsOpmp3Widths::panels(shape, 1, (r, r)));
     let max_rows = shape.naux.max(shape.no * shape.no).min(DISK_PANEL_ROWS_MAX);
     let rows = widest_fitting(max_rows, |r| {
-        fits(shape, at(1, r), budget_bytes, StoragePolicy::Disk)
+        fits_with(shape, at(r), budget_bytes, StoragePolicy::Disk, |_| true)
     });
-    let b = widest_fitting(shape.nv, |b| {
-        fits(shape, at(b, rows), budget_bytes, StoragePolicy::Disk)
-    });
-    at(b, rows)
+    grow(at(rows), StoragePolicy::Disk, &|_| true)
 }
 
 /// A run's widths, its plan with the stores declared, and where the stores
@@ -315,14 +416,33 @@ pub struct CsOpmp3Layout {
     pub tiers: Option<[Tier; 2]>,
 }
 
-/// [`cs_opmp3_widths`] and the store decision under `policy`.
+/// [`cs_opmp3_widths`] and the store decision under `policy`, with the room
+/// left in the scratch directory (a store goes to disk only if it fits there).
 pub fn cs_opmp3_layout(
     shape: CsOpmp3Shape,
     budget_bytes: usize,
     policy: StoragePolicy,
 ) -> CsOpmp3Layout {
+    let free = ferric_tensors::store::scratch::free_bytes(&scratch_dir());
+    cs_opmp3_layout_with(shape, budget_bytes, policy, free)
+}
+
+/// [`cs_opmp3_layout`] with the free scratch bytes given (`None`: ample).
+pub fn cs_opmp3_layout_with(
+    shape: CsOpmp3Shape,
+    budget_bytes: usize,
+    policy: StoragePolicy,
+    disk_free: Option<u64>,
+) -> CsOpmp3Layout {
     let widths = cs_opmp3_widths(shape, budget_bytes);
-    let (plan, r) = decided(shape, widths, budget_bytes, policy);
+    let (plan, r) = decided(
+        shape,
+        widths,
+        budget_bytes,
+        policy,
+        disk_free,
+        &mut |_, _| {},
+    );
     CsOpmp3Layout {
         widths,
         plan,
@@ -531,13 +651,31 @@ fn w_of(ri: &RiFactors<'_>, t: &ArrayD<f64>) -> WChannels {
     y.channels()
 }
 
+/// `(kj|bc)` for `k = k0..k1` as `[(k, j), (b, c)]`: one GEMM `B_oo[:, k0..k1,
+/// :]ᵀ B_vv` per `B_vv` aux panel (one `B_vv` pass for the whole batch).
+fn j_batch(ri: &mut RiFactors<'_>, (k0, k1): (usize, usize)) -> Result<Array2<f64>, FerricError> {
+    let (naux, no, _) = ri.b_oo.dim();
+    let nvv = ri.b_vv.cols();
+    let flat = ri.b_oo.as_slice().expect("B_oo is standard layout");
+    // B_oo[P, k, j] for k in the batch: rows P (stride no²), columns (k, j).
+    let lhs = ArrayView2::from_shape(
+        (naux, (k1 - k0) * no).strides((no * no, 1)),
+        &flat[k0 * no..],
+    )
+    .map_err(|e| FerricError::General(format!("ring J batch: {e}")))?;
+    let mut jraw = Array2::zeros(((k1 - k0) * no, nvv));
+    aux_panels_tgemm_acc(lhs, &mut ri.b_vv, &mut jraw.view_mut())?;
+    Ok(jraw)
+}
+
 /// The ring kernels of one `k`, each `(v, o·v)`: `g_k[c,(jb)] = (kc|jb)`,
-/// `J_k[c,(jb)] = (kj|bc)` and `M_k = 2 g_k − J_k`. `J_k` sums over the
-/// `B_vv` store's aux panels.
+/// `J_k[c,(jb)] = (kj|bc)` and `M_k = 2 g_k − J_k`, from `J_k`'s rows
+/// `jraw` (`[j, (b, c)]`, [`j_batch`]).
 fn ring_kernels(
-    ri: &mut RiFactors<'_>,
+    ri: &RiFactors<'_>,
     k: usize,
-) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError> {
+    jraw: ArrayView2<'_, f64>,
+) -> (Array2<f64>, Array2<f64>, Array2<f64>) {
     let (_, no, nv) = ri.b_ov.dim();
     let mut g = Array2::zeros((nv, no * nv));
     gemm_acc(
@@ -546,12 +684,6 @@ fn ring_kernels(
         RiFactors::flat(&ri.b_ov),
         &mut g.view_mut(),
     );
-    let mut jraw = Array2::zeros((no, nv * nv)); // [j, (b, c)]
-    aux_panels_tgemm_acc(
-        ri.b_oo.slice(s![.., k, ..]),
-        &mut ri.b_vv,
-        &mut jraw.view_mut(),
-    )?;
     let j = jraw
         .into_shape_with_order((no, nv, nv))
         .expect("fresh")
@@ -561,7 +693,7 @@ fn ring_kernels(
         .into_shape_with_order((nv, no * nv))
         .expect("fresh copy");
     let m = &g * 2.0 - &j;
-    Ok((g, j, m))
+    (g, j, m)
 }
 
 /// Add `f · src[a, (l, b)]` into `R[i, l, a, b]` for every `l` (`row = true`,
@@ -595,11 +727,13 @@ fn scatter(r: &mut [f64], no: usize, nv: usize, i: usize, row: bool, f: f64, src
 
 /// The ring terms of the residual, added into `r` as `2X − 2C` (see the
 /// module notes); [`symmetrize_pairs`] then makes them `Z_iajb + Z_jbia`.
-/// `T1` is read one `(i,k)` slab at a time.
+/// `T1` is read one `(i,k)` slab at a time; `J` is formed `k_batch` `k`
+/// at a time ([`j_batch`]).
 fn ring_terms(
     ri: &mut RiFactors<'_>,
     t1: &PanelStore,
     r: &mut ArrayD<f64>,
+    k_batch: usize,
 ) -> Result<(), FerricError> {
     let (no, nv) = (r.shape()[0], r.shape()[2]);
     if nv == 0 {
@@ -607,16 +741,40 @@ fn ring_terms(
     }
     let rs = r.as_slice_mut().expect("R is standard layout");
     let mut buf = Vec::new();
-    for k in 0..no {
-        let (g, j, m) = ring_kernels(ri, k)?;
+    let nvv = nv * nv;
+    // One occupied: a lone k is a one-row J GEMM (a GEMV to the BLAS, its own
+    // sum order), so batching would move bits; keep it per k there.
+    let kb = if no < 2 { 1 } else { k_batch.clamp(1, no) };
+    for k0 in (0..no).step_by(kb) {
+        let k1 = (k0 + kb).min(no);
+        let jb = j_batch(ri, (k0, k1))?;
+        for k in k0..k1 {
+            let jraw = jb.slice(s![(k - k0) * no..(k - k0 + 1) * no, ..]);
+            debug_assert_eq!(jraw.ncols(), nvv);
+            let (g, j, m) = ring_kernels(ri, k, jraw);
+            ring_k_terms(rs, t1, (no, nv), (k, &mut buf), (&g, &j, &m))?;
+        }
+    }
+    Ok(())
+}
+
+/// The ring terms of one `k` (see [`ring_terms`]).
+fn ring_k_terms(
+    rs: &mut [f64],
+    t1: &PanelStore,
+    (no, nv): (usize, usize),
+    (k, buf): (usize, &mut Vec<f64>),
+    (g, j, m): (&Array2<f64>, &Array2<f64>, &Array2<f64>),
+) -> Result<(), FerricError> {
+    {
         for i in 0..no {
-            with_pair_slab(t1, (no, nv), (i, k), &mut buf, |tik| {
+            with_pair_slab(t1, (no, nv), (i, k), buf, |tik| {
                 let mut x = Array2::zeros((nv, no * nv));
                 gemm_acc(1.0, tik, m.view(), &mut x.view_mut());
                 gemm_acc(-1.0, tik.t(), g.view(), &mut x.view_mut());
                 scatter(rs, no, nv, i, true, 2.0, &x);
             })?;
-            with_pair_slab(t1, (no, nv), (k, i), &mut buf, |tki| {
+            with_pair_slab(t1, (no, nv), (k, i), buf, |tki| {
                 let mut c = Array2::zeros((nv, no * nv));
                 gemm_acc(1.0, tki, j.view(), &mut c.view_mut());
                 scatter(rs, no, nv, i, false, -2.0, &c);
@@ -684,7 +842,7 @@ fn second_order(
     t1: &PanelStore,
     eo: &[f64],
     ev: &[f64],
-    pp_block: usize,
+    widths: CsOpmp3Widths,
 ) -> Result<ArrayD<f64>, FerricError> {
     let (no, nv) = (eo.len(), ev.len());
     let mut r = ArrayD::<f64>::zeros(IxDyn(&[no, no, nv, nv]));
@@ -695,11 +853,11 @@ fn second_order(
             &mut ri.b_vv,
             (no, nv),
             (&tp, &tm),
-            pp_block,
+            widths.pp_block,
             r.as_slice_mut().expect("R is standard layout"),
         )?;
     }
-    ring_terms(ri, t1, &mut r)?;
+    ring_terms(ri, t1, &mut r, widths.k_batch)?;
     symmetrize_pairs(&mut r);
     let mut r4 = r
         .view_mut()
@@ -773,7 +931,7 @@ impl<'a> CsRun<'a> {
         let mut ri = RiFactors::build(self.obs, self.aux, self.op, &self.orbs, res[0])?;
         let (eo, ev) = (&self.orbs.e_occ, &self.orbs.e_vir);
         let (t1, w2) = first_order(&ri, eo, ev, res[1])?;
-        let t2 = second_order(&mut ri, &t1, eo, ev, widths.pp_block)?;
+        let t2 = second_order(&mut ri, &t1, eo, ev, widths)?;
         drop(t1);
         let w3 = w_of(&ri, &t2);
         Ok(CsOpmp3Amplitudes {
@@ -801,7 +959,7 @@ impl<'a> CsRun<'a> {
 ///
 /// Pre-flighted against the resolved budget (and the global pool, if one is
 /// installed) before the first large allocation ([`cs_opmp3_widths`],
-/// [`decide_all`]): `B_vv` and then `T1` go to scratch disk (`B_vv`
+/// [`ferric_tensors::store::decide_all`]): `B_vv` and then `T1` go to scratch disk (`B_vv`
 /// recomputed when the disk has no room) when the in-memory plan does not
 /// fit, and only a budget below the width-1 plan with `T1` on disk and
 /// `B_vv` recomputed is refused.
@@ -819,8 +977,7 @@ pub fn cs_opmp3_w(
     let budget =
         ferric_core::memory::pool::global().map_or(budget, |p| budget.min(p.available_bytes()));
     let widths = cs_opmp3_widths(shape, budget);
-    let (mut plan, wants) = cs_opmp3_memory_plan(shape, widths, budget);
-    let res = decide_all(&mut plan, &wants)?;
+    let (plan, res) = decided_noted(shape, widths, budget)?;
     let peak = plan.peak_bytes();
     let _charge = crate::rimp2::charge_mo_side(plan.label(), peak)?;
     if widths.pp_block < shape.nv {
@@ -878,16 +1035,36 @@ mod tests {
         naux: 120,
     };
 
-    fn peak(w: CsOpmp3Widths, policy: StoragePolicy) -> usize {
-        decided(SHAPE, w, usize::MAX, policy).0.peak_bytes()
+    fn layout(
+        w: CsOpmp3Widths,
+        budget: usize,
+        policy: StoragePolicy,
+    ) -> (MemoryPlan, Result<[Residency; 2], FerricError>) {
+        decided(SHAPE, w, budget, policy, None, &mut |_, _| {})
     }
 
-    /// In memory the pp panel width is the soft knob, as before: the widest
-    /// that fits, with one panel per store (the historical arithmetic).
+    fn peak(w: CsOpmp3Widths, policy: StoragePolicy) -> usize {
+        layout(w, usize::MAX, policy).0.peak_bytes()
+    }
+
+    fn tiers(budget: usize, policy: StoragePolicy) -> CsOpmp3Layout {
+        cs_opmp3_layout_with(SHAPE, budget, policy, None)
+    }
+
+    fn narrowest(w: CsOpmp3Widths) -> CsOpmp3Widths {
+        w.with_pp_block(1).with_k_batch(1)
+    }
+
+    /// In memory the pp panel width and the ring `k` batch are the soft
+    /// knobs: the widest that fit, with one panel per store (the historical
+    /// arithmetic).
     #[test]
     fn in_memory_the_pp_width_shrinks_with_the_budget() {
         let full = peak(CsOpmp3Widths::full(SHAPE, SHAPE.nv), StoragePolicy::Memory);
-        let one = peak(CsOpmp3Widths::full(SHAPE, 1), StoragePolicy::Memory);
+        let one = peak(
+            narrowest(CsOpmp3Widths::full(SHAPE, 1)),
+            StoragePolicy::Memory,
+        );
         assert!(
             one < full,
             "width 1 ({one}) must need less than width nv ({full})"
@@ -897,51 +1074,110 @@ mod tests {
             CsOpmp3Widths::full(SHAPE, SHAPE.nv)
         );
         let mid = cs_opmp3_widths(SHAPE, (one + full) / 2);
-        assert_eq!(mid, CsOpmp3Widths::full(SHAPE, mid.pp_block));
+        assert_eq!(
+            (mid.vv_rows, mid.t1_rows),
+            (SHAPE.naux, SHAPE.no * SHAPE.no)
+        );
         assert!(mid.pp_block > 1 && mid.pp_block < SHAPE.nv, "{mid:?}");
-        let l = cs_opmp3_layout(SHAPE, (one + full) / 2, StoragePolicy::Auto);
+        let l = tiers((one + full) / 2, StoragePolicy::Auto);
         assert_eq!(l.tiers, Some([Tier::Memory, Tier::Memory]));
         assert!(l.plan.check().is_ok());
     }
 
-    /// Below the in-memory minimum the stores go to disk (B_vv first) with
-    /// narrower panels, then B_vv to one recomputed panel; the refusal
-    /// comes only below that; the widths never depend on the policy.
+    /// `T1` is not charged in the RI setup (it does not exist yet), and a
+    /// whole `B_vv` in memory is not charged a build band.
+    #[test]
+    fn setup_charges_neither_t1_nor_a_band_for_a_whole_b_vv() {
+        let w = CsOpmp3Widths::full(SHAPE, 1);
+        let mm = [Tier::Memory, Tier::Memory];
+        let (plan, _) = cs_opmp3_memory_plan(SHAPE, w, usize::MAX, mm);
+        let setup = plan
+            .reservations()
+            .iter()
+            .find(|r| r.label.starts_with("RI setup"))
+            .expect("setup term")
+            .elems;
+        let a2 = SHAPE.naux * SHAPE.naux;
+        let eri = (3 * a2).max(2 * a2 + SHAPE.naux * SHAPE.nbas * SHAPE.nbas);
+        assert_eq!(setup, eri - SHAPE.oovv());
+        let banded = CsOpmp3Widths::panels(SHAPE, 1, (7, 7));
+        let (plan, _) = cs_opmp3_memory_plan(SHAPE, banded, usize::MAX, mm);
+        let setup_banded = plan
+            .reservations()
+            .iter()
+            .find(|r| r.label.starts_with("RI setup"))
+            .expect("setup term")
+            .elems;
+        assert_eq!(setup_banded, eri + 7 * SHAPE.nv * SHAPE.nv - SHAPE.oovv());
+    }
+
+    /// Where the pp ladder sets the peak, `T1` leaves memory first and
+    /// `B_vv` stays whole (one panel: the `P` sums stay whole GEMMs).
+    #[test]
+    fn t1_leaves_memory_before_b_vv() {
+        let shape = CsOpmp3Shape {
+            no: 10,
+            nv: 40,
+            nbas: 45,
+            naux: 100,
+        };
+        let w = CsOpmp3Widths::full(shape, 1).with_k_batch(1);
+        let one = decided(
+            shape,
+            w,
+            usize::MAX,
+            StoragePolicy::Memory,
+            None,
+            &mut |_, _| {},
+        )
+        .0
+        .peak_bytes();
+        let l = cs_opmp3_layout_with(shape, one - 1, StoragePolicy::Auto, None);
+        assert!(l.plan.check().is_ok(), "{}", l.plan.report());
+        assert_eq!(l.tiers, Some([Tier::Memory, Tier::Disk]), "{l:?}");
+        assert_eq!(l.widths.vv_rows, shape.naux);
+        assert!(l.widths.t1_rows < shape.no * shape.no, "{l:?}");
+    }
+
+    /// Below the in-memory minimum the stores leave memory and `B_vv` stays
+    /// whole; lower, both go to disk in panels; the refusal comes only below
+    /// the all-disk (or recomputed) width-1 plan; the widths never depend on
+    /// the policy.
     #[test]
     fn stores_go_to_disk_before_a_refusal() {
-        let one = peak(CsOpmp3Widths::full(SHAPE, 1), StoragePolicy::Memory);
-        let l = cs_opmp3_layout(SHAPE, one - 1, StoragePolicy::Auto);
-        // Narrower panels (here the smaller B_vv build band alone may let the
-        // stores stay in memory), never a refusal.
+        let one = peak(
+            narrowest(CsOpmp3Widths::full(SHAPE, 1)),
+            StoragePolicy::Memory,
+        );
+        // Here the RI setup (eri3) sets the peak: T1 leaving memory cannot
+        // help it, so B_vv goes to disk panels as well.
+        let l = tiers(one - 1, StoragePolicy::Auto);
         assert!(l.plan.check().is_ok(), "{}", l.plan.report());
-        assert_ne!(l.widths, CsOpmp3Widths::full(SHAPE, l.widths.pp_block));
-        let half = cs_opmp3_layout(SHAPE, one / 2, StoragePolicy::Auto);
-        assert_eq!(half.tiers.map(|t| t[0]), Some(Tier::Disk), "{half:?}");
-        assert!(cs_opmp3_layout(SHAPE, one / 2, StoragePolicy::Memory)
-            .tiers
-            .is_none());
+        assert_eq!(l.tiers, Some([Tier::Disk, Tier::Disk]), "{l:?}");
+        assert!(tiers(one - 1, StoragePolicy::Memory).tiers.is_none());
 
-        let floor_w = CsOpmp3Widths::panels(SHAPE, 1, 1);
+        let floor_w = narrowest(CsOpmp3Widths::panels(SHAPE, 1, (1, 1)));
         let floor = peak(floor_w, StoragePolicy::Disk);
-        let l = cs_opmp3_layout(SHAPE, floor, StoragePolicy::Auto);
-        // One-row panels; the pp width may still grow where the RI setup,
-        // not the pp ladder, sets the peak.
-        assert_eq!((l.widths.vv_rows, l.widths.t1_rows), (1, 1));
+        let l = tiers(floor, StoragePolicy::Auto);
+        assert_eq!(l.widths.vv_rows.min(l.widths.t1_rows), 1, "{l:?}");
         assert_eq!(l.tiers, Some([Tier::Disk, Tier::Disk]));
         assert!(l.plan.peak_bytes() <= floor);
-        // Below the all-disk plan B_vv (regenerable) drops to one recomputed
-        // panel; the refusal comes only below that.
-        let floor = peak(floor_w, StoragePolicy::Recompute);
-        let l = cs_opmp3_layout(SHAPE, floor, StoragePolicy::Auto);
-        assert_eq!(l.widths, floor_w);
-        assert_eq!(l.tiers, Some([Tier::Recompute, Tier::Disk]));
-        assert_eq!(l.plan.peak_bytes(), floor);
-        let l = cs_opmp3_layout(SHAPE, floor - 1, StoragePolicy::Auto);
+        let l = tiers(floor - 1, StoragePolicy::Auto);
         assert!(l.tiers.is_none() && l.plan.check().is_err());
+        // Recomputing B_vv holds an AO block and a band on every read.
+        let (plan, r) = layout(floor_w, usize::MAX, StoragePolicy::Recompute);
+        assert_eq!(
+            r.expect("fits").map(|r| r.tier),
+            [Tier::Recompute, Tier::Disk]
+        );
+        assert!(plan
+            .reservations()
+            .iter()
+            .any(|r| r.label.starts_with("B_vv recomputed")));
 
         for b in [floor, (floor + one) / 2, one - 1, one, usize::MAX] {
-            let w = cs_opmp3_layout(SHAPE, b, StoragePolicy::Auto).widths;
-            assert_eq!(w, cs_opmp3_layout(SHAPE, b, StoragePolicy::Disk).widths);
+            let w = tiers(b, StoragePolicy::Auto).widths;
+            assert_eq!(w, tiers(b, StoragePolicy::Disk).widths);
             assert_eq!(w, cs_opmp3_widths(SHAPE, b));
         }
     }
