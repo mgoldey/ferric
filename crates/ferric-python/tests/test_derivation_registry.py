@@ -42,6 +42,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 REGISTRY = ROOT / "testdata" / "derivations" / "registry.json"
 CLI_LIB = ROOT / "crates" / "ferric-cli" / "src" / "lib.rs"
+CAPABILITY = ROOT / "crates" / "ferric-core" / "src" / "capability.rs"
 CLI_CONFIG = ROOT / "crates" / "ferric-cli" / "src" / "config.rs"
 CLI_PERIODIC = ROOT / "crates" / "ferric-cli" / "src" / "periodic.rs"
 PYI = ROOT / "crates" / "ferric-python" / "python" / "ferric" / "ferric.pyi"
@@ -57,7 +58,9 @@ def _fn_body(src, name):
 def derived_routes():
     """The method list, read from the CLI source and the Python stub."""
     src = CLI_LIB.read_text()
-    block = re.search(r"SUPPORTED_METHOD_KINDS: &\[&str\] = &\[(.*?)\];", src, re.S)
+    block = re.search(
+        r"SUPPORTED_METHOD_KINDS: &\[&str\] = &\[(.*?)\];", CAPABILITY.read_text(), re.S
+    )
     routes = {f"cli:{k}" for k in re.findall(r'"([^"]+)"', block.group(1))}
     arm = re.compile(r'^ {8}("[^"]+"(?:\s*\|\s*"[^"]+")*)\s*=>(.*)$', re.M)
     for m in arm.finditer(_fn_body(src, "run_optimize")):
