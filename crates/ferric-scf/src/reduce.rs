@@ -556,7 +556,7 @@ where
 /// The engine of [`ordered_stream_sum_pair`]: `fold(acc, make(g))` for
 /// `g = 0, 1, …, n_groups-1` in that order, with the `make` calls run in
 /// parallel and at most `window` partials live at once.
-fn ordered_stream_sum<A, P, F, G>(
+pub(crate) fn ordered_stream_sum<A, P, F, G>(
     acc: &mut A,
     n_groups: usize,
     window: usize,

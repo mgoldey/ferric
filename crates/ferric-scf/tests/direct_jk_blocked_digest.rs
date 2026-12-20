@@ -161,10 +161,13 @@ fn anchor_closed(label: &str, prep: &PreparedBasis, ds: &[Array2<f64>]) {
     let ctx = ParallelContext::default();
     let bounds = SchwarzBounds::compute(Operator::coulomb(), prep).unwrap();
     // The bar is the rounding analysis of the walk on the basis the store
-    // holds, so the walk runs on it: no internal contraction rotation (that
-    // route is checked against this one in `tests/gc_rotation.rs`).
-    let mut djk =
-        DirectJK::new(&ctx, prep, &bounds, 0.0, usize::MAX / 4).with_gc_rotation(GcRotate::Off);
+    // holds, from the same libint2 integrals, so the walk runs on it with
+    // libint2 throughout: no internal contraction rotation (that route is
+    // checked against this one in `tests/gc_rotation.rs`) and no segmented
+    // low-`l` kernel (checked against the store in `tests/seg_kernel_jk.rs`).
+    let mut djk = DirectJK::new(&ctx, prep, &bounds, 0.0, usize::MAX / 4)
+        .with_gc_rotation(GcRotate::Off)
+        .with_seg_kernel(false);
     assert!(
         djk.incremental_pays(),
         "the builder must be on the direct route"
@@ -264,9 +267,10 @@ fn blocked_digest_matches_incore_on_open_shell_oh() {
     // Fresh bounds: the SCF's bounds carry its in-core store, which
     // `build_uhf` would answer from instead of computing integrals.
     let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
-    // Unrotated walk, as in `anchor_closed`.
-    let mut djk =
-        DirectJK::new(&ctx, &prep, &bounds, 0.0, usize::MAX / 4).with_gc_rotation(GcRotate::Off);
+    // Unrotated walk with libint2 throughout, as in `anchor_closed`.
+    let mut djk = DirectJK::new(&ctx, &prep, &bounds, 0.0, usize::MAX / 4)
+        .with_gc_rotation(GcRotate::Off)
+        .with_seg_kernel(false);
     assert!(
         djk.incremental_pays(),
         "the builder must be on the direct route"

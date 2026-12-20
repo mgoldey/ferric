@@ -5741,7 +5741,7 @@
   },
   "crates/ferric-cli/src/config.rs::impl:ScfCfg::default": {
     "cc": 1.0,
-    "mi": 74.64384503383602
+    "mi": 69.4
   },
   "crates/ferric-cli/src/config.rs::impl:TddftCfg#1::default": {
     "cc": 1.0,
@@ -60145,7 +60145,7 @@
   },
   "crates/ferric-scf/src/checkpoint/format.rs::decode_final": {
     "cc": 12.0,
-    "mi": 75.55599597847892
+    "mi": 68.9
   },
   "crates/ferric-scf/src/checkpoint/format.rs::default_ri_k_precision": {
     "cc": 1.0,
@@ -60201,7 +60201,7 @@
   },
   "crates/ferric-scf/src/checkpoint/format.rs::final_to_meta": {
     "cc": 1.0,
-    "mi": 97.5887809937209
+    "mi": 90.8
   },
   "crates/ferric-scf/src/checkpoint/format.rs::impl:Observed<'_>#1::seek": {
     "cc": 1.0,
@@ -64985,7 +64985,7 @@
   },
   "crates/ferric-scf/src/direct_jk.rs::impl:DirectJK<'a>#1::new": {
     "cc": 1.0,
-    "mi": 100.13350678937188
+    "mi": 94.5
   },
   "crates/ferric-scf/src/direct_jk.rs::impl:DirectJK<'a>#1::screened_bra_pairs": {
     "cc": 7.0,
@@ -73393,7 +73393,7 @@
   },
   "crates/ferric-scf/src/rhf.rs::impl:RhfConfig::default": {
     "cc": 1.0,
-    "mi": 69.41486113605079
+    "mi": 64.1
   },
   "crates/ferric-scf/src/rhf.rs::incremental_default_follows_convergence_thresholds": {
     "cc": 2.0,

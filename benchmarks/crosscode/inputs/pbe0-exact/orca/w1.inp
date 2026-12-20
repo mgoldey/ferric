@@ -1,0 +1,9 @@
+# Not run: ORCA needs registration. Ready to run with `orca w1.inp`.
+! PBE0 def2-SVP NoRI TightSCF DefGrid2
+%pal nprocs 4 end
+%maxcore 3000
+* xyz 0 1
+O      0.00000000     0.00000000     0.00000000
+H      0.95720000     0.00000000     0.00000000
+H     -0.23998700     0.92662700     0.00000000
+*

@@ -348,6 +348,9 @@ pub struct ScfOptions {
     pub energy_conv: Option<f64>,
     /// [`RhfConfig::density_conv`].
     pub density_conv: Option<f64>,
+    /// [`RhfConfig::density_max_conv`]: `Some(x)` also gates the exit on
+    /// the largest density change being below `x`.
+    pub density_max_conv: Option<f64>,
     /// [`RhfConfig::diis_size`].
     pub diis_size: Option<usize>,
     /// [`RhfConfig::diis_flavor`].
@@ -476,6 +479,7 @@ impl ScfOptions {
             max_iter,
             energy_conv,
             density_conv,
+            density_max_conv,
             diis_size,
             diis_flavor,
             integral_thresh,
@@ -523,6 +527,14 @@ impl ScfOptions {
         }
         if let Some(v) = density_conv {
             c.density_conv = v;
+        }
+        if let Some(m) = density_max_conv {
+            if !(m.is_finite() && m > 0.0) {
+                return Err(FerricError::General(format!(
+                    "density_max_conv must be a positive number, got {m}"
+                )));
+            }
+            c.density_max_conv = Some(m);
         }
         if let Some(v) = diis_size {
             c.diis_size = v;
@@ -637,6 +649,32 @@ impl ScfOptions {
             c.verbose = v;
         }
         Ok(c)
+    }
+}
+
+/// What exchange builder the last restricted SCF on a config (or a clone)
+/// ran when `k_builder` was unset (`Some(Link)` for the fused LinK default,
+/// `None` otherwise), for the certificate. Written by the solver, like
+/// [`crate::incore_jk::EriRouteRecord`].
+#[derive(Clone, Default)]
+pub struct KBuilderRecord(std::sync::Arc<std::sync::Mutex<Option<KBuilderKind>>>);
+
+impl std::fmt::Debug for KBuilderRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "KBuilderRecord({:?})", self.get())
+    }
+}
+
+impl KBuilderRecord {
+    /// The builder the last restricted SCF took by default, if any.
+    pub fn get(&self) -> Option<KBuilderKind> {
+        self.0.lock().ok().and_then(|g| *g)
+    }
+
+    pub(crate) fn set(&self, k: Option<KBuilderKind>) {
+        if let Ok(mut g) = self.0.lock() {
+            *g = k;
+        }
     }
 }
 
@@ -1796,6 +1834,7 @@ mod tests {
             max_iter: _,                  // lowered
             energy_conv: _,               // lowered
             density_conv: _,              // lowered
+            density_max_conv: _,          // lowered
             diis_size: _,                 // lowered
             diis_flavor: _,               // lowered
             diis_switch_thresh: _,        // lowered
@@ -1855,6 +1894,7 @@ mod tests {
             jk_digest: _,                 // default (not an entry-point knob)
             gc_kernel: _,                 // default (not an entry-point knob)
             eri_route: _,                 // default (solver output)
+            k_builder_route: _,           // default (solver output)
             relativistic: _,              // lowered
         } = RhfConfig::default();
     }
