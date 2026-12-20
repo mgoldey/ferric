@@ -130,6 +130,12 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "newton_iterations products residuals rhf_energy singles_weight"
         ),
     ),
+    "Adc3Result": _s(
+        (
+            "certificate excitation_energies iterations mp2_correlation_energy "
+            "products residuals rhf_energy singles_weight"
+        ),
+    ),
     "AoIntegrals": _s("nao nelec"),
     "_NativeProgram": _s("buffer_allocs calls nbytes"),
     "AttenuatedMp2Result": _s(

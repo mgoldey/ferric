@@ -938,6 +938,9 @@
     ],
     "py:run_adc2": [
       "adc2"
+    ],
+    "py:run_adc3": [
+      "adc3"
     ]
   },
   "methods": {
@@ -1909,6 +1912,12 @@
       "book": [
         "book/src/24-periodic/08-stress.md#stress-strain-moves",
         "book/src/24-periodic/06-kpoint-scf.md#kpoint-scf"
+      ]
+    },
+    "adc3": {
+      "reason": "the equations are PySCF's restricted EE-ADC(3) (radc_ee.py), carried into Rust by scripts/gen_adc3_terms.py one contraction per einsum and checked against PySCF on like-for-like DF integrals (ferric-cc/tests/adc3_anchors.rs); ferric has no derivation of its own and no sympy proof of the third-order terms",
+      "book": [
+        "book/src/16-coupled-cluster/11-adc3.md#adc3"
       ]
     },
     "xtb": {
