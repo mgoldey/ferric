@@ -703,11 +703,16 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
         let kernel = out
             .as_ref()
             .map_or_else(|_| "none".to_string(), |o| o.kernel.to_string());
-        let built = out.map(|o| {
-            o.k.into_iter()
-                .next()
-                .expect("the K-only pair digest builds K")
-        });
+        // A walk cut short by an interrupt skipped bra pairs: its partial is
+        // incomplete, so the interrupt travels into the K reduction as this
+        // rank's failure and every rank returns an error.
+        let built = out
+            .map(|o| {
+                o.k.into_iter()
+                    .next()
+                    .expect("the K-only pair digest builds K")
+            })
+            .and_then(|k| self.ctx.check_interrupted().map(|()| k));
         if ferric_core::timing::enabled() {
             eprintln!(
                 "[timing] link-k build: nbf {nbf} nsh {nsh} bra pairs {n_pairs} groups {n_groups} \
@@ -888,9 +893,8 @@ impl<Bw: Bound> FusedWalk<'_, Bw> {
             let hi = (lo + group_size).min(n_pairs);
             let (mut count, mut with_k, mut visited) = (0usize, 0usize, 0usize);
             for &(ish, jsh) in &ij_pairs[lo..hi] {
-                // An interrupt skips the rest of the walk on this rank, as in
-                // the direct walk; the SCF's next interrupt check (settled
-                // in the next build's first vote) stops every rank.
+                // An interrupt skips the rest of the walk on this rank; the
+                // build then fails in its J/K reduction on every rank.
                 if ferric_core::INTERRUPT.load(Ordering::Relaxed) {
                     continue;
                 }
@@ -975,12 +979,16 @@ impl<Bw: Bound> FusedWalk<'_, Bw> {
         }
         // Reduce the rank-local partials, then overwrite (see the K-only walk).
         let stage = crate::rank_agree::stage::LINK_JK;
-        let built = out.map(|mut o| {
-            let j = o.j.take().expect("the fused pair digest builds J");
-            let mut v = vec![j];
-            v.append(&mut o.k);
-            v
-        });
+        // An interrupt skipped bra pairs (see the K-only walk): settled in the
+        // J/K reduction as this rank's failure.
+        let built = out
+            .map(|mut o| {
+                let j = o.j.take().expect("the fused pair digest builds J");
+                let mut v = vec![j];
+                v.append(&mut o.k);
+                v
+            })
+            .and_then(|v| self.ctx.check_interrupted().map(|()| v));
         let reduced: Vec<Array2<f64>> = match outs.len() {
             2 => {
                 let b = built.map(|v| <[Array2<f64>; 2]>::try_from(v).expect("J and one K"));
