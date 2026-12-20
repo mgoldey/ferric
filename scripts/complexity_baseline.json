@@ -4905,7 +4905,7 @@
   },
   "crates/ferric-cli/src/config.rs::impl:DftCfg::sets_any_grid_key": {
     "cc": 3.0,
-    "mi": 130.43812834510078
+    "mi": 117.9
   },
   "crates/ferric-cli/src/config.rs::impl:DftCfg::sets_grid_size": {
     "cc": 2.0,
@@ -16017,7 +16017,7 @@
   },
   "crates/ferric-dft/src/becke.rs::table_weight_has_the_bits_of_becke_weights_all": {
     "cc": 1.0,
-    "mi": 85.39968233715271
+    "mi": 74.9
   },
   "crates/ferric-dft/src/becke.rs::table_weight_keeps_the_sign_of_zero_outside_the_stop_domain": {
     "cc": 3.0,
@@ -17597,7 +17597,7 @@
   },
   "crates/ferric-dft/src/grid.rs::impl:AtomicGridConfig#1::default_nlc": {
     "cc": 1.0,
-    "mi": 117.64716500971318
+    "mi": 112.5
   },
   "crates/ferric-dft/src/grid.rs::impl:AtomicGridConfig#1::meta_gga_response": {
     "cc": 1.0,
@@ -52992,7 +52992,7 @@
     "mi": 104.71831975317565
   },
   "crates/ferric-python/src/lib.rs::resolve_dft_grid_with_cut": {
-    "cc": 25.0,
+    "cc": 30.0,
     "mi": 53.9313631226961
   },
   "crates/ferric-python/src/lib.rs::resolve_dft_grid_with_cut::<anonymous>": {
@@ -59645,7 +59645,7 @@
   },
   "crates/ferric-scf/src/certificate.rs::grid_text": {
     "cc": 3.0,
-    "mi": 105.52633074726064
+    "mi": 93.6
   },
   "crates/ferric-scf/src/certificate.rs::grid_text::<anonymous>": {
     "cc": 1.0,

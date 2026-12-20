@@ -1882,7 +1882,7 @@ impl PyAoIntegrals {
     }
     /// The exchange-correlation functional `functional` on the grid
     /// `run_dft` uses (same `grid_radial` / `grid_angular` / `grid_prune` /
-    /// `grid_weight_cut` kwargs and defaults), built once and reused per
+    /// `grid_weight_cut` / `grid_partition` kwargs and defaults), built once and reused per
     /// density.
     #[pyo3(signature = (
         functional, grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None,
@@ -1890,7 +1890,6 @@ impl PyAoIntegrals {
     ))]
     fn xc_functional(
         &self,
-        py: Python<'_>,
         functional: &str,
         grid_radial: Option<usize>,
         grid_angular: Option<usize>,
@@ -1912,11 +1911,14 @@ impl PyAoIntegrals {
             nlc: ferric_dft::grid::AtomicGridConfig::default_nlc(),
         };
         let (mol, bs) = (&self.mol, &self.bs);
-        let closed = py
-            .allow_threads(|| {
+        // `py` comes from with_gil (the GIL is already held here), which keeps
+        // this method at seven arguments.
+        let closed = Python::with_gil(|py| {
+            py.allow_threads(|| {
                 ferric_dft::ks::KsXc::new(mol, bs, functional, &grids.main, &grids.nlc)
             })
-            .map_err(|e| crate::errors::input_err(format!("functional '{functional}': {e}")))?;
+        })
+        .map_err(|e| crate::errors::input_err(format!("functional '{functional}': {e}")))?;
         let k = closed.k_mix();
         let x = PyXcFunctional {
             name: functional.to_string(),

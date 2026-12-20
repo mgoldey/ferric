@@ -5627,15 +5627,13 @@ impl Config {
             );
         }
         // Value first (an error on any kind), then whether a grid reads it.
-        if self.dft.grid_partition()?.is_some() {
-            if !self.runs_a_ks_grid() {
-                let p = self.dft.grid_partition.as_deref().unwrap_or_default();
-                return Err(format!(
-                    "[dft] grid_partition = \"{p}\" has no Kohn-Sham grid to partition: \
-                     method.kind = \"{kind}\" runs no exchange-correlation functional here, so \
-                     the key would be silently ignored"
-                ));
-            }
+        if self.dft.grid_partition()?.is_some() && !self.runs_a_ks_grid() {
+            let p = self.dft.grid_partition.as_deref().unwrap_or_default();
+            return Err(format!(
+                "[dft] grid_partition = \"{p}\" has no Kohn-Sham grid to partition: \
+                 method.kind = \"{kind}\" runs no exchange-correlation functional here, so \
+                 the key would be silently ignored"
+            ));
         }
         // Value first (an error on any kind); a cutoff of 0 asks for nothing,
         // so it is harmless anywhere.
