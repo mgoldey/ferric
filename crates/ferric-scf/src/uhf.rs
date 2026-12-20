@@ -3235,8 +3235,9 @@ const STALL_RESCUE_WINDOW: usize = 5;
 
 /// Whether a default UHF/UKS run may turn on a level shift when DIIS stalls.
 ///
-/// Only when the input chose no convergence aid of its own: no explicit
-/// `level_shift`, `newton_trigger` or `trah_trigger`, no fractional occupation
+/// Only when the input chose no convergence aid of its own: no `level_shift`
+/// (an explicit 0 included, which is how to switch the rescue off), no
+/// `newton_trigger` or `trah_trigger`, no fractional occupation
 /// or smearing, no MOM, and none of `blocked` (a cDFT Fock modifier, injected
 /// periodic operators, a symmetry-blocked solve).
 fn stall_rescue_eligible(
@@ -3244,7 +3245,10 @@ fn stall_rescue_eligible(
     fractional_blocks_second_order: bool,
     blocked: bool,
 ) -> bool {
+    // `meta_gga_auto_level_shift` is cleared whenever `level_shift` was given,
+    // so an explicit `level_shift = 0` keeps the solve unshifted.
     config.level_shift <= 0.0
+        && config.meta_gga_auto_level_shift
         && config.newton_trigger <= 0.0
         && config.trah_trigger.is_none()
         && !config.fractional_occ
@@ -4754,11 +4758,18 @@ mod tests {
     fn stall_rescue_eligibility_defers_to_explicit_choices() {
         let base = UhfConfig::default();
         assert!(stall_rescue_eligible(&base, false, false));
-        let cases: [(&str, UhfConfig); 6] = [
+        let cases: [(&str, UhfConfig); 7] = [
             (
                 "level_shift",
                 UhfConfig {
                     level_shift: 0.2,
+                    ..Default::default()
+                },
+            ),
+            (
+                "explicit level_shift = 0",
+                UhfConfig {
+                    meta_gga_auto_level_shift: false,
                     ..Default::default()
                 },
             ),

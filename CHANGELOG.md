@@ -297,6 +297,7 @@ the files only.
   iterations ((H2O)16+: 65 to 69, same energy). It stays off when the input
   sets its own aid (`level_shift`, `soscf`, `trah_trigger`, MOM, smearing,
   fractional occupation), and for cDFT, symmetry-blocked and periodic runs.
+  An explicit `level_shift = 0` switches it off.
 
 - **The auto memory budget under a cgroup-v1 limit ignored the cgroup's other
   processes.** It read the static `memory.limit_in_bytes`, so a job sharing a
