@@ -55,6 +55,7 @@ mod ov_pair;
 mod t2_slabs;
 mod provenance;
 mod ragged_store;
+mod stored_solvers;
 
 use super::{make_err, PyBasisSet, PyMolecule};
 use cosx_builder::PyCosxK;
@@ -4233,6 +4234,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDfJk>()?;
     m.add_class::<PySplitRiJ>()?;
     cosx_builder::register_builders(m)?;
+    stored_solvers::register(m)?;
     m.add_class::<PyDfMoBatches>()?;
     ragged_store::register(m)?;
     m.add_class::<PyXcFunctional>()?;
