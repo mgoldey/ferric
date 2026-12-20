@@ -60145,7 +60145,7 @@
   },
   "crates/ferric-scf/src/checkpoint/format.rs::decode_final": {
     "cc": 12.0,
-    "mi": 75.55599597847892
+    "mi": 68.9
   },
   "crates/ferric-scf/src/checkpoint/format.rs::default_ri_k_precision": {
     "cc": 1.0,
@@ -60201,7 +60201,7 @@
   },
   "crates/ferric-scf/src/checkpoint/format.rs::final_to_meta": {
     "cc": 1.0,
-    "mi": 97.5887809937209
+    "mi": 90.8
   },
   "crates/ferric-scf/src/checkpoint/format.rs::impl:Observed<'_>#1::seek": {
     "cc": 1.0,
