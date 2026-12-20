@@ -90,9 +90,7 @@ def bundled_openblas() -> str:
 def has_avx512() -> bool:
     try:
         with open("/proc/cpuinfo") as f:
-            return any(
-                line.startswith("flags") and " avx512f" in line for line in f
-            )
+            return any(line.startswith("flags") and " avx512f" in line for line in f)
     except OSError:
         return False
 
@@ -124,19 +122,49 @@ def child(path: str) -> int:
     jobz = ctypes.c_char(b"V")
     for nt in (1, 2, 4):
         lib.openblas_set_num_threads(nt)
-        for m, n, k in [(1000, 700, 900), (304, 24320, 1216), (37, 513, 2049), (1500, 1500, 1500)]:
+        for m, n, k in [
+            (1000, 700, 900),
+            (304, 24320, 1216),
+            (37, 513, 2049),
+            (1500, 1500, 1500),
+        ]:
             a = np.asfortranarray(rng.standard_normal((m, k)))
             b = np.asfortranarray(rng.standard_normal((k, n)))
             c = np.zeros((m, n), order="F")
-            lib.cblas_dgemm(102, 111, 111, m, n, k, ctypes.c_double(1.0), ptr(a), m,
-                            ptr(b), k, ctypes.c_double(0.0), ptr(c), m)
+            lib.cblas_dgemm(
+                102,
+                111,
+                111,
+                m,
+                n,
+                k,
+                ctypes.c_double(1.0),
+                ptr(a),
+                m,
+                ptr(b),
+                k,
+                ctypes.c_double(0.0),
+                ptr(c),
+                m,
+            )
             ref = a @ b
             rec("dgemm", float(np.abs(c - ref).max() / np.abs(ref).max()))
         n, k = 1200, 900
         a = np.asfortranarray(rng.standard_normal((n, k)))
         c = np.zeros((n, n), order="F")
-        lib.cblas_dsyrk(102, 121, 111, n, k, ctypes.c_double(1.0), ptr(a), n,
-                        ctypes.c_double(0.0), ptr(c), n)
+        lib.cblas_dsyrk(
+            102,
+            121,
+            111,
+            n,
+            k,
+            ctypes.c_double(1.0),
+            ptr(a),
+            n,
+            ctypes.c_double(0.0),
+            ptr(c),
+            n,
+        )
         ref = a @ a.T
         rec("dsyrk", float(np.abs(np.triu(c) - np.triu(ref)).max() / np.abs(ref).max()))
         spd = ref + n * np.eye(n)
@@ -144,8 +172,12 @@ def child(path: str) -> int:
         nn, info = ctypes.c_int(n), ctypes.c_int(0)
         lib.dpotrf_(by(uplo), by(nn), ptr(s), by(nn), by(info))
         low = np.tril(s)
-        rec("dpotrf", float(np.abs(low @ low.T - spd).max() / np.abs(spd).max())
-            if info.value == 0 else float("inf"))
+        rec(
+            "dpotrf",
+            float(np.abs(low @ low.T - spd).max() / np.abs(spd).max())
+            if info.value == 0
+            else float("inf"),
+        )
         h0 = rng.standard_normal((n, n))
         h0 = h0 + h0.T
         h = np.asfortranarray(h0)
@@ -153,23 +185,49 @@ def child(path: str) -> int:
         wq = np.zeros(1)
         iwq = np.zeros(1, dtype=np.int32)
         m1 = ctypes.c_int(-1)
-        lib.dsyevd_(by(jobz), by(uplo), by(nn), ptr(h), by(nn), ptr(w), ptr(wq), by(m1),
-                    iwq.ctypes.data_as(ip), by(m1), by(info))
+        lib.dsyevd_(
+            by(jobz),
+            by(uplo),
+            by(nn),
+            ptr(h),
+            by(nn),
+            ptr(w),
+            ptr(wq),
+            by(m1),
+            iwq.ctypes.data_as(ip),
+            by(m1),
+            by(info),
+        )
         work = np.zeros(int(wq[0]))
         iwork = np.zeros(int(iwq[0]), dtype=np.int32)
         lw, liw = ctypes.c_int(work.size), ctypes.c_int(iwork.size)
-        lib.dsyevd_(by(jobz), by(uplo), by(nn), ptr(h), by(nn), ptr(w), ptr(work), by(lw),
-                    iwork.ctypes.data_as(ip), by(liw), by(info))
+        lib.dsyevd_(
+            by(jobz),
+            by(uplo),
+            by(nn),
+            ptr(h),
+            by(nn),
+            ptr(w),
+            ptr(work),
+            by(lw),
+            iwork.ctypes.data_as(ip),
+            by(liw),
+            by(info),
+        )
         if info.value != 0:
             rec("dsyevd", float("inf"))
         else:
             rec("dsyevd", float(np.abs(h0 @ h - h * w).max() / np.abs(w).max()))
             rec("dsyevd_orth", float(np.abs(h.T @ h - np.eye(n)).max()))
-    print(json.dumps({
-        "core": lib.openblas_get_corename().decode(),
-        "config": lib.openblas_get_config().decode(),
-        "worst": worst,
-    }))
+    print(
+        json.dumps(
+            {
+                "core": lib.openblas_get_corename().decode(),
+                "config": lib.openblas_get_config().decode(),
+                "worst": worst,
+            }
+        )
+    )
     return 0
 
 
@@ -180,8 +238,9 @@ def ferric_energy(env: dict[str, str]) -> tuple[float | None, str]:
             f.write(WATER2_XYZ)
         with open(os.path.join(d, "w2.toml"), "w") as f:
             f.write(WATER2_TOML)
-        res = subprocess.run(["ferric", "w2.toml"], cwd=d, env=env, text=True,
-                             capture_output=True)
+        res = subprocess.run(
+            ["ferric", "w2.toml"], cwd=d, env=env, text=True, capture_output=True
+        )
     for line in res.stdout.splitlines():
         parts = line.split()
         if res.returncode == 0 and parts[:2] == ["Total", "="]:
@@ -202,42 +261,65 @@ def main(argv: list[str]) -> int:
     if avx512:
         runs += [("SkylakeX", "SkylakeX"), ("Cooperlake", "SkylakeX")]
     else:
-        print("::notice::no AVX-512 on this runner: the SkylakeX kernel set is not exercised here")
+        print(
+            "::notice::no AVX-512 on this runner: the SkylakeX kernel set is not exercised here"
+        )
 
     failures = []
     for forced, expect in runs:
         env = dict(os.environ, OPENBLAS_CORETYPE=forced, OPENBLAS_NUM_THREADS="1")
-        res = subprocess.run([sys.executable, os.path.abspath(__file__), "--child", path],
-                             env=env, text=True, capture_output=True)
+        res = subprocess.run(
+            [sys.executable, os.path.abspath(__file__), "--child", path],
+            env=env,
+            text=True,
+            capture_output=True,
+        )
         if res.returncode != 0:
             failures.append(f"{forced}: child failed\n{res.stderr}")
             continue
         r = json.loads(res.stdout.strip().splitlines()[-1])
-        print(f"OPENBLAS_CORETYPE={forced}: core {r['core']}; "
-              + ", ".join(f"{k} {v:.1e}" for k, v in r["worst"].items()))
+        print(
+            f"OPENBLAS_CORETYPE={forced}: core {r['core']}; "
+            + ", ".join(f"{k} {v:.1e}" for k, v in r["worst"].items())
+        )
         if "DYNAMIC_ARCH" not in r["config"]:
             failures.append(f"not a DYNAMIC_ARCH build: {r['config']!r}")
         if r["core"].lower() != expect.lower():
-            failures.append(f"OPENBLAS_CORETYPE={forced} ran core {r['core']}, expected {expect}")
+            failures.append(
+                f"OPENBLAS_CORETYPE={forced} ran core {r['core']}, expected {expect}"
+            )
         bad = {k: v for k, v in r["worst"].items() if not v < BLAS_TOL}
         if bad:
-            failures.append(f"{forced}: BLAS/LAPACK off by more than {BLAS_TOL:g}: {bad}")
+            failures.append(
+                f"{forced}: BLAS/LAPACK off by more than {BLAS_TOL:g}: {bad}"
+            )
         e, why = ferric_energy(env)
         if e is None:
             failures.append(f"{forced}: two-water RI-MP2 failed: {why}")
             continue
-        print(f"OPENBLAS_CORETYPE={forced}: two-water RI-MP2 {e:.10f} Ha "
-              f"(reference {WATER2_REF:.10f}, |diff| {abs(e - WATER2_REF):.1e})")
+        print(
+            f"OPENBLAS_CORETYPE={forced}: two-water RI-MP2 {e:.10f} Ha "
+            f"(reference {WATER2_REF:.10f}, |diff| {abs(e - WATER2_REF):.1e})"
+        )
         if not abs(e - WATER2_REF) < ENERGY_TOL:
-            failures.append(f"{forced}: RI-MP2 energy {e:.10f} differs from {WATER2_REF:.10f}")
+            failures.append(
+                f"{forced}: RI-MP2 energy {e:.10f} differs from {WATER2_REF:.10f}"
+            )
 
     default = subprocess.run(
-        [sys.executable, "-c",
-         "import ctypes,sys; l=ctypes.CDLL(sys.argv[1]); "
-         "l.openblas_get_corename.restype=ctypes.c_char_p; "
-         "print(l.openblas_get_corename().decode())", path],
+        [
+            sys.executable,
+            "-c",
+            "import ctypes,sys; l=ctypes.CDLL(sys.argv[1]); "
+            "l.openblas_get_corename.restype=ctypes.c_char_p; "
+            "print(l.openblas_get_corename().decode())",
+            path,
+        ],
         env={k: v for k, v in os.environ.items() if k != "OPENBLAS_CORETYPE"},
-        text=True, capture_output=True, check=True).stdout.strip()
+        text=True,
+        capture_output=True,
+        check=True,
+    ).stdout.strip()
     print(f"unforced, this runner selects: {default}")
 
     if failures:
