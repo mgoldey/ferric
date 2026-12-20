@@ -3045,8 +3045,8 @@ impl PairJk<'_> {
     /// [`crate::link_k::LinkK`]) and computed this block for J alone: its
     /// exchange contribution is below `integral_thresh` by the exchange key.
     ///
-    /// One exchange channel at most (the closed-shell spec): the pointer
-    /// layout of `quartet_t::<true, 0, _>` covers at most three partials.
+    /// Any number of exchange channels (closed shell, or J of the total
+    /// density beside K_α and K_β).
     pub(crate) fn quartet_j_only(
         &mut self,
         q: &[f64],
@@ -3056,8 +3056,8 @@ impl PairJk<'_> {
         s4: usize,
     ) {
         assert!(
-            self.spec.has_j() && self.spec.kd.len() <= 1,
-            "pair digest: quartet_j_only needs a J spec with at most one exchange channel"
+            self.spec.has_j(),
+            "pair digest: quartet_j_only needs a spec that builds J"
         );
         self.quartets += 1;
         self.quartet_t::<true, 0, false>(q, dims, offs, s3, s4);
@@ -3090,7 +3090,10 @@ impl PairJk<'_> {
         let mut dk = [std::ptr::null::<f64>(); 2];
         let mut dkt = [std::ptr::null::<f64>(); 2];
         let mut jh = std::ptr::null_mut::<f64>();
-        for (i, m) in self.mats.iter_mut().enumerate() {
+        // A J-only digest on a J+K spec (`quartet_j_only`, NK = 0) reads Jh
+        // alone: the exchange partials after it are not this call's.
+        let live = nj + if NK == 0 { 0 } else { self.mats.len() - nj };
+        for (i, m) in self.mats.iter_mut().enumerate().take(live) {
             let p = m.as_mut_ptr();
             if J && i == 0 {
                 jh = p;
