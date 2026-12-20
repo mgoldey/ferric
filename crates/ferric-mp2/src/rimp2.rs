@@ -2524,6 +2524,23 @@ impl Mp2Intermediates {
         self.t2.panels(&self.b_ov)
     }
 
+    /// Bytes these intermediates hold in memory: the `B` blocks, the
+    /// densities and the amplitudes when they are a memory store.
+    pub fn resident_bytes(&self) -> usize {
+        let elems = [
+            Some(self.b_ov.len()),
+            self.b_oo.as_ref().map(Array2::len),
+            self.b_vv.as_ref().map(Array2::len),
+            Some(self.p_oo.len() + self.p_vv.len()),
+            Some(self.t2.memory_elems()),
+        ];
+        elems
+            .into_iter()
+            .flatten()
+            .fold(0usize, usize::saturating_add)
+            .saturating_mul(8)
+    }
+
     /// The active occupied/virtual orbital partition for these intermediates.
     pub fn orbital_space(&self) -> OrbitalSpace {
         OrbitalSpace::new(self.nocc, self.nvir, self.nocc_total, self.first_occ)
@@ -2611,33 +2628,17 @@ impl T2Slabs {
         resident: usize,
         budget: usize,
     ) -> Result<Self, FerricError> {
-        use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule};
         let (nocc, nvir) = (space.nocc, space.nvir);
-        let cols = nvir * nocc * nvir;
-        let row_bytes = cols.saturating_mul(8).max(1);
-        let whole = nocc.saturating_mul(row_bytes);
-        let avail = budget.saturating_sub(resident);
-        let panel_rows = if whole <= avail {
-            nocc.max(1)
-        } else {
-            WidthRule::up_to(nocc.max(1)).width_within(avail, 3 * row_bytes)
-        };
-        let mut plan = MemoryPlan::with_budget_bytes(budget, "RI-MP2 gradient");
-        plan.reserve(
-            "RI-MP2 intermediates B blocks",
-            resident / 8,
-            Lifetime::Resident,
-        );
-        if panel_rows < nocc {
-            plan.reserve(
-                &format!("t2 panel being gathered or produced ({panel_rows} occupied)"),
-                panel_rows.saturating_mul(cols),
-                Lifetime::Transient,
-            );
-        }
-        let want =
-            StoreWant::new("RI-MP2 t2 occupied slabs", nocc, cols, panel_rows).recomputable();
-        let residency = ferric_tensors::store::decide_all(&mut plan, &[want])?[0];
+        let residency = crate::mo_factors::rows_residency(
+            "RI-MP2 t2 occupied slabs",
+            nocc,
+            nvir * nocc * nvir,
+            1,
+            3,
+            true,
+            resident,
+            budget,
+        )?;
         let store = crate::oo_rimp2::t2_panels(b_ov, eps, space, &residency)?.into_store();
         Ok(Self {
             store,
@@ -2669,6 +2670,14 @@ impl T2Slabs {
     /// Where the amplitudes live.
     pub fn tier(&self) -> Tier {
         self.residency.tier
+    }
+
+    /// f64 held in memory (0 on disk or recomputed).
+    pub fn memory_elems(&self) -> usize {
+        self.store
+            .as_ref()
+            .and_then(ferric_tensors::store::PanelStore::as_memory)
+            .map_or(0, |v| v.len())
     }
 
     /// Occupied orbitals per panel.
@@ -4805,6 +4814,155 @@ pub(crate) mod store_tests {
                     .chain(h.iter())
                     .map(|x| x.to_bits())
                     .collect::<Vec<_>>()
+            })
+        };
+        let mem = run(StoragePolicy::Memory);
+        assert_eq!(run(StoragePolicy::Disk), mem, "disk vs memory");
+        assert_eq!(run(StoragePolicy::Recompute), mem, "recompute vs memory");
+    }
+
+    /// `b_full` as MO-row panels: one panel in memory is the whole tensor
+    /// ([`crate::oo_rimp2::compute_b_full_mo`]) bit for bit, and Imat and the
+    /// Lagrangian from it are the whole-tensor builds' bits. At any panel
+    /// height the tier changes no bit; the same values in narrower panels
+    /// give the one-panel bits (the consumers never re-associate a sum); the
+    /// narrower transforms agree with the whole one to rounding.
+    #[test]
+    fn b_full_panels_imat_and_lagrangian_bits_follow_the_panel_height_only() {
+        use crate::oo_rimp2::{compute_b_full_mo, BFullSource};
+        use crate::zvector::{build_imat_ri, build_imat_ri_panels, build_lagrangian};
+        use ferric_tensors::store::PanelStore;
+        let (_mol, obs, dfbs, rhf) = water();
+        let op = Operator::coulomb();
+        let c = rhf.mos_r();
+        let nmo = c.ncols();
+        let naux = dfbs.nbasis();
+        let orb = OrbitalSpace::new(4, nmo - 5, 5, 1);
+        let (nocc, nvir) = (orb.nocc, orb.nvir);
+        let nov = nocc * nvir;
+        let mut seed = 11u64;
+        let mut r = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64) - 0.5
+        };
+        let x_ov = Array2::from_shape_fn((naux, nov), |_| r());
+        let t2: Vec<f64> = (0..nov * nov).map(|_| r()).collect();
+        let p_oo = Array2::from_shape_fn((nocc, nocc), |_| r());
+        let p_vv = Array2::from_shape_fn((nvir, nvir), |_| r());
+        let f_mo = Array2::from_shape_fn((nmo, nmo), |_| r());
+        let bits = |a: &Array2<f64>| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let consume = |b: &mut Panels<'_>| {
+            let imat = build_imat_ri_panels(&x_ov, b, &orb).unwrap();
+            let l = build_lagrangian(&f_mo, &t2, &p_oo, &p_vv, &orb, b).unwrap();
+            (imat, l)
+        };
+
+        // The whole tensor, and the same values as memory panels of 8 rows.
+        let whole = compute_b_full_mo(&obs, &dfbs, op, c).unwrap();
+        let want_imat = build_imat_ri(&x_ov, &whole, &orb);
+        let flat: Vec<f64> = whole.iter().copied().collect();
+        // The same values as MO-row panels (each panel aux-major).
+        let copied = |h: usize| {
+            let res = Residency {
+                tier: Tier::Memory,
+                panel_rows: h,
+            };
+            Panels::build(nmo, naux * nmo, "test b_full", &res, |q0, mut v| {
+                let n = v.nrows();
+                let out = v.as_slice_mut().unwrap();
+                for p in 0..naux {
+                    let src = (p * nmo + q0) * nmo;
+                    out[p * n * nmo..(p + 1) * n * nmo].copy_from_slice(&flat[src..src + n * nmo]);
+                }
+                Ok(())
+            })
+            .unwrap()
+        };
+        let (i8_, l8) = consume(&mut copied(8));
+        assert_eq!(
+            bits(&i8_),
+            bits(&want_imat),
+            "Imat: same values, 8-row panels"
+        );
+        let (i1, l1) = consume(&mut Panels::stored(
+            PanelStore::from_vec(nmo, naux * nmo, nmo, "test b_full", flat.clone()).unwrap(),
+        ));
+        assert_eq!(bits(&i1), bits(&want_imat), "Imat: one panel");
+        assert_eq!(
+            bits(&l8),
+            bits(&l1),
+            "Lagrangian: same values, 8-row panels"
+        );
+
+        let source = BFullSource::build(&obs, &dfbs, op, None).unwrap();
+        for h in [nmo, 8, 16] {
+            let mut first: Option<(Vec<u64>, Vec<u64>)> = None;
+            for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
+                let res = Residency {
+                    tier,
+                    panel_rows: h,
+                };
+                let mut b = source.panels(c, &res).unwrap();
+                if h == nmo && tier != Tier::Recompute {
+                    let mut got = Vec::new();
+                    b.for_each_panel(|_, v| {
+                        got.extend(v.iter().map(|x| x.to_bits()));
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert_eq!(
+                        got,
+                        flat.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                        "{tier:?}: one panel is compute_b_full_mo"
+                    );
+                }
+                let (imat, l) = consume(&mut b);
+                if h == nmo {
+                    assert_eq!(bits(&imat), bits(&want_imat), "{tier:?}: one-panel Imat");
+                    assert_eq!(bits(&l), bits(&l1), "{tier:?}: one-panel Lagrangian");
+                }
+                for (x, y) in imat
+                    .iter()
+                    .zip(want_imat.iter())
+                    .chain(l.iter().zip(l1.iter()))
+                {
+                    assert!((x - y).abs() <= 1e-11 * y.abs().max(1.0), "{h}: {x} vs {y}");
+                }
+                let got = (bits(&imat), bits(&l));
+                let first = first.get_or_insert_with(|| got.clone());
+                assert_eq!(&got, first, "{tier:?} panel {h}");
+            }
+        }
+    }
+
+    /// The static relaxed RI-MP2 density (CPKS polarizability; its
+    /// Lagrangian reads `b_full` panels) under every storage policy: the
+    /// same bits.
+    #[test]
+    fn static_relaxed_density_memory_equals_disk_equals_recompute() {
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let (mol, obs, dfbs, rhf) = water();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let cfg = RiMp2Config::default();
+        let run = |p| {
+            with_policy(p, || {
+                crate::cpks_polar::static_relaxed_density_ao(
+                    &ferric_core::parallel::ParallelContext::default(),
+                    &mol,
+                    &obs,
+                    &dfbs,
+                    op,
+                    &bounds,
+                    &rhf,
+                    &cfg,
+                )
+                .unwrap()
+                .iter()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>()
             })
         };
         let mem = run(StoragePolicy::Memory);

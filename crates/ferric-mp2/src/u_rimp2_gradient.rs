@@ -893,10 +893,28 @@ fn u_term_parts(
             op,
             crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes),
         )?;
+        // b^σ_full as MO-row panels placed beside the amplitudes, both
+        // spins' b_ov and x^σ: whole in memory when it fits (the bits of
+        // the whole tensor), else on disk or recomputed, the same bits.
+        let resident = [
+            amps.inter_a.b_ov.len(),
+            amps.inter_b.b_ov.len(),
+            amps.t_aa.len(),
+            amps.t_bb.len(),
+            amps.t_ab.len(),
+            x_a.len(),
+            x_b.len(),
+        ]
+        .into_iter()
+        .fold(0usize, usize::saturating_add)
+        .saturating_mul(8);
+        let budget = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
         let mut out = Vec::with_capacity(2);
         for (s, x) in [(0usize, &x_a), (1, &x_b)] {
-            let b_full = crate::oo_rimp2::compute_b_full_mo_with(&ao, spins[s].c)?;
-            out.push(0.5 * crate::zvector::build_imat_ri(x, &b_full, &spins[s].orb));
+            let c = spins[s].c;
+            let res = crate::oo_rimp2::b_full_residency(ao.naux(), c.ncols(), resident, budget)?;
+            let mut b_full = ao.b_full_panels(c, &res)?;
+            out.push(0.5 * crate::zvector::build_imat_ri_panels(x, &mut b_full, &spins[s].orb)?);
         }
         acc.stop(tok);
         [out.remove(0), out.remove(0)]

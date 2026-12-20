@@ -1407,6 +1407,7 @@ pub(crate) fn rimp2_terms_gradient_timed(
             Some(crate::oo_rimp2::MetricFactor::of_ov_intermediates(
                 term.op, &inter,
             )),
+            ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
             acc,
         )?;
         let g_ri = integral_response_gradient_3c2c_timed(

@@ -52,6 +52,7 @@ use ferric_scf::result::DfJkRoute;
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
+use ferric_tensors::store::{Panels, Residency};
 use ndarray::{Array2, Array3};
 use std::cell::RefCell;
 
@@ -181,7 +182,7 @@ pub struct OoRiMp2AoTensors {
     /// V^{-1/2}, shape (naux, naux).
     pub v2c_inv_sqrt: Array2<f64>,
     /// Budget-aware raw AO 3-center integral source (P|mu nu), (naux, nao, nao).
-    pub eri3_ao: RefCell<ThreeIndexSource>,
+    pub eri3_ao: crate::mo_factors::SharedSource,
     naux: usize,
     nao: usize,
 }
@@ -224,7 +225,7 @@ impl OoRiMp2AoTensors {
         let nao = src.nao();
         Ok(Self {
             v2c_inv_sqrt,
-            eri3_ao: RefCell::new(src),
+            eri3_ao: RefCell::new(Some(src)),
             naux,
             nao,
         })
@@ -238,6 +239,47 @@ impl OoRiMp2AoTensors {
     pub fn nao(&self) -> usize {
         self.nao
     }
+
+    /// The AO source, borrowed for one pass.
+    pub fn source(&self) -> std::cell::RefMut<'_, ThreeIndexSource> {
+        std::cell::RefMut::map(self.eri3_ao.borrow_mut(), |s| {
+            s.as_mut().expect("the AO tensors keep their source")
+        })
+    }
+
+    /// `b_full` on `c` as MO-row panels ([`b_full_panels`]).
+    pub fn b_full_panels<'p>(
+        &'p self,
+        c: &'p Array2<f64>,
+        residency: &Residency,
+    ) -> Result<Panels<'p>, FerricError> {
+        b_full_panels(&self.eri3_ao, &self.v2c_inv_sqrt, c, residency)
+    }
+}
+
+/// `b_full[P, p, q] = Σ_Q m[P,Q] (cᵀ (Q|μν) c)[p,q]` as MO-row panels: row
+/// `p` is `b_full[:, p, :]` (`naux·nmo` f64) and the panel of rows
+/// `[p0, p1)` the aux-major block `b_full[:, p0..p1, :]`
+/// ([`crate::mo_factors::ov_panels`] with `c_left = c_right = c`). One panel
+/// stored (memory or disk) is one pass with the whole `c`, the values of
+/// [`compute_b_full_mo`]; narrower panels take one pass each with
+/// `c[:, p0..p1]`, and recomputed panels again on every read.
+pub fn b_full_panels<'p>(
+    src: &'p crate::mo_factors::SharedSource,
+    m: &'p Array2<f64>,
+    c: &'p Array2<f64>,
+    residency: &Residency,
+) -> Result<Panels<'p>, FerricError> {
+    Ok(crate::mo_factors::ov_panels(
+        src,
+        m,
+        &[crate::mo_factors::MoPair::new(c, c)],
+        crate::rimp2::MO_STREAM_CHUNK,
+        std::slice::from_ref(residency),
+        B_FULL_LABEL,
+    )?
+    .pop()
+    .expect("one pair in, one factor out"))
 }
 
 /// Compute the full-MO 3-center B tensor: B^P_{pq} for all MO pairs p,q.
@@ -286,6 +328,7 @@ impl<'a> MetricFactor<'a> {
 /// `(P|μν)` source is built, under the same budget, and streamed through the
 /// same transform, so the result is that of [`compute_b_full_mo`]. A factor
 /// of another operator, or of another aux basis size, is an error.
+#[cfg(test)]
 pub(crate) fn compute_b_full_mo_with_metric(
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
@@ -293,30 +336,100 @@ pub(crate) fn compute_b_full_mo_with_metric(
     metric: MetricFactor<'_>,
     c: &Array2<f64>,
 ) -> Result<Array3<f64>, FerricError> {
-    if metric.op != op {
-        return Err(FerricError::General(format!(
-            "compute_b_full_mo_with_metric: the metric factor was built for {:?}, the \
-             transform is on {:?}",
-            metric.op, op
-        )));
-    }
     let (naux, nmo) = (dfbs.nbasis(), c.ncols());
-    if metric.v_inv_sqrt.dim() != (naux, naux) {
-        return Err(FerricError::General(format!(
-            "compute_b_full_mo_with_metric: V^-1/2 is {:?}, the aux basis has {naux} functions",
-            metric.v_inv_sqrt.dim()
-        )));
-    }
-    let mut src = ThreeIndexSource::build(
-        op,
-        obs,
-        dfbs,
-        ferric_core::memory::resolve_budget_bytes(None),
-    )?;
-    let b_flat = crate::rimp2::stream_dressed_mo_band(&mut src, metric.v_inv_sqrt, c, c, None)?;
+    let BFullSource { v_inv_sqrt, src } = BFullSource::build(obs, dfbs, op, Some(metric))?;
+    let mut src = src.into_inner().expect("a source just built");
+    let b_flat = crate::rimp2::stream_dressed_mo_band(&mut src, &v_inv_sqrt, c, c, None)?;
     b_flat
         .into_shape_with_order((naux, nmo, nmo))
         .map_err(|e| FerricError::General(format!("compute_b_full_mo_with_metric reshape: {e}")))
+}
+
+/// The raw `(P|μν)` source and the metric factor `b_full` is dressed with,
+/// for [`BFullSource::panels`].
+pub struct BFullSource<'m> {
+    /// `V^{-1/2}`: the caller's factor, or one built as
+    /// [`OoRiMp2AoTensors::build`] builds it.
+    pub v_inv_sqrt: std::borrow::Cow<'m, Array2<f64>>,
+    /// The AO source the panels are produced from (and regenerated from,
+    /// when recomputed).
+    pub src: crate::mo_factors::SharedSource,
+}
+
+impl<'m> BFullSource<'m> {
+    /// The source on `op`, with `metric` when the caller holds it (a factor
+    /// of another operator, or of another aux basis size, is an error), else
+    /// the metric and its factor are built.
+    pub(crate) fn build(
+        obs: &PreparedBasis,
+        dfbs: &PreparedBasis,
+        op: Operator,
+        metric: Option<MetricFactor<'m>>,
+    ) -> Result<Self, FerricError> {
+        let budget = ferric_core::memory::resolve_budget_bytes(None);
+        let v_inv_sqrt = match metric {
+            Some(metric) => {
+                if metric.op != op {
+                    return Err(FerricError::General(format!(
+                        "b_full: the metric factor was built for {:?}, the transform is on {:?}",
+                        metric.op, op
+                    )));
+                }
+                let naux = dfbs.nbasis();
+                if metric.v_inv_sqrt.dim() != (naux, naux) {
+                    return Err(FerricError::General(format!(
+                        "b_full: V^-1/2 is {:?}, the aux basis has {naux} functions",
+                        metric.v_inv_sqrt.dim()
+                    )));
+                }
+                std::borrow::Cow::Borrowed(metric.v_inv_sqrt)
+            }
+            None => std::borrow::Cow::Owned(cholesky_inverse_sqrt(
+                &threeindex::coulomb_metric_2c(op, dfbs)?,
+            )?),
+        };
+        let src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
+        Ok(Self {
+            v_inv_sqrt,
+            src: RefCell::new(Some(src)),
+        })
+    }
+
+    /// `b_full` on `c` as MO-row panels ([`b_full_panels`]).
+    pub fn panels<'p>(
+        &'p self,
+        c: &'p Array2<f64>,
+        residency: &Residency,
+    ) -> Result<Panels<'p>, FerricError> {
+        b_full_panels(&self.src, &self.v_inv_sqrt, c, residency)
+    }
+}
+
+/// Store label of the `b_full` MO-row panels.
+pub const B_FULL_LABEL: &str = "RI b_full (P|pq) MO rows";
+
+/// Where `b_full` (`nmo` rows of `naux·nmo` f64) lives beside `resident`
+/// bytes under `budget`, through [`crate::mo_factors::rows_residency`]:
+/// whole when it fits; else panels whose height is a multiple of the Imat
+/// GEMM row block (so [`crate::zvector::build_imat_ri_panels`] runs the
+/// GEMMs of the whole tensor) with two panels live (one read or produced,
+/// one being copied); recomputable from the AO source.
+pub fn b_full_residency(
+    naux: usize,
+    nmo: usize,
+    resident: usize,
+    budget: usize,
+) -> Result<Residency, FerricError> {
+    crate::mo_factors::rows_residency(
+        B_FULL_LABEL,
+        nmo,
+        naux * nmo,
+        crate::zvector::IMAT_ROW_BLOCK,
+        2,
+        true,
+        resident,
+        budget,
+    )
 }
 
 /// Full-MO 3-center B tensor from pre-built AO invariants.
@@ -337,13 +450,8 @@ pub fn compute_b_full_mo_with(
 ) -> Result<Array3<f64>, FerricError> {
     let naux = ao.naux();
     let nmo = c.ncols();
-    let b_flat = crate::rimp2::stream_dressed_mo_band(
-        &mut ao.eri3_ao.borrow_mut(),
-        &ao.v2c_inv_sqrt,
-        c,
-        c,
-        None,
-    )?;
+    let b_flat =
+        crate::rimp2::stream_dressed_mo_band(&mut ao.source(), &ao.v2c_inv_sqrt, c, c, None)?;
     b_flat
         .into_shape_with_order((naux, nmo, nmo))
         .map_err(|e| FerricError::General(format!("compute_b_full_mo_with reshape: {e}")))
@@ -376,7 +484,7 @@ fn compute_rimp2_with_orbitals(
     // shared canonical streamer (see `compute_b_full_mo_with`'s doc):
     //   b_flat[P, ia] = Σ_Q V^{-1/2}[P,Q] (C_occ^T (Q|μν) C_vir)[ia]
     let b_flat = crate::rimp2::stream_dressed_mo_band(
-        &mut ao.eri3_ao.borrow_mut(),
+        &mut ao.source(),
         &ao.v2c_inv_sqrt,
         &c_occ,
         &c_vir,
@@ -764,8 +872,8 @@ fn evaluate_point(
 /// semicanonical frame itself jumps: eigenvector signs and order are
 /// arbitrary).
 ///
-/// The `b_full`/`t2` allocation is guarded by the CALLER, with
-/// `charge_b_full_and_t2`.
+/// The `t2` allocation is guarded by the CALLER, with `charge_t2`; `b_full`
+/// is placed against the budget in `gradient_b_blocks`.
 ///
 /// Also returns the Fock response's density `C W Cᵀ` with its J/K, built by
 /// difference from `previous_response` when [`OoJk`] does that.
@@ -786,14 +894,9 @@ fn orbital_gradient_solver_frame(
         first_occ,
         nvir,
     } = *orb;
-    let b_full = acc.time("gradient: b_full", || {
-        compute_b_full_mo_with(ao, &point.c_sc)
+    let b = acc.time("gradient: b_full and its B blocks", || {
+        gradient_b_blocks(ao, &point.c_sc, orb, budget_bytes, rss_probe)
     })?;
-    // Stage-seam RSS safety net (observational only): `b_full` and the
-    // amplitudes are the two largest allocations of an iteration.
-    if rss_probe {
-        ferric_core::memory::warn_if_rss_over("OO-RI-MP2 b_full built", budget_bytes, 1.1);
-    }
     let t2 = acc.time("gradient: t2 and (ia|jb)", || {
         compute_t2(
             &point.b_ov_sc,
@@ -809,7 +912,7 @@ fn orbital_gradient_solver_frame(
         &point.c_sc,
         &f_mo_sc,
         &t2,
-        &b_full,
+        &b,
         orb,
         jk,
         previous_response,
@@ -822,6 +925,53 @@ fn orbital_gradient_solver_frame(
     ]);
     let u_v = point.u_sc.slice(ndarray::s![nocc_total.., nocc_total..]);
     Ok((u_v.dot(&g_sc).dot(&u_o.t()), response_jk))
+}
+
+/// The B blocks the orbital gradient reads ([`GradientB`](crate::orbital_gradient_gemm::GradientB)),
+/// copied out of `b_full` on `c` held as MO-row panels
+/// ([`OoRiMp2AoTensors::b_full_panels`]) placed by [`b_full_residency`]
+/// beside the t2 and the blocks: whole in memory when it fits (one pass, the
+/// bits of [`compute_b_full_mo_with`]), else on disk or recomputed in panels.
+/// `b_full` is dropped here, before the amplitudes are built.
+fn gradient_b_blocks(
+    ao: &OoRiMp2AoTensors,
+    c: &Array2<f64>,
+    orb: &OrbitalSpace,
+    budget_bytes: usize,
+    rss_probe: bool,
+) -> Result<crate::orbital_gradient_gemm::GradientB, FerricError> {
+    use crate::orbital_gradient_gemm::GradientB;
+    let OrbitalSpace {
+        nocc,
+        nvir,
+        nocc_total,
+        first_occ,
+    } = *orb;
+    let (naux, nmo) = (ao.naux(), c.ncols());
+    let nov = nocc.saturating_mul(nvir);
+    let resident = nov
+        .saturating_mul(nov)
+        .saturating_add(GradientB::elems(naux, nocc, nvir))
+        .saturating_mul(8);
+    let residency = b_full_residency(naux, nmo, resident, budget_bytes)?;
+    // Soft: the bytes the store holds in memory (all of `b_full`, or one
+    // panel being read or produced), while the blocks are copied out.
+    let _charge = crate::rimp2::charge_mo_side_soft(
+        "OO-RI-MP2 b_full (whole or one panel) while its B blocks are copied",
+        residency
+            .panel_rows
+            .min(nmo)
+            .saturating_mul(naux)
+            .saturating_mul(nmo)
+            .saturating_mul(8),
+    );
+    let mut panels = ao.b_full_panels(c, &residency)?;
+    // Stage-seam RSS safety net (observational only): `b_full` and the
+    // amplitudes are the two largest allocations of an iteration.
+    if rss_probe {
+        ferric_core::memory::warn_if_rss_over("OO-RI-MP2 b_full built", budget_bytes, 1.1);
+    }
+    GradientB::from_panels(&mut panels, nocc, nvir, first_occ, nocc_total)
 }
 
 /// `c` (`nbas × nmo`) padded back to `nbas` columns with trailing zero
@@ -982,51 +1132,30 @@ fn fock_response_gradient(
 /// `PAR_DENSITY_PAIRS_THRESHOLD` (ferric-scf/src/pairs.rs).
 const PAR_T2_ELEMENT_THRESHOLD: usize = 4096;
 
-/// Fail-fast pre-flight guard AND hard pool charge for the **full-MO**
-/// `b_full` tensor [`compute_b_full_mo_with`] builds at each orbital gradient,
-/// plus the co-resident `(nov, nov)` t2 buffer that follows it.
-///
-/// # What it charges
-///
-/// `compute_b_full_mo_with` allocates a dense `(naux, nmo, nmo)` f64 tensor and
-/// carries no guard of its own (~16 GB at `naux=2200`/`nmo=960`). The
-/// gradient-intermediates guard ([`check_gradient_intermediates_alloc`])
-/// charges the slices extracted from `b_full` (`b_ov`, `b_vv`, `b_oo`), not the
-/// parent tensor, which stays live alongside them for the whole gradient
-/// evaluation. This guard charges the parent.
+/// Fail-fast pre-flight guard AND hard pool charge for the `(nov, nov)` t2
+/// buffer of one orbital gradient.
 ///
 /// The t2 is ONE `nov²` buffer: [`compute_t2`] divides the `(ia|jb)` product
-/// in place. (It was a pair until 2026-12: `compute_t2_and_integrals` also
-/// returned the integrals, which the gradient dropped unread, so the gate
-/// charged and the process held `2·nov²`.) `b_full` is built first and passed
-/// to `compute_orbital_gradient` after `t2` exists, so both are co-resident.
-/// Callers invoke this BEFORE `compute_b_full_mo_with` and hold the returned
-/// reservation until the gradient returns.
-///
-/// HARD: `compute_b_full_mo_with` builds a dense (naux, nmo²) tensor with no
-/// blocked alternative on this path. The pool charge changes WHAT the bytes
-/// are measured against (the ledger, with the gradient intermediates charged
-/// on top inside `compute_orbital_gradient`), not whether the job can refuse.
+/// in place. HARD: it is allocated whole. `b_full` is not charged here: it
+/// is held as MO-row panels placed against the budget beside the t2 and the
+/// B blocks ([`b_full_residency`] in `gradient_b_blocks`), whole in memory
+/// only when it fits, and dropped once the B blocks are copied out, before
+/// the t2 exists. The B blocks are charged with the other gradient
+/// intermediates inside `compute_orbital_gradient`. Callers hold the
+/// returned reservation until the gradient returns.
 ///
 /// `budget_bytes` is the already-resolved
 /// [`ferric_core::memory::resolve_budget_bytes`] value, resolved once per
 /// `oo_ri_mp2` invocation.
-fn charge_b_full_and_t2(
+fn charge_t2(
     label: &str,
     nocc: usize,
     nvir: usize,
-    naux: usize,
-    nmo: usize,
     budget_bytes: usize,
 ) -> Result<ferric_core::memory::pool::Reservation, FerricError> {
     let nov = nocc.saturating_mul(nvir);
-    let b_full = naux.saturating_mul(nmo).saturating_mul(nmo);
-    let t2 = nov.saturating_mul(nov);
-    let peak = b_full.saturating_add(t2).saturating_mul(8);
-    let label = format!(
-        "{label} (nocc={nocc}, nvir={nvir}, naux={naux}, nmo={nmo}; \
-         b_full (naux·nmo²) co-resident with t2 (nov={nov})²)"
-    );
+    let peak = nov.saturating_mul(nov).saturating_mul(8);
+    let label = format!("{label} (nocc={nocc}, nvir={nvir}; t2 (nov={nov})²)");
     ferric_core::memory::check_alloc(&label, peak, budget_bytes)?;
     crate::rimp2::charge_mo_side(&label, peak)
 }
@@ -1061,7 +1190,7 @@ fn gradient_intermediate_elems(nocc: usize, nvir: usize, naux: usize, nmo: usize
 /// [`compute_orbital_gradient`] allocates unconditionally (see
 /// [`gradient_intermediate_elems`]). None of these is blocked, so the budget
 /// check has to happen up front. The co-resident t2 in the caller is guarded by
-/// [`charge_b_full_and_t2`].
+/// [`charge_t2`].
 ///
 /// `budget_bytes` is the already-resolved [`ferric_core::memory::resolve_budget_bytes`]
 /// value, threaded down from `oo_ri_mp2`'s once-per-call resolution. Pure arithmetic: never allocates.
@@ -1646,7 +1775,7 @@ fn compute_orbital_gradient(
     c: &Array2<f64>,
     f_mo: &Array2<f64>,
     t2: &[f64],
-    b_full: &Array3<f64>,
+    b: &crate::orbital_gradient_gemm::GradientB,
     orb: &OrbitalSpace,
     jk: &OoJk<'_>,
     previous_response: Option<&DensityJk>,
@@ -1662,11 +1791,12 @@ fn compute_orbital_gradient(
     // `budget_bytes` is the caller's ALREADY-RESOLVED budget (oo_ri_mp2
     // resolves resolve_budget_bytes(config.memory_budget_bytes) once per call
     // and threads it here).
-    let naux = b_full.shape()[0];
+    let naux = b.naux;
     let nmo = nocc_total + nvir;
     // Fail-fast guard on the dense intermediates the integral response and
     // the Fock response allocate unconditionally (the caller's
-    // `charge_b_full_and_t2` covers b_full and the t2).
+    // `charge_t2` covers the t2; `b_full` is gone, its blocks `b` are
+    // charged here).
     check_gradient_intermediates_alloc(
         "OO-RI-MP2 gradient intermediates",
         nocc,
@@ -1680,9 +1810,8 @@ fn compute_orbital_gradient(
     // they are resident.
     //
     // This is the plane whose charge MATTERS most for composition: the caller
-    // is still holding `b_full` (naux*nmo^2) and the t2 when this runs,
-    // and its own guard compared THOSE against the whole ceiling. Now the two
-    // sum in one ledger.
+    // is still holding the t2 when this runs, and its own guard compared it
+    // against the whole ceiling. Now the two sum in one ledger.
     //
     // HARD: the buffers are allocated unconditionally and the pre-flight
     // immediately above already errors on the same bytes.
@@ -1692,7 +1821,7 @@ fn compute_orbital_gradient(
     )?;
     let tok = acc.begin("gradient: MP2 integral response");
     let mut g = hf_and_integral_response_gradient_timed(
-        f_mo, t2, b_full, nocc, nvir, first_occ, nocc_total, acc,
+        f_mo, t2, b, nocc, nvir, first_occ, nocc_total, acc,
     );
     acc.stop(tok);
     let tok = acc.begin("gradient: Fock response (density + J/K)");
@@ -1733,7 +1862,9 @@ fn hf_and_integral_response_gradient(
     hf_and_integral_response_gradient_timed(
         f_mo,
         t2,
-        b_full,
+        &crate::orbital_gradient_gemm::GradientB::extract(
+            b_full, nocc, nvir, first_occ, nocc_total,
+        ),
         nocc,
         nvir,
         first_occ,
@@ -1748,18 +1879,15 @@ fn hf_and_integral_response_gradient(
 fn hf_and_integral_response_gradient_timed(
     f_mo: &Array2<f64>,
     t2: &[f64],
-    b_full: &Array3<f64>,
+    b: &crate::orbital_gradient_gemm::GradientB,
     nocc: usize,
     nvir: usize,
     first_occ: usize,
     nocc_total: usize,
     acc: &mut PhaseAccumulator,
 ) -> Array2<f64> {
-    use crate::orbital_gradient_gemm::{GradientB, VV_CONTRACT_AUX_SLAB};
-    let tok = acc.begin("  B block extraction");
-    let b = GradientB::extract(b_full, nocc, nvir, first_occ, nocc_total);
-    acc.stop_nested(tok);
-    let resp = integral_response_kernel(t2, &b, VV_CONTRACT_AUX_SLAB, acc);
+    use crate::orbital_gradient_gemm::VV_CONTRACT_AUX_SLAB;
+    let resp = integral_response_kernel(t2, b, VV_CONTRACT_AUX_SLAB, acc);
     // g_ck = 4 F_ck + 2·resp_ck. Sign follows the CANONICAL Cayley convention
     // (shared `orbital_rotation::cayley_rotation`, U = (I−κ/2)⁻¹(I+κ/2) ≈
     // exp(κ), g = +∂E/∂κ), where κ_{ai}>0 mixes virtual into occupied via
@@ -2022,19 +2150,16 @@ pub fn oo_ri_mp2(
         // Fail-fast guard and pool charge BEFORE the first large allocation
         // of the iteration: the full-MO `b_full` tensor built inside the
         // gradient helper (naux·nmo², ~16 GB at naux=2200/nmo=960) and the
-        // co-resident `(nov,nov)` t2. See `charge_b_full_and_t2`. The
+        // co-resident `(nov,nov)` t2. See `charge_t2`. The
         // reservation is scoped to ONE macro-iteration: `b_full` is rebuilt
         // every iteration, so a charge that did not release would exhaust the
         // pool on iteration two. `check_gradient_intermediates_alloc` (inside
         // `compute_orbital_gradient`) covers the disjoint gradient
         // intermediates and runs while these are still resident.
-        let naux = dfbs.nbasis();
-        let b_full_charge = charge_b_full_and_t2(
-            &format!("OO-RI-MP2 b_full + t2 (iter {iter})"),
+        let b_full_charge = charge_t2(
+            &format!("OO-RI-MP2 t2 (iter {iter})"),
             nocc,
             nvir,
-            naux,
-            nmo,
             budget_bytes,
         )?;
 
@@ -2155,15 +2280,11 @@ pub fn oo_ri_mp2(
 
         if de < config.energy_conv && iter > 1 {
             // Energy converged; recompute gradient to check convergence.
-            // Same co-resident b_full/t2 guard and charge as the main-loop
-            // call site above (this build used to be checked but not
-            // charged); it likewise must run BEFORE `compute_b_full_mo_with`.
-            let recheck_charge = charge_b_full_and_t2(
-                &format!("OO-RI-MP2 b_full + t2 (iter {iter}, convergence recheck)"),
+            // Same t2 guard and charge as the main-loop call site above.
+            let recheck_charge = charge_t2(
+                &format!("OO-RI-MP2 t2 (iter {iter}, convergence recheck)"),
                 nocc,
                 nvir,
-                dfbs.nbasis(),
-                nmo,
                 budget_bytes,
             )?;
             let g2 = grads.at(&point, &ao, &jk, &orb, budget_bytes, false, &mut acc)?;
@@ -3308,14 +3429,14 @@ mod tests {
 
         // In-core reference (unlimited budget).
         let ao_ref = OoRiMp2AoTensors::build_with_budget(&obs, &dfbs, op, usize::MAX).unwrap();
-        assert_eq!(ao_ref.eri3_ao.borrow().n_blocks(), 1);
+        assert_eq!(ao_ref.source().n_blocks(), 1);
         // Tiny budget: ~3 aux rows per block, forces disk spill + many blocks.
         let tiny = obs.nbasis() * obs.nbasis() * 8 * 3;
         let ao_spill = OoRiMp2AoTensors::build_with_budget(&obs, &dfbs, op, tiny).unwrap();
         assert!(
-            ao_spill.eri3_ao.borrow().n_blocks() > 1,
+            ao_spill.source().n_blocks() > 1,
             "expected multi-block spill, got {}",
-            ao_spill.eri3_ao.borrow().n_blocks()
+            ao_spill.source().n_blocks()
         );
 
         // b_full identical.
