@@ -585,8 +585,8 @@ fn print_df_guess_outcome<T>(
             "[ferric] SCF: DF-guess pre-stage abandoned (out of memory), {jk_mode} J/K stage from \
              its own guess"
         );
-    } else if dfg.skipped {
-        eprintln!("[ferric] SCF: DF-guess pre-stage skipped: the SCF itself fits J and K on {aux}");
+    } else if let Some(why) = &dfg.skip_reason {
+        eprintln!("[ferric] SCF: DF-guess pre-stage skipped ({aux}): {why}");
     } else {
         eprintln!(
             "[ferric] SCF: DF-guess pre-stage via {aux} ({} iters, {converged}), {jk_mode} J/K \
@@ -1655,6 +1655,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             Some(rung0) => decide_df_guess(&cfg, &rung0.config, mol, df_guess_aux.as_deref())?,
             None => ferric_scf::ladder::DfGuessPlan {
                 reason: Some("empty ladder".into()),
+                requested: None,
                 aux: String::new(),
             },
         };
@@ -1701,20 +1702,23 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         // (`ReferenceRoute::of`). Closed-shell only: open-shell (UHF/ROHF) df_guess is not
         // implemented, and open-shell molecules took the branch above (which
         // warns that the key is ignored there).
-        let dfg = ferric_scf::ladder::solve_rhf_with_df_guess(
-            ctx,
-            mol,
-            prep,
-            op,
-            bounds,
-            &rhf_config,
-            df_guess_aux.as_deref(),
-        )
-        .map_err(|e| {
-            CliError::msg(format!(
-                "SCF failed (DF-guess pre-stage or the exact stage after it): {e:?}"
-            ))
-        })?;
+        let dfg =
+            ferric_scf::ladder::with_df_guess_requested(cfg.scf.df_guess == Some(true), || {
+                ferric_scf::ladder::solve_rhf_with_df_guess(
+                    ctx,
+                    mol,
+                    prep,
+                    op,
+                    bounds,
+                    &rhf_config,
+                    df_guess_aux.as_deref(),
+                )
+            })
+            .map_err(|e| {
+                CliError::msg(format!(
+                    "SCF failed (DF-guess pre-stage or the exact stage after it): {e:?}"
+                ))
+            })?;
         print_df_guess_outcome(&dfg, df_guess_aux.as_deref(), jk_route.mode);
         let _ = dfg.df_energy; // diagnostic only; the exact-stage result is authoritative
         dfg.result
