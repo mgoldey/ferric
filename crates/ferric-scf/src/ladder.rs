@@ -785,7 +785,10 @@ pub fn with_df_guess_requested<R>(requested: bool, f: impl FnOnce() -> R) -> R {
 /// to cost about as much as an exact one ([`crate::df_guess_cost`]), unless
 /// explicitly requested ([`with_df_guess_requested`]), where it runs loose
 /// instead. The cost decision and its numbers are noted in the run log
-/// (`df_guess_cost` record).
+/// (`df_guess_cost` record). The record leaves the request out: a full
+/// input that spells `df_guess = true` and a minimal one that leaves it
+/// unset log the same run wherever the estimate does not skip
+/// (`ferric-cli/tests/full_examples_anchor.rs`).
 fn pre_stage_policy(
     mol: &Molecule,
     prep: &PreparedBasis,
@@ -812,7 +815,6 @@ fn pre_stage_policy(
                 "exact_work": cost.exact_work,
                 "fitted_work": cost.fitted_work,
                 "ratio": cost.ratio(),
-                "requested": requested,
                 "policy": match &policy {
                     PreStagePolicy::Tight => "tight",
                     PreStagePolicy::Loose => "loose",
