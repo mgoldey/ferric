@@ -73,7 +73,7 @@
       "reference": "scf.RHF, exact 4-index J/K",
       "correlation_integrals": "DF, B = L^-1 (P|mn) as gen_cc.py",
       "adc": "pyscf.adc.ADC(mf), method adc(3), method_type ee, in-core eris from the DF blocks",
-      "roots": "lowest real eigenvalues of the whole matrix built column by column from radc_ee matvec (numpy eigvals)"
+      "roots": "lowest 5 of the 10 roots of PySCF's own Davidson (RADC kernel); the matrix is too large to build densely"
     },
     "grid": "none",
     "aux_basis": "cc-pvdz-ri",

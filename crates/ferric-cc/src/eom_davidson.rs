@@ -84,11 +84,48 @@ pub struct NonsymDavidsonOutcome {
     pub products: usize,
 }
 
+/// Guess vectors before the degenerate tail of the diagonal is taken in:
+/// `max(2 n_roots, n_roots + 8)`, at most `dim`.
+fn guess_floor(dim: usize, n_roots: usize) -> usize {
+    (2 * n_roots).max(n_roots + 8).min(dim)
+}
+
+/// Subspace columns for `n_guess` guess vectors: `max_space` (default
+/// `max(n_guess + 10 n_roots, 50)`), raised to `n_guess + 2 n_roots`, at
+/// most `dim`.
+fn space_for(n_guess: usize, n_roots: usize, max_space: Option<usize>, dim: usize) -> usize {
+    max_space
+        .unwrap_or_else(|| (n_guess + 10 * n_roots).max(50))
+        .max(n_guess + 2 * n_roots)
+        .min(dim)
+}
+
+/// The subspace columns [`davidson_nonsymmetric`] keeps (vectors and
+/// products each) for `n_roots` roots of the operator with diagonal `diag`:
+/// the guess count with its degenerate tail, the `max_space` floor and the
+/// dimension cap. A caller that charges memory for the subspace charges this.
+#[must_use]
+pub fn nonsym_max_space(diag: &Array1<f64>, n_roots: usize, max_space: Option<usize>) -> usize {
+    let dim = diag.len();
+    let n_roots = n_roots.min(dim);
+    space_for(guess_indices(diag, n_roots).len(), n_roots, max_space, dim)
+}
+
+/// [`nonsym_max_space`] before the diagonal is known: the same rule with the
+/// guess count's floor, so it is exact unless the diagonal is degenerate at
+/// the edge of the guess set (then [`nonsym_max_space`] is larger). `dim`
+/// may be `usize::MAX` when the dimension is not known yet either.
+#[must_use]
+pub fn nonsym_max_space_floor(dim: usize, n_roots: usize, max_space: Option<usize>) -> usize {
+    let n_roots = n_roots.min(dim);
+    space_for(guess_floor(dim, n_roots), n_roots, max_space, dim)
+}
+
 fn guess_indices(diag: &Array1<f64>, n_roots: usize) -> Vec<usize> {
     let dim = diag.len();
     let mut order: Vec<usize> = (0..dim).collect();
     order.sort_by(|&a, &b| diag[a].total_cmp(&diag[b]).then(a.cmp(&b)));
-    let mut n = (2 * n_roots).max(n_roots + 8).min(dim);
+    let mut n = guess_floor(dim, n_roots);
     while n < dim && (diag[order[n]] - diag[order[n - 1]]).abs() <= 1e-8 {
         n += 1;
     }
@@ -250,11 +287,7 @@ where
     let dim = diag.len();
     let n_roots = n_roots.min(dim);
     let guess = guess_indices(diag, n_roots);
-    let max_space = settings
-        .max_space
-        .unwrap_or_else(|| (guess.len() + 10 * n_roots).max(50))
-        .max(guess.len() + 2 * n_roots)
-        .min(dim);
+    let max_space = space_for(guess.len(), n_roots, settings.max_space, dim);
     let mut v = guess_vectors(dim, &guess);
     let mut av = apply(&v)?;
     let mut products = v.ncols();
@@ -418,5 +451,36 @@ mod tests {
         }
         let dense = dense_eigenvalues(&a).unwrap();
         assert!((dense[0].0 - lams[0]).abs() < 1e-12);
+    }
+
+    /// The subspace a caller charges for: the floor rule matches the solver's
+    /// rule on a non-degenerate diagonal, a degenerate edge of the guess set
+    /// only adds columns, and both respect the floor and the dimension cap.
+    /// MUTATION: drop `.max(n_guess + 2 * n_roots)` from `space_for` → the
+    /// `Some(1)` assertions fail.
+    #[test]
+    fn subspace_size_matches_the_solver_rule() {
+        let dim = 1000;
+        let distinct = Array1::from_shape_fn(dim, |k| 0.1 + 1e-3 * k as f64);
+        // 5 roots: 13 guesses, so at least 13 + 10 columns whatever is asked.
+        assert_eq!(nonsym_max_space(&distinct, 5, Some(1)), 23);
+        assert_eq!(nonsym_max_space_floor(dim, 5, Some(1)), 23);
+        assert_eq!(nonsym_max_space_floor(usize::MAX, 5, Some(1)), 23);
+        assert_eq!(nonsym_max_space(&distinct, 5, None), 63);
+        assert_eq!(nonsym_max_space_floor(dim, 5, None), 63);
+        // Twenty equal values straddling the 13th guess pull them all in.
+        let mut degenerate = distinct.clone();
+        for k in 10..30 {
+            degenerate[k] = 0.05;
+        }
+        for k in 0..10 {
+            degenerate[k] = 0.0;
+        }
+        assert_eq!(nonsym_max_space(&degenerate, 5, Some(1)), 30 + 10);
+        assert!(nonsym_max_space(&degenerate, 5, None) >= nonsym_max_space_floor(dim, 5, None));
+        // The dimension caps everything.
+        let small = Array1::from_shape_fn(15, |k| k as f64);
+        assert_eq!(nonsym_max_space(&small, 5, None), 15);
+        assert_eq!(nonsym_max_space_floor(15, 5, Some(1)), 15);
     }
 }

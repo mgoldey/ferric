@@ -886,6 +886,7 @@ pub(crate) fn run_adc2(
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     if n_roots == 0
         || max_iter == 0
         || max_newton == 0
@@ -1043,6 +1044,7 @@ pub(crate) fn run_adc3(
     scf_df_guess: Option<bool>,
 ) -> PyResult<PyAdc3Result> {
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     if n_roots == 0 || max_iter == 0 || !(conv_tol.is_finite() && conv_tol > 0.0) {
         return Err(crate::errors::input_err(
             "run_adc3: n_roots and max_iter must be at least 1 and conv_tol positive",

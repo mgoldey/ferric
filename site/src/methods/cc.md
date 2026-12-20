@@ -274,8 +274,11 @@ What pins it is agreement with PySCF on the same integrals:
 | Quantity | System / basis | Reference | Agreement | Pinned by |
 |---|---|---|---|---|
 | Lowest five singlet ω | H2O / 6-31G (cc-pVDZ-RI) | PySCF RADC `adc(3)` on like-for-like DF integrals, whole matrix diagonalized | ≤ 1.6e-10 Ha | `ferric-cc/tests/adc3_anchors.rs` |
-| Lowest five singlet ω | H2O / cc-pVDZ (cc-pVDZ-RI) | the same, PySCF's Davidson | ≤ 9.7e-10 Ha | `ferric-cc/tests/adc3_anchors.rs` (validation tier) |
+| Lowest five singlet ω | H2O / cc-pVDZ (cc-pVDZ-RI) | the same, PySCF's Davidson | ≤ 9.7e-10 Ha | `ferric-cc/tests/validation_adc3.rs` (validation tier) |
 | Third-order singles block less its zeroth order | both | the same | trace ≤ 1.3e-10, norm ≤ 2.2e-11 | `ferric-cc/tests/adc3_anchors.rs` |
+
+The agreement column gives the measured differences. The tests enforce
+looser bars: 1e-7 Ha on each ω and 1e-9 on the trace and norm.
 
 On the same water / cc-pVDZ geometry the lowest singlet is 0.30455 Ha
 (8.29 eV), against 0.29630 Ha for ADC(2) and 0.29995 Ha for EOM-CCSD.

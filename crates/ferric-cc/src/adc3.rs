@@ -35,7 +35,9 @@
 
 use crate::adc3_terms::{sigma_terms, M11_TERMS};
 use crate::eom_ccsd::{ein, perm};
-use crate::eom_davidson::{davidson_nonsymmetric, NonsymDavidsonSettings};
+use crate::eom_davidson::{
+    davidson_nonsymmetric, nonsym_max_space, nonsym_max_space_floor, NonsymDavidsonSettings,
+};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -179,7 +181,9 @@ pub fn adc3_memory_plan(shape: Adc3Shape, budget_bytes: usize) -> MemoryPlan {
 /// What the memory plan of an [`Adc3Operator`] is charged against.
 #[derive(Debug, Clone, Copy)]
 pub struct Adc3Storage {
-    /// Davidson subspace columns the plan charges (vectors and products each).
+    /// Davidson subspace columns the plan charges (vectors and products each),
+    /// at most the matrix dimension; see
+    /// [`nonsym_max_space`](crate::eom_davidson::nonsym_max_space).
     pub max_space: usize,
     /// Memory budget override in bytes; `None` takes the process default.
     pub memory_budget_bytes: Option<usize>,
@@ -488,6 +492,10 @@ pub struct Adc3Operator {
     g: Adc3Ints,
     m11: Array2<f64>,
     e_mp2: f64,
+    /// The plan's shape (its `max_space` capped at the dimension) and the
+    /// budget it was checked against, for [`Self::ensure_space`].
+    shape: Adc3Shape,
+    budget: usize,
     _charge: ferric_core::memory::pool::Reservation,
 }
 
@@ -521,12 +529,13 @@ impl Adc3Operator {
                 "ADC(3): the basis has no virtual orbitals".into(),
             ));
         }
+        let nov = no * nv;
         let shape = Adc3Shape {
             no,
             nv,
             nbas: obs.nbasis(),
             naux: dfbs.nbasis(),
-            max_space: storage.max_space,
+            max_space: storage.max_space.min(nov + nov * nov),
         };
         let pool = ferric_core::memory::pool::global();
         let mut budget = ferric_core::memory::resolve_budget_bytes(storage.memory_budget_bytes);
@@ -596,7 +605,6 @@ impl Adc3Operator {
 
         let mut m = M11Builder::new(&eo, &ev);
         m11_from_terms(&mut m, &g)?;
-        let nov = no * nv;
         let m11 =
             m.m.into_shape_with_order((nov, nov))
                 .map_err(|e| FerricError::General(format!("ADC(3) M11 reshape: {e}")))?
@@ -608,8 +616,32 @@ impl Adc3Operator {
             g,
             m11,
             e_mp2,
+            shape,
+            budget,
             _charge: charge,
         })
+    }
+
+    /// Check that a Davidson subspace of `space` columns still fits the
+    /// budget this operator was planned against. A no-op up to the planned
+    /// space; past it (a degenerate diagonal adds guess vectors) the whole
+    /// plan is checked again at `space`.
+    ///
+    /// # Errors
+    ///
+    /// The plan at `space` exceeds the budget.
+    pub fn ensure_space(&self, space: usize) -> Result<(), FerricError> {
+        if space <= self.shape.max_space {
+            return Ok(());
+        }
+        adc3_memory_plan(
+            Adc3Shape {
+                max_space: space,
+                ..self.shape
+            },
+            self.budget,
+        )
+        .check()
     }
 
     /// `(no, nv)`: active occupied and virtual counts.
@@ -767,10 +799,16 @@ pub fn adc3_singlets(
             "ADC(3): n_roots must be at least 1".into(),
         ));
     }
-    // The space the plan charges: the non-symmetric solver's default.
-    let space = cfg
-        .max_space
-        .unwrap_or((2 * cfg.n_roots + 10 * cfg.n_roots).max(50));
+    if !(cfg.conv_tol.is_finite() && cfg.conv_tol > 0.0) {
+        return Err(FerricError::General(format!(
+            "ADC(3): conv_tol must be finite and positive, got {}",
+            cfg.conv_tol
+        )));
+    }
+    // The space the plan charges: the solver's own rule before the diagonal
+    // is known (the operator caps it at the dimension); re-checked below once
+    // the diagonal can add degenerate guess vectors.
+    let space = nonsym_max_space_floor(usize::MAX, cfg.n_roots, cfg.max_space);
     let opr = Adc3Operator::new(
         mol,
         obs,
@@ -792,10 +830,12 @@ pub fn adc3_singlets(
         )));
     }
     let diag = opr.diagonal();
+    let space = nonsym_max_space(&diag, cfg.n_roots, cfg.max_space);
+    opr.ensure_space(space)?;
     let settings = NonsymDavidsonSettings {
         conv_tol: cfg.conv_tol,
         max_iter: cfg.max_iter,
-        max_space: cfg.max_space,
+        max_space: Some(space),
     };
     let apply = |x: &Array2<f64>| -> Result<Array2<f64>, FerricError> {
         let mut out = Array2::<f64>::zeros(x.raw_dim());

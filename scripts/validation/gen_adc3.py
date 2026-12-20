@@ -48,6 +48,16 @@ DENSE_MAX_DIM = 3000
 MAX_MEMORY_MB = 4000
 
 
+ROOTS_DENSE = (
+    "lowest real eigenvalues of the whole matrix built column by column from "
+    "radc_ee matvec (numpy eigvals)"
+)
+ROOTS_KERNEL = (
+    f"lowest {NROOTS} of the {NGUESS} roots of PySCF's own Davidson "
+    "(RADC kernel); the matrix is too large to build densely"
+)
+
+
 def make_eris(eri, nocc):
     """PySCF's in-core RADC `eris` from a dense chemist MO eri."""
     import numpy as np
@@ -187,8 +197,7 @@ def run_case(system, basis_name, xyz):
                 "correlation_integrals": "DF, B = L^-1 (P|mn) as gen_cc.py",
                 "adc": "pyscf.adc.ADC(mf), method adc(3), method_type ee, in-core eris "
                 "from the DF blocks",
-                "roots": "lowest real eigenvalues of the whole matrix built column by "
-                "column from radc_ee matvec (numpy eigvals)",
+                "roots": ROOTS_DENSE if root_source == "dense" else ROOTS_KERNEL,
             },
             basis_name=basis_name,
             xyz_path=xyz,
