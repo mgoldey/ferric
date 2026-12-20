@@ -305,28 +305,55 @@ pub fn pno_hh_ladder(
         )));
     }
 
+    // One block row S^{ij,·} per output pair, in pair order: the overlap
+    // cache's panel, streamed (with read-ahead) when it lives on disk.
+    //
+    // Per output pair the sum over (k,l) is ONE wide GEMM:
+    // x = Σ_kl (v_kl S_kl T_kl) S_klᵀ = Y·Zᵀ, with Y = [v_kl S_kl T_kl]_kl and
+    // Z = [S_kl]_kl laid side by side (inner dimension Σ npno_kl over the
+    // contributing kl). Only the (npno_ij × npno_kl × npno_kl) products S·T
+    // stay per kl; their sum is the GEMM.
     let mut out = Vec::with_capacity(basis.pairs.len());
-    for (p_ij, pair) in basis.pairs.iter().enumerate() {
+    overlaps.for_each_block_row(|p_ij, s_row| {
+        let pair = &basis.pairs[p_ij];
         let (i, j) = pair.ij;
         let npno = pair.transform.ncols();
-        let mut x = Array2::<f64>::zeros((npno, npno));
+        let mut terms: Vec<(usize, usize, f64)> = Vec::new();
         for k in 0..no2 {
             for l in 0..no2 {
                 let v = oooo[[k, l, i, j]];
                 if v == 0.0 {
                     continue;
                 }
-                let Some(p_kl) = index.get(k, l) else {
-                    continue;
-                };
-                let s = overlaps.get(p_ij, p_kl);
-                let t = so_oriented_amp(t_pno, basis, p_kl, k);
-                let conv = s.dot(&t).dot(&s.t());
-                x = x + v * &conv;
+                if let Some(p_kl) = index.get(k, l) {
+                    terms.push((k, p_kl, v));
+                }
             }
         }
-        out.push(x);
-    }
+        let width: usize = terms
+            .iter()
+            .map(|&(_, p_kl, _)| basis.pairs[p_kl].transform.ncols())
+            .sum();
+        let mut y = Array2::<f64>::zeros((npno, width));
+        let mut z = Array2::<f64>::zeros((npno, width));
+        let mut c0 = 0;
+        for &(k, p_kl, v) in &terms {
+            let s = s_row.get(p_kl);
+            let w = s.ncols();
+            let t = so_oriented_amp(t_pno, basis, p_kl, k);
+            ndarray::linalg::general_mat_mul(
+                v,
+                &s,
+                &t,
+                0.0,
+                &mut y.slice_mut(ndarray::s![.., c0..c0 + w]),
+            );
+            z.slice_mut(ndarray::s![.., c0..c0 + w]).assign(&s);
+            c0 += w;
+        }
+        out.push(y.dot(&z.t()));
+        Ok(())
+    })?;
     Ok(out)
 }
 
@@ -386,6 +413,10 @@ pub struct DlpnoLinlccdResult {
     /// `max |S Sᵀ − 1|` over all pair-pair overlaps: the ONLY approximation the
     /// S-insertion introduces, and zero to round-off at `t_cut_pno = 0`.
     pub max_nonorthogonality: f64,
+    /// Where the `S^{P,Q}` overlap cache lived: in memory, or on scratch disk or
+    /// recomputed per block row because the budget left by the setup could not
+    /// hold it. The energy is bitwise the same on every tier.
+    pub overlaps_tier: ferric_tensors::store::Tier,
 }
 
 /// **THE PRIZE: a closed DLPNO iteration.**
@@ -615,7 +646,9 @@ pub fn dlpno_linlccd_hh(
     // are all canonical-grid. Charge it against what the setup plan LEFT, rather
     // than against the whole budget: the dense blocks declared above are still
     // resident here, and two guards that each pass in isolation are exactly how
-    // a composed peak escapes both.
+    // a composed peak escapes both. When the remainder cannot hold it, it lives
+    // on scratch disk or is recomputed, and the hh ladder streams it one block
+    // row at a time.
     let overlaps = PairOverlaps::build_within_budget(&basis, plan.remaining())?;
     let index = PairIndex::new(&basis, no2)?;
     let denoms = pno_denominators(&basis, &eo)?;
@@ -702,7 +735,8 @@ pub fn dlpno_linlccd_hh(
         converged,
         virtual_retention: basis.virtual_retention(),
         flops: HhFlopCount::of(&basis, no2),
-        max_nonorthogonality: overlaps.max_nonorthogonality(),
+        max_nonorthogonality: overlaps.max_nonorthogonality()?,
+        overlaps_tier: overlaps.tier(),
     })
 }
 
@@ -1112,7 +1146,7 @@ mod tests {
         let overlaps = PairOverlaps::build(&basis);
 
         assert!(
-            overlaps.max_nonorthogonality() < 1e-10,
+            overlaps.max_nonorthogonality().unwrap() < 1e-10,
             "S must be orthogonal at zero truncation"
         );
         let mut worst = 0.0f64;
@@ -1121,7 +1155,7 @@ mod tests {
                 if p == q {
                     continue;
                 }
-                let sm = overlaps.get(p, q);
+                let sm = overlaps.get(p, q).unwrap();
                 for a in 0..sm.nrows() {
                     for c in 0..sm.ncols() {
                         let want = if a == c { 1.0 } else { 0.0 };
@@ -1672,19 +1706,24 @@ mod tests {
         assert_eq!(guarded.iterations, reference.iterations);
     }
 
-    /// The setup plan and the `PairOverlaps` guard must COMPOSE.
+    /// The setup plan and the `PairOverlaps` cache must COMPOSE.
     ///
     /// The overlap cache is charged against `plan.remaining()`, not against the
     /// whole budget, because the dense setup blocks are still resident when it is
     /// built. Two guards that each pass in isolation are exactly how a composed
     /// peak escapes both — the first of the three defects `MemoryPlan`'s module
-    /// docs enumerate.
+    /// docs enumerate. Since the cache can live on scratch disk or be recomputed,
+    /// a remainder too small for it moves it out of memory (under the default
+    /// `auto` policy) instead of refusing, and the energy does not change by a
+    /// bit.
     ///
     /// The boundary is found by search rather than by a hand-mirrored byte count:
     /// re-deriving the plan's arithmetic in the test would reintroduce the second
     /// estimator whose drift is the defect under repair.
     #[test]
     fn overlap_cache_is_charged_against_the_setup_plans_remainder() {
+        use ferric_mp2::local_memory::with_storage_policy;
+        use ferric_tensors::store::{StoragePolicy, Tier};
         let s = water("sto-3g");
         let base = cfg();
         let run = |bytes: usize| {
@@ -1692,37 +1731,84 @@ mod tests {
                 memory_budget_bytes: Some(bytes),
                 ..base.clone()
             };
-            dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, 0.0, None)
-                .err()
-                .map(|e| e.to_string())
+            with_storage_policy(StoragePolicy::Auto, || {
+                dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, 0.0, None)
+            })
         };
-
-        // Walk the budget up from "nothing fits" and record which guard speaks.
-        // Somewhere below the fully-ample budget the setup must fit while the
-        // overlap cache does not; if it never does, the overlaps are being
-        // charged against the whole budget and the guards are not composing.
         let ample = ferric_core::memory::gib_to_bytes(4.0);
-        let mut saw_overlap_failure = false;
+        let reference = run(ample).unwrap();
+        assert_eq!(reference.overlaps_tier, Tier::Memory);
+
+        // Walk the budget up from "nothing fits" and record where the cache
+        // lives. Somewhere below the fully-ample budget the setup must fit while
+        // the overlap cache does not fit in memory beside it; if it never does,
+        // the overlaps are being charged against the whole budget and the
+        // guards are not composing.
+        let mut saw_overlaps_out = false;
         let mut probe = 1_024usize;
         while probe < ample {
             match run(probe) {
-                None => break, // everything fits from here up
-                Some(err) if err.contains("PairOverlaps") => {
-                    saw_overlap_failure = true;
+                Ok(r) if r.overlaps_tier != Tier::Memory => {
+                    assert_eq!(
+                        r.correlation_energy.to_bits(),
+                        reference.correlation_energy.to_bits(),
+                        "leaving memory must not perturb the energy"
+                    );
+                    saw_overlaps_out = true;
                     break;
                 }
-                Some(err) => assert!(
-                    err.contains("DLPNO-LinLCCD(hh) setup"),
-                    "the only two guards on this path are the setup plan and the \
-                     overlap cache; got: {err}"
-                ),
+                Ok(_) => break, // everything fits in memory from here up
+                Err(e) => {
+                    let err = e.to_string();
+                    assert!(
+                        err.contains("DLPNO-LinLCCD(hh) setup") || err.contains("PairOverlaps"),
+                        "the only two guards on this path are the setup plan and the \
+                         overlap cache; got: {err}"
+                    );
+                }
             }
-            probe *= 2;
+            probe = probe * 5 / 4;
         }
         assert!(
-            saw_overlap_failure,
-            "no budget refused the overlap cache while admitting the setup — the \
+            saw_overlaps_out,
+            "no budget moved the overlap cache out of memory while admitting the setup — the \
              S^(P,Q) cache is not being charged against the setup plan's remainder"
         );
+    }
+
+    /// Memory, disk and recompute tiers of the `S^{P,Q}` cache give the same
+    /// DLPNO-LinLCCD energy to the bit (water/STO-3G, a real truncation so the
+    /// blocks are rectangular and of different sizes).
+    #[test]
+    fn overlap_cache_memory_disk_and_recompute_energies_are_bitwise_equal() {
+        use ferric_mp2::local_memory::with_storage_policy;
+        use ferric_tensors::store::{StoragePolicy, Tier};
+        let s = water("sto-3g");
+        let c = cfg();
+        let run = |policy| {
+            with_storage_policy(policy, || {
+                dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, s.op, &s.rhf, &c, 1e-5, None)
+            })
+            .unwrap()
+        };
+        let mem = run(StoragePolicy::Memory);
+        assert_eq!(mem.overlaps_tier, Tier::Memory);
+        for (policy, tier) in [
+            (StoragePolicy::Disk, Tier::Disk),
+            (StoragePolicy::Recompute, Tier::Recompute),
+        ] {
+            let r = run(policy);
+            assert_eq!(r.overlaps_tier, tier);
+            assert_eq!(
+                mem.correlation_energy.to_bits(),
+                r.correlation_energy.to_bits(),
+                "{tier:?}"
+            );
+            assert_eq!(mem.iterations, r.iterations);
+            assert_eq!(
+                mem.max_nonorthogonality.to_bits(),
+                r.max_nonorthogonality.to_bits()
+            );
+        }
     }
 }

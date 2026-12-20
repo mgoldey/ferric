@@ -46,6 +46,57 @@ impl<'a> MoPair<'a> {
     }
 }
 
+/// The MO rows `c_leftᵀ (Q|μν) c_right` of each pair for ranges of one fed
+/// AO block: the transform both modes of the pass (dressed [`DressStream`],
+/// undressed [`MoStream`]) share.
+///
+/// Pairs that share their left coefficients (the same matrix, as `ov` and
+/// `oo` share `c_occ`) share the first half-transform `c_leftᵀ (Q|μν)` of
+/// each row range: computed once for the first such pair and kept until the
+/// range moves on (`qc·nleft·nao`). The second GEMM per row is the same as
+/// [`mo_transform_rows`]'s, so the bits are too.
+struct PairRows<'p, 'v> {
+    pairs: &'p [MoPair<'p>],
+    ao: ArrayView3<'v, f64>,
+    /// `lead[k]`: the first pair with pair k's left coefficients, when
+    /// another pair shares them.
+    lead: Vec<Option<usize>>,
+    cache: std::cell::RefCell<Option<(usize, usize, ndarray::Array3<f64>)>>,
+}
+
+impl<'p, 'v> PairRows<'p, 'v> {
+    fn new(pairs: &'p [MoPair<'p>], ao: ArrayView3<'v, f64>) -> Self {
+        let lead = (0..pairs.len())
+            .map(|k| {
+                let same = |j: usize| std::ptr::eq(pairs[j].left, pairs[k].left);
+                let first = (0..pairs.len()).find(|&j| same(j))?;
+                (0..pairs.len()).filter(|&j| same(j)).nth(1).map(|_| first)
+            })
+            .collect();
+        PairRows {
+            pairs,
+            ao,
+            lead,
+            cache: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// Pair `k`'s MO rows `(r.len(), width)` for the local AO rows `r`.
+    fn rows(&self, k: usize, r: std::ops::Range<usize>) -> Array2<f64> {
+        let p = self.pairs[k];
+        let rows = self.ao.slice(s![r.clone(), .., ..]);
+        let Some(l) = self.lead[k] else {
+            return mo_transform_rows(rows, p.left, p.right);
+        };
+        let mut c = self.cache.borrow_mut();
+        if !matches!(&*c, Some((s0, lk, _)) if *s0 == r.start && *lk == l) {
+            *c = Some((r.start, l, crate::rimp2::mo_half_rows(rows, p.left)));
+        }
+        let half = &c.as_ref().expect("just filled").2;
+        crate::rimp2::mo_transform_rows_from_half(half.view(), p.right)
+    }
+}
+
 /// Dressed blocks accumulated from AO rows fed in increasing aux order.
 pub(crate) struct DressStream<'a> {
     m: &'a Array2<f64>,
@@ -129,39 +180,11 @@ impl<'a> DressStream<'a> {
     }
 
     /// Feed the AO rows `(n, nao, nao)` whose first global aux index is `q0`.
-    /// Rows must arrive in order without gaps.
-    ///
-    /// Pairs that share their left coefficients (the same matrix, as `ov` and
-    /// `oo` share `c_occ`) share the first half-transform `c_leftᵀ (Q|μν)` of
-    /// each row range: computed once for the first such pair and kept until
-    /// the range moves on (`qc·nleft·nao`). The second GEMM per row is the
-    /// same as [`mo_transform_rows`]'s, so the bits are too.
+    /// Rows must arrive in order without gaps. The MO rows come from
+    /// [`PairRows`] (pairs sharing `c_left` share the half-transform).
     pub(crate) fn feed(&mut self, q0: usize, ao: ArrayView3<'_, f64>) -> Result<(), FerricError> {
-        let pairs = self.pairs;
-        // `lead[k]`: the first pair with pair k's left coefficients, when
-        // another pair shares them.
-        let lead: Vec<Option<usize>> = (0..pairs.len())
-            .map(|k| {
-                let same = |j: usize| std::ptr::eq(pairs[j].left, pairs[k].left);
-                let first = (0..pairs.len()).find(|&j| same(j))?;
-                (0..pairs.len()).filter(|&j| same(j)).nth(1).map(|_| first)
-            })
-            .collect();
-        let cache: std::cell::RefCell<Option<(usize, usize, ndarray::Array3<f64>)>> =
-            std::cell::RefCell::new(None);
-        self.feed_with(q0, ao.shape()[0], |k, r| {
-            let p = pairs[k];
-            let rows = ao.slice(s![r.clone(), .., ..]);
-            let Some(l) = lead[k] else {
-                return CowArray::from(mo_transform_rows(rows, p.left, p.right));
-            };
-            let mut c = cache.borrow_mut();
-            if !matches!(&*c, Some((s0, lk, _)) if *s0 == r.start && *lk == l) {
-                *c = Some((r.start, l, crate::rimp2::mo_half_rows(rows, p.left)));
-            }
-            let half = &c.as_ref().expect("just filled").2;
-            CowArray::from(crate::rimp2::mo_transform_rows_from_half(half.view(), p.right))
-        })
+        let rows = PairRows::new(self.pairs, ao);
+        self.feed_with(q0, ao.shape()[0], |k, r| CowArray::from(rows.rows(k, r)))
     }
 
     /// Feed MO rows already transformed, one `(n, width_k)` block per output
@@ -530,6 +553,90 @@ fn stored_panel<'a>(
     Ok(&buf[..n * cols])
 }
 
+/// Undressed MO blocks `c_leftᵀ (Q|μν) c_right` (no metric), fed AO rows in
+/// increasing aux order: every row of every pair lands at its global aux row.
+///
+/// The undressed mode of the one AO→MO pass, on the same [`PairRows`]
+/// transform as the dressed one. Each output row is the MO transform of its
+/// own AO row, with no sum over aux, so the blocking cannot change a bit, and
+/// the rows equal [`crate::mo_transform::transform_3center_ov`] and friends
+/// (the same two GEMMs per row, occupied side first).
+struct MoStream<'a> {
+    pairs: &'a [MoPair<'a>],
+    out: Vec<Array2<f64>>,
+    pos: usize,
+}
+
+impl<'a> MoStream<'a> {
+    fn new(pairs: &'a [MoPair<'a>], naux: usize) -> Self {
+        MoStream {
+            pairs,
+            out: pairs
+                .iter()
+                .map(|p| ferric_core::memory::zeros_huge_paged((naux, p.width())))
+                .collect(),
+            pos: 0,
+        }
+    }
+
+    fn feed(&mut self, q0: usize, ao: ArrayView3<'_, f64>) -> Result<(), FerricError> {
+        if q0 != self.pos {
+            return Err(FerricError::General(format!(
+                "MO stream: aux rows from {q0} arrived after rows up to {}",
+                self.pos
+            )));
+        }
+        let n = ao.shape()[0];
+        let rows = PairRows::new(self.pairs, ao);
+        for k in 0..self.pairs.len() {
+            let mo = rows.rows(k, 0..n);
+            self.out[k].slice_mut(s![q0..q0 + n, ..]).assign(&mo);
+        }
+        self.pos = q0 + n;
+        Ok(())
+    }
+}
+
+/// Every pair's UNDRESSED MO block `(naux, width)`, in pair order, from AO
+/// aux blocks the caller PRODUCES on the fly:
+/// `produce(p0, p1)` returns raw rows `[p0, p1)`, shaped `(p1 - p0, nao, nao)`,
+/// walked once in `block_naux`-row blocks. At most one AO block plus the MO
+/// outputs is live, nothing goes to disk, and each block is produced exactly
+/// once (one pass). The rows equal [`mo_blocks_dense`]' for any `block_naux`.
+pub fn mo_blocks_produced(
+    naux: usize,
+    block_naux: usize,
+    pairs: &[MoPair<'_>],
+    mut produce: impl FnMut(usize, usize) -> Result<ndarray::Array3<f64>, FerricError>,
+) -> Result<Vec<Array2<f64>>, FerricError> {
+    let block_naux = block_naux.max(1);
+    let mut stream = MoStream::new(pairs, naux);
+    let mut p0 = 0;
+    while p0 < naux {
+        let p1 = (p0 + block_naux).min(naux);
+        let ao = produce(p0, p1)?;
+        if ao.shape()[0] != p1 - p0 {
+            return Err(FerricError::General(format!(
+                "MO stream: the producer gave {} rows for [{p0}, {p1})",
+                ao.shape()[0]
+            )));
+        }
+        stream.feed(p0, ao.view())?;
+        p0 = p1;
+    }
+    Ok(stream.out)
+}
+
+/// [`mo_blocks_produced`] from a dense AO-shaped tensor `(naux, nao, nao)` in core
+/// (raw, or already dressed in the AO basis).
+pub fn mo_blocks_dense(eri3_ao: ArrayView3<'_, f64>, pairs: &[MoPair<'_>]) -> Vec<Array2<f64>> {
+    let mut stream = MoStream::new(pairs, eri3_ao.shape()[0]);
+    stream
+        .feed(0, eri3_ao)
+        .expect("one block from row 0 is in order");
+    stream.out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,7 +666,11 @@ mod tests {
         let cr = Array2::from_shape_fn((nao, 3), |_| lcg(&mut seed));
         let pairs = [MoPair::new(&cl, &cr), MoPair::new(&cr, &cr)];
         let dense = dressed_mo_blocks_dense(eri.view(), &m, &pairs, chunk);
-        for cuts in [vec![0, 3, 9, 10, 23], vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 23], vec![0, 8, 16, 23]] {
+        for cuts in [
+            vec![0, 3, 9, 10, 23],
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 23],
+            vec![0, 8, 16, 23],
+        ] {
             let mut s = DressStream::new(&m, &pairs, (0, naux), chunk);
             for w in cuts.windows(2) {
                 s.feed(w[0], eri.slice(s![w[0]..w[1], .., ..])).unwrap();
@@ -631,5 +742,37 @@ mod tests {
         let mo = mo_transform_rows(eri.view(), &cl, &cr);
         let got = dress_mo_rows(&m, mo.view(), chunk);
         assert!(got.iter().zip(&want).all(|(x, y)| x.to_bits() == y.to_bits()));
+    }
+
+    /// Produced blocks of any width give the dense undressed bits; each block
+    /// is produced once; a producer with the wrong row count is an error.
+    #[test]
+    fn produced_blocks_give_the_dense_bits_in_one_pass() {
+        let (naux, nao) = (17, 6);
+        let mut seed = 11u64;
+        let eri = Array3::from_shape_fn((naux, nao, nao), |_| lcg(&mut seed));
+        let cl = Array2::from_shape_fn((nao, 2), |_| lcg(&mut seed));
+        let cr = Array2::from_shape_fn((nao, 4), |_| lcg(&mut seed));
+        let pairs = [MoPair::new(&cl, &cr), MoPair::new(&cr, &cr)];
+        let dense = mo_blocks_dense(eri.view(), &pairs);
+        for block in [1, 4, 5, 17, 40] {
+            let mut calls = 0;
+            let got = mo_blocks_produced(naux, block, &pairs, |p0, p1| {
+                calls += 1;
+                Ok(eri.slice(s![p0..p1, .., ..]).to_owned())
+            })
+            .unwrap();
+            assert_eq!(calls, naux.div_ceil(block.min(naux)), "block {block}");
+            for (a, b) in got.iter().zip(&dense) {
+                assert!(
+                    a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits()),
+                    "block {block}"
+                );
+            }
+        }
+        let bad = mo_blocks_produced(naux, 4, &pairs, |p0, _| {
+            Ok(eri.slice(s![p0..p0 + 1, .., ..]).to_owned())
+        });
+        assert!(bad.is_err());
     }
 }

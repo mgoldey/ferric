@@ -13,6 +13,7 @@ pub mod history;
 pub mod os;
 pub mod panel;
 pub mod panels;
+pub mod ragged;
 pub mod residency;
 pub mod scratch;
 pub mod slab_file;
@@ -20,6 +21,7 @@ pub mod slab_file;
 pub use history::{LaneDot, VecHistory};
 pub use panel::PanelStore;
 pub use panels::{Panels, Producer};
+pub use ragged::{RaggedStore, RowProducer};
 pub use residency::{
     decide_all, decide_all_with, set_storage_policy, storage_policy, Residency, StoragePolicy,
     StoreWant, Tier,

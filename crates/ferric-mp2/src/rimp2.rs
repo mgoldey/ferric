@@ -8,7 +8,6 @@
 //! auxiliary basis sets.
 
 use crate::mo_factors::MoPair;
-use crate::mo_transform::transform_3center_ov;
 pub use crate::omega_ri::RiFit;
 use crate::worker_width::WorkerWidth;
 use ferric_core::mol::Molecule;
@@ -22,7 +21,7 @@ use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::store::{Panels, Residency, StoreWant, Tier};
-use ndarray::{Array2, Array3, Axis, CowArray};
+use ndarray::{Array2, Array3, CowArray};
 use ndarray_linalg::{Cholesky, Eigh, UPLO};
 
 /// Configuration for RI-MP2.
@@ -532,11 +531,16 @@ pub fn check_u_mo_side_alloc(
     )
 }
 
-/// Build (P|ia) without materializing the full AO 3-index tensor: raw (P|μν)
-/// is generated in aux-row blocks sized to `budget_bytes` and transformed to
-/// MO immediately. Bit-identical to
-/// `transform_3center_ov(&eri3_tensor(..), ..)`; peak transient memory is one
-/// aux block instead of the naux·nao² tensor.
+/// Build the UNDRESSED (P|ia), shape `(naux, nocc, nvir)`, streaming the raw
+/// (P|μν) in aux blocks of `budget_bytes / (nao² · 8)` rows: each block is
+/// built on the fly, MO-transformed by the one AO→MO pass
+/// ([`crate::mo_factors::mo_blocks_produced`], its undressed mode) and
+/// dropped. One pass, no spill file, and never more than one AO block live
+/// (the whole tensor only when it fits `budget_bytes`, as before).
+///
+/// Bit-identical to `transform_3center_ov(&eri3_tensor(..), ..)` at any block
+/// width: each output row is its own AO row's two GEMMs (occupied side
+/// first), with no sum over aux.
 pub fn eri3_mo_ov_blocked(
     op: Operator,
     obs: &PreparedBasis,
@@ -545,51 +549,22 @@ pub fn eri3_mo_ov_blocked(
     c_vir: &Array2<f64>,
     budget_bytes: usize,
 ) -> Result<Array3<f64>, FerricError> {
+    // One streaming pass: AO aux blocks of `budget / (nao² · 8)` rows are
+    // built on the fly, transformed and dropped -- never a full AO tensor,
+    // never a spill file. Block width depends on (shape, budget) only, and
+    // the transform is per aux row, so any width gives the same bits.
     let nao = obs.nbasis();
     let naux = dfbs.nbasis();
-    let nocc = c_occ.ncols();
-    let nvir = c_vir.ncols();
-    let row_bytes = nao * nao * 8;
-    let block_naux = (budget_bytes / row_bytes.max(1)).clamp(1, naux.max(1));
-    if block_naux >= naux {
-        let eri3_ao = threeindex::eri3_tensor(op, obs, dfbs)?;
-        return Ok(transform_3center_ov(&eri3_ao, c_occ, c_vir));
-    }
-    let mut mo = Array3::<f64>::zeros((naux, nocc, nvir));
-    let mut p0 = 0;
-    while p0 < naux {
-        let p1 = (p0 + block_naux).min(naux);
-        let blk = threeindex::eri3_block(op, obs, dfbs, p0, p1)?;
-        // Parallel over aux P, exactly as the unblocked branch above does via
-        // `transform_3center_ov` (see mo_transform.rs): each P owns a disjoint
-        // output band and reads only its own AO slab, so this is a plain
-        // disjoint-write fan-out needing no reduction.
-        //
-        // This loop USED to be a serial `for (off, p)`, which made the blocked
-        // path single-threaded — and the blocked path is taken exactly when
-        // `block_naux < naux`, i.e. only once the memory budget forces blocking
-        // on LARGE jobs. Small benchmarks take the early return above and never
-        // exercise it, so the serial fallback was invisible to them.
-        //
-        // Per-P GEMM order is unchanged (occupied index first: nao²·nocc, then
-        // nao·nocc·nvir — contracting c_vir first would cost ~nvir/nocc times
-        // more), and each output element is written exactly once, so the result
-        // is bit-identical to the serial loop at any thread count.
-        use rayon::prelude::*;
-        ndarray::Zip::from(
-            mo.slice_mut(ndarray::s![p0..p1, .., ..])
-                .axis_iter_mut(Axis(0)),
-        )
-        .and(blk.axis_iter(Axis(0)))
-        .into_par_iter()
-        .for_each(|(mut mo_p, bp_ao)| {
-            let tmp = c_occ.t().dot(&bp_ao);
-            let bp_mo = tmp.dot(c_vir);
-            mo_p.assign(&bp_mo);
-        });
-        p0 = p1;
-    }
-    Ok(mo)
+    let block_naux = (budget_bytes / (nao * nao * 8).max(1)).clamp(1, naux.max(1));
+    let pairs = [crate::mo_factors::MoPair::new(c_occ, c_vir)];
+    let flat = crate::mo_factors::mo_blocks_produced(naux, block_naux, &pairs, |p0, p1| {
+        threeindex::eri3_block(op, obs, dfbs, p0, p1)
+    })?
+    .pop()
+    .expect("one pair in, one block out");
+    let shape = (naux, c_occ.ncols(), c_vir.ncols());
+    flat.into_shape_with_order(shape)
+        .map_err(|e| FerricError::General(format!("eri3_mo_ov_blocked reshape: {e}")))
 }
 
 /// Build a DRESSED MO 3-index block `B^P_{pq} = Σ_Q V^{-1/2}[P,Q] (c_left^T
@@ -3878,7 +3853,7 @@ mod tests {
         let c_vir = c.slice(ndarray::s![.., 5..]).to_owned();
 
         let eri3_ao = threeindex::eri3_tensor(op, &obs, &dfbs).unwrap();
-        let reference = transform_3center_ov(&eri3_ao, &c_occ, &c_vir);
+        let reference = crate::mo_transform::transform_3center_ov(&eri3_ao, &c_occ, &c_vir);
         // 1-byte budget forces single-aux-row blocking (max fragmentation)
         let blocked = eri3_mo_ov_blocked(op, &obs, &dfbs, &c_occ, &c_vir, 1).unwrap();
 

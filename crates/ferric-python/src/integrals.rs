@@ -53,12 +53,12 @@ pub(crate) fn eri3_checked(
 /// Blocked MO-basis 3-center Coulomb integrals (P|pq), shape
 /// (naux, n_left, n_right), for arbitrary coefficient matrices `c_left` /
 /// `c_right` of shape (n_bf, n_*) — e.g. localized occupieds × canonical
-/// virtuals. Unlike `compute_eri3`, the naux·n_bf² AO tensor is NEVER
-/// materialized: raw aux-row blocks are generated under `memory_budget_gb`
-/// and transformed immediately (`eri3_mo_ov_blocked`, bit-identical to the
-/// dense path). This is what makes C32+/cc-pVDZ domain prototyping possible
-/// from Python — the dense AO tensor is ~13 GB there. ECPs applied first,
-/// matching `run_rhf`.
+/// virtuals. Unlike `compute_eri3`, the naux·n_bf² AO tensor is held only
+/// within `memory_budget_gb`: in core when it fits, packed, or on scratch
+/// disk, and MO-transformed one block at a time (`eri3_mo_ov_blocked`,
+/// bit-identical to the dense path on every tier). This is what makes
+/// C32+/cc-pVDZ domain prototyping possible from Python — the dense AO tensor
+/// is ~13 GB there. ECPs applied first, matching `run_rhf`.
 /// Resolve a low-level operator spec: name + RAW Bohr-native parameters
 /// (unlike the run_* wrappers, which take Angstrom units). omega in Bohr^-1,
 /// r0 in Bohr. "terfc"/"terf" with omega=None use the Dutoi-linked
