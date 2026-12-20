@@ -775,3 +775,89 @@ pub fn ri_ladder_bare_store_into(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferric_tensors::store::{Residency, Tier};
+
+    /// A deterministic `(naux, nv, nv)` with `B[P,a,b] = B[P,b,a]` and a
+    /// `τ` with `τ_ijcd = τ_jidc`.
+    fn case(naux: usize, no: usize, nv: usize) -> (ArrayD<f64>, ArrayD<f64>) {
+        let f = |x: f64| (x * 0.731_058_5).sin();
+        let b = ArrayD::from_shape_fn(IxDyn(&[naux, nv, nv]), |ix| {
+            let (p, a, c) = (ix[0], ix[1].min(ix[2]), ix[1].max(ix[2]));
+            f((p * 131 + a * 17 + c * 3 + 1) as f64) / (1.0 + p as f64)
+        });
+        let t = ArrayD::from_shape_fn(IxDyn(&[no, no, nv, nv]), |ix| {
+            let (i, j, c, d) = if ix[0] <= ix[1] {
+                (ix[0], ix[1], ix[2], ix[3])
+            } else {
+                (ix[1], ix[0], ix[3], ix[2])
+            };
+            0.1 * f((i * 977 + j * 211 + c * 29 + d * 5 + 7) as f64)
+        });
+        (b, t)
+    }
+
+    fn store_ladder(b: &ArrayD<f64>, t: &ArrayD<f64>, r: Residency, blk: usize) -> Vec<u64> {
+        let (naux, nv, no) = (b.shape()[0], b.shape()[1], t.shape()[0]);
+        let nvv = nv * nv;
+        let flat = b.as_slice().expect("standard").to_vec();
+        let mut vv = Panels::build(naux, nvv, "test B_vv", &r, move |p0, mut out| {
+            let n = out.nrows();
+            let src = &flat[p0 * nvv..(p0 + n) * nvv];
+            out.assign(&ArrayView2::from_shape((n, nvv), src).expect("panel"));
+            Ok(())
+        })
+        .expect("B_vv panels");
+        let tau = t.as_slice().expect("standard").to_vec();
+        let tstore = PanelStore::from_vec(no * no, nvv, no * no, "test tau", tau).expect("tau");
+        let (tp, tm) = pack_tau_store(&tstore, no, nv).expect("packed tau");
+        let mut out = vec![0.0; no * no * nvv];
+        ri_ladder_bare_store_into(&mut vv, (no, nv), (&tp, &tm), blk, &mut out).expect("ladder");
+        out.iter().map(|x| x.to_bits()).collect()
+    }
+
+    fn in_pool<R: Send>(n: usize, f: impl FnOnce() -> R + Send) -> R {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .expect("pool")
+            .install(f)
+    }
+
+    /// The store ladder in one aux panel is the in-memory ladder
+    /// [`ri_ladder_bare_into`] (one GEMM per `a` over all of `P`) bit for
+    /// bit at every block width, `blk = 1` included, at 1 and 4 threads; in
+    /// narrow disk panels at `blk = 1` it is the same at 1 and 4 threads.
+    #[test]
+    fn store_ladder_is_thread_count_free_and_matches_the_dense_ladder() {
+        let (naux, no, nv) = (23, 3, 29);
+        let (b, t) = case(naux, no, nv);
+        let mut want = ArrayD::zeros(IxDyn(&[no, no, nv, nv]));
+        ri_ladder_bare_into(&b, &t, nv, &mut want).expect("dense ladder");
+        let want: Vec<u64> = want.iter().map(|x| x.to_bits()).collect();
+        let disk = Residency {
+            tier: Tier::Disk,
+            panel_rows: 7,
+        };
+        let mut disk_bits = None;
+        for threads in [1, 4] {
+            for blk in [1, 4, nv] {
+                let one = in_pool(threads, || {
+                    store_ladder(&b, &t, Residency::memory(naux), blk)
+                });
+                assert!(
+                    one == want,
+                    "blk {blk}, {threads} threads: one panel != dense"
+                );
+            }
+            let d = in_pool(threads, || store_ladder(&b, &t, disk, 1));
+            if let Some(prev) = &disk_bits {
+                assert!(*prev == d, "disk panels at blk 1: 1 vs 4 threads differ");
+            }
+            disk_bits = Some(d);
+        }
+    }
+}
