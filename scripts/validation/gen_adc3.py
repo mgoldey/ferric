@@ -139,9 +139,16 @@ def run_case(system, basis_name, xyz):
     eo, ev = mf.mo_energy[:nocc], mf.mo_energy[nocc:]
     ovov = eri[:nocc, nocc:, :nocc, nocc:]
     t = ovov.transpose(0, 2, 1, 3) / (
-        eo[:, None, None, None] + eo[None, :, None, None] - ev[None, None, :, None] - ev[None, None, None, :]
+        eo[:, None, None, None]
+        + eo[None, :, None, None]
+        - ev[None, None, :, None]
+        - ev[None, None, None, :]
     )
-    e_mp2 = float(np.einsum("ijab,ijab", 2 * t - t.transpose(0, 1, 3, 2), ovov.transpose(0, 2, 1, 3)))
+    e_mp2 = float(
+        np.einsum(
+            "ijab,ijab", 2 * t - t.transpose(0, 1, 3, 2), ovov.transpose(0, 2, 1, 3)
+        )
+    )
 
     return {
         "system": system,
@@ -153,13 +160,18 @@ def run_case(system, basis_name, xyz):
         "nvir": int(mol.nao_nr() - nocc),
         "dim": int(dim),
         "nuclear_repulsion": float(mol.energy_nuc()),
-        "rhf": {"energy": float(mf.e_tot), "mo_energy": [float(x) for x in mf.mo_energy]},
+        "rhf": {
+            "energy": float(mf.e_tot),
+            "mo_energy": [float(x) for x in mf.mo_energy],
+        },
         "mp2": {"e_corr": e_mp2},
         "mp3": {"e_corr": e_mp},
         "adc3_singlets": {
             "excitation_energies": [float(x) for x in roots],
             "root_source": root_source,
-            "pyscf_kernel_excitation_energies": [float(x) for x in np.asarray(e_kernel)],
+            "pyscf_kernel_excitation_energies": [
+                float(x) for x in np.asarray(e_kernel)
+            ],
             "m11_trace": float(np.trace(m11)),
             "m11_frobenius": float(np.linalg.norm(m11)),
             "m11_max_asymmetry": m11_asym,

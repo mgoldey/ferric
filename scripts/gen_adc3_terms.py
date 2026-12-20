@@ -67,8 +67,10 @@ def fail(node: ast.AST, msg: str) -> None:
 
 def has_einsum(node: ast.AST) -> bool:
     return any(
-        isinstance(n, ast.Attribute) and n.attr == "einsum"
-        or isinstance(n, ast.Name) and n.id == "einsum"
+        isinstance(n, ast.Attribute)
+        and n.attr == "einsum"
+        or isinstance(n, ast.Name)
+        and n.id == "einsum"
         for n in ast.walk(node)
     )
 
@@ -79,13 +81,19 @@ def coef_and_call(node: ast.expr) -> tuple[Fraction, ast.Call]:
         c, call = coef_and_call(node.operand)
         return -c, call
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
-        return const(node.left) * coef_and_call(node.right)[0], coef_and_call(node.right)[1]
+        return const(node.left) * coef_and_call(node.right)[0], coef_and_call(
+            node.right
+        )[1]
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
         if node.func.attr in ("copy", "reshape"):
             return coef_and_call(node.func.value)
         if node.func.attr == "einsum":
             return Fraction(1), node
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "einsum":
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "einsum"
+    ):
         return Fraction(1), node
     fail(node, f"unrecognised einsum term: {ast.unparse(node)}")
     raise AssertionError
@@ -139,7 +147,8 @@ class Gen:
             fail(call, "einsum spec is not a literal")
         # r1 and r2 are `&ArrayD` parameters already; everything else is owned.
         ops = ", ".join(
-            o if o in ("r1", "r2") else f"&{o}" for o in (self.operand(a) for a in call.args[1:])
+            o if o in ("r1", "r2") else f"&{o}"
+            for o in (self.operand(a) for a in call.args[1:])
         )
         return f'ein_n("{spec.value}", &[{ops}])?'
 
@@ -209,10 +218,16 @@ class Gen:
             fail(st, "augmented op other than += / -=")
         v = st.value
         # `s[s2:f2] += M_11Y0.reshape(-1)`: add a local.
-        if isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr == "reshape":
+        if (
+            isinstance(v, ast.Call)
+            and isinstance(v.func, ast.Attribute)
+            and v.func.attr == "reshape"
+        ):
             inner = v.func.value
             if isinstance(inner, ast.Name) and inner.id in self.locals:
-                self.lines.append(f"{tgt}.scaled_add({float(sign)!r}, &{inner.id.lower()});")
+                self.lines.append(
+                    f"{tgt}.scaled_add({float(sign)!r}, &{inner.id.lower()});"
+                )
                 return
         if isinstance(v, ast.Name) and v.id in self.locals:
             self.lines.append(f"{tgt}.scaled_add({float(sign)!r}, &{v.id.lower()});")
@@ -222,7 +237,9 @@ class Gen:
         if "np.dot(temp, eris.vvvv)" in src:
             if self.y != "r2":
                 fail(st, "ladder on a non-doubles Y")
-            self.emit_add(tgt, Fraction(sign), 'ein_n("ijab,abcd->ijcd", &[r2, &g.vvvv])?')
+            self.emit_add(
+                tgt, Fraction(sign), 'ein_n("ijab,abcd->ijcd", &[r2, &g.vvvv])?'
+            )
             return
         if tgt == "s1" and "M_" in src:
             fail(st, "M11 product is not augmented in PySCF")
@@ -251,7 +268,9 @@ class Gen:
         if isinstance(t, ast.Subscript):
             # `s[s1:f1] = lib.einsum('ab,b->a', M_, r1)`: the M11 product,
             # written by hand in adc3.rs.
-            if ast.unparse(t) == "s[s1:f1]" and "'ab,b->a', M_, r1" in ast.unparse(st.value):
+            if ast.unparse(t) == "s[s1:f1]" and "'ab,b->a', M_, r1" in ast.unparse(
+                st.value
+            ):
                 self.skipped.append(src + "   [M11 product: adc3.rs]")
                 return
             fail(st, f"einsum assigned to a subscript {src}")
@@ -340,7 +359,9 @@ pub(super) fn sigma_terms(
 
     if shutil.which("rustfmt"):
         subprocess.run(["rustfmt", "--edition", "2021", str(OUT)], check=True)
-    print(f"wrote {OUT.relative_to(ROOT)}: get_imds {imds.count} terms, matvec {sigma.count} terms")
+    print(
+        f"wrote {OUT.relative_to(ROOT)}: get_imds {imds.count} terms, matvec {sigma.count} terms"
+    )
     print(f"PySCF {version}, sha256 {digest}")
     for g in (imds, sigma):
         print(f"-- statements without an einsum skipped in {g.func}:")
