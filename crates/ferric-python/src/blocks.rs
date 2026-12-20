@@ -58,6 +58,8 @@ mod ragged_store;
 
 use super::{make_err, PyBasisSet, PyMolecule};
 use cosx_builder::PyCosxK;
+use ov_pair::ri_ov_pair_blocks;
+use t2_slabs::mp2_t2_densities;
 use df_batches::PyDfMoBatches;
 use ferric_core::basis::BasisSet;
 use ferric_core::certificate::BlockUse;
@@ -4238,7 +4240,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyUcphf>()?;
     layout::register(m)?;
     m.add_function(wrap_pyfunction!(certificate_from_blocks, m)?)?;
-    m.add_function(wrap_pyfunction!(ov_pair::ri_ov_pair_blocks, m)?)?;
-    m.add_function(wrap_pyfunction!(t2_slabs::mp2_t2_densities, m)?)?;
+    m.add_function(wrap_pyfunction!(ri_ov_pair_blocks, m)?)?;
+    m.add_function(wrap_pyfunction!(mp2_t2_densities, m)?)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)
 }
