@@ -22,7 +22,11 @@ The configurations:
   SkylakeX: the set Zen 4 and Sapphire Rapids receive (OpenBLAS detects them
   as Cooperlake / SapphireRapids and, neither being compiled, remaps them),
   and COOPERLAKE itself must never be in the wheel (OpenBLAS 0.3.20's
-  COOPERLAKE DGEMM was the 2026-08-28 CI incident).
+  COOPERLAKE DGEMM was the 2026-08-28 CI incident);
+- without AVX-512 only, ``OPENBLAS_CORETYPE=Excavator``, which must report
+  Haswell: AMD Excavator has AVX2, and the 0.3.27-excavator-haswell patch
+  maps it to Haswell (unpatched, a HASWELL/SKYLAKEX list gives it the SSE3
+  Prescott set). Not run with AVX-512, where it would force Haswell (below).
 
 Forcing Haswell on a CPU with AVX-512 is NOT checked, because the wheel never
 does it and it is not supported: on one AMD Zen 4 (EPYC 9V74) and one Zen 5
@@ -41,6 +45,7 @@ from __future__ import annotations
 import ctypes
 import glob
 import json
+import math
 import os
 import shutil
 import signal
@@ -137,6 +142,10 @@ def child(path: str) -> int:
     stage(f"core {lib.openblas_get_corename().decode()}")
 
     def rec(name: str, err: float) -> None:
+        # max() keeps the old value when err is NaN, so a NaN result would
+        # read as a pass: count anything non-finite as an infinite error.
+        if not math.isfinite(err):
+            err = math.inf
         worst[name] = max(worst.get(name, 0.0), err)
 
     uplo = ctypes.c_char(b"L")
@@ -307,6 +316,7 @@ def main(argv: list[str]) -> int:
     if avx512:
         runs.append(("Cooperlake", "SkylakeX"))
     else:
+        runs.append(("Excavator", "Haswell"))
         print(
             "::notice::no AVX-512 on this runner: the SkylakeX kernel set is not exercised here"
         )

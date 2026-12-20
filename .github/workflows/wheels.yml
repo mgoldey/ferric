@@ -400,9 +400,11 @@ jobs:
           # which passes the same checks. In double precision COOPERLAKE adds
           # nothing over SKYLAKEX (KERNEL.COOPERLAKE includes KERNEL.SKYLAKEX).
           #
-          # The patch backports OpenBLAS #6235 (threaded SYRK/HERK wrote past
+          # The patches backport OpenBLAS #6235 (threaded SYRK/HERK wrote past
           # its work area for large N, also through threaded POTRF; OpenBLAS
-          # #6224).
+          # #6224) and map AMD Excavator (AVX2) to HASWELL: cores missing from
+          # DYNAMIC_LIST are aliased, ZEN to HASWELL but EXCAVATOR only to
+          # SANDYBRIDGE/NEHALEM/PRESCOTT, so unpatched it would get PRESCOTT.
           #
           # Forcing OPENBLAS_CORETYPE=Haswell is unsupported on AVX-512 AMD
           # CPUs: on one Zen 4 (EPYC 9V74) and one Zen 5 (EPYC 9V45) smoke
@@ -1824,7 +1826,8 @@ jobs:
 
       # The kernel sets the wheel's OpenBLAS runs: the one it picks unforced
       # (SkylakeX with AVX-512, Haswell without) and, on an AVX-512 runner,
-      # the Cooperlake -> SkylakeX remap that Zen 4 and Sapphire Rapids get.
+      # the Cooperlake -> SkylakeX remap that Zen 4 and Sapphire Rapids get,
+      # or, on an AVX2-only runner, the Excavator -> Haswell remap.
       # Each runs DGEMM/DSYRK/DPOTRF/DSYEVD at 1, 2 and 4 threads against
       # NumPy and a ferric RI-MP2 energy.
       # GitHub's x86_64 runners are a mix of AVX2-only and AVX-512 hosts, so
