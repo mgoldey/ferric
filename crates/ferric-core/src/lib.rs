@@ -42,6 +42,10 @@ pub mod gpu;
 /// Redundant internal coordinates: bond perception, the Wilson B-matrix, and
 /// the internal↔Cartesian step transformations used by the geometry optimizer.
 pub mod internal_coords;
+/// Index layout: [`Permutation`](layout::Permutation), the spatial curve
+/// ([`CurveFrame`](layout::CurveFrame), [`spatial_order`](layout::spatial_order))
+/// and run-stored index sets ([`IndexRuns`](layout::IndexRuns)).
+pub mod layout;
 /// Dense linear algebra helpers: divide-and-conquer symmetric eigensolvers
 /// (`eigh_dc`, `eigvalsh_dc`), a threaded GEMM (`par_gemm`) and an LU log-determinant (`logdet_lu`).
 pub mod linalg;
