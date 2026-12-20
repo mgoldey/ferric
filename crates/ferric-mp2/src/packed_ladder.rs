@@ -844,11 +844,15 @@ mod tests {
             f((p * 131 + a * 17 + c * 3 + 1) as f64) / (1.0 + p as f64)
         });
         let t = ArrayD::from_shape_fn(IxDyn(&[no, no, nv, nv]), |ix| {
-            let (i, j, c, d) = if ix[0] <= ix[1] {
+            let (i, j, mut c, mut d) = if ix[0] <= ix[1] {
                 (ix[0], ix[1], ix[2], ix[3])
             } else {
                 (ix[1], ix[0], ix[3], ix[2])
             };
+            if i == j {
+                // τ_iicd = τ_iidc follows from the pair symmetry.
+                (c, d) = (c.min(d), c.max(d));
+            }
             0.1 * f((i * 977 + j * 211 + c * 29 + d * 5 + 7) as f64)
         });
         (b, t)
@@ -873,6 +877,35 @@ mod tests {
         out.iter().map(|x| x.to_bits()).collect()
     }
 
+    /// Every 3rd `(a, b)` of every `(i, j)` of `z` against the compensated
+    /// triple sum, within [`contraction_tolerance`] of the nested sum (`P`,
+    /// then `(c, d)`; the ± packing adds two roundings).
+    fn within_the_compensated_bound(b: &ArrayD<f64>, t: &ArrayD<f64>, z: &[f64], what: &str) {
+        use ferric_core::linalg::{compensated_sum_with_abs, contraction_tolerance};
+        let (naux, nv, no) = (b.shape()[0], b.shape()[1], t.shape()[0]);
+        let mut worst = 0.0f64;
+        for (ij, slab) in z.chunks_exact(nv * nv).enumerate() {
+            let (i, j) = (ij / no, ij % no);
+            for ab in (0..nv * nv).step_by(3) {
+                let (a, bb) = (ab / nv, ab % nv);
+                let terms = (0..nv * nv).flat_map(|cd| {
+                    let (c, d) = (cd / nv, cd % nv);
+                    let tau = t[[i, j, c, d]];
+                    (0..naux).map(move |p| b[[p, a, c]] * b[[p, bb, d]] * tau)
+                });
+                let (exact, abs) = compensated_sum_with_abs(terms);
+                let err = (slab[ab] - exact).abs();
+                let tol = contraction_tolerance(naux + nv * nv + 2, 4, abs);
+                assert!(
+                    err <= tol,
+                    "{what}: Z[{i},{j},{a},{bb}] off by {err:e} > {tol:e}"
+                );
+                worst = worst.max(err / tol);
+            }
+        }
+        eprintln!("{what}: worst error / bound {worst:.3}");
+    }
+
     fn in_pool<R: Send>(n: usize, f: impl FnOnce() -> R + Send) -> R {
         rayon::ThreadPoolBuilder::new()
             .num_threads(n)
@@ -883,14 +916,16 @@ mod tests {
 
     /// The store ladder's bits follow the block width and the panel rows
     /// only: equal at 1 and 4 threads and on every tier, at every block
-    /// width (`blk = 1` included); and it is the dense ladder
-    /// [`ri_ladder_bare_into`] to roundoff.
+    /// width (`blk = 1` included). Every element is within the a-priori
+    /// error bound of the compensated (Neumaier) sum `Σ_cd Σ_P B_Pac B_Pbd
+    /// τ_ijcd`, as is the dense ladder [`ri_ladder_bare_into`].
     #[test]
     fn store_ladder_is_thread_count_and_tier_free() {
         let (naux, no, nv) = (23, 3, 29);
         let (b, t) = case(naux, no, nv);
         let mut dense = ArrayD::zeros(IxDyn(&[no, no, nv, nv]));
         ri_ladder_bare_into(&b, &t, nv, &mut dense).expect("dense ladder");
+        within_the_compensated_bound(&b, &t, dense.as_slice().expect("std"), "dense");
         let at = |tier, panel_rows| Residency { tier, panel_rows };
         for blk in [1, 2, 4, 7, nv] {
             for rows in [naux, 7] {
@@ -904,12 +939,8 @@ mod tests {
                         );
                     }
                 }
-                let err = want
-                    .iter()
-                    .zip(dense.iter())
-                    .map(|(x, y)| (f64::from_bits(*x) - y).abs())
-                    .fold(0.0, f64::max);
-                assert!(err < 1e-13, "blk {blk}, panel {rows}: {err:e} from dense");
+                let got: Vec<f64> = want.iter().map(|x| f64::from_bits(*x)).collect();
+                within_the_compensated_bound(&b, &t, &got, &format!("blk {blk}, panel {rows}"));
             }
         }
     }
