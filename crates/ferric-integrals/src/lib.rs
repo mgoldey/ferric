@@ -67,6 +67,9 @@ pub mod md3c1e;
 pub mod oneelectron;
 /// Integral operator kinds: Coulomb, erf/erfc-attenuated, Yukawa, Slater geminal.
 pub mod operator;
+/// [`OrbitalSet`](orbital_set::OrbitalSet): orbital columns with their
+/// centroids and spreads, optionally sorted on the spatial curve.
+pub mod orbital_set;
 
 pub mod pair_screen;
 /// The pVp integral `sum_a <d_a m|V|d_a n>` (spin-free X2C/DKH small-component potential).

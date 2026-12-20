@@ -622,21 +622,47 @@ pub fn orbital_moments(
 ) -> Result<(Array2<f64>, Vec<f64>), FerricError> {
     let dip = dipole(prep, [0.0; 3])?;
     let r2 = r2_moment(prep, [0.0; 3])?;
-    let n = c.ncols();
-    let mut centers = Array2::<f64>::zeros((n, 3));
-    let mut spreads = Vec::with_capacity(n);
-    for p in 0..n {
-        let col = c.column(p);
-        let mut c2 = 0.0;
-        for (x, dm) in dip.iter().enumerate() {
-            let v = col.dot(&dm.dot(&col));
-            centers[(p, x)] = v;
-            c2 += v * v;
-        }
-        let r2v = col.dot(&r2.dot(&col));
-        spreads.push((r2v - c2).max(0.0).sqrt());
-    }
+    let centers = orbital_centroids(&dip, c);
+    let r2v = column_expectations(&r2, c);
+    let spreads = centers
+        .rows()
+        .into_iter()
+        .zip(r2v)
+        .map(|(ctr, r2p)| {
+            let c2 = ctr[0] * ctr[0] + ctr[1] * ctr[1] + ctr[2] * ctr[2];
+            (r2p - c2).max(0.0).sqrt()
+        })
+        .collect();
     Ok((centers, spreads))
+}
+
+/// Per-orbital centroids ⟨p|r|p⟩ (rows of the returned (n, 3) array) from
+/// dipole integrals `dip` (from [`dipole`], origin 0 for lab-frame centroids).
+/// The one centroid kernel: [`orbital_moments`] and the localizers use it.
+/// One [`column_expectations`] per axis.
+pub fn orbital_centroids(dip: &[Array2<f64>; 3], c: &Array2<f64>) -> Array2<f64> {
+    let mut centers = Array2::<f64>::zeros((c.ncols(), 3));
+    for (k, d) in dip.iter().enumerate() {
+        for (p, v) in column_expectations(d, c).into_iter().enumerate() {
+            centers[(p, k)] = v;
+        }
+    }
+    centers
+}
+
+/// `⟨c_p|M|c_p⟩` for every column `c_p` of `c`: ONE GEMM `M·C`, then a
+/// column-wise dot accumulated row by row (ascending AO index, so the sum
+/// order is fixed and the passes are contiguous). Not one nao² matvec per
+/// column, which would stream `M` once per orbital.
+pub fn column_expectations(m: &Array2<f64>, c: &Array2<f64>) -> Vec<f64> {
+    let mc = m.dot(c);
+    let mut out = vec![0.0f64; c.ncols()];
+    for (ra, rb) in c.rows().into_iter().zip(mc.rows()) {
+        for ((o, x), y) in out.iter_mut().zip(ra.iter()).zip(rb.iter()) {
+            *o += x * y;
+        }
+    }
+    out
 }
 
 /// Electronic-density second-moment tensor about `origin`:

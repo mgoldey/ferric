@@ -231,16 +231,8 @@ pub fn build_screened_bov(
     // so a mismatch would silently screen the wrong orbitals.
     let centroids: Vec<[f64; 3]> = {
         let dip = ferric_integrals::oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
-        (0..nocc_loc)
-            .map(|i| {
-                let ci = c_occ_loc.slice(s![.., i]);
-                let mut r = [0.0f64; 3];
-                for (axis, d) in dip.iter().enumerate() {
-                    r[axis] = ci.dot(&d.dot(&ci));
-                }
-                r
-            })
-            .collect()
+        let centers = ferric_integrals::oneelectron::orbital_centroids(&dip, c_occ_loc);
+        ferric_core::layout::rows_as_points(centers.view())
     };
 
     // OBS shell info.
