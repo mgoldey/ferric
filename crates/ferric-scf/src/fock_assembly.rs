@@ -43,9 +43,13 @@
 //!   default included), with RI-J kept where the J row above fits it (the
 //!   RIJCOSX composite). A NAMED `df_k_aux` next to it is an error. Ignored
 //!   (with a warning) for pure and range-separated functionals.
-//! - `"link"`: needs exact J as well as exact K (it rides the four-centre J
-//!   pass); ignored, with a warning, under any RI-J or RI-K.
-//! - `"direct"`: the default builder, named.
+//! - `"link"`: needs exact J as well as exact K; ignored, with a warning,
+//!   under any RI-J or RI-K. J is built in LinK's own pass
+//!   (`KBuilder::build_jk`, `KBuilder::build_jk_open`).
+//! - `"direct"`: the combined direct four-centre builder, named. Unset, a
+//!   closed-shell solve on the exact route takes fused LinK unless the
+//!   in-core ERI store serves it (`rhf::default_exact_k_builder`); the
+//!   open-shell solvers take the direct builder.
 //!
 //! The open-shell solvers take no auto default because their callers (CLI,
 //! Python `run_uks`/`run_roks`/`run_dft`, the geometry drivers) name the KS
@@ -1517,6 +1521,55 @@ impl DeltaFock {
                 self.acc[s].assign(&scratch);
             }
             o.assign(&self.acc[s]);
+        }
+        self.last = Some(ds.iter().map(|d| (*d).clone()).collect());
+        Ok(q)
+    }
+
+    /// [`DeltaFock::build`] for a builder that makes all its matrices from
+    /// the same source densities in one call (LinK's fused J+K walk: `[D]`
+    /// gives `[J, K]`, `[D_α, D_β]` gives `[J, K_α, K_β]`): `out[s] = M_s`
+    /// after this iteration's update. `build(src, scratch)` overwrites every
+    /// scratch matrix from `src` (the densities, or their changes ΔD on an
+    /// incremental iteration; the builder forms any sum itself, and a sum of
+    /// changes is the change of the sum) and returns its work count. The
+    /// running sums are this schedule's channels, one per output.
+    pub(crate) fn build_fused(
+        &mut self,
+        iter: usize,
+        ds: &[&Array2<f64>],
+        out: &mut [&mut Array2<f64>],
+        build: impl FnOnce(&[&Array2<f64>], &mut [&mut Array2<f64>]) -> Result<usize, FerricError>,
+    ) -> Result<usize, FerricError> {
+        if !self.enabled {
+            return build(ds, out);
+        }
+        let incremental = self.incremental(iter);
+        let mut scratch: Vec<Array2<f64>> =
+            out.iter().map(|o| Array2::zeros(o.raw_dim())).collect();
+        let q = {
+            let mut refs: Vec<&mut Array2<f64>> = scratch.iter_mut().collect();
+            if incremental {
+                let last = self
+                    .last
+                    .as_ref()
+                    .expect("incremental implies a last density");
+                let deltas: Vec<Array2<f64>> = ds.iter().zip(last).map(|(d, l)| *d - l).collect();
+                let delta_refs: Vec<&Array2<f64>> = deltas.iter().collect();
+                build(&delta_refs, &mut refs)?
+            } else {
+                build(ds, &mut refs)?
+            }
+        };
+        if incremental {
+            for (a, s) in self.acc.iter_mut().zip(&scratch) {
+                *a += s;
+            }
+        } else {
+            self.acc = scratch;
+        }
+        for (o, a) in out.iter_mut().zip(&self.acc) {
+            o.assign(a);
         }
         self.last = Some(ds.iter().map(|d| (*d).clone()).collect());
         Ok(q)

@@ -545,8 +545,8 @@ fn print_df_guess_outcome<T>(
             "[ferric] SCF: DF-guess pre-stage abandoned (out of memory), {jk_mode} J/K stage from \
              its own guess"
         );
-    } else if dfg.skipped {
-        eprintln!("[ferric] SCF: DF-guess pre-stage skipped: the SCF itself fits J and K on {aux}");
+    } else if let Some(why) = &dfg.skip_reason {
+        eprintln!("[ferric] SCF: DF-guess pre-stage skipped ({aux}): {why}");
     } else {
         eprintln!(
             "[ferric] SCF: DF-guess pre-stage via {aux} ({} iters, {converged}), {jk_mode} J/K \
@@ -743,6 +743,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
         max_iter: Some(s.max_iter),
         energy_conv: Some(s.energy_conv),
         density_conv: Some(s.density_conv),
+        density_max_conv: s.density_max_conv,
         diis_size: Some(s.diis_size),
         diis_flavor: Some(diis_flavor),
         integral_thresh: Some(s.integral_thresh),
@@ -1621,6 +1622,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             Some(rung0) => decide_df_guess(&cfg, &rung0.config, mol, df_guess_aux.as_deref())?,
             None => ferric_scf::ladder::DfGuessPlan {
                 reason: Some("empty ladder".into()),
+                requested: None,
                 aux: String::new(),
             },
         };
@@ -1667,20 +1669,23 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         // (`ReferenceRoute::of`). Closed-shell only: open-shell (UHF/ROHF) df_guess is not
         // implemented, and open-shell molecules took the branch above (which
         // warns that the key is ignored there).
-        let dfg = ferric_scf::ladder::solve_rhf_with_df_guess(
-            ctx,
-            mol,
-            prep,
-            op,
-            bounds,
-            &rhf_config,
-            df_guess_aux.as_deref(),
-        )
-        .map_err(|e| {
-            CliError::msg(format!(
-                "SCF failed (DF-guess pre-stage or the exact stage after it): {e:?}"
-            ))
-        })?;
+        let dfg =
+            ferric_scf::ladder::with_df_guess_requested(cfg.scf.df_guess == Some(true), || {
+                ferric_scf::ladder::solve_rhf_with_df_guess(
+                    ctx,
+                    mol,
+                    prep,
+                    op,
+                    bounds,
+                    &rhf_config,
+                    df_guess_aux.as_deref(),
+                )
+            })
+            .map_err(|e| {
+                CliError::msg(format!(
+                    "SCF failed (DF-guess pre-stage or the exact stage after it): {e:?}"
+                ))
+            })?;
         print_df_guess_outcome(&dfg, df_guess_aux.as_deref(), jk_route.mode);
         let _ = dfg.df_energy; // diagnostic only; the exact-stage result is authoritative
         dfg.result
@@ -9021,6 +9026,7 @@ fn rimp2_gradient_scf_jk(
     kind: &str,
     rhf_config: &ferric_scf::rhf::RhfConfig,
 ) -> Result<ferric_scf::scf_jk::ScfJk, String> {
+    refuse_gradient_density_max_conv(kind, rhf_config.density_max_conv)?;
     let route = ferric_scf::scf_jk::effective_jk(rhf_config);
     let jk = match (route.mode, route.j_aux) {
         ("exact", _) => ferric_scf::scf_jk::ScfJk::exact(),
@@ -9038,6 +9044,23 @@ fn rimp2_gradient_scf_jk(
     Ok(jk
         .with_jk_digest(rhf_config.jk_digest)
         .with_gc_kernel(rhf_config.gc_kernel))
+}
+
+/// `[scf] density_max_conv` on a correlated optimize or frequency run: the
+/// gradient re-solves its reference at each geometry from the J/K route
+/// alone, so the setting would not reach those SCFs. Refused, not ignored.
+fn refuse_gradient_density_max_conv(
+    kind: &str,
+    density_max_conv: Option<f64>,
+) -> Result<(), String> {
+    match density_max_conv {
+        Some(_) => Err(format!(
+            "[scf] density_max_conv is not read by method.kind = \"{kind}\", task = \"optimize\" \
+             or \"frequencies\": the gradient re-solves its reference SCF at each geometry with \
+             its own convergence settings. Remove it."
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The `[rpa]` pieces of an RI-dRPA gradient run (`task = "optimize"` or
@@ -9060,6 +9083,8 @@ fn rpa_gradient_setup(
     ),
     CliError,
 > {
+    refuse_gradient_density_max_conv(&cfg.method.kind, cfg.scf.density_max_conv)
+        .map_err(CliError::msg)?;
     let aux_name = cfg
         .rpa
         .auxbasis
@@ -11213,6 +11238,18 @@ mod scf_config_lowering_tests {
                 }
             }
         }
+    }
+
+    /// The RI-MP2-family gradients re-solve their reference with their own
+    /// settings, so `[scf] density_max_conv` is refused there, not ignored.
+    #[test]
+    fn correlated_gradients_refuse_an_unread_density_max_conv() {
+        let mut c = ferric_scf::rhf::RhfConfig::default();
+        assert!(rimp2_gradient_scf_jk("rimp2", &c).is_ok());
+        c.density_max_conv = Some(1e-6);
+        let err = rimp2_gradient_scf_jk("scs-mp2", &c).unwrap_err();
+        assert!(err.contains("[scf] density_max_conv is not read"), "{err}");
+        assert!(err.contains("scs-mp2"), "{err}");
     }
 
     /// The `pdep-rpa` gradient route (`optimize` and `frequencies` share
