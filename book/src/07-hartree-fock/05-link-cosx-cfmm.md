@@ -127,7 +127,9 @@ and $K[D_\beta]$: $\kappa_J$ reads the total density and $\kappa_K$ the larger
 of the two spins' blocks, so a quartet's exchange is digested for both spins
 when either needs it. On contraction-rotated shells the pass runs on the
 rotated basis, $D' = T^{\mathsf T} D T$, and each matrix comes back as
-$T X' T^{\mathsf T}$. An attenuated operator (the short-range exchange of a
+$T X' T^{\mathsf T}$; the quartets the shared-primitive kernel of
+`gc_kernel` covers come from it rather than from libint, as in the direct
+builder. An attenuated operator (the short-range exchange of a
 range-separated hybrid) shares no integrals with $J$, so it keeps the K-only
 walk.
 

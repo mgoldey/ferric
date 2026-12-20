@@ -909,9 +909,17 @@ J/K time summed over the SCF:
 
 Before the single pass, LinK ran beside a separate direct-J pass that
 recomputed every exchange integral, and it was never faster than `direct`.
-The single pass covers RHF/RKS and UHF/UKS (J of the total density, K of each
-spin; the exchange key is the larger of the two spins' blocks), on segmented
-and contraction-rotated (cc-pVXZ) shells alike. The exact short-range
+The single pass covers RHF/RKS and the open-shell solvers, UHF/UKS and
+ROHF/ROKS (J of the total density, K of each spin; the exchange key is the
+larger of the two spins' blocks), on segmented and contraction-rotated
+(cc-pVXZ) shells alike; on rotated shells it uses the shared-primitive
+kernel of `gc_kernel`, as the direct builder does. Measured the same way
+(J/K time over the SCF, 4 threads): UKS on the `(H2O)_n⁺` doublet chain at
+def2-SVP, 12.5 s against 6.7 s at 8 waters and 63.2 s against 49.7 s at 16;
+RKS at cc-pVDZ, 3.8 s against 2.7 s at 8 waters and 13.0 s against 11.4 s at
+16 (direct against LinK). The direct builder's in-core ERI store, which it
+uses for small systems, is still faster below that: 0.3 s against 0.8 s for
+four waters at cc-pVDZ. The exact short-range
 exchange of a range-separated hybrid (`rsh_sr_exchange = "link"`) shares no
 integrals with J, so LinK builds it alone.
 LinK runs on the contraction-rotated shells of `gc_rotation` (cc-pVXZ and

@@ -100,6 +100,32 @@ static LINK_DEBUG: ferric_core::config::ConfigVar<bool> = ferric_core::config::C
     validate: ferric_core::config::accept_any,
 };
 
+/// Test probe: the LinK builds this thread started, K-only walks and fused
+/// J/K walks, counted at the builder's entry, which runs on the SCF's own
+/// thread (the walk's rayon workers never touch it). Not part of the API.
+#[doc(hidden)]
+pub mod link_probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static BUILDS: Cell<[usize; 2]> = const { Cell::new([0, 0]) };
+    }
+
+    pub(crate) fn note(fused: bool) {
+        BUILDS.with(|b| {
+            let mut v = b.get();
+            v[usize::from(fused)] += 1;
+            b.set(v);
+        });
+    }
+
+    /// `(K-only builds, fused J/K builds)` started on this thread so far.
+    pub fn counts() -> (usize, usize) {
+        let v = BUILDS.with(Cell::get);
+        (v[0], v[1])
+    }
+}
+
 /// Whether the LinK debug trace is on (`FERRIC_LINK_DEBUG=1/true/on/yes`).
 pub(crate) fn link_debug() -> bool {
     LINK_DEBUG.toggle()
@@ -226,6 +252,7 @@ struct LinkWalk<'w, Bw: Bound> {
 
 impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
     fn build(&mut self, d: &Array2<f64>, k: &mut Array2<f64>) -> Result<usize, FerricError> {
+        link_probe::note(false);
         let nbf = self.prep.nbasis();
         let shapes = crate::quartet_scatter::check_nbf_shapes(
             "LinkK::build",
@@ -355,6 +382,7 @@ impl<B: Bound + Sync> LinkK<'_, B> {
         ds: &[&Array2<f64>],
         outs: &mut [&mut Array2<f64>],
     ) -> Result<usize, FerricError> {
+        link_probe::note(true);
         let nbf = self.prep.nbasis();
         let mut shapes: Vec<(&str, (usize, usize))> = ds.iter().map(|d| ("d", d.dim())).collect();
         shapes.extend(outs.iter().map(|o| ("out", o.dim())));
@@ -387,6 +415,7 @@ impl<B: Bound + Sync> LinkK<'_, B> {
                         pool,
                     });
                 }
+                let kernel = self.rotated_kernel(&r, ds.len() + outs.len())?;
                 let rot = self.rot.as_ref().expect("rotated state built above");
                 let rbound = crate::screening::LinkBound::SchwarzRef(&r.bounds);
                 let drs: Vec<Array2<f64>> = ds.iter().map(|d| r.forward(d)).collect();
@@ -403,6 +432,7 @@ impl<B: Bound + Sync> LinkK<'_, B> {
                         thresh: self.thresh,
                         mem_budget: self.mem_budget,
                         pool: &rot.pool,
+                        kernel: kernel.as_deref(),
                     }
                     .run(&dr_refs, &mut xr_refs)?
                 };
@@ -436,8 +466,38 @@ impl<B: Bound + Sync> LinkK<'_, B> {
             thresh: self.thresh,
             mem_budget: self.mem_budget,
             pool,
+            kernel: None,
         }
         .run(ds, outs)
+    }
+}
+
+impl<B: Bound + Sync> LinkK<'_, B> {
+    /// The shared-primitive kernel for the fused walk on rotated shells, on
+    /// the terms of the direct builder's (`DirectJK`): the `[scf] gc_kernel`
+    /// setting agreed across ranks, the Coulomb operator, and kernel data
+    /// that every rank could reserve (else every rank runs libint).
+    /// `matrices` is how many `n × n` buffers the build holds beside it.
+    fn rotated_kernel(
+        &self,
+        r: &crate::direct_jk::gc_rotation::RotatedJk,
+        matrices: usize,
+    ) -> Result<Option<std::sync::Arc<ferric_integrals::gc_kernel::GcKernelBasis>>, FerricError>
+    {
+        let Some(sb) = self.bound.gc_bounds() else {
+            return Ok(None);
+        };
+        let mode = sb.gc_kernel.mode_collective(self.ctx)?;
+        if mode == crate::direct_jk::gc_kernel::GcKernel::Off || self.op != Operator::coulomb() {
+            return Ok(None);
+        }
+        let n = r.basis.prep.nbasis();
+        let beside = matrices * n * n * std::mem::size_of::<f64>();
+        let kb = r.kernel_basis(ferric_integrals::engine_pool::eri_precision(), beside);
+        if !self.ctx.all_true(kb.is_ok(), "gc kernel: the kernel data") {
+            return Ok(None);
+        }
+        kb.map(Some)
     }
 }
 
@@ -730,6 +790,10 @@ struct FusedWalk<'w, Bw: Bound> {
     thresh: f64,
     mem_budget: usize,
     pool: &'w crate::engine_pool::EnginePool,
+    /// The shared-primitive kernel of the rotated shells (`[scf]
+    /// gc_kernel`), which serves the `l1 + l2 + l3 + l4 <= 1` quartets it
+    /// covers in place of libint, as in the direct builder; `None` unrotated.
+    kernel: Option<&'w ferric_integrals::gc_kernel::GcKernelBasis>,
 }
 
 impl<Bw: Bound> FusedWalk<'_, Bw> {
@@ -827,6 +891,7 @@ impl<Bw: Bound> FusedWalk<'_, Bw> {
             for &(ish, jsh) in &ij_pairs[lo..hi] {
                 let b12 = q[(ish, jsh)];
                 acc.begin(dims, offs, ish, jsh);
+                let kbra = acc.kernel_begin(ish, jsh);
                 pool.with(|engine| {
                     for ksh in 0..=ish {
                         // No ket pair in this row can pass either key.
@@ -844,6 +909,14 @@ impl<Bw: Bound> FusedWalk<'_, Bw> {
                             let k_pass = est * kscreen.dmax(ish, jsh, ksh, lsh) >= thresh;
                             if !k_pass && est * jscreen.dmax(ish, jsh, ksh, lsh) < thresh {
                                 continue;
+                            }
+                            if let Some(kb) = kbra {
+                                let s4 = [ish, jsh, ksh, lsh];
+                                if acc.kernel_quartet_masked(kb, s4, dims, offs, k_pass) {
+                                    count += 1;
+                                    with_k += usize::from(k_pass);
+                                    continue;
+                                }
                             }
                             if let Some(blk) = engine.compute_quartet(self.prep, ish, jsh, ksh, lsh)
                             {
@@ -865,11 +938,12 @@ impl<Bw: Bound> FusedWalk<'_, Bw> {
             visited_acc.fetch_add(visited, Ordering::Relaxed);
         };
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
-        let mut spec = match ds {
+        let spec = match ds {
             [d] => PairSpec::both(nbf, dims, d, SymScale::Own),
             [d_a, d_b] => PairSpec::uhf(nbf, dims, j_density, d_a, d_b, SymScale::Own),
             _ => unreachable!("checked above"),
         };
+        let mut spec = spec.with_gc_kernel(self.kernel);
         let out = spec.sum_groups(self.ctx, n_groups, band_bytes, None, run);
         let kernel = out
             .as_ref()

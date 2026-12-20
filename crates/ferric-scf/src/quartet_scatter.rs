@@ -3011,6 +3011,49 @@ impl PairJk<'_> {
         true
     }
 
+    /// The shared-primitive kernel's bucket for bra pair `(s1, s2)`, after
+    /// [`PairJk::begin`]: `None` when the spec carries no kernel or the
+    /// kernel does not serve this bra. For a walk of its own (LinK's fused
+    /// J+K walk) that drives [`PairJk::kernel_quartet_masked`].
+    pub(crate) fn kernel_begin(
+        &mut self,
+        s1: usize,
+        s2: usize,
+    ) -> Option<(ferric_integrals::gc_kernel::PairId, i32)> {
+        self.gck.as_mut().and_then(|c| c.begin(s1, s2))
+    }
+
+    /// [`PairJk::kernel_quartet`] for a walk of its own: digests J and K
+    /// (`with_k`) or J only ([`PairJk::quartet_j_only`]); `false` (nothing
+    /// done) when the kernel does not cover the quartet, which then goes to
+    /// libint.
+    pub(crate) fn kernel_quartet_masked(
+        &mut self,
+        (bra, l12): (ferric_integrals::gc_kernel::PairId, i32),
+        s: [usize; 4],
+        dims: &[usize],
+        offs: &[usize],
+        with_k: bool,
+    ) -> bool {
+        let Some(mut c) = self.gck.take() else {
+            return false;
+        };
+        let served = c.covers(l12, s[2], s[3])
+            && match c.gather(bra, s) {
+                Some(n) => {
+                    if with_k {
+                        self.quartet(&c.q[..n], dims, offs, s[2], s[3]);
+                    } else {
+                        self.quartet_j_only(&c.q[..n], dims, offs, s[2], s[3]);
+                    }
+                    true
+                }
+                None => false,
+            };
+        self.gck = Some(c);
+        served
+    }
+
     /// Digest one computed block `(s1 s2|s3 s4)` of the current bra pair.
     pub(crate) fn quartet(
         &mut self,
