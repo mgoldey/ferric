@@ -100,6 +100,43 @@ generator. See the
 [Avogadro plugin](https://matthew.thegoldeys.com/ferric/using/avogadro.html)
 page.
 
+## Speed against NWChem, Psi4 and PySCF
+
+Exact-integral PBE0 (no density fitting) against NWChem 7.2.2, on linear
+water chains with def2-SVP. Whole-process wall time in seconds, 4 threads per
+code, runs one at a time on the same 4-core Intel Xeon (2.30 GHz) VM with
+15 GB of RAM, median of 3 runs:
+
+| Water chain | Basis functions | ferric | NWChem |
+|---|---:|---:|---:|
+| (H2O)16, 48 atoms | 384 | 14.5 | 15.9 |
+| (H2O)32, 96 atoms | 768 | 56.6 | 57.5 |
+
+At 48 atoms ferric was faster in every run (14.3 to 14.8 s against 15.8 to
+18.3 s). At 96 atoms the two are level: the runs overlap (ferric 55.3 to
+56.9 s, NWChem 56.1 to 58.2 s).
+
+These numbers hold only for these settings:
+
+- **ferric:** built from source with the one-pass LinK J/K build and the
+  exact J/K fold (#812 and #816), run with `k_builder = "link"` and
+  `df_guess = false`. With the defaults (`direct`
+  exchange and the density-fitted pre-stage) the 96-atom run took 86.8 s.
+  Schwarz threshold 1e-12; 12 SCF iterations.
+- **NWChem:** Ubuntu 24.04's package linked to Ubuntu's OpenBLAS, 4 MPI
+  ranks with 1 thread each, `direct`. It sets its Schwarz threshold to 1e-9
+  from the energy target and stops after 10 iterations.
+- **Both:** a flat 75 × 302 grid (NWChem `grid lebedev 75 11`), energy
+  convergence 1e-8, density 1e-7. The final energies differ by 31 µHa at
+  96 atoms, which is the grid difference described in the benchmark notes.
+
+With density-fitted J and K, ferric 0.1.0rc15 took 12.1 s at 48 atoms against
+47.5 s for Psi4 1.3.2 and 71.9 s for PySCF 2.15.1, and RI-MP2 took 9.9 s
+against 27.3 s and 34.4 s. NWChem has no density-fitted exchange to compare.
+The inputs for every code (the NWChem comparison included), the scripts
+that run and tabulate them, the measured results and the caveats are in
+[benchmarks/crosscode](benchmarks/crosscode/README.md).
+
 ## Integrations and Python workflows
 
 The wheel includes adapters for common Python tools. Each optional dependency
