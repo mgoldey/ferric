@@ -4811,6 +4811,148 @@
     }
    }
   },
+  "RaggedStore": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "lens"
+    },
+    {
+     "default": "'memory'",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "tier"
+    },
+    {
+     "default": "1",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "panel_rows"
+    }
+   ],
+   "members": {
+    "build": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "lens"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "producer"
+      },
+      {
+       "default": "'memory'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "tier"
+      },
+      {
+       "default": "1",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "panel_rows"
+      }
+     ]
+    },
+    "finish_writes": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "n_rows": {
+     "kind": "attribute"
+    },
+    "panel_rows": {
+     "kind": "attribute"
+    },
+    "panels": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "row": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r"
+      }
+     ]
+    },
+    "row_len": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r"
+      }
+     ]
+    },
+    "rows": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r0"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "n"
+      }
+     ]
+    },
+    "tier": {
+     "kind": "attribute"
+    },
+    "to_array": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "total": {
+     "kind": "attribute"
+    },
+    "write_row": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "row"
+      }
+     ]
+    }
+   }
+  },
   "RangeTerms": {
    "constructor": null,
    "members": {
