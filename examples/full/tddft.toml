@@ -99,7 +99,7 @@ check_stability = false            # diagnostic orbital-Hessian check of the con
 [dft]
 grid_prune = "nwchem-radial"  # none | nwchem | nwchem-radial | defgrid1..3
 grid_radial = 75              # radial points per atom
-grid_angular = 110            # Lebedev order
+grid_angular = 302            # Lebedev order
 grid_weight_cut = 1e-14       # drop grid points with |weight| below this; 0 = off
 # functional: XC functional name (LDA, PBE, B3LYP, ...) or libxc name; not read here: this kind sets its functional elsewhere
 # lambda: wB97X-L-V double-hybrid lambda; not read here: wb97x-l-v only
