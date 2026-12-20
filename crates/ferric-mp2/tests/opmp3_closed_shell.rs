@@ -17,6 +17,7 @@
 //!   occupied orbital (no same-spin pair: `W^SS = 0` on both routes).
 
 use ferric_core::basis;
+use ferric_core::linalg::contraction_tolerance;
 use ferric_core::mol::Molecule;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::opmp3::{WChannels, WMatrices};
@@ -395,10 +396,12 @@ fn s22_5_fits_4_29_gb_with_stores_on_disk() {
 /// the pre-store route (lane base e6800f1d0) ran all in memory at its
 /// narrowest pp width and which must still run all in memory: the energies
 /// are the old route's (E3 OS `bf865f57e9325bd4`, E3 SS `3f5f202df13ab085`)
-/// to roundoff (the in-block GEMM jobs and the k-batched `J` may round the
-/// last bits differently; they never follow the thread count or the tier).
+/// to roundoff (the in-block GEMM jobs and the k-batched `J` group the BLAS
+/// calls differently, which moves the last bits; they never follow the thread
+/// count or the tier). Measured: E3 OS `bf865f57e9325c06`, 8.7e-17 (8e-15
+/// relative) from the old value.
 #[test]
-fn water_keeps_the_pre_store_bits_at_ample_and_808800_bytes() {
+fn water_stays_in_memory_at_808800_bytes_with_the_old_energies_to_roundoff() {
     let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
     let sys = PreparedSystem::new(mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
     let aux = sys
@@ -429,10 +432,10 @@ fn water_keeps_the_pre_store_bits_at_ample_and_808800_bytes() {
                 "budget {budget:?}: E3 {got:e} ({:#018x}), old {old:e}",
                 got.to_bits()
             );
-            assert!(
-                (got - old).abs() <= 4.0 * f64::EPSILON * old.abs(),
-                "{got} vs {old}"
-            );
+            // Both are the same contraction at roundoff: within twice the
+            // nested-sum bound (P, then (c,d)) scaled by |E3|.
+            let tol = 2.0 * contraction_tolerance(84 + 19 * 19 + 2, 4, old.abs());
+            assert!((got - old).abs() <= tol, "{got} vs {old} (bound {tol:e})");
         }
     }
 }

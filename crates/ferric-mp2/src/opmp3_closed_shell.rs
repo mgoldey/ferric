@@ -49,34 +49,38 @@
 //! the RI setup (`eri3_ao` and the metric); `W^(2)`'s per-`k` scratch; `R`
 //! with the hh ladder, the pp ladder (packed `τ±`, one `W` panel and its
 //! `Z±` rows, unpacked straight into `R`) or the ring scratch; `T2` (`R` in
-//! place) with `W^(3)`. `R` always stays in memory; `T1` is charged for the
-//! whole run (it does not exist during the RI setup, so a setup-bound plan
-//! over-counts by it).
+//! place) with `W^(3)`. `R` always stays in memory. `T1` is charged from
+//! `W^(2)` on (it does not exist during the RI setup), the `B_vv` build band
+//! only when `B_vv` is built in bands, and a recomputed `B_vv` its AO block
+//! and band ([`decide_tier_dependent`]).
 //!
-//! When the plan does not fit, `B_vv` and then `T1` leave memory
-//! ([`ferric_tensors::store::decide_all`]) and are read in panels. `B_vv`
-//! goes through [`ferric_tensors::store::Panels`]: on scratch disk, or, when
-//! the disk has no room (or `storage = "recompute"`), recomputed per panel
-//! from the AO integrals (each read re-runs the integrals and the
-//! dressing of its band over every aux row: the last resort). `T1`, an
-//! amplitude, is a [`ferric_tensors::store::PanelStore`] in memory or on
-//! disk (it is written by `k` columns, not by panels). The `W` panels of the
-//! pp ladder and the ring kernels are never stored: they are formed per panel
-//! / per `k` on every tier. Panels:
-//! `B_vv` in aux panels of `vv_rows` (the pp-ladder `W` rows and the ring
-//! `J_k` are accumulated panel by panel; `B_vv` is built one output band of
-//! `vv_rows` at a time), `T1` in pair panels of `t1_rows` (the hh ladder
-//! `R += W[:, panel] T1[panel, :]`), and by single `(i,k)` slabs in the
-//! rings. Those widths ([`cs_opmp3_widths`]) are a function of the shape and
-//! the budget only, never of the tier, so memory and disk give the same
-//! bits on every tier. On a budget where everything fits in memory they are
-//! the full extents (one panel each), so such runs keep the historical bits
-//! and arithmetic; the pp panel width is then the widest that fits, as
-//! before. Only a budget that cannot hold width 1 with `T1` on disk and
-//! `B_vv` recomputed in one panel is refused. Off memory, `B_vv` is read
-//! (disk) or regenerated (recompute) once per pp `a` block and once per
-//! ring `k`; `T1` is read once per stage (hh ladder, `τ±` packing) and
-//! twice slab by slab in the rings. The building blocks are
+//! When the plan does not fit, `T1` and then `B_vv` leave memory
+//! ([`ferric_tensors::store::decide_all`]) and are read in panels: `T1` is
+//! written once and read four times (hh ladder, `τ±` packing, two slab
+//! sweeps in the rings), while `B_vv` is read once per pp block and per
+//! ring `k` batch, and whole it keeps the `P` sums of the pp-ladder `W` and
+//! `J_k` GEMMs whole. `B_vv` goes through [`ferric_tensors::store::Panels`]:
+//! on scratch disk, or, when the disk has no room (or `storage =
+//! "recompute"`), recomputed per panel from the AO integrals (each read
+//! re-runs the integrals and the dressing of its band over every aux row:
+//! the last resort). `T1`, an amplitude, is a
+//! [`ferric_tensors::store::PanelStore`] in memory or on disk (it is written
+//! by `k` columns, not by panels). The `W` panels of the pp ladder and the
+//! ring kernels are never stored: they are formed per panel / per `k` on
+//! every tier. Panels: `B_vv` in aux panels of `vv_rows` (the pp-ladder `W`
+//! rows and the ring `J` are accumulated panel by panel; `B_vv` is built one
+//! output band of `vv_rows` at a time), `T1` in pair panels of `t1_rows`
+//! (the hh ladder `R += W[:, panel] T1[panel, :]`), and by single `(i,k)`
+//! slabs in the rings. Those widths, the pp block and the ring `k` batch
+//! ([`cs_opmp3_widths`]) are functions of the shape and the budget only,
+//! never of the tier or the thread count, so memory, disk and recompute give
+//! the same bits, at any thread count. On a budget where everything fits in
+//! memory the panels are the full extents (one panel each). Only a budget
+//! that cannot hold width 1 at the cheapest floor (both stores on disk, or
+//! `B_vv` recomputed in one panel) is refused. Off memory, `B_vv` is read
+//! (disk) or regenerated (recompute) `⌈nv / pp_block⌉ + ⌈no / k_batch⌉`
+//! times. Each pp block runs [`crate::packed_ladder::PP_BLOCK_JOBS`] large
+//! GEMM jobs, so even width 1 is parallel. The building blocks are
 //! [`crate::panel_contract`] and [`crate::packed_ladder`].
 
 use crate::mo_factors::MoPair;
@@ -958,11 +962,11 @@ impl<'a> CsRun<'a> {
 /// factors of `aux`.
 ///
 /// Pre-flighted against the resolved budget (and the global pool, if one is
-/// installed) before the first large allocation ([`cs_opmp3_widths`],
-/// [`ferric_tensors::store::decide_all`]): `B_vv` and then `T1` go to scratch disk (`B_vv`
-/// recomputed when the disk has no room) when the in-memory plan does not
-/// fit, and only a budget below the width-1 plan with `T1` on disk and
-/// `B_vv` recomputed is refused.
+/// installed) and the room in the scratch directory, before the first large
+/// allocation ([`cs_opmp3_widths`], [`decide_tier_dependent`]): `T1` and
+/// then `B_vv` go to scratch disk (`B_vv` recomputed when the disk has no
+/// room) when the in-memory plan does not fit, and only a budget below the
+/// cheapest width-1 floor is refused.
 pub fn cs_opmp3_w(
     obs: &PreparedBasis,
     aux: &PreparedBasis,
