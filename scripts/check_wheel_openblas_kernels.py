@@ -34,6 +34,7 @@ import glob
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -121,6 +122,11 @@ def child(path: str) -> int:
     rng = np.random.default_rng(7)
     worst: dict[str, float] = {}
 
+    def stage(text: str) -> None:
+        print(f"  [{text}]", file=sys.stderr, flush=True)
+
+    stage(f"core {lib.openblas_get_corename().decode()}")
+
     def rec(name: str, err: float) -> None:
         worst[name] = max(worst.get(name, 0.0), err)
 
@@ -137,6 +143,7 @@ def child(path: str) -> int:
             a = np.asfortranarray(rng.standard_normal((m, k)))
             b = np.asfortranarray(rng.standard_normal((k, n)))
             c = np.zeros((m, n), order="F")
+            stage(f"dgemm {m}x{n}x{k}, {nt} threads")
             lib.cblas_dgemm(
                 102,
                 111,
@@ -158,6 +165,7 @@ def child(path: str) -> int:
         n, k = 1200, 900
         a = np.asfortranarray(rng.standard_normal((n, k)))
         c = np.zeros((n, n), order="F")
+        stage(f"dsyrk, {nt} threads")
         lib.cblas_dsyrk(
             102,
             121,
@@ -176,6 +184,7 @@ def child(path: str) -> int:
         spd = ref + n * np.eye(n)
         s = np.asfortranarray(spd)
         nn, info = ctypes.c_int(n), ctypes.c_int(0)
+        stage(f"dpotrf, {nt} threads")
         lib.dpotrf_(by(uplo), by(nn), ptr(s), by(nn), by(info))
         low = np.tril(s)
         rec(
@@ -191,6 +200,7 @@ def child(path: str) -> int:
         wq = np.zeros(1)
         iwq = np.zeros(1, dtype=np.int32)
         m1 = ctypes.c_int(-1)
+        stage(f"dsyevd, {nt} threads")
         lib.dsyevd_(
             by(jobz),
             by(uplo),
@@ -235,6 +245,16 @@ def child(path: str) -> int:
         )
     )
     return 0
+
+
+def exit_text(code: int) -> str:
+    """'exited 1', or 'killed by SIGSEGV' for a negative return code."""
+    if code < 0:
+        try:
+            return f"killed by {signal.Signals(-code).name}"
+        except ValueError:
+            return f"killed by signal {-code}"
+    return f"exited {code}"
 
 
 def ferric_cli() -> str:
@@ -285,13 +305,22 @@ def main(argv: list[str]) -> int:
     for forced, expect in runs:
         env = dict(os.environ, OPENBLAS_CORETYPE=forced, OPENBLAS_NUM_THREADS="1")
         res = subprocess.run(
-            [sys.executable, os.path.abspath(__file__), "--child", path],
+            [
+                sys.executable,
+                "-X",
+                "faulthandler",
+                os.path.abspath(__file__),
+                "--child",
+                path,
+            ],
             env=env,
             text=True,
             capture_output=True,
         )
         if res.returncode != 0:
-            failures.append(f"{forced}: child failed\n{res.stderr}")
+            failures.append(
+                f"{forced}: child {exit_text(res.returncode)}\n{res.stderr}"
+            )
             continue
         r = json.loads(res.stdout.strip().splitlines()[-1])
         print(
