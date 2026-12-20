@@ -110,8 +110,8 @@ env:
   # kernel dispatch limited to two kernel sets, Haswell (AVX2) and SkylakeX
   # (AVX-512); see the "OpenBLAS" block of build-native-deps.sh. An
   # OPENBLAS_CORETYPE set at workflow level would pin the smoke test to one of
-  # them; the smoke test's "Bundled OpenBLAS kernels" step forces each one in
-  # turn instead. (The old Haswell pin never reached the wheel's own library:
+  # them; the smoke test's "Bundled OpenBLAS kernels" step checks the set each
+  # runner picks instead. (The old Haswell pin never reached the wheel's own library:
   # it was built without DYNAMIC_ARCH, and OPENBLAS_CORETYPE is read only by
   # DYNAMIC_ARCH builds.)
   LIBINT_VERSION: "2.7.2"
@@ -402,8 +402,14 @@ jobs:
           #
           # The patch backports OpenBLAS #6235 (threaded SYRK/HERK wrote past
           # its work area for large N, also through threaded POTRF; OpenBLAS
-          # #6224). Users can still pin a kernel set with
-          # OPENBLAS_CORETYPE=Haswell, which a DYNAMIC_ARCH build honours.
+          # #6224).
+          #
+          # Forcing OPENBLAS_CORETYPE=Haswell is unsupported on AVX-512 AMD
+          # CPUs: on Zen 4 (EPYC 9V74) and Zen 5 (EPYC 9V45) smoke runners the
+          # forced Haswell DGEMM of this build died with SIGSEGV (runs
+          # 50597838187, 50614464219; root cause not found), while the
+          # unforced SKYLAKEX set passed there. Unforced, those CPUs never run
+          # Haswell.
           cd /tmp
           wget -q https://github.com/OpenMathLib/OpenBLAS/releases/download/v${OPENBLAS_VERSION}/OpenBLAS-${OPENBLAS_VERSION}.tar.gz
           tar xzf OpenBLAS-${OPENBLAS_VERSION}.tar.gz
@@ -1773,10 +1779,11 @@ jobs:
           cd /tmp
           python3 "$GITHUB_WORKSPACE/docs-src/scripts/check_wheel_openblas_threads.py" "$OPENBLAS_MAX_THREADS"
 
-      # Each kernel set of the wheel's OpenBLAS (Haswell; SkylakeX and the
-      # Cooperlake -> SkylakeX remap that Zen 4 and Sapphire Rapids get, on an
-      # AVX-512 runner only), forced one at a time: DGEMM/DSYRK/DPOTRF/DSYEVD
-      # at 1, 2 and 4 threads against NumPy, and a ferric RI-MP2 energy.
+      # The kernel sets the wheel's OpenBLAS runs: the one it picks unforced
+      # (SkylakeX with AVX-512, Haswell without) and, on an AVX-512 runner,
+      # the Cooperlake -> SkylakeX remap that Zen 4 and Sapphire Rapids get.
+      # Each runs DGEMM/DSYRK/DPOTRF/DSYEVD at 1, 2 and 4 threads against
+      # NumPy and a ferric RI-MP2 energy.
       # GitHub's x86_64 runners are a mix of AVX2-only and AVX-512 hosts, so
       # across the matrix legs the SkylakeX set usually runs at least once;
       # the step prints a notice on a leg where it cannot.

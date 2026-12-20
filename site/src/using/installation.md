@@ -29,8 +29,9 @@ and FMA: Intel Haswell (2013) or later, AMD Excavator / Zen or later. On an
 older x86-64 CPU they stop with an illegal-instruction error; build from
 source against an OpenBLAS built for it. The Linux wheel's OpenBLAS picks one
 of two kernel sets when it loads: SkylakeX (AVX-512) on CPUs with AVX-512,
-including AMD Zen 4 and later, and Haswell (AVX2) on the rest.
-`OPENBLAS_CORETYPE=Haswell` pins the AVX2 set. The Windows wheel's OpenBLAS is
+including AMD Zen 4 and later, and Haswell (AVX2) on the rest. Leave
+`OPENBLAS_CORETYPE` unset: forcing the Haswell set on an AMD CPU with AVX-512
+crashed OpenBLAS's DGEMM on Zen 4 and Zen 5 CI runners. The Windows wheel's OpenBLAS is
 built for the Haswell set only. The macOS wheel needs Apple Silicon (OpenBLAS
 target VORTEX).
 

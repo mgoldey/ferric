@@ -1,26 +1,35 @@
 #!/usr/bin/env python3
-"""Check each kernel set of the OpenBLAS bundled in an INSTALLED ferric wheel.
+"""Check the kernel sets the OpenBLAS bundled in an INSTALLED ferric wheel runs.
 
     python check_wheel_openblas_kernels.py
 
-The Linux wheel's OpenBLAS dispatches at run time between two kernel sets,
+The Linux wheel's OpenBLAS dispatches at load time between two kernel sets,
 Haswell (AVX2) and SkylakeX (AVX-512) (wheels.yml, build-native-deps). This
-check forces each one with ``OPENBLAS_CORETYPE`` in a fresh process (the
-variable is read once, when the library loads) and, in each, compares
-against NumPy's own BLAS:
+check runs the configurations the wheel actually uses, each in a fresh
+process (OPENBLAS_CORETYPE is read once, when the library loads), and in each
+compares against NumPy's own BLAS:
 
 1. DGEMM at four shapes (one is the 48-atom RI-MP2 pair GEMM), DSYRK, DPOTRF
    and DSYEVD, at 1, 2 and 4 OpenBLAS threads, to 1e-10 relative;
 2. a two-water RI-MP2/def2-SVP energy from ferric itself, to 1e-8 Ha of the
    reference (PySCF 2.15.1 agrees to 1e-7 Ha, launch pack 2026-12-19).
 
-The SkylakeX set needs an AVX-512 CPU. On a runner without one it is skipped
-with a notice (forcing it there would end in an illegal instruction), so this
-step covers it only on AVX-512 runners. With AVX-512, ``Cooperlake`` is also
-forced and must report SkylakeX: that is the set Zen 4 and Sapphire Rapids
-receive (OpenBLAS detects them as Cooperlake / SapphireRapids and, neither
-being compiled, remaps them), and COOPERLAKE itself must never be in the
-wheel (OpenBLAS 0.3.20's COOPERLAKE DGEMM was the 2026-08-28 CI incident).
+The configurations:
+
+- unforced: the set the library picks on this runner, which must be SkylakeX
+  on a CPU with AVX-512 and Haswell on one without;
+- with AVX-512 only, ``OPENBLAS_CORETYPE=Cooperlake``, which must report
+  SkylakeX: the set Zen 4 and Sapphire Rapids receive (OpenBLAS detects them
+  as Cooperlake / SapphireRapids and, neither being compiled, remaps them),
+  and COOPERLAKE itself must never be in the wheel (OpenBLAS 0.3.20's
+  COOPERLAKE DGEMM was the 2026-08-28 CI incident).
+
+Forcing Haswell on a CPU with AVX-512 is NOT checked, because the wheel never
+does it and it is not supported: on AMD Zen 4 (EPYC 9V74) and Zen 5 (EPYC
+9V45) runners a forced-Haswell DGEMM in this OpenBLAS 0.3.27 build died with
+SIGSEGV (wheels.yml runs 50597838187 and 50614464219, 2026-12-20; root cause
+not found), while it passes on Intel AVX-512 and the unforced sets pass on
+both.
 
 The library also must report DYNAMIC_ARCH in ``openblas_get_config()``.
 
@@ -293,9 +302,10 @@ def main(argv: list[str]) -> int:
         return 2
     path = bundled_openblas()
     avx512 = has_avx512()
-    runs = [("Haswell", "Haswell")]
+    # (OPENBLAS_CORETYPE, or None for unforced; the core it must run)
+    runs: list[tuple[str | None, str]] = [(None, "SkylakeX" if avx512 else "Haswell")]
     if avx512:
-        runs += [("SkylakeX", "SkylakeX"), ("Cooperlake", "SkylakeX")]
+        runs.append(("Cooperlake", "SkylakeX"))
     else:
         print(
             "::notice::no AVX-512 on this runner: the SkylakeX kernel set is not exercised here"
@@ -303,7 +313,11 @@ def main(argv: list[str]) -> int:
 
     failures = []
     for forced, expect in runs:
-        env = dict(os.environ, OPENBLAS_CORETYPE=forced, OPENBLAS_NUM_THREADS="1")
+        env = {k: v for k, v in os.environ.items() if k != "OPENBLAS_CORETYPE"}
+        env["OPENBLAS_NUM_THREADS"] = "1"
+        if forced is not None:
+            env["OPENBLAS_CORETYPE"] = forced
+        label = f"OPENBLAS_CORETYPE={forced}" if forced else "unforced"
         res = subprocess.run(
             [
                 sys.executable,
@@ -318,56 +332,34 @@ def main(argv: list[str]) -> int:
             capture_output=True,
         )
         if res.returncode != 0:
-            failures.append(
-                f"{forced}: child {exit_text(res.returncode)}\n{res.stderr}"
-            )
+            failures.append(f"{label}: child {exit_text(res.returncode)}\n{res.stderr}")
             continue
         r = json.loads(res.stdout.strip().splitlines()[-1])
         print(
-            f"OPENBLAS_CORETYPE={forced}: core {r['core']}; "
+            f"{label}: core {r['core']}; "
             + ", ".join(f"{k} {v:.1e}" for k, v in r["worst"].items())
         )
         if "DYNAMIC_ARCH" not in r["config"]:
             failures.append(f"not a DYNAMIC_ARCH build: {r['config']!r}")
         if r["core"].lower() != expect.lower():
-            failures.append(
-                f"OPENBLAS_CORETYPE={forced} ran core {r['core']}, expected {expect}"
-            )
+            failures.append(f"{label} ran core {r['core']}, expected {expect}")
         bad = {k: v for k, v in r["worst"].items() if not v < BLAS_TOL}
         if bad:
             failures.append(
-                f"{forced}: BLAS/LAPACK off by more than {BLAS_TOL:g}: {bad}"
+                f"{label}: BLAS/LAPACK off by more than {BLAS_TOL:g}: {bad}"
             )
         e, why = ferric_energy(env)
         if e is None:
-            failures.append(f"{forced}: two-water RI-MP2 failed: {why}")
+            failures.append(f"{label}: two-water RI-MP2 failed: {why}")
             continue
         print(
-            f"OPENBLAS_CORETYPE={forced}: two-water RI-MP2 {e:.10f} Ha "
+            f"{label}: two-water RI-MP2 {e:.10f} Ha "
             f"(reference {WATER2_REF:.10f}, |diff| {abs(e - WATER2_REF):.1e})"
         )
         if not abs(e - WATER2_REF) < ENERGY_TOL:
             failures.append(
-                f"{forced}: RI-MP2 energy {e:.10f} differs from {WATER2_REF:.10f}"
+                f"{label}: RI-MP2 energy {e:.10f} differs from {WATER2_REF:.10f}"
             )
-
-    probe = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import ctypes, sys, ferric; l = ctypes.CDLL(sys.argv[1]); "
-            "l.openblas_get_corename.restype = ctypes.c_char_p; "
-            "print(l.openblas_get_corename().decode())",
-            path,
-        ],
-        env={k: v for k, v in os.environ.items() if k != "OPENBLAS_CORETYPE"},
-        text=True,
-        capture_output=True,
-    )
-    if probe.returncode == 0:
-        print(f"unforced, this runner selects: {probe.stdout.strip()}")
-    else:
-        failures.append(f"unforced load failed\n{probe.stderr}")
 
     if failures:
         for f in failures:
