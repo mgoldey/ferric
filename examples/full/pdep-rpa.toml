@@ -53,6 +53,7 @@ mom_after_iter = 0                 # maximum-overlap pinning after this many ite
 verbose = false                    # one line per SCF iteration
 df_increments = false              # DF-corrected incremental Fock SCF
 check_stability = false            # diagnostic orbital-Hessian check of the converged SCF
+# density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: only with diis = "adiis" or "ediis" (default 1e-1)
 # smearing_sigma: Fermi-Dirac smearing width, Hartree; unset by default: integer occupations
 # guess_basis: secondary-basis guess: converge in this basis first, then project; unset by default: no secondary-basis guess

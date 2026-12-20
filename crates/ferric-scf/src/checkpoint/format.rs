@@ -92,6 +92,10 @@ struct ConvergenceMeta {
     energy_conv: f64,
     #[serde(with = "float_bits")]
     density_conv: f64,
+    /// `RhfConfig::density_max_conv`, infinite when off. Absent in checkpoints
+    /// written before the field existed, whose gate was `10 × density_conv`.
+    #[serde(default, with = "opt_float_bits")]
+    density_max_conv: Option<f64>,
     #[serde(with = "opt_float_bits")]
     de_noise_floor: Option<f64>,
     diis_fallback: Option<FallbackMeta>,
@@ -311,6 +315,11 @@ struct FinalMeta {
     /// Absent in checkpoints written before the field existed.
     #[serde(default)]
     eri_route: Option<EriRouteMeta>,
+    /// The defaulted exchange builder's spelling (`KBuilderKind::as_str`).
+    /// Absent in checkpoints written before the field existed, and not
+    /// written when no builder was defaulted (`None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    k_builder_route: Option<String>,
     /// Absent in checkpoints written before the field existed.
     #[serde(default)]
     writer_threads: Option<usize>,
@@ -348,6 +357,15 @@ fn eri_route_to_meta(r: &EriRoute) -> EriRouteMeta {
         build_seconds: *build_seconds,
         mode: mode.as_str().to_string(),
     }
+}
+
+fn k_builder_to_meta(k: crate::options::KBuilderKind) -> String {
+    k.as_str().to_string()
+}
+
+fn k_builder_from_meta(s: String) -> Result<crate::options::KBuilderKind, CheckpointError> {
+    crate::options::KBuilderKind::parse(&s)
+        .map_err(|e| CheckpointError::Format(format!("k_builder_route: {e}")))
 }
 
 fn eri_route_from_meta(m: EriRouteMeta) -> Result<EriRoute, CheckpointError> {
@@ -551,6 +569,7 @@ fn convergence_to_meta(report: &ConvergenceReport) -> ConvergenceMeta {
         err_max,
         energy_conv,
         density_conv,
+        density_max_conv,
         de_noise_floor,
         diis_fallback,
         gradient_vetoes,
@@ -564,6 +583,7 @@ fn convergence_to_meta(report: &ConvergenceReport) -> ConvergenceMeta {
         err_max,
         energy_conv,
         density_conv,
+        density_max_conv: Some(density_max_conv.unwrap_or(f64::INFINITY)),
         de_noise_floor,
         diis_fallback: diis_fallback.map(|f| {
             let DiisFallback {
@@ -608,6 +628,13 @@ fn fallback_flavor(name: &str) -> Result<&'static str, CheckpointError> {
     }
 }
 
+/// The stored `density_max_conv`: absent in a checkpoint that predates the
+/// field (its gate was `10 × density_conv`), infinite when the gate was off.
+fn density_max_conv_from_meta(stored: Option<f64>, density_conv: f64) -> Option<f64> {
+    let m = stored.unwrap_or(10.0 * density_conv);
+    m.is_finite().then_some(m)
+}
+
 fn convergence_from_meta(meta: ConvergenceMeta) -> Result<ConvergenceReport, CheckpointError> {
     let diis_fallback = meta
         .diis_fallback
@@ -628,6 +655,7 @@ fn convergence_from_meta(meta: ConvergenceMeta) -> Result<ConvergenceReport, Che
         err_max: meta.err_max,
         energy_conv: meta.energy_conv,
         density_conv: meta.density_conv,
+        density_max_conv: density_max_conv_from_meta(meta.density_max_conv, meta.density_conv),
         de_noise_floor: meta.de_noise_floor,
         diis_fallback,
         gradient_vetoes: meta.gradient_vetoes.map(|v| GradientVetoes {
@@ -655,6 +683,7 @@ fn final_to_meta(state: &FinalState) -> FinalMeta {
         precision_detail: state.precision_detail.clone(),
         precision_json: state.precision_json.clone(),
         eri_route: state.eri_route.as_ref().map(eri_route_to_meta),
+        k_builder_route: state.k_builder_route.map(k_builder_to_meta),
         writer_threads: state.writer_threads,
         rsh_lr: state.rsh_lr,
         not_stored: state.not_stored.clone(),
@@ -1033,6 +1062,7 @@ fn decode_final(
         precision_detail: meta.precision_detail,
         precision_json: meta.precision_json,
         eri_route: meta.eri_route.map(eri_route_from_meta).transpose()?,
+        k_builder_route: meta.k_builder_route.map(k_builder_from_meta).transpose()?,
         writer_threads: meta.writer_threads,
         rsh_lr: meta.rsh_lr,
         not_stored: meta.not_stored,

@@ -1,0 +1,108 @@
+{
+ "date": "2026-12-20",
+ "machine": "4-core Intel Xeon @ 2.30GHz VM, 15 GB",
+ "ferric": "source build of #816 head a6b4e0f (stacked on #812) merged locally with #819 head 9d5285a; libint2 2.13.1, libxc 7.0.0, Ubuntu OpenBLAS",
+ "nwchem": "7.2.2 Ubuntu 24.04 package, OpenBLAS 0.3.26 pthread, mpirun -np 4, OMP 1",
+ "cases": {
+  "ferric-default": "inputs/pbe0-exact/ferric (no k_builder or df_guess set)",
+  "nwchem": "inputs/pbe0-exact/nwchem"
+ },
+ "runs": [
+  {
+   "n": 16,
+   "kind": "ferric-default",
+   "round": 0,
+   "rc": 0,
+   "seconds": 15.51,
+   "energy": -1220.5197203001
+  },
+  {
+   "n": 16,
+   "kind": "nwchem",
+   "round": 0,
+   "rc": 0,
+   "seconds": 20.03,
+   "energy": -1220.519705194219
+  },
+  {
+   "n": 16,
+   "kind": "ferric-default",
+   "round": 1,
+   "rc": 0,
+   "seconds": 13.19,
+   "energy": -1220.5197203001
+  },
+  {
+   "n": 16,
+   "kind": "nwchem",
+   "round": 1,
+   "rc": 0,
+   "seconds": 16.16,
+   "energy": -1220.519705194218
+  },
+  {
+   "n": 16,
+   "kind": "ferric-default",
+   "round": 2,
+   "rc": 0,
+   "seconds": 12.83,
+   "energy": -1220.5197203001
+  },
+  {
+   "n": 16,
+   "kind": "nwchem",
+   "round": 2,
+   "rc": 0,
+   "seconds": 15.99,
+   "energy": -1220.51970519421
+  },
+  {
+   "n": 32,
+   "kind": "ferric-default",
+   "round": 0,
+   "rc": 0,
+   "seconds": 58.13,
+   "energy": -2441.0504461046
+  },
+  {
+   "n": 32,
+   "kind": "nwchem",
+   "round": 0,
+   "rc": 0,
+   "seconds": 61.37,
+   "energy": -2441.050415061218
+  },
+  {
+   "n": 32,
+   "kind": "ferric-default",
+   "round": 1,
+   "rc": 0,
+   "seconds": 55.28,
+   "energy": -2441.0504461046
+  },
+  {
+   "n": 32,
+   "kind": "nwchem",
+   "round": 1,
+   "rc": 0,
+   "seconds": 60.93,
+   "energy": -2441.050415061137
+  },
+  {
+   "n": 32,
+   "kind": "ferric-default",
+   "round": 2,
+   "rc": 0,
+   "seconds": 57.3,
+   "energy": -2441.0504461046
+  },
+  {
+   "n": 32,
+   "kind": "nwchem",
+   "round": 2,
+   "rc": 0,
+   "seconds": 61.4,
+   "energy": -2441.050415061117
+  }
+ ]
+}
