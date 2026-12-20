@@ -22,7 +22,7 @@ use ferric_integrals::threeindex;
 use crate::mo_factors::MoPair;
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::store::{Panels, Residency, StoreWant, Tier};
-use ndarray::{Array2, Array3, Axis};
+use ndarray::{Array2, Array3, Axis, CowArray};
 use ndarray_linalg::{Cholesky, Eigh, UPLO};
 
 /// Configuration for RI-MP2.
@@ -965,16 +965,7 @@ pub(crate) fn mo_transform_rows(
     c_left: &Array2<f64>,
     c_right: &Array2<f64>,
 ) -> Array2<f64> {
-    let qc = rows.shape()[0];
-    let width = c_left.ncols() * c_right.ncols();
-    // MO-transform this chunk: mo[q, pq] = c_left^T (Q|μν) c_right
-    // (BLAS3 per q). Each q owns a disjoint output row and reads only
-    // its own AO slab, so above the work threshold this fans out over
-    // rayon; BLAS stays at its ambient (serial, OPENBLAS_NUM_THREADS=1)
-    // count inside each closure — never raised under rayon.
-    let mut mo_blk = Array2::<f64>::zeros((qc, width));
-    let mo_transform_row = |q: usize, mut row: ndarray::ArrayViewMut1<f64>| {
-        let bq_ao = rows.slice(ndarray::s![q, .., ..]);
+    mo_transform_rows_with(rows.shape()[0], c_left.ncols(), c_right, |q| {
         // Contract the SMALLER MO index (c_left, typically nocc) first:
         // half = c_left^T (Q|μν) is (nleft, nao), costing nao^2*nleft;
         // then half·c_right is (nleft, nright), costing nao*nleft*nright.
@@ -989,8 +980,64 @@ pub(crate) fn mo_transform_rows(
         // XF3cI_Step12b (q->i before p->a); this is the same
         // occupied-orbital-first pattern already applied to the SCF
         // DF-K exchange build (see df_k.rs's build_from_occ_impl).
-        let half = c_left.t().dot(&bq_ao); // (nleft, nao)
-        let bq_mo = half.dot(c_right); // (nleft, nright)
+        CowArray::from(c_left.t().dot(&rows.slice(ndarray::s![q, .., ..])))
+    })
+}
+
+/// The first half of [`mo_transform_rows`] alone: `half[q] = c_leftᵀ (Q|μν)`
+/// `(qc, nleft, nao)`, for several pairs that share `c_left`
+/// ([`mo_transform_rows_from_half`] finishes each with the same bits).
+pub(crate) fn mo_half_rows(
+    rows: ndarray::ArrayView3<'_, f64>,
+    c_left: &Array2<f64>,
+) -> ndarray::Array3<f64> {
+    let (qc, nao) = (rows.shape()[0], rows.shape()[2]);
+    let mut half = ndarray::Array3::<f64>::zeros((qc, c_left.ncols(), nao));
+    let one = |q: usize, mut h: ndarray::ArrayViewMut2<f64>| {
+        h.assign(&c_left.t().dot(&rows.slice(ndarray::s![q, .., ..])));
+    };
+    if qc * c_left.ncols() * nao < PAR_MO_TRANSFORM_WORK_THRESHOLD {
+        for (q, h) in half.outer_iter_mut().enumerate() {
+            one(q, h);
+        }
+    } else {
+        use rayon::prelude::*;
+        ferric_integrals::blas_threads::with_blas_threads(1, || {
+            half.outer_iter_mut()
+                .into_par_iter()
+                .enumerate()
+                .for_each(|(q, h)| one(q, h));
+        });
+    }
+    half
+}
+
+/// [`mo_transform_rows`] from its first half ([`mo_half_rows`]): the same
+/// second GEMM per row, so the same bits.
+pub(crate) fn mo_transform_rows_from_half(
+    half: ndarray::ArrayView3<'_, f64>,
+    c_right: &Array2<f64>,
+) -> Array2<f64> {
+    mo_transform_rows_with(half.shape()[0], half.shape()[1], c_right, |q| {
+        CowArray::from(half.slice(ndarray::s![q, .., ..]))
+    })
+}
+
+/// The per-row driver of [`mo_transform_rows`]: `mo[q] = half(q) · c_right`,
+/// serial below [`PAR_MO_TRANSFORM_WORK_THRESHOLD`], over rayon above. Each
+/// q owns a disjoint output row and reads only its own AO slab, so a row's
+/// bits do not depend on the fan-out; BLAS stays at its ambient (serial,
+/// OPENBLAS_NUM_THREADS=1) count inside each closure, never raised under rayon.
+fn mo_transform_rows_with<'h>(
+    qc: usize,
+    nleft: usize,
+    c_right: &Array2<f64>,
+    half: impl Fn(usize) -> CowArray<'h, f64, ndarray::Ix2> + Sync,
+) -> Array2<f64> {
+    let width = nleft * c_right.ncols();
+    let mut mo_blk = Array2::<f64>::zeros((qc, width));
+    let mo_transform_row = |q: usize, mut row: ndarray::ArrayViewMut1<f64>| {
+        let bq_mo = half(q).dot(c_right); // (nleft, nright)
         row.assign(&bq_mo.into_shape_with_order(width).unwrap());
     };
     if qc * width < PAR_MO_TRANSFORM_WORK_THRESHOLD {

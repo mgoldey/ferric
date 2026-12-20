@@ -130,11 +130,37 @@ impl<'a> DressStream<'a> {
 
     /// Feed the AO rows `(n, nao, nao)` whose first global aux index is `q0`.
     /// Rows must arrive in order without gaps.
+    ///
+    /// Pairs that share their left coefficients (the same matrix, as `ov` and
+    /// `oo` share `c_occ`) share the first half-transform `c_leftᵀ (Q|μν)` of
+    /// each row range: computed once for the first such pair and kept until
+    /// the range moves on (`qc·nleft·nao`). The second GEMM per row is the
+    /// same as [`mo_transform_rows`]'s, so the bits are too.
     pub(crate) fn feed(&mut self, q0: usize, ao: ArrayView3<'_, f64>) -> Result<(), FerricError> {
         let pairs = self.pairs;
+        // `lead[k]`: the first pair with pair k's left coefficients, when
+        // another pair shares them.
+        let lead: Vec<Option<usize>> = (0..pairs.len())
+            .map(|k| {
+                let same = |j: usize| std::ptr::eq(pairs[j].left, pairs[k].left);
+                let first = (0..pairs.len()).find(|&j| same(j))?;
+                (0..pairs.len()).filter(|&j| same(j)).nth(1).map(|_| first)
+            })
+            .collect();
+        let cache: std::cell::RefCell<Option<(usize, usize, ndarray::Array3<f64>)>> =
+            std::cell::RefCell::new(None);
         self.feed_with(q0, ao.shape()[0], |k, r| {
             let p = pairs[k];
-            CowArray::from(mo_transform_rows(ao.slice(s![r, .., ..]), p.left, p.right))
+            let rows = ao.slice(s![r.clone(), .., ..]);
+            let Some(l) = lead[k] else {
+                return CowArray::from(mo_transform_rows(rows, p.left, p.right));
+            };
+            let mut c = cache.borrow_mut();
+            if !matches!(&*c, Some((s0, lk, _)) if *s0 == r.start && *lk == l) {
+                *c = Some((r.start, l, crate::rimp2::mo_half_rows(rows, p.left)));
+            }
+            let half = &c.as_ref().expect("just filled").2;
+            CowArray::from(crate::rimp2::mo_transform_rows_from_half(half.view(), p.right))
         })
     }
 
@@ -549,6 +575,46 @@ mod tests {
         let mut s = DressStream::new(&m, &pairs, (0, naux), chunk);
         s.feed(0, eri.slice(s![0..3, .., ..])).unwrap();
         assert!(s.feed(4, eri.slice(s![4..6, .., ..])).is_err());
+    }
+
+    /// Pairs sharing their left coefficients share the half-transform and
+    /// keep the bits of separate one-pair streams, at any block cuts and with
+    /// the row fan-out on.
+    #[test]
+    fn shared_left_half_transform_keeps_the_bits() {
+        for (naux, nao) in [(23, 5), (120, 220)] {
+            let chunk = 8;
+            let mut seed = 11u64;
+            let eri = Array3::from_shape_fn((naux, nao, nao), |_| lcg(&mut seed));
+            let m = Array2::from_shape_fn((naux, naux), |_| lcg(&mut seed));
+            let co = Array2::from_shape_fn((nao, 8), |_| lcg(&mut seed));
+            let cv = Array2::from_shape_fn((nao, 6), |_| lcg(&mut seed));
+            let co2 = co.clone();
+            // ov and oo share `co`; vv and `co2` (equal values, another
+            // matrix) do not.
+            let pairs = [
+                MoPair::new(&co, &cv),
+                MoPair::new(&cv, &cv),
+                MoPair::new(&co, &co),
+                MoPair::new(&co2, &cv),
+            ];
+            for cuts in [vec![0, naux], vec![0, 3, 9, 10, naux]] {
+                let mut s = DressStream::new(&m, &pairs, (0, naux), chunk);
+                for w in cuts.windows(2) {
+                    s.feed(w[0], eri.slice(s![w[0]..w[1], .., ..])).unwrap();
+                }
+                for (k, got) in s.finish().iter().enumerate() {
+                    let one = [pairs[k]];
+                    let mut s1 = DressStream::new(&m, &one, (0, naux), chunk);
+                    s1.feed(0, eri.view()).unwrap();
+                    let want = s1.finish().pop().unwrap();
+                    assert!(
+                        got.iter().zip(&want).all(|(x, y)| x.to_bits() == y.to_bits()),
+                        "nao {nao} pair {k} cuts {cuts:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// Dressing MO rows transformed elsewhere gives the bits of the AO stream.
