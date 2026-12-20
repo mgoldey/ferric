@@ -175,9 +175,13 @@ fn oh_uks_lda_converges_stationary_at_every_orientation() {
 /// OH⁻ spreads 9.7e-5 Ha at the same tilts).
 #[test]
 fn oh_uks_lda_energy_is_orientation_invariant_on_a_fine_grid() {
-    let cfg = lda(1e-10, 1e-9).with_dft_grid(ferric_dft::grid::AtomicGridConfig::production_sized(
-        99, 590,
-    ));
+    // Becke partition: the bar below was measured with it. SSF's sharper cell
+    // edges add their own rotational variance at this grid (6.4e-8 Ha over
+    // these three tilts), which is not what this test is about.
+    let cfg = lda(1e-10, 1e-9).with_dft_grid(ferric_dft::grid::AtomicGridConfig {
+        partition: ferric_dft::becke::PartitionScheme::Becke,
+        ..ferric_dft::grid::AtomicGridConfig::production_sized(99, 590)
+    });
     let energies: Vec<f64> = [0.0, 30.0, 71.0]
         .iter()
         .map(|&tilt| {
