@@ -50,7 +50,7 @@ level_shift = 0.0        # virtual-block level shift, Hartree
 mom_after_iter = 0       # maximum-overlap pinning after this many iterations; 0 = aufbau
 verbose = false          # one line per SCF iteration
 check_stability = false  # diagnostic orbital-Hessian check of the converged SCF
-# density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: the exit tests density_conv and energy_conv only
+# density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
 # diis: pulay | adiis | ediis; not read here: the open-shell SCF runs Pulay DIIS; adiis/ediis are refused
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: only with diis = "adiis" or "ediis" (default 1e-1)
 # smearing_sigma: Fermi-Dirac smearing width, Hartree; not read here: closed-shell SCF only

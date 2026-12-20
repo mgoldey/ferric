@@ -2351,6 +2351,28 @@ fn skip_needs_a_file_at_least_as_tight_and_guess_ignores_it() {
         }
         assert!(ck.check(&current, &clean_build(), ReadMode::Guess).is_ok());
     }
+    // A requested density_max_conv is held to the stored report's dp_max.
+    let dp_max = ck
+        .final_state
+        .as_ref()
+        .and_then(|f| f.convergence)
+        .expect("the fixture carries a report")
+        .dp_max;
+    for (req, fails) in [
+        (None, false),
+        (Some(dp_max * 2.0), false),
+        (Some(dp_max), true),
+    ] {
+        let mut s = base.clone();
+        s.config.density_max_conv = req;
+        let current = s.identity();
+        match (ck.check(&current, &clean_build(), CLASSES_SKIP), fails) {
+            (Ok(_), false) => {}
+            (Err(CheckpointError::Looser { field, .. }), true) => assert_eq!(field, "dp_max"),
+            (other, _) => panic!("{req:?}: {other:?}"),
+        }
+        assert!(ck.check(&current, &clean_build(), ReadMode::Guess).is_ok());
+    }
 }
 
 #[test]

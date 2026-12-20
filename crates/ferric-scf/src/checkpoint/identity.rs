@@ -1,6 +1,6 @@
 //! What a checkpoint must match, and what happens when it does not.
 
-use super::{Checkpoint, CheckpointError, FORMAT_VERSION};
+use super::{Checkpoint, CheckpointError, FinalState, FORMAT_VERSION};
 use crate::basis2::GuessBasis;
 use crate::result::{ScfExit, Spin};
 use crate::rhf::RhfConfig;
@@ -102,6 +102,11 @@ pub struct ScfIdentity {
     pub energy_conv: f64,
     /// `RhfConfig::density_conv`, compared like `energy_conv`.
     pub density_conv: f64,
+    /// `RhfConfig::density_max_conv` of the calculation about to run. Not
+    /// stored: a file's own gate and its achieved `dp_max` are in its
+    /// convergence report, which a skip compares against this.
+    #[serde(skip)]
+    pub density_max_conv: Option<f64>,
     /// Number of AO basis functions for this molecule and basis (spherical
     /// `2l+1` or Cartesian `(l+1)(l+2)/2` per shell); fixes the matrix shapes.
     pub nao: usize,
@@ -797,6 +802,7 @@ impl ScfIdentity {
             coords_bohr,
             energy_conv,
             density_conv,
+            density_max_conv: config.density_max_conv,
             nao,
             basis_name: basis.name.clone(),
         })
@@ -1041,6 +1047,7 @@ fn check_skip_gates(
             });
         }
     }
+    check_skip_density_max(state, current.density_max_conv)?;
     let same = ck.build.same_build(current_build);
     if !same && !allow_other_build {
         return Err(CheckpointError::OtherBuild {
@@ -1049,6 +1056,28 @@ fn check_skip_gates(
         });
     }
     Ok(!same)
+}
+
+/// A requested `density_max_conv` holds a skip read to the largest density
+/// change the stored state actually reached (its report's `dp_max`), so a file
+/// converged with the gate off, or a looser one, cannot stand in for a run that
+/// asks for it. A state without a report cannot show it and is refused.
+fn check_skip_density_max(
+    state: &FinalState,
+    requested: Option<f64>,
+) -> Result<(), CheckpointError> {
+    let Some(requested) = requested else {
+        return Ok(());
+    };
+    let achieved = state.convergence.map_or(f64::INFINITY, |c| c.dp_max);
+    if achieved < requested {
+        return Ok(());
+    }
+    Err(CheckpointError::Looser {
+        field: "dp_max".to_string(),
+        file: achieved,
+        requested,
+    })
 }
 
 pub(super) fn check(

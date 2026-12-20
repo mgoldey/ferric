@@ -8996,6 +8996,7 @@ fn rimp2_gradient_scf_jk(
     kind: &str,
     rhf_config: &ferric_scf::rhf::RhfConfig,
 ) -> Result<ferric_scf::scf_jk::ScfJk, String> {
+    refuse_gradient_density_max_conv(kind, rhf_config.density_max_conv)?;
     let route = ferric_scf::scf_jk::effective_jk(rhf_config);
     let jk = match (route.mode, route.j_aux) {
         ("exact", _) => ferric_scf::scf_jk::ScfJk::exact(),
@@ -9013,6 +9014,23 @@ fn rimp2_gradient_scf_jk(
     Ok(jk
         .with_jk_digest(rhf_config.jk_digest)
         .with_gc_kernel(rhf_config.gc_kernel))
+}
+
+/// `[scf] density_max_conv` on a correlated optimize or frequency run: the
+/// gradient re-solves its reference at each geometry from the J/K route
+/// alone, so the setting would not reach those SCFs. Refused, not ignored.
+fn refuse_gradient_density_max_conv(
+    kind: &str,
+    density_max_conv: Option<f64>,
+) -> Result<(), String> {
+    match density_max_conv {
+        Some(_) => Err(format!(
+            "[scf] density_max_conv is not read by method.kind = \"{kind}\", task = \"optimize\" \
+             or \"frequencies\": the gradient re-solves its reference SCF at each geometry with \
+             its own convergence settings. Remove it."
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The `[rpa]` pieces of an RI-dRPA gradient run (`task = "optimize"` or
@@ -9035,6 +9053,8 @@ fn rpa_gradient_setup(
     ),
     CliError,
 > {
+    refuse_gradient_density_max_conv(&cfg.method.kind, cfg.scf.density_max_conv)
+        .map_err(CliError::msg)?;
     let aux_name = cfg
         .rpa
         .auxbasis
@@ -11188,6 +11208,18 @@ mod scf_config_lowering_tests {
                 }
             }
         }
+    }
+
+    /// The RI-MP2-family gradients re-solve their reference with their own
+    /// settings, so `[scf] density_max_conv` is refused there, not ignored.
+    #[test]
+    fn correlated_gradients_refuse_an_unread_density_max_conv() {
+        let mut c = ferric_scf::rhf::RhfConfig::default();
+        assert!(rimp2_gradient_scf_jk("rimp2", &c).is_ok());
+        c.density_max_conv = Some(1e-6);
+        let err = rimp2_gradient_scf_jk("scs-mp2", &c).unwrap_err();
+        assert!(err.contains("[scf] density_max_conv is not read"), "{err}");
+        assert!(err.contains("scs-mp2"), "{err}");
     }
 
     /// The `pdep-rpa` gradient route (`optimize` and `frequencies` share
