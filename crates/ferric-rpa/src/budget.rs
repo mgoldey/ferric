@@ -393,7 +393,7 @@ pub fn quad_scratch_bytes(shape: PeakEstimateShape) -> usize {
         .saturating_mul(nov)
         .saturating_add(per_worker_width.saturating_mul(per_worker_width))
         .saturating_mul(F64_BYTES)
-        .saturating_mul(shape.n_workers.max(1))
+        .saturating_mul(crate::energy::frequency_scratch_workers(shape.n_workers))
 }
 
 /// [`quad_scratch_bytes`] at the nov-panel `width` the frequency loop
@@ -407,7 +407,7 @@ pub fn quad_scratch_bytes_at_width(shape: PeakEstimateShape, width: usize) -> us
     rows.saturating_mul(cols)
         .saturating_add(rows.saturating_mul(rows))
         .saturating_mul(F64_BYTES)
-        .saturating_mul(shape.n_workers.max(1))
+        .saturating_mul(crate::energy::frequency_scratch_workers(shape.n_workers))
 }
 
 /// The open-shell frequency loop's per-worker scratch
@@ -427,7 +427,7 @@ pub fn unrestricted_quad_scratch_bytes_at_width(
     rows.saturating_mul(width.min(nov))
         .saturating_add(rows.saturating_mul(rows).saturating_mul(2))
         .saturating_mul(F64_BYTES)
-        .saturating_mul(shape_a.n_workers.max(1))
+        .saturating_mul(crate::energy::frequency_scratch_workers(shape_a.n_workers))
 }
 
 /// The planes only the static-eigenbasis route allocates: the assembled
@@ -534,7 +534,7 @@ pub fn laplace_kernel_extra_bytes(shape: PeakEstimateShape) -> usize {
         .saturating_mul(2)
         .saturating_add(m.saturating_mul(m))
         .saturating_mul(F64_BYTES)
-        .saturating_mul(shape.n_workers.max(1))
+        .saturating_mul(crate::energy::frequency_scratch_workers(shape.n_workers))
 }
 
 /// [`ScanCharge`] with `extra` bytes more in the dRPA phase's per-worker
@@ -872,7 +872,7 @@ pub fn signed_quad_scratch_bytes(naux: usize, width: usize, n_workers: usize) ->
     m.saturating_mul(width)
         .saturating_add(m.saturating_mul(m))
         .saturating_mul(F64_BYTES)
-        .saturating_mul(n_workers.max(1))
+        .saturating_mul(crate::energy::frequency_scratch_workers(n_workers))
 }
 
 /// A [`ScanCharge`] adjusted for the terf long-range fit (Coulomb RI minus
@@ -1014,7 +1014,8 @@ pub fn estimate_peak_bytes(shape: PeakEstimateShape) -> usize {
         .saturating_mul(nov)
         .saturating_add(per_worker_width.saturating_mul(per_worker_width))
         .saturating_mul(F64_BYTES);
-    let quad_scratch_peak = per_worker_scratch.saturating_mul(n_workers);
+    // The frequency loop holds at most NOMINAL_PANEL_WORKERS scratch sets.
+    let quad_scratch_peak = per_worker_scratch.saturating_mul(crate::energy::frequency_scratch_workers(n_workers));
 
     // The b_ov held by the intermediate the eigensolve/quadrature stages
     // borrow from is already counted in eri3_and_bov_bytes above (it's the
@@ -1081,7 +1082,7 @@ pub fn estimate_peak_bytes(shape: PeakEstimateShape) -> usize {
             .saturating_mul(m)
             .saturating_mul(F64_BYTES);
         let clones = n_quad
-            .min(n_workers)
+            .min(crate::energy::frequency_scratch_workers(n_workers))
             .saturating_mul(m)
             .saturating_mul(nov)
             .saturating_mul(F64_BYTES);

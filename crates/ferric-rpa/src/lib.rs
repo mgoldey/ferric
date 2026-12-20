@@ -559,7 +559,7 @@ pub(crate) fn closed_shell_charge_of(
         let width = energy::panel_width(
             shape.n_keep,
             nov,
-            energy::panel_sizing_workers(shape.n_workers),
+            energy::panel_sizing_workers(),
             allowance,
         );
         (allowance, width)
@@ -1858,7 +1858,7 @@ fn u_pdep_charge(
     let width = energy::unrestricted_panel_width(
         shape_a.n_keep.min(shape_a.naux),
         nov,
-        energy::panel_sizing_workers(shape_a.n_workers),
+        energy::panel_sizing_workers(),
         allowance,
     );
     let scratch = budget::unrestricted_quad_scratch_bytes_at_width((shape_a, shape_b), width);

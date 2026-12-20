@@ -25,8 +25,10 @@ pub(crate) fn dielectric_lapack_err(what: &str, e: impl std::fmt::Display) -> Fe
 /// workers (stack-overflow crash site). `f` returns `Result` so a NaN/Inf
 /// dielectric surfaces as `Err`, never a panic inside a worker.
 ///
-/// `init` builds per-WORKER scratch reused across the frequencies that worker
-/// processes (`map_init`); scratch-free callers pass `|| ()`.
+/// `init` builds the scratch of one ordered group of frequencies, reused
+/// across the group; there are at most [`NOMINAL_PANEL_WORKERS`] groups, so
+/// at most that many scratch sets live at once on any pool. Scratch-free
+/// callers pass `|| ()`.
 /// `eval_eigenvalues_at_frequencies_budgeted` also builds on this: its
 /// panel-width scratch sizing happens from the memory budget BEFORE calling
 /// this function, then the resulting shape is what `init` allocates per
@@ -38,11 +40,21 @@ pub(crate) fn per_frequency<S: Send, T: Send>(
 ) -> Result<Vec<T>, FerricError> {
     use ferric_integrals::blas_threads::with_blas_threads;
     use rayon::prelude::*;
+    // At most NOMINAL_PANEL_WORKERS ordered groups of frequencies, each with
+    // one scratch set: the scratch the loops charge, whatever the pool.
+    let group = quad_freqs.len().div_ceil(NOMINAL_PANEL_WORKERS).max(1);
     with_blas_threads(1, || {
-        quad_freqs
-            .par_iter()
-            .map_init(&init, |scratch, &omega| f(scratch, omega))
-            .collect::<Result<Vec<T>, FerricError>>()
+        let groups = quad_freqs
+            .par_chunks(group)
+            .map(|freqs| {
+                let mut scratch = init();
+                freqs
+                    .iter()
+                    .map(|&omega| f(&mut scratch, omega))
+                    .collect::<Result<Vec<T>, FerricError>>()
+            })
+            .collect::<Result<Vec<Vec<T>>, FerricError>>()?;
+        Ok(groups.into_iter().flatten().collect())
     })
 }
 
@@ -272,7 +284,7 @@ pub(crate) fn unrestricted_frequency_loop<T: Send>(
         }
         a => a,
     };
-    let width = unrestricted_panel_width(m, nov, live_panel_sizing_workers(), allowance);
+    let width = unrestricted_panel_width(m, nov, panel_sizing_workers(), allowance);
     warn_if_panel_collapsed(width, nov, allowance);
 
     per_frequency(
@@ -436,31 +448,33 @@ pub(crate) fn quad_panel_width(
     panel_width(m, nov, n_workers, PanelAllowance::from(memory_budget_bytes))
 }
 
-/// The worker count a frequency loop's panel width is sized for, whatever
-/// the live pool's width up to it.
+/// The worker count a frequency loop's panel width is sized for, and the
+/// most per-frequency scratch sets a loop holds at once.
 ///
 /// The panel width k-blocks the DSYRK accumulation of every ε̃(iω)
 /// (`dielectric_matrix_from_projection_into_panelled`), so it changes the
-/// last bits of ε̃(iω) and of everything the loops return from it. Sized
-/// from `rayon::current_num_threads()` it made a budget-bound run's results
-/// depend on `RAYON_NUM_THREADS`. Sized from
-/// [`panel_sizing_workers`] instead it is a function of the budget and the
-/// shape alone for any pool of up to this many workers (the same rule and
-/// constant as `ferric_mp2::laplace`'s `NOMINAL_TASK_WORKERS`). A pool wider
-/// than this sizes for its own width, so the per-worker scratch it charges
-/// still fits the budget: the alternative, sizing for 8 and holding the
-/// live count of scratch sets, makes a pre-flight refuse a run that fits.
+/// last bits of ε̃(iω) and of everything the loops return from it. It is
+/// therefore sized for this constant, never for the live pool: a function of
+/// the budget and the shape alone at every thread count (the same rule and
+/// constant as `ferric_mp2::laplace`'s `NOMINAL_TASK_WORKERS`). The loops
+/// hold at most this many scratch sets whatever the pool's width
+/// ([`per_frequency`] runs the frequencies in that many ordered groups), so
+/// the scratch they charge fits the budget on any pool; a wider pool gets
+/// its extra parallelism from the tiled SYRK inside each frequency
+/// (`sternheimer::syrk_upper_accumulate`).
 pub(crate) const NOMINAL_PANEL_WORKERS: usize = 8;
 
-/// The worker count to size a frequency panel for when `live` workers will
-/// hold scratch: `max(live, NOMINAL_PANEL_WORKERS)`.
-pub(crate) fn panel_sizing_workers(live: usize) -> usize {
-    live.max(NOMINAL_PANEL_WORKERS)
+/// The worker count a frequency panel is sized for: [`NOMINAL_PANEL_WORKERS`],
+/// whatever the pool.
+pub(crate) fn panel_sizing_workers() -> usize {
+    NOMINAL_PANEL_WORKERS
 }
 
-/// [`panel_sizing_workers`] for the live rayon pool.
-pub(crate) fn live_panel_sizing_workers() -> usize {
-    panel_sizing_workers(rayon::current_num_threads().max(1))
+/// How many of `live` workers hold frequency-loop scratch at once:
+/// `min(live, NOMINAL_PANEL_WORKERS)`. For a pre-flight charge only; widths
+/// use [`panel_sizing_workers`].
+pub fn frequency_scratch_workers(live: usize) -> usize {
+    live.clamp(1, NOMINAL_PANEL_WORKERS)
 }
 
 /// What a frequency loop's per-worker panel is sized against.
@@ -639,7 +653,7 @@ pub(crate) fn eval_eigenvalues_panelled(
     // captured by `per_frequency`'s `init` closure — so this function shares
     // `per_frequency` rather than hand-rolling its own
     // with_blas_threads/par_iter/map_init scaffold.
-    let panel_width = panel_width(m, nov, live_panel_sizing_workers(), allowance);
+    let panel_width = panel_width(m, nov, panel_sizing_workers(), allowance);
     warn_if_panel_collapsed(panel_width, nov, allowance);
 
     // map_init (not map): each rayon WORKER allocates its own (rhs_scaled, out)
@@ -899,7 +913,7 @@ pub(crate) fn eval_signed_summands_panelled(
         nov_max = nov_max.max(nov);
     }
     let m = n_pos + n_neg;
-    let panel_width = panel_width(m, nov_max, live_panel_sizing_workers(), allowance).max(1);
+    let panel_width = panel_width(m, nov_max, panel_sizing_workers(), allowance).max(1);
     warn_if_panel_collapsed(panel_width, nov_max, allowance);
 
     per_frequency(
@@ -991,7 +1005,7 @@ fn trace_log_summands_of_projection(
     let nov = eps_occ.len() * eps_vir.len();
     assert_eq!(y.ncols(), nov, "projection width must be nocc * nvir");
 
-    let panel_width = panel_width(m, nov, live_panel_sizing_workers(), allowance);
+    let panel_width = panel_width(m, nov, panel_sizing_workers(), allowance);
     warn_if_panel_collapsed(panel_width, nov, allowance);
 
     per_frequency(
@@ -1825,7 +1839,7 @@ mod tests {
         let m = v.ncols();
         // Room for exactly 2 columns per worker at the sizing worker count,
         // beside the worker's two (m, m) planes.
-        let workers = live_panel_sizing_workers();
+        let workers = panel_sizing_workers();
         let allowance = PanelAllowance::Scratch(workers * (m * 2 + 2 * m * m) * 8);
         assert_eq!(unrestricted_panel_width(m, 12, workers, allowance), 2);
         let narrow = run(allowance);
@@ -1862,7 +1876,7 @@ mod tests {
             k2 != k6 && k2 < nov && k6 < nov,
             "vacuous fixture: live-count widths {k2} / {k6} of {nov}"
         );
-        assert!(panel_width(m, nov, live_panel_sizing_workers(), allowance) < nov);
+        assert!(panel_width(m, nov, panel_sizing_workers(), allowance) < nov);
         // ... and the two live-count widths change the bits of ε̃ itself, so
         // a width that tracked the pool would change what the loop returns.
         let y = eigenvectors.t().dot(&b_ov);
@@ -1918,5 +1932,65 @@ mod tests {
             l2, l6,
             "per-frequency eigenvalues differ between 2 and 6 threads"
         );
+    }
+
+    /// The same at 1, 4 and 12 threads, past the nominal 8 (where the old
+    /// `max(live, 8)` rule took a narrower panel at 12), with `m` above
+    /// `SYRK_TILE` so the dielectrics run through the tiled SYRK; the aux
+    /// log-det loop, the eigenvalue loop and the panel-outer loop alike.
+    #[test]
+    fn budget_bound_rpa_bits_are_identical_at_1_4_and_12_threads() {
+        use crate::panel_freq::{dielectrics_over_panels, DenseOvPanels};
+        let (m, nocc, nvir) = (crate::sternheimer::SYRK_TILE + 21, 3usize, 23usize);
+        let nov = nocc * nvir;
+        let b_ov = fill(m, nov, 31) * 0.2;
+        let eps_occ: Vec<f64> = (0..nocc).map(|i| -0.9 + 0.1 * i as f64).collect();
+        let eps_vir: Vec<f64> = (0..nvir).map(|a| 0.05 + 0.07 * a as f64).collect();
+        let (freqs, _) = crate::quadrature::gauss_legendre_nodes(12, 0.5);
+        // Scratch for 17 columns per worker at the nominal 8 workers.
+        let scratch = NOMINAL_PANEL_WORKERS * (m * 17 + m * m) * 8;
+        let allowance = PanelAllowance::Scratch(scratch);
+        let w = panel_width(m, nov, panel_sizing_workers(), allowance);
+        assert!(w < nov, "not panelled: {w} of {nov}");
+        assert_ne!(
+            w,
+            quad_panel_width_beside(m, nov, 12, scratch),
+            "vacuous: the old rule takes the same width at 12 threads"
+        );
+        let scales: Vec<_> = freqs
+            .iter()
+            .map(|&o| crate::sternheimer::build_scale_factors(&eps_occ, &eps_vir, o))
+            .collect();
+        let at = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let s = eval_trace_log_summands_aux_panelled(
+                        &b_ov, &eps_occ, &eps_vir, &freqs, allowance,
+                    )
+                    .unwrap();
+                    let eye = Array2::<f64>::eye(m);
+                    let ev = eval_eigenvalues_panelled(
+                        &eye,
+                        &b_ov,
+                        (&eps_occ, &eps_vir),
+                        &freqs[..3],
+                        allowance,
+                    )
+                    .unwrap();
+                    let eps =
+                        dielectrics_over_panels(&mut DenseOvPanels::new(b_ov.view(), w), &scales)
+                            .unwrap();
+                    let mut bits: Vec<u64> = s.iter().map(|x| x.to_bits()).collect();
+                    bits.extend(ev.iter().map(|x| x.to_bits()));
+                    bits.extend(eps.iter().flat_map(|e| e.iter().map(|x| x.to_bits())));
+                    bits
+                })
+        };
+        let one = at(1);
+        assert_eq!(one, at(4), "1 vs 4 threads");
+        assert_eq!(one, at(12), "1 vs 12 threads");
     }
 }

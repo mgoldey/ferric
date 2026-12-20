@@ -100,14 +100,20 @@ pub fn dielectrics_over_panels(
     // (`energy::per_frequency`): the SYRKs must not nest OpenBLAS threads
     // under rayon workers. A regenerated panel's producer runs outside them,
     // at the BLAS threads its build runs at on the stored tiers.
+    // At most `NOMINAL_PANEL_WORKERS` ordered groups of frequencies, one
+    // scaled scratch each, whatever the pool (the scratch the plans charge);
+    // a wider pool works inside each SYRK's tiles.
+    let group = scales.len().div_ceil(crate::energy::NOMINAL_PANEL_WORKERS).max(1);
     src.for_each_panel(&mut |c0, c1, panel| {
         with_blas_threads(1, || {
-            accs.par_iter_mut().zip(scales.par_iter()).for_each_init(
-                || Array2::<f64>::zeros((m, width)),
-                |scratch, (acc, scale)| {
-                    accumulate_scaled_panel(panel, scale.slice(s![c0..c1]), scratch, acc)
-                },
-            )
+            accs.par_chunks_mut(group)
+                .zip(scales.par_chunks(group))
+                .for_each(|(accs, scales)| {
+                    let mut scratch = Array2::<f64>::zeros((m, width));
+                    for (acc, scale) in accs.iter_mut().zip(scales) {
+                        accumulate_scaled_panel(panel, scale.slice(s![c0..c1]), &mut scratch, acc)
+                    }
+                })
         });
         Ok(())
     })?;
@@ -131,7 +137,7 @@ mod tests {
         let eo = [-1.1, -0.7];
         let ev: Vec<f64> = (0..nvir).map(|a| 0.3 + 0.2 * a as f64).collect();
         let freqs = [0.1, 0.9, 4.0];
-        let workers = crate::energy::live_panel_sizing_workers();
+        let workers = crate::energy::panel_sizing_workers();
         for target in [nov, 7] {
             let allowance = PanelAllowance::Scratch(8 * (naux * target + naux * naux) * 8);
             let w = crate::energy::panel_width(naux, nov, workers, allowance);

@@ -320,7 +320,7 @@ pub(crate) fn plan_stored_route(
     }
     let (m, nvir) = (shape.naux, shape.nvir);
     let nov = shape.nocc.saturating_mul(nvir);
-    let workers = crate::energy::panel_sizing_workers(shape.n_workers);
+    let workers = crate::energy::panel_sizing_workers();
     let b_elems = m.saturating_mul(nov);
     let mut plan = MemoryPlan::with_budget_bytes(
         budget,
@@ -445,7 +445,7 @@ mod tests {
         // Scratch allowances giving about W = nov, 2·nvir (aligned) and 5
         // (ragged) for 8 nominal workers, n·(m·W + m²)·8 bytes; the width is
         // the in-core loop's own for the live pool.
-        let workers = crate::energy::live_panel_sizing_workers();
+        let workers = crate::energy::panel_sizing_workers();
         let mut widths = Vec::new();
         for target in [nov, 2 * nvir, 5] {
             let allowance = PanelAllowance::Scratch(8 * (naux * target + naux * naux) * 8);
