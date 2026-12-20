@@ -92,6 +92,10 @@ struct ConvergenceMeta {
     energy_conv: f64,
     #[serde(with = "float_bits")]
     density_conv: f64,
+    /// `RhfConfig::density_max_conv`, infinite when off. Absent in checkpoints
+    /// written before the field existed, whose gate was `10 × density_conv`.
+    #[serde(default, with = "opt_float_bits")]
+    density_max_conv: Option<f64>,
     #[serde(with = "opt_float_bits")]
     de_noise_floor: Option<f64>,
     diis_fallback: Option<FallbackMeta>,
@@ -565,6 +569,7 @@ fn convergence_to_meta(report: &ConvergenceReport) -> ConvergenceMeta {
         err_max,
         energy_conv,
         density_conv,
+        density_max_conv,
         de_noise_floor,
         diis_fallback,
         gradient_vetoes,
@@ -578,6 +583,7 @@ fn convergence_to_meta(report: &ConvergenceReport) -> ConvergenceMeta {
         err_max,
         energy_conv,
         density_conv,
+        density_max_conv: Some(density_max_conv.unwrap_or(f64::INFINITY)),
         de_noise_floor,
         diis_fallback: diis_fallback.map(|f| {
             let DiisFallback {
@@ -622,6 +628,13 @@ fn fallback_flavor(name: &str) -> Result<&'static str, CheckpointError> {
     }
 }
 
+/// The stored `density_max_conv`: absent in a checkpoint that predates the
+/// field (its gate was `10 × density_conv`), infinite when the gate was off.
+fn density_max_conv_from_meta(stored: Option<f64>, density_conv: f64) -> Option<f64> {
+    let m = stored.unwrap_or(10.0 * density_conv);
+    m.is_finite().then_some(m)
+}
+
 fn convergence_from_meta(meta: ConvergenceMeta) -> Result<ConvergenceReport, CheckpointError> {
     let diis_fallback = meta
         .diis_fallback
@@ -642,6 +655,7 @@ fn convergence_from_meta(meta: ConvergenceMeta) -> Result<ConvergenceReport, Che
         err_max: meta.err_max,
         energy_conv: meta.energy_conv,
         density_conv: meta.density_conv,
+        density_max_conv: density_max_conv_from_meta(meta.density_max_conv, meta.density_conv),
         de_noise_floor: meta.de_noise_floor,
         diis_fallback,
         gradient_vetoes: meta.gradient_vetoes.map(|v| GradientVetoes {

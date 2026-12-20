@@ -172,10 +172,11 @@ pub enum CheckpointError {
     #[error("checkpoint is a mid-run file, which can seed an SCF but not replace one")]
     MidRun,
     /// A skip read of a file converged to a looser `energy_conv` or
-    /// `density_conv` than the current calculation requests.
+    /// `density_conv` than the current calculation requests, or whose largest
+    /// density change (`dp_max`) misses a requested `density_max_conv`.
     #[error("checkpoint {field} = {file:e} is looser than the requested {requested:e}")]
     Looser {
-        /// `"energy_conv"` or `"density_conv"`.
+        /// `"energy_conv"`, `"density_conv"` or `"dp_max"`.
         field: String,
         /// The threshold the file was converged to.
         file: f64,

@@ -5741,7 +5741,7 @@
   },
   "crates/ferric-cli/src/config.rs::impl:ScfCfg::default": {
     "cc": 1.0,
-    "mi": 74.64384503383602
+    "mi": 69.4
   },
   "crates/ferric-cli/src/config.rs::impl:TddftCfg#1::default": {
     "cc": 1.0,

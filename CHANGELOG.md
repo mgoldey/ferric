@@ -267,6 +267,18 @@ the files only.
   the certificate records `pcm-full-cohsex`. There is no solute screening of the
   reaction field, and the Coulomb-hole sum depends on the basis.
 
+### Changed
+
+- **The SCF exit no longer requires the largest density change to be below
+  10 × `density_conv`.** It stops on the RMS density change and the energy
+  change alone, as NWChem and PySCF do, which saves a Fock build or two per
+  SCF: PBE0/def2-SVP (H2O)32 now stops after 10 iterations instead of 12
+  (59.6 s to 51.6 s, 4 threads) at the same energy to 1e-10 Eh. The old test is
+  available as `[scf] density_max_conv` (library `ScfOptions` /
+  `RhfConfig::density_max_conv`); `10 × density_conv` reproduces the old
+  gate. Checkpoints written before this change report their gate as
+  `10 × density_conv`.
+
 ### Performance
 
 - **Direct J/K: low-`l` quartets of segmented bases without libint2.** On

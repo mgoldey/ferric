@@ -1515,6 +1515,7 @@ impl UhfState {
             err_max,
             energy_conv: config.energy_conv,
             density_conv: config.density_conv,
+            density_max_conv: config.density_max_conv,
             // The open-shell solvers rebuild J/K from the full density every
             // iteration by default (measured: rounding-level dE). The opt-in
             // incremental path (`FERRIC_SCF_UHF_INCREMENTAL`) is not characterised.
@@ -2709,7 +2710,7 @@ impl UhfExitGate {
             .prev_err_max
             .replace(it.err_max)
             .unwrap_or(f64::INFINITY);
-        let plain = crate::rhf::scf_converged(it.sig, econv, dconv);
+        let plain = crate::rhf::scf_converged(it.sig, econv, dconv, config.density_max_conv);
         // A degenerate flip engages the occupation pin instead of being
         // accepted (see `FlipPin`); once held, no flip is left to accept.
         let ks = it.xc_active.contains(&true);

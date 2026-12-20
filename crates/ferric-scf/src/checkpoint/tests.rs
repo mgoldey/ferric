@@ -226,6 +226,7 @@ fn report() -> ConvergenceReport {
         err_max: 4e-6,
         energy_conv: 1e-3,
         density_conv: 1e-6,
+        density_max_conv: None,
         de_noise_floor: Some(2e-5),
         diis_fallback: Some(DiisFallback {
             iteration: 3,
@@ -2388,6 +2389,36 @@ fn skip_needs_a_file_at_least_as_tight_and_guess_ignores_it() {
     }
 }
 
+/// A requested `density_max_conv` holds a skip to the stored report's
+/// achieved `dp_max`; a guess ignores it.
+#[test]
+fn skip_holds_a_requested_density_max_conv_to_the_stored_dp_max() {
+    let base = Scenario::water(Spin::Restricted);
+    let mut ck = final_ck(Spin::Restricted);
+    ck.identity = base.identity();
+    let dp_max = ck
+        .final_state
+        .as_ref()
+        .and_then(|f| f.convergence)
+        .expect("the fixture carries a report")
+        .dp_max;
+    for (req, fails) in [
+        (None, false),
+        (Some(dp_max * 2.0), false),
+        (Some(dp_max), true),
+    ] {
+        let mut s = base.clone();
+        s.config.density_max_conv = req;
+        let current = s.identity();
+        match (ck.check(&current, &clean_build(), CLASSES_SKIP), fails) {
+            (Ok(_), false) => {}
+            (Err(CheckpointError::Looser { field, .. }), true) => assert_eq!(field, "dp_max"),
+            (other, _) => panic!("{req:?}: {other:?}"),
+        }
+        assert!(ck.check(&current, &clean_build(), ReadMode::Guess).is_ok());
+    }
+}
+
 #[test]
 fn skip_accepts_converged_and_refuses_every_other_exit() {
     let current = Scenario::water(Spin::Restricted).identity();
@@ -2889,8 +2920,10 @@ fn golden_path() -> PathBuf {
 fn golden_ck() -> Checkpoint {
     let mut ck = final_ck(Spin::RestrictedOpen);
     // The v1 file predates `one_step_energy_drop`; it must read back as None.
+    // It also predates `density_max_conv`, and its gate was 10 × density_conv.
     if let Some(rep) = ck.final_state.as_mut().and_then(|f| f.convergence.as_mut()) {
         rep.one_step_energy_drop = None;
+        rep.density_max_conv = Some(10.0 * rep.density_conv);
     }
     // ... and `precision_json`, which reads back as None (an f64 record
     // restores without it).
