@@ -247,7 +247,7 @@ pub(crate) fn lagrangian_imat_timed(
                 .saturating_add(imat_shared_bytes(inter.naux, nocc, nvir)),
         )
     };
-    let x_ov = acc.time("zvec: x_ov", || inter.x_ov());
+    let x_ov = acc.time("zvec: x_ov", || inter.x_ov())?;
     let imat = acc.time("zvec: Imat", || build_imat_ri(&x_ov, &b_full, &orb));
     drop(worker_charge);
     Ok(imat)
@@ -757,24 +757,70 @@ pub(crate) fn build_x_ov_weighted(
         .into_par_iter()
         .enumerate()
         .for_each(|(i, mut x_i_slot)| {
-            x_i_slot.assign(&b_ov.dot(&tt_block(t2, i, nocc, nvir, scaling).t()));
+            x_i_slot
+                .assign(&b_ov.dot(&tt_block(slab_of(t2, i, nov, nvir), nocc, nvir, scaling).t()));
         });
     x_ov
 }
 
+fn slab_of(t2: &[f64], i: usize, nov: usize, nvir: usize) -> &[f64] {
+    &t2[i * nvir * nov..(i + 1) * nvir * nov]
+}
+
+/// [`build_x_ov_weighted`] from the amplitudes as occupied slabs
+/// ([`crate::oo_rimp2::t2_panels`]): the same per-`i` GEMM from the same slab,
+/// so the same bits on every tier and at every panel height. In memory the
+/// slabs are read in place; off memory each panel is read (or regenerated)
+/// once.
+pub fn build_x_ov_weighted_panels(
+    t2: &mut ferric_tensors::store::Panels<'_>,
+    b_ov: &Array2<f64>,
+    nocc: usize,
+    nvir: usize,
+    naux: usize,
+    scaling: SpinScaling,
+) -> Result<Array2<f64>, FerricError> {
+    use ndarray::{s, Axis};
+    use rayon::prelude::*;
+    if let Some(all) = t2.store().and_then(|st| st.as_memory()) {
+        let all = all.to_slice().expect("a memory store is contiguous");
+        return Ok(build_x_ov_weighted(all, b_ov, nocc, nvir, naux, scaling));
+    }
+    let nov = nocc * nvir;
+    let mut x_ov = Array2::zeros((naux, nov));
+    if nvir == 0 {
+        return Ok(x_ov);
+    }
+    t2.for_each_panel(|i0, v| {
+        let n = v.nrows();
+        let data = v.as_slice().expect("contiguous");
+        x_ov.slice_mut(s![.., i0 * nvir..(i0 + n) * nvir])
+            .axis_chunks_iter_mut(Axis(1), nvir)
+            .into_par_iter()
+            .enumerate()
+            .for_each(|(r, mut x_i_slot)| {
+                x_i_slot.assign(
+                    &b_ov.dot(&tt_block(slab_of(data, r, nov, nvir), nocc, nvir, scaling).t()),
+                );
+            });
+        Ok(())
+    })?;
+    Ok(x_ov)
+}
+
 /// `TT_i[a, jb] = T̃_{ij,ab} = d·t_{ij,ab} − e·t_{ij,ba}` for one occupied
-/// `i`, shape `(nvir, nocc·nvir)`, from
-/// `t2[(i*nvir+a)*nov + j*nvir+b] = t_{ij,ab}`; `(d, e)` =
+/// `i`, shape `(nvir, nocc·nvir)`, from its slab
+/// `slab[a*nov + j*nvir+b] = t_{ij,ab}`; `(d, e)` =
 /// `(scaling.direct(), scaling.exchange())`, `(2, 1)` for MP2.
-fn tt_block(t2: &[f64], i: usize, nocc: usize, nvir: usize, scaling: SpinScaling) -> Array2<f64> {
+fn tt_block(slab: &[f64], nocc: usize, nvir: usize, scaling: SpinScaling) -> Array2<f64> {
     let (d, e) = (scaling.direct(), scaling.exchange());
     let nov = nocc * nvir;
     let mut tt_i = Array2::<f64>::zeros((nvir, nov));
     for a in 0..nvir {
         for j in 0..nocc {
             for b in 0..nvir {
-                let t_ij_ab = t2[(i * nvir + a) * nov + j * nvir + b];
-                let t_ij_ba = t2[(i * nvir + b) * nov + j * nvir + a];
+                let t_ij_ab = slab[a * nov + j * nvir + b];
+                let t_ij_ba = slab[b * nov + j * nvir + a];
                 tt_i[(a, j * nvir + b)] = d * t_ij_ab - e * t_ij_ba;
             }
         }
@@ -1538,7 +1584,7 @@ mod tests {
         let nmo = c.ncols();
         let naux = inter.naux;
         let nov = nocc * nvir;
-        let t2 = &inter.t2;
+        let t2 = &inter.t2.to_vec(&inter.b_ov).unwrap();
 
         // --- Candidate: RI Imat from x_ov and b_full ---
         let b_full = crate::oo_rimp2::compute_b_full_mo(&obs, &dfbs, op, c).unwrap();

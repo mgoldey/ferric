@@ -1148,7 +1148,25 @@ fn divide_by_mp2_denominators(
     nocc_total: usize,
     first_occ: usize,
 ) {
+    divide_rows_by_mp2_denominators(x, 0, eps, nocc, nvir, nocc_total, first_occ);
+}
+
+/// [`divide_by_mp2_denominators`] on the rows `ia0..` of the `nov²` buffer
+/// held in `x` (whole rows). Each row is divided on its own, so the bits do
+/// not depend on which rows share the call or on the fan-out.
+fn divide_rows_by_mp2_denominators(
+    x: &mut [f64],
+    ia0: usize,
+    eps: &[f64],
+    nocc: usize,
+    nvir: usize,
+    nocc_total: usize,
+    first_occ: usize,
+) {
     let nov = nocc * nvir;
+    if nov == 0 {
+        return;
+    }
     let fill_row = |ia: usize, row: &mut [f64]| {
         let i = ia / nvir;
         let a = ia % nvir;
@@ -1163,15 +1181,15 @@ fn divide_by_mp2_denominators(
         }
     };
 
-    if nov * nov < PAR_T2_ELEMENT_THRESHOLD {
-        for ia in 0..nov {
-            fill_row(ia, &mut x[ia * nov..(ia + 1) * nov]);
+    if x.len() < PAR_T2_ELEMENT_THRESHOLD {
+        for (r, row) in x.chunks_mut(nov).enumerate() {
+            fill_row(ia0 + r, row);
         }
     } else {
         use rayon::prelude::*;
         x.par_chunks_mut(nov)
             .enumerate()
-            .for_each(|(ia, row)| fill_row(ia, row));
+            .for_each(|(r, row)| fill_row(ia0 + r, row));
     }
 }
 
@@ -1214,7 +1232,7 @@ pub fn build_oo_mp2_relaxed_density(
 /// Scratch cap, in f64 elements, for one task of [`build_mp2_density`]
 /// (16 MiB). A constant, so the slab widths and the summation order do not
 /// depend on the thread count or the memory budget.
-const MP2_DENSITY_SLAB_ELEMS: usize = 1 << 21;
+pub(crate) const MP2_DENSITY_SLAB_ELEMS: usize = 1 << 21;
 
 /// The unrelaxed MP2 one-particle density blocks `(P_oo, P_vv)` in the MO
 /// basis, from the flat amplitudes `t2[ia·nov + jb]` (`ia = i·nvir + a`):
@@ -1254,8 +1272,53 @@ fn build_mp2_density_slabbed(
     nvir: usize,
     slab_elems: usize,
 ) -> (Array2<f64>, Array2<f64>) {
-    use ndarray::linalg::general_mat_mul;
-    use ndarray::{s, ArrayView2, Zip};
+    pair_density_slabbed(t2, nocc, nvir, slab_elems, PairDensity::Mp2)
+}
+
+/// Which amplitude-pair density [`pair_density_slabbed`] builds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PairDensity {
+    /// `P(t, 2t − t̄)`: [`build_mp2_density`].
+    Mp2,
+    /// `P(t, t)`: [`crate::rimp2::opposite_spin_density`].
+    OppositeSpin,
+}
+
+impl PairDensity {
+    /// `(d, e)` of the `P_oo` partner `M = d·A − e·Aᵀ`.
+    fn oo_weights(self) -> (f64, f64) {
+        match self {
+            PairDensity::Mp2 => (2.0, 1.0),
+            PairDensity::OppositeSpin => (1.0, 0.0),
+        }
+    }
+
+    /// One `i` of `P_vv` from the slab `A_i` (`nvir × nov`).
+    fn vv(
+        self,
+        a_i: ndarray::ArrayView2<'_, f64>,
+        nocc: usize,
+        nvir: usize,
+        slab_elems: usize,
+    ) -> Array2<f64> {
+        match self {
+            PairDensity::Mp2 => density_vv_task(a_i, nocc, nvir, slab_elems),
+            PairDensity::OppositeSpin => a_i.dot(&a_i.t()),
+        }
+    }
+}
+
+/// `(P_oo, P_vv)` of `kind` from the flat amplitudes: per-`i` `P_vv` tasks
+/// on the slab of `i`, per-`k` `P_oo` tasks ([`density_oo_task`]), one BLAS
+/// thread each, summed in index order (thread-count independent).
+pub(crate) fn pair_density_slabbed(
+    t2: &[f64],
+    nocc: usize,
+    nvir: usize,
+    slab_elems: usize,
+    kind: PairDensity,
+) -> (Array2<f64>, Array2<f64>) {
+    use ndarray::{s, ArrayView2};
     use rayon::prelude::*;
 
     let nov = nocc * nvir;
@@ -1264,82 +1327,269 @@ fn build_mp2_density_slabbed(
         return (Array2::zeros((nocc, nocc)), Array2::zeros((nvir, nvir)));
     }
     let t = ArrayView2::from_shape((nov, nov), t2).expect("t2 is nov x nov");
+    let slab = |i: usize| t.slice(s![i * nvir..(i + 1) * nvir, ..]);
     let block =
         |i: usize, j: usize| t.slice(s![i * nvir..(i + 1) * nvir, j * nvir..(j + 1) * nvir]);
-
-    // P_vv: for each i, acc += A_i[:, j-slab] · M, with M[(j,c), b] =
-    // 2 A_ij[b,c] − A_ij[c,b].
-    let j_slab = (slab_elems / (nvir * nvir)).clamp(1, nocc);
-    let vv_task = |i: usize| {
-        let mut acc = Array2::<f64>::zeros((nvir, nvir));
-        let mut m = Array2::<f64>::zeros((j_slab * nvir, nvir));
-        for j0 in (0..nocc).step_by(j_slab) {
-            let j1 = (j0 + j_slab).min(nocc);
-            for j in j0..j1 {
-                let a_ij = block(i, j);
-                let rows = (j - j0) * nvir..(j - j0 + 1) * nvir;
-                Zip::from(m.slice_mut(s![rows, ..]))
-                    .and(&a_ij)
-                    .and(a_ij.t())
-                    .for_each(|out, &x, &xt| *out = 2.0 * xt - x);
-            }
-            let a_slab = t.slice(s![i * nvir..(i + 1) * nvir, j0 * nvir..j1 * nvir]);
-            let m_slab = m.slice(s![..(j1 - j0) * nvir, ..]);
-            general_mat_mul(1.0, &a_slab, &m_slab, 1.0, &mut acc);
-        }
-        acc
-    };
-
-    // P_oo: for each k, acc −= T · Mᵀ over slabs of a, with T[i,(a,b)] =
-    // A_ik[a,b] and M[j,(a,b)] = 2 A_jk[a,b] − A_jk[b,a].
-    let a_slab = (slab_elems / nov).clamp(1, nvir);
-    let oo_task = |k: usize| {
-        let mut acc = Array2::<f64>::zeros((nocc, nocc));
-        let mut tk = Array2::<f64>::zeros((nocc, a_slab * nvir));
-        let mut mk = Array2::<f64>::zeros((nocc, a_slab * nvir));
-        for a0 in (0..nvir).step_by(a_slab) {
-            let a1 = (a0 + a_slab).min(nvir);
-            let width = (a1 - a0) * nvir;
-            for i in 0..nocc {
-                let a_ik = block(i, k);
-                let direct = a_ik.slice(s![a0..a1, ..]);
-                let swapped = a_ik.slice(s![.., a0..a1]);
-                let shape = (a1 - a0, nvir);
-                let mut t_row = tk.slice_mut(s![i, ..width]);
-                let mut m_row = mk.slice_mut(s![i, ..width]);
-                let mut t_row = t_row.view_mut().into_shape_with_order(shape).unwrap();
-                let m_row = m_row.view_mut().into_shape_with_order(shape).unwrap();
-                t_row.assign(&direct);
-                Zip::from(m_row)
-                    .and(&direct)
-                    .and(swapped.t())
-                    .for_each(|out, &x, &xt| *out = 2.0 * x - xt);
-            }
-            let t_slab = tk.slice(s![.., ..width]);
-            let m_slab = mk.slice(s![.., ..width]);
-            general_mat_mul(-1.0, &t_slab, &m_slab.t(), 1.0, &mut acc);
-        }
-        acc
-    };
-
     // One BLAS thread per task whatever the caller's serial-section count,
     // and results added in index order.
     let (per_i, per_k): (Vec<Array2<f64>>, Vec<Array2<f64>>) =
         ferric_integrals::blas_threads::with_blas_threads(1, || {
             (
-                (0..nocc).into_par_iter().map(vv_task).collect(),
-                (0..nocc).into_par_iter().map(oo_task).collect(),
+                (0..nocc)
+                    .into_par_iter()
+                    .map(|i| kind.vv(slab(i), nocc, nvir, slab_elems))
+                    .collect(),
+                (0..nocc)
+                    .into_par_iter()
+                    .map(|k| {
+                        density_oo_task(|i| block(i, k), nocc, nvir, slab_elems, kind.oo_weights())
+                    })
+                    .collect(),
             )
         });
-    let mut p_vv = Array2::<f64>::zeros((nvir, nvir));
-    for acc in &per_i {
-        p_vv += acc;
+    (
+        sum_in_order(nocc, nocc, &per_k),
+        sum_in_order(nvir, nvir, &per_i),
+    )
+}
+
+fn sum_in_order(r: usize, c: usize, parts: &[Array2<f64>]) -> Array2<f64> {
+    let mut acc = Array2::<f64>::zeros((r, c));
+    for p in parts {
+        acc += p;
     }
-    let mut p_oo = Array2::<f64>::zeros((nocc, nocc));
-    for acc in &per_k {
-        p_oo += acc;
+    acc
+}
+
+/// One `i` of `P_vv` ([`build_mp2_density`]): `Σ_j A_ij · (2 A_ijᵀ − A_ij)`
+/// from the slab `A_i = t2[(i,·), :]` (`nvir × nov`), in slabs of `j`.
+fn density_vv_task(
+    a_i: ndarray::ArrayView2<'_, f64>,
+    nocc: usize,
+    nvir: usize,
+    slab_elems: usize,
+) -> Array2<f64> {
+    use ndarray::linalg::general_mat_mul;
+    use ndarray::{s, Zip};
+    let j_slab = (slab_elems / (nvir * nvir)).clamp(1, nocc);
+    let mut acc = Array2::<f64>::zeros((nvir, nvir));
+    let mut m = Array2::<f64>::zeros((j_slab * nvir, nvir));
+    for j0 in (0..nocc).step_by(j_slab) {
+        let j1 = (j0 + j_slab).min(nocc);
+        for j in j0..j1 {
+            let a_ij = a_i.slice(s![.., j * nvir..(j + 1) * nvir]);
+            let rows = (j - j0) * nvir..(j - j0 + 1) * nvir;
+            Zip::from(m.slice_mut(s![rows, ..]))
+                .and(&a_ij)
+                .and(a_ij.t())
+                .for_each(|out, &x, &xt| *out = 2.0 * xt - x);
+        }
+        let a_slab = a_i.slice(s![.., j0 * nvir..j1 * nvir]);
+        let m_slab = m.slice(s![..(j1 - j0) * nvir, ..]);
+        general_mat_mul(1.0, &a_slab, &m_slab, 1.0, &mut acc);
     }
-    (p_oo, p_vv)
+    acc
+}
+
+/// One `k` of `P_oo` ([`build_mp2_density`]): `−T · Mᵀ` over slabs of `a`,
+/// `T[i,(a,b)] = A_ik[a,b]`, `M[j,(a,b)] = d·A_jk[a,b] − e·A_jk[b,a]` (`(2, 1)`
+/// for MP2; `(1, 0)` makes `M = T` exactly), with `block(i) = A_ik`.
+fn density_oo_task<'b>(
+    block: impl Fn(usize) -> ndarray::ArrayView2<'b, f64>,
+    nocc: usize,
+    nvir: usize,
+    slab_elems: usize,
+    (d, e): (f64, f64),
+) -> Array2<f64> {
+    use ndarray::linalg::general_mat_mul;
+    use ndarray::{s, Zip};
+    let nov = nocc * nvir;
+    let a_slab = (slab_elems / nov).clamp(1, nvir);
+    let mut acc = Array2::<f64>::zeros((nocc, nocc));
+    let mut tk = Array2::<f64>::zeros((nocc, a_slab * nvir));
+    let mut mk = Array2::<f64>::zeros((nocc, a_slab * nvir));
+    for a0 in (0..nvir).step_by(a_slab) {
+        let a1 = (a0 + a_slab).min(nvir);
+        let width = (a1 - a0) * nvir;
+        for i in 0..nocc {
+            let a_ik = block(i);
+            let direct = a_ik.slice(s![a0..a1, ..]);
+            let swapped = a_ik.slice(s![.., a0..a1]);
+            let shape = (a1 - a0, nvir);
+            let mut t_row = tk.slice_mut(s![i, ..width]);
+            let mut m_row = mk.slice_mut(s![i, ..width]);
+            let mut t_row = t_row.view_mut().into_shape_with_order(shape).unwrap();
+            let m_row = m_row.view_mut().into_shape_with_order(shape).unwrap();
+            t_row.assign(&direct);
+            Zip::from(m_row)
+                .and(&direct)
+                .and(swapped.t())
+                .for_each(|out, &x, &xt| *out = d * x - e * xt);
+        }
+        let t_slab = tk.slice(s![.., ..width]);
+        let m_slab = mk.slice(s![.., ..width]);
+        general_mat_mul(-1.0, &t_slab, &m_slab.t(), 1.0, &mut acc);
+    }
+    acc
+}
+
+/// The t2 amplitudes as occupied slabs: [`Panels`](ferric_tensors::store::Panels)
+/// of `nocc` rows, row `i` the `nvir × nov` slab `t2[(i,·), :]` of
+/// [`compute_t2`]'s flat array, held in memory, on disk or recomputed from
+/// `b_flat` per panel, as `residency` says.
+///
+/// A panel of rows `[i0, i1)` is `b_flat[:, i0·nvir..i1·nvir]ᵀ · b_flat`
+/// through [`ferric_core::linalg::par_gemm_into`], divided by the
+/// denominators: one panel of every row is [`compute_t2`] bit for bit (the
+/// same GEMM, written in place), and narrower panels (heights from shape and
+/// budget only) change only the GEMM's row count.
+pub fn t2_panels<'p>(
+    b_flat: &'p Array2<f64>,
+    eps: &'p [f64],
+    space: OrbitalSpace,
+    residency: &ferric_tensors::store::Residency,
+) -> Result<ferric_tensors::store::Panels<'p>, FerricError> {
+    let OrbitalSpace {
+        nocc,
+        nvir,
+        nocc_total,
+        first_occ,
+    } = space;
+    let nov = nocc * nvir;
+    ferric_tensors::store::Panels::build(
+        nocc,
+        nvir * nov,
+        "MP2 t2 occupied slabs",
+        residency,
+        move |i0, mut v| {
+            let n = v.nrows();
+            let flat = v.as_slice_mut().expect("a whole panel is contiguous");
+            let mut c = ndarray::ArrayViewMut2::from_shape((n * nvir, nov), flat)
+                .expect("panel is n*nvir x nov");
+            let a = b_flat.slice(ndarray::s![.., i0 * nvir..(i0 + n) * nvir]);
+            ferric_core::linalg::par_gemm_into(1.0, &a.t(), &b_flat.view(), 0.0, c.view_mut());
+            divide_rows_by_mp2_denominators(
+                c.as_slice_mut().expect("contiguous"),
+                i0 * nvir,
+                eps,
+                nocc,
+                nvir,
+                nocc_total,
+                first_occ,
+            );
+            Ok(())
+        },
+    )
+}
+
+/// [`build_mp2_density`] from occupied slabs ([`t2_panels`]), with the same
+/// tasks and summation order, so the same bits on every tier and at every
+/// panel height. In memory the slabs are read in place. Off memory, `P_vv`
+/// runs per panel as it is read, and `P_oo` gathers `A_ik` for a panel's
+/// worth of `k` from one sweep of the panels (`⌈nocc / panel_rows⌉` sweeps).
+pub fn build_mp2_density_panels(
+    t2: &mut ferric_tensors::store::Panels<'_>,
+    nocc: usize,
+    nvir: usize,
+) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
+    pair_density_panels(t2, nocc, nvir, PairDensity::Mp2)
+}
+
+/// [`pair_density_slabbed`] from occupied slabs: see [`build_mp2_density_panels`].
+pub(crate) fn pair_density_panels(
+    t2: &mut ferric_tensors::store::Panels<'_>,
+    nocc: usize,
+    nvir: usize,
+    kind: PairDensity,
+) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
+    use ndarray::{s, ArrayView2};
+    use rayon::prelude::*;
+    let nov = nocc * nvir;
+    if let Some(all) = t2.store().and_then(|st| st.as_memory()) {
+        let all = all.to_slice().expect("a memory store is contiguous");
+        return Ok(pair_density_slabbed(
+            all,
+            nocc,
+            nvir,
+            MP2_DENSITY_SLAB_ELEMS,
+            kind,
+        ));
+    }
+    if nov == 0 {
+        return Ok((Array2::zeros((nocc, nocc)), Array2::zeros((nvir, nvir))));
+    }
+    let slab_elems = MP2_DENSITY_SLAB_ELEMS;
+    let mut per_i: Vec<Array2<f64>> = Vec::with_capacity(nocc);
+    let mut per_k: Vec<Array2<f64>> = Vec::with_capacity(nocc);
+    let kb = t2.panel_rows().max(1);
+    let mut gather = vec![0.0; kb.min(nocc) * nocc * nvir * nvir];
+    let mut k0 = 0;
+    while k0 < nocc {
+        let k1 = (k0 + kb).min(nocc);
+        // gather[(k - k0), i, a, b] = A_ik[a, b]
+        let first = k0 == 0;
+        t2.for_each_panel(|i0, v| {
+            let n = v.nrows();
+            let slabs = ArrayView2::from_shape((n * nvir, nov), v.as_slice().expect("contiguous"))
+                .expect("panel is n*nvir x nov");
+            if first {
+                let parts: Vec<Array2<f64>> =
+                    ferric_integrals::blas_threads::with_blas_threads(1, || {
+                        (0..n)
+                            .into_par_iter()
+                            .map(|r| {
+                                kind.vv(
+                                    slabs.slice(s![r * nvir..(r + 1) * nvir, ..]),
+                                    nocc,
+                                    nvir,
+                                    slab_elems,
+                                )
+                            })
+                            .collect()
+                    });
+                per_i.extend(parts);
+            }
+            for r in 0..n {
+                let i = i0 + r;
+                for k in k0..k1 {
+                    let blk = slabs.slice(s![r * nvir..(r + 1) * nvir, k * nvir..(k + 1) * nvir]);
+                    let off = ((k - k0) * nocc + i) * nvir * nvir;
+                    let mut dst = ndarray::ArrayViewMut2::from_shape(
+                        (nvir, nvir),
+                        &mut gather[off..off + nvir * nvir],
+                    )
+                    .expect("block");
+                    dst.assign(&blk);
+                }
+            }
+            Ok(())
+        })?;
+        let g = &gather;
+        let parts: Vec<Array2<f64>> = ferric_integrals::blas_threads::with_blas_threads(1, || {
+            (k0..k1)
+                .into_par_iter()
+                .map(|k| {
+                    density_oo_task(
+                        |i| {
+                            let off = ((k - k0) * nocc + i) * nvir * nvir;
+                            ArrayView2::from_shape((nvir, nvir), &g[off..off + nvir * nvir])
+                                .expect("block")
+                        },
+                        nocc,
+                        nvir,
+                        slab_elems,
+                        kind.oo_weights(),
+                    )
+                })
+                .collect()
+        });
+        per_k.extend(parts);
+        k0 = k1;
+    }
+    Ok((
+        sum_in_order(nocc, nocc, &per_k),
+        sum_in_order(nvir, nvir, &per_i),
+    ))
 }
 
 /// Compute the full OO-MP2 orbital gradient `g_ai = +dE/dkappa_ai` for

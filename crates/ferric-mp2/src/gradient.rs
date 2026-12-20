@@ -664,7 +664,7 @@ fn integral_response_gradient_3c2c_timed(
     // spin-scaled pair weight otherwise), one pooled GEMM per occupied i (the
     // same object the Z-vector's Imat build uses).
     let xov_tok = acc.begin("resp: x_ov (per-i GEMMs)");
-    let x_ov = inter.x_ov();
+    let x_ov = inter.x_ov()?;
     acc.stop(xov_tok);
     let y_ov = acc.time("resp: y_ov = V^-1/2 x_ov", || {
         with_blas_threads(opt_in_blas_threads(), || inter.v_inv_sqrt.t().dot(&*x_ov))
@@ -1829,7 +1829,7 @@ mod tests {
         let nov = nocc * nvir;
         let naux = inter.naux;
         let c = rhf.mos_r();
-        let t2 = &inter.t2;
+        let t2 = &inter.t2.to_vec(&inter.b_ov).unwrap();
 
         // Get raw 3-center integrals and metric
         let eri3_ao = threeindex::eri3_tensor(op, &obs, &dfbs).unwrap();

@@ -26,7 +26,13 @@ pub type Producer<'p> =
 
 enum Kind<'p> {
     Stored(PanelStore),
-    Recompute { produce: Producer<'p>, buf: Vec<f64> },
+    /// A store owned elsewhere (for example by a struct that also owns what a
+    /// recomputing producer would borrow), read through the panel API.
+    Borrowed(&'p PanelStore),
+    Recompute {
+        produce: Producer<'p>,
+        buf: Vec<f64>,
+    },
 }
 
 /// A `rows × cols` tensor stored in memory, on disk, or recomputed per panel.
@@ -70,7 +76,10 @@ impl<'p> Panels<'p> {
                     let n = panel_rows.min(rows - r0);
                     let s = &mut buf[..n * cols];
                     s.fill(0.0);
-                    produce(r0, ArrayViewMut2::from_shape((n, cols), &mut *s).map_err(shape_err)?)?;
+                    produce(
+                        r0,
+                        ArrayViewMut2::from_shape((n, cols), &mut *s).map_err(shape_err)?,
+                    )?;
                     store.write_rows(r0, s)?;
                     r0 += n;
                 }
@@ -98,6 +107,26 @@ impl<'p> Panels<'p> {
         }
     }
 
+    /// A store owned elsewhere, read through the panel API (no copy).
+    pub fn view(store: &'p PanelStore) -> Self {
+        Panels {
+            rows: store.rows(),
+            cols: store.cols(),
+            panel_rows: store.panel_rows(),
+            kind: Kind::Borrowed(store),
+        }
+    }
+
+    /// The owned backing store (memory or disk), to keep beside what a
+    /// [`Tier::Recompute`] producer would borrow; `None` when recomputed or
+    /// borrowed.
+    pub fn into_store(self) -> Option<PanelStore> {
+        match self.kind {
+            Kind::Stored(s) => Some(s),
+            _ => None,
+        }
+    }
+
     /// Rows.
     pub fn rows(&self) -> usize {
         self.rows
@@ -122,6 +151,7 @@ impl<'p> Panels<'p> {
     pub fn tier(&self) -> Tier {
         match &self.kind {
             Kind::Stored(s) => s.tier(),
+            Kind::Borrowed(s) => s.tier(),
             Kind::Recompute { .. } => Tier::Recompute,
         }
     }
@@ -130,6 +160,7 @@ impl<'p> Panels<'p> {
     pub fn store(&self) -> Option<&PanelStore> {
         match &self.kind {
             Kind::Stored(s) => Some(s),
+            Kind::Borrowed(s) => Some(s),
             Kind::Recompute { .. } => None,
         }
     }
@@ -157,6 +188,7 @@ impl<'p> Panels<'p> {
         let cols = self.cols;
         match &mut self.kind {
             Kind::Stored(s) => s.with_rows(r0, n, buf, |v| f(r0, v)),
+            Kind::Borrowed(s) => s.with_rows(r0, n, buf, |v| f(r0, v)),
             Kind::Recompute { produce, .. } => {
                 buf.clear();
                 buf.resize(n * cols, 0.0);
@@ -181,6 +213,7 @@ impl<'p> Panels<'p> {
         let (rows, cols, step) = (self.rows, self.cols, self.panel_rows);
         match &mut self.kind {
             Kind::Stored(s) => s.for_each_panel(f),
+            Kind::Borrowed(s) => s.for_each_panel(f),
             Kind::Recompute { produce, buf } => {
                 let mut r0 = 0;
                 while r0 < rows {
@@ -191,7 +224,10 @@ impl<'p> Panels<'p> {
                         r0,
                         ArrayViewMut2::from_shape((n, cols), &mut buf[..]).map_err(shape_err)?,
                     )?;
-                    f(r0, ArrayView2::from_shape((n, cols), &buf[..]).map_err(shape_err)?)?;
+                    f(
+                        r0,
+                        ArrayView2::from_shape((n, cols), &buf[..]).map_err(shape_err)?,
+                    )?;
                     r0 += n;
                 }
                 Ok(())
@@ -242,7 +278,9 @@ mod tests {
             let mut buf = Vec::new();
             for k in (0..p.npanels()).rev() {
                 let mut part = p
-                    .with_panel(k, &mut buf, |_, v| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>())
+                    .with_panel(k, &mut buf, |_, v| {
+                        v.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+                    })
                     .unwrap();
                 part.extend(by_panel);
                 by_panel = part;
@@ -284,13 +322,18 @@ mod tests {
         };
         let mut built = Panels::build(rows, cols, "test", &res, fill).unwrap();
         let mut data = vec![0.0; rows * cols];
-        built.for_each_panel(|r0, v| {
-            data[r0 * cols..(r0 + v.nrows()) * cols].copy_from_slice(v.as_slice().unwrap());
-            Ok(())
-        })
-        .unwrap();
-        let mut p = Panels::stored(PanelStore::from_vec(rows, cols, pr, "test", data.clone()).unwrap());
-        assert_eq!((p.tier(), p.npanels(), p.panel_rows()), (Tier::Memory, 3, pr));
+        built
+            .for_each_panel(|r0, v| {
+                data[r0 * cols..(r0 + v.nrows()) * cols].copy_from_slice(v.as_slice().unwrap());
+                Ok(())
+            })
+            .unwrap();
+        let mut p =
+            Panels::stored(PanelStore::from_vec(rows, cols, pr, "test", data.clone()).unwrap());
+        assert_eq!(
+            (p.tier(), p.npanels(), p.panel_rows()),
+            (Tier::Memory, 3, pr)
+        );
         let mut back = Vec::new();
         p.for_each_panel(|_, v| {
             back.extend(v.iter().copied());
@@ -298,5 +341,13 @@ mod tests {
         })
         .unwrap();
         assert_eq!(back, data);
+        let store = p.into_store().unwrap();
+        let mut seen = Panels::view(&store);
+        let mut buf = Vec::new();
+        let mid = seen
+            .with_panel(1, &mut buf, |r0, v| (r0, v.to_owned()))
+            .unwrap();
+        assert_eq!(mid.0, pr);
+        assert_eq!(mid.1.as_slice().unwrap(), &data[pr * cols..2 * pr * cols]);
     }
 }

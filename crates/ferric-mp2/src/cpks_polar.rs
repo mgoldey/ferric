@@ -528,7 +528,14 @@ pub fn static_relaxed_density_ao(
     // L = ferric Lagrangian (integral part; == PySCF Imat_vo to 4e-17 for canonical).
     let f_mo = c.t().dot(rhf.fock_r()).dot(c);
     let b_full = crate::oo_rimp2::compute_b_full_mo(obs, dfbs, op, c)?;
-    let l = crate::zvector::build_lagrangian(&f_mo, &inter.t2, p_oo, p_vv, &orb, &b_full);
+    let l = crate::zvector::build_lagrangian(
+        &f_mo,
+        &inter.t2.to_vec(&inter.b_ov)?,
+        p_oo,
+        p_vv,
+        &orb,
+        &b_full,
+    );
 
     // Xvo = L + (2J−K)[dm_P]_vo.
     let veff = veff_vo_mo(ctx, obs, bounds, c, &dm_p, &orb)?;

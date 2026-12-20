@@ -48,7 +48,7 @@
 //!
 //! ## Exactness
 //!
-//! At one rank (`ctx.reduces()` false) this IS [`crate::rimp2::ri_mp2_spin_components`],
+//! At one rank (`ctx.reduces()` false) this IS [`crate::rimp2::ri_mp2_energy_fitted`] (the bits of [`crate::rimp2::ri_mp2_spin_components`] in memory),
 //! bit for bit. Across ranks every value is computed by the same kernel with
 //! the same shapes: an MO row does not depend on its neighbours, the dressing
 //! sees the serial k-chunks (`MO_STREAM_CHUNK` edges from 0, which are the
@@ -81,8 +81,8 @@
 
 use crate::rimp2::{
     active_mo_blocks, eri3_budget_bytes, metric_inverse_sqrt, mo_stream_chunk_for,
-    mo_transform_rows, pair_energy_of_block, pair_partials_from_blocks, ri_mp2_spin_components,
-    rotated_three_index_basis, sum_pair_partials, RiMp2Config, MO_STREAM_CHUNK,
+    mo_transform_rows, pair_energy_of_block, pair_partials_from_blocks, ri_mp2_energy_fitted,
+    rotated_three_index_basis, sum_pair_partials, RiFit, RiMp2Config, MO_STREAM_CHUNK,
 };
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -401,7 +401,7 @@ pub fn share_reference(ctx: &ParallelContext, rhf: &ScfResult) -> ScfResult {
 /// transform, dressing and pair energies distributed over the ranks of `ctx`
 /// (see the module doc for the partition and its exactness). Collective:
 /// every rank of the world calls it with the same arguments. One rank (or no
-/// MPI world) runs [`ri_mp2_spin_components`] unchanged.
+/// MPI world) runs the serial RI-MP2 energy ([`ri_mp2_energy_fitted`]: the aux-major bits in memory, and the occupied-panel tiers below the budget).
 pub fn run_mpi_ri_mp2(
     ctx: &ParallelContext,
     mol: &Molecule,
@@ -445,13 +445,14 @@ pub fn run_mpi_ri_mp2(
                         memory_budget_bytes: Some(budget),
                         ..config.clone()
                     };
-                    let (sc, _) = ri_mp2_spin_components(mol, obs, dfbs, op, &rhf, config)?;
+                    let sc =
+                        ri_mp2_energy_fitted(mol, obs, dfbs, op, &rhf, config, &RiFit::Coulomb)?;
                     serial_result(sc, &rhf)
                 }
             }
         })??
     } else {
-        let (sc, _) = ri_mp2_spin_components(mol, obs, dfbs, op, rhf, config)?;
+        let sc = ri_mp2_energy_fitted(mol, obs, dfbs, op, rhf, config, &RiFit::Coulomb)?;
         serial_result(sc, rhf)?
     };
     res.precision = probe.finish(ferric_core::gpu::provenance::RIMP2_KERNELS);

@@ -7,6 +7,7 @@
 //! a controllable RI approximation error that is negligible for matched
 //! auxiliary basis sets.
 
+use crate::mo_factors::MoPair;
 use crate::mo_transform::transform_3center_ov;
 pub use crate::omega_ri::RiFit;
 use crate::worker_width::WorkerWidth;
@@ -19,7 +20,6 @@ use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
-use crate::mo_factors::MoPair;
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::store::{Panels, Residency, StoreWant, Tier};
 use ndarray::{Array2, Array3, Axis, CowArray};
@@ -1434,7 +1434,8 @@ pub fn ri_mp2_spin_components_fitted(
     drop(src);
     let _g_i_charge = charge_mo_side_soft(
         "RI-MP2 g_i per-worker energy transient",
-        mo_side_worker_bytes(nocc, nvir).saturating_mul(width.run_width(G_I_WIDTH).min(nocc.max(1))),
+        mo_side_worker_bytes(nocc, nvir)
+            .saturating_mul(width.run_width(G_I_WIDTH).min(nocc.max(1))),
     );
     // The mixed-precision error map covers the Coulomb, erfc and terfc energies
     // (`mixed_energy_operator`); any other operator, a kappa-regularised run or
@@ -1531,7 +1532,10 @@ pub(crate) fn device_in_play() -> bool {
     #[cfg(feature = "gpu")]
     {
         ferric_core::gpu::settings().mode != ferric_core::gpu::GpuMode::Off
-            && matches!(ferric_core::gpu::status(), ferric_core::gpu::GpuStatus::Ready(_))
+            && matches!(
+                ferric_core::gpu::status(),
+                ferric_core::gpu::GpuStatus::Ready(_)
+            )
     }
     #[cfg(not(feature = "gpu"))]
     {
@@ -1690,8 +1694,7 @@ impl<A> RiMp2Prep<A> {
     ) -> Result<Self, FerricError> {
         if !fit.is_coulomb() && config.metric_op.is_some() {
             return Err(FerricError::General(
-                "RI-MP2: the omega-RI fit and RiMp2Config::metric_op are mutually exclusive"
-                    .into(),
+                "RI-MP2: the omega-RI fit and RiMp2Config::metric_op are mutually exclusive".into(),
             ));
         }
         if let Some(k) = config.kappa {
@@ -2151,7 +2154,13 @@ where
     F: Fn(usize) -> Array2<f64> + Sync,
 {
     let g_i = pair_block(i);
-    pair_partial_of_block(&g_i.view(), eps, (nocc, nvir, first_occ, nocc_total), kappa, i)
+    pair_partial_of_block(
+        &g_i.view(),
+        eps,
+        (nocc, nvir, first_occ, nocc_total),
+        kappa,
+        i,
+    )
 }
 
 /// The `(e_os_i, e_ss_i)` partial of occupied `i` from its formed block
@@ -2342,10 +2351,12 @@ pub fn ri_mp2_fitted_on(
 /// `oo_rimp2_gradient.rs` takes `&Mp2Intermediates`).
 #[derive(Debug)]
 pub struct Mp2Intermediates {
-    /// Closed-shell MP2 amplitudes `t_ij^ab = (ia|jb)/(ε_i+ε_j−ε_a−ε_b)`,
-    /// flat C-order `(nocc·nvir)²` with index `(i·nvir+a)·nocc·nvir + j·nvir+b`
-    /// (active occupieds only).
-    pub t2: Vec<f64>,
+    /// Closed-shell MP2 amplitudes `t_ij^ab = (ia|jb)/(ε_i+ε_j−ε_a−ε_b)`
+    /// (active occupieds only) as occupied slabs in memory, on disk or
+    /// recomputed from `b_ov` ([`T2Slabs`]; read them through
+    /// [`Self::t2_panels`]). Flat, the index is
+    /// `(i·nvir+a)·nocc·nvir + j·nvir+b`.
+    pub t2: T2Slabs,
     /// B^P_{ia}, shape (naux, nocc*nvir), occ-vir block
     pub b_ov: Array2<f64>,
     /// B^P_{ij}, shape (naux, nocc*nocc), occ-occ block. `None` when built via
@@ -2441,7 +2452,7 @@ impl Mp2Intermediates {
         e_mp2: f64,
     ) -> Self {
         Self {
-            t2,
+            t2: T2Slabs::in_memory(t2, space),
             b_ov,
             b_oo,
             b_vv,
@@ -2518,18 +2529,24 @@ impl Mp2Intermediates {
     /// The RI three-index density `x[P, ia]` the Z-vector and the 3c/2c
     /// response contract: the given one, or `Σ_jb T̃_ij^ab B^P_jb` from the
     /// MP2 amplitudes.
-    pub(crate) fn x_ov(&self) -> std::borrow::Cow<'_, Array2<f64>> {
-        match &self.x_ov_given {
+    pub(crate) fn x_ov(&self) -> Result<std::borrow::Cow<'_, Array2<f64>>, FerricError> {
+        Ok(match &self.x_ov_given {
             Some(x) => std::borrow::Cow::Borrowed(x),
-            None => std::borrow::Cow::Owned(crate::zvector::build_x_ov_weighted(
-                &self.t2,
+            None => std::borrow::Cow::Owned(crate::zvector::build_x_ov_weighted_panels(
+                &mut self.t2_panels()?,
                 &self.b_ov,
                 self.nocc,
                 self.nvir,
                 self.naux,
                 self.spin_scaling,
-            )),
-        }
+            )?),
+        })
+    }
+
+    /// The amplitudes as occupied slabs, read in place, from disk, or
+    /// regenerated from `b_ov` panel by panel.
+    pub fn t2_panels(&self) -> Result<Panels<'_>, FerricError> {
+        self.t2.panels(&self.b_ov)
     }
 
     /// The active occupied/virtual orbital partition for these intermediates.
@@ -2574,12 +2591,133 @@ impl Mp2Intermediates {
             self.p_oo *= c_ss;
             self.p_vv *= c_ss;
         } else {
-            let (os_oo, os_vv) = opposite_spin_density(&self.t2, self.nocc, self.nvir);
+            let (os_oo, os_vv) = crate::oo_rimp2::pair_density_panels(
+                &mut self.t2_panels()?,
+                self.nocc,
+                self.nvir,
+                crate::oo_rimp2::PairDensity::OppositeSpin,
+            )?;
             self.p_oo = c_ss * &self.p_oo + (c_os - c_ss) * &os_oo;
             self.p_vv = c_ss * &self.p_vv + (c_os - c_ss) * &os_vv;
         }
         self.spin_scaling = scaling;
         Ok(())
+    }
+}
+
+/// The closed-shell MP2 amplitudes of [`Mp2Intermediates`] as occupied
+/// slabs (row `i` = the `nvir × nov` slab `t2[(i,·), :]`): a memory or disk
+/// [`PanelStore`], or nothing when they are recomputed from `b_ov` per panel
+/// ([`crate::oo_rimp2::t2_panels`]). The struct that owns `b_ov` owns this,
+/// so the recomputing producer borrows `b_ov` only while the panels are read
+/// ([`Self::panels`]).
+#[derive(Debug)]
+pub struct T2Slabs {
+    store: Option<ferric_tensors::store::PanelStore>,
+    residency: Residency,
+    eps: Vec<f64>,
+    space: OrbitalSpace,
+}
+
+impl T2Slabs {
+    /// Decide where the amplitudes live against `budget` beside `resident`
+    /// bytes (the intermediates' `B` blocks) and build them from `b_ov`.
+    ///
+    /// Panel height: every occupied orbital when the whole `nov²` array fits
+    /// (one panel: [`crate::oo_rimp2::compute_t2`]'s bits); else the widest
+    /// height whose three panels fit (two on disk, one being gathered or
+    /// produced). [`decide_all`](ferric_tensors::store::decide_all) then puts
+    /// them in memory, on disk, or recomputed (the want is recomputable: `b_ov`
+    /// stays resident beside them).
+    pub(crate) fn build(
+        b_ov: &Array2<f64>,
+        eps: &[f64],
+        space: OrbitalSpace,
+        resident: usize,
+        budget: usize,
+    ) -> Result<Self, FerricError> {
+        use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule};
+        let (nocc, nvir) = (space.nocc, space.nvir);
+        let cols = nvir * nocc * nvir;
+        let row_bytes = cols.saturating_mul(8).max(1);
+        let whole = nocc.saturating_mul(row_bytes);
+        let avail = budget.saturating_sub(resident);
+        let panel_rows = if whole <= avail {
+            nocc.max(1)
+        } else {
+            WidthRule::up_to(nocc.max(1)).width_within(avail, 3 * row_bytes)
+        };
+        let mut plan = MemoryPlan::with_budget_bytes(budget, "RI-MP2 gradient");
+        plan.reserve(
+            "RI-MP2 intermediates B blocks",
+            resident / 8,
+            Lifetime::Resident,
+        );
+        if panel_rows < nocc {
+            plan.reserve(
+                &format!("t2 panel being gathered or produced ({panel_rows} occupied)"),
+                panel_rows.saturating_mul(cols),
+                Lifetime::Transient,
+            );
+        }
+        let want =
+            StoreWant::new("RI-MP2 t2 occupied slabs", nocc, cols, panel_rows).recomputable();
+        let residency = ferric_tensors::store::decide_all(&mut plan, &[want])?[0];
+        let store = crate::oo_rimp2::t2_panels(b_ov, eps, space, &residency)?.into_store();
+        Ok(Self {
+            store,
+            residency,
+            eps: eps.to_vec(),
+            space,
+        })
+    }
+
+    /// Flat amplitudes held in memory as one panel (an empty `t2` for
+    /// intermediates that carry none).
+    pub(crate) fn in_memory(t2: Vec<f64>, space: OrbitalSpace) -> Self {
+        let cols = space.nvir * space.nocc * space.nvir;
+        let rows = if t2.is_empty() { 0 } else { space.nocc };
+        let residency = Residency {
+            tier: Tier::Memory,
+            panel_rows: rows.max(1),
+        };
+        let store = ferric_tensors::store::PanelStore::from_vec(rows, cols, rows, "MP2 t2", t2)
+            .expect("t2 is nocc x nvir*nov");
+        Self {
+            store: Some(store),
+            residency,
+            eps: Vec::new(),
+            space,
+        }
+    }
+
+    /// Where the amplitudes live.
+    pub fn tier(&self) -> Tier {
+        self.residency.tier
+    }
+
+    /// Occupied orbitals per panel.
+    pub fn panel_rows(&self) -> usize {
+        self.residency.panel_rows
+    }
+
+    /// The slabs as [`Panels`], regenerated from `b_ov` when recomputed.
+    pub fn panels<'a>(&'a self, b_ov: &'a Array2<f64>) -> Result<Panels<'a>, FerricError> {
+        match &self.store {
+            Some(st) => Ok(Panels::view(st)),
+            None => crate::oo_rimp2::t2_panels(b_ov, &self.eps, self.space, &self.residency),
+        }
+    }
+
+    /// The flat `nov²` array (a copy; for the dense consumers, CPKS).
+    pub fn to_vec(&self, b_ov: &Array2<f64>) -> Result<Vec<f64>, FerricError> {
+        let mut p = self.panels(b_ov)?;
+        let mut out = Vec::with_capacity(p.rows() * p.cols());
+        p.for_each_panel(|_, v| {
+            out.extend_from_slice(v.as_slice().expect("contiguous"));
+            Ok(())
+        })?;
+        Ok(out)
     }
 }
 
@@ -2650,38 +2788,21 @@ impl SpinScaling {
 /// ```
 ///
 /// the `T̃ = t` member of [`crate::oo_rimp2::build_mp2_density`]'s family
-/// (`T̃ = 2t − t̄`). `t2` is the flat `(nocc·nvir)²` array of
-/// [`Mp2Intermediates::t2`]. Viewed as an `nocc × (nvir·nocc·nvir)` matrix
-/// `R`, `P_oo = −R Rᵀ`; with `A_i` its rows `i·nvir..(i+1)·nvir` as an
-/// `nvir × nocc·nvir` matrix, `P_vv = Σ_i A_i A_iᵀ`. One BLAS thread per
-/// GEMM and the `i` terms added in order, so the result does not depend on
-/// the thread count.
+/// (`T̃ = 2t − t̄`), through the same tasks: `P_vv = Σ_i A_i A_iᵀ` per slab
+/// `A_i = t2[(i,·), :]`, and `P_oo` per `k` over gathered `A_ik` blocks, so it
+/// runs on occupied slabs in memory, on disk or recomputed with the same bits
+/// ([`crate::oo_rimp2::pair_density_panels`]). One BLAS thread per GEMM and
+/// the terms added in index order: thread-count independent.
 pub fn opposite_spin_density(t2: &[f64], nocc: usize, nvir: usize) -> (Array2<f64>, Array2<f64>) {
-    use ndarray::{s, ArrayView2};
-    use rayon::prelude::*;
     let nov = nocc * nvir;
     assert_eq!(t2.len(), nov * nov, "opposite_spin_density: t2 length");
-    if nov == 0 {
-        return (Array2::zeros((nocc, nocc)), Array2::zeros((nvir, nvir)));
-    }
-    let r = ArrayView2::from_shape((nocc, nvir * nov), t2).expect("t2 is nocc x nvir*nov");
-    let t = ArrayView2::from_shape((nov, nov), t2).expect("t2 is nov x nov");
-    let (p_oo, per_i): (Array2<f64>, Vec<Array2<f64>>) = with_blas_threads(1, || {
-        let p_oo = -r.dot(&r.t());
-        let per_i = (0..nocc)
-            .into_par_iter()
-            .map(|i| {
-                let a_i = t.slice(s![i * nvir..(i + 1) * nvir, ..]);
-                a_i.dot(&a_i.t())
-            })
-            .collect();
-        (p_oo, per_i)
-    });
-    let mut p_vv = Array2::<f64>::zeros((nvir, nvir));
-    for acc in &per_i {
-        p_vv += acc;
-    }
-    (p_oo, p_vv)
+    crate::oo_rimp2::pair_density_slabbed(
+        t2,
+        nocc,
+        nvir,
+        crate::oo_rimp2::MP2_DENSITY_SLAB_ELEMS,
+        crate::oo_rimp2::PairDensity::OppositeSpin,
+    )
 }
 
 /// Compact RI-MO intermediates needed for RPA-family methods.
@@ -3114,9 +3235,18 @@ fn compute_mp2_intermediates_impl(
     );
     let (e_os, e_ss) = (sc.e_os, sc.e_ss);
 
-    // One nov² buffer: the integrals were returned beside t2 and dropped.
-    let t2 = crate::oo_rimp2::compute_t2(&b_ov, rhf.eps_r(), nocc, nvir, nocc_total, first_occ);
-    let (p_oo, p_vv) = crate::oo_rimp2::build_mp2_density(&t2, nocc, nvir);
+    // The amplitudes as occupied slabs where the plan puts them (in memory as
+    // one nov² buffer when it fits: compute_t2's bits).
+    let space = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
+    let t2 = T2Slabs::build(
+        &b_ov,
+        rhf.eps_r(),
+        space,
+        mo_side_alloc_bytes(naux, nocc, nvir, with_oo_vv),
+        ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
+    )?;
+    let (p_oo, p_vv) =
+        crate::oo_rimp2::build_mp2_density_panels(&mut t2.panels(&b_ov)?, nocc, nvir)?;
 
     Ok(Mp2Intermediates {
         t2,
@@ -4420,7 +4550,10 @@ pub(crate) mod store_tests {
     /// with the one-panel (aux-major) energies to rounding, not bit for bit.
     fn assert_close(a: &SpinComponents, b: &SpinComponents, what: &str) {
         for (x, y) in [(a.e_os, b.e_os), (a.e_ss, b.e_ss), (a.e_total, b.e_total)] {
-            assert!((x - y).abs() <= 1e-13 * y.abs().max(1e-3), "{what}: {x} vs {y}");
+            assert!(
+                (x - y).abs() <= 1e-13 * y.abs().max(1e-3),
+                "{what}: {x} vs {y}"
+            );
         }
     }
 
@@ -4466,7 +4599,9 @@ pub(crate) mod store_tests {
                         let n = v.nrows();
                         let blk = b_ov.slice(ndarray::s![.., i0 * nvir..(i0 + n) * nvir]);
                         let flat = blk.as_standard_layout();
-                        v.as_slice_mut().unwrap().copy_from_slice(flat.as_slice().unwrap());
+                        v.as_slice_mut()
+                            .unwrap()
+                            .copy_from_slice(flat.as_slice().unwrap());
                         Ok(())
                     })
                     .unwrap();
@@ -4557,7 +4692,148 @@ pub(crate) mod store_tests {
         let plan = OvStorePlan::decide("t", &[(naux, nocc, nvir)], budget).unwrap();
         assert_eq!(plan.residency[0].tier, Tier::Disk);
         assert!(plan.residency[0].panel_rows < nocc, "{:?}", plan.residency);
-        let got = ri_mp2(&mol, &obs, &dfbs, op, &rhf, &tight).unwrap().mp2_corr;
+        let got = ri_mp2(&mol, &obs, &dfbs, op, &rhf, &tight)
+            .unwrap()
+            .mp2_corr;
         assert!((got - ample).abs() < 1e-11, "tight {got} vs ample {ample}");
+    }
+
+    /// The amplitudes as occupied slabs: at every tier the same bits for a
+    /// given panel height; one panel is `compute_t2`'s array; the densities
+    /// (MP2 and opposite-spin) and `x_ov` (MP2 and SCS weights) do not depend
+    /// on the panel height beyond the slabs' own values, and at one panel are
+    /// the flat routines' bits.
+    #[test]
+    fn t2_slabs_density_and_x_ov_bits_follow_the_panel_height_only() {
+        use crate::oo_rimp2::{
+            build_mp2_density, build_mp2_density_panels, compute_t2, pair_density_panels,
+            t2_panels, PairDensity,
+        };
+        let (naux, nocc, nvir) = (17, 4, 5);
+        let mut seed = 5u64;
+        let mut r = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64) - 0.5
+        };
+        let b = Array2::from_shape_fn((naux, nocc * nvir), |_| r());
+        let eps: Vec<f64> = (0..nocc + nvir + 1)
+            .map(|k| {
+                if k <= nocc {
+                    -2.0 + 0.1 * k as f64
+                } else {
+                    0.3 * k as f64
+                }
+            })
+            .collect();
+        let space = OrbitalSpace::new(nocc, nvir, nocc + 1, 1);
+        let scs = SpinScaling {
+            c_os: 1.2,
+            c_ss: 1.0 / 3.0,
+        };
+        let flat = compute_t2(&b, &eps, nocc, nvir, nocc + 1, 1);
+        let bits = |a: &Array2<f64>| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for panel in [nocc, 1, 3] {
+            let mut first: Option<Vec<Vec<u64>>> = None;
+            for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
+                let res = Residency {
+                    tier,
+                    panel_rows: panel,
+                };
+                let mut t = t2_panels(&b, &eps, space, &res).unwrap();
+                let (p_oo, p_vv) = build_mp2_density_panels(&mut t, nocc, nvir).unwrap();
+                let (o_oo, o_vv) =
+                    pair_density_panels(&mut t, nocc, nvir, PairDensity::OppositeSpin).unwrap();
+                let x_mp2 = crate::zvector::build_x_ov_weighted_panels(
+                    &mut t,
+                    &b,
+                    nocc,
+                    nvir,
+                    naux,
+                    SpinScaling::MP2,
+                )
+                .unwrap();
+                let x_scs =
+                    crate::zvector::build_x_ov_weighted_panels(&mut t, &b, nocc, nvir, naux, scs)
+                        .unwrap();
+                let got = vec![
+                    bits(&p_oo),
+                    bits(&p_vv),
+                    bits(&o_oo),
+                    bits(&o_vv),
+                    bits(&x_mp2),
+                    bits(&x_scs),
+                ];
+                if panel == nocc {
+                    let (w_oo, w_vv) = build_mp2_density(&flat, nocc, nvir);
+                    let (v_oo, v_vv) = opposite_spin_density(&flat, nocc, nvir);
+                    let want = vec![
+                        bits(&w_oo),
+                        bits(&w_vv),
+                        bits(&v_oo),
+                        bits(&v_vv),
+                        bits(&crate::zvector::build_x_ov_weighted(
+                            &flat,
+                            &b,
+                            nocc,
+                            nvir,
+                            naux,
+                            SpinScaling::MP2,
+                        )),
+                        bits(&crate::zvector::build_x_ov_weighted(
+                            &flat, &b, nocc, nvir, naux, scs,
+                        )),
+                    ];
+                    assert_eq!(got, want, "{tier:?}: one panel vs the flat routines");
+                    let mut all = Vec::new();
+                    t.for_each_panel(|_, v| {
+                        all.extend(v.iter().map(|x| x.to_bits()));
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert_eq!(all, flat.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
+                }
+                let first = first.get_or_insert_with(|| got.clone());
+                assert_eq!(&got, first, "{tier:?} panel {panel}");
+            }
+        }
+    }
+
+    /// The analytic RI-MP2 and SCS-MP2 gradients with the amplitudes in
+    /// memory, on scratch disk and recomputed from `B(P|ia)`: the same bits.
+    #[test]
+    fn rimp2_gradient_memory_equals_disk_equals_recompute() {
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let (mol, obs, dfbs, rhf) = water();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let cfg = RiMp2Config {
+            frozen_core: 1,
+            ..Default::default()
+        };
+        let scs = crate::scs::ScsMp2Config {
+            frozen_core: 1,
+            ..Default::default()
+        };
+        let run = |p| {
+            with_policy(p, || {
+                let g = crate::gradient::rimp2_gradient_analytical(
+                    &mol, &obs, &dfbs, op, &bounds, &rhf, &cfg, None,
+                )
+                .unwrap();
+                let h = crate::gradient::scs_mp2_gradient_analytical(
+                    &mol, &obs, &dfbs, op, &bounds, &rhf, &scs, None,
+                )
+                .unwrap();
+                g.iter()
+                    .chain(h.iter())
+                    .map(|x| x.to_bits())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let mem = run(StoragePolicy::Memory);
+        assert_eq!(run(StoragePolicy::Disk), mem, "disk vs memory");
+        assert_eq!(run(StoragePolicy::Recompute), mem, "recompute vs memory");
     }
 }
