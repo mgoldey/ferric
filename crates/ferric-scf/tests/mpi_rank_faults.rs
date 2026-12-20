@@ -333,8 +333,7 @@ fn mpi_rank_faults_a_df_increments_build_on_one_rank_fails_every_rank() {
 
 /// A rank-local failure in a four-centre J/K build: before its first vote
 /// (the digest), and just before its reduction, for the default direct
-/// builders of RHF, UHF and ROHF, LinK's closed-shell J/K walk, and the
-/// LinK exchange beside DirectJ (open shell).
+/// builders of RHF, UHF and ROHF and LinK's J/K walk (RHF and UHF).
 #[test]
 fn mpi_rank_faults_a_direct_jk_build_on_one_rank_fails_every_rank() {
     let world = ParallelContext::default();
@@ -354,17 +353,14 @@ fn mpi_rank_faults_a_direct_jk_build_on_one_rank_fails_every_rank() {
         });
     }
     let link = direct_config().with_k_builder(ferric_scf::options::KBuilderKind::Link);
-    // Closed shell: LinK builds J and K in one walk, settled in its J/K
-    // reduction.
+    // LinK builds J and K in one walk, closed and open shell, settled in its
+    // J/K reduction.
     every_rank_fails(&world, stage::LINK_JK, || {
         solve_rhf(&world, &closed, &cp, op, &cb, &link)
     });
-    // Open shell: DirectJ beside the K-only LinK walk.
-    for site in [stage::JK_DIGEST, stage::DIRECT_J, stage::LINK_K] {
-        every_rank_fails(&world, site, || {
-            ferric_scf::uhf::solve_uhf(&world, &open, &op_, &ob, &link)
-        });
-    }
+    every_rank_fails(&world, stage::LINK_JK, || {
+        ferric_scf::uhf::solve_uhf(&world, &open, &op_, &ob, &link)
+    });
 }
 
 /// `rhf::build_multi_jk` (the Python `get_jk` path) with a rank-local

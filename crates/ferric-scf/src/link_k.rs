@@ -100,6 +100,32 @@ static LINK_DEBUG: ferric_core::config::ConfigVar<bool> = ferric_core::config::C
     validate: ferric_core::config::accept_any,
 };
 
+/// Test probe: the LinK builds this thread started, K-only walks and fused
+/// J/K walks, counted at the builder's entry, which runs on the SCF's own
+/// thread (the walk's rayon workers never touch it). Not part of the API.
+#[doc(hidden)]
+pub mod link_probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static BUILDS: Cell<[usize; 2]> = const { Cell::new([0, 0]) };
+    }
+
+    pub(crate) fn note(fused: bool) {
+        BUILDS.with(|b| {
+            let mut v = b.get();
+            v[usize::from(fused)] += 1;
+            b.set(v);
+        });
+    }
+
+    /// `(K-only builds, fused J/K builds)` started on this thread so far.
+    pub fn counts() -> (usize, usize) {
+        let v = BUILDS.with(Cell::get);
+        (v[0], v[1])
+    }
+}
+
 /// Whether the LinK debug trace is on (`FERRIC_LINK_DEBUG=1/true/on/yes`).
 pub(crate) fn link_debug() -> bool {
     LINK_DEBUG.toggle()
@@ -226,6 +252,7 @@ struct LinkWalk<'w, Bw: Bound> {
 
 impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
     fn build(&mut self, d: &Array2<f64>, k: &mut Array2<f64>) -> Result<usize, FerricError> {
+        link_probe::note(false);
         let nbf = self.prep.nbasis();
         let shapes = crate::quartet_scatter::check_nbf_shapes(
             "LinkK::build",
@@ -316,12 +343,11 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
         true
     }
 
-    /// The fused J+K walk (`FusedWalk`) runs on the unrotated
-    /// Coulomb operator. A rotated basis or an attenuated operator (the
-    /// short-range exchange of a range-separated hybrid, whose J is not
-    /// wanted) keeps the K-only walk beside a separate J.
+    /// The fused J+K walk (`FusedWalk`) needs the Coulomb operator. An
+    /// attenuated one (the short-range exchange of a range-separated hybrid)
+    /// shares no integrals with J, so it keeps the K-only walk.
     fn fuses_coulomb(&mut self) -> bool {
-        self.op == Operator::coulomb() && matches!(self.rotation(), Ok(None))
+        self.op == Operator::coulomb()
     }
 
     fn build_jk(
@@ -330,14 +356,95 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
         j: &mut Array2<f64>,
         k: &mut Array2<f64>,
     ) -> Result<usize, FerricError> {
+        self.build_fused(&[d], &mut [j, k])
+    }
+
+    fn build_jk_open(
+        &mut self,
+        (d_a, d_b): (&Array2<f64>, &Array2<f64>),
+        j: &mut Array2<f64>,
+        (k_a, k_b): (&mut Array2<f64>, &mut Array2<f64>),
+    ) -> Result<usize, FerricError> {
+        self.build_fused(&[d_a, d_b], &mut [j, k_a, k_b])
+    }
+}
+
+impl<B: Bound + Sync> LinkK<'_, B> {
+    /// The fused walk of [`KBuilder::build_jk`] (one density: `outs = [J, K]`)
+    /// or [`KBuilder::build_jk_open`] (`ds = [D_α, D_β]`: `outs = [J[D_α +
+    /// D_β], K_α, K_β]`), OVERWRITING `outs`. On a contraction-rotated basis
+    /// the walk runs on the rotated shells (`D' = Tᵀ D T`) and each matrix
+    /// comes back as `T X' Tᵀ`, as in [`LinkK::build_rotated`]. Collectives
+    /// in the order of [`KBuilder::build`]: a failed rotation in the first
+    /// vote, the rotated build's charge vote, then the walk's.
+    fn build_fused(
+        &mut self,
+        ds: &[&Array2<f64>],
+        outs: &mut [&mut Array2<f64>],
+    ) -> Result<usize, FerricError> {
+        link_probe::note(true);
         let nbf = self.prep.nbasis();
-        let pre = crate::quartet_scatter::check_nbf_shapes(
-            "LinkK::build_jk",
-            nbf,
-            &[("d", d.dim()), ("j", j.dim()), ("k", k.dim())],
-        )
-        .and_then(|()| self.ctx.check_interrupted())
-        .and_then(|()| match self.pool {
+        let mut shapes: Vec<(&str, (usize, usize))> = ds.iter().map(|d| ("d", d.dim())).collect();
+        shapes.extend(outs.iter().map(|o| ("out", o.dim())));
+        let pre = crate::quartet_scatter::check_nbf_shapes("LinkK::build_jk", nbf, &shapes)
+            .and_then(|()| self.ctx.check_interrupted());
+        let pre = match self.rotation() {
+            Err(e) => {
+                let e = pre.err().unwrap_or(e);
+                return Err(crate::direct_jk::gc_rotation::fail_first_vote(self.ctx, e));
+            }
+            Ok(Some(r)) => {
+                let _charge = r.charge_collective(self.ctx, pre, ds.len() + outs.len())?;
+                let rprep = &r.basis.prep;
+                if self.rot.is_none() {
+                    let pool = crate::engine_pool::EnginePool::new(
+                        self.op,
+                        rprep,
+                        ferric_integrals::engine_pool::eri_precision(),
+                    );
+                    let pool = match pool {
+                        Ok(p) => p,
+                        Err(e) => return Err(fail_fused(self.ctx, e, outs.len(), nbf)),
+                    };
+                    self.rot = Some(RotatedLink {
+                        sp: SignificantPairs::build(
+                            &crate::screening::LinkBound::SchwarzRef(&r.bounds),
+                            rprep.nshells(),
+                            self.thresh,
+                        ),
+                        pool,
+                    });
+                }
+                let kernel = self.rotated_kernel(&r, ds.len() + outs.len())?;
+                let rot = self.rot.as_ref().expect("rotated state built above");
+                let rbound = crate::screening::LinkBound::SchwarzRef(&r.bounds);
+                let drs: Vec<Array2<f64>> = ds.iter().map(|d| r.forward(d)).collect();
+                let dr_refs: Vec<&Array2<f64>> = drs.iter().collect();
+                let n = rprep.nbasis();
+                let mut xr: Vec<Array2<f64>> =
+                    (0..outs.len()).map(|_| Array2::zeros((n, n))).collect();
+                let count = {
+                    let mut xr_refs: Vec<&mut Array2<f64>> = xr.iter_mut().collect();
+                    FusedWalk {
+                        ctx: self.ctx,
+                        prep: rprep,
+                        bound: &rbound,
+                        thresh: self.thresh,
+                        mem_budget: self.mem_budget,
+                        pool: &rot.pool,
+                        kernel: kernel.as_deref(),
+                    }
+                    .run(&dr_refs, &mut xr_refs)?
+                };
+                for (o, x) in outs.iter_mut().zip(&xr) {
+                    o.fill(0.0);
+                    r.back_add(x, o)?;
+                }
+                return Ok(count);
+            }
+            Ok(None) => pre,
+        };
+        let pre = pre.and_then(|()| match self.pool {
             Some(_) => Ok(()),
             None => crate::engine_pool::EnginePool::new(
                 self.op,
@@ -347,21 +454,11 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
             .map(|p| self.pool = Some(p)),
         });
         if let Err(e) = pre {
-            // The walk's only collective is its J/K reduction; a rank that
-            // failed the steps above still enters it, carrying the failure.
-            return match crate::reduce::reduce_partials_across_ranks::<2>(
-                self.ctx,
-                Err(e),
-                (nbf, nbf),
-                crate::rank_agree::stage::LINK_JK,
-            ) {
-                Err(e) => Err(e),
-                Ok(_) => unreachable!("a failed partial is an error"),
-            };
+            return Err(fail_fused(self.ctx, e, outs.len(), nbf));
         }
         let pool = self.pool.as_ref().expect("pool initialized above");
-        // The fused walk screens every quartet on the density table itself,
-        // so it reads no density-pair list.
+        // The fused walk screens every quartet on the density tables
+        // themselves, so it reads no density-pair list.
         FusedWalk {
             ctx: self.ctx,
             prep: self.prep,
@@ -369,8 +466,54 @@ impl<'a, B: Bound + Sync> KBuilder for LinkK<'a, B> {
             thresh: self.thresh,
             mem_budget: self.mem_budget,
             pool,
+            kernel: None,
         }
-        .run(d, j, k)
+        .run(ds, outs)
+    }
+}
+
+impl<B: Bound + Sync> LinkK<'_, B> {
+    /// The shared-primitive kernel for the fused walk on rotated shells, on
+    /// the terms of the direct builder's (`DirectJK`): the `[scf] gc_kernel`
+    /// setting agreed across ranks, the Coulomb operator, and kernel data
+    /// that every rank could reserve (else every rank runs libint).
+    /// `matrices` is how many `n × n` buffers the build holds beside it.
+    fn rotated_kernel(
+        &self,
+        r: &crate::direct_jk::gc_rotation::RotatedJk,
+        matrices: usize,
+    ) -> Result<Option<std::sync::Arc<ferric_integrals::gc_kernel::GcKernelBasis>>, FerricError>
+    {
+        let Some(sb) = self.bound.gc_bounds() else {
+            return Ok(None);
+        };
+        let mode = sb.gc_kernel.mode_collective(self.ctx)?;
+        if mode == crate::direct_jk::gc_kernel::GcKernel::Off || self.op != Operator::coulomb() {
+            return Ok(None);
+        }
+        let n = r.basis.prep.nbasis();
+        let beside = matrices * n * n * std::mem::size_of::<f64>();
+        let kb = r.kernel_basis(ferric_integrals::engine_pool::eri_precision(), beside);
+        if !self.ctx.all_true(kb.is_ok(), "gc kernel: the kernel data") {
+            return Ok(None);
+        }
+        kb.map(Some)
+    }
+}
+
+/// A rank whose steps before the fused walk failed still enters the walk's
+/// reduction (its only collective after the rotation votes), carrying the
+/// failure, with the same number of matrices its peers reduce.
+fn fail_fused(ctx: &ParallelContext, e: FerricError, n_out: usize, nbf: usize) -> FerricError {
+    let stage = crate::rank_agree::stage::LINK_JK;
+    let r = if n_out == 3 {
+        crate::reduce::reduce_partials_across_ranks::<3>(ctx, Err(e), (nbf, nbf), stage).map(drop)
+    } else {
+        crate::reduce::reduce_partials_across_ranks::<2>(ctx, Err(e), (nbf, nbf), stage).map(drop)
+    };
+    match r {
+        Err(e) => e,
+        Ok(()) => unreachable!("a failed partial is an error"),
     }
 }
 
@@ -647,17 +790,23 @@ struct FusedWalk<'w, Bw: Bound> {
     thresh: f64,
     mem_budget: usize,
     pool: &'w crate::engine_pool::EnginePool,
+    /// The shared-primitive kernel of the rotated shells (`[scf]
+    /// gc_kernel`), which serves the `l1 + l2 + l3 + l4 <= 1` quartets it
+    /// covers in place of libint, as in the direct builder; `None` unrotated.
+    kernel: Option<&'w ferric_integrals::gc_kernel::GcKernelBasis>,
 }
 
 impl<Bw: Bound> FusedWalk<'_, Bw> {
-    /// The fused walk; OVERWRITES `j` and `k`.
+    /// The fused walk; OVERWRITES `outs`. One density: `outs = [J, K]`. Two
+    /// spin densities `[D_α, D_β]`: `outs = [J[D_α + D_β], K_α, K_β]`, with
+    /// the exchange key the larger of the two spins' blocks, so a quartet's
+    /// exchange is digested for both spins when either needs it.
     fn run(
         &self,
-        d: &Array2<f64>,
-        j: &mut Array2<f64>,
-        k: &mut Array2<f64>,
+        ds: &[&Array2<f64>],
+        outs: &mut [&mut Array2<f64>],
     ) -> Result<usize, FerricError> {
-        use crate::quartet_scatter::{build_d_max_shell, DensityScreen, PairSpec};
+        use crate::quartet_scatter::{build_d_max_shell, DensityScreen, PairSpec, SymScale};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let t_walk = std::time::Instant::now();
@@ -668,12 +817,34 @@ impl<Bw: Bound> FusedWalk<'_, Bw> {
         let thresh = self.thresh;
         let pool = self.pool;
 
-        let d_max_shell = build_d_max_shell(self.prep, d);
-        let jscreen = DensityScreen::JPair(&d_max_shell);
-        let kscreen = DensityScreen::FourPairK(&d_max_shell);
-        // Every density key is a max over blocks of this table, so no
-        // quartet's key exceeds its largest entry.
-        let d_top = d_max_shell.iter().fold(0.0f64, |a, &b| a.max(b));
+        // Densities and their shell-block tables: J reads the total density,
+        // K each spin's.
+        let d_total;
+        let (j_density, j_table, k_table) = match ds {
+            [d] => {
+                let t = build_d_max_shell(self.prep, d);
+                (*d, t.clone(), t)
+            }
+            [d_a, d_b] => {
+                d_total = *d_a + *d_b;
+                let ta = build_d_max_shell(self.prep, d_a);
+                let tb = build_d_max_shell(self.prep, d_b);
+                let tk = ndarray::Zip::from(&ta)
+                    .and(&tb)
+                    .map_collect(|a, b| a.max(*b));
+                let tj = build_d_max_shell(self.prep, &d_total);
+                (&d_total, tj, tk)
+            }
+            _ => unreachable!("the fused walk takes one density or two spin densities"),
+        };
+        let jscreen = DensityScreen::JPair(&j_table);
+        let kscreen = DensityScreen::FourPairK(&k_table);
+        // Every density key is a max over blocks of these tables, so no
+        // quartet's key exceeds their largest entry.
+        let d_top = j_table
+            .iter()
+            .chain(k_table.iter())
+            .fold(0.0f64, |a, &b| a.max(b));
 
         // Schwarz factors of the shell pairs (the diagonal estimate is exact
         // for every bound: Cauchy-Schwarz is an equality there).
@@ -720,6 +891,7 @@ impl<Bw: Bound> FusedWalk<'_, Bw> {
             for &(ish, jsh) in &ij_pairs[lo..hi] {
                 let b12 = q[(ish, jsh)];
                 acc.begin(dims, offs, ish, jsh);
+                let kbra = acc.kernel_begin(ish, jsh);
                 pool.with(|engine| {
                     for ksh in 0..=ish {
                         // No ket pair in this row can pass either key.
@@ -737,6 +909,14 @@ impl<Bw: Bound> FusedWalk<'_, Bw> {
                             let k_pass = est * kscreen.dmax(ish, jsh, ksh, lsh) >= thresh;
                             if !k_pass && est * jscreen.dmax(ish, jsh, ksh, lsh) < thresh {
                                 continue;
+                            }
+                            if let Some(kb) = kbra {
+                                let s4 = [ish, jsh, ksh, lsh];
+                                if acc.kernel_quartet_masked(kb, s4, dims, offs, k_pass) {
+                                    count += 1;
+                                    with_k += usize::from(k_pass);
+                                    continue;
+                                }
                             }
                             if let Some(blk) = engine.compute_quartet(self.prep, ish, jsh, ksh, lsh)
                             {
@@ -758,21 +938,22 @@ impl<Bw: Bound> FusedWalk<'_, Bw> {
             visited_acc.fetch_add(visited, Ordering::Relaxed);
         };
         let band_bytes = crate::reduce::resolve_band_bytes(self.mem_budget);
-        let out = PairSpec::both(nbf, dims, d, crate::quartet_scatter::SymScale::Own)
-            .sum_groups(self.ctx, n_groups, band_bytes, None, run);
+        let spec = match ds {
+            [d] => PairSpec::both(nbf, dims, d, SymScale::Own),
+            [d_a, d_b] => PairSpec::uhf(nbf, dims, j_density, d_a, d_b, SymScale::Own),
+            _ => unreachable!("checked above"),
+        };
+        let mut spec = spec.with_gc_kernel(self.kernel);
+        let out = spec.sum_groups(self.ctx, n_groups, band_bytes, None, run);
         let kernel = out
             .as_ref()
             .map_or_else(|_| "none".to_string(), |o| o.kernel.to_string());
-        let built = out.map(|mut o| {
-            let kk = o.k.pop().expect("the J+K pair digest builds K");
-            let jj = o.j.take().expect("the J+K pair digest builds J");
-            [jj, kk]
-        });
         if ferric_core::timing::enabled() {
             eprintln!(
-                "[timing] link-jk build: nbf {nbf} nsh {nsh} bra pairs {n_pairs} groups {n_groups} \
-                 digest pair (K kernel {kernel}); wall {:.3} s; ket candidates {} computed {} \
-                 with exchange {}",
+                "[timing] link-jk build: nbf {nbf} nsh {nsh} spins {} bra pairs {n_pairs} groups \
+                 {n_groups} digest pair (K kernel {kernel}); wall {:.3} s; ket candidates {} \
+                 computed {} with exchange {}",
+                ds.len(),
                 t_walk.elapsed().as_secs_f64(),
                 visited_acc.load(Ordering::Relaxed),
                 count_acc.load(Ordering::Relaxed),
@@ -780,14 +961,27 @@ impl<Bw: Bound> FusedWalk<'_, Bw> {
             );
         }
         // Reduce the rank-local partials, then overwrite (see the K-only walk).
-        let [j_out, k_out] = crate::reduce::reduce_partials_across_ranks(
-            self.ctx,
-            built,
-            (nbf, nbf),
-            crate::rank_agree::stage::LINK_JK,
-        )?;
-        j.assign(&j_out);
-        k.assign(&k_out);
+        let stage = crate::rank_agree::stage::LINK_JK;
+        let built = out.map(|mut o| {
+            let j = o.j.take().expect("the fused pair digest builds J");
+            let mut v = vec![j];
+            v.append(&mut o.k);
+            v
+        });
+        let reduced: Vec<Array2<f64>> = match outs.len() {
+            2 => {
+                let b = built.map(|v| <[Array2<f64>; 2]>::try_from(v).expect("J and one K"));
+                crate::reduce::reduce_partials_across_ranks(self.ctx, b, (nbf, nbf), stage)?.into()
+            }
+            3 => {
+                let b = built.map(|v| <[Array2<f64>; 3]>::try_from(v).expect("J and two K"));
+                crate::reduce::reduce_partials_across_ranks(self.ctx, b, (nbf, nbf), stage)?.into()
+            }
+            n => unreachable!("the fused walk builds 2 or 3 matrices, not {n}"),
+        };
+        for (o, m) in outs.iter_mut().zip(&reduced) {
+            o.assign(m);
+        }
         Ok(count_acc.load(Ordering::Relaxed))
     }
 }
@@ -1148,6 +1342,146 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `(H2O)_n` chain on the x axis, O–O 2.85 Å (the benchmark geometry).
+    fn water_chain_xyz(n: u32) -> String {
+        let mut s = format!("{}\nwater chain\n", 3 * n);
+        for i in 0..n {
+            let x = 2.85 * f64::from(i);
+            s.push_str(&format!(
+                "O {x:.6} 0 0\nH {:.6} 0 0\nH {:.6} 0.926627 0\n",
+                x + 0.9572,
+                x - 0.239987
+            ));
+        }
+        s
+    }
+
+    fn max_abs_diff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
+        (a - b).mapv(f64::abs).fold(0.0f64, |m, &v| m.max(v))
+    }
+
+    /// The open-shell fused walk (`KBuilder::build_jk_open`) against the
+    /// combined direct builder (`DirectJK::build_uhf`): J[D_α + D_β], K_α
+    /// and K_β to 1e-10 on a doublet water cation and a cationic water
+    /// trimer chain at def2-SVP, at full spin densities and a small ΔD, and
+    /// bitwise identical at 1 and 4 threads.
+    #[test]
+    fn test_link_fused_jk_open_shell_matches_direct_jk() {
+        use crate::direct_jk::DirectJK;
+        for (name, text) in [
+            ("H2O+", water_chain_xyz(1)),
+            ("(H2O)3+", water_chain_xyz(3)),
+        ] {
+            let mol = Molecule::parse_xyz(&text, 1, 2).unwrap();
+            let bs = basis::bundled("def2-svp").unwrap();
+            let prep = PreparedBasis::new(&mol, &bs).unwrap();
+            let op = Operator::coulomb();
+            let s = ferric_integrals::oneelectron::overlap(&prep);
+            let h = ferric_integrals::oneelectron::hcore(&prep);
+            let nelec = usize::try_from(mol.nelec()).unwrap();
+            let (na, nb) = (nelec.div_ceil(2), nelec / 2);
+            // `hcore_guess` returns the closed-shell 2·C Cᵀ; halve it per spin.
+            let da = crate::guess::hcore_guess(&s, &h, na).unwrap() * 0.5;
+            let db = crate::guess::hcore_guess(&s, &h, nb).unwrap() * 0.5;
+            let n = prep.nbasis();
+            let thresh = 1e-12;
+            let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+            for scale in [1.0, 1e-4] {
+                let (xa, xb) = (&da * scale, &db * scale);
+                let ctx = ferric_core::parallel::ParallelContext::default();
+                let z = || Array2::<f64>::zeros((n, n));
+                let (mut jd, mut kad, mut kbd) = (z(), z(), z());
+                DirectJK::new(&ctx, &prep, &bounds, thresh, usize::MAX)
+                    .build_uhf(&(&xa + &xb), &xa, &xb, &mut jd, &mut kad, &mut kbd)
+                    .unwrap();
+                let fused = |threads: usize| {
+                    let pool = rayon::ThreadPoolBuilder::new()
+                        .num_threads(threads)
+                        .build()
+                        .unwrap();
+                    pool.install(|| {
+                        let ctx = ferric_core::parallel::ParallelContext::default();
+                        let sb = SchwarzBounds::compute(op, &prep).unwrap();
+                        let mut link = LinkK::new(&ctx, &prep, &sb, op, thresh, usize::MAX);
+                        assert!(link.fuses_coulomb());
+                        let g = || Array2::from_elem((n, n), 7.0);
+                        let (mut j, mut ka, mut kb) = (g(), g(), g());
+                        link.build_jk_open((&xa, &xb), &mut j, (&mut ka, &mut kb))
+                            .unwrap();
+                        (j, ka, kb)
+                    })
+                };
+                let (j1, ka1, kb1) = fused(1);
+                let (dj, dka, dkb) = (
+                    max_abs_diff(&j1, &jd),
+                    max_abs_diff(&ka1, &kad),
+                    max_abs_diff(&kb1, &kbd),
+                );
+                eprintln!(
+                    "{name} x{scale}: fused LinK vs DirectJK max|dJ| {dj:.2e} |dKa| {dka:.2e} \
+                     |dKb| {dkb:.2e}"
+                );
+                assert!(dj < 1e-10 && dka < 1e-10 && dkb < 1e-10, "{name}");
+                let (j4, ka4, kb4) = fused(4);
+                let bits = |a: &Array2<f64>, b: &Array2<f64>| {
+                    a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+                };
+                assert!(
+                    bits(&j4, &j1) && bits(&ka4, &ka1) && bits(&kb4, &kb1),
+                    "{name}: open-shell fused bits differ between 1 and 4 threads"
+                );
+            }
+        }
+    }
+
+    /// The fused walk on contraction-rotated shells (cc-pVDZ, `Rot1`)
+    /// against the unrotated direct builder: J and K to 1e-10, closed and
+    /// open shell, with the rotation live.
+    #[test]
+    fn test_link_fused_jk_rotated_matches_unrotated_direct() {
+        use crate::direct_jk::{DirectJK, GcRotate};
+        let water_xyz = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
+        let (d, mol) = converged_density(water_xyz, "cc-pvdz");
+        let bs = basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let op = Operator::coulomb();
+        let n = prep.nbasis();
+        let thresh = 1e-12;
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+        let z = || Array2::<f64>::zeros((n, n));
+        let sb = SchwarzBounds::compute(op, &prep).unwrap();
+        sb.gc.set_request(Some(GcRotate::Rot1));
+        let mut link = LinkK::new(&ctx, &prep, &sb, op, thresh, usize::MAX);
+        assert!(link.fuses_coulomb());
+
+        // Closed shell.
+        let (mut jd, mut kd) = (z(), z());
+        build_jk(&ctx, &prep, &bounds, thresh, &d, &mut jd, &mut kd).unwrap();
+        let (mut j, mut k) = (z(), z());
+        link.build_jk(&d, &mut j, &mut k).unwrap();
+        assert!(link.rot.is_some(), "the rotation should be live on cc-pVDZ");
+        let (dj, dk) = (max_abs_diff(&j, &jd), max_abs_diff(&k, &kd));
+        eprintln!("rotated fused LinK vs direct: max|dJ| {dj:.2e} max|dK| {dk:.2e}");
+        assert!(dj < 1e-10 && dk < 1e-10);
+
+        // Open shell, unequal spins (the closed-shell density split 0.6 / 0.4).
+        let (da, db) = (&d * 0.3, &d * 0.2);
+        let (mut jd, mut kad, mut kbd) = (z(), z(), z());
+        DirectJK::new(&ctx, &prep, &bounds, thresh, usize::MAX)
+            .with_gc_rotation(GcRotate::Off)
+            .build_uhf(&(&da + &db), &da, &db, &mut jd, &mut kad, &mut kbd)
+            .unwrap();
+        let (mut j, mut ka, mut kb) = (z(), z(), z());
+        link.build_jk_open((&da, &db), &mut j, (&mut ka, &mut kb))
+            .unwrap();
+        let worst = max_abs_diff(&j, &jd)
+            .max(max_abs_diff(&ka, &kad))
+            .max(max_abs_diff(&kb, &kbd));
+        eprintln!("rotated open-shell fused LinK vs direct: worst element {worst:.2e}");
+        assert!(worst < 1e-10);
     }
 
     /// Rank striping of the fused walk: the per-rank J and K partials (no

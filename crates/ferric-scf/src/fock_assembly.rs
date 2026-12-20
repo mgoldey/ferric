@@ -44,9 +44,8 @@
 //!   RIJCOSX composite). A NAMED `df_k_aux` next to it is an error. Ignored
 //!   (with a warning) for pure and range-separated functionals.
 //! - `"link"`: needs exact J as well as exact K; ignored, with a warning,
-//!   under any RI-J or RI-K. A closed-shell solve builds J in LinK's own
-//!   pass (`KBuilder::build_jk`); the open-shell solvers run DirectJ beside
-//!   it.
+//!   under any RI-J or RI-K. J is built in LinK's own pass
+//!   (`KBuilder::build_jk`, `KBuilder::build_jk_open`).
 //! - `"direct"`: the default builder, named.
 //!
 //! The open-shell solvers take no auto default because their callers (CLI,
@@ -1524,48 +1523,52 @@ impl DeltaFock {
         Ok(q)
     }
 
-    /// [`DeltaFock::build`] for a builder that makes two matrices of ONE
-    /// density in one call (J and K of LinK's fused walk): `out.0 = M_J`,
-    /// `out.1 = M_K` after this iteration's update. `build(src, j, k)`
-    /// overwrites both scratch matrices from `src` (the density, or ΔD on an
-    /// incremental iteration) and returns its work count. The two running
-    /// sums are this schedule's two channels.
-    pub(crate) fn build_jk(
+    /// [`DeltaFock::build`] for a builder that makes all its matrices from
+    /// the same source densities in one call (LinK's fused J+K walk: `[D]`
+    /// gives `[J, K]`, `[D_α, D_β]` gives `[J, K_α, K_β]`): `out[s] = M_s`
+    /// after this iteration's update. `build(src, scratch)` overwrites every
+    /// scratch matrix from `src` (the densities, or their changes ΔD on an
+    /// incremental iteration; the builder forms any sum itself, and a sum of
+    /// changes is the change of the sum) and returns its work count. The
+    /// running sums are this schedule's channels, one per output.
+    pub(crate) fn build_fused(
         &mut self,
         iter: usize,
-        d: &Array2<f64>,
-        out: (&mut Array2<f64>, &mut Array2<f64>),
-        build: impl FnOnce(
-            &Array2<f64>,
-            &mut Array2<f64>,
-            &mut Array2<f64>,
-        ) -> Result<usize, FerricError>,
+        ds: &[&Array2<f64>],
+        out: &mut [&mut Array2<f64>],
+        build: impl FnOnce(&[&Array2<f64>], &mut [&mut Array2<f64>]) -> Result<usize, FerricError>,
     ) -> Result<usize, FerricError> {
-        let (oj, ok) = out;
         if !self.enabled {
-            return build(d, oj, ok);
+            return build(ds, out);
         }
         let incremental = self.incremental(iter);
-        let mut sj = Array2::<f64>::zeros(d.raw_dim());
-        let mut sk = Array2::<f64>::zeros(d.raw_dim());
-        let q = if incremental {
-            let last = &self
-                .last
-                .as_ref()
-                .expect("incremental implies a last density")[0];
-            let delta = d - last;
-            let q = build(&delta, &mut sj, &mut sk)?;
-            self.acc[0] += &sj;
-            self.acc[1] += &sk;
-            q
-        } else {
-            let q = build(d, &mut sj, &mut sk)?;
-            self.acc = vec![sj, sk];
-            q
+        let mut scratch: Vec<Array2<f64>> =
+            out.iter().map(|o| Array2::zeros(o.raw_dim())).collect();
+        let q = {
+            let mut refs: Vec<&mut Array2<f64>> = scratch.iter_mut().collect();
+            if incremental {
+                let last = self
+                    .last
+                    .as_ref()
+                    .expect("incremental implies a last density");
+                let deltas: Vec<Array2<f64>> = ds.iter().zip(last).map(|(d, l)| *d - l).collect();
+                let delta_refs: Vec<&Array2<f64>> = deltas.iter().collect();
+                build(&delta_refs, &mut refs)?
+            } else {
+                build(ds, &mut refs)?
+            }
         };
-        oj.assign(&self.acc[0]);
-        ok.assign(&self.acc[1]);
-        self.last = Some(vec![d.clone()]);
+        if incremental {
+            for (a, s) in self.acc.iter_mut().zip(&scratch) {
+                *a += s;
+            }
+        } else {
+            self.acc = scratch;
+        }
+        for (o, a) in out.iter_mut().zip(&self.acc) {
+            o.assign(a);
+        }
+        self.last = Some(ds.iter().map(|d| (*d).clone()).collect());
         Ok(q)
     }
 }
