@@ -353,14 +353,17 @@ fn mpi_rank_faults_a_direct_jk_build_on_one_rank_fails_every_rank() {
         });
     }
     let link = direct_config().with_k_builder(ferric_scf::options::KBuilderKind::Link);
-    // LinK builds J and K in one walk, closed and open shell, settled in its
-    // J/K reduction.
-    every_rank_fails(&world, stage::LINK_JK, || {
-        solve_rhf(&world, &closed, &cp, op, &cb, &link)
-    });
-    every_rank_fails(&world, stage::LINK_JK, || {
-        ferric_scf::uhf::solve_uhf(&world, &open, &op_, &ob, &link)
-    });
+    // LinK builds J and K in one walk, closed and open shell: its set-up
+    // (shapes, interrupt, engine pool) is settled in the build's first vote,
+    // under the digest's tag, and the walk in its J/K reduction.
+    for site in [stage::JK_DIGEST, stage::LINK_JK] {
+        every_rank_fails(&world, site, || {
+            solve_rhf(&world, &closed, &cp, op, &cb, &link)
+        });
+        every_rank_fails(&world, site, || {
+            ferric_scf::uhf::solve_uhf(&world, &open, &op_, &ob, &link)
+        });
+    }
 }
 
 /// `rhf::build_multi_jk` (the Python `get_jk` path) with a rank-local

@@ -269,6 +269,13 @@ pub struct FinalState {
     /// the solve's configuration; `None` for a direct or density-fitted solve,
     /// and in files written before the field existed.
     pub eri_route: Option<crate::incore_jk::EriRoute>,
+    /// The exchange builder a restricted solve took by default with
+    /// `k_builder` unset (`RhfConfig::k_builder_route` after the solve:
+    /// `Some(Link)` for the fused LinK default), set by the caller that has
+    /// the solve's configuration, so a restored result certifies the builder
+    /// it ran; `None` otherwise, and in files written before the field
+    /// existed.
+    pub k_builder_route: Option<crate::options::KBuilderKind>,
     /// Rayon threads of the process that wrote the file, for the reader to
     /// report (thread count is not part of the identity). `None` in files
     /// written before the field existed.
@@ -393,6 +400,7 @@ impl Checkpoint {
                 precision_detail: format!("{precision:?}"),
                 precision_json: Some(precision.to_json().to_string()),
                 eri_route: None,
+                k_builder_route: None,
                 writer_threads: Some(rayon::current_num_threads()),
                 rsh_lr: *rsh_lr,
                 not_stored,
@@ -502,6 +510,7 @@ impl Checkpoint {
             precision_detail,
             precision_json,
             eri_route,
+            k_builder_route,
             // A record of the writing process, for the caller to report.
             writer_threads: _,
             rsh_lr,
@@ -530,6 +539,9 @@ impl Checkpoint {
             return Err(CheckpointError::NotRestorable(refused));
         };
         config.eri_route.set(eri_route);
+        // Set or cleared, so a file without the record cannot certify the
+        // builder an earlier solve on this config took.
+        config.k_builder_route.set(k_builder_route);
         let OrbitalState {
             spin,
             density_total,

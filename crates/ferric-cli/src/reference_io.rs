@@ -358,6 +358,7 @@ pub fn save(
         .and_then(|mut ck| {
             if let Some(state) = ck.final_state.as_mut() {
                 state.eri_route = config.eri_route.get();
+                state.k_builder_route = config.k_builder_route.get();
             }
             ck.write(Path::new(path))
         })

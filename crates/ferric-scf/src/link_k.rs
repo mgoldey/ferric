@@ -374,9 +374,12 @@ impl<B: Bound + Sync> LinkK<'_, B> {
     /// or [`KBuilder::build_jk_open`] (`ds = [D_α, D_β]`: `outs = [J[D_α +
     /// D_β], K_α, K_β]`), OVERWRITING `outs`. On a contraction-rotated basis
     /// the walk runs on the rotated shells (`D' = Tᵀ D T`) and each matrix
-    /// comes back as `T X' Tᵀ`, as in [`LinkK::build_rotated`]. Collectives
-    /// in the order of [`KBuilder::build`]: a failed rotation in the first
-    /// vote, the rotated build's charge vote, then the walk's.
+    /// comes back as `T X' Tᵀ`, as in [`LinkK::build_rotated`]. Every
+    /// rank-local step before the walk (shapes, interrupt, rotation, engine
+    /// pool) is settled in the build's first vote, tagged
+    /// `rank_agree::stage::JK_DIGEST` on every path (the rotation's failed
+    /// vote, the rotated charge, or the unrotated walk's own vote); then the
+    /// walk's collectives follow.
     fn build_fused(
         &mut self,
         ds: &[&Array2<f64>],
@@ -394,27 +397,29 @@ impl<B: Bound + Sync> LinkK<'_, B> {
                 return Err(crate::direct_jk::gc_rotation::fail_first_vote(self.ctx, e));
             }
             Ok(Some(r)) => {
-                let _charge = r.charge_collective(self.ctx, pre, ds.len() + outs.len())?;
                 let rprep = &r.basis.prep;
-                if self.rot.is_none() {
-                    let pool = crate::engine_pool::EnginePool::new(
-                        self.op,
-                        rprep,
-                        ferric_integrals::engine_pool::eri_precision(),
-                    );
-                    let pool = match pool {
-                        Ok(p) => p,
-                        Err(e) => return Err(fail_fused(self.ctx, e, outs.len(), nbf)),
-                    };
-                    self.rot = Some(RotatedLink {
-                        sp: SignificantPairs::build(
-                            &crate::screening::LinkBound::SchwarzRef(&r.bounds),
-                            rprep.nshells(),
-                            self.thresh,
-                        ),
-                        pool,
-                    });
-                }
+                // The rotated engines are rank-local and fallible: build them
+                // before the charge vote, the first one every rank enters on
+                // this path, so a failure here is settled in it.
+                let pre = pre.and_then(|()| {
+                    if self.rot.is_none() {
+                        let pool = crate::engine_pool::EnginePool::new(
+                            self.op,
+                            rprep,
+                            ferric_integrals::engine_pool::eri_precision(),
+                        )?;
+                        self.rot = Some(RotatedLink {
+                            sp: SignificantPairs::build(
+                                &crate::screening::LinkBound::SchwarzRef(&r.bounds),
+                                rprep.nshells(),
+                                self.thresh,
+                            ),
+                            pool,
+                        });
+                    }
+                    Ok(())
+                });
+                let _charge = r.charge_collective(self.ctx, pre, ds.len() + outs.len())?;
                 let kernel = self.rotated_kernel(&r, ds.len() + outs.len())?;
                 let rot = self.rot.as_ref().expect("rotated state built above");
                 let rbound = crate::screening::LinkBound::SchwarzRef(&r.bounds);
@@ -454,9 +459,11 @@ impl<B: Bound + Sync> LinkK<'_, B> {
             )
             .map(|p| self.pool = Some(p)),
         });
-        if let Err(e) = pre {
-            return Err(fail_fused(self.ctx, e, outs.len(), nbf));
-        }
+        // The unrotated walk's first vote, under the tag the rotation's failed
+        // vote and the rotated charge use (`stage::JK_DIGEST`), so a rank that
+        // failed before it (shapes, interrupt, engine pool, rotation) and the
+        // healthy ranks meet in one collective and return one verdict.
+        crate::rank_agree::agree_ok(self.ctx, pre, crate::rank_agree::stage::JK_DIGEST)?;
         let pool = self.pool.as_ref().expect("pool initialized above");
         // The fused walk screens every quartet on the density tables
         // themselves, so it reads no density-pair list.
@@ -500,22 +507,6 @@ impl<B: Bound + Sync> LinkK<'_, B> {
             return Ok(None);
         }
         kb.map(Some)
-    }
-}
-
-/// A rank whose steps before the fused walk failed still enters the walk's
-/// reduction (its only collective after the rotation votes), carrying the
-/// failure, with the same number of matrices its peers reduce.
-fn fail_fused(ctx: &ParallelContext, e: FerricError, n_out: usize, nbf: usize) -> FerricError {
-    let stage = crate::rank_agree::stage::LINK_JK;
-    let r = if n_out == 3 {
-        crate::reduce::reduce_partials_across_ranks::<3>(ctx, Err(e), (nbf, nbf), stage).map(drop)
-    } else {
-        crate::reduce::reduce_partials_across_ranks::<2>(ctx, Err(e), (nbf, nbf), stage).map(drop)
-    };
-    match r {
-        Err(e) => e,
-        Ok(()) => unreachable!("a failed partial is an error"),
     }
 }
 
@@ -600,6 +591,9 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
             let mut count = 0usize;
             let mut visited = 0usize;
             for &(ish, jsh) in &ij_pairs[lo..hi] {
+                if ferric_core::INTERRUPT.load(std::sync::atomic::Ordering::Relaxed) {
+                    continue;
+                }
                 for &w in &dirty {
                     seen[w] = 0;
                 }
@@ -894,11 +888,20 @@ impl<Bw: Bound> FusedWalk<'_, Bw> {
             let hi = (lo + group_size).min(n_pairs);
             let (mut count, mut with_k, mut visited) = (0usize, 0usize, 0usize);
             for &(ish, jsh) in &ij_pairs[lo..hi] {
+                // An interrupt skips the rest of the walk on this rank, as in
+                // the direct walk; the SCF's next interrupt check (settled
+                // in the next build's first vote) stops every rank.
+                if ferric_core::INTERRUPT.load(Ordering::Relaxed) {
+                    continue;
+                }
                 let b12 = q[(ish, jsh)];
                 acc.begin(dims, offs, ish, jsh);
                 let kbra = acc.kernel_begin(ish, jsh);
                 pool.with(|engine| {
                     for ksh in 0..=ish {
+                        if ferric_core::INTERRUPT.load(Ordering::Relaxed) {
+                            break;
+                        }
                         // No ket pair in this row can pass either key.
                         if b12 * row_top[ksh] * d_top < thresh {
                             continue;
@@ -1340,8 +1343,8 @@ mod tests {
                     })
                 };
                 let (j1, k1) = fused(1);
-                let dj = (&j1 - &jd).mapv(f64::abs).fold(0.0f64, |a, &b| a.max(b));
-                let dk = (&k1 - &kd).mapv(f64::abs).fold(0.0f64, |a, &b| a.max(b));
+                let dj = max_abs_diff(&j1, &jd);
+                let dk = max_abs_diff(&k1, &kd);
                 eprintln!("{name}: fused LinK vs direct max|dJ| = {dj:.2e}, max|dK| = {dk:.2e}");
                 assert!(dj < 1e-10 && dk < 1e-10, "{name}: dJ {dj:.2e} dK {dk:.2e}");
                 let (j4, k4) = fused(4);
@@ -1368,7 +1371,13 @@ mod tests {
         s
     }
 
+    /// `max|a - b|`, after asserting both are finite (`f64::max` drops a
+    /// NaN, so a NaN difference would otherwise read as zero).
     fn max_abs_diff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
+        assert!(
+            a.iter().chain(b.iter()).all(|v| v.is_finite()),
+            "a non-finite matrix element"
+        );
         (a - b).mapv(f64::abs).fold(0.0f64, |m, &v| m.max(v))
     }
 
@@ -1519,12 +1528,8 @@ mod tests {
         let (j0, k0) = fused(ferric_core::parallel::ParallelContext::for_rank(0, 3));
         let (j1, k1) = fused(ferric_core::parallel::ParallelContext::for_rank(1, 3));
         let (j2, k2) = fused(ferric_core::parallel::ParallelContext::for_rank(2, 3));
-        let dj = (&(&(&j0 + &j1) + &j2) - &j)
-            .mapv(f64::abs)
-            .fold(0.0f64, |a, &b| a.max(b));
-        let dk = (&(&(&k0 + &k1) + &k2) - &k)
-            .mapv(f64::abs)
-            .fold(0.0f64, |a, &b| a.max(b));
+        let dj = max_abs_diff(&(&(&j0 + &j1) + &j2), &j);
+        let dk = max_abs_diff(&(&(&k0 + &k1) + &k2), &k);
         assert!(
             dj < 1e-10 && dk < 1e-10,
             "rank partials: dJ {dj:.2e} dK {dk:.2e}"
