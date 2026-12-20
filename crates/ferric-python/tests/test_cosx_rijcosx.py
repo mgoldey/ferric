@@ -125,17 +125,15 @@ def test_run_dft_cosx_is_rijcosx(setup):
     exact_j = ferric.run_dft(
         mol, bs, "B3LYP", k_builder="cosx", df_j_aux="", cosx_final_pass=False
     )
-    assert abs(rij.total_energy - exact_j.total_energy) > 1e-6, (
-        "RI-J is not active under k_builder='cosx'"
-    )
+    gap = abs(rij.total_energy - exact_j.total_energy)
+    assert gap > 1e-6, "RI-J is not active under k_builder='cosx'"
     # With the default final pass the record carries the exact-J term, and only
     # when J was fitted.
-    assert ferric.run_dft(mol, bs, "B3LYP", k_builder="cosx").cosx_final_pass[
-        "delta_j"
-    ] is not None
-    assert ferric.run_dft(
-        mol, bs, "B3LYP", k_builder="cosx", df_j_aux=""
-    ).cosx_final_pass["delta_j"] is None
+    fp_rij = ferric.run_dft(mol, bs, "B3LYP", k_builder="cosx").cosx_final_pass
+    assert fp_rij["delta_j"] is not None
+    exact_kw = dict(k_builder="cosx", df_j_aux="")
+    fp_exact = ferric.run_dft(mol, bs, "B3LYP", **exact_kw).cosx_final_pass
+    assert fp_exact["delta_j"] is None
     with pytest.raises(RuntimeError, match="df_k_aux"):
         ferric.run_dft(
             mol, bs, "B3LYP", k_builder="cosx", df_k_aux="def2-universal-jkfit"
