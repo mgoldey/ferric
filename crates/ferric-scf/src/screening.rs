@@ -140,16 +140,9 @@ impl SchwarzBounds {
     /// Always leaves BOTH `csb_m` and `csam_x` as `None`, i.e. plain Schwarz.
     /// Use [`Self::compute_for_screening`] to opt into CSB or CSAM.
     pub fn compute(op: Operator, prep: &PreparedBasis) -> Result<Self, FerricError> {
-        let q = schwarz::schwarz(op, prep)?;
+        let (q, q_shell) =
+            schwarz::ShellBounds::compute(op, prep, schwarz::BoundFlavor::Schwarz)?.into_parts();
         let nsh = prep.nshells();
-        let mut q_shell = vec![0.0; nsh];
-        for i in 0..nsh {
-            let mut max_val = 0.0f64;
-            for j in 0..nsh {
-                max_val = max_val.max(q[(i, j)]);
-            }
-            q_shell[i] = max_val;
-        }
         Ok(SchwarzBounds {
             q,
             q_shell,

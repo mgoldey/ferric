@@ -77,6 +77,7 @@ use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::{eri_precision, for_each_with_engine, EnginePool};
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::{ShellPairSet, Triangle};
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex::{coulomb_metric_2c, eri3_tensor};
 use ferric_scf::df_j::{DfJ, RiJPrecision};
@@ -385,9 +386,7 @@ fn half_transformed_pair(
 
 /// Bra shell pairs s1 ≥ s2, in order.
 fn bra_pairs(nsh: usize) -> Vec<(usize, usize)> {
-    (0..nsh)
-        .flat_map(|s1| (0..=s1).map(move |s2| (s1, s2)))
-        .collect()
+    ShellPairSet::all(nsh, Triangle::Lower).to_vec()
 }
 
 /// Σ over bra shell pairs s1 ≥ s2 of n1·n2: the rows the direct path holds.

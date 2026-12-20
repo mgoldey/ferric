@@ -78,6 +78,9 @@ pub mod pvp;
 pub mod qqr3;
 /// Schwarz upper bounds for integral screening.
 pub mod schwarz;
+/// Shell-pair lists ([`ShellPairSet`]): the one enumeration, keep rule and
+/// packed index.
+pub mod shell_pairs;
 /// [`SiteBasis`](site_basis::SiteBasis): one Gaussian per MM site as a fake auxiliary
 /// `PreparedBasis`, used for Gaussian-smeared QM/MM charge potentials and their gradients.
 pub mod site_basis;
@@ -100,6 +103,8 @@ pub fn libint_version() -> &'static str {
 }
 
 pub use engine::libint_max_deriv_order;
+pub use schwarz::{BoundFlavor, ShellBounds};
+pub use shell_pairs::{packed_index, packed_len, PairCut, PairOrder, ShellPairSet, Ties, Triangle};
 
 /// Integral classes reported by [`libint_max_am`], in the shim's `cls` order
 /// (the order `ferric --version` prints them in).

@@ -88,6 +88,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::packed_index;
 use ndarray::{s, Array2, ArrayView2};
 use rayon::prelude::*;
 
@@ -186,13 +187,6 @@ impl EriMode {
     }
 }
 
-/// Packed index of the AO pair `(p, q)`, `p ≥ q`.
-#[inline(always)]
-pub fn pair_index(p: usize, q: usize) -> usize {
-    debug_assert!(p >= q);
-    p * (p + 1) / 2 + q
-}
-
 /// Elements of the store for `n` basis functions (`npair (npair + 1) / 2`,
 /// the lower triangle of the pair matrix), `None` on overflow.
 pub fn store_elems(n: usize) -> Option<usize> {
@@ -273,7 +267,7 @@ fn gather_prefix_slab(store: &IncoreEri, m: usize, l0: usize, nl: usize, out: &m
     let n = store.n;
     for dl in 0..nl {
         let l = l0 + dl;
-        let r = pair_index(m.max(l), m.min(l));
+        let r = packed_index(m.max(l), m.min(l));
         let row = &store.eri[row_start(r)..=row_start(r) + r];
         let blk = &mut out[dl * n * n..(dl + 1) * n * n];
         blk.fill(0.0);
@@ -313,9 +307,9 @@ fn pair_weighted_densities(ds: &[&Array2<f64>], n: usize, np: usize) -> Array2<f
     for (i, d) in ds.iter().enumerate() {
         for p in 0..n {
             for q in 0..p {
-                w[(pair_index(p, q), i)] = d[(p, q)] + d[(q, p)];
+                w[(packed_index(p, q), i)] = d[(p, q)] + d[(q, p)];
             }
-            w[(pair_index(p, p), i)] = d[(p, p)];
+            w[(packed_index(p, p), i)] = d[(p, p)];
         }
     }
     w
@@ -413,7 +407,7 @@ impl IncoreEri {
                                 if nu > mu {
                                     continue;
                                 }
-                                let pq = pair_index(mu, nu);
+                                let pq = packed_index(mu, nu);
                                 for c in 0..n3 {
                                     let la = o3 + c;
                                     for d in 0..n4 {
@@ -421,7 +415,7 @@ impl IncoreEri {
                                         if sg > la {
                                             continue;
                                         }
-                                        let rs = pair_index(la, sg);
+                                        let rs = packed_index(la, sg);
                                         let v = q[((a * n2 + b) * n3 + c) * n4 + d];
                                         let at = row_start(pq.max(rs)) + pq.min(rs);
                                         // SAFETY: at < row_start(npair);
@@ -585,7 +579,7 @@ impl IncoreEri {
         let mut out = vec![Array2::<f64>::zeros((n, n)); m];
         for p in 0..n {
             for q in 0..=p {
-                let pq = pair_index(p, q);
+                let pq = packed_index(p, q);
                 let blk = &blocks[pq / J_ROW_BLOCK];
                 let row = &blk[(pq % J_ROW_BLOCK) * m..][..m];
                 for (j, &v) in out.iter_mut().zip(row) {
@@ -724,7 +718,7 @@ impl IncoreEri {
                 // [A_0 .. A_{m-1}, B_0 .. B_{m-1}], n each.
                 let mut acc = vec![0.0f64; 2 * m * n];
                 for l in 0..n {
-                    let r = pair_index(t.max(l), t.min(l));
+                    let r = packed_index(t.max(l), t.min(l));
                     let row = &self.eri[row_start(r)..=row_start(r) + r];
                     for a in 0..n {
                         let base = a * (a + 1) / 2;
@@ -779,7 +773,7 @@ impl IncoreEri {
     fn remove_diagonal_pair_terms(&self, t: usize, ds: &[&Array2<f64>], kr: &mut Array2<f64>) {
         let m = ds.len();
         for l in 0..self.n {
-            let r = pair_index(t.max(l), t.min(l));
+            let r = packed_index(t.max(l), t.min(l));
             let g = self.eri[row_start(r) + r];
             for (i, d) in ds.iter().enumerate() {
                 if l != t {

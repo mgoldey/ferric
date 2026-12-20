@@ -17,6 +17,7 @@ pub use pair_screen::PairScreen;
 
 use crate::basis_bridge::PreparedBasis;
 use crate::operator::Operator;
+use crate::shell_pairs::packed_len;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::FerricError;
 use ferric_tensors::store::{scratch, SlabFile};
@@ -134,7 +135,7 @@ pub fn planned_residency(
     let bytes = match tier {
         jk_storage::Tier::InCore => band.saturating_mul(row),
         jk_storage::Tier::InCorePacked => {
-            let packed = band.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
+            let packed = band.saturating_mul(packed_len(nao)).saturating_mul(8);
             let step = packed_scratch_rows(packed, nao, budget_bytes).min(band.max(1));
             packed.saturating_add(step.saturating_mul(row))
         }
@@ -343,7 +344,7 @@ fn spilled_read_rows(
     (naux, nao): (usize, usize),
     band: usize,
 ) -> usize {
-    let per_row = (nao * nao + packed_pair_len(nao)).saturating_mul(8).max(1);
+    let per_row = (nao * nao + packed_len(nao)).saturating_mul(8).max(1);
     let grain = 2 * df_chunk_width(nao);
     let rows = budget_bytes
         .saturating_sub(raw_resident)
@@ -371,7 +372,7 @@ fn k_phase_fixed_bytes(budget_bytes: usize, naux: usize, nao: usize) -> usize {
 /// bytes. Never below one [`DRESS_ROW_BLOCK`]; the caller reports a floor that
 /// does not fit.
 fn spilled_accum_rows(budget_bytes: usize, overhead: usize, nao: usize) -> usize {
-    let packed_row = packed_pair_len(nao).saturating_mul(8).max(1);
+    let packed_row = packed_len(nao).saturating_mul(8).max(1);
     let rows = budget_bytes.saturating_sub(overhead) / packed_row;
     (rows / DRESS_ROW_BLOCK * DRESS_ROW_BLOCK).max(DRESS_ROW_BLOCK)
 }
@@ -396,7 +397,7 @@ pub(crate) fn spilled_dress_passes(
     band: usize,
     nao: usize,
 ) -> usize {
-    let stream = 3 * DRESS_K_BLOCK.min(naux) * packed_pair_len(nao) * 8;
+    let stream = 3 * DRESS_K_BLOCK.min(naux) * packed_len(nao) * 8;
     let overhead = dressing_overhead_bytes(stream, naux * naux * 16, naux, nao);
     band.div_ceil(spilled_accum_rows(budget_bytes, overhead, nao).max(1))
 }
@@ -408,7 +409,7 @@ const DRESS_PASS_WARN: usize = 8;
 /// What each extra pass over `raw` costs, for the warning; `None` when a pass
 /// reads memory and so costs little.
 fn dress_pass_cost(raw: &ThreeIndexSource, passes: usize) -> Option<String> {
-    let bytes = passes * raw.naux() * packed_pair_len(raw.nao()) * 8;
+    let bytes = passes * raw.naux() * packed_len(raw.nao()) * 8;
     match raw.backend {
         Backend::DiskSpill { .. } => Some(format!("~{:.1} GB of IO", bytes as f64 / 1e9)),
         Backend::Recompute { .. } => Some(format!("{passes} rebuilds of the integrals")),
@@ -428,7 +429,7 @@ fn spilled_dressing_report(
     (accum_rows, read_rows, df_j_stream): (usize, usize, usize),
     (naux, nao): (usize, usize),
 ) -> Option<String> {
-    let pair = packed_pair_len(nao);
+    let pair = packed_len(nao);
     let bytes_as_elems = |b: usize| b / 8;
     let mut dress = MemoryPlan::with_budget_bytes(budget_bytes, "DF dressing (spilled)");
     dress.reserve(
@@ -526,7 +527,7 @@ fn dress_rows_packed(
     (p0, p1): (usize, usize),
     band_p0: usize,
 ) -> Result<Array2<f64>, FerricError> {
-    let pair = packed_pair_len(raw.nao());
+    let pair = packed_len(raw.nao());
     let mut accum = Array2::<f64>::zeros((p1 - p0, pair));
     debug_assert_eq!((p0 - band_p0) % DRESS_ROW_BLOCK, 0);
     raw.for_each_dress_k_block_packed(|q0, rblk| {
@@ -560,7 +561,7 @@ fn fast_path_plan(
         Lifetime::Resident,
     );
     let contrib = DRESS_ROW_BLOCK.min(band.max(1)) * nao * nao;
-    let panel = naux * DRESS_COL_BLOCK.min(packed_pair_len(nao));
+    let panel = naux * DRESS_COL_BLOCK.min(packed_len(nao));
     plan.reserve_per_worker(
         "dressing GEMM scratch (per worker)",
         contrib.max(panel),
@@ -683,13 +684,13 @@ fn dress_packed_q_block(
 fn packed_column_runs(c0: usize, c1: usize, nao: usize) -> Vec<(usize, usize, usize)> {
     let mut runs = Vec::new();
     let mut mu = 0usize;
-    while packed_pair_len(mu + 1) <= c0 {
+    while packed_len(mu + 1) <= c0 {
         mu += 1;
     }
     let mut c = c0;
     while c < c1 && mu < nao {
-        let row_start = packed_pair_len(mu);
-        let row_end = packed_pair_len(mu + 1).min(c1);
+        let row_start = packed_len(mu);
+        let row_end = packed_len(mu + 1).min(c1);
         let nu = c - row_start;
         runs.push((mu * nao + nu, c - c0, row_end - c));
         c = row_end;
@@ -773,7 +774,7 @@ fn mirror_lower_to_upper(rows: &mut [f64], nao: usize) {
 /// One packed lower-triangle row `src` into the full symmetric square `dst`.
 fn expand_packed_row(src: &[f64], dst: &mut [f64], nao: usize) {
     for mu in 0..nao {
-        let s = packed_pair_len(mu);
+        let s = packed_len(mu);
         dst[mu * nao..=mu * nao + mu].copy_from_slice(&src[s..=s + mu]);
     }
     mirror_lower_to_upper(dst, nao);
@@ -791,7 +792,7 @@ fn expand_packed_row(src: &[f64], dst: &mut [f64], nao: usize) {
 /// copy of the row.
 fn expand_packed_front_in_place(buf: &mut [f64], rows: usize, nao: usize) {
     use rayon::prelude::*;
-    let (pair, sq) = (packed_pair_len(nao), nao * nao);
+    let (pair, sq) = (packed_len(nao), nao * nao);
     if rows == 0 || nao == 0 {
         return;
     }
@@ -892,7 +893,7 @@ fn dress_band_in_core(
     band_p0: usize,
 ) -> Result<(), FerricError> {
     let (band, nao) = (arr.shape()[0], raw.nao());
-    let pair = packed_pair_len(nao);
+    let pair = packed_len(nao);
     let rows = arr
         .as_slice_mut()
         .ok_or_else(|| FerricError::General("dress out: non-contiguous output band".into()))?;
@@ -1162,21 +1163,11 @@ fn preflight_spill(needed_bytes: usize, kind: SpillKind) -> Result<(), FerricErr
     }
 }
 
-/// Packed μν-triangle length for `nao` basis functions: `nao*(nao+1)/2`.
-///
-/// PySCF calls this `nao_pair`. `(P|μν)` is symmetric in μν — `eri3_block`
-/// computes only `s2 in 0..=s1` and then writes BOTH `(μν)` and `(νμ)` — so a
-/// spill file storing the full square held every off-diagonal twice.
-#[inline]
-fn packed_pair_len(nao: usize) -> usize {
-    nao * (nao + 1) / 2
-}
-
-/// Pack `src` (b, nao, nao) into `dst` (b * packed_pair_len(nao)) lower
+/// Pack `src` (b, nao, nao) into `dst` (b * packed_len(nao)) lower
 /// triangle, row-major in (μ, ν≤μ) order.
 fn pack_lower_triangle(src: &ArrayView3<'_, f64>, nao: usize, dst: &mut [f64]) {
     let b = src.shape()[0];
-    let pair = packed_pair_len(nao);
+    let pair = packed_len(nao);
     debug_assert!(dst.len() >= b * pair);
     for pl in 0..b {
         let base = pl * pair;
@@ -1224,7 +1215,7 @@ fn pack_lower_triangle_in_place(blk: &mut Array3<f64>, nao: usize) -> Result<usi
 /// the thread count.
 fn unpack_lower_triangle(src: &[f64], nao: usize, b: usize, dst: &mut Array3<f64>) {
     use rayon::prelude::*;
-    let pair = packed_pair_len(nao);
+    let pair = packed_len(nao);
     let plane = nao * nao;
     assert!(src.len() >= b * pair && dst.len() >= b * plane);
     if plane == 0 {
@@ -1277,7 +1268,7 @@ pub struct AuxBlock<'a> {
 enum Backend {
     InCore(Array3<f64>),
     /// The whole band resident as the PACKED lower μν triangle, one row of
-    /// `packed_pair_len(nao)` per aux function. Half the footprint of
+    /// `packed_len(nao)` per aux function. Half the footprint of
     /// [`Backend::InCore`] because `(P|μν)` is symmetric in μν.
     ///
     /// `for_each_block` unpacks one block at a time into `scratch` (allocated on
@@ -1630,7 +1621,7 @@ impl ThreeIndexSource {
             .saturating_mul(nao)
             .saturating_mul(nao)
             .saturating_mul(8);
-        let packed_bytes = band.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
+        let packed_bytes = band.saturating_mul(packed_len(nao)).saturating_mul(8);
         let (tier, _) = planned_residency(nao, band, budget_bytes);
         let tier = jk_storage::tier_beside(tier, (nao, band), budget_bytes, dressed_beside);
         if tier == jk_storage::Tier::Spill {
@@ -1757,11 +1748,11 @@ impl ThreeIndexSource {
         // refuses spills that would comfortably fit, and the warning quotes
         // a size and an IO time that are both 2x too large.
         let spill_bytes = (band as u64)
-            .saturating_mul(packed_pair_len(nao) as u64)
+            .saturating_mul(packed_len(nao) as u64)
             .saturating_mul(8);
         preflight_spill(spill_bytes as usize, SpillKind::Raw)?;
         let block_naux = running_spill_block_naux(budget_bytes, nao, band);
-        let pair = packed_pair_len(nao);
+        let pair = packed_len(nao);
         let mut file = SlabFile::create_preflighted(band, pair, "DF 3-index (P|mn) spill")?;
 
         // Channel carries either a computed block or a producer-side error.
@@ -1853,7 +1844,7 @@ impl ThreeIndexSource {
         let naux = dfbs.nbasis();
         let nao = obs.nbasis();
         let rows = band_p1 - band_p0;
-        let pair = packed_pair_len(nao);
+        let pair = packed_len(nao);
         let packed_bytes = rows.saturating_mul(pair).saturating_mul(8);
         let _charge = charge_three_index("DF 3-index (P|mn) in-core packed", packed_bytes)?;
         let step = packed_scratch_rows(packed_bytes, nao, budget_bytes).min(rows.max(1));
@@ -1886,7 +1877,7 @@ impl ThreeIndexSource {
     /// A band of the packed `(P|μν)` tensor, or of DF-K's dressed one,
     /// filled outside this module (the RI-JK fill spread over MPI ranks,
     /// `ferric_scf::df_aux_dist`): `packed` holds the rows `band` of the
-    /// `naux`-row tensor, one row of `packed_pair_len(nao)` per aux function in
+    /// `naux`-row tensor, one row of `packed_len(nao)` per aux function in
     /// `(μ, ν ≤ μ)` row-major order, exactly what [`Self::packed_flat`] returns
     /// of a packed in-core build. Held as that tier, hard-charged to the
     /// pool under `label`; its unpack scratch is sized to `budget_bytes` as a
@@ -1967,7 +1958,7 @@ impl ThreeIndexSource {
         (naux, nao): (usize, usize),
         (band_p0, band_p1): (usize, usize),
     ) -> Result<(), FerricError> {
-        if band_p0 > band_p1 || band_p1 > naux || dim != (band_p1 - band_p0, packed_pair_len(nao)) {
+        if band_p0 > band_p1 || band_p1 > naux || dim != (band_p1 - band_p0, packed_len(nao)) {
             return Err(FerricError::General(format!(
                 "packed band: {dim:?} for rows [{band_p0}, {band_p1}) of a {naux}-row tensor \
                  on {nao} basis functions"
@@ -2104,12 +2095,12 @@ impl ThreeIndexSource {
             // the μν triangle -- roughly half. Preflighting the unpacked
             // number would refuse spills that fit and overstate the IO time
             // in the warning by 2x.
-            let spill_bytes = band.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
+            let spill_bytes = band.saturating_mul(packed_len(nao)).saturating_mul(8);
             preflight_spill(spill_bytes, SpillKind::RiKDressed)
                 .map_err(|e| spill_refusal(e, memory_refused))?;
             Some(SlabFile::create_preflighted(
                 band,
-                packed_pair_len(nao),
+                packed_len(nao),
                 "DF-K dressed 3-index spill",
             )?)
         };
@@ -2246,7 +2237,7 @@ impl ThreeIndexSource {
 
     /// Bytes a packed stream of `rows` rows holds beyond the tensor.
     fn packed_stream_bytes(&self, rows: usize) -> usize {
-        let pair = packed_pair_len(self.nao);
+        let pair = packed_len(self.nao);
         match self.backend {
             Backend::DiskSpill { .. } => 3 * rows * pair * 8,
             Backend::Recompute { .. } => rows * (self.nao * self.nao + pair) * 8,
@@ -2276,7 +2267,7 @@ impl ThreeIndexSource {
         mut f: impl FnMut(usize, ndarray::ArrayView2<'_, f64>) -> Result<(), FerricError>,
     ) -> Result<(), FerricError> {
         let (nao, band) = (self.nao, self.band_naux());
-        let pair = packed_pair_len(nao);
+        let pair = packed_len(nao);
         if let Some(flat) = self.incore_flat() {
             use rayon::prelude::*;
             let mut scratch = vec![0.0f64; DRESS_K_BLOCK.min(band) * pair];
@@ -2289,7 +2280,7 @@ impl ThreeIndexSource {
                         let src = flat.row(q0 + l);
                         let src = src.as_slice().expect("dense raw rows are contiguous");
                         for mu in 0..nao {
-                            let s = packed_pair_len(mu);
+                            let s = packed_len(mu);
                             dst[s..=s + mu].copy_from_slice(&src[mu * nao..=mu * nao + mu]);
                         }
                     });
@@ -2434,7 +2425,7 @@ impl ThreeIndexSource {
     /// [`PACKED_STREAM_BLOCK_CAP_BYTES`], floored at `align` rows and rounded
     /// DOWN to a multiple of `align`.
     fn packed_stream_rows(&self, align: usize) -> usize {
-        let pair_bytes = packed_pair_len(self.nao) * 8;
+        let pair_bytes = packed_len(self.nao) * 8;
         let unpacked = self.block_naux * self.nao * self.nao * 8;
         let target = (unpacked / 3).min(PACKED_STREAM_BLOCK_CAP_BYTES);
         let rows = (target / pair_bytes.max(1)).max(align);
@@ -2475,11 +2466,11 @@ impl ThreeIndexSource {
         let _charge = match &self.backend {
             Backend::DiskSpill { .. } => Some(charge_three_index_soft(
                 "DF 3-index packed read-ahead blocks",
-                3 * rows * packed_pair_len(nao) * 8,
+                3 * rows * packed_len(nao) * 8,
             )),
             Backend::Recompute { .. } => Some(charge_three_index_soft(
                 "DF 3-index packed recompute block",
-                rows * (nao * nao + packed_pair_len(nao)) * 8,
+                rows * (nao * nao + packed_len(nao)) * 8,
             )),
             _ => None,
         };
@@ -2491,7 +2482,7 @@ impl ThreeIndexSource {
             }
             Backend::InCorePacked { packed, .. } => stream_packed_whole(packed, band_p0, f),
             Backend::DiskSpill { file, .. } => {
-                stream_spill_packed(file, packed_pair_len(nao), (band_p0, rows), f)
+                stream_spill_packed(file, packed_len(nao), (band_p0, rows), f)
             }
             Backend::Recompute {
                 op,
@@ -2782,7 +2773,7 @@ fn stream_recompute_packed(
     mut f: impl FnMut(PackedBlock<'_>) -> Result<(), FerricError>,
 ) -> Result<(), FerricError> {
     let nao = obs.nbasis();
-    let pair = packed_pair_len(nao);
+    let pair = packed_len(nao);
     let mut buf: Vec<f64> = Vec::new();
     let mut l0 = 0usize;
     while l0 < band {
@@ -2851,7 +2842,7 @@ fn stream_spill(
     mut f: impl FnMut(AuxBlock<'_>) -> Result<(), FerricError>,
 ) -> Result<(), FerricError> {
     let mut packbuf: Vec<f64> = Vec::new();
-    let pair = packed_pair_len(nao);
+    let pair = packed_len(nao);
     for i in 0..band.div_ceil(step) {
         let l0 = i * step;
         let l1 = (l0 + step).min(band);
@@ -2924,7 +2915,7 @@ mod tests {
     #[test]
     fn packed_rows_expand_in_place_to_the_squares_an_out_of_place_unpack_gives() {
         for nao in [1usize, 2, 3, 7, 24] {
-            let (pair, sq) = (packed_pair_len(nao), nao * nao);
+            let (pair, sq) = (packed_len(nao), nao * nao);
             for rows in 0..=40usize {
                 let packed: Vec<f64> = (0..rows * pair)
                     .map(|i| (i as f64 + 0.25) * if i % 3 == 0 { -1.0 } else { 1.0 })
@@ -3517,7 +3508,7 @@ mod tests {
     fn read_width_fits_the_budget_and_ignores_threads() {
         let (nao, naux) = (628usize, 5370usize);
         let budget = 6_442_450_944usize;
-        let pair = packed_pair_len(nao);
+        let pair = packed_len(nao);
         let df_j = 3 * ((PACKED_STREAM_BLOCK_CAP_BYTES / (pair * 8)) / 6 * 6) * pair * 8;
         let rows = spilled_read_rows(budget, 0, (naux, nao), naux);
         let held = rows * (nao * nao + pair) * 8 + k_phase_fixed_bytes(budget, naux, nao);
@@ -4085,7 +4076,7 @@ mod tests {
         let dense = crate::threeindex::eri3_tensor(op, &obs, &dfbs).unwrap();
         let (naux, nao, _) = dense.dim();
         let unpacked = naux * nao * nao * 8;
-        let packed = naux * packed_pair_len(nao) * 8;
+        let packed = naux * packed_len(nao) * 8;
         assert!(packed < unpacked);
         // Between the packed footprint (plus a scratch row) and the unpacked one.
         let budget = (packed + unpacked) / 2;
@@ -4093,7 +4084,7 @@ mod tests {
         assert!(src.is_packed_incore_for_test(), "must pick the packed tier");
         assert!(!src.is_incore() && !src.is_spilled_for_test());
         let pk = src.packed_flat().unwrap().to_owned();
-        assert_eq!(pk.dim(), (naux, packed_pair_len(nao)));
+        assert_eq!(pk.dim(), (naux, packed_len(nao)));
         let mut reassembled = ndarray::Array3::<f64>::zeros((naux, nao, nao));
         src.for_each_block(|blk| {
             let b = blk.data.shape()[0];
@@ -4121,7 +4112,7 @@ mod tests {
         let op = Operator::coulomb();
         let dense = crate::threeindex::eri3_tensor(op, &obs, &dfbs).unwrap();
         let (naux, nao, _) = dense.dim();
-        let pair = packed_pair_len(nao);
+        let pair = packed_len(nao);
         let mut want = vec![0.0; naux * pair];
         pack_lower_triangle(&dense.view(), nao, &mut want);
 

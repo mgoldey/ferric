@@ -78,7 +78,7 @@ use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::for_each_with_engine;
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
-use ferric_integrals::three_index_source::pair_screen::keeps_shell_pair;
+use ferric_integrals::shell_pairs::{PairCut, PairOrder, ShellPairSet, Triangle};
 use ndarray::{Array2, Array3};
 use rayon::prelude::*;
 
@@ -150,7 +150,9 @@ impl PairLayout {
         ))
     }
 
-    /// The pure part of [`Self::schwarz`]: `q` is read at `(max, min)`.
+    /// The pure part of [`Self::schwarz`]: the full square of shell pairs
+    /// that [`PairCut::above`]`(thresh, [q_aux_max])` keeps, with `thresh ≤ 0`
+    /// keeping all. `q` must be symmetric (a Schwarz table is).
     pub fn from_shell_bounds(
         q: &Array2<f64>,
         dims: &[usize],
@@ -160,10 +162,12 @@ impl PairLayout {
     ) -> Self {
         let nsh = dims.len();
         let nao = (0..nsh).map(|s| offs[s] + dims[s]).max().unwrap_or(0);
-        let kept = |a: usize, b: usize| {
-            let (hi, lo) = (a.max(b), a.min(b));
-            thresh <= 0.0 || keeps_shell_pair(q[(hi, lo)], q_aux_max, thresh)
-        };
+        let set = ShellPairSet::build(
+            q.view(),
+            &PairCut::above(thresh, &[q_aux_max]).keep_all_at_nonpositive(),
+            Triangle::Full,
+            PairOrder::RowMajor,
+        );
         let mut shell_partners = Vec::with_capacity(nsh);
         let mut sig = Vec::new();
         let mut sig_start = vec![0usize; nao + 1];
@@ -172,10 +176,10 @@ impl PairLayout {
         for s1 in 0..nsh {
             let mut partners = Vec::new();
             let mut pos = 0u32;
-            for s2 in (0..nsh).filter(|&s2| kept(s1, s2)) {
-                partners.push((s2 as u32, pos));
-                pos += dims[s2] as u32;
-                kept_shell_pairs += usize::from(s2 <= s1);
+            for &s2 in set.partners(s1) {
+                partners.push((s2, pos));
+                pos += dims[s2 as usize] as u32;
+                kept_shell_pairs += usize::from(s2 as usize <= s1);
             }
             for i in 0..dims[s1] {
                 let mu = offs[s1] + i;

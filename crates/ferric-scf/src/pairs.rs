@@ -6,6 +6,8 @@
 
 use crate::screening::Bound;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::schwarz::ShellBounds;
+use ferric_integrals::shell_pairs::{PairCut, PairOrder, ShellPairSet, Triangle};
 use ndarray::Array2;
 
 /// Significant shell pairs based on integral bounds.
@@ -16,8 +18,9 @@ use ndarray::Array2;
 /// any type implementing [`Bound`].
 #[derive(Debug, Clone)]
 pub struct SignificantPairs {
-    /// `pairs[i]` = sorted Vec of shells j significant with shell i.
-    pairs: Vec<Vec<usize>>,
+    /// The full square of kept pairs, row-major: `pairs.partners(i)` are the
+    /// shells `j` significant with shell `i`, ascending.
+    pairs: ShellPairSet,
     threshold: f64,
 }
 
@@ -38,28 +41,26 @@ impl SignificantPairs {
     /// Non-positive thresholds keep every pair whose bound is positive
     /// (thresh 0) or every pair outright (negative), as before.
     pub fn build(bound: &dyn Bound, nshells: usize, threshold: f64) -> Self {
-        let q = |i: usize, j: usize| bound.estimate(i, j, i, j).sqrt();
-        let q_max = (0..nshells)
-            .flat_map(|i| (0..nshells).map(move |j| (i, j)))
-            .map(|(i, j)| q(i, j))
-            .fold(0.0f64, f64::max);
-        let mut pairs = Vec::with_capacity(nshells);
-        for i in 0..nshells {
-            let mut row = Vec::new();
-            for j in 0..nshells {
-                if q(i, j) * q_max > threshold {
-                    row.push(j);
-                }
-            }
-            // Already in ascending order since j iterates 0..nshells.
-            pairs.push(row);
-        }
+        let q = ShellBounds::from_table(Array2::from_shape_fn((nshells, nshells), |(i, j)| {
+            bound.estimate(i, j, i, j).sqrt()
+        }));
+        let pairs = ShellPairSet::build(
+            q.q().view(),
+            &PairCut::above(threshold, &[q.max()]),
+            Triangle::Full,
+            PairOrder::RowMajor,
+        );
         SignificantPairs { pairs, threshold }
     }
 
     /// Significant partners of shell `i`, sorted ascending.
-    pub fn partners(&self, i: usize) -> &[usize] {
-        &self.pairs[i]
+    pub fn partners(&self, i: usize) -> &[u32] {
+        self.pairs.partners(i)
+    }
+
+    /// The kept pairs `(i, j)`, `j <= i`, row-major.
+    pub fn lower_pairs(&self) -> Vec<(usize, usize)> {
+        self.pairs.iter().filter(|&(i, j)| j <= i).collect()
     }
 
     /// The threshold used to build the pair list.
@@ -69,12 +70,12 @@ impl SignificantPairs {
 
     /// Total number of shells.
     pub fn nshells(&self) -> usize {
-        self.pairs.len()
+        self.pairs.nshells()
     }
 
     /// Total number of significant pairs (sum of all row lengths).
     pub fn total_pairs(&self) -> usize {
-        self.pairs.iter().map(|v| v.len()).sum()
+        self.pairs.len()
     }
 }
 
@@ -294,12 +295,12 @@ mod tests {
                 let q12 = bounds.q[(s1, s2)];
                 if q12 * max_q > thresh {
                     assert!(
-                        sp.partners(s1).contains(&s2),
+                        sp.partners(s1).contains(&(s2 as u32)),
                         "SP[{s1}] missing {s2} (diagonal bound = {})",
                         bounds.estimate(s1, s2, s1, s2)
                     );
                     assert!(
-                        sp.partners(s2).contains(&s1),
+                        sp.partners(s2).contains(&(s1 as u32)),
                         "SP[{s2}] missing {s1} (diagonal bound = {})",
                         bounds.estimate(s2, s1, s2, s1)
                     );
@@ -338,7 +339,7 @@ mod tests {
         for i in 0..nsh {
             for &j in sp.partners(i) {
                 assert!(
-                    sp.partners(j).contains(&i),
+                    sp.partners(j as usize).contains(&(i as u32)),
                     "SP[{i}] has {j} but SP[{j}] missing {i}"
                 );
             }

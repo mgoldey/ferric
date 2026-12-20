@@ -64,6 +64,7 @@ use ferric_core::special::erf;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::md3c1e;
+use ferric_integrals::shell_pairs::{ShellPairSet, Triangle};
 use ndarray::Array2;
 use rayon::prelude::*;
 use realfft::num_complex::Complex;
@@ -415,17 +416,15 @@ impl GridLrCoulomb {
             budget,
         )?;
         let shells = shells_of(prep)?;
-        let mut pairs = Vec::new();
-        for a in 0..shells.len() {
-            for b in 0..=a {
-                if !prim_pairs(&shells[a], &shells[b], &grid, beta, eps).is_empty() {
-                    pairs.push(ShellPair {
-                        a: a as u32,
-                        b: b as u32,
-                    });
-                }
-            }
-        }
+        let pairs: Vec<ShellPair> = ShellPairSet::from_fn(shells.len(), Triangle::Lower, |a, b| {
+            !prim_pairs(&shells[a], &shells[b], &grid, beta, eps).is_empty()
+        })
+        .iter()
+        .map(|(a, b)| ShellPair {
+            a: a as u32,
+            b: b as u32,
+        })
+        .collect();
         let nuclei = smoothed_nuclei(&atoms, &grid, beta);
         if nuclei.iter().any(|v| !v.is_finite()) {
             return Err(FerricError::General(format!(

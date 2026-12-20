@@ -358,15 +358,7 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
         // quartet reached from a jsh > ish pair, so those units were pure dead
         // iteration.
         // MPI rank striping (see `ParallelContext::stripe` doc).
-        let all_pairs: Vec<(usize, usize)> = (0..nsh)
-            .flat_map(|ish| {
-                self.sp
-                    .partners(ish)
-                    .iter()
-                    .filter(move |&&jsh| jsh <= ish)
-                    .map(move |&jsh| (ish, jsh))
-            })
-            .collect();
+        let all_pairs: Vec<(usize, usize)> = self.sp.lower_pairs();
         let ij_pairs: Vec<(usize, usize)> = self.ctx.stripe(all_pairs);
 
         // Deterministic, memory-bounded reduction (see direct_k / reduce.rs):
@@ -458,7 +450,7 @@ impl<Bw: Bound> LinkWalk<'_, Bw> {
                             break;
                         }
 
-                        for &lsh in self.sp.partners(ksh) {
+                        for lsh in self.sp.partners(ksh).iter().map(|&l| l as usize) {
                             if lsh > ish {
                                 break;
                             }
