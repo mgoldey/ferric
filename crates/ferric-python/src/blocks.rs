@@ -52,6 +52,7 @@ mod grid_lr;
 mod jk_general;
 mod layout;
 mod ov_pair;
+mod t2_slabs;
 mod provenance;
 
 use super::{make_err, PyBasisSet, PyMolecule};
@@ -4236,5 +4237,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     layout::register(m)?;
     m.add_function(wrap_pyfunction!(certificate_from_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(ov_pair::ri_ov_pair_blocks, m)?)?;
+    m.add_function(wrap_pyfunction!(t2_slabs::mp2_t2_densities, m)?)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)
 }

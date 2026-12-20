@@ -9167,6 +9167,30 @@ def certificate_from_blocks(
     a malformed record or reference."""
     ...
 
+def mp2_t2_densities(
+    b_ov: NDArray[np.float64],
+    eps: NDArray[np.float64],
+    nocc: int,
+    nocc_total: int,
+    first_occ: int = 0,
+    panel_rows: int | None = None,
+    storage: Literal["memory", "disk", "recompute"] = "memory",
+    c_os: float = 1.0,
+    c_ss: float = 1.0,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """``(P_oo, P_vv, x_ov)`` of the closed-shell MP2 amplitudes held as
+    occupied slabs, from the dressed ``b_ov`` ``(naux, nocc*nvir)`` (as
+    ``AoIntegrals.df_mo``) and all orbital energies ``eps``:
+    ``t_ij^ab = (ia|jb) / (e_i + e_j - e_a - e_b)`` (``i`` from
+    ``first_occ``, ``a`` from ``nocc_total``), the unrelaxed densities
+    ``P_ij = -sum t_ik^ab (2t - t~)_jk^ab``, ``P_ab = sum t_ij^ac (2t - t~)_ij^bc``
+    and ``x_ov[P, ia] = sum_jb T_ij^ab B^P_jb`` with
+    ``T = (c_os + c_ss) t - c_ss t~``. ``panel_rows`` occupied orbitals per
+    slab panel (default all: the flat routines' bits), ``storage`` the tier
+    the amplitudes are held at (no bit changes). ValueError on inconsistent
+    shapes or an unknown storage."""
+    ...
+
 def ri_ov_pair_blocks(
     b_left: NDArray[np.float64],
     nvir_left: int,

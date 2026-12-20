@@ -6481,6 +6481,49 @@
     "name": "functional"
    }
   ],
+  "mp2_t2_densities": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_ov"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "eps"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nocc"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nocc_total"
+   },
+   {
+    "default": "0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "first_occ"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "panel_rows"
+   },
+   {
+    "default": "'memory'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "storage"
+   },
+   {
+    "default": "1.0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "c_os"
+   },
+   {
+    "default": "1.0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "c_ss"
+   }
+  ],
   "mulliken_charges": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
