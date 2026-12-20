@@ -146,10 +146,7 @@ pub fn response_grid_label(xc: &str, g: &AtomicGridConfig, explicit: bool) -> St
     } else {
         "default"
     };
-    let partition = match g.partition {
-        ferric_dft::becke::PartitionScheme::Ssf => ", ssf partition",
-        ferric_dft::becke::PartitionScheme::Becke => "",
-    };
+    let partition = g.partition.certificate_suffix();
     format!(
         "({}, {}), {prune}, {cut}{partition} [{why}]",
         g.n_radial, g.n_angular

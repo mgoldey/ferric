@@ -155,10 +155,7 @@ pub fn grid_text(g: &ferric_dft::grid::AtomicGridConfig) -> String {
     let cut = g
         .weight_cut
         .map_or("no weight cut".to_string(), |w| format!("weight cut {w:e}"));
-    let partition = match g.partition {
-        ferric_dft::becke::PartitionScheme::Ssf => ", ssf partition",
-        ferric_dft::becke::PartitionScheme::Becke => "",
-    };
+    let partition = g.partition.certificate_suffix();
     format!(
         "({}, {}), {prune}, {cut}{partition}",
         g.n_radial, g.n_angular

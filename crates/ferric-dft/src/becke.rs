@@ -1061,6 +1061,15 @@ pub enum PartitionScheme {
 }
 
 impl PartitionScheme {
+    /// What a grid certificate appends for this partition: nothing for
+    /// Becke (the partition before Dec 2026), `", ssf partition"` for SSF.
+    pub fn certificate_suffix(self) -> &'static str {
+        match self {
+            PartitionScheme::Becke => "",
+            PartitionScheme::Ssf => ", ssf partition",
+        }
+    }
+
     /// Strict parse: `"becke"` or `"ssf"` (case-insensitive); anything else
     /// is an error (config honesty — never a silent default).
     pub fn parse_config_str(s: &str) -> Result<Self, ferric_core::error::FerricError> {

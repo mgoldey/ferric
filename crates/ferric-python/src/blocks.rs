@@ -1913,12 +1913,9 @@ impl PyAoIntegrals {
         let (mol, bs) = (&self.mol, &self.bs);
         // `py` comes from with_gil (the GIL is already held here), which keeps
         // this method at seven arguments.
-        let closed = Python::with_gil(|py| {
-            py.allow_threads(|| {
-                ferric_dft::ks::KsXc::new(mol, bs, functional, &grids.main, &grids.nlc)
-            })
-        })
-        .map_err(|e| crate::errors::input_err(format!("functional '{functional}': {e}")))?;
+        let build = || ferric_dft::ks::KsXc::new(mol, bs, functional, &grids.main, &grids.nlc);
+        let closed = Python::with_gil(|py| py.allow_threads(build))
+            .map_err(|e| crate::errors::input_err(format!("functional '{functional}': {e}")))?;
         let k = closed.k_mix();
         let x = PyXcFunctional {
             name: functional.to_string(),
