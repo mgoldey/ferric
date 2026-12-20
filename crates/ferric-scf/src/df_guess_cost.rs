@@ -7,8 +7,11 @@
 //! fitted J/K build ~1% of an exact one) and fails for large, sparse ones in
 //! small bases, where Schwarz screening makes the direct build grow roughly
 //! quadratically while the fitted exchange contraction grows as
-//! `naux·nbf²·nocc`. See [`PreStageCost`] for the two work counts and
-//! [`PreStageCost::policy`] for the measurements behind the thresholds.
+//! `naux·nbf²·nocc`. See
+//! [`PreStageCost`](crate::df_guess_cost::PreStageCost) for the two work
+//! counts and
+//! [`PreStageCost::policy`](crate::df_guess_cost::PreStageCost::policy) for
+//! the measurements behind the thresholds.
 
 use crate::screening::SchwarzBounds;
 use ferric_core::mol::Molecule;
