@@ -86,6 +86,18 @@ impl<'p> Panels<'p> {
         })
     }
 
+    /// An already-filled store (memory or disk) read through the panel API:
+    /// for a producer that fills several tensors in one sweep, or whose
+    /// output already is the in-memory store (no copy).
+    pub fn stored(store: PanelStore) -> Self {
+        Panels {
+            rows: store.rows(),
+            cols: store.cols(),
+            panel_rows: store.panel_rows(),
+            kind: Kind::Stored(store),
+        }
+    }
+
     /// Rows.
     pub fn rows(&self) -> usize {
         self.rows
@@ -261,5 +273,30 @@ mod tests {
             };
             assert!(err.to_string().contains("boom"), "{tier:?}: {err}");
         }
+    }
+
+    #[test]
+    fn a_filled_store_reads_as_the_built_panels() {
+        let (rows, cols, pr) = (9, 4, 4);
+        let res = Residency {
+            tier: Tier::Memory,
+            panel_rows: pr,
+        };
+        let mut built = Panels::build(rows, cols, "test", &res, fill).unwrap();
+        let mut data = vec![0.0; rows * cols];
+        built.for_each_panel(|r0, v| {
+            data[r0 * cols..(r0 + v.nrows()) * cols].copy_from_slice(v.as_slice().unwrap());
+            Ok(())
+        })
+        .unwrap();
+        let mut p = Panels::stored(PanelStore::from_vec(rows, cols, pr, "test", data.clone()).unwrap());
+        assert_eq!((p.tier(), p.npanels(), p.panel_rows()), (Tier::Memory, 3, pr));
+        let mut back = Vec::new();
+        p.for_each_panel(|_, v| {
+            back.extend(v.iter().copied());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(back, data);
     }
 }

@@ -237,6 +237,39 @@ pub fn u_ri_mp2(
     // intermediates, which is what makes the reordering possible at all.
     let (naux, no_a, nv_a, no_b, nv_b) =
         u_mo_side_dims(mol, obs.nbasis(), dfbs.nbasis(), config.frozen_core)?;
+    let dims = (naux, no_a, nv_a, no_b, nv_b);
+    let (e_aa, e_bb, e_ab) = if crate::rimp2::device_in_play() {
+        u_energy_aux_major(mol, obs, dfbs, op, scf, config, dims)?
+    } else {
+        u_energy_stored(mol, obs, dfbs, op, scf, config, dims)?
+    };
+
+    let e_total = e_aa + e_bb + e_ab;
+    Ok(URiMp2Result {
+        components: URiMp2Components {
+            e_aa,
+            e_bb,
+            e_ab,
+            e_total,
+        },
+        mp2_corr: e_total,
+        total_energy: scf.energy + e_total,
+        precision: probe.finish(ferric_core::gpu::provenance::RIMP2_KERNELS),
+    })
+}
+
+/// The U-RI-MP2 `(e_aa, e_bb, e_ab)` from both spins' aux-major factors, for
+/// the device kernels (which read `B(P|ia)` aux-major).
+#[allow(clippy::too_many_arguments)]
+fn u_energy_aux_major(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    scf: &ScfResult,
+    config: &RiMp2Config,
+    (naux, no_a, nv_a, no_b, nv_b): (usize, usize, usize, usize, usize),
+) -> Result<(f64, f64, f64), FerricError> {
     let width = crate::rimp2::check_u_mo_side_alloc(
         "U-RI-MP2",
         naux,
@@ -328,18 +361,103 @@ pub fn u_ri_mp2(
     let e_bb = same_spin_pair_energy(&inter_b, eps_b, mixed_ok, width);
     let e_ab = opposite_spin_pair_energy(&inter_a, &inter_b, eps_a, eps_b, mixed_ok, width);
 
-    let e_total = e_aa + e_bb + e_ab;
-    Ok(URiMp2Result {
-        components: URiMp2Components {
-            e_aa,
-            e_bb,
-            e_ab,
-            e_total,
-        },
-        mp2_corr: e_total,
-        total_energy: scf.energy + e_total,
-        precision: probe.finish(ferric_core::gpu::provenance::RIMP2_KERNELS),
-    })
+    Ok((e_aa, e_bb, e_ab))
+}
+
+/// The U-RI-MP2 `(e_aa, e_bb, e_ab)` from both spins' occupied-panel
+/// factors `B_σ(P|ia)` ([`crate::mo_factors::ov_panels`]), held where the
+/// memory plan puts them ([`crate::rimp2::OvStorePlan`]: memory, disk, or
+/// recomputed per panel). Where both fit beside one worker they come from ONE
+/// AO pass over ONE source (the aux-major route built a source and made a
+/// pass per spin), and the pair loop runs the aux-major GEMMs on them, so the
+/// energies are bit-identical to [`u_energy_aux_major`].
+fn u_energy_stored(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    scf: &ScfResult,
+    config: &RiMp2Config,
+    (naux, no_a, nv_a, no_b, nv_b): (usize, usize, usize, usize, usize),
+) -> Result<(f64, f64, f64), FerricError> {
+    use crate::mo_factors::{ov_pair_loop, ov_panels, MoPair};
+    use crate::rimp2::{spin_ov_blocks, OvStorePlan, MO_STREAM_CHUNK};
+    use ferric_tensors::store::Tier;
+    let budget = crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes);
+    let plan = OvStorePlan::decide_with(
+        "U-RI-MP2",
+        &[(naux, no_a, nv_a), (naux, no_b, nv_b)],
+        crate::rimp2::u_mo_side_worker_bytes(no_a, nv_a, no_b, nv_b),
+        budget,
+    )?;
+    let _charge = plan.charge("U-RI-MP2 B(P|ia) alpha + beta, g_i");
+    // The CPU runs the energy in f64: record it when mixed was allowed.
+    let mixed_ok = config.kappa.is_none() && crate::rimp2::mixed_energy_operator(op);
+    for _ in 0..3 {
+        crate::rimp2::note_mixed_ran_on_cpu(mixed_ok);
+    }
+    let sa = spin_ov_blocks(mol, obs, scf, config.frozen_core, true)?;
+    let sb = spin_ov_blocks(mol, obs, scf, config.frozen_core, false)?;
+    let (src_op, v_inv_sqrt) =
+        crate::omega_ri::fit_dressing(&crate::rimp2::RiFit::Coulomb, op, dfbs, budget)?;
+    let src = std::cell::RefCell::new(Some(
+        ferric_integrals::three_index_source::ThreeIndexSource::build(src_op, obs, dfbs, budget)?,
+    ));
+    let mut both = ov_panels(
+        &src,
+        &v_inv_sqrt,
+        &[MoPair::new(&sa.c_occ, &sa.c_vir), MoPair::new(&sb.c_occ, &sb.c_vir)],
+        MO_STREAM_CHUNK,
+        &plan.residency,
+        "U-RI-MP2 B(P|ia) occupied panels",
+    )?;
+    let mut b_b = both.pop().expect("beta");
+    let mut b_a = both.pop().expect("alpha");
+    if b_a.tier() != Tier::Recompute && b_b.tier() != Tier::Recompute {
+        drop(src.borrow_mut().take());
+    }
+    // The block energies read the channel's shape and energies, not its `b`.
+    let none = Array2::zeros((0, 0));
+    let ch = |s: &crate::rimp2::SpinOv, eps| SpinChannel {
+        b: &none,
+        eps,
+        nocc: s.nocc,
+        nvir: s.nvir,
+        first_occ: s.first_occ,
+        nocc_total: s.nocc_total,
+    };
+    let (ch_a, ch_b) = (ch(&sa, scf.eps_a()), ch(&sb, scf.eps_b()));
+    let same = |b: &mut ferric_tensors::store::Panels<'_>,
+                c: SpinChannel|
+     -> Result<f64, FerricError> {
+        let mut parts: Vec<f64> = Vec::with_capacity(c.nocc);
+        let wave = plan.wave(b, U_G_I_WIDTH);
+        ov_pair_loop(
+            b,
+            None,
+            (c.nvir, c.nvir),
+            true,
+            wave,
+            |i, g| same_spin_block_energy(&g, i, c),
+            |_, e| parts.push(e),
+        )?;
+        Ok(parts.into_iter().sum())
+    };
+    let e_aa = same(&mut b_a, ch_a)?;
+    let e_bb = same(&mut b_b, ch_b)?;
+    let mut parts: Vec<f64> = Vec::with_capacity(ch_a.nocc);
+    let wave = plan.wave(&b_a, U_G_I_WIDTH).min(plan.wave(&b_b, U_G_I_WIDTH));
+    ov_pair_loop(
+        &mut b_a,
+        Some(&mut b_b),
+        (ch_a.nvir, ch_b.nvir),
+        false,
+        wave,
+        |i, g| opposite_spin_block_energy(&g, i, ch_a, ch_b),
+        |_, e| parts.push(e),
+    )?;
+    let e_ab = parts.into_iter().sum();
+    Ok((e_aa, e_bb, e_ab))
 }
 
 /// [`u_ri_mp2`] on the system `aux` was prepared on; see [`PreparedAux`] for
@@ -401,7 +519,15 @@ pub fn ri_mp2_spin_components_any(
     config: &RiMp2Config,
 ) -> Result<crate::rimp2::SpinComponents, FerricError> {
     if matches!(scf.spin, Spin::Restricted) {
-        return Ok(crate::rimp2::ri_mp2_spin_components(mol, obs, dfbs, op, scf, config)?.0);
+        return crate::rimp2::ri_mp2_energy_fitted(
+            mol,
+            obs,
+            dfbs,
+            op,
+            scf,
+            config,
+            &crate::rimp2::RiFit::Coulomb,
+        );
     }
     if config.kappa.is_some() {
         return Err(FerricError::General(
@@ -1729,18 +1855,20 @@ pub(crate) fn u_mp2_energy_fixed_eps(
     let c_b_occ = c_b.slice(ndarray::s![.., ..nocc_b]).to_owned();
     let c_b_vir = c_b.slice(ndarray::s![.., nocc_b..]).to_owned();
 
-    let b_a_ov_raw = crate::mo_transform::transform_3center_ov(&eri3_ao, &c_a_occ, &c_a_vir);
-    let b_a_ov = v_inv_sqrt.dot(
-        &b_a_ov_raw
-            .into_shape_with_order((naux, nocc_a * nvir_a))
-            .unwrap(),
+    // Both spins in one pass over the AO rows.
+    let pairs = [
+        crate::mo_factors::MoPair::new(&c_a_occ, &c_a_vir),
+        crate::mo_factors::MoPair::new(&c_b_occ, &c_b_vir),
+    ];
+    let mut blocks = crate::mo_factors::dressed_mo_blocks_dense(
+        eri3_ao.view(),
+        &v_inv_sqrt,
+        &pairs,
+        crate::rimp2::MO_STREAM_CHUNK,
     );
-    let b_b_ov_raw = crate::mo_transform::transform_3center_ov(&eri3_ao, &c_b_occ, &c_b_vir);
-    let b_b_ov = v_inv_sqrt.dot(
-        &b_b_ov_raw
-            .into_shape_with_order((naux, nocc_b * nvir_b))
-            .unwrap(),
-    );
+    let b_b_ov = blocks.pop().unwrap();
+    let b_a_ov = blocks.pop().unwrap();
+    debug_assert_eq!(b_a_ov.dim(), (naux, nocc_a * nvir_a));
 
     // This FD helper has no frozen core: first_occ=0, nocc_total=nocc for
     // each spin, so eps[first_occ+i] == eps[i] and eps[nocc_total+a] ==
@@ -1810,6 +1938,43 @@ mod tests {
     use ferric_scf::screening::SchwarzBounds;
     use ferric_scf::uhf::{solve_uhf, UhfConfig};
     use ndarray_linalg::Solve;
+
+    /// U-RI-MP2 from both spins' occupied-panel factors (one AO pass) has the
+    /// bits of the two aux-major builds in memory, and the same bits on
+    /// scratch disk and recomputed.
+    #[test]
+    fn u_rimp2_memory_equals_disk_equals_recompute() {
+        use crate::rimp2::store_tests::{with_policy, POLICY};
+        use ferric_tensors::store::StoragePolicy;
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = ParallelContext::default();
+        let mol = Molecule::parse_xyz("2\nOH\nO 0.0 0.0 0.0\nH 0.0 0.0 0.97\n", 0, 2).unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let uhf_cfg = UhfConfig::default()
+            .with_max_iter(200)
+            .with_energy_conv(1e-10)
+            .with_density_conv(1e-8);
+        let uhf = solve_uhf(&ctx, &mol, &obs, &bounds, &uhf_cfg).unwrap();
+        let cfg = RiMp2Config::default();
+        let dims = u_mo_side_dims(&mol, obs.nbasis(), dfbs.nbasis(), 0).unwrap();
+        let bits = |e: (f64, f64, f64)| [e.0.to_bits(), e.1.to_bits(), e.2.to_bits()];
+        let aux_major = u_energy_aux_major(&mol, &obs, &dfbs, op, &uhf, &cfg, dims).unwrap();
+        let mem = with_policy(StoragePolicy::Memory, || {
+            u_energy_stored(&mol, &obs, &dfbs, op, &uhf, &cfg, dims).unwrap()
+        });
+        let disk = with_policy(StoragePolicy::Disk, || {
+            u_energy_stored(&mol, &obs, &dfbs, op, &uhf, &cfg, dims).unwrap()
+        });
+        let recompute = with_policy(StoragePolicy::Recompute, || {
+            u_energy_stored(&mol, &obs, &dfbs, op, &uhf, &cfg, dims).unwrap()
+        });
+        assert_eq!(bits(mem), bits(aux_major), "memory vs aux-major");
+        assert_eq!(bits(disk), bits(mem), "disk vs memory");
+        assert_eq!(bits(recompute), bits(mem), "recompute vs memory");
+    }
 
     /// Compare U-RI-MP2 on a closed-shell system (H2 in cc-pVDZ) against
     /// the closed-shell `ri_mp2` driver. Should agree to numerical noise.

@@ -10,7 +10,7 @@
 //! | raw `(P|μν)` fill | `ThreeIndexSource::build_band` | contiguous AUX SHELLS, balanced on function count ([`aux_shell_bands`](crate::mpi_rimp2::aux_shell_bands)) |
 //! | MO transform `c_occᵀ (P|μν) c_vir` | `rimp2::mo_transform_rows` | the same aux rows |
 //! | transpose to occupied ownership | one ragged all-to-all | rank `r` receives `(P|ia)` for all `P` and its occupied columns |
-//! | dressing `B = L⁻¹ (P|ia)` | `rimp2::DressRows::chunk` | owned occupied columns ([`occupied_owners`](crate::mpi_rimp2::occupied_owners)), widened to the 128-column blocks of `par_gemm_into` |
+//! | dressing `B = L⁻¹ (P|ia)` | `mo_factors::dress_mo_rows` | owned occupied columns ([`occupied_owners`](crate::mpi_rimp2::occupied_owners)), widened to the 128-column blocks of `par_gemm_into` |
 //! | tail exchange | one ragged all-to-all, or (over budget) a ring of `size − 1` shifts | rank `r` receives the dressed columns `j ≥ i0_r` it does not own: all at once, or rank `r + k`'s block at step `k` |
 //! | pair energies `B_iᵀ B_{j≥i}` | `rimp2::pair_partials_from_blocks`, or `rimp2::pair_energy_of_block` per ring block | owned occupied `i` |
 //! | energy | `rimp2::sum_pair_partials` | per-`i` partials all-reduced (each has one nonzero owner) and summed in `i` order |
@@ -82,7 +82,7 @@
 use crate::rimp2::{
     active_mo_blocks, eri3_budget_bytes, metric_inverse_sqrt, mo_stream_chunk_for,
     mo_transform_rows, pair_energy_of_block, pair_partials_from_blocks, ri_mp2_spin_components,
-    rotated_three_index_basis, sum_pair_partials, DressRows, RiMp2Config, MO_STREAM_CHUNK,
+    rotated_three_index_basis, sum_pair_partials, RiMp2Config, MO_STREAM_CHUNK,
 };
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -1011,22 +1011,11 @@ fn distributed(
     // Dress the owned columns with the serial k-chunks.
     let tok = acc.begin("dress B[P,ia]");
     let chunk = mo_stream_chunk_for(width, budget_bytes);
-    let dress = DressRows::of(&linv);
-    let mut b_loc: Array2<f64> = ferric_core::memory::zeros_huge_paged((naux, wloc));
-    if wloc > 0 {
-        let mut q0 = 0;
-        while q0 < naux {
-            let q1 = (q0 + chunk).min(naux);
-            dress.chunk(
-                &linv,
-                (0, naux),
-                (q0, q1),
-                &raw.slice(s![q0..q1, ..]),
-                &mut b_loc,
-            );
-            q0 = q1;
-        }
-    }
+    let b_loc: Array2<f64> = if wloc > 0 {
+        crate::mo_factors::dress_mo_rows(&linv, raw.view(), chunk)
+    } else {
+        ferric_core::memory::zeros_huge_paged((naux, wloc))
+    };
     drop(raw);
     acc.stop(tok);
 

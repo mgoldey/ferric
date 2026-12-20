@@ -1842,8 +1842,15 @@ mod tests {
 
         let compute_ecorr_from_3c = |eri3: &ndarray::Array3<f64>| -> f64 {
             let v_inv_sqrt = cholesky_inverse_sqrt(&v2c).unwrap();
-            let eri3_ov = crate::mo_transform::transform_3center_ov(eri3, &c_occ, &c_vir);
-            let b_ov = v_inv_sqrt.dot(&eri3_ov.into_shape_with_order((naux, nov)).unwrap());
+            let pair = [crate::mo_factors::MoPair::new(&c_occ, &c_vir)];
+            let b_ov = crate::mo_factors::dressed_mo_blocks_dense(
+                eri3.view(),
+                &v_inv_sqrt,
+                &pair,
+                crate::rimp2::MO_STREAM_CHUNK,
+            )
+            .pop()
+            .unwrap();
             let mut e = 0.0;
             for i in 0..nocc {
                 for a in 0..nvir {
