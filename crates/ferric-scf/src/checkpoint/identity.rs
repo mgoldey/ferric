@@ -1,6 +1,6 @@
 //! What a checkpoint must match, and what happens when it does not.
 
-use super::{Checkpoint, CheckpointError, FORMAT_VERSION};
+use super::{Checkpoint, CheckpointError, FinalState, FORMAT_VERSION};
 use crate::basis2::GuessBasis;
 use crate::result::{ScfExit, Spin};
 use crate::rhf::RhfConfig;
@@ -102,6 +102,11 @@ pub struct ScfIdentity {
     pub energy_conv: f64,
     /// `RhfConfig::density_conv`, compared like `energy_conv`.
     pub density_conv: f64,
+    /// `RhfConfig::density_max_conv` of the calculation about to run. Not
+    /// stored: a file's own gate and its achieved `dp_max` are in its
+    /// convergence report, which a skip compares against this.
+    #[serde(skip)]
+    pub density_max_conv: Option<f64>,
     /// Number of AO basis functions for this molecule and basis (spherical
     /// `2l+1` or Cartesian `(l+1)(l+2)/2` per shell); fixes the matrix shapes.
     pub nao: usize,
@@ -352,6 +357,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         // judges where it ended. The rest are resources.
         max_iter: _,
         stall_window: _,
+        density_max_conv: _,
         divergence_tol: _,
         cdft_max_outer: _,
         three_index_budget_bytes: _,
@@ -363,6 +369,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         raw_handoff: _,
         // A record the solver writes of the route it took: moves no number.
         eri_route: _,
+        k_builder_route: _,
     } = config;
     // An empty potential is the same physics as none: every consumer treats it as
     // a no-op, and QM/MM with no MM atoms produces either.
@@ -437,9 +444,12 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         ("gc_rotation", format!("{gc_rotation:?}")),
         // The direct J/K digest moves energies by about 1e-12 Ha (summation
         // order; `quartet_scatter::JkDigest`). Recorded resolved (config,
-        // then `FERRIC_JK_DIGEST`, then `pair`), so an unset key and `pair`
-        // are one identity and the variable needs no entry of its own. A
-        // file written before the field existed ran the legacy digest
+        // then `FERRIC_JK_DIGEST`, then `pair`), so the variable needs no
+        // entry of its own, and marked `(unset)` when neither names it: an
+        // unset digest lets a restricted exact solve default to fused LinK
+        // (`rhf::default_exact_k_builder`), a named one keeps the direct
+        // builder, and the two differ by about 1e-10 Ha. A file written
+        // before the field existed ran the legacy digest
         // (`ABSENT_IN_OLDER_FILES`).
         ("jk_digest", jk_digest_value(*jk_digest)),
         // The rotated walk's shared-primitive kernel moves energies by about
@@ -498,8 +508,19 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
 /// `FERRIC_JK_DIGEST`, else `pair`), canonically spelled. A malformed
 /// variable keeps its raw text (the SCF itself refuses it).
 fn jk_digest_value(config: Option<crate::quartet_scatter::JkDigest>) -> String {
-    crate::quartet_scatter::JkDigest::resolved_label(config)
+    let label = crate::quartet_scatter::JkDigest::resolved_label(config);
+    let named = config.is_some()
+        || ferric_core::config::env_lookup(crate::quartet_scatter::JK_DIGEST_ENV).is_some();
+    if named {
+        label
+    } else {
+        format!("{label}{JK_DIGEST_UNSET}")
+    }
 }
+
+/// The mark [`jk_digest_value`] puts after a digest neither the config nor
+/// `FERRIC_JK_DIGEST` named.
+const JK_DIGEST_UNSET: &str = " (unset)";
 
 /// Fields a file written before they existed lacks, with the value that file
 /// was computed under: the comparison reads the absent field as that value.
@@ -542,7 +563,7 @@ fn omitted_at_default(name: &str, value: &str) -> bool {
 /// `FERRIC_*` variable the SCF-path crates read is in exactly one of this list,
 /// [`ENV_RECORDED_AS_FIELD`] and [`ENV_NOT_IN_IDENTITY`]
 /// (`checkpoint::tests::every_scf_path_environment_variable_is_classified`).
-pub(super) const ENV_SWITCHES: [(&str, FieldClass); 12] = [
+pub(super) const ENV_SWITCHES: [(&str, FieldClass); 13] = [
     ("FERRIC_SCF_INCREMENTAL", FieldClass::Route),
     ("FERRIC_SCF_UHF_INCREMENTAL", FieldClass::Route),
     ("FERRIC_SCF_COMBINED_JK", FieldClass::Route),
@@ -564,6 +585,11 @@ pub(super) const ENV_SWITCHES: [(&str, FieldClass); 12] = [
     // a skip: the unset default was `aux` before 2026-11-27 and `pair` after,
     // so its absence names neither.
     ("FERRIC_DF_LAYOUT", FieldClass::Route),
+    // The segmented low-`l` kernel of the direct J/K walk
+    // (`direct_jk::SEG_KERNEL_ENV`): `auto` vs `off` moves J/K at the 1e-14
+    // relative level, not bitwise. A file written before this entry has no
+    // value for it and is refused on a skip.
+    ("FERRIC_SEG_KERNEL", FieldClass::Route),
     // `FERRIC_JK_DIGEST` and `FERRIC_GC_KERNEL` are not here: the config
     // fields `jk_digest` and `gc_kernel` are recorded resolved, the variable
     // included ([`ENV_RECORDED_AS_FIELD`]).
@@ -796,6 +822,7 @@ impl ScfIdentity {
             coords_bohr,
             energy_conv,
             density_conv,
+            density_max_conv: config.density_max_conv,
             nao,
             basis_name: basis.name.clone(),
         })
@@ -856,6 +883,13 @@ pub(super) fn describe(mismatches: &[Mismatch]) -> String {
 fn with_hint(m: &Mismatch) -> String {
     let changed_default = ABSENT_IN_OLDER_FILES.iter().any(|(n, _)| *n == m.name);
     match (&m.file, changed_default && m.current.is_some()) {
+        // A file whose digest nobody named resumes with none named.
+        (Some(file), true) if m.name == "jk_digest" && file.ends_with(JK_DIGEST_UNSET) => {
+            format!(
+                "{m} (leave jk_digest and FERRIC_JK_DIGEST unset to resume this file, \
+                 or rerun the SCF without it)"
+            )
+        }
         (Some(file), true) => format!(
             "{m} (set {} = \"{file}\" to resume this file, or rerun the SCF without it)",
             m.name
@@ -1040,6 +1074,7 @@ fn check_skip_gates(
             });
         }
     }
+    check_skip_density_max(state, current.density_max_conv)?;
     let same = ck.build.same_build(current_build);
     if !same && !allow_other_build {
         return Err(CheckpointError::OtherBuild {
@@ -1048,6 +1083,28 @@ fn check_skip_gates(
         });
     }
     Ok(!same)
+}
+
+/// A requested `density_max_conv` holds a skip read to the largest density
+/// change the stored state actually reached (its report's `dp_max`), so a file
+/// converged with the gate off, or a looser one, cannot stand in for a run that
+/// asks for it. A state without a report cannot show it and is refused.
+fn check_skip_density_max(
+    state: &FinalState,
+    requested: Option<f64>,
+) -> Result<(), CheckpointError> {
+    let Some(requested) = requested else {
+        return Ok(());
+    };
+    let achieved = state.convergence.map_or(f64::INFINITY, |c| c.dp_max);
+    if achieved < requested {
+        return Ok(());
+    }
+    Err(CheckpointError::Looser {
+        field: "dp_max".to_string(),
+        file: achieved,
+        requested,
+    })
 }
 
 pub(super) fn check(

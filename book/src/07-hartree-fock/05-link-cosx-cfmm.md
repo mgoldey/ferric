@@ -94,6 +94,45 @@ LinK - direct  9.9e-14
 COSX - direct  -5.2e-08
 ```
 
+### LinK with exact Coulomb: one pass for J and K
+
+The pair lists bound the exchange work, but an SCF with exact $J$ also needs
+the Coulomb matrix, and $J$ is long-ranged: a bra pair at one end of a chain
+couples to a ket pair at the other end through $D_{34}$, so $J$ keeps
+$O(N^2)$ quartets while LinK's $K$ keeps $O(N)$. The direct builder gets $K$
+from the integrals it computes for $J$. A LinK $K$ beside a separate direct
+$J$ therefore computes every exchange quartet twice, and it was never faster
+than the direct builder on the water chains of `site/src/methods/scf.md`.
+
+For an SCF on the Coulomb operator, LinK builds both in one pass
+(`FusedWalk`, `KBuilder::build_jk`). The bra runs over the significant pairs,
+the ket over significant pairs $(s_3, s_4) \le (s_1, s_2)$, and each quartet
+gets two keys,
+
+$$ \kappa_J = Q_{s_1s_2}Q_{s_3s_4}\max\big(D^{\rm blk}_{12}, D^{\rm blk}_{34}\big),
+\qquad
+\kappa_K = Q_{s_1s_2}Q_{s_3s_4}\max\big(D^{\rm blk}_{13}, D^{\rm blk}_{14}, D^{\rm blk}_{23}, D^{\rm blk}_{24}\big). $$
+
+The quartet is computed when $\max(\kappa_J, \kappa_K) \ge \tau$, which is
+the direct builder's six-pairing test, so both compute the same quartets. Its
+$J$ is always digested; its $K$ only when $\kappa_K \ge \tau$. Each skipped
+exchange contribution is bounded by $\tau$, as each skipped quartet is in the
+direct builder. The exchange digest costs about four times the Coulomb one
+(two dot products and two updates per bra function against one of each), and
+on a long chain most computed quartets are far-field Coulomb quartets: at 48
+waters (def2-SVP) about a third of them pass $\kappa_K$.
+
+An open-shell SCF runs the same pass for $J[D_\alpha + D_\beta]$, $K[D_\alpha]$
+and $K[D_\beta]$: $\kappa_J$ reads the total density and $\kappa_K$ the larger
+of the two spins' blocks, so a quartet's exchange is digested for both spins
+when either needs it. On contraction-rotated shells the pass runs on the
+rotated basis, $D' = T^{\mathsf T} D T$, and each matrix comes back as
+$T X' T^{\mathsf T}$; the quartets the shared-primitive kernel of
+`gc_kernel` covers come from it rather than from libint, as in the direct
+builder. An attenuated operator (the short-range exchange of a
+range-separated hybrid) shares no integrals with $J$, so it keeps the K-only
+walk.
+
 ### COSX
 
 COSX (`CosxK`, `crates/ferric-scf/src/cosx_k.rs`) integrates one electron of
@@ -380,6 +419,9 @@ and one far-field test, and no production caller.
 | Check | Reference | Agreement | Test |
 |---|---|---|---|
 | LinK SCF energy, butane / def2-SVP | direct $K$ | 9e-12 Ha | `crates/ferric-scf/tests/link_scf_anchor.rs` |
+| LinK single-pass $J$ and $K$, benzene and (H$_2$O)$_4$ / def2-SVP | direct $J$, $K$ | 3e-12, largest element | `crates/ferric-scf/src/link_k.rs` (`test_link_fused_jk_matches_direct_jk`) |
+| LinK single-pass $J$, $K_\alpha$, $K_\beta$, H$_2$O$^+$ and (H$_2$O)$_3^+$ / def2-SVP | `DirectJK::build_uhf` | 7e-12, largest element | `crates/ferric-scf/src/link_k.rs` (`test_link_fused_jk_open_shell_matches_direct_jk`) |
+| LinK single pass on rotated shells, water / cc-pVDZ | unrotated direct $J$, $K$ | 1e-13, largest element | `crates/ferric-scf/src/link_k.rs` (`test_link_fused_jk_rotated_matches_unrotated_direct`) |
 | COSX, dense-grid limit, water / cc-pVDZ | direct $K$ | 3.3e-7 Ha, largest element of $\lvert K_{\rm COSX} - K\rvert$ | `crates/ferric-scf/tests/cosx_k_anchors.rs` |
 
 <!-- figures: site/src/reference/validation.md "COSX exchange, dense-grid limit"; site/src/methods/scf.md "Choosing how exchange is built" -->
@@ -397,8 +439,9 @@ The energy error of COSX at its defaults, from
 and the measured cost on butane, one thread: one COSX $K$ build takes 90 s at
 def2-QZVP against 400 s for one direct $J$ + $K$ sweep, and a full COSX SCF
 takes 358 s at def2-TZVP against 98 s for the direct SCF. COSX pays only where
-its per-build saving outweighs its larger iteration count and grid cost; the
-same page records the LinK timings as being re-measured.
+its per-build saving outweighs its larger iteration count and grid cost. The
+same page gives LinK's single-pass J+K timings against the direct builder on
+water chains.
 
 ## Options that change the equation {#link-cosx-cfmm-options-change-equation}
 
