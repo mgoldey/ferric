@@ -2351,7 +2351,15 @@ fn skip_needs_a_file_at_least_as_tight_and_guess_ignores_it() {
         }
         assert!(ck.check(&current, &clean_build(), ReadMode::Guess).is_ok());
     }
-    // A requested density_max_conv is held to the stored report's dp_max.
+}
+
+/// A requested `density_max_conv` holds a skip to the stored report's
+/// achieved `dp_max`; a guess ignores it.
+#[test]
+fn skip_holds_a_requested_density_max_conv_to_the_stored_dp_max() {
+    let base = Scenario::water(Spin::Restricted);
+    let mut ck = final_ck(Spin::Restricted);
+    ck.identity = base.identity();
     let dp_max = ck
         .final_state
         .as_ref()
