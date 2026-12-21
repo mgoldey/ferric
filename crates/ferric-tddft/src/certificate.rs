@@ -146,7 +146,11 @@ pub fn response_grid_label(xc: &str, g: &AtomicGridConfig, explicit: bool) -> St
     } else {
         "default"
     };
-    format!("({}, {}), {prune}, {cut} [{why}]", g.n_radial, g.n_angular)
+    let partition = g.partition.certificate_suffix();
+    format!(
+        "({}, {}), {prune}, {cut}{partition} [{why}]",
+        g.n_radial, g.n_angular
+    )
 }
 
 /// The `eigensolver` approximation of `result`: which solver, how many roots

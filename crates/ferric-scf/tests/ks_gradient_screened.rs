@@ -57,7 +57,13 @@ fn converge(xyz: &str, mult: usize, basis_name: &str, xc: &str, path: XcGradPath
     let prep = PreparedBasis::new(&mol, &bs).unwrap();
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
-    let grid = AtomicGridConfig::production();
+    // Becke partition, not the SSF default: on the SSF grid the default screen
+    // dropped nothing on UKS PBE water/OH (2026-12-20), so the 1e-10 bar would
+    // measure nothing. The screen code itself does not depend on the partition.
+    let grid = AtomicGridConfig {
+        partition: ferric_dft::becke::PartitionScheme::Becke,
+        ..AtomicGridConfig::production()
+    };
     let cfg = RhfConfig::default()
         .with_xc(xc)
         .with_dft_grid(grid.clone())

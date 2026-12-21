@@ -306,6 +306,8 @@ struct Riding {
     scale: Vec<f64>,
     /// The nuclei the grid was built at (Bohr).
     centres: Vec<[f64; 3]>,
+    /// The partition the grid's weights were built on.
+    partition: ferric_dft::becke::PartitionScheme,
 }
 
 /// Which AO derivative planes a batch needs.
@@ -548,6 +550,7 @@ impl FixedGridKs {
             home: quad.iter().map(|q| q.0).collect(),
             scale: quad.iter().map(|q| q.2).collect(),
             centres: mol.atoms.iter().map(|a| [a.x, a.y, a.zpos]).collect(),
+            partition: cfg.partition,
         });
         Ok(ks)
     }
@@ -1369,7 +1372,7 @@ fn weight_derivatives(
 ) -> WeightDerivs {
     let n3 = 3 * mol.atoms.len();
     let npts = g1 - g0;
-    let table = HomeWeightTable::new(mol);
+    let table = HomeWeightTable::new_with(mol, riding.partition);
     let chunks: Vec<(Vec<f64>, Option<Array2<f64>>)> = (0..npts)
         .step_by(WEIGHT_CHUNK)
         .collect::<Vec<_>>()

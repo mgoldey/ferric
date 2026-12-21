@@ -76,6 +76,9 @@ fn lda(density_conv: f64, mom_after_iter: usize) -> RhfConfig {
         .with_density_conv(density_conv)
         .with_max_iter(400)
         .with_mom_after_iter(mom_after_iter)
+        // The SCF landscape this file measures was recorded on the 75 x 110
+        // production grid, the default until Dec 2026; pin it.
+        .with_dft_grid(ferric_dft::grid::AtomicGridConfig::production_v0())
         // OH's near-degenerate β π pair resolves energies at the 1e-8 Ha level,
         // below the f32 RI-J tensor's rounding, so these tests pin f64.
         .with_ri_j_precision(RiJPrecision::F64)

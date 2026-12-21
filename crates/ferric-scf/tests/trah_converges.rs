@@ -191,6 +191,12 @@ fn uks_trah_defers_to_diis_instead_of_cycling_null_steps() {
         .with_max_iter(300)
         .with_level_shift(0.2);
     cfg.trah_trigger = Some(1e-2);
+    // The grid of the measurement above (75 x 110, Becke). KNOWN GAP
+    // (2026-12-20, not yet explained): on the 75 x 302 default, with either
+    // partition, this run takes 73 iterations with 68 TRAH steps and 0
+    // rejections, so it is slow TRAH convergence there, not the rejected
+    // null-step cycle this test guards against; 75 x 110 takes 14.
+    cfg.dft_grid = Some(ferric_dft::grid::AtomicGridConfig::production_v0());
     let (s0, r0) = (steps(), rejections());
     let (sc0, de0) = (
         ferric_scf::rohf::screened_fxc_builds_on_this_thread(),

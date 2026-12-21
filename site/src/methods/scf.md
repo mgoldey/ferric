@@ -56,14 +56,16 @@ multiplicity > 1), and in Python through
 
 - Functional: LDA if `[dft] functional` is omitted.
 - Grid: Becke partitioning of atom-centred Treutler–Ahlrichs radial ×
-  Lebedev angular grids, up to **75 × 110** points per atom, **pruned** by
+  Lebedev angular grids, up to **75 × 302** points per atom, **pruned** by
   default (`grid_prune = "nwchem-radial"`: NWChem angular regions, and 50
   radial shells for H and He, 66 for Li–Ne, 75 for heavier atoms) with a
-  **1e-14 weight cutoff** (`grid_weight_cut`, ORCA's `WeightCut`). That is
-  42-47% fewer points than the flat 75 × 110 grid on organic molecules, with
-  energies within 2e-7 to 4e-6 Ha of it on PBE/def2-SVP (the flat grid's own
-  error against a 99 × 590 grid is 4.5e-4 to 3.3e-3 Ha on C10–C32 alkanes).
-- The flat 75 × 110 grid is `grid_prune = "none"` with `grid_weight_cut = 0`.
+  **1e-14 weight cutoff** (`grid_weight_cut`, ORCA's `WeightCut`), the class
+  of PySCF's level-3 default. PBE0/def2-SVP energies are within 0.2 to
+  3.5 µHa of a flat 150 × 974 grid on H2O, (H2O)2, benzene and (H2O)8, 12 µHa
+  on aspirin and 26 µHa on caffeine (`benchmarks/xc-grid/`). Until Dec 2026
+  the default was 75 × 110, off by up to 354 µHa on the same set (benzene);
+  `grid_angular = 110` reproduces it.
+- The flat grid is `grid_prune = "none"` with `grid_weight_cut = 0`.
   `"nwchem"` prunes the angular grid only (about 23% fewer points,
   `examples/water-pbe-pruned-grid.toml`); `"defgrid1"`–`"defgrid3"` are
   ORCA 6.1's DEFGRIDs, with their own sizes: fewer radial shells than the

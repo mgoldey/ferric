@@ -65,7 +65,10 @@ fn try_ksdft(basis: &str) -> Result<f64, String> {
     let cfg = RhfConfig::default()
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
         .with_xc("PBE")
-        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        // The pool sizes and the recorded Full-path energy below are on the
+        // 75 x 110 production grid that was the default until Dec 2026.
+        .with_dft_grid(ferric_dft::grid::AtomicGridConfig::production_v0());
     solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg)
         .map(|r| r.energy)
         .map_err(|e| e.to_string())

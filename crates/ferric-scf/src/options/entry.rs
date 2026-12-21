@@ -138,6 +138,7 @@ impl ScfKnob {
                 "grid_angular",
                 "grid_prune",
                 "grid_weight_cut",
+                "grid_partition",
             ],
             ScfKnob::Dispersion => &["dispersion"],
             ScfKnob::DfGuess => &["df_guess"],

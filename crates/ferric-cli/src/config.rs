@@ -607,7 +607,7 @@ pub struct DftCfg {
     /// gradient as for the energy.
     pub grid_radial: Option<usize>,
     /// Lebedev order (angular points per radial shell) on the MAIN DFT grid.
-    /// Omitted = the library default (110). Must be a supported Lebedev order
+    /// Omitted = the library default (302). Must be a supported Lebedev order
     /// (`ferric_dft::prune::SUPPORTED_LEBEDEV_ORDERS`); anything else is an
     /// error here rather than a panic inside the grid build.
     pub grid_angular: Option<usize>,
@@ -622,6 +622,15 @@ pub struct DftCfg {
     /// (the XC grid-response term drops the same points). Applies to the main
     /// grid only; the VV10/NLC grid is uncut.
     pub grid_weight_cut: Option<f64>,
+    /// Atomic partition of the MAIN DFT grid: `"ssf"` (Stratmann-Scuseria-Frisch,
+    /// the default) or `"becke"` (Becke 1988, the default before Dec 2026;
+    /// `"stratmann"` is accepted for `"ssf"`). Omitted = the production
+    /// partition, `ferric_dft::grid::DEFAULT_PARTITION`. Unknown values are a
+    /// hard error. Both use Becke's atomic-size adjustment; they differ in the
+    /// cell smoothing, by about the grid's own quadrature error (see
+    /// `AtomicGridConfig::partition`). Optimize / frequency runs differentiate
+    /// the partition they converged. Same as the Python `grid_partition=` kwarg.
+    pub grid_partition: Option<String>,
     /// Empirical dispersion correction to ADD to the SCF energy.
     ///
     ///   omitted / absent  — no correction. The reported energy is the plain
@@ -651,9 +660,25 @@ impl DftCfg {
     }
 
     /// Whether any main-grid key (`grid_radial`, `grid_angular`,
-    /// `grid_prune`, `grid_weight_cut`) is set.
+    /// `grid_prune`, `grid_weight_cut`, `grid_partition`) is set.
     pub fn sets_any_grid_key(&self) -> bool {
-        self.sets_grid_size() || self.grid_prune.is_some() || self.grid_weight_cut.is_some()
+        self.sets_grid_size()
+            || self.grid_prune.is_some()
+            || self.grid_weight_cut.is_some()
+            || self.grid_partition.is_some()
+    }
+
+    /// `[dft] grid_partition`, strictly parsed: `Ok(None)` when unset (the
+    /// caller then keeps the production partition), the scheme when set, and an
+    /// error for any other value.
+    pub fn grid_partition(&self) -> Result<Option<ferric_dft::becke::PartitionScheme>, String> {
+        self.grid_partition
+            .as_deref()
+            .map(|p| {
+                ferric_dft::becke::PartitionScheme::parse_config_str(p)
+                    .map_err(|e| format!("[dft] grid_partition: {e}"))
+            })
+            .transpose()
     }
 
     /// `[dft] grid_weight_cut`, strictly checked: `Ok(None)` when unset (the
@@ -678,7 +703,7 @@ impl DftCfg {
     /// config's `weight_cut`.
     ///
     /// All four unset returns `None`: the production grid
-    /// (`AtomicGridConfig::production`, 75x110, nwchem-radial, 1e-14 weight
+    /// (`AtomicGridConfig::production`, 75x302, nwchem-radial, 1e-14 weight
     /// cutoff), which every KS path resolves `None` to. Any one set
     /// materialises an explicit config: unset sizes from that grid, and an
     /// unset `grid_prune` / `grid_weight_cut` keeps its scheme / cutoff
@@ -713,12 +738,14 @@ impl DftCfg {
         let weight_cut = self
             .grid_weight_cut
             .map_or(sized.weight_cut, |_| weight_cut);
+        let partition = self.grid_partition()?.unwrap_or(sized.partition);
         validate_grid_sizes(n_radial, n_angular, prune)?;
         Ok(ferric_dft::grid::AtomicGridConfig {
             n_radial,
             n_angular,
             prune,
             weight_cut,
+            partition,
         })
     }
 
@@ -2955,6 +2982,7 @@ impl Mp2Cfg {
             // n_angular = 50, which is this grid's default.
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         };
 
         cfg.frozen_core = self.frozen_core.resolve(mol);
@@ -5592,13 +5620,27 @@ impl Config {
         // GW's Sigma_x - v_xc correction evaluates v_xc on the default grid,
         // so ANY grid key, even one that turns pruning or the cutoff off
         // ("none", 0), would move the reference SCF off that grid.
-        if kind == "gw" && (self.dft.grid_prune.is_some() || self.dft.grid_weight_cut.is_some()) {
+        if kind == "gw"
+            && (self.dft.grid_prune.is_some()
+                || self.dft.grid_weight_cut.is_some()
+                || self.dft.grid_partition.is_some())
+        {
             return Err(
-                "[dft] grid_prune / grid_weight_cut are not supported with method.kind = \
-                 \"gw\": the Sigma_x - v_xc correction evaluates v_xc on the DEFAULT grid, \
-                 so any other reference grid (\"none\" and 0 included) would not match it"
+                "[dft] grid_prune / grid_weight_cut / grid_partition are not supported with \
+                 method.kind = \"gw\": the Sigma_x - v_xc correction evaluates v_xc on the \
+                 DEFAULT grid, so any other reference grid (\"none\" and 0 included) would \
+                 not match it"
                     .to_string(),
             );
+        }
+        // Value first (an error on any kind), then whether a grid reads it.
+        if self.dft.grid_partition()?.is_some() && !self.runs_a_ks_grid() {
+            let p = self.dft.grid_partition.as_deref().unwrap_or_default();
+            return Err(format!(
+                "[dft] grid_partition = \"{p}\" has no Kohn-Sham grid to partition: \
+                 method.kind = \"{kind}\" runs no exchange-correlation functional here, so \
+                 the key would be silently ignored"
+            ));
         }
         // Value first (an error on any kind); a cutoff of 0 asks for nothing,
         // so it is harmless anywhere.
@@ -6952,16 +6994,16 @@ mod compat_guard_tests {
         let cases = [
             (
                 "grid_radial = 99\n",
-                (99, 110, Some(PruneScheme::NwchemRadial), cut),
+                (99, 302, Some(PruneScheme::NwchemRadial), cut),
             ),
             (
-                "grid_angular = 302\n",
-                (75, 302, Some(PruneScheme::NwchemRadial), cut),
+                "grid_angular = 434\n",
+                (75, 434, Some(PruneScheme::NwchemRadial), cut),
             ),
-            ("grid_prune = \"none\"\n", (75, 110, None, cut)),
+            ("grid_prune = \"none\"\n", (75, 302, None, cut)),
             (
                 "grid_weight_cut = 0\n",
-                (75, 110, Some(PruneScheme::NwchemRadial), None),
+                (75, 302, Some(PruneScheme::NwchemRadial), None),
             ),
         ];
         for (keys, want) in cases {
@@ -16169,6 +16211,82 @@ mod cli_wired_keys_tests {
             "[dft]\ngrid_radial = 99\n[rpa]\nxc = \"PBE\"\n",
         );
         assert!(gw.validate_dft_section().unwrap_err().contains("gw"));
+    }
+
+    // ---- [dft] grid_partition ----
+
+    /// `[dft] grid_partition` parses strictly and lands on the grid config:
+    /// absent keeps the production grid (`None`, whose partition is
+    /// `DEFAULT_PARTITION`); `"becke"` and `"ssf"` (or `"stratmann"`) build the
+    /// production sizes on that partition, and keep it beside the other grid
+    /// keys; an unknown value is an error; and it is refused on a kind with no
+    /// KS grid and on `gw`.
+    #[test]
+    fn grid_partition_parses_strictly() {
+        use ferric_dft::becke::PartitionScheme;
+        let c = cfg("ksdft", "energy", 1, "[dft]\nfunctional = \"PBE\"\n");
+        assert!(c.dft.grid_config(None).unwrap().is_none());
+        assert_eq!(
+            ferric_dft::grid::AtomicGridConfig::production().partition,
+            ferric_dft::grid::DEFAULT_PARTITION
+        );
+        for (value, want) in [
+            ("becke", PartitionScheme::Becke),
+            ("ssf", PartitionScheme::Ssf),
+            ("stratmann", PartitionScheme::Ssf),
+            ("Becke", PartitionScheme::Becke),
+        ] {
+            let c = cfg(
+                "ksdft",
+                "energy",
+                1,
+                &format!("[dft]\nfunctional = \"PBE\"\ngrid_partition = \"{value}\"\n"),
+            );
+            c.validate_dft_section().unwrap();
+            c.validate_cli_wired_keys().unwrap();
+            let g = c.dft.grid_config(None).unwrap().unwrap();
+            let d = ferric_dft::grid::AtomicGridConfig::production();
+            assert_eq!(
+                (g.n_radial, g.n_angular, g.prune, g.weight_cut),
+                (d.n_radial, d.n_angular, d.prune, d.weight_cut),
+                "{value}"
+            );
+            assert_eq!(g.partition, want, "{value}");
+        }
+        // Beside the other grid keys.
+        let c = cfg(
+            "ksdft",
+            "optimize",
+            1,
+            "[dft]\ngrid_radial = 99\ngrid_angular = 434\ngrid_partition = \"becke\"\n",
+        );
+        c.validate_cli_wired_keys().unwrap();
+        let g = c.dft.grid_config(None).unwrap().unwrap();
+        assert_eq!((g.n_radial, g.n_angular), (99, 434));
+        assert_eq!(g.partition, PartitionScheme::Becke);
+        // A size key alone keeps the production partition.
+        let c = cfg("ksdft", "energy", 1, "[dft]\ngrid_angular = 434\n");
+        let g = c.dft.grid_config(None).unwrap().unwrap();
+        assert_eq!(g.partition, ferric_dft::grid::DEFAULT_PARTITION);
+        // Unknown values are errors.
+        let c = cfg(
+            "ksdft",
+            "energy",
+            1,
+            "[dft]\ngrid_partition = \"hirshfeld\"\n",
+        );
+        let e = c.validate_dft_section().unwrap_err();
+        assert!(e.contains("grid_partition"), "{e}");
+        assert!(c.dft.grid_config(None).is_err());
+        // No KS grid to partition, and gw's fixed v_xc grid.
+        let e = cfg("rhf", "energy", 1, "[dft]\ngrid_partition = \"becke\"\n")
+            .validate_dft_section()
+            .unwrap_err();
+        assert!(e.contains("no Kohn-Sham grid"), "{e}");
+        let e = cfg("gw", "energy", 1, "[dft]\ngrid_partition = \"becke\"\n")
+            .validate_dft_section()
+            .unwrap_err();
+        assert!(e.contains("grid_partition"), "{e}");
     }
 
     // ---- [dft] grid_weight_cut ----

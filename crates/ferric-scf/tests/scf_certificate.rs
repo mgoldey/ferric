@@ -138,7 +138,7 @@ fn rks_reports_the_production_grid_and_meta_gga_its_auto_level_shift() {
         .find(|a| a.name == "xc-grid")
         .expect("xc-grid");
     assert!(
-        grid.detail.contains("(75, 110), nwchemradial"),
+        grid.detail.contains("(75, 302), nwchemradial"),
         "{}",
         grid.detail
     );
