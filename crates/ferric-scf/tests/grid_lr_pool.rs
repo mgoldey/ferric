@@ -30,7 +30,7 @@ fn a_build_under_a_later_pool_charges_the_stored_grids_there() {
     let stored = g.memory_bytes();
     assert_eq!(first.outstanding_bytes(), stored);
     let setup_peak = first.peak_bytes();
-    let scratch = g.build_bytes(rayon::current_num_threads().max(1));
+    let scratch = g.build_bytes();
 
     // A later pool with room for the scratch but not the stored grids too.
     clear_global();
