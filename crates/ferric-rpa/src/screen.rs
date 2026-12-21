@@ -54,6 +54,7 @@
 //!     B-tensor values. `m_i = p_lists[i_loc].len()`.
 
 use crate::boys_localize::boys_localize_occupied;
+use ferric_core::layout::{submatrix, IndexRuns};
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -522,18 +523,14 @@ pub fn build_screened_bov(
         }
 
         // Expand kept aux shells into kept aux function indices (sorted), and
-        // build slot_of[P] = compact-tile row for each kept aux function so
-        // pass 2 can scatter directly into the (m_i × nvir) raw tile. Aux
-        // functions in dropped shells keep slot_of = usize::MAX and are never
-        // visited in pass 2.
-        let mut p_list: Vec<usize> = Vec::new();
-        let mut slot_of: Vec<usize> = vec![usize::MAX; naux];
-        for &p_sh in &keep_p_shells {
-            for p in offs_df[p_sh]..offs_df[p_sh] + dims_df[p_sh] {
-                slot_of[p] = p_list.len();
-                p_list.push(p);
-            }
-        }
+        // hold them as runs: `kept.local_of(P)` is the compact-tile row of a
+        // kept aux function, so pass 2 can scatter directly into the
+        // (m_i × nvir) raw tile. Dropped shells are never visited in pass 2.
+        let p_list: Vec<usize> = keep_p_shells
+            .iter()
+            .flat_map(|&p_sh| offs_df[p_sh]..offs_df[p_sh] + dims_df[p_sh])
+            .collect();
+        let kept = IndexRuns::from_sorted(&p_list, naux);
         let m_i = p_list.len();
 
         // ---- Pass 2 (expensive, nvir-scaled, RESTRICTED to kept aux shells) ----
@@ -545,7 +542,10 @@ pub fn build_screened_bov(
         let mut raw = Array2::<f64>::zeros((m_i, nvir));
         for &p_sh in &keep_p_shells {
             let np = dims_df[p_sh];
-            let p0 = offs_df[p_sh];
+            // A shell's functions are consecutive, so its rows are too.
+            let slot0 = kept
+                .local_of(offs_df[p_sh])
+                .expect("kept-shell aux fn must have a slot");
             for &(s_mu, s_nu, _b) in &sig_pairs {
                 let block = match eng3.compute_eri3(obs, dfbs, p_sh, s_mu, s_nu) {
                     Some(b) => b,
@@ -558,8 +558,7 @@ pub fn build_screened_bov(
                 let off_diag = s_mu != s_nu;
 
                 for p_off in 0..np {
-                    let slot = slot_of[p0 + p_off];
-                    debug_assert_ne!(slot, usize::MAX, "kept-shell aux fn must have a slot");
+                    let slot = slot0 + p_off;
                     for mi in 0..n_mu {
                         let mu = o_mu + mi;
                         let cim = ci[mu];
@@ -592,12 +591,7 @@ pub fn build_screened_bov(
         // 5. Dress: tile = V^{-1/2}[p_list, p_list] · raw.
         //    Slicing both axes keeps the tile compact and preserves bit-exact
         //    equivalence at thresh=0 (where p_list spans the full naux).
-        let mut v_block = Array2::<f64>::zeros((m_i, m_i));
-        for (i, &pi) in p_list.iter().enumerate() {
-            for (j, &pj) in p_list.iter().enumerate() {
-                v_block[(i, j)] = v_inv_sqrt[(pi, pj)];
-            }
-        }
+        let v_block = submatrix(v_inv_sqrt.view(), &kept, &kept);
         let tile = v_block.dot(&raw);
 
         total_retained += m_i;
