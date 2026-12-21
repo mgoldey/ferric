@@ -70,7 +70,6 @@ their absence is the default.
 |---|---|---|---|---|
 | `name` | string | — | a bundled name (case-insensitive) | e.g. `sto-3g`, `6-31g*`, `6-311++g**`, `cc-pvtz`, `aug-cc-pvqz`, `cc-pvdz-pp`, `def2-tzvpp`, `def2-qzvppd`, `pcseg-1`; the full list of 64 sets and their aliases is in [Bundled basis sets](../using/python.md#bundled-basis-sets). |
 | `path` | string | — | path to a Gaussian-94 file | Used only if `name` is absent. One of `name`/`path` is required. |
-| `order` | string | `"input"` | `input` `curve` | AO order of a correlated method. `input` keeps the `[molecule]` atom order. `curve` sorts the atoms along a space-filling curve so that nearby shells get nearby indices; results are reported in input order. Refused for `rhf` `uhf` `rohf` `ksdft`, and, until a correlated kind applies it, for every kind (a value nothing reads is an error, not a no-op). |
 
 Auxiliary basis names used elsewhere (`auxbasis`, `df_*_aux`) come from the
 same table: `cc-pvdz-ri`, `cc-pvtz-rifit`, `aug-cc-pv{d,t,q}z-rifit`,
