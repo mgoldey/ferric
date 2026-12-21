@@ -13,6 +13,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_tensors::store::{placed, PanelStore, Panels, Residency, Tier};
 use ndarray::{s, Array2, Array3};
+use std::borrow::Borrow;
 
 /// Where a dressed-factor producer reads the AO rows `(P|μν)`.
 pub enum AoRows<'a> {
@@ -171,23 +172,25 @@ pub fn dressed_factor_panels<'a>(
 /// integrals (when `ao` is direct) and the transform of every aux row, so it
 /// is the last resort. Holds one chunk of MO rows and the rows being built
 /// (one panel when recomputed) while producing; in memory in one panel the
-/// dressed block becomes the store.
+/// dressed block becomes the store. Several factors of one basis pair share
+/// `ao` and `m` through an `Rc`.
 pub fn dressed_factor_panels_built<'a>(
-    ao: AoRows<'a>,
-    m: Array2<f64>,
+    ao: impl Borrow<AoRows<'a>> + 'a,
+    m: impl Borrow<Array2<f64>> + 'a,
     (left, right): (Array2<f64>, Array2<f64>),
     what: &str,
     (r, build_rows): (Residency, usize),
 ) -> Result<Panels<'a>, FerricError> {
-    let naux = m.nrows();
+    let naux = m.borrow().nrows();
     let cols = left.ncols() * right.ncols();
     let r = placed(naux, cols, r);
-    let dress = DressRows::of(&m);
+    let dress = DressRows::of(m.borrow());
     let zeros = move |n: usize| -> Array2<f64> { zeros_huge_paged((n, cols)) };
     if r.tier == Tier::Recompute {
         return Panels::build(naux, cols, what, &r, move |p0, mut out| {
             let mut band = [(p0, zeros(out.nrows()))];
-            dress_bands(&ao, (&m, &dress), (&left, &right), &mut band)?;
+            let on = (m.borrow(), &dress);
+            dress_bands(ao.borrow(), on, (&left, &right), &mut band)?;
             out.assign(&band[0].1);
             Ok(())
         });
@@ -198,7 +201,8 @@ pub fn dressed_factor_panels_built<'a>(
             .step_by(panel)
             .map(|p| (p, zeros(panel.min(p1 - p))))
             .collect();
-        dress_bands(&ao, (&m, &dress), (&left, &right), &mut bands)?;
+        let on = (m.borrow(), &dress);
+        dress_bands(ao.borrow(), on, (&left, &right), &mut bands)?;
         Ok(bands)
     };
     if r.tier == Tier::Memory && panel >= naux {

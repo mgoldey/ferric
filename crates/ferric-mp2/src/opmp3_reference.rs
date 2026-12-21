@@ -91,7 +91,7 @@ pub(crate) fn occupations(mol: &Molecule) -> Result<(usize, usize), FerricError>
     let two_s = mol.multiplicity as i64 - 1;
     if two_s < 0 || nelec < two_s || (nelec + two_s) % 2 != 0 {
         return Err(FerricError::General(format!(
-            "opmp3 reference: {nelec} electrons cannot have multiplicity {}",
+            "{nelec} electrons cannot have multiplicity {}",
             mol.multiplicity
         )));
     }
