@@ -7,19 +7,12 @@
 //!   ladder holds at block width `blk`
 //!   (`ferric_mp2::packed_ladder::ri_store_pack_elems`).
 
+use super::store::tier_name;
 use crate::errors::{from_core, input_err};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_tensors::store::{StoragePolicy, StoreWant, Tier};
 use pyo3::prelude::*;
 use std::cell::RefCell;
-
-fn tier_name(t: Tier) -> &'static str {
-    match t {
-        Tier::Memory => "memory",
-        Tier::Disk => "disk",
-        Tier::Recompute => "recompute",
-    }
-}
 
 /// A plan term from Python: `(label, elems, lifetime)`.
 type Term = (String, usize, String);

@@ -24,11 +24,10 @@ use pyo3::prelude::*;
 
 /// `"memory"` or `"disk"`: where a history lives (it is never recomputable).
 fn history_tier(storage: &str) -> PyResult<Tier> {
-    match storage {
-        "memory" => Ok(Tier::Memory),
-        "disk" => Ok(Tier::Disk),
-        other => Err(PyValueError::new_err(format!(
-            "storage must be \"memory\" or \"disk\" (a history cannot be recomputed), got {other:?}"
+    match super::store::parse_tier(storage) {
+        Ok(t @ (Tier::Memory | Tier::Disk)) => Ok(t),
+        _ => Err(PyValueError::new_err(format!(
+            "storage must be \"memory\" or \"disk\" (a history cannot be recomputed), got {storage:?}"
         ))),
     }
 }

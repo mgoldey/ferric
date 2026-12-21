@@ -8,30 +8,12 @@
 //! called on every read (so a row read k times costs k producer calls).
 
 use super::make_err;
+use super::store::{parse_tier, tier_name};
 use ferric_core::FerricError;
 use ferric_tensors::store::{RaggedStore, Tier};
 use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-
-fn parse_tier(tier: &str) -> PyResult<Tier> {
-    match tier.to_ascii_lowercase().as_str() {
-        "memory" => Ok(Tier::Memory),
-        "disk" => Ok(Tier::Disk),
-        "recompute" => Ok(Tier::Recompute),
-        other => Err(PyValueError::new_err(format!(
-            "tier must be 'memory', 'disk' or 'recompute', not {other:?}"
-        ))),
-    }
-}
-
-fn tier_name(t: Tier) -> &'static str {
-    match t {
-        Tier::Memory => "memory",
-        Tier::Disk => "disk",
-        Tier::Recompute => "recompute",
-    }
-}
 
 /// Call `producer(r)` and copy its 1-D float result into `out`.
 fn call_producer(producer: &Py<PyAny>, r: usize, out: &mut [f64]) -> Result<(), FerricError> {

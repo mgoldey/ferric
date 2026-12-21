@@ -10237,3 +10237,376 @@ def run_nevpt2(
     when the memory budget cannot hold the dense AO integrals and the
     ``n_active**6`` intermediates. Single root."""
     ...
+
+# ── Tensor store and panel blocks (blocks/{memory_plan,store,mo_factors,ladder,rpa_panels}.rs) ──
+# Arrays passed in are read in place when C-contiguous; arrays handed out
+# (panels, read_rows, to_numpy) are copies. A Python producer runs with the
+# GIL held, one panel at a time (it serializes).
+
+class MemoryPlan:
+    """A memory budget and the allocations declared against it (f64
+    elements). ``budget_bytes=None`` resolves the budget as a driver does.
+    Peak = resident + per-worker reservations + the largest transient."""
+
+    def __init__(self, budget_bytes: int | None = None, label: str = "python") -> None: ...
+    def reserve(
+        self, label: str, elems: int, lifetime: str = "resident", workers: int = 1
+    ) -> None:
+        """Declare ``elems`` f64 (``"resident"``, ``"transient"`` or
+        ``"per_worker"``); re-declaring a label replaces it."""
+        ...
+    def check(self) -> None:
+        """Raise with the per-reservation breakdown if the peak exceeds the budget."""
+        ...
+    def fits(self) -> bool: ...
+    def report(self) -> str: ...
+    @property
+    def budget_bytes(self) -> int: ...
+    @property
+    def peak_bytes(self) -> int: ...
+    @property
+    def remaining_bytes(self) -> int: ...
+    @property
+    def label(self) -> str: ...
+    def reservations(self) -> list[tuple[str, int, str, int]]:
+        """``(label, bytes, lifetime, workers)`` per declaration."""
+        ...
+    def fit_width(self, per_unit_elems: int, workers: int = 1) -> int:
+        """Largest ``k >= 1`` with ``k * per_unit_elems * 8 * workers`` within
+        the remaining bytes."""
+        ...
+    def fit_width_aligned(self, per_unit_elems: int, rule: WidthRule) -> int: ...
+
+class WidthRule:
+    """Admissible widths ``min..=max``, rounded down to multiples of ``align``."""
+
+    def __init__(self, max: int, min: int = 1, align: int = 1) -> None: ...
+    @staticmethod
+    def up_to(max: int) -> WidthRule: ...
+    @property
+    def min(self) -> int: ...
+    @property
+    def max(self) -> int: ...
+    @property
+    def align(self) -> int: ...
+    def width_within(self, avail_bytes: int, per_unit_bytes: int) -> int:
+        """Widest admissible ``w`` with ``w * per_unit_bytes <= avail_bytes``,
+        else ``min``."""
+        ...
+
+def widest_fitting(max: int, fits: Callable[[int], bool]) -> int:
+    """Widest ``w`` in ``1..=max`` with ``fits(w)`` (monotone; bisection), or 1."""
+    ...
+
+class Residency:
+    """Where a tensor lives: ``tier`` (``"memory"``, ``"disk"``,
+    ``"recompute"``) and ``panel_rows``."""
+
+    def __init__(self, tier: str = "memory", panel_rows: int = 1) -> None: ...
+    @property
+    def tier(self) -> str: ...
+    @property
+    def panel_rows(self) -> int: ...
+
+class StoreWant:
+    """One large tensor of a method: ``rows x cols`` f64 in panels of
+    ``panel_rows`` rows, for ``decide_all``."""
+
+    def __init__(
+        self,
+        label: str,
+        rows: int,
+        cols: int,
+        panel_rows: int = 1,
+        *,
+        recomputable: bool = False,
+        movable: bool = True,
+    ) -> None: ...
+    @property
+    def label(self) -> str: ...
+    @property
+    def rows(self) -> int: ...
+    @property
+    def cols(self) -> int: ...
+    @property
+    def panel_rows(self) -> int: ...
+    @property
+    def movable(self) -> bool: ...
+    @property
+    def recomputable(self) -> bool: ...
+
+def decide_all(
+    plan: MemoryPlan,
+    wants: Sequence[StoreWant],
+    *,
+    policy: str | None = None,
+    disk_free_bytes: int | None = None,
+) -> list[Residency]:
+    """Decide every want together, declaring each in ``plan`` at its tier:
+    memory while the plan fits, else disk (two panels charged), else
+    recompute (one panel) for recomputable wants, in ``wants`` order. Raises
+    when even that does not fit. ``policy`` / ``disk_free_bytes`` override
+    the policy in force (``set_storage``) and the free scratch space."""
+    ...
+
+class Panels:
+    """A ``rows x cols`` tensor stored in memory, on disk, or recomputed per
+    panel. ``producer(r0, panel)`` fills the ``(n, cols)`` numpy ``panel``
+    in place (or returns one); it runs with the GIL held (serializes) and
+    must be deterministic. Iterating yields ``(r0, panel)`` copies."""
+
+    def __init__(
+        self,
+        rows: int,
+        cols: int,
+        producer: Callable[[int, NDArray[np.float64]], NDArray[np.float64] | None],
+        residency: Residency | str | None = None,
+        panel_rows: int | None = None,
+        what: str = "panels",
+    ) -> None: ...
+    @staticmethod
+    def from_array(
+        a: NDArray[np.float64],
+        residency: Residency | str | None = None,
+        panel_rows: int | None = None,
+        what: str = "panels",
+    ) -> Panels: ...
+    @property
+    def rows(self) -> int: ...
+    @property
+    def cols(self) -> int: ...
+    @property
+    def panel_rows(self) -> int: ...
+    @property
+    def npanels(self) -> int: ...
+    @property
+    def tier(self) -> str: ...
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Any: ...
+    def panel(self, k: int) -> tuple[int, NDArray[np.float64]]: ...
+    def with_panel(self, k: int, f: Callable[[int, NDArray[np.float64]], Any]) -> Any: ...
+    def for_each_panel(self, f: Callable[[int, NDArray[np.float64]], Any]) -> None: ...
+    def to_numpy(self) -> NDArray[np.float64]: ...
+
+class PanelStore:
+    """A row-major ``rows x cols`` matrix in memory or in a scratch file,
+    written and read in whole rows (no recompute tier: use ``Panels``)."""
+
+    def __init__(
+        self,
+        rows: int,
+        cols: int,
+        residency: Residency | str | None = None,
+        panel_rows: int | None = None,
+        what: str = "store",
+    ) -> None: ...
+    @staticmethod
+    def from_array(
+        a: NDArray[np.float64], panel_rows: int = 1, what: str = "store"
+    ) -> PanelStore: ...
+    @property
+    def rows(self) -> int: ...
+    @property
+    def cols(self) -> int: ...
+    @property
+    def panel_rows(self) -> int: ...
+    @property
+    def tier(self) -> str: ...
+    @property
+    def what(self) -> str: ...
+    def write_rows(self, r0: int, data: NDArray[np.float64]) -> None: ...
+    def finish_writes(self) -> None: ...
+    def read_rows(self, r0: int, n: int) -> NDArray[np.float64]: ...
+    def update_rows(
+        self,
+        r0: int,
+        n: int,
+        f: Callable[[NDArray[np.float64]], NDArray[np.float64] | None],
+    ) -> None: ...
+    def for_each_panel(self, f: Callable[[int, NDArray[np.float64]], Any]) -> None: ...
+    def to_numpy(self) -> NDArray[np.float64]: ...
+
+class VecHistory:
+    """A ring of ``cap`` vectors of length ``dim`` in memory or on disk
+    (DIIS / GMRES / Davidson subspaces); same bits on either tier."""
+
+    def __init__(
+        self, cap: int, dim: int, tier: str = "memory", what: str = "history"
+    ) -> None: ...
+    @staticmethod
+    def capacity_elems(cap: int, dim: int) -> int: ...
+    @property
+    def dim(self) -> int: ...
+    @property
+    def capacity(self) -> int: ...
+    @property
+    def tier(self) -> str: ...
+    def __len__(self) -> int: ...
+    def clear(self) -> None: ...
+    def logical_order(self) -> list[int]: ...
+    def last_slot(self) -> int: ...
+    def push(self, v: NDArray[np.float64]) -> int: ...
+    def read(self, slot: int) -> NDArray[np.float64]: ...
+    def dot_with(self, slot: int, v: NDArray[np.float64]) -> float: ...
+    def dots_with(self, slots: Sequence[int], v: NDArray[np.float64]) -> list[float]: ...
+    def combine(self, c: Sequence[float], slots: Sequence[int]) -> NDArray[np.float64]: ...
+
+class MetricFactor:
+    """The RI dressing ``F`` (``F V F^T = I``) of an operator: ``"cholesky"``
+    (``L^-1``), ``"eigh"`` (``V^-1/2``, near-null modes dropped; erf) or
+    ``"signed"`` (terf = Coulomb RI minus terfc RI)."""
+
+    @staticmethod
+    def for_operator(
+        ints: AoIntegrals,
+        aux: BasisSet,
+        operator: str = "coulomb",
+        omega: float | None = None,
+        r0: float | None = None,
+    ) -> MetricFactor: ...
+    @staticmethod
+    def of_metric(
+        metric: NDArray[np.float64],
+        operator: str = "coulomb",
+        omega: float | None = None,
+        r0: float | None = None,
+    ) -> MetricFactor: ...
+    @property
+    def kind(self) -> str: ...
+    @property
+    def rows(self) -> int: ...
+    @property
+    def matrix(self) -> NDArray[np.float64]: ...
+    def signed_parts(
+        self,
+    ) -> (
+        tuple[tuple[float, NDArray[np.float64]], tuple[float, NDArray[np.float64]]]
+        | None
+    ): ...
+
+def dressed_mo_blocks(
+    ints: AoIntegrals,
+    aux: BasisSet,
+    factor: MetricFactor | NDArray[np.float64],
+    pairs: Sequence[tuple[NDArray[np.float64], NDArray[np.float64]]],
+    operator: str = "coulomb",
+    omega: float | None = None,
+    r0: float | None = None,
+    source: str = "memory",
+    source_budget_bytes: int | None = None,
+    band: tuple[int, int] | None = None,
+    chunk: int = 256,
+) -> list[NDArray[np.float64]]:
+    """Every ``(c_left, c_right)`` block ``B[P, p*nr + q] = sum_Q F[P,Q]
+    (c_left^T (Q|mn) c_right)[p,q]`` from one pass over the AO source at
+    ``source`` (``"memory"``, ``"disk"``, ``"recompute"``); bits independent
+    of the source tier."""
+    ...
+
+def dressed_factor_panels(
+    ints: AoIntegrals,
+    aux: BasisSet,
+    factor: MetricFactor | NDArray[np.float64],
+    c_left: NDArray[np.float64],
+    c_right: NDArray[np.float64],
+    residency: Residency | str | None = None,
+    panel_rows: int | None = None,
+    operator: str = "coulomb",
+    omega: float | None = None,
+    r0: float | None = None,
+    direct_block: int = 64,
+    what: str = "B(P|pq)",
+) -> Panels:
+    """One dressed factor ``(naux, nleft*nright)`` as ``Panels`` of aux rows
+    (recomputed panels rebuild the integrals on every read)."""
+    ...
+
+def ri_ladder(
+    b_vv: NDArray[np.float64], tau: NDArray[np.float64], blk: int = 16
+) -> NDArray[np.float64]:
+    """Bare RI pp ladder ``Z_ijab = sum_cd (ac|bd) tau_ijcd`` from ``b_vv``
+    ``(naux, nv, nv)`` and pair-symmetric ``tau`` ``(no, no, nv, nv)``."""
+    ...
+
+def ri_ladder_panels(
+    b_vv: Panels,
+    tau: NDArray[np.float64],
+    blk: int = 16,
+    out: NDArray[np.float64] | None = None,
+) -> NDArray[np.float64]:
+    """``ri_ladder`` with ``b_vv`` as ``Panels`` ``(naux, nv*nv)``, ADDED into
+    ``out`` (in place) or a new zero array; returns ``out``."""
+    ...
+
+def ri_ladder_scratch_elems(no: int, nv: int, blk: int) -> int:
+    """f64 of scratch ``ri_ladder_panels`` holds at block width ``blk``."""
+    ...
+
+def aux_panels_tgemm_acc(
+    lhs: NDArray[np.float64], b: Panels, out: NDArray[np.float64]
+) -> None:
+    """``out += lhs.T @ B``, ``B`` read one aux panel at a time; in place."""
+    ...
+
+def row_panels_gemm_acc(
+    w: NDArray[np.float64], t: PanelStore, out: NDArray[np.float64]
+) -> None:
+    """``out += W @ T``, ``T`` read in its row panels; in place."""
+    ...
+
+class BOvPanels:
+    """``B(P|ia)`` ``(naux, nov)`` as ov panels of ``width`` columns at a
+    store tier (one store row per panel)."""
+
+    @staticmethod
+    def want(naux: int, nov: int, width: int) -> StoreWant: ...
+    @staticmethod
+    def from_dense(
+        b_ov: NDArray[np.float64],
+        width: int,
+        residency: Residency | str | None = None,
+        panel_rows: int | None = None,
+    ) -> BOvPanels: ...
+    @staticmethod
+    def build(
+        ints: AoIntegrals,
+        aux: BasisSet,
+        factor: MetricFactor | NDArray[np.float64],
+        c_occ: NDArray[np.float64],
+        c_vir: NDArray[np.float64],
+        width: int,
+        residency: Residency | str | None = None,
+        panel_rows: int | None = None,
+        operator: str = "coulomb",
+        omega: float | None = None,
+        r0: float | None = None,
+        source: str = "memory",
+        source_budget_bytes: int | None = None,
+    ) -> BOvPanels: ...
+    @property
+    def naux(self) -> int: ...
+    @property
+    def nov(self) -> int: ...
+    @property
+    def width(self) -> int: ...
+    @property
+    def tier(self) -> str: ...
+    def to_dense(self) -> NDArray[np.float64]: ...
+    def trace_log_summands(
+        self, eps_occ: Sequence[float], eps_vir: Sequence[float], freqs: Sequence[float]
+    ) -> list[float]: ...
+
+def rpa_scale_factors(
+    eps_occ: Sequence[float], eps_vir: Sequence[float], omega: float
+) -> NDArray[np.float64]:
+    """``s_ia = sqrt(4 e_ia / (omega^2 + e_ia^2))``, ``ia = i*nvir + a``."""
+    ...
+
+def dielectrics_over_panels(
+    b_ov: BOvPanels | NDArray[np.float64],
+    scales: NDArray[np.float64],
+    width: int | None = None,
+) -> NDArray[np.float64]:
+    """``eps_k = I + sum_panels (B_p * s_k)(B_p * s_k)^T`` for every row of
+    ``scales`` ``(nfreq, nov)``, shape ``(nfreq, naux, naux)``."""
+    ...

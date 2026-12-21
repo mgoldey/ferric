@@ -55,12 +55,17 @@ mod layout;
 mod ov_pair;
 mod b_full_panels;
 mod t2_slabs;
+mod ladder;
+mod memory_plan;
+mod mo_factors;
 mod provenance;
 mod ragged_store;
 mod shell_pairs;
 mod sorted_basis;
 mod stored_solvers;
 mod store_plans;
+mod rpa_panels;
+mod store;
 
 use super::{make_err, PyBasisSet, PyMolecule};
 use b_full_panels::{ri_imat_panels, rows_residency};
@@ -4256,5 +4261,10 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mp2_t2_densities, m)?)?;
     m.add_function(wrap_pyfunction!(ri_imat_panels, m)?)?;
     m.add_function(wrap_pyfunction!(rows_residency, m)?)?;
+    memory_plan::register(m)?;
+    store::register(m)?;
+    mo_factors::register(m)?;
+    ladder::register(m)?;
+    rpa_panels::register(m)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)
 }

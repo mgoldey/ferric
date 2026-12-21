@@ -13,17 +13,6 @@ use numpy::{PyArray2, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-fn tier_of(storage: &str) -> PyResult<Tier> {
-    match storage {
-        "memory" => Ok(Tier::Memory),
-        "disk" => Ok(Tier::Disk),
-        "recompute" => Ok(Tier::Recompute),
-        other => Err(PyValueError::new_err(format!(
-            "storage must be \"memory\", \"disk\" or \"recompute\", not {other:?}"
-        ))),
-    }
-}
-
 /// `Imat` (`(nmo, nmo)`) from `x_ov` (`(naux, nocc·nvir)`) and `b_full`
 /// (`(naux, nmo, nmo)`, `V^{-1/2}`-dressed):
 /// `Imat[q, i] = −2 Σ_{P,a} x_ov[P,ia] b_full[P,q,a]`,
@@ -47,7 +36,7 @@ pub(super) fn ri_imat_panels<'py>(
     panel_rows: Option<usize>,
     storage: &str,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    let tier = tier_of(storage)?;
+    let tier = super::store::parse_tier(storage)?;
     let x = x_ov.as_array().as_standard_layout().to_owned();
     let b = b_full.as_array().as_standard_layout().to_owned();
     let (naux, nmo, nmo2) = b.dim();
