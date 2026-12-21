@@ -1379,6 +1379,33 @@ CASES = [
         ],
     ),
     (
+        "terf_primitive_screen_sympy.py",
+        15,
+        [
+            (
+                "C_BATHTUB = 1.5 * (4.0",
+                "C_BATHTUB = 0.375 * (4.0",
+                "FAIL [bathtub]",
+            ),
+            (
+                "nxt = [shift * x for x in c] + [0.0]  # x -> x + shift",
+                "nxt = [0.0 * x for x in c] + [0.0]",
+                "FAIL [bound]",
+            ),
+            (
+                "m_scale = 1 if m == 0 else sp.sqrt(2)",
+                "m_scale = sp.sqrt(2)",
+                "FAIL [harmonics]",
+            ),
+            (
+                "terf = (sp.erf(w * (r - r0)) + sp.erf(w * (r + r0))) / 2",
+                "terf = (sp.erf(w * (r + r0)) - sp.erf(w * (r - r0))) / 2",
+                "FAIL [kernel]",
+            ),
+            ("cut = tau / n_triples", "cut = tau", "FAIL [total]"),
+        ],
+    ),
+    (
         "screening_bounds_sympy.py",
         15,
         [
