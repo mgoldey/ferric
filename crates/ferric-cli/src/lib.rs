@@ -7132,9 +7132,9 @@ fn run_pdep_rpa_arm(
             "pdep-rpa",
             total,
             serde_json::json!({
-                "e_corr": rpa_result.e_corr_total(),
-                "e_rpa": rpa_result.e_rpa,
+                "e_corr": rpa_result.e_rpa,
                 "e_singles": rpa_result.e_singles,
+                "e_corr_total": rpa_result.e_corr_total(),
                 "reference": ref_label,
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,

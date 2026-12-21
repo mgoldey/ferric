@@ -202,7 +202,7 @@ read nothing else from it (plus `linlccd_variant` for `linlccd`); any other
 | `sos_formulation` | string | `"mo"` | `mo` `ao` `ao-sparse` | `laplace-sos-mp2`. `mo` and `ao` are exact and agree to round-off. `ao-sparse` is approximate and requires `domain_cutoff_bohr`. |
 | `domain_cutoff_bohr` | float | none | > 0, Bohr | Required by `ao-sparse`. An error with the other formulations. |
 | `formulation` | string | `"delta-lr"` | `delta-lr` `coupled-rings` | `rs-mp2-rpa`. |
-| `attenuator` | string | `"erf"` | `erf` `terf` | `rs-mp2-rpa`. `terf` needs `FERRIC_TERF_TABLE_DIR`. An error on `att-rimp2` (use `att_operator`). |
+| `attenuator` | string | `"erf"` | `erf` `terf` `both` | `rs-mp2-rpa`. `both` runs the erf points of `omega_scan` and the terf points of `r0_sweep` in one job (one SCF, one Coulomb stage), closed or open shell. `terf` needs `FERRIC_TERF_TABLE_DIR`. An error on `att-rimp2` (use `att_operator`). |
 | `r0` | float | `1.6828` (= 3.18 Bohr) | Å | `rs-mp2-rpa` with `terf` only. An error on `att-rimp2` (use `att_r0`). |
 | `terf_omega` | float | linked, ω = 1/(r0√2) | Å⁻¹, > 0 | `rs-mp2-rpa` with `attenuator = "terf"` only (an error elsewhere). Sets the terf/terfc sharpness independently of `r0`. Same as Python `run_rs_mp2_rpa(terf_omega=)`. |
 | `att_operator` | string | `"erfc"` | `erfc` `terfc` (case-insensitive) | `att-rimp2` only (an error on any other kind). The short-range operator on the MP2 correlation; the SCF stays Coulomb. `terfc` is the Python `run_terfc_rimp2` and needs `FERRIC_TERF_TABLE_DIR`. |
@@ -385,8 +385,10 @@ scheme, `eps` and kept fraction. See
 
 ## `[rpa]`
 
-Read by `pdep-rpa`, `gw`, `bse-tda`, `tdhf-static-polarizability`, and, for
-`trunc_thresh` only, `rs-mp2-rpa`.
+Read by `pdep-rpa`, `gw`, `bse-tda`, `tdhf-static-polarizability` and
+`rs-mp2-rpa`. The last reads `n_quad`, `quadrature`, `u0` and `trunc_thresh`
+on every route, refuses any other `[rpa]` key, and with `[local]` refuses
+them all (its rings have no frequency grid).
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|

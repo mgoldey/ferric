@@ -1259,7 +1259,8 @@ fn range_numbers<S: SpinCase>(
 /// one terfc set that feeds the signed long range and the short-range
 /// numbers; any other point builds its long- and short-range sets in turn.
 /// The terf points run first, so the Coulomb set is dropped before the others.
-/// `reference` is the SCF energy and the singles energy of a ROHF one. A range's ring energy is computed only if `need` has it.
+/// `reference` is the SCF energy and the singles energy of a ROHF one. A
+/// range's ring energy is computed only if `need` has it.
 fn scan_points<S: SpinCase>(
     s: &S,
     ops: &[(Operator, Operator)],
