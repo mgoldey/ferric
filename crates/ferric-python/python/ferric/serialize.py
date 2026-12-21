@@ -544,7 +544,7 @@ def to_dict(obj: Any, arrays: bool = False) -> dict[str, Any]:
     for name in fields:
         try:
             value = getattr(obj, name)
-        except (AttributeError, NotImplementedError):
+        except (AttributeError, NotImplementedError):  # noqa: S112 - not a field
             continue
         if callable(value):
             continue
@@ -571,7 +571,7 @@ def to_dict(obj: Any, arrays: bool = False) -> dict[str, Any]:
                 continue
             try:
                 value = accessor() if callable(accessor) else accessor
-            except (RuntimeError, ValueError, TypeError):
+            except (RuntimeError, ValueError, TypeError):  # noqa: S112 - not for this result
                 continue
             if isinstance(value, (np.ndarray, list, tuple)):
                 out[name] = _plain(np.asarray(value, dtype=float))
