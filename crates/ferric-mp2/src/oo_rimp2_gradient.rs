@@ -54,8 +54,8 @@
 
 use crate::gradient::integral_response_gradient_3c2c;
 use crate::oo_rimp2::{
-    b_full_residency, build_mp2_density, compute_t2_and_integrals, BFullSource, DensityJk,
-    OoRiMp2Result, JK_THRESH,
+    b_full_residency, build_mp2_density, compute_t2, BFullSource, DensityJk, OoRiMp2Result,
+    JK_THRESH,
 };
 use crate::rimp2::{active_occ, cholesky_inverse_sqrt, Mp2Intermediates};
 use crate::zvector::{build_imat_ri_panels, build_x_ov, x_ov_worker_bytes};
@@ -173,7 +173,7 @@ pub fn oo_ri_mp2_gradient(
         (nocc_total, nmo),
     )?;
 
-    let (t2, _) = compute_t2_and_integrals(&b_ov, eps, nocc, nvir, nocc_total, first_occ, naux);
+    let t2 = compute_t2(&b_ov, eps, nocc, nvir, nocc_total, first_occ);
 
     let (p_oo, p_vv) = build_mp2_density(&t2, nocc, nvir);
     acc.stop(tok);
@@ -367,7 +367,7 @@ fn pulay_imat_ao(
 /// `(F_AO, C_sc, eps_sc)`.
 ///
 /// The z = 0 formula needs diagonal denominators in
-/// `compute_t2_and_integrals`. `oo_ri_mp2` already returns that frame; doing
+/// `compute_t2`. `oo_ri_mp2` already returns that frame; doing
 /// it again means a caller that rotated the orbitals cannot silently get a
 /// wrong gradient. The energy is invariant to this rotation, so for a
 /// well-formed input it is a no-op up to eigenvector phase.
