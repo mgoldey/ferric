@@ -7,4 +7,5 @@ The derivations, proofs and measurements for `ferric-tensors` are in the ferric 
 | Section | Label | Page | Proof scripts | Verified boxes |
 |---|---|---|---|---|
 | Dense tensors and the einsum macro | `tensors` | [`book/src/02-molecules-and-numerics/04-tensors.md`](../../book/src/02-molecules-and-numerics/04-tensors.md) | — | — |
+| MP3 | `mp3` | [`book/src/10-mp2/09-mp3.md`](../../book/src/10-mp2/09-mp3.md) | — | — |
 | LinLCCD and LinLCCD(hh) | `linlccd` | [`book/src/16-coupled-cluster/05-linlccd.md`](../../book/src/16-coupled-cluster/05-linlccd.md) | — | — |

@@ -45,7 +45,7 @@
 //! `J_k = (ki|BC)`, that `k` contributes five products, and the two spins
 //! together give every term above. Proof of the block formulas:
 //! `scripts/ump3_spin_blocks_sympy.py`; derivation:
-//! `book/src/10-mp2/09-mp3.md#ump3`.
+//! `book/src/10-mp2/09-mp3.md#mp3-spin-blocked-unrestricted-mp3`.
 //!
 //! # References
 //!
