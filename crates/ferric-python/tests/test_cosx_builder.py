@@ -160,15 +160,27 @@ def test_provenance_records_builder(butane):
     assert "cosx_builder" in str(ints.provenance())
 
 
+def _timed_total(ck, p):
+    ck.k(p)
+    return ck.last_timings["total"]
+
+
 def test_last_timings_describe_the_last_call(butane):
     ints, p = butane
     ck = ints.cosx_builder(grid=GRID)
     assert all(v == 0.0 for v in ck.last_timings.values())
     ck.k(p)
-    one = ck.last_timings["total"]
-    assert one > 0
-    ck.k(np.stack([p, p]))
-    assert ck.last_timings["total"] > 1.2 * one  # two builds, summed
+    assert ck.last_timings["total"] > 0
+    # A stack's timings are summed over its builds, not the last build's.
+    # Compare warm builds only: the first call on a fresh builder also pays
+    # one-time costs (thread pool start, first allocations, the AO cache
+    # fill), and on a ~50 ms build that once made one cold build look as
+    # long as two warm ones (macOS CI, 2026-12-21: 0.095 s vs 0.104 s).
+    # MUTATION: store the last build's timings instead of the sum in
+    # `PyCosxK::k` -> the stack's total is ~1x `one`, not ~4x, and this fails.
+    one = min(_timed_total(ck, p) for _ in range(3))
+    ck.k(np.stack([p, p, p, p]))
+    assert ck.last_timings["total"] > 2.0 * one  # four builds, summed
     # Unit scaling skips an all-zero density (s = 0) without a build.
     ck.k(np.zeros_like(p), unit_scale=True)
     assert all(v == 0.0 for v in ck.last_timings.values())
