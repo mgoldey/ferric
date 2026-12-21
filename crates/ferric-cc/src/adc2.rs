@@ -70,7 +70,7 @@
 //! breaks the folding) and no ADC(3). Closed-shell RHF reference only.
 
 use crate::ccsd_closed_shell::{decide_loop_then_ao, ladder_budget_bytes};
-use crate::eom_ccsd::{ein, perm, theta_of};
+use crate::eom_ccsd::{ein, perm};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -479,7 +479,19 @@ impl Adc2Operator {
         for (k, val) in t.indexed_iter_mut() {
             *val /= self.eo[i0 + k[0]] + self.eo[k[1]] - self.ev[k[2]] - self.ev[k[3]];
         }
-        Ok(theta_of(&t))
+        // 2t − t_ba in place: one band, inside what the plan charges.
+        let nv = self.nv;
+        let flat = t.as_slice_mut().expect("GEMM output is contiguous");
+        for block in flat.chunks_exact_mut(nv * nv) {
+            for a in 0..nv {
+                for b in a + 1..nv {
+                    let (p, q) = (block[a * nv + b], block[b * nv + a]);
+                    block[a * nv + b] = 2.0 * p - q;
+                    block[b * nv + a] = 2.0 * q - p;
+                }
+            }
+        }
+        Ok(t)
     }
 
     /// `f(i0, Θ[i0..i0+w, j, a, b])` over every band.
