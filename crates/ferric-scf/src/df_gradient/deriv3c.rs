@@ -42,6 +42,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ndarray::{Array1, Array2, Array3, Axis};
 use rayon::prelude::*;
 
@@ -202,15 +203,13 @@ fn contract_shell(
     let g = g.as_slice().expect("weight slab is standard layout");
     let mut local = Array2::<f64>::zeros((natoms, 3));
     let mut wbuf: Vec<f64> = Vec::new();
-    for s1 in 0..obs.nshells() {
-        for s2 in 0..=s1 {
-            let Some(deriv) = eng.compute_eri3_deriv(obs, dfbs, sp, s1, s2) else {
-                continue;
-            };
-            let b = DerivBlock::new(obs, dfbs, sp, s1, s2);
-            block_weights(g, n, &b, s1 != s2, &mut wbuf);
-            contract_block(&wbuf, &b, deriv, &mut local);
-        }
+    for (s1, s2) in Triangle::Lower.pairs(obs.nshells()) {
+        let Some(deriv) = eng.compute_eri3_deriv(obs, dfbs, sp, s1, s2) else {
+            continue;
+        };
+        let b = DerivBlock::new(obs, dfbs, sp, s1, s2);
+        block_weights(g, n, &b, s1 != s2, &mut wbuf);
+        contract_block(&wbuf, &b, deriv, &mut local);
     }
     local
 }

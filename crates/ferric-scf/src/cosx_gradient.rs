@@ -122,6 +122,7 @@ use ferric_integrals::ao_grid::{
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi::{self, CAtom};
+use ferric_integrals::shell_pairs::Triangle;
 use ndarray::Array2;
 use ndarray_linalg::{Cholesky, Diag, SolveTriangular, UPLO};
 use rayon::prelude::*;
@@ -710,75 +711,73 @@ fn chunk_gradient(
             ghcol[k].fill(0.0);
         }
 
-        for s1 in 0..nsh {
+        for (s1, s2) in Triangle::Lower.pairs(nsh) {
             let (n1, o1, a1) = (dims[s1], offs[s1], sh2at[s1]);
-            for s2 in 0..=s1 {
-                let (n2, o2, a2) = (dims[s2], offs[s2], sh2at[s2]);
-                let bsz = n1 * n2;
-                let off = s1 != s2;
+            let (n2, o2, a2) = (dims[s2], offs[s2], sh2at[s2]);
+            let bsz = n1 * n2;
+            let off = s1 != s2;
 
-                // Values: A = -V (libint2's unit probe charge is attractive).
-                // A F and A H, both orientations of the (s1, s2) block.
-                {
-                    let blk = veng.compute_1e_block(prep, s1, s2);
-                    if blk.len() < bsz {
-                        return Err(FerricError::General(format!(
-                            "cosx_exchange_gradient: 3c1e value block ({s1},{s2}) has {} values, \
-                             expected {bsz}",
-                            blk.len()
-                        )));
-                    }
-                    for k in 0..nk {
-                        let has_h = hs[k].is_some();
-                        let (f, h) = (&fcol[k], &hcol[k]);
-                        let (gf, gh) = (&mut gfcol[k], &mut ghcol[k]);
-                        for i in 0..n1 {
-                            for jj in 0..n2 {
-                                let a = -blk[i * n2 + jj];
-                                gf[o1 + i] += a * f[o2 + jj];
+            // Values: A = -V (libint2's unit probe charge is attractive).
+            // A F and A H, both orientations of the (s1, s2) block.
+            {
+                let blk = veng.compute_1e_block(prep, s1, s2);
+                if blk.len() < bsz {
+                    return Err(FerricError::General(format!(
+                        "cosx_exchange_gradient: 3c1e value block ({s1},{s2}) has {} values, \
+                         expected {bsz}",
+                        blk.len()
+                    )));
+                }
+                for k in 0..nk {
+                    let has_h = hs[k].is_some();
+                    let (f, h) = (&fcol[k], &hcol[k]);
+                    let (gf, gh) = (&mut gfcol[k], &mut ghcol[k]);
+                    for i in 0..n1 {
+                        for jj in 0..n2 {
+                            let a = -blk[i * n2 + jj];
+                            gf[o1 + i] += a * f[o2 + jj];
+                            if off {
+                                gf[o2 + jj] += a * f[o1 + i];
+                            }
+                            if has_h {
+                                gh[o1 + i] += a * h[o2 + jj];
                                 if off {
-                                    gf[o2 + jj] += a * f[o1 + i];
-                                }
-                                if has_h {
-                                    gh[o1 + i] += a * h[o2 + jj];
-                                    if off {
-                                        gh[o2 + jj] += a * h[o1 + i];
-                                    }
+                                    gh[o2 + jj] += a * h[o1 + i];
                                 }
                             }
                         }
                     }
                 }
+            }
 
-                // (b) integral derivatives: blocks [bra xyz, ket xyz, charge xyz]
-                // of dV = -dA. The charge moves with the home atom.
-                if let Some(der) = deng.compute_1e_deriv_block_n(prep, s1, s2, 1) {
-                    if der.len() < 9 * bsz {
-                        return Err(FerricError::General(format!(
-                            "cosx_exchange_gradient: nuclear deriv block ({s1},{s2}) has {} \
-                             values, expected {} (9 blocks x {bsz})",
-                            der.len(),
-                            9 * bsz
-                        )));
-                    }
-                    for (k, t) in terms.iter().enumerate() {
-                        let f = &fcol[k];
-                        let h = if hs[k].is_some() { &hcol[k] } else { &fcol[k] };
-                        let pref = w * t.c;
-                        for i in 0..n1 {
-                            for jj in 0..n2 {
-                                // F_lam H_sig over both orientations of the block.
-                                let mut p = f[o1 + i] * h[o2 + jj];
-                                if off {
-                                    p += f[o2 + jj] * h[o1 + i];
-                                }
-                                let p = pref * p;
-                                let idx = i * n2 + jj;
-                                for c in 0..3 {
-                                    local[(a1, c)] -= p * der[c * bsz + idx];
-                                    local[(a2, c)] -= p * der[(3 + c) * bsz + idx];
-                                    local[(home, c)] -= p * der[(6 + c) * bsz + idx];
-                                }
+            // (b) integral derivatives: blocks [bra xyz, ket xyz, charge xyz]
+            // of dV = -dA. The charge moves with the home atom.
+            if let Some(der) = deng.compute_1e_deriv_block_n(prep, s1, s2, 1) {
+                if der.len() < 9 * bsz {
+                    return Err(FerricError::General(format!(
+                        "cosx_exchange_gradient: nuclear deriv block ({s1},{s2}) has {} \
+                         values, expected {} (9 blocks x {bsz})",
+                        der.len(),
+                        9 * bsz
+                    )));
+                }
+                for (k, t) in terms.iter().enumerate() {
+                    let f = &fcol[k];
+                    let h = if hs[k].is_some() { &hcol[k] } else { &fcol[k] };
+                    let pref = w * t.c;
+                    for i in 0..n1 {
+                        for jj in 0..n2 {
+                            // F_lam H_sig over both orientations of the block.
+                            let mut p = f[o1 + i] * h[o2 + jj];
+                            if off {
+                                p += f[o2 + jj] * h[o1 + i];
+                            }
+                            let p = pref * p;
+                            let idx = i * n2 + jj;
+                            for c in 0..3 {
+                                local[(a1, c)] -= p * der[c * bsz + idx];
+                                local[(a2, c)] -= p * der[(3 + c) * bsz + idx];
+                                local[(home, c)] -= p * der[(6 + c) * bsz + idx];
                             }
                         }
                     }

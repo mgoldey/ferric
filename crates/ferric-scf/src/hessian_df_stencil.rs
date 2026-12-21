@@ -71,6 +71,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ndarray::Array2;
 use rayon::prelude::*;
 
@@ -426,16 +427,13 @@ where
                 |eng, &sp| {
                     let mut local = Array2::<f64>::zeros((3 * natoms, 3 * natoms));
                     let mut w = Vec::new();
-                    for s1 in 0..obs.nshells() {
-                        for s2 in 0..=s1 {
-                            w.clear();
-                            if !weight(sp, s1, s2, &mut w) {
-                                continue;
-                            }
-                            if let Some(blk) = eri3_deriv2_block(eng, obs, dfbs, (sp, s1, s2), cfg)?
-                            {
-                                accumulate(&mut local, &blk, &w);
-                            }
+                    for (s1, s2) in Triangle::Lower.pairs(obs.nshells()) {
+                        w.clear();
+                        if !weight(sp, s1, s2, &mut w) {
+                            continue;
+                        }
+                        if let Some(blk) = eri3_deriv2_block(eng, obs, dfbs, (sp, s1, s2), cfg)? {
+                            accumulate(&mut local, &blk, &w);
                         }
                     }
                     Ok(local)
