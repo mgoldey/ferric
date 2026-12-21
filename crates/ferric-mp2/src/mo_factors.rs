@@ -560,13 +560,9 @@ fn panel_data<'a>(
     if p.store().is_some() {
         return stored_panel(p.store().expect("stored"), k, buf);
     }
-    let n = p.panel_rows().min(p.rows() - k * p.panel_rows()) * p.cols();
-    let mut tmp = Vec::new();
-    p.with_panel(k, &mut tmp, |_, v| {
-        buf.clear();
-        buf.extend_from_slice(v.as_slice().expect("a whole panel is contiguous"));
-    })?;
-    Ok(&buf[..n])
+    // `with_panel` sizes `buf` to the panel and produces straight into it.
+    p.with_panel(k, buf, |_, _| ())?;
+    Ok(&buf[..])
 }
 
 /// The `i`-outer RI pair loop over occupied panels ([`ov_panels`]) `left`

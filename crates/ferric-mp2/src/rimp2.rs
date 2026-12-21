@@ -549,13 +549,13 @@ pub fn eri3_mo_ov_blocked(
     c_vir: &Array2<f64>,
     budget_bytes: usize,
 ) -> Result<Array3<f64>, FerricError> {
-    // One streaming pass: AO aux blocks of `budget / (nao² · 8)` rows are
-    // built on the fly, transformed and dropped -- never a full AO tensor,
-    // never a spill file. Block width depends on (shape, budget) only, and
-    // the transform is per aux row, so any width gives the same bits.
-    let nao = obs.nbasis();
+    // One streaming pass: AO aux blocks sized by `mo_ov_block_rows` are built
+    // on the fly, transformed and dropped -- never a full AO tensor, never a
+    // spill file. Block width depends on (shape, budget) only, and the
+    // transform is per aux row, so any width gives the same bits.
     let naux = dfbs.nbasis();
-    let block_naux = (budget_bytes / (nao * nao * 8).max(1)).clamp(1, naux.max(1));
+    let ov = c_occ.ncols() * c_vir.ncols();
+    let block_naux = mo_ov_block_rows(naux, obs.nbasis(), ov, budget_bytes);
     let pairs = [crate::mo_factors::MoPair::new(c_occ, c_vir)];
     let flat = crate::mo_factors::mo_blocks_produced(naux, block_naux, &pairs, |p0, p1| {
         threeindex::eri3_block(op, obs, dfbs, p0, p1)
@@ -565,6 +565,15 @@ pub fn eri3_mo_ov_blocked(
     let shape = (naux, c_occ.ncols(), c_vir.ncols());
     flat.into_shape_with_order(shape)
         .map_err(|e| FerricError::General(format!("eri3_mo_ov_blocked reshape: {e}")))
+}
+
+/// Aux rows per AO block of [`eri3_mo_ov_blocked`]: what `budget` leaves
+/// beside the `(naux, ov)` output, where a row holds its `nao²` AO integrals
+/// and its `ov` transformed ones. At least one row.
+fn mo_ov_block_rows(naux: usize, nao: usize, ov: usize, budget: usize) -> usize {
+    let row = nao.saturating_mul(nao).saturating_add(ov).saturating_mul(8);
+    let output = naux.saturating_mul(ov).saturating_mul(8);
+    (budget.saturating_sub(output) / row.max(1)).clamp(1, naux.max(1))
 }
 
 /// Build a DRESSED MO 3-index block `B^P_{pq} = Σ_Q V^{-1/2}[P,Q] (c_left^T
@@ -1624,6 +1633,23 @@ impl OvStorePlan {
             })
             .collect();
         let residency = ferric_tensors::store::decide_all(&mut plan, &wants)?;
+        // A pair loop over a recomputed factor holds three of its panels: the
+        // left and right ones and the producer's output. A recomputed want is
+        // charged one, beside one produced panel of every factor.
+        let held = residency
+            .iter()
+            .zip(shapes)
+            .filter(|(r, _)| r.tier == Tier::Recompute)
+            .map(|(_, s)| 2 * row(s).saturating_mul(8))
+            .max()
+            .unwrap_or(0);
+        if panel_rows < nocc_max && held > row_bytes {
+            plan.reserve(
+                &format!("{label} B(P|ia) second panel of the pair loop"),
+                panel_rows.saturating_mul(held - row_bytes) / 8,
+                Lifetime::Resident,
+            );
+        }
         let resident = plan.peak_bytes().saturating_sub(per_worker);
         let width = WorkerWidth::admit(
             &format!("{label} MO-side blocks (B(P|ia) occupied panels)"),
@@ -4717,6 +4743,49 @@ pub(crate) mod store_tests {
             .unwrap()
             .mp2_corr;
         assert!((got - ample).abs() < 1e-11, "tight {got} vs ample {ample}");
+    }
+
+    /// The AO block of `eri3_mo_ov_blocked` fits the budget beside the output
+    /// it fills, and is as wide as that allows.
+    #[test]
+    fn the_mo_ov_block_fits_beside_its_output() {
+        let (naux, nao, ov) = (1621, 536, 49 * 468);
+        let held = |n: usize| (naux * ov + n * (nao * nao + ov)) * 8;
+        for budget in [1_000_000_000, 2_000_000_000, 4_000_000_000] {
+            let n = mo_ov_block_rows(naux, nao, ov, budget);
+            assert!(n > 1 && held(n) <= budget, "{n} rows at {budget}");
+            assert!(n == naux || held(n + 1) > budget, "{n} rows at {budget}");
+        }
+        assert_eq!(mo_ov_block_rows(naux, nao, ov, usize::MAX), naux);
+        assert_eq!(mo_ov_block_rows(naux, nao, ov, 1), 1);
+    }
+
+    /// The pair loop over recomputed panels holds three (left, right and the
+    /// producer's output), and the plan charges three.
+    #[test]
+    fn a_recomputed_factor_is_charged_three_panels() {
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let shape = (1621, 49, 468);
+        let whole = mo_side_alloc_bytes(shape.0, shape.1, shape.2, false);
+        let worker = mo_side_worker_bytes(shape.1, shape.2);
+        let budget = worker + whole / 2;
+        let decide = |shapes: &[(usize, usize, usize)]| {
+            with_policy(StoragePolicy::Recompute, || {
+                OvStorePlan::decide("t", shapes, budget).unwrap()
+            })
+        };
+        let one = decide(&[shape]);
+        let r = one.residency[0];
+        assert_eq!(r.tier, Tier::Recompute);
+        assert!(r.panel_rows < shape.1);
+        let panel = r.panel_rows * shape.0 * shape.2 * 8;
+        assert_eq!(one.floor_bytes, worker + 3 * panel);
+        assert!(one.floor_bytes <= budget);
+        // Two equal factors: one panel each and one produced of each covers
+        // the three any one pair loop holds.
+        let two = decide(&[shape, shape]);
+        let panel = two.residency[0].panel_rows * shape.0 * shape.2 * 8;
+        assert_eq!(two.floor_bytes, worker + 4 * panel);
     }
 
     /// The amplitudes as occupied slabs: at every tier the same bits for a
