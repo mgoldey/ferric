@@ -252,8 +252,12 @@ impl Chunk {
 }
 
 /// The read-ahead pipeline: a helper thread reads blocks of `step` rows of
-/// `row_len` f64 with `read(r0, n)` and hands them over a one-slot channel, so the
-/// read of block N+1 runs while `f(r0, rows)` works on block N.
+/// `row_len` f64 with `read(r0, n)` and hands them over a rendezvous channel, so
+/// the read of block N+1 runs while `f(r0, rows)` works on block N.
+///
+/// At most two blocks are live, the two a disk tensor is charged for
+/// ([`super::StoreWant::charged_elems`]): the read of N+2 starts only once the
+/// consumer has dropped N and taken N+1. A buffered channel would hold a third.
 ///
 /// A reader error is forwarded and stops the reader; a consumer error drops the
 /// channel, which stops the reader at its next send, and the scope joins it before
@@ -268,7 +272,7 @@ pub fn read_ahead(
     mut f: impl FnMut(usize, &[f64]) -> Result<(), FerricError>,
 ) -> Result<(), FerricError> {
     let step = step.max(1);
-    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Chunk, FerricError>>(1);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Chunk, FerricError>>(0);
     let read = &read;
     std::thread::scope(|s| -> Result<(), FerricError> {
         s.spawn(move || {
@@ -349,6 +353,50 @@ mod tests {
         assert!(f.write_rows(0, &[0.0; 4]).is_err()); // not whole rows
         let mut out = [0.0; 3];
         assert!(f.read_rows(4, &mut out).is_err());
+    }
+
+    #[test]
+    fn read_ahead_overlaps_and_holds_two_blocks() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::time::{Duration, Instant};
+        let (started, done, peak) = (
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        );
+        read_ahead(
+            6,
+            1,
+            1,
+            |r0, n| {
+                // Blocks allocated and not yet released by the consumer.
+                let live = started.fetch_add(1, SeqCst) + 1 - done.load(SeqCst);
+                peak.fetch_max(live, SeqCst);
+                Ok(Chunk {
+                    r0,
+                    buf: vec![0.0; n],
+                    start: 0,
+                    len: n,
+                })
+            },
+            |r0, _| {
+                if r0 == 0 {
+                    // The next read must start while this block is in use.
+                    let t = Instant::now();
+                    while started.load(SeqCst) < 2 {
+                        assert!(t.elapsed() < Duration::from_secs(30), "no read-ahead");
+                        std::thread::yield_now();
+                    }
+                    // Time for a third read to start, if the channel allowed it.
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                done.fetch_add(1, SeqCst);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(started.load(SeqCst), 6);
+        assert_eq!(peak.load(SeqCst), 2);
     }
 
     #[test]
