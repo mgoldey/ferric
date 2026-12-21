@@ -10659,6 +10659,110 @@ def ladder_block_elems(no: int, nv: int, rows: int) -> int:
     ``W`` panel, its ``Z`` rows and the packing rows; not the packed tau)."""
     ...
 
+def spin_ladder(
+    b_vv: Panels,
+    t: PanelStore,
+    no: int | tuple[int, int],
+    nv: int | tuple[int, int],
+    b_vv_second: Panels | None = None,
+    rows: int | None = None,
+) -> NDArray[np.float64]:
+    """The pp ladder ``Z_ijab = sum_cd (ac|bd) T_ijcd`` of one spin block over
+    its stored pairs, one occupied pair per row as in ``t``: strict pairs
+    ``(i<j)`` x ``(a<b)`` for one count in ``no`` and ``nv``, ``(i,J)`` x
+    ``(a,B)`` for a pair of counts (then ``b_vv_second`` is the second spin's
+    ``(naux, nv*nv)`` factor). ``rows`` virtual pairs are formed at once
+    (default all)."""
+    ...
+
+def spin_ladder_overlap(
+    b_vv: Panels,
+    t: PanelStore,
+    no: int | tuple[int, int],
+    nv: int | tuple[int, int],
+    b_vv_second: Panels | None = None,
+    rows: int | None = None,
+) -> float:
+    """``sum Z T`` of ``spin_ladder`` over the stored pairs; no ladder kept."""
+    ...
+
+def spin_ladder_block_elems(
+    no: int | tuple[int, int], nv: int | tuple[int, int], rows: int
+) -> int:
+    """f64 of scratch one ``rows``-pair block of ``spin_ladder`` holds."""
+    ...
+
+def ri_ladder_overlap(
+    b_vv: Panels, tau: NDArray[np.float64], rows: int | None = None
+) -> tuple[float, float]:
+    """``(plus, minus)`` of the closed-shell ladder ``Z`` of ``tau``: ``sum
+    Z_ijab tau_ijab`` is their sum, ``sum Z_ijab tau_ijba`` their difference."""
+    ...
+
+def hole_matrix(
+    img: NDArray[np.float64],
+    no: int,
+    no_second: int | None = None,
+    strict: bool = False,
+) -> NDArray[np.float64]:
+    """``V[(i j), (k l)] = (ik|jl)`` from ``img[(i k), (j l)]``; ``strict``:
+    ``V[(i<j), (k<l)] = (ik|jl) - (il|jk)``."""
+    ...
+
+def ring_slab_add(
+    panel: NDArray[np.float64],
+    fixed: int,
+    src: NDArray[np.float64],
+    i0: int = 0,
+    second: bool = False,
+    swapped: bool = False,
+    f: float = 1.0,
+) -> None:
+    """Add ``f * src``, a ring product at one fixed occupied index, into the
+    slabs ``panel[i - i0, l, a, b]`` in place. ``fixed`` is ``i`` (``src[a,
+    (l, b)]``, every ``l``), or ``l`` with ``second`` (the panel's ``i``);
+    ``swapped`` reads ``src[b, (l, a)]``."""
+    ...
+
+def ring_strict_add(
+    panel: NDArray[np.float64],
+    dims: tuple[int, int],
+    first: tuple[int, int],
+    i: int,
+    src: NDArray[np.float64],
+) -> None:
+    """Antisymmetrize ``src[a, (l, b)] = X_iajb`` of one ``i`` into the strict
+    pairs of ``dims = (no, nv)`` with first index in ``first``, in place;
+    ``src`` covers the ``l`` of ``ring_strict_columns``."""
+    ...
+
+def ring_strict_columns(
+    no: int, first: tuple[int, int], i: int
+) -> tuple[int, int] | None:
+    """The free occupied range ``ring_strict_add`` needs at ``i``, or None when
+    no pair of the panel holds ``i``."""
+    ...
+
+def strict_slab(
+    t: PanelStore, no: int, nv: int, i: int, k: int
+) -> NDArray[np.float64]:
+    """The full antisymmetric ``T[i, k]`` ``(nv, nv)`` of a store of strict
+    pairs."""
+    ...
+
+def third_order_plan(
+    shape: tuple[int | tuple[int, int], int | tuple[int, int], int, int | None],
+    budget_bytes: int,
+    output: str = "energies",
+    policy: str = "auto",
+    disk_free: int | None = None,
+) -> tuple[dict[str, int], MemoryPlan]:
+    """The widths and memory plan of an MP3 (``output="energies"``) or OP-MP3
+    (``"w"``) run of ``shape = (no, nv, nbas, naux)``, stores included. Pairs
+    of counts mean an unrestricted reference; ``naux=None`` exact integrals.
+    ``plan.check()`` refuses below the narrowest plan."""
+    ...
+
 def form_rows(
     store: PanelStore,
     r0: int,

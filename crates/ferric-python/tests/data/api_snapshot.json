@@ -8025,6 +8025,26 @@
     "name": "memory_budget_gb"
    }
   ],
+  "hole_matrix": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "img"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no_second"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "strict"
+   }
+  ],
   "lowdin_charges": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -8252,6 +8272,21 @@
     "name": "blk"
    }
   ],
+  "ri_ladder_overlap": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_vv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "tau"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   }
+  ],
   "ri_ladder_panels": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -8334,6 +8369,76 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "blk"
+   }
+  ],
+  "ring_slab_add": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "panel"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "fixed"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "src"
+   },
+   {
+    "default": "0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "i0"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "second"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "swapped"
+   },
+   {
+    "default": "1.0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "f"
+   }
+  ],
+  "ring_strict_add": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "panel"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "dims"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "first"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "i"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "src"
+   }
+  ],
+  "ring_strict_columns": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "first"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "i"
    }
   ],
   "route_capabilities": [],
@@ -16522,7 +16627,99 @@
     "name": "frame"
    }
   ],
+  "spin_ladder": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_vv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "t"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_vv_second"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   }
+  ],
+  "spin_ladder_block_elems": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   }
+  ],
+  "spin_ladder_overlap": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_vv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "t"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nv"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_vv_second"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   }
+  ],
   "storage_policy": [],
+  "strict_slab": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "t"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "i"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "k"
+   }
+  ],
   "syrk_upper_accumulate": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -16536,6 +16733,31 @@
     "default": "1.0",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "beta"
+   }
+  ],
+  "third_order_plan": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shape"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "'energies'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "output"
+   },
+   {
+    "default": "'auto'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "policy"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "disk_free"
    }
   ],
   "tune_omega": [
