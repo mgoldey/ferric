@@ -555,8 +555,20 @@ $\Delta E_{\mathrm{dRPA}}[\mathrm C]$.
 >
 > <!-- verified: id=rsrpa.open-shell-d; script=scripts/u_attenuated_sympy.py; claim=u-ring2-equals-dmp2; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-rpa/src/rs_mp2_rpa.rs::open_shell_parts; rust_test=ferric-rpa/src/rs_mp2_rpa.rs::unrestricted_dmp2_is_the_second_order_of_the_udrpa; registry=u-rs-mp2-rpa -->
 
-The two spin sets of one operator are co-resident, so the pre-flight charges
-both (`ferric-rpa/src/budget.rs::scan_charge_unrestricted`).
+On a ROHF reference the singles energy of section
+@sec:open-shell-dielectric-singles is added to the total. Both forms start
+from the full second-order energy, so it belongs there once: it contains no
+two-electron operator to split and is the same number at every $\omega$ and
+$r_0$. `RsMp2RpaResult::e_singles` holds it, and `e_corr` stays without it.
+
+The two spins' factors of one operator, and with terf the Coulomb pair held
+beside the terfc one, are decided together on the tensor store
+(`ferric-rpa/src/u_b_ov_store.rs::UStorePlan`, section
+@sec:shared-intermediates-memory). The erf and terf scans can share one run
+(`rs_mp2_lr_rpa_erf_terf_scan`): the terf points are computed first, while the
+Coulomb pair is held, and it is dropped before the first erf point. The
+results are bitwise those of the two separate scans when the budget leaves
+the panels whole.
 On OH, NH2 and O2
 at cc-pVDZ the T form matches PySCF (`DFUMP2` + `URPA`) to ≤ 1.5e-13 Ha.
 Using $2E_{\alpha\beta}$ instead moves T by 1.9e-4 to 3.4e-3 Ha. The B form
