@@ -112,7 +112,7 @@ fn ri_store_pack_elems(nv: usize, blk: usize) -> usize {
 /// a dict of `ladder_route` (`"dense"` or `"ri"`), `ladder_block` (the RI
 /// `a`-block width, else `None`), the tier of the setup's AO 3-index tensor
 /// `ao`, the tier of the DIIS history `diis`, the `Residency` of the `(kd|ac)`
-/// integrals `ovvv`, and the `MemoryPlan` `plan`. MemoryError when nothing the
+/// integrals `ovvv`, and the `MemoryPlan` `plan`. MemoryBudgetError when nothing the
 /// storage policy (`set_storage`) allows fits.
 #[pyfunction]
 #[pyo3(signature = (shape, budget_bytes, ladder="auto", ri_ladder_block=None, diis_subspace=6))]

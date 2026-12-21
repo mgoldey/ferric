@@ -237,10 +237,12 @@ impl<'a> DressStream<'a> {
                 }
             } else {
                 if self.pend.is_empty() {
+                    // A small aux basis has fewer rows than one chunk.
+                    let rows = self.chunk.min(self.m.ncols());
                     self.pend = self
                         .widths
                         .iter()
-                        .map(|&w| Array2::zeros((self.chunk, w)))
+                        .map(|&w| Array2::zeros((rows, w)))
                         .collect();
                 }
                 for k in 0..self.widths.len() {

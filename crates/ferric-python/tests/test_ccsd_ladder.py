@@ -46,12 +46,12 @@ def test_every_ladder_spelling_gives_the_same_ccsd_energy(water):
 
 def test_ri_runs_under_a_budget_the_dense_ladder_is_refused(water):
     mol, obs, aux = water
-    # water/cc-pVDZ (nv=19): with the AO tensor and the DIIS history on disk,
-    # the smallest budget each plan accepts, found by bisecting the pre-flight
-    # refusal, is 3.25 MB for the dense ladder (the resident packed (ac|bd)
-    # block) and 2.90 MB for the RI ladder at block 1. 3.07 MB sits ~0.17 MB
-    # from each, so it refuses dense and admits RI.
-    gb = 3.07e-3
+    # water/cc-pVDZ (nv=19): with the AO tensor and the DIIS history on disk
+    # and ovvv recomputed, the smallest budget a run accepts, found by
+    # bisecting the refusal, is 2.52 MB for the dense ladder (the resident
+    # packed (ac|bd) block) and 1.97 MB for the RI ladder at block 1. 2.25 MB
+    # sits ~0.27 MB from each, so it refuses dense and admits RI.
+    gb = 2.25e-3
     with pytest.raises(RuntimeError, match="budget is"):
         ferric.run_ccsd(mol, obs, aux, memory_budget_gb=gb, ladder="dense")
     e_ri = ferric.run_ccsd(
@@ -78,3 +78,25 @@ def test_unknown_ladder_is_a_value_error(water, bad):
     mol, obs, aux = water
     with pytest.raises(ValueError, match="ladder"):
         ferric.run_ccsd(mol, obs, aux, ladder=bad)
+
+
+def test_cs_ccsd_plan_moves_the_stores_before_the_ladder():
+    shape = (4, 53, 58, 141)
+    nv = shape[1]
+    ample = ferric.cs_ccsd_plan(shape, 10**9)
+    assert ample["ladder_route"] == "dense" and ample["ladder_block"] is None
+    assert ample["ovvv"].tier == ample["ao"] == ample["diis"] == "memory"
+    assert ample["plan"].fits()
+    # The dense route needs about half an nv^4; below that auto takes RI.
+    tight = ferric.cs_ccsd_plan(shape, 14_000_000)
+    assert tight["ladder_route"] == "ri"
+    assert 1 <= tight["ladder_block"] <= nv
+    assert tight["ovvv"].tier != "memory"
+    assert tight["plan"].fits()
+    assert ample["plan"].peak_bytes > nv**4 * 4 > tight["plan"].peak_bytes
+    pinned = ferric.cs_ccsd_plan(shape, 10**9, ladder="ri", ri_ladder_block=7)
+    assert (pinned["ladder_route"], pinned["ladder_block"]) == ("ri", 7)
+    with pytest.raises(ferric.MemoryBudgetError):
+        ferric.cs_ccsd_plan(shape, 14_000_000, ladder="dense")
+    with pytest.raises(ferric.InputError):
+        ferric.cs_ccsd_plan(shape, 10**9, ladder="no-such-ladder")

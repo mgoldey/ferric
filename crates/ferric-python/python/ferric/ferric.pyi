@@ -9488,7 +9488,7 @@ def cs_ccsd_plan(
     shape ``(no, nv, nbas, naux)`` alone: ``ladder_route``, ``ladder_block``,
     the tiers ``ao`` (setup's 3-index tensor) and ``diis``, the ``Residency``
     ``ovvv`` of the ``(kd|ac)`` integrals and the ``MemoryPlan`` ``plan``.
-    MemoryError when nothing the storage policy allows fits."""
+    MemoryBudgetError when nothing the storage policy allows fits."""
     ...
 
 def ri_store_pack_elems(nv: int, blk: int) -> int:

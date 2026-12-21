@@ -4567,6 +4567,71 @@
     }
    }
   },
+  "PackedLadder": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "b_vv"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "tau"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "rows"
+    },
+    {
+     "default": "'memory'",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "tier"
+    },
+    {
+     "default": "'pp ladder'",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "what"
+    }
+   ],
+   "members": {
+    "add_into": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "out"
+      },
+      {
+       "default": "0",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "ij0"
+      }
+     ]
+    },
+    "no": {
+     "kind": "attribute"
+    },
+    "nv": {
+     "kind": "attribute"
+    },
+    "panel_rows": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "nv"
+      }
+     ]
+    },
+    "tier": {
+     "kind": "attribute"
+    }
+   }
+  },
   "PanelStore": {
    "constructor": [
     {
@@ -7553,6 +7618,31 @@
     "name": "cosx_grid"
    }
   ],
+  "cs_ccsd_plan": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shape"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "'auto'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ladder"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_ladder_block"
+   },
+   {
+    "default": "6",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "diis_subspace"
+   }
+  ],
   "d3bj_energy": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -7745,7 +7835,7 @@
     "name": "r0"
    },
    {
-    "default": "64",
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "direct_block"
    },
@@ -7753,6 +7843,11 @@
     "default": "'B(P|pq)'",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "what"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "build_rows"
    }
   ],
   "dressed_mo_blocks": [
@@ -7963,6 +8058,24 @@
     "name": "memory_budget_gb"
    }
   ],
+  "form_rows": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "store"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "r0"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "n"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "producer"
+   }
+  ],
   "gpu_status": [],
   "gw_screened_elements_rows": [
    {
@@ -8023,6 +8136,20 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "memory_budget_gb"
+   }
+  ],
+  "ladder_block_elems": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
    }
   ],
   "lowdin_charges": [
@@ -8270,9 +8397,48 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "out"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
    }
   ],
   "ri_ladder_scratch_elems": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "blk"
+   }
+  ],
+  "ri_ladder_undressed": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_vv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "tau"
+   },
+   {
+    "default": "16",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "blk"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "start"
+   }
+  ],
+  "ri_ladder_undressed_scratch_elems": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "no"
