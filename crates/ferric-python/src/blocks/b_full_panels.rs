@@ -97,11 +97,13 @@ pub(super) fn rows_residency(
 ) -> PyResult<(&'static str, usize)> {
     let r = ferric_mp2::mo_factors::rows_residency(
         "python rows_residency",
-        rows,
-        cols,
-        align,
-        live,
-        recomputable,
+        ferric_mp2::mo_factors::RowPanelShape {
+            rows,
+            cols,
+            align,
+            live,
+            recomputable,
+        },
         resident_bytes,
         budget_bytes,
     )

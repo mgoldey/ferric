@@ -194,7 +194,18 @@ pub(crate) fn solve_zvector_timed(
     controls: ZvectorControls,
     acc: &mut PhaseAccumulator,
 ) -> Result<ZvectorSolution, FerricError> {
-    let imat = lagrangian_imat_timed(prep, dfbs, op, rhf, inter, metric, budget_bytes, acc)?;
+    let imat = lagrangian_imat_timed(
+        ImatBasis {
+            prep,
+            dfbs,
+            op,
+            metric,
+        },
+        rhf,
+        inter,
+        budget_bytes,
+        acc,
+    )?;
     solve_zvector_with_imat(
         jk,
         rhf,
@@ -206,10 +217,25 @@ pub(crate) fn solve_zvector_timed(
     )
 }
 
+/// The bases and fitting metric `b_full` of [`lagrangian_imat_timed`] is
+/// built on.
+pub(crate) struct ImatBasis<'a> {
+    /// The orbital basis.
+    pub(crate) prep: &'a PreparedBasis,
+    /// The auxiliary (fitting) basis.
+    pub(crate) dfbs: &'a PreparedBasis,
+    /// The operator of the correlation term.
+    pub(crate) op: Operator,
+    /// The energy step's metric factor when the caller holds it
+    /// ([`crate::oo_rimp2::MetricFactor::of_ov_intermediates`]); `None`
+    /// builds it.
+    pub(crate) metric: Option<crate::oo_rimp2::MetricFactor<'a>>,
+}
+
 /// The RI-MP2 Lagrangian matrix `Imat` (all-MO, `(nmo, nmo)`) of one
 /// correlation term: `b_full` on `op` contracted with the term's `x_ov`.
 ///
-/// `metric`: the energy step's factor when the caller holds it
+/// `basis.metric`: the energy step's factor when the caller holds it
 /// ([`crate::oo_rimp2::MetricFactor::of_ov_intermediates`]), so the metric
 /// and its factorisation are not rebuilt; a factor of another operator is an
 /// error. `None` builds them (an `inter` assembled from other densities may
@@ -220,17 +246,19 @@ pub(crate) fn solve_zvector_timed(
 /// beside the intermediates and `x_ov` ([`crate::oo_rimp2::b_full_residency`]):
 /// whole in memory when it fits (the bits of the whole tensor), else on
 /// disk or recomputed in panels, with the same bits at every tier.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn lagrangian_imat_timed(
-    prep: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
+    basis: ImatBasis<'_>,
     rhf: &ScfResult,
     inter: &Mp2Intermediates,
-    metric: Option<crate::oo_rimp2::MetricFactor<'_>>,
     budget_bytes: usize,
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
+    let ImatBasis {
+        prep,
+        dfbs,
+        op,
+        metric,
+    } = basis;
     let orb = inter.orbital_space();
     let OrbitalSpace { nocc, nvir, .. } = orb;
     let c = rhf.mos_r();

@@ -305,6 +305,22 @@ pub fn dress_mo_rows(m: &Array2<f64>, mo: ArrayView2<'_, f64>, chunk: usize) -> 
     stream.finish().pop().expect("one block in, one block out")
 }
 
+/// The shape and panel policy of a row-panelled f64 tensor, as
+/// [`rows_residency`] takes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowPanelShape {
+    /// Rows of the tensor.
+    pub rows: usize,
+    /// Columns of the tensor (f64 elements per row).
+    pub cols: usize,
+    /// Panel heights are a multiple of this (at least 1).
+    pub align: usize,
+    /// Panels held live at once (read or produced, being copied, ...).
+    pub live: usize,
+    /// Whether a panel can be recomputed rather than stored.
+    pub recomputable: bool,
+}
+
 /// Where a row-panelled tensor of `rows × cols` f64 lives beside `resident`
 /// bytes under `budget`, and its panel height.
 ///
@@ -315,17 +331,19 @@ pub fn dress_mo_rows(m: &Array2<f64>, mo: ArrayView2<'_, f64>, chunk: usize) -> 
 /// The height follows (shape, budget) alone. `decide_all` then puts the
 /// tensor in memory, on disk, or (when `recomputable`) recomputed, so the
 /// tier never changes the height.
-#[allow(clippy::too_many_arguments)]
 pub fn rows_residency(
     label: &str,
-    rows: usize,
-    cols: usize,
-    align: usize,
-    live: usize,
-    recomputable: bool,
+    shape: RowPanelShape,
     resident: usize,
     budget: usize,
 ) -> Result<Residency, FerricError> {
+    let RowPanelShape {
+        rows,
+        cols,
+        align,
+        live,
+        recomputable,
+    } = shape;
     use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule};
     let align = align.max(1);
     let row_bytes = cols.saturating_mul(8).max(1);

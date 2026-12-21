@@ -422,11 +422,13 @@ pub fn b_full_residency(
 ) -> Result<Residency, FerricError> {
     crate::mo_factors::rows_residency(
         B_FULL_LABEL,
-        nmo,
-        naux * nmo,
-        crate::zvector::IMAT_ROW_BLOCK,
-        2,
-        true,
+        crate::mo_factors::RowPanelShape {
+            rows: nmo,
+            cols: naux * nmo,
+            align: crate::zvector::IMAT_ROW_BLOCK,
+            live: 2,
+            recomputable: true,
+        },
         resident,
         budget,
     )
@@ -903,11 +905,13 @@ fn orbital_gradient_solver_frame(
     let space = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
     let t2_res = crate::mo_factors::rows_residency(
         "OO-RI-MP2 t2 occupied slabs",
-        nocc,
-        nvir * nocc * nvir,
-        1,
-        3,
-        true,
+        crate::mo_factors::RowPanelShape {
+            rows: nocc,
+            cols: nvir * nocc * nvir,
+            align: 1,
+            live: 3,
+            recomputable: true,
+        },
         gradient_intermediate_elems(nocc, nvir, b.naux, nocc_total + nvir).saturating_mul(8),
         budget_bytes,
     )?;

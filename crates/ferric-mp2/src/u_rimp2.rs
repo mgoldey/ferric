@@ -260,7 +260,6 @@ pub fn u_ri_mp2(
 
 /// The U-RI-MP2 `(e_aa, e_bb, e_ab)` from both spins' aux-major factors, for
 /// the device kernels (which read `B(P|ia)` aux-major).
-#[allow(clippy::too_many_arguments)]
 fn u_energy_aux_major(
     mol: &Molecule,
     obs: &PreparedBasis,

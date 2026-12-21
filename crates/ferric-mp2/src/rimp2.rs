@@ -1376,9 +1376,18 @@ pub fn ri_mp2_spin_components_fitted(
     let budget = eri3_budget_bytes(config.memory_budget_bytes);
     // Gate the MO side BEFORE b_flat allocates: the AO-tensor budget check
     // inside ThreeIndexSource::build covers naux*nao^2 only.
-    let mut prep = RiMp2Prep::new(mol, obs, dfbs, op, rhf, config, fit, |naux, nocc, nvir| {
-        check_mo_side_alloc("RI-MP2", naux, nocc, nvir, false, budget)
-    })?;
+    let mut prep = RiMp2Prep::new(
+        RiMp2Inputs {
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            config,
+            fit,
+        },
+        |naux, nocc, nvir| check_mo_side_alloc("RI-MP2", naux, nocc, nvir, false, budget),
+    )?;
     let width = prep.admitted;
     let (nocc, nvir, _, _) = prep.dims;
     // DEBIT the shared pool for b_flat, AFTER `src` has taken its own charge
@@ -1460,9 +1469,18 @@ pub fn ri_mp2_energy_fitted(
         return Ok(ri_mp2_spin_components_fitted(mol, obs, dfbs, op, rhf, config, fit)?.0);
     }
     let budget = eri3_budget_bytes(config.memory_budget_bytes);
-    let prep = RiMp2Prep::new(mol, obs, dfbs, op, rhf, config, fit, |naux, nocc, nvir| {
-        OvStorePlan::decide("RI-MP2", &[(naux, nocc, nvir)], budget)
-    })?;
+    let prep = RiMp2Prep::new(
+        RiMp2Inputs {
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            config,
+            fit,
+        },
+        |naux, nocc, nvir| OvStorePlan::decide("RI-MP2", &[(naux, nocc, nvir)], budget),
+    )?;
     let RiMp2Prep {
         dims,
         c_occ,
@@ -1653,20 +1671,35 @@ struct RiMp2Prep<A> {
     acc: ferric_core::timing::ReportOnDrop,
 }
 
+/// The molecule, bases, operator, SCF result, settings and fit of one
+/// closed-shell RI-MP2 energy, as `RiMp2Prep::new` takes them.
+#[derive(Clone, Copy)]
+struct RiMp2Inputs<'a> {
+    mol: &'a Molecule,
+    obs: &'a PreparedBasis,
+    dfbs: &'a PreparedBasis,
+    op: Operator,
+    rhf: &'a ScfResult,
+    config: &'a RiMp2Config,
+    fit: &'a RiFit,
+}
+
 impl<A> RiMp2Prep<A> {
     /// The metric, the admission `admit(naux, nocc, nvir)` (before any MO-side
     /// allocation) and the AO source.
-    #[allow(clippy::too_many_arguments)]
     fn new(
-        mol: &Molecule,
-        obs: &PreparedBasis,
-        dfbs: &PreparedBasis,
-        op: Operator,
-        rhf: &ScfResult,
-        config: &RiMp2Config,
-        fit: &RiFit,
+        inputs: RiMp2Inputs<'_>,
         admit: impl FnOnce(usize, usize, usize) -> Result<A, FerricError>,
     ) -> Result<Self, FerricError> {
+        let RiMp2Inputs {
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            config,
+            fit,
+        } = inputs;
         if !fit.is_coulomb() && config.metric_op.is_some() {
             return Err(FerricError::General(
                 "RI-MP2: the omega-RI fit and RiMp2Config::metric_op are mutually exclusive".into(),
@@ -2631,11 +2664,13 @@ impl T2Slabs {
         let (nocc, nvir) = (space.nocc, space.nvir);
         let residency = crate::mo_factors::rows_residency(
             "RI-MP2 t2 occupied slabs",
-            nocc,
-            nvir * nocc * nvir,
-            1,
-            3,
-            true,
+            crate::mo_factors::RowPanelShape {
+                rows: nocc,
+                cols: nvir * nocc * nvir,
+                align: 1,
+                live: 3,
+                recomputable: true,
+            },
             resident,
             budget,
         )?;

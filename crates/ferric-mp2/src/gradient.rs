@@ -1399,14 +1399,16 @@ pub(crate) fn rimp2_terms_gradient_timed(
         })?;
         // `inter` is the energy step's, on `term.op`: its V^-1/2 is b_full's.
         let imat = crate::zvector::lagrangian_imat_timed(
-            obs,
-            dfbs,
-            term.op,
+            crate::zvector::ImatBasis {
+                prep: obs,
+                dfbs,
+                op: term.op,
+                metric: Some(crate::oo_rimp2::MetricFactor::of_ov_intermediates(
+                    term.op, &inter,
+                )),
+            },
             rhf,
             &inter,
-            Some(crate::oo_rimp2::MetricFactor::of_ov_intermediates(
-                term.op, &inter,
-            )),
             ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
             acc,
         )?;
