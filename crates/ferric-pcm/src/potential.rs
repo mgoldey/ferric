@@ -244,16 +244,14 @@ pub fn electron_potential_libint(
                 // libint's Z = +1 probe gives the attraction ⟨μ|−1/|r−p||ν⟩;
                 // the sum is negated once (exactly) into the repulsion.
                 let mut v_elec = 0.0_f64;
-                for s1 in 0..nsh {
-                    for s2 in 0..=s1 {
-                        let block = eng.compute_1e_block(prep, s1, s2);
-                        let (n1, n2) = (dims[s1], dims[s2]);
-                        let (o1, o2) = (offs[s1], offs[s2]);
-                        let fac = if s1 == s2 { 1.0 } else { 2.0 };
-                        for i in 0..n1 {
-                            for j in 0..n2 {
-                                v_elec += fac * density[(o1 + i, o2 + j)] * block[i * n2 + j];
-                            }
+                for (s1, s2) in Triangle::Lower.pairs(nsh) {
+                    let block = eng.compute_1e_block(prep, s1, s2);
+                    let (n1, n2) = (dims[s1], dims[s2]);
+                    let (o1, o2) = (offs[s1], offs[s2]);
+                    let fac = if s1 == s2 { 1.0 } else { 2.0 };
+                    for i in 0..n1 {
+                        for j in 0..n2 {
+                            v_elec += fac * density[(o1 + i, o2 + j)] * block[i * n2 + j];
                         }
                     }
                 }
@@ -521,24 +519,22 @@ pub fn solute_potential_at_tesserae_smeared(
     for (k, t) in tess.iter().enumerate() {
         let sh_p = site_basis.site_shell[k];
         let mut v_elec = 0.0_f64;
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                let Some(block) = eng.compute_eri3(prep, &site_basis.prep, sh_p, s1, s2) else {
-                    continue;
-                };
-                let n1 = dims[s1];
-                let n2 = dims[s2];
-                let o1 = offs[s1];
-                let o2 = offs[s2];
-                let fac = if s1 == s2 { 1.0 } else { 2.0 };
-                let mut acc = 0.0_f64;
-                for i in 0..n1 {
-                    for j in 0..n2 {
-                        acc += density[(o1 + i, o2 + j)] * block[i * n2 + j];
-                    }
+        for (s1, s2) in Triangle::Lower.pairs(nsh) {
+            let Some(block) = eng.compute_eri3(prep, &site_basis.prep, sh_p, s1, s2) else {
+                continue;
+            };
+            let n1 = dims[s1];
+            let n2 = dims[s2];
+            let o1 = offs[s1];
+            let o2 = offs[s2];
+            let fac = if s1 == s2 { 1.0 } else { 2.0 };
+            let mut acc = 0.0_f64;
+            for i in 0..n1 {
+                for j in 0..n2 {
+                    acc += density[(o1 + i, o2 + j)] * block[i * n2 + j];
                 }
-                v_elec += fac * acc;
             }
+            v_elec += fac * acc;
         }
         v_elec /= site_basis.norm_int[k];
 

@@ -13,6 +13,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ferric_scf::response_jk::ResponseJk;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::scf_jk::{ScfJk, ScfJkMode};
@@ -815,41 +816,39 @@ pub(crate) fn ri_response_gradient_channels(
                         }
                     }
 
-                    for s1 in 0..nsh_obs {
-                        for s2 in 0..=s1 {
-                            if let Some(deriv) = eng3d.compute_eri3_deriv(obs, dfbs, sp, s1, s2) {
-                                let n1 = dims_obs[s1];
-                                let n2 = dims_obs[s2];
-                                let block_sz = np * n1 * n2;
-                                let sym12 = s1 != s2;
+                    for (s1, s2) in Triangle::Lower.pairs(nsh_obs) {
+                        if let Some(deriv) = eng3d.compute_eri3_deriv(obs, dfbs, sp, s1, s2) {
+                            let n1 = dims_obs[s1];
+                            let n2 = dims_obs[s2];
+                            let block_sz = np * n1 * n2;
+                            let sym12 = s1 != s2;
 
-                                for p in 0..np {
-                                    for i in 0..n1 {
-                                        for j in 0..n2 {
-                                            let mu = offs_obs[s1] + i;
-                                            let nu = offs_obs[s2] + j;
-                                            let idx = (p * n1 + i) * n2 + j;
+                            for p in 0..np {
+                                for i in 0..n1 {
+                                    for j in 0..n2 {
+                                        let mu = offs_obs[s1] + i;
+                                        let nu = offs_obs[s2] + j;
+                                        let idx = (p * n1 + i) * n2 + j;
 
-                                            let gval = if sym12 {
-                                                g3c_sp[(p, mu, nu)] + g3c_sp[(p, nu, mu)]
-                                            } else {
-                                                g3c_sp[(p, mu, nu)]
-                                            };
+                                        let gval = if sym12 {
+                                            g3c_sp[(p, mu, nu)] + g3c_sp[(p, nu, mu)]
+                                        } else {
+                                            g3c_sp[(p, mu, nu)]
+                                        };
 
-                                            // 9 derivative blocks: [dP_x, dP_y, dP_z, d1_x, d1_y, d1_z, d2_x, d2_y, d2_z]
-                                            let atom_p = sh2at_df[sp];
-                                            let atom_1 = sh2at_obs[s1];
-                                            let atom_2 = sh2at_obs[s2];
+                                        // 9 derivative blocks: [dP_x, dP_y, dP_z, d1_x, d1_y, d1_z, d2_x, d2_y, d2_z]
+                                        let atom_p = sh2at_df[sp];
+                                        let atom_1 = sh2at_obs[s1];
+                                        let atom_2 = sh2at_obs[s2];
 
-                                            for coord in 0..3 {
-                                                let dp = deriv[coord * block_sz + idx];
-                                                let d1 = deriv[(3 + coord) * block_sz + idx];
-                                                let d2 = deriv[(6 + coord) * block_sz + idx];
+                                        for coord in 0..3 {
+                                            let dp = deriv[coord * block_sz + idx];
+                                            let d1 = deriv[(3 + coord) * block_sz + idx];
+                                            let d2 = deriv[(6 + coord) * block_sz + idx];
 
-                                                local_grad[(atom_p, coord)] += gval * dp;
-                                                local_grad[(atom_1, coord)] += gval * d1;
-                                                local_grad[(atom_2, coord)] += gval * d2;
-                                            }
+                                            local_grad[(atom_p, coord)] += gval * dp;
+                                            local_grad[(atom_1, coord)] += gval * d1;
+                                            local_grad[(atom_2, coord)] += gval * d2;
                                         }
                                     }
                                 }
