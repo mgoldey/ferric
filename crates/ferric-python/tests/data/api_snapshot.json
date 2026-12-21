@@ -6297,6 +6297,106 @@
     }
    }
   },
+  "SparsePanels": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "map"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "producer"
+    },
+    {
+     "default": "1",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "inner"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "residency"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "panel_rows"
+    }
+   ],
+   "members": {
+    "kept_panels": {
+     "kind": "attribute"
+    },
+    "panel": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "k"
+      }
+     ]
+    },
+    "panel_rows": {
+     "kind": "attribute"
+    },
+    "panels": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "tier": {
+     "kind": "attribute"
+    },
+    "to_numpy": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "total": {
+     "kind": "attribute"
+    },
+    "want": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "label"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "map"
+      },
+      {
+       "default": "1",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "inner"
+      },
+      {
+       "default": "1",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "panel_rows"
+      },
+      {
+       "default": "True",
+       "kind": "KEYWORD_ONLY",
+       "name": "recomputable"
+      }
+     ]
+    }
+   }
+  },
   "SplitRiJ": {
    "constructor": null,
    "members": {
@@ -6650,6 +6750,155 @@
     },
     "tensor": {
      "kind": "attribute"
+    }
+   }
+  },
+  "TileMap": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "rows"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "cols"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "bounds"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "thresh"
+    }
+   ],
+   "members": {
+    "bound": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "rt"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "ct"
+      }
+     ]
+    },
+    "col_runs": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "rt"
+      }
+     ]
+    },
+    "cols": {
+     "kind": "attribute"
+    },
+    "dense": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "rows"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "cols"
+      }
+     ]
+    },
+    "from_tile_bounds": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "rows"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "cols"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "bounds"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "thresh"
+      }
+     ]
+    },
+    "kept_elems": {
+     "kind": "attribute"
+    },
+    "kept_fraction": {
+     "kind": "attribute"
+    },
+    "rows": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "Tiling": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "n"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "width"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "offsets"
+    }
+   ],
+   "members": {
+    "edges": {
+     "kind": "attribute"
+    },
+    "n": {
+     "kind": "attribute"
+    },
+    "scaled": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "inner"
+      }
+     ]
+    },
+    "tile_of": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "i"
+      }
+     ]
     }
    }
   },
