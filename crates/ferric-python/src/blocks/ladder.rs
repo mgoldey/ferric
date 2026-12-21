@@ -1,5 +1,5 @@
 //! The RI particle–particle ladder and the panel GEMMs as prototyping
-//! blocks (`ferric_mp2::packed_ladder`, `ferric_mp2::panel_contract`).
+//! blocks (`ferric_mp2::packed_ladder`, `ferric_tensors::contract::panels`).
 //!
 //! `ri_ladder` is the bare ladder `Z_ijab = sum_cd (ac|bd) tau_ijcd` on numpy
 //! `B_vv` and `tau` (both copied in once: the Rust entry takes owned
@@ -13,7 +13,7 @@
 use super::make_err;
 use super::store::{lift, parse_tier, py_producer, tier_name, ErrSlot, PyPanelStore, PyPanels};
 use ferric_mp2::packed_ladder as pl;
-use ferric_mp2::panel_contract as pc;
+use ferric_tensors::contract::panels as cp;
 use ferric_tensors::store::PanelStore;
 use ndarray::{Array2, ArrayViewMut2, Ix4};
 use numpy::{
@@ -278,7 +278,7 @@ impl PyPackedLadder {
 
 /// `out += lhs^T @ B` with `lhs` `(naux, m)` and `B` `Panels` `(naux, n)`
 /// read one aux panel at a time, in order
-/// (`ferric_mp2::panel_contract::aux_panels_tgemm_acc`). `out` `(m, n)` is
+/// (`ferric_tensors::contract::panels::aux_panels_tgemm_acc`). `out` `(m, n)` is
 /// updated in place.
 #[pyfunction]
 pub(super) fn aux_panels_tgemm_acc(
@@ -288,11 +288,11 @@ pub(super) fn aux_panels_tgemm_acc(
 ) -> PyResult<()> {
     let p = &mut *b;
     let mut o = out.as_array_mut();
-    pc::aux_panels_tgemm_acc(lhs.as_array(), &mut p.inner, &mut o).map_err(|e| lift(&p.err, e))
+    cp::aux_panels_tgemm_acc(lhs.as_array(), &mut p.inner, &mut o).map_err(|e| lift(&p.err, e))
 }
 
 /// `out += W @ T` with `W` `(m, rows)` and `T` a `PanelStore` `(rows, n)`
-/// read in its panels, in order (`ferric_mp2::panel_contract::row_panels_gemm_acc`).
+/// read in its panels, in order (`ferric_tensors::contract::panels::row_panels_gemm_acc`).
 /// `out` `(m, n)` is updated in place; the GIL is released.
 #[pyfunction]
 pub(super) fn row_panels_gemm_acc(
@@ -304,12 +304,12 @@ pub(super) fn row_panels_gemm_acc(
     let w = w.as_array();
     let mut o = out.as_array_mut();
     let store = &t.inner;
-    py.allow_threads(|| pc::row_panels_gemm_acc(w, store, &mut o))
+    py.allow_threads(|| cp::row_panels_gemm_acc(w, store, &mut o))
         .map_err(make_err)
 }
 
 /// Form the rows `r0 .. r0 + n` of a `PanelStore` that is still zero there
-/// (`ferric_mp2::panel_contract::form_rows`): `producer(r0, panel)` gets the
+/// (`ferric_tensors::contract::panels::form_rows`): `producer(r0, panel)` gets the
 /// `(n, cols)` panel zeroed and fills it in place (or returns an array of
 /// that shape); the rows are then written, and flushed on disk. Nothing is
 /// read back.
@@ -330,7 +330,7 @@ pub(super) fn form_rows(
     let cols = t.cols();
     let slot = ErrSlot::default();
     let mut produce = py_producer(producer, cols, slot.clone());
-    pc::form_rows(t, (r0, n), &mut Vec::new(), |rows| {
+    cp::form_rows(t, (r0, n), &mut Vec::new(), |rows| {
         let panel = ArrayViewMut2::from_shape((n, cols), rows).expect("n whole rows");
         produce(r0, panel)
     })

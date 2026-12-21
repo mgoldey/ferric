@@ -2,7 +2,7 @@
 //!
 //! * `decide_tier_dependent(plan_for, policy="auto", disk_free=None)`: the
 //!   store decision for a plan whose own terms depend on where its stores
-//!   land (`ferric_mp2::panel_contract::decide_tier_dependent`).
+//!   land (`ferric_tensors::store::decide_tier_dependent`).
 //! * `ri_store_pack_elems(nv, blk)`: the per-job packing rows the store pp
 //!   ladder may hold at once at `a`-block width `blk`
 //!   (`ferric_mp2::packed_ladder::ri_store_pack_elems`).
@@ -71,7 +71,7 @@ fn decide_tier_dependent(
             .collect();
         Ok((plan, wants))
     };
-    let (plan, r) = ferric_mp2::panel_contract::decide_tier_dependent(
+    let (plan, r) = ferric_tensors::store::decide_tier_dependent(
         |tiers| match build(tiers) {
             Ok(p) => p,
             Err(e) => {

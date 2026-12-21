@@ -81,8 +81,8 @@
 //! count. On a budget where everything fits in memory the panels are the full
 //! extents (one panel each). Only a budget below the narrowest plan with every
 //! store out of memory is refused; `τ±` (about half of `R`) dominates that
-//! floor. The building blocks are [`crate::panel_contract`] and
-//! [`crate::packed_ladder`].
+//! floor. The building blocks are [`crate::panel_contract`],
+//! [`ferric_tensors::contract::panels`] and [`crate::packed_ladder`].
 
 use crate::mo_factors::MoPair;
 use crate::opmp3::{WChannels, WMatrices};
@@ -90,20 +90,21 @@ use crate::packed_ladder::{
     ladder_block_elems, npair, pack_tau_store, packed_tau_elems, ri_ladder_store_rows_into,
     PackedLadder,
 };
-use crate::panel_contract::{
-    aux_panels_tgemm_acc, decide_tier_dependent, dressed_blocks_from, dressed_factor_panels_built,
-    form_rows, placed, row_panels_gemm_acc, with_pair_slab, write_pair_column, AoRows,
-};
+use crate::panel_contract::{dressed_blocks_from, dressed_factor_panels_built, AoRows};
 use crate::rimp2::MO_STREAM_CHUNK;
 use crate::u_mp3::{UMp3Channels, UMp3Dims, UMp3SpinReference};
-use crate::u_mp3_eri::{gemm_acc, Space, SpinOrbitals};
+use crate::u_mp3_eri::{Space, SpinOrbitals};
 use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_tensors::contract::panels::{
+    aux_panels_tgemm_acc, form_rows, gemm_acc, row_panels_gemm_acc, with_pair_slab,
+    write_pair_column,
+};
 use ferric_tensors::store::{
-    move_notice, scratch_dir, storage_policy, PanelStore, Panels, Residency, StoragePolicy,
-    StoreWant, Tier,
+    decide_tier_dependent, move_notice, placed, scratch_dir, storage_policy, PanelStore, Panels,
+    Residency, StoragePolicy, StoreWant, Tier,
 };
 use ndarray::{s, Array2, Array3, ArrayView2, ArrayViewMut2, ShapeBuilder};
 use rayon::prelude::*;

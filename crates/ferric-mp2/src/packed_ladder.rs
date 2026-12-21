@@ -17,11 +17,10 @@
 //! first-order amplitudes); the arithmetic is unchanged, so the CC energies
 //! are bit-identical. `ferric_cc::ri_ladder` re-exports the public items.
 
-use crate::panel_contract::placed;
 use ferric_core::FerricError;
 use ferric_integrals::blas_threads::with_blas_threads;
 use ferric_tensors::einsum_dyn_into;
-use ferric_tensors::store::{PanelStore, Panels, Residency, Tier};
+use ferric_tensors::store::{placed, PanelStore, Panels, Residency, Tier};
 use ndarray::{s, Array2, ArrayD, ArrayView2, ArrayViewMut2, IxDyn};
 use rayon::prelude::*;
 
