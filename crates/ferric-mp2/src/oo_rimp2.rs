@@ -474,7 +474,7 @@ const B_FULL_LIVE_PANELS: usize = 3;
 /// ([`crate::mo_factors::split_ao_source`]). Every caller that holds both
 /// builds the source at `source_budget` and passes `beside` to
 /// [`b_full_residency`].
-pub(crate) fn split_b_full(
+pub fn split_b_full(
     (naux, nao, nmo): (usize, usize, usize),
     resident: usize,
     budget: usize,
