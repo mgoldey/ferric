@@ -9479,8 +9479,10 @@ def decide_tier_dependent(
 
 def ri_store_pack_elems(nv: int, blk: int) -> int:
     """f64 elements of the per-job ``nv**2`` packing rows the store pp ladder
-    may hold at once at pp block width ``blk`` (16 shape-fixed GEMM jobs per
-    block, plus one per ``a`` of the block)."""
+    may hold at once at ``a``-block width ``blk``: at most 16 shape-fixed GEMM
+    jobs per block plus one per ``a`` it touches (blocks hold a fixed number
+    of packed pairs, so the last ones touch the most ``a``). Part of
+    ``ladder_block_elems``."""
     ...
 
 def syrk_upper_accumulate(
@@ -10551,8 +10553,9 @@ def dressed_mo_blocks(
 ) -> list[NDArray[np.float64]]:
     """Every ``(c_left, c_right)`` block ``B[P, p*nr + q] = sum_Q F[P,Q]
     (c_left^T (Q|mn) c_right)[p,q]`` from one pass over the AO source at
-    ``source`` (``"memory"``, ``"disk"``, ``"recompute"``); bits independent
-    of the source tier."""
+    ``source`` (``"memory"``, ``"disk"``, ``"recompute"``, or ``"direct"``:
+    integral-direct blocks, nothing stored, whole output at the default
+    ``chunk`` only); bits independent of the source."""
     ...
 
 def dressed_factor_panels(
@@ -10566,11 +10569,15 @@ def dressed_factor_panels(
     operator: str = "coulomb",
     omega: float | None = None,
     r0: float | None = None,
-    direct_block: int = 64,
+    direct_block: int | None = None,
     what: str = "B(P|pq)",
+    build_rows: int | None = None,
 ) -> Panels:
     """One dressed factor ``(naux, nleft*nright)`` as ``Panels`` of aux rows
-    (recomputed panels rebuild the integrals on every read)."""
+    (recomputed panels rebuild the integrals on every read). ``direct_block``
+    AO aux rows are held at once (default: the dense tensor when stored, 64
+    when recomputed) and a stored factor dresses ``build_rows`` rows per pass
+    over them (default one panel); neither changes a bit."""
     ...
 
 def ri_ladder(
@@ -10585,9 +10592,53 @@ def ri_ladder_panels(
     tau: NDArray[np.float64],
     blk: int = 16,
     out: NDArray[np.float64] | None = None,
+    rows: int | None = None,
 ) -> NDArray[np.float64]:
     """``ri_ladder`` with ``b_vv`` as ``Panels`` ``(naux, nv*nv)``, ADDED into
-    ``out`` (in place) or a new zero array; returns ``out``."""
+    ``out`` (in place) or a new zero array; returns ``out``. ``rows`` gives
+    the block as packed pairs ``(a, b >= a)`` instead of an ``a`` width."""
+    ...
+
+class PackedLadder:
+    """The ladder of ``ri_ladder_panels`` kept packed over the pairs
+    ``(a, b >= a)`` (half of ``no^2 nv^2``) in memory or on disk, built in
+    blocks of ``rows`` packed pairs (default all)."""
+
+    def __init__(
+        self,
+        b_vv: Panels,
+        tau: NDArray[np.float64],
+        rows: int | None = None,
+        tier: str = "memory",
+        what: str = "pp ladder",
+    ) -> None: ...
+    @property
+    def no(self) -> int: ...
+    @property
+    def nv(self) -> int: ...
+    @property
+    def tier(self) -> str: ...
+    @staticmethod
+    def panel_rows(nv: int) -> int: ...
+    def add_into(self, out: NDArray[np.float64], ij0: int = 0) -> None:
+        """Add the ``(a, b)`` slabs of the pairs ``i*no + j`` from ``ij0`` on
+        into ``out`` ``(n, nv, nv)`` in place."""
+        ...
+
+def ladder_block_elems(no: int, nv: int, rows: int) -> int:
+    """f64 of scratch of one store-ladder block of ``rows`` packed pairs (the
+    ``W`` panel, its ``Z`` rows and the packing rows; not the packed tau)."""
+    ...
+
+def form_rows(
+    store: PanelStore,
+    r0: int,
+    n: int,
+    producer: Callable[[int, NDArray[np.float64]], NDArray[np.float64] | None],
+) -> None:
+    """Form rows ``r0 .. r0 + n`` of a store still zero there:
+    ``producer(r0, panel)`` fills the zeroed ``(n, cols)`` panel, which is
+    written and flushed; nothing is read back."""
     ...
 
 def ri_ladder_scratch_elems(no: int, nv: int, blk: int) -> int:

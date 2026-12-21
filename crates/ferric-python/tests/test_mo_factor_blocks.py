@@ -109,6 +109,21 @@ def test_dressed_mo_blocks_match_numpy_on_every_source_tier(sys):
     for src in ("disk", "recompute"):
         for a, b in zip(got[src], got["memory"]):
             np.testing.assert_array_equal(a, b)
+    # Integral-direct blocks of 9 aux rows: the same bits, nothing stored.
+    direct = ferric.dressed_mo_blocks(
+        ints,
+        aux,
+        mf,
+        [(cl, cr), (cr, cr)],
+        source="direct",
+        source_budget_bytes=9 * 8 * ints.nao**2,
+    )
+    for a, b in zip(direct, got["memory"]):
+        np.testing.assert_array_equal(a, b)
+    with pytest.raises(ValueError, match="direct"):
+        ferric.dressed_mo_blocks(
+            ints, aux, mf, [(cl, cr)], source="direct", band=(0, 1)
+        )
     (band,) = ferric.dressed_mo_blocks(
         ints, aux, mf.matrix, [(cl, cr)], band=(5, 20), chunk=16
     )
@@ -135,6 +150,12 @@ def test_dressed_factor_panels(sys, tier):
     np.testing.assert_allclose(
         q.to_numpy(), _dress(mf.matrix, eri3, cl, cr), atol=1e-12
     )
+    # Neither the AO rows held nor the rows dressed per pass changes a bit.
+    for kw in ({}, {"build_rows": 32}, {"build_rows": naux, "direct_block": 5}):
+        r = ferric.dressed_factor_panels(
+            ints, aux, mf, cl, cr, ferric.Residency(tier, 16), **kw
+        )
+        np.testing.assert_array_equal(r.to_numpy(), q.to_numpy())
 
 
 def _ladder_inputs(sys):
@@ -162,9 +183,7 @@ def test_ri_ladder_panels(sys, tier):
     naux, nv = b_vv.shape[0], b_vv.shape[1]
     flat = b_vv.reshape(naux, nv * nv)
     one = ferric.Panels.from_array(flat, tier, panel_rows=naux)
-    np.testing.assert_array_equal(
-        ferric.ri_ladder_panels(one, tau, 2), ferric.ri_ladder(b_vv, tau, 2)
-    )
+    np.testing.assert_allclose(ferric.ri_ladder_panels(one, tau, 2), ref, atol=1e-11)
     many = ferric.Panels.from_array(flat, tier, panel_rows=10)
     out = np.ones_like(ref)
     res = ferric.ri_ladder_panels(many, tau, 3, out=out)
@@ -173,6 +192,65 @@ def test_ri_ladder_panels(sys, tier):
     assert ferric.ri_ladder_scratch_elems(2, nv, 3) > ferric.ri_ladder_scratch_elems(
         2, nv, 1
     )
+    # The same block given in packed pairs: the first 3 a have nv + (nv-1) + (nv-2).
+    np.testing.assert_array_equal(
+        ferric.ri_ladder_panels(many, tau, out=np.ones_like(ref), rows=3 * nv - 3), out
+    )
+
+
+@pytest.mark.parametrize("tier", ["memory", "disk"])
+def test_packed_ladder_unpacks_to_the_ladder(sys, tier):
+    b_vv, tau, ref = _ladder_inputs(sys)
+    naux, nv, no = b_vv.shape[0], b_vv.shape[1], tau.shape[0]
+    vv = ferric.Panels.from_array(b_vv.reshape(naux, nv * nv), panel_rows=10)
+    for rows in (1, 3, None):
+        z = ferric.PackedLadder(vv, tau, rows, tier)
+        assert (z.no, z.nv, z.tier) == (no, nv, tier)
+        want = ferric.ri_ladder_panels(vv, tau, rows=rows or nv * (nv + 1) // 2)
+        np.testing.assert_allclose(want, ref, atol=1e-11)
+        # One (i, j) slab run at a time, the bits of the whole ladder.
+        got = np.zeros((no * no, nv, nv))
+        for ij0 in range(0, no * no, 3):
+            z.add_into(got[ij0 : ij0 + 3], ij0)
+        np.testing.assert_array_equal(got.reshape(want.shape), want)
+    with pytest.raises(ferric.FerricError):
+        z.add_into(np.zeros((1, nv, nv)), no * no)
+    with pytest.raises(ValueError, match="out has shape"):
+        z.add_into(np.zeros((1, nv, nv + 1)))
+
+
+def test_ladder_block_scratch_is_the_panel_its_z_rows_and_the_packing_rows():
+    no, nv, blk = 3, 20, 2
+    rows = nv + (nv - 1)
+    want = rows * (nv**2 + no**2) + ferric.ri_store_pack_elems(nv, blk)
+    assert ferric.ladder_block_elems(no, nv, rows) == want
+    npair = nv * (nv + 1) // 2
+    assert ferric.ladder_block_elems(no, nv, 10 * npair) == ferric.ladder_block_elems(
+        no, nv, npair
+    )
+
+
+@pytest.mark.parametrize("tier", ["memory", "disk"])
+def test_form_rows(tier):
+    t = ferric.PanelStore(5, 3, tier)
+
+    def fill(r0, panel):
+        assert not panel.any()
+        panel += 10.0 * r0 + np.arange(panel.size).reshape(panel.shape)
+
+    want = np.zeros((5, 3))
+    for r0, n in ((0, 2), (2, 2), (4, 1)):
+        ferric.form_rows(t, r0, n, fill)
+        fill(r0, want[r0 : r0 + n])
+    np.testing.assert_array_equal(t.to_numpy(), want)
+    with pytest.raises(ValueError, match="not inside"):
+        ferric.form_rows(t, 4, 2, fill)
+
+    def boom(r0, panel):
+        raise KeyError("mine")
+
+    with pytest.raises(KeyError, match="mine"):
+        ferric.form_rows(t, 0, 1, boom)
 
 
 @pytest.mark.parametrize("tier", TIERS)

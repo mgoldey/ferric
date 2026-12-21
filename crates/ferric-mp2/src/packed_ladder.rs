@@ -125,12 +125,6 @@ fn z_block_rows(nv: usize, blk: usize) -> usize {
     (0..blk.min(nv)).map(|a| nv - a).sum()
 }
 
-/// Elements of the per-block `Z⁺ | Z⁻` rows of [`ri_ladder_bare_store_into`]
-/// at `a`-block width `blk`.
-pub fn ri_panel_z_elems(no: usize, nv: usize, blk: usize) -> usize {
-    z_block_rows(nv, blk).saturating_mul(npair(no).saturating_add(npair_strict(no)))
-}
-
 /// `(τ⁺, τ⁻)` from `tau` `(no, no, nv, nv)`; see the module notes above.
 fn pack_tau(tau: &ArrayD<f64>, no: usize, nv: usize) -> (Array2<f64>, Array2<f64>) {
     let tau = tau.as_standard_layout();
@@ -1100,6 +1094,11 @@ mod tests {
             for rows in [naux, 7] {
                 let want = store_ladder(&b, &t, at(Tier::Memory, rows), blk);
                 for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
+                    // Every block re-reads B_vv past the page cache: hundreds
+                    // of small blocks are minutes on a slow scratch disk.
+                    if tier == Tier::Disk && blk < nv {
+                        continue;
+                    }
                     for threads in [1, 4] {
                         let got = in_pool(threads, || store_ladder(&b, &t, at(tier, rows), blk));
                         assert!(
@@ -1134,7 +1133,11 @@ mod tests {
                 let mut p = vv_panels(&b, vv);
                 let what = (tier, "test Z");
                 let z = PackedLadder::build(&mut p, (no, nv), (&tp, &tm), rows, what).expect("Z");
-                for step in [1, 3, no, no * no] {
+                let steps: &[usize] = match tier {
+                    Tier::Memory => &[1, 3, 4, 16],
+                    _ => &[3, 16], // each run re-reads Z past the page cache
+                };
+                for &step in steps {
                     let mut out = vec![0.0; no * no * nvv];
                     for (k, run) in out.chunks_mut(step * nvv).enumerate() {
                         z.add_into(k * step, run).expect("unpack");

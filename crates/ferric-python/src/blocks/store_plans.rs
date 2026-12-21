@@ -4,7 +4,7 @@
 //!   store decision for a plan whose own terms depend on where its stores
 //!   land (`ferric_mp2::panel_contract::decide_tier_dependent`).
 //! * `ri_store_pack_elems(nv, blk)`: the per-job packing rows the store pp
-//!   ladder holds at block width `blk`
+//!   ladder may hold at once at `a`-block width `blk`
 //!   (`ferric_mp2::packed_ladder::ri_store_pack_elems`).
 
 use super::store::tier_name;
@@ -90,8 +90,12 @@ fn decide_tier_dependent(
     ))
 }
 
-/// The per-job `nv²` packing rows the store pp ladder may hold at once at
-/// block width `blk` (`PP_BLOCK_JOBS + blk` rows of `nv²` f64).
+/// f64 of the per-job `nv²` packing rows the store pp ladder may hold at once
+/// at `a`-block width `blk`: one row per GEMM job, of which a block has at
+/// most `PP_BLOCK_JOBS` plus the number of `a` it touches. A block is as many
+/// packed pairs `(a, b >= a)` as the first (widest) `blk` values of `a` have,
+/// so a later one, whose `a` have fewer pairs, may touch more than `blk` of
+/// them. Part of `ladder_block_elems`.
 #[pyfunction]
 fn ri_store_pack_elems(nv: usize, blk: usize) -> usize {
     ferric_mp2::packed_ladder::ri_store_pack_elems(nv, blk)
