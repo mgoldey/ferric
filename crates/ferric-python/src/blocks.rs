@@ -68,7 +68,7 @@ mod stored_solvers;
 mod t2_slabs;
 
 use super::{make_err, PyBasisSet, PyMolecule};
-use b_full_panels::{ri_imat_panels, rows_residency};
+use b_full_panels::{ri_imat_panels, rows_residency, split_ao_source};
 use cosx_builder::PyCosxK;
 use df_batches::PyDfMoBatches;
 use ferric_core::basis::BasisSet;
@@ -4277,6 +4277,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mp2_t2_densities, m)?)?;
     m.add_function(wrap_pyfunction!(ri_imat_panels, m)?)?;
     m.add_function(wrap_pyfunction!(rows_residency, m)?)?;
+    m.add_function(wrap_pyfunction!(split_ao_source, m)?)?;
     memory_plan::register(m)?;
     store::register(m)?;
     mo_factors::register(m)?;
