@@ -1535,11 +1535,13 @@
     },
     "u-ri-mp2": {
       "book": [
-        "book/src/10-mp2/02-unrestricted-ri-mp2.md#unrestricted-ri-mp2-energy"
+        "book/src/10-mp2/02-unrestricted-ri-mp2.md#unrestricted-ri-mp2-energy",
+        "book/src/10-mp2/02-unrestricted-ri-mp2.md#unrestricted-ri-mp2-singles"
       ],
       "scripts": [
         "scripts/mp2_variant_identities.py",
-        "scripts/mp2_family_sympy.py"
+        "scripts/mp2_family_sympy.py",
+        "scripts/rohf_singles_sympy.py"
       ]
     },
     "uhf": {

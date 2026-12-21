@@ -1653,12 +1653,13 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         lr.result
     } else if matches!(
         route,
-        ReferenceRoute::OpenShell | ReferenceRoute::GwOpenShell
+        ReferenceRoute::OpenShell | ReferenceRoute::Rohf | ReferenceRoute::GwOpenShell
     ) {
         // An open-shell molecule reaching here passed
         // `Config::validate_multiplicity`, so its kind has an open-shell
         // route (rimp2/oo-rimp2/pdep-rpa/gw/mp2-v/tda/tddft on task = "energy"); each
-        // consumes a UHF reference. `solve_rhf` would refuse the molecule.
+        // consumes a UHF reference (or, for rimp2, the ROHF one `[mp2]
+        // reference` asks for). `solve_rhf` would refuse the molecule.
         // GW picks its own reference (`[gw] reference = "uhf" | "rohf"`); it
         // is solved once here and `run_gw` reuses it, so a UHF failure can
         // never end a run that asked for ROHF.
@@ -1667,7 +1668,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
                 .map(|(r, _)| r)
                 .map_err(CliError::msg)?
         } else {
-            solve_open_shell_reference(method, &cfg, &sys, &rhf_config)?
+            solve_open_shell_reference(method, &cfg, &sys, &rhf_config, route)?
         }
     } else if route == ReferenceRoute::DfGuess {
         // DF-guess two-stage SCF (see
@@ -2690,6 +2691,8 @@ enum ReferenceRoute {
     Ladder,
     /// Open-shell `gw`: UHF or ROHF per `[gw] reference`.
     GwOpenShell,
+    /// Open-shell `rimp2` with `[mp2] reference = "rohf"`: `solve_rohf`.
+    Rohf,
     /// Any other open-shell kind: `solve_uhf`.
     OpenShell,
     /// Closed shell, the DF-guess pre-stage runs ([`decide_df_guess`]).
@@ -2715,6 +2718,11 @@ impl ReferenceRoute {
         } else if multiplicity > 1 {
             if method == "gw" {
                 Self::GwOpenShell
+            } else if method == "rimp2"
+                && cfg.mp2.parse_reference().map_err(CliError::msg)?
+                    == config::OpenShellReference::Rohf
+            {
+                Self::Rohf
             } else {
                 Self::OpenShell
             }
@@ -2760,11 +2768,12 @@ impl ReferenceRoute {
             Self::GwOpenShell => {
                 let label = gw_open_shell_reference_label(cfg)?;
                 let spin = match cfg.gw.parse_reference()? {
-                    config::GwReference::Uhf => Spin::Unrestricted,
-                    config::GwReference::Rohf => Spin::RestrictedOpen,
+                    config::OpenShellReference::Uhf => Spin::Unrestricted,
+                    config::OpenShellReference::Rohf => Spin::RestrictedOpen,
                 };
                 plan(spin, open_shell, format!("gw {label}"))
             }
+            Self::Rohf => plan(Spin::RestrictedOpen, open_shell, "solve_rohf".to_string()),
             Self::OpenShell => plan(Spin::Unrestricted, open_shell, "solve_uhf".to_string()),
             Self::DfGuess => plan(
                 Spin::Restricted,
@@ -2862,27 +2871,36 @@ fn report_cuest_run(run: ferric_scf::cuest_route::BackendRun) -> ferric_scf::res
 /// UHF/ROHF is `gw_open_shell_reference`, which `run_gw` reuses. rimp2/oo-rimp2
 /// get the plain UHF that `kind = "uhf"` runs with the same `[scf]` keys, so
 /// the reference energy an open-shell RI-MP2 run prints IS the `uhf` energy.
+/// `route` = [`ReferenceRoute::Rohf`] runs `solve_rohf` in its place.
 fn solve_open_shell_reference(
     method: &str,
     cfg: &Config,
     sys: &PreparedSystem,
     rhf_config: &RhfConfig,
+    route: ReferenceRoute,
 ) -> Result<ferric_scf::result::ScfResult, CliError> {
     let (ctx, mol, prep, bounds) = (sys.ctx(), sys.mol(), sys.basis(), sys.bounds());
+    let rohf = route == ReferenceRoute::Rohf;
+    let label = if rohf { "ROHF" } else { "UHF" };
     // Same config-honesty rule as the ladder path: df_increments is
     // closed-shell only, so say it was not used rather than ignore it
     // silently. (An explicit df_guess = true was refused in `try_run`.)
     if cfg.scf.df_increments {
         eprintln!(
             "warning: [scf] df_increments is closed-shell only; ignored for the open-shell \
-             (UHF) reference of method.kind = \"{method}\""
+             ({label}) reference of method.kind = \"{method}\""
         );
     }
     let uhf_cfg = open_shell_reference_config(method, rhf_config);
     log_jk_path(&uhf_cfg, true);
-    solve_uhf(ctx, mol, prep, bounds, &uhf_cfg).map_err(|e| {
+    if rohf {
+        solve_rohf(ctx, mol, prep, sys.op(), bounds, &uhf_cfg)
+    } else {
+        solve_uhf(ctx, mol, prep, bounds, &uhf_cfg)
+    }
+    .map_err(|e| {
         CliError::msg(format!(
-            "UHF reference for method.kind = \"{method}\" failed: {e}"
+            "{label} reference for method.kind = \"{method}\" failed: {e}"
         ))
     })
 }
@@ -3460,7 +3478,7 @@ fn run_rimp2(
         run_rimp2_local(cfg, sys, bs, &model, op, result, budget_bytes, scf_cert)?;
         return Ok(());
     }
-    // An open-shell molecule arrives with a UHF reference (see
+    // An open-shell molecule arrives with a UHF or ROHF reference (see
     // `solve_open_shell_reference`) and takes the unrestricted RI-MP2.
     let fit = cfg.ri_fit().map_err(CliError::msg)?;
     if result.spin != ferric_scf::result::Spin::Restricted {
@@ -3635,8 +3653,9 @@ fn rimp2_runs_distributed(
 /// (`ferric_mp2::u_rimp2::u_ri_mp2`, the UMP2 of PySCF's `mp.MP2(uhf)`) on
 /// the UHF reference. Validated against PySCF UMP2 on OH/cc-pVDZ
 /// (`u_rimp2_oh_cc_pvdz_matches_pyscf`) and against closed-shell RI-MP2 in
-/// the closed-shell limit. (`u_ri_mp2` also accepts a ROHF reference, which it
-/// semi-canonicalizes per spin; the CLI runs it on UHF.)
+/// the closed-shell limit. `[mp2] reference = "rohf"` supplies a ROHF
+/// reference, which `u_ri_mp2` semi-canonicalizes per spin; its singles energy
+/// is printed apart from the doubles and is part of the total.
 ///
 /// `[mp2] kappa` is refused: the regularizer is implemented for the
 /// closed-shell kernel only, and silently dropping it would print plain UMP2
@@ -3681,7 +3700,11 @@ fn run_u_rimp2(
     );
     println!("  nbasis     = {}", prep.nbasis());
     println!("  mult       = {}", mol.multiplicity);
-    println!("  UHF energy = {:.10} Hartree", result.energy);
+    println!(
+        "  {} energy = {:.10} Hartree",
+        reference_name(result),
+        result.energy
+    );
     println!(
         "  SCF iters  = {}{}",
         result.iterations,
@@ -3695,6 +3718,9 @@ fn run_u_rimp2(
     println!("  E(bb)      = {:.10} Hartree", r.components.e_bb);
     println!("  E(ab)      = {:.10} Hartree", r.components.e_ab);
     println!("  MP2 corr   = {:.10} Hartree", r.mp2_corr);
+    if let Some(s) = r.e_singles {
+        println!("  E(singles) = {:.10} Hartree", s.total());
+    }
     println!("  Total      = {:.10} Hartree", r.total_energy);
     let cert = print_certificate(&ferric_mp2::certificate::with_rimp2_envelope(
         ferric_mp2::certificate::rimp2_certificate(
@@ -3714,8 +3740,9 @@ fn run_u_rimp2(
             "rimp2",
             r.total_energy,
             serde_json::json!({
-                "reference": "UHF",
+                "reference": reference_name(result),
                 "e_corr": r.mp2_corr,
+                "e_singles": r.e_singles.map(|s| s.total()),
                 "e_aa": r.components.e_aa,
                 "e_bb": r.components.e_bb,
                 "e_ab": r.components.e_ab,
@@ -7304,8 +7331,8 @@ fn gw_open_shell_reference(
     let label = gw_open_shell_reference_label(cfg)?;
     let scf_cfg = open_shell_reference_config("gw", rhf_config);
     let result = match cfg.gw.parse_reference()? {
-        config::GwReference::Uhf => solve_uhf(ctx, mol, prep, bounds, &scf_cfg),
-        config::GwReference::Rohf => solve_rohf(ctx, mol, prep, op, bounds, &scf_cfg),
+        config::OpenShellReference::Uhf => solve_uhf(ctx, mol, prep, bounds, &scf_cfg),
+        config::OpenShellReference::Rohf => solve_rohf(ctx, mol, prep, op, bounds, &scf_cfg),
     };
     result
         .map(|r| (r, label))
@@ -7317,14 +7344,14 @@ fn gw_open_shell_reference(
 fn gw_open_shell_reference_label(cfg: &Config) -> Result<&'static str, String> {
     let ks = cfg.rpa.xc.is_some();
     Ok(match cfg.gw.parse_reference()? {
-        config::GwReference::Uhf => {
+        config::OpenShellReference::Uhf => {
             if ks {
                 "UKS"
             } else {
                 "UHF"
             }
         }
-        config::GwReference::Rohf => {
+        config::OpenShellReference::Rohf => {
             if ks {
                 "ROKS"
             } else {

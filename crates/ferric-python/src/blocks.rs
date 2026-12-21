@@ -61,6 +61,7 @@ mod provenance;
 mod ragged_store;
 mod rpa_panels;
 mod shell_pairs;
+mod singles;
 mod sorted_basis;
 mod store;
 mod store_plans;
@@ -4271,6 +4272,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyUcphf>()?;
     layout::register(m)?;
     shell_pairs::register(m)?;
+    singles::register(m)?;
     m.add_class::<PySortedBasis>()?;
     m.add_function(wrap_pyfunction!(certificate_from_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(ri_ov_pair_blocks, m)?)?;

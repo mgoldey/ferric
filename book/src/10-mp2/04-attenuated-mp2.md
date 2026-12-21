@@ -310,6 +310,9 @@ semicanonicalizes a ROHF reference per spin first. The spin components are
 then the blocks of unrestricted RI-MP2 (section @sec:unrestricted-ri-mp2)
 under the same operator:
 $E_{\rm OS} = E_{\alpha\beta}$ and $E_{\rm SS} = E_{\alpha\alpha} + E_{\beta\beta}$.
+An ROHF reference adds its singles energy to the total. The term contains no
+correlation operator, so it is neither attenuated nor scaled (section
+@sec:unrestricted-ri-mp2-singles).
 A `kappa` regularization on an open-shell reference is an error: the
 $\kappa$ kernel is closed shell only.
 

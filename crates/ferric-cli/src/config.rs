@@ -2358,6 +2358,13 @@ pub struct Mp2Cfg {
     /// Omitted = plain MP2, byte-identical code path. Validated finite/>0
     /// at the library boundary.
     pub kappa: Option<f64>,
+    /// Open-shell reference of the exact `kind = "rimp2"` energy: `"uhf"`
+    /// (default) or `"rohf"` (any case). ROHF-MP2 runs on the per-spin
+    /// semicanonical orbitals and adds the singles energy
+    /// `Σ_σ Σ_ia |f_ia|²/(ε_i − ε_a)`, printed apart from the doubles. An
+    /// error on a closed-shell molecule, another kind or another task. Same
+    /// as the Python `run_rimp2(reference=)`.
+    pub reference: Option<String>,
     /// SCS opposite-spin scaling coefficient.
     pub c_os: Option<f64>,
     /// SCS same-spin scaling coefficient.
@@ -3415,30 +3422,39 @@ pub struct GwCfg {
     pub reference: Option<String>,
 }
 
-/// `[gw] reference`, strictly parsed.
+/// `[gw] reference` and `[mp2] reference`, strictly parsed.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum GwReference {
+pub enum OpenShellReference {
     /// `solve_uhf` (UKS with `[rpa] xc`).
     Uhf,
     /// `solve_rohf` (ROKS with `[rpa] xc`).
     Rohf,
 }
 
-impl GwCfg {
-    /// Parse `[gw] reference`; unset is UHF.
-    pub fn parse_reference(&self) -> Result<GwReference, String> {
-        match self
-            .reference
-            .as_deref()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            None | Some("uhf") => Ok(GwReference::Uhf),
-            Some("rohf") => Ok(GwReference::Rohf),
+impl OpenShellReference {
+    /// The value of `key` (`"uhf"` or `"rohf"`, any case); unset is UHF.
+    fn parse(key: &str, value: Option<&str>) -> Result<Self, String> {
+        match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("uhf") => Ok(Self::Uhf),
+            Some("rohf") => Ok(Self::Rohf),
             Some(other) => Err(format!(
-                "[gw] reference: unknown value \"{other}\"; expected \"uhf\" or \"rohf\""
+                "{key}: unknown value \"{other}\"; expected \"uhf\" or \"rohf\""
             )),
         }
+    }
+}
+
+impl Mp2Cfg {
+    /// Parse `[mp2] reference`; unset is UHF.
+    pub fn parse_reference(&self) -> Result<OpenShellReference, String> {
+        OpenShellReference::parse("[mp2] reference", self.reference.as_deref())
+    }
+}
+
+impl GwCfg {
+    /// Parse `[gw] reference`; unset is UHF.
+    pub fn parse_reference(&self) -> Result<OpenShellReference, String> {
+        OpenShellReference::parse("[gw] reference", self.reference.as_deref())
     }
 
     /// Parse the `[gw] method` TOML string into a [`ferric_gw::GwMethod`].
@@ -6506,6 +6522,26 @@ impl Config {
         self.validate_ri(kind, mult)?;
         self.validate_cc_section(kind, mult)?;
         self.validate_eom_section(kind)?;
+
+        if self.mp2.reference.is_some() {
+            self.mp2.parse_reference()?;
+            if kind != "rimp2" || self.method.task != "energy" {
+                return Err(format!(
+                    "[mp2] reference is read by method.kind = \"rimp2\" with task = \"energy\" \
+                     only; kind = \"{kind}\" with task = \"{}\" runs its open shells on a UHF \
+                     reference and would silently ignore it",
+                    self.method.task
+                ));
+            }
+            if mult <= 1 {
+                return Err(
+                    "[mp2] reference applies to an open-shell molecule (multiplicity > 1); a \
+                     closed-shell rimp2 runs on an RHF reference, so the key would be silently \
+                     ignored"
+                        .to_string(),
+                );
+            }
+        }
 
         if self.gw.reference.is_some() {
             self.gw.parse_reference()?;
@@ -17016,16 +17052,43 @@ mod cli_wired_keys_tests {
         .unwrap();
     }
 
+    // ---- [mp2] reference ----
+
+    #[test]
+    fn mp2_reference_is_strict_and_open_shell_rimp2_energy_only() {
+        let rohf = "[mp2]\nreference = \"ROHF\"\n";
+        let c = cfg("rimp2", "energy", 2, rohf);
+        c.validate_cli_wired_keys().unwrap();
+        assert_eq!(c.mp2.parse_reference().unwrap(), OpenShellReference::Rohf);
+        assert_eq!(
+            cfg("rimp2", "energy", 2, "").mp2.parse_reference().unwrap(),
+            OpenShellReference::Uhf
+        );
+        refused(
+            &cfg("rimp2", "energy", 2, "[mp2]\nreference = \"rks\"\n"),
+            "[mp2] reference: unknown value",
+        );
+        refused(&cfg("rimp2", "energy", 1, rohf), "open-shell molecule");
+        for (kind, task) in [
+            ("rimp2", "optimize"),
+            ("rimp2", "frequencies"),
+            ("scs-mp2", "energy"),
+            ("oo-rimp2", "energy"),
+        ] {
+            refused(&cfg(kind, task, 2, rohf), "[mp2] reference is read by");
+        }
+    }
+
     // ---- [gw] reference ----
 
     #[test]
     fn gw_reference_is_strict_open_shell_and_gw_only() {
         let c = cfg("gw", "energy", 2, "[gw]\nreference = \"ROHF\"\n");
         c.validate_cli_wired_keys().unwrap();
-        assert_eq!(c.gw.parse_reference().unwrap(), GwReference::Rohf);
+        assert_eq!(c.gw.parse_reference().unwrap(), OpenShellReference::Rohf);
         assert_eq!(
             cfg("gw", "energy", 2, "").gw.parse_reference().unwrap(),
-            GwReference::Uhf
+            OpenShellReference::Uhf
         );
         refused(
             &cfg("gw", "energy", 2, "[gw]\nreference = \"rks\"\n"),

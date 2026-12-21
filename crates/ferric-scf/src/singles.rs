@@ -35,6 +35,12 @@ impl SinglesEnergy {
     pub fn total(&self) -> f64 {
         self.alpha + self.beta
     }
+
+    /// The total of an optional singles energy
+    /// ([`rohf_singles_energy`]): 0 where the reference has none.
+    pub fn total_or_zero(singles: Option<SinglesEnergy>) -> f64 {
+        singles.map_or(0.0, |s| s.total())
+    }
 }
 
 /// `Σ_{i ≥ frozen_core, a} f_ia² / (ε_i − ε_a)` of one spin.
@@ -78,6 +84,33 @@ pub fn spin_singles_energy(
     Ok(e)
 }
 
+/// One spin's singles energy from its orbitals `c` `(nao, nmo)`, `nocc`
+/// occupied first, and its AO Fock matrix `f_ao`: semicanonicalize, then
+/// [`spin_singles_energy`]. Only the two spans of `c` matter.
+///
+/// # Errors
+///
+/// Shapes that do not fit, a diagonalization failure, and those of
+/// [`spin_singles_energy`].
+pub fn singles_from_fock(
+    c: &Array2<f64>,
+    f_ao: &Array2<f64>,
+    nocc: usize,
+    frozen_core: usize,
+) -> Result<f64, FerricError> {
+    let nao = c.nrows();
+    if f_ao.dim() != (nao, nao) || nocc > c.ncols() {
+        return Err(FerricError::General(format!(
+            "singles energy: Fock matrix {:?} and {nocc} occupied orbitals do not fit MO \
+             coefficients {:?}",
+            f_ao.dim(),
+            c.dim()
+        )));
+    }
+    let s = semicanonicalize_spin(c, f_ao, nocc)?;
+    spin_singles_energy(&s.eps, s.f_ov.view(), frozen_core)
+}
+
 /// The singles energy of `reference` with the per-spin AO Fock matrices
 /// `focks = [F_α, F_β]`, `frozen_core` lowest occupied orbitals of each spin
 /// excluded.
@@ -109,22 +142,9 @@ pub fn singles_energy(
         }
     };
     let (na, nb) = occupations(mol)?;
-    let spin = |c: &Array2<f64>, f: &Array2<f64>, nocc: usize| -> Result<f64, FerricError> {
-        let nao = c.nrows();
-        if f.dim() != (nao, nao) || nocc > c.ncols() {
-            return Err(FerricError::General(format!(
-                "singles_energy: Fock matrix {:?} and {nocc} occupied orbitals do not fit MO \
-                 coefficients {:?}",
-                f.dim(),
-                c.dim()
-            )));
-        }
-        let s = semicanonicalize_spin(c, f, nocc)?;
-        spin_singles_energy(&s.eps, s.f_ov.view(), frozen_core)
-    };
     Ok(SinglesEnergy {
-        alpha: spin(mos[0], focks[0], na)?,
-        beta: spin(mos[1], focks[1], nb)?,
+        alpha: singles_from_fock(mos[0], focks[0], na, frozen_core)?,
+        beta: singles_from_fock(mos[1], focks[1], nb, frozen_core)?,
     })
 }
 
