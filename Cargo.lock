@@ -831,6 +831,7 @@ name = "ferric-testkit"
 version = "0.1.0"
 dependencies = [
  "ferric-core",
+ "ferric-tensors",
  "ndarray",
  "serde_json",
 ]

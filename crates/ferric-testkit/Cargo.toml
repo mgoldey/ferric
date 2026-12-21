@@ -9,11 +9,13 @@ description = "Shared test helpers for the ferric workspace. A dev-dependency on
 [lints]
 workspace = true
 
-# Depends on ferric-core and nothing above it, so every crate that sits on
-# ferric-core (everything except ferric-core itself and the crates below it)
-# can take this as a dev-dependency without a cycle. Never add it under
+# Depends on ferric-core and ferric-tensors and nothing above them, so every
+# crate that sits on ferric-tensors, or beside it on ferric-core, can take this
+# as a dev-dependency without a cycle (ferric-core, ferric-tensors and the
+# crates below them cannot). Never add it under
 # [dependencies]: scripts/check_testkit_dev_only.py enforces that.
 [dependencies]
 ferric-core = { path = "../ferric-core" }
+ferric-tensors = { path = "../ferric-tensors" }
 ndarray = { workspace = true }
 serde_json = { workspace = true }

@@ -20,7 +20,7 @@ use crate::operator::Operator;
 use crate::shell_pairs::packed_len;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::FerricError;
-use ferric_tensors::store::{scratch, SlabFile};
+use ferric_tensors::store::{self, scratch, SlabFile};
 use ndarray::{Array2, Array3, ArrayView3};
 
 /// A 3-index tensor that did not get the storage the budget alone would give
@@ -977,6 +977,10 @@ static SPILL_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// suppress the one warning that names the exact-K remedy.
 static RI_K_SPILL_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Label of the raw AO 3-index tensor's scratch file, as
+/// [`ferric_tensors::store::trace`] records it.
+pub const AO_SPILL_LABEL: &str = "DF 3-index (P|mn) spill";
+
 /// Which tensor a spill writes, so the messages name only remedies that apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SpillKind {
@@ -1771,7 +1775,8 @@ impl ThreeIndexSource {
         preflight_spill(spill_bytes as usize, SpillKind::Raw)?;
         let block_naux = running_spill_block_naux(budget_bytes, nao, band);
         let pair = packed_len(nao);
-        let mut file = SlabFile::create_preflighted(band, pair, "DF 3-index (P|mn) spill")?;
+        let mut file = SlabFile::create_preflighted(band, pair, AO_SPILL_LABEL)?;
+        store::trace::note(AO_SPILL_LABEL, store::Tier::Disk, band, block_naux);
 
         // Channel carries either a computed block or a producer-side error.
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Array3<f64>, FerricError>>(0);
