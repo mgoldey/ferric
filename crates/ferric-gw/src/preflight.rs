@@ -1,0 +1,385 @@
+//! Memory pre-flight for GW and BSE, run before the reference SCF.
+//!
+//! The guards that protect GW's large planes (`mo_b::guard_b_full_rows` beside
+//! the inverse-dielectric stack, `bse::check_bse_dense_alloc`) evaluate their
+//! inequality only when the plane is about to be built: after the reference
+//! SCF, the PDEP-RPA screening and, for BSE, an all-MO G0W0. A job whose dense
+//! BSE matrix cannot fit therefore spends all of that work before it is
+//! refused.
+//!
+//! Every shape those guards read is known before the SCF except the MO count,
+//! and `nmo <= nbf` (canonical orthogonalization only ever drops functions).
+//! [`gw`] and [`bse`] evaluate the SAME inequalities with `nbf` in place of
+//! `nmo`, so they refuse a job the late guards would accept only when the SCF
+//! would drop enough linearly dependent functions to shrink the plane below the
+//! budget. Raising the budget (`memory_budget_gb=` / `[memory] budget_gb` /
+//! `FERRIC_MEM_BUDGET_GB`) is the override, exactly as it is for the late
+//! guards.
+//!
+//! The PDEP-RPA screening's own entry check
+//! (`ferric_rpa::preflight_ceiling_closed_shell`) already reads only the
+//! molecule and the bases; [`gw`] and [`bse`] run it before the SCF too.
+//!
+//! Only planes whose size is fixed by the inputs are counted. At the default
+//! PDEP truncation (`trunc_thresh > 0`) the mode count is not known until the
+//! screening runs, so the inverse-dielectric stack and the projected tensor are
+//! left to the late guards; at full rank (`trunc_thresh == 0`) the mode count
+//! is `naux` and the stack is counted beside `b_full`, as `run_gw` does.
+//!
+//! A refusal is [`FerricError::MemoryExhausted`] (Python: `MemoryBudgetError`,
+//! also a `RuntimeError`), and names what would make the job fit.
+//!
+//! Closed-shell shapes only: U-GW sizes both spin channels from its own
+//! reference and keeps its late guards.
+
+use ferric_core::FerricError;
+use ferric_rpa::PdepRpaConfig;
+use ferric_scf::PreparedAux;
+
+use crate::bse::{BseMethod, BseOptions, BseSolver};
+use crate::{budget, GwConfig, GwMethod, QpContinuation};
+
+/// The sizes a pre-flight reads, taken from the prepared bases and the
+/// molecule (ECP applied) before any SCF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    /// Orbital basis functions: the upper bound on the MO count.
+    pub nbf: usize,
+    /// Auxiliary (RI) basis functions.
+    pub naux: usize,
+    /// Doubly occupied orbitals of the closed-shell reference.
+    pub nocc: usize,
+}
+
+impl Shape {
+    /// The shape of the system `aux` was prepared on.
+    pub fn of(aux: &PreparedAux<'_>) -> Self {
+        let sys = aux.system();
+        Self {
+            nbf: sys.basis().nbasis(),
+            naux: aux.basis().nbasis(),
+            nocc: (sys.mol().nelec().max(0) as usize) / 2,
+        }
+    }
+}
+
+/// The GW quasiparticle window `run_gw` will use, with `nbf` standing in for
+/// the MO count (`default_qp_range` clamps to `nmo`).
+fn qp_window(shape: &Shape, gw_cfg: &GwConfig) -> std::ops::Range<usize> {
+    gw_cfg.qp_mos.clone().unwrap_or_else(|| {
+        let lo = shape.nocc.saturating_sub(3);
+        let hi = (shape.nocc + 3).min(shape.nbf);
+        lo..hi
+    })
+}
+
+/// Bytes of the inverse-dielectric stack when its size is fixed by the
+/// inputs (full rank, `m_modes == naux`, at `trunc_thresh <= 0`); 0
+/// otherwise.
+fn full_rank_stack_bytes(shape: &Shape, pdep_cfg: &PdepRpaConfig) -> usize {
+    // `PdepRpaConfig::n_kept_modes` keeps every mode at `trunc_thresh <= 0`.
+    if pdep_cfg.trunc_thresh <= 0.0 {
+        shape
+            .naux
+            .saturating_mul(shape.naux)
+            .saturating_mul(pdep_cfg.quadrature.n_points)
+            .saturating_mul(8)
+    } else {
+        0
+    }
+}
+
+fn gb(bytes: usize) -> f64 {
+    bytes as f64 / 1e9
+}
+
+const RAISE: &str = "raise the budget (memory_budget_gb= in Python, [memory] budget_gb in the \
+                     CLI, or FERRIC_MEM_BUDGET_GB)";
+
+/// `b_full` (window rows x active MOs) beside the full-rank stack, against the
+/// budget: the inequality `mo_b::build_window_b` checks after the screening.
+fn check_b_full(
+    who: &str,
+    shape: &Shape,
+    rows: usize,
+    frozen_core: usize,
+    pdep_cfg: &PdepRpaConfig,
+    budget_bytes: usize,
+) -> Result<(), FerricError> {
+    let n_act = shape.nbf.saturating_sub(frozen_core);
+    let b_full = budget::b_full_rows_bytes(shape.naux, rows, n_act);
+    let stack = full_rank_stack_bytes(shape, pdep_cfg);
+    let need = b_full.saturating_add(stack);
+    if need <= budget_bytes {
+        return Ok(());
+    }
+    let stack_note = if stack > 0 {
+        format!(
+            " plus the full-rank inverse-dielectric stack ({} x {n}x{n} = {:.2} GB; \
+             trunc_thresh > 0 shrinks it)",
+            pdep_cfg.quadrature.n_points,
+            gb(stack),
+            n = shape.naux,
+        )
+    } else {
+        String::new()
+    };
+    Err(FerricError::MemoryExhausted(format!(
+        "{who}: refused before the reference SCF: the dressed MO tensor b_full \
+         ({}x{rows}x{n_act} f64 = {:.2} GB){stack_note} needs {:.2} GB, but the memory budget \
+         is {:.2} GB (estimated with nbf = {} in place of the MO count). To fit: a larger \
+         frozen_core, a smaller orbital or auxiliary basis, or {RAISE}.",
+        shape.naux,
+        gb(b_full),
+        gb(need),
+        gb(budget_bytes),
+        shape.nbf,
+    )))
+}
+
+/// The screening's own entry check (`ferric_rpa::preflight_ceiling_closed_shell`,
+/// with the inverse-dielectric stack GW forces on), before the reference SCF.
+fn screening(
+    who: &str,
+    aux: &PreparedAux<'_>,
+    pdep_cfg: &PdepRpaConfig,
+) -> Result<(), FerricError> {
+    let sys = aux.system();
+    ferric_rpa::preflight_ceiling_closed_shell(
+        sys.mol(),
+        sys.basis(),
+        aux.basis(),
+        &crate::with_inv_dielectric(pdep_cfg),
+    )
+    .map_err(|e| match e {
+        // Only the budget refusal; a configuration error passes through.
+        FerricError::MemoryExhausted(msg) => FerricError::MemoryExhausted(format!(
+            "{who}: refused before the reference SCF: the PDEP-RPA screening it runs first \
+                 does not fit: {msg}"
+        )),
+        other => other,
+    })
+}
+
+/// Refuse a closed-shell GW run on `aux`'s system whose screening or
+/// fixed-size planes cannot fit the budget, or whose `qp_mos` window runs past
+/// the last orbital, before the reference SCF.
+pub fn gw(
+    aux: &PreparedAux<'_>,
+    pdep_cfg: &PdepRpaConfig,
+    gw_cfg: &GwConfig,
+) -> Result<(), FerricError> {
+    gw_planes(&Shape::of(aux), pdep_cfg, gw_cfg)?;
+    screening("run_gw", aux, pdep_cfg)
+}
+
+/// Refuse a closed-shell BSE run on `aux`'s system whose screening or
+/// fixed-size planes cannot fit the budget, before the reference SCF.
+pub fn bse(
+    aux: &PreparedAux<'_>,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+    method: BseMethod,
+    opts: &BseOptions,
+) -> Result<(), FerricError> {
+    bse_planes(&Shape::of(aux), pdep_cfg, frozen_core, method, opts)?;
+    screening(method.driver(), aux, pdep_cfg)
+}
+
+/// The `qp_mos` window and plane checks of [`gw`], on a [`Shape`].
+pub fn gw_planes(
+    shape: &Shape,
+    pdep_cfg: &PdepRpaConfig,
+    gw_cfg: &GwConfig,
+) -> Result<(), FerricError> {
+    let qp_range = qp_window(shape, gw_cfg);
+    if qp_range.end > shape.nbf {
+        return Err(FerricError::General(format!(
+            "run_gw: qp_mos upper bound {} exceeds the number of basis functions ({}), so it \
+             exceeds the number of MOs; refused before the reference SCF",
+            qp_range.end, shape.nbf
+        )));
+    }
+    let rows = crate::sigma_rows(&qp_range, shape.nocc, gw_cfg, pdep_cfg);
+    check_b_full(
+        "run_gw",
+        shape,
+        rows.len(),
+        gw_cfg.frozen_core,
+        pdep_cfg,
+        ferric_core::memory::resolve_budget_bytes(gw_cfg.memory_budget_bytes),
+    )
+}
+
+/// The plane checks of [`bse`], on a [`Shape`]: the all-MO `b_full` its G0W0
+/// step builds (beside the full-rank stack), and with the dense solver the
+/// `(ia)` matrices `check_bse_dense_alloc` counts.
+pub fn bse_planes(
+    shape: &Shape,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+    method: BseMethod,
+    opts: &BseOptions,
+) -> Result<(), FerricError> {
+    let who = method.driver();
+    let budget_bytes = ferric_core::memory::resolve_budget_bytes(pdep_cfg.memory_budget_bytes);
+    // The G0W0 step of `run_bse`: every MO, Padé continuation.
+    let gw_cfg = GwConfig {
+        method: GwMethod::G0W0,
+        qp_mos: Some(0..shape.nbf),
+        qp_continuation: QpContinuation::Pade,
+        frozen_core,
+        ..Default::default()
+    };
+    let rows = crate::sigma_rows(&(0..shape.nbf), shape.nocc, &gw_cfg, pdep_cfg);
+    check_b_full(who, shape, rows.len(), frozen_core, pdep_cfg, budget_bytes)?;
+    if !matches!(opts.solver, BseSolver::Dense) {
+        return Ok(());
+    }
+    let nocc = shape.nocc.saturating_sub(frozen_core);
+    let nvir = shape.nbf.saturating_sub(shape.nocc);
+    let n = nocc.saturating_mul(nvir);
+    // `check_dense_response_alloc` adds the eigensolver's output to the
+    // matrices `dense_matrix_count` counts.
+    let n_mats = crate::bse::dense_matrix_count(method, opts) + 1;
+    let need = budget::dense_ab_bytes(n, n_mats);
+    if need <= budget_bytes {
+        return Ok(());
+    }
+    Err(FerricError::MemoryExhausted(format!(
+        "{who}: refused before the reference SCF: the dense solver holds {n_mats} (ia) \
+         matrices, the eigensolver's output included, of {n}x{n} f64 (nocc={nocc} x \
+         nvir={nvir}, estimated with nbf = {} in place of the MO count) = {:.2} GB, but the memory budget is {:.2} GB. To fit: \
+         solver=\"davidson\" in Python's run_bse_tda / run_bse_full (matrix-free, the lowest \
+         n_roots roots), a larger frozen_core, a smaller basis, or {RAISE}.",
+        shape.nbf,
+        gb(need),
+        gb(budget_bytes),
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pdep(trunc: f64, budget: usize) -> PdepRpaConfig {
+        let mut c = PdepRpaConfig {
+            trunc_thresh: trunc,
+            memory_budget_bytes: Some(budget),
+            ..Default::default()
+        };
+        c.quadrature.n_points = 20;
+        c
+    }
+
+    const WATER_TZ: Shape = Shape {
+        nbf: 58,
+        naux: 146,
+        nocc: 5,
+    };
+
+    #[test]
+    fn small_gw_and_bse_pass_a_gigabyte() {
+        let p = pdep(1e-4, 1 << 30);
+        let g = GwConfig {
+            memory_budget_bytes: Some(1 << 30),
+            ..Default::default()
+        };
+        assert!(gw_planes(&WATER_TZ, &p, &g).is_ok());
+        for m in [BseMethod::Tda, BseMethod::Full] {
+            assert!(bse_planes(&WATER_TZ, &p, 0, m, &BseOptions::default()).is_ok());
+        }
+    }
+
+    #[test]
+    fn dense_bse_is_refused_with_the_davidson_alternative() {
+        // nocc*nvir = 100*900 = 90_000: one TDA matrix is 64.8 GB.
+        let big = Shape {
+            nbf: 1000,
+            naux: 10,
+            nocc: 100,
+        };
+        let p = pdep(1e-4, 8 << 30);
+        let e = bse_planes(&big, &p, 0, BseMethod::Tda, &BseOptions::default()).unwrap_err();
+        assert!(matches!(e, FerricError::MemoryExhausted(_)), "{e:?}");
+        let msg = e.to_string();
+        assert!(msg.contains("before the reference SCF"), "{msg}");
+        assert!(msg.contains("solver=\"davidson\""), "{msg}");
+        // The matrix-free solver skips the dense check (b_full is small here).
+        let davidson = BseOptions {
+            solver: BseSolver::Davidson {
+                n_roots: 4,
+                settings: Default::default(),
+            },
+            pcm: None,
+        };
+        assert!(bse_planes(&big, &p, 0, BseMethod::Tda, &davidson).is_ok());
+    }
+
+    #[test]
+    fn the_dense_count_is_the_late_guards() {
+        // Exactly at the TDA budget: accepted; one byte under: refused, the
+        // same `n^2 * (n_mats + 1) * 8 <= budget` the post-SCF guard
+        // (`check_dense_response_alloc`, eigensolver output included) evaluates.
+        let s = Shape {
+            nbf: 30,
+            naux: 1,
+            nocc: 10,
+        };
+        let n = 10 * 20;
+        let at = budget::dense_ab_bytes(n, 2);
+        let b_full = budget::b_full_rows_bytes(1, 30, 30);
+        assert!(b_full < at);
+        assert!(bse_planes(
+            &s,
+            &pdep(1e-4, at),
+            0,
+            BseMethod::Tda,
+            &BseOptions::default()
+        )
+        .is_ok());
+        assert!(bse_planes(
+            &s,
+            &pdep(1e-4, at - 1),
+            0,
+            BseMethod::Tda,
+            &BseOptions::default()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn full_rank_counts_the_stack_beside_b_full() {
+        let s = Shape {
+            nbf: 100,
+            naux: 400,
+            nocc: 10,
+        };
+        let g = GwConfig::default();
+        let rows = crate::sigma_rows(&qp_window(&s, &g), s.nocc, &g, &pdep(0.0, 1));
+        let b_full = budget::b_full_rows_bytes(400, rows.len(), 100);
+        let stack = 20 * 400 * 400 * 8;
+        let with_budget = |b: usize| GwConfig {
+            memory_budget_bytes: Some(b),
+            ..Default::default()
+        };
+        // Truncated PDEP: b_full alone.
+        assert!(gw_planes(&s, &pdep(1e-4, 0), &with_budget(b_full)).is_ok());
+        // A negative threshold keeps every mode too.
+        assert!(gw_planes(&s, &pdep(-1.0, 0), &with_budget(b_full)).is_err());
+        // Full rank: b_full + stack.
+        let e = gw_planes(&s, &pdep(0.0, 0), &with_budget(b_full)).unwrap_err();
+        assert!(e.to_string().contains("inverse-dielectric stack"), "{e}");
+        assert!(gw_planes(&s, &pdep(0.0, 0), &with_budget(b_full + stack)).is_ok());
+    }
+
+    #[test]
+    fn qp_window_past_the_basis_is_refused_up_front() {
+        let g = GwConfig {
+            qp_mos: Some(0..59),
+            ..Default::default()
+        };
+        let e = gw_planes(&WATER_TZ, &pdep(1e-4, 1 << 30), &g).unwrap_err();
+        assert!(e.to_string().contains("qp_mos upper bound 59"), "{e}");
+    }
+}

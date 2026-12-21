@@ -160,7 +160,7 @@ impl BseMethod {
     }
 
     /// The driver's name in messages (`run_bse_tda` / `run_bse_full`).
-    fn driver(self) -> &'static str {
+    pub(crate) fn driver(self) -> &'static str {
         match self {
             Self::Tda => "run_bse_tda",
             Self::Full => "run_bse_full",
@@ -736,14 +736,7 @@ fn run_bse(
     // co-resident copies ([`FULL_DENSE_MATS`]).
     // (+1: the dense PCM term is one more `n x n` matrix; the state-specific
     // direct terms hold two more beside it, see below.)
-    let n_mats = match method {
-        BseMethod::Tda => 1,
-        BseMethod::Full => FULL_DENSE_MATS,
-    } + match opts.pcm.as_ref() {
-        None => 0,
-        Some(p) if p.state_specific => 3, // term, the direct contraction, A_direct
-        Some(_) => 1,
-    };
+    let n_mats = dense_matrix_count(method, opts);
     if matches!(opts.solver, BseSolver::Dense) {
         check_bse_dense_alloc(method.label(), n, n_mats, pdep_cfg.memory_budget_bytes)?;
     }
@@ -1387,6 +1380,22 @@ fn bse_davidson(
             n_roots,
             settings,
         ),
+    }
+}
+
+/// The co-resident `(ia)` matrices of the dense solver: the TDA matrix `A`
+/// (one `n x n` f64 buffer), or for the full problem A, B and the Casida
+/// solve's copies ([`FULL_DENSE_MATS`]); +1 for the dense PCM term, +3 for the
+/// state-specific solvent (the term, the direct contraction, `A_direct`).
+/// [`crate::preflight::bse`] sizes the same count before the SCF.
+pub(crate) fn dense_matrix_count(method: BseMethod, opts: &BseOptions) -> usize {
+    (match method {
+        BseMethod::Tda => 1,
+        BseMethod::Full => FULL_DENSE_MATS,
+    }) + match opts.pcm.as_ref() {
+        None => 0,
+        Some(p) if p.state_specific => 3,
+        Some(_) => 1,
     }
 }
 

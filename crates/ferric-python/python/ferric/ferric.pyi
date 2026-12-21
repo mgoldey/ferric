@@ -110,6 +110,31 @@ def on_progress(callback: Callable[[ScfProgressEvent], object]) -> ProgressScope
     cheap. If it raises, the calculation continues and the first error is
     reported as a ``RuntimeWarning``. Observing never changes a result."""
 
+def check_route(
+    kind: str,
+    task: str = "energy",
+    multiplicity: int = 1,
+    solvent: bool = False,
+    relativistic: bool = False,
+) -> None:
+    """Raise `UnsupportedError` when the CLI method kind does not run this combination.
+
+    A table lookup (no computation): the route capability table `ferric run`
+    applies to a config before it loads the basis. The message names the
+    refused axis (gradient, open shell, solvent, X2C-1e) and every kind that
+    would run the whole combination. `task` is "energy", a gradient task
+    ("gradient", "optimize") or "frequencies" (a gradient task with no IEF-PCM).
+    """
+    ...
+
+def route_capabilities() -> list[dict[str, str | bool]]:
+    """The route capability table: one dict per CLI method kind.
+
+    Keys: kind, gradient, open_shell_energy, open_shell_gradient,
+    solvent_energy, solvent_gradient, relativistic_energy.
+    """
+    ...
+
 def set_blas_threads(n: int | None = None) -> None:
     """OpenBLAS threads for serial sections (Fock diagonalization, DIIS, dense
     linear algebra outside parallel regions), for the rest of the process.

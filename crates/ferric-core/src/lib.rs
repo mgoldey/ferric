@@ -22,6 +22,10 @@ pub mod blas_ffi;
 /// OpenBLAS thread counts (parallel-region baseline, serial sections) and
 /// thread stack sizes.
 pub mod blas_threads;
+// Documented by its inner module doc (the route capability table the CLI and
+// the Python bindings read); an outer doc here would move its intra-doc links
+// into this file's scope.
+pub mod capability;
 pub mod certificate;
 /// Typed configuration descriptors (`ConfigVar`).
 pub mod config;
