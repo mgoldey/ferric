@@ -6893,7 +6893,8 @@ fn run_laplace_mp2(
 /// scaling (default 1.3, Jung/Head-Gordon); `c_os = 1.0` recovers the bare
 /// opposite-spin energy, which is the hard internal reference the tests use.
 /// `[mp2] sos_formulation` picks the MO or AO algebra — same quantity either
-/// way, so it is an implementation choice, not a physics one.
+/// way, so it is an implementation choice, not a physics one. An open-shell
+/// molecule runs the MO algebra on its UHF reference.
 fn run_laplace_sos_mp2(
     cfg: &Config,
     sys: &PreparedSystem,
@@ -6953,7 +6954,11 @@ fn run_laplace_sos_mp2(
         bs.name, aux_name, sos.n_quad, formulation_label, cfg.molecule.xyz
     );
     println!("  nbasis     = {}", prep.nbasis());
-    println!("  RHF energy = {:.10} Hartree", result.energy);
+    println!(
+        "  {} energy = {:.10} Hartree",
+        reference_name(result),
+        result.energy
+    );
     if let SosFormulation::AoSparse(r) | SosFormulation::Local(r) = formulation {
         println!(
             "  NOTE: domain-restricted AO path (cutoff {r} Bohr) — this is an \
@@ -6984,6 +6989,8 @@ fn run_laplace_sos_mp2(
             sos.total_energy,
             serde_json::json!({
                 "e_corr": sos.sos_corr,
+                "e_os": sos.e_os,
+                "reference": reference_name(result),
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
                 "certificate": cert,
