@@ -1,5 +1,18 @@
 //! Integral-direct (RI) particle-particle ladder for closed-shell CCSD.
 //!
+//! # What the solver runs
+//!
+//! [`ri_ladder_undressed_into`]: the packed `(ac|bd)` rows of the dense route,
+//! rebuilt from `B_vv` in `a` blocks and contracted with `tau`. The two t1
+//! terms of `W_abcd` come from the `Y` tensor of the `ovvv` sweep, as on the
+//! dense route. Compared with the t1-dressed form below this halves the GEMMs
+//! that build `W` and drops the `2 naux nv^2` of `Bx` and `L`.
+//!
+//! [`ri_ladder_contract`] is the t1-dressed form, which needs no `ovvv`
+//! integrals at all. The solver no longer calls it; the tests use it as an
+//! independent construction of the same ladder. The rest of these notes
+//! describe it.
+//!
 //! # What this replaces
 //!
 //! The dense spin-adapted CCSD in [`crate::ccsd_closed_shell`] holds the
@@ -130,15 +143,16 @@
 //! 1.3-1.5x per iteration, so `CcsdLadder::Auto` takes this route only when
 //! the dense plan does not fit the budget.
 //!
-//! What is NOT removed: `ovvv` (`no·nv³`) is still built in core by
-//! [`crate::ccsd_closed_shell`] and is now the largest single virtual-side
-//! tensor. It is 0.22 GB at alkane_5 but ~597 GB at drug-fragment scale
-//! (`no=170, nv=760`), where `vvvv` would have been ~2669 GB — so this change
-//! removes the dominant wall, not the last one.
+//! `ovvv` (`no·nv³`) leaves memory separately: [`crate::ccsd_closed_shell`]
+//! keeps it on the tensor store and moves it to scratch disk, or rebuilds it
+//! per panel, when the plan does not fit with it in memory.
 
 use ferric_core::FerricError;
 use ferric_integrals::blas_threads::with_blas_threads;
-use ferric_mp2::packed_ladder::{flat_vv, ri_ladder_panels};
+use ferric_mp2::packed_ladder::{
+    flat_vv, pack_tau_store, ri_ladder_bare_store_into, ri_ladder_panels,
+};
+use ferric_tensors::store::{PanelStore, Panels};
 use ndarray::{Array2, ArrayD, ArrayView2, IxDyn};
 use rayon::prelude::*;
 
@@ -146,9 +160,44 @@ use rayon::prelude::*;
 // `ferric_mp2::packed_ladder`, shared with the closed-shell RI OP-MP3; the
 // t1 dressing below is CCSD's own.
 pub use ferric_mp2::packed_ladder::{
-    packed_dense_ladder, packed_ladder_scratch_elems, packed_vacbd, packed_w_elems,
-    ri_ladder_contract_bare, ri_panel_elems,
+    packed_dense_ladder, packed_ladder_scratch_elems, packed_tau_elems, packed_vacbd,
+    packed_w_elems, ri_ladder_contract_bare, ri_panel_elems, ri_panel_z_elems, ri_store_pack_elems,
 };
+
+/// Elements [`ri_ladder_undressed_into`] holds at `a`-block width `blk`: the
+/// packed `tau+-`, and beside them the larger of the `tau` copy they are packed
+/// from (freed before the first block) and one block's `W` panel, `Z+-` rows
+/// and packing rows.
+pub fn ri_ladder_undressed_scratch_elems(no: usize, nv: usize, blk: usize) -> usize {
+    let tau = no.saturating_mul(no).saturating_mul(nv.saturating_mul(nv));
+    let block = ri_panel_elems(nv, blk)
+        .saturating_add(ri_panel_z_elems(no, nv, blk))
+        .saturating_add(ri_store_pack_elems(nv, blk));
+    packed_tau_elems(no, nv).saturating_add(tau.max(block))
+}
+
+/// The undressed RI ladder `Sum_cd (ac|bd) tau_ijcd` ADDED into `out`
+/// (`(no, no, nv, nv)`, C-contiguous), the packed `(ac|bd)` rows rebuilt from
+/// `B_vv` (`naux x nv^2`) in `a` blocks of width `blk` and never held whole.
+///
+/// `tau` must have the pair symmetry `tau_ijcd = tau_jidc` (only `i <= j` is
+/// read). Its bits do not depend on the thread count
+/// ([`ri_ladder_bare_store_into`]).
+pub fn ri_ladder_undressed_into(
+    b_vv: &PanelStore,
+    tau: &ArrayD<f64>,
+    blk: usize,
+    out: &mut ArrayD<f64>,
+) -> Result<(), FerricError> {
+    let (no, nv) = (tau.shape()[0], tau.shape()[2]);
+    let contiguous = |what: &str| FerricError::General(format!("RI ladder: {what} not contiguous"));
+    let flat = tau.as_slice().ok_or_else(|| contiguous("tau"))?.to_vec();
+    let store = PanelStore::from_vec(no * no, nv * nv, no * no, "tau (pp ladder)", flat)?;
+    let (tp, tm) = pack_tau_store(&store, no, nv)?;
+    drop(store);
+    let out = out.as_slice_mut().ok_or_else(|| contiguous("output"))?;
+    ri_ladder_bare_store_into(&mut Panels::view(b_vv), (no, nv), (&tp, &tm), blk, out)
+}
 
 /// One RI particle-particle ladder contraction, integral-direct.
 ///

@@ -50,8 +50,9 @@ const CHILD: &str = "CS_CCSD_BITS_CHILD";
 /// e_corr by ~2e-16 Ha and every amplitude hash) and on the ladder's
 /// summation order: the pair-packed pp ladder (33b834915) is not bit-exact
 /// with the old one and is held to it at <= 1e-10 by
-/// `tests/cs_ccsd_packed_ladder.rs` instead. Re-record on the base of the
-/// next refactor this pin is meant to check.
+/// `tests/cs_ccsd_packed_ladder.rs` instead. The `ovvv` sweep (`ovvv_store`)
+/// regroups the t1 terms and moves the last bits too; the values below predate
+/// it. Re-record on the base of the next refactor this pin is meant to check.
 const RECORDED: &[(&str, u64, u64, u64)] = &[
     (
         "dense",

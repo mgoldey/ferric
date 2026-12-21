@@ -6,6 +6,8 @@
 //!
 //! * the AO 3-index tensor behind [`DressedRi`] (stored panels on disk, or
 //!   regenerated per pass from the integrals),
+//! * the `ovvv` integrals of closed-shell CCSD, on both ladder routes, at a
+//!   budget that reads them in several panels,
 //! * the DIIS histories (closed-shell CCSD, LinLCCD; `VecHistory` on disk),
 //! * the LCCD GMRES Krylov basis,
 //! * the EOM-CCSD Davidson subspace and its products.
@@ -13,9 +15,10 @@
 //! The storage policy is process-global, so everything runs in ONE test, in
 //! sequence. `DressedRi` is also checked directly with an odd panel width
 //! that cuts across the dressing chunks.
+use ferric_cc::ccsd_closed_shell::{ccsd_closed_shell, cs_ccsd_plan, CsCcsdShape};
 use ferric_cc::eom_ccsd::{eom_ccsd_singlets, EomCcsdConfig};
 use ferric_cc::linlccd::{linlccd, linlccd_spin_orbital, LadderVariant};
-use ferric_cc::CcConfig;
+use ferric_cc::{CcConfig, CcsdLadder};
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -137,6 +140,8 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
         vec![e]
     });
 
+    cs_ccsd_reads_ovvv_in_panels_with_the_same_bits();
+
     same_bits_on_every_tier("closed-shell LinLCCD", || {
         let r = linlccd(&mol, &obs, &dfbs, op, &rhf, &cfg, LadderVariant::Full).unwrap();
         vec![r.correlation_energy]
@@ -168,4 +173,56 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
         let r = eom_ccsd_singlets(&mol, &obs, &dfbs, op, &rhf, &cc, 1, &ecfg).unwrap();
         r.excitation_energies
     });
+}
+
+/// Closed-shell CCSD on water/cc-pVDZ at one budget that fits in memory but
+/// reads `ovvv` in several panels, under each policy: energy, both amplitudes.
+/// Called from the one test above (the policy is process-global).
+fn cs_ccsd_reads_ovvv_in_panels_with_the_same_bits() {
+    const BUDGET: usize = 3_200_000;
+    let mol = Molecule::parse_xyz(
+        "3\nwater\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n",
+        0,
+        1,
+    )
+    .unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let op = Operator::coulomb();
+    let ctx = ParallelContext::default();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &RhfConfig::default()).unwrap();
+    // The RI block is pinned: its own width moves bits, and is not under test.
+    for (ladder, block) in [(CcsdLadder::Dense, None), (CcsdLadder::Ri, Some(3))] {
+        let cfg = CcConfig {
+            frozen_core: 1,
+            memory_budget_bytes: Some(BUDGET),
+            ladder,
+            ri_ladder_block: block,
+            ..Default::default()
+        };
+        let shape = CsCcsdShape {
+            no: 4,
+            nv: obs.nbasis() - 5,
+            nbas: obs.nbasis(),
+            naux: dfbs.nbasis(),
+            diis_subspace: cfg.diis_subspace,
+        };
+        for (p, tier) in POLICIES
+            .into_iter()
+            .zip([Tier::Memory, Tier::Disk, Tier::Recompute])
+        {
+            set_storage_policy(Some(p));
+            let at = cs_ccsd_plan(shape, &cfg, BUDGET).unwrap().ovvv;
+            set_storage_policy(None);
+            assert_eq!(at.tier, tier, "{ladder:?} {p:?}");
+            assert!(at.panel_rows < shape.nv, "one panel only: {at:?}");
+        }
+        same_bits_on_every_tier(&format!("closed-shell CCSD, {ladder:?} ladder"), || {
+            let r = ccsd_closed_shell(&mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
+            let mut out = vec![r.correlation_energy];
+            out.extend(r.t1.iter().flatten().chain(r.t2.iter()));
+            out
+        });
+    }
 }
