@@ -895,7 +895,6 @@ fn store_strips(
     let lens: Vec<usize> = strips.iter().map(|st| st.b.len()).collect();
     let mut plan = MemoryPlan::resolve(budget, "lmp2_direct stage 5 (pair fits)");
     plan.reserve("metric blocks", est.metric_bytes / 8, Lifetime::Resident);
-    plan.reserve("pair blocks", est.pair_block_bytes / 8, Lifetime::Resident);
     let mut want = RaggedStore::want("lmp2_direct per-occupied RI strips", &lens, 1);
     // On disk every worker thread may hold one strip it is gathering from: the
     // charge (not a width, so no bits depend on it) is the largest strip per
@@ -903,6 +902,18 @@ fn store_strips(
     want.panel_rows = want
         .panel_rows
         .saturating_mul(rayon::current_num_threads().div_ceil(2).max(1));
+    // At ε > 0 the pair-block figure is the candidate-domain bound, loose by
+    // construction: it may send the strips to disk, but it must not refuse a
+    // run (`BlockCharge` refuses on the blocks actually built). So it is
+    // charged only up to what is left beside the strips' disk footprint.
+    let mut pair_blocks = est.pair_block_bytes / 8;
+    if !est.exact {
+        let room = (plan.budget_bytes() / 8)
+            .saturating_sub(est.metric_bytes / 8)
+            .saturating_sub(want.charged_elems(Tier::Disk));
+        pair_blocks = pair_blocks.min(room);
+    }
+    plan.reserve("pair blocks", pair_blocks, Lifetime::Resident);
     let tier = crate::local_memory::decide_local_stores(&mut plan, &[want])?[0].tier;
     if tier == Tier::Memory {
         return Ok(());

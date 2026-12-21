@@ -10,7 +10,6 @@ use super::make_err;
 use ferric_core::orbitals::OrbitalSpace;
 use ferric_tensors::store::{Panels, Residency, Tier};
 use numpy::{PyArray2, PyReadonlyArray2, PyReadonlyArray3};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 /// `Imat` (`(nmo, nmo)`) from `x_ov` (`(naux, nocc·nvir)`) and `b_full`
@@ -41,7 +40,7 @@ pub(super) fn ri_imat_panels<'py>(
     let b = b_full.as_array().as_standard_layout().to_owned();
     let (naux, nmo, nmo2) = b.dim();
     if nmo != nmo2 || x.nrows() != naux || nocc == 0 || !x.ncols().is_multiple_of(nocc) {
-        return Err(PyValueError::new_err(format!(
+        return Err(crate::errors::input_err(format!(
             "b_full is {:?} and x_ov {:?}: need (naux, nmo, nmo) and (naux, nocc*nvir) \
              with nocc={nocc}",
             b.dim(),
@@ -50,7 +49,7 @@ pub(super) fn ri_imat_panels<'py>(
     }
     let nvir = x.ncols() / nocc;
     if first_occ + nocc > nocc_total || nocc_total + nvir != nmo {
-        return Err(PyValueError::new_err(format!(
+        return Err(crate::errors::input_err(format!(
             "nocc={nocc} from {first_occ}, nocc_total={nocc_total}, nvir={nvir}: not a \
              split of the {nmo} MOs"
         )));

@@ -11,7 +11,6 @@ use ferric_core::orbitals::OrbitalSpace;
 use ferric_mp2::rimp2::SpinScaling;
 use ferric_tensors::store::{Residency, Tier};
 use numpy::{PyArray2, PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 type Densities<'py> = (
@@ -52,7 +51,7 @@ pub(super) fn mp2_t2_densities<'py>(
         "disk" => Tier::Disk,
         "recompute" => Tier::Recompute,
         other => {
-            return Err(PyValueError::new_err(format!(
+            return Err(crate::errors::input_err(format!(
                 "storage must be \"memory\", \"disk\" or \"recompute\", not {other:?}"
             )))
         }
@@ -61,14 +60,14 @@ pub(super) fn mp2_t2_densities<'py>(
     let eps = eps.as_array().to_vec();
     let (naux, nov) = b.dim();
     if nocc == 0 || nov % nocc != 0 || first_occ + nocc > nocc_total {
-        return Err(PyValueError::new_err(format!(
+        return Err(crate::errors::input_err(format!(
             "b_ov has {nov} columns: not nocc x nvir with nocc={nocc} active occupied \
              from {first_occ} (nocc_total={nocc_total})"
         )));
     }
     let nvir = nov / nocc;
     if eps.len() < nocc_total + nvir {
-        return Err(PyValueError::new_err(format!(
+        return Err(crate::errors::input_err(format!(
             "eps has {} entries, need nocc_total + nvir = {}",
             eps.len(),
             nocc_total + nvir

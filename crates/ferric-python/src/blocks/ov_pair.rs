@@ -9,7 +9,6 @@ use super::make_err;
 use ferric_tensors::store::{Panels, Residency, Tier};
 use ndarray::{s, Array2};
 use numpy::{PyArray2, PyReadonlyArray2};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 /// Occupied panels of the aux-major `b` (`(naux, nocc·nvir)`).
@@ -39,7 +38,7 @@ fn occupied_panels<'a>(
 
 fn checked(b: &Array2<f64>, nvir: usize, name: &str) -> PyResult<()> {
     if nvir == 0 || !b.ncols().is_multiple_of(nvir) || b.ncols() == 0 {
-        return Err(PyValueError::new_err(format!(
+        return Err(crate::errors::input_err(format!(
             "{name}: {} columns are not nocc x nvir with nvir={nvir}",
             b.ncols()
         )));
@@ -78,7 +77,7 @@ pub(super) fn ri_ov_pair_blocks<'py>(
         "disk" => Tier::Disk,
         "recompute" => Tier::Recompute,
         other => {
-            return Err(PyValueError::new_err(format!(
+            return Err(crate::errors::input_err(format!(
                 "storage must be \"memory\", \"disk\" or \"recompute\", not {other:?}"
             )))
         }
@@ -91,7 +90,7 @@ pub(super) fn ri_ov_pair_blocks<'py>(
             let br = r.as_array().to_owned();
             checked(&br, nv, "b_right")?;
             if br.nrows() != bl.nrows() {
-                return Err(PyValueError::new_err(format!(
+                return Err(crate::errors::input_err(format!(
                     "b_right has {} aux rows, b_left {}",
                     br.nrows(),
                     bl.nrows()

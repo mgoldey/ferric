@@ -110,7 +110,8 @@ pub(crate) struct DressStream<'a> {
     chunk: usize,
     out: Vec<Array2<f64>>,
     /// MO rows of a chunk that straddles two fed blocks, one per pair
-    /// (allocated on first use: a dense tensor never needs them).
+    /// (allocated on first use: a dense tensor fed whole never needs them,
+    /// its short last chunk included).
     pend: Vec<Array2<f64>>,
     /// Global aux index of the next row to arrive (`None` before the first).
     pos: Option<usize>,
@@ -225,9 +226,11 @@ impl<'a> DressStream<'a> {
         while r < n {
             let at = q0 + r;
             let take = (self.chunk - at % self.chunk).min(n - r);
-            let whole = self.pend_len == 0 && (take == self.chunk || r + take == n);
-            if whole && (at + take).is_multiple_of(self.chunk) {
-                // A whole aligned chunk inside this block: dress it directly.
+            let end = at + take;
+            let closes = end.is_multiple_of(self.chunk) || end == self.m.ncols();
+            if self.pend_len == 0 && closes {
+                // The rest of a global chunk (or of the aux basis, whose last
+                // chunk is short) lies inside this block: dress it directly.
                 for k in 0..self.widths.len() {
                     let mo = mo_of(k, r..r + take);
                     self.dress_into(at, k, mo.view());

@@ -12,7 +12,6 @@ use super::store::{parse_tier, tier_name};
 use ferric_core::FerricError;
 use ferric_tensors::store::RaggedStore;
 use numpy::{PyArray1, PyReadonlyArray1};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 /// Call `producer(r)` and copy its 1-D float result into `out`.
@@ -51,7 +50,7 @@ pub(super) struct PyRaggedStore {
 impl PyRaggedStore {
     fn check_row(&self, r: usize) -> PyResult<()> {
         if r >= self.inner.rows() {
-            return Err(PyValueError::new_err(format!(
+            return Err(crate::errors::input_err(format!(
                 "row {r} out of range for {} rows",
                 self.inner.rows()
             )));

@@ -19,14 +19,13 @@ use ferric_cc::eom_davidson::{davidson_nonsymmetric as dav, NonsymDavidsonSettin
 use ferric_tensors::store::Tier;
 use ndarray::{Array1, Array2};
 use numpy::{PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 /// `"memory"` or `"disk"`: where a history lives (it is never recomputable).
 fn history_tier(storage: &str) -> PyResult<Tier> {
     match super::store::parse_tier(storage) {
         Ok(t @ (Tier::Memory | Tier::Disk)) => Ok(t),
-        _ => Err(PyValueError::new_err(format!(
+        _ => Err(crate::errors::input_err(format!(
             "storage must be \"memory\" or \"disk\" (a history cannot be recomputed), got {storage:?}"
         ))),
     }
@@ -48,7 +47,7 @@ impl PyStoreDiis {
     #[pyo3(signature = (max_subspace, storage="memory"))]
     fn new(max_subspace: usize, storage: &str) -> PyResult<Self> {
         if max_subspace == 0 {
-            return Err(PyValueError::new_err("max_subspace must be at least 1"));
+            return Err(crate::errors::input_err("max_subspace must be at least 1"));
         }
         Ok(Self {
             inner: ferric_scf::diis::Diis::with_tier(max_subspace, history_tier(storage)?),
@@ -67,7 +66,7 @@ impl PyStoreDiis {
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let (v, e) = (value.as_array().to_owned(), error.as_array().to_owned());
         if v.dim() != e.dim() {
-            return Err(PyValueError::new_err(format!(
+            return Err(crate::errors::input_err(format!(
                 "value {:?} and error {:?} differ in shape",
                 v.dim(),
                 e.dim()
@@ -111,7 +110,7 @@ pub(super) fn davidson_nonsymmetric<'py>(
     let diag: Array1<f64> = diag.as_array().to_owned();
     let n = diag.len();
     if n_roots == 0 || n_roots > n {
-        return Err(PyValueError::new_err(format!(
+        return Err(crate::errors::input_err(format!(
             "n_roots must be in 1..={n}, got {n_roots}"
         )));
     }
@@ -129,7 +128,7 @@ pub(super) fn davidson_nonsymmetric<'py>(
             let arr = out.downcast::<PyArray2<f64>>()?.readonly();
             let a = arr.as_array();
             if a.dim() != x.dim() {
-                return Err(PyValueError::new_err(format!(
+                return Err(crate::errors::input_err(format!(
                     "matvec returned shape {:?} for input {:?}",
                     a.dim(),
                     x.dim()
