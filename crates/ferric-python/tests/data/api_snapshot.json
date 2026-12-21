@@ -3206,6 +3206,23 @@
     },
     "universe": {
      "kind": "attribute"
+    },
+    "within": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "points"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "centre"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r"
+      }
+     ]
     }
    }
   },
@@ -4628,6 +4645,40 @@
      ]
     },
     "tier": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "PairIndex": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "nocc"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "pairs"
+    }
+   ],
+   "members": {
+    "get": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "a"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "b"
+      }
+     ]
+    },
+    "nocc": {
      "kind": "attribute"
     }
    }
@@ -8526,6 +8577,22 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "n"
+   }
+  ],
+  "pair_domains": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "centers"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pair_cutoff"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "coupling_cutoff"
    }
   ],
   "resp_charges": [
@@ -16938,6 +17005,20 @@
    }
   ],
   "storage_policy": [],
+  "submatrix": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "a"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "cols"
+   }
+  ],
   "syrk_upper_accumulate": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
