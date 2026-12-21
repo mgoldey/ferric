@@ -96,15 +96,11 @@ pub mod optimize;
 pub(crate) mod orbital_gradient_gemm;
 /// Cayley/exponential orbital rotation helpers for OO-MP2.
 pub mod orbital_rotation;
-/// Pair-packed particle–particle ladder (dense and RI panel routes) of the
-/// closed-shell CC and MP3 amplitude methods.
-pub mod packed_ladder;
 /// Projected atomic orbital (PAO) domain construction for local correlation.
 pub mod pair_domains;
 /// Energy-based pair screening for local correlation methods.
 pub mod pair_energy_screen;
-/// Panelled RI building blocks (dressed factors as memory/disk/recompute
-/// panels, panel-by-panel GEMMs, pair-slab amplitude stores) shared by the
+/// Dressed RI factors as memory/disk/recompute panels, shared by the
 /// amplitude methods.
 pub mod panel_contract;
 /// Ragged per-pair domain-block storage for local correlation.

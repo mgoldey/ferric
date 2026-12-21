@@ -70,7 +70,7 @@
 //!
 //! # Blocking
 //!
-//! The contraction is pair-packed (see the notes above `packed_vacbd`):
+//! The contraction is pair-packed (see `ferric_tensors::contract::ladder`):
 //! `Z` splits into a part symmetric and a part antisymmetric under the pair
 //! swaps, each a GEMM over packed pairs, about a quarter of the unpacked
 //! `no²·nv⁴`. Because `W_abcd = W_badc`, only the rows of pairs `(a, b ≥ a)` of
@@ -149,20 +149,17 @@
 
 use ferric_core::FerricError;
 use ferric_integrals::blas_threads::with_blas_threads;
-use ferric_mp2::packed_ladder::{
-    flat_vv, ladder_block_elems, pack_tau_store, ri_ladder_bare_store_into, ri_ladder_panels,
+use ferric_tensors::contract::ladder::{
+    flat_vv, ladder_block_elems, pack_tau_store, packed_tau_elems, ri_ladder_bare_store_into,
+    ri_ladder_panels, ri_panel_elems,
 };
 use ferric_tensors::store::{PanelStore, Panels};
 use ndarray::{Array2, ArrayD, ArrayView2, IxDyn};
 use rayon::prelude::*;
 
 // The pair-packed ladder itself (packing, panels, the dense route) lives in
-// `ferric_mp2::packed_ladder`, shared with the closed-shell RI OP-MP3; the
+// `ferric_tensors::contract::ladder`, shared by every amplitude method; the
 // t1 dressing below is CCSD's own.
-pub use ferric_mp2::packed_ladder::{
-    packed_dense_ladder, packed_ladder_scratch_elems, packed_tau_elems, packed_vacbd,
-    packed_w_elems, ri_ladder_contract_bare, ri_panel_elems,
-};
 
 /// Elements [`ri_ladder_undressed_into`] holds at `a`-block width `blk`: the
 /// packed `tau+-`, and beside them the larger of the `tau` copy they are packed
@@ -209,7 +206,8 @@ pub fn ri_ladder_undressed_into(
 /// * `b_ov` — dressed `B^P_ia`, shape `(naux, no, nv)`.
 /// * `t1`   — `(no, nv)`.
 /// * `tau`  — `t2 + t1⊗t1`, shape `(no, no, nv, nv)`, with the pair symmetry
-///   `tau_ijcd = tau_jidc` (only the `i ≤ j` half is read; see [`packed_vacbd`]).
+///   `tau_ijcd = tau_jidc` (only the `i ≤ j` half is read; see
+///   [`ferric_tensors::contract::ladder`]).
 /// * `blk`  — `a`-block width, chosen by `ccsd_closed_shell::plan_ladder`.
 ///
 /// Returns `Z` with shape `(no, no, nv, nv)`.

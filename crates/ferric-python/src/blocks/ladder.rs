@@ -1,5 +1,5 @@
 //! The RI particle–particle ladder and the panel GEMMs as prototyping
-//! blocks (`ferric_mp2::packed_ladder`, `ferric_tensors::contract::panels`).
+//! blocks (`ferric_tensors::contract::ladder`, `ferric_tensors::contract::panels`).
 //!
 //! `ri_ladder` is the bare ladder `Z_ijab = sum_cd (ac|bd) tau_ijcd` on numpy
 //! `B_vv` and `tau` (both copied in once: the Rust entry takes owned
@@ -12,8 +12,7 @@
 
 use super::make_err;
 use super::store::{lift, parse_tier, py_producer, tier_name, ErrSlot, PyPanelStore, PyPanels};
-use ferric_mp2::packed_ladder as pl;
-use ferric_tensors::contract::panels as cp;
+use ferric_tensors::contract::{ladder as pl, panels as cp};
 use ferric_tensors::store::PanelStore;
 use ndarray::{Array2, ArrayViewMut2, Ix4};
 use numpy::{
@@ -45,7 +44,7 @@ fn packed_taus(
 
 /// The bare RI particle–particle ladder `Z_ijab = sum_cd (ac|bd) tau_ijcd`,
 /// `(ac|bd) = sum_P B[P,a,c] B[P,b,d]`, from `b_vv` `(naux, nv, nv)` and
-/// `tau` `(no, no, nv, nv)` (`ferric_mp2::packed_ladder::ri_ladder_contract_bare`).
+/// `tau` `(no, no, nv, nv)` (`ferric_tensors::contract::ladder::ri_ladder_contract_bare`).
 ///
 /// `tau` must have the pair symmetry `tau_ijcd = tau_jidc`: only `i <= j`
 /// is read, so the result is the ladder of the pair-symmetrized tau. `W`
@@ -78,7 +77,7 @@ pub(super) fn ri_ladder<'py>(
 
 /// `ri_ladder` with `b_vv` as `Panels` of shape `(naux, nv*nv)` (rows `P`,
 /// columns `c*nv + d`), read one aux panel at a time per `a` block
-/// (`ferric_mp2::packed_ladder::ri_ladder_bare_store_into`). The ladder is
+/// (`ferric_tensors::contract::ladder::ri_ladder_bare_store_into`). The ladder is
 /// ADDED into `out` (`(no, no, nv, nv)`, C-contiguous, updated in place),
 /// or into a new zero array; returns `out`. With one aux panel every element
 /// is the sum `ri_ladder` forms, to roundoff; narrower panels k-block the
@@ -86,7 +85,7 @@ pub(super) fn ri_ladder<'py>(
 /// `b_vv` runs once per panel per block.
 ///
 /// `rows` gives the block as packed pairs `(a, b >= a)` instead of an `a`
-/// width (`ferric_mp2::packed_ladder::ri_ladder_store_rows_into`; `blk` is
+/// width (`ferric_tensors::contract::ladder::ri_ladder_store_rows_into`; `blk` is
 /// then ignored): `b_vv` is read `ceil(nv*(nv+1)/2 / rows)` times.
 #[pyfunction]
 #[pyo3(signature = (b_vv, tau, blk=16, out=None, rows=None))]
@@ -186,7 +185,7 @@ pub(super) fn ri_ladder_undressed_scratch_elems(no: usize, nv: usize, blk: usize
 
 /// f64 of the scratch one store-ladder block of `rows` packed pairs
 /// `(a, b >= a)` holds: the `W` panel, its `Z+ | Z-` rows and the per-job
-/// packing rows (`ferric_mp2::packed_ladder::ladder_block_elems`). The packed
+/// packing rows (`ferric_tensors::contract::ladder::ladder_block_elems`). The packed
 /// `tau` is not in it.
 #[pyfunction]
 pub(super) fn ladder_block_elems(no: usize, nv: usize, rows: usize) -> usize {
@@ -194,7 +193,7 @@ pub(super) fn ladder_block_elems(no: usize, nv: usize, rows: usize) -> usize {
 }
 
 /// The bare RI particle-particle ladder of `ri_ladder_panels` kept packed
-/// (`ferric_mp2::packed_ladder::PackedLadder`): `Z+` and `Z-` over the pairs
+/// (`ferric_tensors::contract::ladder::PackedLadder`): `Z+` and `Z-` over the pairs
 /// `(a, b >= a)`, `nv*(nv+1)/2 * no^2` f64, half of what it unpacks to, in
 /// memory or on scratch disk. `add_into` adds any run of `(i, j)` slabs, so a
 /// residual formed a panel at a time needs no second `no^2 nv^2` tensor.

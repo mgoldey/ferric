@@ -28,7 +28,7 @@
 //! * `T1`, and `(ja|kb)` for the W matrices: one `k` at a time,
 //!   `K_k[(ja), b] = B_ovᵀ B_ov[:, k, :]` (`naux·o·v²`), never the `o²v²`
 //!   integral tensor.
-//! * pp ladder: the pair-packed RI panels of [`crate::packed_ladder`]
+//! * pp ladder: the pair-packed RI panels of [`ferric_tensors::contract::ladder`]
 //!   (closed-shell CCSD's and LinLCCD's), accumulated straight into `R`;
 //!   the `a`-panel width is the soft memory knob.
 //! * hh ladder: `(ik|jl)` at `[(ij),(kl)]` (`o⁴`), one GEMM into `R`.
@@ -55,7 +55,7 @@
 //! 3. The pp ladder: packed `τ±`, one `W` panel of `pp_rows` packed pairs and
 //!    its `Z±` rows. When `R` is formed whole it is unpacked straight into
 //!    `R`; otherwise `Z±` becomes a store of its own
-//!    ([`crate::packed_ladder::PackedLadder`], half of `R`), and neither `R`
+//!    ([`ferric_tensors::contract::ladder::PackedLadder`], half of `R`), and neither `R`
 //!    nor a panel of it is held here.
 //! 4. `R`, a panel of `r_occ` first indices `i` at a time: hh ladder, `Z±`
 //!    and rings of those `(i, j)` slabs. Every panel re-reads `T1` twice, `Z±`
@@ -82,14 +82,10 @@
 //! extents (one panel each). Only a budget below the narrowest plan with every
 //! store out of memory is refused; `τ±` (about half of `R`) dominates that
 //! floor. The building blocks are [`crate::panel_contract`],
-//! [`ferric_tensors::contract::panels`] and [`crate::packed_ladder`].
+//! [`ferric_tensors::contract::panels`] and [`ferric_tensors::contract::ladder`].
 
 use crate::mo_factors::MoPair;
 use crate::opmp3::{WChannels, WMatrices};
-use crate::packed_ladder::{
-    ladder_block_elems, npair, pack_tau_store, packed_tau_elems, ri_ladder_store_rows_into,
-    PackedLadder,
-};
 use crate::panel_contract::{dressed_blocks_from, dressed_factor_panels_built, AoRows};
 use crate::rimp2::MO_STREAM_CHUNK;
 use crate::u_mp3::{UMp3Channels, UMp3Dims, UMp3SpinReference};
@@ -98,6 +94,10 @@ use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_tensors::contract::ladder::{
+    ladder_block_elems, npair, pack_tau_store, packed_tau_elems, ri_ladder_store_rows_into,
+    PackedLadder,
+};
 use ferric_tensors::contract::panels::{
     aux_panels_tgemm_acc, form_rows, gemm_acc, row_panels_gemm_acc, with_pair_slab,
     write_pair_column,

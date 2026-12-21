@@ -4,4 +4,5 @@
 //! Everything here takes panels, stores and plain matrices. What needs an
 //! integral or an orbital coefficient belongs to the crate that has them.
 
+pub mod ladder;
 pub mod panels;

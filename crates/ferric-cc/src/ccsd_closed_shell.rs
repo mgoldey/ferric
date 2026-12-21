@@ -93,6 +93,9 @@ use ferric_mp2::mo_transform::{plan_ao_tensor, AoTier, DressedRi, AO_TENSOR_LABE
 use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::{ri_ov_oo_vv, transpose_b};
 use ferric_scf::{PreparedAux, ScfResult};
+use ferric_tensors::contract::ladder::{
+    packed_dense_ladder, packed_ladder_scratch_elems, packed_vacbd, packed_w_elems,
+};
 use ferric_tensors::store::{
     decide_all, storage_policy, PanelStore, Residency, StoragePolicy, StoreWant, Tier, VecHistory,
 };
@@ -274,18 +277,18 @@ fn labelled_plan(
     );
     match route {
         LadderRoute::Dense => {
-            // Built one `a` at a time from `b_vv` (`ri_ladder::packed_vacbd`):
+            // Built one `a` at a time from `b_vv` (`packed_vacbd`):
             // no `nv⁴` chemist block is ever formed.
             plan.reserve(
                 "packed (ac|bd) ladder block (C+|C-, pairs a<=b)",
-                crate::ri_ladder::packed_w_elems(nv),
+                packed_w_elems(nv),
                 Lifetime::Resident,
             );
             plan.reserve(
                 "dense ladder scratch (Y, x1, packed tau+-/Z+-, Z)",
                 pair.saturating_mul(2)
                     .saturating_add(y)
-                    .saturating_add(crate::ri_ladder::packed_ladder_scratch_elems(no, nv)),
+                    .saturating_add(packed_ladder_scratch_elems(no, nv)),
                 Lifetime::Transient,
             );
         }
@@ -827,7 +830,7 @@ impl<'a> IntLayouts<'a> {
 /// `τ_ijcd = τ_jidc` (rename `c↔d`), so ONE `Y` GEMM serves both, and the
 /// t1 term is `x1[a,i,j,b] + x1[b,j,i,a]` with `x1 = Σ_k Y_kaij t1_kb`.
 ///
-/// `c` is the loop-invariant packed `(ac|bd)` block ([`crate::ri_ladder::packed_vacbd`]),
+/// `c` is the loop-invariant packed `(ac|bd)` block ([`packed_vacbd`]),
 /// built once before the iterations; the `(ac|bd)·τ` term is the pair-packed
 /// contraction. The t1 terms cost `no³·nv³` against the `no·nv⁴` of forming
 /// `W`, and `no²·nv²` memory. The value equals the unpacked `W`-then-contract
@@ -847,7 +850,7 @@ pub fn dense_ladder(
     // Σ_k t1_kb Y_kaij at [a,i,j,b].
     let x1: ArrayD<f64> = einsum!("kaij,kb->aijb", &y, t1);
     drop(y);
-    crate::ri_ladder::packed_dense_ladder(c, tau, Some(&x1))
+    packed_dense_ladder(c, tau, Some(&x1))
 }
 
 /// The unpacked dense ladder the solver ran before the pair packing
@@ -910,7 +913,7 @@ pub enum LadderKernel {
 
 /// What a solve contracts `τ` with in the particle-particle ladder.
 enum LadderOperand {
-    /// The resident packed `(ac|bd)` rows ([`crate::ri_ladder::packed_vacbd`]).
+    /// The resident packed `(ac|bd)` rows ([`packed_vacbd`]).
     Packed(Array2<f64>),
     /// The same rows rebuilt from `B_vv`, this many `a` at a time.
     Rebuilt { block: usize },
@@ -950,9 +953,7 @@ fn add_ladder(
             );
             return Ok(());
         }
-        LadderOperand::Packed(c) => {
-            crate::ri_ladder::packed_dense_ladder(c, tau, Some(&ladder_x1(y, t1)))?
-        }
+        LadderOperand::Packed(c) => packed_dense_ladder(c, tau, Some(&ladder_x1(y, t1)))?,
         LadderOperand::Reference { vacbd, ovvv_0213 } => {
             dense_ladder_reference(vacbd, ovvv_0213, t1, tau)
         }
@@ -1055,7 +1056,7 @@ pub fn ccsd_closed_shell_with_kernel(
     let ladder = match (route, kernel) {
         (LadderRoute::Ri { block }, _) => LadderOperand::Rebuilt { block },
         (LadderRoute::Dense, LadderKernel::Production) => {
-            LadderOperand::Packed(crate::ri_ladder::packed_vacbd(&b_vv)?)
+            LadderOperand::Packed(packed_vacbd(&b_vv)?)
         }
         (LadderRoute::Dense, LadderKernel::Reference) => {
             let kdac: ArrayD<f64> = einsum!("Pkd,Pac->kdac", &b_ov, &b_vv);
@@ -2863,7 +2864,7 @@ mod tests {
 
         // Shared inputs, built exactly as the driver builds them.
         let vvvv: ArrayD<f64> = einsum!("Pab,Pcd->abcd", &b_vv, &b_vv);
-        let c = crate::ri_ladder::packed_vacbd(&b_vv).unwrap();
+        let c = packed_vacbd(&b_vv).unwrap();
         let ovvv: ArrayD<f64> = einsum!("Pia,Pbc->iabc", &b_ov, &b_vv);
         let ovvv_0213 = perm(&ovvv, &[0, 2, 1, 3]);
 

@@ -233,7 +233,7 @@ integral block in memory, the ladder is
     // Σ_k t1_kb Y_kaij at [a,i,j,b].
     let x1: ArrayD<f64> = einsum!("kaij,kb->aijb", &y, t1);
     drop(y);
-    crate::ri_ladder::packed_dense_ladder(c, tau, Some(&x1))
+    packed_dense_ladder(c, tau, Some(&x1))
 ```
 
 - The $t_1$ terms are reassociated. $\sum_{cd}(kd|ac)\tau_{ij}^{cd}$ is

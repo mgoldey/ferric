@@ -5,7 +5,7 @@
 //!   land (`ferric_tensors::store::decide_tier_dependent`).
 //! * `ri_store_pack_elems(nv, blk)`: the per-job packing rows the store pp
 //!   ladder may hold at once at `a`-block width `blk`
-//!   (`ferric_mp2::packed_ladder::ri_store_pack_elems`).
+//!   (`ferric_tensors::contract::ladder::ri_store_pack_elems`).
 //! * `cs_ccsd_plan(shape, budget_bytes, ...)`: the ladder route and the tiers
 //!   closed-shell CCSD would take (`ferric_cc::ccsd_closed_shell::cs_ccsd_plan`).
 
@@ -104,7 +104,7 @@ fn decide_tier_dependent(
 /// them. Part of `ladder_block_elems`.
 #[pyfunction]
 fn ri_store_pack_elems(nv: usize, blk: usize) -> usize {
-    ferric_mp2::packed_ladder::ri_store_pack_elems(nv, blk)
+    ferric_tensors::contract::ladder::ri_store_pack_elems(nv, blk)
 }
 
 /// The plan closed-shell CCSD would run under `budget_bytes`, from the shape
