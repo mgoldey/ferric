@@ -139,6 +139,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "scf_jk total_energy"
         ),
     ),
+    "BOvPanels": _s("naux nov tier width"),
     "BasisSet": _s(""),
     "BoltzmannWeights": _s(
         (
@@ -189,6 +190,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "ConformerEnsemble": _s(""),
     "CosxK": _s("cache_bytes last_timings nao npts"),
     "Cphf": _s("", "density"),
+    "CurveFrame": _s("cell dims lo"),
     "DfJk": _s("naux"),
     "DfMoBatches": _s("aux_block aux_range batch_size naux path peak_gb"),
     "DftResult": _s(
@@ -268,6 +270,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "qp_converged ref_energy sigma_c sigma_x z_factor"
         ),
     ),
+    "IndexRuns": _s("runs universe"),
     "IrcBranch": _s("converged coords energy steps symbols"),
     "IrcResult": _s("forward reverse saddle_energy"),
     "KpointCorrelationResult": _s(
@@ -317,6 +320,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "velocities"
         ),
     ),
+    "MemoryPlan": _s("budget_bytes label peak_bytes remaining_bytes"),
+    "MetricFactor": _s("kind matrix rows"),
     "MmTopology": _s(""),
     "Mp2VResult": _s(
         (
@@ -349,6 +354,9 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "Opmp3Result": _s("certificate correlation e_hf e_nbs e_scf local max_ov x_ss"),
     "OptimizeResult": _s("certificate converged energy energy_trace steps"),
+    "OrbitalSet": _s("c centers order spreads"),
+    "PanelStore": _s("cols panel_rows rows tier what"),
+    "Panels": _s("cols npanels panel_rows rows tier"),
     "PdepRpaResult": _s(
         (
             "alpha_atomic alpha_atomic_dynamic alpha_ct alpha_ct_dynamic "
@@ -365,10 +373,14 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
         "orbital_energies gradient",
     ),
+    "Permutation": _s("order"),
     "ProgressScope": _s("active"),
     "QmmmOptimizeResult": _s("certificate converged energy steps"),
     "QmmmResult": _s("certificate converged e_pol energy iterations mm_energy"),
     "QmmmSystem": _s(""),
+    "RaggedStore": _s("n_rows panel_rows tier total"),
+    "RangeTerms": _s("dmp2 e_mp2 e_os e_ss e_ss_split ring"),
+    "Residency": _s("panel_rows tier"),
     "ResponseModes": _s(
         (
             "alpha_bare coefficients eigenvalues field_couplings l2_norms "
@@ -399,7 +411,6 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "reference rhf_energy scf_jk total_energy"
         ),
     ),
-    "RangeTerms": _s("dmp2 e_mp2 e_os e_ss e_ss_split ring"),
     "SaddleResult": _s(
         (
             "certificate converged coords energy hessian_source imaginary_mode "
@@ -412,14 +423,18 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "scs_corr total_energy"
         ),
     ),
+    "ShellBounds": _s("max nshells q row_max"),
+    "ShellPairSet": _s("bounds nshells order pairs"),
+    "SortedBasis": _s("nao"),
     "SosMp2Result": _s(
         (
             "c_os certificate e_os formulation jk_auxbasis jk_label n_quad rhf_energy "
             "scf_jk sos_corr total_energy"
         ),
     ),
-    "SortedBasis": _s("nao"),
     "SplitRiJ": _s("memory_bytes naux"),
+    "StoreDiis": _s(""),
+    "StoreWant": _s("cols label movable panel_rows recomputable rows"),
     "SymmetricRhfResult": _s(
         (
             "converged energy iterations max_symmetrization_shift "
@@ -462,7 +477,9 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "gradient"
         ),
     ),
+    "VecHistory": _s("capacity dim tier"),
     "WeightedStats": _s("max mean min std_dev"),
+    "WidthRule": _s("align max min"),
     "XcFunctional": _s("exchange_mix name"),
 }
 

@@ -46,32 +46,30 @@
 //! (`shell_offsets()`), and `jk()` takes the TOTAL density, so the closed-shell
 //! Fock matrix is `hcore() + J - 0.5 * K`.
 
+mod b_full_panels;
 mod cosx_builder;
 mod df_batches;
 mod gemm_batches;
 mod grid_lr;
 mod jk_general;
-mod layout;
-mod ov_pair;
-mod b_full_panels;
-mod t2_slabs;
 mod ladder;
+mod layout;
 mod memory_plan;
 mod mo_factors;
+mod ov_pair;
 mod provenance;
 mod ragged_store;
+mod rpa_panels;
 mod shell_pairs;
 mod sorted_basis;
-mod stored_solvers;
-mod store_plans;
-mod rpa_panels;
 mod store;
+mod store_plans;
+mod stored_solvers;
+mod t2_slabs;
 
 use super::{make_err, PyBasisSet, PyMolecule};
 use b_full_panels::{ri_imat_panels, rows_residency};
 use cosx_builder::PyCosxK;
-use ov_pair::ri_ov_pair_blocks;
-use t2_slabs::mp2_t2_densities;
 use df_batches::PyDfMoBatches;
 use ferric_core::basis::BasisSet;
 use ferric_core::certificate::BlockUse;
@@ -95,10 +93,12 @@ use grid_lr::PyGridLrCoulomb;
 use jk_general::{ao_jk_multi, checked_densities, shaped, sym_part, Hermi};
 use ndarray::{Array2, Array3, Array4, Axis};
 use numpy::{PyArray2, PyArray3, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
+use ov_pair::ri_ov_pair_blocks;
 use provenance::certificate_from_blocks;
 use pyo3::prelude::*;
 use rayon::prelude::*;
 use sorted_basis::PySortedBasis;
+use t2_slabs::mp2_t2_densities;
 
 /// `AoIntegrals.eri3_block`'s result: the block and its aux / left / right
 /// function indices.

@@ -99,7 +99,7 @@ def test_decide_all_keeps_what_fits_and_moves_in_order():
     plan = _plan()
     rs = ferric.decide_all(plan, rec, policy="auto", disk_free_bytes=0)
     assert [r.tier for r in rs] == ["recompute", "memory"]
-    assert dict((lab, b) for lab, b, _, _ in plan.reservations())["A"] == 4 * 50 * 8
+    assert {lab: b for lab, b, _, _ in plan.reservations()}["A"] == 4 * 50 * 8
 
     with pytest.raises(ferric.MemoryBudgetError):
         ferric.decide_all(_plan(), big, policy="auto", disk_free_bytes=0)
@@ -111,6 +111,39 @@ def test_decide_all_keeps_what_fits_and_moves_in_order():
     assert not w.movable and not w.recomputable
     with pytest.raises(ValueError):
         ferric.decide_all(_plan(), small, policy="sometimes")
+
+
+def test_decide_tier_dependent_matches_decide_all_on_a_fixed_plan():
+    # A plan whose terms do not depend on the tiers decides as decide_all.
+    wants = [("A", 200, 50, 4, False), ("B", 40, 50, 2, False)]
+    seen = []
+
+    def plan_for(tiers):
+        seen.append(list(tiers))
+        return 10_000 * 8, [("fixed", 2000, "resident")], wants
+
+    peak, tiers = ferric.decide_tier_dependent(plan_for, "auto", 10**15)
+    ref = ferric.decide_all(
+        _plan(),
+        [ferric.StoreWant(*w[:4]) for w in wants],
+        disk_free_bytes=10**15,
+    )
+    assert tiers == [r.tier for r in ref] == ["disk", "memory"]
+    assert seen[0] == [] and seen[-1] == tiers
+    plan = _plan()
+    ferric.decide_all(
+        plan, [ferric.StoreWant(*w[:4]) for w in wants], disk_free_bytes=10**15
+    )
+    assert peak == plan.peak_bytes
+
+    # A Python error in plan_for surfaces as itself.
+    def broken(tiers):
+        raise KeyError("plan_for failed")
+
+    with pytest.raises(KeyError, match="plan_for failed"):
+        ferric.decide_tier_dependent(broken)
+    with pytest.raises(ValueError):
+        ferric.decide_tier_dependent(plan_for, "sometimes")
 
 
 # ── Panels ──
@@ -133,7 +166,7 @@ def test_panels_from_a_python_producer(tier):
     seen = [(r0, panel.shape) for r0, panel in p]
     assert seen == [(0, (4, 3)), (4, (4, 3)), (8, (2, 3))]
     assert p.with_panel(1, lambda r0, v: (r0, v.sum())) == (4, ref[4:8].sum())
-    r0, v = p.panel(2)
+    _, v = p.panel(2)
     np.testing.assert_array_equal(v, ref[8:])
     got = []
     p.for_each_panel(lambda r0, v: got.append(v.copy()))

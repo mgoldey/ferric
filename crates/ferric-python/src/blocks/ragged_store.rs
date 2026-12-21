@@ -10,7 +10,7 @@
 use super::make_err;
 use super::store::{parse_tier, tier_name};
 use ferric_core::FerricError;
-use ferric_tensors::store::{RaggedStore, Tier};
+use ferric_tensors::store::RaggedStore;
 use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;

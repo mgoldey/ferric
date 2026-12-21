@@ -90,7 +90,7 @@ def test_metric_factor_signed_terf(sys):
     np.testing.assert_array_equal(fp, f)  # the Coulomb part is the Coulomb factor
     assert fn.shape == f.shape
     with pytest.raises(ferric.FerricError, match="signed"):
-        terf.matrix
+        _ = terf.matrix
 
 
 def test_dressed_mo_blocks_match_numpy_on_every_source_tier(sys):
