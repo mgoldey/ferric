@@ -84,7 +84,7 @@ use crate::PdepRpaConfig;
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::FerricError;
 use ferric_mp2::local_pno::{build_pno_transforms, PnoTransforms};
-use ferric_mp2::oo_rimp2::compute_t2_and_integrals;
+use ferric_mp2::oo_rimp2::compute_t2;
 use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains};
 use ferric_mp2::rimp2::RpaIntermediates;
 use ndarray::{s, Array2};
@@ -150,7 +150,7 @@ impl DlpnoRpaTransform {
 ///
 /// The amplitudes are the semicanonical first-order (MP2) ones built from the same
 /// `B^P_{ia}` tensor the RPA dielectric uses, via
-/// [`ferric_mp2::oo_rimp2::compute_t2_and_integrals`] — the identical source
+/// [`ferric_mp2::oo_rimp2::compute_t2`] — the identical source
 /// [`crate::pno::build_dnv_transform`] draws on, so the OSV/PNO comparison differs
 /// only in which pair densities are diagonalized.
 ///
@@ -173,14 +173,13 @@ pub fn build_pair_pnos(
         )));
     }
 
-    let (t2, _eri) = compute_t2_and_integrals(
+    let t2 = compute_t2(
         &inter.b_ov,
         eps,
         nocc,
         nvir,
         inter.nocc_total,
         inter.first_occ,
-        inter.naux,
     );
     let nov = nocc * nvir;
 
