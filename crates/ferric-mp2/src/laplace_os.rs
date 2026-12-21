@@ -23,7 +23,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_quadrature::LaplaceQuadrature;
+pub use ferric_quadrature::LaplaceQuadrature;
 use ferric_scf::{ScfResult, Spin};
 use ferric_tensors::store::{Panels, Tier};
 use ndarray::linalg::general_mat_mul;

@@ -53,6 +53,7 @@ mod gemm_batches;
 mod grid_lr;
 mod jk_general;
 mod ladder;
+mod laplace_os;
 mod layout;
 mod memory_plan;
 mod mo_factors;
@@ -4282,6 +4283,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     store::register(m)?;
     mo_factors::register(m)?;
     ladder::register(m)?;
+    laplace_os::register(m)?;
     rpa_panels::register(m)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)
 }

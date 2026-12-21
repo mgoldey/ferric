@@ -429,8 +429,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "SortedBasis": _s("nao"),
     "SosMp2Result": _s(
         (
-            "c_os certificate e_os formulation jk_auxbasis jk_label n_quad rhf_energy "
-            "scf_jk sos_corr total_energy"
+            "c_os certificate e_os formulation jk_auxbasis jk_label n_quad reference "
+            "rhf_energy scf_jk sos_corr total_energy"
         ),
     ),
     "SplitRiJ": _s("memory_bytes naux"),

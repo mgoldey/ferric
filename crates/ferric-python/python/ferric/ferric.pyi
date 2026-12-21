@@ -2903,6 +2903,12 @@ class SosMp2Result:
     @property
     def total_energy(self) -> float: ...
     @property
+    def reference(self) -> str:
+        """ "RHF" for a singlet, "UHF" for multiplicity > 1 (then
+        ``rhf_energy`` is the UHF energy and ``e_os`` = E_ab)."""
+        ...
+
+    @property
     def rhf_energy(self) -> float: ...
     @property
     def sos_corr(self) -> float:
@@ -7110,13 +7116,16 @@ def run_laplace_sos_mp2(
 ) -> SosMp2Result:
     """Laplace-transform SOS-MP2: E = c_os * E_OS.
 
+    A molecule with multiplicity > 1 runs on a UHF reference
+    (``result.reference``), with ``formulation="mo"`` (the default) only.
+
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
     run_rimp2 (``reference_file`` reads the file when it exists, else solves
     the SCF and saves it there).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
-    the one `run_rhf` solves.
+    the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
     Pass `"auto"` for the standard small-core count of this molecule (what
@@ -9471,6 +9480,42 @@ def ri_ov_pair_blocks(
     the tier the factors are held at, ``wave`` orbitals formed at once. The
     tier and the wave change no bit; the panel height sets the GEMM shapes.
     ValueError on shapes that are not ``nocc x nvir``."""
+    ...
+
+def laplace_opposite_spin_range(
+    spins: list[tuple[list[float], list[float]]],
+) -> tuple[float, float]:
+    """The smallest and largest ``e_a + e_b - e_i - e_j`` with ``(i, a)`` of
+    the first and ``(j, b)`` of the last entry of ``spins``, a list of one
+    (closed shell) or two ``(eps_occ, eps_vir)`` pairs: the sums over the two
+    spins of their smallest and largest excitation energies. ValueError when
+    a space is empty or the smallest denominator is not positive."""
+    ...
+
+def laplace_quadrature(
+    n_quad: int, ymin: float, ymax: float
+) -> tuple[list[float], list[float]]:
+    """``(points, weights)`` of the tabulated minimax rule
+    ``1/x ~ sum_k w_k exp(-t_k x)`` on ``[ymin, ymax]``; ``n_quad`` is 3, 5
+    or 7. ValueError otherwise, or when ``ymax/ymin`` exceeds the tables."""
+    ...
+
+def laplace_opposite_spin_energy(
+    spins: list[tuple[NDArray[np.float64], list[float], list[float]]],
+    points: list[float],
+    weights: list[float],
+    panel_rows: int | None = None,
+    storage: Literal["memory", "disk", "recompute"] = "memory",
+    wave: int = 1,
+) -> float:
+    """The unscaled opposite-spin MP2 energy
+    ``-sum_k w_k sum_PQ J_first[P,Q] J_last[P,Q]`` with
+    ``J[P,Q] = sum_ia b[P,ia] b[Q,ia] exp(-t_k (e_a - e_i))``. ``spins`` is a
+    list of one (closed shell) or two ``(b, eps_occ, eps_vir)``, ``b``
+    aux-major ``(naux, nocc*nvir)`` (as ``AoIntegrals.df_mo``). ``panel_rows``
+    occupied orbitals per panel (default all), ``storage`` the tier the
+    factors are held at, ``wave`` points per read of them. The tier and the
+    wave change no bit."""
     ...
 
 def decide_tier_dependent(

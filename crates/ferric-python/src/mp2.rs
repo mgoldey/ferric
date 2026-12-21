@@ -2453,6 +2453,10 @@ pub(crate) fn run_laplace_mp2(
 pub(crate) struct PySosMp2Result {
     #[pyo3(get)]
     pub(crate) total_energy: f64,
+    /// The reference SCF: "RHF" for a singlet, "UHF" for multiplicity > 1
+    /// (then `rhf_energy` is the UHF energy and `e_os` pairs the two spins).
+    #[pyo3(get)]
+    pub(crate) reference: String,
     #[pyo3(get)]
     pub(crate) rhf_energy: f64,
     /// The SCALED correlation energy, `c_os * e_os`.
@@ -2501,14 +2505,18 @@ impl PySosMp2Result {
     }
     fn __str__(&self) -> String {
         format!(
-            "SOS-MP2 Total Energy: {:.10} Ha (RHF: {:.10}, SOS corr: {:.10}, c_os={}, n_quad={}, formulation={}) [SCF J/K: {}]",
-            self.total_energy, self.rhf_energy, self.sos_corr, self.c_os, self.n_quad, self.formulation,
+            "SOS-MP2 Total Energy: {:.10} Ha ({}: {:.10}, SOS corr: {:.10}, c_os={}, n_quad={}, formulation={}) [SCF J/K: {}]",
+            self.total_energy, self.reference, self.rhf_energy, self.sos_corr, self.c_os, self.n_quad, self.formulation,
             self.jk_label,
         )
     }
 }
 
 /// Laplace-transform SOS-MP2: `E = c_os * E_OS`.
+///
+/// A molecule with multiplicity > 1 runs on a UHF reference (`result.reference`),
+/// in the `"mo"` formulation only: `E_OS` then pairs an alpha with a beta
+/// excitation and equals the `e_os` of `run_scs_mp2` to the quadrature error.
 ///
 /// `formulation` selects the algebra:
 ///   - `"mo"` (default) — τ-weighted `(P|ia)` amplitudes.
@@ -2530,14 +2538,14 @@ impl PySosMp2Result {
 /// the bare opposite-spin MP2 energy (the tests' hard internal reference).
 ///
 /// `memory_budget_gb` caps the resident 3-index tensors, same meaning as
-/// elsewhere in this module; the AO path fails fast with a clear error rather
-/// than overshooting it.
+/// elsewhere in this module. `"mo"` moves them to disk under a tight budget;
+/// the AO path fails fast with a clear error rather than overshooting it.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
-/// `run_rhf` solves.
+/// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
@@ -2596,13 +2604,7 @@ pub(crate) fn run_laplace_sos_mp2(
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let df_guess =
         crate::scf::reference_plan("run_laplace_sos_mp2", scf_df_guess, &rhf_config, sys.mol())?;
-    let (rhf, read_from) = solve_rhf_reference(
-        reference_file.as_ref(),
-        "run_laplace_sos_mp2",
-        &sys,
-        &rhf_config,
-        &df_guess,
-    )?;
+    let (rhf, read_from) = solve_reference(reference_file.as_ref(), &sys, &rhf_config, &df_guess)?;
     let mol = sys.mol();
     let form =
         SosFormulation::parse_config_str(formulation, domain_cutoff_bohr).map_err(make_err)?;
@@ -2632,6 +2634,7 @@ pub(crate) fn run_laplace_sos_mp2(
     );
     Ok(PySosMp2Result {
         total_energy: r.total_energy,
+        reference: reference_name(&rhf),
         rhf_energy: rhf.energy,
         sos_corr: r.sos_corr,
         e_os: r.e_os,

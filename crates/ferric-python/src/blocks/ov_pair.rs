@@ -12,7 +12,7 @@ use numpy::{PyArray2, PyReadonlyArray2};
 use pyo3::prelude::*;
 
 /// Occupied panels of the aux-major `b` (`(naux, nocc·nvir)`).
-fn occupied_panels<'a>(
+pub(super) fn occupied_panels<'a>(
     b: &'a Array2<f64>,
     nvir: usize,
     residency: &Residency,
@@ -36,7 +36,7 @@ fn occupied_panels<'a>(
     )
 }
 
-fn checked(b: &Array2<f64>, nvir: usize, name: &str) -> PyResult<()> {
+pub(super) fn checked(b: &Array2<f64>, nvir: usize, name: &str) -> PyResult<()> {
     if nvir == 0 || !b.ncols().is_multiple_of(nvir) || b.ncols() == 0 {
         return Err(crate::errors::input_err(format!(
             "{name}: {} columns are not nocc x nvir with nvir={nvir}",
