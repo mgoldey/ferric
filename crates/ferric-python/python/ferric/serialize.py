@@ -117,6 +117,8 @@ NOT_SERIALIZED: dict[str, frozenset[str]] = {
     # to_dict(result.full) etc.
     "RsMp2RpaResult": frozenset({"full", "lr", "sr"}),
     "SortedBasis": frozenset({"aos", "atoms", "molecule", "shells"}),
+    # Tiling objects.
+    "TileMap": frozenset({"cols", "rows"}),
 }
 
 # The result schema (roadmap item 13), generated from the reflected field set
@@ -432,6 +434,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "scf_jk sos_corr total_energy"
         ),
     ),
+    "SparsePanels": _s("kept_panels panel_rows tier total"),
     "SplitRiJ": _s("memory_bytes naux"),
     "StoreDiis": _s(""),
     "StoreWant": _s("cols label movable panel_rows recomputable rows"),
@@ -457,6 +460,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
     ),
     "TdhfStaticPolarizabilityResult": _s("certificate iso nocc nvir tensor"),
+    "TileMap": _s("kept_elems kept_fraction"),
+    "Tiling": _s("edges n"),
     "UGwResult": _s(
         (
             "certificate eps_mf_a eps_mf_b eps_qp_a eps_qp_b mo_indices "
@@ -539,7 +544,7 @@ def to_dict(obj: Any, arrays: bool = False) -> dict[str, Any]:
     for name in fields:
         try:
             value = getattr(obj, name)
-        except (AttributeError, NotImplementedError):  # noqa: S112 - not a field
+        except (AttributeError, NotImplementedError):
             continue
         if callable(value):
             continue
@@ -566,7 +571,7 @@ def to_dict(obj: Any, arrays: bool = False) -> dict[str, Any]:
                 continue
             try:
                 value = accessor() if callable(accessor) else accessor
-            except (RuntimeError, ValueError, TypeError):  # noqa: S112 - not for this result
+            except (RuntimeError, ValueError, TypeError):
                 continue
             if isinstance(value, (np.ndarray, list, tuple)):
                 out[name] = _plain(np.asarray(value, dtype=float))
