@@ -71,7 +71,7 @@ $\tilde{\mathbf B}$:
 |---|---|---|
 | build | the AO tensor $(Q|\mu\nu)_v$ at its storage tier, and one stream chunk | `compute_rpa_intermediates` |
 | spin | the per-worker $n_o n_v^2$ pair blocks | `spin_components_from_b_ov` |
-| dRPA | the static eigensolve planes and the per-worker frequency scratch | `run_pdep_rpa_from_intermediates` |
+| dRPA | the per-worker frequency scratch, and the static eigensolve planes only on the eigenbasis route (a truncating threshold, the Laplace or Boys-screened $\chi_0$; the open-shell dRPA always, one spin-summed eigensolve) | `energy_from_intermediates_panelled` |
 
 The AO tensor is dropped when $\tilde{\mathbf B}$ is built, before the
 other two phases. The pre-flight charge is the persistent planes plus the
@@ -92,8 +92,10 @@ With terf, `ferric-rpa/src/budget.rs::with_signed_lr` adds the held Coulomb tens
 signed log-determinant's per-worker scratch, a $2N_{\mathrm{aux}}$-row panel
 and a $(2N_{\mathrm{aux}})^2$ matrix, as its own phase: it forms no static
 eigenbasis, so the eigensolve planes are not beside it. `scan_peak_bytes`
-does not know the attenuator and leaves both out; `scan_charge_for` and the
-driver include them.
+takes no configuration: it charges the default one (erf, nothing truncated,
+so the dRPA runs on the aux-basis log-det route and holds no eigensolve
+planes) and leaves terf out; `scan_charge_for` and the driver charge the
+configuration they run.
 
 Under a set budget (a config field, a kwarg or `FERRIC_MEM_BUDGET_GB`; an
 auto-detected one leaves the loops at full width) the frequency panel is

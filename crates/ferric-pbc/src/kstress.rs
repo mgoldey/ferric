@@ -363,6 +363,12 @@ pub enum KStressMutation {
     /// `Σ_σ D_σ S D_σ`. A no-op on a restricted state; invisible on a
     /// singlet; blind for `exxdiv = none`.
     MTermTotalDensity,
+    /// NOT a defect: the RS-GDF fit strain runs every q class even with no
+    /// exchange terms (the loop before the q ≠ 0 skip; `kderiv` module doc
+    /// "No exchange"). The stress must be BIT-IDENTICAL either way
+    /// (`tests/pbc_kderiv_no_exchange.rs`); needs the full `KRsGdf::build`.
+    /// Never list it as a must-fail mutant.
+    AllQClasses,
 }
 
 /// Settings for the k-point stress entry points.
@@ -1170,7 +1176,7 @@ pub fn kpoint_rhf_stress(
     let mut ledger = open_ledger(prep, mesh, cfg, false)?;
     let vm = mesh_madelung(cell, mesh, exxdiv)?;
     let d = scf.densities.clone();
-    let (j, k) = jk_build(&gj, vm, &d)?;
+    let (j, k) = jk_build(&gj, vm, &d, true)?;
     let f: Vec<Array2<C64>> = (0..mesh.nk())
         .map(|q| &(&hk.h[q] + &j[q]) - &k[q].mapv(|z| z * 0.5))
         .collect();
@@ -1227,8 +1233,8 @@ pub fn kpoint_uhf_stress(
     let vm = mesh_madelung(cell, mesh, exxdiv)?;
     let da = scf.density_alpha.clone();
     let db = scf.density_beta.clone();
-    let (ja, ka) = jk_build(&gj, vm, &da)?;
-    let (jb, kb) = jk_build(&gj, vm, &db)?;
+    let (ja, ka) = jk_build(&gj, vm, &da, true)?;
+    let (jb, kb) = jk_build(&gj, vm, &db, true)?;
     let nk = mesh.nk();
     let base: Vec<Array2<C64>> = (0..nk).map(|q| &(&hk.h[q] + &ja[q]) + &jb[q]).collect();
     let fa: Vec<Array2<C64>> = (0..nk).map(|q| &base[q] - &ka[q]).collect();
@@ -1657,6 +1663,7 @@ fn fit_pass(
         no_loewner_kd: is(KStressMutation::FitNoLoewnerKd),
         cross_spin: is(KStressMutation::FitCrossSpin),
         split_full_g0: is(KStressMutation::SplitFullG0),
+        all_q: is(KStressMutation::AllQClasses),
         ..Default::default()
     };
     let terms = KFitStrainTerms {

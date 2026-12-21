@@ -4,6 +4,7 @@
 //! (`ferric_mp2::omega_ri::fit_dressing`).
 
 use super::*;
+use crate::frozen_core::FrozenCoreArg;
 use ferric_mp2::omega_ri::RiFit;
 use ferric_mp2::omega_ri_cdd::{omega_ri_cdd_mp2_on, CddEnergy, OmegaRiCddConfig, PseudoOrbitals};
 
@@ -75,8 +76,12 @@ fn refuse(cond: bool, msg: &str) -> PyResult<()> {
 ///     exchange screens, default 0 = none; ``c_os`` default 1.3), or ``"rpa"``
 ///     (full-rank PDEP-RPA, closed shell or UHF). A key the chosen method does
 ///     not read raises ``ValueError``. The MP2 methods are closed-shell only.
+///
+///     ``save_reference`` / ``read_reference`` / ``reference_file`` /
+///     ``read_reference_other_build``: the reference-file keywords of
+///     ``run_rimp2`` on the RHF (singlet) or UHF reference.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, omega_bohr, method="rimp2", frozen_core=None, n_quad=None, cdd_tol=None, cdd_schwarz_thresh=None, cdd_pair_thresh=None, c_os=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, omega_bohr, method="rimp2", frozen_core=None, n_quad=None, cdd_tol=None, cdd_schwarz_thresh=None, cdd_pair_thresh=None, c_os=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_omega_ri(
     py: Python<'_>,
@@ -85,7 +90,7 @@ pub(crate) fn run_omega_ri(
     auxbasis: &PyBasisSet,
     omega_bohr: f64,
     method: &str,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     cdd_tol: Option<f64>,
     cdd_schwarz_thresh: Option<f64>,
@@ -96,7 +101,22 @@ pub(crate) fn run_omega_ri(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
 ) -> PyResult<PyOmegaRiResult> {
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let reference_file = crate::reference_file::ReferenceFile::new(
+        "run_omega_ri",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let fit = RiFit::omega_ri(omega_bohr).map_err(make_err)?;
     let cdd = matches!(method, "cdd-mp2" | "cdd-sos-mp2");
     refuse(
@@ -137,9 +157,12 @@ pub(crate) fn run_omega_ri(
     // RHF for a singlet, UHF otherwise; non-convergence is an error.
     let df_guess =
         crate::scf::reference_plan("run_omega_ri", scf_df_guess, &rhf_config, sys.mol())?;
-    let rhf = sys
-        .solve_reference(&rhf_config, &df_guess)
-        .map_err(make_err)?;
+    let (rhf, _read_from) = crate::reference_file::solve_reference(
+        reference_file.as_ref(),
+        &sys,
+        &rhf_config,
+        &df_guess,
+    )?;
     let emol = sys.mol();
     let method_s = method.to_string();
     let mut out = PyOmegaRiResult {

@@ -150,6 +150,16 @@ pub const ENV_LEGACY_ERI3: &str = "FERRIC_ERI3_BUDGET_GB";
 /// headroom for the OS page cache, BLAS scratch, and the non-tensor working set).
 pub const AUTO_FRACTION: f64 = 0.8;
 
+/// Smallest budget the auto-detected tier returns: 256 MiB.
+///
+/// Detection that *succeeds* but finds no room (a cgroup its neighbours have
+/// filled, or a limit read just before it was raised) is a real reading, not a
+/// failed one. It used to land on the 2 GiB [`DEFAULT_BUDGET_BYTES`] fallback,
+/// which plans for memory the cgroup does not have. This floor keeps such a
+/// reading small: budget-aware code takes its batched paths or refuses with a
+/// budget error rather than being OOM-killed partway through.
+pub const MIN_AUTO_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
 /// Convert a GiB figure to bytes, saturating (never panics on absurd input).
 /// NaN or non-positive input maps to 0 (treated as "unset" by callers); `+inf`
 /// saturates to `usize::MAX` (an explicitly unlimited budget).
@@ -269,8 +279,44 @@ pub fn resolve_budget(explicit: Option<usize>) -> BudgetResolution {
         return resolve_tiers(explicit, a.env, || a.detected(), warn);
     }
     let r = resolve_budget_with(explicit, detect_available_bytes, warn);
-    share_among_ranks(r, node_sharers())
+    let sharers = node_sharers();
+    if sharers > 1 {
+        if let Some(msg) = node_oversubscription_warning(r, sharers, sys::total_ram_bytes()) {
+            static OVERSUBSCRIBED_WARNED: AtomicBool = AtomicBool::new(false);
+            warn_once(&OVERSUBSCRIBED_WARNED, &msg, |m| eprintln!("{m}"));
+        }
+    }
+    share_among_ranks(r, sharers)
 }
+
+/// The warning for a set (explicit or environment) per-rank budget that, times
+/// the `sharers` node-local ranks, exceeds the node's `total` RAM: every rank
+/// plans to fill its budget, so together they would page or be OOM-killed. An
+/// auto-detected budget is divided among the ranks already, so never warns.
+#[must_use]
+pub fn node_oversubscription_warning(
+    r: BudgetResolution,
+    sharers: usize,
+    total: Option<usize>,
+) -> Option<String> {
+    let set = r.explicit_bytes()?;
+    let total = total?;
+    let node = set.saturating_mul(sharers);
+    (node > total).then(|| {
+        format!(
+            "ferric WARNING: the memory budget of {:.2} GiB per rank [source: {}] times the {sharers} \
+             ranks on this node is {:.2} GiB, more than the node's {:.2} GiB of RAM. The budget \
+             is per rank: set it to at most {:.2} GiB",
+            set as f64 / GIB_F,
+            r.source.label(),
+            node as f64 / GIB_F,
+            total as f64 / GIB_F,
+            (total / sharers) as f64 / GIB_F,
+        )
+    })
+}
+
+const GIB_F: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// The figures an unset budget resolves from, agreed by every rank of a
 /// multi-rank world ([`agree_unset_budget`]): each the minimum over the ranks
@@ -368,11 +414,85 @@ static AVAILABLE_RAM_OVERRIDE: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 /// The available RAM the budget resolution reads: the test override, else
-/// [`sys::available_ram_bytes`].
+/// [`sys::available_ram_bytes`], read after [`release_free_heap_for_gate`].
 fn available_ram_bytes() -> Option<usize> {
     match AVAILABLE_RAM_OVERRIDE.load(Ordering::Relaxed) {
-        0 => sys::available_ram_bytes(),
+        0 => {
+            release_free_heap_for_gate();
+            sys::available_ram_bytes()
+        }
         b => Some(b),
+    }
+}
+
+/// Shortest wait between two [`release_free_heap_for_gate`] trims.
+const GATE_TRIM_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// A trim may take this share of wall time at most: after a trim that took
+/// `d`, the next waits `GATE_TRIM_COST_RATIO * d`. The pages a trim returns
+/// fault back in on reuse at a cost of the same order, so this bounds both.
+const GATE_TRIM_COST_RATIO: u32 = 20;
+
+/// Whether a gate trim is due, given `(time since the previous trim started,
+/// how long it took)`, `None` when none has run in this process.
+#[must_use]
+pub fn gate_trim_due(previous: Option<(std::time::Duration, std::time::Duration)>) -> bool {
+    match previous {
+        None => true,
+        Some((since_last, last_took)) => {
+            since_last >= GATE_TRIM_MIN_INTERVAL.max(last_took * GATE_TRIM_COST_RATIO)
+        }
+    }
+}
+
+/// Hand the allocator's free heap back ([`sys::release_free_heap`]) before a
+/// budget reads a figure that would count it as in use: `MemAvailable` (the
+/// auto-detected tier) or this process's RSS (a gate's residency
+/// subtraction). Every budget gate reads those through this module, so they
+/// all get it here, once.
+///
+/// # Why
+///
+/// glibc keeps freed blocks below its mmap threshold in its arenas, so a
+/// second solve in one process (a repeated Python `run_*`, the DF-guess
+/// pre-stage then the exact stage, ladder rungs, geometry steps) saw the
+/// first one's freed memory as used and could choose a slower tier.
+/// MEASURED: n-hexadecane / cc-pVDZ PBE, the repeat went 31.6 s -> 87.8 s on
+/// the XC grid budget alone (see [`sys::release_free_heap`]).
+///
+/// Throttled ([`gate_trim_due`]) so a gate in a hot loop does not trim, and
+/// re-fault, on every call; a call that finds another thread trimming skips.
+fn release_free_heap_for_gate() {
+    use std::time::Instant;
+    let Ok(mut last) = LAST_GATE_TRIM.try_lock() else {
+        return;
+    };
+    let now = Instant::now();
+    if !gate_trim_due(last.map(|(at, took)| (now.duration_since(at), took))) {
+        return;
+    }
+    sys::release_free_heap();
+    *last = Some((now, now.elapsed()));
+}
+
+/// When the last gate trim started and how long it took.
+static LAST_GATE_TRIM: std::sync::Mutex<Option<(std::time::Instant, std::time::Duration)>> =
+    std::sync::Mutex::new(None);
+
+/// How long until the next gate read will trim again ([`gate_trim_due`]);
+/// zero when one is due now. The wait grows with how long the previous trim
+/// took, so a test that needs the next gate read to trim must wait this long
+/// rather than a fixed time: on a loaded box a 256 MiB trim can take tens of
+/// milliseconds and the throttle then runs to seconds.
+#[doc(hidden)]
+#[must_use]
+pub fn gate_trim_wait() -> std::time::Duration {
+    let last = LAST_GATE_TRIM.lock().unwrap_or_else(|e| e.into_inner());
+    match *last {
+        None => std::time::Duration::ZERO,
+        Some((at, took)) => GATE_TRIM_MIN_INTERVAL
+            .max(took * GATE_TRIM_COST_RATIO)
+            .saturating_sub(at.elapsed()),
     }
 }
 
@@ -521,17 +641,17 @@ fn resolve_tiers(
     if let Some(r) = env {
         return r;
     }
-    // 4. Auto: 0.8 × detected available RAM.
+    // 4. Auto: 0.8 × detected available RAM, never below
+    //    MIN_AUTO_BUDGET_BYTES. A zero reading is detected "no room", not a
+    //    failed detection, so it must not reach the 2 GiB fallback.
     if let Some(avail) = detect() {
-        let budget = (avail as f64 * AUTO_FRACTION) as usize;
-        if budget > 0 {
-            return BudgetResolution {
-                bytes: budget,
-                source: BudgetSource::AutoDetected,
-            };
-        }
+        let budget = ((avail as f64 * AUTO_FRACTION) as usize).max(MIN_AUTO_BUDGET_BYTES);
+        return BudgetResolution {
+            bytes: budget,
+            source: BudgetSource::AutoDetected,
+        };
     }
-    // 5. Final fallback, loudly.
+    // 5. Final fallback (detection failed), loudly.
     on_fallback(&fallback_warning());
     BudgetResolution {
         bytes: DEFAULT_BUDGET_BYTES,
@@ -543,26 +663,6 @@ fn resolve_tiers(
 /// discards the source. This is the primary M2 entry point.
 pub fn resolve_budget_bytes(explicit: Option<usize>) -> usize {
     resolve_budget(explicit).bytes
-}
-
-/// Whether [`resolve_budget`]`(explicit)` reads the OS (reaches the
-/// auto-detect tier, [`detect_available_bytes`]) rather than answering from
-/// `explicit` or an env var. Reads no OS figure itself.
-///
-/// For a gate that hands the allocator's free heap back
-/// ([`sys::release_free_heap`]) only when a figure it is about to read would
-/// count that heap: the auto ceiling (`MemAvailable`) or an RSS subtraction.
-pub fn budget_reads_os(explicit: Option<usize>) -> bool {
-    let mut reads = false;
-    let _ = resolve_budget_with(
-        explicit,
-        || {
-            reads = true;
-            None
-        },
-        |_| {},
-    );
-    reads
 }
 
 /// Named vocabulary for "what fraction of the resolved budget may a
@@ -730,10 +830,45 @@ pub fn available_budget_now(budget_bytes: usize) -> usize {
     available_budget_bytes(budget_bytes, rss_for_gate())
 }
 
+/// What the budget resolved from `explicit` leaves for a new allocation
+/// beside what this process already holds, with the
+/// [`BUDGET_HEADROOM_FRACTION`] held back.
+///
+/// A fixed budget (explicit, environment, fallback) has this process's RSS
+/// taken off, as [`available_budget_now`]. An auto-detected one is
+/// `AUTO_FRACTION x min(cgroup limit, MemAvailable)`: `MemAvailable` already
+/// excludes what this process holds, so only the cgroup term has the RSS
+/// taken off. Subtracting it from the whole figure counted resident memory
+/// twice whenever `MemAvailable` was the tighter term.
+pub fn budget_left_now(explicit: Option<usize>) -> usize {
+    let res = resolve_budget(explicit);
+    budget_left_beside(res, rss_for_gate(), auto_cgroup_ceiling_bytes())
+}
+
+/// The arithmetic of [`budget_left_now`]: `res` the resolved budget,
+/// `resident` this process's RSS, `cgroup_ceiling` the auto budget's cgroup
+/// term ([`auto_cgroup_ceiling_bytes`]).
+#[must_use]
+pub fn budget_left_beside(
+    res: BudgetResolution,
+    resident: Option<usize>,
+    cgroup_ceiling: Option<usize>,
+) -> usize {
+    if res.source != BudgetSource::AutoDetected {
+        return available_budget_bytes(res.bytes, resident);
+    }
+    let left = match cgroup_ceiling {
+        Some(c) => res.bytes.min(c.saturating_sub(resident.unwrap_or(0))),
+        None => res.bytes,
+    };
+    available_budget_bytes(left, None)
+}
+
 /// [`read_own_rss_bytes`], saying once per process when it cannot be read
 /// (budget gates then cannot see resident memory).
 fn rss_for_gate() -> Option<usize> {
     static RSS_WARNED: AtomicBool = AtomicBool::new(false);
+    release_free_heap_for_gate();
     let rss = read_own_rss_bytes();
     if rss.is_some() {
         return rss;
@@ -826,6 +961,16 @@ pub fn reset_width_collapse_warnings() {
     if let Ok(mut seen) = COLLAPSE_SEEN.lock() {
         *seen = None;
     }
+}
+
+/// Test hook: whether [`warn_width_collapsed`] has reported a collapse of
+/// `what` since the last [`reset_width_collapse_warnings`].
+#[doc(hidden)]
+pub fn width_collapse_was_reported(what: &str) -> bool {
+    COLLAPSE_SEEN.lock().is_ok_and(|seen| {
+        seen.as_ref()
+            .is_some_and(|s| s.iter().any(|(w, _, _)| *w == what))
+    })
 }
 
 /// The `(what, full, budget)` triples [`warn_width_collapsed`] has printed.
@@ -949,9 +1094,11 @@ pub fn auto_budget_after(
 /// ([`sys::available_ram_bytes`]). Returns `None` if nothing can be read
 /// (unsupported platform, sandboxed, or missing files) so the caller falls back.
 ///
-/// - cgroup v2: `/sys/fs/cgroup/memory.max` (`"max"` means no limit).
-/// - cgroup v1: `/sys/fs/cgroup/memory/memory.limit_in_bytes` (a sentinel near
-///   `u64::MAX`/`i64::MAX` means no limit).
+/// - cgroup v2: the room under `memory.max` / `memory.high` ("max" means no
+///   limit) net of other processes ([`cgroup_v2_room_at`]).
+/// - cgroup v1: the room under `memory.limit_in_bytes` (a sentinel near
+///   `u64::MAX`/`i64::MAX` means no limit) net of other processes
+///   ([`cgroup_v1_room_at`]).
 /// - Linux `/proc/meminfo` `MemAvailable:` (kB); macOS `host_statistics64`;
 ///   Windows `GlobalMemoryStatusEx`.
 pub fn detect_available_bytes() -> Option<usize> {
@@ -997,49 +1144,175 @@ fn detect_cgroup_limit_bytes() -> Option<usize> {
     if let Some(b) = detect_cgroup_v2_limit_bytes() {
         return Some(b);
     }
-    // v1 fallback: the controller mount is flat and the path from
-    // /proc/self/cgroup is relative to the memory controller root.
-    if let Some(rel) = read_proc_self_cgroup_v1_memory_path() {
-        let p = format!("/sys/fs/cgroup/memory{rel}/memory.limit_in_bytes");
-        if let Ok(s) = std::fs::read_to_string(&p) {
-            if let Some(b) = parse_cgroup_v1_limit(&s) {
-                return Some(b);
-            }
-        }
-    }
-    if let Ok(s) = std::fs::read_to_string("/sys/fs/cgroup/memory/memory.limit_in_bytes") {
-        if let Some(b) = parse_cgroup_v1_limit(&s) {
-            return Some(b);
-        }
-    }
-    None
+    // v1 fallback: the path from /proc/self/cgroup is relative to the memory
+    // controller's mount. The walk ends at the mount root, which is also the
+    // whole answer when that path is not visible here (a container without a
+    // cgroup namespace sees the host's path over its own mount).
+    let rel = read_proc_self_cgroup_v1_memory_path().unwrap_or_default();
+    cgroup_v1_room_at(
+        std::path::Path::new("/sys/fs/cgroup/memory"),
+        &rel,
+        read_own_rss_bytes().unwrap_or(0),
+    )
 }
 
-/// cgroup v2: the effective limit is the MINIMUM `memory.max` over this
-/// process's cgroup and all its ancestors, since a child can never exceed its
-/// parent's limit. Returns `None` when every level is unlimited.
-fn detect_cgroup_v2_limit_bytes() -> Option<usize> {
-    let rel = read_proc_self_cgroup_v2_path()?;
+/// The cgroup-v1 counterpart of [`cgroup_v2_room_at`]: from the cgroup `rel`
+/// up to `root` (the `memory` controller's mount, a synthetic tree in tests),
+/// the minimum over the levels that set a `memory.limit_in_bytes` of
+/// [`cgroup_level_room`], with `memory.usage_in_bytes` as the charge and
+/// `memory.stat`'s `total_inactive_file` (else `inactive_file`) as its
+/// reclaimable page cache. A level that is not there is skipped.
+///
+/// # Why not just `memory.limit_in_bytes`
+///
+/// Until 2026-12-16 the v1 branch returned the static limit, shared with every
+/// other process in the cgroup, while the v2 branch already netted out what
+/// the others hold. MEASURED on a 16 GB box whose tool processes share one v1
+/// cgroup (limit 14.34 GB, `use_hierarchy` 1): a C12H26 wB97X/def2-SVP SCF
+/// resolved its auto budget to 0.8 x 14.34 = 11.47 GB while the cgroup's other
+/// processes held several GB of it, and the box's OOM kills were the cgroup's
+/// (`CONSTRAINT_MEMCG`), not the machine's. Page cache (a spilled 3-index
+/// tensor's included) is charged to the same cgroup, so only its inactive part
+/// counts as room, as on v2.
+#[doc(hidden)]
+pub fn cgroup_v1_room_at(root: &std::path::Path, rel: &str, own_rss: usize) -> Option<usize> {
+    let read = |dir: &std::path::Path, f: &str| std::fs::read_to_string(dir.join(f)).ok();
     let mut best: Option<usize> = None;
-    // Walk from the leaf up to the root, e.g.
-    //   /user.slice/user-1000.slice/.../run-r<id>.scope
-    //   /user.slice/user-1000.slice/...
-    //   ...
-    //   ""   (the root itself)
     let mut cur: &str = rel.trim_end_matches('/');
     loop {
-        let path = format!("/sys/fs/cgroup{cur}/memory.max");
-        if let Ok(s) = std::fs::read_to_string(&path) {
-            if let Some(b) = parse_cgroup_v2_max(&s) {
-                best = Some(best.map_or(b, |cur_best: usize| cur_best.min(b)));
+        let dir = root.join(cur.trim_start_matches('/'));
+        let limit = read(&dir, "memory.limit_in_bytes").and_then(|s| parse_cgroup_v1_limit(&s));
+        if limit.is_some() {
+            let usage = read(&dir, "memory.usage_in_bytes")
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(clamp_u64_to_usize);
+            let inactive_file = read(&dir, "memory.stat")
+                .and_then(|s| {
+                    parse_cgroup_stat_field(&s, "total_inactive_file")
+                        .or_else(|| parse_cgroup_stat_field(&s, "inactive_file"))
+                })
+                .unwrap_or(0);
+            if let Some(room) = cgroup_level_room(limit, None, usage, inactive_file, own_rss) {
+                best = Some(best.map_or(room, |b: usize| b.min(room)));
             }
         }
-        match cur.rfind('/') {
-            Some(0) | None => break,
-            Some(i) => cur = &cur[..i],
+        if cur.is_empty() {
+            break;
+        }
+        cur = match cur.rfind('/') {
+            Some(i) => &cur[..i],
+            None => "",
+        };
+        // A parent with `memory.use_hierarchy` 0 is not charged for its
+        // children, so neither it nor any level above it limits this process.
+        // The process's own flag governs only its children and is not read; a
+        // missing file keeps the walk going.
+        let parent = root.join(cur.trim_start_matches('/'));
+        if read(&parent, "memory.use_hierarchy")
+            .as_deref()
+            .map(str::trim)
+            == Some("0")
+        {
+            break;
         }
     }
     best
+}
+
+/// cgroup v2: what this process may still hold under its cgroup and every
+/// ancestor ([`cgroup_v2_room_at`] over the real `/sys/fs/cgroup`). Returns
+/// `None` when every level is unlimited.
+fn detect_cgroup_v2_limit_bytes() -> Option<usize> {
+    let rel = read_proc_self_cgroup_v2_path()?;
+    cgroup_v2_room_at(
+        std::path::Path::new("/sys/fs/cgroup"),
+        &rel,
+        read_own_rss_bytes().unwrap_or(0),
+    )
+}
+
+/// The cgroup-v2 walk of [`detect_cgroup_v2_limit_bytes`] under `root` (a
+/// synthetic tree in tests), from the cgroup `rel` up to `root` itself, for a
+/// process holding `own_rss` bytes: the minimum over the levels that set a
+/// limit of [`cgroup_level_room`]. A child can never exceed its parent.
+///
+/// # Why not just `memory.max`
+///
+/// `memory.max` alone is a static total, shared with every other process in
+/// that cgroup, and `memory.high` (where the kernel starts throttling and
+/// reclaiming) can sit below it. On this box `app.slice` has high 16 GiB, max
+/// 19 GiB, both shared: an auto budget read off `memory.max` alone could ask for
+/// more than the kernel gives before it throttles, the thrash class of
+/// `scripts/ferric-limited` jobs stalling in `mem_cgroup_handle_over_high`.
+#[doc(hidden)]
+pub fn cgroup_v2_room_at(root: &std::path::Path, rel: &str, own_rss: usize) -> Option<usize> {
+    let read = |dir: &std::path::Path, f: &str| std::fs::read_to_string(dir.join(f)).ok();
+    let mut best: Option<usize> = None;
+    let mut cur: &str = rel.trim_end_matches('/');
+    loop {
+        let dir = root.join(cur.trim_start_matches('/'));
+        let max = read(&dir, "memory.max").and_then(|s| parse_cgroup_v2_max(&s));
+        let high = read(&dir, "memory.high").and_then(|s| parse_cgroup_v2_max(&s));
+        let current = read(&dir, "memory.current").and_then(|s| s.trim().parse::<u64>().ok());
+        let inactive_file = read(&dir, "memory.stat")
+            .and_then(|s| parse_cgroup_stat_field(&s, "inactive_file"))
+            .unwrap_or(0);
+        if let Some(room) = cgroup_level_room(
+            max,
+            high,
+            current.map(clamp_u64_to_usize),
+            inactive_file,
+            own_rss,
+        ) {
+            best = Some(best.map_or(room, |b: usize| b.min(room)));
+        }
+        if cur.is_empty() {
+            break;
+        }
+        cur = match cur.rfind('/') {
+            Some(i) => &cur[..i],
+            None => "",
+        };
+    }
+    best
+}
+
+/// One cgroup level's room for this process: its limit, the smaller of
+/// `memory.max` and `memory.high`, less what the level holds for OTHERS
+/// (`memory.current` less the reclaimable `inactive_file` page cache less
+/// this process's `own_rss`), at most the limit. `None` when the level sets
+/// no limit. Without a `memory.current` reading, the limit itself.
+///
+/// The figure is this process's total, its own RSS included, so it does not
+/// fall as the process allocates, as a cgroup limit did not; a gate takes the
+/// RSS off it ([`budget_left_beside`]).
+#[must_use]
+pub fn cgroup_level_room(
+    max: Option<usize>,
+    high: Option<usize>,
+    current: Option<usize>,
+    inactive_file: usize,
+    own_rss: usize,
+) -> Option<usize> {
+    let limit = match (max, high) {
+        (Some(m), Some(h)) => m.min(h),
+        (m, h) => m.or(h)?,
+    };
+    let Some(current) = current else {
+        return Some(limit);
+    };
+    let others = current
+        .saturating_sub(inactive_file)
+        .saturating_sub(own_rss);
+    Some(limit.saturating_sub(others))
+}
+
+/// A `<field> <bytes>` line of a cgroup-v2 `memory.stat`.
+fn parse_cgroup_stat_field(contents: &str, field: &str) -> Option<usize> {
+    contents.lines().find_map(|l| {
+        let (k, v) = l.split_once(' ')?;
+        (k == field).then(|| v.trim().parse::<u64>().ok().map(clamp_u64_to_usize))?
+    })
 }
 
 /// The cgroup-v2 path from `/proc/self/cgroup` (the `0::<path>` line), e.g.
@@ -1177,23 +1450,82 @@ mod tests {
         assert_eq!(node_sharers(), 1);
     }
 
-    /// `budget_reads_os` is false for an explicit budget, and otherwise true
-    /// exactly when the real resolver lands on an OS-derived tier.
+    /// A set per-rank budget that the node's ranks together cannot hold
+    /// warns; one that fits, or an auto budget (already shared), does not.
     #[test]
-    fn budget_reads_os_matches_the_resolver_tier() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        clear_budget_env();
-        assert!(!budget_reads_os(Some(1 << 30)));
-        let tier = resolve_budget(None).source;
-        assert_eq!(
-            budget_reads_os(None),
-            matches!(tier, BudgetSource::AutoDetected | BudgetSource::Fallback),
-            "tier {tier:?}"
+    fn a_per_rank_budget_over_the_node_warns() {
+        const G: usize = 1 << 30;
+        let r = |bytes, source| BudgetResolution { bytes, source };
+        let msg = node_oversubscription_warning(r(8 * G, BudgetSource::Explicit), 4, Some(23 * G));
+        assert!(
+            msg.as_deref().is_some_and(|m| m.contains("32.00 GiB")),
+            "{msg:?}"
         );
-        assert!(budget_reads_os(None), "no explicit value and no env var");
-        std::env::set_var(ENV_UNIFIED, "16");
-        assert!(!budget_reads_os(None), "the env var answers");
-        clear_budget_env();
+        assert!(
+            node_oversubscription_warning(r(8 * G, BudgetSource::UnifiedEnv), 4, Some(23 * G))
+                .is_some()
+        );
+        assert!(
+            node_oversubscription_warning(r(5 * G, BudgetSource::Explicit), 4, Some(23 * G))
+                .is_none()
+        );
+        assert!(node_oversubscription_warning(
+            r(8 * G, BudgetSource::AutoDetected),
+            4,
+            Some(23 * G)
+        )
+        .is_none());
+        assert!(node_oversubscription_warning(r(8 * G, BudgetSource::Explicit), 4, None).is_none());
+    }
+
+    /// The gate trim runs first, then waits at least the floor, and longer
+    /// after an expensive trim (20x its duration).
+    #[test]
+    fn gate_trim_is_throttled_by_the_last_trims_cost() {
+        let ms = std::time::Duration::from_millis;
+        assert!(gate_trim_due(None), "the first trim always runs");
+        assert!(!gate_trim_due(Some((ms(10), ms(0)))), "inside the floor");
+        assert!(gate_trim_due(Some((ms(50), ms(1)))), "at the floor");
+        assert!(
+            !gate_trim_due(Some((ms(500), ms(30)))),
+            "20 x 30 ms = 600 ms"
+        );
+        assert!(gate_trim_due(Some((ms(600), ms(30)))));
+    }
+
+    /// An auto budget has the RSS taken off its cgroup term only: the
+    /// `MemAvailable` term already excludes it. A fixed one has it taken off.
+    #[test]
+    fn budget_left_counts_resident_memory_once() {
+        let auto = |bytes| BudgetResolution {
+            bytes,
+            source: BudgetSource::AutoDetected,
+        };
+        let h = |b: usize| (b as f64 * BUDGET_HEADROOM_FRACTION) as usize;
+        // MemAvailable binds (no cgroup, or a roomy one): RSS is not taken off.
+        assert_eq!(budget_left_beside(auto(1000), Some(400), None), h(1000));
+        assert_eq!(
+            budget_left_beside(auto(1000), Some(400), Some(5000)),
+            h(1000)
+        );
+        // The cgroup binds: what the process holds counts against it.
+        assert_eq!(
+            budget_left_beside(auto(1000), Some(400), Some(1000)),
+            h(600)
+        );
+        assert_eq!(budget_left_beside(auto(1000), Some(4000), Some(1000)), 0);
+        for source in [
+            BudgetSource::Explicit,
+            BudgetSource::UnifiedEnv,
+            BudgetSource::Fallback,
+        ] {
+            let r = BudgetResolution {
+                bytes: 1000,
+                source,
+            };
+            assert_eq!(budget_left_beside(r, Some(400), None), h(600), "{source:?}");
+            assert_eq!(budget_left_beside(r, None, None), h(1000), "{source:?}");
+        }
     }
 
     /// The allocate-and-advise helpers return exactly the zeroed buffer of
@@ -1559,16 +1891,27 @@ mod tests {
         assert!(msg.contains("[memory] budget_gb"), "{msg}");
         assert!(msg.contains(ENV_UNIFIED), "{msg}");
 
-        // A zero reading is a failed detection too.
-        let mut zero_seen = false;
-        let r = resolve_budget_with(None, || Some(0), |_| zero_seen = true);
-        assert_eq!(r.source, BudgetSource::Fallback);
-        assert!(zero_seen);
-
-        // Detected, env and explicit budgets are silent.
+        // A zero reading is detected "no room", not a failed detection: it
+        // takes the small floor, silently, never the 2 GiB fallback.
         let mut quiet = true;
+        let r = resolve_budget_with(None, || Some(0), |_| quiet = false);
+        assert_eq!(
+            (r.source, r.bytes),
+            (BudgetSource::AutoDetected, MIN_AUTO_BUDGET_BYTES)
+        );
+
+        // Detected, env and explicit budgets are silent; a tiny reading is
+        // floored, a large one is 0.8 of it.
         let r = resolve_budget_with(None, || Some(1000), |_| quiet = false);
-        assert_eq!((r.source, r.bytes), (BudgetSource::AutoDetected, 800));
+        assert_eq!(
+            (r.source, r.bytes),
+            (BudgetSource::AutoDetected, MIN_AUTO_BUDGET_BYTES)
+        );
+        let r = resolve_budget_with(None, || Some(10_000_000_000), |_| quiet = false);
+        assert_eq!(
+            (r.source, r.bytes),
+            (BudgetSource::AutoDetected, 8_000_000_000)
+        );
         let r = resolve_budget_with(Some(5), || None, |_| quiet = false);
         assert_eq!(r.source, BudgetSource::Explicit);
         std::env::set_var(ENV_UNIFIED, "3");
@@ -1664,38 +2007,182 @@ mod tests {
         );
     }
 
-    /// REGRESSION: the effective v2 limit is the MINIMUM over the ancestry.
-    ///
-    /// This pins the arithmetic that `detect_cgroup_v2_limit_bytes` performs
-    /// while walking up. Before the 2026-07-27 fix the code read only the ROOT
-    /// `/sys/fs/cgroup/memory.max` (usually "max"), so a job confined to a 5 GB
-    /// scope by `systemd-run` budgeted itself from total system RAM and then
-    /// stalled for 46 minutes inside its own cgroup, producing nothing.
+    /// REGRESSION: the effective v2 limit is the MINIMUM over the ancestry
+    /// (before 2026-07-27 only the ROOT `memory.max` was read, and a job in a
+    /// 5 GB scope budgeted from system RAM and stalled 46 minutes), and each
+    /// level counts `memory.high` and what OTHER processes hold there.
+    /// Driven on a synthetic tree, so every branch is reached on any machine.
     #[test]
-    fn ancestry_minimum_is_the_effective_limit() {
-        // leaf 5 GiB inside a 12 GiB parent inside an unlimited root.
-        let levels = [
-            Some(5 * (1024usize * 1024 * 1024)),
-            Some(12 * (1024usize * 1024 * 1024)),
-            None,
-        ];
-        let mut best: Option<usize> = None;
-        for b in levels.into_iter().flatten() {
-            best = Some(best.map_or(b, |c: usize| c.min(b)));
-        }
-        assert_eq!(
-            best,
-            Some(5 * (1024usize * 1024 * 1024)),
-            "the tightest ancestor must win"
+    fn cgroup_room_is_the_tightest_level_net_of_other_processes() {
+        const G: usize = 1 << 30;
+        let root = std::env::temp_dir().join(format!("ferric-cgroup-{}", std::process::id()));
+        let level = |rel: &str, files: &[(&str, String)]| {
+            let d = root.join(rel);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in files {
+                std::fs::write(d.join(f), v).unwrap();
+            }
+        };
+        // app.slice: max 19 GiB, high 16 GiB, 10 GiB charged of which 2 GiB is
+        // reclaimable cache; this process holds 3 GiB of it. The others hold
+        // 5 GiB, so this process may grow to 16 - 5 = 11 GiB.
+        level(
+            "user.slice/app.slice",
+            &[
+                ("memory.max", format!("{}\n", 19 * G)),
+                ("memory.high", format!("{}\n", 16 * G)),
+                ("memory.current", format!("{}\n", 10 * G)),
+                (
+                    "memory.stat",
+                    format!("anon 1\ninactive_file {}\nfile 9\n", 2 * G),
+                ),
+            ],
         );
+        // An unlimited leaf inherits the parent; an unlimited root adds nothing.
+        level(
+            "user.slice/app.slice/run-r1.scope",
+            &[("memory.max", "max\n".into())],
+        );
+        level("", &[("memory.max", "max\n".into())]);
+        let room = |rel: &str, rss| cgroup_v2_room_at(&root, rel, rss);
+        assert_eq!(
+            room("/user.slice/app.slice/run-r1.scope", 3 * G),
+            Some(11 * G)
+        );
+        // The same figure whatever this process holds of the charge: its own
+        // RSS is in the room, so allocating does not shrink it.
+        assert_eq!(
+            cgroup_level_room(Some(19 * G), Some(16 * G), Some(12 * G), 2 * G, 5 * G),
+            Some(11 * G)
+        );
+        // A tighter child: 5 GiB max, nothing charged.
+        level(
+            "user.slice/app.slice/run-r2.scope",
+            &[
+                ("memory.max", format!("{}", 5 * G)),
+                ("memory.current", "0".into()),
+            ],
+        );
+        assert_eq!(room("/user.slice/app.slice/run-r2.scope", 0), Some(5 * G));
+        // No limit anywhere.
+        level(
+            "free.slice",
+            &[("memory.max", "max".into()), ("memory.high", "max".into())],
+        );
+        assert_eq!(room("/free.slice", 0), None);
+        // Limit with no usage reading: the limit itself; others over the limit: 0.
+        assert_eq!(
+            cgroup_level_room(Some(8 * G), None, None, 0, 0),
+            Some(8 * G)
+        );
+        assert_eq!(
+            cgroup_level_room(None, Some(4 * G), Some(9 * G), 0, G),
+            Some(0)
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
-        // An unlimited leaf under a limited parent still inherits the parent.
-        let levels = [None, Some(8 * (1024usize * 1024 * 1024)), None];
-        let mut best: Option<usize> = None;
-        for b in levels.into_iter().flatten() {
-            best = Some(best.map_or(b, |c: usize| c.min(b)));
-        }
-        assert_eq!(best, Some(8 * (1024usize * 1024 * 1024)));
+    /// REGRESSION (2026-12-16): the v1 branch returned the static
+    /// `memory.limit_in_bytes`, so processes sharing the cgroup did not shrink
+    /// the auto budget, and an SCF planned against memory they held. It now
+    /// nets them out exactly as v2 does, at the tightest level.
+    #[test]
+    fn cgroup_v1_room_is_the_tightest_level_net_of_other_processes() {
+        const G: usize = 1 << 30;
+        let root = std::env::temp_dir().join(format!("ferric-cgroup-v1-{}", std::process::id()));
+        let level = |rel: &str, files: &[(&str, String)]| {
+            let d = root.join(rel);
+            std::fs::create_dir_all(&d).unwrap();
+            for (f, v) in files {
+                std::fs::write(d.join(f), v).unwrap();
+            }
+        };
+        // The shared tool cgroup: 14 GiB limit, 12 GiB charged, of which 1 GiB
+        // is inactive page cache; this process holds 2 GiB of the charge. The
+        // others hold 9 GiB, so this process may grow to 14 - 9 = 5 GiB, not 14.
+        level(
+            "process_api/job/tools",
+            &[
+                ("memory.limit_in_bytes", format!("{}\n", 14 * G)),
+                ("memory.usage_in_bytes", format!("{}\n", 12 * G)),
+                (
+                    "memory.stat",
+                    format!(
+                        "cache 1\nrss 1\ninactive_file 7\nhierarchical_memory_limit 1\n\
+                         total_inactive_file {}\n",
+                        G
+                    ),
+                ),
+            ],
+        );
+        // Unlimited parent and root (the v1 sentinel) add nothing.
+        level(
+            "process_api/job",
+            &[("memory.limit_in_bytes", "9223372036854771712\n".into())],
+        );
+        level(
+            "",
+            &[("memory.limit_in_bytes", "9223372036854771712\n".into())],
+        );
+        let room = |rel: &str, rss| cgroup_v1_room_at(&root, rel, rss);
+        assert_eq!(room("/process_api/job/tools", 2 * G), Some(5 * G));
+        // Its own RSS is in the room, so allocating does not shrink it.
+        assert_eq!(room("/process_api/job/tools", 4 * G), Some(7 * G));
+        // A stat without the hierarchical field falls back to `inactive_file`.
+        level(
+            "process_api/job/flat",
+            &[
+                ("memory.limit_in_bytes", format!("{}", 6 * G)),
+                ("memory.usage_in_bytes", format!("{}", 3 * G)),
+                ("memory.stat", format!("inactive_file {}\n", G)),
+            ],
+        );
+        assert_eq!(room("/process_api/job/flat", 0), Some(4 * G));
+        // A parent with use_hierarchy 0 is not charged for its children, so
+        // its tight limit (2 GiB, all used) must not shrink the child's room.
+        level(
+            "nohier",
+            &[
+                ("memory.limit_in_bytes", format!("{}", 2 * G)),
+                ("memory.usage_in_bytes", format!("{}", 2 * G)),
+                ("memory.use_hierarchy", "0\n".into()),
+            ],
+        );
+        level(
+            "nohier/child",
+            &[
+                ("memory.limit_in_bytes", format!("{}", 8 * G)),
+                ("memory.usage_in_bytes", format!("{}", G)),
+                ("memory.use_hierarchy", "0\n".into()),
+            ],
+        );
+        assert_eq!(room("/nohier/child", G), Some(8 * G));
+        // With use_hierarchy 1 the same parent does limit it.
+        std::fs::write(root.join("nohier/memory.use_hierarchy"), "1\n").unwrap();
+        assert_eq!(room("/nohier/child", G), Some(G));
+        // A path not visible here (no cgroup namespace) ends at the mount root:
+        // a limited root is the answer, an unlimited one is none.
+        assert_eq!(room("/docker/abc", 0), None);
+        level(
+            "",
+            &[
+                ("memory.limit_in_bytes", format!("{}", 8 * G)),
+                ("memory.usage_in_bytes", format!("{}", 2 * G)),
+            ],
+        );
+        assert_eq!(room("/docker/abc", 0), Some(6 * G));
+        // A tighter parent wins over a looser child.
+        assert_eq!(room("/process_api/job/tools", 2 * G), Some(5 * G));
+        assert_eq!(room("/process_api/job/flat", 0), Some(4 * G));
+        level(
+            "process_api/job",
+            &[
+                ("memory.limit_in_bytes", format!("{}", 3 * G)),
+                ("memory.usage_in_bytes", "0".into()),
+            ],
+        );
+        assert_eq!(room("/process_api/job/flat", 0), Some(3 * G));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// On THIS machine, whatever cgroup the test runs in, the detector must not

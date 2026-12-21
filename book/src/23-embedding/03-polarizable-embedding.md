@@ -187,22 +187,23 @@ $\tfrac12\mathrm{Tr}[P(h+F)]$ trace, the PCM convention of section @sec:reaction
 Claim T4 checks the Fock term by central difference. $E_{\mathrm{pol}}$ is
 quadratic in the density, so that difference is exact up to rounding.
 
-`solve_induction` assembles the matrix with the diagonal blocks $1/\alpha_i$
-and the off-diagonal blocks $-\mathsf T_{ij}$:
+`thole_factor` assembles the matrix with the diagonal blocks $1/\alpha_i$
+and the off-diagonal blocks $-\mathsf T_{ij}$, and factors it:
 
-<!-- excerpt: ferric-scf/src/polarizable.rs::solve_induction -->
+<!-- excerpt: ferric-scf/src/polarizable.rs::thole_factor -->
 ```rust
 b[(3 * i + a, 3 * i + a)] = 1.0 / site.alpha;
 ```
 
-<!-- excerpt: ferric-scf/src/polarizable.rs::solve_induction -->
+<!-- excerpt: ferric-scf/src/polarizable.rs::thole_factor -->
 ```rust
 b[(3 * i + a, 3 * j + c)] = -t[a][c];
 ```
 
-and `induce` forms the energy from the solved dipoles:
+`solve_induction` solves against that factor, and `induce_from_parts`, which
+`induce` and `induce_with` share, forms the energy from the solved dipoles:
 
-<!-- excerpt: ferric-scf/src/polarizable.rs::induce -->
+<!-- excerpt: ferric-scf/src/polarizable.rs::induce_from_parts -->
 ```rust
 e_pol -= 0.5
     * (dipoles[(i, 0)] * e_total[i][0]
@@ -217,8 +218,18 @@ e_pol -= 0.5
 | $\mathbf E^{\mathrm{ext}}$ | `e_total`, the right-hand side |
 | $E_{\mathrm{pol}}$ | `e_pol` |
 
-The system is solved densely (`solve_into`). A site with non-positive or
-non-finite $\alpha$ is an error, raised while the diagonal is filled.
+The system is solved densely (an LU factor and `solve_into`). A site with
+non-positive or non-finite $\alpha$ is an error, raised while the diagonal is
+filled.
+
+The matrix and the permanent field $\mathbf E^{\mathrm{perm}}$ depend only on
+the sites, their polarizabilities, the exclusions, $a$ and the permanent
+charges, never on the density. Inside an SCF they are built once per geometry
+(`ferric-scf/src/polarizable.rs::InductionContext`), and each iteration pays
+the QM field at the sites, one triangular solve and the Fock term
+(`induce_with`). The context keeps a copy of the sites and charges it was
+built from and refuses any other set, so a moved site needs a new context.
+`induce` builds and factors the matrix on every call, with the same bits.
 
 $E_{\mathrm{pol}}$ includes the self-polarization of the MM region by its own
 permanent charges. `mm_only_polarization_energy` returns that constant (the

@@ -53,6 +53,16 @@ pattern, with $\tilde T_{iajb} = T_{ibja}$. Its error is therefore first
 order in the CG residual, and the residual tolerance is tight
 (`cg_rtol` default $10^{-11}$).
 
+**Memory.** Before the localization and any integral (and, from the CLI,
+before the SCF) the run takes the early memory check of every local method
+(section @sec:amplitude-lmp2-reproducibility-memory). Beside the shared
+planes it charges the dense ladder blocks this driver has no streaming
+fallback for (`LocalLinLccdMemory`): the AO three-index tensor
+$N_{\mathrm{aux}}n_{\mathrm{bas}}^2$ while the ladder integrals are built,
+the hh Gram $n_o^4$, and for `Full` the whitened $N_{\mathrm{aux}}n_v^2$
+block. The same planes are debited from the memory pool when they are
+built.
+
 **The trivial limit.** $\epsilon = 0$ keeps every amplitude, the masked
 equations are the full spatial equations, and the solve reproduces exact
 LinLCCD of the same variant.

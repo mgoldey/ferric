@@ -25,6 +25,43 @@ use spill_os::{free_bytes_at, Advice};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
+/// A 3-index tensor that did not get the storage the budget alone would give
+/// it: a dressed band that fits the budget but not beside what is resident
+/// (spilled), or a raw tensor no memory tier holds (spilled or recomputed
+/// every pass). These change only cost, never a number a converged run
+/// reports beyond the reassociation floor, but a run that is slow for this
+/// reason must be able to say so after the fact, so each is handed to the
+/// [`set_tier_drop_hook`] (the SCF writes it to the run log) besides stderr.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TierDrop {
+    /// Which tensor (`"raw (P|mn)"`, `"dressed B[P,mn]"`).
+    pub tensor: &'static str,
+    /// The tier taken (`Tier::name`).
+    pub tier: &'static str,
+    /// Bytes the tensor would hold in core.
+    pub bytes: usize,
+    /// The budget it was decided against.
+    pub budget_bytes: usize,
+    /// Why (`"budget"`: no memory tier fits the budget; `"pool"`: fits the
+    /// budget, not beside what is resident).
+    pub reason: &'static str,
+}
+
+static TIER_DROP_HOOK: std::sync::OnceLock<fn(&TierDrop)> = std::sync::OnceLock::new();
+
+/// Install the process-wide receiver of [`TierDrop`]s (first call wins). The
+/// integrals crate cannot see the SCF's run log, so the SCF installs this.
+pub fn set_tier_drop_hook(hook: fn(&TierDrop)) {
+    let _ = TIER_DROP_HOOK.set(hook);
+}
+
+/// Hand a [`TierDrop`] to the hook, if one is installed.
+fn report_tier_drop(drop: TierDrop) {
+    if let Some(hook) = TIER_DROP_HOOK.get() {
+        hook(&drop);
+    }
+}
+
 /// `FERRIC_OOC_TRACE` descriptor: 3-index in-core/spill decision trace (env-only
 /// debug toggle). `=0`/`false`/`off` disable it (any other value enables it).
 static OOC_TRACE: ferric_core::config::ConfigVar<bool> = ferric_core::config::ConfigVar {
@@ -52,6 +89,24 @@ fn block_naux_for(budget_bytes: usize, nao: usize) -> usize {
 /// (one live scratch block) also stays well within budget.
 fn spill_block_naux_for(budget_bytes: usize, nao: usize) -> usize {
     block_naux_for(budget_bytes / 2, nao)
+}
+
+/// [`spill_block_naux_for`], for a spill or recompute source about to run at
+/// that width over `rows` aux rows: a collapse to one aux row per block is
+/// reported ([`ferric_core::memory::warn_width_collapsed`]). Probes and plans
+/// call [`spill_block_naux_for`] itself.
+fn running_spill_block_naux(budget_bytes: usize, nao: usize, rows: usize) -> usize {
+    let block = spill_block_naux_for(budget_bytes, nao);
+    if block == 1 && rows > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            "DF 3-index spill/recompute block",
+            block,
+            rows,
+            budget_bytes,
+            "one auxiliary row per block, every pass",
+        );
+    }
+    block
 }
 
 /// The tier [`ThreeIndexSource::build_band`] takes for a band of `band` aux
@@ -116,12 +171,26 @@ const PACKED_MIN_SCRATCH_ROWS: usize = 64;
 /// With the check it falls to the soft-charged spill/recompute tiers instead.
 /// With no pool installed there is nothing to consult.
 fn packed_in_core_fits(packed_bytes: usize, nao: usize, budget_bytes: usize) -> bool {
+    packed_in_core_fits_within(packed_bytes, nao, budget_bytes, pool_free_bytes())
+}
+
+/// What the shared pool has free right now; `usize::MAX` with no pool.
+fn pool_free_bytes() -> usize {
+    ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX)
+}
+
+/// [`packed_in_core_fits`] against an explicit `pool_free` (pure).
+fn packed_in_core_fits_within(
+    packed_bytes: usize,
+    nao: usize,
+    budget_bytes: usize,
+    pool_free: usize,
+) -> bool {
     let row = nao.saturating_mul(nao).saturating_mul(8);
     let head = row
         .saturating_mul(PACKED_MIN_SCRATCH_ROWS)
         .min(PACKED_SCRATCH_CAP_BYTES);
     let need = packed_bytes.saturating_add(head);
-    let pool_free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
     need <= budget_bytes && need <= pool_free
 }
 
@@ -797,6 +866,13 @@ fn admit_dressed_in_core(
              already resident; spilling it to disk",
             needed as f64 / 1e9,
         );
+        report_tier_drop(TierDrop {
+            tensor: "dressed B[P,mn]",
+            tier: jk_storage::Tier::Spill.name(),
+            bytes: needed,
+            budget_bytes,
+            reason: "pool",
+        });
     }
     let refused = charge.is_none();
     (charge, refused)
@@ -1031,14 +1107,15 @@ fn check_spill_disk_for(
 /// exact four-centre K, which builds no three-index tensor for exchange;
 /// `k_builder` only takes effect once RI-K is off. `needed` is the size of
 /// the dressed band being spilled (this rank's band under MPI). A
-/// range-separated functional has no exact-K route, so the remedy is scoped
-/// to ω = 0.
+/// range-separated functional keeps its long-range band fitted on every
+/// route; `rsh_sr_exchange = "link"` drops only the short-range tensor.
 fn exact_k_remedy(needed: u64) -> String {
     format!(
         " If exchange is density-fitted for HF or a global hybrid (RI-K, the default for \
          hybrid functionals), df_k_aux = \"\" selects exact four-centre K, which does not \
          build RI-K's tensor (the {:.2} GB being spilled; k_builder has no effect while RI-K \
-         is active, and range-separated functionals have no exact-K route).",
+         is active). A range-separated functional always fits its long-range band; \
+         rsh_sr_exchange = \"link\" builds the short-range band exactly and drops its tensor.",
         needed as f64 / 1e9,
     )
 }
@@ -1140,20 +1217,38 @@ fn packed_pair_len(nao: usize) -> usize {
 
 /// Pack `src` (b, nao, nao) into `dst` (b * packed_pair_len(nao)) lower
 /// triangle, row-major in (μ, ν≤μ) order.
+///
+/// A pure copy, one aux row per rayon task, like [`unpack_lower_triangle`]:
+/// it ran serially, and on the RI-MP2 packed in-core build of a 96-atom
+/// water chain (def2-SVP / def2-SVP-RIFIT, 768 bf) the `3c AO (P|mn)` phase
+/// ran at 2.05 threads busy of 4 (MEASURED 2026-12-20). Each packed row is
+/// filled from its own source plane only, so the result does not depend on
+/// the thread count.
 fn pack_lower_triangle(src: &ArrayView3<'_, f64>, nao: usize, dst: &mut [f64]) {
-    let b = src.shape()[0];
+    use rayon::prelude::*;
     let pair = packed_pair_len(nao);
-    debug_assert!(dst.len() >= b * pair);
-    for pl in 0..b {
-        let base = pl * pair;
-        let mut k = 0usize;
-        for mu in 0..nao {
-            for nu in 0..=mu {
-                dst[base + k] = src[(pl, mu, nu)];
-                k += 1;
-            }
+    let plane = nao * nao;
+    let b = src.shape()[0];
+    assert!(dst.len() >= b * pair);
+    if plane == 0 {
+        return;
+    }
+    let flat = src.as_slice().expect("pack source is standard layout");
+    dst[..b * pair]
+        .par_chunks_exact_mut(pair)
+        .zip(flat[..b * plane].par_chunks_exact(plane))
+        .for_each(|(packed, row)| pack_plane(row, nao, packed));
+}
+
+/// One aux row of [`pack_lower_triangle`]: the `(μ, ν ≤ μ)` values of the
+/// `nao × nao` plane `row` into `packed`.
+fn pack_plane(row: &[f64], nao: usize, packed: &mut [f64]) {
+    let mut k = 0usize;
+    for mu in 0..nao {
+        for nu in 0..=mu {
+            packed[k] = row[mu * nao + nu];
+            k += 1;
         }
-        debug_assert_eq!(k, pair);
     }
 }
 
@@ -1183,19 +1278,38 @@ fn pack_lower_triangle_in_place(blk: &mut Array3<f64>, nao: usize) -> Result<usi
 /// This is what keeps the packing a pure STORAGE change: `for_each_block`
 /// already hands out a view of `scratch`, so unpacking here means every
 /// consumer still sees the identical `(b, nao, nao)` values it saw before.
+///
+/// A pure copy, one aux row per rayon task: it ran serially and was ~9% of
+/// the wall time of a 920-bf rs-mp2-rpa scan (MEASURED 2026-12-14). Each row
+/// is filled from its own packed row only, so the result does not depend on
+/// the thread count.
 fn unpack_lower_triangle(src: &[f64], nao: usize, b: usize, dst: &mut Array3<f64>) {
+    use rayon::prelude::*;
     let pair = packed_pair_len(nao);
-    debug_assert!(src.len() >= b * pair);
-    for pl in 0..b {
-        let base = pl * pair;
-        let mut k = 0usize;
-        for mu in 0..nao {
-            for nu in 0..=mu {
-                let v = src[base + k];
-                dst[(pl, mu, nu)] = v;
-                dst[(pl, nu, mu)] = v;
-                k += 1;
-            }
+    let plane = nao * nao;
+    assert!(src.len() >= b * pair && dst.len() >= b * plane);
+    if plane == 0 {
+        return;
+    }
+    let flat = dst
+        .as_slice_mut()
+        .expect("unpack scratch is standard layout");
+    flat[..b * plane]
+        .par_chunks_exact_mut(plane)
+        .zip(src[..b * pair].par_chunks_exact(pair))
+        .for_each(|(row, packed)| unpack_plane(packed, nao, row));
+}
+
+/// One aux row of [`unpack_lower_triangle`]: the packed `(μ, ν ≤ μ)` values
+/// into both triangles of the `nao × nao` plane `row`.
+fn unpack_plane(packed: &[f64], nao: usize, row: &mut [f64]) {
+    let mut k = 0usize;
+    for mu in 0..nao {
+        for nu in 0..=mu {
+            let v = packed[k];
+            row[mu * nao + nu] = v;
+            row[nu * nao + mu] = v;
+            k += 1;
         }
     }
 }
@@ -1450,7 +1564,7 @@ impl ThreeIndexSource {
         // Over budget: one resident block, rebuilt per pass. `spill_block_naux_for`
         // is reused for the width; only ONE block is live here (versus two on the
         // spill pipeline), so that sizing is conservative for this backend.
-        let block_naux = spill_block_naux_for(budget_bytes, nao).min(naux.max(1));
+        let block_naux = running_spill_block_naux(budget_bytes, nao, naux).min(naux.max(1));
         // Charge only the ONE live block this backend holds -- not the full
         // tensor, which it never materialises.
         let _charge = charge_three_index_soft(
@@ -1526,6 +1640,45 @@ impl ThreeIndexSource {
         band_p1: usize,
         screen: Option<(&crate::qqr3::QqrBounds3, f64)>,
     ) -> Result<Self, FerricError> {
+        Self::build_band_beside(op, (obs, dfbs), budget_bytes, (band_p0, band_p1), screen, 0)
+    }
+
+    /// [`Self::build`] for a raw tensor that DF-K dresses into a band of
+    /// `dressed_beside` bytes held in core beside it (0: exactly
+    /// [`Self::build`]). The unpacked in-core tier is taken only when the raw
+    /// tensor AND that band fit the budget and the pool; otherwise the raw
+    /// tensor is held packed when that fits, so a dressed band that fits
+    /// beside a packed raw tensor is not pushed to disk by an unpacked one
+    /// twice its size. Every value is the unpacked tier's (`eri3_block` is
+    /// pure, and the dressing reads both layouts bitwise alike).
+    pub fn build_beside(
+        op: Operator,
+        obs: &PreparedBasis,
+        dfbs: &PreparedBasis,
+        budget_bytes: usize,
+        dressed_beside: usize,
+    ) -> Result<Self, FerricError> {
+        let naux = dfbs.nbasis();
+        Self::build_band_beside(
+            op,
+            (obs, dfbs),
+            budget_bytes,
+            (0, naux),
+            None,
+            dressed_beside,
+        )
+    }
+
+    /// [`Self::build_band_screened`] with the tier chosen beside a dressed
+    /// band of `dressed_beside` bytes ([`Self::build_beside`]).
+    fn build_band_beside(
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        budget_bytes: usize,
+        (band_p0, band_p1): (usize, usize),
+        screen: Option<(&crate::qqr3::QqrBounds3, f64)>,
+        dressed_beside: usize,
+    ) -> Result<Self, FerricError> {
         let naux = dfbs.nbasis();
         let nao = obs.nbasis();
         assert!(
@@ -1539,6 +1692,21 @@ impl ThreeIndexSource {
             .saturating_mul(8);
         let packed_bytes = band.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
         let (tier, _) = planned_residency(nao, band, budget_bytes);
+        let tier = jk_storage::tier_beside(tier, (nao, band), budget_bytes, dressed_beside);
+        if tier == jk_storage::Tier::Spill {
+            let budget_alone = jk_storage::memory_tier_within(nao, band, budget_bytes, usize::MAX);
+            report_tier_drop(TierDrop {
+                tensor: "raw (P|mn)",
+                tier: tier.name(),
+                bytes: packed_bytes,
+                budget_bytes,
+                reason: if budget_alone.is_some() {
+                    "pool"
+                } else {
+                    "budget"
+                },
+            });
+        }
         if ooc_trace() {
             eprintln!(
                 "[OOC build] naux={naux} band=[{band_p0},{band_p1}) nao={nao} needed={:.2}GB packed={:.2}GB budget={:.2}GB -> {}",
@@ -1652,7 +1820,7 @@ impl ThreeIndexSource {
             .saturating_mul(packed_pair_len(nao) as u64)
             .saturating_mul(8);
         preflight_spill(spill_bytes as usize, SpillKind::Raw)?;
-        let block_naux = spill_block_naux_for(budget_bytes, nao);
+        let block_naux = running_spill_block_naux(budget_bytes, nao, band);
         let mut file =
             tempfile::tempfile().map_err(|e| FerricError::General(format!("tempfile: {e}")))?;
 
@@ -2121,8 +2289,9 @@ impl ThreeIndexSource {
         })
     }
 
-    /// Bytes of the tensor itself that stay resident in this source.
-    fn tensor_resident_bytes(&self) -> usize {
+    /// Bytes of the tensor itself that stay resident in this source (0 for
+    /// the spill and recompute backends, which hold only a block).
+    pub fn tensor_resident_bytes(&self) -> usize {
         match &self.backend {
             Backend::InCore(a) => a.len().saturating_mul(8),
             Backend::InCorePacked { packed, .. } => packed.len().saturating_mul(8),
@@ -2292,7 +2461,7 @@ impl ThreeIndexSource {
         match &self.backend {
             Backend::InCore(eri) => Ok(eri.slice(ndarray::s![l0..l1, .., ..])),
             Backend::InCorePacked { packed, .. } => {
-                if scratch.dim() != (l1 - l0, nao, nao) {
+                if scratch.dim() != (l1 - l0, nao, nao) || !scratch.is_standard_layout() {
                     *scratch = Array3::zeros((l1 - l0, nao, nao));
                 }
                 let rows = packed.slice(ndarray::s![l0..l1, ..]);
@@ -3701,7 +3870,10 @@ mod tests {
                 .to_string()
         };
         assert_no_exact_k_remedy(&refuse(SpillKind::Raw));
-        assert_names_exact_k_remedy(&refuse(SpillKind::RiKDressed), "100.00 GB");
+        let rik = refuse(SpillKind::RiKDressed);
+        assert_names_exact_k_remedy(&rik, "100.00 GB");
+        // Range-separated functionals: the short-range band is the lever.
+        assert!(rik.contains("rsh_sr_exchange = \"link\""), "{rik}");
         // jk_storage = "direct" recomputes the raw tensor only; the RI-K band
         // spills regardless, so its refusal must not offer it.
         assert!(refuse(SpillKind::Raw).contains("jk_storage = \"direct\""));
@@ -4010,6 +4182,17 @@ mod tests {
         // Degenerate floor: even a budget below one row yields 1 (a single aux
         // row must always be representable) — pre-existing behavior.
         assert_eq!(spill_block_naux_for(500, 10), 1);
+    }
+
+    /// A spill or recompute source whose budget allows one aux row per block
+    /// says so; one that allows more does not change the width.
+    #[test]
+    fn a_spill_block_collapsed_to_one_row_is_reported() {
+        assert_eq!(running_spill_block_naux(4000, 10, 50), 2);
+        assert_eq!(running_spill_block_naux(500, 10, 50), 1);
+        assert!(ferric_core::memory::width_collapse_was_reported(
+            "DF 3-index spill/recompute block"
+        ));
     }
 
     #[test]

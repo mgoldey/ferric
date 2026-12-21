@@ -386,7 +386,9 @@ def test_oversized_ccsd_t_raises_not_oom():
     obs = ferric.BasisSet.bundled("cc-pvdz")
     aux = ferric.BasisSet.bundled("cc-pvdz-ri")
     try:
-        ferric.run_ccsd_t(mol, obs, aux, memory_budget_gb=1e-6)
+        # 1e-4 GiB: the reference SCF, which shares the budget, still runs (at
+        # 1e-5 its direct J/K buffers are the first refusal).
+        ferric.run_ccsd_t(mol, obs, aux, memory_budget_gb=1e-4)
     except RuntimeError as e:
         msg = str(e)
         # The CCSD stage (runs before (T)) or the (T) stage fires first —

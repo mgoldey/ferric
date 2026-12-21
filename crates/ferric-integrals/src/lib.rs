@@ -67,12 +67,17 @@ pub mod md3c1e;
 pub mod oneelectron;
 /// Integral operator kinds: Coulomb, erf/erfc-attenuated, Yukawa, Slater geminal.
 pub mod operator;
+
+pub mod pair_screen;
 /// The pVp integral `sum_a <d_a m|V|d_a n>` (spin-free X2C/DKH small-component potential).
 pub mod pvp;
 /// QQR distance-dependent integral screening (Ochsenfeld-style).
 pub mod qqr3;
 /// Schwarz upper bounds for integral screening.
 pub mod schwarz;
+/// Coulomb kernel for the low-`l` quartets of segmented s and p shells (the
+/// direct J/K builder's unrotated walk, `FERRIC_SEG_KERNEL`).
+pub mod seg_kernel;
 /// [`SiteBasis`](site_basis::SiteBasis): one Gaussian per MM site as a fake auxiliary
 /// `PreparedBasis`, used for Gaussian-smeared QM/MM charge potentials and their gradients.
 pub mod site_basis;

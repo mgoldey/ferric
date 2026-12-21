@@ -56,7 +56,8 @@ fn pair(
         .with_density_conv(1e-8)
         .with_max_iter(200);
     cfg_diis.xc = xc.map(|s| s.to_string());
-    cfg_diis.df_j_aux = xc.map(|_| "def2-universal-jkfit".to_string());
+    cfg_diis.df_j_aux =
+        xc.map(|_| ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let mut cfg_aurora = cfg_diis.clone();
     cfg_aurora.aurora = AuroraConfig {
         enabled: true,
@@ -272,7 +273,7 @@ fn the_low_exchange_gate_is_reachable_in_both_directions() {
         .with_density_conv(1e-8)
         .with_max_iter(300)
         .with_xc("PBE")
-        .with_df_j_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let (declined, declined_steps) = solve_counting_steps(&ctx, &mol, &prep, op, &bounds, &{
         let mut c = base.clone();
         c.aurora = AuroraConfig {

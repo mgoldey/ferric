@@ -87,8 +87,8 @@ fn cfg(xc: &str) -> RhfConfig {
     RhfConfig::default()
         .with_dft_grid(AtomicGridConfig::default())
         .with_xc(xc)
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
         .with_energy_conv(ENERGY_CONV)
         .with_density_conv(DENSITY_CONV)
         .with_max_iter(300)
@@ -255,8 +255,8 @@ fn wb97m_v_h2o_rks_vs_pyscf() {
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let c = cfg("wB97M-V")
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64);
     let res = solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &c).unwrap();
     assert!(res.converged);
@@ -282,8 +282,8 @@ fn tpssh_energy_decomposes_at_fixed_density() {
     let exact = |xc: Option<&str>| {
         let mut c = RhfConfig::default()
             .with_dft_grid(AtomicGridConfig::default())
-            .with_df_j_aux(String::new())
-            .with_df_k_aux(String::new())
+            .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+            .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
             .with_energy_conv(1e-10)
             .with_density_conv(1e-9)
             .with_max_iter(300);

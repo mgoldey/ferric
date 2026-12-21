@@ -25,15 +25,20 @@
     ],
     "cli:ccsd": [
       "ccsd",
-      "u-ccsd"
+      "u-ccsd",
+      "fno-ccsd"
     ],
     "cli:ccsd(t)": [
       "ccsd-t",
-      "u-ccsd-t"
+      "u-ccsd-t",
+      "fno-ccsd"
     ],
     "cli:drpa": [
       "drpa",
       "drpa-local"
+    ],
+    "cli:rpax": [
+      "rpax"
     ],
     "cli:dsd-pbep86": [
       "double-hybrid",
@@ -254,6 +259,9 @@
     "py:run_bse_tda": [
       "bse-tda"
     ],
+    "py:run_bse_full": [
+      "bse-full"
+    ],
     "py:run_casci": [
       "casci"
     ],
@@ -265,11 +273,13 @@
     ],
     "py:run_ccsd": [
       "ccsd",
-      "u-ccsd"
+      "u-ccsd",
+      "fno-ccsd"
     ],
     "py:run_ccsd_t": [
       "ccsd-t",
-      "u-ccsd-t"
+      "u-ccsd-t",
+      "fno-ccsd"
     ],
     "py:run_cdft": [
       "cdft"
@@ -301,6 +311,9 @@
     "py:run_drpa": [
       "drpa",
       "drpa-local"
+    ],
+    "py:run_rpax": [
+      "rpax"
     ],
     "py:run_drpa_gamma": [
       "pbc-drpa"
@@ -508,7 +521,8 @@
       "u-attenuated-mp2"
     ],
     "py:run_tddft": [
-      "tddft"
+      "tddft",
+      "pcm"
     ],
     "py:run_tdhf_static_polarizability": [
       "tdhf-static-polarizability"
@@ -519,6 +533,9 @@
     ],
     "py:run_u_gw": [
       "u-gw"
+    ],
+    "py:run_u_pdep_rpa": [
+      "u-pdep-rpa"
     ],
     "py:run_uhf": [
       "uhf",
@@ -918,6 +935,9 @@
     "py:run_omega_ri": [
       "omega-ri",
       "omega-ri-cdd-mp2"
+    ],
+    "py:run_adc2": [
+      "adc2"
     ]
   },
   "methods": {
@@ -1021,6 +1041,14 @@
         "scripts/rpa_quadrature_sympy.py"
       ]
     },
+    "rpax": {
+      "book": [
+        "book/src/18-rpa/07-rpax-plasmon.md#rpax-plasmon-second-order"
+      ],
+      "scripts": [
+        "scripts/rpax_plasmon_sympy.py"
+      ]
+    },
     "gw": {
       "book": [
         "book/src/20-gw-bse/03-correlation-self-energy.md#correlation-self-energy-frequency-integral",
@@ -1029,13 +1057,15 @@
         "book/src/20-gw-bse/02-screened-interaction.md#screened-interaction-dielectric-matrix-single-pole",
         "book/src/20-gw-bse/04-cohsex.md#cohsex-static-limit",
         "book/src/20-gw-bse/05-continuation-and-qp-equation.md#continuation-and-qp-equation-quasiparticle-equation",
+        "book/src/20-gw-bse/05-continuation-and-qp-equation.md#continuation-and-qp-equation-contour-deformation",
         "book/src/20-gw-bse/06-eigenvalue-self-consistency.md#eigenvalue-self-consistency-update"
       ],
       "scripts": [
         "scripts/gw_self_energy_sympy.py",
         "scripts/rpa_quadrature_sympy.py",
         "scripts/gw_hybrid_vmf_sympy.py",
-        "scripts/gw_evgw_sympy.py"
+        "scripts/gw_evgw_sympy.py",
+        "scripts/gw_contour_deformation_sympy.py"
       ]
     },
     "harmonic-frequencies": {
@@ -1174,7 +1204,8 @@
     },
     "linlccd": {
       "book": [
-        "book/src/16-coupled-cluster/05-linlccd.md#linlccd-equations"
+        "book/src/16-coupled-cluster/05-linlccd.md#linlccd-equations",
+        "book/src/16-coupled-cluster/05-linlccd.md#linlccd-closed-shell-ri"
       ],
       "scripts": [
         "scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py"
@@ -1361,11 +1392,13 @@
     "ri-mp2-gradient": {
       "book": [
         "book/src/15-correlated-gradients/01-lagrangian-zvector.md#lagrangian-zvector-z-vector-equation-ferric",
-        "book/src/15-correlated-gradients/02-rimp2-gradient.md#rimp2-gradient-fitted-ri-jk-reference"
+        "book/src/15-correlated-gradients/02-rimp2-gradient.md#rimp2-gradient-fitted-ri-jk-reference",
+        "book/src/15-correlated-gradients/01-lagrangian-zvector.md#lagrangian-zvector-factored-k"
       ],
       "scripts": [
         "scripts/mp2_gradient_sympy.py",
-        "scripts/mp2_variant_identities.py"
+        "scripts/mp2_variant_identities.py",
+        "scripts/zvector_factored_k_sympy.py"
       ]
     },
     "rohf": {
@@ -1467,11 +1500,15 @@
         "book/src/19-tddft/05-triplets.md#triplets-spin-blocks",
         "book/src/19-tddft/06-unrestricted.md#unrestricted-spin-problem",
         "book/src/19-tddft/06-unrestricted.md#unrestricted-each-root",
-        "book/src/19-tddft/01-response.md#response-matrix-free-solvers"
+        "book/src/19-tddft/01-response.md#response-matrix-free-solvers",
+        "book/src/19-tddft/07-pcm.md#pcm-kernel",
+        "book/src/19-tddft/08-srsh.md#srsh-def"
       ],
       "scripts": [
         "scripts/tddft_response_sympy.py",
-        "scripts/dft_fxc_kernel_sympy.py"
+        "scripts/dft_fxc_kernel_sympy.py",
+        "scripts/tddft_pcm_sympy.py",
+        "scripts/srsh_sympy.py"
       ]
     },
     "u-oo-rimp2": {
@@ -1535,6 +1572,15 @@
         "scripts/tddft_response_sympy.py"
       ]
     },
+    "bse-full": {
+      "book": [
+        "book/src/20-gw-bse/08-bse-tda.md#bse-full",
+        "book/src/19-tddft/02-oscillator-strengths.md#oscillator-strengths-length-gauge-formula"
+      ],
+      "scripts": [
+        "scripts/bse_full_sympy.py"
+      ]
+    },
     "tdhf-static-polarizability": {
       "book": [
         "book/src/20-gw-bse/09-rpax-static-polarizability.md#rpax-static-polarizability-response-matrices"
@@ -1590,10 +1636,12 @@
     },
     "u-ri-mp2-gradient": {
       "book": [
-        "book/src/15-correlated-gradients/07-u-rimp2-gradient.md#u-rimp2-gradient-energy-weights"
+        "book/src/15-correlated-gradients/07-u-rimp2-gradient.md#u-rimp2-gradient-energy-weights",
+        "book/src/15-correlated-gradients/01-lagrangian-zvector.md#lagrangian-zvector-factored-k"
       ],
       "scripts": [
-        "scripts/u_rimp2_gradient_sympy.py"
+        "scripts/u_rimp2_gradient_sympy.py",
+        "scripts/zvector_factored_k_sympy.py"
       ]
     },
     "u-att-rimp2-gradient": {
@@ -1618,7 +1666,8 @@
       ],
       "scripts": [
         "scripts/opmp3_identities_sympy.py",
-        "scripts/ump3_spin_blocks_sympy.py"
+        "scripts/ump3_spin_blocks_sympy.py",
+        "scripts/opmp3_closed_shell_sympy.py"
       ]
     },
     "cosmo": {
@@ -1834,6 +1883,23 @@
       ],
       "scripts": [
         "scripts/omega_ri_sympy.py"
+      ]
+    },
+    "fno-ccsd": {
+      "book": [
+        "book/src/16-coupled-cluster/09-fno.md#fno"
+      ],
+      "scripts": [
+        "scripts/fno_mp2_sympy.py"
+      ]
+    },
+    "adc2": {
+      "book": [
+        "book/src/16-coupled-cluster/10-adc2.md#adc2-equations",
+        "book/src/16-coupled-cluster/10-adc2.md#adc2-folding"
+      ],
+      "scripts": [
+        "scripts/cc_adc2_singlets_sympy.py"
       ]
     }
   },

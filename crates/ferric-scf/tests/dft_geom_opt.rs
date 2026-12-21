@@ -28,11 +28,11 @@ fn opt_cfg() -> OptimizeConfig {
 fn rhf_cfg_for(xc: &str, hybrid: bool) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_xc(xc)
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-9)
         .with_density_conv(1e-7);
     c.df_k_aux = if hybrid {
-        Some("def2-universal-jkfit".into())
+        Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
     } else {
         None
     };

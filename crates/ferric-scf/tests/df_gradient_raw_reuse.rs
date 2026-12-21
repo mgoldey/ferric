@@ -67,8 +67,8 @@ enum Ref {
 fn b3lyp_geometry_config() -> RhfConfig {
     RhfConfig::default()
         .with_xc("B3LYP")
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .for_geometry_task()
 }
 
@@ -95,7 +95,11 @@ fn setup(mol: Molecule) -> Setup {
     }
 }
 
+/// The SCF on the aux-major RI-JK route: the default pair-major route holds
+/// no raw tensor to keep (`raw_handoff`), so these tests pin the route that
+/// does.
 fn scf(s: &Setup, r: Ref, cfg: &RhfConfig) -> ScfResult {
+    let _aux = ferric_scf::df_pair::override_pair_layout_for_test(false);
     let ctx = ParallelContext::default();
     let op = Operator::coulomb();
     let res = match r {

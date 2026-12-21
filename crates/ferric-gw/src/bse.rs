@@ -1,4 +1,27 @@
-//! BSE (Bethe–Salpeter) singlet excitation energies, Tamm–Dancoff approximation.
+//! BSE (Bethe–Salpeter) singlet excitation energies: Tamm–Dancoff
+//! ([`crate::bse::run_bse_tda`]) and full, with the B block ([`crate::bse::run_bse_full`]).
+//!
+//! # Full (non-Tamm–Dancoff) BSE
+//!
+//! [`crate::bse::run_bse_full`] solves, on the SAME G0W0@HF quasiparticles, static W and
+//! `(ia)` window as [`crate::bse::run_bse_tda`] (it shares the whole driver, so the TDA
+//! matrix A is built by the same code), the coupled singlet problem
+//!
+//! ```text
+//!   A_{ia,jb} = (ε_a^QP − ε_i^QP) δ_ij δ_ab + 2(ia|jb)_v − (ab|W|ij)
+//!   B_{ia,jb} =                               2(ia|bj)_v − (ib|W|aj)
+//!   (A−B)^{1/2} (A+B) (A−B)^{1/2} Z = Ω² Z,   X+Y = Ω^{-1/2} (A−B)^{1/2} Z
+//! ```
+//!
+//! the form `ferric_tddft` solves for Casida TDDFT. B couples excitations to
+//! de-excitations; the same static W enters both blocks (no dynamical
+//! screening). Oscillator strengths use `X+Y` with `|X|² − |Y|² = 1`. The
+//! `(A−B)` matrix must be positive definite and every `Ω²` positive: a
+//! violation is an RPA-type instability of the kernel and is an error, not a
+//! dropped root. Dense `O(n²)` storage and `O(n³)` solve, `n = nocc·nvir`,
+//! about 8 `n×n` matrices at the peak.
+//!
+//! The Tamm–Dancoff text below describes the shared A matrix.
 //!
 //! Solves the BSE-TDA eigenproblem `A·X = Ω·X` on the GW reference, where the
 //! singlet TDA matrix in the particle–hole `(ia)` space is
@@ -32,6 +55,8 @@
 //! gap, worse than ferric's production dRPA/PDEP C6). See
 //! `run_rpax_static_polarizability`'s doc for the full caveat.
 
+use crate::bse_pcm::{BsePcm, PcmBlock};
+use ferric_core::davidson::{davidson_casida, davidson_tda, DavidsonSettings};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -41,12 +66,12 @@ use ferric_integrals::operator::Operator;
 use ferric_rpa::PdepRpaConfig;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
-use ndarray::{Array1, Array2};
+use ndarray::{Array1, Array2, Array3, Axis};
 use ndarray_linalg::{Eigh, Solve, UPLO};
 
 use crate::cohsex::project_b_into_pdep;
 use crate::method::GwMethod;
-use crate::{mo_b, run_gw, w_pdep, GwConfig};
+use crate::{mo_b, w_pdep, GwConfig};
 
 /// Fail-fast pre-flight guard for the dense particle–hole matrices these BSE/CIS
 /// drivers build over the (ia) space of size `n = nocc·nvir`. `n_dense` is the
@@ -71,10 +96,93 @@ fn check_bse_dense_alloc(
     )
 }
 
-/// Result of a BSE-TDA singlet excitation calculation.
+/// How the BSE eigenproblem is solved.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum BseSolver {
+    /// Build the dense `(ia)` matrices (`n = nocc·nvir`) and diagonalize them:
+    /// every root, `O(n²)` memory and `O(n³)` time. The default.
+    #[default]
+    Dense,
+    /// Matrix-free block Davidson for the lowest `n_roots`. The products never
+    /// form the `(ia)` matrices: the Coulomb term runs through the RI factors
+    /// `B^P_ia`, and the screened exchange `(ab|W|ij)` through the bare RI
+    /// factors plus the low-rank PDEP modes `w_α M^α` (`W = v + Σ_α w_α M^α M^α`,
+    /// truncated by the PDEP `trunc_thresh`). Memory is `O((N_aux + N_pdep) ·
+    /// nmo²)` plus the Davidson subspace, and each product costs
+    /// `O((N_aux + N_pdep) · nocc · nvir · nmo)`.
+    Davidson {
+        /// Roots wanted (the lowest). An unconverged root is an error.
+        n_roots: usize,
+        /// Iteration controls.
+        settings: DavidsonSettings,
+    },
+}
+
+/// The choices of a BSE run beyond the problem (`BseMethod`) and the starting
+/// point: the eigensolver and an optional implicit solvent. `default()` is the
+/// dense solver in vacuum.
+#[derive(Debug, Clone, Default)]
+pub struct BseOptions {
+    /// The eigensolver.
+    pub solver: BseSolver,
+    /// IEF-PCM response term of the kernel ([`BsePcm`]); `None` is vacuum. The
+    /// reference SCF must have been converged with `BsePcm::pcm`.
+    pub pcm: Option<BsePcm>,
+}
+
+impl BseSolver {
+    /// `"dense"` or `"davidson"`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Dense => "dense",
+            Self::Davidson { .. } => "davidson",
+        }
+    }
+}
+
+/// Which singlet BSE eigenproblem was solved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BseMethod {
+    /// Tamm–Dancoff: `A X = Ω X` ([`run_bse_tda`]).
+    Tda,
+    /// Full: A and B coupled, `(A−B)^{1/2}(A+B)(A−B)^{1/2} Z = Ω² Z`
+    /// ([`run_bse_full`]).
+    Full,
+}
+
+impl BseMethod {
+    /// `"tda"` or `"full"`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tda => "tda",
+            Self::Full => "full",
+        }
+    }
+
+    /// The driver's name in messages (`run_bse_tda` / `run_bse_full`).
+    pub(crate) fn driver(self) -> &'static str {
+        match self {
+            Self::Tda => "run_bse_tda",
+            Self::Full => "run_bse_full",
+        }
+    }
+
+    /// The label in diagnostics (`BSE-TDA` / `BSE-full`).
+    fn label(self) -> &'static str {
+        match self {
+            Self::Tda => "BSE-TDA",
+            Self::Full => "BSE-full",
+        }
+    }
+}
+
+/// Result of a BSE singlet excitation calculation ([`run_bse_tda`] or
+/// [`run_bse_full`]; [`Self::method`] says which).
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct BseResult {
+    /// The eigenproblem solved: Tamm–Dancoff or full.
+    pub method: BseMethod,
     /// Singlet excitation energies Ω_n (Hartree), ascending.
     pub omega: Vec<f64>,
     /// Number of active occupied orbitals in the BSE window (frozen core excluded).
@@ -98,6 +206,21 @@ pub struct BseResult {
     /// energies are wrong — the measured attenuation from a far-from-Fermi
     /// QP energy to the lowest Ω is ~4 orders of magnitude.
     pub qp_suspect_mos: Vec<usize>,
+    /// The eigensolver that ran: `"dense"` (every root) or `"davidson"` (the
+    /// lowest `n_roots`, matrix-free).
+    pub solver: &'static str,
+    /// Davidson iterations (0 for the dense solver).
+    pub iterations: usize,
+    /// Final residual norm of each Davidson root (empty for the dense solver).
+    pub residuals: Vec<f64>,
+    /// Dielectric of the PCM response term (`None` in vacuum).
+    pub pcm_response_epsilon: Option<f64>,
+    /// Whether the solvent also entered the quasiparticle energies and the
+    /// direct term (`BsePcm::state_specific`), not only the local-field term.
+    pub pcm_state_specific: bool,
+    /// Whether that polarisation self-energy was the full static COHSEX sum
+    /// (`BsePcm::full_self_energy`) and not its `n = p` term.
+    pub pcm_full_self_energy: bool,
 }
 
 impl BseResult {
@@ -116,7 +239,8 @@ impl std::fmt::Display for BseResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "BSE-TDA: {} excitations, lowest {:.4} eV (f = {:.6})",
+            "{}: {} excitations, lowest {:.4} eV (f = {:.6})",
+            self.method.label(),
             self.omega.len(),
             self.lowest_ev(),
             self.lowest_oscillator_strength()
@@ -172,7 +296,7 @@ fn tda_oscillator_strengths(
     nvir: usize,
 ) -> Vec<f64> {
     let n = nocc * nvir;
-    debug_assert_eq!(evecs.shape(), &[n, n]);
+    debug_assert_eq!(evecs.shape(), &[n, evals.len()]);
 
     // Occ-virt dipole block <i|r|a> for i in the active occ window, a in the
     // active virt window (local indices), one Array2 per Cartesian axis.
@@ -180,8 +304,8 @@ fn tda_oscillator_strengths(
     let orbv = mo_coeff.slice(ndarray::s![.., nocc_total..(nocc_total + nvir)]);
     let dip_ia: [Array2<f64>; 3] = std::array::from_fn(|d| orbo.t().dot(&mu_ao[d]).dot(&orbv));
 
-    let mut f = Vec::with_capacity(n);
-    for state in 0..n {
+    let mut f = Vec::with_capacity(evals.len());
+    for state in 0..evals.len() {
         let x = evecs.column(state);
         let mut mu = [0.0_f64; 3];
         for (d, dip) in dip_ia.iter().enumerate() {
@@ -270,6 +394,19 @@ fn warn_suspect_qp_in_diagonal(label: &str, suspect: &[usize], n_total: usize) {
     );
 }
 
+/// BSE reads every (p, q) pair of the dressed RI tensor: refuse one that
+/// holds only some rows (its GW window must span every active MO).
+fn full_rows(label: &str, mob: &mo_b::MoB) -> Result<(), FerricError> {
+    if mob.rows == (0..mob.n_act) {
+        Ok(())
+    } else {
+        Err(FerricError::General(format!(
+            "{label}: the dressed MO tensor holds rows {:?} of {}, BSE needs all",
+            mob.rows, mob.n_act
+        )))
+    }
+}
+
 /// [`run_bse_tda`] on the system `aux` was prepared on (see [`PreparedAux`]):
 /// `rhf` is checked against that system first
 /// ([`PreparedAux::check_reference`]).
@@ -281,20 +418,130 @@ pub fn run_bse_tda_on(
     pdep_cfg: &PdepRpaConfig,
     frozen_core: usize,
 ) -> Result<BseResult, FerricError> {
+    run_bse_on(
+        aux,
+        rhf,
+        None,
+        pdep_cfg,
+        frozen_core,
+        BseMethod::Tda,
+        &BseOptions::default(),
+    )
+}
+
+/// [`run_bse_full`] on the system `aux` was prepared on; the checks of
+/// [`run_bse_tda_on`].
+pub fn run_bse_full_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+) -> Result<BseResult, FerricError> {
+    run_bse_on(
+        aux,
+        rhf,
+        None,
+        pdep_cfg,
+        frozen_core,
+        BseMethod::Full,
+        &BseOptions::default(),
+    )
+}
+
+/// [`run_bse_tda_on`] on a closed-shell Kohn–Sham reference: G0W0@KS
+/// quasiparticle energies (Σx − v_mf inside the QP equation, `vxc_diag` from
+/// [`crate::vxc_mo::vxc_diagonal_mo_on_grids`] on the reference's own grids,
+/// the same shift [`crate::run_gw`] takes), then the statically screened BSE
+/// on the KS orbitals. `rks` is any closed-shell reference `vxc_diag` was
+/// built from: a pure functional, a global hybrid or a range-separated hybrid.
+///
+/// The BSE kernel has no exchange–correlation term of its own: the reference
+/// enters through the orbitals, the quasiparticle energies and the RPA
+/// screening, as in every BSE@GW@KS code. The result is therefore a different
+/// approximation from the HF-based [`run_bse_tda_on`], not a refinement of it.
+pub fn run_bse_tda_ks_on(
+    aux: &PreparedAux<'_>,
+    rks: &ScfResult,
+    vxc_diag: &ndarray::Array1<f64>,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+) -> Result<BseResult, FerricError> {
+    run_bse_on(
+        aux,
+        rks,
+        Some(vxc_diag),
+        pdep_cfg,
+        frozen_core,
+        BseMethod::Tda,
+        &BseOptions::default(),
+    )
+}
+
+/// [`run_bse_full_on`] on a closed-shell Kohn–Sham reference: the coupled A/B
+/// problem on G0W0@KS quasiparticle energies. See [`run_bse_tda_ks_on`].
+pub fn run_bse_full_ks_on(
+    aux: &PreparedAux<'_>,
+    rks: &ScfResult,
+    vxc_diag: &ndarray::Array1<f64>,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+) -> Result<BseResult, FerricError> {
+    run_bse_on(
+        aux,
+        rks,
+        Some(vxc_diag),
+        pdep_cfg,
+        frozen_core,
+        BseMethod::Full,
+        &BseOptions::default(),
+    )
+}
+
+/// BSE on the system `aux` was prepared on, with every choice made explicit:
+/// the starting point (`vxc_diag` `None` for the G0W0@HF route on an RHF
+/// reference, `Some` for G0W0@KS on a Kohn–Sham one, the diagonal built as for
+/// [`crate::run_gw`]), the problem (`method`) and the eigensolver (`solver`).
+/// [`run_bse_tda_on`], [`run_bse_full_on`], [`run_bse_tda_ks_on`] and
+/// [`run_bse_full_ks_on`] are this with the dense solver.
+pub fn run_bse_solver_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    vxc_diag: Option<&ndarray::Array1<f64>>,
+    method: BseMethod,
+    opts: &BseOptions,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+) -> Result<BseResult, FerricError> {
+    run_bse_on(aux, rhf, vxc_diag, pdep_cfg, frozen_core, method, opts)
+}
+
+fn run_bse_on(
+    aux: &PreparedAux<'_>,
+    rhf: &ScfResult,
+    vxc_diag: Option<&ndarray::Array1<f64>>,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+    method: BseMethod,
+    opts: &BseOptions,
+) -> Result<BseResult, FerricError> {
     let sys = aux.system();
     aux.check_reference(rhf)?;
     // The kernel refuses an open-shell reference with its own message.
     if rhf.spin == ferric_scf::Spin::Restricted {
-        aux.check_virtual_orbitals("run_bse_tda_on", rhf)?;
+        let name = match method {
+            BseMethod::Tda => "run_bse_tda_on",
+            BseMethod::Full => "run_bse_full_on",
+        };
+        aux.check_virtual_orbitals(name, rhf)?;
     }
-    run_bse_tda(
-        sys.mol(),
-        sys.basis(),
-        aux.basis(),
-        sys.op(),
+    run_bse(
+        (sys.mol(), sys.basis(), aux.basis(), sys.op()),
         rhf,
+        vxc_diag,
         pdep_cfg,
         frozen_core,
+        method,
+        opts,
     )
 }
 
@@ -323,10 +570,101 @@ pub fn run_bse_tda(
     pdep_cfg: &PdepRpaConfig,
     frozen_core: usize,
 ) -> Result<BseResult, FerricError> {
+    run_bse(
+        (mol, obs, dfbs, op),
+        rhf,
+        None,
+        pdep_cfg,
+        frozen_core,
+        BseMethod::Tda,
+        &BseOptions::default(),
+    )
+}
+
+/// Run the FULL (non-Tamm–Dancoff) singlet BSE on a closed-shell RHF
+/// reference: [`run_bse_tda`]'s G0W0@HF quasiparticles, static W, frozen core
+/// and `(ia)` window, with the coupling block B added and the Casida form
+/// solved (module docs). Same arguments and same refusals as [`run_bse_tda`];
+/// [`BseResult::omega`] is the lowest Ω of the coupled problem, and the
+/// oscillator strengths use the normalized `X+Y`.
+///
+/// `run_bse_tda` and this function share one driver, so the QP energies, the
+/// A matrix and the window are identical by construction; the full result is
+/// lower than the TDA one by the B-block coupling.
+pub fn run_bse_full(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+) -> Result<BseResult, FerricError> {
+    run_bse(
+        (mol, obs, dfbs, op),
+        rhf,
+        None,
+        pdep_cfg,
+        frozen_core,
+        BseMethod::Full,
+        &BseOptions::default(),
+    )
+}
+
+/// The shared driver of [`run_bse_tda`] and [`run_bse_full`].
+/// Refuse Davidson controls that cannot make a converged solve, before any
+/// SCF or GW work: a NaN tolerance makes every `residual > tol` test false, so
+/// the iteration would "converge" on its first pass.
+fn validate_solver(method: BseMethod, solver: &BseSolver) -> Result<(), FerricError> {
+    if let BseSolver::Davidson { n_roots, settings } = solver {
+        if *n_roots == 0 {
+            return Err(FerricError::General(format!(
+                "{}: Davidson n_roots must be at least 1",
+                method.driver()
+            )));
+        }
+        if !(settings.conv_tol.is_finite() && settings.conv_tol > 0.0) {
+            return Err(FerricError::General(format!(
+                "{}: Davidson conv_tol must be finite and positive (got {})",
+                method.driver(),
+                settings.conv_tol
+            )));
+        }
+        if settings.max_iter == 0 {
+            return Err(FerricError::General(format!(
+                "{}: Davidson max_iter must be at least 1",
+                method.driver()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn run_bse(
+    (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
+    rhf: &ScfResult,
+    vxc_diag: Option<&ndarray::Array1<f64>>,
+    pdep_cfg: &PdepRpaConfig,
+    frozen_core: usize,
+    method: BseMethod,
+    opts: &BseOptions,
+) -> Result<BseResult, FerricError> {
+    validate_solver(method, &opts.solver)?;
+    if let Some(p) = &opts.pcm {
+        p.check_reference(rhf.pcm.as_ref(), method.driver())?;
+        if !rhf.converged {
+            return Err(FerricError::General(format!(
+                "{}: the solvated reference SCF did not converge; a PCM response on its orbitals \
+                 would be meaningless",
+                method.driver()
+            )));
+        }
+    }
     if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
-        return Err(FerricError::General(
-            "run_bse_tda: closed-shell (RHF) only".into(),
-        ));
+        return Err(FerricError::General(format!(
+            "{}: closed-shell (RHF) only",
+            method.driver()
+        )));
     }
     let nmo = rhf.eps_r().len();
     let nocc_total = (mol.nelec() as usize) / 2;
@@ -339,11 +677,31 @@ pub fn run_bse_tda(
         ev_conv_thresh: 1e-4,
         pade_npts: 0,
         qp_newton_damp: 1.0,
+        // Padé for every state, as before the continuation option: the
+        // all-MO diagonal would put every core and high virtual on contour
+        // deformation, at many real-frequency W builds per state, and the
+        // lowest Ω move by <= 1.1e-7 Ha under QP changes of these MOs
+        // (`flag_suspect_qp`). Whether BSE should take the hybrid gate is
+        // left open. (That is the `QpContinuation::Hybrid` option, not a
+        // hybrid functional: a KS reference takes this same continuation.)
+        qp_continuation: crate::QpContinuation::Pade,
         frozen_core,
         memory_budget_bytes: pdep_cfg.memory_budget_bytes,
         verbose: pdep_cfg.verbose,
+        ..Default::default()
     };
-    let gw = run_gw(mol, obs, dfbs, op, rhf, pdep_cfg, &gw_cfg, None)?;
+    let (mut gw, mob) = crate::run_gw_keep_b(
+        crate::GwSystem::new(mol, obs, dfbs, op),
+        rhf,
+        pdep_cfg,
+        &gw_cfg,
+        vxc_diag,
+    )?;
+    // The inverse-dielectric stack (n_quad·M² doubles) is dead from here: BSE
+    // reads the static eigenvalues and the eigenpotentials only. Its charge
+    // ended when `run_gw` returned, so free it rather than hold it uncharged
+    // through b_full, m_proj, the dense A and its eigensolve.
+    gw.pdep.inv_dielectric_freq = None;
 
     // Conditioning diagnostic: name the MOs whose QP solve is poorly determined
     // and which are about to land on the TDA diagonal. Observability only — the
@@ -354,7 +712,7 @@ pub fn run_bse_tda(
         gw.z_factor.as_slice().expect("z_factor is contiguous"),
         &gw.qp_converged,
     );
-    warn_suspect_qp_in_diagonal("BSE-TDA", &qp_suspect_mos, gw.mo_indices.len());
+    warn_suspect_qp_in_diagonal(method.label(), &qp_suspect_mos, gw.mo_indices.len());
 
     // Map absolute MO index → QP energy.
     let mut eps_qp_full = rhf.eps_r().to_vec(); // fallback = HF (should be fully overwritten)
@@ -368,21 +726,85 @@ pub fn run_bse_tda(
     let nvir = nmo - nocc_total;
     let n = nocc * nvir;
     if n == 0 {
-        return Err(FerricError::General("run_bse_tda: empty (ia) space".into()));
+        return Err(FerricError::General(format!(
+            "{}: empty (ia) space",
+            method.driver()
+        )));
     }
-    // Fail-fast on the dense TDA matrix a_mat (:162, one n×n f64 buffer).
-    check_bse_dense_alloc("BSE-TDA", n, 1, pdep_cfg.memory_budget_bytes)?;
+    // Fail-fast on the dense matrices: the TDA matrix a_mat (:162, one n×n
+    // f64 buffer), or for the full problem A, B and the Casida solve's
+    // co-resident copies ([`FULL_DENSE_MATS`]).
+    // (+1: the dense PCM term is one more `n x n` matrix; the state-specific
+    // direct terms hold two more beside it, see below.)
+    let n_mats = dense_matrix_count(method, opts);
+    if matches!(opts.solver, BseSolver::Dense) {
+        check_bse_dense_alloc(method.label(), n, n_mats, pdep_cfg.memory_budget_bytes)?;
+    }
+    // The solvent's response term (the reference's orbitals are the solvated
+    // ones; see `crate::bse_pcm`). Its planes stay charged until the driver
+    // returns.
+    let (pcm_block, _pcm_charge) = match opts.pcm.as_ref() {
+        Some(p) => {
+            let (blk, charge) = PcmBlock::build(
+                p,
+                mol,
+                obs,
+                rhf.mos_r().view(),
+                (first_act, nocc_total, nvir),
+                pdep_cfg.memory_budget_bytes,
+                matches!(method, BseMethod::Full),
+            )?;
+            (Some(blk), Some(charge))
+        }
+        None => (None, None),
+    };
+    // The dense contraction `L^T Q L` runs in column blocks beside the live A
+    // matrix: fail fast on that scratch, which the `n x n` count above omits.
+    if let (BseSolver::Dense, Some(blk)) = (&opts.solver, pcm_block.as_ref()) {
+        ferric_core::memory::check_alloc(
+            "BSE PCM dense assembly scratch",
+            blk.dense_scratch_words().saturating_mul(8),
+            ferric_core::memory::resolve_budget_bytes(pdep_cfg.memory_budget_bytes),
+        )?;
+    }
+    let pcm_response_epsilon = opts.pcm.as_ref().map(|p| p.response_epsilon);
+    let pcm_state_specific = pcm_block.as_ref().is_some_and(PcmBlock::is_state_specific);
+    let pcm_full_self_energy = pcm_block
+        .as_ref()
+        .is_some_and(PcmBlock::is_full_self_energy);
+    // State-specific solvent: the polarisation self-energy of every orbital of
+    // the window, as the first-order-exact quasiparticle shift Z * Sigma_pol
+    // (see `crate::bse_pcm`). The direct-term halves enter the kernels below.
+    if let Some((sig_occ, sig_vir)) = pcm_block
+        .as_ref()
+        .and_then(PcmBlock::polarisation_self_energy)
+    {
+        let mut z_full = vec![1.0_f64; nmo];
+        for (k, &mo) in gw.mo_indices.iter().enumerate() {
+            // Z = 0 (a clamped solve) gives no shift, as `Z * Sigma_pol` says;
+            // only a non-finite Z falls back to 1.
+            let z = gw.z_factor[k];
+            if z.is_finite() && z >= 0.0 {
+                z_full[mo] = z;
+            }
+        }
+        for (i, sg) in sig_occ.iter().enumerate() {
+            eps_qp_full[first_act + i] += z_full[first_act + i] * sg;
+        }
+        for (a, sg) in sig_vir.iter().enumerate() {
+            eps_qp_full[nocc_total + a] += z_full[nocc_total + a] * sg;
+        }
+        let ev = 27.211_386_245_988;
+        eprintln!(
+            "ferric BSE PCM (state-specific): polarisation shift of HOMO {:+.3} eV, LUMO {:+.3} eV",
+            z_full[nocc_total - 1] * sig_occ[nocc - 1] * ev,
+            z_full[nocc_total] * sig_vir[0] * ev
+        );
+    }
 
-    // 3. Dressed B̃^P_{pq} over all MO pairs + projection M[α,p,q] = Σ_P Ṽ_α b̃^P_pq.
-    let mob = mo_b::build_full_b(
-        mol,
-        obs,
-        dfbs,
-        op,
-        rhf,
-        frozen_core,
-        pdep_cfg.memory_budget_bytes,
-    )?;
+    // 3. Dressed B̃^P_{pq} over all MO pairs (the one GW built: its window is
+    //    every MO) + projection M[α,p,q] = Σ_P Ṽ_α b̃^P_pq.
+    full_rows(method.label(), &mob)?;
     let (v_dressed, _dev) = w_pdep::redress_with_check(&mob.v_inv_sqrt, &gw.pdep.eigenpotentials)?;
     let m_proj = project_b_into_pdep(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?; // (M, n_act, n_act), local MO indices
     let m_modes = m_proj.shape()[0];
@@ -412,6 +834,92 @@ pub fn run_bse_tda(
             (lumo - homo) * 27.211_386_245_988,
             -homo * 27.211_386_245_988
         );
+    }
+
+    // Diagnostic only (never changes a result, never aborts the solve): the
+    // additive and the coupled static solvent self-energy of the frontier
+    // orbitals (see `PcmBlock::coupled_wsolv`).
+    if std::env::var_os("FERRIC_BSE_COUPLED_SCREENING_DIAG").is_some() {
+        if let Some(blk) = pcm_block.as_ref().filter(|b| b.is_state_specific()) {
+            // The report allocates `(n_tess, n)` planes: charge them, and skip
+            // the report (never the solve) when the pool cannot hold them.
+            let report_words = blk.cohsex_workspace_words();
+            match ferric_core::memory::pool::reserve_global(
+                "BSE static COHSEX report",
+                report_words.saturating_mul(8),
+            ) {
+                Ok(_guard) => blk.report_static_cohsex(),
+                Err(e) => eprintln!("ferric BSE PCM static COHSEX report skipped: {e}"),
+            }
+            let b = &mob.b_full;
+            let naux = b.shape()[0];
+            let words = naux * (nocc * nvir + nocc + nvir) + nocc * nvir;
+            let label = "BSE coupled-screening diagnostic copies";
+            match ferric_core::memory::pool::reserve_global(label, words * 8) {
+                Ok(_guard) => {
+                    let (o, v) = (0..nocc, nocc..nocc + nvir);
+                    let b_ov = b
+                        .slice(ndarray::s![.., o.clone(), v.clone()])
+                        .to_owned()
+                        .into_shape_with_order((naux, nocc * nvir))
+                        .expect("contiguous");
+                    let b_oo = Array2::from_shape_fn((naux, nocc), |(q, i)| b[[q, i, i]]);
+                    let b_vv =
+                        Array2::from_shape_fn((naux, nvir), |(q, a)| b[[q, nocc + a, nocc + a]]);
+                    let mut delta = Array1::<f64>::zeros(nocc * nvir);
+                    for i in 0..nocc {
+                        for a in 0..nvir {
+                            delta[i * nvir + a] =
+                                rhf.eps_r()[nocc_total + a] - rhf.eps_r()[first_act + i];
+                        }
+                    }
+                    if let Err(e) = blk.report_coupled_screening(&b_ov, &delta, &b_oo, &b_vv) {
+                        eprintln!("ferric BSE PCM coupled screening diagnostic skipped: {e}");
+                    }
+                }
+                Err(e) => eprintln!("ferric BSE PCM coupled screening diagnostic skipped: {e}"),
+            }
+        }
+    }
+
+    // Matrix-free route: never forms the (ia) matrices.
+    if let BseSolver::Davidson { n_roots, settings } = &opts.solver {
+        let out = bse_davidson(
+            method,
+            (&mob.b_full, &m_proj, &w_red),
+            &eps_qp_full,
+            (first_act, nocc_total, nocc, nvir),
+            (*n_roots, settings, pdep_cfg.memory_budget_bytes),
+            pcm_block.as_ref(),
+        )?;
+        let mu_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
+        let omega = out.eigenvalues.to_vec();
+        let oscillator_strength = tda_oscillator_strengths(
+            &out.eigenvalues,
+            &out.vectors,
+            &mu_ao,
+            rhf.mos_r(),
+            first_act,
+            nocc_total,
+            nocc,
+            nvir,
+        );
+        let eps_qp_act: Vec<f64> = (first_act..nmo).map(|p| eps_qp_full[p]).collect();
+        return Ok(BseResult {
+            method,
+            omega,
+            nocc,
+            nvir,
+            eps_qp: eps_qp_act,
+            oscillator_strength,
+            qp_suspect_mos,
+            solver: "davidson",
+            iterations: out.iterations,
+            residuals: out.residuals,
+            pcm_response_epsilon,
+            pcm_state_specific,
+            pcm_full_self_energy,
+        });
     }
 
     // Bare Coulomb (pq|rs) = Σ_P b̃^P_pq b̃^P_rs from the dressed RI tensor.
@@ -446,7 +954,15 @@ pub fn run_bse_tda(
     // with_blas_threads guard is needed. Serial below PAR_ROWS_THRESHOLD.
     // Bind the guard (not `_`): the charge must live as long as the matrices,
     // and `let _ = ..` would credit the bytes back at this semicolon.
-    let _dense = check_dense_response_alloc("BSE/TDA", n, 1, None)?;
+    let _dense = check_dense_response_alloc(
+        match method {
+            BseMethod::Tda => "BSE/TDA",
+            BseMethod::Full => "BSE/full",
+        },
+        n,
+        n_mats,
+        None,
+    )?;
     let mut a_mat = Array2::<f64>::zeros((n, n));
     let fill_row = |ia: usize, row: &mut [f64]| {
         let i = ia / nvir;
@@ -485,6 +1001,65 @@ pub fn run_bse_tda(
         }
     }
 
+    // 4b. The full problem's coupling block, same row-independent structure:
+    //     B_{ia,jb} = 2(ia|bj)_v − (ib|W|aj), symmetric in (ia) <-> (jb).
+    //     (ia|bj) = (ia|jb) for real orbitals; (ib|W|aj) puts the OCC-VIRT
+    //     pairs (i,b) and (a,j) on the screened operator, where A has the
+    //     occ-occ / virt-virt pairs (ab|W|ij).
+    let mut b_mat = (method == BseMethod::Full).then(|| {
+        let mut b_mat = Array2::<f64>::zeros((n, n));
+        let fill_b_row = |ia: usize, row: &mut [f64]| {
+            let i = ia / nvir;
+            let a = ia % nvir;
+            let a_loc = nocc + a;
+            for j in 0..nocc {
+                for bb in 0..nvir {
+                    let b_loc = nocc + bb;
+                    let coul = bare(i, a_loc, j, b_loc); // (ia|jb) = (ia|bj)
+                    let scr = screened(i, b_loc, a_loc, j); // (ib|W|aj)
+                    row[j * nvir + bb] = 2.0 * coul - scr;
+                }
+            }
+        };
+        if n >= PAR_ROWS_THRESHOLD {
+            use rayon::prelude::*;
+            b_mat
+                .as_slice_mut()
+                .expect("b_mat is contiguous (row-major default)")
+                .par_chunks_mut(n)
+                .enumerate()
+                .for_each(|(ia, row)| fill_b_row(ia, row));
+        } else {
+            let flat = b_mat
+                .as_slice_mut()
+                .expect("b_mat is contiguous (row-major default)");
+            for (ia, row) in flat.chunks_mut(n).enumerate() {
+                fill_b_row(ia, row);
+            }
+        }
+        b_mat
+    });
+
+    // 4c. The solvent's response term sits where c_J (ia|jb) does, in A and in B
+    //     (c_J = 2 for singlets), as in the TDDFT kernel.
+    if let Some(p) = &pcm_block {
+        {
+            let term = 2.0 * p.dense();
+            a_mat += &term;
+            if let Some(b) = b_mat.as_mut() {
+                *b += &term;
+            }
+        } // `term` is dropped before the direct contraction below is formed.
+          // State-specific: the solvent's screening of the electron-hole
+          // attraction (the self-energy half is already in `eps_qp_full`).
+        if let Some((a_dir, b_dir)) = p.dense_direct() {
+            a_mat += &a_dir;
+            if let (Some(b), Some(bd)) = (b_mat.as_mut(), b_dir) {
+                *b += &bd;
+            }
+        }
+    }
+
     // 5. Eigenvalues (Hermitian). The nov×nov dense eigendecomposition is the
     //    dominant serial cost of BSE-TDA — raise BLAS threads on it under the
     //    opt-in guard.
@@ -494,8 +1069,14 @@ pub fn run_bse_tda(
     //    (CLI/Python/tests), never from inside a rayon par_iter. So no enclosing
     //    parallel region; opt_in_blas_threads() self-guards to 1 from a rayon
     //    worker regardless, and defaults to 1 (bit-identical to today).
-    let (evals, evecs) = with_blas_threads(opt_in_blas_threads(), || a_mat.eigh(UPLO::Upper))
-        .map_err(|e| FerricError::Lapack(format!("BSE-TDA eigh: {e}")))?;
+    //    The full problem takes the Casida form of those same eigensolves
+    //    ([`solve_bse_casida`]); `evecs` is then `X+Y` (|X|²−|Y|² = 1), which
+    //    is what the oscillator strengths below contract.
+    let (evals, evecs) = match b_mat.as_ref() {
+        None => with_blas_threads(opt_in_blas_threads(), || a_mat.eigh(UPLO::Upper))
+            .map_err(|e| FerricError::Lapack(format!("BSE-TDA eigh: {e}")))?,
+        Some(b) => with_blas_threads(opt_in_blas_threads(), || solve_bse_casida(&a_mat, b))?,
+    };
     // LAPACK dsyev/dsyevd (what ndarray-linalg's eigh wraps) returns
     // eigenvalues already ascending, with evecs columns in the matching
     // order — no re-sort needed, and re-sorting `omega` alone (as this used
@@ -526,13 +1107,354 @@ pub fn run_bse_tda(
 
     let eps_qp_act: Vec<f64> = (first_act..nmo).map(|p| eps_qp_full[p]).collect();
     Ok(BseResult {
+        method,
         omega,
         nocc,
         nvir,
         eps_qp: eps_qp_act,
         oscillator_strength,
         qp_suspect_mos,
+        solver: "dense",
+        iterations: 0,
+        residuals: Vec::new(),
+        pcm_response_epsilon,
+        pcm_state_specific,
+        pcm_full_self_energy,
     })
+}
+
+/// The RI factors of the BSE kernel, sliced into the blocks the products
+/// contract. Row `Q` of every tensor is one factor: the first `naux` are the
+/// bare Coulomb RI factors (weight 1, the `v` of `W = v + Σ_α w_α M^α M^α`),
+/// the rest the PDEP modes (weight `w_α = 1/λ_α(0) − 1`).
+struct BseFactors {
+    nocc: usize,
+    nvir: usize,
+    /// Number of bare RI factors (the Coulomb term uses only these).
+    naux: usize,
+    /// `(nq, nocc, nvir)`: `L^Q_{ia}`.
+    ov: Array3<f64>,
+    /// `(nq, nocc, nocc)`: `L^Q_{ij}`.
+    oo: Array3<f64>,
+    /// `(nq, nvir, nvir)`: `L^Q_{ab}`.
+    vv: Array3<f64>,
+    /// Weight of each factor in the screened exchange (`1` for the bare ones).
+    w: Vec<f64>,
+}
+
+impl BseFactors {
+    fn new(b: &Array3<f64>, m: &Array3<f64>, w_red: &[f64], nocc: usize, nvir: usize) -> Self {
+        let naux = b.shape()[0];
+        let nq = naux + m.shape()[0];
+        let (o, v) = (0..nocc, nocc..nocc + nvir);
+        let mut ov = Array3::<f64>::zeros((nq, nocc, nvir));
+        let mut oo = Array3::<f64>::zeros((nq, nocc, nocc));
+        let mut vv = Array3::<f64>::zeros((nq, nvir, nvir));
+        for (src, off) in [(b, 0), (m, naux)] {
+            let n = src.shape()[0];
+            ov.slice_mut(ndarray::s![off..off + n, .., ..])
+                .assign(&src.slice(ndarray::s![.., o.clone(), v.clone()]));
+            oo.slice_mut(ndarray::s![off..off + n, .., ..])
+                .assign(&src.slice(ndarray::s![.., o.clone(), o.clone()]));
+            vv.slice_mut(ndarray::s![off..off + n, .., ..])
+                .assign(&src.slice(ndarray::s![.., v.clone(), v.clone()]));
+        }
+        let mut w = vec![1.0; naux];
+        w.extend_from_slice(w_red);
+        Self {
+            nocc,
+            nvir,
+            naux,
+            ov,
+            oo,
+            vv,
+            w,
+        }
+    }
+
+    /// `A`'s diagonal: `Δ_ia + 2 Σ_P (L^P_ia)² − Σ_Q w_Q L^Q_ii L^Q_aa`.
+    fn diagonal(&self, delta: &Array1<f64>) -> Array1<f64> {
+        let (nocc, nvir) = (self.nocc, self.nvir);
+        let mut d = delta.clone();
+        for q in 0..self.w.len() {
+            for i in 0..nocc {
+                for a in 0..nvir {
+                    let mut t = -self.w[q] * self.oo[(q, i, i)] * self.vv[(q, a, a)];
+                    if q < self.naux {
+                        t += 2.0 * self.ov[(q, i, a)] * self.ov[(q, i, a)];
+                    }
+                    d[i * nvir + a] += t;
+                }
+            }
+        }
+        d
+    }
+
+    /// `(C x, S_A x, S_B x)` for one `(ia)` vector: the Coulomb term
+    /// `C x = Σ_P L^P_ia (L^P·x)`, and the screened exchanges
+    /// `S_A = Σ_Q w_Q L^Q_oo X L^Q_vv` (the `(ab|W|ij)` of `A`) and
+    /// `S_B = Σ_Q w_Q L^Q_ov Xᵀ L^Q_ov` (the `(ib|W|aj)` of `B`).
+    fn products(&self, x: &Array1<f64>, with_b: bool) -> (Array1<f64>, Array2<f64>, Array2<f64>) {
+        use rayon::prelude::*;
+        let (nocc, nvir) = (self.nocc, self.nvir);
+        let xm = x
+            .view()
+            .into_shape_with_order((nocc, nvir))
+            .expect("x is (nocc*nvir)")
+            .to_owned();
+        let xt = xm.t().to_owned();
+        let zero = || {
+            (
+                Array1::<f64>::zeros(nocc * nvir),
+                Array2::<f64>::zeros((nocc, nvir)),
+                Array2::<f64>::zeros((nocc, nvir)),
+            )
+        };
+        (0..self.w.len())
+            .into_par_iter()
+            .fold(zero, |mut acc, q| {
+                let lov = self.ov.index_axis(Axis(0), q);
+                if q < self.naux {
+                    let g: f64 = lov.iter().zip(xm.iter()).map(|(l, v)| l * v).sum();
+                    acc.0
+                        .iter_mut()
+                        .zip(lov.iter())
+                        .for_each(|(c, l)| *c += g * l);
+                }
+                let w = self.w[q];
+                let loo = self.oo.index_axis(Axis(0), q);
+                let lvv = self.vv.index_axis(Axis(0), q);
+                acc.1.scaled_add(w, &loo.dot(&xm.dot(&lvv)));
+                if with_b {
+                    acc.2.scaled_add(w, &lov.dot(&xt.dot(&lov)));
+                }
+                acc
+            })
+            .reduce(zero, |mut a, b| {
+                a.0 += &b.0;
+                a.1 += &b.1;
+                a.2 += &b.2;
+                a
+            })
+    }
+}
+
+/// Bytes the matrix-free route holds: the sliced factors plus the Davidson
+/// subspace (a few `n × max_space` blocks).
+fn davidson_bytes(nq: usize, nocc: usize, nvir: usize, max_space: usize, blocks: usize) -> usize {
+    let factors = nq.saturating_mul(nocc * nvir + nocc * nocc + nvir * nvir);
+    let space = nocc
+        .saturating_mul(nvir)
+        .saturating_mul(max_space)
+        .saturating_mul(blocks);
+    // The projected problem: the subspace matrices, a symmetric copy, the
+    // eigensolver's own copy and its divide-and-conquer work are `max_space`
+    // squared each (the full problem holds two projected matrices).
+    let projected = max_space
+        .saturating_mul(max_space)
+        .saturating_mul(2 * blocks + 2);
+    factors
+        .saturating_add(space)
+        .saturating_add(projected)
+        .saturating_mul(8)
+}
+
+/// The lowest `n_roots` BSE roots, matrix-free (see [`BseSolver::Davidson`]).
+/// `eps_qp_full` is indexed by absolute MO; `(b, m, w_red)` are the bare RI
+/// factors, the PDEP-projected modes and their reduced weights.
+fn bse_davidson(
+    method: BseMethod,
+    (b, m, w_red): (&Array3<f64>, &Array3<f64>, &[f64]),
+    eps_qp_full: &[f64],
+    (first_act, nocc_total, nocc, nvir): (usize, usize, usize, usize),
+    (n_roots, settings, budget): (usize, &DavidsonSettings, Option<usize>),
+    pcm: Option<&PcmBlock>,
+) -> Result<ferric_core::davidson::DavidsonOutcome, FerricError> {
+    let n = nocc * nvir;
+    // The subspace blocks as the core solver sizes them (its guess count floor
+    // and its cap), not as the request words them: `B`, `A B` (and `A-B` for
+    // the full problem) plus the Ritz vectors and residual correction.
+    let max_space = ferric_core::davidson::workspace_columns(settings, n_roots, n);
+    let blocks = match method {
+        BseMethod::Tda => 4,
+        BseMethod::Full => 7,
+    };
+    let bytes = davidson_bytes(b.shape()[0] + m.shape()[0], nocc, nvir, max_space, blocks);
+    let label = format!(
+        "{} matrix-free (nocc={nocc}, nvir={nvir}, {} RI factors + {} PDEP modes)",
+        method.label(),
+        b.shape()[0],
+        m.shape()[0]
+    );
+    // The historical ceiling check first (the only gate on the unbudgeted
+    // path), then the shared pool: the sliced factors and the subspace are
+    // charged beside the live `b_full` and `m_proj` (whose own charges are
+    // already in the pool, so they are not added here) and the charge is held
+    // until the solve returns.
+    ferric_core::memory::check_alloc(
+        &label,
+        bytes,
+        ferric_core::memory::resolve_budget_bytes(budget),
+    )?;
+    let _reservation = ferric_core::memory::pool::reserve_global(&label, bytes)?;
+    let f = BseFactors::new(b, m, w_red, nocc, nvir);
+    let mut delta = Array1::<f64>::zeros(n);
+    for i in 0..nocc {
+        for a in 0..nvir {
+            delta[i * nvir + a] = eps_qp_full[nocc_total + a] - eps_qp_full[first_act + i];
+        }
+    }
+    let mut diag = f.diagonal(&delta);
+    if let Some(p) = pcm {
+        diag.scaled_add(2.0, &p.diagonal());
+        diag += &p.direct_a_diagonal();
+    }
+    // The reservation above assumed the lower bound of the guess count; a
+    // tied diagonal starts from more columns. Reserve the difference now that
+    // the diagonal is known (held with the first reservation's lifetime).
+    let nominal = n_roots
+        .min(n)
+        .saturating_mul(2)
+        .max(n_roots.min(n).saturating_add(8))
+        .min(n);
+    let actual = ferric_core::davidson::guess_count(&diag, n_roots);
+    let _tie_reservation = if actual > nominal {
+        let extra = (actual - nominal).saturating_mul(n).saturating_mul(blocks) * 8;
+        Some(ferric_core::memory::pool::reserve_global(
+            &format!("{label} (tied-diagonal guess columns)"),
+            extra,
+        )?)
+    } else {
+        None
+    };
+    match method {
+        BseMethod::Tda => davidson_tda(
+            |x: &Array2<f64>| {
+                let mut out = Array2::<f64>::zeros(x.raw_dim());
+                for (k, col) in x.columns().into_iter().enumerate() {
+                    let col = col.to_owned();
+                    let (c, sa, _) = f.products(&col, false);
+                    let sa = sa.into_shape_with_order(n).expect("contiguous");
+                    let mut y = &delta * &col + 2.0 * &c - &sa;
+                    if let Some(p) = pcm {
+                        // c_J = 2 (singlet) times the PCM term.
+                        y.scaled_add(2.0, &p.apply(&col));
+                        y += &p.direct_a_apply(&col);
+                    }
+                    out.column_mut(k).assign(&y);
+                }
+                Ok(out)
+            },
+            &diag,
+            n_roots,
+            settings,
+        ),
+        BseMethod::Full => davidson_casida(
+            |x: &Array2<f64>| {
+                let mut apb = Array2::<f64>::zeros(x.raw_dim());
+                let mut amb = Array2::<f64>::zeros(x.raw_dim());
+                for (k, col) in x.columns().into_iter().enumerate() {
+                    let col = col.to_owned();
+                    let (c, sa, sb) = f.products(&col, true);
+                    let sa = sa.into_shape_with_order(n).expect("contiguous");
+                    let sb = sb.into_shape_with_order(n).expect("contiguous");
+                    let dx = &delta * &col;
+                    let mut sum = &dx + 4.0 * &c - &sa - &sb;
+                    let mut dif = &dx - &sa + &sb;
+                    if let Some(p) = pcm {
+                        // A and B both carry 2 (L^T Q L): (A+B) gets 4, (A-B) none.
+                        sum.scaled_add(4.0, &p.apply(&col));
+                        // State-specific direct terms: A_d x and B_d x.
+                        let (ad, bd) = (p.direct_a_apply(&col), p.direct_b_apply(&col));
+                        sum += &ad;
+                        sum += &bd;
+                        dif += &ad;
+                        dif -= &bd;
+                    }
+                    apb.column_mut(k).assign(&sum);
+                    amb.column_mut(k).assign(&dif);
+                }
+                Ok((apb, amb))
+            },
+            &diag,
+            n_roots,
+            settings,
+        ),
+    }
+}
+
+/// The co-resident `(ia)` matrices of the dense solver: the TDA matrix `A`
+/// (one `n x n` f64 buffer), or for the full problem A, B and the Casida
+/// solve's copies ([`FULL_DENSE_MATS`]); +1 for the dense PCM term, +3 for the
+/// state-specific solvent (the term, the direct contraction, `A_direct`).
+/// [`crate::preflight::bse`] sizes the same count before the SCF.
+pub(crate) fn dense_matrix_count(method: BseMethod, opts: &BseOptions) -> usize {
+    (match method {
+        BseMethod::Tda => 1,
+        BseMethod::Full => FULL_DENSE_MATS,
+    }) + match opts.pcm.as_ref() {
+        None => 0,
+        Some(p) if p.state_specific => 3,
+        Some(_) => 1,
+    }
+}
+
+/// `n×n` matrices held besides the `eigh` output at the peak of the full-BSE
+/// Casida solve: A, B, A+B, A−B, the eigenvectors of A−B, (A−B)^{1/2}, M and
+/// `X+Y` (`ferric_tddft` counts nine for the same solve, its Z being the
+/// ninth); [`check_dense_response_alloc`] adds one for the `eigh` output.
+const FULL_DENSE_MATS: usize = 8;
+
+/// A negative `Ω²` smaller in magnitude than this (Ha²) is round-off of a
+/// zero mode, not an instability.
+const NEGATIVE_OMEGA_SQ: f64 = 1e-10;
+
+/// The Casida form of the singlet BSE: `Ω` ascending and `X+Y` (columns, unit
+/// `|X|²−|Y|²`) of `(A−B)^{1/2} (A+B) (A−B)^{1/2} Z = Ω² Z`,
+/// `X+Y = Ω^{-1/2} (A−B)^{1/2} Z`. Errors, rather than drops a root, on a
+/// non-positive-definite `A−B` or an `Ω² < 0` (an RPA instability of the
+/// kernel on these quasiparticle gaps).
+fn solve_bse_casida(
+    a: &Array2<f64>,
+    b: &Array2<f64>,
+) -> Result<(Array1<f64>, Array2<f64>), FerricError> {
+    let n = a.nrows();
+    let (amb_vals, amb_vecs) = (a - b)
+        .eigh(UPLO::Upper)
+        .map_err(|e| FerricError::Lapack(format!("BSE-full: (A-B) eigh: {e}")))?;
+    if let Some(&lo) = amb_vals.iter().find(|&&v| v <= 0.0) {
+        return Err(FerricError::General(format!(
+            "run_bse_full: A-B has a non-positive eigenvalue {lo:.3e} Ha: the static BSE              kernel is unstable on these quasiparticle energies (Casida form undefined)"
+        )));
+    }
+    // (A−B)^{1/2} = U diag(√λ) Uᵀ
+    let mut scaled = amb_vecs.clone();
+    for (mut col, &l) in scaled.columns_mut().into_iter().zip(&amb_vals) {
+        col.mapv_inplace(|v| v * l.sqrt());
+    }
+    let amb_sqrt = scaled.dot(&amb_vecs.t());
+    let m = amb_sqrt.dot(&(a + b)).dot(&amb_sqrt);
+    let (omega_sq, z) = m
+        .eigh(UPLO::Upper)
+        .map_err(|e| FerricError::Lapack(format!("BSE-full: Casida eigh: {e}")))?;
+    if let Some(&w2) = omega_sq.iter().find(|&&v| v < -NEGATIVE_OMEGA_SQ) {
+        return Err(FerricError::General(format!(
+            "run_bse_full: Casida form has an imaginary root (Omega^2 = {w2:.3e} Ha^2): the \
+             static BSE kernel is unstable on these quasiparticle energies"
+        )));
+    }
+    let omega = omega_sq.mapv(|v| if v > 0.0 { v.sqrt() } else { 0.0 });
+    let mut xpy = amb_sqrt.dot(&z);
+    for (k, mut col) in xpy.columns_mut().into_iter().enumerate() {
+        let scale = if omega[k] > 0.0 {
+            1.0 / omega[k].sqrt()
+        } else {
+            0.0
+        };
+        col.mapv_inplace(|v| v * scale);
+    }
+    debug_assert_eq!(xpy.nrows(), n);
+    Ok((omega, xpy))
 }
 
 /// CIS / TDHF-TDA cross-check: the SAME singlet-TDA assembly as `run_bse_tda`
@@ -704,6 +1626,7 @@ pub fn run_cis_tda(
 
     let eps_act: Vec<f64> = (first_act..nmo).map(|p| eps[p]).collect();
     Ok(BseResult {
+        method: BseMethod::Tda,
         omega,
         nocc,
         nvir,
@@ -712,6 +1635,12 @@ pub fn run_cis_tda(
         // CIS/TDHF-TDA runs on HF orbital energies: there is no QP solve and so
         // nothing that can be ill-conditioned. Always empty, by construction.
         qp_suspect_mos: Vec::new(),
+        solver: "dense",
+        iterations: 0,
+        residuals: Vec::new(),
+        pcm_response_epsilon: None,
+        pcm_state_specific: false,
+        pcm_full_self_energy: false,
     })
 }
 
@@ -777,11 +1706,28 @@ pub fn run_bse_c6(
         ev_conv_thresh: 1e-4,
         pade_npts: 0,
         qp_newton_damp: 1.0,
+        // Padé for every state, as before the continuation option: the
+        // all-MO diagonal would put every core and high virtual on contour
+        // deformation, at many real-frequency W builds per state, and the
+        // lowest Ω move by <= 1.1e-7 Ha under QP changes of these MOs
+        // (`flag_suspect_qp`). Whether BSE should take the hybrid gate is
+        // left open. (That is the `QpContinuation::Hybrid` option, not a
+        // hybrid functional: a KS reference takes this same continuation.)
+        qp_continuation: crate::QpContinuation::Pade,
         frozen_core,
         memory_budget_bytes: pdep_cfg.memory_budget_bytes,
         verbose: pdep_cfg.verbose,
+        ..Default::default()
     };
-    let gw = run_gw(mol, obs, dfbs, op, rhf, pdep_cfg, &gw_cfg, None)?;
+    let (mut gw, mob) = crate::run_gw_keep_b(
+        crate::GwSystem::new(mol, obs, dfbs, op),
+        rhf,
+        pdep_cfg,
+        &gw_cfg,
+        None,
+    )?;
+    // Dead from here, as in run_bse_tda: C6 reads the static modes only.
+    gw.pdep.inv_dielectric_freq = None;
     // Same all-MO QP diagonal as run_bse_tda, so the same conditioning
     // diagnostic applies. C6 weights the whole α(iω) tail rather than one
     // low-lying root, so a single poorly-determined high-virtual QP energy
@@ -809,16 +1755,9 @@ pub fn run_bse_c6(
     // 3 co-resident n×n f64 buffers).
     check_bse_dense_alloc("BSE-C6", n, 3, pdep_cfg.memory_budget_bytes)?;
 
-    // Projected screened modes + bare integrals (same path as run_bse_tda).
-    let mob = mo_b::build_full_b(
-        mol,
-        obs,
-        dfbs,
-        op,
-        rhf,
-        frozen_core,
-        pdep_cfg.memory_budget_bytes,
-    )?;
+    // Projected screened modes + bare integrals (same path as run_bse_tda),
+    // on the dressed tensor GW built (its window is every MO).
+    full_rows("BSE-C6", &mob)?;
     let (v_dressed, _dev) = w_pdep::redress_with_check(&mob.v_inv_sqrt, &gw.pdep.eigenpotentials)?;
     let m_proj = project_b_into_pdep(&mob, &v_dressed, pdep_cfg.memory_budget_bytes)?;
     let m_modes = m_proj.shape()[0];
@@ -2036,5 +2975,80 @@ mod tests {
             "run_rpax_static_polarizability_on",
             run_rpax_static_polarizability_on(&aux, &rhf_large, &pdep, 0, 0.0),
         );
+    }
+
+    /// BSE reuses the dressed RI tensor GW built (`run_gw_keep_b`) instead of
+    /// building it again. With the all-MO window BSE asks for, that tensor
+    /// must be `build_full_b`'s to the bit (same left orbitals, same GEMM
+    /// shapes) and the GW result must be `run_gw`'s; and a window build is
+    /// refused by `full_rows` rather than read past its rows.
+    #[test]
+    fn bse_reuses_the_full_b_gw_built_bit_for_bit() {
+        let mol = Molecule::parse_xyz(
+            "3\nH2O\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n",
+            0,
+            1,
+        )
+        .unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let rhf = solve_rhf(
+            &ParallelContext::default(),
+            &mol,
+            &obs,
+            op,
+            &bounds,
+            &RhfConfig::default(),
+        )
+        .unwrap();
+        let nmo = rhf.eps_r().len();
+        let pdep_cfg = PdepRpaConfig {
+            quadrature: ferric_rpa::config::QuadratureConfig {
+                scheme: ferric_rpa::config::QuadratureScheme::GaussLegendre,
+                n_points: 8,
+                u0: 0.5,
+            },
+            trunc_thresh: 0.0,
+            ..Default::default()
+        };
+        let gw_cfg = GwConfig {
+            method: GwMethod::G0W0,
+            qp_mos: Some(0..nmo),
+            qp_continuation: crate::QpContinuation::Pade,
+            ..Default::default()
+        };
+        let (gw, mob) = crate::run_gw_keep_b(
+            crate::GwSystem::new(&mol, &obs, &dfbs, op),
+            &rhf,
+            &pdep_cfg,
+            &gw_cfg,
+            None,
+        )
+        .unwrap();
+        full_rows("test", &mob).unwrap();
+        let full = mo_b::build_full_b(&mol, &obs, &dfbs, op, &rhf, 0, None).unwrap();
+        assert_eq!(mob.b_full.dim(), full.b_full.dim());
+        for (x, y) in mob.b_full.iter().zip(full.b_full.iter()) {
+            assert_eq!(x.to_bits(), y.to_bits(), "reused b_full vs build_full_b");
+        }
+        let plain = crate::run_gw(&mol, &obs, &dfbs, op, &rhf, &pdep_cfg, &gw_cfg, None).unwrap();
+        for (x, y) in gw.eps_qp.iter().zip(plain.eps_qp.iter()) {
+            assert_eq!(
+                x.to_bits(),
+                y.to_bits(),
+                "run_gw_keep_b vs run_gw QP energy"
+            );
+        }
+        let window = mo_b::build_window_b(
+            crate::GwSystem::new(&mol, &obs, &dfbs, op),
+            &rhf,
+            0,
+            None,
+            2..8,
+        )
+        .unwrap();
+        assert!(full_rows("test", &window).is_err());
     }
 }

@@ -140,18 +140,29 @@ impl DfJ<'_> {
         ds: &[&Array2<f64>],
         band_bytes: usize,
     ) -> Result<Vec<Array2<f64>>, FerricError> {
+        // No density: no pass and no collective (`ds` is the same on every
+        // rank), and no reduction for a failure to ride.
+        if ds.is_empty() {
+            return Ok(Vec::new());
+        }
         let w = self.lockstep_weights(ds);
-        let d_p = self.lockstep_pass1(&w)?;
-        let c_p = self.lockstep_metric_solve(d_p)?;
+        let pass1 = self.lockstep_pass1(&w);
+        let c_p = self.lockstep_metric_solve(pass1, w.ncols())?;
         let cols = w.nrows();
-        let acc = self.lockstep_pass2(&c_p, cols, band_bytes)?;
+        // Pass 2's outcome rides the first J reduction ([`DfJ::settle_j`]);
+        // a rank whose pass 2 failed scatters zeros, and every rank returns
+        // that reduction's error.
+        let (acc, mut pass2) = match self.lockstep_pass2(&c_p, cols, band_bytes) {
+            Ok(acc) => (acc, Ok(())),
+            Err(e) => (vec![0.0; ds.len() * cols], Err(e)),
+        };
         let nbf = self.source.nao();
         acc.chunks(cols.max(1))
             .take(ds.len())
             .map(|row| {
                 let mut j = Array2::<f64>::zeros((nbf, nbf));
                 self.lockstep_scatter(row, &mut j);
-                self.reduce_j(&mut j);
+                self.settle_j(std::mem::replace(&mut pass2, Ok(())), &mut j)?;
                 Ok(j)
             })
             .collect()
@@ -181,10 +192,22 @@ impl DfJ<'_> {
     }
 
     /// `c = V⁻¹ d_P` per density column, after the cross-rank `d_P` sum.
-    fn lockstep_metric_solve(&self, mut d_p: Array2<f64>) -> Result<Array2<f64>, FerricError> {
+    /// Pass 1's outcome (`pass1`, `ncols` columns) rides the first column's
+    /// reduction ([`DfJ::settle_d_p`]), so every rank fails there with a
+    /// rank whose pass 1 failed. The solves read reduced, rank-identical
+    /// columns, so a failing solve fails on every rank alike.
+    fn lockstep_metric_solve(
+        &self,
+        pass1: Result<Array2<f64>, FerricError>,
+        ncols: usize,
+    ) -> Result<Array2<f64>, FerricError> {
+        let (mut d_p, mut local) = match pass1 {
+            Ok(d_p) => (d_p, Ok(())),
+            Err(e) => (Array2::zeros((self.source.naux(), ncols)), Err(e)),
+        };
         for mut col in d_p.columns_mut() {
-            let mut d = col.to_owned();
-            self.reduce_d_p(&mut d);
+            let d = std::mem::replace(&mut local, Ok(())).map(|()| col.to_owned());
+            let d = self.settle_d_p(d)?;
             col.assign(&self.solve_metric(&d)?);
         }
         Ok(d_p)

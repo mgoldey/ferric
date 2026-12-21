@@ -55,12 +55,18 @@ block starts at `first_occ = frozen_core`, and virtual orbitals start at
 let nocc_total = mol.nelec() as usize / 2;               // all occupied orbitals
 let nocc = active_occ(nocc_total, frozen_core)?;         // n_o, the active ones
 let first_occ = frozen_core;                             // first active occupied
-let nvir = nbas - nocc_total;                            // n_v, starting at nocc_total
+let c = rhf.mos_r();
+let nvir = active_vir(c, nocc_total)?;                   // n_v, starting at nocc_total
 ```
 
 The count of active occupied orbitals comes from
 `ferric-mp2/src/rimp2.rs::active_occ`, which returns an error when the freeze
-covers every occupied orbital.
+covers every occupied orbital. The count of virtual orbitals comes from
+`ferric-mp2/src/rimp2.rs::active_vir`: it is the number of molecular orbitals
+the reference retains, minus `nocc_total`. When the SCF drops linearly
+dependent combinations, the MO coefficient matrix keeps $N$ columns and the
+dropped ones are zero. Those columns are not orbitals, so $n_v$ can be smaller
+than $N$ minus `nocc_total`.
 
 In a CAS chapter, $i, j$ index the doubly occupied core orbitals and
 $t, u, v, w$ the active orbitals (chapter @sec:multireference).
@@ -305,9 +311,9 @@ $$ V_{PQ} = (P|\hat w|Q), \qquad B^P_{pq} = \sum_Q M_{PQ}\,(Q|\hat w|pq), \qquad
   named by their orbital spaces: $B_{ov}$, $B_{oo}$, $B_{vv}$. The flattened
   $ov$ block has column index $i\,n_v + a$, so the columns of occupied
   orbital $i$ are one contiguous slice. From
-  `ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu`:
+  `ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width`:
 
-  <!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_from_b_ov_kappa_cpu -->
+  <!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width -->
   ```rust
   let b_i = b_ov.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);   // B^P_{ia}, a = 0..n_v
   ```

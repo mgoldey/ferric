@@ -12,7 +12,7 @@ This module never touches the extension, so conftest.py lists it in EXTENSION_FR
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-STACK_HEADER = "<!-- stack-overview v1 2026-11-20 -->"
+STACK_HEADER = "<!-- stack-overview v2 2026-12-07 -->"
 
 
 def test_the_stack_overview_carries_the_pinned_version_line():

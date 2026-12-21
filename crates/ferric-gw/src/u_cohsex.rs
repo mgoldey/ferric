@@ -40,11 +40,10 @@ pub fn run_u_cohsex(
     // `cohsex_pieces` below, but each `project_b_into_pdep` gates only against
     // the whole budget on its own, so both would pass while the process holds
     // the sum.
-    crate::cohsex::guard_m_proj_both_spins(
+    crate::cohsex::guard_m_proj_both_mob(
         v_dressed.ncols(),
-        mo_b_a.n_act,
-        mo_b_b.n_act,
-        mo_b_a.naux,
+        mo_b_a,
+        mo_b_b,
         gw_cfg.memory_budget_bytes,
     )?;
     let m_proj_a = project_b_into_pdep(mo_b_a, v_dressed, gw_cfg.memory_budget_bytes)?;
@@ -75,12 +74,13 @@ pub fn run_u_cohsex(
         }
         let mla = mo_abs - first_act_a;
         let mlb = mo_abs - first_act_b;
+        let (ra, rb) = (mo_b_a.row_of(mla)?, mo_b_b.row_of(mlb)?);
         eps_mf_a[idx] = mo_b_a.eps_act[mla];
         eps_mf_b[idx] = mo_b_b.eps_act[mlb];
-        sx_a[idx] = sigma_x_a_all[mla];
-        sx_b[idx] = sigma_x_b_all[mlb];
-        sc_a[idx] = dsex_a[mla] + scoh_a[mla];
-        sc_b[idx] = dsex_b[mlb] + scoh_b[mlb];
+        sx_a[idx] = sigma_x_a_all[ra];
+        sx_b[idx] = sigma_x_b_all[rb];
+        sc_a[idx] = dsex_a[ra] + scoh_a[ra];
+        sc_b[idx] = dsex_b[rb] + scoh_b[rb];
         eps_qp_a[idx] = eps_mf_a[idx] + sc_a[idx];
         eps_qp_b[idx] = eps_mf_b[idx] + sc_b[idx];
         // KS reference: static Σ_x − v_xc. Skipped entirely (not "+ 0.0") for

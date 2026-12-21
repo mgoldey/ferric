@@ -64,6 +64,7 @@
 //! `naux·|T|`, with no `naux·nao²` and no `naux·no·nv` tensor. The VV-HV build
 //! and Boys localization are dense `nao³`-class steps.
 
+use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use std::time::Instant;
 
 use ferric_core::basis::BasisSet;
@@ -378,7 +379,7 @@ fn occ_half_transform(
     for_each_with_engine(
         true,
         dfbs.nshells(),
-        || Engine::new_3center(op, obs, dfbs, 1e-14),
+        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
         |eng, sp| -> Result<(), FerricError> {
             let np = dims_df[sp];
             let p0 = offs_df[sp];

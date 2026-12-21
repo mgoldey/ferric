@@ -40,8 +40,13 @@ pub const H3: [[f64; 3]; 3] = [[0.3, 0.2, 0.1], [0.35, 0.12, 1.5], [0.3, 1.9, 0.
 /// Optimizer steps of a force anchor: two, so the returned geometry is a
 /// moved one (the run log must report the gradient AT that geometry).
 pub const OPT_STEPS: usize = 2;
-/// Convergence keys that never stop the optimizer early.
-pub const OPT: &str = "g_max_thresh = 1e-9\ng_rms_thresh = 1e-9\ne_conv = 1e-14";
+/// Convergence keys that never stop the optimizer early, and a cold SCF at
+/// every step: the library mirrors solve the moved geometry from the core
+/// guess, and the k-point RHF / RKS optimizer otherwise starts each later SCF
+/// from the previous step's density (the same solution to the SCF threshold,
+/// not the same bits).
+pub const OPT: &str =
+    "g_max_thresh = 1e-9\ng_rms_thresh = 1e-9\ne_conv = 1e-14\nscf_warm_start = false";
 pub const CAM: &str = "HYB_GGA_XC_CAM_B3LYP";
 
 #[path = "../support/cli_bin.rs"]

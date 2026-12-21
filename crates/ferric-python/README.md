@@ -19,6 +19,11 @@ Represents the molecular system, storing atoms and coordinates.
   Returns the number of atoms in the molecule.
 * **`nelec(self) -> int`**:
   Returns the total number of electrons.
+* **`auto_frozen_core(self, basis_set: BasisSet = None) -> int`**:
+  Core orbitals the standard small-core convention freezes for this molecule --
+  the number `frozen_core="auto"` resolves to. Pass the orbital basis of the run
+  you are asking about and an ECP is accounted for (iodine under def2-ECP: 9,
+  not 23); omit it for the all-electron count. Ghost centers contribute 0.
 
 ---
 
@@ -74,23 +79,33 @@ and kernel; those knobs are not exposed in Python). All three are
 honoured by the RHF, UHF and ROHF solvers. See the book's *Choosing how
 exchange is built* for when each pays.
 
+The optional `frozen_core` argument accepted by the correlated solvers takes an
+orbital count, or `"auto"` for the standard small core of the molecule at hand
+(`Molecule.auto_frozen_core`, which is also what the CLI's
+`[mp2] frozen_core = "auto"` resolves to); `"none"` and `0` are the same thing,
+and so are `True`/`False` and `"auto"`/`"none"`. Omitting it correlates every
+occupied orbital, which is the default. Anything else raises before an integral
+is computed rather than quietly reading as 0. `"auto"` is resolved against the
+molecule and basis of that call with the ECP applied, so the count follows a
+basis change instead of being a number you maintain by hand.
+
 * **`run_rhf(mol: Molecule, basis_set: BasisSet, max_iter: int = None, energy_conv: float = None, k_builder: str = None) -> RhfResult`**:
   Runs a Restricted Hartree-Fock calculation.
 * **`run_optimize(mol: Molecule, basis_name: str, max_steps: int = None, e_conv: float = None) -> OptimizeResult`**:
   Runs a BFGS geometry optimization using analytical RHF nuclear gradients.
-* **`run_rimp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int = None, k_builder: str = None) -> RiMp2Result`**:
+* **`run_rimp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int | str = None, k_builder: str = None) -> RiMp2Result`**:
   Runs a Resolution-of-Identity MP2 calculation.
-* **`run_laplace_mp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, n_quad: int = None, frozen_core: int = None, k_builder: str = None) -> LaplaceMp2Result`**:
+* **`run_laplace_mp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, n_quad: int = None, frozen_core: int | str = None, k_builder: str = None) -> LaplaceMp2Result`**:
   Runs a Laplace-transformed RI-MP2 calculation.
-* **`run_attenuated_rimp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, omega: float = None, frozen_core: int = None, k_builder: str = None) -> AttenuatedMp2Result`**:
+* **`run_attenuated_rimp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, omega: float = None, frozen_core: int | str = None, k_builder: str = None) -> AttenuatedMp2Result`**:
   Runs an erfc-attenuated RI-MP2 calculation. `omega` is the range-separation parameter in Å⁻¹ (default 0.420); the MP2 operator is erfc(ω·r)/r.
-* **`run_scs_mp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, c_os: float = None, c_ss: float = None, frozen_core: int = None, k_builder: str = None) -> ScsMp2Result`**:
+* **`run_scs_mp2(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, c_os: float = None, c_ss: float = None, frozen_core: int | str = None, k_builder: str = None) -> ScsMp2Result`**:
   Runs Spin-Component Scaled MP2.
-* **`run_ccsd_t(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int = None, k_builder: str = None) -> CcResult`**:
+* **`run_ccsd_t(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int | str = None, k_builder: str = None) -> CcResult`**:
   Runs Coupled Cluster CCSD(T) correlation calculations.
-* **`run_eom_ccsd(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, n_roots: int = 5, conv_tol: float = 1e-6, max_iter: int = 100, max_space: int = None, frozen_core: int = None, k_builder: str = None, memory_budget_gb: float = None, ladder: str = "auto") -> EomCcsdResult`**:
+* **`run_eom_ccsd(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, n_roots: int = 5, conv_tol: float = 1e-6, max_iter: int = 100, max_space: int = None, frozen_core: int | str = None, k_builder: str = None, memory_budget_gb: float = None, ladder: str = "auto") -> EomCcsdResult`**:
   Runs EE-EOM-CCSD singlet excitation energies (right eigenvectors) on the spin-adapted closed-shell CCSD.
-* **`run_pdep_rpa(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int = None, n_quad: int = None, quadrature: str = None, u0: float = None, trunc_thresh: float = None, eigensolver_conv_thresh: float = None, run_diagnostics: bool = False, k_builder: str = None) -> PdepRpaResult`**:
+* **`run_pdep_rpa(mol: Molecule, basis_set: BasisSet, auxbasis: BasisSet, frozen_core: int | str = None, n_quad: int = None, quadrature: str = None, u0: float = None, trunc_thresh: float = None, eigensolver_conv_thresh: float = None, run_diagnostics: bool = False, k_builder: str = None) -> PdepRpaResult`**:
   Runs PDEP-RPA calculations.
 
 ---
@@ -136,7 +151,295 @@ Pure-Python helpers under `ferric.*` (not part of the compiled API; their option
 * **`ferric.mlip`**: `write_extxyz`, `write_asedb`, `frames`, `to_atoms` (QCSchema results or `FerricCalculator` atoms -> extended XYZ / ASE database, eV and eV/Angstrom, level-of-theory metadata; writing needs `pip install "ferric[ase]"`).
 * **`ferric.ase`** (`pip install "ferric[ase]"`) and **`ferric.viz`** (py3Dmol): ASE calculator and 3-D views.
 
-## 5. Errors
+## 5. Range-separated hybrids at scale
+
+A range-separated hybrid (ωB97X, CAM-B3LYP, ...) splits exchange into a
+short-range band, `erfc(ω r)/r`, and a long-range band, `erf(ω r)/r`. By
+default `run_dft` density-fits both bands on `df_k_aux`
+(`def2-universal-jkfit`). On a large molecule three choices set the cost:
+
+| Keyword | Values | What it changes |
+|---|---|---|
+| `screening` | `"schwarz"` (default), `"csb"`, `"csam"` | the bound that decides which shell quartets the four-centre builds compute |
+| `rsh_sr_exchange` | `"fitted"` (default), `"link"` | `"link"` builds the short-range band exactly with LinK each iteration; only the long-range band is fitted |
+| `rsh_lr_exchange` | `"fitted"` (default), `"cosx"`, `"link"` | the long-range band: fitted, COSX on the erf kernel on `cosx_grid` (no long-range RI-K tensor), or exact LinK each iteration |
+| `rsh_lr_anchor`, `rsh_lr_anchor_threshold` | `None` (default), `"link"`; `1e-3` | anchors the long-range builder to exact erf LinK: two exact builds per SCF; the energy is exact at the anchor and through first order in `D - D_r`, with the second-order term from the cheap builder (`DftResult.rsh_lr` has the counts) |
+| `rsh_sr_ace` | `None` (default), an integer `k >= 2` | compresses the exact short-range exchange (implies `rsh_sr_exchange="link"`): one exact erfc LinK build every `k` Fock builds and a frozen rank-`nocc` operator in between, with the converged gate re-checked against an exact Fock matrix; the short-range energy is exact at each refresh and a first-order model about it in between, which is what a run stopping on a frozen build reports (`DftResult.rsh_lr` has `sr_exact_builds` and `sr_frozen_builds`) |
+| `df_j_aux`, `df_k_aux` | a bundled name, or a `BasisSet` | the fitting basis; a `BasisSet` object is used as the basis itself |
+
+### Worked example: ωB97X on an alkane
+
+```python
+import ferric
+
+mol = ferric.Molecule.from_xyz("testdata/molecules/alkane_20.xyz")
+bs = ferric.BasisSet.bundled("def2-svp")
+XC = "HYB_GGA_XC_WB97X"  # omega = 0.3 Bohr^-1
+
+# 1. Exact short-range exchange (LinK), screened by CSB; long range fitted.
+res = ferric.run_dft(mol, bs, XC, rsh_sr_exchange="link", screening="csb")
+
+# 2. Your own fitting basis, from a Basis Set Exchange JSON file. Under
+#    rsh_sr_exchange="link", df_k_aux fits only the long-range band.
+my_fit = ferric.BasisSet.from_bse_json("my-jkfit.json")
+res_fit = ferric.run_dft(
+    mol, bs, XC, rsh_sr_exchange="link", screening="csb", df_k_aux=my_fit
+)
+
+# A BasisSet equal to a bundled set is that set: this is the same run as res.
+jkfit = ferric.BasisSet.bundled("def2-universal-jkfit")
+res_same = ferric.run_dft(
+    mol, bs, XC, rsh_sr_exchange="link", screening="csb", df_k_aux=jkfit
+)
+
+# 3. The same builds as numpy blocks, for prototyping (omega in Bohr^-1).
+ints = ferric.AoIntegrals(mol, bs)
+D = res.density()
+J, K = ints.jk(D, "erfc", 0.3, 1e-10, screening="csb")
+K_sr, stats = ints.link_k(D, "erfc", 0.3, 1e-10, screening="csb")
+print(stats["quartets"])
+```
+
+`df_j_aux` is left at its default, so Coulomb keeps the default fitting
+basis. The example's output is not shown here because it was not run for this
+guide.
+
+### Choosing `screening`
+
+The Schwarz bound `Q_ij Q_kl` does not see attenuation: an erfc quartet gets
+almost the same bound as a Coulomb one, even when the bra and the ket are far
+apart and the integral is near zero. The combined Schwarz bound (CSB,
+Thompson and Ochsenfeld, J. Chem. Phys. 147, 144101 (2017)) takes
+`min(Q_ij Q_kl, M_ik M_jl, M_il M_jk)` with `M = sqrt(max |(μμ|νν)|)`
+(`AoIntegrals.csb_m()`). The `M` terms fall with the bra-ket distance. CSB is
+rigorous for `coulomb`, `erf` and `erfc`, and it is never looser than
+Schwarz. So:
+
+- Use `"csb"` for short-range (erfc) builds. That is where it saves work.
+- For Coulomb builds CSB changes little: PR #787 measured Coulomb exchange
+  as unchanged by it.
+- `"csam"` is an estimate, not a bound: it can fall below a true integral.
+  `jk` and `link_k` refuse it for erfc. With `rsh_sr_exchange="link"`,
+  `run_dft` accepts it and builds the exact short-range band with CSB
+  instead. Under the default `rsh_sr_exchange="fitted"` both exchange bands
+  are fitted and no four-centre short-range band is built.
+
+Accuracy: the screen is density-weighted. A quartet is skipped when its
+bound times the largest density element it multiplies falls below the
+threshold, so the threshold limits each dropped contribution to the
+matrix, not each dropped integral, and is not a global error bound by
+itself. The tests pin it: `jk(screening="csb")`
+matches the dense contraction to 1e-9 (two waters 9 Å apart, Coulomb and
+erfc), `link_k(screening="csb")` matches it to 1e-8 (octane, erfc), and in an
+SCF `test_rsh_exact_sr.py` requires the CSB and Schwarz energies to agree to
+1e-8 Eh.
+
+Measured cost (K only, LinK, def2-SVP converged densities, erfc ω = 0.42 Å⁻¹,
+threshold 1e-10, 1 BLAS thread, shared 4-core machine; from PR #787):
+
+| System | Coulomb, Schwarz | erfc, Schwarz | erfc, CSB |
+|---|---|---|---|
+| C40H82 | 26.4 s / 167 M quartets | 28.0 s / 161 M | 15.5 s / 77 M |
+| C64H130 | 48.7 s / 316 M | 52.3 s / 304 M | 26.9 s / 130 M |
+| (H2O)64 cube | 84.1 s / 562 M | 116.9 s / 528 M | 73.2 s / 381 M |
+
+With LinK the time follows the quartet count. Erfc exchange with CSB is
+1.6 to 1.9 times faster than with Schwarz, and faster than Coulomb exchange.
+These are LinK timings; PR #787 did not time the direct `jk` build.
+
+Limits:
+
+- `jk(screening=...)`: a non-default value works only for a single
+  symmetric density (`hermi=1`, shape `(nao, nao)`). A stacked or
+  non-symmetric density raises `InputError`; that build screens with
+  Schwarz.
+- `j(D, ...)` is the J-only build (`jk`'s J without any exchange work, for a
+  caller that holds K frozen). It takes `screening=` (`"csb"` included) for
+  stacks and every `hermi`; a stack is one pass per density.
+- CSB is refused for terf and terfc operators.
+- In a 3-D cluster CSB removes fewer quartets than in a chain (the water
+  row of the table: 381 M of 528 M kept, against 130 M of 304 M on C64).
+
+### `rsh_sr_exchange="link"`
+
+The short-range exchange is built exactly with LinK every iteration, at the
+SCF's `integral_thresh` (default 1e-12), screened by `screening`. Only the
+long-range band is fitted, so the run holds one RI-K tensor instead of two.
+The analytic gradient differentiates this mixed energy.
+
+- On water / 6-31G ωB97X the energy moves by 7.7 µEh from the all-fitted
+  route (measured in PR #789). That is the short-range fit error the route
+  removes. `wb97x_exact_sr_energy_and_gradient_match_fd` in
+  `crates/ferric-scf/tests/df_jk_gradient.rs` checks only that the move is
+  between 1e-9 and 1e-4 Eh.
+- Closed-shell RKS only. UKS, ROKS, stability analysis, Hessians and response
+  properties raise. Use `"fitted"` there.
+- Python only: there is no CLI TOML key yet.
+- Pair it with `screening="csb"`. With `"schwarz"` the short-range build
+  costs about as much as a Coulomb one (table above).
+- The density is scaled before the LinK build: LinK's pair list ignores the
+  density, which is safe only for `max|D| <= 1`, so the build runs on `D/s`
+  at `thresh/s` with `s = max(1, max|D|)` and is scaled back. `link_k` does
+  the same.
+
+### A custom fitting basis
+
+Every `df_j_aux` / `df_k_aux` keyword takes a bundled name or a `BasisSet`
+(`BasisSet.bundled`, `BasisSet.from_bse_json`). The SCF config carries the
+basis itself, so the SCF, gradients, Hessians, response and checkpoints all
+fit with the same set.
+
+- A `BasisSet` with the same shells as a bundled set is that set:
+  `df_k_aux=BasisSet.bundled("def2-universal-jkfit")` gives the same run as
+  the name.
+- Any other set is recorded as `<name>#<fingerprint>`, and a checkpoint
+  embeds it. A reference file saved with a custom set is read back only by a
+  call with the same set.
+- An unknown name raises `BasisError` (a `ValueError`) before any integral
+  is computed. A wrong type raises `TypeError`.
+- Not yet: `jk_auxbasis` (`run_optimize` and the MP2 drivers) takes a name
+  only.
+
+### Long-range electrostatics on a grid
+
+`AoIntegrals.grid_lr_coulomb(omega, h, margin=10.0, eps=1e-11,
+memory_budget_gb=None)` sets up a `GridLrCoulomb` once per geometry. Its
+`build(D)` returns `(M, E)` for one symmetric AO density `D`:
+
+- `M = J^LR[D] + V_ne^LR`, an `(nao, nao)` matrix, equal to `dE/dD`;
+- `E = ½ D·J^LR[D] + D·V_ne^LR + E_nn^LR`, in Hartree.
+
+"LR" is the `erf(ω r)/r` part of the Coulomb kernel. The build treats the
+electrons and the nuclei together, as one neutral charge, on one uniform
+grid.
+
+#### The ω_J split
+
+Split the Coulomb kernel at a free parameter `ω_J`:
+
+```
+1/r = erfc(ω_J r)/r + erf(ω_J r)/r
+```
+
+The grid builds the long-range half. You build the short-range half
+analytically: `J^SR` from `jk(D, "erfc", ω_J, screening="csb")`,
+`V_ne^SR = V_ne - V_ne^LR` and `E_nn^SR = E_nn - E_nn^LR`. Then
+
+```
+J[D] + V_ne = J^SR[D] + V_ne^SR + M
+```
+
+`ω_J` is not the ω of a range-separated functional. It only says where the
+electrostatics are cut, and the sum does not depend on it (up to the grid
+error). A small `ω_J` lets the grid be coarse and makes the short range long;
+a large one does the opposite.
+
+There is no Python block for `V_ne^LR` alone. The test
+`crates/ferric-python/tests/test_grid_lr_coulomb.py` (`_exact_lr`) builds it
+from `eri3` against a unit Gaussian charge of exponent `ω_J²` on each
+nucleus, whose potential is `erf(ω_J r)/r`. The example below does the same.
+
+```python
+import json
+import math
+
+import numpy as np
+from scipy.special import erf, erfc
+
+import ferric
+
+mol = ferric.Molecule.from_xyz("testdata/molecules/alkane_8.xyz")
+bs = ferric.BasisSet.bundled("def2-svp")
+ints = ferric.AoIntegrals(mol, bs)
+D = ferric.run_rhf(mol, bs).density()  # any symmetric AO density
+omega = 0.3  # omega_J, Bohr^-1
+
+# Long range: electrons and nuclei on one grid of spacing h (bohr).
+grid = ints.grid_lr_coulomb(omega, 1.0)  # once per geometry
+M, E_lr = grid.build(D)  # once per density
+
+# Short range: J^SR from one CSB-screened erfc pass ...
+J_sr = ints.jk(D, "erfc", omega, 1e-12, screening="csb")[0]
+
+# ... V_ne^LR from unit Gaussian charges of exponent omega^2 on the nuclei ...
+z = np.array(mol.atomic_numbers(), float)
+r = np.array(mol.coords_bohr())
+shell = {"function_type": "gto", "region": "", "angular_momentum": [0],
+         "exponents": [repr(omega**2)], "coefficients": [["1.0"]]}
+with open("charges.json", "w") as f:
+    json.dump({"name": "unit-charges",
+               "elements": {str(int(e)): {"electron_shells": [shell]}
+                            for e in sorted(set(z))}}, f)
+e3 = np.asarray(ints.eri3(ferric.BasisSet.from_bse_json("charges.json")))
+charge = 2**0.75 * (math.pi / omega**2) ** 0.75  # integral of the unit s function
+V_lr = -np.einsum("a,amn->mn", z, e3) / charge
+V_sr = np.asarray(ints.nuclear()) - V_lr
+
+# ... and the nuclear repulsion's short-range part.
+iu = np.triu_indices(len(z), 1)
+rr = np.linalg.norm(r[:, None] - r[None], axis=-1)[iu]
+E_nn_sr = float(((z[:, None] * z[None])[iu] * erfc(omega * rr) / rr).sum())
+
+# Full Coulomb terms: the matrix J + V_ne and the energy that goes with it.
+F_coul = J_sr + V_sr + M
+E_coul = float(np.vdot(D, 0.5 * J_sr + V_sr)) + E_nn_sr + E_lr
+```
+
+The output is not shown here because the example was not run for this
+guide.
+
+#### Parameters, accuracy and cost
+
+| Parameter | Unit | Meaning |
+|---|---|---|
+| `omega` | bohr⁻¹ | `ω_J`, where the kernel is split |
+| `h` | bohr | grid spacing; controls the discretization error only |
+| `margin` | bohr | how far the grid reaches beyond the outermost nuclei; controls the truncation of the density at the grid's edge |
+| `eps` | | screening of primitive pairs: a pair is collocated where its smoothed value exceeds `eps` |
+| `memory_budget_gb` | GiB | budget for set-up and builds; default `FERRIC_MEM_BUDGET_GB` or the detected budget |
+
+The three errors are separate. As `h → 0` the result converges to the
+`margin`-truncated, `eps`-screened value, not to the exact one. The
+discretization error falls like `exp(-c/h²)`. The tests pin it against the
+exact long-range terms on ethane / def2-SVP at `ω_J = 0.3`: energy and
+matrix within 1e-4, 1e-6 and 2e-9 at `h` = 1.5, 1.2 and 1.0 bohr (measured
+in PR #795: |ΔE| = 2.2e-5, 1.8e-7, 1.9e-10). A rule of thumb from the
+binding's docstring: `h ≈ 0.3/ω_J` gives about 1e-4 µEh per atom with the
+defaults. A smaller `ω_J` therefore allows a coarser grid.
+
+Cost, from PR #795 (one build at a fixed density, def2-SVP alkanes, 2 threads,
+`OPENBLAS_NUM_THREADS=1`; set-up / build in seconds):
+
+| N | nao | grid ω_J 0.3, h 1.0 | grid ω_J 0.15, h 2.0 | split RI-J |
+|---|---|---|---|---|
+| 8 | 202 | 0.014 / 0.128 | 0.004 / 0.064 | 0.046 / 0.557 |
+| 32 | 778 | 0.041 / 0.576 | 0.026 / 0.344 | 0.808 / 5.339 |
+| 96 | 2314 | 0.142 / 1.906 | 0.106 / 1.133 | 15.25 / 37.60 |
+
+Over N ≥ 16 the build time grows as N^1.18 (ω_J 0.3, h 1.0) and N^1.05
+(ω_J 0.15, h 2.0), against N^1.73 for the split RI-J build. The grid is not
+the expensive part of the split: in the same runs the grid build was 0.6–2%
+of the short-range `jk` pass it pairs with.
+
+#### Memory and limits
+
+- No pair data is stored. The object holds two grids, the smoothed nuclei
+  and the transformed kernel: 1.2–6.9 MB from C8 to C96 at `h` = 1.0
+  (PR #795).
+- Set-up and every build are admitted against `memory_budget_gb` and the
+  process memory pool before allocating; a refusal raises
+  `MemoryBudgetError`. Each build charges the stored grids to its own call's
+  pool. Between builds the stored grids are not charged to other calls, the
+  same as the `df_jk` and `split_ri_j` objects.
+- `D` must be symmetric and `(nao, nao)`.
+- Refused with `InputError`: a non-positive or non-finite `omega`, `h` or
+  `eps`, a negative or non-finite `margin`, and a grid too large to index (an
+  axis or the padded grid above 2³¹ points). A shell above l = 4 raises
+  `UnsupportedError`.
+- Nuclear charges are the basis's effective ones: ECP cores are removed and
+  ghost atoms carry no charge.
+
+## 6. Errors
 
 Every exception ferric raises for a failed computation derives from
 `ferric.FerricError` **and** from the builtin class it raised before the

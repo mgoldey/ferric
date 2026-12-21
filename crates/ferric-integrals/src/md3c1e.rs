@@ -68,6 +68,30 @@
 //! against mpmath, see the unit tests). `T = 0` (probe on a nucleus) is
 //! exact by construction: there is no division by `T` anywhere.
 //!
+//! # Range-separated kernels (erf / erfc)
+//!
+//! [`Md3c1e::with_point_kernel`](crate::md3c1e::Md3c1e::with_point_kernel) swaps `1/|r - r_g|` for the attenuated
+//! `erf(ω|r - r_g|)/|r - r_g|` or `erfc(ω|r - r_g|)/|r - r_g|` (the point-charge
+//! potentials range-separated hybrids need). Only the Boys seed changes.
+//! Writing `erf(ωr)/r = (2/√π) ∫_0^ω e^{-s²r²} ds` and integrating the primitive
+//! pair density as for `1/r` substitutes `u² = s²/(p + s²)`, whose upper limit is
+//! `t_ω = ω/√(ω² + p)` instead of 1, so (the scaling libint2's
+//! `erf_coulomb_gm_eval` applies, `(ω²/(ω²+ρ))^{m+1/2}`; see
+//! `tests/terf_libint2_vs_md.rs`)
+//!
+//! ```text
+//!     F_n(T)  ->  t_ω^{2n+1} F_n(t_ω² T)          (erf)
+//!     F_n(T)  ->  F_n(T) - t_ω^{2n+1} F_n(t_ω² T)  (erfc = 1/r - erf)
+//! ```
+//!
+//! Both seeds satisfy the Coulomb seed's `∂_X R^n_000 = X_PC R^{n+1}_000`
+//! (differentiate `t^{2n+1} F_n(p t² R²)`), so the Hermite recursion, the
+//! E-coefficients and the contraction are unchanged. Both kernels lie in
+//! `[0, 1/r]`, so the Coulomb pair bound of [`crate::cosx_screen`] (which
+//! integrates `|poly| e^{-pρ²}/|r - C|`) still never underestimates them; for
+//! erfc it is loose (it keeps the `1/R` tail erfc does not have). The f32
+//! block path (`pair_block_f32*`) is Coulomb-only and refuses another kernel.
+//!
 //! # Layout
 //!
 //! Per shell pair and batch: the Cartesian accumulator is `[ncart_a][ncart_b][G]`,
@@ -222,7 +246,10 @@ fn boys_table() -> &'static BoysTable {
 /// table node instead of the full series.
 #[inline]
 fn boys_tabulated(tab: &BoysTable, nmax: usize, t: f64, out: &mut [f64], stride: usize) {
-    let expt = (-t).exp();
+    // `e^{-T}` enters only the recursions to and from `F_0`; at `nmax = 0`
+    // (every s-s primitive pair) neither runs, so it is not evaluated. The
+    // values are unchanged bit for bit.
+    let expt = if nmax > 0 { (-t).exp() } else { 0.0 };
     if t < BOYS_T_SWITCH {
         let k = (t * BOYS_INV_H + 0.5) as usize;
         let neg_delta = k as f64 * BOYS_H - t;
@@ -488,6 +515,77 @@ struct ShellData {
     off: usize,
 }
 
+/// The point-charge potential an [`Md3c1e`] integrates against (see the
+/// module doc, "Range-separated kernels"). `omega` in Bohr⁻¹.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum PointKernel {
+    /// `1/|r - r_g|` (the default).
+    #[default]
+    Coulomb,
+    /// Long-range `erf(ω|r - r_g|)/|r - r_g|`.
+    Erf {
+        /// Range-separation parameter ω (Bohr⁻¹), finite and > 0.
+        omega: f64,
+    },
+    /// Short-range `erfc(ω|r - r_g|)/|r - r_g|`.
+    Erfc {
+        /// Range-separation parameter ω (Bohr⁻¹), finite and > 0.
+        omega: f64,
+    },
+}
+
+impl PointKernel {
+    /// The kernel of a two-electron [`crate::operator::Operator`]: Coulomb,
+    /// erf or erfc. Any other operator (and a non-positive / non-finite ω) is
+    /// an error, never a silent Coulomb.
+    pub fn from_operator(op: &crate::operator::Operator) -> Result<Self, FerricError> {
+        use crate::operator::OperatorKind;
+        // A composite stores its components separately and keeps Coulomb as a
+        // placeholder kind, so matching `kind` would read it as unit Coulomb.
+        if op.is_composite() {
+            return Err(FerricError::General(
+                "md3c1e: no point-charge kernel for a composite operator; supported: coulomb, erf, erfc"
+                    .into(),
+            ));
+        }
+        let k = match op.kind {
+            OperatorKind::Coulomb => Self::Coulomb,
+            OperatorKind::ErfCoulomb => Self::Erf { omega: op.omega },
+            OperatorKind::ErfcCoulomb => Self::Erfc { omega: op.omega },
+            other => {
+                return Err(FerricError::General(format!(
+                    "md3c1e: no point-charge kernel for operator {other:?}; supported: coulomb, erf, erfc"
+                )))
+            }
+        };
+        k.validate()?;
+        Ok(k)
+    }
+
+    /// Refuse a non-finite or non-positive ω.
+    pub fn validate(self) -> Result<(), FerricError> {
+        match self {
+            Self::Erf { omega } | Self::Erfc { omega } if !(omega.is_finite() && omega > 0.0) => {
+                Err(FerricError::General(format!(
+                    "md3c1e: range-separated kernel needs a finite omega > 0 (got {omega})"
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// `t_ω² = ω²/(ω² + p)` for an attenuated kernel, `None` for Coulomb.
+    #[inline]
+    fn t2(self, p: f64) -> Option<f64> {
+        match self {
+            Self::Coulomb => None,
+            // 1/(1 + p/ω²), divided in two steps so a huge ω never squares
+            // to infinity (the ratio tends to 1, not NaN).
+            Self::Erf { omega } | Self::Erfc { omega } => Some(1.0 / (1.0 + p / omega / omega)),
+        }
+    }
+}
+
 /// Grid-independent kernel state for one molecule/basis: shell data with
 /// normalization folded in, Cartesian component lists and cart→sph matrices.
 /// `O(nshells)` memory; the per-primitive-pair tables are built per shell
@@ -502,6 +600,8 @@ pub struct Md3c1e {
     use_fma: bool,
     /// The Boys node table rounded to f32 once, at construction (f32 block path).
     boys32: Vec<f32>,
+    /// The potential integrated against (default Coulomb).
+    point_kernel: PointKernel,
 }
 
 /// Per-thread work buffers for [`Md3c1e`]. Obtain via [`Md3c1e::scratch`];
@@ -586,6 +686,36 @@ fn contract_tile<const FMA: bool>(
         let dst = &mut cart[mn * gpad + tile_off..mn * gpad + tile_off + TILE];
         for g in 0..TILE {
             dst[g] += acc[g];
+        }
+    }
+}
+
+/// Boys seeds of an attenuated kernel for one tile (`boys` is `[(n)][TILE]`):
+/// `t^{2n+1} F_n(t² T)` for erf, `F_n(T) - t^{2n+1} F_n(t² T)` for erfc,
+/// `t² = ω²/(ω² + p)` (module doc, "Range-separated kernels").
+#[inline]
+fn seed_attenuated(
+    tab: &BoysTable,
+    kern: PointKernel,
+    lt: usize,
+    t2: f64,
+    t: &[f64; TILE],
+    boys: &mut [f64],
+) {
+    let erfc = matches!(kern, PointKernel::Erfc { .. });
+    let tw = t2.sqrt();
+    let mut lr = [0.0_f64; MAX_LTOT + 1];
+    for g in 0..TILE {
+        boys_tabulated(tab, lt, t[g] * t2, &mut lr, 1);
+        if erfc {
+            boys_tabulated(tab, lt, t[g], &mut boys[g..], TILE);
+        }
+        let mut f = tw;
+        for (n, &v) in lr.iter().enumerate().take(lt + 1) {
+            let att = f * v;
+            let dst = &mut boys[n * TILE + g];
+            *dst = if erfc { *dst - att } else { att };
+            f *= t2;
         }
     }
 }
@@ -693,6 +823,22 @@ impl Md3c1e {
     /// `l = 1` shell; every shell dimension is cross-checked against
     /// `prep.shell_dims()` so the AO layout provably matches libint2's.
     pub fn new(prep: &PreparedBasis) -> Result<Self, FerricError> {
+        Self::build(prep, false)
+    }
+
+    /// [`Md3c1e::new`] for a basis whose contractions are NOT unit-normalized
+    /// (libint renormalizes every contraction it is given; the bundled basis
+    /// sets are normalized at load time, so [`Md3c1e::new`] uses their
+    /// coefficients as stored). Each contraction is scaled by `s(c)^{-1/2}`,
+    /// `s` its self-overlap over unit primitives — the function libint
+    /// evaluates. For the rotated shells of
+    /// [`crate::contraction_rotation::RotatedBasis`], whose `T` is defined
+    /// against libint-normalized functions.
+    pub fn new_renormalized(prep: &PreparedBasis) -> Result<Self, FerricError> {
+        Self::build(prep, true)
+    }
+
+    fn build(prep: &PreparedBasis, renormalize: bool) -> Result<Self, FerricError> {
         let dims = prep.shell_dims();
         let offs = prep.shell_offsets();
         let mut shells = Vec::with_capacity(prep.nshells());
@@ -723,11 +869,17 @@ impl Md3c1e {
                     "md3c1e: shell {s} exponent/coefficient length mismatch"
                 )));
             }
+            let scale = if renormalize {
+                crate::contraction_rotation::contraction_scale(sh.l, sh.exponents, sh.coefficients)
+                    .map_err(|e| FerricError::Basis(format!("md3c1e: shell {s}: {e}")))?
+            } else {
+                1.0
+            };
             let coefs = sh
                 .exponents
                 .iter()
                 .zip(sh.coefficients)
-                .map(|(&a, &c)| c * prim_norm(a, l))
+                .map(|(&a, &c)| c * scale * prim_norm(a, l))
                 .collect();
             shells.push(ShellData {
                 l,
@@ -749,7 +901,22 @@ impl Md3c1e {
             c2s,
             use_fma: detect_fma(),
             boys32: boys_table().vals.iter().map(|&v| v as f32).collect(),
+            point_kernel: PointKernel::Coulomb,
         })
+    }
+
+    /// This kernel integrating against `kernel` instead of `1/|r - r_g|`
+    /// (see the module doc, "Range-separated kernels"). Errors on a
+    /// non-finite or non-positive ω.
+    pub fn with_point_kernel(mut self, kernel: PointKernel) -> Result<Self, FerricError> {
+        kernel.validate()?;
+        self.point_kernel = kernel;
+        Ok(self)
+    }
+
+    /// The potential this kernel integrates against.
+    pub fn point_kernel(&self) -> PointKernel {
+        self.point_kernel
     }
 
     /// Fresh work buffers for this kernel.
@@ -776,6 +943,12 @@ impl Md3c1e {
     /// Angular momentum of shell `s`.
     pub fn shell_l(&self, s: usize) -> usize {
         self.shells[s].l
+    }
+    /// Primitives of shell `s` with a non-zero contraction coefficient (the
+    /// ones whose primitive pairs survive `PRIM_SCREEN`'s `pref = 0` test);
+    /// a diagnostic for primitive-pair work counts.
+    pub fn shell_nprim(&self, s: usize) -> usize {
+        self.shells[s].coefs.iter().filter(|&&c| c != 0.0).count()
     }
     /// Whether the AVX2+FMA code path is in use (runtime-detected).
     pub fn uses_fma(&self) -> bool {
@@ -884,6 +1057,8 @@ impl Md3c1e {
                 let Some((p, pcen)) = self.prim_pair_setup(sa, sb, a, ca, b, cb, scr) else {
                     continue;
                 };
+                let kern = self.point_kernel;
+                let t2 = kern.t2(p);
                 let Md3c1eScratch {
                     r,
                     boys,
@@ -906,8 +1081,13 @@ impl Md3c1e {
                         t[g] =
                             p * (pc[0][g] * pc[0][g] + pc[1][g] * pc[1][g] + pc[2][g] * pc[2][g]);
                     }
-                    for g in 0..TILE {
-                        boys_tabulated(tab, lt, t[g], &mut boys[g..], TILE);
+                    match t2 {
+                        None => {
+                            for g in 0..TILE {
+                                boys_tabulated(tab, lt, t[g], &mut boys[g..], TILE);
+                            }
+                        }
+                        Some(s) => seed_attenuated(tab, kern, lt, s, &t, boys),
                     }
                     let off = tile * TILE;
                     if self.use_fma {

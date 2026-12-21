@@ -86,17 +86,24 @@ const CI_PRECOND_FLOOR: f64 = 1e-4;
 /// (`[cas] stability`, Python `casscf_stability`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CasScfStabilityMode {
-    /// No second-order check (the default: the check costs 0.5 to 3 times
-    /// the CASSCF it checks,
-    /// `book/src/17-multireference/05-casscf.md#casscf-proven-second-order`).
-    #[default]
+    /// No second-order check: the converged point MAY BE A SADDLE. From a
+    /// symmetric start (the RHF orbitals) the gradient along the
+    /// symmetry-breaking rotations is exactly zero, so whether the optimizer
+    /// leaves a symmetric saddle is decided by round-off (water
+    /// CAS(6,6)/cc-pVDZ: −76.0833 Ha saddle or −76.1135 Ha minimum,
+    /// depending on the build and the integral route).
     Off,
     /// The lowest eigenvalue is computed and reported
-    /// ([`crate::CasScfResult::stability`]).
+    /// ([`crate::CasScfResult::stability`]); a saddle is returned as is.
     Check,
-    /// As `Check`; at a saddle the orbitals step along the negative mode and
-    /// the CASSCF converges again, until the point is not a saddle or
-    /// [`MAX_FOLLOW`] steps are taken.
+    /// The default. As `Check`; at a saddle the orbitals step along the
+    /// negative mode and the CASSCF converges again, until the point is not a
+    /// saddle. A point still unstable after [`MAX_FOLLOW`] steps (or one no
+    /// step along the mode lowers) is returned with `converged = false`, never
+    /// as a converged saddle. Costs the check (0.5 to 3 times the CASSCF,
+    /// `book/src/17-multireference/05-casscf.md#casscf-second-order-check`)
+    /// plus one re-optimization per step taken.
+    #[default]
     Follow,
 }
 

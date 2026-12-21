@@ -204,6 +204,74 @@ fn npz_surface_esp_rejects_a_missing_half() {
     }
 }
 
+/// An export that fails part way (the ESP check runs after `mo_coeffs` is
+/// already written) leaves the previous file whole and no temp file behind:
+/// both exports replace their file atomically. Mutation (seen to fail): an
+/// in-place `File::create(path)` truncates the old file before the error.
+#[test]
+fn a_failed_npz_export_leaves_the_previous_file_intact() {
+    let dir = std::env::temp_dir().join(format!("ferric-export-atomic-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bundle.npz");
+    let path_str = path.to_str().unwrap();
+    let mo = Array2::<f64>::eye(3);
+    export_npz(
+        path_str,
+        &NpzBundle {
+            mo_coeffs: Some(&mo),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let before = fs::read(&path).unwrap();
+
+    let big = Array2::<f64>::from_elem((40, 40), 2.5);
+    let vals = [1.0, 2.0];
+    let failing = NpzBundle {
+        mo_coeffs: Some(&big),
+        polarizability: ferric_export::ml::PolarizabilityBundle {
+            esp_surface: Some(&vals),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(export_npz(path_str, &failing).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before, "the old file was touched");
+    let names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["bundle.npz"], "a temp file was left behind");
+
+    // A cube written over a symlink is refused rather than written through it
+    // (proof the cube export takes the same atomic path).
+    #[cfg(unix)]
+    {
+        let target = dir.join("target.cube");
+        fs::write(&target, b"old cube").unwrap();
+        let link = dir.join("link.cube");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let mol = Molecule {
+            atoms: vec![Atom {
+                symbol: "H".to_string(),
+                z: 1,
+                x: 0.0,
+                y: 0.0,
+                zpos: 0.0,
+                ghost: false,
+                n_core_ecp: 0,
+            }],
+            charge: 0,
+            multiplicity: 2,
+        };
+        let grid = GridSpec::bounding_box(&mol, 1.0, 0.5);
+        let data = Array3::<f64>::zeros((grid.n_x, grid.n_y, grid.n_z));
+        assert!(export_cube(link.to_str().unwrap(), &mol, &grid, &data, "x").is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"old cube");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // Exhaustive NpzBundle round-trip coverage (added 2026-09-16).
 //

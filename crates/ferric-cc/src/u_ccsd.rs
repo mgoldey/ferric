@@ -27,8 +27,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{dress_3index, transform_3center_ov};
-use ferric_mp2::rimp2::{active_occ, cholesky_inverse_sqrt};
+use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::rimp2::active_occ;
 use ferric_scf::result::Spin;
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::{einsum_dyn, permute_to_owned};
@@ -234,9 +234,7 @@ impl URiBlocks {
         let nv = [nmo[0] - nocc[0], nmo[1] - nocc[1]];
         let mos = [scf.mos_a(), scf.mos_b()];
         let eps = [scf.eps_a(), scf.eps_b()];
-        let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-        let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-        let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
+        let ri = DressedRi::new(op, obs, dfbs)?;
         let mut b_ov = Vec::with_capacity(2);
         let mut b_oo = Vec::with_capacity(2);
         let mut b_vv = Vec::with_capacity(2);
@@ -246,12 +244,9 @@ impl URiBlocks {
             let c = mos[s];
             let c_occ = c.slice(ndarray::s![.., frozen_core..nocc[s]]).to_owned();
             let c_vir = c.slice(ndarray::s![.., nocc[s]..nmo[s]]).to_owned();
-            let dress = |c1: &Array2<f64>, c2: &Array2<f64>| {
-                dress_3index(&transform_3center_ov(&eri3_ao, c1, c2), &v_inv_sqrt)
-            };
-            b_ov.push(dress(&c_occ, &c_vir));
-            b_oo.push(dress(&c_occ, &c_occ));
-            b_vv.push(dress(&c_vir, &c_vir));
+            b_ov.push(ri.block(&c_occ, &c_vir));
+            b_oo.push(ri.block(&c_occ, &c_occ));
+            b_vv.push(ri.block(&c_vir, &c_vir));
             eo.push(eps[s][frozen_core..nocc[s]].to_vec());
             ev.push(eps[s][nocc[s]..nmo[s]].to_vec());
         }

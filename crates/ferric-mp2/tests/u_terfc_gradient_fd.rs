@@ -106,7 +106,7 @@ fn tight() -> RhfConfig {
 
 fn route(fit: bool) -> ScfJk {
     if fit {
-        ScfJk::rijk("def2-universal-jkfit")
+        ScfJk::rijk(ferric_scf::FitBasis::bundled("def2-universal-jkfit").unwrap())
     } else {
         ScfJk::exact()
     }

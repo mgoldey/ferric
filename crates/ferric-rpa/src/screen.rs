@@ -59,6 +59,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
+use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::schwarz;
 use ferric_integrals::threeindex;
@@ -301,7 +302,7 @@ pub fn build_screened_bov(
     let mut total_retained: usize = 0;
 
     // Reuse a single 3-center engine across orbitals.
-    let mut eng3 = Engine::new_3center(op, obs, dfbs, 1e-14)?;
+    let mut eng3 = Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?;
 
     // C7-fuse-v2: screen-before-allocate two-pass build. The previous C7
     // single-pass form fused the two *integral evaluations* (metric (P|i i)

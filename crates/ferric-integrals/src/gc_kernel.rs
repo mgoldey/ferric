@@ -214,7 +214,7 @@ fn double_factorial(n: i32) -> f64 {
 
 /// libint's coefficient handling of one shell: fold the primitive norm in,
 /// then rescale the contraction to unit self-overlap.
-fn libint_coefficients(l: i32, exps: &[f64], c: &[f64]) -> Vec<f64> {
+pub(crate) fn libint_coefficients(l: i32, exps: &[f64], c: &[f64]) -> Vec<f64> {
     use std::f64::consts::PI;
     let lf = l as f64;
     let df = double_factorial(2 * l - 1);

@@ -48,6 +48,7 @@ fn scan_matches_all_in_one_for_every_arm_and_b() {
             n_angular: 26,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         },
         frozen_core: 1,
         ..AttVv10Config::mp2_v_terfc_atz()

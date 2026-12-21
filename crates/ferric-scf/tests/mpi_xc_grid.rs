@@ -339,8 +339,18 @@ fn mpi_xc_grid_scf_energies_match_single_rank() {
     let obs = PreparedBasis::new(&w, &bs).unwrap();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     for (xc, cfg) in [
-        ("PBE", tight("PBE").with_df_j_aux("def2-universal-jkfit")),
-        ("B3LYP", tight("B3LYP").with_df_j_aux("").with_df_k_aux("")),
+        (
+            "PBE",
+            tight("PBE").with_df_j_aux(
+                ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap(),
+            ),
+        ),
+        (
+            "B3LYP",
+            tight("B3LYP")
+                .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+                .with_df_k_aux(ferric_scf::options::AuxBasis::Off),
+        ),
     ] {
         let e1 = solve_rhf(&one, &w, &obs, op, &bounds, &cfg).unwrap().energy;
         let ed = solve_rhf(&ctx, &w, &obs, op, &bounds, &cfg).unwrap().energy;
@@ -350,7 +360,9 @@ fn mpi_xc_grid_scf_energies_match_single_rank() {
     let r = nh2();
     let obs = PreparedBasis::new(&r, &bs).unwrap();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
-    let cfg = tight("B3LYP").with_df_j_aux("").with_df_k_aux("");
+    let cfg = tight("B3LYP")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
     let e1 = solve_uhf(&one, &r, &obs, &bounds, &cfg).unwrap().energy;
     let ed = solve_uhf(&ctx, &r, &obs, &bounds, &cfg).unwrap().energy;
     report("UKS B3LYP NH2", e1, ed);

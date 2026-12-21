@@ -125,8 +125,8 @@ fn solve(mol: &Molecule, obs: &BasisSet, aux: &BasisSet, jk_aux: Option<&str>) -
             .with_energy_conv(1e-12)
             .with_density_conv(1e-11)
             .with_max_iter(300);
-        c.df_j_aux = jk_aux.map(str::to_string);
-        c.df_k_aux = jk_aux.map(str::to_string);
+        c.df_j_aux = jk_aux.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
+        c.df_k_aux = jk_aux.map(|a| ferric_scf::options::AuxBasis::parse(a).unwrap());
         c
     }
     .for_geometry_task();

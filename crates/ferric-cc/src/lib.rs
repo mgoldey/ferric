@@ -43,6 +43,8 @@ pub fn diis_history_elems(per_tensor_elems: usize, subspace: usize) -> usize {
         .saturating_mul(subspace.max(1))
 }
 
+/// Strict ADC(2) singlet excitation energies (closed-shell RHF, RI).
+pub mod adc2;
 /// Spin-orbital coupled-cluster doubles (CCD).
 pub mod ccd;
 /// Spin-orbital CCSD (coupled-cluster singles and doubles).
@@ -75,12 +77,16 @@ pub mod double_hybrid;
 pub mod eom_ccsd;
 /// Non-symmetric block Davidson for the EOM-CCSD eigenproblem.
 pub mod eom_davidson;
+/// Frozen natural orbitals with a second-order (ΔMP2) correction.
+pub mod fno;
 /// Shared CC helpers: MO integrals, amplitude utilities.
 pub mod helpers;
 /// Linearized LCCD (LinLCCD) from RI intermediates.
 pub mod linlccd;
 /// LinLCCD amplitude update kernel.
 pub mod linlccd_amplitude;
+/// Closed-shell spin-adapted RI LinLCCD (the default `linlccd` route).
+pub mod linlccd_closed_shell;
 /// LinLCCD via exact (non-RI) integrals (validation only).
 pub mod linlccd_exact;
 /// Unrestricted LinLCCD (α/β spin channels).
@@ -150,8 +156,8 @@ pub struct CcConfig {
     pub memory_budget_bytes: Option<usize>,
     /// How closed-shell CCSD ([`ccsd_closed_shell`]) evaluates the
     /// particle-particle ladder. See [`CcsdLadder`]; the default is
-    /// [`CcsdLadder::Auto`]. Read by `ccsd_closed_shell` only — the
-    /// spin-orbital solvers have no RI ladder.
+    /// [`CcsdLadder::Auto`]. Read by `ccsd_closed_shell` and by the `Full`
+    /// pp ladder of closed-shell `linlccd`; the spin-orbital solvers have no RI ladder.
     pub ladder: CcsdLadder,
     /// Explicit `a`-block width for the RI particle-particle ladder.
     ///
@@ -269,11 +275,11 @@ pub struct CcResult {
     /// (CCD, LinLCCD).
     pub t1: Option<Array2<f64>>,
     /// Doubles amplitudes indexed `(i, j, a, b)` over the active occupied and
-    /// virtual orbitals: spin orbitals for `ccd`, `ccsd` and `linlccd`,
-    /// spatial orbitals for `ccsd_closed_shell`; other drivers document their
+    /// virtual orbitals: spin orbitals for `ccd`, `ccsd`, `linlccd_spin_orbital` and
+    /// `linlccd_exact`, spatial orbitals for `ccsd_closed_shell` and `linlccd`; other drivers document their
     /// own layout.
     pub t2: Array4<f64>,
-    /// The particle-particle ladder route closed-shell CCSD took (with
+    /// The particle-particle ladder route closed-shell CCSD or `Full` closed-shell LinLCCD took (with
     /// [`CcsdLadder::Auto`] resolved). `None` for every other solver.
     pub ladder_route: Option<ccsd_closed_shell::LadderRoute>,
 }

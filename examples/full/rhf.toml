@@ -55,6 +55,7 @@ df_guess_aux = "def2-universal-jkfit"  # aux basis of the DF-guess pre-stage
 check_stability = false                # diagnostic orbital-Hessian check of the converged SCF
 stability_descent = false              # follow a downhill mode at a saddle and re-converge
 symmetry = false                       # point-group-blocked closed-shell RHF/RKS
+# density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: only with diis = "adiis" or "ediis" (default 1e-1)
 # smearing_sigma: Fermi-Dirac smearing width, Hartree; unset by default: integer occupations
 # guess_basis: secondary-basis guess: converge in this basis first, then project; unset by default: no secondary-basis guess
@@ -63,9 +64,13 @@ symmetry = false                       # point-group-blocked closed-shell RHF/RK
 # jk_storage: RI tensor storage: auto | memory | disk | direct | split; not read here: only with RI-J or RI-K
 # ri_j_precision: RI-J tensor storage precision: f32 | f64 (omitted: f64 with RI-K or for optimize/frequencies/md, f32 for an energy with RI-J alone); not read here: only with RI-J
 # ri_k_precision: RI-K tensor storage precision: f64 | f32; not read here: only with RI-K
+# rsh_lr_exchange: long-range exchange builder of a range-separated hybrid: fitted | cosx | link; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
+# rsh_lr_anchor: anchored exact long-range exchange: link; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
+# rsh_lr_anchor_threshold: rms dD at which the long-range anchor is set; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
+# rsh_sr_ace: refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
 # gc_rotation: direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto); unset by default: FERRIC_GC_ROTATE, then auto
 # jk_digest: direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair); unset by default: FERRIC_JK_DIGEST, then pair
-# gc_kernel: shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then off); unset by default: FERRIC_GC_KERNEL, then off
+# gc_kernel: shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then auto); unset by default: FERRIC_GC_KERNEL, then auto
 # relativistic: x2c1e: spin-free X2C-1e core Hamiltonian (energy only); unset by default: nonrelativistic
 # cosx_grid: COSX SCF grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # cosx_final_pass: COSX final pass on a larger grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
@@ -86,7 +91,8 @@ symmetry = false                       # point-group-blocked closed-shell RHF/RK
 # irrep_nelec: electrons per irrep; not read here: only with symmetry = true
 # save_reference: write the converged reference SCF to this file; not read here: correlated kinds with task = "energy" only
 # read_reference: read the reference SCF from a save_reference file instead of solving it; not read here: correlated kinds with task = "energy" only
-# read_reference_other_build: accept a read_reference file written by another build; not read here: only with read_reference
+# read_reference_other_build: accept a read_reference / reference_file file written by another build; not read here: only with read_reference or reference_file
+# reference_file: read the reference SCF from this file when it exists, else solve it and save it there; not read here: correlated kinds with task = "energy" only
 # ladder: [[scf.ladder]] convergence-ladder rungs; unset by default: the built-in ladder; [[scf.ladder]] rungs replace it
 
 [dft]
@@ -96,6 +102,7 @@ symmetry = false                       # point-group-blocked closed-shell RHF/RK
 # grid_prune: none | nwchem | nwchem-radial | defgrid1..3; not read here: only on a run with a Kohn-Sham grid
 # grid_radial: radial points per atom; not read here: only on a run with a Kohn-Sham grid
 # grid_angular: Lebedev order; not read here: only on a run with a Kohn-Sham grid
+# grid_partition: ssf | becke; not read here: only on a run with a Kohn-Sham grid
 # grid_weight_cut: drop grid points with |weight| below this; 0 = off; not read here: only on a run with a Kohn-Sham grid
 # dispersion: d3bj | d3bj(<functional>) | mbd | mbd(<functional>); not read here: Kohn-Sham SCF and the MP2 double hybrids only
 

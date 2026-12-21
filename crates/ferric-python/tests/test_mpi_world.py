@@ -185,6 +185,32 @@ assert parallel.world().mpi_enabled
     assert run.returncode == 0, run.stderr[-2000:]
 
 
+def test_barrier_paired_with_all_true_raises_on_every_rank():
+    # Rank 0 in barrier, the others in all_true: a mis-paired collective.
+    # Every rank must raise (never hang, never abort only some ranks), and
+    # the ranks must still be in step for the next collective.
+    code = """
+import sys
+from ferric import parallel, ComputationError
+w = parallel.world()
+try:
+    if w.rank == 0:
+        w.barrier()
+    else:
+        w.all_true(True)
+    raised = ""
+except ComputationError as e:
+    raised = str(e)
+print(f"rank {w.rank}: raised={'mis-paired rank collective' in raised}", flush=True)
+assert "mis-paired rank collective" in raised, raised
+w.barrier()
+assert w.all_true(True) and not w.all_true(w.rank != 0)
+"""
+    run = _mpirun_code(3, code, 120)  # a hang is a TimeoutExpired failure
+    assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-2000:]
+    assert run.stdout.count("raised=True") == 3, run.stdout
+
+
 def test_a_rank_that_exits_nonzero_does_not_hang_the_others():
     code = """
 import sys

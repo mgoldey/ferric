@@ -535,10 +535,13 @@ impl KXcStressResponse for GridXc<'_> {
             ),
             per_chunk,
         )?;
-        let par = rayon::current_num_threads()
-            .max(1)
-            .min(self.max_live_chunks.unwrap_or(usize::MAX).max(1))
-            .min((led.remaining() / per_chunk.max(1)).max(1));
+        let par = crate::xc_fold::live_chunk_width(
+            "k-point XC stress chunks",
+            led.remaining(),
+            per_chunk,
+            points.len().div_ceil(chunk_points),
+            rayon::current_num_threads().min(self.max_live_chunks.unwrap_or(usize::MAX)),
+        );
         led.reserve(
             &format!("k-point XC stress chunks ({par} x {chunk_points} points)"),
             per_chunk.saturating_mul(par),
@@ -1038,10 +1041,10 @@ fn rks_stress_with(
     // F = h + J - (a/2) K + V_xc; the stored Fock of the SCF must agree. K
     // carries the Madelung shift and is scaled as a whole (the energy's
     // convention); a = 0 contributes exactly nothing.
-    let (j, kmat) = jk_build(&gj, vm, &d)?;
+    let (j, kmat) = jk_build(&gj, vm, &d, exch != 0.0)?;
     let kmat = if cfg.mutation == Some(KXcStressMutation::KWrongDensity) && nk > 1 {
         let shifted: Vec<Array2<C64>> = (0..nk).map(|q| d[(q + 1) % nk].clone()).collect();
-        jk_build(&gj, vm, &shifted)?.1
+        jk_build(&gj, vm, &shifted, exch != 0.0)?.1
     } else {
         kmat
     };
@@ -1160,7 +1163,7 @@ pub fn kpoint_hartree_stress(
     )?;
     let mut ledger = open_ledger(prep, mesh, cfg, false)?;
     let d = scf.densities.clone();
-    let (j, _k) = jk_build(&gj, 0.0, &d)?;
+    let (j, _k) = jk_build(&gj, 0.0, &d, false)?;
     let f: Vec<Array2<C64>> = (0..mesh.nk())
         .map(|q| hermitize(&(&hk.h[q] + &j[q])))
         .collect();

@@ -60,6 +60,8 @@ pub mod lr_kernel;
 pub mod prune;
 /// Radial quadrature: the Treutler-Ahlrichs M4 grid.
 pub mod radial;
+/// Screened range-separated hybrid (SRSH-PBE) as a parameterised functional name.
+pub mod srsh;
 /// VV10 nonlocal correlation functional.
 pub mod vv10;
 /// V_xc Fock-matrix contribution from the XC potential on the grid.

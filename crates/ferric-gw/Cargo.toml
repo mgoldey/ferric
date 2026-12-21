@@ -15,6 +15,7 @@ ferric-mp2 = { path = "../ferric-mp2" }
 ferric-rpa = { path = "../ferric-rpa" }
 ferric-quadrature = { path = "../ferric-quadrature" }
 ferric-dft = { path = "../ferric-dft" }
+ferric-pcm = { path = "../ferric-pcm" }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 num-complex = "0.4"

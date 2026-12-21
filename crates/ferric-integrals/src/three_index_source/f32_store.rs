@@ -29,14 +29,17 @@
 //! instruction to keep the tensor out of core.
 //!
 //! Memory: the tensor is hard-charged at 4 bytes per element under labels that
-//! end in "f32". The transient f64 block it is computed through (at most
-//! `PACKED_SCRATCH_CAP_BYTES`, at least one row) is uncharged, as the f64 packed
-//! build's own block is, and the fit check leaves the same 64-row headroom for
-//! it that `packed_in_core_fits` leaves.
+//! end in "f32". The transient f64 block the packed layout is computed through
+//! (at most `PACKED_SCRATCH_CAP_BYTES`, at least one row) is uncharged, as the
+//! f64 packed build's own block is, and the fit check leaves the same 64-row
+//! headroom for it that `packed_in_core_fits` leaves. The pair-screened layout
+//! is rounded as it is filled and needs no block; its fit check still leaves
+//! that headroom, so the f32/f64 decision is the one it always was.
 use super::{
     jk_storage, pack_lower_triangle, packed_pair_len, pair_screen, Backend, JkStorage, Operator,
     PairScreen, PreparedBasis, ThreeIndexSource, PACKED_MIN_SCRATCH_ROWS, PACKED_SCRATCH_CAP_BYTES,
 };
+use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ndarray::{Array2, ArrayView2};
 use rayon::prelude::*;
@@ -156,15 +159,18 @@ impl std::fmt::Display for F32Declined {
 /// Outcome of an f32 build or conversion that did not fail with an error.
 pub type F32Outcome<T> = Result<T, F32Declined>;
 
+/// `x` rounded by `mode`, or `None` for a finite value that overflows.
+#[inline]
+fn round_checked(x: f64, mode: F32Rounding) -> Option<f32> {
+    let r = mode.round(x);
+    (!x.is_finite() || r.is_finite()).then_some(r)
+}
+
 /// Round `src` into `dst`; `Err(i)` names the first finite value that
 /// overflowed.
 fn round_into(src: &[f64], dst: &mut [f32], mode: F32Rounding) -> Result<(), usize> {
     for (i, (d, &s)) in dst.iter_mut().zip(src).enumerate() {
-        let r = mode.round(s);
-        if s.is_finite() && !r.is_finite() {
-            return Err(i);
-        }
-        *d = r;
+        *d = round_checked(s, mode).ok_or(i)?;
     }
     Ok(())
 }
@@ -225,11 +231,23 @@ fn charge_f32(label: &str, bytes: usize) -> ferric_core::memory::pool::Reservati
         .unwrap_or_else(|| ferric_core::memory::pool::Reservation::inert(label))
 }
 
-/// Rows per f64 build block: the budget left after the f32 tensor, capped at
-/// `PACKED_SCRATCH_CAP_BYTES`, at least one row.
-fn block_rows(tensor: usize, scratch_row: usize, budget: usize) -> usize {
+/// Rows per f64 build block of a band of `rows`: the budget left after the
+/// f32 tensor, capped at `PACKED_SCRATCH_CAP_BYTES`, at least one row and at
+/// most `rows`. Called by the build that runs at the width; a collapse to one
+/// row is reported ([`ferric_core::memory::warn_width_collapsed`]).
+fn block_rows(tensor: usize, scratch_row: usize, budget: usize, rows: usize) -> usize {
     let head = budget.saturating_sub(tensor).min(PACKED_SCRATCH_CAP_BYTES);
-    (head / scratch_row.max(1)).max(1)
+    let step = (head / scratch_row.max(1)).max(1).min(rows.max(1));
+    if step == 1 && rows > 1 {
+        ferric_core::memory::warn_width_collapsed(
+            "f32 RI-J build block",
+            step,
+            rows,
+            head,
+            "one auxiliary row per f64 build block",
+        );
+    }
+    step
 }
 
 /// Aux row ranges covering `[p0, p1)`, each cut at an aux shell boundary once it
@@ -269,31 +287,28 @@ fn packed_cols(nao: usize) -> Vec<(u32, u32)> {
     cols
 }
 
-/// One block of f64 rows `[q0, q1)` in the stored column layout: the packed
-/// triangle (`screen` None) or the kept pairs.
+/// One block of f64 rows `[q0, q1)` of the packed triangle (the pair-screened
+/// layout is rounded as it is filled, without an f64 block).
 fn f64_rows(
     (op, obs, dfbs): (Operator, &PreparedBasis, &PreparedBasis),
     (q0, q1): (usize, usize),
-    screen: Option<&PairScreen>,
+    phases: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
     let nao = obs.nbasis();
-    match screen {
-        Some(s) => {
-            let mut out = Array2::<f64>::zeros((q1 - q0, s.ncols()));
-            pair_screen::fill_eri3_pairs(op, obs, dfbs, (q0, q1), s, &mut out)?;
-            Ok(out)
-        }
-        None => {
-            let blk = crate::threeindex::eri3_block_screened(op, obs, dfbs, q0, q1, None)?;
-            let pair = packed_pair_len(nao);
-            let mut out = Array2::<f64>::zeros((q1 - q0, pair));
-            let dst = out
-                .as_slice_mut()
-                .ok_or_else(|| FerricError::General("packed rows not contiguous".into()))?;
-            pack_lower_triangle(&blk.view(), nao, dst);
-            Ok(out)
-        }
-    }
+    let t = phases.begin("block fill (unpacked)");
+    let blk = crate::threeindex::eri3_block_screened(op, obs, dfbs, q0, q1, None)?;
+    phases.stop(t);
+    let pair = packed_pair_len(nao);
+    let t = phases.begin("block alloc (zeroed)");
+    let mut out = Array2::<f64>::zeros((q1 - q0, pair));
+    phases.stop(t);
+    let t = phases.begin("block pack");
+    let dst = out
+        .as_slice_mut()
+        .ok_or_else(|| FerricError::General("packed rows not contiguous".into()))?;
+    pack_lower_triangle(&blk.view(), nao, dst);
+    phases.stop(t);
+    Ok(out)
 }
 
 impl ThreeIndexSource {
@@ -325,9 +340,10 @@ impl ThreeIndexSource {
     }
 
     /// Build the band `[band_p0, band_p1)` directly as the f32 RI-J tier:
-    /// the packed triangle (`screen` None) or `screen`'s kept pairs, computed in
-    /// f64 one block at a time and rounded by `rounding`. The f64 tensor is never
-    /// whole in memory, so the peak is the f32 tensor plus one f64 block.
+    /// the packed triangle (`screen` None), computed in f64 one block at a time
+    /// and rounded by `rounding` (the f64 tensor is never whole in memory, so
+    /// the peak is the f32 tensor plus one f64 block), or `screen`'s kept
+    /// pairs, each integral rounded as the fill computes it (no f64 block).
     ///
     /// Every stored value is the rounding of the value the matching f64 tier
     /// stores (same engine calls: `eri3_block_screened(.., None)` for the packed
@@ -402,7 +418,7 @@ impl ThreeIndexSource {
             "DF 3-index (P|mn) in-core packed, f32"
         };
         let _charge = charge_f32(label, bytes);
-        let step = block_rows(bytes, scratch_row, budget_bytes).min(rows.max(1));
+        let step = block_rows(bytes, scratch_row, budget_bytes, rows);
         if super::ooc_trace() {
             eprintln!(
                 "[OOC build] jk_storage={policy} nao={nao} band=[{band_p0},{band_p1}) budget={:.2}GB \
@@ -412,11 +428,42 @@ impl ThreeIndexSource {
                 bytes as f64 / 1e9,
             );
         }
+        // Sub-stages of the build, one table under FERRIC_TIMING.
+        let mut phases = PhaseAccumulator::new().report_on_drop("RI-J f32 tensor build");
+        let t = phases.begin("f32 tensor alloc (zeroed)");
         let mut data = Array2::<f32>::zeros((rows, cols));
+        phases.stop(t);
         let edges = shell_aligned_edges(dfbs.shell_offsets(), (band_p0, band_p1), step);
         let ranged = (|| -> Result<F32Outcome<()>, FerricError> {
+            // The kept pairs are rounded as they are computed: no f64 block
+            // (its zeroed allocation, second pass and page faults cost more
+            // than the rounding), one parallel region over the whole band.
+            if let Some(s) = screen.as_deref() {
+                let t = phases.begin("fill and round (kept pairs)");
+                let dst = data
+                    .as_slice_mut()
+                    .ok_or_else(|| FerricError::General("f32 rows not contiguous".into()))?;
+                let refused = pair_screen::fill_eri3_pairs_with(
+                    op,
+                    (obs, dfbs),
+                    (band_p0, band_p1),
+                    s,
+                    dst,
+                    |x| round_checked(x, rounding),
+                )?;
+                phases.stop(t);
+                return Ok(match refused {
+                    None => Ok(()),
+                    Some(r) => Err(F32Declined::OutOfRange {
+                        row: r.row,
+                        col: r.col,
+                        value: r.value,
+                    }),
+                });
+            }
             for (q0, q1) in edges {
-                let blk = f64_rows((op, obs, dfbs), (q0, q1), screen.as_deref())?;
+                let blk = f64_rows((op, obs, dfbs), (q0, q1), &mut phases)?;
+                let t = phases.begin("round to f32");
                 let src = blk
                     .as_slice()
                     .ok_or_else(|| FerricError::General("f64 rows not contiguous".into()))?;
@@ -427,6 +474,10 @@ impl ThreeIndexSource {
                 if let Err(why) = round_rows(src, dst, cols, q0, rounding) {
                     return Ok(Err(why));
                 }
+                phases.stop(t);
+                let t = phases.begin("block free");
+                drop(blk);
+                phases.stop(t);
             }
             Ok(Ok(()))
         })();
@@ -725,6 +776,17 @@ impl ThreeIndexSource {
 mod tests {
     use super::*;
 
+    /// A build block the budget allows one row of says so; the width itself
+    /// is unchanged by the report (capped at the band, floored at one row).
+    #[test]
+    fn an_f32_build_block_collapsed_to_one_row_is_reported() {
+        assert_eq!(block_rows(1000, 100, 1500, 3), 3);
+        assert_eq!(block_rows(1000, 100, 1050, 10), 1);
+        assert!(ferric_core::memory::width_collapse_was_reported(
+            "f32 RI-J build block"
+        ));
+    }
+
     /// The f32/f64 choice of a conversion reads the shapes, the budget and the
     /// figure beside it, never the tier the raw tensor happens to be in (which
     /// also reads the pool): an in-core and a spilled raw tensor of one shape
@@ -767,6 +829,91 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A hydrogen chain whose far pairs the RI-J screen drops, its aux basis,
+    /// and the screen.
+    fn screened_chain() -> (PreparedBasis, PreparedBasis, PairScreen) {
+        use ferric_core::{basis, mol::Molecule};
+        let xyz: String = (0..8)
+            .map(|i| {
+                format!(
+                    "H 0 0 {:.2}\nH 0 0.74 {:.2}\n",
+                    4.0 * i as f64,
+                    4.0 * i as f64
+                )
+            })
+            .collect();
+        let mol = Molecule::parse_xyz(&format!("16\n\n{xyz}"), 0, 1).unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("6-31g").unwrap()).unwrap();
+        let dfbs =
+            PreparedBasis::new(&mol, &basis::bundled("def2-universal-jkfit").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let v = crate::threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
+        let q = pair_screen::aux_schwarz_max(&v);
+        let screen = PairScreen::schwarz(op, &obs, q, 1e-8).unwrap();
+        assert!(
+            screen.ncols() < screen.total_pairs(),
+            "the screen drops pairs"
+        );
+        (obs, dfbs, screen)
+    }
+
+    /// The pair-screened f32 tier holds exactly the rounding, in its mode, of
+    /// every value of the f64 pair-screened fill, over a band that cuts aux
+    /// shells at both ends. Catches: the rounding mode not reaching the fill,
+    /// a value stored at the wrong row or column, a row left unfilled.
+    #[test]
+    fn screened_f32_tier_is_the_rounding_of_the_f64_fill() {
+        let (obs, dfbs, screen) = screened_chain();
+        let op = Operator::coulomb();
+        let band = (1, dfbs.nbasis() - 2);
+        let mut want = Array2::<f64>::zeros((band.1 - band.0, screen.ncols()));
+        pair_screen::fill_eri3_pairs(op, &obs, &dfbs, band, &screen, &mut want).unwrap();
+        assert!(want.iter().all(|x| x.is_finite()) && want.iter().any(|&x| x != 0.0));
+        let screen = Arc::new(screen);
+        for mode in [F32Rounding::Nearest, F32Rounding::TowardZero] {
+            let src = ThreeIndexSource::build_ri_j_f32(
+                op,
+                &obs,
+                &dfbs,
+                1 << 40,
+                band,
+                Some(Arc::clone(&screen)),
+                mode,
+            )
+            .unwrap()
+            .unwrap();
+            let (got, held) = src.ri_j_f32().unwrap();
+            assert_eq!(held.map(PairScreen::ncols), Some(screen.ncols()));
+            assert_eq!(got.dim(), want.dim());
+            for ((r, c), &g) in got.indexed_iter() {
+                let w = mode.round(want[(r, c)]);
+                assert_eq!(g.to_bits(), w.to_bits(), "{mode:?} B[{r}, {c}]");
+            }
+        }
+    }
+
+    /// A value the store refuses stops the fill and is reported with its
+    /// global aux row and stored column. Catches: a refusal reported at the
+    /// band-local row, at the wrong column, or not at all.
+    #[test]
+    fn a_refused_value_is_reported_where_it_is() {
+        let (obs, dfbs, screen) = screened_chain();
+        let op = Operator::coulomb();
+        let band = (2, dfbs.nbasis());
+        let mut f64s = Array2::<f64>::zeros((band.1 - band.0, screen.ncols()));
+        pair_screen::fill_eri3_pairs(op, &obs, &dfbs, band, &screen, &mut f64s).unwrap();
+        let cut = f64s.iter().fold(0.0_f64, |m, x| m.max(x.abs())) * 0.5;
+        let mut out = vec![0.0f64; f64s.len()];
+        let refused =
+            pair_screen::fill_eri3_pairs_with(op, (&obs, &dfbs), band, &screen, &mut out, |x| {
+                (x.abs() < cut).then_some(x)
+            })
+            .unwrap()
+            .expect("a value above the cut is refused");
+        assert!(refused.value.abs() >= cut);
+        assert_eq!(refused.value, f64s[(refused.row - band.0, refused.col)]);
     }
 
     /// Catches: a toward-zero mutant that rounds the wrong way for negative

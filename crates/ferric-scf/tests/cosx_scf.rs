@@ -83,6 +83,7 @@ fn cosx_default() -> CosxConfig {
             n_angular: 110,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         },
         final_grid: None,
         ..CosxConfig::flat_reference()
@@ -167,8 +168,8 @@ fn cosx_with_a_named_df_k_is_refused() {
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).expect("schwarz");
     let cfg = tight()
-        .with_df_j_aux(aux)
-        .with_df_k_aux(aux)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(aux).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(aux).unwrap())
         .with_k_builder(ferric_scf::options::KBuilderKind::Cosx);
     let err = solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg).unwrap_err();
     assert!(

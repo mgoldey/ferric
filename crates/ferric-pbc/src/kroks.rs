@@ -98,8 +98,8 @@ use crate::hcore::PeriodicHcoreConfig;
 use crate::kdense_aft::{KDenseAftConfig, KDenseAftEri};
 use crate::kpts::KPointMesh;
 use crate::kscf::{
-    diagonalize_all, herm_t, occupied_projector, orthogonalizers_with_report, KDiis, KJkKind,
-    KPointInjection, KPointJk, KRetained, KRetainedJk, KScfConfig,
+    build_jk_or_j, diagonalize_all, herm_t, occupied_projector, orthogonalizers_with_report, KDiis,
+    KJkKind, KPointInjection, KPointJk, KRetained, KRetainedJk, KScfConfig,
 };
 use crate::kuks::{KPeriodicXcPolarized, KUksMggaMutation};
 use crate::kuscf::KPointXcPolarized;
@@ -397,7 +397,9 @@ pub fn solve_kroks(
     mesh: &KPointMesh,
     cfg: &KRoksConfig,
 ) -> Result<KRoksResult, FerricError> {
-    Ok(solve_kroks_keep(cell, prep, aux, mesh, cfg)?.0)
+    resolve_kroks_functional(&cfg.functional)?;
+    let grid = PeriodicGrid::build(cell, &cfg.grid)?;
+    Ok(kroks_on_grid(cell, prep, aux, mesh, &grid, cfg)?.0)
 }
 
 /// [`solve_kroks`] that also returns the retained hcore and J/K.
@@ -434,11 +436,25 @@ pub fn solve_kroks_on_grid(
     grid: &PeriodicGrid,
     cfg: &KRoksConfig,
 ) -> Result<KRoksResult, FerricError> {
-    Ok(solve_kroks_on_grid_keep(cell, prep, aux, mesh, grid, cfg)?.0)
+    Ok(kroks_on_grid(cell, prep, aux, mesh, grid, cfg)?.0)
 }
 
 /// [`solve_kroks_on_grid`] that also returns the retained hcore and J/K.
 pub fn solve_kroks_on_grid_keep(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    aux: Option<&PreparedBasis>,
+    mesh: &KPointMesh,
+    grid: &PeriodicGrid,
+    cfg: &KRoksConfig,
+) -> Result<(KRoksResult, KRetained), FerricError> {
+    kroks_on_grid(cell, prep, aux, mesh, grid, cfg)
+}
+
+/// The k-point ROKS driver (energy and `_keep` entry points alike; a
+/// functional with no exact exchange builds the Coulomb-only RS-GDF fit,
+/// [`crate::kdft::kfit_for`]).
+fn kroks_on_grid(
     cell: &Cell,
     prep: &PreparedBasis,
     aux: Option<&PreparedBasis>,
@@ -535,10 +551,22 @@ fn drive(
                 &dense,
             )?)
         }
-        Some(aux) => KInts::RsGdf(match rsh {
-            Some(r) => KRsGdf::build_rsh(cell, prep, aux, mesh, &hk.s, &cfg.rsgdf, r)?,
-            None => KRsGdf::build(cell, prep, aux, mesh, &hk.s, &cfg.rsgdf)?,
-        }),
+        Some(aux) => KInts::RsGdf(crate::kdft::kfit_for(
+            cell,
+            prep,
+            aux,
+            mesh,
+            &hk.s,
+            &crate::kdft::netted_fit_config(
+                &cfg.rsgdf,
+                xc.as_ref().map_or(0, |(x, _)| x.resident_bytes()) + hk.resident_bytes(),
+            ),
+            crate::kdft::KFitExchange {
+                rsh,
+                // ROHF has `a = 1`; the UnscaledExchange mutant needs the full fit.
+                coulomb_only: a == 0.0 && cfg.mutation != Some(KRohfMutation::UnscaledExchange),
+            },
+        )?),
     };
     timings.stop("k J/K build", &clock);
     // The exxdiv constant the K applies: the mesh Madelung constant, or for a
@@ -905,6 +933,9 @@ fn run_kroks(
     }
     let zero = || Array2::<Complex64>::zeros((n, n));
     let zeros = || -> Vec<Array2<Complex64>> { (0..nk).map(|_| zero()).collect() };
+    // The core guess: J, K, V_xc and E_xc of the exactly zero iteration-0
+    // densities are exactly zero; nothing is built for them.
+    let mut zero_density = guess.is_none();
     let (mut da, mut db) = match guess {
         None => (zeros(), zeros()),
         Some((ga, gb)) => {
@@ -944,27 +975,38 @@ fn run_kroks(
         f64,
     )> = None;
 
+    // K enters with coefficient `k_scale`; at exactly 0 (pure KS) it is not
+    // built (`ka` / `kb` stay zero) unless a test mutant acts on K.
+    let exchange = k_scale != 0.0
+        || matches!(
+            mutation,
+            Some(KRohfMutation::KAlphaOnBeta | KRohfMutation::KDropBeta)
+        );
     for it in 0..cfg.max_iter {
-        inj.jk.build(&da, &mut ja, &mut ka)?;
-        if nb > 0 {
-            inj.jk.build(&db, &mut jb, &mut kb)?;
-            match mutation {
-                Some(KRohfMutation::KAlphaOnBeta) => {
-                    for k in 0..nk {
-                        kb[k].assign(&ka[k]);
+        // At the zero core-guess density `ja`, `jb`, `ka`, `kb` are the
+        // zeros they were allocated as.
+        if !zero_density {
+            build_jk_or_j(&mut *inj.jk, exchange, &da, &mut ja, &mut ka)?;
+            if nb > 0 {
+                build_jk_or_j(&mut *inj.jk, exchange, &db, &mut jb, &mut kb)?;
+                match mutation {
+                    Some(KRohfMutation::KAlphaOnBeta) => {
+                        for k in 0..nk {
+                            kb[k].assign(&ka[k]);
+                        }
                     }
-                }
-                Some(KRohfMutation::KDropBeta) => {
-                    for k in 0..nk {
-                        kb[k].fill(Complex64::new(0.0, 0.0));
+                    Some(KRohfMutation::KDropBeta) => {
+                        for k in 0..nk {
+                            kb[k].fill(Complex64::new(0.0, 0.0));
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
-            }
-        } else {
-            for k in 0..nk {
-                jb[k].fill(Complex64::new(0.0, 0.0));
-                kb[k].fill(Complex64::new(0.0, 0.0));
+            } else {
+                for k in 0..nk {
+                    jb[k].fill(Complex64::new(0.0, 0.0));
+                    kb[k].fill(Complex64::new(0.0, 0.0));
+                }
             }
         }
         let fock_nox = |kx: &[Array2<Complex64>]| -> Vec<Array2<Complex64>> {
@@ -979,6 +1021,7 @@ fn run_kroks(
         let fb_nox = fock_nox(&kb);
         let (e_xc, fa, fb) = match xc.as_mut() {
             None => (0.0, fa_nox.clone(), fb_nox.clone()),
+            Some(_) if zero_density => (0.0, fa_nox.clone(), fb_nox.clone()),
             Some(b) => {
                 let (e, mut va, mut vb) = b.build_polarized(&da, &db)?;
                 if va.len() != nk || vb.len() != nk {
@@ -1077,6 +1120,7 @@ fn run_kroks(
             .collect();
         let old_da = std::mem::replace(&mut da, new_da);
         let old_db = std::mem::replace(&mut db, new_db);
+        zero_density = false;
         last = Some((energy, e_xc, fa, fb, feff, old_da, old_db, emax));
     }
     let (energy, e_xc, fa, fb, feff, lda, ldb, emax) = last.expect("max_iter >= 1");

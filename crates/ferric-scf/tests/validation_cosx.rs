@@ -296,8 +296,8 @@ fn scf_cfg(xc: Option<&str>, cosx: Option<CosxConfig>) -> RhfConfig {
         .as_ref()
         .map(|_| ferric_scf::options::KBuilderKind::Cosx);
     c.xc = xc.map(str::to_string);
-    c.df_j_aux = xc.map(|_| String::new());
-    c.df_k_aux = xc.map(|_| String::new());
+    c.df_j_aux = xc.map(|_| ferric_scf::options::AuxBasis::Off);
+    c.df_k_aux = xc.map(|_| ferric_scf::options::AuxBasis::Off);
     // The XC grid (B3LYP only) is pinned to the reference's (75,110) flat.
     c.dft_grid = xc.map(|_| AtomicGridConfig {
         n_radial: 75,

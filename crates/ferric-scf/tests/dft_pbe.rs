@@ -63,7 +63,10 @@ fn run_case_basis(label: &str, xyz: &str, basis_name: &str, expected_file: &str)
     // real correctness gate.
     let cfg = RhfConfig::default()
         .with_xc("PBE")
-        .with_df_j_aux("def2-universal-jkfit")
+        // The grid the PySCF reference was generated on: flat 75 x 110, no weight
+        // cut (`AtomicGridConfig::default()`), not the KS default.
+        .with_dft_grid(ferric_dft::grid::AtomicGridConfig::default())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-10)
         .with_density_conv(1e-8);
     let ladder = default_ladder_from(&cfg);

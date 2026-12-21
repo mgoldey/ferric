@@ -67,6 +67,7 @@ use ferric_dft::grid::AtomicGridConfig;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::cosx_k::{CosxConfig, CosxK, CosxTimings, COSX_SUB_BATCH_POINTS};
+use ferric_scf::direct_jk::GcRotate;
 use ferric_scf::fock::KBuilder;
 use ferric_scf::rhf::{build_jk, solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -147,6 +148,22 @@ fn cfg_at(screen_thresh: Option<f64>, screen_group: usize) -> CosxConfig {
         screen_thresh,
         screen_group,
         ..CosxConfig::flat_reference()
+    }
+}
+
+/// [`cfg_at`] on the PARENT shells (`gc_rotation = Off`). The grouping
+/// verdict pinned below was measured on the parent-shell screen, and that is
+/// the screen it is about. Since the 2026-12-05 perf batch the default
+/// (`FERRIC_GC_ROTATE` unset = `auto`) runs a correlation-consistent basis's
+/// kernel on contraction-rotated shells and screens at
+/// `COSX_ROT_SCREEN_FACTOR · t / ||T||_inf`: on water/cc-pVDZ that keeps every
+/// pair (kept 1.000000 at every group size), so the water half of the
+/// non-inertness check would have nothing to measure. def2-SVP has nothing to
+/// rotate, so butane is the same build either way.
+fn cfg_parent_at(screen_thresh: Option<f64>, screen_group: usize) -> CosxConfig {
+    CosxConfig {
+        gc_rotation: Some(GcRotate::Off),
+        ..cfg_at(screen_thresh, screen_group)
     }
 }
 
@@ -301,6 +318,10 @@ fn grouped_screen_k_matches_unscreened_below_grid_error() {
 /// share GROWS to 35.3% as the region shrinks. The screen is blind on most
 /// decisions because of the SHELL PAIRS, not because of the batch geometry.
 ///
+/// The screen measured is the PARENT-shell one ([`cfg_parent_at`]): under the
+/// default contraction rotation water/cc-pVDZ keeps every pair at every group
+/// size (2026-12-09), which this test would misread as mutation A.
+///
 /// This test therefore asserts the NEGATIVE: the gain stays under half a
 /// percentage point while the cost grows superlinearly. It is written to FAIL
 /// if a future change makes grouping actually pay, which is the point — the
@@ -311,7 +332,7 @@ fn grouped_screen_gain_is_negligible_against_a_superlinear_bound_cost() {
     for s in [water(), butane()] {
         let mut rows = Vec::new();
         for g in GROUPS {
-            let (_, t) = build(&s, cfg_at(Some(thresh()), g));
+            let (_, t) = build(&s, cfg_parent_at(Some(thresh()), g));
             let deg = t.screen_degenerate as f64 / t.bound_evals.max(1) as f64;
             let kept = t.pairs_kept as f64 / t.pairs_total as f64;
             println!(

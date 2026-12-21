@@ -67,6 +67,36 @@ pub trait KPointJk {
         j: &mut [Array2<Complex64>],
         k: &mut [Array2<Complex64>],
     ) -> Result<(), FerricError>;
+
+    /// Overwrite `j[k]` alone (a functional with no exact exchange). The J
+    /// MUST be bitwise the J of [`KPointJk::build`] on the same densities: the
+    /// SCF drivers call this instead of `build` when K would enter with
+    /// coefficient 0. Default: `build` into a scratch K (no saving); a builder
+    /// whose J is separable overrides it.
+    fn build_j(
+        &mut self,
+        dm: &[Array2<Complex64>],
+        j: &mut [Array2<Complex64>],
+    ) -> Result<(), FerricError> {
+        let mut k: Vec<Array2<Complex64>> = j.iter().map(|m| Array2::zeros(m.raw_dim())).collect();
+        self.build(dm, j, &mut k)
+    }
+}
+
+/// `J`, and `K` unless `exchange` is false (then `k` is left as it is: the
+/// caller keeps it zero, so `0 · K` terms stay exactly the same arithmetic).
+pub(crate) fn build_jk_or_j(
+    jk: &mut dyn KPointJk,
+    exchange: bool,
+    dm: &[Array2<Complex64>],
+    j: &mut [Array2<Complex64>],
+    k: &mut [Array2<Complex64>],
+) -> Result<(), FerricError> {
+    if exchange {
+        jk.build(dm, j, k)
+    } else {
+        jk.build_j(dm, j)
+    }
 }
 
 /// What [`solve_krhf_injected`] needs besides the mesh.
@@ -313,6 +343,21 @@ pub fn solve_krhf_keep(
     mesh: &KPointMesh,
     cfg: &KRhfConfig,
 ) -> Result<(KScfResult, KRetained), FerricError> {
+    solve_krhf_keep_with_guess(cell, prep, aux, mesh, cfg, None)
+}
+
+/// [`solve_krhf_keep`] from a starting density `dm0` (one `D(k)` per mesh
+/// point, occupation 2, e.g. the converged densities of the previous geometry
+/// of an optimisation; [`solve_krhf_injected_with_guess`]). `None` is bitwise
+/// [`solve_krhf_keep`].
+pub fn solve_krhf_keep_with_guess(
+    cell: &Cell,
+    prep: &PreparedBasis,
+    aux: Option<&PreparedBasis>,
+    mesh: &KPointMesh,
+    cfg: &KRhfConfig,
+    dm0: Option<&[Array2<Complex64>]>,
+) -> Result<(KScfResult, KRetained), FerricError> {
     match (cfg.jk, aux) {
         (KJkKind::Dense, Some(_)) => {
             return Err(FerricError::General(
@@ -346,7 +391,7 @@ pub fn solve_krhf_keep(
                 jk: Box::new(eri.jk_builder()),
             };
             let clock = StageClock::start();
-            let r = solve_krhf_injected(cell, mesh, &cfg.scf, inj)?;
+            let r = solve_krhf_injected_with_guess(cell, mesh, &cfg.scf, inj, dm0)?;
             timings.stop("k SCF", &clock);
             (r, KRetainedJk::Dense(eri))
         }
@@ -362,7 +407,7 @@ pub fn solve_krhf_keep(
                 jk: Box::new(gdf.jk_builder()),
             };
             let clock = StageClock::start();
-            let r = solve_krhf_injected(cell, mesh, &cfg.scf, inj)?;
+            let r = solve_krhf_injected_with_guess(cell, mesh, &cfg.scf, inj, dm0)?;
             timings.stop("k SCF", &clock);
             (r, KRetainedJk::RsGdf(gdf))
         }
@@ -682,7 +727,23 @@ pub fn solve_krhf_injected(
     cfg: &KScfConfig,
     inj: KPointInjection<'_>,
 ) -> Result<KScfResult, FerricError> {
-    solve_k_closed_shell(cell, mesh, cfg, inj, None)
+    solve_k_closed_shell(cell, mesh, cfg, inj, None, None)
+}
+
+/// [`solve_krhf_injected`] from a starting density `dm0` (one Hermitian
+/// `(n, n)` `D(k)` per mesh point, occupation 2, e.g. the converged
+/// `KScfResult::densities` of a nearby geometry); `None` = the core guess
+/// (bitwise [`solve_krhf_injected`]). Only the shape and finiteness of
+/// `dm0` are checked: its electron count is the caller's business (the
+/// first diagonalisation re-occupies by aufbau).
+pub fn solve_krhf_injected_with_guess(
+    cell: &Cell,
+    mesh: &KPointMesh,
+    cfg: &KScfConfig,
+    inj: KPointInjection<'_>,
+    dm0: Option<&[Array2<Complex64>]>,
+) -> Result<KScfResult, FerricError> {
+    solve_k_closed_shell(cell, mesh, cfg, inj, None, dm0)
 }
 
 /// Semilocal exchange-correlation for the k-point closed-shell SCF
@@ -716,12 +777,56 @@ pub fn solve_krks_injected(
     xc: &mut dyn KPointXc,
     exact_exchange: f64,
 ) -> Result<KScfResult, FerricError> {
+    solve_krks_injected_with_guess(cell, mesh, cfg, inj, xc, exact_exchange, None)
+}
+
+/// [`solve_krks_injected`] from a starting density `dm0` (as
+/// [`solve_krhf_injected_with_guess`]); `None` = the core guess.
+pub fn solve_krks_injected_with_guess(
+    cell: &Cell,
+    mesh: &KPointMesh,
+    cfg: &KScfConfig,
+    inj: KPointInjection<'_>,
+    xc: &mut dyn KPointXc,
+    exact_exchange: f64,
+    dm0: Option<&[Array2<Complex64>]>,
+) -> Result<KScfResult, FerricError> {
     if !(0.0..=1.0).contains(&exact_exchange) {
         return Err(FerricError::General(format!(
             "solve_krks: exact-exchange fraction {exact_exchange} outside [0, 1]"
         )));
     }
-    solve_k_closed_shell(cell, mesh, cfg, inj, Some((xc, exact_exchange)))
+    solve_k_closed_shell(cell, mesh, cfg, inj, Some((xc, exact_exchange)), dm0)
+}
+
+/// The starting densities of a k-point SCF: zeros (the core guess; `true`
+/// = the density is exactly zero) or a validated copy of `guess` (`nk`
+/// finite `(n, n)` matrices).
+pub(crate) fn initial_density(
+    guess: Option<&[Array2<Complex64>]>,
+    nk: usize,
+    n: usize,
+    who: &str,
+) -> Result<(Vec<Array2<Complex64>>, bool), FerricError> {
+    match guess {
+        None => Ok(((0..nk).map(|_| Array2::zeros((n, n))).collect(), true)),
+        Some(g) => {
+            if g.len() != nk || g.iter().any(|m| m.dim() != (n, n)) {
+                return Err(FerricError::General(format!(
+                    "{who}: the starting density needs {nk} ({n}, {n}) matrices, got {}",
+                    g.len()
+                )));
+            }
+            if g.iter()
+                .any(|m| m.iter().any(|z| !(z.re.is_finite() && z.im.is_finite())))
+            {
+                return Err(FerricError::General(format!(
+                    "{who}: the starting density has a non-finite element"
+                )));
+            }
+            Ok((g.to_vec(), false))
+        }
+    }
 }
 
 fn solve_k_closed_shell(
@@ -730,6 +835,7 @@ fn solve_k_closed_shell(
     cfg: &KScfConfig,
     mut inj: KPointInjection<'_>,
     mut xc: Option<(&mut dyn KPointXc, f64)>,
+    dm0: Option<&[Array2<Complex64>]>,
 ) -> Result<KScfResult, FerricError> {
     let nk = mesh.nk();
     if inj.s.len() != nk || inj.h.len() != nk {
@@ -779,7 +885,10 @@ fn solve_k_closed_shell(
     }
 
     let zero = || Array2::<Complex64>::zeros((n, n));
-    let mut dm: Vec<Array2<Complex64>> = (0..nk).map(|_| zero()).collect();
+    let (mut dm, mut dm_is_zero) = initial_density(dm0, nk, n, "solve_krhf")?;
+    // No exact exchange (pure LDA / GGA / meta-GGA): K would enter with
+    // coefficient exactly 0, so it is not built (`km` stays zero).
+    let exchange = xc.as_ref().map_or(true, |(_, a)| *a != 0.0);
     let mut jm: Vec<Array2<Complex64>> = (0..nk).map(|_| zero()).collect();
     let mut km: Vec<Array2<Complex64>> = (0..nk).map(|_| zero()).collect();
     let mut diis = KDiis::new(cfg.diis_space);
@@ -795,7 +904,11 @@ fn solve_k_closed_shell(
     )> = None;
 
     for it in 0..cfg.max_iter {
-        inj.jk.build(&dm, &mut jm, &mut km)?;
+        // The core guess: J, K (and V_xc, E_xc) of an exactly zero density
+        // are exactly zero, which `jm` / `km` still hold; nothing is built.
+        if !dm_is_zero {
+            build_jk_or_j(&mut *inj.jk, exchange, &dm, &mut jm, &mut km)?;
+        }
         let k_scale = 0.5 * xc.as_ref().map_or(1.0, |(_, a)| *a);
         // F without V_xc: the energy's one-electron + J + K part.
         let f_nox: Vec<Array2<Complex64>> = (0..nk)
@@ -803,6 +916,7 @@ fn solve_k_closed_shell(
             .collect();
         let (e_xc, f): (f64, Vec<Array2<Complex64>>) = match xc.as_mut() {
             None => (0.0, f_nox.clone()),
+            Some(_) if dm_is_zero => (0.0, f_nox.clone()),
             Some((b, _)) => {
                 let (e, v) = b.build(&dm)?;
                 if v.len() != nk {
@@ -874,6 +988,7 @@ fn solve_k_closed_shell(
         last = Some((energy, f, emax));
         last_diag = Some((eps, cs, occ, homo, lumo));
         dm = new_dm;
+        dm_is_zero = false;
     }
     // Not converged: report the last evaluated energy/Fock with the density
     // that produced them is gone; report the latest orbitals and density.

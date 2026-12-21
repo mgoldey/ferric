@@ -9,6 +9,7 @@
 
 use crate::mo_transform::transform_3center_ov;
 pub use crate::omega_ri::RiFit;
+use crate::worker_width::WorkerWidth;
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::timing::PhaseAccumulator;
@@ -142,6 +143,40 @@ pub fn active_occ(nocc_total: usize, frozen_core: usize) -> Result<usize, Ferric
         )));
     }
     Ok(nocc_total - frozen_core)
+}
+
+/// Molecular orbitals an SCF result actually retained.
+///
+/// A near-linearly-dependent basis makes the SCF drop functions (the
+/// canonical orthogonalizer's `LINDEP_THRESH`) and pad the MO matrix back to
+/// `nbas` columns with trailing ZERO columns of orbital energy `1e6`. This
+/// counts the leading nonzero columns and errors if a zero column is followed
+/// by a nonzero one (padding must trail).
+pub fn retained_mo_count(c: &Array2<f64>) -> Result<usize, FerricError> {
+    let is_zero = |p: usize| c.column(p).iter().all(|&x| x == 0.0);
+    let nmo = (0..c.ncols()).take_while(|&p| !is_zero(p)).count();
+    if (nmo..c.ncols()).any(|p| !is_zero(p)) {
+        return Err(FerricError::General(format!(
+            "MO coefficients have a zero column at {nmo} followed by nonzero columns; \
+             the dropped linear-dependence columns must trail the retained ones"
+        )));
+    }
+    Ok(nmo)
+}
+
+/// Virtual orbitals of the MO set `c` above `nocc_total` occupied ones,
+/// excluding the zero columns a lindep-filtered SCF pads in
+/// ([`retained_mo_count`]). Use it, never `nbas - nocc_total`: the padded
+/// columns are not orbitals (they contribute exactly zero to an MP2-type
+/// sum, but cost transform and pair work, and break anything that
+/// orthonormalizes or inverts over the virtual space).
+pub fn active_vir(c: &Array2<f64>, nocc_total: usize) -> Result<usize, FerricError> {
+    let nmo = retained_mo_count(c)?;
+    nmo.checked_sub(nocc_total).ok_or_else(|| {
+        FerricError::General(format!(
+            "{nocc_total} occupied orbitals but the reference retains only {nmo} MOs"
+        ))
+    })
 }
 
 /// Results from an RI-MP2 calculation.
@@ -310,36 +345,56 @@ pub(crate) fn charge_mo_side_soft(
         .unwrap_or_else(|| ferric_core::memory::pool::Reservation::inert(label))
 }
 
-pub(crate) fn check_mo_side_alloc(
+/// Admit the closed-shell RI-MP2 MO side and return the worker width of its
+/// energy loop (see [`crate::worker_width`]).
+///
+/// The hard minimum is the resident blocks ([`mo_side_alloc_bytes`]) plus ONE
+/// worker's `g_i` transient ([`mo_side_worker_bytes`]); the width is what the
+/// budget leaves for more workers. Both are functions of `(naux, nocc, nvir,
+/// budget)` only, so the verdict is the same at any `RAYON_NUM_THREADS`. It
+/// used to charge `g_i` times `rayon::current_num_threads()` in this HARD
+/// check, so one job was admitted at one thread and refused at six.
+///
+/// Needs only shapes, so a driver can call it before the SCF
+/// ([`ri_mp2_preflight`]).
+pub fn check_mo_side_alloc(
     label: &str,
     naux: usize,
     nocc: usize,
     nvir: usize,
     include_b_vv: bool,
     budget_bytes: usize,
-) -> Result<(), FerricError> {
-    let need = mo_side_need(naux, nocc, nvir, include_b_vv);
-    check_mo_side_need(label, (naux, nocc, nvir), need, budget_bytes)
+) -> Result<crate::worker_width::WorkerWidth, FerricError> {
+    crate::worker_width::WorkerWidth::admit(
+        &mo_side_label(label, naux, nocc, nvir),
+        mo_side_alloc_bytes(naux, nocc, nvir, include_b_vv),
+        mo_side_worker_bytes(nocc, nvir),
+        budget_bytes,
+    )
 }
 
-/// What [`check_mo_side_alloc`] charges, with the worker count it read:
-/// `(bytes, workers)` — `b_flat` (+ `b_vv`) plus the per-worker `g_i`
-/// transient at the current rayon width.
+/// One energy-loop worker's `g_i` transient: the `i = 0` block
+/// `(nvir, nocc·nvir)` of [`spin_components_from_b_ov_kappa_cpu`].
+pub fn mo_side_worker_bytes(nocc: usize, nvir: usize) -> usize {
+    nocc.saturating_mul(nvir)
+        .saturating_mul(nvir)
+        .saturating_mul(8)
+}
+
+/// What [`check_mo_side_alloc`] refuses below: `(bytes, workers)` with
+/// `bytes` = `b_flat` (+ `b_vv`) plus ONE worker's `g_i`, and `workers` = 1.
+/// The minimum does not read the pool size; the energy loop narrows to what
+/// the budget holds above it.
 pub(crate) fn mo_side_need(
     naux: usize,
     nocc: usize,
     nvir: usize,
     include_b_vv: bool,
 ) -> (usize, usize) {
-    let n_workers = rayon::current_num_threads().max(1);
-    let g_i = nocc
-        .saturating_mul(nvir)
-        .saturating_mul(nvir)
-        .saturating_mul(8)
-        .saturating_mul(n_workers);
     (
-        mo_side_alloc_bytes(naux, nocc, nvir, include_b_vv).saturating_add(g_i),
-        n_workers,
+        mo_side_alloc_bytes(naux, nocc, nvir, include_b_vv)
+            .saturating_add(mo_side_worker_bytes(nocc, nvir)),
+        1,
     )
 }
 
@@ -348,17 +403,78 @@ pub(crate) fn mo_side_need(
 pub(crate) fn check_mo_side_need(
     label: &str,
     (naux, nocc, nvir): (usize, usize, usize),
-    (bytes, n_workers): (usize, usize),
+    (bytes, _workers): (usize, usize),
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
     ferric_core::memory::check_alloc(
-        &format!(
-            "{label} MO-side blocks (naux={naux}, nocc={nocc}, nvir={nvir}, \
-             {n_workers} workers)"
-        ),
+        &crate::worker_width::floor_label(&mo_side_label(label, naux, nocc, nvir)),
         bytes,
         budget_bytes,
     )
+}
+
+/// The shape label of a closed-shell MO-side admission.
+fn mo_side_label(label: &str, naux: usize, nocc: usize, nvir: usize) -> String {
+    format!("{label} MO-side blocks (naux={naux}, nocc={nocc}, nvir={nvir})")
+}
+
+/// The closed-shell RI-MP2 MO-side admission from the molecule and the basis
+/// sizes alone, for a driver to call BEFORE the reference SCF: the job that
+/// cannot fit is refused without paying for the SCF.
+///
+/// `nvir` is taken as `nbas − nocc_total`, the most virtuals the SCF can
+/// return. A linearly dependent basis makes the SCF drop functions, and the
+/// post-SCF check in [`ri_mp2_spin_components_fitted`] (the authority) then
+/// sees fewer virtuals: it needs at most what this charged, so a job this
+/// admits is never refused later for the MO side, but this may refuse a job
+/// whose lindep-filtered virtual space would have fit. `nmo` lets a caller
+/// that already knows the retained count (it built the orthogonalizer) pass
+/// it; `None` uses `nbas`.
+pub fn ri_mp2_preflight(
+    mol: &Molecule,
+    nbas: usize,
+    nmo: Option<usize>,
+    naux: usize,
+    frozen_core: usize,
+    budget_bytes: usize,
+) -> Result<crate::worker_width::WorkerWidth, FerricError> {
+    let nocc_total = closed_shell_nocc(mol)?;
+    let nocc = active_occ(nocc_total, frozen_core)?;
+    let nmo = nmo.unwrap_or(nbas).min(nbas);
+    let nvir = nmo.checked_sub(nocc_total).ok_or_else(|| {
+        FerricError::General(format!(
+            "RI-MP2: {nocc_total} occupied orbitals but only {nmo} molecular orbitals"
+        ))
+    })?;
+    check_mo_side_alloc("RI-MP2", naux, nocc, nvir, false, budget_bytes)
+}
+
+/// The occupied count `nelec / 2` of a closed-shell molecule, or an error for
+/// an odd or negative electron count.
+fn closed_shell_nocc(mol: &Molecule) -> Result<usize, FerricError> {
+    let nelec = mol.nelec();
+    if nelec < 0 || nelec % 2 != 0 {
+        return Err(FerricError::General(format!(
+            "closed-shell RI-MP2 needs an even, non-negative electron count; this molecule \
+             has {nelec}"
+        )));
+    }
+    Ok((nelec / 2) as usize)
+}
+
+/// One open-shell energy-loop worker's largest `g_i` block: the same-spin
+/// `(nvir_σ, nocc_σ·nvir_σ)` of either spin, or the opposite-spin
+/// `(nvir_α, nocc_β·nvir_β)`. The spin loops run one after another, so only
+/// one kind is live at a time.
+pub fn u_mo_side_worker_bytes(nocc_a: usize, nvir_a: usize, nocc_b: usize, nvir_b: usize) -> usize {
+    mo_side_worker_bytes(nocc_a, nvir_a)
+        .max(mo_side_worker_bytes(nocc_b, nvir_b))
+        .max(
+            nvir_a
+                .saturating_mul(nocc_b)
+                .saturating_mul(nvir_b)
+                .saturating_mul(8),
+        )
 }
 
 /// Pre-flight gate for the open-shell (UHF/ROHF) RI-MP2 lane.
@@ -371,13 +487,14 @@ pub(crate) fn check_mo_side_need(
 ///
 /// `n_amplitude_sets` selects which peak to charge: 0 for the energy-only lane
 /// (`u_ri_mp2`, which builds no dense `t`), 3 for `compute_u_mp2_amplitudes`.
-/// The per-worker `g_i` transient is charged for the larger spin, since the two
-/// spin loops run sequentially rather than concurrently.
+/// One worker's `g_i` ([`u_mo_side_worker_bytes`]) is the hard minimum beside
+/// those; the returned width is what the budget leaves for more workers, as in
+/// [`check_mo_side_alloc`], and does not read the pool size.
 ///
 /// See `tests/mwe_rimp2_has_no_guard.rs` for the closed-shell shapes this
 /// mirrors.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn check_u_mo_side_alloc(
+pub fn check_u_mo_side_alloc(
     label: &str,
     naux: usize,
     nocc_a: usize,
@@ -386,22 +503,10 @@ pub(crate) fn check_u_mo_side_alloc(
     nvir_b: usize,
     n_amplitude_sets: usize,
     budget_bytes: usize,
-) -> Result<(), FerricError> {
-    let n_workers = rayon::current_num_threads().max(1);
-
+) -> Result<crate::worker_width::WorkerWidth, FerricError> {
     // Both spins' b_ov are resident at the same time.
     let b_ov = |no: usize, nv: usize| naux.saturating_mul(no).saturating_mul(nv).saturating_mul(8);
     let b_both = b_ov(nocc_a, nvir_a).saturating_add(b_ov(nocc_b, nvir_b));
-
-    // Per-worker energy transient, charged for the larger spin (the spin loops
-    // are sequential, so both do not fan out concurrently).
-    let g_i = |no: usize, nv: usize| {
-        no.saturating_mul(nv)
-            .saturating_mul(nv)
-            .saturating_mul(8)
-            .saturating_mul(n_workers)
-    };
-    let g_peak = g_i(nocc_a, nvir_a).max(g_i(nocc_b, nvir_b));
 
     // t_aa / t_bb / t_ab, all live simultaneously when amplitudes are built.
     // Charge the largest single set times the count — t_ab (nocc_a·nocc_b·
@@ -414,13 +519,13 @@ pub(crate) fn check_u_mo_side_alloc(
         .saturating_mul(8);
     let t_total = t_set.saturating_mul(n_amplitude_sets);
 
-    ferric_core::memory::check_alloc(
+    crate::worker_width::WorkerWidth::admit(
         &format!(
             "{label} MO-side blocks (naux={naux}, alpha {nocc_a}o/{nvir_a}v, \
-             beta {nocc_b}o/{nvir_b}v, {n_amplitude_sets} amplitude sets, \
-             {n_workers} workers)"
+             beta {nocc_b}o/{nvir_b}v, {n_amplitude_sets} amplitude sets)"
         ),
-        b_both.saturating_add(g_peak).saturating_add(t_total),
+        b_both.saturating_add(t_total),
+        u_mo_side_worker_bytes(nocc_a, nvir_a, nocc_b, nvir_b),
         budget_bytes,
     )
 }
@@ -657,6 +762,12 @@ pub fn mo_stream_chunk_for_test(width: usize, budget_bytes: usize) -> usize {
     mo_stream_chunk_for(width, budget_bytes)
 }
 
+/// Whether the budget-derived `chunk` collapsed to [`MO_STREAM_CHUNK_MIN`]
+/// below the width an ample budget gives for `naux` aux rows.
+pub(crate) fn mo_stream_chunk_collapsed(chunk: usize, naux: usize) -> bool {
+    chunk <= MO_STREAM_CHUNK_MIN && chunk < MO_STREAM_CHUNK.min(naux)
+}
+
 pub(crate) fn mo_stream_chunk_for(width: usize, budget_bytes: usize) -> usize {
     // Two rows of `width` per chunk row: the MO block being filled, and an
     // allowance. The raw AO slab belongs to the source's block, not to this share.
@@ -811,6 +922,18 @@ pub fn stream_dressed_mo_band_budgeted(
         );
     }
 
+    if let Some(b) = memory_budget_bytes {
+        if mo_stream_chunk_collapsed(chunk, naux) {
+            ferric_core::memory::warn_width_collapsed(
+                "RI MO-stream aux chunk",
+                chunk,
+                MO_STREAM_CHUNK.min(naux),
+                b / 8,
+                "the V^-1/2 dressing runs in its narrowest aux chunks (less BLAS3 reuse; the \
+                 chunk k-blocks the dressing sum, so the last digits differ from an ample budget)",
+            );
+        }
+    }
     let dress = DressRows::of(v_inv_sqrt);
     let mut b_flat: Array2<f64> = ferric_core::memory::zeros_huge_paged((band, width));
     src.for_each_block(|blk| {
@@ -953,19 +1076,20 @@ pub fn ri_mp2_robust_attenuated_metric(
     rhf: &ScfResult,
     config: &RiMp2Config,
 ) -> Result<SpinComponents, FerricError> {
-    let nbas = obs.nbasis();
     let nelec = mol.nelec() as usize;
     let nocc_total = nelec / 2;
     let nocc = active_occ(nocc_total, config.frozen_core)?;
     let first_occ = config.frozen_core;
-    let nvir = nbas - nocc_total;
+    let nvir = active_vir(rhf.mos_r(), nocc_total)?;
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
 
     let c_occ = c
         .slice(ndarray::s![.., first_occ..first_occ + nocc])
         .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+    let c_vir = c
+        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
+        .to_owned();
 
     let naux = dfbs.nbasis();
     let identity = Array2::<f64>::eye(naux);
@@ -1162,20 +1286,21 @@ pub fn spin_components_from_g(
 #[allow(clippy::type_complexity)]
 pub(crate) fn active_mo_blocks(
     mol: &Molecule,
-    obs: &PreparedBasis,
+    _obs: &PreparedBasis,
     rhf: &ScfResult,
     frozen_core: usize,
 ) -> Result<((usize, usize, usize, usize), Array2<f64>, Array2<f64>), FerricError> {
-    let nbas = obs.nbasis();
     let nocc_total = mol.nelec() as usize / 2;
     let nocc = active_occ(nocc_total, frozen_core)?;
     let first_occ = frozen_core;
-    let nvir = nbas - nocc_total;
     let c = rhf.mos_r();
+    let nvir = active_vir(c, nocc_total)?;
     let c_occ = c
         .slice(ndarray::s![.., first_occ..first_occ + nocc])
         .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+    let c_vir = c
+        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
+        .to_owned();
     Ok(((nocc, nvir, first_occ, nocc_total), c_occ, c_vir))
 }
 
@@ -1285,7 +1410,7 @@ pub fn ri_mp2_spin_components_fitted(
     // Gate the MO side BEFORE b_flat allocates: the AO-tensor budget check
     // inside ThreeIndexSource::build covers naux*nao^2 only, so without this
     // the peak always exceeded the budget by construction.
-    check_mo_side_alloc("RI-MP2", dfbs.nbasis(), nocc, nvir, false, budget_bytes)?;
+    let width = check_mo_side_alloc("RI-MP2", dfbs.nbasis(), nocc, nvir, false, budget_bytes)?;
     // QQR-3 distance screen on the 3-index build. `None` -> dense, and the
     // `build_band_screened(.., None)` call is byte-identical to the old
     // `ThreeIndexSource::build`. The bound is constructed ONCE and handed to the
@@ -1417,15 +1542,14 @@ pub fn ri_mp2_spin_components_fitted(
     // tensor nothing will read again.
     drop(src);
 
-    // The per-worker energy transient. SOFT -- its size reads
-    // `rayon::current_num_threads()`, so a hard gate would make admission
-    // depend on RAYON_NUM_THREADS. See `charge_mo_side_soft`.
+    // The per-worker energy transient, at the width the loop runs at
+    // (`min(admitted width, pool)`, so it never exceeds what the budget
+    // holds). SOFT, as before: the admission above already refused a job
+    // whose one-worker minimum does not fit.
     let _g_i_charge = charge_mo_side_soft(
         "RI-MP2 g_i per-worker energy transient",
-        nocc.saturating_mul(nvir)
-            .saturating_mul(nvir)
-            .saturating_mul(8)
-            .saturating_mul(rayon::current_num_threads().max(1)),
+        mo_side_worker_bytes(nocc, nvir)
+            .saturating_mul(width.run_width(G_I_WIDTH).min(nocc.max(1))),
     );
 
     if let Some(k) = config.kappa {
@@ -1442,7 +1566,7 @@ pub fn ri_mp2_spin_components_fitted(
     let mixed_ok = config.kappa.is_none() && fit.is_coulomb() && mixed_energy_operator(op);
     let dims = (nocc, nvir, first_occ, nocc_total);
     let sc = acc.time("pair energies", || {
-        dispatch_spin_components(&b_flat, eps, dims, config.kappa, mixed_ok)
+        dispatch_spin_components(&b_flat, eps, dims, config.kappa, mixed_ok, width)
     });
     Ok((sc, b_flat))
 }
@@ -1502,7 +1626,7 @@ pub fn spin_components_from_b_ov_kappa(
     kappa: Option<f64>,
 ) -> SpinComponents {
     let dims = (nocc, nvir, first_occ, nocc_total);
-    dispatch_spin_components(b_ov, eps, dims, kappa, true)
+    dispatch_spin_components(b_ov, eps, dims, kappa, true, WorkerWidth::UNBOUNDED)
 }
 
 /// [`spin_components_from_b_ov_kappa`] with the device kept in f64 even when
@@ -1518,16 +1642,18 @@ pub fn spin_components_from_b_ov_kappa_f64(
     kappa: Option<f64>,
 ) -> SpinComponents {
     let dims = (nocc, nvir, first_occ, nocc_total);
-    dispatch_spin_components(b_ov, eps, dims, kappa, false)
+    dispatch_spin_components(b_ov, eps, dims, kappa, false, WorkerWidth::UNBOUNDED)
 }
 
-/// Device first (mixed only when `mixed_ok`), then the CPU path.
+/// Device first (mixed only when `mixed_ok`), then the CPU path at `width`
+/// concurrent `g_i` blocks (the device path holds its own memory).
 fn dispatch_spin_components(
     b_ov: &Array2<f64>,
     eps: &[f64],
     (nocc, nvir, first_occ, nocc_total): (usize, usize, usize, usize),
     kappa: Option<f64>,
     mixed_ok: bool,
+    width: WorkerWidth,
 ) -> SpinComponents {
     #[cfg(feature = "gpu")]
     if let Some(sc) = crate::rimp2_gpu::try_spin_components_on_device(
@@ -1536,8 +1662,12 @@ fn dispatch_spin_components(
         return sc;
     }
     note_mixed_ran_on_cpu(mixed_ok);
-    spin_components_from_b_ov_kappa_cpu(b_ov, eps, nocc, nvir, first_occ, nocc_total, kappa)
+    spin_components_cpu_at_width(b_ov, eps, (nocc, nvir, first_occ, nocc_total), kappa, width)
 }
+
+/// What [`WorkerWidth::run_width`] reports a collapse of, for the RI-MP2 `g_i`
+/// pair loop.
+const G_I_WIDTH: &str = "RI-MP2 pair-energy g_i workers";
 
 /// A call that may use the mixed `rimp2-energy` kernel (`mixed_ok`, and the
 /// installed settings allow it) is about to run its energy in f64 on the CPU:
@@ -1636,6 +1766,26 @@ pub fn spin_components_from_b_ov_kappa_cpu(
     nocc_total: usize,
     kappa: Option<f64>,
 ) -> SpinComponents {
+    spin_components_cpu_at_width(
+        b_ov,
+        eps,
+        (nocc, nvir, first_occ, nocc_total),
+        kappa,
+        WorkerWidth::UNBOUNDED,
+    )
+}
+
+/// [`spin_components_from_b_ov_kappa_cpu`] with at most `width` `g_i` blocks
+/// live at once. The per-i partials are summed in ascending i at any width,
+/// so the result has the same bits as the full-width run.
+#[doc(hidden)]
+pub fn spin_components_cpu_at_width(
+    b_ov: &Array2<f64>,
+    eps: &[f64],
+    (nocc, nvir, first_occ, nocc_total): (usize, usize, usize, usize),
+    kappa: Option<f64>,
+    width: WorkerWidth,
+) -> SpinComponents {
     // (ia|jb) comes from i-blocked wide GEMMs instead of per-element strided
     // dots over P: same FLOPs at BLAS3 throughput. For each i,
     // G_i = B_i^T · B_{j>=i} is (nvir, (nocc-i)*nvir): it is formed against the
@@ -1680,6 +1830,7 @@ pub fn spin_components_from_b_ov_kappa_cpu(
         eps,
         (nocc, nvir, first_occ, nocc_total),
         kappa,
+        width,
     )
 }
 
@@ -1693,11 +1844,19 @@ fn spin_components_from_blocks<F>(
     eps: &[f64],
     dims: (usize, usize, usize, usize),
     kappa: Option<f64>,
+    width: WorkerWidth,
 ) -> SpinComponents
 where
     F: Fn(usize) -> Array2<f64> + Sync,
 {
-    let partials = pair_partials_from_blocks(pair_block, eps, dims, kappa, 0..dims.0);
+    let n = dims.0;
+    let mut partials = Vec::with_capacity(n);
+    crate::worker_width::ordered_waves(
+        n,
+        width.wave_len(G_I_WIDTH, n),
+        |i| pair_partial(&pair_block, eps, dims, kappa, i),
+        |_, p| partials.push(p),
+    );
     sum_pair_partials(&partials)
 }
 
@@ -1736,22 +1895,36 @@ where
 {
     use rayon::prelude::*;
     assert!(occ.end <= nocc, "pair partials: occupied range past nocc");
+    let dims = (nocc, nvir, first_occ, nocc_total);
     occ.into_par_iter()
-        .map(|i| {
-            let g_i = pair_block(i);
-
-            let (mut e_os_i, mut e_ss_i) = (0.0, 0.0);
-            for j in i..nocc {
-                // Symmetry weight: off-diagonal pairs stand in for their mirror.
-                let fac = if i == j { 1.0 } else { 2.0 };
-                let (e_os_ij, e_ss_ij) =
-                    pair_energy(&g_i.view(), i, j, nvir, eps, first_occ, nocc_total, kappa);
-                e_os_i += fac * e_os_ij;
-                e_ss_i += fac * e_ss_ij;
-            }
-            (e_os_i, e_ss_i)
-        })
+        .map(|i| pair_partial(&pair_block, eps, dims, kappa, i))
         .collect()
+}
+
+/// The `(e_os_i, e_ss_i)` partial of occupied `i` from its block
+/// `pair_block(i)`: the shared body of [`pair_partials_from_blocks`] and
+/// [`spin_components_from_blocks`].
+fn pair_partial<F>(
+    pair_block: &F,
+    eps: &[f64],
+    (nocc, nvir, first_occ, nocc_total): (usize, usize, usize, usize),
+    kappa: Option<f64>,
+    i: usize,
+) -> (f64, f64)
+where
+    F: Fn(usize) -> Array2<f64> + Sync,
+{
+    let g_i = pair_block(i);
+    let (mut e_os_i, mut e_ss_i) = (0.0, 0.0);
+    for j in i..nocc {
+        // Symmetry weight: off-diagonal pairs stand in for their mirror.
+        let fac = if i == j { 1.0 } else { 2.0 };
+        let (e_os_ij, e_ss_ij) =
+            pair_energy(&g_i.view(), i, j, nvir, eps, first_occ, nocc_total, kappa);
+        e_os_i += fac * e_os_ij;
+        e_ss_i += fac * e_ss_ij;
+    }
+    (e_os_i, e_ss_i)
 }
 
 /// A signed RI factor of an interaction kernel that is not positive definite:
@@ -1814,6 +1987,7 @@ pub fn spin_components_from_signed_b_ov(
         eps,
         (nocc, nvir, first_occ, nocc_total),
         None,
+        WorkerWidth::UNBOUNDED,
     )
 }
 
@@ -2584,7 +2758,7 @@ fn compute_mp2_intermediates_impl(
     // all -- the comment below calls it "the 13 GB hog". b_vv is nvir/nocc
     // times b_ov, so it is the largest MO-side term at any production shape
     // (1.87 GB at benzene/aug-cc-pVTZ, 8.34 GB at danuglipron/def2-SVP).
-    check_mo_side_alloc(
+    let width = check_mo_side_alloc(
         "RI-MP2 intermediates",
         naux,
         nocc,
@@ -2648,18 +2822,18 @@ fn compute_mp2_intermediates_impl(
     // Energy via i-blocked wide GEMMs (BLAS3), same path as the main RI-MP2
     // lane — replaces the per-element O(naux) double-dot quadruple loop.
     let eps = rhf.eps_r();
-    let sc = spin_components_from_b_ov(&b_ov, eps, nocc, nvir, first_occ, nocc_total);
+    let sc = dispatch_spin_components(
+        &b_ov,
+        eps,
+        (nocc, nvir, first_occ, nocc_total),
+        None,
+        false,
+        width,
+    );
     let (e_os, e_ss) = (sc.e_os, sc.e_ss);
 
-    let (t2, _) = crate::oo_rimp2::compute_t2_and_integrals(
-        &b_ov,
-        rhf.eps_r(),
-        nocc,
-        nvir,
-        nocc_total,
-        first_occ,
-        naux,
-    );
+    // One nov² buffer: the integrals were returned beside t2 and dropped.
+    let t2 = crate::oo_rimp2::compute_t2(&b_ov, rhf.eps_r(), nocc, nvir, nocc_total, first_occ);
     let (p_oo, p_vv) = crate::oo_rimp2::build_mp2_density(&t2, nocc, nvir);
 
     Ok(Mp2Intermediates {
@@ -2857,12 +3031,11 @@ pub fn ri_mp2_einsum(
     use ferric_tensors::{einsum, permute_to_owned, Axis, Tensor};
     use ndarray::IxDyn;
 
-    let nbas = obs.nbasis();
     let nelec = mol.nelec() as usize;
     let nocc_total = nelec / 2;
     let nocc = active_occ(nocc_total, config.frozen_core)?;
     let first_occ = config.frozen_core;
-    let nvir = nbas - nocc_total;
+    let nvir = active_vir(rhf.mos_r(), nocc_total)?;
     let naux = dfbs.nbasis();
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
@@ -2870,7 +3043,9 @@ pub fn ri_mp2_einsum(
     let c_occ = c
         .slice(ndarray::s![.., first_occ..first_occ + nocc])
         .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+    let c_vir = c
+        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
+        .to_owned();
 
     // V^{-1/2} and AO 3-center integrals — identical to ri_mp2_spin_components
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
@@ -2942,6 +3117,24 @@ pub fn ri_mp2_einsum(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The MO-stream collapse report fires exactly when a tight budget pins
+    /// the chunk at its floor below what an ample budget gives, never when
+    /// the aux count itself is at or below the floor.
+    #[test]
+    fn mo_stream_chunk_collapse_is_reported_only_below_the_ample_width() {
+        let width = 50 * 300;
+        let tight = mo_stream_chunk_for(width, 1 << 20);
+        let ample = mo_stream_chunk_for(width, 64 << 30);
+        assert_eq!((tight, ample), (MO_STREAM_CHUNK_MIN, MO_STREAM_CHUNK));
+        assert!(mo_stream_chunk_collapsed(tight, 1000));
+        assert!(!mo_stream_chunk_collapsed(ample, 1000));
+        assert!(!mo_stream_chunk_collapsed(tight, MO_STREAM_CHUNK_MIN));
+        // an intermediate width is narrowed, not collapsed
+        let mid = mo_stream_chunk_for(width, 8 * 2 * 8 * width * 100);
+        assert!(mid > MO_STREAM_CHUNK_MIN && mid < MO_STREAM_CHUNK);
+        assert!(!mo_stream_chunk_collapsed(mid, 1000));
+    }
 
     /// A deterministic pseudo-random (rows, cols) matrix in [-1, 1).
     fn lcg_matrix(rows: usize, cols: usize, seed: u64) -> Array2<f64> {

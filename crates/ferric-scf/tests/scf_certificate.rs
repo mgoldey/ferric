@@ -93,7 +93,8 @@ fn unconverged_rhf_is_capped_to_ungraded() {
 
 #[test]
 fn ri_j_is_reported_from_the_route_the_solver_ran() {
-    let cfg = RhfConfig::default().with_df_j_aux("def2-universal-jkfit");
+    let cfg = RhfConfig::default()
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let (mol, r) = solve(WATER, 1, &cfg);
     let c = scf_certificate(&mol, &r, &cfg);
     assert_eq!(names(&c), ["ri-j"]);
@@ -137,7 +138,7 @@ fn rks_reports_the_production_grid_and_meta_gga_its_auto_level_shift() {
         .find(|a| a.name == "xc-grid")
         .expect("xc-grid");
     assert!(
-        grid.detail.contains("(75, 110), nwchemradial"),
+        grid.detail.contains("(75, 302), nwchemradial"),
         "{}",
         grid.detail
     );

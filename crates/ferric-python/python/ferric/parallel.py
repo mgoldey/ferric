@@ -92,7 +92,9 @@ def _finalize() -> None:
 
 def world() -> World:
     """The MPI world of this process (cached): ``rank``, ``size``,
-    ``is_root``, ``allreduce_sum``, ``bcast``, ``barrier``, ``aux_band``."""
+    ``is_root``, ``allreduce_sum``, ``bcast``, ``barrier``, ``all_true``,
+    ``aux_band``. ``barrier`` and ``all_true`` are tagged votes: one rank in
+    each raises ``ComputationError`` on every rank (a mis-paired collective)."""
     w = _state["world"]
     if w is not None:
         return w

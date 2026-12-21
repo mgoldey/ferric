@@ -18,7 +18,8 @@
 
 use super::{
     charge_three_index_soft, drop_page_cache, open_direct, pack_lower_triangle, packed_pair_len,
-    read_spill_block, spill_block_naux_for, Backend, Operator, PreparedBasis, ThreeIndexSource,
+    read_spill_block, running_spill_block_naux, spill_block_naux_for, Backend, Operator,
+    PreparedBasis, ThreeIndexSource,
 };
 use ferric_core::FerricError;
 use ndarray::Array3;
@@ -162,19 +163,67 @@ impl Tier {
     }
 }
 
-/// The memory tier (if any) a band of this size gets under `budget_bytes`.
+/// The memory tier (if any) a band of this size gets under `budget_bytes` and
+/// what the shared pool has free right now.
+///
+/// Both memory tiers are hard-charged against the pool when built, so both are
+/// admitted against what it has FREE, not against `budget_bytes` alone. The
+/// unpacked tier used to ask the budget only: DF-K's raw tensor built beside
+/// RI-J's resident tensor on another aux basis (`df_j_aux != df_k_aux`) was
+/// admitted unpacked, then refused by the pool with `MemoryExhausted`,
+/// although a SMALLER budget (packed or spilled) ran. Every
+/// run this check reroutes would have ended in that error, so no run that
+/// succeeded changes tier. With no pool installed it is the budget test.
 pub fn memory_tier(nao: usize, band: usize, budget_bytes: usize) -> Option<Tier> {
+    memory_tier_within(nao, band, budget_bytes, super::pool_free_bytes())
+}
+
+/// [`memory_tier`] against an explicit `pool_free` (pure).
+pub fn memory_tier_within(
+    nao: usize,
+    band: usize,
+    budget_bytes: usize,
+    pool_free: usize,
+) -> Option<Tier> {
     let needed = band
         .saturating_mul(nao)
         .saturating_mul(nao)
         .saturating_mul(8);
     let packed = band.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
-    if needed <= budget_bytes {
+    if needed <= budget_bytes && needed <= pool_free {
         Some(Tier::InCore)
-    } else if super::packed_in_core_fits(packed, nao, budget_bytes) {
+    } else if super::packed_in_core_fits_within(packed, nao, budget_bytes, pool_free) {
         Some(Tier::InCorePacked)
     } else {
         None
+    }
+}
+
+/// `tier` for a raw band that DF-K dresses into `dressed_beside` bytes held in
+/// core beside it: the unpacked tier stands only when the raw tensor AND that
+/// band fit the budget and the pool; otherwise packed when that fits. Any
+/// other tier, or `dressed_beside == 0`, is returned unchanged.
+pub(super) fn tier_beside(
+    tier: Tier,
+    (nao, band): (usize, usize),
+    budget_bytes: usize,
+    dressed_beside: usize,
+) -> Tier {
+    if tier != Tier::InCore || dressed_beside == 0 {
+        return tier;
+    }
+    let full = band
+        .saturating_mul(nao)
+        .saturating_mul(nao)
+        .saturating_mul(8);
+    let packed = band.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
+    let both = full.saturating_add(dressed_beside);
+    if (both > budget_bytes || both > super::pool_free_bytes())
+        && super::packed_in_core_fits(packed, nao, budget_bytes)
+    {
+        Tier::InCorePacked
+    } else {
+        tier
     }
 }
 
@@ -296,11 +345,17 @@ pub fn decide(
         JkStorage::Direct => Ok((Tier::Recompute, None)),
         JkStorage::Memory => mem.map(|t| (t, None)).ok_or_else(|| {
             let packed = band * packed_pair_len(nao) * 8;
+            // Both limits are printed: the binding one is often the pool, and
+            // a budget of GBs beside a refusal hides that.
+            let pool = match super::pool_free_bytes() {
+                usize::MAX => "no shared memory pool".to_string(),
+                free => format!("{:.6} GB free in the shared memory pool", free as f64 / 1e9),
+            };
             FerricError::General(format!(
-                "jk_storage = \"memory\": the 3-index tensor needs {:.2} GB packed \
-                 ({:.2} GB unpacked) plus 64 aux rows of scratch, but the memory budget (or what the shared pool has free) is \
-                 {:.2} GB. Raise [memory] budget_gb or use jk_storage = \"auto\", \"disk\" \
-                 or \"direct\".",
+                "jk_storage = \"memory\": the DF 3-index (P|mn) tensor needs {:.6} GB packed \
+                 ({:.6} GB unpacked) plus 64 aux rows of scratch, but the memory budget is \
+                 {:.6} GB with {pool}. Raise [memory] budget_gb or use jk_storage = \"auto\", \
+                 \"disk\" or \"direct\".",
                 packed as f64 / 1e9,
                 (band * nao * nao * 8) as f64 / 1e9,
                 budget_bytes as f64 / 1e9,
@@ -508,21 +563,7 @@ impl ThreeIndexSource {
             },
             dressed_for_k,
         )?;
-        if tier == Tier::InCore && dressed_beside > 0 {
-            let full = band
-                .saturating_mul(nao)
-                .saturating_mul(nao)
-                .saturating_mul(8);
-            let packed = band.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
-            let pool_free =
-                ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
-            let both = full.saturating_add(dressed_beside);
-            if (both > budget_bytes || both > pool_free)
-                && super::packed_in_core_fits(packed, nao, budget_bytes)
-            {
-                tier = Tier::InCorePacked;
-            }
-        }
+        tier = tier_beside(tier, (nao, band), budget_bytes, dressed_beside);
         if super::ooc_trace() {
             let c = cal.map_or(String::new(), |c| {
                 format!(
@@ -541,6 +582,17 @@ impl ThreeIndexSource {
                 budget_bytes as f64 / 1e9,
                 tier.name()
             );
+        }
+        if cal.is_some() {
+            // `auto` found no memory tier: the tensor is read back from disk or
+            // recomputed on every pass.
+            super::report_tier_drop(super::TierDrop {
+                tensor: "raw (P|mn)",
+                tier: tier.name(),
+                bytes: band.saturating_mul(packed_pair_len(nao)).saturating_mul(8),
+                budget_bytes,
+                reason: "budget",
+            });
         }
         if tier == Tier::Recompute {
             let dfbs_naux = dfbs.nbasis();
@@ -602,13 +654,18 @@ impl ThreeIndexSource {
         budget_bytes: usize,
         dressed_beside: usize,
     ) -> bool {
-        if dressed_beside == 0 || memory_tier(nao, naux, budget_bytes).is_none() {
-            return false;
-        }
         let full = naux
             .saturating_mul(nao)
             .saturating_mul(nao)
             .saturating_mul(8);
+        // "A memory tier would hold raw" as the budget sees it: the unpacked
+        // tensor fits the budget, or the packed tier is admitted. (Spelled out
+        // because `memory_tier` now also asks the pool for the unpacked tier,
+        // and this route choice is the budget's.)
+        let held_in_memory = full <= budget_bytes || memory_tier(nao, naux, budget_bytes).is_some();
+        if dressed_beside == 0 || !held_in_memory {
+            return false;
+        }
         let packed = naux.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
         let held = full.min(packed).saturating_add(dressed_beside);
         let streamed = dressed_beside.saturating_add(Self::dress_stream_bytes_for(nao, naux));
@@ -692,7 +749,7 @@ impl ThreeIndexSource {
             "invalid aux band [{band_p0},{band_p1}) for naux={naux}"
         );
         let band = band_p1 - band_p0;
-        let block_naux = spill_block_naux_for(budget_bytes, nao).min(band.max(1));
+        let block_naux = running_spill_block_naux(budget_bytes, nao, band).min(band.max(1));
         let block_bytes = block_naux
             .saturating_mul(nao)
             .saturating_mul(nao)

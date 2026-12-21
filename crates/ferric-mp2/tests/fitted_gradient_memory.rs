@@ -48,7 +48,14 @@ fn vm_hwm() -> usize {
 fn declared_peak(mol: &Molecule, budget: usize, baseline: usize) -> usize {
     let obs = PreparedBasis::new(mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
     let dfbs = PreparedBasis::new(mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
-    let shape = FittedGradientShape::new(mol, &obs, &dfbs, JK_AUX, 0).unwrap();
+    let shape = FittedGradientShape::new(
+        mol,
+        &obs,
+        &dfbs,
+        &ferric_scf::FitBasis::bundled(JK_AUX).unwrap(),
+        0,
+    )
+    .unwrap();
     fitted_gradient_plan(shape, budget, baseline).peak_bytes()
 }
 
@@ -144,7 +151,7 @@ fn child_runs_one_fitted_gradient() {
     };
     let obs = basis::bundled("cc-pvdz").unwrap();
     let aux = basis::bundled("cc-pvdz-ri").unwrap();
-    let scf_jk = ScfJk::rijk(JK_AUX);
+    let scf_jk = ScfJk::rijk(ferric_scf::FitBasis::bundled(JK_AUX).unwrap());
     let config = RiMp2Config {
         memory_budget_bytes: explicit,
         ..Default::default()

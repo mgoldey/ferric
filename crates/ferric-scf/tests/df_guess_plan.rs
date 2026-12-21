@@ -58,8 +58,8 @@ fn false_never_runs_and_true_runs_where_it_applies() {
 fn each_gate_condition_blocks_with_its_reason() {
     let mol = water();
     let fitted = |mut c: RhfConfig| {
-        c.df_j_aux = Some(DF_GUESS_DEFAULT_AUX.into());
-        c.df_k_aux = Some(DF_GUESS_DEFAULT_AUX.into());
+        c.df_j_aux = Some(ferric_scf::options::AuxBasis::parse(DF_GUESS_DEFAULT_AUX).unwrap());
+        c.df_k_aux = Some(ferric_scf::options::AuxBasis::parse(DF_GUESS_DEFAULT_AUX).unwrap());
         c
     };
     let n = 7; // water/STO-3G
@@ -115,10 +115,10 @@ fn each_gate_condition_blocks_with_its_reason() {
 fn one_four_centre_build_is_enough() {
     let mol = water();
     let mut exact_j = RhfConfig::default();
-    exact_j.df_k_aux = Some(DF_GUESS_DEFAULT_AUX.into());
+    exact_j.df_k_aux = Some(ferric_scf::options::AuxBasis::parse(DF_GUESS_DEFAULT_AUX).unwrap());
     assert_eq!(df_guess_blocker(&exact_j, &mol, None), None);
     let mut exact_k = RhfConfig::default();
-    exact_k.df_j_aux = Some(DF_GUESS_DEFAULT_AUX.into());
+    exact_k.df_j_aux = Some(ferric_scf::options::AuxBasis::parse(DF_GUESS_DEFAULT_AUX).unwrap());
     assert_eq!(df_guess_blocker(&exact_k, &mol, None), None);
 }
 
@@ -209,4 +209,34 @@ fn the_ladder_pre_stage_saves_exact_builds_at_the_same_energy() {
         dfg.result.result.iterations,
         plain.result.iterations
     );
+}
+
+/// RIJCOSX (RI-J + COSX K) keeps the pre-stage: a COSX build costs more than
+/// a fitted iteration, so the fitted start saves COSX builds, and the COSX
+/// fixed point is the same (energy within 1e-9 Ha at the default
+/// thresholds). Fails when COSX is grouped with fitted K again (the pre-stage
+/// is then blocked and `df_iterations` is 0).
+#[test]
+fn the_pre_stage_saves_cosx_builds_at_the_same_energy() {
+    use ferric_scf::options::KBuilderKind;
+    let (mol, prep, op, bounds, ctx) = water_dz();
+    let base = RhfConfig::default()
+        .with_k_builder(KBuilderKind::Cosx)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(DF_GUESS_DEFAULT_AUX).unwrap());
+    assert_eq!(df_guess_blocker(&base, &mol, None), None);
+    let plain = solve_rhf(&ctx, &mol, &prep, op, &bounds, &base).unwrap();
+    let dfg = solve_rhf_with_df_guess(&ctx, &mol, &prep, op, &bounds, &base, None).unwrap();
+    eprintln!(
+        "RIJCOSX water/cc-pVDZ: plain {:.12} ({} COSX builds), pre-stage {:.12} ({} + {} fitted), dE = {:+.3e}",
+        plain.energy,
+        plain.iterations,
+        dfg.result.energy,
+        dfg.result.iterations,
+        dfg.df_iterations,
+        dfg.result.energy - plain.energy
+    );
+    assert!(plain.converged && dfg.result.converged);
+    assert!(dfg.df_iterations > 0, "the pre-stage did not run");
+    assert!((plain.energy - dfg.result.energy).abs() < 1e-9);
+    assert!(dfg.result.iterations < plain.iterations);
 }

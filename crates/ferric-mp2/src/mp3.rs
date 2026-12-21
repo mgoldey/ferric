@@ -8,13 +8,13 @@
 //!
 //! Validated against PySCF spin-orbital references (`testdata/reference/*_mp3.json`).
 
+use crate::mo_transform::DressedRi;
 use crate::rimp2::active_occ;
-use crate::spinorbital::{asym_oovv, asym_ovvo, asym_same, build_b, transpose_b};
+use crate::spinorbital::{asym_oovv, asym_ovvo, asym_same, ri_b, transpose_b};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_integrals::threeindex;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, Axis, Tensor};
@@ -55,13 +55,14 @@ impl std::fmt::Display for Mp3Result {
 ///
 /// ```text
 /// metric     v2c + Cholesky L (a copy) + L⁻¹            3A²
-/// then       v2c + V^{-1/2}, held to the end            2A²  (+ below)
-/// RI build   eri3_ao (A·N², held to the end) plus, per block, the
-///            transform output AND its dressed copy:     b_ov 2·A·no·nv, then
-///            b_oo 2·A·no², then b_vv 2·A·nv² (earlier blocks held);
-///            b_vo is a transposed copy of b_ov
-/// held RI    r = A·(N² + 2·no·nv + no² + nv²)
-/// 4-index (on top of 2A² + r):
+/// RI build   v2c + V^{-1/2} (2A², charged for the whole stage; v2c is
+///            dropped when `DressedRi::new` returns) + eri3_ao (A·N²) plus,
+///            per block, the transform output AND its dressed copy:
+///            b_ov 2·A·no·nv, then b_oo 2·A·no², then b_vv 2·A·nv²
+///            (earlier blocks held); b_vo is a transposed copy of b_ov
+/// held MO RI r = A·(2·no·nv + no² + nv²)  (b_ov, b_vo, b_oo, b_vv)
+/// 4-index (on top of r ONLY: `drop(ri)` frees eri3_ao and V^{-1/2}
+///          before the first 4-index block is built):
 ///   oovv build      g_iajb s + asym out d
 ///   vvvv build      oovv d + g_abcd nv⁴ + v_vvvv V⁴
 ///   oooo build      d + V⁴ + g_ijkl no⁴ + v_oooo O⁴
@@ -97,10 +98,9 @@ fn mp3_peak_bytes(naux: usize, nbas: usize, no: usize, nv: usize) -> usize {
                 .saturating_add(oo)
                 .saturating_add(vv.saturating_mul(2)),
         );
-    let held_ri = eri3
-        .saturating_add(ov.saturating_mul(2))
-        .saturating_add(oo)
-        .saturating_add(vv);
+    let held_ri = ov.saturating_mul(2).saturating_add(oo).saturating_add(vv);
+    // b_vo is built (from b_ov) while `ri` is still alive.
+    let ri_build = ri_build.max(eri3.saturating_add(held_ri));
 
     let s = no.saturating_mul(no).saturating_mul(nv).saturating_mul(nv);
     let d = s.saturating_mul(16);
@@ -131,10 +131,14 @@ fn mp3_peak_bytes(naux: usize, nbas: usize, no: usize, nv: usize) -> usize {
         .max(amplitudes)
         .max(e_ph);
 
+    // `DressedRi` (eri3_ao and V^{-1/2}) is alive through the RI build only.
+    // It used to be charged under every 4-index stage as well, which put the
+    // plan A·N² + 2A² above the heap (487 kB at water/cc-pVDZ, release) and
+    // refused jobs that fit.
     let held = a2.saturating_mul(2);
     let stage = metric
         .max(held.saturating_add(ri_build))
-        .max(held.saturating_add(held_ri).saturating_add(four_index));
+        .max(held_ri.saturating_add(four_index));
     coeffs.saturating_add(stage).saturating_mul(8)
 }
 
@@ -179,14 +183,16 @@ pub fn mp3_energy(
     let nocc_total = nelec / 2;
     let no = active_occ(nocc_total, frozen_core)?; // spatial active occupied
     let first_occ = frozen_core;
-    let nv = nbas - nocc_total; // spatial virtual
-
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
+    // Spatial virtuals the SCF retained (not the lindep-padded zero columns).
+    let nv = crate::rimp2::active_vir(c, nocc_total)?;
     let c_occ = c
         .slice(ndarray::s![.., first_occ..first_occ + no])
         .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+    let c_vir = c
+        .slice(ndarray::s![.., nocc_total..nocc_total + nv])
+        .to_owned();
 
     // Fail-fast size guard: ONE true co-resident peak ([`mp3_peak_bytes`]) is
     // both checked against the resolved budget ceiling and charged to the
@@ -213,32 +219,16 @@ pub fn mp3_energy(
     let _mp3_charge = crate::rimp2::charge_mo_side(&label, peak)?;
 
     // V^{-1/2} metric and AO 3-center integrals.
-    let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = threeindex::eri3_tensor(op, obs, dfbs)?;
+    let ri = DressedRi::new(op, obs, dfbs)?;
 
     // Spatial RI 3-index MO blocks.
-    let b_ov = build_b(
-        &crate::mo_transform::transform_3center_ov(&eri3_ao, &c_occ, &c_vir),
-        &v_inv_sqrt,
-        Axis::O,
-        Axis::V,
-    );
-    let b_oo = build_b(
-        &crate::mo_transform::transform_3center_oo(&eri3_ao, &c_occ),
-        &v_inv_sqrt,
-        Axis::O,
-        Axis::O,
-    );
-    let b_vv = build_b(
-        &crate::mo_transform::transform_3center_vv(&eri3_ao, &c_vir),
-        &v_inv_sqrt,
-        Axis::V,
-        Axis::V,
-    );
+    let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
+    let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
+    let b_vv = ri_b(&ri, &c_vir, &c_vir, Axis::V, Axis::V);
 
     // The vir-occ ordered RI block B^P_{bj}, needed for the ovvo (kc|bj) integral.
     let b_vo = transpose_b(&b_ov);
+    drop(ri); // the AO tensor; every block it feeds is built
 
     // --- Spin-orbital antisymmetrized integrals ---
     // Each spatial chemist 4-index block is built via einsum!, immediately

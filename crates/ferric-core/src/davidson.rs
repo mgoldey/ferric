@@ -40,12 +40,26 @@
 //! returned number, and so is a negative Casida `Ω²` (an instability of the
 //! reference in the run's spin channel).
 
-use ferric_core::FerricError;
+use crate::FerricError;
 use ndarray::{s, Array1, Array2, Axis};
-use ndarray_linalg::{Eigh, UPLO};
 
 /// Ritz values at or below this are not roots (the dense path's cut).
 pub const POSITIVE_ROOT: f64 = 1e-10;
+
+/// An `Ω²` below `−NEGATIVE_OMEGA_SQ` (Ha²) is an instability of the
+/// reference in the run's spin channel, refused rather than dropped from the
+/// root list. The dense path's positive-root cut, mirrored.
+pub const NEGATIVE_OMEGA_SQ: f64 = POSITIVE_ROOT;
+
+/// The error for a Casida `Ω² < 0` (`book/src/19-tddft/05-triplets.md#triplets-spin-blocks`).
+pub fn negative_omega_sq_error(w2: f64) -> FerricError {
+    FerricError::General(format!(
+        "TDDFT: Casida has an imaginary root (Omega^2 = {w2:.6e} Ha^2): A+B is not \
+         positive definite, so the reference is unstable in this spin channel (for \
+         spin = triplet, a triplet instability). Refused rather than dropped from the \
+         roots; TDA has no such failure."
+    ))
+}
 
 /// A correction whose norm after two Gram–Schmidt passes is below this
 /// fraction of its norm before is treated as already spanned (two passes
@@ -143,10 +157,41 @@ fn splitmix_unit(seed: u64) -> f64 {
     (z >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
 }
 
+/// Columns of each subspace block (`B`, `A B`, ...) a solve for `n_roots`
+/// roots in `dim` dimensions allocates at most: the lower bound of the guess
+/// count (ties at the cut can add a few, see [`guess_count`]), the subspace
+/// cap, and the `2 * n_roots` columns a restart can append beyond it (the
+/// collapse keeps the target directions and the corrections are then appended
+/// without a second width check: one per unconverged root for the
+/// Tamm-Dancoff solver, two (`X+Y` and `X-Y`) for the Casida one, so the
+/// larger bound covers both), sized by the same rules as [`davidson_tda`] and
+/// [`davidson_casida`] so a caller's memory charge cannot be smaller than the
+/// solver's workspace. `n_roots` is clamped to `dim` first, so a huge request
+/// cannot overflow.
+pub fn workspace_columns(settings: &DavidsonSettings, n_roots: usize, dim: usize) -> usize {
+    let n_roots = n_roots.min(dim);
+    let n_guess = n_roots
+        .saturating_mul(2)
+        .max(n_roots.saturating_add(8))
+        .min(dim);
+    resolve_space(settings, n_guess, n_roots, dim)
+        .saturating_add(n_roots.saturating_mul(2))
+        .min(dim)
+}
+
+/// The number of guess vectors a solve for `n_roots` roots with diagonal
+/// `diag` starts from: [`workspace_columns`] assumes the lower bound, and a
+/// tied diagonal (equal entries at the cut) raises it. A caller that reserves
+/// memory for the lower bound reserves the difference once the diagonal is
+/// known.
+pub fn guess_count(diag: &Array1<f64>, n_roots: usize) -> usize {
+    guess_indices(diag, n_roots.min(diag.len())).len()
+}
+
 fn resolve_space(s: &DavidsonSettings, n_guess: usize, n_roots: usize, dim: usize) -> usize {
     s.max_space
-        .unwrap_or_else(|| (n_guess + 10 * n_roots).max(50))
-        .max(n_guess + n_roots)
+        .unwrap_or_else(|| n_guess.saturating_add(n_roots.saturating_mul(10)).max(50))
+        .max(n_guess.saturating_add(n_roots))
         .min(dim)
 }
 
@@ -192,7 +237,8 @@ fn append_columns(a: &Array2<f64>, b: &Array2<f64>) -> Array2<f64> {
 
 fn symmetric_eigh(m: &Array2<f64>, what: &str) -> Result<(Array1<f64>, Array2<f64>), FerricError> {
     let sym = 0.5 * (m + &m.t());
-    sym.eigh(UPLO::Lower)
+    crate::linalg::eigh_dc(&sym, crate::linalg::Uplo::Upper)
+        .map(|(w, v)| (Array1::from(w), v))
         .map_err(|e| FerricError::General(format!("Davidson: {what} diagonalization failed: {e}")))
 }
 
@@ -276,7 +322,7 @@ fn diagonal_correction(
 /// An unconverged root after `settings.max_iter` iterations; a subspace that
 /// can grow no further with a root above tolerance; a failed product.
 pub fn davidson_tda<F>(
-    mut apply_a: F,
+    apply_a: F,
     diag: &Array1<f64>,
     n_roots: usize,
     settings: &DavidsonSettings,
@@ -284,6 +330,38 @@ pub fn davidson_tda<F>(
 where
     F: FnMut(&Array2<f64>) -> Result<Array2<f64>, FerricError>,
 {
+    let tda = Symmetric {
+        kind: "TDA",
+        residual_norm: |_: f64, r: &Array1<f64>| r.dot(r).sqrt(),
+        refuse_negative: false,
+    };
+    davidson_symmetric(apply_a, diag, n_roots, settings, tda)
+}
+
+/// What distinguishes the symmetric problems [`davidson_symmetric`] solves.
+struct Symmetric<R> {
+    /// Name in errors.
+    kind: &'static str,
+    /// The norm a root's residual `r = A x − θ x` is reported and converged
+    /// in, from θ and r.
+    residual_norm: R,
+    /// Refuse a Ritz value below `−NEGATIVE_OMEGA_SQ` (an `Ω²` problem).
+    refuse_negative: bool,
+}
+
+/// Davidson on the symmetric operator `apply_a` (see [`davidson_tda`]).
+fn davidson_symmetric<F, R>(
+    mut apply_a: F,
+    diag: &Array1<f64>,
+    n_roots: usize,
+    settings: &DavidsonSettings,
+    problem: Symmetric<R>,
+) -> Result<DavidsonOutcome, FerricError>
+where
+    F: FnMut(&Array2<f64>) -> Result<Array2<f64>, FerricError>,
+    R: Fn(f64, &Array1<f64>) -> f64,
+{
+    let kind = problem.kind;
     let dim = diag.len();
     let n_roots = n_roots.min(dim);
     let guess = guess_indices(diag, n_roots);
@@ -293,7 +371,12 @@ where
     let mut products = v.ncols();
     let mut residuals = Vec::new();
     for iter in 1..=settings.max_iter {
-        let (theta, y) = symmetric_eigh(&v.t().dot(&av), "TDA subspace")?;
+        let (theta, y) = symmetric_eigh(&v.t().dot(&av), kind)?;
+        if problem.refuse_negative {
+            if let Some(&w2) = theta.iter().find(|&&w| w < -NEGATIVE_OMEGA_SQ) {
+                return Err(negative_omega_sq_error(w2));
+            }
+        }
         let tg = targets(&theta, n_roots);
         let yt = y.select(Axis(1), &tg);
         let x = v.dot(&yt);
@@ -302,7 +385,7 @@ where
         residuals.clear();
         for (k, &j) in tg.iter().enumerate() {
             let r = &ax.column(k) - &(theta[j] * &x.column(k));
-            let rn = r.dot(&r).sqrt();
+            let rn = (problem.residual_norm)(theta[j], &r);
             residuals.push(rn);
             if rn > settings.conv_tol {
                 let t = diagonal_correction(&r, &x.column(k), theta[j], diag);
@@ -329,7 +412,7 @@ where
         let new = orthonormalize_against(&v, corr);
         if new.ncols() == 0 {
             return Err(stalled_error(
-                "TDA",
+                kind,
                 v.ncols(),
                 dim,
                 &residuals,
@@ -342,7 +425,7 @@ where
         av = append_columns(&av, &anew);
     }
     Err(unconverged_error(
-        "TDA",
+        kind,
         settings.max_iter,
         &residuals,
         settings.conv_tol,
@@ -351,12 +434,15 @@ where
 
 /// Ritz pairs of the projected Casida problem: Ω and the subspace
 /// coefficients `u` (of X+Y) and `v` (of X−Y) for each positive root, the
-/// first `n_roots` of them.
+/// first `n_roots` of them; and the X+Y directions `(A−B)^½ z` of the lowest
+/// `n_low` subspace eigenvectors, positive or not (the extra collapse
+/// directions of [`davidson_casida`]).
 fn casida_ritz(
     mp: &Array2<f64>,
     mm: &Array2<f64>,
     n_roots: usize,
-) -> Result<(Vec<f64>, Array2<f64>, Array2<f64>), FerricError> {
+    n_low: usize,
+) -> Result<CasidaRitz, FerricError> {
     let (lam, w) = symmetric_eigh(mm, "Casida (A-B) subspace")?;
     if let Some(&bad) = lam.iter().find(|&&l| l <= 0.0) {
         return Err(FerricError::General(format!(
@@ -375,8 +461,8 @@ fn casida_ritz(
     let (om2, z) = symmetric_eigh(&h, "Casida subspace")?;
     // A negative subspace Ω² means Vᵀ(A+B)V, hence A+B, is indefinite: an
     // instability of the reference, refused as the dense path does.
-    if let Some(&w2) = om2.iter().find(|&&w| w < -crate::tddft::NEGATIVE_OMEGA_SQ) {
-        return Err(crate::tddft::negative_omega_sq_error(w2));
+    if let Some(&w2) = om2.iter().find(|&&w| w < -NEGATIVE_OMEGA_SQ) {
+        return Err(negative_omega_sq_error(w2));
     }
     let tg = targets(&om2, n_roots);
     let m = mp.nrows();
@@ -391,8 +477,12 @@ fn casida_ritz(
         v.column_mut(k).assign(&vk);
         omegas.push(om);
     }
-    Ok((omegas, u, v))
+    let low = l_half.dot(&z.slice(s![.., ..n_low.min(m)]));
+    Ok((omegas, u, v, low))
 }
+
+/// [`casida_ritz`]'s Ω, `u`, `v` and lowest Ritz directions.
+type CasidaRitz = (Vec<f64>, Array2<f64>, Array2<f64>, Array2<f64>);
 
 /// The lowest `n_roots` positive Casida roots. `apply_pm` maps the columns of
 /// its argument to the columns of `((A+B) x, (A−B) x)`.
@@ -419,7 +509,8 @@ where
     let mut products = b.ncols();
     let mut residuals = Vec::new();
     for iter in 1..=settings.max_iter {
-        let (omegas, u, w) = casida_ritz(&b.t().dot(&pb), &b.t().dot(&mb), n_roots)?;
+        let n_low = guess.len().max(n_roots);
+        let (omegas, u, w, low) = casida_ritz(&b.t().dot(&pb), &b.t().dot(&mb), n_roots, n_low)?;
         let (xpy, xmy) = (b.dot(&u), b.dot(&w));
         let (p_xpy, m_xmy) = (pb.dot(&u), mb.dot(&w));
         let mut corr = Array2::<f64>::zeros((dim, 0));
@@ -446,9 +537,17 @@ where
             });
         }
         if b.ncols() + corr.ncols() > max_space {
-            // Collapse onto span{X+Y, X−Y} of the current roots plus the
-            // lowest guess-count Ritz directions, reusing the products.
-            let keep = collapse_basis(&u, &w);
+            // Collapse onto span{X+Y, X−Y} of the current target roots plus
+            // the lowest guess-count Ritz directions (as TDA), reusing the
+            // products. The extra directions matter: neither the products nor
+            // the diagonal preconditioner mix point-group irreps, so a root
+            // whose Ritz value is not yet among the targets at the collapse
+            // (it sits above a faster-converging one) would otherwise lose its
+            // irrep for good and be skipped while every returned root
+            // converges (benzene/6-31G r2SCAN triplet Casida at 4 rayon
+            // threads, `validation_tddft_rsh.rs` `benzene_r2scan`, returned
+            // the sixth root 7.42150 eV in place of the fifth, 7.42065).
+            let keep = collapse_basis(&u, &w, &low);
             b = b.dot(&keep);
             pb = pb.dot(&keep);
             mb = mb.dot(&keep);
@@ -477,12 +576,89 @@ where
     ))
 }
 
+/// The lowest `n_roots` positive Casida roots when `A − B = Δ` is diagonal
+/// and positive (no exact exchange: `apply_apb` maps the columns of its
+/// argument to the columns of `(A+B) x`, and `delta` is `Δ`).
+///
+/// Then `(A−B)^½ = Δ^½`, and the Casida problem is the symmetric
+/// `H z = Ω² z`, `H = Δ^½ (A+B) Δ^½`, solved by `davidson_symmetric` with
+/// one correction per unconverged root (PySCF's `TDDFTNoHybrid`) instead of
+/// the two of [`davidson_casida`], and the preconditioner `Δ²` (H's diagonal
+/// without the coupling). With unit `z`, `X+Y = Ω^{-½} Δ^½ z` carries
+/// `(X+Y)·(X−Y) = 1` for `X−Y := (A+B)(X+Y)/Ω` (as the dense solve and
+/// [`davidson_casida`]).
+///
+/// Convergence is judged in [`davidson_casida`]'s residual: with that
+/// `X−Y`, `r+ = 0` and `r− = Δ(X−Y) − Ω(X+Y) = Ω^{-3/2} Δ^½ r_H` for the H
+/// residual `r_H = H z − Ω² z`, so the reported `√((‖r+‖² + ‖r−‖²)/2)` is
+/// `‖Δ^½ r_H‖ / (√2 Ω^{3/2})`.
+///
+/// Not called by the drivers: fewer products than [`davidson_casida`] on
+/// water/cc-pVDZ and benzene/octane def2-SVP PBE, but 24 iterations against
+/// 10 and a 24% slower f_xc product on octane/def2-TZVP (2026-12-06).
+///
+/// # Errors
+///
+/// As [`davidson_casida`]; a `Δ` element that is not positive (then `A − B`
+/// is not positive definite) and a negative `Ω²` are refused as RPA
+/// instabilities.
+pub fn davidson_casida_diagonal_amb<F>(
+    mut apply_apb: F,
+    delta: &Array1<f64>,
+    n_roots: usize,
+    settings: &DavidsonSettings,
+) -> Result<DavidsonOutcome, FerricError>
+where
+    F: FnMut(&Array2<f64>) -> Result<Array2<f64>, FerricError>,
+{
+    if let Some(&bad) = delta.iter().find(|&&d| d.is_nan() || d <= 0.0) {
+        return Err(FerricError::General(format!(
+            "TDDFT: (A-B) = Delta has a non-positive element {bad:.6e} — RPA instability"
+        )));
+    }
+    let half = delta.mapv(f64::sqrt);
+    let scale_rows = |x: &Array2<f64>| {
+        let mut y = x.clone();
+        for (mut row, &h) in y.rows_mut().into_iter().zip(&half) {
+            row *= h;
+        }
+        y
+    };
+    let hermitian = Symmetric {
+        kind: "Casida",
+        residual_norm: |w2: f64, r: &Array1<f64>| {
+            let dr = &half * r;
+            dr.dot(&dr).sqrt() / (std::f64::consts::SQRT_2 * w2.powf(0.75))
+        },
+        refuse_negative: true,
+    };
+    let diag = delta.mapv(|d| d * d);
+    let out = davidson_symmetric(
+        |x| Ok(scale_rows(&apply_apb(&scale_rows(x))?)),
+        &diag,
+        n_roots,
+        settings,
+        hermitian,
+    )?;
+    let omega = out.eigenvalues.mapv(f64::sqrt);
+    let mut xpy = scale_rows(&out.vectors);
+    for (mut col, &om) in xpy.columns_mut().into_iter().zip(&omega) {
+        col /= om.sqrt();
+    }
+    Ok(DavidsonOutcome {
+        eigenvalues: omega,
+        vectors: xpy,
+        ..out
+    })
+}
+
 /// Orthonormal subspace coefficients spanning the current roots' `u` and `v`
-/// (the collapse target of [`davidson_casida`]).
-fn collapse_basis(u: &Array2<f64>, w: &Array2<f64>) -> Array2<f64> {
+/// and the lowest Ritz directions `low` (the collapse target of
+/// [`davidson_casida`]).
+fn collapse_basis(u: &Array2<f64>, w: &Array2<f64>, low: &Array2<f64>) -> Array2<f64> {
     let m = u.nrows();
     let empty = Array2::<f64>::zeros((m, 0));
-    orthonormalize_against(&empty, append_columns(u, w))
+    orthonormalize_against(&empty, append_columns(&append_columns(u, w), low))
 }
 
 /// `K⁻¹ [a; b]` for the per-element model `K = [[D, −Ω], [−Ω, D]]`
@@ -537,7 +713,25 @@ fn casida_correction(
 
 #[cfg(test)]
 mod tests {
+
+    /// Catches: the workspace bound counting one restart correction per root
+    /// where the Casida solver appends two (`X+Y` and `X-Y`): with a tight
+    /// `max_space` the collapse keeps `resolve_space` columns and the appended
+    /// corrections then reach `retained + 2 * n_roots`.
+    #[test]
+    fn workspace_bound_covers_two_casida_corrections_per_root() {
+        let settings = DavidsonSettings {
+            max_space: Some(1),
+            ..DavidsonSettings::default()
+        };
+        // 5 roots: 13 guesses, retained space max(1, 13 + 5) = 18, plus 2 * 5.
+        assert_eq!(workspace_columns(&settings, 5, 80), 28);
+        // Never above the dimension, and a huge request cannot overflow.
+        assert_eq!(workspace_columns(&settings, 5, 20), 20);
+        assert_eq!(workspace_columns(&settings, usize::MAX, 30), 30);
+    }
     use super::*;
+    use ndarray_linalg::{Eigh, UPLO};
 
     struct Xorshift64(u64);
     impl Xorshift64 {
@@ -666,16 +860,6 @@ mod tests {
         let b = e2;
         let apb = &a + &b;
         let amb = &a - &b;
-        let (lam, u) = amb.eigh(UPLO::Lower).unwrap();
-        assert!(lam.iter().all(|&l| l > 0.0));
-        let mut us = u.clone();
-        for (mut col, &l) in us.columns_mut().into_iter().zip(&lam) {
-            col *= l.sqrt();
-        }
-        let amb_half = us.dot(&u.t());
-        let h = amb_half.dot(&apb).dot(&amb_half);
-        let (w2, _) = h.eigh(UPLO::Lower).unwrap();
-        let floor = DIM as f64 * f64::EPSILON * spectral_norm(&h);
         for max_space in [Some(DIM), None] {
             let out = davidson_casida(
                 |x| Ok((apb.dot(x), amb.dot(x))),
@@ -684,31 +868,107 @@ mod tests {
                 &settings(max_space),
             )
             .unwrap();
-            for k in 0..N_ROOTS {
-                let om = out.eigenvalues[k];
-                let xpy = out.vectors.column(k).to_owned();
-                let res = out.residuals[k];
-                assert!(res <= 1e-9, "root {k}: residual {res:e}");
-                let xmy = apb.dot(&xpy) / om;
-                let z = amb_half.dot(&xmy);
-                let zz = z.dot(&z);
-                let hz = h.dot(&z);
-                let rho = z.dot(&hz) / zz;
-                let rq = &hz - &(rho * &z);
-                let rh = &hz - &(om * om * &z);
-                let bar2 = z.dot(&rh).abs() / zz + rq.dot(&rq) / (zz * gap(&w2, k)) + floor;
-                let om_d = w2[k].sqrt();
-                let de = (om - om_d).abs();
-                assert!(
-                    de <= bar2 / (om + om_d),
-                    "root {k}: |dOmega| {de:e}, bar {:e}",
-                    bar2 / (om + om_d)
-                );
-                let norm = xpy.dot(&apb.dot(&xpy)) / om - 1.0;
-                let nbar = 2f64.sqrt() * xpy.dot(&xpy).sqrt() * res / om + floor;
-                assert!(norm.abs() <= nbar, "root {k}: (X+Y).(X-Y) - 1 = {norm:e}");
-            }
+            assert_casida_roots_match_dense(&out, &apb, &amb);
         }
+    }
+
+    /// Check a Casida outcome against the dense solve of `(apb, amb)`, with
+    /// the bars of [`casida_matches_dense_solve`].
+    fn assert_casida_roots_match_dense(
+        out: &DavidsonOutcome,
+        apb: &Array2<f64>,
+        amb: &Array2<f64>,
+    ) {
+        let (lam, u) = amb.eigh(UPLO::Lower).unwrap();
+        assert!(lam.iter().all(|&l| l > 0.0));
+        let mut us = u.clone();
+        for (mut col, &l) in us.columns_mut().into_iter().zip(&lam) {
+            col *= l.sqrt();
+        }
+        let amb_half = us.dot(&u.t());
+        let h = amb_half.dot(apb).dot(&amb_half);
+        let (w2, _) = h.eigh(UPLO::Lower).unwrap();
+        let floor = DIM as f64 * f64::EPSILON * spectral_norm(&h);
+        for k in 0..N_ROOTS {
+            let om = out.eigenvalues[k];
+            let xpy = out.vectors.column(k).to_owned();
+            let res = out.residuals[k];
+            assert!(res <= 1e-9, "root {k}: residual {res:e}");
+            let xmy = apb.dot(&xpy) / om;
+            let z = amb_half.dot(&xmy);
+            let zz = z.dot(&z);
+            let hz = h.dot(&z);
+            let rho = z.dot(&hz) / zz;
+            let rq = &hz - &(rho * &z);
+            let rh = &hz - &(om * om * &z);
+            let bar2 = z.dot(&rh).abs() / zz + rq.dot(&rq) / (zz * gap(&w2, k)) + floor;
+            let om_d = w2[k].sqrt();
+            let de = (om - om_d).abs();
+            assert!(
+                de <= bar2 / (om + om_d),
+                "root {k}: |dOmega| {de:e}, bar {:e}",
+                bar2 / (om + om_d)
+            );
+            let norm = xpy.dot(&apb.dot(&xpy)) / om - 1.0;
+            let nbar = 2f64.sqrt() * xpy.dot(&xpy).sqrt() * res / om + floor;
+            assert!(norm.abs() <= nbar, "root {k}: (X+Y).(X-Y) - 1 = {norm:e}");
+        }
+    }
+
+    /// With `A − B = Δ` diagonal (a pure functional), the Hermitian solve
+    /// [`davidson_casida_diagonal_amb`] returns the dense roots with the
+    /// same normalization and residual bars as the general solve, the two
+    /// agree root by root, and it applies `A+B` to fewer vectors. Both at the
+    /// default (restarting) and the full subspace.
+    ///
+    /// Its reported residual is the general solver's `√((‖r+‖² + ‖r−‖²)/2)`
+    /// of the returned pair, recomputed here from the dense matrices, so a
+    /// looser stop cannot pass as fewer products.
+    ///
+    /// Mutations (applied and reverted, 2026-12-05): dropping the `1/√Ω` of
+    /// `X+Y` fails the normalization check; reporting `‖Δ^½ r_H‖` without
+    /// the `Ω^{-3/2}/√2` fails the recomputed-residual check.
+    #[test]
+    fn hermitian_casida_matches_the_general_solve_on_a_diagonal_a_minus_b() {
+        let (d, e) = diag_and_coupling(0x452821E638D01377, 0.02);
+        let apb = with_diag(&d, &e);
+        let amb = Array2::from_diag(&d);
+        for max_space in [Some(DIM), None] {
+            let s = settings(max_space);
+            let general =
+                davidson_casida(|x| Ok((apb.dot(x), amb.dot(x))), &d, N_ROOTS, &s).unwrap();
+            let herm = davidson_casida_diagonal_amb(|x| Ok(apb.dot(x)), &d, N_ROOTS, &s).unwrap();
+            assert_casida_roots_match_dense(&general, &apb, &amb);
+            assert_casida_roots_match_dense(&herm, &apb, &amb);
+            for k in 0..N_ROOTS {
+                let om = herm.eigenvalues[k];
+                let xpy = herm.vectors.column(k).to_owned();
+                let xmy = apb.dot(&xpy) / om;
+                let rp = &apb.dot(&xpy) - &(om * &xmy);
+                let rm = &amb.dot(&xmy) - &(om * &xpy);
+                let res = (0.5 * (rp.dot(&rp) + rm.dot(&rm))).sqrt();
+                // Both are differences of O(1) products: equal to 1e-3
+                // relative plus rounding (an O(1) factor fails this).
+                let diff = (res - herm.residuals[k]).abs();
+                assert!(
+                    diff <= 1e-3 * res + 1e-13,
+                    "root {k}: residual {} vs recomputed {res}",
+                    herm.residuals[k]
+                );
+            }
+            eprintln!(
+                "max_space {max_space:?}: products general {} hermitian {}, iterations {} / {}",
+                general.products, herm.products, general.iterations, herm.iterations
+            );
+            assert!(
+                herm.products <= general.products,
+                "more products than the general solve"
+            );
+        }
+        let neg = Array1::from_shape_fn(DIM, |k| if k == 3 { -0.1 } else { d[k] });
+        let err = davidson_casida_diagonal_amb(|x| Ok(apb.dot(x)), &neg, N_ROOTS, &settings(None))
+            .unwrap_err();
+        assert!(format!("{err}").contains("RPA instability"), "{err}");
     }
 
     /// A low root in a block no guess index belongs to is still found.

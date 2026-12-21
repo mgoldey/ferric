@@ -3,7 +3,7 @@
 //! process's writes survive in the page cache, so only power loss would differ.
 
 use super::format::{self, Members, WriteStage};
-use super::identity::ProcessSettings;
+use super::identity::{ProcessSettings, ENV_SWITCHES};
 use super::*;
 use crate::diis::DiisFlavor;
 use crate::result::{ConvergenceReport, DfJkRoute, DiisFallback, GradientVetoes, ScfExit, Spin};
@@ -82,7 +82,7 @@ fn fixed_process() -> ProcessSettings {
         gpu_mode: "Off".to_string(),
         libint_version: "2.7.2".to_string(),
         cargo_features: "mpi=false gpu=false cfmm-incomplete=false".to_string(),
-        env: vec![None; 11],
+        env: vec![None; ENV_SWITCHES.len()],
     }
 }
 
@@ -147,15 +147,17 @@ fn orbitals(spin: Spin, nao: usize) -> OrbitalState {
 
 fn route() -> DfJkRoute {
     DfJkRoute {
-        j_aux: Some("def2-universal-jkfit".to_string()),
+        j_aux: Some(crate::FitBasis::bundled("def2-universal-jkfit").unwrap()),
         k_aux: None,
-        rsh_k: Some(("cc-pvdz-jkfit".to_string(), 0.3)),
+        rsh_k: Some((crate::FitBasis::bundled("cc-pvtz-jkfit").unwrap(), 0.3)),
         op: Operator::erfc(0.4),
         budget_bytes: 123_456_789,
         // The frozen v1 file predates the field, which reads back as f64.
         ri_j_precision: crate::df_j::RiJPrecision::F64,
         // The frozen v1 file predates the field, which reads back as f64.
         ri_k_precision: crate::df_k::RiKPrecision::F64,
+        // The frozen v1 file predates the field: both halves fitted.
+        rsh_sr_exact: false,
     }
 }
 
@@ -171,6 +173,49 @@ fn an_f32_ri_j_route_round_trips() {
     assert_eq!(back, route);
 }
 
+/// A fitting basis that is not bundled travels inside the file: the route
+/// reads back with the same set (equal by content, same label), through the
+/// JSON meta the file stores. A route of bundled sets only writes no
+/// `custom_aux` key, so those files are byte-identical to before the field.
+#[test]
+fn a_custom_fit_basis_round_trips_inside_the_route() {
+    let mut set = ferric_core::basis::bundled("def2-universal-jkfit").unwrap();
+    set.shells.get_mut(&8).unwrap().pop();
+    set.shells.get_mut(&1).unwrap()[0].exponents[0] *= 1.25;
+    let custom = crate::FitBasis::new(set);
+    assert!(!custom.is_bundled());
+    let custom_route = DfJkRoute {
+        j_aux: Some(custom.clone()),
+        k_aux: Some(custom.clone()),
+        ..route()
+    };
+    let json = serde_json::to_vec(&format::route_to_meta(&custom_route)).unwrap();
+    let meta: format::RouteMeta = serde_json::from_slice(&json).unwrap();
+    let back = format::route_from_meta(meta).unwrap();
+    assert_eq!(back, custom_route);
+    let back_j = back.j_aux.unwrap();
+    assert_eq!(back_j.label(), custom.label());
+    assert_eq!(back_j.set().shells, custom.set().shells);
+
+    let bundled = serde_json::to_string(&format::route_to_meta(&route())).unwrap();
+    assert!(!bundled.contains("custom_aux"), "{bundled}");
+}
+
+/// A label naming a custom set the file does not carry is a format error,
+/// not a silent fall-back to a bundled set of a similar name.
+#[test]
+fn a_custom_label_without_its_set_is_refused() {
+    let mut set = ferric_core::basis::bundled("def2-universal-jkfit").unwrap();
+    set.shells.get_mut(&8).unwrap().pop();
+    let route = DfJkRoute {
+        j_aux: Some(crate::FitBasis::new(set)),
+        ..route()
+    };
+    let mut meta = format::route_to_meta(&route);
+    meta.custom_aux.clear();
+    assert!(format::route_from_meta(meta).is_err());
+}
+
 fn report() -> ConvergenceReport {
     ConvergenceReport {
         iteration: 12,
@@ -181,6 +226,7 @@ fn report() -> ConvergenceReport {
         err_max: 4e-6,
         energy_conv: 1e-3,
         density_conv: 1e-6,
+        density_max_conv: None,
         de_noise_floor: Some(2e-5),
         diis_fallback: Some(DiisFallback {
             iteration: 3,
@@ -208,6 +254,20 @@ fn eri_route() -> crate::incore_jk::EriRoute {
     }
 }
 
+/// A long-range exchange record on the closed-shell state (the only spin
+/// whose SCF writes one).
+fn rsh_lr_record(spin: Spin) -> Option<crate::rsh_lr::RshLrRecord> {
+    (spin == Spin::Restricted).then_some(crate::rsh_lr::RshLrRecord {
+        exchange: crate::RshLrExchange::Cosx,
+        anchored: true,
+        exact_builds: 2,
+        cheap_builds: 11,
+        anchors: 2,
+        failed_verifications: 1,
+        ..Default::default()
+    })
+}
+
 fn final_state(spin: Spin, nao: usize) -> FinalState {
     let open = spin != Spin::Restricted;
     FinalState {
@@ -228,7 +288,9 @@ fn final_state(spin: Spin, nao: usize) -> FinalState {
         precision_detail: format!("{:?}", PrecisionRecord::f64()),
         precision_json: Some(PrecisionRecord::f64().to_json().to_string()),
         eri_route: Some(eri_route()),
+        k_builder_route: Some(crate::options::KBuilderKind::Link),
         writer_threads: Some(3),
+        rsh_lr: rsh_lr_record(spin),
         not_stored: Vec::new(),
     }
 }
@@ -285,16 +347,16 @@ fn same_final(a: &FinalState, b: &FinalState) -> bool {
         && same_opt(&a.fock_beta, &b.fock_beta)
         && same_spin_focks
         && a.df_jk == b.df_jk
-        && a.exit == b.exit
-        && a.converged == b.converged
-        && a.iterations == b.iterations
-        && a.computed_quartets == b.computed_quartets
+        && (a.exit, a.converged, a.iterations, a.computed_quartets)
+            == (b.exit, b.converged, b.iterations, b.computed_quartets)
         && same_report(&a.convergence, &b.convergence)
         && a.precision_summary == b.precision_summary
         && a.precision_detail == b.precision_detail
         && a.precision_json == b.precision_json
         && a.eri_route == b.eri_route
+        && a.k_builder_route == b.k_builder_route
         && a.writer_threads == b.writer_threads
+        && a.rsh_lr == b.rsh_lr
         && a.not_stored == b.not_stored
 }
 
@@ -460,6 +522,7 @@ fn scf_result(spin: Spin) -> crate::result::ScfResult {
     let o = orbitals(spin, 7);
     let s = final_state(spin, 7);
     crate::result::ScfResult {
+        pcm: None,
         spin,
         energy: s.energy,
         density_total: o.density_total,
@@ -483,6 +546,7 @@ fn scf_result(spin: Spin) -> crate::result::ScfResult {
         xc: None,
         cosx_final: None,
         cosx_schedule: None,
+        rsh_lr: s.rsh_lr,
         convergence: s.convergence,
         guess_basis: None,
         precision: PrecisionRecord::f64(),
@@ -498,11 +562,14 @@ fn from_result_carries_every_stored_field_to_disk() {
         let mut ck =
             Checkpoint::from_result(&result, -122.5, 9.25, identity, clean_build()).unwrap();
         let state = ck.final_state.as_mut().unwrap();
-        // The writer's thread count, and no ERI route (the caller sets it).
+        // The writer's thread count, and no ERI route or defaulted builder
+        // (the caller sets them).
         assert_eq!(state.writer_threads, Some(rayon::current_num_threads()));
         assert_eq!(state.eri_route, None);
+        assert_eq!(state.k_builder_route, None);
         state.writer_threads = Some(3);
         state.eri_route = Some(eri_route());
+        state.k_builder_route = Some(crate::options::KBuilderKind::Link);
         let back = round_trip(&ck);
         assert!(same_state(&final_ck(spin), &back), "{spin:?}");
         let state = back.final_state.unwrap();
@@ -562,6 +629,7 @@ fn into_result_gives_back_the_stored_result_bit_for_bit() {
         assert_eq!(back.iterations, result.iterations);
         assert_eq!(back.computed_quartets, result.computed_quartets);
         assert_eq!(back.convergence, result.convergence);
+        assert_eq!(back.rsh_lr, result.rsh_lr, "{spin:?}");
         assert_eq!(back.xc.as_deref(), Some("PBE"));
         assert_eq!(back.precision, PrecisionRecord::f64());
         assert!(back.stability.is_none() && back.guess_basis.is_none());
@@ -580,6 +648,26 @@ fn into_result_records_the_stored_eri_route_on_the_config() {
     assert_eq!(back.final_state.as_ref().unwrap().writer_threads, Some(3));
     let _ = back.into_result(&config).unwrap();
     assert_eq!(config.eri_route.get(), Some(eri_route()));
+}
+
+/// The builder a restricted solve took by default comes back on the config
+/// the result is restored into, so its certificate lists it; a file without
+/// the record clears whatever an earlier solve on that config left.
+#[test]
+fn into_result_records_the_stored_default_builder_on_the_config() {
+    use crate::options::KBuilderKind;
+    let config = RhfConfig::default();
+    let back = round_trip(&final_ck(Spin::Restricted));
+    assert_eq!(
+        back.final_state.as_ref().unwrap().k_builder_route,
+        Some(KBuilderKind::Link)
+    );
+    let _ = back.into_result(&config).unwrap();
+    assert_eq!(config.k_builder_route.get(), Some(KBuilderKind::Link));
+    let mut ck = final_ck(Spin::Restricted);
+    ck.final_state.as_mut().unwrap().k_builder_route = None;
+    let _ = round_trip(&ck).into_result(&config).unwrap();
+    assert_eq!(config.k_builder_route.get(), None);
 }
 
 #[test]
@@ -979,8 +1067,17 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         ("FERRIC_GPU_MIXED_K_PANEL", Route, |s| {
             s.process.env[10] = Some("1000000000".to_string());
         }),
+        ("FERRIC_DF_LAYOUT", Route, |s| {
+            s.process.env[11] = Some("aux".to_string());
+        }),
+        ("FERRIC_SEG_KERNEL", Route, |s| {
+            s.process.env[12] = Some("off".to_string());
+        }),
         ("use_sad_guess", StateSelecting, |s| {
             s.config.use_sad_guess = false;
+        }),
+        ("uhf_mix_beta_frontier", StateSelecting, |s| {
+            s.config.uhf_mix_beta_frontier = false;
         }),
         ("init_guess_density", StateSelecting, |s| {
             s.config.init_guess_density = Some(Array2::zeros((7, 7)));
@@ -1077,10 +1174,10 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
             s.config.cosx.overlap_fit = !s.config.cosx.overlap_fit
         }),
         ("df_j_aux", Route, |s| {
-            s.config.df_j_aux = Some("cc-pvdz-jkfit".to_string())
+            s.config.df_j_aux = Some(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
         }),
         ("df_k_aux", Route, |s| {
-            s.config.df_k_aux = Some("cc-pvdz-jkfit".to_string())
+            s.config.df_k_aux = Some(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
         }),
         ("ri_j_precision", Route, |s| {
             s.config.ri_j_precision = Some(crate::df_j::RiJPrecision::F64)
@@ -1096,6 +1193,18 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         }),
         ("screening", Route, |s| {
             s.config.screening = crate::screening::ScreeningKind::Csb;
+        }),
+        ("rsh_sr_exchange", Route, |s| {
+            s.config.rsh_sr_exchange = crate::RshSrExchange::Link;
+        }),
+        ("rsh_lr_exchange", Route, |s| {
+            s.config.rsh_lr_exchange = crate::RshLrExchange::Cosx;
+        }),
+        ("rsh_lr_anchor", Route, |s| {
+            s.config.rsh_lr_anchor = Some(crate::RshLrAnchor::default());
+        }),
+        ("rsh_sr_ace", Route, |s| {
+            s.config.rsh_sr_ace = Some(3);
         }),
         ("eri", Route, |s| {
             s.config.eri = crate::incore_jk::EriMode::Direct;
@@ -1134,8 +1243,8 @@ fn a_change_between_two_values_is_seen_not_only_presence() {
     let mut base = Scenario::water(Spin::Restricted);
     base.config.xc = Some("PBE".to_string());
     base.config.k_builder = Some(crate::options::KBuilderKind::Link);
-    base.config.df_j_aux = Some("def2-universal-jkfit".to_string());
-    base.config.df_k_aux = Some("def2-universal-jkfit".to_string());
+    base.config.df_j_aux = Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+    base.config.df_k_aux = Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     base.config.xc_omega = Some(0.3);
     base.config.smearing_sigma = Some(1e-3);
     let table: [(&str, Mutator); 6] = [
@@ -1144,10 +1253,10 @@ fn a_change_between_two_values_is_seen_not_only_presence() {
             s.config.k_builder = Some(crate::options::KBuilderKind::Cosx)
         }),
         ("df_j_aux", |s| {
-            s.config.df_j_aux = Some("cc-pvdz-jkfit".to_string())
+            s.config.df_j_aux = Some(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
         }),
         ("df_k_aux", |s| {
-            s.config.df_k_aux = Some("cc-pvdz-jkfit".to_string())
+            s.config.df_k_aux = Some(crate::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap())
         }),
         ("xc_omega", |s| {
             s.config.xc_omega = Some(0.30000000000000004)
@@ -1311,9 +1420,20 @@ fn each_identity_mismatch_is_one_named_error_or_the_documented_guess_outcome() {
     assert!(quiet.warnings.is_empty() && quiet.logged.is_empty());
 }
 
+/// Water with the range-separated routes off their default (COSX,
+/// anchored, short-range ACE).
+fn off_default_lr_route() -> Scenario {
+    let mut s = Scenario::water(Spin::Restricted);
+    s.config.rsh_lr_exchange = crate::RshLrExchange::Cosx;
+    s.config.rsh_lr_anchor = Some(crate::RshLrAnchor::default());
+    s.config.rsh_sr_ace = Some(3);
+    s
+}
+
 #[test]
 fn every_identity_field_has_a_row() {
-    let fields: BTreeSet<String> = Scenario::water(Spin::Restricted)
+    // The long-range route's fields are written only off their default.
+    let fields: BTreeSet<String> = off_default_lr_route()
         .identity()
         .fields
         .iter()
@@ -1329,8 +1449,10 @@ fn every_identity_field_has_a_row() {
 }
 
 /// `jk_digest` is recorded resolved: an unset key is the digest the run
-/// uses (`FERRIC_JK_DIGEST`, then `pair`), so unset and that value are one
-/// identity, and the canonical spelling is what is stored.
+/// uses (`FERRIC_JK_DIGEST`, then `pair`), and the canonical spelling is
+/// what is stored. A digest neither the config nor the variable named is
+/// marked `(unset)`: it lets a restricted exact solve default to fused LinK,
+/// which a named `pair` does not.
 #[test]
 fn jk_digest_identity_is_the_resolved_digest() {
     use crate::quartet_scatter::JkDigest;
@@ -1348,7 +1470,12 @@ fn jk_digest_identity_is_the_resolved_digest() {
             .clone()
     };
     let env = JkDigest::env_setting().unwrap();
-    assert_eq!(identity(None), identity(Some(env)));
+    if std::env::var_os(crate::quartet_scatter::JK_DIGEST_ENV).is_some() {
+        assert_eq!(identity(None), identity(Some(env)));
+    } else {
+        assert_ne!(identity(None), identity(Some(env)));
+        assert_eq!(field(&identity(None)), "pair (unset)");
+    }
     assert_eq!(field(&identity(Some(JkDigest::Pair))), "pair");
     assert_eq!(field(&identity(Some(JkDigest::Legacy))), "legacy");
 }
@@ -1397,7 +1524,7 @@ fn a_file_without_jk_digest_compares_as_legacy() {
 }
 
 /// `gc_kernel` is recorded resolved: an unset key is the setting the run
-/// uses (`FERRIC_GC_KERNEL`, then `off`), in its canonical spelling.
+/// uses (`FERRIC_GC_KERNEL`, then `auto`), in its canonical spelling.
 #[test]
 fn gc_kernel_identity_is_the_resolved_setting() {
     use crate::direct_jk::GcKernel;
@@ -1450,6 +1577,13 @@ fn a_file_without_gc_kernel_compares_as_off() {
     assert_eq!(found[0].name, "gc_kernel");
     assert_eq!(found[0].file.as_deref(), Some("off"));
     assert_eq!(found[0].current.as_deref(), Some("auto"));
+    // The default moved to `auto` after such files were written: the
+    // refusal names the setting that resumes the file.
+    assert!(
+        err.to_string()
+            .contains("set gc_kernel = \"off\" to resume this file"),
+        "{err}"
+    );
     let guess = ck
         .check(&current(GcKernel::Auto), &build, ReadMode::Guess)
         .unwrap();
@@ -1848,7 +1982,7 @@ fn a_compressed_member_is_refused() {
 /// `count` names this process's next writes could pick, as a restarted job with a
 /// reused PID would find them: its sequence restarts while the old files remain.
 fn planted_names(dir: &Scratch, count: u64) -> Vec<PathBuf> {
-    let start = format::TEMP_SEQ.load(Ordering::Relaxed);
+    let start = ferric_core::atomic_write::TEMP_SEQ.load(Ordering::Relaxed);
     (start..start + count)
         .map(|seq| {
             let name = format!(".state.npz.tmp.{}.{seq}", std::process::id());
@@ -2007,9 +2141,12 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
             "1000000000",
             "FERRIC_GPU_MIXED_K_PANEL",
         ),
+        ("FERRIC_DF_LAYOUT", "aux", "FERRIC_DF_LAYOUT"),
+        ("FERRIC_SEG_KERNEL", "off", "FERRIC_SEG_KERNEL"),
         // Recorded through the resolved config field.
         ("FERRIC_JK_DIGEST", "legacy", "jk_digest"),
-        ("FERRIC_GC_KERNEL", "auto", "gc_kernel"),
+        // The default is `auto`, so the value that moves the identity is `off`.
+        ("FERRIC_GC_KERNEL", "off", "gc_kernel"),
     ] {
         let changed = key(&[(variable, value)]);
         let moved: Vec<&str> = changed
@@ -2043,6 +2180,15 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
         key(&[("FERRIC_GC_ROTATE", "OFF")]).fields,
         key(&[("FERRIC_GC_ROTATE", "off")]).fields
     );
+    // FERRIC_DF_LAYOUT is recorded parsed: unset (`pair`) and ` PAIR ` are one
+    // identity.
+    for value in ["pair", " PAIR "] {
+        assert_eq!(
+            key(&[("FERRIC_DF_LAYOUT", value)]).fields,
+            base.fields,
+            "FERRIC_DF_LAYOUT={value:?}"
+        );
+    }
     let raw = key(&[("FERRIC_GC_ROTATE", "none")]);
     let gc = raw
         .fields
@@ -2050,16 +2196,9 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
         .find(|f| f.name == "FERRIC_GC_ROTATE")
         .unwrap();
     assert_eq!(gc.value, format!("{:?}", Some("none")));
-    // FERRIC_JK_DIGEST is recorded through the resolved `jk_digest`: unset
-    // and `pair` are one identity, and the variable's `legacy` is the
-    // config's.
-    for value in ["pair", " PAIR "] {
-        assert_eq!(
-            key(&[("FERRIC_JK_DIGEST", value)]).fields,
-            base.fields,
-            "FERRIC_JK_DIGEST={value:?}"
-        );
-    }
+    // FERRIC_JK_DIGEST is recorded through the resolved `jk_digest`: the
+    // variable's `pair` and `legacy` are the config's, and a digest nobody
+    // named is marked `(unset)` (it may default to fused LinK).
     let digest = |id: &ScfIdentity| {
         id.fields
             .iter()
@@ -2068,7 +2207,14 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
             .value
             .clone()
     };
-    assert_eq!(digest(&base), "pair");
+    assert_eq!(digest(&base), "pair (unset)");
+    for value in ["pair", " PAIR "] {
+        assert_eq!(
+            digest(&key(&[("FERRIC_JK_DIGEST", value)])),
+            "pair",
+            "FERRIC_JK_DIGEST={value:?}"
+        );
+    }
     assert_eq!(digest(&key(&[("FERRIC_JK_DIGEST", "legacy")])), "legacy");
     let field = |name: &str| base.fields.iter().find(|f| f.name == name).unwrap();
     assert_eq!(
@@ -2076,6 +2222,111 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
         ferric_integrals::libint_version()
     );
     assert!(field("cargo_features").value.contains("mpi="));
+}
+
+/// Every environment variable named in the source of the crates an SCF runs
+/// through: each `"FERRIC_*"` literal (that is how `ConfigVar` descriptors and
+/// `env_name` constants spell them) plus every literal passed straight to
+/// `env::var` / `env::var_os`. Variables read through a key computed at run
+/// time (the MPI launcher hints in `ferric_core::parallel`) are not seen.
+fn environment_variables_named_in_scf_path_sources() -> BTreeSet<String> {
+    let crates = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("..");
+    let mut found = BTreeSet::new();
+    let mut stack: Vec<PathBuf> = [
+        "ferric-core",
+        "ferric-integrals",
+        "ferric-scf",
+        "ferric-dft",
+        "ferric-pcm",
+        "ferric-quadrature",
+    ]
+    .iter()
+    .map(|c| crates.join(c).join("src"))
+    .collect();
+    let is_name_char = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            // The classification itself and this module's own test harness
+            // (whose variables only these tests read) would match themselves.
+            let own =
+                path.ends_with("checkpoint/identity.rs") || path.ends_with("checkpoint/tests.rs");
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") || own {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for prefix in ["\"FERRIC_", "var(\"", "var_os(\""] {
+                for (at, _) in text.match_indices(prefix) {
+                    let start = at + prefix.len() - if prefix == "\"FERRIC_" { 7 } else { 0 };
+                    let name: String = text[start..]
+                        .chars()
+                        .take_while(|&c| is_name_char(c))
+                        .collect();
+                    // Only whole literals: `"FERRIC_X"`, not a `"FERRIC_X=1"` message.
+                    if text[start + name.len()..].starts_with('"') && name.len() > 1 {
+                        found.insert(name);
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Drift guard for the identity's environment coverage: a variable the SCF
+/// path reads must be compared ([`identity::ENV_SWITCHES`] or
+/// [`identity::ENV_RECORDED_AS_FIELD`]) or excluded with a reason
+/// ([`identity::ENV_NOT_IN_IDENTITY`]); a new, unclassified one fails here
+/// instead of letting a skip reuse state computed under another setting.
+/// Mutation (seen to fail): deleting `FERRIC_DF_LAYOUT` from `ENV_SWITCHES`.
+#[test]
+fn every_scf_path_environment_variable_is_classified() {
+    use super::identity::{ENV_NOT_IN_IDENTITY, ENV_RECORDED_AS_FIELD};
+    let mut classified: Vec<&str> = ENV_SWITCHES.iter().map(|(n, _)| *n).collect();
+    classified.extend(ENV_RECORDED_AS_FIELD.iter().map(|(n, _)| *n));
+    classified.extend(ENV_NOT_IN_IDENTITY.iter().map(|(n, _)| *n));
+    let unique: BTreeSet<&str> = classified.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        classified.len(),
+        "a variable is classified twice"
+    );
+    for (name, reason) in ENV_NOT_IN_IDENTITY {
+        assert!(
+            !reason.trim().is_empty(),
+            "{name}: an exclusion needs a reason"
+        );
+    }
+    // A field named as the variable's record must exist in the identity.
+    let s = iodomethane();
+    let identity = ScfIdentity::new(&s.mol, &s.basis, s.spin, &s.op, &s.config).unwrap();
+    for (variable, field) in ENV_RECORDED_AS_FIELD {
+        assert!(
+            identity.fields.iter().any(|f| f.name == field),
+            "{variable} is recorded as `{field}`, which the identity lacks"
+        );
+    }
+    let read = environment_variables_named_in_scf_path_sources();
+    assert!(
+        read.contains("FERRIC_DF_LAYOUT"),
+        "the scan found nothing: {read:?}"
+    );
+    let unclassified: Vec<&String> = read
+        .iter()
+        .filter(|n| !unique.contains(n.as_str()))
+        .collect();
+    assert!(
+        unclassified.is_empty(),
+        "environment variables read on the SCF path but neither in the checkpoint \
+         identity nor excluded with a reason (checkpoint/identity.rs): {unclassified:?}"
+    );
+    // And no stale entries: a classified name the code no longer reads.
+    let stale: Vec<&&str> = unique.iter().filter(|n| !read.contains(**n)).collect();
+    assert!(stale.is_empty(), "classified but no longer read: {stale:?}");
 }
 
 // ------------------------------------------------------------ identity, continued
@@ -2133,6 +2384,36 @@ fn skip_needs_a_file_at_least_as_tight_and_guess_ignores_it() {
             (Ok(_), None) => {}
             (Err(CheckpointError::Looser { field, .. }), Some(name)) => assert_eq!(field, name),
             (other, _) => panic!("{req_e} {req_d}: {other:?}"),
+        }
+        assert!(ck.check(&current, &clean_build(), ReadMode::Guess).is_ok());
+    }
+}
+
+/// A requested `density_max_conv` holds a skip to the stored report's
+/// achieved `dp_max`; a guess ignores it.
+#[test]
+fn skip_holds_a_requested_density_max_conv_to_the_stored_dp_max() {
+    let base = Scenario::water(Spin::Restricted);
+    let mut ck = final_ck(Spin::Restricted);
+    ck.identity = base.identity();
+    let dp_max = ck
+        .final_state
+        .as_ref()
+        .and_then(|f| f.convergence)
+        .expect("the fixture carries a report")
+        .dp_max;
+    for (req, fails) in [
+        (None, false),
+        (Some(dp_max * 2.0), false),
+        (Some(dp_max), true),
+    ] {
+        let mut s = base.clone();
+        s.config.density_max_conv = req;
+        let current = s.identity();
+        match (ck.check(&current, &clean_build(), CLASSES_SKIP), fails) {
+            (Ok(_), false) => {}
+            (Err(CheckpointError::Looser { field, .. }), true) => assert_eq!(field, "dp_max"),
+            (other, _) => panic!("{req:?}: {other:?}"),
         }
         assert!(ck.check(&current, &clean_build(), ReadMode::Guess).is_ok());
     }
@@ -2351,8 +2632,8 @@ fn full_config() -> RhfConfig {
         smearing_sigma: Some(1e-3),
         irrep_nelec: Some(vec![("A1".to_string(), 8), ("B2".to_string(), 2)]),
         k_builder: Some(crate::options::KBuilderKind::Cosx),
-        df_j_aux: Some("def2-universal-jkfit".to_string()),
-        df_k_aux: Some("def2-universal-jkfit".to_string()),
+        df_j_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
+        df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
         external_potential: Some(ExternalPotential {
             point_charges: vec![PointCharge {
                 q: 0.5,
@@ -2639,14 +2920,17 @@ fn golden_path() -> PathBuf {
 fn golden_ck() -> Checkpoint {
     let mut ck = final_ck(Spin::RestrictedOpen);
     // The v1 file predates `one_step_energy_drop`; it must read back as None.
+    // It also predates `density_max_conv`, and its gate was 10 × density_conv.
     if let Some(rep) = ck.final_state.as_mut().and_then(|f| f.convergence.as_mut()) {
         rep.one_step_energy_drop = None;
+        rep.density_max_conv = Some(10.0 * rep.density_conv);
     }
     // ... and `precision_json`, which reads back as None (an f64 record
     // restores without it).
     if let Some(state) = ck.final_state.as_mut() {
         state.precision_json = None;
         state.eri_route = None;
+        state.k_builder_route = None;
         state.writer_threads = None;
     }
     ck
@@ -2712,4 +2996,30 @@ fn an_f32_ri_k_route_round_trips() {
     r.ri_k_precision = crate::df_k::RiKPrecision::F32;
     fin.df_jk = Some(r.clone());
     assert_eq!(round_trip(&ck).final_state.unwrap().df_jk, Some(r));
+}
+
+/// A default-route file (fitted long-range band, no anchor) carries no
+/// `rsh_lr` key, in its final state or its identity: it is the file a build
+/// from before the long-range routes wrote, which refuses unknown keys and
+/// reads an unknown identity field as a mismatch. A non-default route is
+/// written in both places.
+#[test]
+fn a_default_route_file_carries_no_rsh_lr_key() {
+    let mut ck = final_ck(Spin::Restricted);
+    ck.final_state.as_mut().unwrap().rsh_lr = None;
+    let meta = String::from_utf8(super::format::encode_meta(&ck).unwrap()).unwrap();
+    assert!(!meta.contains("rsh_lr"), "{meta}");
+    assert!(!meta.contains("rsh_sr_ace"), "{meta}");
+
+    let mut ck = final_ck(Spin::Restricted);
+    ck.identity = off_default_lr_route().identity();
+    let meta = String::from_utf8(super::format::encode_meta(&ck).unwrap()).unwrap();
+    for key in [
+        "\"rsh_lr\"",
+        "rsh_lr_exchange",
+        "rsh_lr_anchor",
+        "rsh_sr_ace",
+    ] {
+        assert!(meta.contains(key), "{key}: {meta}");
+    }
 }

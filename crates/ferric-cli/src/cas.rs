@@ -71,11 +71,13 @@ pub struct CasCfg {
     /// `integrals = "ri"` only, and required there: the bundled auxiliary
     /// basis (e.g. `"def2-universal-jkfit"`). No default.
     pub auxbasis: Option<String>,
-    /// Second-order check of the converged CASSCF point: `"off"` (default),
-    /// `"check"` (the lowest eigenvalue of the CI-relaxed orbital Hessian is
-    /// printed and recorded on the certificate, and a saddle is capped to not
-    /// graded) or `"follow"` (as `"check"`, and at a saddle the orbitals step
-    /// along the negative mode and CASSCF converges again).
+    /// Second-order check of the converged CASSCF point: `"follow"`
+    /// (default: the lowest eigenvalue of the CI-relaxed orbital Hessian is
+    /// computed, printed and recorded on the certificate, and at a saddle the
+    /// orbitals step along the negative mode and CASSCF converges again; a
+    /// point still unstable after 5 steps is reported unconverged),
+    /// `"check"` (the eigenvalue only; a saddle is returned, capped to not
+    /// graded) or `"off"` (no check: the result may be a saddle).
     pub stability: Option<String>,
     /// `[cas.ci]`: the CAS-CI eigensolver.
     pub ci: Option<CasCiCfg>,

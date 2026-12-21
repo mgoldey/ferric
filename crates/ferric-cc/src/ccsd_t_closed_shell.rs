@@ -150,9 +150,9 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::with_blas_threads;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
-use ferric_mp2::rimp2::{active_occ, cholesky_inverse_sqrt};
-use ferric_mp2::spinorbital::build_b;
+use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::rimp2::active_occ;
+use ferric_mp2::spinorbital::ri_b;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, Axis};
@@ -308,11 +308,17 @@ struct TripleIntegrals {
 }
 
 /// Kernel steps timed inside the triples loop, summed over rayon workers.
-const KERNEL_STEPS: [&str; 3] = [
-    "triples kernel [thread-s]: W raw GEMMs",
+const KERNEL_STEPS: [&str; 4] = [
+    "triples kernel [thread-s]: W raw GEMMs term 1 (ovvv.t2)",
+    "triples kernel [thread-s]: W raw GEMMs term 2 (ooov.t2)",
     "triples kernel [thread-s]: W pair-permutation sum",
     "triples kernel [thread-s]: V singles + r3 + energy",
 ];
+
+const STEP_TERM1: usize = 0;
+const STEP_TERM2: usize = 1;
+const STEP_PERMSUM: usize = 2;
+const STEP_ENERGY: usize = 3;
 
 /// Thread-seconds per kernel step for the `FERRIC_TIMING` table. Inert (no
 /// clock read) when timing is off; the clock never touches the arithmetic.
@@ -341,6 +347,32 @@ impl KernelClock {
         out
     }
 
+    fn secs(&self, step: usize) -> f64 {
+        self.nanos[step].load(Ordering::Relaxed) as f64 * 1e-9
+    }
+
+    /// One `FERRIC_TIMING` line with the GEMM rates (flops per thread-second)
+    /// of the two raw-W terms, from the analytic flop counts: per `a<=b<=c`
+    /// triple, 3 stacked term-1 GEMMs `(2no, nv)·(nv, no²)` and 6 term-2
+    /// GEMMs `(no², no)·(no, no)`.
+    fn report_rates(&self, no: usize, nv: usize) {
+        if !self.on {
+            return;
+        }
+        let n_trip = (nv * (nv + 1) * (nv + 2) / 6) as f64;
+        let (no, nvf) = (no as f64, nv as f64);
+        let gf1 = n_trip * 3.0 * 2.0 * (2.0 * no) * nvf * no * no * 1e-9;
+        let gf2 = n_trip * 6.0 * 2.0 * no * no * no * no * 1e-9;
+        let (t1, t2) = (self.secs(STEP_TERM1), self.secs(STEP_TERM2));
+        eprintln!(
+            "[timing] closed-shell (T) kernel rates (no={no}, nv={nv}): term 1 {gf1:.1} GF in \
+             {t1:.3} thread-s = {:.1} GF/s/thread; term 2 {gf2:.1} GF in {t2:.3} thread-s = \
+             {:.1} GF/s/thread",
+            gf1 / t1.max(1e-12),
+            gf2 / t2.max(1e-12),
+        );
+    }
+
     fn report_into(&self, phases: &mut ferric_core::timing::PhaseAccumulator) {
         for (label, n) in KERNEL_STEPS.iter().zip(&self.nanos) {
             phases.add_overlapped(label, Duration::from_nanos(n.load(Ordering::Relaxed)));
@@ -360,41 +392,46 @@ impl KernelClock {
 fn raw_w_pair(
     ints: &TripleIntegrals,
     no: usize,
-    nv: usize,
     xy: [(usize, usize); 2],
     z: usize,
     a_stack: &mut Array2<f64>,
     rr: &mut Array4<f64>,
+    clock: &KernelClock,
 ) {
-    for (h, &(x, y)) in xy.iter().enumerate() {
-        a_stack
-            .slice_mut(s![h * no..(h + 1) * no, ..])
-            .assign(&ints.ovvv.slice(s![.., x, y, ..]));
-    }
-    let t = ints
-        .t2x
-        .index_axis(ndarray::Axis(0), z)
-        .into_shape_with_order((nv, no * no))
-        .expect("t2x[z] is contiguous");
-    let mut r1 = rr
-        .view_mut()
-        .into_shape_with_order((2 * no, no * no))
-        .expect("raw pair is contiguous");
-    general_mat_mul(1.0, &*a_stack, &t, 0.0, &mut r1);
+    let nv = a_stack.ncols();
+    clock.time(STEP_TERM1, || {
+        for (h, &(x, y)) in xy.iter().enumerate() {
+            a_stack
+                .slice_mut(s![h * no..(h + 1) * no, ..])
+                .assign(&ints.ovvv.slice(s![.., x, y, ..]));
+        }
+        let t = ints
+            .t2x
+            .index_axis(ndarray::Axis(0), z)
+            .into_shape_with_order((nv, no * no))
+            .expect("t2x[z] is contiguous");
+        let mut r1 = rr
+            .view_mut()
+            .into_shape_with_order((2 * no, no * no))
+            .expect("raw pair is contiguous");
+        general_mat_mul(1.0, &*a_stack, &t, 0.0, &mut r1);
+    });
 
-    for (h, &(x, y)) in xy.iter().enumerate() {
-        let hm = ints
-            .vooo
-            .index_axis(ndarray::Axis(0), x)
-            .into_shape_with_order((no * no, no))
-            .expect("vooo[x] is contiguous");
-        let u = ints.t2x.slice(s![y, z, .., ..]); // [k, l]
-        let mut r2 = rr
-            .index_axis_mut(ndarray::Axis(0), h)
-            .into_shape_with_order((no * no, no))
-            .expect("raw block is contiguous");
-        general_mat_mul(-1.0, &hm, &u.t(), 1.0, &mut r2);
-    }
+    clock.time(STEP_TERM2, || {
+        for (h, &(x, y)) in xy.iter().enumerate() {
+            let hm = ints
+                .vooo
+                .index_axis(ndarray::Axis(0), x)
+                .into_shape_with_order((no * no, no))
+                .expect("vooo[x] is contiguous");
+            let u = ints.t2x.slice(s![y, z, .., ..]); // [k, l]
+            let mut r2 = rr
+                .index_axis_mut(ndarray::Axis(0), h)
+                .into_shape_with_order((no * no, no))
+                .expect("raw block is contiguous");
+            general_mat_mul(-1.0, &hm, &u.t(), 1.0, &mut r2);
+        }
+    });
 }
 
 /// Per-job scratch: a raw block pair, its stacked term-1 left operand, `W`,
@@ -453,28 +490,26 @@ fn triple_energy(
     sc: &mut JobScratch,
     (a, b, c): (usize, usize, usize),
 ) -> f64 {
-    let (no, nv, ints) = (k.no, k.nv, k.ints);
+    let (no, ints) = (k.no, k.ints);
     let virt = [a, b, c];
     sc.w.fill(0.0);
     for pair in PERM_PAIRS {
         let xy = pair.map(|p| (virt[p[0]], virt[p[1]]));
         let z = virt[pair[0][2]];
-        k.clock.time(0, || {
-            raw_w_pair(ints, no, nv, xy, z, &mut sc.a_stack, &mut sc.rr)
-        });
+        raw_w_pair(ints, no, xy, z, &mut sc.a_stack, &mut sc.rr, k.clock);
         for (h, p) in pair.iter().enumerate() {
             // inverse permutation: inv[p[t]] = t
             let mut inv = [0usize; 3];
             for (t, &pt) in p.iter().enumerate() {
                 inv[pt] = t;
             }
-            k.clock.time(1, || {
+            k.clock.time(STEP_PERMSUM, || {
                 sc.w += &sc.rr.index_axis(ndarray::Axis(0), h).permuted_axes(inv)
             });
         }
     }
 
-    k.clock.time(2, || {
+    k.clock.time(STEP_ENERGY, || {
         // (jb|kc), (ia|kc), (ia|jb) as [no,no] slices of ovov[i,a,j,b].
         sc.s_bc.assign(&ints.ovov.slice(s![.., b, .., c]));
         sc.s_ac.assign(&ints.ovov.slice(s![.., a, .., c]));
@@ -625,21 +660,14 @@ pub fn ccsd_t_closed_shell(
     let mut phases =
         ferric_core::timing::PhaseAccumulator::new().report_on_drop("closed-shell (T)");
     let tok = phases.begin("setup: metric + AO 3-index");
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
+    let ri = DressedRi::new(op, obs, dfbs)?;
     phases.stop(tok);
     use Axis::{O, V};
     let tok = phases.begin("setup: RI B blocks");
-    let b_ov = build_b(
-        &transform_3center_ov(&eri3_ao, &c_occ, &c_vir),
-        &v_inv_sqrt,
-        O,
-        V,
-    );
-    let b_oo = build_b(&transform_3center_oo(&eri3_ao, &c_occ), &v_inv_sqrt, O, O);
-    let b_vv = build_b(&transform_3center_vv(&eri3_ao, &c_vir), &v_inv_sqrt, V, V);
-    drop(eri3_ao);
+    let b_ov = ri_b(&ri, &c_occ, &c_vir, O, V);
+    let b_oo = ri_b(&ri, &c_occ, &c_occ, O, O);
+    let b_vv = ri_b(&ri, &c_vir, &c_vir, V, V);
+    drop(ri);
     phases.stop(tok);
 
     // Chemist blocks (pq|rs) = Σ_P B^P_pq B^P_rs, and the GEMM-ready
@@ -774,6 +802,7 @@ pub fn ccsd_t_closed_shell(
     }
     phases.stop(tok);
     clock.report_into(&mut phases);
+    clock.report_rates(no, nv);
 
     // Divisor 3 (NOT 6, NOT 36) — derived and measured, see the module doc's
     // "Combinatorial factor" section. The weighted a<=b<=c band above equals
@@ -1142,5 +1171,92 @@ mod tests {
             rhf,
         };
         perf_ab(&s, "ethane/cc-pVDZ", 2);
+    }
+
+    /// Shape microbenchmark for the raw-W GEMMs: the per-`c` small GEMMs the
+    /// kernel runs today against the same flops batched over `c` per `(a,b)`
+    /// job. Random operands, the real shapes, every `(a,b)` job in parallel.
+    /// `--ignored`; run with `OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=6
+    /// cargo test -p ferric-cc --release bench_w_gemm_batching -- --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore = "GEMM shape microbenchmark, run explicitly"]
+    fn bench_w_gemm_batching_shapes() {
+        use std::time::Instant;
+        for &(no, nv, label) in &[
+            (13usize, 69usize, "propane/cc-pVDZ"),
+            (17, 89, "butane/cc-pVDZ"),
+        ] {
+            let no2 = no * no;
+            let fill = |n: usize, seed: f64| -> Vec<f64> {
+                (0..n).map(|i| ((i as f64 * 0.618 + seed).sin())).collect()
+            };
+            let bbig = Array2::from_shape_vec((nv, nv * no2), fill(nv * nv * no2, 0.1)).unwrap();
+            let asmall = Array2::from_shape_vec((2 * no, nv), fill(2 * no * nv, 0.2)).unwrap();
+            let abig =
+                Array2::from_shape_vec((2 * nv * no, nv), fill(2 * nv * no * nv, 0.3)).unwrap();
+            let hm = Array2::from_shape_vec((nv * no2, no), fill(nv * no2 * no, 0.4)).unwrap();
+            let ub = Array2::from_shape_vec((no, nv * no), fill(nv * no2, 0.5)).unwrap();
+            let jobs = virtual_pairs(nv);
+            let n_trip = (nv * (nv + 1) * (nv + 2) / 6) as f64;
+            let gf1 = n_trip * 3.0 * 2.0 * (2 * no) as f64 * nv as f64 * no2 as f64 * 1e-9;
+            let gf2 = n_trip * 6.0 * 2.0 * (no2 * no2) as f64 * 1e-9;
+            let nthr = rayon::current_num_threads() as f64;
+            let run = |f: &(dyn Fn(usize) + Sync)| -> f64 {
+                let t0 = Instant::now();
+                with_blas_threads(1, || jobs.par_iter().for_each(|&(_, b)| f(nv - b)));
+                t0.elapsed().as_secs_f64()
+            };
+            // Term 1, per c: 3 x (2no, nv)(nv, no2).
+            let old1 = |nc: usize| {
+                let mut out = Array2::<f64>::zeros((2 * no, no2));
+                for c in 0..nc {
+                    for _ in 0..3 {
+                        let bv = bbig.slice(s![.., c * no2..(c + 1) * no2]);
+                        general_mat_mul(1.0, &asmall, &bv, 0.0, &mut out);
+                    }
+                }
+            };
+            // Term 1, batched: (2no, nv)(nv, nc*no2) + 2 x (2nc*no, nv)(nv, no2).
+            let new1 = |nc: usize| {
+                let mut o0 = Array2::<f64>::zeros((2 * no, nc * no2));
+                let bv = bbig.slice(s![.., ..nc * no2]);
+                general_mat_mul(1.0, &asmall, &bv, 0.0, &mut o0);
+                let mut o1 = Array2::<f64>::zeros((2 * nc * no, no2));
+                for _ in 0..2 {
+                    let av = abig.slice(s![..2 * nc * no, ..]);
+                    let bv = bbig.slice(s![.., ..no2]);
+                    general_mat_mul(1.0, &av, &bv, 0.0, &mut o1);
+                }
+            };
+            // Term 2, per c: 6 x (no2, no)(no, no).
+            let old2 = |nc: usize| {
+                let mut out = Array2::<f64>::zeros((no2, no));
+                let h = hm.slice(s![..no2, ..]);
+                for c in 0..nc {
+                    for _ in 0..6 {
+                        let u = ub.slice(s![.., c * no..(c + 1) * no]);
+                        general_mat_mul(-1.0, &h, &u, 1.0, &mut out);
+                    }
+                }
+            };
+            // Term 2, batched: 6 x (no2, no)(no, nc*no).
+            let new2 = |nc: usize| {
+                let mut out = Array2::<f64>::zeros((no2, nc * no));
+                let h = hm.slice(s![..no2, ..]);
+                for _ in 0..6 {
+                    let u = ub.slice(s![.., ..nc * no]);
+                    general_mat_mul(-1.0, &h, &u, 1.0, &mut out);
+                }
+            };
+            for rep in 0..3 {
+                let (t_o1, t_n1, t_o2, t_n2) = (run(&old1), run(&new1), run(&old2), run(&new2));
+                println!(
+                    "{label} (no={no}, nv={nv}) rep {rep}: term1 per-c {:.3}s ({:.1} GF/s/thr) | batched {:.3}s ({:.1}) | x{:.2};  term2 per-c {:.3}s ({:.1}) | batched {:.3}s ({:.1}) | x{:.2}",
+                    t_o1, gf1 / (t_o1 * nthr), t_n1, gf1 / (t_n1 * nthr), t_o1 / t_n1,
+                    t_o2, gf2 / (t_o2 * nthr), t_n2, gf2 / (t_n2 * nthr), t_o2 / t_n2,
+                );
+            }
+        }
     }
 }

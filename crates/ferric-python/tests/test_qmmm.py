@@ -245,9 +245,15 @@ def test_run_qmmm_rks_pbe_matches_pyscf():
     sys = _water_dft_ref_system(ref)
     r = ferric.run_qmmm(sys, "sto-3g", method="rks", xc="PBE", density_conv=1e-8)
     assert r.converged
-    # 2e-5: the same PBE/cc-pVDZ absolute-energy bar dft_pbe.rs uses (see
-    # crates/ferric-scf/tests/qmmm_dft_vs_pyscf.rs for the measured floor).
-    assert r.energy == pytest.approx(ref["e_total"], abs=2e-5)
+    # run_qmmm has no grid keywords, so it runs the default grid (75 x 302,
+    # SSF partition), while the stored reference is PySCF on a flat 75 x 110
+    # grid that sits 36 uHa from a 150 x 974 grid. PySCF with the stored
+    # reference's recipe (scripts/gen_pyscf_qmmm_dft_refs.py) but
+    # atom_grid = (75, 302) and becke_scheme = stratmann gives the value
+    # below; ferric's default meets it to 5e-8 Ha (2026-12-20).
+    pyscf_75x302_ssf = -75.2520104014
+    assert r.energy == pytest.approx(pyscf_75x302_ssf, abs=1e-6)
+    assert abs(ref["e_total"] - pyscf_75x302_ssf) > 1e-5  # the grids do differ
 
 
 def test_run_qmmm_uks_pbe_matches_pyscf():
@@ -1063,10 +1069,19 @@ def test_delete_host_makes_the_embedded_optimization_converge():
     # conv=True, n_imag=0, E=-39.726863), so asserting only that the Z1 case
     # converges would pass with `point_charges` dropped entirely. The `keep`
     # case is what distinguishes "the field is applied" from "no field at all".
-    kept = ferric.run_optimize(
-        base.qm_molecule(), "sto-3g", point_charges=base.point_charges(), max_steps=120
-    )
-    assert not kept.converged, (
+    # The failure takes one of two forms, depending on where a step lands: the
+    # optimizer runs out of steps, or an SCF collapses onto the host charge and
+    # raises (seen on macOS arm64, last energy -3770 Ha).
+    try:
+        kept_converged = ferric.run_optimize(
+            base.qm_molecule(),
+            "sto-3g",
+            point_charges=base.point_charges(),
+            max_steps=120,
+        ).converged
+    except ferric.ConvergenceError:
+        kept_converged = False
+    assert not kept_converged, (
         "the retained-host case CONVERGED. Either the host charge is no longer "
         "inside the link bond (check min_link_to_charge_distance), or "
         "point_charges= is not reaching run_optimize -- in which case every "

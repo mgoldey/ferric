@@ -318,6 +318,7 @@ pub fn decode(bytes: &[u8], key: &str, nbasis: usize) -> Result<ScfResult, Strin
         return Err(format!("{} trailing bytes", r.0.len()));
     }
     Ok(ScfResult {
+        pcm: None,
         spin: Spin::Restricted,
         energy,
         density_total,
@@ -341,6 +342,7 @@ pub fn decode(bytes: &[u8], key: &str, nbasis: usize) -> Result<ScfResult, Strin
         xc: None,
         cosx_final: None,
         cosx_schedule: None,
+        rsh_lr: None,
         convergence: None,
         guess_basis: None,
         precision: Default::default(),

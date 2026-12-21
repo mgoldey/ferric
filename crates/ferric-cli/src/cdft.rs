@@ -173,6 +173,7 @@ pub fn validate(cfg: &Config) -> Result<(), String> {
     if cfg.dft.sets_grid_size()
         || cfg.dft.grid_prune.is_some()
         || cfg.dft.grid_weight_cut.is_some()
+        || cfg.dft.grid_partition.is_some()
         || cfg.dft.dispersion.is_some()
         || cfg.dft.lambda.is_some()
         || cfg.dft.omega.is_some()

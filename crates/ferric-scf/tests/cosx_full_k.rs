@@ -231,8 +231,8 @@ fn cosx_full_k_cell() {
         let scf_mode = std::env::var("COSX_FK_SCF").unwrap_or_else(|_| "dfjk".into());
         let scf_cfg = match scf_mode.as_str() {
             "dfjk" => RhfConfig::default()
-                .with_df_j_aux(JKFIT.to_string())
-                .with_df_k_aux(JKFIT.to_string()),
+                .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap())
+                .with_df_k_aux(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap()),
             // Window-chaining knobs (an SCF that does not fit one foreground
             // window): COSX_FK_SCF_MAXITER caps the iterations, the density is
             // saved UNCONVERGED (flagged) when COSX_FK_SCF_SAVE_UNCONVERGED=1,
@@ -313,6 +313,7 @@ fn cosx_full_k_cell() {
             n_angular: 110,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         },
         final_grid: None,
         ..CosxConfig::flat_reference()

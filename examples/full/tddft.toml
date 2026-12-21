@@ -55,6 +55,7 @@ mom_after_iter = 0                 # maximum-overlap pinning after this many ite
 verbose = false                    # one line per SCF iteration
 df_increments = false              # DF-corrected incremental Fock SCF
 check_stability = false            # diagnostic orbital-Hessian check of the converged SCF
+# density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: only with diis = "adiis" or "ediis" (default 1e-1)
 # smearing_sigma: Fermi-Dirac smearing width, Hartree; unset by default: integer occupations
 # guess_basis: secondary-basis guess: converge in this basis first, then project; unset by default: no secondary-basis guess
@@ -63,10 +64,14 @@ check_stability = false            # diagnostic orbital-Hessian check of the con
 # trah_trigger: DIIS error below which the TRAH solver takes over; not read here: rhf and uhf only
 # k_builder: exchange builder: direct | link | cosx; not read here: only on a four-centre exchange route; this run fits K
 # screening: four-centre screening: schwarz | csb | csam; not read here: only on a four-centre exchange route; this run fits K
+# rsh_lr_exchange: long-range exchange builder of a range-separated hybrid: fitted | cosx | link; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
+# rsh_lr_anchor: anchored exact long-range exchange: link; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
+# rsh_lr_anchor_threshold: rms dD at which the long-range anchor is set; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
+# rsh_sr_ace: refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
 # eri: four-centre J/K build: auto | direct | incore; not read here: only on a four-centre exchange route; this run fits K
 # gc_rotation: direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto); not read here: only on a four-centre exchange route; this run fits K
 # jk_digest: direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair); not read here: only on a four-centre J or K route; this run fits both
-# gc_kernel: shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then off); not read here: only on a four-centre exchange route; this run fits K
+# gc_kernel: shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then auto); not read here: only on a four-centre exchange route; this run fits K
 # relativistic: x2c1e: spin-free X2C-1e core Hamiltonian (energy only); not read here: energies of the X2C kinds only
 # cosx_grid: COSX SCF grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # cosx_final_pass: COSX final pass on a larger grid; not read here: only with k_builder = "cosx" or jk = "rijcosx"
@@ -88,13 +93,15 @@ check_stability = false            # diagnostic orbital-Hessian check of the con
 # irrep_nelec: electrons per irrep; not read here: only with symmetry = true
 # save_reference: write the converged reference SCF to this file; unset by default: no file is written
 # read_reference: read the reference SCF from a save_reference file instead of solving it; unset by default: the reference SCF is solved
-# read_reference_other_build: accept a read_reference file written by another build; not read here: only with read_reference
+# read_reference_other_build: accept a read_reference / reference_file file written by another build; not read here: only with read_reference or reference_file
+# reference_file: read the reference SCF from this file when it exists, else solve it and save it there; unset by default: the reference SCF is solved and not saved
 # ladder: [[scf.ladder]] convergence-ladder rungs; not read here: rhf and ksdft only
 
 [dft]
 grid_prune = "nwchem-radial"  # none | nwchem | nwchem-radial | defgrid1..3
 grid_radial = 75              # radial points per atom
-grid_angular = 110            # Lebedev order
+grid_angular = 302            # Lebedev order
+grid_partition = "ssf"        # ssf | becke
 grid_weight_cut = 1e-14       # drop grid points with |weight| below this; 0 = off
 # functional: XC functional name (LDA, PBE, B3LYP, ...) or libxc name; not read here: this kind sets its functional elsewhere
 # lambda: wB97X-L-V double-hybrid lambda; not read here: wb97x-l-v only
@@ -106,6 +113,8 @@ auxbasis = "cc-pvdz-rifit"  # RI auxiliary basis of the correlation
 frozen_core = 0             # frozen occupied orbitals: integer, "auto", true (= auto), false (= 0)
 # omega: erf/erfc range-separation omega, Angstrom^-1; not read here: att-rimp2 (erfc) and rs-mp2-rpa only
 # linlccd_variant: hh | drivers-only | full; not read here: linlccd only
+# linlccd_integrals: ri | exact; not read here: linlccd only
+# rings: needed | all; not read here: rs-mp2-rpa only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
 # c_os: opposite-spin scale; not read here: scs-mp2, scs-mp2-2terfc and laplace-sos-mp2 only
 # c_ss: same-spin scale; not read here: scs-mp2 and scs-mp2-2terfc only
@@ -146,6 +155,7 @@ xc = "PBE"        # reference functional [minimal input]
 solver = "auto"   # dense | davidson | auto
 spin = "singlet"  # singlet | triplet
 # c_hf: exact-exchange fraction; unset by default: the functional's own fraction
+# pcm_solvation: solvent response: nonequilibrium | equilibrium; not read here: only with [pcm] (default "nonequilibrium")
 
 [memory]
 # budget_gb: memory budget, GB; unset by default: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written

@@ -426,6 +426,60 @@ three-index tensor does not fit the budget
 stores nothing of size $N_{\rm aux}N^2$, and pays one three-index integral
 evaluation per build.
 
+## The fitting basis {#ri-j-ri-k-split-ri-j-fit-basis}
+
+The fit of this section depends on the auxiliary shells and nothing else, so
+the config carries the shells. `RhfConfig::df_j_aux` and `df_k_aux` are
+`Option<AuxBasis>` (`ferric-scf/src/options.rs::AuxBasis`): `Off` (exact
+four-centre J or K) or `Fit(FitBasis)`. `ferric-scf/src/fit_basis.rs::FitBasis`
+holds the basis (`Arc<BasisSet>`), a label and a content fingerprint
+(`ferric-core/src/basis.rs::BasisSet`'s `content_fingerprint`). The route
+record `DfJkRoute` carries the same value. Every consumer prepares the
+basis it is handed (`FitBasis::prepare`): the SCF, the gradients, Hessians,
+response and checkpoints. None looks a name up again, except a checkpoint
+reader restoring a bundled set (below).
+
+Invariants:
+
+- **Equality is by content.** Two `FitBasis` values are equal when their
+  fingerprints are, whatever they are called.
+- **A copy of a bundled set is the bundled set.** `FitBasis::new` gives a set
+  the bundled label when its name is bundled and its content matches the
+  bundled set, so `BasisSet.bundled("def2-universal-jkfit")` passed from Python is
+  the same run, route record and checkpoint as the name. Any other set is
+  labelled `<name>#<fingerprint>`.
+- **A name fails when the config is built.** `AuxBasis::parse` resolves a
+  name at once, so an unknown name is an error before any integral (CLI: an
+  error naming the key; Python: `BasisError`, also a `ValueError`).
+- **Custom sets travel with the checkpoint.** A set that is not bundled is
+  written into the route's `custom_aux` list bit for bit, and a label naming
+  a custom set the file does not carry is refused. A route of bundled sets
+  writes no such key, so its file has the same bytes as without the field;
+  it stores the bundled name, which the reader resolves against its own
+  bundled library (`ferric-scf/src/checkpoint/format.rs::fit_basis_from_label`).
+  A bundled set is therefore restored by name, not by content: if a later
+  build changes that bundled set, the checkpoint restores the new content.
+
+Python reads every `df_j_aux` / `df_k_aux` keyword through one extractor,
+`ferric-python/src/lib.rs::AuxArg`: a `str` is parsed as above, a
+`BasisSet` becomes `FitBasis::new` of it, anything else is a `TypeError`.
+`jk_auxbasis` (`run_optimize` and the MP2 drivers) still takes a name only.
+
+Under `rsh_sr_exchange = "link"` (section @sec:hybrids-exact-sr-exchange)
+`df_k_aux` fits only the long-range band.
+
+| What | Test |
+|---|---|
+| the bundled object equals the name bit for bit (`run_rhf`, `run_dft`); a full copy under another name agrees to 1e-10 Ha | `crates/ferric-python/tests/test_custom_fit_basis.py` |
+| a trimmed set (oxygen's g shell dropped, water / cc-pVDZ, 113 to 104 functions) moves the energy (+2.1e-5 Eh) and RI-K alone can take it | same file, `test_a_trimmed_set_is_the_fit_used` |
+| a reference file saved with a custom set is read back only with that set | same file, `test_a_reference_file_records_the_custom_set` |
+| unknown name and wrong type refused | same file, `test_an_unknown_name_and_a_wrong_type_are_refused` |
+| a custom set round-trips inside a checkpoint route; a label without its set is refused | `crates/ferric-scf/src/checkpoint/tests.rs` (`a_custom_fit_basis_round_trips_inside_the_route`, `a_custom_label_without_its_set_is_refused`) |
+A third route keeps only the short-range part of $J$ analytic and builds the
+long-range part, with the nuclear attraction, on a uniform grid
+(section @sec:grid-lr-coulomb). It is a Python building block, not an SCF
+option.
+
 ## Numerical anchors {#ri-j-ri-k-split-ri-j-numerical-anchors}
 
 The fitting error is a property of the auxiliary basis and grows with system
@@ -439,7 +493,7 @@ tensor) and `crates/ferric-scf/tests/dfj_f32_storage.rs` (f32 storage).
 
 | Option | Effect |
 |---|---|
-| `df_j_aux`, `df_k_aux` | the auxiliary basis; `""` turns fitting off |
+| `df_j_aux`, `df_k_aux` | the auxiliary basis, a bundled name or (Python) a `BasisSet`; `""` turns fitting off, except `df_k_aux` for a range-separated functional, which is refused because its long-range exchange is built only by RI-K |
 | `ri_j_precision = "f32"` / `"f64"` | RI-J tensor storage |
 | `ri_k_precision = "f32"` / `"f64"` | RI-K dressed-tensor storage (f64 default) |
 | `jk_storage = "auto"`, `"memory"`, `"disk"`, `"direct"`, `"split"` | where the tensor lives, or Split-RI-J |

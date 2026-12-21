@@ -197,7 +197,7 @@ def case_tda_b3lyp():
         functional="b3lyp",
         n_roots=1,
     )
-    root, ref = float(td.excitation_energies[0]), 0.279961936169
+    root, ref = float(td.excitation_energies[0]), 0.279961808641
     assert abs(root - ref) < 1e-6, f"TDA root {root:.12f}, Linux {ref:.12f}"
     return f"{root:.12f} (|dE| {abs(root - ref):.1e})"
 
@@ -250,7 +250,7 @@ CASES = {
     # The bundled libxc is built with -DDISABLE_KXC=ON (build-blas-xc.sh):
     # exc/vxc (B3LYP, r2SCAN) and fxc (TDA) must still match Linux, where
     # wheels.yml smoke-test pins the same three values at 1e-8.
-    "b3lyp-water-ccpvdz": energy_case(ks_water_ccpvdz("b3lyp"), -76.420410867969, 1e-6),
+    "b3lyp-water-ccpvdz": energy_case(ks_water_ccpvdz("b3lyp"), -76.420410200693, 1e-6),
     "r2scan-water-ccpvdz": energy_case(
         ks_water_ccpvdz("r2scan"), -76.381419872775, 1e-6
     ),

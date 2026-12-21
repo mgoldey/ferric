@@ -23,21 +23,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+from results_io import METHODS, ROW, locked_update
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BIN = ROOT / "target" / "release" / "examples" / "gw100_full"
 RESULTS = HERE / "results.json"
 
-METHODS = ["Koop", "dSCF", "dRPA", "G0W0", "COHSEX", "evGW0", "evGW", "G0W0pbe"]
-# per-molecule data row: "H2O  12.62  13.889  10.989  12.549  12.890  14.672  12.835  12.801"
-# NaN columns must parse (same fix as parallel_complete.py, commit 5284e07):
-# Cu2/CCuN print G0W0pbe=NaN with finite GW columns. An unparsed row meant the
-# molecule was never recorded, so the relaunch loop re-ran it FOREVER (clean
-# exit + unchanged remaining-set = infinite relaunch).
-ROW = re.compile(
-    r"^(?P<mol>[A-Za-z0-9]+)\s+(?P<exp>[-+0-9.]+|NaN|nan)\s+"
-    + r"\s+".join(rf"(?P<{m}>[-+0-9.]+|NaN|nan)" for m in METHODS)
-)
 MAE = re.compile(r"^MAE\s+(?P<vals>.+)$")
 
 # Threading: INHERIT the launcher's env so the caller controls parallelism.
@@ -83,14 +75,11 @@ def save_basis(basis, slot):
     (a molecule completed elsewhere must not stay marked failed). The tmp
     file is per-pid so two writers can never interleave into one tmp.
     """
-    import fcntl
-
     p = _basis_path(basis)
     reasons = globals().get("FAILURE_REASONS", {})
     log = globals().get("FAILURE_LOG", {})
-    with open(p.with_suffix(".lock"), "w") as lf:
-        fcntl.flock(lf, fcntl.LOCK_EX)
-        disk = json.loads(p.read_text()) if p.exists() else {}
+
+    def mutate(disk):
         mols = slot.setdefault("molecules", {})
         for k, v in disk.get("molecules", {}).items():
             mols.setdefault(k, v)
@@ -109,9 +98,11 @@ def save_basis(basis, slot):
             k: merged_log[k] for k in out["failed"] if k in merged_log
         }
         slot["failed"] = out["failed"]
-        tmp = p.with_suffix(f".json.tmp.{os.getpid()}")
-        tmp.write_text(json.dumps(out, indent=2, sort_keys=True))
-        tmp.replace(p)
+        disk.clear()
+        disk.update(out)
+        return True
+
+    locked_update(p, mutate, default={})
 
 
 def load():

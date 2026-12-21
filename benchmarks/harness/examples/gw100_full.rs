@@ -50,36 +50,53 @@ fn trunc_thresh() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// GW100_DRPA_ONLY=1 runs only the ΔSCF/ΔRPA lane and prints its raw total
+/// energies as a `DRPA_JSON` line (see `run_case`).
+fn drpa_only() -> bool {
+    std::env::var("GW100_DRPA_ONLY").is_ok_and(|s| s == "1")
+}
+
 struct Case {
     name: &'static str,
     xyz: &'static str,
     ip_ref: f64,
 }
 
+/// A GW100 database structure (github.com/setten/GW100 `structures/<CAS>.xyz`, kept
+/// byte-identical under scripts/gw100/geom/ and shared with the PySCF cross-check).
+macro_rules! geom {
+    ($name:literal) => {
+        include_str!(concat!("../../../scripts/gw100/geom/", $name, ".xyz"))
+    };
+}
+
 fn cases() -> Vec<Case> {
+    // Every geometry is the GW100 database structure: the published reference values
+    // (CCSD(T), MOLGW G0W0@HF, TURBOMOLE G0W0@PBE) were computed on it. That includes
+    // CO, whose database file has r(CO) = 1.283 Å although its comment cites HCP92
+    // (r_e = 1.128 Å): the reference codes reproduce only at 1.283 Å, so the benchmark is
+    // defined there, and the CO row vs experiment carries that geometry error.
+    // ip_ref = upstream data/Experimental_HOMO_JCTC13-635-2017.json (NaN where none).
     vec![
         Case { name: "H2",   xyz: "2\nH2\nH 0 0 0\nH 0 0 0.7414\n", ip_ref: 15.43 },
         Case { name: "He",   xyz: "1\nHe\nHe 0 0 0\n", ip_ref: 24.59 },
-        Case { name: "H2O",  xyz: "3\nH2O\nO 0.0 0.0 0.117790\nH 0.0 0.755453 -0.471161\nH 0.0 -0.755453 -0.471161\n", ip_ref: 12.62 },
-        Case { name: "NH3",  xyz: "4\nNH3\nN 0.0 0.0 0.116743\nH 0.94 0.0 -0.272400\nH -0.471 0.815 -0.272400\nH -0.471 -0.815 -0.272400\n", ip_ref: 10.82 },
-        Case { name: "CH4",  xyz: "5\nCH4\nC 0.0 0.0 0.0\nH 0.629 0.629 0.629\nH -0.629 -0.629 0.629\nH -0.629 0.629 -0.629\nH 0.629 -0.629 -0.629\n", ip_ref: 13.6 },
+        Case { name: "H2O",  xyz: geom!("H2O"), ip_ref: 12.62 }, // 7732-18-5
+        Case { name: "NH3",  xyz: geom!("NH3"), ip_ref: 10.82 }, // 7664-41-7
+        Case { name: "CH4",  xyz: geom!("CH4"), ip_ref: 13.6 }, // 74-82-8
         Case { name: "N2",   xyz: "2\nN2\nN 0 0 -0.5488\nN 0 0  0.5488\n", ip_ref: 15.58 },
-        Case { name: "CO",   xyz: "2\nCO\nC 0 0 -0.6442\nO 0 0  0.4828\n", ip_ref: 14.01 },
-        Case { name: "F2",   xyz: "2\nF2\nF 0 0 -0.7080\nF 0 0  0.7080\n", ip_ref: 15.70 },
+        Case { name: "CO",   xyz: geom!("CO"), ip_ref: 14.01 }, // 630-08-0
+        Case { name: "F2",   xyz: geom!("F2"), ip_ref: 15.70 }, // 7782-41-4
         Case { name: "HF",   xyz: "2\nHF\nF 0 0 0.0\nH 0 0 0.9168\n", ip_ref: 16.12 },
-        Case { name: "C2H2", xyz: "4\nC2H2\nC 0 0 -0.6014\nC 0 0  0.6014\nH 0 0 -1.6605\nH 0 0  1.6605\n", ip_ref: 11.40 },
+        Case { name: "C2H2", xyz: geom!("C2H2"), ip_ref: 11.49 }, // 74-86-2
         // --- Batch 2: first/second-row closed-shell, experimental vertical IPs ---
-        // Geometries C2H4/C2H6/CO2/HCl/H2S reused from scripts/dosd (DOSD-experimental).
-        Case { name: "C2H4", xyz: "6\nC2H4\nC 0.000000 0.000000 0.669500\nC 0.000000 0.000000 -0.669500\nH 0.000000 0.922832 1.237695\nH 0.000000 -0.922832 1.237695\nH 0.000000 0.922832 -1.237695\nH 0.000000 -0.922832 -1.237695\n", ip_ref: 10.68 },
-        Case { name: "C2H6", xyz: "8\nC2H6\nC 0.000000 0.000000 0.768000\nC 0.000000 0.000000 -0.768000\nH 0.000000 1.013302 1.164532\nH 0.877488 -0.506651 1.164532\nH -0.877488 -0.506651 1.164532\nH 0.000000 -1.013302 -1.164532\nH -0.877488 0.506651 -1.164532\nH 0.877488 0.506651 -1.164532\n", ip_ref: 11.99 },
-        Case { name: "CO2",  xyz: "3\nCO2\nC 0.000000 0.000000 0.000000\nO 0.000000 0.000000 1.162000\nO 0.000000 0.000000 -1.162000\n", ip_ref: 13.78 },
+        Case { name: "C2H4", xyz: geom!("C2H4"), ip_ref: 10.68 }, // 74-85-1
+        Case { name: "C2H6", xyz: geom!("C2H6"), ip_ref: 11.99 }, // 74-84-0
+        Case { name: "CO2",  xyz: geom!("CO2"), ip_ref: 13.773 }, // 124-38-9
         Case { name: "HCl",  xyz: "2\nHCl\nCl 0.000000 0.000000 0.000000\nH 0.000000 0.000000 1.275000\n", ip_ref: 12.79 },
-        Case { name: "H2S",  xyz: "3\nH2S\nS 0.000000 0.000000 0.103729\nH 0.000000 0.961700 -0.829834\nH 0.000000 -0.961700 -0.829834\n", ip_ref: 10.50 },
-        // HCN linear (rCH=1.064, rCN=1.156); H2CO planar C2v (rCO=1.208, rCH=1.116, HCH=116.5);
-        // CH3OH staggered Cs (standard experimental parameters).
-        Case { name: "HCN",  xyz: "3\nHCN\nH 0.0 0.0 -1.064000\nC 0.0 0.0 0.000000\nN 0.0 0.0 1.156000\n", ip_ref: 13.61 },
-        Case { name: "H2CO", xyz: "4\nH2CO\nO 0.0 0.0 0.674000\nC 0.0 0.0 -0.534000\nH 0.0 0.945000 -1.130000\nH 0.0 -0.945000 -1.130000\n", ip_ref: 10.88 },
-        Case { name: "CH3OH", xyz: "6\nCH3OH\nC 0.0 0.0 0.0\nO 0.0 0.0 1.421000\nH 1.020000 0.0 -0.360000\nH -0.510000 0.883000 -0.360000\nH -0.510000 -0.883000 -0.360000\nH 0.890000 0.0 1.760000\n", ip_ref: 10.96 },
+        Case { name: "H2S",  xyz: geom!("H2S"), ip_ref: 10.50 }, // 7783-06-4
+        Case { name: "HCN",  xyz: geom!("HCN"), ip_ref: 13.61 }, // 74-90-8
+        Case { name: "H2CO", xyz: geom!("H2CO"), ip_ref: 10.88 }, // 50-00-0
+        Case { name: "CH3OH", xyz: geom!("CH3OH"), ip_ref: 10.96 }, // 67-56-1
         // --- GW100 expansion: remaining ECP-free (Z<=36) molecules ---
         // Canonical geometries + experimental vertical IPs from the GW100
         // database (github.com/setten/GW100). CAS in trailing comment.
@@ -277,9 +294,23 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
     // Configurable SCF convergence ladder (DF-JK default, stall/divergence abort,
     // density carried forward). Replaces the old hardcoded default->ls0.5->ls1.0
     // escalation. DF-JK makes g-function atoms (Cu/aTZ) ~28x cheaper per iter.
-    use ferric_scf::ladder::{default_ladder, solve_rhf_ladder};
+    use ferric_scf::ladder::{default_ladder, default_ladder_from, solve_rhf_ladder};
     let _t_rhf = ferric_rpa::timing::Stage::start("phase:neutral_RHF");
-    let rhf_n = match solve_rhf_ladder(&ctx, &neutral, &obs_n, op, &bounds_n, &default_ladder()) {
+    // Neutral RHF uses the same def2-universal-jkfit RI-JK as the cation UHF so the
+    // fitting error cancels in the Delta columns (the ladder forced it before
+    // 8c7fbec90, 2026-07-24; since then the neutral was exact 4-index while the
+    // cation stayed RI-JK, biasing dSCF/dRPA high by 0.3-12 meV). Default on,
+    // chosen by Matt 2026-12-09; GW100_NEUTRAL_DFJK=0 restores the exact ladder.
+    let ladder = if std::env::var("GW100_NEUTRAL_DFJK").map_or(true, |s| s != "0") {
+        default_ladder_from(
+            &RhfConfig::default()
+                .with_df_j_aux(ferric_scf::options::AuxBasis::default_jk())
+                .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk()),
+        )
+    } else {
+        default_ladder()
+    };
+    let rhf_n = match solve_rhf_ladder(&ctx, &neutral, &obs_n, op, &bounds_n, &ladder) {
         Ok(lr) if lr.converged => lr.result,
         Ok(lr) => {
             eprintln!(
@@ -331,7 +362,9 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
     };
     if !g0w0_only {
         let _t_rpan = ferric_rpa::timing::Stage::start("phase:neutral_PDEP_RPA");
-        let rpa_n = run_pdep_rpa(&neutral, &obs_n, &dfbs_n, op, &rhf_n, &rpa_cfg).ok()?;
+        let rpa_n = run_pdep_rpa(&neutral, &obs_n, &dfbs_n, op, &rhf_n, &rpa_cfg)
+            .map_err(|e| eprintln!("  [!] {} neutral PDEP-RPA error: {e:?}", case.name))
+            .ok()?;
         _t_rpan.end();
 
         // DF-JK for the cation UHF (matches the neutral RHF ladder). def2-universal-jkfit
@@ -339,11 +372,11 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
         // slower per iteration. solve_uhf honors df_j_aux/df_k_aux for plain HF (omega=0).
         let uhf_cfg = UhfConfig::default()
             .with_max_iter(200)
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::default_jk())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk());
         let c_seed = rhf_n.mos_alpha.clone();
         let _t_uhf = ferric_rpa::timing::Stage::start("phase:cation_UHF");
-        let (uhf_c, diag_method) = match solve_uhf_with_guess(
+        let (mut uhf_c, mut diag_method) = match solve_uhf_with_guess(
             &ctx,
             &cation,
             &obs_c,
@@ -355,13 +388,30 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
             Err(_) => match solve_uhf(&ctx, &cation, &obs_c, &bounds_c, &uhf_cfg) {
                 Ok(r) => (r, "UHF(hcore)"),
                 Err(_) => {
-                    let r =
-                        solve_rohf(&ctx, &cation, &obs_c, op, &bounds_c, &RohfConfig::default())
-                            .ok()?;
+                    let rohf_cfg = RohfConfig::default()
+                        .with_df_j_aux(ferric_scf::options::AuxBasis::default_jk())
+                        .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk());
+                    let r = solve_rohf(&ctx, &cation, &obs_c, op, &bounds_c, &rohf_cfg).ok()?;
                     (r, "ROHF")
                 }
             },
         };
+        // GW100_CATION_ALT=1 (diagnostic): also converge the cation UHF from the
+        // default (non-neutral-seeded) guess and keep the LOWER-energy solution,
+        // recording every attempt. Off by default: the production rows use the
+        // neutral-seeded solution above.
+        let mut cation_alt: Vec<(&'static str, f64, bool)> =
+            vec![(diag_method, uhf_c.energy, uhf_c.converged)];
+        if std::env::var("GW100_CATION_ALT").is_ok_and(|s| s == "1") && diag_method != "UHF(hcore)"
+        {
+            if let Ok(r) = solve_uhf(&ctx, &cation, &obs_c, &bounds_c, &uhf_cfg) {
+                cation_alt.push(("UHF(default-guess)", r.energy, r.converged));
+                if r.converged && r.energy < uhf_c.energy - 1e-8 {
+                    uhf_c = r;
+                    diag_method = "UHF(default-guess)";
+                }
+            }
+        }
         _t_uhf.end();
         let s_ao = oneelectron::overlap(&obs_c);
         let nelec_c = cation.nelec() as i64;
@@ -380,13 +430,61 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
 
         ip_dscf = (uhf_c.energy - rhf_n.energy) * HA_TO_EV;
         let _t_rpac = ferric_rpa::timing::Stage::start("phase:cation_UPDEP_RPA");
-        let rpa_c = run_u_pdep_rpa(&cation, &obs_c, &dfbs_c, op, &uhf_c, &rpa_cfg).ok()?;
+        let rpa_c = run_u_pdep_rpa(&cation, &obs_c, &dfbs_c, op, &uhf_c, &rpa_cfg)
+            .map_err(|e| eprintln!("  [!] {} cation U-PDEP-RPA error: {e:?}", case.name))
+            .ok()?;
         _t_rpac.end();
         ip_drpa = {
             let e_n = rhf_n.energy + rpa_n.e_rpa;
             let e_c = uhf_c.energy + rpa_c.e_rpa;
             (e_c - e_n) * HA_TO_EV
         };
+        // GW100_DRPA_ONLY=1: emit the raw total energies behind ΔSCF/ΔRPA as one
+        // JSON line (for sensitivity studies that difference them at full
+        // precision) and skip every GW column. Callers parse `DRPA_JSON `.
+        if drpa_only() {
+            let row = serde_json::json!({
+                "mol": case.name,
+                "natoms": neutral.atoms.len(),
+                "obs": obs_name,
+                "dfbs": dfbs_name,
+                "nbf": obs_n.nbasis(),
+                "naux": dfbs_n.nbasis(),
+                "trunc": trunc_thresh(),
+                "e_rhf_neutral": rhf_n.energy,
+                "e_scf_cation": uhf_c.energy,
+                "ec_rpa_neutral": rpa_n.e_rpa,
+                "ec_rpa_cation": rpa_c.e_rpa,
+                "nmodes_neutral": rpa_n.n_eigenpotentials,
+                "nmodes_cation": rpa_c.n_eigenpotentials,
+                "cation_method": diag.method,
+                "cation_converged": diag.converged,
+                "cation_s2": diag.s2,
+                "cation_s2_ideal": diag.s2_ideal,
+                "ip_koop_ev": ip_koop,
+                "ip_dscf_ev": ip_dscf,
+                "ip_drpa_ev": ip_drpa,
+                "exp_ev": if case.ip_ref.is_finite() { Some(case.ip_ref) } else { None },
+                "cation_attempts": cation_alt
+                    .iter()
+                    .map(|(m, e, c)| serde_json::json!({"method": m, "energy": e, "converged": c}))
+                    .collect::<Vec<_>>(),
+            });
+            println!("DRPA_JSON {row}");
+            return Some((
+                Ips {
+                    koop: ip_koop,
+                    dscf: ip_dscf,
+                    drpa: ip_drpa,
+                    g0w0: f64::NAN,
+                    cohsex: f64::NAN,
+                    evgw0: f64::NAN,
+                    evgw: f64::NAN,
+                    g0w0_pbe: f64::NAN,
+                },
+                diag,
+            ));
+        }
     }
 
     let pdep_cfg_gw = PdepRpaConfig {
@@ -569,7 +667,7 @@ fn run_g0w0_pbe(
                     .with_xc("pbe")
                     .with_level_shift(shift)
                     .with_max_iter(200)
-                    .with_df_j_aux("def2-universal-jkfit");
+                    .with_df_j_aux(ferric_scf::options::AuxBasis::default_jk());
                 match solve_rhf(ctx, neutral, obs_n, op, bounds_n, &sc) {
                     Ok(r) if is_physical(&r) => {
                         let eps = r.eps_r();
@@ -690,8 +788,8 @@ fn run_u_g0w0_pbe(
     // Cu2 — its @HF GW columns all succeeded). α keeps the RHF occupied set; β
     // swaps HOMO↔LUMO so the two spins localize on opposite atoms.
     let hf_cfg = RhfConfig::default()
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::default_jk())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk());
     let rhf_n = solve_rhf(ctx, neutral, obs_n, op, bounds_n, &hf_cfg).ok()?;
     let nocc = (neutral.nelec() as usize) / 2; // singlet
     if nocc == 0 || nocc >= rhf_n.mos_alpha.ncols() {
@@ -723,8 +821,8 @@ fn run_u_g0w0_pbe(
     let uks_cfg = UhfConfig::default()
         .with_max_iter(300)
         .with_xc("pbe")
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::default_jk())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::default_jk());
     let uks =
         solve_uhf_with_guess(ctx, neutral, obs_n, bounds_n, &uks_cfg, Some((&c_a, &c_b))).ok()?;
     // Always print the spin state of the @PBE reference actually used. ⟨S²⟩ ≈ 0
@@ -801,9 +899,17 @@ fn main() {
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .collect();
+    // GW100_ONLY=mol1,mol2,... runs only the named molecules (after GW100_DONE).
+    let only: std::collections::HashSet<String> = std::env::var("GW100_ONLY")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
     let mut cases: Vec<Case> = cases()
         .into_iter()
         .filter(|c| !done.contains(c.name))
+        .filter(|c| only.is_empty() || only.contains(c.name))
         .collect();
     // Smaller molecules FIRST — they bank fast (full-depth) so the table fills
     // quickly; the big organics (G0W0-only) come last. Atom count = xyz line 0.

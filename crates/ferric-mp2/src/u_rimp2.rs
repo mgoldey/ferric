@@ -18,6 +18,7 @@
 //! not a UHF stationary point) is NOT included.
 
 use crate::rimp2::{compute_rpa_intermediates_spin, RiMp2Config, RpaIntermediates};
+use crate::worker_width::{ordered_waves, slab_waves, WorkerWidth};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
@@ -152,22 +153,35 @@ pub struct UMp2Amplitudes {
 /// is the drift class this pass is removing. Returning an error for a bad
 /// frozen-core count matches what the builder would have done.
 fn u_mo_side_dims(
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    scf: &ScfResult,
     mol: &Molecule,
-    config: &RiMp2Config,
+    nbas: usize,
+    naux: usize,
+    frozen_core: usize,
 ) -> Result<(usize, usize, usize, usize, usize), FerricError> {
-    let nbas = obs.nbasis();
-    let naux = dfbs.nbasis();
     let nelec_total = mol.nelec() as usize;
     let two_s = mol.multiplicity as i32 - 1;
     let nocc_total_a = ((nelec_total as i32 + two_s) / 2) as usize;
     let nocc_total_b = ((nelec_total as i32 - two_s) / 2) as usize;
-    let no_a = crate::rimp2::active_occ(nocc_total_a, config.frozen_core)?;
-    let no_b = crate::rimp2::active_occ(nocc_total_b, config.frozen_core)?;
-    let _ = scf; // shapes depend only on the molecule/basis, not the MO values
+    let no_a = crate::rimp2::active_occ(nocc_total_a, frozen_core)?;
+    let no_b = crate::rimp2::active_occ(nocc_total_b, frozen_core)?;
+    // `nbas`, not the retained count: `compute_rpa_intermediates_spin` builds
+    // its blocks over every column, lindep padding included (exact zeros).
     Ok((naux, no_a, nbas - nocc_total_a, no_b, nbas - nocc_total_b))
+}
+
+/// The U-RI-MP2 energy lane's MO-side admission ([`u_ri_mp2`]'s own check)
+/// from the molecule and the basis sizes alone, for a driver to call BEFORE
+/// the reference SCF. The shapes do not depend on the SCF, so this is the
+/// same verdict and width the post-SCF check returns.
+pub fn u_ri_mp2_preflight(
+    mol: &Molecule,
+    nbas: usize,
+    naux: usize,
+    frozen_core: usize,
+    budget_bytes: usize,
+) -> Result<crate::worker_width::WorkerWidth, FerricError> {
+    let (naux, no_a, nv_a, no_b, nv_b) = u_mo_side_dims(mol, nbas, naux, frozen_core)?;
+    crate::rimp2::check_u_mo_side_alloc("U-RI-MP2", naux, no_a, nv_a, no_b, nv_b, 0, budget_bytes)
 }
 
 /// [`u_ri_mp2`] on the system `aux` was prepared on (see [`PreparedAux`]):
@@ -221,8 +235,9 @@ pub fn u_ri_mp2(
     //
     // The shapes are derived from the SCF result rather than from the built
     // intermediates, which is what makes the reordering possible at all.
-    let (naux, no_a, nv_a, no_b, nv_b) = u_mo_side_dims(obs, dfbs, scf, mol, config)?;
-    crate::rimp2::check_u_mo_side_alloc(
+    let (naux, no_a, nv_a, no_b, nv_b) =
+        u_mo_side_dims(mol, obs.nbasis(), dfbs.nbasis(), config.frozen_core)?;
+    let width = crate::rimp2::check_u_mo_side_alloc(
         "U-RI-MP2",
         naux,
         no_a,
@@ -283,18 +298,13 @@ pub fn u_ri_mp2(
     );
 
     // The per-worker energy transient of the pair-energy loops below, charged
-    // for the LARGER spin only: `same_spin_pair_energy` runs sequentially for
-    // alpha then beta, so the two fan-outs do not coexist. SOFT, because the
-    // size reads `rayon::current_num_threads()` -- see `charge_mo_side_soft`.
-    let g_i = |no: usize, nv: usize| {
-        no.saturating_mul(nv)
-            .saturating_mul(nv)
-            .saturating_mul(8)
-            .saturating_mul(rayon::current_num_threads().max(1))
-    };
+    // for the largest block only (the spin loops run one after another, so the
+    // fan-outs do not coexist), at the width the loops run at: never more than
+    // the admitted width, which the budget holds. SOFT, as before.
     let _g_i_charge = crate::rimp2::charge_mo_side_soft(
         "U-RI-MP2 g_i per-worker energy transient",
-        g_i(no_a, nv_a).max(g_i(no_b, nv_b)),
+        crate::rimp2::u_mo_side_worker_bytes(no_a, nv_a, no_b, nv_b)
+            .saturating_mul(width.run_width(U_G_I_WIDTH)),
     );
 
     // Stage-seam RSS safety net: both spin intermediates are now resident, so
@@ -314,9 +324,9 @@ pub fn u_ri_mp2(
     // `rimp2-energy`) covers the Coulomb, erfc and terfc energies
     // (`rimp2::mixed_energy_operator`); any other operator runs the device in f64.
     let mixed_ok = config.kappa.is_none() && crate::rimp2::mixed_energy_operator(op);
-    let e_aa = same_spin_pair_energy(&inter_a, eps_a, mixed_ok);
-    let e_bb = same_spin_pair_energy(&inter_b, eps_b, mixed_ok);
-    let e_ab = opposite_spin_pair_energy(&inter_a, &inter_b, eps_a, eps_b, mixed_ok);
+    let e_aa = same_spin_pair_energy(&inter_a, eps_a, mixed_ok, width);
+    let e_bb = same_spin_pair_energy(&inter_b, eps_b, mixed_ok, width);
+    let e_ab = opposite_spin_pair_energy(&inter_a, &inter_b, eps_a, eps_b, mixed_ok, width);
 
     let e_total = e_aa + e_bb + e_ab;
     Ok(URiMp2Result {
@@ -466,17 +476,24 @@ pub fn u_ri_mp2_from_parts(
     }
     let live = |i: &RpaIntermediates| i.nocc > 0 && i.nvir > 0;
     let e_aa = if live(inter_a) {
-        same_spin_pair_energy(inter_a, eps_a, false)
+        same_spin_pair_energy(inter_a, eps_a, false, WorkerWidth::UNBOUNDED)
     } else {
         0.0
     };
     let e_bb = if live(inter_b) {
-        same_spin_pair_energy(inter_b, eps_b, false)
+        same_spin_pair_energy(inter_b, eps_b, false, WorkerWidth::UNBOUNDED)
     } else {
         0.0
     };
     let e_ab = if live(inter_a) && live(inter_b) {
-        opposite_spin_pair_energy(inter_a, inter_b, eps_a, eps_b, false)
+        opposite_spin_pair_energy(
+            inter_a,
+            inter_b,
+            eps_a,
+            eps_b,
+            false,
+            WorkerWidth::UNBOUNDED,
+        )
     } else {
         0.0
     };
@@ -514,8 +531,9 @@ pub fn compute_u_mp2_amplitudes(
     // `u_ri_mp2` above: this guard charges `inter_a`/`inter_b` themselves, so
     // running it after they are built means an over-budget job OOMs inside the
     // allocation the guard exists to refuse. See `u_mo_side_dims`.
-    let (naux, no_a, nv_a, no_b, nv_b) = u_mo_side_dims(obs, dfbs, scf, mol, config)?;
-    crate::rimp2::check_u_mo_side_alloc(
+    let (naux, no_a, nv_a, no_b, nv_b) =
+        u_mo_side_dims(mol, obs.nbasis(), dfbs.nbasis(), config.frozen_core)?;
+    let width = crate::rimp2::check_u_mo_side_alloc(
         "U-MP2 amplitudes",
         naux,
         no_a,
@@ -610,9 +628,10 @@ pub fn compute_u_mp2_amplitudes(
             .saturating_add(t_bytes(no_a, no_b, nv_a, nv_b)),
     )?;
 
-    let (t_aa, e_aa) = build_same_spin_amplitudes(&inter_a, &eps_a_vec);
-    let (t_bb, e_bb) = build_same_spin_amplitudes(&inter_b, &eps_b_vec);
-    let (t_ab, e_ab) = build_opposite_spin_amplitudes(&inter_a, &inter_b, &eps_a_vec, &eps_b_vec);
+    let (t_aa, e_aa) = build_same_spin_amplitudes(&inter_a, &eps_a_vec, width);
+    let (t_bb, e_bb) = build_same_spin_amplitudes(&inter_b, &eps_b_vec, width);
+    let (t_ab, e_ab) =
+        build_opposite_spin_amplitudes(&inter_a, &inter_b, &eps_a_vec, &eps_b_vec, width);
 
     let e_total = e_aa + e_bb + e_ab;
     Ok(UMp2Amplitudes {
@@ -657,6 +676,10 @@ pub fn compute_u_mp2_amplitudes(
 //      K_iajb = (ia|jb) − (ib|ja),  E = ¼ Σ t·K,  t = K/D
 //  - opposite-spin (αβ): two independent B tensors (different nocc/nvir per
 //    side), no antisymmetrization, single eri²/D.
+
+/// What [`WorkerWidth::run_width`] reports a collapse of, for the U-RI-MP2
+/// `g_i` pair loops.
+const U_G_I_WIDTH: &str = "U-RI-MP2 pair-energy g_i workers";
 
 /// One spin channel's dressed occ-vir intermediates + orbital-space shape,
 /// bundled so [`same_spin_pair_kernel`]/[`opposite_spin_pair_kernel`] take one
@@ -755,8 +778,7 @@ pub(crate) fn opposite_spin_block_energy(
 /// The energy-only same-spin kernel: the device first (mixed only when
 /// `mixed_ok`, see [`crate::rimp2_gpu::try_u_same_spin_on_device`]), else the
 /// CPU wide-GEMM loop.
-fn same_spin_energy_only(ch: SpinChannel, mixed_ok: bool) -> f64 {
-    use rayon::prelude::*;
+fn same_spin_energy_only(ch: SpinChannel, mixed_ok: bool, width: WorkerWidth) -> f64 {
     let SpinChannel { b, nocc, nvir, .. } = ch;
     #[cfg(feature = "gpu")]
     if let Some(e) = crate::rimp2_gpu::try_u_same_spin_on_device(ch, mixed_ok) {
@@ -785,16 +807,21 @@ fn same_spin_energy_only(ch: SpinChannel, mixed_ok: bool) -> f64 {
     // The `want_amplitudes` branch of `same_spin_pair_kernel` CANNOT use this: it fills
     // t[i,j,a,b] for every (i,j) for the U-OO gradient, so it needs the
     // full j range and the full-width g_i.
-    let partials: Vec<f64> = (0..nocc)
-        .into_par_iter()
-        .map(|i| {
+    // At most `width` g_i blocks live at once; the partials are summed in
+    // ascending i at any width (`ordered_waves`).
+    let mut partials: Vec<f64> = Vec::with_capacity(nocc);
+    ordered_waves(
+        nocc,
+        width.wave_len(U_G_I_WIDTH, nocc),
+        |i| {
             let b_i = b.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
             // (nvir, (nocc-i)*nvir); g_i[a, (j-i)*nvir+b] = (ia|jb), j >= i
             let b_tail = b.slice(ndarray::s![.., i * nvir..]);
             let g_i = b_i.t().dot(&b_tail);
             same_spin_block_energy(&g_i.view(), i, ch)
-        })
-        .collect();
+        },
+        |_, e| partials.push(e),
+    );
     partials.into_iter().sum()
 }
 
@@ -918,6 +945,18 @@ pub fn u_ri_mp2_signed_from_parts(
 /// with a Coulomb, erfc or terfc operator may use the mixed kernel).
 #[doc(hidden)]
 pub fn same_spin_pair_kernel(ch: SpinChannel, want_amplitudes: bool) -> (f64, Option<Array4<f64>>) {
+    same_spin_pair_kernel_at_width(ch, want_amplitudes, WorkerWidth::UNBOUNDED)
+}
+
+/// [`same_spin_pair_kernel`] with at most `width` `g_i` blocks live at once
+/// (the slabs are filled in waves; the energies are summed in ascending `i`,
+/// so the bits do not depend on the width).
+#[doc(hidden)]
+pub fn same_spin_pair_kernel_at_width(
+    ch: SpinChannel,
+    want_amplitudes: bool,
+    width: WorkerWidth,
+) -> (f64, Option<Array4<f64>>) {
     use ndarray::Axis;
     use rayon::prelude::*;
 
@@ -931,40 +970,58 @@ pub fn same_spin_pair_kernel(ch: SpinChannel, want_amplitudes: bool) -> (f64, Op
     } = ch;
 
     if !want_amplitudes {
-        return (same_spin_energy_only(ch, false), None);
+        return (same_spin_energy_only(ch, false, width), None);
     }
 
     // want_amplitudes: allocate t ONCE, write each i-slab in place (1x peak,
     // not 2x). Energies still collected in i-order and summed serially.
+    //
+    // PAIR SYMMETRY, as in `same_spin_energy_only`: t[j,i,b,a] = t[i,j,a,b]
+    // (K and D are invariant under the joint swap (i,j)<->(j,i),
+    // (a,b)<->(b,a)), so pass 1 forms g_i over the j >= i tail only and
+    // fills t[i, j>=i]; pass 2 mirrors each t[i<j] slab from the t[j, i]
+    // it already holds. The energy is the energy-only path's
+    // `same_spin_block_energy` sum (fac 2 off the diagonal).
     let mut t = Array4::<f64>::zeros((nocc, nocc, nvir, nvir));
     let mut energies = vec![0.0f64; nocc];
-    t.axis_iter_mut(Axis(0))
-        .into_par_iter()
-        .zip(energies.par_iter_mut())
-        .enumerate()
-        .for_each(|(i, (mut t_i, energy_i_slot))| {
+    slab_waves(
+        t.view_mut(),
+        &mut energies,
+        width.wave_len(U_G_I_WIDTH, nocc),
+        |i, mut t_i, energy_i_slot| {
             let b_i = b.slice(ndarray::s![.., i * nvir..(i + 1) * nvir]);
-            let g_i = b_i.t().dot(b); // (nvir, nocc*nvir); g_i[a, j*nvir+b] = (ia|jb)
+            // (nvir, (nocc-i)*nvir); g_i[a, (j-i)*nvir+b] = (ia|jb), j >= i
+            let b_tail = b.slice(ndarray::s![.., i * nvir..]);
+            let g_i = b_i.t().dot(&b_tail);
             let eps_i = eps[first_occ + i];
-            let mut energy_i = 0.0;
-            for j in 0..nocc {
+            for j in i..nocc {
+                let jcol = (j - i) * nvir;
                 let eps_j = eps[first_occ + j];
                 for a in 0..nvir {
                     let eps_a = eps[nocc_total + a];
                     for b_idx in 0..nvir {
                         let eps_b = eps[nocc_total + b_idx];
-                        let g_ab = g_i[(a, j * nvir + b_idx)]; // (ia|jb)
-                        let g_ba = g_i[(b_idx, j * nvir + a)]; // (ib|ja)
-                        let k = g_ab - g_ba;
-                        let denom = eps_i + eps_j - eps_a - eps_b;
-                        let t_val = k / denom;
-                        energy_i += t_val * k;
-                        t_i[(j, a, b_idx)] = t_val;
+                        let k = g_i[(a, jcol + b_idx)] - g_i[(b_idx, jcol + a)];
+                        t_i[(j, a, b_idx)] = k / (eps_i + eps_j - eps_a - eps_b);
                     }
                 }
             }
-            *energy_i_slot = 0.25 * energy_i;
-        });
+            *energy_i_slot = same_spin_block_energy(&g_i.view(), i, ch);
+        },
+    );
+    // Pass 2: t[j, i, b, a] = t[i, j, a, b] for i < j. Slab j is written from
+    // the slabs before it, which pass 1 completed.
+    for j in 1..nocc {
+        let (done, mut rest) = t.view_mut().split_at(Axis(0), j);
+        let mut t_j = rest.index_axis_mut(Axis(0), 0);
+        t_j.axis_iter_mut(Axis(0))
+            .into_par_iter()
+            .take(j)
+            .enumerate()
+            .for_each(|(i, mut t_ji)| {
+                t_ji.assign(&done.slice(ndarray::s![i, j, .., ..]).t());
+            });
+    }
 
     // Ascending-i serial sum — same accumulation order as the original
     // collect-then-serial-sum (energies is already i-ordered by construction).
@@ -975,22 +1032,29 @@ pub fn same_spin_pair_kernel(ch: SpinChannel, want_amplitudes: bool) -> (f64, Op
 /// The energy-only opposite-spin kernel: the device first (mixed only when
 /// `mixed_ok`, see [`crate::rimp2_gpu::try_u_opposite_spin_on_device`]), else
 /// the CPU wide-GEMM loop.
-fn opposite_spin_energy_only(ch_a: SpinChannel, ch_b: SpinChannel, mixed_ok: bool) -> f64 {
-    use rayon::prelude::*;
+fn opposite_spin_energy_only(
+    ch_a: SpinChannel,
+    ch_b: SpinChannel,
+    mixed_ok: bool,
+    width: WorkerWidth,
+) -> f64 {
     #[cfg(feature = "gpu")]
     if let Some(e) = crate::rimp2_gpu::try_u_opposite_spin_on_device(ch_a, ch_b, mixed_ok) {
         return e;
     }
     crate::rimp2::note_mixed_ran_on_cpu(mixed_ok);
     let (b_a, b_b, nvir_a) = (ch_a.b, ch_b.b, ch_a.nvir);
-    let partials: Vec<f64> = (0..ch_a.nocc)
-        .into_par_iter()
-        .map(|i| {
+    let mut partials: Vec<f64> = Vec::with_capacity(ch_a.nocc);
+    ordered_waves(
+        ch_a.nocc,
+        width.wave_len(U_G_I_WIDTH, ch_a.nocc),
+        |i| {
             let bi = b_a.slice(ndarray::s![.., i * nvir_a..(i + 1) * nvir_a]);
             let g_i = bi.t().dot(b_b); // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
             opposite_spin_block_energy(&g_i.view(), i, ch_a, ch_b)
-        })
-        .collect();
+        },
+        |_, e| partials.push(e),
+    );
     partials.into_iter().sum()
 }
 
@@ -1012,9 +1076,18 @@ pub fn opposite_spin_pair_kernel(
     ch_b: SpinChannel,
     want_amplitudes: bool,
 ) -> (f64, Option<Array4<f64>>) {
-    use ndarray::Axis;
-    use rayon::prelude::*;
+    opposite_spin_pair_kernel_at_width(ch_a, ch_b, want_amplitudes, WorkerWidth::UNBOUNDED)
+}
 
+/// [`opposite_spin_pair_kernel`] with at most `width` `g_i` blocks live at
+/// once, as [`same_spin_pair_kernel_at_width`].
+#[doc(hidden)]
+pub fn opposite_spin_pair_kernel_at_width(
+    ch_a: SpinChannel,
+    ch_b: SpinChannel,
+    want_amplitudes: bool,
+    width: WorkerWidth,
+) -> (f64, Option<Array4<f64>>) {
     let SpinChannel {
         b: b_a,
         eps: eps_a,
@@ -1033,16 +1106,16 @@ pub fn opposite_spin_pair_kernel(
     } = ch_b;
 
     if !want_amplitudes {
-        return (opposite_spin_energy_only(ch_a, ch_b, false), None);
+        return (opposite_spin_energy_only(ch_a, ch_b, false, width), None);
     }
 
     let mut t = Array4::<f64>::zeros((nocc_a, nocc_b, nvir_a, nvir_b));
     let mut energies = vec![0.0f64; nocc_a];
-    t.axis_iter_mut(Axis(0))
-        .into_par_iter()
-        .zip(energies.par_iter_mut())
-        .enumerate()
-        .for_each(|(i, (mut t_i, energy_i_slot))| {
+    slab_waves(
+        t.view_mut(),
+        &mut energies,
+        width.wave_len(U_G_I_WIDTH, nocc_a),
+        |i, mut t_i, energy_i_slot| {
             let bi = b_a.slice(ndarray::s![.., i * nvir_a..(i + 1) * nvir_a]);
             let g_i = bi.t().dot(b_b); // (nvir_a, nocc_b*nvir_b); g_i[a, J*nvir_b+B] = (ia|JB)
             let eps_i = eps_a[first_occ_a + i];
@@ -1062,7 +1135,8 @@ pub fn opposite_spin_pair_kernel(
                 }
             }
             *energy_i_slot = energy_i;
-        });
+        },
+    );
 
     let energy: f64 = energies.into_iter().sum();
     (energy, Some(t))
@@ -1071,7 +1145,11 @@ pub fn opposite_spin_pair_kernel(
 /// Build the same-spin amplitude tensor and accumulate its energy:
 ///   t[i,j,a,b] = K_iajb / D,   K_iajb = (ia|jb) - (ib|ja)
 ///   E = ¼ Σ t · K
-fn build_same_spin_amplitudes(inter: &RpaIntermediates, eps: &[f64]) -> (Array4<f64>, f64) {
+fn build_same_spin_amplitudes(
+    inter: &RpaIntermediates,
+    eps: &[f64],
+    width: WorkerWidth,
+) -> (Array4<f64>, f64) {
     let ch = SpinChannel {
         b: &inter.b_ov,
         eps,
@@ -1080,7 +1158,7 @@ fn build_same_spin_amplitudes(inter: &RpaIntermediates, eps: &[f64]) -> (Array4<
         first_occ: inter.first_occ,
         nocc_total: inter.nocc_total,
     };
-    let (energy, t) = same_spin_pair_kernel(ch, true);
+    let (energy, t) = same_spin_pair_kernel_at_width(ch, true, width);
     (t.unwrap(), energy)
 }
 
@@ -1092,6 +1170,7 @@ fn build_opposite_spin_amplitudes(
     inter_b: &RpaIntermediates,
     eps_a: &[f64],
     eps_b: &[f64],
+    width: WorkerWidth,
 ) -> (Array4<f64>, f64) {
     let ch_a = SpinChannel {
         b: &inter_a.b_ov,
@@ -1109,7 +1188,7 @@ fn build_opposite_spin_amplitudes(
         first_occ: inter_b.first_occ,
         nocc_total: inter_b.nocc_total,
     };
-    let (energy, t) = opposite_spin_pair_kernel(ch_a, ch_b, true);
+    let (energy, t) = opposite_spin_pair_kernel_at_width(ch_a, ch_b, true, width);
     (t.unwrap(), energy)
 }
 
@@ -1561,7 +1640,12 @@ fn u_mp2_orbital_gradient_kernel(
 
 /// Same-spin contribution:
 ///   ¼ Σ_{ij,ab} [(ia|jb) - (ib|ja)]² / (ε_i+ε_j-ε_a-ε_b)
-fn same_spin_pair_energy(inter: &RpaIntermediates, eps: &[f64], mixed_ok: bool) -> f64 {
+fn same_spin_pair_energy(
+    inter: &RpaIntermediates,
+    eps: &[f64],
+    mixed_ok: bool,
+    width: WorkerWidth,
+) -> f64 {
     let ch = SpinChannel {
         b: &inter.b_ov,
         eps,
@@ -1570,7 +1654,7 @@ fn same_spin_pair_energy(inter: &RpaIntermediates, eps: &[f64], mixed_ok: bool) 
         first_occ: inter.first_occ,
         nocc_total: inter.nocc_total,
     };
-    same_spin_energy_only(ch, mixed_ok)
+    same_spin_energy_only(ch, mixed_ok, width)
 }
 
 /// Opposite-spin contribution:
@@ -1581,6 +1665,7 @@ fn opposite_spin_pair_energy(
     eps_a: &[f64],
     eps_b: &[f64],
     mixed_ok: bool,
+    width: WorkerWidth,
 ) -> f64 {
     assert_eq!(inter_a.naux, inter_b.naux);
     let ch_a = SpinChannel {
@@ -1599,7 +1684,7 @@ fn opposite_spin_pair_energy(
         first_occ: inter_b.first_occ,
         nocc_total: inter_b.nocc_total,
     };
-    opposite_spin_energy_only(ch_a, ch_b, mixed_ok)
+    opposite_spin_energy_only(ch_a, ch_b, mixed_ok, width)
 }
 
 /// Compute the U-MP2 integral-response energy from given MO coefficients and
@@ -2336,9 +2421,16 @@ mod tests {
 
         // New kernel path (same call as u_ri_mp2 / same_spin_pair_energy /
         // opposite_spin_pair_energy).
-        let e_aa_new = same_spin_pair_energy(&inter_a, eps_a, false);
-        let e_bb_new = same_spin_pair_energy(&inter_b, eps_b, false);
-        let e_ab_new = opposite_spin_pair_energy(&inter_a, &inter_b, eps_a, eps_b, false);
+        let e_aa_new = same_spin_pair_energy(&inter_a, eps_a, false, WorkerWidth::UNBOUNDED);
+        let e_bb_new = same_spin_pair_energy(&inter_b, eps_b, false, WorkerWidth::UNBOUNDED);
+        let e_ab_new = opposite_spin_pair_energy(
+            &inter_a,
+            &inter_b,
+            eps_a,
+            eps_b,
+            false,
+            WorkerWidth::UNBOUNDED,
+        );
         let e_total_new = e_aa_new + e_bb_new + e_ab_new;
 
         // Old scalar quintuple-loop path, same intermediates.
@@ -2427,6 +2519,58 @@ mod tests {
             diff_amp_total < 1e-12,
             "amplitude-path total disagrees with old scalar loop: diff={diff_amp_total:e}"
         );
+    }
+
+    /// The same-spin amplitude kernel (pair-symmetric: g_i over j >= i, the
+    /// i < j slabs mirrored) gives every `t[i,j,a,b] = [(ia|jb) − (ib|ja)]/D`
+    /// of the full-width definition, and the energy of the energy-only path
+    /// bit for bit (same tail GEMM, same `same_spin_block_energy`).
+    ///
+    /// Bar on `t`: the mirrored slab comes from `B_jᵀ B_i` where the oracle
+    /// forms `B_iᵀ B_j`, so the two differ by GEMM reassociation only,
+    /// `|Δ(ia|jb)| ≲ naux ε Σ|B B|`; with `|D| ≥ 0.5` that is < 1e-14 here.
+    /// MEASURED 2026-12-05: see the eprintln. Synthetic `B` (no index
+    /// symmetry), frozen core on, nvir ≠ nocc.
+    ///
+    /// Mutations seen to fail (2026-12-05): mirroring without the `.t()`
+    /// (t[j,i,a,b] = t[i,j,a,b]); pass 2 starting at j = 2.
+    #[test]
+    fn same_spin_amplitudes_match_the_full_width_definition() {
+        let (naux, nocc, nvir, first_occ) = (23usize, 5usize, 7usize, 1usize);
+        let nocc_total = first_occ + nocc;
+        let b =
+            Array2::from_shape_vec((naux, nocc * nvir), lcg_values(naux * nocc * nvir, 3)).unwrap();
+        let mut eps: Vec<f64> = (0..nocc_total).map(|i| -2.0 + 0.11 * i as f64).collect();
+        eps.extend((0..nvir).map(|a| 0.3 + 0.17 * a as f64));
+        let ch = SpinChannel {
+            b: &b,
+            eps: &eps,
+            nocc,
+            nvir,
+            first_occ,
+            nocc_total,
+        };
+        let (e, t) = same_spin_pair_kernel(ch, true);
+        let t = t.unwrap();
+        let g = b.t().dot(&b);
+        let mut max_dt = 0.0f64;
+        for i in 0..nocc {
+            for j in 0..nocc {
+                for a in 0..nvir {
+                    for bb in 0..nvir {
+                        let k = g[(i * nvir + a, j * nvir + bb)] - g[(i * nvir + bb, j * nvir + a)];
+                        let d = eps[first_occ + i] + eps[first_occ + j]
+                            - eps[nocc_total + a]
+                            - eps[nocc_total + bb];
+                        max_dt = max_dt.max((t[(i, j, a, bb)] - k / d).abs());
+                    }
+                }
+            }
+        }
+        let (e_only, _) = same_spin_pair_kernel(ch, false);
+        eprintln!("same-spin amplitudes vs full width: max |Δt| = {max_dt:.2e}");
+        assert!(max_dt < 1e-13, "max |Δt| = {max_dt:.3e}");
+        assert_eq!(e.to_bits(), e_only.to_bits(), "energy {e} vs {e_only}");
     }
 
     /// Deterministic values in `[-0.5, 0.5)` with no index symmetry.

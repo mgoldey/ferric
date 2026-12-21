@@ -157,6 +157,14 @@ pub const DEFAULT_AO_THRESHOLD: f64 = 1e-15;
 pub use ferric_dft::prune::SUPPORTED_LEBEDEV_ORDERS;
 /// Points per AO/XC chunk.
 pub(crate) const CHUNK: usize = 512;
+
+/// Bytes of one chunk's XC result: `nmat` real `(nbf, nbf)` potentials.
+fn fold_result_bytes(nbf: usize, nmat: u64) -> usize {
+    bytes_of(
+        nmat.saturating_mul(nbf as u64).saturating_mul(nbf as u64),
+        std::mem::size_of::<f64>(),
+    )
+}
 /// Spatial sort box edge (Bohr) that groups points into compact chunks.
 pub(crate) const SORT_BOX: f64 = 2.0;
 
@@ -2031,7 +2039,10 @@ pub struct PeriodicXc {
     exx: f64,
     chunks: Vec<AoChunk>,
     nbf: usize,
-    scratch: VxcScratch,
+    /// Test hook: evaluate the chunks one by one on the calling thread
+    /// ([`PeriodicXc::set_serial_reduction`]), the serial reference of the
+    /// ordered chunk fold ([`crate::xc_fold`]).
+    serial_reduction: bool,
     /// Accumulated [`PeriodicXc::eval`] / [`PeriodicXc::eval_polarized`]
     /// calls ([`crate::timing`]).
     clock: CallClock,
@@ -2148,6 +2159,12 @@ impl PeriodicXc {
         })?;
         let mut ledger = Ledger::new(crate::budget::resolve(cfg.budget_bytes));
         let (chunks, nbf) = lattice_ao_chunks(cell, bs, grid, cfg.ao_threshold, &mut ledger)?;
+        // The chunk results the ordered fold holds at once; one result is
+        // the open-shell `(V_α, V_β)`, which also bounds the closed shell's.
+        ledger.reserve(
+            "periodic XC chunk fold window",
+            crate::xc_fold::fold_window_bound(fold_result_bytes(nbf, 2), chunks.len()),
+        )?;
         Ok(Self {
             name: functional.to_string(),
             xc,
@@ -2155,7 +2172,7 @@ impl PeriodicXc {
             exx,
             chunks,
             nbf,
-            scratch: VxcScratch::new(),
+            serial_reduction: false,
             clock: CallClock::default(),
             mgga,
             mgga_mutation: None,
@@ -2232,6 +2249,33 @@ impl PeriodicXc {
         s
     }
 
+    /// Test hook: evaluate the chunks one by one on the calling thread (no
+    /// rayon), the serial reference of the ordered chunk fold.
+    #[doc(hidden)]
+    pub fn set_serial_reduction(&mut self, serial: bool) {
+        self.serial_reduction = serial;
+    }
+
+    /// `(E_xc, V_xc)` of ONE grid chunk at the total density `d`.
+    fn closed_chunk(
+        &self,
+        c: &AoChunk,
+        d: &Array2<f64>,
+        scratch: &mut VxcScratch,
+    ) -> (f64, Array2<f64>) {
+        let dens = eval_density_closed(d, &c.chi, &c.dchi);
+        let tau = self.mgga.then(|| eval_tau_closed(d, &c.dchi));
+        semilocal_vxc_closed_scratch(
+            &c.points,
+            &c.chi,
+            &c.dchi,
+            &dens,
+            tau.as_ref(),
+            &self.xc,
+            scratch,
+        )
+    }
+
     /// `(E_xc, V_xc)` at `d` (chunk sums of ferric-dft's
     /// `semilocal_vxc_closed`, which also symmetrises each chunk's V).
     pub fn eval(&mut self, d: &Array2<f64>) -> Result<(f64, Array2<f64>), FerricError> {
@@ -2248,21 +2292,19 @@ impl PeriodicXc {
         self.check_d(d)?;
         let mut e = 0.0;
         let mut v = Array2::<f64>::zeros((self.nbf, self.nbf));
-        for c in &self.chunks {
-            let dens = eval_density_closed(d, &c.chi, &c.dchi);
-            let tau = self.mgga.then(|| eval_tau_closed(d, &c.dchi));
-            let (ec, vc) = semilocal_vxc_closed_scratch(
-                &c.points,
-                &c.chi,
-                &c.dchi,
-                &dens,
-                tau.as_ref(),
-                &self.xc,
-                &mut self.scratch,
-            );
-            e += ec;
-            v += &vc;
-        }
+        // Chunks in parallel, summed in ascending chunk order (the order of
+        // the former serial loop): bit-identical at any thread count.
+        crate::xc_fold::fold_in_order_with(
+            &self.chunks,
+            self.serial_reduction,
+            fold_result_bytes(self.nbf, 1),
+            VxcScratch::new,
+            |scratch, c| self.closed_chunk(c, d, scratch),
+            |(ec, vc)| {
+                e += ec;
+                v += &vc;
+            },
+        );
         if !e.is_finite() || v.iter().any(|x| !x.is_finite()) {
             return Err(FerricError::General(format!(
                 "PeriodicXc: non-finite E_xc/V_xc ({e}) for {}",
@@ -2362,17 +2404,21 @@ impl PeriodicXc {
         self.check_d(d_a)?;
         self.check_d(d_b)?;
         self.refuse_unvalidated_polarized_mgga()?;
-        let mut scratch = std::mem::replace(&mut self.scratch, VxcScratch::new());
         let mut e = 0.0;
         let mut v_a = Array2::<f64>::zeros((self.nbf, self.nbf));
         let mut v_b = Array2::<f64>::zeros((self.nbf, self.nbf));
-        for c in &self.chunks {
-            let (ec, va, vb) = self.polarized_chunk(c, d_a, d_b, &mut scratch);
-            e += ec;
-            v_a += &va;
-            v_b += &vb;
-        }
-        self.scratch = scratch;
+        crate::xc_fold::fold_in_order_with(
+            &self.chunks,
+            self.serial_reduction,
+            fold_result_bytes(self.nbf, 2),
+            VxcScratch::new,
+            |scratch, c| self.polarized_chunk(c, d_a, d_b, scratch),
+            |(ec, va, vb)| {
+                e += ec;
+                v_a += &va;
+                v_b += &vb;
+            },
+        );
         if !e.is_finite() || v_a.iter().chain(v_b.iter()).any(|x| !x.is_finite()) {
             return Err(FerricError::General(format!(
                 "PeriodicXc: non-finite polarized E_xc/V_xc ({e}) for {}",

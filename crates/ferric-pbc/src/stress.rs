@@ -1553,12 +1553,24 @@ fn xc_stress(
         )));
     }
     let chunks = LatticeAoHess::chunks(&sg.points, XC_STRESS_CHUNK);
-    let par = rayon::current_num_threads().max(1);
     // Per concurrently live chunk: χ, ∇χ, the 9 first-moment planes, the 27
     // Hessian-moment planes (GGA), per spin D·χ and D·∇χ (≤ 8), V (≤ 2 n²).
+    // One chunk must fit; more run concurrently while the budget allows
+    // (`xc_fold::live_chunk_width`: no thread count turns it into a refusal).
     let planes = 13 + if gga { 27 } else { 0 } + 8;
     let per_chunk = bytes_of((nbf * XC_STRESS_CHUNK) as u64, planes * 8)
         .saturating_add(bytes_of((nbf * nbf) as u64, 2 * 8));
+    ledger.check(
+        &format!("periodic XC stress AO moment chunk ({XC_STRESS_CHUNK} points, nbf = {nbf})"),
+        per_chunk,
+    )?;
+    let par = crate::xc_fold::live_chunk_width(
+        "periodic XC stress chunks",
+        ledger.remaining(),
+        per_chunk,
+        chunks.len(),
+        rayon::current_num_threads(),
+    );
     ledger.reserve(
         &format!(
             "periodic XC stress AO moment chunks ({par} x {XC_STRESS_CHUNK} points, nbf = {nbf})"

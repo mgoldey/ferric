@@ -36,6 +36,7 @@
 //! `tests/slater_condon_brute_force.rs` (against an independent bit-loop
 //! second-quantized H).
 
+use crate::granularity::{self, Region};
 use crate::hamiltonian::DeterminantSpace;
 use crate::integrals::ActiveSpaceIntegrals;
 use crate::strings::phase_below;
@@ -188,10 +189,14 @@ impl<'a> DirectSigma<'a> {
         let mut st = vec![0.0f64; na * nb];
         self.same_spin(eri, g, &self.beta, &ct, &mut st, na);
         drop(ct);
-        sig.par_chunks_mut(nb).enumerate().for_each(|(ia, row)| {
-            for (ib, s) in row.iter_mut().enumerate() {
-                *s += st[ib * na + ia];
-            }
+        granularity::run(Region::SigmaTranspose, na * nb, |split| {
+            split
+                .apply(sig.par_chunks_mut(nb).enumerate())
+                .for_each(|(ia, row)| {
+                    for (ib, s) in row.iter_mut().enumerate() {
+                        *s += st[ib * na + ia];
+                    }
+                })
         });
         drop(st);
 
@@ -215,41 +220,47 @@ impl<'a> DirectSigma<'a> {
     ) {
         let nrow = lists.len();
         let n2 = self.ints.n_active * self.ints.n_active;
-        out.par_chunks_mut(ncol).enumerate().for_each_init(
-            || (vec![0.0f64; nrow], Vec::<u32>::new()),
-            |(f, touched), (i, row)| {
-                for e1 in &lists[i] {
-                    let k = e1.target as usize;
-                    let kl = e1.pq as usize;
-                    if f[k] == 0.0 {
-                        touched.push(e1.target);
-                    }
-                    f[k] += e1.sign * g[kl];
-                    for e2 in &lists[k] {
-                        let j = e2.target as usize;
-                        if f[j] == 0.0 {
-                            touched.push(e2.target);
+        // Gated on the space size, as every region of one sigma call
+        // (`granularity::Region`).
+        granularity::run(Region::SigmaSameSpin, nrow * ncol, |split| {
+            split
+                .apply(out.par_chunks_mut(ncol).enumerate())
+                .for_each_init(
+                    || (vec![0.0f64; nrow], Vec::<u32>::new()),
+                    |(f, touched), (i, row)| {
+                        for e1 in &lists[i] {
+                            let k = e1.target as usize;
+                            let kl = e1.pq as usize;
+                            if f[k] == 0.0 {
+                                touched.push(e1.target);
+                            }
+                            f[k] += e1.sign * g[kl];
+                            for e2 in &lists[k] {
+                                let j = e2.target as usize;
+                                if f[j] == 0.0 {
+                                    touched.push(e2.target);
+                                }
+                                f[j] += 0.5 * e1.sign * e2.sign * eri[e2.pq as usize * n2 + kl];
+                            }
                         }
-                        f[j] += 0.5 * e1.sign * e2.sign * eri[e2.pq as usize * n2 + kl];
-                    }
-                }
-                // `touched` may list an index twice (a partial sum can
-                // return to exactly 0.0); the coefficient is zeroed on first
-                // use so the repeat adds nothing.
-                for &j in touched.iter() {
-                    let j = j as usize;
-                    let w = f[j];
-                    if w != 0.0 {
-                        let xr = &x[j * ncol..(j + 1) * ncol];
-                        for (o, &xv) in row.iter_mut().zip(xr) {
-                            *o += w * xv;
+                        // `touched` may list an index twice (a partial sum can
+                        // return to exactly 0.0); the coefficient is zeroed on first
+                        // use so the repeat adds nothing.
+                        for &j in touched.iter() {
+                            let j = j as usize;
+                            let w = f[j];
+                            if w != 0.0 {
+                                let xr = &x[j * ncol..(j + 1) * ncol];
+                                for (o, &xv) in row.iter_mut().zip(xr) {
+                                    *o += w * xv;
+                                }
+                            }
+                            f[j] = 0.0;
                         }
-                    }
-                    f[j] = 0.0;
-                }
-                touched.clear();
-            },
-        );
+                        touched.clear();
+                    },
+                )
+        });
     }
 
     /// σ3: for each β pair `rs`, gather `C'(Jα, m) = ε_m C(Jα, Jβ_m)` over the
@@ -267,38 +278,44 @@ impl<'a> DirectSigma<'a> {
             }
             cp.clear();
             cp.resize(na * len, 0.0);
-            cp.par_chunks_mut(len).enumerate().for_each(|(ja, row)| {
-                let crow = &c[ja * nb..(ja + 1) * nb];
-                for (o, e) in row.iter_mut().zip(entries) {
-                    *o = e.sign * crow[e.source as usize];
-                }
+            granularity::run(Region::SigmaGather, na * nb, |split| {
+                split
+                    .apply(cp.par_chunks_mut(len).enumerate())
+                    .for_each(|(ja, row)| {
+                        let crow = &c[ja * nb..(ja + 1) * nb];
+                        for (o, e) in row.iter_mut().zip(entries) {
+                            *o = e.sign * crow[e.source as usize];
+                        }
+                    })
             });
             let cp = &cp;
-            sig.par_chunks_mut(nb)
-                .enumerate()
-                .for_each_init(Vec::<f64>::new, |v, (ia, srow)| {
-                    v.clear();
-                    v.resize(len, 0.0);
-                    let mut any = false;
-                    for e in &self.alpha[ia] {
-                        // ⟨Iα|E_qp|Jα⟩ = ε for E_pq|Iα⟩ = ε|Jα⟩, and
-                        // (qp|rs) = (pq|rs).
-                        let w = e.sign * eri[e.pq as usize * n2 + rs];
-                        if w == 0.0 {
-                            continue;
+            granularity::run(Region::SigmaAlphaBeta, na * nb, |split| {
+                split
+                    .apply(sig.par_chunks_mut(nb).enumerate())
+                    .for_each_init(Vec::<f64>::new, |v, (ia, srow)| {
+                        v.clear();
+                        v.resize(len, 0.0);
+                        let mut any = false;
+                        for e in &self.alpha[ia] {
+                            // ⟨Iα|E_qp|Jα⟩ = ε for E_pq|Iα⟩ = ε|Jα⟩, and
+                            // (qp|rs) = (pq|rs).
+                            let w = e.sign * eri[e.pq as usize * n2 + rs];
+                            if w == 0.0 {
+                                continue;
+                            }
+                            any = true;
+                            let ja = e.target as usize;
+                            for (vm, &cv) in v.iter_mut().zip(&cp[ja * len..(ja + 1) * len]) {
+                                *vm += w * cv;
+                            }
                         }
-                        any = true;
-                        let ja = e.target as usize;
-                        for (vm, &cv) in v.iter_mut().zip(&cp[ja * len..(ja + 1) * len]) {
-                            *vm += w * cv;
+                        if any {
+                            for (vm, e) in v.iter().zip(entries) {
+                                srow[e.target as usize] += vm;
+                            }
                         }
-                    }
-                    if any {
-                        for (vm, e) in v.iter().zip(entries) {
-                            srow[e.target as usize] += vm;
-                        }
-                    }
-                });
+                    })
+            });
         }
     }
 }
@@ -321,10 +338,14 @@ fn one_body_g(ints: &ActiveSpaceIntegrals) -> Vec<f64> {
 
 fn transpose(c: &[f64], nrow: usize, ncol: usize) -> Vec<f64> {
     let mut t = vec![0.0f64; nrow * ncol];
-    t.par_chunks_mut(nrow).enumerate().for_each(|(j, trow)| {
-        for (i, tv) in trow.iter_mut().enumerate() {
-            *tv = c[i * ncol + j];
-        }
+    granularity::run(Region::SigmaTranspose, nrow * ncol, |split| {
+        split
+            .apply(t.par_chunks_mut(nrow).enumerate())
+            .for_each(|(j, trow)| {
+                for (i, tv) in trow.iter_mut().enumerate() {
+                    *tv = c[i * ncol + j];
+                }
+            })
     });
     t
 }

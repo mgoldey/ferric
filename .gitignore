@@ -113,6 +113,8 @@ site/book/
 # timestamps). Three were committed by an `add -A` on 2026-09-19; they made
 # the working tree dirty on every example run.
 *.ferric.jsonl
+# Earlier run logs kept by rotation (<name>.ferric.jsonl.N).
+*.ferric.jsonl.[0-9]*
 # task = "md" default outputs (<input stem>.md.xyz / .md.csv beside the input).
 *.md.xyz
 *.md.csv
@@ -124,3 +126,10 @@ site/book/
 cuest-gpu-check.log
 cuest-oe-report.json
 cuest-scf-report.json
+
+# Extension module that `maturin develop` builds into the python-source tree.
+crates/ferric-python/python/ferric/*.so
+crates/ferric-python/python/ferric/*.pyd
+
+# marimo session cache (written by `marimo edit/export` next to a notebook)
+__marimo__/

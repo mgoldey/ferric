@@ -95,8 +95,11 @@ def evidence_target(evidence):
     return parts[1], parts[3][:-3]
 
 
-def run_test(cargo, wt, row, target_dir, timeout):
-    """Run the row's test in `wt`; return (classification, details)."""
+def run_test(cargo, wt, row, target_dir, timeout, cargo_args=()):
+    """Run the row's test in `wt`; return (classification, details).
+
+    `target_dir` None keeps the checkout's own target directory. `cargo_args`
+    go before `--` (scripts/mutate.py passes --no-fail-fast)."""
     pkg, stem = evidence_target(row["evidence"])
     cmd = [
         cargo,
@@ -105,6 +108,7 @@ def run_test(cargo, wt, row, target_dir, timeout):
         pkg,
         "--test",
         stem,
+        *cargo_args,
         "--",
         "--exact",
         row["test"],
@@ -112,7 +116,8 @@ def run_test(cargo, wt, row, target_dir, timeout):
     ]
     env = dict(os.environ)
     env.setdefault("OPENBLAS_NUM_THREADS", "1")
-    env["CARGO_TARGET_DIR"] = str(target_dir)
+    if target_dir is not None:
+        env["CARGO_TARGET_DIR"] = str(target_dir)
     env.update(row.get("env") or {})
     proc = subprocess.Popen(
         cmd,

@@ -328,8 +328,8 @@ fn cosx_l_axis_cell() {
         (d, c)
     } else {
         let scf_cfg = RhfConfig::default()
-            .with_df_j_aux(JKFIT.to_string())
-            .with_df_k_aux(JKFIT.to_string());
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap());
         let t0 = Instant::now();
         let res = solve_rhf(&ctx, &mol, &prep, op, &schwarz, &scf_cfg).expect("DF-JK RHF");
         println!(

@@ -15,7 +15,11 @@ The chapter covers:
 5. the linearized ladder method LinLCCD (@sec:linlccd) and the ωB97X-L-V double
    hybrid built on it (@sec:wb97x-l-v);
 6. the local forms of these methods (@sec:local-cc);
-7. spin-blocked CCSD and CCSD(T) on a UHF reference (@sec:uccsd).
+7. spin-blocked CCSD and CCSD(T) on a UHF reference (@sec:uccsd);
+8. frozen natural orbitals with a ΔMP2 correction, an opt-in truncation of the closed-shell
+   CCSD and CCSD(T) virtual space (@sec:fno).
+9. strict ADC(2) singlet excitation energies, whose singles block is the
+   symmetrized CC2 Jacobian at the MP1 amplitudes (@sec:adc2).
 
 Every solver reads canonical HF orbitals and RI integrals
 $(pq|rs) = \sum_P B^P_{pq}B^P_{rs}$ (section @sec:factorization-and-metric). The solvers read

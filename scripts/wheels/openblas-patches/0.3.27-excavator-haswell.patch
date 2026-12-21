@@ -1,0 +1,22 @@
+Map AMD Excavator to the Haswell kernels in a DYNAMIC_LIST build of OpenBLAS
+0.3.27, for the Linux wheel (wheels.yml build-native-deps).
+
+With DYNAMIC_LIST="HASWELL SKYLAKEX", dynamic.c aliases every core that is
+not in the list. ZEN falls back to HASWELL, but EXCAVATOR falls back only to
+SANDYBRIDGE, NEHALEM or PRESCOTT, so an Excavator CPU (AMD family 15h model
+6x/0x60, which has AVX2 and FMA3) would run the SSE3 PRESCOTT kernels. Before
+runtime dispatch the wheel ran HASWELL on every CPU, Excavator included. This
+adds a HASWELL branch to the EXCAVATOR alias, as ZEN already has. Unchanged
+upstream as of 2026-12-20.
+
+--- a/driver/others/dynamic.c
++++ b/driver/others/dynamic.c
+@@ -169,6 +169,8 @@
+ #endif
+ #ifdef DYN_EXCAVATOR
+ extern gotoblas_t gotoblas_EXCAVATOR;
++#elif defined(DYN_HASWELL)
++#define gotoblas_EXCAVATOR gotoblas_HASWELL
+ #elif defined(DYN_SANDYBRIDGE)
+ #define gotoblas_EXCAVATOR gotoblas_SANDYBRIDGE
+ #elif defined(DYN_NEHALEM)

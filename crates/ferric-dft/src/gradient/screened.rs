@@ -518,6 +518,18 @@ fn add_weight_response_k<const ABS: bool>(grad: &mut Array2<f64>, w1: &[&[[f64; 
     }
 }
 
+/// Where a batch's `weight1` rows come from. Production forms each batch's rows
+/// when the batch runs ([`crate::grid::ResponseGrid::weight1_row`]), so no
+/// `npts × natoms × 3` array is ever resident; `Stored` (tests only) reads the
+/// whole-grid array of [`build_atomic_grid_with_response`], the path that
+/// replaced, for the bit-for-bit anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Weight1Rows {
+    PerBatch,
+    #[cfg(test)]
+    Stored,
+}
+
 /// Which per-batch kernel a call runs. Production is always `Fused`; the other
 /// two exist for the old-vs-new anchor in this module's tests.
 ///
@@ -958,6 +970,7 @@ pub(super) fn screened_xc_gradient(
 ) -> Result<Array2<f64>, KsGradError> {
     screened_xc_gradient_k(
         BatchKernel::Fused,
+        Weight1Rows::PerBatch,
         label,
         mol,
         bs,
@@ -976,6 +989,7 @@ pub(super) fn screened_xc_gradient(
 #[allow(clippy::too_many_arguments)]
 fn screened_xc_gradient_k(
     kernel: BatchKernel,
+    rows: Weight1Rows,
     label: &'static str,
     mol: &Molecule,
     bs: &ferric_core::basis::BasisSet,
@@ -989,9 +1003,15 @@ fn screened_xc_gradient_k(
 ) -> Result<Array2<f64>, KsGradError> {
     let nbf = dens.nbf();
     let natoms = mol.atoms.len();
-    let t = ferric_core::timing::Stage::start("xcg:grid+weight1");
-    let (grid, weight1) = build_atomic_grid_with_response(mol, grid_cfg)?;
+    let t = ferric_core::timing::Stage::start("xcg:grid");
+    let rg = crate::grid::build_response_grid(mol, grid_cfg)?;
     t.end();
+    let grid = &rg.points;
+    let stored: Option<Vec<Vec<[f64; 3]>>> = match rows {
+        Weight1Rows::PerBatch => None,
+        #[cfg(test)]
+        Weight1Rows::Stored => Some(build_atomic_grid_with_response(mol, grid_cfg)?.1),
+    };
     let map = bf_to_atom(shell_to_atom, shell_offsets, shell_dims, nbf);
     let located = crate::ao_grid::collect_shells(mol, bs)?;
     let shells = owned_shells(&located);
@@ -1007,8 +1027,9 @@ fn screened_xc_gradient_k(
     let ngroups = GRAD_TARGET_GROUPS.min(batches.len()).max(1);
     let ranges = group_ranges(batches.len(), ngroups);
 
-    // Memory: the non-batchable grid + weight1, plus one batch's planes per
-    // CONCURRENTLY LIVE group. Concurrency is a memory knob only — the group
+    // Memory: the non-batchable grid (points, their w_r·w_l, the Becke pair
+    // table), plus one batch's planes and `weight1` rows per CONCURRENTLY LIVE
+    // group. Concurrency is a memory knob only — the group
     // partition (and therefore the result) never depends on it — so under a
     // crowded pool the gradient runs fewer groups at once rather than refusing,
     // and refuses only when one batch does not fit.
@@ -1018,16 +1039,39 @@ fn screened_xc_gradient_k(
         crate::ao_grid::AoGridKind::ValueAndGrad
     };
     let mut live = rayon::current_num_threads().min(ranges.len()).max(1);
+    let batch_pts = cfg.max_batch_pts.clamp(1, grid.len().max(1));
     let _charge = loop {
-        let plan = xc_gradient_plan(
+        let mut plan = xc_gradient_plan(
             label,
             nbf,
-            live.saturating_mul(cfg.max_batch_pts.clamp(1, grid.len().max(1))),
+            live.saturating_mul(batch_pts),
             grid.len(),
             natoms,
             kind,
             dens.is_uks(),
-            true,
+            false,
+        );
+        plan.reserve_sized(
+            "grid w_r·w_l and Becke pair table (whole grid, not batchable)",
+            crate::grid::response_grid_bytes(grid.len(), natoms).saturating_sub(
+                grid.len()
+                    .saturating_mul(std::mem::size_of::<crate::grid::GridPoint>()),
+            ),
+            1,
+            Lifetime::Resident,
+            1,
+        );
+        // Per live group: one batch's weight1 rows and the Becke gradient
+        // scratch (three natoms² pair caches).
+        plan.reserve(
+            "weight1 rows of one batch + Becke gradient scratch, per live group",
+            live.saturating_mul(
+                batch_pts
+                    .saturating_mul(natoms)
+                    .saturating_mul(3)
+                    .saturating_add(natoms.saturating_mul(natoms).saturating_mul(3)),
+            ),
+            Lifetime::Resident,
         );
         match plan.commit() {
             Ok(c) => break c,
@@ -1039,13 +1083,25 @@ fn screened_xc_gradient_k(
     let group = |&(b0, b1): &(usize, usize)| -> Result<Array2<f64>, KsGradError> {
         let xc_w = xc.worker_copy();
         let mut acc = Array2::<f64>::zeros((natoms, 3));
+        let mut row_scratch = rg.row_scratch();
+        let mut row_buf: Vec<[f64; 3]> = Vec::new();
         for idx in &batches[b0..b1] {
             let pts: Vec<[f64; 3]> = idx.iter().map(|&i| xyz[i as usize]).collect();
             let ao = eval_batch_ao_screened(&shells, &radii2, &pts, thresh, hess)?;
+            let w1: Vec<&[[f64; 3]]> = match stored.as_ref() {
+                None => {
+                    row_buf.resize(idx.len() * natoms, [0.0; 3]);
+                    for (out, &i) in row_buf.chunks_exact_mut(natoms.max(1)).zip(idx.iter()) {
+                        rg.weight1_row(i as usize, &mut row_scratch, out);
+                    }
+                    row_buf.chunks_exact(natoms.max(1)).collect()
+                }
+                Some(w) => idx.iter().map(|&i| &w[i as usize][..]).collect(),
+            };
             let bp = BatchPoints {
                 weights: idx.iter().map(|&i| grid[i as usize].weight).collect(),
                 home: idx.iter().map(|&i| grid[i as usize].home_atom).collect(),
-                w1: idx.iter().map(|&i| &weight1[i as usize][..]).collect(),
+                w1,
             };
             let sub_map: Vec<usize> = ao.funcs.iter().map(|&f| map[f as usize]).collect();
             let part = match dens {
@@ -1345,6 +1401,7 @@ mod fused_vs_legacy_tests {
         let run = |k: BatchKernel| {
             screened_xc_gradient_k(
                 k,
+                Weight1Rows::PerBatch,
                 "fused-vs-legacy test",
                 &mol,
                 &bs,
@@ -1531,5 +1588,86 @@ mod fused_vs_legacy_tests {
     #[test]
     fn nh2_uks_scan() {
         check(NH2, 2, "SCAN", ClosedKind::Mgga);
+    }
+}
+
+/// Forming each batch's `weight1` rows when the batch runs (production) gives
+/// the gradient of the stored whole-grid `weight1` array bit for bit: the same
+/// rows (same per-point Becke kernel, same inputs) meet the same per-batch
+/// accumulation. Heteronuclear on purpose: N, O, Br and H (unequal
+/// Bragg-Slater radii, so every pair has a size adjustment), closed and open
+/// shell, GGA and meta-GGA, on the production (pruned, weight-cut) grid. The
+/// density is any PSD matrix (`C Cᵀ` of a fixed pseudo-random `C`): the anchor
+/// is about the schedule, not the physics.
+#[cfg(test)]
+mod weight1_rows_tests {
+    use super::*;
+    use crate::grid::AtomicGridConfig;
+    use ferric_core::basis;
+    use ferric_integrals::basis_bridge::PreparedBasis;
+
+    const BR_AMINE: &str = "6\nbromo-methylamine\nC 0.000 0.000 0.000\nN 1.460 0.000 0.000\nBr -0.650 1.780 0.000\nH -0.360 -0.510 0.890\nH 1.800 -0.480 0.820\nO 2.100 1.100 -0.300\n";
+
+    fn psd(n: usize, ncol: usize, scale: f64) -> Array2<f64> {
+        let mut seed = 11u64;
+        let mut c = Array2::<f64>::zeros((n, ncol));
+        for v in c.iter_mut() {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            *v = scale * (((seed >> 11) as f64 / (1u64 << 53) as f64) - 0.5);
+        }
+        c.dot(&c.t())
+    }
+
+    #[test]
+    fn per_batch_weight1_rows_give_the_stored_rows_gradient_bit_for_bit() {
+        let mol = Molecule::parse_xyz(BR_AMINE, 0, 1).unwrap();
+        let bs = basis::bundled("def2-svp").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let nbf = prep.nbasis();
+        let grid = AtomicGridConfig::production();
+        let d_a = psd(nbf, 6, 0.3);
+        let d_b = psd(nbf, 5, 0.25);
+        for (xc_name, kind) in [("PBE", ClosedKind::Gga), ("SCAN", ClosedKind::Mgga)] {
+            let closed = xc_def_from_name(xc_name).unwrap();
+            let open = xc_def_from_name_nspin(xc_name, 2).unwrap();
+            let cases = [
+                (&closed, SpinDensity::Closed(&d_a, kind)),
+                (
+                    &open,
+                    SpinDensity::Open(&d_a, &d_b, kind == ClosedKind::Mgga),
+                ),
+            ];
+            for (xc, dens) in cases {
+                let run = |rows: Weight1Rows| {
+                    screened_xc_gradient_k(
+                        BatchKernel::Fused,
+                        rows,
+                        "weight1 rows test",
+                        &mol,
+                        &bs,
+                        dens,
+                        xc,
+                        &grid,
+                        prep.shell_to_atom(),
+                        prep.shell_offsets(),
+                        prep.shell_dims(),
+                        GradScreenConfig::default(),
+                    )
+                    .unwrap()
+                };
+                let (new, old) = (run(Weight1Rows::PerBatch), run(Weight1Rows::Stored));
+                assert!(old.iter().all(|v| v.is_finite()) && old.iter().any(|&v| v != 0.0));
+                for ((ij, n), o) in new.indexed_iter().zip(old.iter()) {
+                    assert_eq!(
+                        n.to_bits(),
+                        o.to_bits(),
+                        "{xc_name} {}: grad{ij:?} per-batch {n:e} vs stored {o:e}",
+                        if dens.is_uks() { "UKS" } else { "RKS" }
+                    );
+                }
+            }
+        }
     }
 }

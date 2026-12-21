@@ -174,6 +174,19 @@ pub enum XcStage {
     Fxc,
 }
 
+impl XcStage {
+    /// The stage's name: the tag of its vote (`agree`).
+    pub fn name(self) -> &'static str {
+        match self {
+            XcStage::BeckeWeights => "XC: the Becke weights",
+            XcStage::Construct => "XC: the screened-grid construction",
+            XcStage::Commit => "XC: the storage commit",
+            XcStage::Integrate => "XC: an integration",
+            XcStage::Fxc => "XC: the f_xc response",
+        }
+    }
+}
+
 /// Agree on `local` across `ranks` BEFORE any data reduction: one
 /// `ParallelContext::all_true` vote at the caller's serial point. When every
 /// rank succeeded, `local` comes back unchanged; otherwise EVERY rank returns
@@ -193,7 +206,7 @@ pub(crate) fn agree<T, E>(
         Ok(_) if fault::hit(stage, ranks.rank) => Err(lift(fault::message(stage, ranks.rank))),
         r => r,
     };
-    if ranks.all_true(local.is_ok()) {
+    if ranks.all_true(local.is_ok(), stage.name()) {
         local
     } else {
         local.and_then(|_| Err(lift(OTHER_RANK_FAILED.to_string())))

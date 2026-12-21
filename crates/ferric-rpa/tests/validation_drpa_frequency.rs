@@ -52,11 +52,14 @@
 //!
 //! `three_routes_agree_*` runs the drCCD Riccati solve (ε = 0), the in-crate
 //! canonical plasmon formula and the frequency route on one SCF, for water
-//! and n-hexane at cc-pVDZ, and holds each pair to the Riccati residual bar
-//! plus the quadrature bar (derivations on [`riccati_residual_bar`] and
-//! [`quadrature_bar`]). MEASURED (2026-11-14): water (fc 1) Riccati−plasmon
-//! 4.5e-14 (bar 1.4e-12), frequency−plasmon 3.4e-12 (bar 9.0e-11); n-hexane
-//! (fc 6) 6.4e-13 (bar 2.0e-12) and 4.2e-11 (bar 6.5e-10).
+//! and n-hexane at cc-pVDZ, and holds each pair to the bars of the two routes
+//! in it: the Riccati residual bar, the quadrature bar and the plasmon
+//! rounding bar (derivations on [`riccati_residual_bar`], [`quadrature_bar`]
+//! and [`plasmon_rounding_bar`]). MEASURED (2026-12-03): water (fc 1)
+//! Riccati−plasmon 5.9e-14 (bar 9.5e-13), frequency−plasmon 3.2e-12 (bar
+//! 9.1e-11); n-hexane (fc 6) 3.5e-12 (bar 3.8e-11; 8.3e-12 on the CI runner,
+//! over the flat 1e-12 plasmon allowance this bar replaced) and 4.3e-11 (bar
+//! 6.7e-10).
 //!
 //! # Mutations (applied to `src/`, run, restored; `git diff` clean)
 //!
@@ -421,6 +424,60 @@ fn riccati_residual_bar(su: &Setup, frozen_core: usize, relres: f64) -> f64 {
     relres * g_f2 / (lumo - homo)
 }
 
+/// Rounding bar of `canonical_plasmon_drpa`, `E = ½(Σ_k Ω_k − tr A)` with
+/// `Ω_k²` the eigenvalues of `M = (A − B)(A + B)` from a NONSYMMETRIC
+/// eigensolve, by the random-sign model of [`rounding_bar`] over the
+/// `n = nocc·nvir` roots:
+///
+/// * the eigenvalues: in dRPA `A − B = D` (the diagonal of orbital gaps), so
+///   `M = D^½ S D^-½` with `S` symmetric, the eigenvector condition is
+///   `κ(D^½) = (Δ_max/Δ_min)^½`, and a backward-stable eigensolve moves each
+///   `Ω_k²` by `√n·u·‖M‖₂·κ` (Bauer–Fike), each `Ω_k ≥ Δ_min` by that over
+///   `2Δ_min`; `‖M‖₂ ≤ Δ_max (Δ_max + 2‖B‖₂)` with `B = 2G`,
+///   `‖G‖₂ = λ_max(b_ov b_ovᵀ)`. Random signs over n roots: `n·u·‖M‖₂·κ /
+///   (2Δ_min)`;
+/// * the two sums of n terms and their difference: `√n·u·(ΣΩ + tr A) ≤
+///   2√n·u·tr A` (`ΣΩ ≤ tr A`: the dRPA E_c is not positive), with `tr A =
+///   ΣΔ + 2‖b_ov‖_F²`.
+///
+/// Both halved. It replaces a flat 1e-12 that had no derivation: ΣΩ and tr A
+/// are ~1e3 Eh for n-hexane/cc-pVDZ (n = 2451), whose plasmon value moved by
+/// 3.5e-12 (local) and 8.3e-12 (CI) against the Riccati root, inside this bar.
+fn plasmon_rounding_bar(su: &Setup, frozen_core: usize) -> f64 {
+    use ndarray_linalg::{Eigh, UPLO};
+    const U: f64 = f64::EPSILON / 2.0;
+    let cfg = RiMp2Config {
+        frozen_core,
+        ..Default::default()
+    };
+    let inter = compute_rpa_intermediates(
+        &su.mol,
+        &su.obs,
+        &su.dfbs,
+        Operator::coulomb(),
+        &su.rhf,
+        &cfg,
+    )
+    .unwrap();
+    let gram = inter.b_ov.dot(&inter.b_ov.t());
+    let (gw, _) = gram.eigh(UPLO::Lower).unwrap();
+    let g2 = gw.iter().copied().fold(0.0, f64::max);
+    let eps = su.rhf.eps_r();
+    let (first, nocc_total) = (inter.first_occ, inter.nocc_total);
+    let n = (inter.nocc * inter.nvir) as f64;
+    let d_min = eps[nocc_total] - eps[nocc_total - 1];
+    let d_max = eps[eps.len() - 1] - eps[first];
+    let sum_d: f64 = (first..nocc_total)
+        .flat_map(|i| (nocc_total..eps.len()).map(move |a| eps[a] - eps[i]))
+        .sum();
+    let tr_a = sum_d + 2.0 * inter.b_ov.iter().map(|x| x * x).sum::<f64>();
+    let m_norm = d_max * (d_max + 4.0 * g2);
+    let kappa = (d_max / d_min).sqrt();
+    let eig = n * U * m_norm * kappa / (2.0 * d_min);
+    let sums = 2.0 * n.sqrt() * U * tr_a;
+    0.5 * (eig + sums)
+}
+
 /// The frequency route's error bar at `EXACT_DRPA_QUAD_POINTS`: the
 /// quadrature error, estimated as the distance to the same route at twice the
 /// points, plus the [`rounding_bar`] of both orders (the estimate carries the
@@ -453,14 +510,15 @@ fn three_routes_agree(su: &Setup, frozen_core: usize) {
     let freq = frequency_route(su, frozen_core, EXACT_DRPA_QUAD_POINTS);
     let b_ric = riccati_residual_bar(su, frozen_core, ric.relres);
     let b_quad = quadrature_bar(su, frozen_core, freq);
+    let b_pla = plasmon_rounding_bar(su, frozen_core);
     let pairs = [
-        ("Riccati vs plasmon", ric.e_corr, plasmon, b_ric + 1e-12),
-        ("frequency vs plasmon", freq, plasmon, b_quad),
+        ("Riccati vs plasmon", ric.e_corr, plasmon, b_ric + b_pla),
+        ("frequency vs plasmon", freq, plasmon, b_quad + b_pla),
         ("frequency vs Riccati", freq, ric.e_corr, b_quad + b_ric),
     ];
     println!(
         "{ctx}: Riccati {:.13} (relres {:.1e}, bar {b_ric:.1e}), plasmon {plasmon:.13}, \
-         frequency {freq:.13} (quadrature bar {b_quad:.1e})",
+         frequency {freq:.13} (quadrature bar {b_quad:.1e}, plasmon rounding bar {b_pla:.1e})",
         ric.e_corr, ric.relres
     );
     for (what, a, b, bar) in pairs {

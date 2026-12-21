@@ -147,6 +147,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `ri-j-ri-k-split-ri-j` | RI-J, RI-K and Split-RI-J | M scf "Choosing how exchange is built"; module docs of `df_j.rs`, `df_k.rs` | `ferric-scf/src/df_j.rs::DfJ`, `ferric-scf/src/df_k.rs::DfK`, `ferric-scf/src/split_rij.rs::SplitRiJ` | ready |
 | `link-cosx-cfmm` | LinK, seminumerical exchange (COSX) and CFMM | M scf | `ferric-scf/src/link_k.rs::LinkK`, `ferric-scf/src/cosx_k.rs::CosxK`, `ferric-scf/src/cfmm.rs::CfmmJ` | ready |
 | `fock-hooks` | Fock hooks | none | `ferric-scf/src/rhf.rs::{solve_rhf_with_hook,validate_fock_hook}` | edit |
+| `grid-lr-coulomb` | Long-range electrostatics on a grid | PR #795; module docs of `grid_lr.rs` | `ferric-scf/src/grid_lr.rs::GridLrCoulomb` | edit |
 
 **Convergence** (chapter `convergence`)
 
@@ -265,6 +266,8 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `wb97x-l-v` | The ωB97X-L-V double hybrid | R double-hybrid *gap* | `ferric-cc/src/double_hybrid.rs::run_wb97x_l_v` | ready |
 | `local-cc` | Local coupled cluster: amplitude threshold and DLPNO | W §10, §13 | `ferric-cc/src/linlccd_amplitude.rs::amplitude_linlccd`, `ferric-cc/src/dlpno_linlccd.rs::dlpno_linlccd_hh`, `ferric-cc/src/dlpno_ccsd_virtual.rs::pno_ccsd_energy`, `ferric-cc/src/dlpno_ccsd_t.rs::screened_triple_energy` | edit |
 | `uccsd` | Unrestricted CCSD and CCSD(T) | S `cc_uccsd_spin_blocks_sympy.py`; R u-ccsd, u-ccsd-t | `ferric-cc/src/u_ccsd.rs::u_ccsd`, `ferric-cc/src/u_ccsd_t.rs::u_ccsd_t` | ready |
+| `fno` | Frozen natural orbitals with a ΔMP2 correction | S `fno_mp2_sympy.py`; R fno-ccsd | `ferric-cc/src/fno.rs::fno_reference`, `ferric-cc/src/fno.rs::pair_energy` | edit |
+| `adc2` | Strict ADC(2) singlets | S `cc_adc2_singlets_sympy.py`; R adc2 | `ferric-cc/src/adc2.rs::adc2_singlets`, `ferric-cc/src/adc2.rs::Adc2Operator` | edit |
 
 ### Part VIII. Multireference
 
@@ -291,6 +294,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `open-shell-dielectric` | Open-shell dielectric | R u-pdep-rpa | `ferric-rpa/src/lib.rs::run_u_pdep_rpa`, `ferric-rpa/src/sternheimer.rs::dielectric_matrix_unrestricted` | ready |
 | `laplace-ao-chi0` | Imaginary-time and AO forms of $\chi_0$ | none | `ferric-rpa/src/laplace_chi0.rs::dielectric_matrix_laplace`, `ferric-rpa/src/ao_rpa.rs::ao_rpa_correlation_energy` | ready |
 | `local-drpa` | Ring amplitudes with a threshold: local dRPA | W §12; M rpa-gw "Exact and local dRPA" | `ferric-mp2/src/drpa_amplitude.rs::{amplitude_drpa,amplitude_drpa_direct}`, `ferric-mp2/src/rccd_family.rs::{rccd,sosex}` | verify |
+| `rpax-plasmon` | RPA with exchange: the TDHF-kernel plasmon energy | M rpa-gw "RPA with exchange"; `scripts/rpax_plasmon_sympy.py` | `ferric-rpa/src/exchange_variants.rs::{RingProblem,run_rpax}` | verify |
 
 **GW and the Bethe–Salpeter equation** (chapter `gw-bse`)
 
@@ -312,12 +316,14 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 
 | Label | Section | Sources | Code | Status |
 |---|---|---|---|---|
-| `response` | Response matrices, TDA and the Casida equations | R tddft *gap* (text exists, no proof; a script is in progress on `docs/derivations-backfill`) | `ferric-tddft/src/tddft.rs::run_tddft`, `ferric-tddft/src/davidson.rs::{davidson_tda,davidson_casida}` | ready |
+| `response` | Response matrices, TDA and the Casida equations | R tddft *gap* (text exists, no proof; a script is in progress on `docs/derivations-backfill`) | `ferric-tddft/src/tddft.rs::run_tddft`, `ferric-core/src/davidson.rs::{davidson_tda,davidson_casida}` | ready |
 | `oscillator-strengths` | Transition dipoles and oscillator strengths | none | `ferric-tddft/src/tddft.rs::run_tddft` | ready |
 | `kernel` | The kernel and the functional gate | none | `ferric-dft/src/lr_kernel.rs::resolve_response_xc` | ready |
 | `rsh` | Range-separated hybrids | none | `ferric-scf/src/rsh_response.rs::exchange_response` | ready |
 | `triplets` | Triplets | none | `ferric-scf/src/rhf_newton.rs::triplet_hessian_matvec` | ready |
 | `unrestricted` | Unrestricted references and $\langle S^2\rangle$ | none | `ferric-tddft/src/tddft.rs::run_tddft` | ready |
+| `td-pcm` | Implicit solvation in the response | S `tddft_pcm_sympy.py`; R tddft | `ferric-tddft/src/pcm.rs::dense` | ready |
+| `srsh` | Screened range-separated hybrids | S `srsh_sympy.py`; R tddft | `ferric-dft/src/srsh.rs::srsh_pbe_def` | ready |
 
 **Polarizabilities, charges and export** (chapter `polarizabilities`)
 
@@ -451,14 +457,14 @@ registry row and are the largest block of `gap` sections.
 | 0. Front matter | 1 | 1 | 0 | 0 | 2 |
 | I. Foundations | 0 | 7 | 0 | 0 | 7 |
 | II. Integrals, screening and density fitting | 1 | 15 | 1 | 1 | 18 |
-| III. Self-consistent field | 8 | 3 | 0 | 0 | 11 |
+| III. Self-consistent field | 8 | 4 | 0 | 0 | 12 |
 | IV. Density functional theory | 7 | 0 | 0 | 0 | 7 |
 | V. The MP2 family | 20 | 3 | 1 | 6 | 30 |
 | VI. Derivatives | 12 | 3 | 0 | 0 | 15 |
-| VII. Coupled cluster | 7 | 1 | 0 | 0 | 8 |
+| VII. Coupled cluster | 7 | 3 | 0 | 0 | 10 |
 | VIII. Multireference | 6 | 0 | 0 | 0 | 6 |
-| IX. RPA, PDEP and GW | 14 | 0 | 0 | 1 | 15 |
-| X. Response and excited states | 7 | 2 | 0 | 0 | 9 |
+| IX. RPA, PDEP and GW | 14 | 0 | 0 | 2 | 16 |
+| X. Response and excited states | 9 | 2 | 0 | 0 | 11 |
 | XI. Environment | 5 | 4 | 0 | 0 | 9 |
 | XII. Periodic systems | 6 | 3 | 0 | 0 | 9 |
 | XIII. Dispersion | 2 | 1 | 0 | 0 | 3 |
@@ -466,9 +472,9 @@ registry row and are the largest block of `gap` sections.
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
 | Appendices | 3 | 0 | 1 | 0 | 4 |
-| **Total** | **101** | **51** | **8** | **8** | **168** |
+| **Total** | **103** | **54** | **8** | **9** | **174** |
 
-168 sections: 60% `ready`, 30% `edit`, 5% `gap` and 5% `verify`.
+174 sections: 59% `ready`, 31% `edit`, 5% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them

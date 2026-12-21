@@ -75,7 +75,9 @@ fn tight() -> RhfConfig {
 }
 
 fn cases() -> Vec<Case> {
-    let ri_pbe = tight().with_xc("PBE").with_df_j_aux("def2-universal-jkfit");
+    let ri_pbe = tight()
+        .with_xc("PBE")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let case = |name, xyz, mult, basis, spin, config| Case {
         name,
         xyz,
@@ -254,5 +256,8 @@ fn a_real_ri_scf_carries_a_route_and_an_exact_one_does_not() {
     let ri = all.iter().find(|c| c.name == "RI-J PBE def2-svp").unwrap();
     assert_eq!(run(exact).df_jk, None);
     let route = run(ri).df_jk.expect("RI-J must record its route");
-    assert_eq!(route.j_aux.as_deref(), Some("def2-universal-jkfit"));
+    assert_eq!(
+        route.j_aux.as_ref().map(ferric_scf::FitBasis::label),
+        Some("def2-universal-jkfit")
+    );
 }

@@ -18,6 +18,11 @@ ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 rayon = { workspace = true }
 
+[features]
+# Per-region timing of the rayon granularity gates (src/granularity.rs):
+# FERRIC_CI_SCHEDULE / FERRIC_CI_PROFILE. Measurement only.
+granularity-profile = []
+
 [dev-dependencies]
 ferric-testkit = { path = "../ferric-testkit" }
 serde_json = { workspace = true }

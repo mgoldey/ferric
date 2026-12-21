@@ -233,6 +233,8 @@ pub(crate) struct BeckeTable {
     r_ab_vec: Vec<[f64; 3]>,
     a_corr: Vec<f64>,
     stop_limit: f64,
+    /// The cell smoothing (Becke 1988 or SSF); see [`partition_cell_factor`].
+    scheme: PartitionScheme,
 }
 
 /// Per-thread work space of [`BeckeTable::weight`].
@@ -242,7 +244,14 @@ pub(crate) struct BeckeScratch {
 }
 
 impl BeckeTable {
+    /// The Becke 1988 partition's table.
     pub(crate) fn new(mol: &Molecule) -> Self {
+        Self::new_with(mol, PartitionScheme::Becke)
+    }
+
+    /// The table of `scheme`'s partition (same pair geometry and size
+    /// adjustment; only the cell smoothing differs).
+    pub(crate) fn new_with(mol: &Molecule, scheme: PartitionScheme) -> Self {
         let n = mol.atoms.len();
         let mut r_ab = vec![0.0; n * n];
         let mut a_corr = vec![0.0; n * n];
@@ -277,14 +286,21 @@ impl BeckeTable {
             r_ab_vec: Vec::new(),
             a_corr,
             stop_limit: BECKE_STOP_RATIO * r_min,
+            scheme,
         }
     }
 
     /// [`Self::new`] plus the pair geometry only [`Self::home_weight_grad`] reads
     /// (`1/R_AB` and `R_A - R_B`, `32·natoms²` bytes), which the energy-only users
     /// do without.
+    #[cfg(test)]
     pub(crate) fn new_for_grad(mol: &Molecule) -> Self {
-        let mut t = Self::new(mol);
+        Self::new_for_grad_with(mol, PartitionScheme::Becke)
+    }
+
+    /// [`Self::new_for_grad`] for `scheme`'s partition.
+    pub(crate) fn new_for_grad_with(mol: &Molecule, scheme: PartitionScheme) -> Self {
+        let mut t = Self::new_with(mol, scheme);
         let n = t.n;
         t.inv_r_ab = t.r_ab.iter().map(|&r| 1.0 / r).collect();
         t.r_ab_vec = (0..n * n)
@@ -298,6 +314,10 @@ impl BeckeTable {
             })
             .collect();
         t
+    }
+
+    pub(crate) fn natoms(&self) -> usize {
+        self.n
     }
 
     pub(crate) fn scratch(&self) -> BeckeScratch {
@@ -339,13 +359,62 @@ impl BeckeTable {
     /// `becke_weights_all(mol, r)[home]`, bit for bit. The one exception is the sign
     /// of a NaN result when an atom coordinate is itself NaN.
     pub(crate) fn weight(&self, r: [f64; 3], home: usize, scratch: &mut BeckeScratch) -> f64 {
+        self.weights(r, scratch).of(home)
+    }
+
+    /// Every atom's weight at `r`: `becke_weights_all(mol, r)[a]` is
+    /// `.of(a)`, bit for bit (the exception of [`Self::weight`] aside).
+    pub(crate) fn weights<'s>(
+        &self,
+        r: [f64; 3],
+        scratch: &'s mut BeckeScratch,
+    ) -> BeckeWeights<'s> {
+        self.cells(r, scratch);
+        BeckeWeights {
+            total: scratch.p.iter().sum(),
+            p: &scratch.p,
+        }
+    }
+
+    /// The cell products `P_A` of every atom at `r` into `scratch.p` (and the
+    /// point-atom distances into `scratch.r`): the products of
+    /// [`becke_weights_all`] bit for bit, each stopped at an exact zero inside the
+    /// domain argued on [`BeckeTable`]. Read them with [`BeckeScratch::cells`].
+    ///
+    /// # The nearest-atom prescreen
+    ///
+    /// Inside that domain every factor lies in `[+0.0, 1.0]`, so a cell holding
+    /// one exactly-zero factor is `+0.0` whatever order its factors multiply
+    /// in. The likeliest such factor is the pair with the atom nearest the point,
+    /// whose `μ` is closest to `+1` for every other cell. So each cell
+    /// first evaluates that one factor (the same expression as in the ascending
+    /// loop, hence the same bits) and is `+0.0` at once when it is; the others
+    /// run their full product in ascending order, as before.
+    pub(crate) fn cells(&self, r: [f64; 3], scratch: &mut BeckeScratch) {
         let n = self.n;
         let BeckeScratch { r: rd, p: pc } = scratch;
         let may_stop = self.distances(r, rd);
+        // The atom nearest the point (first on ties); only read when may_stop.
+        let mut near = 0;
+        if may_stop {
+            for x in 1..n {
+                if rd[x] < rd[near] {
+                    near = x;
+                }
+            }
+        }
         for a in 0..n {
             let ra = rd[a];
             let rab = &self.r_ab[a * n..a * n + n];
             let ac = &self.a_corr[a * n..a * n + n];
+            if may_stop && a != near && rab[near] >= 1e-12 {
+                let mu = (ra - rd[near]) / rab[near];
+                let nu = mu + ac[near] * (1.0 - mu * mu);
+                if partition_cell_factor(self.scheme, nu) == 0.0 {
+                    pc[a] = 0.0;
+                    continue;
+                }
+            }
             let mut p = 1.0_f64;
             for b in 0..n {
                 if a == b || rab[b] < 1e-12 {
@@ -353,19 +422,37 @@ impl BeckeTable {
                 }
                 let mu = (ra - rd[b]) / rab[b];
                 let nu = mu + ac[b] * (1.0 - mu * mu);
-                let smoothed = becke_smoothing(nu, 3);
-                p *= 0.5 * (1.0 - smoothed);
+                p *= partition_cell_factor(self.scheme, nu);
                 if may_stop && p == 0.0 {
                     break;
                 }
             }
             pc[a] = p;
         }
-        let total: f64 = pc.iter().sum();
-        if total < 1e-30 {
+    }
+}
+
+/// The weights of one point, from [`BeckeTable::weights`].
+pub(crate) struct BeckeWeights<'s> {
+    total: f64,
+    p: &'s [f64],
+}
+
+impl BeckeWeights<'_> {
+    /// Atom `a`'s weight: `P_a / Σ_B P_B`, or `0.0` where that sum is below `1e-30`
+    /// (as [`becke_weights_all`]).
+    pub(crate) fn of(&self, a: usize) -> f64 {
+        if self.total < 1e-30 {
             return 0.0;
         }
-        pc[home] / total
+        self.p[a] / self.total
+    }
+}
+
+impl BeckeScratch {
+    /// The cell products of the last [`BeckeTable::cells`] call.
+    pub(crate) fn cells(&self) -> &[f64] {
+        &self.p
     }
 }
 
@@ -535,7 +622,7 @@ impl BeckeTable {
                     continue;
                 }
                 let mu = (ra - s.rd[b]) * inv_rab[b];
-                let (sv, ds_dmu) = becke_pair_step(mu, ac[b]);
+                let (sv, ds_dmu) = partition_pair_step(self.scheme, mu, ac[b]);
                 mu_row[b] = mu;
                 s_row[b] = sv;
                 dsm_row[b] = ds_dmu;
@@ -650,7 +737,7 @@ impl BeckeTable {
                 let inv_r_ab = self.inv_r_ab[ab];
                 let r_ab_vec = self.r_ab_vec[ab];
                 let mu = (s.rd[a] - s.rd[b]) * inv_r_ab;
-                let (s_ab, ds_dmu) = becke_pair_step(mu, self.a_corr[ab]);
+                let (s_ab, ds_dmu) = partition_pair_step(self.scheme, mu, self.a_corr[ab]);
                 s.s_pair[ab] = s_ab;
                 for k in 0..3 {
                     let ab_term = mu * inv_r_ab * inv_r_ab * r_ab_vec[k];
@@ -727,6 +814,65 @@ fn becke_pair_step(mu: f64, a_corr: f64) -> (f64, f64) {
     let f3 = 0.5 * f2 * (3.0 - f2 * f2);
     let df3_dnu = f2p * f1p * f0p;
     (0.5 * (1.0 - f3), -0.5 * df3_dnu * dnu_dmu)
+}
+
+/// One cell factor `s = (1 - g(nu))/2` of `scheme` at the size-adjusted
+/// coordinate `nu`. For Becke this is the expression [`becke_weights_all`]
+/// evaluates (same bits). For SSF it is [`ssf_smoothing`]'s step, clipped at
+/// `+0.0` so a rounding of `g` past 1 can never make a factor negative (the
+/// exact-zero stops of [`BeckeTable`] rely on factors in `[+0.0, 1.0]`).
+#[inline(always)]
+pub(crate) fn partition_cell_factor(scheme: PartitionScheme, nu: f64) -> f64 {
+    match scheme {
+        PartitionScheme::Becke => 0.5 * (1.0 - becke_smoothing(nu, 3)),
+        PartitionScheme::Ssf => ssf_cell_factor(nu),
+    }
+}
+
+/// SSF's cell factor `max(+0.0, (1 - g(nu))/2)`.
+#[inline(always)]
+fn ssf_cell_factor(nu: f64) -> f64 {
+    let s = 0.5 * (1.0 - ssf_smoothing(nu));
+    if s > 0.0 {
+        s
+    } else {
+        0.0
+    }
+}
+
+/// [`becke_pair_step`] for `scheme`: `(s_AB, ds_AB/dmu)`. Becke's branch is
+/// [`becke_pair_step`] itself (same bits); SSF's slope is
+/// `-1/2 g'(nu) dnu/dmu` inside the switching zone and exactly 0 outside it,
+/// and also wherever the clipped factor is 0.
+#[inline(always)]
+pub(crate) fn partition_pair_step(scheme: PartitionScheme, mu: f64, a_corr: f64) -> (f64, f64) {
+    match scheme {
+        PartitionScheme::Becke => becke_pair_step(mu, a_corr),
+        PartitionScheme::Ssf => {
+            let nu = mu + a_corr * (1.0 - mu * mu);
+            let dnu_dmu = 1.0 - 2.0 * a_corr * mu;
+            let s = ssf_cell_factor(nu);
+            if s == 0.0 {
+                return (0.0, 0.0);
+            }
+            let (_, g1) = smoothing_and_slope(PartitionScheme::Ssf, nu);
+            (s, -0.5 * g1 * dnu_dmu)
+        }
+    }
+}
+
+/// `(g, g', g'')` of SSF's smoothing in `nu`: the polynomial
+/// `(35m - 35m^3 + 21m^5 - 5m^7)/16`, `m = nu/a`, inside `|nu| < a` and the
+/// constants `-1`, `1` (zero slope and curvature) outside it.
+pub(crate) fn ssf_smoothing_derivs(nu: f64) -> (f64, f64, f64) {
+    if nu <= -SSF_A || nu >= SSF_A {
+        return (ssf_smoothing(nu), 0.0, 0.0);
+    }
+    let m = nu / SSF_A;
+    let one = 1.0 - m * m;
+    let g1 = 35.0 * one * one * one / (16.0 * SSF_A);
+    let g2 = -210.0 * m * one * one / (16.0 * SSF_A * SSF_A);
+    (ssf_smoothing(nu), g1, g2)
 }
 
 /// See [`BeckeTable`]: `2^30`, the point-to-atom over atom-to-atom distance ratio
@@ -915,6 +1061,15 @@ pub enum PartitionScheme {
 }
 
 impl PartitionScheme {
+    /// What a grid certificate appends for this partition: nothing for
+    /// Becke (the partition before Dec 2026), `", ssf partition"` for SSF.
+    pub fn certificate_suffix(self) -> &'static str {
+        match self {
+            PartitionScheme::Becke => "",
+            PartitionScheme::Ssf => ", ssf partition",
+        }
+    }
+
     /// Strict parse: `"becke"` or `"ssf"` (case-insensitive); anything else
     /// is an error (config honesty — never a silent default).
     pub fn parse_config_str(s: &str) -> Result<Self, ferric_core::error::FerricError> {
@@ -1784,7 +1939,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod partition_over_tests {
+pub(crate) mod partition_over_tests {
     use super::*;
     use ferric_core::mol::{Atom, Molecule};
 
@@ -2258,6 +2413,40 @@ mod partition_over_tests {
         assert_table_matches_reference(&one, &reach);
         let same = Molecule::parse_xyz("3\nsame\nH 0 0 0\nH 0 0 0\nH 0 0 1\n", 0, 2).unwrap();
         assert_table_matches_reference(&same, &reach);
+        // A water chain: heteroatomic pairs (unequal radii, a_corr != 0) on the
+        // nearest-atom prescreen, and an H as the nearest atom of many points.
+        let mut s = String::from("36\nwater chain\n");
+        for i in 0..12 {
+            let x = i as f64 * 2.85;
+            s.push_str(&format!(
+                "O {x} 0 0\nH {} 0 0\nH {} 0.926627 0\n",
+                x + 0.9572,
+                x - 0.239987
+            ));
+        }
+        let water = Molecule::parse_xyz(&s, 0, 1).unwrap();
+        let (zeros, _) = assert_table_matches_reference(&water, &reach);
+        assert!(zeros > 1000, "the prescreen was not exercised: {zeros}");
+    }
+
+    /// A water chain: heteroatomic pairs (unequal radii, a_corr != 0) on the
+    /// nearest-atom prescreen of [`BeckeTable::cells`], and an H as the nearest
+    /// atom of many points.
+    #[test]
+    fn table_weight_keeps_the_bits_on_a_water_chain() {
+        let reach = [0.001, 0.3, 1.0, 2.5, 7.0, 40.0, 1e4];
+        let mut s = String::from("36\nwater chain\n");
+        for i in 0..12 {
+            let x = i as f64 * 2.85;
+            s.push_str(&format!(
+                "O {x} 0 0\nH {} 0 0\nH {} 0.926627 0\n",
+                x + 0.9572,
+                x - 0.239987
+            ));
+        }
+        let water = Molecule::parse_xyz(&s, 0, 1).unwrap();
+        let (zeros, _) = assert_table_matches_reference(&water, &reach);
+        assert!(zeros > 1000, "the prescreen was not exercised: {zeros}");
     }
 
     /// Atoms nearly on top of each other seen from far away leave the domain of
@@ -2422,7 +2611,7 @@ mod partition_over_tests {
 
     /// A compact 3-D cluster: `(H2O)_{nx·ny·nz}` on a 2.9 Å cubic lattice, each
     /// water turned by its own angle.
-    fn water_cluster(nx: u32, ny: u32, nz: u32) -> Molecule {
+    pub(crate) fn water_cluster(nx: u32, ny: u32, nz: u32) -> Molecule {
         let mut s = format!("{}\nwater cluster\n", 3 * nx * ny * nz);
         let mut i = 0.0_f64;
         for x in 0..nx {
@@ -2586,6 +2775,128 @@ mod partition_over_tests {
                 100.0 * home_zero as f64 / pts.len() as f64,
                 best_u / best_s,
             );
+        }
+    }
+
+    /// Count, not a check (B6 step 0): on the production KS grid, how many
+    /// staged points a "home cell first" pass could drop before forming the
+    /// other cells, and the share of pair evaluations that would save. A point
+    /// is provably cut when its home cell is exactly zero (inside the domain of
+    /// [`BeckeTable`]) or `scale * P_home < cut * P_X / 2` for `X` the nearest
+    /// other atom (`w <= P_home / P_X` up to rounding). `cargo test -p
+    /// ferric-dft --lib --release -- --ignored --nocapture count_home_first_skips`.
+    #[test]
+    #[ignore = "count harness, run by hand"]
+    fn count_home_first_skips() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/molecules");
+        let load = |f: &str| Molecule::load_xyz(root.join(f).to_str().unwrap()).unwrap();
+        let cut = crate::grid::DEFAULT_WEIGHT_CUT;
+        for (name, mol) in [
+            ("C12H26", load("alkane_12.xyz")),
+            ("C32H66", load("alkane_32.xyz")),
+            ("(H2O)12", water_cluster(3, 2, 2)),
+            ("(H2O)36", water_cluster(4, 3, 3)),
+            ("sulfamethoxazole", load("sulfamethoxazole.xyz")),
+        ] {
+            let n = mol.atoms.len();
+            let cfg = crate::grid::AtomicGridConfig::production();
+            let pre = crate::grid::uncut_quadrature_points(&mol, &cfg);
+            let table = BeckeTable::new_for_grad(&mol);
+            let mut sc = table.scratch();
+            let (mut anti, mut pairs) = (0usize, 0usize);
+            for a in 0..n {
+                for b in a + 1..n {
+                    pairs += 1;
+                    anti += usize::from(table.a_corr[b * n + a] == -table.a_corr[a * n + b]);
+                }
+            }
+            let (mut mu_same, mut mu_all) = (0usize, 0usize);
+            // Pair evaluations of one cell, as `cells` runs it.
+            let cell = |a: usize, rd: &[f64], may_stop: bool| -> (f64, usize) {
+                let (rab, ac) = (
+                    &table.r_ab[a * n..a * n + n],
+                    &table.a_corr[a * n..a * n + n],
+                );
+                let (mut p, mut k) = (1.0_f64, 0usize);
+                for b in 0..n {
+                    if a == b || rab[b] < 1e-12 {
+                        continue;
+                    }
+                    let mu = (rd[a] - rd[b]) / rab[b];
+                    let nu = mu + ac[b] * (1.0 - mu * mu);
+                    p *= 0.5 * (1.0 - becke_smoothing(nu, 3));
+                    k += 1;
+                    if may_stop && p == 0.0 {
+                        break;
+                    }
+                }
+                (p, k)
+            };
+            let mut rd = vec![0.0; n];
+            let (mut dropped, mut home_zero, mut provable, mut wrong) =
+                (0usize, 0usize, 0usize, 0usize);
+            let (mut pairs_full, mut pairs_b6) = (0usize, 0usize);
+            for &(home, q, scale) in &pre {
+                let may_stop = table.distances(q, &mut rd);
+                let mut full = 0usize;
+                let mut pc = vec![0.0; n];
+                for a in 0..n {
+                    let (p, k) = cell(a, &rd, may_stop);
+                    pc[a] = p;
+                    full += k;
+                }
+                let w = scale * table.weight(q, home, &mut sc);
+                let is_dropped = !(w.is_nan() || w.abs() >= cut);
+                dropped += usize::from(is_dropped);
+                pairs_full += full;
+                let x = (0..n)
+                    .filter(|&b| b != home)
+                    .min_by(|&i, &j| rd[i].total_cmp(&rd[j]))
+                    .unwrap_or(home);
+                let (ph, kh) = cell(home, &rd, may_stop);
+                let (px, kx) = cell(x, &rd, may_stop);
+                assert_eq!(ph.to_bits(), pc[home].to_bits());
+                let skip = may_stop && (ph == 0.0 || scale * ph < 0.5 * cut * px);
+                if skip {
+                    provable += 1;
+                    home_zero += usize::from(ph == 0.0);
+                    wrong += usize::from(!is_dropped);
+                    pairs_b6 += kh + if ph == 0.0 { 0 } else { kx };
+                } else {
+                    pairs_b6 += full;
+                }
+                if !is_dropped {
+                    for a in 0..n {
+                        for b in 0..n {
+                            if a == b || table.r_ab[a * n + b] < 1e-12 {
+                                continue;
+                            }
+                            let d = rd[a] - rd[b];
+                            mu_all += 1;
+                            mu_same += usize::from(
+                                (d / table.r_ab[a * n + b]).to_bits()
+                                    == (d * table.inv_r_ab[a * n + b]).to_bits(),
+                            );
+                        }
+                    }
+                }
+            }
+            println!(
+                "{name}: antisymmetric a_corr pairs {anti}/{pairs}; kept-point pairs with \
+                 (ra-rb)/R == (ra-rb)*(1/R): {:.1}%",
+                100.0 * mu_same as f64 / mu_all.max(1) as f64
+            );
+            let npre = pre.len();
+            println!(
+                "{name}: {n} atoms, {npre} staged pts; cut by reference {dropped} ({:.1}%); \
+                 home-first skippable {provable} ({:.1}%, of which P_home==0 {home_zero}); \
+                 unsound {wrong}; pair evals full {pairs_full} -> {pairs_b6} ({:.1}% saved)",
+                100.0 * dropped as f64 / npre as f64,
+                100.0 * provable as f64 / npre as f64,
+                100.0 * (1.0 - pairs_b6 as f64 / pairs_full as f64),
+            );
+            assert_eq!(wrong, 0);
         }
     }
 }

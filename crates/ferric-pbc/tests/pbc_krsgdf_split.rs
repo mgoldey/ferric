@@ -291,6 +291,7 @@ fn unfold(mesh: &KPointMesh, dk: &[Array2<Complex64>]) -> Array2<f64> {
 fn gamma_restricted(d: Array2<f64>) -> ScfResult {
     let n = d.nrows();
     ScfResult {
+        pcm: None,
         guess_basis: None,
         spin: Spin::Restricted,
         energy: 0.0,
@@ -313,6 +314,7 @@ fn gamma_restricted(d: Array2<f64>) -> ScfResult {
         df_jk: None,
         cosx_final: None,
         cosx_schedule: None,
+        rsh_lr: None,
         convergence: None,
         rohf_spin_focks: None,
         xc: None,
@@ -324,6 +326,7 @@ fn gamma_restricted(d: Array2<f64>) -> ScfResult {
 fn gamma_unrestricted(da: Array2<f64>, db: Array2<f64>) -> ScfResult {
     let n = da.nrows();
     ScfResult {
+        pcm: None,
         guess_basis: None,
         spin: Spin::Unrestricted,
         energy: 0.0,
@@ -346,6 +349,7 @@ fn gamma_unrestricted(da: Array2<f64>, db: Array2<f64>) -> ScfResult {
         df_jk: None,
         cosx_final: None,
         cosx_schedule: None,
+        rsh_lr: None,
         convergence: None,
         rohf_spin_focks: None,
         xc: None,

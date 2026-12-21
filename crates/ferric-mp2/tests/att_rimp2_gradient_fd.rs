@@ -108,7 +108,7 @@ fn att(omega_ang_inv: f64, scaling: f64, frozen_core: usize) -> AttenuatedMp2Con
 }
 
 fn rijk() -> ScfJk {
-    ScfJk::rijk("def2-universal-jkfit")
+    ScfJk::rijk(ferric_scf::FitBasis::bundled("def2-universal-jkfit").unwrap())
 }
 
 /// One geometry's prepared bases, Coulomb bounds and tight RHF on `jk`.

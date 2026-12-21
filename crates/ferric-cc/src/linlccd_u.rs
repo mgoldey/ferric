@@ -28,8 +28,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{dress_3index, transform_3center_ov};
-use ferric_mp2::rimp2::cholesky_inverse_sqrt;
+use ferric_mp2::mo_transform::DressedRi;
 use ferric_mp2::spinorbital_u::{interleaved_dims, u_asym_oovv, u_asym_same, SpinBlocks};
 use ferric_scf::result::Spin;
 use ferric_scf::ScfResult;
@@ -231,13 +230,11 @@ pub fn u_linlccd(
     let vir_a = c_a.slice(ndarray::s![.., nocc_a_tot..]).to_owned();
     let vir_b = c_b.slice(ndarray::s![.., nocc_b_tot..]).to_owned();
 
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
+    let ri = DressedRi::new(op, obs, dfbs)?;
 
     // Per-spin dressed 3-index blocks.
-    let b_ov_a = dress_3index(&transform_3center_ov(&eri3_ao, &occ_a, &vir_a), &v_inv_sqrt);
-    let b_ov_b = dress_3index(&transform_3center_ov(&eri3_ao, &occ_b, &vir_b), &v_inv_sqrt);
+    let b_ov_a = ri.block(&occ_a, &vir_a);
+    let b_ov_b = ri.block(&occ_b, &vir_b);
 
     // oovv: three distinct spin combinations of (ia|jb).
     let g_ovov_aa = chemist(&b_ov_a, &b_ov_a);
@@ -256,8 +253,8 @@ pub fn u_linlccd(
     );
 
     let oooo_t = if matches!(variant, LadderVariant::Hh | LadderVariant::Full) {
-        let b_oo_a = dress_3index(&transform_3center_ov(&eri3_ao, &occ_a, &occ_a), &v_inv_sqrt);
-        let b_oo_b = dress_3index(&transform_3center_ov(&eri3_ao, &occ_b, &occ_b), &v_inv_sqrt);
+        let b_oo_a = ri.block(&occ_a, &occ_a);
+        let b_oo_b = ri.block(&occ_b, &occ_b);
         let g_aa = chemist(&b_oo_a, &b_oo_a);
         let g_ab = chemist(&b_oo_a, &b_oo_b);
         let g_bb = chemist(&b_oo_b, &b_oo_b);
@@ -276,8 +273,8 @@ pub fn u_linlccd(
     };
 
     let vvvv_t = if matches!(variant, LadderVariant::Full) {
-        let b_vv_a = dress_3index(&transform_3center_ov(&eri3_ao, &vir_a, &vir_a), &v_inv_sqrt);
-        let b_vv_b = dress_3index(&transform_3center_ov(&eri3_ao, &vir_b, &vir_b), &v_inv_sqrt);
+        let b_vv_a = ri.block(&vir_a, &vir_a);
+        let b_vv_b = ri.block(&vir_b, &vir_b);
         let g_aa = chemist(&b_vv_a, &b_vv_a);
         let g_ab = chemist(&b_vv_a, &b_vv_b);
         let g_bb = chemist(&b_vv_b, &b_vv_b);
@@ -294,7 +291,7 @@ pub fn u_linlccd(
     } else {
         None
     };
-    drop(eri3_ao);
+    drop(ri);
 
     let oovv_t = Tensor::new(v_oovv.clone(), [Axis::O, Axis::O, Axis::V, Axis::V]);
 

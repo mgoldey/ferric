@@ -412,7 +412,14 @@ VALUES = {
     "grid_angular": 110,
     "grid_prune": "none",
     "grid_weight_cut": 1e-14,
+    "grid_partition": "becke",
     "df_guess": True,
+    "rsh_sr_exchange": "link",
+    "rsh_lr_exchange": "cosx",
+    "rsh_lr_anchor": "link",
+    "rsh_lr_anchor_threshold": 1e-3,
+    "rsh_sr_ace": 3,
+    "screening": "csb",
 }
 
 

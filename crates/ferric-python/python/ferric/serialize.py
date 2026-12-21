@@ -32,7 +32,8 @@ the schema whose getters return a list or dict (``frequencies``,
 ``normal_modes``, ``weights``, ``dm1``, ``ci_vector``...) are therefore filtered
 out and never emitted, and an optional dict (``cosx_final_pass``,
 ``guess_basis``...) appears only when it is ``None``; changing that is an
-output change left for its own release. A getter that raises
+output change left for its own release. ``certificate``, ``fno`` and
+``rsh_lr`` are the exceptions: their dicts are written in full. A getter that raises
 ``AttributeError`` or ``NotImplementedError`` is left out. Any other object
 (one ferric does not define, or a ferric exception) is read by reflection: its
 public non-callable attributes.
@@ -40,7 +41,9 @@ public non-callable attributes.
 ``read_run_log`` parses the CLI's JSON Lines run log (``--json`` /
 ``<input>.ferric.jsonl``): one object per line, each with ``record`` (kind),
 ``seq`` and ``t``; the first is ``run_start`` (``schema``, ``ferric_version``,
-``git_sha``, ``timestamp``, ``config``, ``molecule``).
+``git_sha``, ``timestamp``, ``config``, ``molecule``). The fixed path holds
+the newest run; earlier runs of the same input are kept as
+``<path>.1``, ``<path>.2``, ... (higher is newer).
 """
 
 from __future__ import annotations
@@ -78,6 +81,10 @@ _SCALARS = (bool, int, float, str, type(None))
 # list, which JSON can hold (``DfMoBatches.aux_range``).
 _PAIR_FIELDS = frozenset({"aux_range"})
 
+# Getters that return a dict (or None): written through ``_plain``. ``fno`` is
+# ``CcResult.fno``, None for a canonical result and a dict when FNO truncation ran.
+_STRUCTURED_FIELDS = frozenset({"certificate", "fno", "rsh_lr"})
+
 
 def _is_int_pair(value: Any) -> bool:
     return (
@@ -106,6 +113,9 @@ def _s(fields: str, arrays: str = "") -> ResultSchema:
 # getter stays out: to_dict(result.molecule) serializes the geometry.
 NOT_SERIALIZED: dict[str, frozenset[str]] = {
     "FrequencyResult": frozenset({"molecule"}),
+    # The per-range terms are RangeTerms objects; serialize them with
+    # to_dict(result.full) etc.
+    "RsMp2RpaResult": frozenset({"full", "lr", "sr"}),
 }
 
 # The result schema (roadmap item 13), generated from the reflected field set
@@ -114,6 +124,12 @@ NOT_SERIALIZED: dict[str, frozenset[str]] = {
 # NOT_SERIALIZED, and requires an entry for every exported ferric class. List-
 # and dict-valued fields in it are filtered out by to_dict (module docstring).
 RESULT_SCHEMA: dict[str, ResultSchema] = {
+    "Adc2Result": _s(
+        (
+            "certificate excitation_energies mp2_correlation_energy "
+            "newton_iterations products residuals rhf_energy singles_weight"
+        ),
+    ),
     "AoIntegrals": _s("nao nelec"),
     "_NativeProgram": _s("buffer_allocs calls nbytes"),
     "AttenuatedMp2Result": _s(
@@ -131,7 +147,12 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "BoysResult": _s("converged iterations"),
     "BseResult": _s(
-        "certificate eps_qp nocc nvir omega oscillator_strength qp_suspect_mos",
+        (
+            "certificate eps_qp iterations method nocc nvir omega "
+            "oscillator_strength pcm_full_self_energy pcm_response_epsilon "
+            "pcm_state_specific "
+            "qp_suspect_mos residuals solver"
+        ),
     ),
     "CasCiResult": _s(
         (
@@ -150,7 +171,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "CcResult": _s(
         (
-            "certificate correlation_energy ladder_block ladder_route reference "
+            "certificate correlation_energy fno ladder_block ladder_route reference "
             "spin_components t_correction"
         ),
     ),
@@ -165,6 +186,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         "density_alpha density_beta orbital_energies_alpha orbital_energies_beta",
     ),
     "ConformerEnsemble": _s(""),
+    "CosxK": _s("cache_bytes last_timings nao npts"),
     "Cphf": _s("", "density"),
     "DfJk": _s("naux"),
     "DfMoBatches": _s("aux_block aux_range batch_size naux path peak_gb"),
@@ -172,7 +194,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         (
             "certificate converged cosx_final_pass df_guess dispersion_model "
             "e_dispersion e_scf e_xc energy exit_reason fock_hooked guess_basis iterations "
-            "one_step_energy_drop precision ri_j_precision ri_k_precision "
+            "one_step_energy_drop precision ri_j_precision ri_k_precision rsh_lr "
             "stationarity_tol total_energy volume_ratios"
         ),
         "density mo_coefficients orbital_energies gradient",
@@ -235,6 +257,9 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "n_grid_points nao neighbour_cutoff timings total_energy"
         ),
         "density gradient",
+    ),
+    "GridLrCoulomb": _s(
+        "beta eps h memory_bytes n_pairs nao omega origin padded_shape shape wr"
     ),
     "GwResult": _s(
         (
@@ -339,6 +364,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
         "orbital_energies gradient",
     ),
+    "ProgressScope": _s("active"),
     "QmmmOptimizeResult": _s("certificate converged energy steps"),
     "QmmmResult": _s("certificate converged e_pol energy iterations mm_energy"),
     "QmmmSystem": _s(""),
@@ -372,6 +398,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "reference rhf_energy scf_jk total_energy"
         ),
     ),
+    "RangeTerms": _s("dmp2 e_mp2 e_os e_ss e_ss_split ring"),
     "SaddleResult": _s(
         (
             "certificate converged coords energy hessian_source imaginary_mode "
@@ -390,6 +417,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "scf_jk sos_corr total_energy"
         ),
     ),
+    "SplitRiJ": _s("memory_bytes naux"),
     "SymmetricRhfResult": _s(
         (
             "converged energy iterations max_symmetrization_shift "
@@ -399,9 +427,16 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     ),
     "TddftResult": _s(
         (
-            "c_hf c_lr certificate excitation_energies fxc_included grid "
-            "iterations method n_roots omega oscillator_strengths reference "
-            "residuals s2 s2_reference solver spin"
+            "atom_partition atom_partitions c_hf c_lr certificate "
+            "dominant_pairs excitation_energies fxc_included grid "
+            "hole_weights hole_weights_by_partition iterations kernel "
+            "memory_budget_explicit memory_budget_gb memory_plan "
+            "memory_projected_peak_gb method n_roots omega "
+            "oscillator_strengths particle_weights "
+            "particle_weights_by_partition pcm_epsilon pcm_epsilon_response "
+            "pcm_n_tesserae pcm_solvation reference residuals s2 "
+            "s2_reference solver spin transition_dipoles x_amplitudes "
+            "y_amplitudes"
         ),
     ),
     "TdhfStaticPolarizabilityResult": _s("certificate iso nocc nvir tensor"),
@@ -491,7 +526,7 @@ def to_dict(obj: Any, arrays: bool = False) -> dict[str, Any]:
             continue
         if isinstance(value, np.generic):
             value = value.item()
-        if name == "certificate":
+        if name in _STRUCTURED_FIELDS:
             out[name] = _plain(value)
         elif isinstance(value, _SCALARS):
             out[name] = value

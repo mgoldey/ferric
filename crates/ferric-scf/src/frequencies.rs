@@ -329,6 +329,15 @@ pub struct FrequencyConfig {
     /// Hessian is measurably noisier than the cold one (module docs); unused
     /// by the analytic Hessians (one SCF).
     pub scf_warm_start: bool,
+    /// Finite-difference Hessians: keep every completed displaced gradient in
+    /// this resume file and reuse the stored ones
+    /// ([`crate::geom_restart`]). The identity adds the reference geometry
+    /// and `delta`, so another step size is refused. Each stored row is the
+    /// gradient a fresh run computes at that displacement (the reference SCF,
+    /// and with it a warm start's anchor, is solved again on every run), so a
+    /// resumed Hessian is bit-identical to an uninterrupted one. `None` (the
+    /// default) writes nothing; unused by the analytic Hessians.
+    pub fd_resume: Option<crate::geom_restart::ResumeSpec>,
 }
 
 impl Default for FrequencyConfig {
@@ -338,6 +347,7 @@ impl Default for FrequencyConfig {
             reference: FrequencyReference::Rhf,
             hessian: HessianMethod::Auto,
             scf_warm_start: false,
+            fd_resume: None,
         }
     }
 }
@@ -492,6 +502,7 @@ pub fn harmonic_frequencies(
         )));
     }
     if let Some(res) = analytic_route(ctx, mol, basis_name, op, scf_config, freq_config)? {
+        note_unused_fd_resume(freq_config);
         return Ok(res);
     }
     if !(freq_config.delta.is_finite() && freq_config.delta > 0.0) {
@@ -503,6 +514,8 @@ pub fn harmonic_frequencies(
 
     // Fail fast on a missing mass before spending 6N SCF evaluations.
     let masses = atom_masses(mol)?;
+    // And on a resume file of another calculation.
+    let mut rows = open_fd_rows(freq_config.fd_resume.as_ref(), mol, freq_config.delta)?;
 
     // Energy at the undisplaced geometry, and an early check that the method
     // combination actually produces a gradient at all.
@@ -512,10 +525,17 @@ pub fn harmonic_frequencies(
     let (energy, _, reference_scf) =
         energy_gradient_and_result(ctx, mol, basis_name, op, scf_config, reference, &mut warm)?;
 
-    let mut res = fd_hessian_frequencies(mol, &masses, freq_config.delta, energy, |m| {
-        energy_gradient_and_result(ctx, m, basis_name, op, scf_config, reference, &mut warm)
-            .map(|(_, g, _)| g)
-    })?
+    let mut res = fd_hessian_frequencies(
+        mol,
+        &masses,
+        freq_config.delta,
+        energy,
+        rows.as_mut(),
+        |m| {
+            energy_gradient_and_result(ctx, m, basis_name, op, scf_config, reference, &mut warm)
+                .map(|(_, g, _)| g)
+        },
+    )?
     .with_reference_scf(
         reference_scf,
         &crate::gradient::gradient_task_config(scf_config),
@@ -639,6 +659,7 @@ pub fn harmonic_frequencies_with_scf_correction(
     }
     check_scf_correction_config(freq_config)?;
     let masses = atom_masses(mol)?;
+    let mut rows = open_fd_rows(freq_config.fd_resume.as_ref(), mol, freq_config.delta)?;
 
     let mut warm = ScfWarmStart::anchored(freq_config.scf_warm_start);
     let mut corrected = |m: &Molecule| -> Result<CorrectedPoint, FerricError> {
@@ -675,9 +696,14 @@ pub fn harmonic_frequencies_with_scf_correction(
     };
 
     let (energy, correction_energy, _, reference_scf) = corrected(mol)?;
-    let mut res = fd_hessian_frequencies(mol, &masses, freq_config.delta, energy, |m| {
-        corrected(m).map(|(_, _, g, _)| g)
-    })?
+    let mut res = fd_hessian_frequencies(
+        mol,
+        &masses,
+        freq_config.delta,
+        energy,
+        rows.as_mut(),
+        |m| corrected(m).map(|(_, _, g, _)| g),
+    )?
     .with_reference_scf(
         reference_scf,
         &crate::gradient::gradient_task_config(scf_config),
@@ -736,6 +762,7 @@ pub fn harmonic_frequencies_with_geometric_correction(
     let at_reference = correction(mol)?;
     check_geometric_correction_shape(mol, &at_reference)?;
     if let Some(res) = analytic_route(ctx, mol, basis_name, op, scf_config, freq_config)? {
+        note_unused_fd_resume(freq_config);
         return with_correction_hessian(mol, res, &at_reference);
     }
     harmonic_frequencies_with_scf_correction(
@@ -806,6 +833,21 @@ pub fn harmonic_frequencies_from_gradient(
     energy: f64,
     gradient_at: impl FnMut(&Molecule) -> Result<Array2<f64>, FerricError>,
 ) -> Result<FrequencyResult, FerricError> {
+    harmonic_frequencies_from_gradient_resumable(mol, delta, energy, None, gradient_at)
+}
+
+/// [`harmonic_frequencies_from_gradient`] with the stencil's completed rows
+/// kept in (and reused from) the resume file `resume`
+/// ([`FrequencyConfig::fd_resume`]); `None` is
+/// [`harmonic_frequencies_from_gradient`]. The caller's identity must pin the
+/// surface `gradient_at` evaluates; this adds the geometry and `delta`.
+pub fn harmonic_frequencies_from_gradient_resumable(
+    mol: &Molecule,
+    delta: f64,
+    energy: f64,
+    resume: Option<&crate::geom_restart::ResumeSpec>,
+    gradient_at: impl FnMut(&Molecule) -> Result<Array2<f64>, FerricError>,
+) -> Result<FrequencyResult, FerricError> {
     let natoms = mol.atoms.len();
     if natoms < 2 {
         return Err(FerricError::General(format!(
@@ -818,20 +860,66 @@ pub fn harmonic_frequencies_from_gradient(
         )));
     }
     let masses = atom_masses(mol)?;
-    fd_hessian_frequencies(mol, &masses, delta, energy, gradient_at)
+    let mut rows = open_fd_rows(resume, mol, delta)?;
+    fd_hessian_frequencies(mol, &masses, delta, energy, rows.as_mut(), gradient_at)
+}
+
+/// The resume file of a finite-difference stencil, opened and checked
+/// before any displaced gradient is computed.
+fn open_fd_rows(
+    resume: Option<&crate::geom_restart::ResumeSpec>,
+    mol: &Molecule,
+    delta: f64,
+) -> Result<Option<crate::geom_restart::FdRows>, FerricError> {
+    resume
+        .map(|spec| crate::geom_restart::FdRows::open(spec, mol, delta))
+        .transpose()
+}
+
+/// Say so when a resume file was asked for and an analytic Hessian ran.
+fn note_unused_fd_resume(freq_config: &FrequencyConfig) {
+    if let Some(spec) = &freq_config.fd_resume {
+        println!(
+            "note: the Hessian is analytic (one SCF), so the finite-difference resume \
+             file {} was neither read nor written",
+            spec.path.display()
+        );
+    }
 }
 
 /// Steps 1-5 of the finite-difference pipeline: central-difference
 /// `gradient_at` over every Cartesian coordinate, symmetrize (recording the
 /// asymmetry), and hand the Hessian to [`frequencies_from_cartesian_hessian`].
 /// `energy` is the already-computed energy at the undisplaced geometry.
+/// With `rows`, a stored displaced gradient is used instead of calling
+/// `gradient_at`, and each computed one is appended there as soon as it
+/// exists; `n_gradient_evaluations` counts the stencil's gradients either way.
 fn fd_hessian_frequencies(
     mol: &Molecule,
     masses: &[f64],
     delta: f64,
     energy: f64,
+    mut rows: Option<&mut crate::geom_restart::FdRows>,
     mut gradient_at: impl FnMut(&Molecule) -> Result<Array2<f64>, FerricError>,
 ) -> Result<FrequencyResult, FerricError> {
+    let natoms = mol.atoms.len();
+    let mut displaced = |b: usize, plus: bool, m: &Molecule| -> Result<Array2<f64>, FerricError> {
+        if let Some(stored) = rows.as_deref().and_then(|r| r.get(b, plus)) {
+            return Array2::from_shape_vec((natoms, 3), stored.to_vec())
+                .map_err(|e| FerricError::General(format!("stored gradient row: {e}")));
+        }
+        let g = gradient_at(m)?;
+        if let Some(r) = rows.as_deref_mut() {
+            if g.dim() != (natoms, 3) {
+                return Err(FerricError::General(format!(
+                    "harmonic frequencies: the gradient is {:?} for {natoms} atoms",
+                    g.dim()
+                )));
+            }
+            r.append(b, plus, &g.iter().copied().collect::<Vec<_>>())?;
+        }
+        Ok(g)
+    };
     let n_coord = 3 * mol.atoms.len();
 
     // --- Step 1: central-difference the analytic gradient -----------------
@@ -849,8 +937,8 @@ fn fd_hessian_frequencies(
         displace(&mut mol_p, atom, coord, delta);
         displace(&mut mol_m, atom, coord, -delta);
 
-        let g_p = gradient_at(&mol_p)?;
-        let g_m = gradient_at(&mol_m)?;
+        let g_p = displaced(b, true, &mol_p)?;
+        let g_m = displaced(b, false, &mol_m)?;
         n_evals += 2;
 
         for a in 0..n_coord {
@@ -1062,8 +1150,15 @@ fn analytic_if_selected(
     } else {
         crate::hessian::MetricGate::Auto
     };
-    let available =
-        analytic_available(mol, basis_name, op, scf_config, freq_config.reference, gate);
+    let available = analytic_available(
+        ctx,
+        mol,
+        basis_name,
+        op,
+        scf_config,
+        freq_config.reference,
+        gate,
+    );
     match (available, freq_config.hessian) {
         (Ok(rik_metric), _) => match freq_config.reference {
             FrequencyReference::Uhf => {
@@ -1098,7 +1193,10 @@ fn warn_if_libint_lacks_class(e: &FerricError) {
     }
 }
 
+/// Collective: the check is agreed over `ctx` (every rank takes the same
+/// route, [`crate::hessian::analytic_hessian_check`]).
 fn analytic_available(
+    ctx: &ParallelContext,
     mol: &Molecule,
     basis_name: &str,
     op: Operator,
@@ -1108,7 +1206,7 @@ fn analytic_available(
 ) -> Result<Option<crate::hessian_df_k::RikConditioning>, FerricError> {
     let bs = ferric_core::basis::bundled(basis_name)?;
     let prep = PreparedBasis::new(mol, &bs)?;
-    crate::hessian::analytic_hessian_check(reference, mol, &prep, op, scf_config, gate)
+    crate::hessian::analytic_hessian_check(ctx, reference, mol, &prep, op, scf_config, gate)
 }
 
 /// Harmonic frequencies from the ANALYTIC RHF Hessian ([`crate::hessian`]).
@@ -1212,7 +1310,16 @@ pub fn harmonic_frequencies_analytic_rohf(
     atom_masses(mol)?;
     let bs = ferric_core::basis::bundled(basis_name)?;
     let prep = PreparedBasis::new(mol, &bs)?;
-    crate::hessian::analytic_rohf_hessian_available(mol, &prep, op, scf_config)?;
+    // Agreed over the ranks (the RI-K memory probe reads this rank's pool).
+    crate::hessian::analytic_hessian_check(
+        ctx,
+        FrequencyReference::Rohf,
+        mol,
+        &prep,
+        op,
+        scf_config,
+        crate::hessian::MetricGate::Auto,
+    )?;
     let bounds = SchwarzBounds::compute(op, &prep)?;
     let res = solve_rohf(ctx, mol, &prep, op, &bounds, scf_config)?;
     crate::hessian::analytic_frequencies_rohf(ctx, mol, &prep, op, &bounds, &res, scf_config)
@@ -1659,9 +1766,18 @@ pub(crate) fn energy_gradient_and_result(
     reference: FrequencyReference,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>, ScfResult), FerricError> {
-    let bs = ferric_core::basis::bundled(basis_name)?;
-    let prep = PreparedBasis::new(mol, &bs)?;
-    let bounds = SchwarzBounds::compute(op, &prep)?;
+    use crate::rank_agree::{agree_ok, stage};
+    // The set-up and the gradient are each rank's own (no collective; the
+    // gradient walks charge this rank's pool), and the next displaced SCF is
+    // a collective: both are agreed, so a rank where one failed does not
+    // leave the others in that SCF.
+    let setup = (|| {
+        let bs = ferric_core::basis::bundled(basis_name)?;
+        let prep = PreparedBasis::new(mol, &bs)?;
+        let bounds = SchwarzBounds::compute(op, &prep)?;
+        Ok((bs, prep, bounds))
+    })();
+    let (bs, prep, bounds) = agree_ok(ctx, setup, stage::GEOMETRY_SETUP)?;
 
     // Each arm differentiates the exchange the SCF actually built: exactly the
     // historical ks_gradient_* / *hf_gradient calls unless `k_builder = "cosx"`
@@ -1682,7 +1798,8 @@ pub(crate) fn energy_gradient_and_result(
             crate::optimize::require_converged(&res)?;
             let grad = crate::gradient::restricted_scf_gradient(
                 mol, &prep, &bs, op, &bounds, config, &res,
-            )?;
+            );
+            let grad = agree_ok(ctx, grad, stage::SCF_GRADIENT)?;
             Ok((res.energy, grad, res))
         }
         FrequencyReference::Uhf => {
@@ -1693,7 +1810,8 @@ pub(crate) fn energy_gradient_and_result(
             let res = solve_uhf_warm(ctx, mol, &prep, &bounds, config, warm)?;
             let grad = crate::gradient::unrestricted_scf_gradient(
                 mol, &prep, &bs, op, &bounds, config, &res,
-            )?;
+            );
+            let grad = agree_ok(ctx, grad, stage::SCF_GRADIENT)?;
             Ok((res.energy, grad, res))
         }
         FrequencyReference::Rohf => {
@@ -1704,7 +1822,8 @@ pub(crate) fn energy_gradient_and_result(
             let res = solve_rohf_warm(ctx, mol, &prep, op, &bounds, config, warm)?;
             let grad = crate::gradient::restricted_open_scf_gradient(
                 mol, &prep, &bs, op, &bounds, config, &res,
-            )?;
+            );
+            let grad = agree_ok(ctx, grad, stage::SCF_GRADIENT)?;
             Ok((res.energy, grad, res))
         }
     }
@@ -1803,15 +1922,30 @@ mod tests {
             .zip(&rc.frequencies)
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f64, f64::max);
-        let it = |r: &FrequencyResult| r.scf_warm_start.iter().map(|x| x.iterations).sum::<usize>();
+        // SCF work, as (exact, density-fitted pre-stage) iteration counts.
+        // Every displaced SCF of BOTH runs may start with the fitted
+        // pre-stage (a cold one from MINAO, a warm one from the reference's
+        // orbitals), and both then hand the exact stage the fitted fixed
+        // point, so the warm start's saving can sit entirely in the fitted
+        // column (measured: water/6-31G exact 76 vs 76).
+        let it = |r: &FrequencyResult| {
+            r.scf_warm_start.iter().fold((0usize, 0usize), |(e, d), x| {
+                (e + x.iterations + x.wasted_iterations, d + x.df_iterations)
+            })
+        };
+        let (wa, ca) = (it(&rw), it(&rc));
         eprintln!(
             "{basis}: |H_warm - H_cold|_max {dh:.2e} (bound {bound:.2e}, K {k:.3}, n {n}); \
              max |dnu| {dnu:.2e} cm-1; asymmetry warm {:.2e} cold {:.2e}; \
-             SCF iterations warm {} cold {}",
-            rw.asymmetry,
-            rc.asymmetry,
-            it(&rw),
-            it(&rc)
+             SCF iterations (exact, fitted) warm {wa:?} cold {ca:?}",
+            rw.asymmetry, rc.asymmetry,
+        );
+        // The warm start saves work: no more iterations of either kind and
+        // strictly fewer in total. No exchange rate between a fitted and an
+        // exact iteration is needed for that to mean less work.
+        assert!(
+            wa.0 <= ca.0 && wa.1 <= ca.1 && wa.0 + wa.1 < ca.0 + ca.1,
+            "warm start saved no SCF work: (exact, fitted) warm {wa:?} cold {ca:?}"
         );
         assert!(dh <= bound, "|H_warm - H_cold| {dh:e} > bound {bound:e}");
         // Not a vacuum test: the warm run really started every displaced SCF
@@ -1835,7 +1969,6 @@ mod tests {
             .iter()
             .all(|r| r.cold == Some(crate::warm_start::ColdReason::Disabled)));
         assert!(dh > 0.0, "warm and cold Hessians are bit-identical");
-        assert!(it(&rw) < it(&rc), "warm start saved no SCF iterations");
     }
 
     #[test]

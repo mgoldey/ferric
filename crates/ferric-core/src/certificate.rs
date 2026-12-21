@@ -185,6 +185,7 @@ pub const METHOD_KIND_GRADES: &[(&str, Grade)] = &[
     ("eom-ccsd", Grade::ProvenNarrow),
     ("linlccd", Grade::ProvenNarrow),
     ("drpa", Grade::ProvenNarrow),
+    ("rpax", Grade::ProvenNarrow),
     ("wb97x-l-v", Grade::ProvenNarrow),
     ("b2plyp", Grade::Proven),
     ("dsd-pbep86", Grade::Proven),

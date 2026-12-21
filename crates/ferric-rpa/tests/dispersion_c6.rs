@@ -380,8 +380,8 @@ fn anisotropic_c6_vs_kumar_meath() {
         let scf_cfg = RhfConfig::default()
             .with_energy_conv(1e-9)
             .with_xc("PBE")
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &scf_cfg).unwrap();
 
         let dp = pdep_dynamic_polarizability(

@@ -24,14 +24,16 @@ Earlier releases carry one wheel per CPython (`cp3NN-cp3NN`).
 | Windows x86_64 | yes | tested in CI (platform-tests; clang-cl, not cl.exe) |
 | Linux aarch64, macOS x86_64 | no | not tested |
 
-**CPU requirement (x86_64 wheels).** The Linux and Windows wheels' OpenBLAS is
-built for one fixed kernel set, Haswell, so they need a CPU with AVX2 and FMA:
-Intel Haswell (2013) or later, AMD Excavator / Zen or later. On an older x86-64
-CPU they stop with an illegal-instruction error. The wheels do
-not use OpenBLAS's runtime CPU dispatch (`DYNAMIC_ARCH`), which once gave wrong
-numbers on a Zen 4 CI runner. On such a CPU, build from source against an
-OpenBLAS built for it. The macOS wheel needs Apple Silicon (OpenBLAS target
-VORTEX).
+**CPU requirement (x86_64 wheels).** The x86_64 wheels need a CPU with AVX2
+and FMA: Intel Haswell (2013) or later, AMD Excavator / Zen or later. On an
+older x86-64 CPU they stop with an illegal-instruction error; build from
+source against an OpenBLAS built for it. The Linux wheel's OpenBLAS picks one
+of two kernel sets when it loads: SkylakeX (AVX-512) on CPUs with AVX-512,
+including AMD Zen 4 and later, and Haswell (AVX2) on the rest. Leave
+`OPENBLAS_CORETYPE` unset: forcing the Haswell set on an AMD CPU with AVX-512
+crashed OpenBLAS's DGEMM on some Zen 4 and Zen 5 CI hosts. The Windows wheel's OpenBLAS is
+built for the Haswell set only. The macOS wheel needs Apple Silicon (OpenBLAS
+target VORTEX).
 
 libint2 and libxc are statically linked into the extension,
 and OpenBLAS ships inside the wheel as a bundled shared library, so nothing
@@ -208,6 +210,23 @@ finite differences of the analytic gradient.
 The workspace has three binaries (`ferric`, `ferric-cli` and `ferric-batch`),
 so `cargo run` needs to be told which one: `cargo run --release --bin ferric -- input.toml`.
 
+`ferric-batch [--jobs N] [--threads-per-job N] [--resume] template.toml xyz_dir out_dir` runs the
+template once per `.xyz` file in `xyz_dir` (the template's `{XYZ_FILE}` is
+replaced by its path), writing `<stem>.toml`, `<stem>.out`, `<stem>.err` and the
+run log `<stem>.ferric.jsonl` into `out_dir`. After a crash or power loss, rerun
+the same command with `--resume`: an item whose run log ends with a converged
+`run_end` record is skipped, and an item that runs again first moves its old
+`.out`, `.err` and run log to `<name>.1`, `<name>.2`, ... instead of truncating
+them. With `[optimize] resume` or `[frequencies] resume` in the template, a
+rerun item also continues its own optimization or Hessian.
+
+Each child gets `max(1, cores / jobs)` rayon threads, where `cores` is the
+parent's `RAYON_NUM_THREADS` if set, else the physical core count (6 jobs-worth
+on a 6-core, 12-thread box), and always `OPENBLAS_NUM_THREADS=1`. The layout is
+printed at start-up. `--threads-per-job N` sets the width directly; it is an
+error if `jobs x N` exceeds the core count. More `--jobs` than cores runs one
+thread per child and warns.
+
 ### Running the test suite
 
 ```bash
@@ -320,8 +339,10 @@ compiled, so it describes the loaded `.so` even if that is a symlink into
 another checkout.
 
 - A released wheel carries the plain version (`0.1.0`), the tagged commit and
-  `dirty: False`. To release, push a `vX.Y.Z` tag; there is nothing to commit,
-  and the build fails rather than ship from a dirty or unidentified tree.
+  `dirty: False`. To release, date the version's section in `CHANGELOG.md`
+  and push a `vX.Y.Z` tag; there is no version to commit, and the build fails
+  rather than ship from a dirty or unidentified tree, or without a dated
+  changelog section.
 - A build from a checkout carries a `.devN` version (`0.1.0.dev0`) and the
   commit it was built from, with `dirty: True` if tracked files had uncommitted
   changes. Untracked files do not count.

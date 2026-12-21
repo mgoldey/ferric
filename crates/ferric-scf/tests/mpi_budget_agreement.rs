@@ -103,8 +103,8 @@ fn mpi_budget_agreement_the_hessian_ri_j_precision_is_one_choice_on_every_rank()
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let cfg = RhfConfig::default()
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_density_conv(1e-9)
         .with_max_iter(100)
         .with_ri_j_precision(RiJPrecision::F32);

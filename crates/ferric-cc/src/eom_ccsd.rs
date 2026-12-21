@@ -55,9 +55,9 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
-use ferric_mp2::rimp2::{active_occ, cholesky_inverse_sqrt};
-use ferric_mp2::spinorbital::build_b;
+use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::rimp2::active_occ;
+use ferric_mp2::spinorbital::ri_b;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum_dyn, permute_to_owned, Axis};
@@ -275,7 +275,11 @@ fn choose_route(shape: EomShape, budget: usize) -> Result<(LadderRoute, MemoryPl
 /// Run-time einsum whose output may list its indices in any order: the
 /// contraction runs in the engine's (batch, left-free, right-free) order and
 /// is then permuted to `out`.
-fn ein(spec: &str, a: &ArrayD<f64>, b: &ArrayD<f64>) -> Result<ArrayD<f64>, FerricError> {
+pub(crate) fn ein(
+    spec: &str,
+    a: &ArrayD<f64>,
+    b: &ArrayD<f64>,
+) -> Result<ArrayD<f64>, FerricError> {
     let err = |m: String| FerricError::General(format!("EOM-CCSD einsum '{spec}': {m}"));
     let (ins, out) = spec.split_once("->").ok_or_else(|| err("no '->'".into()))?;
     let (l, r) = ins
@@ -298,7 +302,7 @@ fn ein(spec: &str, a: &ArrayD<f64>, b: &ArrayD<f64>) -> Result<ArrayD<f64>, Ferr
 }
 
 /// `x` with its axes permuted, standard layout.
-fn perm(x: &ArrayD<f64>, axes: &[usize]) -> ArrayD<f64> {
+pub(crate) fn perm(x: &ArrayD<f64>, axes: &[usize]) -> ArrayD<f64> {
     permute_to_owned(x.view().permuted_axes(IxDyn(axes)))
 }
 
@@ -315,7 +319,7 @@ fn make_tau(
 }
 
 /// `2 x − x` with the last two axes swapped.
-fn theta_of(x: &ArrayD<f64>) -> ArrayD<f64> {
+pub(crate) fn theta_of(x: &ArrayD<f64>) -> ArrayD<f64> {
     &(2.0 * x) - &perm(x, &[0, 1, 3, 2])
 }
 
@@ -374,20 +378,12 @@ fn build_blocks(
     c_vir: &Array2<f64>,
     route: LadderRoute,
 ) -> Result<Blocks, FerricError> {
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
+    let ri = DressedRi::new(op, obs, dfbs)?;
     use Axis::{O, V};
-    let b_ov = build_b(
-        &transform_3center_ov(&eri3_ao, c_occ, c_vir),
-        &v_inv_sqrt,
-        O,
-        V,
-    )
-    .into_inner();
-    let b_oo = build_b(&transform_3center_oo(&eri3_ao, c_occ), &v_inv_sqrt, O, O).into_inner();
-    let b_vv = build_b(&transform_3center_vv(&eri3_ao, c_vir), &v_inv_sqrt, V, V).into_inner();
-    drop(eri3_ao);
+    let b_ov = ri_b(&ri, c_occ, c_vir, O, V).into_inner();
+    let b_oo = ri_b(&ri, c_occ, c_occ, O, O).into_inner();
+    let b_vv = ri_b(&ri, c_vir, c_vir, V, V).into_inner();
+    drop(ri);
     let b_vo = perm(&b_ov, &[0, 2, 1]);
     let ladder = match route {
         LadderRoute::Dense => Ladder::Dense(ein("Pae,Pbf->aebf", &b_vv, &b_vv)?),

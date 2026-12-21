@@ -122,8 +122,8 @@ fn omega_reaches_the_operator_and_zero_recovers_coulomb() {
 
     let mut scf = RhfConfig::default();
     scf.xc = Some(WB97X_L_V_NAME.to_string());
-    scf.df_j_aux = Some("def2-universal-jkfit".to_string());
-    scf.df_k_aux = Some("def2-universal-jkfit".to_string());
+    scf.df_j_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+    scf.df_k_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let ladder = ferric_scf::ladder::ksdft_ladder(&scf);
     let lr = ferric_scf::ladder::solve_rhf_ladder(
         &ParallelContext::default(),
@@ -215,8 +215,8 @@ fn lambda_enters_the_amplitudes_and_zero_recovers_the_hybrid() {
 
     let mut scf = RhfConfig::default();
     scf.xc = Some(WB97X_L_V_NAME.to_string());
-    scf.df_j_aux = Some("def2-universal-jkfit".to_string());
-    scf.df_k_aux = Some("def2-universal-jkfit".to_string());
+    scf.df_j_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+    scf.df_k_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let ladder = ferric_scf::ladder::ksdft_ladder(&scf);
     let lr = ferric_scf::ladder::solve_rhf_ladder(
         &ParallelContext::default(),
