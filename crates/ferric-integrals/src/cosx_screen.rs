@@ -97,8 +97,7 @@ use std::f64::consts::PI;
 
 use crate::basis_bridge::PreparedBasis;
 use crate::md3c1e::{ferric_cart2sph, prim_norm, MAX_L};
-use crate::shell_pairs::packed_index;
-use crate::shell_pairs::Triangle;
+use crate::shell_pairs::{packed_index, packed_len, Triangle};
 
 /// Screening policy for the per-grid-point shell-pair sweep.
 ///
@@ -298,7 +297,7 @@ impl PairBounds {
     fn build_with(prep: &PreparedBasis, renormalize: bool) -> Result<Self, FerricError> {
         let nsh = prep.nshells();
         let shells = prep.located_shells();
-        let npair = nsh * (nsh + 1) / 2;
+        let npair = packed_len(nsh);
         let mut term_start = Vec::with_capacity(npair + 1);
         let mut terms = Vec::new();
         let mut coarse = Vec::with_capacity(npair);

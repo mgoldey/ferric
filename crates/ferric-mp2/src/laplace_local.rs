@@ -65,6 +65,7 @@
 //! and Boys localization are dense `nao³`-class steps.
 
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;
+use ferric_integrals::shell_pairs::packed_len;
 use std::time::Instant;
 
 use ferric_core::basis::BasisSet;
@@ -528,7 +529,7 @@ pub fn sos_local_energy(
     st.ao_mean = *dom.x_off.last().unwrap() as f64 / st.n_lmo.max(1) as f64;
     st.n_pairs = dom.nbrs.iter().map(Vec::len).sum();
     st.n_shell_pairs = dom.pair_owners.len();
-    st.n_shell_pairs_total = obs.nshells() * (obs.nshells() + 1) / 2;
+    st.n_shell_pairs_total = packed_len(obs.nshells());
     st.boys_converged = boys.converged;
     st.t_spaces = t0.elapsed().as_secs_f64();
 

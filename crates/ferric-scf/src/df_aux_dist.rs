@@ -40,6 +40,7 @@ use ferric_core::parallel::{aux_band_for, ParallelContext};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::{packed_index, packed_len};
 use ndarray::Array2;
 use rayon::prelude::*;
 
@@ -246,7 +247,7 @@ pub(crate) fn fill_and_exchange(
     let bands: Vec<(usize, usize)> = (0..size).map(|r| aux_band_for(naux, r, size)).collect();
     let (p0, p1) = bands[ctx.rank];
     let w = p1 - p0;
-    let pair = layout.nao() * (layout.nao() + 1) / 2;
+    let pair = packed_len(layout.nao());
     let mut raw = Array2::<f64>::zeros((w, pair));
     let mut dressed = Array2::<f64>::zeros((w, pair));
     for t in 0..plan.rounds {
@@ -303,8 +304,8 @@ fn place(
     for &s in round {
         let (f0, f1) = layout.shell_functions(s);
         let n = layout.lower_in(s);
-        debug_assert_eq!(n, f1 * (f1 + 1) / 2 - f0 * (f0 + 1) / 2);
-        segs.push((f0 * (f0 + 1) / 2, n, at));
+        debug_assert_eq!(n, packed_len(f1) - packed_len(f0));
+        segs.push((packed_index(f0, 0), n, at));
         at += n * w;
     }
     debug_assert_eq!(at, recv.len());
@@ -341,7 +342,7 @@ mod tests {
             PreparedBasis::new(&mol, &ferric_core::basis::bundled("cc-pvdz").unwrap()).unwrap();
         let layout = full_layout(&obs);
         let n = obs.nbasis();
-        assert_eq!(layout.stored_lower(), n * (n + 1) / 2);
+        assert_eq!(layout.stored_lower(), packed_len(n));
         for mu in 0..n {
             assert_eq!(layout.lower_count(mu), mu + 1);
             assert!(layout.partners(mu).iter().copied().eq(0..n as u32));
@@ -541,7 +542,7 @@ mod tests {
         let linv = ferric_core::linalg::cholesky_inverse_lower(&v).unwrap();
         let one = Plan::agreed(&ctx, &obs, naux, usize::MAX).unwrap().1;
         assert_eq!(one.rounds, 1);
-        let pair = nao * (nao + 1) / 2;
+        let pair = packed_len(nao);
         // Room for the bands and about a third of the columns per round.
         let tight = 8 * (2 * naux * pair + naux * pair);
         let cut = Plan::agreed(&ctx, &obs, naux, tight).unwrap().1;

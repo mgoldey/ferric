@@ -88,7 +88,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_integrals::shell_pairs::packed_index;
+use ferric_integrals::shell_pairs::{packed_index, packed_len};
 use ndarray::{s, Array2, ArrayView2};
 use rayon::prelude::*;
 
@@ -210,7 +210,7 @@ pub fn store_elems(n: usize) -> Option<usize> {
 /// `r` holds `(r|s)` for `s = 0..=r` at `row_start(r) + s`.
 #[inline(always)]
 fn row_start(r: usize) -> usize {
-    r * (r + 1) / 2
+    packed_index(r, 0)
 }
 
 /// The identity of the geometry and basis a store (or a contraction
@@ -284,7 +284,7 @@ fn gather_prefix_slab(store: &IncoreEri, m: usize, l0: usize, nl: usize, out: &m
         let blk = &mut out[dl * n * n..(dl + 1) * n * n];
         blk.fill(0.0);
         for a in 0..n {
-            let base = a * (a + 1) / 2;
+            let base = packed_index(a, 0);
             if base > r {
                 break;
             }
@@ -373,7 +373,7 @@ impl IncoreEri {
         let stage = ferric_core::timing::Stage::start("incore:eri-build");
         let prep = rot.as_ref().map_or(parent, |r| &r.basis.prep);
         let n = prep.nbasis();
-        let npair = n * (n + 1) / 2;
+        let npair = packed_len(n);
         let mut eri = plan.alloc_vec("in-core ERI (pq|rs)", row_start(npair))?;
         let pool = crate::engine_pool::EnginePool::new(
             op,
@@ -733,7 +733,7 @@ impl IncoreEri {
                     let r = packed_index(t.max(l), t.min(l));
                     let row = &self.eri[row_start(r)..=row_start(r) + r];
                     for a in 0..n {
-                        let base = a * (a + 1) / 2;
+                        let base = packed_index(a, 0);
                         if base > r {
                             break;
                         }

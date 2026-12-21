@@ -306,7 +306,7 @@ fn check_layout(obs: &PreparedBasis, screen: &PairScreen) -> Result<(), FerricEr
     let dims = obs.shell_dims();
     let width = |s1: usize, s2: usize| -> Option<usize> {
         let (a, b) = (*dims.get(s1)?, *dims.get(s2)?);
-        Some(if s1 == s2 { a * (a + 1) / 2 } else { a * b })
+        Some(if s1 == s2 { packed_len(a) } else { a * b })
     };
     for (k, (s1, s2)) in screen.shell_pairs.iter().enumerate() {
         let stored = screen.col_start[k + 1] - screen.col_start[k];

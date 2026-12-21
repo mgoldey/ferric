@@ -90,6 +90,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::packed_len;
 use ferric_integrals::three_index_source::{
     DressedLayout, DressedRows, F32Rounding, PackedDressOutcome, ThreeIndexSource,
 };
@@ -1569,7 +1570,7 @@ impl<'a> DfK<'a> {
         // request also holds the f32 band from the start: it is allocated
         // while both f64 bands are still live (the conversion's peak, 20
         // bytes per element), so the pool must have that peak, not 16.
-        let elems = (band.1 - band.0).saturating_mul(nao * (nao + 1) / 2);
+        let elems = (band.1 - band.0).saturating_mul(packed_len(nao));
         let mut conversion = None;
         let held = crate::df_aux_dist::reserve_agreed(
             ctx,

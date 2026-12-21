@@ -73,6 +73,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_mp2::metric_factor::{signed_split, MetricFactor};
 use ferric_mp2::mo_factors::MoPair;
@@ -1362,9 +1363,7 @@ fn exact_ao_factors(obs: &PreparedBasis, op: Operator) -> Result<Array2<f64>, Fe
         &format!("exact ring-block integrals: dense AO ERI and pair factors (nbas={nbas})"),
         exact_factor_bytes(nbas),
     )?;
-    let pair_idx: Vec<(usize, usize)> = (0..nbas)
-        .flat_map(|m| (0..=m).map(move |n| (m, n)))
-        .collect();
+    let pair_idx: Vec<(usize, usize)> = Triangle::Lower.pairs(nbas).collect();
     let g = {
         let ao = ferric_mp2::canonical::dense_ao_eri(obs, op)?;
         let at = |(m, n): (usize, usize), (l, t): (usize, usize)| {

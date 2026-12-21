@@ -20,6 +20,7 @@ use super::{chunk_width, packed_density_weights, pair_density_weights, scatter_p
 use super::{unpack_symmetric, DfJ};
 use crate::fock::JBuilder;
 use ferric_core::FerricError;
+use ferric_integrals::shell_pairs::packed_len;
 use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 use rayon::prelude::*;
@@ -84,7 +85,7 @@ impl DfJ<'_> {
         }
         match self.source.pair_screened() {
             Some((data, _)) => data.ncols(),
-            None => n * (n + 1) / 2,
+            None => packed_len(n),
         }
     }
 
