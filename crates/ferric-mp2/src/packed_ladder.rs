@@ -17,10 +17,11 @@
 //! first-order amplitudes); the arithmetic is unchanged, so the CC energies
 //! are bit-identical. `ferric_cc::ri_ladder` re-exports the public items.
 
+use crate::panel_contract::placed;
 use ferric_core::FerricError;
 use ferric_integrals::blas_threads::with_blas_threads;
 use ferric_tensors::einsum_dyn_into;
-use ferric_tensors::store::{PanelStore, Panels};
+use ferric_tensors::store::{PanelStore, Panels, Residency, Tier};
 use ndarray::{s, Array2, ArrayD, ArrayView2, ArrayViewMut2, IxDyn};
 use rayon::prelude::*;
 
@@ -660,83 +661,93 @@ pub fn ri_ladder_panels_into(
     Ok(())
 }
 
-/// The `Z⁺ | Z⁻` rows of the `a` block `a0..a0+alen` (pairs `(a, b ≥ a)` in
-/// order, rows `tri(a0, a0)..`) ADDED into `out` (`[i][j][a][b]`) at both
-/// `(a, b)` and `(b, a)`: the elements [`unpack_ladder_into`] gives those
-/// pairs, bit for bit, and no element twice across blocks.
-fn unpack_block_into(
-    (a0, alen): (usize, usize),
+/// The pair `(a, b)`, `a ≤ b < n`, at packed index `p` (the inverse of `tri`).
+fn pair_at(mut p: usize, n: usize) -> (usize, usize) {
+    let mut a = 0;
+    while a < n && p >= n - a {
+        p -= n - a;
+        a += 1;
+    }
+    (a, a + p)
+}
+
+/// The `Z⁺ | Z⁻` rows of the packed pairs `p0..p0 + n` (`(a, b ≥ a)`, `zp`
+/// `n × npair(no)`, `zm` `n × npair_strict(no)`) ADDED into `out`, the
+/// `[a][b]` slabs of the pairs `(i, j)` from slab `ij0` on, at both `(a, b)`
+/// and `(b, a)`: the elements [`unpack_ladder_into`] gives those pairs, bit
+/// for bit, and no element twice across row ranges.
+fn unpack_rows_into(
+    (p0, n): (usize, usize),
     (no, nv): (usize, usize),
-    zp: &[f64],
-    zm: &[f64],
+    (zp, zm): (&[f64], &[f64]),
+    ij0: usize,
     out: &mut [f64],
 ) {
     let nvv = nv * nv;
-    if nvv == 0 {
+    if nvv == 0 || n == 0 {
         return;
     }
-    let (po, pom) = (npair(no), npair_strict(no));
-    let p0 = tri(a0, a0, nv);
-    out.par_chunks_mut(nvv).enumerate().for_each(|(ij, slab)| {
+    let dims = (npair(no), npair_strict(no));
+    let first = pair_at(p0, nv);
+    out.par_chunks_mut(nvv).enumerate().for_each(|(s, slab)| {
+        let ij = ij0 + s;
         let ijp = IjPair::new(ij / no, ij % no, no);
-        for a in a0..a0 + alen {
-            for b in a..nv {
-                let p = tri(a, b, nv) - p0;
-                slab[a * nv + b] += z_value(zp, zm, (po, pom), p, &ijp, a, b);
-                if b > a {
-                    slab[b * nv + a] += z_value(zp, zm, (po, pom), p, &ijp, b, a);
-                }
+        let (mut a, mut b) = first;
+        for p in 0..n {
+            slab[a * nv + b] += z_value(zp, zm, dims, p, &ijp, a, b);
+            if b > a {
+                slab[b * nv + a] += z_value(zp, zm, dims, p, &ijp, b, a);
+            }
+            b += 1;
+            if b == nv {
+                a += 1;
+                b = a;
             }
         }
     });
 }
 
-/// The bare RI particle–particle ladder `Σ_cd (ac|bd) τ_ijcd` ADDED into
-/// `out` (`[i][j][a][b]`, `no²·nv²`), with `B_vv` read as [`Panels`]
-/// (`naux × nv²`, rows `P`: in memory, from disk, or recomputed) one aux
-/// panel at a time and the packed `τ±` of
-/// [`pack_tau_store`]. The closed-shell RI OP-MP3 pp term
-/// ([`crate::opmp3_closed_shell`]).
+/// The bare RI particle–particle ladder `Σ_cd (ac|bd) τ_ijcd` as its packed
+/// rows: `sink(p0, zp, zm)` gets the `Z⁺` and `Z⁻` rows of the consecutive
+/// packed pairs `(a, b ≥ a)` from `p0`, block by block in order, every row
+/// once. `B_vv` is read as [`Panels`] (`naux × nv²`, rows `P`: in memory,
+/// from disk, or recomputed) one aux panel at a time, once per block.
 ///
-/// Per `a` block of width `blk`: the `W` rows of every `a` in the block are
-/// accumulated over the store's aux panels (`beta = 0` on the first), packed,
-/// contracted with `τ±` into the block's own `Z±` rows and unpacked straight
-/// into `out`, so `Z±` is never formed whole. With one aux panel (`panel_rows
-/// = naux`) every element is the dot product [`ri_ladder_contract_bare`]
-/// forms (to roundoff: the job cuts may round differently); narrower panels
-/// k-block the sum over `P`, which is the same on every tier. `B_vv` is read (or recomputed) once
-/// per block. Inside a block the rows are cut into [`PP_BLOCK_JOBS`] large
-/// GEMM jobs (`block_jobs`), so even `blk = 1` runs in parallel, with bits
+/// A block is `rows` packed pairs (the last one shorter), wherever that cuts
+/// the pairs of one `a`: the `W` panel is full in every block, so `B_vv` is
+/// read `⌈npair(nv) / rows⌉` times. The block's `W` rows are accumulated over
+/// the aux panels (`beta = 0` on the first), packed and contracted with `τ±`.
+/// Inside a block the rows are cut into [`PP_BLOCK_JOBS`] large GEMM jobs
+/// (`block_jobs`), so a narrow block still runs in parallel, with bits
 /// independent of the thread count and of the tier.
-pub fn ri_ladder_bare_store_into(
+fn ladder_row_blocks(
     b_vv: &mut Panels<'_>,
     (no, nv): (usize, usize),
     (tp, tm): (&Array2<f64>, &Array2<f64>),
-    blk: usize,
-    out: &mut [f64],
+    rows: usize,
+    mut sink: impl FnMut(usize, &[f64], &[f64]) -> Result<(), FerricError>,
 ) -> Result<(), FerricError> {
     let nvv = nv * nv;
-    if b_vv.cols() != nvv || out.len() != no * no * nvv {
+    if b_vv.cols() != nvv {
         return Err(FerricError::General(format!(
-            "RI ladder: b_vv {}×{} / out {} are not (naux, nv²) / no²·nv² for no={no}, nv={nv}",
+            "RI ladder: b_vv {}×{} is not (naux, nv²) for nv={nv}",
             b_vv.rows(),
             b_vv.cols(),
-            out.len()
         )));
     }
-    if blk == 0 {
+    if rows == 0 {
         return Err(FerricError::General("RI ladder: block width 0".into()));
     }
+    let total = npair(nv);
+    let cap = rows.min(total);
     let (po, pom) = (npair(no), npair_strict(no));
-    let mut g_panel = vec![0.0f64; ri_panel_elems(nv, blk)];
-    let zrows = z_block_rows(nv, blk);
-    let (mut zp, mut zm) = (vec![0.0f64; zrows * po], vec![0.0f64; zrows * pom]);
+    let mut g_panel = vec![0.0f64; cap * nvv];
+    let (mut zp, mut zm) = (vec![0.0f64; cap * po], vec![0.0f64; cap * pom]);
     let err = |e| FerricError::General(format!("RI ladder: {e}"));
-    let mut a0 = 0usize;
-    while a0 < nv {
-        let alen = blk.min(nv - a0);
-        let rows: usize = (a0..a0 + alen).map(|a| nv - a).sum();
-        let jobs = block_jobs(a0, alen, nv);
+    let mut p0 = 0usize;
+    while p0 < total {
+        let n = cap.min(total - p0);
+        let jobs = block_jobs(p0, n, nv);
         let mut slots = split_job_rows(&mut g_panel, &jobs, nvv);
         let mut beta = 0.0;
         b_vv.for_each_panel(|_, chunk| {
@@ -749,8 +760,8 @@ pub fn ri_ladder_bare_store_into(
             beta = 1.0;
             Ok(())
         })?;
-        let zp_rows = split_job_rows(&mut zp[..rows * po], &jobs, po);
-        let zm_rows = split_job_rows(&mut zm[..rows * pom], &jobs, pom);
+        let zp_rows = split_job_rows(&mut zp[..n * po], &jobs, po);
+        let zm_rows = split_job_rows(&mut zm[..n * pom], &jobs, pom);
         with_blas_threads(1, || {
             jobs.par_iter()
                 .zip(slots)
@@ -767,42 +778,168 @@ pub fn ri_ladder_bare_store_into(
                 })
                 .collect::<Result<Vec<()>, FerricError>>()
         })?;
-        unpack_block_into(
-            (a0, alen),
-            (no, nv),
-            &zp[..rows * po],
-            &zm[..rows * pom],
-            out,
-        );
-        a0 += alen;
+        sink(p0, &zp[..n * po], &zm[..n * pom])?;
+        p0 += n;
     }
     Ok(())
 }
 
-/// Parallel jobs per pp `a` block of [`ri_ladder_bare_store_into`]: the
-/// block's packed `W` rows `(a, b ≥ a)` and their `Z±` rows are cut into
-/// about this many row ranges (never across an `a`), each one `W` GEMM and
-/// two `Z` GEMMs. A constant, so the cuts follow the shape and the block
-/// width alone, never the thread count, and the bits never follow the thread
-/// count. (The BLAS may round a row range differently from the whole GEMM:
-/// the cuts move the last bits with the block width, at roundoff.) A block
-/// of width 1 (the narrowest budget) still runs this many large GEMMs side
-/// by side instead of one.
+/// The bare RI particle–particle ladder `Σ_cd (ac|bd) τ_ijcd` ADDED into
+/// `out` (`[i][j][a][b]`, `no²·nv²`), from `B_vv` read as [`Panels`] and the
+/// packed `τ±` of [`pack_tau_store`], in blocks of `rows` packed pairs
+/// `(a, b ≥ a)`. The closed-shell RI OP-MP3 pp term
+/// ([`crate::opmp3_closed_shell`]) when the residual is held whole;
+/// [`PackedLadder`] is the same ladder for a residual that is not.
+///
+/// The block's own `Z±` rows are unpacked straight into `out`, so `Z±` is
+/// never formed whole. With one aux panel (`panel_rows = naux`) every element
+/// is the dot product [`ri_ladder_contract_bare`] forms (to roundoff: the
+/// job cuts may round differently); narrower panels k-block the sum over `P`,
+/// which is the same on every tier.
+pub fn ri_ladder_store_rows_into(
+    b_vv: &mut Panels<'_>,
+    (no, nv): (usize, usize),
+    taus: (&Array2<f64>, &Array2<f64>),
+    rows: usize,
+    out: &mut [f64],
+) -> Result<(), FerricError> {
+    if out.len() != no * no * nv * nv {
+        return Err(FerricError::General(format!(
+            "RI ladder: out {} is not no²·nv² for no={no}, nv={nv}",
+            out.len()
+        )));
+    }
+    let (po, pom) = (npair(no), npair_strict(no));
+    ladder_row_blocks(b_vv, (no, nv), taus, rows, |p0, zp, zm| {
+        debug_assert_eq!(zp.len() * pom, zm.len() * po);
+        let n = zp.len().checked_div(po).unwrap_or(0);
+        unpack_rows_into((p0, n), (no, nv), (zp, zm), 0, out);
+        Ok(())
+    })
+}
+
+/// [`ri_ladder_store_rows_into`] with the block given as an `a` width: as many
+/// packed pairs as the first (widest) `blk` values of `a` have
+/// ([`ri_panel_elems`] elements of `W`).
+pub fn ri_ladder_bare_store_into(
+    b_vv: &mut Panels<'_>,
+    dims: (usize, usize),
+    taus: (&Array2<f64>, &Array2<f64>),
+    blk: usize,
+    out: &mut [f64],
+) -> Result<(), FerricError> {
+    if blk == 0 {
+        return Err(FerricError::General("RI ladder: block width 0".into()));
+    }
+    let rows = z_block_rows(dims.1, blk).max(1);
+    ri_ladder_store_rows_into(b_vv, dims, taus, rows, out)
+}
+
+/// The bare RI particle–particle ladder kept packed: `Z⁺` and `Z⁻` as row
+/// stores over the pairs `(a, b ≥ a)` (`npair(nv)` rows of `no²` in all),
+/// half the size of the `no²·nv²` it unpacks to. It is written once, block by
+/// block, and [`add_into`](Self::add_into) unpacks any run of `(i, j)` slabs
+/// from it, so a residual formed a panel of slabs at a time costs no second
+/// ladder.
+pub struct PackedLadder {
+    no: usize,
+    nv: usize,
+    plus: PanelStore,
+    minus: PanelStore,
+}
+
+impl PackedLadder {
+    /// Rows of `Z±` per panel read back: one `a`'s worth of pairs. Shape
+    /// only; it groups element-wise additions, so it never moves a bit.
+    pub fn panel_rows(nv: usize) -> usize {
+        nv.max(1)
+    }
+
+    /// The ladder of `taus` over `b_vv` in blocks of `rows` packed pairs (as
+    /// [`ri_ladder_store_rows_into`]), stored at `tier` under the label `what`.
+    pub fn build(
+        b_vv: &mut Panels<'_>,
+        (no, nv): (usize, usize),
+        taus: (&Array2<f64>, &Array2<f64>),
+        rows: usize,
+        (tier, what): (Tier, &str),
+    ) -> Result<Self, FerricError> {
+        let store = |cols: usize| {
+            let r = Residency {
+                tier,
+                panel_rows: Self::panel_rows(nv),
+            };
+            PanelStore::new(npair(nv), cols, what, &placed(npair(nv), cols, r))
+        };
+        let (mut plus, mut minus) = (store(npair(no))?, store(npair_strict(no))?);
+        ladder_row_blocks(b_vv, (no, nv), taus, rows, |p0, zp, zm| {
+            plus.write_rows(p0, zp)?;
+            minus.write_rows(p0, zm)
+        })?;
+        plus.finish_writes();
+        minus.finish_writes();
+        Ok(PackedLadder {
+            no,
+            nv,
+            plus,
+            minus,
+        })
+    }
+
+    /// Add the ladder's `[a][b]` slabs of the pairs `(i, j)` from slab `ij0`
+    /// on into `out` (whole slabs): the values
+    /// [`ri_ladder_store_rows_into`] adds there, bit for bit.
+    pub fn add_into(&self, ij0: usize, out: &mut [f64]) -> Result<(), FerricError> {
+        let (no, nv) = (self.no, self.nv);
+        let nvv = nv * nv;
+        if !out.len().is_multiple_of(nvv.max(1)) || ij0 * nvv + out.len() > no * no * nvv {
+            return Err(FerricError::General(format!(
+                "packed ladder: {} f64 from slab {ij0} are not slabs of no={no}, nv={nv}",
+                out.len()
+            )));
+        }
+        let (total, step) = (self.plus.rows(), self.plus.panel_rows());
+        let (mut pbuf, mut mbuf) = (Vec::new(), Vec::new());
+        for p0 in (0..total).step_by(step) {
+            let n = step.min(total - p0);
+            self.plus.with_rows(p0, n, &mut pbuf, |zp| {
+                self.minus.with_rows(p0, n, &mut mbuf, |zm| {
+                    let zp = zp.to_slice().expect("whole rows are contiguous");
+                    let zm = zm.to_slice().expect("whole rows are contiguous");
+                    unpack_rows_into((p0, n), (no, nv), (zp, zm), ij0, out);
+                })
+            })??;
+        }
+        Ok(())
+    }
+}
+
+/// Parallel jobs per block of the store ladder: the block's packed `W` rows
+/// `(a, b ≥ a)` and their `Z±` rows are cut into about this many row ranges
+/// (never across an `a`), each one `W` GEMM and two `Z` GEMMs. A constant, so
+/// the cuts follow the shape and the block width alone, never the thread
+/// count, and the bits never follow the thread count. (The BLAS may round a
+/// row range differently from the whole GEMM: the cuts move the last bits
+/// with the block width, at roundoff.) The narrowest block still runs this
+/// many GEMMs side by side instead of one.
 pub const PP_BLOCK_JOBS: usize = 16;
 
-/// The `(a, b0, b1)` row ranges of the block `a0..a0+alen`, in packed order:
-/// each `a`'s rows `b = a..nv` in pieces of `⌈rows / PP_BLOCK_JOBS⌉` (`rows`
-/// the block's packed rows), so at most `PP_BLOCK_JOBS + alen` jobs.
-fn block_jobs(a0: usize, alen: usize, nv: usize) -> Vec<(usize, usize, usize)> {
-    let rows: usize = (a0..a0 + alen).map(|a| nv - a).sum();
-    let piece = rows.div_ceil(PP_BLOCK_JOBS).max(1);
+/// The `(a, b0, b1)` row ranges of the packed pairs `p0..p0 + n`, in order:
+/// each `a`'s rows in pieces of `⌈n / PP_BLOCK_JOBS⌉`, so at most
+/// `PP_BLOCK_JOBS` plus the number of `a` touched.
+fn block_jobs(p0: usize, n: usize, nv: usize) -> Vec<(usize, usize, usize)> {
+    let piece = n.div_ceil(PP_BLOCK_JOBS).max(1);
+    let (mut a, mut b) = pair_at(p0, nv);
+    let mut left = n;
     let mut jobs = Vec::new();
-    for a in a0..a0 + alen {
-        let mut b0 = a;
-        while b0 < nv {
-            let b1 = (b0 + piece).min(nv);
-            jobs.push((a, b0, b1));
-            b0 = b1;
+    while left > 0 {
+        let take = piece.min(nv - b).min(left);
+        jobs.push((a, b, b + take));
+        left -= take;
+        b += take;
+        if b == nv {
+            a += 1;
+            b = a;
         }
     }
     jobs
@@ -824,16 +961,33 @@ fn split_job_rows<'b>(
         .collect()
 }
 
+/// Elements of the scratch of one ladder block of `rows` packed pairs
+/// ([`ri_ladder_store_rows_into`], [`PackedLadder::build`]): the `W` panel,
+/// its `Z±` rows and the per-job packing rows.
+pub fn ladder_block_elems((no, nv): (usize, usize), rows: usize) -> usize {
+    let rows = rows.min(npair(nv));
+    rows.saturating_mul(nv.saturating_mul(nv).saturating_add(no.saturating_mul(no)))
+        .saturating_add(block_pack_elems(nv, rows))
+}
+
+/// The `nv²` packing rows a block of `rows` packed pairs may hold at once:
+/// one per job ([`block_jobs`]). The last pairs have the shortest `a` rows,
+/// so no block touches more than the `k + 1` values of `a` with
+/// `k(k+1)/2 ≥ rows`.
+fn block_pack_elems(nv: usize, rows: usize) -> usize {
+    let k = (0..nv).find(|&k| npair(k) >= rows).unwrap_or(nv);
+    (PP_BLOCK_JOBS + (k + 1).min(nv)).saturating_mul(nv.saturating_mul(nv))
+}
+
 /// The per-job `nv²` packing rows [`ri_ladder_bare_store_into`] may hold at
-/// once at block width `blk` (one per job, [`PP_BLOCK_JOBS`]` + blk` at most).
+/// once at `a`-block width `blk`.
 pub fn ri_store_pack_elems(nv: usize, blk: usize) -> usize {
-    (PP_BLOCK_JOBS + blk.clamp(1, nv.max(1))).saturating_mul(nv.saturating_mul(nv))
+    block_pack_elems(nv, z_block_rows(nv, blk.max(1)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferric_tensors::store::{Residency, Tier};
 
     /// A deterministic `(naux, nv, nv)` with `B[P,a,b] = B[P,b,a]` and a
     /// `τ` with `τ_ijcd = τ_jidc`.
@@ -858,23 +1012,38 @@ mod tests {
         (b, t)
     }
 
-    fn store_ladder(b: &ArrayD<f64>, t: &ArrayD<f64>, r: Residency, blk: usize) -> Vec<u64> {
-        let (naux, nv, no) = (b.shape()[0], b.shape()[1], t.shape()[0]);
-        let nvv = nv * nv;
+    /// `b` as `B_vv` panels at `r`.
+    fn vv_panels(b: &ArrayD<f64>, r: Residency) -> Panels<'static> {
+        let (naux, nvv) = (b.shape()[0], b.shape()[1] * b.shape()[1]);
         let flat = b.as_slice().expect("standard").to_vec();
-        let mut vv = Panels::build(naux, nvv, "test B_vv", &r, move |p0, mut out| {
+        Panels::build(naux, nvv, "test B_vv", &r, move |p0, mut out| {
             let n = out.nrows();
             let src = &flat[p0 * nvv..(p0 + n) * nvv];
             out.assign(&ArrayView2::from_shape((n, nvv), src).expect("panel"));
             Ok(())
         })
-        .expect("B_vv panels");
+        .expect("B_vv panels")
+    }
+
+    fn taus(t: &ArrayD<f64>) -> (Array2<f64>, Array2<f64>) {
+        let (no, nv) = (t.shape()[0], t.shape()[2]);
         let tau = t.as_slice().expect("standard").to_vec();
-        let tstore = PanelStore::from_vec(no * no, nvv, no * no, "test tau", tau).expect("tau");
-        let (tp, tm) = pack_tau_store(&tstore, no, nv).expect("packed tau");
-        let mut out = vec![0.0; no * no * nvv];
-        ri_ladder_bare_store_into(&mut vv, (no, nv), (&tp, &tm), blk, &mut out).expect("ladder");
-        out.iter().map(|x| x.to_bits()).collect()
+        let store = PanelStore::from_vec(no * no, nv * nv, no * no, "test tau", tau).expect("tau");
+        pack_tau_store(&store, no, nv).expect("packed tau")
+    }
+
+    fn bits(x: &[f64]) -> Vec<u64> {
+        x.iter().map(|x| x.to_bits()).collect()
+    }
+
+    /// The ladder at `rows` packed pairs per block.
+    fn store_ladder(b: &ArrayD<f64>, t: &ArrayD<f64>, r: Residency, rows: usize) -> Vec<u64> {
+        let (nv, no) = (b.shape()[1], t.shape()[0]);
+        let (tp, tm) = taus(t);
+        let mut out = vec![0.0; no * no * nv * nv];
+        let mut vv = vv_panels(b, r);
+        ri_ladder_store_rows_into(&mut vv, (no, nv), (&tp, &tm), rows, &mut out).expect("ladder");
+        bits(&out)
     }
 
     /// Every 3rd `(a, b)` of every `(i, j)` of `z` against the compensated
@@ -914,9 +1083,9 @@ mod tests {
             .install(f)
     }
 
-    /// The store ladder's bits follow the block width and the panel rows
+    /// The store ladder's bits follow the block rows and the panel rows
     /// only: equal at 1 and 4 threads and on every tier, at every block
-    /// width (`blk = 1` included). Every element is within the a-priori
+    /// size (blocks that cut the pairs of one `a` included). Every element is within the a-priori
     /// error bound of the compensated (Neumaier) sum `Σ_cd Σ_P B_Pac B_Pbd
     /// τ_ijcd`, as is the dense ladder [`ri_ladder_bare_into`].
     #[test]
@@ -927,7 +1096,7 @@ mod tests {
         ri_ladder_bare_into(&b, &t, nv, &mut dense).expect("dense ladder");
         within_the_compensated_bound(&b, &t, dense.as_slice().expect("std"), "dense");
         let at = |tier, panel_rows| Residency { tier, panel_rows };
-        for blk in [1, 2, 4, 7, nv] {
+        for blk in [1, 17, nv, 2 * nv + 5, npair(nv)] {
             for rows in [naux, 7] {
                 let want = store_ladder(&b, &t, at(Tier::Memory, rows), blk);
                 for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
@@ -941,6 +1110,65 @@ mod tests {
                 }
                 let got: Vec<f64> = want.iter().map(|x| f64::from_bits(*x)).collect();
                 within_the_compensated_bound(&b, &t, &got, &format!("blk {blk}, panel {rows}"));
+            }
+        }
+    }
+
+    /// The packed ladder unpacks, at any run of `(i, j)` slabs and on either
+    /// tier, to the bits the direct route adds there; the `a`-width entry is
+    /// the row entry at that width's pairs.
+    #[test]
+    fn packed_ladder_unpacks_to_the_direct_bits_slab_run_by_slab_run() {
+        let (naux, no, nv) = (11, 4, 13);
+        let (b, t) = case(naux, no, nv);
+        let nvv = nv * nv;
+        let vv = Residency {
+            tier: Tier::Memory,
+            panel_rows: 5,
+        };
+        let (tp, tm) = taus(&t);
+        for rows in [1, 9, nv, 3 * nv, npair(nv)] {
+            let want = store_ladder(&b, &t, vv, rows);
+            assert!(want.iter().any(|&x| x != 0), "vacuous");
+            for tier in [Tier::Memory, Tier::Disk] {
+                let mut p = vv_panels(&b, vv);
+                let what = (tier, "test Z");
+                let z = PackedLadder::build(&mut p, (no, nv), (&tp, &tm), rows, what).expect("Z");
+                for step in [1, 3, no, no * no] {
+                    let mut out = vec![0.0; no * no * nvv];
+                    for (k, run) in out.chunks_mut(step * nvv).enumerate() {
+                        z.add_into(k * step, run).expect("unpack");
+                    }
+                    assert!(bits(&out) == want, "rows {rows}, {tier:?}, step {step}");
+                }
+                assert!(z.add_into(no * no, &mut vec![0.0; nvv]).is_err());
+            }
+        }
+        let mut out = vec![0.0; no * no * nvv];
+        let mut p = vv_panels(&b, vv);
+        ri_ladder_bare_store_into(&mut p, (no, nv), (&tp, &tm), 2, &mut out).expect("ladder");
+        assert!(bits(&out) == store_ladder(&b, &t, vv, 2 * nv - 1));
+    }
+
+    /// Every packed pair is in exactly one job, in order, whatever the block
+    /// size, and no block has more jobs than its packing scratch is charged for.
+    #[test]
+    fn block_jobs_cover_the_pairs_once_within_the_charged_scratch() {
+        for nv in [1, 2, 7, 29] {
+            let pairs: Vec<(usize, usize)> =
+                (0..nv).flat_map(|a| (a..nv).map(move |b| (a, b))).collect();
+            assert!((0..pairs.len()).all(|p| pair_at(p, nv) == pairs[p]));
+            for rows in 1..=npair(nv) {
+                let mut seen = Vec::new();
+                for p0 in (0..npair(nv)).step_by(rows) {
+                    let jobs = block_jobs(p0, rows.min(npair(nv) - p0), nv);
+                    assert!(jobs.len() * nv * nv <= block_pack_elems(nv, rows));
+                    seen.extend(
+                        jobs.iter()
+                            .flat_map(|&(a, b0, b1)| (b0..b1).map(move |b| (a, b))),
+                    );
+                }
+                assert_eq!(seen, pairs, "nv {nv}, rows {rows}");
             }
         }
     }
