@@ -13243,7 +13243,7 @@ json = [1, 2]
             ))
             .unwrap()
         };
-        // Defaults: pruned sgx (35,194) plus the sgx (50,302) final pass, fit
+        // Defaults: pruned sgx (35,194) plus the sgx (50,434) final pass, fit
         // on, density-driven screen at the library default.
         let c = parse("k_builder = \"cosx\"\n")
             .scf

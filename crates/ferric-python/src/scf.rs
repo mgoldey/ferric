@@ -352,8 +352,11 @@ impl PyRhfResult {
     }
     /// The COSX final-grid pass (`cosx_final_pass=` / `cosx_final_grid=`):
     /// `{"e_scf_grid", "e_final", "npts_scf_grid", "npts_final_grid",
-    /// "gradient_differentiates"}`, or `None` when no pass ran. `energy` is
-    /// `e_final` when it ran.
+    /// "delta_k", "delta_j", "gradient_differentiates"}`, or `None` when no
+    /// pass ran. `energy` is `e_final` when it ran. `delta_k` is the
+    /// final-grid exchange correction; `delta_j` the RIJCOSX exact-J
+    /// correction (`None` without RI-J); `e_final = e_scf_grid + delta_k +
+    /// (delta_j or 0)`.
     #[getter]
     fn cosx_final_pass(&self, py: Python<'_>) -> PyResult<Option<Py<pyo3::types::PyDict>>> {
         cosx_final_dict(py, self.scf_data.cosx_final)
@@ -849,7 +852,7 @@ pub(crate) fn parse_relativistic(
 ///     ``k_builder`` raises ValueError). A grid is ``(radial, angular)`` or
 ///     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
 ///     ``"nwchem"``. The default is the pruned sgx (35, 194) SCF grid plus one
-///     final pass on the sgx (50, 302) grid.
+///     final pass on the sgx (50, 434) grid.
 ///     stability_descent: when True, check internal (singlet) stability and, at a
 ///     saddle of the orbital Hessian, follow the downhill eigenvector and
 ///     re-converge, keeping the lowest state. Default False.

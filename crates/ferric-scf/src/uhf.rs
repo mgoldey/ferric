@@ -1763,6 +1763,14 @@ impl UhfState {
                         (&d_a, &jk.k_a_buf, -0.5 * inp.c_k),
                         (&d_b, &jk.k_b_buf, -0.5 * inp.c_k),
                     ],
+                    // RIJCOSX: `j_buf` holds the fitted J(D_a + D_b) of the
+                    // same build.
+                    jk.df_j.is_some().then_some(crate::cosx_k::FinalPassJ {
+                        d_total: &density_total,
+                        j_scf: &jk.j_buf,
+                        bounds: inp.bounds,
+                        thresh: config.integral_thresh,
+                    }),
                 )?;
                 (rec.e_final, Some(rec))
             }

@@ -996,6 +996,8 @@ fn cosx_final_dict(
     d.set_item("e_final", f.e_final)?;
     d.set_item("npts_scf_grid", f.npts_scf)?;
     d.set_item("npts_final_grid", f.npts_final)?;
+    d.set_item("delta_k", f.delta_k)?;
+    d.set_item("delta_j", f.delta_j)?;
     d.set_item("gradient_differentiates", "e_scf_grid")?;
     Ok(Some(d.into()))
 }
