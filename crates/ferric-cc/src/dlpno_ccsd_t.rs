@@ -97,6 +97,7 @@
 //! sizes. See `ferric_mp2::pair_domains`' module doc.
 
 use ferric_core::FerricError;
+use ferric_mp2::pair_domains::{center_dist_sq, check_centers, check_cutoff};
 use ndarray::Array2;
 
 /// Retained occupied triples `(i,j,k)` with `i <= j <= k`, plus their dense
@@ -150,16 +151,6 @@ fn occ_triple_multiplicity(i: usize, j: usize, k: usize) -> f64 {
     }
 }
 
-/// Squared distance between two Boys centers.
-fn dist_sq(centers: &Array2<f64>, i: usize, j: usize) -> f64 {
-    let mut d = 0.0;
-    for ax in 0..3 {
-        let x = centers[(i, ax)] - centers[(j, ax)];
-        d += x * x;
-    }
-    d
-}
-
 /// Is triple `(i,j,k)` retained at `cutoff_bohr`?
 ///
 /// The criterion is the **maximum pairwise** Boys-center separation:
@@ -196,9 +187,9 @@ pub fn triple_is_retained(
         return true;
     }
     let cut_sq = cutoff_bohr * cutoff_bohr;
-    dist_sq(centers, i, j) <= cut_sq
-        && dist_sq(centers, i, k) <= cut_sq
-        && dist_sq(centers, j, k) <= cut_sq
+    [(i, j), (i, k), (j, k)]
+        .into_iter()
+        .all(|(a, b)| center_dist_sq(centers, a, b) <= cut_sq)
 }
 
 impl TripleDomains {
@@ -263,26 +254,15 @@ impl TripleDomains {
 ///
 /// # Errors
 ///
-/// Returns [`FerricError::General`] on a negative cutoff or a `centers` array
+/// Returns [`FerricError::General`] on a negative or NaN cutoff or a `centers` array
 /// whose second dimension is not 3 — both are caller bugs rather than
 /// recoverable states.
 pub fn build_triple_domains(
     centers: &Array2<f64>,
     cutoff_bohr: f64,
 ) -> Result<TripleDomains, FerricError> {
-    if centers.ncols() != 3 {
-        return Err(FerricError::General(format!(
-            "Boys centers must be (nocc, 3); got ({}, {})",
-            centers.nrows(),
-            centers.ncols()
-        )));
-    }
-    if cutoff_bohr < 0.0 {
-        return Err(FerricError::General(format!(
-            "triple domain cutoff must be >= 0 (got {cutoff_bohr}); \
-             use f64::INFINITY to disable screening"
-        )));
-    }
+    check_centers(centers)?;
+    check_cutoff("triple domain", cutoff_bohr)?;
     let nocc = centers.nrows();
 
     // Ascending lexicographic i <= j <= k — the order the dense i<=j<=k band

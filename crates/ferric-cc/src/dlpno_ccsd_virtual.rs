@@ -77,7 +77,7 @@
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::FerricError;
 use ferric_mp2::local_pno::{build_pno_transforms, PnoTransforms};
-use ferric_mp2::pair_domains::PairDomains;
+use ferric_mp2::pair_domains::{PairDomains, PairIndex};
 use ndarray::{Array2, Array4};
 
 /// The semicanonical PNO virtual basis of a single occupied pair `(i,j)`.
@@ -115,6 +115,21 @@ pub struct PairPnoBasis {
 }
 
 impl PairPnoBasis {
+    /// Slot in [`Self::pairs`] of each ordered occupied pair. The mirror
+    /// `(j,i)` resolves to the same basis, transposed: `D^{ji}` is the
+    /// symmetrized transpose of `D^{ij}`, so the two share PNOs. A screened-out
+    /// pair has no slot, and the contractions skip it (zero amplitude, as
+    /// [`crate::dlpno_ccsd::apply_pair_mask`]).
+    ///
+    /// # Errors
+    ///
+    /// [`FerricError::General`] when a pair is not `i <= j < nocc` or is listed
+    /// twice.
+    pub fn pair_index(&self, nocc: usize) -> Result<PairIndex, FerricError> {
+        let ij: Vec<(usize, usize)> = self.pairs.iter().map(|p| p.ij).collect();
+        PairIndex::new(nocc, &ij)
+    }
+
     /// Build the semicanonical PNO basis of every retained pair from
     /// first-order (semicanonical MP2) amplitudes.
     ///
