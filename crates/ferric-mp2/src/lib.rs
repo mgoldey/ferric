@@ -63,6 +63,9 @@ pub mod ladders;
 pub mod laplace;
 /// Laplace SOS-MP2 `local`: Boys LMOs x VV-HV localized virtuals with orbital domains.
 pub mod laplace_local;
+/// The Laplace opposite-spin kernel shared by closed and open shells: the
+/// denominator range, `J_σ(t)` from occupied panels, the energy.
+pub mod laplace_os;
 pub mod lmp2_direct;
 pub mod lmp2_pair_skip;
 /// Pair natural orbital (PNO) construction and truncation.

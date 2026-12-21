@@ -629,8 +629,8 @@ pub fn omega_ri_cdd_mp2(
     tm.cholesky = t0.elapsed().as_secs_f64();
 
     // Laplace grid: the same range LaplaceMp2::compute_mo fits.
-    let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
-    let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
+    let (ymin, ymax) =
+        crate::laplace_os::opposite_spin_range(&[(&eps[..nocc_total], &eps[nocc_total..nmo])])?;
     let quad = LaplaceQuadrature::new(config.n_quad, ymin, ymax)?;
     let eps_f = 0.5 * (eps[nocc_total] + eps[nocc_total - 1]);
 
@@ -659,7 +659,7 @@ pub fn omega_ri_cdd_mp2(
         let bt = cdd_transform(&b_ov, &f);
         tm.transform += t0.elapsed().as_secs_f64();
         let t0 = clock();
-        e_c += -2.0 * w * crate::laplace::sos_j_square_trace(&bt);
+        e_c += -2.0 * w * crate::laplace_os::sos_j_square_trace(&bt);
         tm.coulomb += t0.elapsed().as_secs_f64();
         if matches!(config.energy, CddEnergy::Mp2) {
             let t0 = clock();
