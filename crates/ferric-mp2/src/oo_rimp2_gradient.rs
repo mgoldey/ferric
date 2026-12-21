@@ -54,8 +54,7 @@
 
 use crate::gradient::integral_response_gradient_3c2c;
 use crate::oo_rimp2::{
-    b_full_residency, build_mp2_density, compute_t2, BFullSource, DensityJk, OoRiMp2Result,
-    JK_THRESH,
+    build_mp2_density, compute_t2, BFullSource, DensityJk, OoRiMp2Result, JK_THRESH,
 };
 use crate::rimp2::{active_occ, cholesky_inverse_sqrt, Mp2Intermediates};
 use crate::zvector::{build_imat_ri_panels, build_x_ov, x_ov_worker_bytes};
@@ -155,13 +154,14 @@ pub fn oo_ri_mp2_gradient(
     let tok = acc.begin("b_full, t2, MP2 density");
     // b_full as MO-row panels beside b_ov, t2 and x_ov: whole in memory when
     // it fits (the bits of the whole tensor), else on disk or recomputed.
-    let source = BFullSource::build(obs, dfbs, op, None)?;
     let nov = nocc * nvir;
-    let residency = b_full_residency(
-        naux,
+    let (source, residency) = BFullSource::build_with_b_full(
+        (obs, dfbs, op),
+        None,
         nmo,
+        // t2, b_ov, x_ov and the transpose of x_ov the Imat build makes.
         nov.saturating_mul(nov)
-            .saturating_add(naux.saturating_mul(nov).saturating_mul(2))
+            .saturating_add(naux.saturating_mul(nov).saturating_mul(3))
             .saturating_mul(8),
         ferric_core::memory::resolve_budget_bytes(None),
     )?;
@@ -210,6 +210,7 @@ pub fn oo_ri_mp2_gradient(
         pulay_imat_ao(&t2, &b_ov, &mut b_full, &orb, naux, c)
     })?;
     drop(b_full);
+    drop(source);
 
     let zeta_ao = energy_weighted_density(&f_mo, &dm1mo, c, nocc_total);
     let vhf_s1occ = acc.time("vhf_s1occ (J/K of 2·dm1_corr)", || {

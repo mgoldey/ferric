@@ -5002,7 +5002,7 @@ pub(crate) mod store_tests {
             "Lagrangian: same values, 8-row panels"
         );
 
-        let source = BFullSource::build(&obs, &dfbs, op, None).unwrap();
+        let source = BFullSource::build(&obs, &dfbs, op, None, usize::MAX).unwrap();
         for h in [nmo, 8, 16] {
             let mut first: Option<(Vec<u64>, Vec<u64>)> = None;
             for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {

@@ -283,6 +283,76 @@ pub fn ao_source_budget_beside(budget: usize, beside: usize, naux: usize, width:
         .saturating_sub(crate::rimp2::mo_stream_scratch_bytes(naux, width))
 }
 
+/// What a tensor streamed out of an AO source holds, in bytes, for
+/// [`split_ao_source`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamedBytes {
+    /// The whole tensor.
+    pub whole: usize,
+    /// The MO chunk the one pass that fills it whole holds.
+    pub chunk: usize,
+    /// The narrowest panels it runs in, all that are live at once.
+    pub floor: usize,
+}
+
+/// A budget divided between an AO source and the tensor streamed out of it
+/// ([`split_ao_source`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceSplit {
+    /// The budget to build the AO source at.
+    pub source_budget: usize,
+    /// Everything beside the streamed tensor, the source included: the
+    /// `resident` of [`rows_residency`].
+    pub beside: usize,
+}
+
+/// Aux rows of a spilled source's block (two are live) below which
+/// [`split_ao_source`] prefers a panelled output to a narrower block.
+const MIN_SPLIT_SOURCE_ROWS: usize = 32;
+
+/// Divide `budget` between the AO source `(naux, nao²)` and a tensor `t`
+/// streamed out of it, both live beside `resident` bytes.
+///
+/// * The tensor whole, and the source what is left (in core when that holds
+///   it, else spilled), as long as that is a usable source.
+/// * Else the tensor in panels: the source in core when it fits beside the
+///   narrowest ones (each panel is a pass over it), otherwise spilled in half
+///   the room, so the panels get the other half.
+///
+/// Reads shapes and the budget only, never the pool: panel heights follow
+/// from it. The source's own tier changes no bit.
+pub fn split_ao_source(
+    (naux, nao): (usize, usize),
+    t: StreamedBytes,
+    resident: usize,
+    budget: usize,
+) -> SourceSplit {
+    let row = nao.saturating_mul(nao).saturating_mul(8);
+    let ao = naux.saturating_mul(row);
+    let room = budget.saturating_sub(resident);
+    let least = row.saturating_mul(2 * MIN_SPLIT_SOURCE_ROWS).min(ao);
+    let whole = t.whole.saturating_add(t.chunk);
+    if whole.saturating_add(least) <= room {
+        let source_budget = room - whole;
+        return SourceSplit {
+            source_budget,
+            beside: resident
+                .saturating_add(t.chunk)
+                .saturating_add(source_budget.min(ao)),
+        };
+    }
+    let beside_panels = room.saturating_sub(t.floor);
+    let source_budget = if ao <= beside_panels {
+        ao
+    } else {
+        beside_panels.min(room / 2)
+    };
+    SourceSplit {
+        source_budget,
+        beside: resident.saturating_add(source_budget),
+    }
+}
+
 /// Every pair's dressed block from one pass over `src`: `(band rows, width)`
 /// each, in pair order. `band` defaults to all of `m`'s output rows.
 pub fn dressed_mo_blocks(
@@ -782,6 +852,47 @@ pub fn mo_blocks_dense(eri3_ao: ArrayView3<'_, f64>, pairs: &[MoPair<'_>]) -> Ve
 mod tests {
     use super::*;
     use ndarray::Array3;
+
+    /// The source and the streamed tensor fit the budget together at every
+    /// budget the floor fits, both are whole when ample, and the tensor is
+    /// whole wherever a spilled source fits beside it.
+    #[test]
+    fn a_split_budget_holds_the_source_and_the_tensor() {
+        let (naux, nao, nmo) = (1621usize, 536usize, 517usize);
+        let row = naux * nmo * 8;
+        let t = StreamedBytes {
+            whole: nmo * row,
+            chunk: 256 * nmo * nmo * 8,
+            floor: 3 * 8 * row,
+        };
+        let ao = naux * nao * nao * 8;
+        let resident = 1_000_000_000;
+        let ample = resident + t.whole + t.chunk + ao;
+        let s = split_ao_source((naux, nao), t, resident, ample);
+        assert_eq!((s.source_budget, s.beside), (ao, resident + t.chunk + ao));
+        let mut panelled = 0;
+        for gb10 in 11..100 {
+            let budget = gb10 * 100_000_000;
+            let s = split_ao_source((naux, nao), t, resident, budget);
+            let held = s.source_budget.min(ao);
+            if resident + t.floor > budget {
+                assert_eq!(s.source_budget, 0);
+                continue;
+            }
+            assert!(s.beside >= resident + held, "{budget}");
+            assert!(s.beside + t.floor <= budget, "{budget}: {s:?}");
+            if s.beside + t.whole > budget {
+                panelled += 1;
+            } else {
+                assert!(resident + t.whole + held <= budget, "{budget}");
+            }
+        }
+        assert!(panelled > 0, "no budget reached the panels");
+        // Whole b_full beside a spilled source, where the two do not both fit.
+        let budget = ample - ao / 2;
+        let s = split_ao_source((naux, nao), t, resident, budget);
+        assert!(s.source_budget < ao && s.beside + t.whole <= budget);
+    }
 
     fn lcg(seed: &mut u64) -> f64 {
         *seed = seed

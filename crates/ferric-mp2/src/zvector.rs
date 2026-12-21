@@ -243,7 +243,8 @@ pub(crate) struct ImatBasis<'a> {
 ///
 /// `b_full` is built as MO-row panels
 /// ([`crate::oo_rimp2::BFullSource::panels`]) placed against `budget_bytes`
-/// beside the intermediates and `x_ov` ([`crate::oo_rimp2::b_full_residency`]):
+/// beside the intermediates, `x_ov` and the AO source
+/// ([`crate::oo_rimp2::BFullSource::build_with_b_full`]):
 /// whole in memory when it fits (the bits of the whole tensor), else on
 /// disk or recomputed in panels, with the same bits at every tier.
 pub(crate) fn lagrangian_imat_timed(
@@ -264,17 +265,15 @@ pub(crate) fn lagrangian_imat_timed(
     let c = rhf.mos_r();
 
     // RI-MP2 Lagrangian matrix Imat (all-MO), from the shared x_ov / b_full.
-    let source = crate::oo_rimp2::BFullSource::build(prep, dfbs, op, metric)?;
-    let residency = crate::oo_rimp2::b_full_residency(
-        inter.naux,
+    // b_full and its AO source share what the intermediates, x_ov and its
+    // transpose (`imat_shared_bytes`, the same size) leave.
+    let (source, residency) = crate::oo_rimp2::BFullSource::build_with_b_full(
+        (prep, dfbs, op),
+        metric,
         c.ncols(),
-        inter.resident_bytes().saturating_add(
-            inter
-                .naux
-                .saturating_mul(nocc)
-                .saturating_mul(nvir)
-                .saturating_mul(8),
-        ),
+        inter
+            .resident_bytes()
+            .saturating_add(imat_shared_bytes(inter.naux, nocc, nvir).saturating_mul(2)),
         budget_bytes,
     )?;
     let mut b_full = acc.time("zvec: b_full (P|pq) transform", || {

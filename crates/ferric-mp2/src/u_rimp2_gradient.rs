@@ -887,15 +887,10 @@ fn u_term_parts(
     // (`book/src/15-correlated-gradients/07-u-rimp2-gradient.md#u-rimp2-gradient-energy-weights`).
     let imat = {
         let tok = acc.begin("Imat^σ (b_full per spin)");
-        let ao = crate::oo_rimp2::OoRiMp2AoTensors::build_with_budget(
-            obs,
-            dfbs,
-            op,
-            crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes),
-        )?;
         // b^σ_full as MO-row panels placed beside the amplitudes, both
-        // spins' b_ov and x^σ: whole in memory when it fits (the bits of
-        // the whole tensor), else on disk or recomputed, the same bits.
+        // spins' b_ov and x^σ, the transpose of one x^σ and the AO source:
+        // whole in memory when it fits (the bits of the whole tensor), else
+        // on disk or recomputed, the same bits.
         let resident = [
             amps.inter_a.b_ov.len(),
             amps.inter_b.b_ov.len(),
@@ -904,15 +899,24 @@ fn u_term_parts(
             amps.t_ab.len(),
             x_a.len(),
             x_b.len(),
+            x_a.len().max(x_b.len()),
         ]
         .into_iter()
         .fold(0usize, usize::saturating_add)
         .saturating_mul(8);
         let budget = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
+        let nmo = spins[0].c.ncols().max(spins[1].c.ncols());
+        let split = crate::oo_rimp2::split_b_full((naux, obs.nbasis(), nmo), resident, budget);
+        let ao = crate::oo_rimp2::OoRiMp2AoTensors::build_with_budget(
+            obs,
+            dfbs,
+            op,
+            split.source_budget,
+        )?;
         let mut out = Vec::with_capacity(2);
         for (s, x) in [(0usize, &x_a), (1, &x_b)] {
             let c = spins[s].c;
-            let res = crate::oo_rimp2::b_full_residency(ao.naux(), c.ncols(), resident, budget)?;
+            let res = crate::oo_rimp2::b_full_residency(naux, c.ncols(), split.beside, budget)?;
             let mut b_full = ao.b_full_panels(c, &res)?;
             out.push(0.5 * crate::zvector::build_imat_ri_panels(x, &mut b_full, &spins[s].orb)?);
         }
