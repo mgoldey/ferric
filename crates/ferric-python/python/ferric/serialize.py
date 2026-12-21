@@ -355,6 +355,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "Opmp3Result": _s("certificate correlation e_hf e_nbs e_scf local max_ov x_ss"),
     "OptimizeResult": _s("certificate converged energy energy_trace steps"),
     "OrbitalSet": _s("c centers order spreads"),
+    "PackedLadder": _s("no nv tier"),
     "PanelStore": _s("cols panel_rows rows tier what"),
     "Panels": _s("cols npanels panel_rows rows tier"),
     "PdepRpaResult": _s(

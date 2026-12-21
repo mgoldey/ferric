@@ -378,53 +378,65 @@ $v^4$ block is formed:
   $K_k = B_{ov}^{\mathsf T}B_{ov}[:,k,:]$ ($o v \times v$).
 - The pp ladder is the pair-packed RI panel contraction of
   `ferric-mp2/src/packed_ladder.rs`, the one closed-shell CCSD and LinLCCD
-  use (section @sec:linlccd-closed-shell-ri), added straight into $R$. Its $a$-panel
-  width is the memory knob: the widest the budget admits, down to 1.
-- The hh ladder is one GEMM of $(ik|jl)$ at $[(ij),(kl)]$ ($o^4$) into $R$.
+  use (section @sec:linlccd-closed-shell-ri), in blocks of a fixed number of packed
+  pairs $a \le b$, each block one pass over $B_{vv}$. The block size is the
+  first memory knob: the largest the budget admits.
+- The hh ladder is a GEMM of $(ik|jl)$ at $[(ij),(kl)]$ ($o^4$) into $R$, one
+  per panel of $T^{(1)}$ read.
 - The rings run one $k$ at a time with $g_k = (kc|jb)$, $J_k = (kj|bc)$ and
   $M_k = 2g_k - J_k$, each $v\times ov$. For each $i$, $X = T_{ik}M_k - T_{ik}^{\mathsf T}g_k$
   holds the two direct rings of $Z_{ia,\cdot}$ and $C = T_{ki}J_k$ the exchange
-  ring of $Z_{\cdot\, b,\cdot}$; both go into $R$ doubled, and the in-place
-  pair symmetrization $R \leftarrow \tfrac12(R + R^{\rm swap})$,
+  ring of $Z_{\cdot\, b,\cdot}$; both go into $R$ doubled, and the pair
+  symmetrization $\tfrac12(R + R^{\rm swap})$,
   $R^{\rm swap}_{ij,ab} = R_{ji,ba}$, turns $2Z_{ia,jb}$ into $Z_{ia,jb} + Z_{jb,ia}$
-  (the ladders are already pair symmetric). Three $v\times v\times ov$ GEMMs
+  (the ladders are already pair symmetric). It is applied, with the division
+  by $D$, as $W^{(3)}$ reads each column of $T^{(2)}$, so neither the
+  symmetrized $R$ nor $T^{(2)}$ is stored. Three $v\times v\times ov$ GEMMs
   per $(i,k)$, $6o^3v^3$ flops.
 
-The ring loop of `ferric-mp2/src/opmp3_closed_shell.rs::ring_terms`:
+The body of the ring loop, for one $k$ and a panel `i0..i1` of the first index of
+$R$, `ferric-mp2/src/opmp3_closed_shell.rs::ring_k_terms`:
 
-<!-- excerpt: ferric-mp2/src/opmp3_closed_shell.rs::ring_terms -->
+<!-- excerpt: ferric-mp2/src/opmp3_closed_shell.rs::ring_k_terms -->
 ```rust
-let tik = pair_slab(ts, no, nv, i, k);
-let mut x = Array2::zeros((nv, no * nv));
-gemm_acc(1.0, tik, m.view(), &mut x.view_mut());
-gemm_acc(-1.0, tik.t(), g.view(), &mut x.view_mut());
-scatter(rs, no, nv, i, true, 2.0, &x);
-let mut c = Array2::zeros((nv, no * nv));
-gemm_acc(
-    1.0,
-    pair_slab(ts, no, nv, k, i),
-    j.view(),
-    &mut c.view_mut(),
-);
-scatter(rs, no, nv, i, false, -2.0, &c);
+if (i0..i1).contains(&i) {
+    with_pair_slab(t1, (no, nv), (i, k), buf, |tik| {
+        let mut x = Array2::zeros((nv, no * nv));
+        gemm_acc(1.0, tik, kern.m.view(), &mut x.view_mut());
+        gemm_acc(-1.0, tik.t(), kern.g.view(), &mut x.view_mut());
+        scatter(r.data, no, nv, i - i0, true, 2.0, &x);
+    })?;
+}
+with_pair_slab(t1, (no, nv), (k, i), buf, |tki| {
+    let mut c = Array2::zeros((nv, (i1 - i0) * nv));
+    let j = kern.j.slice(s![.., i0 * nv..i1 * nv]);
+    gemm_acc(1.0, tki, j, &mut c.view_mut());
+    scatter(r.data, no, nv, i, false, -2.0, &c);
+})?;
 ```
 
 | Symbol | Code |
 |---|---|
-| $T_{ik}$, $T_{ki}$ ($v\times v$ slabs $[a,c]$) | `pair_slab(ts, no, nv, i, k)`, `pair_slab(ts, no, nv, k, i)` |
-| $g_k$, $J_k$, $M_k$ | `g`, `j`, `m` from `ring_kernels` |
+| $T_{ik}$, $T_{ki}$ ($v\times v$ slabs $[a,c]$) | `tik`, `tki` from `with_pair_slab(t1, (no, nv), (i, k), ..)`, `(k, i)` |
+| $g_k$, $J_k$, $M_k$ | `g`, `j`, `m` of `RingKernels` |
 | $2X$ into $R_{i\,\cdot}$, $-2C$ into $R_{\cdot\, i}$ | `scatter(.., true, 2.0, ..)`, `scatter(.., false, -2.0, ..)` |
 
-At most two $o^2v^2$ tensors are held ($T^{(1)}$ and $R$, then $T^{(2)}$),
-next to $B_{oo}$, $B_{ov}$, $B_{vv}$; the plan `cs_opmp3_memory_plan` charges
-each stage's co-resident set. For the uracil dimer of S22 in aug-cc-pVDZ
-(16 frozen core, aug-cc-pVDZ-RIFIT: $o = 42$, $v = 382$, 440 basis and 1336
-auxiliary functions) the spin-blocked route plans 36.45 GB and the
-closed-shell route 8.38 GB at panel width 1 (its minimum; the pp stage,
-$T^{(1)}$, $R$ and the packed $\tau^\pm$, $Z^\pm$, is the peak). A
-closed-shell reference with RI integrals takes this route by default;
-open shells and exact integrals take the spin-blocked one, which is also its
-test oracle. The CLI checks the route's minimum before the SCF.
+Two $o^2v^2$ tensors exist, $T^{(1)}$ and $R$, next to $B_{oo}$, $B_{ov}$ and
+$B_{vv}$; the plan `cs_opmp3_memory_plan` charges each stage's co-resident set.
+When they do not all fit, tensors move to scratch disk in a fixed order:
+$T^{(1)}$ first; then $R$, formed a panel of first indices $i$ at a time with
+the pp ladder kept packed over $a \le b$ beside it; last $B_{vv}$, which is
+recomputed from the integrals when the disk has no room either. The panel
+widths follow from the molecule and the budget alone, so the energy has the
+same bits wherever the tensors live. For the uracil dimer of S22 in
+aug-cc-pVDZ (16 frozen core, aug-cc-pVDZ-RIFIT: $o = 42$, $v = 382$, 440 basis
+and 1336 auxiliary functions) the spin-blocked route plans 36.45 GB; the
+closed-shell route needs 7.09 GB to keep everything in memory and 1.42 GB
+at its minimum. For the adenine-thymine pairs ($o = 49$, $v = 468$) the
+minimum is 2.74 GB, set by the packed $\tau^\pm$. A closed-shell reference
+with RI integrals takes this route by default; open shells and exact
+integrals take the spin-blocked one, which is also its test oracle. The CLI
+checks the route's minimum before the SCF.
 
 > **Verified equation @eq:opmp3-cs-residual** · the closed-shell residual and W matrices are the spin-orbital ones
 >
@@ -441,10 +453,10 @@ test oracle. The CLI checks the route's minimum before the SCF.
 > | Proof | `scripts/opmp3_closed_shell_sympy.py`, claims C1–C4 (claim C1) |
 > | Negative control | `ring_no_swap` (no $Z_{jb,ia}$) and `drop_exchange` turn C1 and C3 red; `ss_unsymmetrized` turns the SS checks of C2–C4 red |
 > | Runner | `crates/ferric-python/tests/test_opmp3_closed_shell_sympy.py` |
-> | Code | `ferric-mp2/src/opmp3_closed_shell.rs::{cs_opmp3_w,ring_terms,symmetrize_pairs,YAccumulator}` |
+> | Code | `ferric-mp2/src/opmp3_closed_shell.rs::{cs_opmp3_w,ring_k_terms,symmetrize_pairs,YAccumulator}` |
 > | Code test | `water_hf_frozen_core_closed_shell_equals_spin_blocked` in `crates/ferric-mp2/tests/opmp3_closed_shell.rs` (every model, both channels and every W element against the spin-blocked route, 1e-10 Eh) |
 >
-> <!-- verified: id=opmp3.closed-shell-ri; script=scripts/opmp3_closed_shell_sympy.py; claim=C1; runner=crates/ferric-python/tests/test_opmp3_closed_shell_sympy.py; code=ferric-mp2/src/opmp3_closed_shell.rs::{cs_opmp3_w,ring_terms,symmetrize_pairs,YAccumulator}; rust_test=ferric-mp2/tests/opmp3_closed_shell.rs::water_hf_frozen_core_closed_shell_equals_spin_blocked; registry=opmp3 -->
+> <!-- verified: id=opmp3.closed-shell-ri; script=scripts/opmp3_closed_shell_sympy.py; claim=C1; runner=crates/ferric-python/tests/test_opmp3_closed_shell_sympy.py; code=ferric-mp2/src/opmp3_closed_shell.rs::{cs_opmp3_w,ring_k_terms,symmetrize_pairs,YAccumulator}; rust_test=ferric-mp2/tests/opmp3_closed_shell.rs::water_hf_frozen_core_closed_shell_equals_spin_blocked; registry=opmp3 -->
 
 ## What is anchored {#opmp3-anchored}
 

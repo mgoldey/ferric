@@ -80,22 +80,27 @@ of closed-shell CCSD can be evaluated two ways, chosen by `[cc] ladder`
   3-index tensors one virtual index a at a time, so no n<sub>v</sub>⁴ buffer
   exists at any point. The t1 terms of W<sub>abcd</sub> are contracted with
   τ separately, so W<sub>abcd</sub> is never formed.
-- **`ri`** holds neither the (ab|cd) block nor W<sub>abcd</sub>. It rebuilds
-  the packed rows of W<sub>abcd</sub> from the RI 3-index tensors every
-  iteration, in panels of at most a<sub>blk</sub>·n<sub>v</sub>³ numbers
+- **`ri`** never holds that block. It rebuilds the packed (ac|bd) rows from
+  the RI 3-index tensors every iteration, a<sub>blk</sub> values of the first
+  virtual index at a time: at most a<sub>blk</sub>·n<sub>v</sub>³ numbers
   (pairs b ≥ a only, so a full-width panel is about the size of the dense
-  block), narrower when the budget requires. Its other buffers are the
-  t1-dressed 3-index factors, 2·N<sub>aux</sub>·n<sub>v</sub>² numbers. It is
-  the same algebra over the same tensors, so it is exact: on water/aug-cc-pVDZ
-  and propane/cc-pVDZ both routes match the unpacked contraction to
-  |ΔE| ≤ 8e-17 Ha and max|Δt| ≤ 1.4e-17 with the same iteration count
-  (`ferric-cc/tests/cs_ccsd_packed_ladder.rs`), and the butane energies
-  below agree to all 10 printed digits.
-- **`auto`** (the default) runs `dense` whenever its memory plan fits the
+  block), narrower when the budget requires. The t1 terms are the ones the
+  dense route uses. It is the same algebra over the same tensors, so the two
+  energies agree to round-off (tested to 1e-10 Ha).
+- **`auto`** (the default) runs `dense` whenever its packed block fits the
   budget and `ri` otherwise, so it is never refused where `ri` would run.
   When it falls back to `ri` it says so on stderr. The route taken is
   printed (`ladder = dense (auto)`), logged, and returned
   (`CcResult::ladder_route`; Python `CcResult.ladder_route`).
+
+Before `auto` gives up the dense block, it moves two other tensors out of
+memory: first the DIIS history, then the n<sub>o</sub>·n<sub>v</sub>³
+integrals (ia|bc). Both go to scratch disk; with no room there, (ia|bc) is
+rebuilt from the RI tensors in panels instead. Every term that needs (ia|bc)
+is formed in one pass over it per iteration, so a run on disk reads
+8·n<sub>o</sub>·n<sub>v</sub>³ bytes per iteration. The energy has the same
+bits wherever these tensors live. `[memory] storage = "memory"` forbids the
+move; `dense` then needs everything in memory at once.
 
 Both routes contract over packed pairs. Because τ<sub>ij</sub><sup>cd</sup> =
 τ<sub>ji</sub><sup>dc</sup> and W<sub>abcd</sub> = W<sub>badc</sub>, the
@@ -112,7 +117,9 @@ can take different routes on the same input from one run to the next. The
 energies agree to round-off either way; the time does not. Set `ladder`
 explicitly, or fix the budget, for reproducible timings.
 
-Measured 2026-12-06, butane/cc-pVDZ (n<sub>v</sub> = 89, cc-pvdz-ri,
+The table below was measured on 2026-12-06, before the RI route stopped
+rebuilding the t1 terms and before (ia|bc) could leave memory; the present
+RI step does about half the integral work it shows. Butane/cc-pVDZ (n<sub>v</sub> = 89, cc-pvdz-ri,
 12 CCSD iterations), `RAYON_NUM_THREADS=6`, `OPENBLAS_NUM_THREADS=1`,
 `FERRIC_TIMING=1`, CLI, three runs per route interleaved, under the box
 lease (no cargo build running). RI ran at full block width (a<sub>blk</sub> =
@@ -125,17 +132,13 @@ iterations), wall time includes the RHF.
 | dense | 1.31 s (1.28–1.33) | 13.9 s (13.8–13.9) | 14.8 s (14.7–14.8) | 1.87 GB |
 | RI | 4.72 s (4.65–4.76) | 17.1 s (17.0–17.3) | 18.0 s (17.9–18.1) | 1.71 GB |
 
-At this size the RI ladder step is 3.6× slower than the dense one, CCSD as a
-whole 1.23× slower, and RI at full width saves only 9% of peak memory: its
-panel is about the size of the dense block. RI saves memory when the budget
-narrows its panels, which is when `auto` takes it. No dense/RI crossover
-under a budget has been measured with the packed ladder. The RI ladder runs
-one rayon job per virtual index a, and both routes are bit-identical at any
-thread count. The parallel width of the RI route equals the block width
-a<sub>blk</sub>, so a budget that forces narrow blocks also narrows the
-parallelism. Both routes hold the n<sub>o</sub>·n<sub>v</sub>³ `(ia|bc)`
-block in core, so RI lowers the ladder's ceiling but does not remove every
-large tensor.
+RI at full width saves little memory, because its panel is about the size of
+the dense block. It saves memory when the budget narrows its panels, which is
+when `auto` takes it. Both routes are bit-identical at any thread count, and
+a narrow RI block still runs in parallel (its rows are cut into a fixed
+number of jobs). What has to stay in memory is the RI 3-index tensors, about
+seventeen n<sub>o</sub>²·n<sub>v</sub>² tensors and, on the dense route, the
+packed block.
 
 ## Frozen natural orbitals with a ΔMP2 correction
 

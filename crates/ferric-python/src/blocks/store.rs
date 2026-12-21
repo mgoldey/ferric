@@ -107,7 +107,7 @@ fn park(slot: &ErrSlot, e: PyErr) -> FerricError {
 
 /// The Rust producer that calls the Python `producer(r0, panel)` (module
 /// docs): GIL taken per panel, numpy panel copied into the store's.
-fn py_producer(
+pub(super) fn py_producer(
     producer: Py<PyAny>,
     cols: usize,
     slot: ErrSlot,

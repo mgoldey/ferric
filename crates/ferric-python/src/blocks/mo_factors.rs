@@ -18,6 +18,7 @@ use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_mp2::metric_factor::MetricFactor;
 use ferric_mp2::mo_factors::{self as mf, MoPair};
 use ferric_mp2::panel_contract::{self as pc, AoRows};
+use ferric_mp2::rimp2::MO_STREAM_CHUNK;
 use ferric_tensors::store::Tier;
 use ndarray::Array2;
 use numpy::{PyArray2, PyReadonlyArray2};
@@ -223,7 +224,10 @@ impl PyMetricFactor {
 /// `source_budget_bytes` sets its block size). The dressing is k-blocked
 /// in global aux chunks of `chunk` rows, so the source tier and its block
 /// size never change the bits. `band=(p0, p1)` returns only output rows
-/// `[p0, p1)`.
+/// `[p0, p1)`. `source="direct"` stores nothing: integral-direct blocks, the
+/// widest `source_budget_bytes` holds up to 256 aux rows, as the setup of a
+/// panelled factor (`ferric_mp2::panel_contract::dressed_blocks_from`; whole
+/// output at the default `chunk` only).
 #[pyfunction]
 #[pyo3(signature = (ints, aux, factor, pairs, operator="coulomb", omega=None, r0=None, source="memory", source_budget_bytes=None, band=None, chunk=256))]
 #[allow(clippy::too_many_arguments)]
@@ -270,8 +274,21 @@ pub(super) fn dressed_mo_blocks<'py>(
             ))
         })
         .collect::<PyResult<Vec<_>>>()?;
+    let direct = source == "direct";
+    if direct && (band.is_some() || chunk != MO_STREAM_CHUNK) {
+        return Err(crate::errors::input_err(
+            "source='direct' takes no band and only the default chunk",
+        ));
+    }
     let blocks = py
         .allow_threads(|| {
+            if direct {
+                let mo: Vec<MoPair<'_>> = coeffs.iter().map(|(l, r)| MoPair::new(l, r)).collect();
+                let row_bytes = nao.saturating_mul(nao).saturating_mul(8).max(1);
+                let rows = source_budget_bytes.map_or(MO_STREAM_CHUNK, |b| b / row_bytes);
+                let ao = AoRows::for_rows((op, &this.prep, &dfbs), rows, Tier::Recompute)?;
+                return pc::dressed_blocks_from(&ao, &m, &mo);
+            }
             let mut src = build_source(this, op, dfbs, source, source_budget_bytes)?;
             let mo: Vec<MoPair<'_>> = coeffs.iter().map(|(l, r)| MoPair::new(l, r)).collect();
             mf::dressed_mo_blocks(&mut src, &m, &mo, band, chunk.max(1))
@@ -286,16 +303,19 @@ pub(super) fn dressed_mo_blocks<'py>(
 }
 
 /// One dressed RI factor `B[P, (pq)]` (`naux x nleft*nright`, rows `P`) as
-/// `Panels` at `residency` (`ferric_mp2::panel_contract::dressed_factor_panels`).
+/// `Panels` at `residency`
+/// (`ferric_mp2::panel_contract::dressed_factor_panels_built`).
 ///
-/// In memory and on disk the dense `(P|μν)` is built once and each panel
-/// of `panel_rows` aux rows is dressed from it; recomputed, every read
-/// rebuilds the integrals (in blocks of `direct_block` aux rows) and the
-/// transform. One panel (`panel_rows = naux`) gives the bits of a whole
-/// dressing; narrower panels split its rows (fix them from shape and
-/// budget). `factor` as `dressed_mo_blocks` (unsigned only).
+/// A stored factor dresses `build_rows` aux rows (whole panels, default one)
+/// per pass over the AO `(P|μν)`; recomputed, every read rebuilds the
+/// integrals and the transform of its panel. `direct_block` aux rows of
+/// `(P|μν)` are held at once (at most 256 when that is not all of them): by
+/// default the dense tensor when stored, 64 when recomputed. Neither changes
+/// a bit. One panel (`panel_rows = naux`) gives the bits of a whole dressing;
+/// narrower panels split its rows (fix them from shape and budget). `factor`
+/// as `dressed_mo_blocks` (unsigned only).
 #[pyfunction]
-#[pyo3(signature = (ints, aux, factor, c_left, c_right, residency=None, panel_rows=None, operator="coulomb", omega=None, r0=None, direct_block=64, what="B(P|pq)"))]
+#[pyo3(signature = (ints, aux, factor, c_left, c_right, residency=None, panel_rows=None, operator="coulomb", omega=None, r0=None, direct_block=None, what="B(P|pq)", build_rows=None))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dressed_factor_panels(
     py: Python<'_>,
@@ -309,8 +329,9 @@ pub(super) fn dressed_factor_panels(
     operator: &str,
     omega: Option<f64>,
     r0: Option<f64>,
-    direct_block: usize,
+    direct_block: Option<usize>,
     what: &str,
+    build_rows: Option<usize>,
 ) -> PyResult<PyPanels> {
     let this = ints.get();
     let r = residency_arg(residency, panel_rows)?;
@@ -328,32 +349,23 @@ pub(super) fn dressed_factor_panels(
     let cl = checked_coeffs(c_left, nao, "c_left")?;
     let cr = checked_coeffs(c_right, nao, "c_right")?;
     let mut keep: Vec<Box<dyn std::any::Any>> = Vec::new();
-    let ao = match r.tier {
-        Tier::Recompute => {
-            let obs = Leaked::new(PreparedBasis::new(&this.mol, &this.bs).map_err(make_err)?);
-            let auxb = Leaked::new(dfbs);
-            // SAFETY: both live in `keep`, which the returned `Panels` object
-            // drops after the panels that borrow them, and nothing mutates them.
-            let (o, a) = unsafe { (obs.get(), auxb.get()) };
-            keep.push(Box::new(obs));
-            keep.push(Box::new(auxb));
-            AoRows::Direct {
-                op,
-                obs: o,
-                aux: a,
-                blk: direct_block.max(1),
-            }
-        }
-        Tier::Memory | Tier::Disk => {
-            let naux = dfbs.nbasis();
-            let obs = &this.prep;
-            let eri3 = py
-                .allow_threads(|| ferric_integrals::threeindex::eri3_block(op, obs, &dfbs, 0, naux))
-                .map_err(make_err)?;
-            AoRows::Dense(eri3)
-        }
-    };
-    let panels = pc::dressed_factor_panels(ao, m, (cl, cr), what, r).map_err(make_err)?;
+    let obs = Leaked::new(PreparedBasis::new(&this.mol, &this.bs).map_err(make_err)?);
+    let auxb = Leaked::new(dfbs);
+    // SAFETY: both live in `keep`, which the returned `Panels` object drops
+    // after the panels that borrow them, and nothing mutates them.
+    let (o, a) = unsafe { (obs.get(), auxb.get()) };
+    keep.push(Box::new(obs));
+    keep.push(Box::new(auxb));
+    let rows = direct_block.unwrap_or(match r.tier {
+        Tier::Recompute => 64,
+        Tier::Memory | Tier::Disk => a.nbasis(),
+    });
+    let ao = py
+        .allow_threads(|| AoRows::for_rows((op, o, a), rows, r.tier))
+        .map_err(make_err)?;
+    let widths = (r, build_rows.unwrap_or(r.panel_rows));
+    let panels =
+        pc::dressed_factor_panels_built(ao, m, (cl, cr), what, widths).map_err(make_err)?;
     this.log
         .note(this.op_use("dressed_factor_panels", operator, omega, Some(aux)));
     Ok(PyPanels::wrap(panels, Default::default(), keep))
