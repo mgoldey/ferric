@@ -48,8 +48,8 @@
 //! list order, so the energy has the same bits for every tile width, band
 //! width and tier.
 
-use crate::ccsd_closed_shell::{aux_store, ladder_budget_bytes};
-use crate::u_ccsd::{chem, UAmplitudes, UCcsdResult, UCcsdShape, URiBlocks};
+use crate::ccsd_closed_shell::ladder_budget_bytes;
+use crate::u_ccsd::{chem, take_stores, UAmplitudes, UCcsdResult, UCcsdShape, URiBlocks};
 use crate::CcConfig;
 use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::mol::Molecule;
@@ -153,13 +153,6 @@ fn slab_elems(nv: [usize; 2], su: usize) -> usize {
 
 /// The four `(te|up)` tensors, `g1[st][su]` with rows `p`.
 type G1<'b> = [[Panels<'b>; 2]; 2];
-
-/// Both spins' blocks as in-memory stores, moved out of `b`.
-fn take_stores(b: &mut [Array3<f64>; 2]) -> Result<[PanelStore; 2], FerricError> {
-    let mut take =
-        |s: usize| aux_store(std::mem::replace(&mut b[s], Array3::zeros((0, 0, 0))).into_dyn());
-    Ok([take(A)?, take(B)?])
-}
 
 fn build_g1<'b>(
     b_vv: &'b [PanelStore; 2],
