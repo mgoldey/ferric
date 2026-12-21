@@ -67,6 +67,7 @@ mod store;
 mod store_plans;
 mod stored_solvers;
 mod t2_slabs;
+mod tile_map;
 
 use super::{make_err, PyBasisSet, PyMolecule};
 use b_full_panels::{ri_imat_panels, rows_residency};
@@ -4267,6 +4268,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     store_plans::register(m)?;
     m.add_class::<PyDfMoBatches>()?;
     ragged_store::register(m)?;
+    tile_map::register(m)?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;
     m.add_class::<PyUcphf>()?;
