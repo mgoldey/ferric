@@ -130,7 +130,8 @@ pub const OPEN_SHELL_ENERGY_KINDS: &[&str] = &[
 /// Kinds with an open-shell analytic gradient for `task = "optimize"` and
 /// (by finite differences of it) `task = "frequencies"`; `rimp2` is the
 /// unrestricted RI-MP2 gradient on a UHF reference
-/// (`ferric_mp2::u_rimp2_gradient`), `att-rimp2` its erfc- and
+/// (`ferric_mp2::u_rimp2_gradient`), `scs-mp2` its spin-scaled form
+/// (`total_u_scs_mp2_gradient_on` there), `att-rimp2` its erfc- and
 /// terfc-attenuated forms
 /// (`ferric_mp2::att_rimp2_gradient::total_u_att_rimp2_gradient_on`,
 /// `total_u_terfc_rimp2_gradient_on`), `scs-mp2-2terfc` its two-cutoff
@@ -141,6 +142,7 @@ pub const OPEN_SHELL_OPTIMIZE_KINDS: &[&str] = &[
     "rohf",
     "ksdft",
     "rimp2",
+    "scs-mp2",
     "att-rimp2",
     "scs-mp2-2terfc",
 ];

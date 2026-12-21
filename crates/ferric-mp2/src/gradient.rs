@@ -1023,7 +1023,7 @@ pub fn scs_mp2_gradient_analytical(
 
 /// The RI-MP2 configuration [`crate::scs::scs_mp2`] computes its energy
 /// with.
-fn scs_rimp2_config(config: &crate::scs::ScsMp2Config) -> RiMp2Config {
+pub(crate) fn scs_rimp2_config(config: &crate::scs::ScsMp2Config) -> RiMp2Config {
     RiMp2Config {
         frozen_core: config.frozen_core,
         memory_budget_bytes: config.memory_budget_bytes,
@@ -1031,7 +1031,7 @@ fn scs_rimp2_config(config: &crate::scs::ScsMp2Config) -> RiMp2Config {
     }
 }
 
-fn scs_scaling(config: &crate::scs::ScsMp2Config) -> SpinScaling {
+pub(crate) fn scs_scaling(config: &crate::scs::ScsMp2Config) -> SpinScaling {
     SpinScaling {
         c_os: config.c_os,
         c_ss: config.c_ss,

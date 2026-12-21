@@ -8252,9 +8252,16 @@ fn run_frequencies_correlated(
             let scs_config = scs_mp2_config(cfg, mol, budget_bytes);
             let scf_jk = rimp2_gradient_scf_jk("scs-mp2", rhf_config).map_err(CliError::msg)?;
             let label = ferric_mp2::optimize::rimp2_gradient_label(&scf_jk);
+            // An open shell runs on a UHF reference with the unrestricted
+            // gradient, as in `run_optimize_scs_mp2`.
+            let gradient_on = if mol.multiplicity > 1 {
+                ferric_mp2::u_rimp2_gradient::total_u_scs_mp2_gradient_on
+            } else {
+                ferric_mp2::gradient::total_scs_mp2_gradient_on
+            };
             (
                 Box::new(move |m, warm| {
-                    ferric_mp2::gradient::total_scs_mp2_gradient_on(
+                    gradient_on(
                         m,
                         bs,
                         &aux_bs,
@@ -9601,9 +9608,10 @@ fn run_optimize_rimp2(
     Ok(())
 }
 
-/// `method.kind = "scs-mp2"`, `task = "optimize"`: closed-shell SCS-MP2
-/// through [`ferric_mp2::optimize::optimize_geometry_scs_mp2_on`] (the
-/// driver the Python `run_optimize(method="scs-mp2")` calls), with the
+/// `method.kind = "scs-mp2"`, `task = "optimize"`: SCS-MP2 through
+/// [`ferric_mp2::optimize::optimize_geometry_scs_mp2_on`] (the driver the
+/// Python `run_optimize(method="scs-mp2")` calls), on an RHF reference or, for
+/// an open-shell molecule, a UHF reference, with the
 /// `[mp2] auxbasis` / `c_os` / `c_ss` / `frozen_core` of the energy run and the
 /// reference on `[scf] jk` (`"exact"` or `"rijk"`).
 #[allow(clippy::too_many_arguments)]
@@ -9650,8 +9658,13 @@ fn run_optimize_scs_mp2(
     println!("  converged  = {}", opt_result.converged);
     println!("  steps      = {}", opt_result.steps);
     println!(
-        "  final E    = {:.10} Hartree (RHF + SCS-MP2)",
-        opt_result.energy
+        "  final E    = {:.10} Hartree ({})",
+        opt_result.energy,
+        if mol.multiplicity > 1 {
+            "UHF + SCS-UMP2"
+        } else {
+            "RHF + SCS-MP2"
+        }
     );
     certify_optimization(
         method,

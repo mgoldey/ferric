@@ -236,6 +236,8 @@
     ],
     "optimize:scs-mp2": [
       "scs-mp2-gradient",
+      "u-ri-mp2-gradient",
+      "scs-2terfc-gradient",
       "geometry-search"
     ],
     "optimize:scs-mp2-2terfc": [
@@ -935,6 +937,9 @@
     "py:run_omega_ri": [
       "omega-ri",
       "omega-ri-cdd-mp2"
+    ],
+    "py:singles_energy": [
+      "u-ri-mp2"
     ],
     "py:run_adc2": [
       "adc2"

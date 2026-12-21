@@ -1,7 +1,9 @@
 //! Finite-difference anchor of the analytic unrestricted RI-MP2 gradient
 //! ([`ferric_mp2::u_rimp2_gradient`]) on open-shell molecules: OH and NH2
 //! (doublets) and O2 (triplet) in 6-31G with cc-pVDZ-RI, on both the
-//! four-centre and the RI-JK reference.
+//! four-centre and the RI-JK reference; and of its spin-component-scaled form
+//! (`total_u_scs_mp2_gradient_with`) on OH and NH2, whose unit scaling
+//! `c_os = c_ss = 1` must be the U-RI-MP2 gradient.
 //!
 //! PySCF has no density-fitted UMP2 gradient (`pyscf/grad/ump2.py` is the
 //! conventional-integral one), so there is no external reference for the
@@ -47,7 +49,11 @@ use ferric_core::basis::{self, BasisSet};
 use ferric_core::mol::Molecule;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::rimp2::RiMp2Config;
-use ferric_mp2::u_rimp2_gradient::{total_u_rimp2_energy_with, total_u_rimp2_gradient_with};
+use ferric_mp2::scs::ScsMp2Config;
+use ferric_mp2::u_rimp2_gradient::{
+    total_u_rimp2_energy_with, total_u_rimp2_gradient_with, total_u_scs_mp2_energy_with,
+    total_u_scs_mp2_gradient_with,
+};
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::scf_jk::ScfJk;
 use ferric_scf::warm_start::ScfWarmStart;
@@ -79,6 +85,8 @@ struct Case {
     aux: BasisSet,
     jk: ScfJk,
     config: RiMp2Config,
+    /// `(c_os, c_ss)`: differentiate SCS-MP2 instead of U-RI-MP2.
+    scs: Option<(f64, f64)>,
 }
 
 impl Case {
@@ -92,19 +100,46 @@ impl Case {
                 frozen_core,
                 ..Default::default()
             },
+            scs: None,
+        }
+    }
+
+    fn scaled(self, c_os: f64, c_ss: f64) -> Self {
+        Self {
+            scs: Some((c_os, c_ss)),
+            ..self
+        }
+    }
+
+    fn scs_config(&self, (c_os, c_ss): (f64, f64)) -> ScsMp2Config {
+        ScsMp2Config {
+            c_os,
+            c_ss,
+            frozen_core: self.config.frozen_core,
+            ..Default::default()
         }
     }
 
     fn energy(&self, mol: &Molecule) -> f64 {
-        let (e, uhf) = total_u_rimp2_energy_with(
-            mol,
-            &self.obs,
-            &self.aux,
-            Operator::coulomb(),
-            &self.config,
-            &self.jk,
-            tight(),
-        )
+        let (e, uhf) = match self.scs {
+            Some(c) => total_u_scs_mp2_energy_with(
+                mol,
+                &self.obs,
+                &self.aux,
+                &self.scs_config(c),
+                &self.jk,
+                tight(),
+            ),
+            None => total_u_rimp2_energy_with(
+                mol,
+                &self.obs,
+                &self.aux,
+                Operator::coulomb(),
+                &self.config,
+                &self.jk,
+                tight(),
+            ),
+        }
         .unwrap();
         let rep = uhf.convergence.expect("a convergence report");
         assert!(
@@ -116,19 +151,34 @@ impl Case {
     }
 
     fn analytic(&self) -> Array2<f64> {
-        total_u_rimp2_gradient_with(
-            &self.mol,
-            &self.obs,
-            &self.aux,
-            Operator::coulomb(),
-            &self.config,
-            None,
-            &self.jk,
-            &mut ScfWarmStart::new(false),
-            tight(),
-        )
+        self.energy_and_gradient().1
+    }
+
+    fn energy_and_gradient(&self) -> (f64, Array2<f64>) {
+        let mut warm = ScfWarmStart::new(false);
+        match self.scs {
+            Some(c) => total_u_scs_mp2_gradient_with(
+                &self.mol,
+                &self.obs,
+                &self.aux,
+                &self.scs_config(c),
+                &self.jk,
+                &mut warm,
+                tight(),
+            ),
+            None => total_u_rimp2_gradient_with(
+                &self.mol,
+                &self.obs,
+                &self.aux,
+                Operator::coulomb(),
+                &self.config,
+                None,
+                &self.jk,
+                &mut warm,
+                tight(),
+            ),
+        }
         .unwrap()
-        .1
     }
 
     fn central(&self, atom: usize, c: usize, h: f64) -> f64 {
@@ -233,4 +283,51 @@ fn o2_triplet_matches_fd_four_centre() {
 #[test]
 fn o2_triplet_matches_fd_rijk() {
     axial(&Case::new(O2, 3, true, 0), "O2 rijk");
+}
+
+/// Grimme's SCS-MP2 weights. The error estimate of the bar carries over: the
+/// coefficients are of order one and scale the correlation part only.
+const GRIMME: (f64, f64) = (6.0 / 5.0, 1.0 / 3.0);
+
+#[test]
+fn scs_oh_doublet_frozen_core_matches_fd() {
+    let case = Case::new(OH, 2, false, 1).scaled(GRIMME.0, GRIMME.1);
+    axial(&case, "SCS OH exact fc1");
+}
+
+#[test]
+fn scs_nh2_doublet_matches_fd_rijk() {
+    let case = Case::new(NH2, 2, true, 0).scaled(GRIMME.0, GRIMME.1);
+    case.check("SCS NH2 rijk", &all(3));
+}
+
+/// EXACTNESS ANCHOR. `c_os = c_ss = 1` is U-RI-MP2, in energy and gradient, on
+/// both J/K routes and with a frozen core. Both sides solve the same UHF and
+/// run the same contractions; the bar leaves room for the order in which the
+/// three spin energies and the scaled products are summed (1e-14 relative on
+/// 75 Ha and 0.1 Ha/Bohr). Non-vacuity: Grimme's weights and each weight alone
+/// move the gradient, so neither coefficient is ignored.
+#[test]
+fn scs_unit_scaling_is_the_u_rimp2_gradient() {
+    let diff =
+        |a: &Array2<f64>, b: &Array2<f64>| (a - b).iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    for (fit, fc) in [(false, 0), (true, 1)] {
+        let (e, g) = Case::new(NH2, 2, fit, fc).energy_and_gradient();
+        let scs = |c_os: f64, c_ss: f64| {
+            Case::new(NH2, 2, fit, fc)
+                .scaled(c_os, c_ss)
+                .energy_and_gradient()
+        };
+        let (e1, g1) = scs(1.0, 1.0);
+        let (de, dg) = ((e1 - e).abs(), diff(&g1, &g));
+        eprintln!("NH2 fit={fit} fc={fc}: |dE| {de:.2e}, max|dg| {dg:.2e}");
+        assert!(de < 1e-11 && dg < 1e-10, "|dE| {de:.2e}, max|dg| {dg:.2e}");
+        for (c_os, c_ss) in [GRIMME, (1.0, 0.0), (0.0, 1.0)] {
+            let gap = diff(&scs(c_os, c_ss).1, &g);
+            assert!(
+                gap > 1e-4,
+                "({c_os}, {c_ss}): the gradient moved by {gap:.2e}"
+            );
+        }
+    }
 }

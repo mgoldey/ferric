@@ -371,7 +371,17 @@ AUX = {"auxbasis": "cc-pvdz-ri"}
     [
         (WATER_MOL, dict(method="rimp2", c_os=1.0, **AUX), "c_os is not read"),
         (WATER_MOL, dict(c_ss=0.0), "c_ss is not read"),
-        (NH2_MOL, dict(method="scs-mp2", **AUX), "closed-shell only"),
+        (NH2_MOL, dict(method="oo-rimp2", **AUX), "closed-shell only"),
+        (
+            NH2_MOL,
+            dict(method="scs-mp2", reference="rohf", **AUX),
+            "needs a UHF reference",
+        ),
+        (
+            WATER_MOL,
+            dict(method="scs-mp2", reference="uhf", **AUX),
+            "reference follows the molecule",
+        ),
         (WATER_MOL, dict(method="rimp2", omega=0.4, **AUX), "omega is not read"),
         (
             NH2_MOL,

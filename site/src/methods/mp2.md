@@ -28,6 +28,16 @@ OO-RI-MP2. `[mp2] kappa` is refused on an open shell. From Python,
 `result.reference` says which, and `kappa` raises); `run_oo_rimp2` is closed
 shell only.
 
+**ROHF-MP2.** `[mp2] reference = "rohf"` (Python `run_rimp2(reference="rohf")`)
+runs the open-shell `rimp2` energy on ROHF orbitals, which avoids the spin
+contamination of UHF. Each spin's orbitals are semicanonicalized first. The
+occupied-virtual Fock block of a spin does not vanish on ROHF orbitals, so the
+second-order energy has a singles term, `Σ f_ia² / (ε_i − ε_a)`; it is printed
+as `E(singles)` (`result.e_singles`) beside the doubles and is part of the
+total. Derivation in
+`book/src/10-mp2/02-unrestricted-ri-mp2.md#unrestricted-ri-mp2-singles`. The
+route is energy only.
+
 **Open-shell geometry optimization.** `kind = "rimp2"`, `task = "optimize"` on
 an open-shell molecule, and Python `run_optimize(method="rimp2")` on one (or
 with `reference="uhf"`), optimize on the UHF + U-RI-MP2 surface with an
@@ -39,8 +49,10 @@ for the closed-shell optimization, and the fitted gradient checks its peak
 memory first; `jk = "exact"` gives the four-centre reference. A ROHF
 reference is refused (`reference="rohf"` in Python): its gradient needs the
 ROHF Z-vector and the semicanonicalization response, which are not built.
-`oo-rimp2` and `scs-mp2` optimize closed shells only, and the open-shell
-`rimp2` has no analytic Hessian (`task = "frequencies"` is closed shell). The
+`scs-mp2` runs the same way, on the same gradient with the same-spin and
+opposite-spin products weighted by `c_ss` and `c_os`. `oo-rimp2` optimizes
+closed shells only. The open-shell kinds have no analytic Hessian;
+`task = "frequencies"` takes central differences of the gradient. The
 gradient matches a finite difference of the U-RI-MP2 energy on OH, NH2 and O2
 in 6-31G on both routes, and a closed-shell molecule written as a UHF gives
 the restricted gradient (see the [anchors](../reference/validation.md#anchors));
@@ -94,7 +106,7 @@ mHa.
 
 In the CLI an omitted `[scf] jk` gives a closed-shell energy of these kinds,
 a closed-shell `rimp2`, `scs-mp2` or `oo-rimp2` optimization, and an
-open-shell `rimp2` optimization,
+open-shell `rimp2` or `scs-mp2` optimization,
 `"rijk"` on the JK-fit set matched to the orbital basis: `cc-pvtz-jkfit` for
 cc-pVDZ and cc-pVTZ, `cc-pvqz-jkfit` for cc-pVQZ, `aug-cc-pvXz-jkfit` for
 aug-cc-pVXZ, `def2-universal-jkfit` for every other basis. The reference stays

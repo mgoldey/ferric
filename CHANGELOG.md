@@ -15,6 +15,13 @@ the files only.
 
 ### Changed
 
+- **MP2 on a ROHF reference includes the singles energy.** `u_ri_mp2`,
+  `attenuated_ri_mp2`, `scs_mp2`, `scs_mp2_2terfc` and `u_att_mp2_vv10` on a
+  ROHF result add `Σ f_ia² / (ε_i − ε_a)` to `total_energy` and report it as
+  `e_singles`; `mp2_corr` stays the doubles. UHF and RHF totals are unchanged.
+  `u_mp2_double_hybrid` refuses ROKS and ROHF orbitals, and the RI-MP2
+  gradients refuse Kohn-Sham and semicanonicalized ROHF references.
+
 - **Exact closed-shell J/K defaults to fused LinK.** With `k_builder`
   unset, an RHF/RKS solve on the exact four-centre route (no RI-J/RI-K,
   Coulomb operator, global hybrid or HF) builds J and K with LinK's fused
@@ -37,6 +44,13 @@ the files only.
   (H2O)8 / def2-SVP (16%) now runs direct, 7.5 s to 5.0 s.
 
 ### Added
+
+- **ROHF-MP2 from the CLI and Python.** `[mp2] reference = "rohf"` and
+  `run_rimp2(reference="rohf")` run open-shell `rimp2` energies on ROHF
+  orbitals; the block `ferric.singles_energy` gives one spin's singles term.
+- **Open-shell SCS-MP2 gradient.** `scs-mp2` takes `task = "optimize"` and
+  `"frequencies"` at `multiplicity > 1` on a UHF reference, as does
+  `run_optimize` / `run_frequencies(method="scs-mp2")`.
 
 - **Route capability table and up-front refusals.** The method-kind route
   lists the CLI checks (gradient, open-shell, IEF-PCM and X2C-1e kinds) moved

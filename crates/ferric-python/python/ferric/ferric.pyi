@@ -6130,8 +6130,9 @@ def run_optimize(
       orbital steps and the gradient reuse (RI-J stored in f64);
       `frozen_core` must be 0; `oo_max_iter` / `oo_grad_conv` control the orbital loop, the `scf_*` kwargs its starting RHF. An
       orbital optimization that does not converge at some geometry raises.
-    - "scs-mp2": closed-shell SCS-MP2, E_HF + c_os E_os + c_ss E_ss (analytic Z-vector
-      gradient of that energy). `c_os` / `c_ss` default to 6/5 and 1/3 as in
+    - "scs-mp2": SCS-MP2, E_HF + c_os E_os + c_ss E_ss (analytic Z-vector gradient of
+      that energy), on an RHF for a singlet or a UHF for an open shell (the reference
+      follows the multiplicity; reference="uhf" on a singlet and "rohf" raise). `c_os` / `c_ss` default to 6/5 and 1/3 as in
       `run_scs_mp2`; the other kwargs as for "rimp2".
     - "att-rimp2": attenuated RI-MP2, E_HF + E_c[erfc(ωr)/r] on a Coulomb RHF, or on a
       Coulomb UHF for an open shell (reference="uhf", the default at multiplicity > 1;
@@ -6161,7 +6162,7 @@ def run_optimize(
       analytic gradient and 1e-4 for an explicit "fd". `rpa_gradient`, `n_quad`,
       `quadrature` and `trunc_thresh` raise for every other method.
 
-    "rimp2", "att-rimp2" and "scs-mp2-2terfc" also run open shells; the other
+    "rimp2", "scs-mp2", "att-rimp2" and "scs-mp2-2terfc" also run open shells; the other
     correlated methods are closed-shell only. None takes `xc`, `dispersion` or
     `solvent`; any kwarg a method does not read raises ValueError.
 
@@ -6442,10 +6443,10 @@ def run_frequencies(
     `memory_budget_gb` are as in `run_optimize` for the same method, `c_os` / `c_ss`
     (defaults 6/5 and 1/3) read by `"scs-mp2"` and `"scs-mp2-2terfc"` (whose defaults and
     `r0_bonded` / `r0_nonbonded` are those of `run_scs_mp2_2terfc`), `oo_max_iter` /
-    `oo_grad_conv` by `"oo-rimp2"` only. `"rimp2"` and `"scs-mp2-2terfc"` on an
-    open-shell molecule run a UHF reference with the unrestricted gradient (the
-    molecule's multiplicity picks it; `reference="rohf"` raises); `"scs-mp2"` and
-    `"oo-rimp2"` are closed shell only. The SCF-route kwargs
+    `oo_grad_conv` by `"oo-rimp2"` only. `"rimp2"`, `"scs-mp2"` and `"scs-mp2-2terfc"`
+    on an open-shell molecule run a UHF reference with the unrestricted gradient (the
+    molecule's multiplicity picks it; `reference="rohf"` raises); `"oo-rimp2"` is
+    closed shell only. The SCF-route kwargs
     (`xc`, `hessian`, `dispersion`, `multiplicity`, `point_charges`, `external_field`,
     the SCF controls, `scf_eri` and the density-fitting kwargs) and the other methods'
     kwargs raise. No IR intensities.

@@ -6,7 +6,8 @@
 //! `OptimizeConfig::coord_system`; this module supplies the surfaces:
 //! `total_rimp2_gradient_on` (the analytic RI-MP2 gradient),
 //! `total_u_rimp2_gradient_on` (its unrestricted sibling on a UHF reference),
-//! `total_scs_mp2_gradient_on`, `total_att_rimp2_gradient_on` (attenuated
+//! `total_scs_mp2_gradient_on` and its unrestricted sibling
+//! `total_u_scs_mp2_gradient_on`, `total_att_rimp2_gradient_on` (attenuated
 //! RI-MP2) and its unrestricted sibling `total_u_att_rimp2_gradient_on`, the
 //! terfc RI-MP2 surfaces (`total_terfc_rimp2_gradient_on`,
 //! `total_u_terfc_rimp2_gradient_on`), SCS-MP2(2terfc)
@@ -115,10 +116,11 @@ pub fn optimize_geometry_u_rimp2_on(
     })
 }
 
-/// Optimize a closed-shell geometry on the SCS-MP2 surface
-/// `E_HF + c_os E_os + c_ss E_ss` (`scs_config`), with the analytic
-/// gradient [`crate::gradient::total_scs_mp2_gradient_on`] and the reference
-/// SCF on `scf_jk` (`"exact"` or `"rijk"`). The optimizer is the one of
+/// Optimize a geometry on the SCS-MP2 surface `E_HF + c_os E_os + c_ss E_ss`
+/// (`scs_config`) with its analytic gradient: a singlet on an RHF
+/// ([`crate::gradient::total_scs_mp2_gradient_on`]), a higher multiplicity on
+/// a UHF ([`crate::u_rimp2_gradient::total_u_scs_mp2_gradient_on`]), either on
+/// `scf_jk` (`"exact"` or `"rijk"`). The optimizer is the one of
 /// [`optimize_geometry_rimp2_on`].
 pub fn optimize_geometry_scs_mp2_on(
     mol: &Molecule,
@@ -129,8 +131,13 @@ pub fn optimize_geometry_scs_mp2_on(
     ext: Option<&ExternalPotential>,
     scf_jk: &ScfJk,
 ) -> Result<RiMp2OptimizeResult, FerricError> {
+    let surface = if mol.multiplicity > 1 {
+        crate::u_rimp2_gradient::total_u_scs_mp2_gradient_on
+    } else {
+        total_scs_mp2_gradient_on
+    };
     bfgs_optimize(mol, opt_config, |m, warm| {
-        total_scs_mp2_gradient_on(m, obs_basis, aux_basis, scs_config, ext, scf_jk, warm)
+        surface(m, obs_basis, aux_basis, scs_config, ext, scf_jk, warm)
     })
 }
 
