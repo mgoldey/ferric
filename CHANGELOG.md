@@ -379,6 +379,20 @@ the files only.
   lower-triangle packing ran serially; on a 96-atom water chain
   (def2-SVP-RIFIT, 768 bf) the `3c AO (P|mn)` phase drops from 6.3 s to
   3.3 s, bitwise the same tensor.
+- **The Linux wheel's OpenBLAS runs AVX-512 kernels on CPUs that have them.**
+  It is built with runtime dispatch between two kernel sets, Haswell (AVX2)
+  and SkylakeX (AVX-512), the list NumPy and SciPy ship; before, it ran the
+  Haswell set on every CPU. On a 4-core AVX-512 Xeon, RI-MP2 on a 48-atom
+  water chain takes 7.4 s instead of 9.5 s, with the same energy. AMD Zen 4
+  executes AVX-512 at AVX2 width, so expect little change there (not
+  measured). The minimum CPU is unchanged (AVX2 and FMA). Do not set
+  `OPENBLAS_CORETYPE=Haswell` on an AMD CPU with AVX-512 (Zen 4 or later):
+  the AVX2 set's DGEMM crashed on some Zen 4 and Zen 5 CI hosts, while the
+  set the library picks by itself passed on all of them. The bundled OpenBLAS
+  0.3.27 also carries a backport of OpenBLAS #6235 (threaded SYRK and POTRF
+  wrote past their work area for large N), and AMD Excavator CPUs keep the
+  Haswell set (without a patch the new dispatch would give them the SSE3
+  Prescott set).
 
 ### Fixed
 

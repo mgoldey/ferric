@@ -106,32 +106,25 @@ env:
   # Same reasoning as ci.yml: rayon owns ferric's parallelism, OpenBLAS must
   # not also spawn a thread pool underneath it.
   OPENBLAS_NUM_THREADS: "1"
-  # Same reasoning as ci.yml's OPENBLAS_CORETYPE=Haswell (see the long
-  # comment there): OpenBLAS's DYNAMIC_ARCH runtime dispatch produced GARBAGE
-  # numerics on a Zen 4 GitHub runner (run 33213558759, 2026-08-28) that never
-  # reproduced locally. A wheel is worse exposure than ci.yml's own binary:
-  # ci.yml runs on GitHub-chosen hardware we can inspect after the fact, but
-  # a wheel built here runs on WHATEVER CPU the eventual `pip install` user
-  # has, unknown to us and never inspectable. Forcing the mature Haswell/AVX2
-  # kernel set at import time (ferric's pymodule init reads this env var --
-  # see crates/ferric-python/src/lib.rs) trades peak throughput on newer
-  # chips for not shipping a numerics bug to a stranger's machine. If this
-  # ever needs lifting, it should be re-derived from a NEWER measurement, not
-  # assumed fixed by "later OpenBLAS", since the failure never reproduced
-  # locally and so was never root-caused to a specific dispatch table.
-  OPENBLAS_CORETYPE: Haswell
+  # No OPENBLAS_CORETYPE here. The wheel's OpenBLAS is built with runtime
+  # kernel dispatch limited to two kernel sets, Haswell (AVX2) and SkylakeX
+  # (AVX-512); see the "OpenBLAS" block of build-native-deps.sh. An
+  # OPENBLAS_CORETYPE set at workflow level would pin the smoke test to one of
+  # them; the smoke test's "Bundled OpenBLAS kernels" step checks the set each
+  # runner picks instead. (The old Haswell pin never reached the wheel's own library:
+  # it was built without DYNAMIC_ARCH, and OPENBLAS_CORETYPE is read only by
+  # DYNAMIC_ARCH builds.)
   LIBINT_VERSION: "2.7.2"
   # ferric's small libint2 export (derivatives: 4-centre 2, 3- and 2-centre 1,
   # one-body 2). See the libint2 block in build-native-deps.sh.
   LIBINT_URL: https://github.com/mgoldey/ferric/releases/download/libint-2.7.2-ferric-small-1/libint-2.7.2-ferric-small-1.tgz
   LIBINT_SHA256: 123b744cd744b19c4ca8401b3a58ed7fca3680bc638519edd806501b5919a48b  # pragma: allowlist secret
-  # Deliberately pinned well past 0.3.20 (the version ci.yml documents as
-  # producing garbage on Zen 4/Sapphire Rapids) rather than "latest" at build
-  # time. Building from source (below) rather than trusting whatever the
-  # manylinux image or a distro repo happens to carry is the whole point:
-  # nobody has re-run the ci.yml incident's reproduction against this
-  # version, so this is a documented BEST GUESS, not a cleared hazard -- see
-  # the "OpenBLAS build" step and the PR description.
+  # Pinned, built from source (below), never the manylinux image's or a
+  # distro's copy. 0.3.27 plus one backported fix
+  # (scripts/wheels/openblas-patches/). Before moving it: 0.3.30 had a GEMM
+  # partitioning race (reverted in 0.3.31), and 0.3.34 crashes its Haswell and
+  # Zen kernels on Zen 4/5 (OpenBLAS #6013, #6021; fixed on develop by #6014,
+  # #6027, #6213, in no release as of 2026-12-20).
   OPENBLAS_VERSION: "0.3.27"
   # OpenBLAS's maximum thread count is fixed at BUILD time (NUM_THREADS).
   # Unset, it is the build machine's core count: the 0.1.0rc11 wheel, built
@@ -220,7 +213,9 @@ jobs:
       # it's only ever read by this job's own cache key (both occurrences,
       # restore and save, below).
       # v3: libxc built with -DDISABLE_KXC=ON (2026-11-24).
-      NATIVE_DEPS_CACHE_VERSION: v3
+      # v4: OpenBLAS with DYNAMIC_LIST="HASWELL SKYLAKEX" and the SYRK
+      #     work-area backport (2026-12-20).
+      NATIVE_DEPS_CACHE_VERSION: v4
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -270,7 +265,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ github.workspace }}/native-deps-cache
-          key: native-deps-${{ env.NATIVE_DEPS_CACHE_VERSION }}-manylinux_2_28-openblas${{ env.OPENBLAS_VERSION }}-threads${{ env.OPENBLAS_MAX_THREADS }}-libxc${{ env.LIBXC_VERSION }}-libint${{ env.LIBINT_SHA256 }}-eigen${{ env.EIGEN_VERSION }}
+          key: native-deps-${{ env.NATIVE_DEPS_CACHE_VERSION }}-manylinux_2_28-openblas${{ env.OPENBLAS_VERSION }}-threads${{ env.OPENBLAS_MAX_THREADS }}-libxc${{ env.LIBXC_VERSION }}-libint${{ env.LIBINT_SHA256 }}-eigen${{ env.EIGEN_VERSION }}-obpatch${{ hashFiles('scripts/wheels/openblas-patches/**') }}
 
       # Same reasoning as build-wheels' own "Free runner disk space" step
       # (unchanged below) -- this job pulls the same multi-GB manylinux_2_28
@@ -314,6 +309,8 @@ jobs:
           LIBINT_URL="$6"
           LIBINT_SHA256="$7"
           OPENBLAS_MAX_THREADS="$8"
+          # The checkout (docker run -w): openblas-patches/ lives there.
+          REPO_ROOT="$PWD"
           mkdir -p "$PREFIX"
 
           # AlmaLinux 8 base image: gcc-toolset-12 gets us a C++17 compiler new
@@ -380,21 +377,53 @@ jobs:
           NPROC=$(nproc)
 
           # --- OpenBLAS (dynamic; auditwheel/maturin vendors the .so) ---
-          # DYNAMIC_ARCH=1 is OpenBLAS's OWN runtime-dispatch feature -- the
-          # exact mechanism ci.yml's incident blames for the Zen 4 garbage
-          # result. Turning it OFF and building a single fixed TARGET instead
-          # trades "picks the best kernel per-CPU at runtime" for "always
-          # runs the kernel we tested", which is the safer default for a
-          # binary artifact going to unknown hardware. TARGET=HASWELL matches
-          # the OPENBLAS_CORETYPE=Haswell runtime workaround above -- if that
-          # env var is ever lifted, this TARGET must be reconsidered too, they
-          # are the same tradeoff made twice.
+          # Runtime kernel dispatch (DYNAMIC_ARCH=1) limited to TWO kernel
+          # sets: HASWELL (AVX2) and SKYLAKEX (AVX-512). PRESCOTT is always
+          # added by OpenBLAS as the floor; TARGET=HASWELL keeps the wheel's
+          # baseline at AVX2, as before. Every AVX-512 CPU (Skylake-SP and
+          # later Xeons, Zen 4/5, and AVX-512 CPUs this version does not
+          # know) runs SKYLAKEX: OpenBLAS detects Zen 4 and Sapphire Rapids as
+          # COOPERLAKE / SAPPHIRERAPIDS and, those not being compiled, remaps
+          # them to SKYLAKEX at compile time. This is the list NumPy and SciPy
+          # ship (MacPython/openblas-libs tools/build_steps.sh, since
+          # 2024-08). Measured 2026-12-19 on a 4-core AVX-512 Xeon: RI-MP2 on
+          # a 48-atom water chain takes 7.3 s on SKYLAKEX and 9.3 s on
+          # HASWELL, same energy to 1e-10 Ha.
+          #
+          # Never add COOPERLAKE (or SAPPHIRERAPIDS) to the list. ci.yml's
+          # 2026-08-28 incident (run 33213558759) was OpenBLAS 0.3.20's
+          # COOPERLAKE kernel set, whose DGEMM is O(1) wrong at any thread
+          # count: reproduced 2026-12-20 by forcing OPENBLAS_CORETYPE=Cooperlake
+          # on a 0.3.20 DYNAMIC_ARCH build (Ferric then fails the DF metric
+          # Cholesky, as in the incident). 0.3.20 picks COOPERLAKE only on
+          # Intel CPUs with AVX512_BF16; on Zen 4 it runs its AVX2 ZEN set,
+          # which passes the same checks. In double precision COOPERLAKE adds
+          # nothing over SKYLAKEX (KERNEL.COOPERLAKE includes KERNEL.SKYLAKEX).
+          #
+          # The patches backport OpenBLAS #6235 (threaded SYRK/HERK wrote past
+          # its work area for large N, also through threaded POTRF; OpenBLAS
+          # #6224) and map AMD Excavator (AVX2) to HASWELL: cores missing from
+          # DYNAMIC_LIST are aliased, ZEN to HASWELL but EXCAVATOR only to
+          # SANDYBRIDGE/NEHALEM/PRESCOTT, so unpatched it would get PRESCOTT.
+          #
+          # Forcing OPENBLAS_CORETYPE=Haswell is unsupported on AVX-512 AMD
+          # CPUs: on one Zen 4 (EPYC 9V74) and one Zen 5 (EPYC 9V45) smoke
+          # runner the forced Haswell DGEMM of this build died with SIGSEGV
+          # (runs 50597838187, 50614464219), though it passed on another
+          # 9V45 host; root cause not found. The unforced SKYLAKEX set passed
+          # on every AVX-512 host. Unforced, those CPUs never run Haswell.
           cd /tmp
           wget -q https://github.com/OpenMathLib/OpenBLAS/releases/download/v${OPENBLAS_VERSION}/OpenBLAS-${OPENBLAS_VERSION}.tar.gz
           tar xzf OpenBLAS-${OPENBLAS_VERSION}.tar.gz
           cd OpenBLAS-${OPENBLAS_VERSION}
+          for p in "$REPO_ROOT"/scripts/wheels/openblas-patches/${OPENBLAS_VERSION}-*.patch; do
+            [ -e "$p" ] || continue
+            echo "applying $(basename "$p")"
+            patch -p1 --forward < "$p"
+          done
           # NUM_THREADS: see OPENBLAS_MAX_THREADS in the workflow env.
-          make -j"$NPROC" DYNAMIC_ARCH=0 TARGET=HASWELL USE_THREAD=1 USE_OPENMP=0 NO_STATIC=0 NO_SHARED=0 \
+          make -j"$NPROC" DYNAMIC_ARCH=1 DYNAMIC_LIST="HASWELL SKYLAKEX" TARGET=HASWELL \
+            USE_THREAD=1 USE_OPENMP=0 NO_STATIC=0 NO_SHARED=0 \
             NUM_THREADS="$OPENBLAS_MAX_THREADS"
           make PREFIX="$PREFIX" install
 
@@ -526,7 +555,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ github.workspace }}/native-deps-cache
-          key: native-deps-${{ env.NATIVE_DEPS_CACHE_VERSION }}-manylinux_2_28-openblas${{ env.OPENBLAS_VERSION }}-threads${{ env.OPENBLAS_MAX_THREADS }}-libxc${{ env.LIBXC_VERSION }}-libint${{ env.LIBINT_SHA256 }}-eigen${{ env.EIGEN_VERSION }}
+          key: native-deps-${{ env.NATIVE_DEPS_CACHE_VERSION }}-manylinux_2_28-openblas${{ env.OPENBLAS_VERSION }}-threads${{ env.OPENBLAS_MAX_THREADS }}-libxc${{ env.LIBXC_VERSION }}-libint${{ env.LIBINT_SHA256 }}-eigen${{ env.EIGEN_VERSION }}-obpatch${{ hashFiles('scripts/wheels/openblas-patches/**') }}
 
       - name: Keep native-deps-cache out of the wheel / git
         run: echo "native-deps-cache/" >> .git/info/exclude
@@ -1777,6 +1806,7 @@ jobs:
             README.md
             scripts/check_doc_snippets.py
             scripts/check_wheel_openblas_threads.py
+            scripts/check_wheel_openblas_kernels.py
           sparse-checkout-cone-mode: false
 
       - name: Docs snippets -- run the marked Python examples and compare output
@@ -1793,6 +1823,23 @@ jobs:
           source /tmp/smoke-venv/bin/activate
           cd /tmp
           python3 "$GITHUB_WORKSPACE/docs-src/scripts/check_wheel_openblas_threads.py" "$OPENBLAS_MAX_THREADS"
+
+      # The kernel sets the wheel's OpenBLAS runs: the one it picks unforced
+      # (SkylakeX with AVX-512, Haswell without) and, on an AVX-512 runner,
+      # the Cooperlake -> SkylakeX remap that Zen 4 and Sapphire Rapids get,
+      # or, on an AVX2-only runner, the Excavator -> Haswell remap.
+      # Each runs DGEMM/DSYRK/DPOTRF/DSYEVD at 1, 2 and 4 threads against
+      # NumPy and a ferric RI-MP2 energy.
+      # GitHub's x86_64 runners are a mix of AVX2-only and AVX-512 hosts, so
+      # across the matrix legs the SkylakeX set usually runs at least once;
+      # the step prints a notice on a leg where it cannot.
+      - name: Bundled OpenBLAS kernels
+        run: |
+          set -euo pipefail
+          source /tmp/smoke-venv/bin/activate
+          cd /tmp
+          grep -m1 "model name" /proc/cpuinfo || true
+          python3 "$GITHUB_WORKSPACE/docs-src/scripts/check_wheel_openblas_kernels.py"
 
   # Publishes to PyPI via trusted publishing (OIDC) -- no long-lived token in
   # this repo. All three prerequisites this job used to wait on are now met:
