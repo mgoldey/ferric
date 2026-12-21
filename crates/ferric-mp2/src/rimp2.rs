@@ -1395,7 +1395,20 @@ pub fn ri_mp2_spin_components_fitted(
             config,
             fit,
         },
-        |naux, nocc, nvir| check_mo_side_alloc("RI-MP2", naux, nocc, nvir, false, budget),
+        |naux, nocc, nvir| {
+            let width = check_mo_side_alloc("RI-MP2", naux, nocc, nvir, false, budget)?;
+            // `b_flat` is filled out of the source; the `g_i` workers start
+            // after it is dropped.
+            let left = crate::mo_factors::ao_source_budget_beside(
+                budget,
+                mo_side_alloc_bytes(naux, nocc, nvir, false),
+                naux,
+                nocc * nvir,
+            );
+            let shape = (naux, obs.nbasis());
+            let source = crate::mo_factors::usable_source_budget(left, shape, budget);
+            Ok((width, source))
+        },
     )?;
     let width = prep.admitted;
     let (nocc, nvir, _, _) = prep.dims;
@@ -1453,7 +1466,9 @@ pub fn ri_mp2_spin_components_fitted(
 /// in memory, two panels on disk, one recomputed), plus the panel being
 /// produced when a panel is narrower than `nocc`. The run is refused only when
 /// one panel row does not fit recomputed. Workers beyond the first share what
-/// the plan leaves ([`WorkerWidth`]).
+/// the plan leaves ([`WorkerWidth`]). The AO source is built at what the
+/// factor and its MO chunk leave (`OvStorePlan::beside_source`), so it packs
+/// or spills instead of standing beside them over budget.
 ///
 /// # Cost and bits
 ///
@@ -1488,7 +1503,14 @@ pub fn ri_mp2_energy_fitted(
             config,
             fit,
         },
-        |naux, nocc, nvir| OvStorePlan::decide("RI-MP2", &[(naux, nocc, nvir)], budget),
+        |naux, nocc, nvir| {
+            let src = OvSource {
+                naux,
+                nao: obs.nbasis(),
+                chunk: mo_stream_chunk_for(nocc * nvir, budget),
+            };
+            OvStorePlan::decide("RI-MP2", &[(naux, nocc, nvir)], budget)?.beside_source(src, budget)
+        },
     )?;
     let RiMp2Prep {
         dims,
@@ -1557,6 +1579,18 @@ pub(crate) struct OvStorePlan {
     pub width: WorkerWidth,
     /// The plan's peak at one worker.
     pub floor_bytes: usize,
+    /// The `(naux, nocc, nvir)` it was decided for, and one worker's `g_i`.
+    shapes: Vec<(usize, usize, usize)>,
+    per_worker: usize,
+}
+
+/// The AO source the factors of an [`OvStorePlan`] are streamed from: its
+/// shape and the aux rows per MO chunk of its stream.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OvSource {
+    pub naux: usize,
+    pub nao: usize,
+    pub chunk: usize,
 }
 
 impl OvStorePlan {
@@ -1661,7 +1695,90 @@ impl OvStorePlan {
             residency,
             floor_bytes: plan.peak_bytes(),
             width,
+            shapes: shapes.to_vec(),
+            per_worker,
         })
+    }
+
+    /// The plan with the AO source `src` beside it, and the budget to build
+    /// that source at: what the factors and the MO chunk leave while they are
+    /// filled. The tiers and panel heights stay as decided, and a run the plan
+    /// admitted is not refused.
+    ///
+    /// Stored factors free the source before the pair loop, so its workers are
+    /// unchanged. A recomputed factor keeps the source through the loop, and
+    /// each regeneration holds an MO chunk and (at one panel, which the
+    /// decision does not charge) the producer's output: those and the source
+    /// come off the room the extra workers take.
+    pub(crate) fn beside_source(
+        mut self,
+        src: OvSource,
+        budget: usize,
+    ) -> Result<(Self, usize), FerricError> {
+        let (whole, regenerated) = self.fill_bytes(src);
+        let build = budget.saturating_sub(whole);
+        let shape = (src.naux, src.nao);
+        let Some(regenerated) = regenerated else {
+            let source = crate::mo_factors::usable_source_budget(build, shape, budget);
+            return Ok((self, source));
+        };
+        let room = budget.saturating_sub(self.floor_bytes);
+        let regenerated = regenerated.min(room);
+        self.floor_bytes = self.floor_bytes.saturating_add(regenerated);
+        let room = room - regenerated;
+        let ao = src
+            .naux
+            .saturating_mul(src.nao)
+            .saturating_mul(src.nao)
+            .saturating_mul(8);
+        // In core where it fits beside one worker, else spilled in half the
+        // room (the workers get the other half).
+        let share = if ao <= room { room } else { room / 2 };
+        let source = share.min(build);
+        self.width = WorkerWidth::admit(
+            "RI-MP2 pair loop beside a recomputed B(P|ia) and its AO source",
+            self.floor_bytes
+                .saturating_sub(self.per_worker)
+                .saturating_add(source.min(ao)),
+            self.per_worker,
+            budget,
+        )?;
+        let source = crate::mo_factors::usable_source_budget(source, shape, budget);
+        Ok((self, source))
+    }
+
+    /// Bytes beside the source while [`crate::mo_factors::ov_panels`] fills
+    /// the factors, MO chunks included; and, when a factor is recomputed, what
+    /// one regeneration holds beyond the plan's own charge.
+    fn fill_bytes(&self, src: OvSource) -> (usize, Option<usize>) {
+        let q = src.chunk.min(src.naux);
+        let bytes = |rows: usize, width: usize| rows.saturating_mul(width).saturating_mul(8);
+        let one_panel = self
+            .residency
+            .iter()
+            .zip(&self.shapes)
+            .all(|(r, s)| r.panel_rows >= s.1);
+        // One pass fills every stored one-panel factor; the others follow a
+        // panel at a time (the panel and the producer's output).
+        let (mut joint, mut in_memory, mut panelled) = (0usize, 0usize, 0usize);
+        let mut regenerated: Option<usize> = None;
+        for (r, &(naux, o, v)) in self.residency.iter().zip(&self.shapes) {
+            let width = r.panel_rows.min(o).saturating_mul(v);
+            let (panel, chunk) = (bytes(naux, width), bytes(q, width));
+            if r.tier == Tier::Memory {
+                in_memory = in_memory.saturating_add(bytes(naux, o.saturating_mul(v)));
+            }
+            if r.tier != Tier::Recompute && r.panel_rows >= o {
+                joint = joint.saturating_add(panel).saturating_add(chunk);
+            } else {
+                panelled = panelled.max(panel.saturating_mul(2).saturating_add(chunk));
+            }
+            if r.tier == Tier::Recompute {
+                let output = if one_panel { panel } else { 0 };
+                regenerated = regenerated.max(Some(output.saturating_add(chunk)));
+            }
+        }
+        (joint.max(in_memory.saturating_add(panelled)), regenerated)
     }
 
     /// Debit the process pool for the plan's one-worker peak, SOFT as the
@@ -1712,10 +1829,11 @@ struct RiMp2Inputs<'a> {
 
 impl<A> RiMp2Prep<A> {
     /// The metric, the admission `admit(naux, nocc, nvir)` (before any MO-side
-    /// allocation) and the AO source.
+    /// allocation; it also returns the budget to build the AO source at, what
+    /// the factor streamed out of it leaves) and the AO source.
     fn new(
         inputs: RiMp2Inputs<'_>,
-        admit: impl FnOnce(usize, usize, usize) -> Result<A, FerricError>,
+        admit: impl FnOnce(usize, usize, usize) -> Result<(A, usize), FerricError>,
     ) -> Result<Self, FerricError> {
         let RiMp2Inputs {
             mol,
@@ -1767,7 +1885,7 @@ impl<A> RiMp2Prep<A> {
 
         let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
         let naux = dfbs.nbasis();
-        let admitted = admit(naux, nocc, nvir)?;
+        let (admitted, source_budget) = admit(naux, nocc, nvir)?;
         // Rotated shells for a generally contracted basis
         // (rotated_three_index_basis): the raw tensor, its screen and the MO
         // transform all live on them.
@@ -1799,7 +1917,7 @@ impl<A> RiMp2Prep<A> {
             src_op,
             obs,
             dfbs,
-            budget_bytes,
+            source_budget,
             0,
             naux,
             screen,
@@ -4786,6 +4904,111 @@ pub(crate) mod store_tests {
         let two = decide(&[shape, shape]);
         let panel = two.residency[0].panel_rows * shape.0 * shape.2 * 8;
         assert_eq!(two.floor_bytes, worker + 4 * panel);
+    }
+
+    /// Closed-shell and U-RI-MP2 energies with a budget that holds the factors,
+    /// the MO chunk and the AO source: the factors in memory in one panel (one
+    /// AO pass), the workers of the factors alone, and the source unpacked in
+    /// core.
+    #[test]
+    fn an_ample_energy_plan_is_unchanged_by_the_ao_source() {
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let (naux, nao) = (1621usize, 536usize);
+        let ao = naux * nao * nao * 8;
+        let alpha = (naux, 49, 468);
+        for shapes in [vec![alpha], vec![alpha, (naux, 47, 470)]] {
+            let ov: usize = shapes.iter().map(|s| s.1 * s.2).sum();
+            let whole = naux * ov * 8;
+            let worker = mo_side_worker_bytes(49, 470);
+            for (chunk, workers) in [(MO_STREAM_CHUNK, 1), (MO_STREAM_CHUNK, 12), (32, 5)] {
+                let budget = (whole + chunk * ov * 8 + ao).max(whole + workers * worker);
+                let src = OvSource { naux, nao, chunk };
+                let plan = OvStorePlan::decide_with("t", &shapes, worker, budget).unwrap();
+                let (got, source) = plan.clone().beside_source(src, budget).unwrap();
+                for (r, s) in got.residency.iter().zip(&shapes) {
+                    assert_eq!(r.tier, Tier::Memory);
+                    assert!(r.panel_rows >= s.1);
+                }
+                let alone = WorkerWidth::admit("t", whole, worker, budget).unwrap();
+                assert_eq!(got.width.width, alone.width);
+                assert_eq!(got.floor_bytes, whole + worker);
+                assert!(source >= ao, "{source} < {ao}");
+                assert_eq!(
+                    ferric_integrals::three_index_source::planned_residency(nao, naux, source),
+                    ferric_integrals::three_index_source::planned_residency(nao, naux, budget),
+                );
+            }
+        }
+    }
+
+    /// Below that, whatever the plan admits it still admits with the source
+    /// beside it, at the same tiers and panel heights, with the factors, the
+    /// chunk and the source (at least its smallest useful blocks) in budget
+    /// while the factors are filled.
+    #[test]
+    fn a_tight_energy_plan_shrinks_the_source_and_refuses_nothing_new() {
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let (naux, nao) = (1621usize, 536usize);
+        let src = OvSource {
+            naux,
+            nao,
+            chunk: MO_STREAM_CHUNK,
+        };
+        let ao = naux * nao * nao * 8;
+        let least = 64 * nao * nao * 8;
+        let shapes = [(naux, 49, 468), (naux, 47, 470)];
+        for policy in [StoragePolicy::Auto, StoragePolicy::Recompute] {
+            for shapes in [&shapes[..1], &shapes[..]] {
+                for budget in (1..80).map(|k| k * 100_000_000) {
+                    with_policy(policy, || {
+                        let Ok(plan) = OvStorePlan::decide("t", shapes, budget) else {
+                            return;
+                        };
+                        let (got, source) = plan.clone().beside_source(src, budget).unwrap();
+                        for (a, b) in got.residency.iter().zip(&plan.residency) {
+                            assert_eq!((a.tier, a.panel_rows), (b.tier, b.panel_rows));
+                        }
+                        assert!(got.floor_bytes >= plan.floor_bytes && got.floor_bytes <= budget);
+                        assert!(got.width.width >= 1 && got.width.width <= plan.width.width);
+                        let (fill, regenerated) = got.fill_bytes(src);
+                        let held = source.min(ao);
+                        assert!(
+                            held <= least || fill + held <= budget,
+                            "{budget}: {fill} + {held}"
+                        );
+                        if regenerated.is_some() {
+                            assert!(held <= least || got.floor_bytes + held <= budget);
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// Forced recompute at one panel: the pair loop holds the panel, the
+    /// producer's output and its chunk beside one worker, charged where they
+    /// fit; a budget that holds only the panel and the worker still runs.
+    #[test]
+    fn a_one_panel_recompute_charges_the_producers_output() {
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let shape = (1621usize, 49usize, 468usize);
+        let src = OvSource {
+            naux: shape.0,
+            nao: 536,
+            chunk: MO_STREAM_CHUNK,
+        };
+        let whole = mo_side_alloc_bytes(shape.0, shape.1, shape.2, false);
+        let worker = mo_side_worker_bytes(shape.1, shape.2);
+        let chunk = mo_stream_scratch_bytes(shape.0, shape.1 * shape.2);
+        let floor_at = |budget: usize| {
+            with_policy(StoragePolicy::Recompute, || {
+                let plan = OvStorePlan::decide("t", &[shape], budget).unwrap();
+                assert_eq!(plan.residency[0].panel_rows, shape.1);
+                plan.beside_source(src, budget).unwrap().0.floor_bytes
+            })
+        };
+        assert_eq!(floor_at(20 * whole), worker + 2 * whole + chunk);
+        assert_eq!(floor_at(worker + whole), worker + whole);
     }
 
     /// The amplitudes as occupied slabs: at every tier the same bits for a

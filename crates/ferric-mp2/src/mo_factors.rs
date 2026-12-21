@@ -283,6 +283,28 @@ pub fn ao_source_budget_beside(budget: usize, beside: usize, naux: usize, width:
         .saturating_sub(crate::rimp2::mo_stream_scratch_bytes(naux, width))
 }
 
+/// `source_budget` raised to two blocks of [`MIN_SPLIT_SOURCE_ROWS`] aux rows
+/// (never above `budget`): for a source beside tensors that have no smaller
+/// tier, where the exact remainder can be nothing. The run is admitted on
+/// those tensors, so a spilled source streams in blocks of a few rows rather
+/// than one row at a time.
+pub(crate) fn usable_source_budget(
+    source_budget: usize,
+    (naux, nao): (usize, usize),
+    budget: usize,
+) -> usize {
+    source_budget.max(least_source_bytes(naux, nao)).min(budget)
+}
+
+/// Two blocks of [`MIN_SPLIT_SOURCE_ROWS`] raw aux rows, or the whole tensor.
+fn least_source_bytes(naux: usize, nao: usize) -> usize {
+    (2 * MIN_SPLIT_SOURCE_ROWS)
+        .min(naux)
+        .saturating_mul(nao)
+        .saturating_mul(nao)
+        .saturating_mul(8)
+}
+
 /// What a tensor streamed out of an AO source holds, in bytes, for
 /// [`split_ao_source`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,7 +352,7 @@ pub fn split_ao_source(
     let row = nao.saturating_mul(nao).saturating_mul(8);
     let ao = naux.saturating_mul(row);
     let room = budget.saturating_sub(resident);
-    let least = row.saturating_mul(2 * MIN_SPLIT_SOURCE_ROWS).min(ao);
+    let least = least_source_bytes(naux, nao);
     let whole = t.whole.saturating_add(t.chunk);
     if whole.saturating_add(least) <= room {
         let source_budget = room - whole;
