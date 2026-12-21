@@ -3136,6 +3136,20 @@ pub fn compute_mp2_intermediates_ov_only(
     compute_mp2_intermediates_impl(mol, obs, dfbs, op, rhf, config, false)
 }
 
+/// Bytes of the B blocks [`Mp2Intermediates`] holds: `b_ov`, and with
+/// `with_oo_vv` also `b_vv` ([`mo_side_alloc_bytes`]) and the
+/// `(naux, nocc²)` `b_oo` that estimate leaves out.
+fn intermediates_block_bytes(naux: usize, nocc: usize, nvir: usize, with_oo_vv: bool) -> usize {
+    let b_oo = if with_oo_vv {
+        naux.saturating_mul(nocc)
+            .saturating_mul(nocc)
+            .saturating_mul(8)
+    } else {
+        0
+    };
+    mo_side_alloc_bytes(naux, nocc, nvir, with_oo_vv).saturating_add(b_oo)
+}
+
 fn compute_mp2_intermediates_impl(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -3162,14 +3176,6 @@ fn compute_mp2_intermediates_impl(
         .to_owned();
     let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
 
-    // Budget-aware raw (P|μν) source: in-core when it fits, disk-spilled in
-    // aux-blocks otherwise. The three MO blocks below each stream this source
-    // and dress with V^{-1/2} on the fly (see eri3_mo_block_dressed), so the
-    // peak transient is one aux-block MO panel — not the former dense
-    // (naux, nao², 14.3 GB) AO tensor plus its three transformed copies.
-    let mut src =
-        ThreeIndexSource::build(op, obs, dfbs, eri3_budget_bytes(config.memory_budget_bytes))?;
-
     // B^P_{ia} = V^{-1/2} (P|ia); optionally B^P_{ij} and B^P_{ab} (CPKS only —
     // the gradient pipeline never reads them, and b_vv is the 13 GB hog).
     // Gate the MO-side blocks BEFORE building them.
@@ -3180,21 +3186,14 @@ fn compute_mp2_intermediates_impl(
     // all -- the comment below calls it "the 13 GB hog". b_vv is nvir/nocc
     // times b_ov, so it is the largest MO-side term at any production shape
     // (1.87 GB at benzene/aug-cc-pVTZ, 8.34 GB at danuglipron/def2-SVP).
-    let width = check_mo_side_alloc(
-        "RI-MP2 intermediates",
-        naux,
-        nocc,
-        nvir,
-        with_oo_vv,
-        ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-    )?;
+    let budget = eri3_budget_bytes(config.memory_budget_bytes);
+    let width = check_mo_side_alloc("RI-MP2 intermediates", naux, nocc, nvir, with_oo_vv, budget)?;
     // DEBIT the shared pool, and keep the guard: it is moved into the returned
     // `Mp2Intermediates` below so it lives exactly as long as the tensors do.
-    // `src` is still outstanding here (it is dropped at the end of this
-    // function), so this reservation composes with the AO tensor's rather than
-    // re-reading the same ceiling -- which is what `check_mo_side_alloc` just
-    // above does, and what made the guard above it pass while the process held
-    // the SUM.
+    // Taken BEFORE the AO source is built: these blocks have no other tier and
+    // the source has (it streams from disk), so the source gets what they
+    // leave. The other order held the whole AO tensor first and refused
+    // budgets a spilled source runs in.
     //
     // `mo_side_alloc_bytes` and not the `check_mo_side_alloc` total: the
     // per-worker `g_i` term in the latter is a TRANSIENT of
@@ -3203,23 +3202,29 @@ fn compute_mp2_intermediates_impl(
     // over-estimating-guard bug ("charge peak_bytes(), not the sum of
     // transients that never coexist"). The transient is charged separately and
     // softly at the RI-MP2 energy lane, where it is actually live.
+    let blocks_bytes = intermediates_block_bytes(naux, nocc, nvir, with_oo_vv);
     let blocks_charge = charge_mo_side(
         if with_oo_vv {
             "RI-MP2 intermediates b_ov+b_oo+b_vv"
         } else {
             "RI-MP2 intermediates b_ov"
         },
-        mo_side_alloc_bytes(naux, nocc, nvir, with_oo_vv).saturating_add(if with_oo_vv {
-            // b_oo, which `mo_side_alloc_bytes` does not model: it is
-            // (nocc/nvir) times smaller than b_vv, but it IS resident
-            // alongside it and an unmodelled term is how estimators drift
-            // from allocators.
-            naux.saturating_mul(nocc)
-                .saturating_mul(nocc)
-                .saturating_mul(8)
-        } else {
-            0
-        }),
+        blocks_bytes,
+    )?;
+    // Budget-aware raw (P|μν) source: in core when it fits beside the blocks,
+    // spilled in aux-blocks otherwise (the same bits). The MO blocks below
+    // each stream it and dress with V^{-1/2} on the fly
+    // (see `eri3_mo_block_dressed`).
+    let widest = if with_oo_vv {
+        nocc.max(nvir).pow(2)
+    } else {
+        nocc * nvir
+    };
+    let mut src = ThreeIndexSource::build(
+        op,
+        obs,
+        dfbs,
+        crate::mo_factors::ao_source_budget_beside(budget, blocks_bytes, naux, widest),
     )?;
     let b_ov = eri3_mo_block_dressed(&mut src, &v_inv_sqrt, &c_occ, &c_vir)?;
     let (b_oo, b_vv) = if with_oo_vv {
@@ -3240,6 +3245,9 @@ fn compute_mp2_intermediates_impl(
     } else {
         (None, None)
     };
+    // The B blocks are all that is read from here on: release the AO tensor
+    // before the energy workers and the t2 slabs are allocated.
+    drop(src);
 
     // Energy via i-blocked wide GEMMs (BLAS3), same path as the main RI-MP2
     // lane — replaces the per-element O(naux) double-dot quadruple loop.
@@ -3257,13 +3265,7 @@ fn compute_mp2_intermediates_impl(
     // The amplitudes as occupied slabs where the plan puts them (in memory as
     // one nov² buffer when it fits: compute_t2's bits).
     let space = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
-    let t2 = T2Slabs::build(
-        &b_ov,
-        rhf.eps_r(),
-        space,
-        mo_side_alloc_bytes(naux, nocc, nvir, with_oo_vv),
-        ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-    )?;
+    let t2 = T2Slabs::build(&b_ov, rhf.eps_r(), space, blocks_bytes, budget)?;
     let (p_oo, p_vv) =
         crate::oo_rimp2::build_mp2_density_panels(&mut t2.panels(&b_ov)?, nocc, nvir)?;
 

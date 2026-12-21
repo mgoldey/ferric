@@ -267,6 +267,22 @@ impl<'a> DressStream<'a> {
     }
 }
 
+/// The budget to build an AO `(P|μν)` source at when `beside` bytes stay
+/// allocated next to it and its stream fills MO chunks of `width` pairs
+/// ([`crate::rimp2::mo_stream_scratch_bytes`]): what the two leave of
+/// `budget`.
+///
+/// The source takes the largest tier its budget admits, so one built at the
+/// whole budget leaves nothing for the MO tensors streamed out of it. They
+/// have no smaller tier or a costlier one; the source spills. Reads shapes
+/// and the budget only, and the source's tier changes no bit (see "Bits"
+/// above).
+pub fn ao_source_budget_beside(budget: usize, beside: usize, naux: usize, width: usize) -> usize {
+    budget
+        .saturating_sub(beside)
+        .saturating_sub(crate::rimp2::mo_stream_scratch_bytes(naux, width))
+}
+
 /// Every pair's dressed block from one pass over `src`: `(band rows, width)`
 /// each, in pair order. `band` defaults to all of `m`'s output rows.
 pub fn dressed_mo_blocks(
