@@ -11,9 +11,9 @@
 //! production shape.
 
 use ferric_cc::ccsd_closed_shell::{cs_ccsd_memory_plan, plan_ladder, CsCcsdShape, LadderRoute};
-use ferric_cc::ri_ladder::ri_ladder_undressed_scratch_elems;
 use ferric_cc::{CcConfig, CcsdLadder};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_tensors::contract::ladder::ri_ladder_undressed_scratch_elems;
 
 /// benzene/aug-cc-pVTZ-scale, the fixture the spin-orbital plan test uses.
 const NO: usize = 21;

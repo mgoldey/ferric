@@ -184,7 +184,7 @@ pub struct LadderChoice {
 ///   (`Y`, `x1`, the packed `τ±`/`Z±` and the `no²·nv²` result) is one
 ///   transient.
 /// * RI: no `nv⁴` block. The ladder call's scratch is one transient: `Y` and
-///   what [`crate::ri_ladder::ri_ladder_undressed_scratch_elems`] counts (its
+///   what [`ferric_tensors::contract::ladder::ri_ladder_undressed_scratch_elems`] counts (its
 ///   result is accumulated straight into the residual).
 pub fn cs_ccsd_memory_plan(
     shape: CsCcsdShape,
@@ -295,7 +295,7 @@ fn labelled_plan(
         LadderRoute::Ri { block } => {
             plan.reserve(
                 "RI ladder scratch (Y, packed tau+-, a-block panel, Z+- rows)",
-                crate::ri_ladder::ri_ladder_undressed_scratch_elems(no, nv, block)
+                ferric_tensors::contract::ladder::ri_ladder_undressed_scratch_elems(no, nv, block)
                     .saturating_add(y),
                 Lifetime::Transient,
             );
@@ -950,7 +950,7 @@ fn add_ladder(
 ) -> Result<(), FerricError> {
     let z = match op {
         LadderOperand::Rebuilt { block } => {
-            crate::ri_ladder::ri_ladder_undressed_into(b_vv, tau, *block, r2)?;
+            ferric_tensors::contract::ladder::ri_ladder_undressed_into(b_vv, tau, *block, r2)?;
             let x1 = ladder_x1(y, t1);
             const X: [usize; 4] = [1, 2, 0, 3];
             combine4_into(

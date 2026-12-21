@@ -76,7 +76,6 @@ The text also has 2149 distinct backticked snake_case names that are not in this
 | `ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd_plan` | function | [16.5](16-coupled-cluster/05-linlccd.md) |
 | `ferric-cc/src/linlccd_exact.rs::linlccd_exact` | function | [16.5](16-coupled-cluster/05-linlccd.md) |
 | `ferric-cc/src/linlccd_u.rs::u_linlccd` | function | [16.5](16-coupled-cluster/05-linlccd.md) |
-| `ferric-cc/src/ri_ladder.rs::ri_ladder_undressed_into` | function | [16.2](16-coupled-cluster/02-closed-shell-ccsd.md) |
 | `ferric-cc/src/u_ccsd.rs::energy` | function | [16.8](16-coupled-cluster/08-uccsd.md) |
 | `ferric-cc/src/u_ccsd.rs::u_ccsd` | function | [16.8](16-coupled-cluster/08-uccsd.md) |
 | `ferric-cc/src/u_ccsd.rs::update_amps` | function | [16.8](16-coupled-cluster/08-uccsd.md) |
@@ -1776,6 +1775,7 @@ The text also has 2149 distinct backticked snake_case names that are not in this
 |---|---|---|
 | `ferric-tensors/src/axis.rs::Axis` | type | [2.4](02-molecules-and-numerics/04-tensors.md) |
 | `ferric-tensors/src/contract/ladder.rs::ri_ladder_contract_bare` | function | [16.5](16-coupled-cluster/05-linlccd.md) |
+| `ferric-tensors/src/contract/ladder.rs::ri_ladder_undressed_into` | function | [16.2](16-coupled-cluster/02-closed-shell-ccsd.md) |
 | `ferric-tensors/src/einsum.rs::einsum_binary` | function | [2.4](02-molecules-and-numerics/04-tensors.md) |
 | `ferric-tensors/src/einsum.rs::einsum_binary_batched` | function | [2.4](02-molecules-and-numerics/04-tensors.md) |
 | `ferric-tensors/src/einsum.rs::einsum_dyn` | function | [2.4](02-molecules-and-numerics/04-tensors.md) |

@@ -141,7 +141,7 @@ pub(super) fn ri_ladder_scratch_elems(no: usize, nv: usize, blk: usize) -> usize
 }
 
 /// The bare RI ladder of closed-shell CCSD, `sum_cd (ac|bd) tau_ijcd`
-/// (`ferric_cc::ri_ladder::ri_ladder_undressed_into`): `b_vv` is a `PanelStore`
+/// (`ferric_tensors::contract::ladder::ri_ladder_undressed_into`): `b_vv` is a `PanelStore`
 /// `(naux, nv*nv)`, `blk` the `a`-block width. Returns
 /// `start` (`(no, no, nv, nv)`, default zero, not modified) plus the ladder.
 /// The t1 terms of the CCSD ladder are not in it.
@@ -169,7 +169,7 @@ pub(super) fn ri_ladder_undressed<'py>(
     };
     let store = &b_vv.inner;
     py.allow_threads(|| {
-        ferric_cc::ri_ladder::ri_ladder_undressed_into(store, &t, blk.max(1), &mut z)
+        ferric_tensors::contract::ladder::ri_ladder_undressed_into(store, &t, blk.max(1), &mut z)
     })
     .map_err(make_err)?;
     let z = z.into_dimensionality::<Ix4>().map_err(make_err)?;
@@ -177,10 +177,10 @@ pub(super) fn ri_ladder_undressed<'py>(
 }
 
 /// f64 `ri_ladder_undressed` holds at `a`-block width `blk`, its `tau` copy
-/// included (`ferric_cc::ri_ladder::ri_ladder_undressed_scratch_elems`).
+/// included (`ferric_tensors::contract::ladder::ri_ladder_undressed_scratch_elems`).
 #[pyfunction]
 pub(super) fn ri_ladder_undressed_scratch_elems(no: usize, nv: usize, blk: usize) -> usize {
-    ferric_cc::ri_ladder::ri_ladder_undressed_scratch_elems(no, nv, blk)
+    ferric_tensors::contract::ladder::ri_ladder_undressed_scratch_elems(no, nv, blk)
 }
 
 /// f64 of the scratch one store-ladder block of `rows` packed pairs

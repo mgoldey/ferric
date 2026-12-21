@@ -18,7 +18,7 @@ what `ccsd`, `ccsd(t)` and `eom-ccsd` run.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-cc/src/ccsd_closed_shell.rs::{ccsd_closed_shell,expand_amplitudes_to_spin_orbital,plan_ladder}`, `ferric-cc/src/ri_ladder.rs::ri_ladder_undressed_into` |
+| Rust | `ferric-cc/src/ccsd_closed_shell.rs::{ccsd_closed_shell,expand_amplitudes_to_spin_orbital,plan_ladder}`, `ferric-tensors/src/contract/ladder.rs::ri_ladder_undressed_into` |
 | CLI | `method.kind = "ccsd"` (`examples/water-ccsd.toml`), `[cc] ladder` |
 | Python | `run_ccsd(ladder=)` |
 

@@ -17,6 +17,7 @@
 //! `c<d` sum of the antisymmetrized factor equals the full sum of `(ac|bd)`.
 //! It holds `(n(n-1)/2)²` elements where the unpacked factor has `n⁴`.
 
+use super::ladder::{npair_strict, split_job_rows};
 use crate::store::{PanelStore, Panels};
 use crate::{einsum_dyn_into, permute_to_owned};
 use ferric_core::blas_threads::with_blas_threads;
@@ -35,11 +36,6 @@ fn shape_err(e: ndarray::ShapeError) -> FerricError {
 
 fn bad(what: String) -> FerricError {
     FerricError::General(format!("pair ladder: {what}"))
-}
-
-/// Number of pairs `a < b` below `n`.
-pub fn strict_pairs(n: usize) -> usize {
-    n.saturating_mul(n.saturating_sub(1)) / 2
 }
 
 /// Elements [`antisym_rows_into`] holds beside its output of `rows` rows.
@@ -73,30 +69,18 @@ fn jobs(
     out
 }
 
-/// `buf` (rows of `width` elements) cut into one mutable slot per job.
-fn slots<'b>(
-    mut buf: &'b mut [f64],
-    jobs: &[(usize, usize, usize)],
-    width: usize,
-) -> Vec<((usize, usize, usize), &'b mut [f64])> {
-    jobs.iter()
-        .map(|&(a, b0, b1)| {
-            let (slot, rest) = std::mem::take(&mut buf).split_at_mut((b1 - b0) * width);
-            buf = rest;
-            ((a, b0, b1), slot)
-        })
-        .collect()
-}
-
-/// `W[(b,d)][c] = Σ_P x[P,(a,c)] y[P,(b,d)]` in each job's slot.
+/// `W[(b,d)][c] = Σ_P x[P,(a,c)] y[P,(b,d)]` at the jobs' consecutive
+/// row groups of `out`.
 fn form_w(
     x: &PanelStore,
     nx: usize,
     y: &PanelStore,
     ny: usize,
-    slots: &mut [((usize, usize, usize), &mut [f64])],
+    jobs: &[(usize, usize, usize)],
+    out: &mut [f64],
 ) -> Result<(), FerricError> {
     let naux = x.rows();
+    let mut slots = split_job_rows(out, jobs, nx * ny);
     let step = x.panel_rows().min(y.panel_rows());
     let (mut xbuf, mut ybuf) = (Vec::new(), Vec::new());
     for p0 in (0..naux).step_by(step.max(1)) {
@@ -105,14 +89,17 @@ fn form_w(
         x.with_rows(p0, np, &mut xbuf, |xp| {
             y.with_rows(p0, np, &mut ybuf, |yp| {
                 with_blas_threads(1, || {
-                    slots.par_iter_mut().try_for_each(|((a, b0, b1), w)| {
-                        let r = xp.slice(s![.., *a * nx..(*a + 1) * nx]);
-                        let l = yp.slice(s![.., *b0 * ny..*b1 * ny]);
-                        let mut w = ArrayViewMut2::from_shape(((*b1 - *b0) * ny, nx), &mut **w)
-                            .map_err(shape_err)?;
-                        general_mat_mul(1.0, &l.t(), &r, beta, &mut w);
-                        Ok::<(), FerricError>(())
-                    })
+                    slots
+                        .par_iter_mut()
+                        .zip(jobs)
+                        .try_for_each(|(w, &(a, b0, b1))| {
+                            let r = xp.slice(s![.., a * nx..(a + 1) * nx]);
+                            let l = yp.slice(s![.., b0 * ny..b1 * ny]);
+                            let mut w = ArrayViewMut2::from_shape(((b1 - b0) * ny, nx), &mut **w)
+                                .map_err(shape_err)?;
+                            general_mat_mul(1.0, &l.t(), &r, beta, &mut w);
+                            Ok::<(), FerricError>(())
+                        })
                 })
             })
         })???;
@@ -121,7 +108,7 @@ fn form_w(
 }
 
 /// Rows `r0..` of `C[a<b][c<d] = (ac|bd) - (ad|bc)`, `(pq|rs) = Σ_P b[P,(p,q)]
-/// b[P,(r,s)]`, written into `out` (`rows × strict_pairs(n)`). `b` has rows `P`
+/// b[P,(r,s)]`, written into `out` (`rows × npair_strict(n)`). `b` has rows `P`
 /// and `n²` columns. Holds [`antisym_scratch_elems`] more.
 pub fn antisym_rows_into(
     b: &PanelStore,
@@ -130,7 +117,7 @@ pub fn antisym_rows_into(
     mut out: ArrayViewMut2<'_, f64>,
 ) -> Result<(), FerricError> {
     let (rows, ncd) = out.dim();
-    if b.cols() != n * n || ncd != strict_pairs(n) || r0 + rows > strict_pairs(n) {
+    if b.cols() != n * n || ncd != npair_strict(n) || r0 + rows > npair_strict(n) {
         return Err(bad(format!(
             "rows {r0}..{} by {ncd} of a factor with {} columns, n = {n}",
             r0 + rows,
@@ -142,7 +129,7 @@ pub fn antisym_rows_into(
     }
     let mut w = vec![0.0; antisym_scratch_elems(n, rows)];
     let jobs = jobs(n, n, |a| a + 1, r0, rows);
-    form_w(b, n, b, n, &mut slots(&mut w, &jobs, n * n))?;
+    form_w(b, n, b, n, &jobs, &mut w)?;
     out.as_slice_mut()
         .ok_or_else(|| bad("output rows not contiguous".into()))?
         .par_chunks_mut(ncd)
@@ -191,7 +178,7 @@ pub fn mixed_rows_into(
     let out = out
         .as_slice_mut()
         .ok_or_else(|| bad("output rows not contiguous".into()))?;
-    form_w(x, nx, y, ny, &mut slots(out, &jobs, cols))
+    form_w(x, nx, y, ny, &jobs, out)
 }
 
 /// `Z[row][n] = Σ_x C[row][x] amps[n][x]`, one GEMM per panel of `c`.
@@ -240,8 +227,8 @@ pub fn pack_antisym(tau: &ArrayD<f64>) -> Result<Array2<f64>, FerricError> {
             tau.shape()
         )));
     }
-    let ncd = strict_pairs(nv);
-    let mut out = Array2::<f64>::zeros((strict_pairs(no), ncd));
+    let ncd = npair_strict(nv);
+    let mut out = Array2::<f64>::zeros((npair_strict(no), ncd));
     if ncd == 0 {
         return Ok(out);
     }
@@ -268,8 +255,8 @@ pub fn pack_antisym(tau: &ArrayD<f64>) -> Result<Array2<f64>, FerricError> {
 /// antisymmetric tensor on the other three images.
 pub fn add_antisym(z: &ArrayD<f64>, out: &mut ArrayD<f64>) -> Result<(), FerricError> {
     let [no, no2, nv, nv2] = four(out)?;
-    let nij = strict_pairs(no);
-    if no != no2 || nv != nv2 || z.shape() != [strict_pairs(nv), nij] {
+    let nij = npair_strict(no);
+    if no != no2 || nv != nv2 || z.shape() != [npair_strict(nv), nij] {
         return Err(bad(format!(
             "pairs {:?} do not match an output of shape {:?}",
             z.shape(),
@@ -395,7 +382,7 @@ mod tests {
         let b = factor(nv, 11, aux, Tier::Memory);
         let tau = antisym_amps(no, nv);
         let (n, at) = (
-            strict_pairs(nv),
+            npair_strict(nv),
             Residency {
                 tier,
                 panel_rows: rows,
@@ -519,7 +506,7 @@ mod tests {
         let z = same_set(Tier::Memory, 1, 9, 2, 1);
         assert!(z.iter().all(|&v| v == 0.0));
         let b = factor(4, 1, 9, Tier::Memory);
-        let mut o = Array2::<f64>::zeros((2, strict_pairs(4)));
+        let mut o = Array2::<f64>::zeros((2, npair_strict(4)));
         assert!(antisym_rows_into(&b, 4, 4, o.view_mut()).is_ok());
         assert!(antisym_rows_into(&b, 4, 5, o.view_mut()).is_err());
         assert!(antisym_rows_into(&b, 5, 0, o.view_mut()).is_err());
