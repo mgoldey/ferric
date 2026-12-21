@@ -239,6 +239,10 @@ impl VariantOutcome {
 pub struct RpaVariantsResult {
     /// Reference (SCF) total energy, Eh. `0` from [`RingProblem::energies`].
     pub reference_energy: f64,
+    /// Second-order singles energy of a ROHF reference, Eh, to be added to any
+    /// variant's energy ([`ferric_scf::singles::rohf_singles_energy`]); `None`
+    /// for every other reference and from [`RingProblem::energies`].
+    pub e_singles: Option<f64>,
     /// Whether the spin-orbital (unrestricted) form was used.
     pub unrestricted: bool,
     /// One entry per requested variant, in [`RpaVariant::ALL`] order.
@@ -751,6 +755,7 @@ impl RingProblem {
         let (mp2, direct_mp2) = self.second_order();
         Ok(RpaVariantsResult {
             reference_energy: 0.0,
+            e_singles: None,
             unrestricted: self.unrestricted,
             variants: out,
             stability,
@@ -818,6 +823,10 @@ pub struct RpaxChannel {
 pub struct RpaxResult {
     /// Reference (SCF) total energy, Eh. `0` from [`RingProblem::rpax`].
     pub reference_energy: f64,
+    /// Second-order singles energy of a ROHF reference, Eh
+    /// ([`ferric_scf::singles::rohf_singles_energy`]), not in `e_corr`; `None`
+    /// for every other reference and from [`RingProblem::rpax`].
+    pub e_singles: Option<f64>,
     /// Whether the spin-orbital (unrestricted) form was used.
     pub unrestricted: bool,
     /// The exchange channel of the direct block (singlet), then the
@@ -858,9 +867,11 @@ impl RpaxResult {
         })
     }
 
-    /// Reference plus correlation energy, when the correlation energy exists.
+    /// Reference plus correlation energy (with the singles energy of a ROHF
+    /// reference), when the correlation energy exists.
     pub fn total_energy(&self) -> Option<f64> {
-        self.e_corr.map(|e| self.reference_energy + e)
+        self.e_corr
+            .map(|e| self.reference_energy + e + self.e_singles.unwrap_or(0.0))
     }
 }
 
@@ -972,6 +983,7 @@ impl RingProblem {
         let second_order = channels.iter().map(|c| c.weight * c.second_order).sum();
         Ok(RpaxResult {
             reference_energy: 0.0,
+            e_singles: None,
             unrestricted: self.unrestricted,
             channels,
             e_corr,
@@ -1644,6 +1656,7 @@ pub fn run_rpa_variants(
     let mut res =
         problem.energies_within(&cfg.variants, cfg.coupling_points, cfg.memory_budget_bytes)?;
     res.reference_energy = scf.energy;
+    res.e_singles = crate::reference_singles(mol, scf, cfg.frozen_core)?;
     Ok(res)
 }
 
@@ -1665,6 +1678,7 @@ pub fn run_rpax(
     let problem = build_ring_problem(mol, obs, ints, op, scf, frozen_core, memory_budget_bytes)?;
     let mut res = problem.rpax(memory_budget_bytes)?;
     res.reference_energy = scf.energy;
+    res.e_singles = crate::reference_singles(mol, scf, frozen_core)?;
     Ok(res)
 }
 

@@ -364,7 +364,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "alpha_tensor c6_aniso c6_freqs c6_iso c6_molecular_iso "
             "c6_partition c6_source c6_weights certificate chelpg_charges "
             "density_matrix density_second_moment dipole dressed_eigenvectors "
-            "e_rpa e_rpa_dft_diag eigenpotentials eigensolver_converged "
+            "e_rpa e_rpa_dft_diag e_singles eigenpotentials eigensolver_converged "
             "eigenvalues_freq eigenvalues_static electric_field esp_atoms "
             "esp_points esp_surface hirshfeld_charges inv_dielectric_freq "
             "lowdin_charges mo_coeffs mulliken_charges n_eigenpotentials "
@@ -408,7 +408,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "RsMp2RpaResult": _s(
         (
             "certificate e_corr e_corr_naive e_delta_drpa_full e_delta_drpa_sr "
-            "e_dmp2_lr e_drpa_lr e_lr_mp2 e_mp2_full e_sr_mp2 jk_auxbasis jk_label "
+            "e_dmp2_lr e_drpa_lr e_lr_mp2 e_mp2_full e_singles e_sr_mp2 "
+            "jk_auxbasis jk_label "
             "reference rhf_energy scf_jk total_energy"
         ),
     ),

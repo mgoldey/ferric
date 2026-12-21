@@ -3144,6 +3144,12 @@ class RsMp2RpaResult:
     @property
     def e_corr(self) -> float: ...
     @property
+    def e_singles(self) -> float | None:
+        """Second-order singles energy of a ROHF reference (included in
+        ``total_energy``, not in ``e_corr``); None for every other reference."""
+        ...
+
+    @property
     def e_corr_naive(self) -> float | None:
         """Diagnostic naive sum (delta-lr only; None for coupled-rings)."""
         ...
@@ -3488,6 +3494,12 @@ class PdepRpaResult:
     def rhf_energy(self) -> float: ...
     @property
     def e_rpa(self) -> float: ...
+    @property
+    def e_singles(self) -> float | None:
+        """Second-order singles energy of a ROHF reference (included in
+        ``total_energy``, not in ``e_rpa``); None for every other reference."""
+        ...
+
     @property
     def total_energy(self) -> float: ...
     @property
@@ -7436,7 +7448,7 @@ def run_rs_mp2_rpa(
     k_builder: str | None = None,
     formulation: str | Sequence[str] | None = None,
     attenuator: str | None = None,
-    r0: float | None = None,
+    r0: float | Sequence[float] | None = None,
     terf_omega: float | Sequence[float] | None = None,
     memory_budget_gb: float | None = None,
     scf_jk: str | None = None,
@@ -7451,6 +7463,7 @@ def run_rs_mp2_rpa(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     rings: str | None = None,
+    n_quad: int | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
 
@@ -7465,6 +7478,12 @@ def run_rs_mp2_rpa(
     run_rimp2 (``reference_file`` reads the file when it exists, else solves
     the SCF and saves it there).
 
+    `n_quad`: Gauss-Legendre frequency points of every dRPA (default 20).
+
+    A ROHF reference (from `read_reference`) adds its second-order singles
+    energy (`result.e_singles`) to `total_energy`, the same at every omega and
+    r0; `e_corr` stays without it.
+
     RHF reference for a singlet; UHF reference for multiplicity > 1, with the
     spin-summed U-MP2 and U-dRPA (eps = I + Pi_a + Pi_b) and
     dMP2 = E_ab + (D_aa + D_bb)/2 (`result.reference` says which).
@@ -7478,7 +7497,10 @@ def run_rs_mp2_rpa(
     `formulation` each accept a list. A list for either returns a list of
     results, omega-major in the order given, from ONE reference SCF and one
     omega-independent Coulomb stage (each entry is bit-identical to the
-    separate single-omega call). `omega` as a list with attenuator="terf", or
+    separate single-omega call). `r0` accepts a list with attenuator="terf"
+    (one result per r0 and formulation). attenuator="both" runs the erf points
+    of `omega` and the terf points of `r0` in one run (one SCF, one Coulomb
+    stage) on any reference, and returns the erf results, then the terf ones. `omega` as a list with attenuator="terf", or
     `terf_omega` as a list with "erf", is a ValueError; empty lists and
     repeated formulations are ValueErrors. Scalars return one result.
 
@@ -8544,6 +8566,7 @@ def run_u_pdep_rpa(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    energy_only: bool = False,
 ) -> PdepRpaResult:
     """Open-shell PDEP-RPA (U-PDEP-RPA): the RPA correlation energy from the
     spin-summed dielectric eps = I + Pi_alpha + Pi_beta, on a UHF reference
@@ -8578,7 +8601,12 @@ def run_u_pdep_rpa(
     a reference-file keyword raises ValueError.
 
     The result is a PdepRpaResult: ``rhf_energy`` holds the UHF / ROHF
-    reference energy, ``total_energy`` = reference + ``e_rpa``. The property
+    reference energy, ``total_energy`` = reference + ``e_rpa``, plus on a ROHF
+    reference its second-order singles energy ``e_singles`` (the plain term,
+    not rSE). ``energy_only=True`` with ``trunc_thresh=0`` skips the static
+    eigensolve and lets both spins' B(P|ia) live on disk or be recomputed
+    when memory is short (``route`` says "aux-basis-log-det"); the
+    eigenpotential arrays are then empty. The property
     bundle, gradient and inverse-dielectric stack are not offered.
     """
     ...
@@ -9263,7 +9291,8 @@ def run_rpax(
     molecules, Coulomb/erf/erfc only). Both routes factor J, J' and X' the
     same way, so the second-order term is the MP2 of the chosen route.
 
-    The dict carries ``e_corr`` and ``total_energy`` (None when a channel is
+    The dict carries ``e_corr``, ``e_singles`` (None here: the reference is
+    RHF) and ``total_energy`` (None when a channel is
     unstable, never NaN), ``rhf_energy``, ``second_order`` (equal to RI-MP2),
     ``mp2``, ``route`` (``"ri"`` or ``"exact"``), ``stable``, ``channels`` (``channel``, ``weight``, ``plasmon``,
     ``second_order``, ``min_omega_sq``, ``min_eig_a_plus_b``,
@@ -9460,6 +9489,8 @@ def ri_ov_pair_blocks(
     panel_rows: int | None = None,
     storage: Literal["memory", "disk", "recompute"] = "memory",
     wave: int = 1,
+    minus_left: NDArray[np.float64] | None = None,
+    minus_right: NDArray[np.float64] | None = None,
 ) -> list[NDArray[np.float64]]:
     """The RI pair blocks of the production occupied-panel pair loop, one per
     occupied ``i`` of ``b_left``: ``g_i[a, (j - j0)*nvir_right + b] =
@@ -9470,7 +9501,51 @@ def ri_ov_pair_blocks(
     orbitals per panel (default all: the in-memory GEMM shapes), ``storage``
     the tier the factors are held at, ``wave`` orbitals formed at once. The
     tier and the wave change no bit; the panel height sets the GEMM shapes.
+    ``minus_left`` (with ``minus_right`` when ``b_right`` is given) is a second
+    factor whose blocks are subtracted (a signed interaction): the same
+    orbitals, any aux dimension.
     ValueError on shapes that are not ``nocc x nvir``."""
+    ...
+
+def u_rpa_trace_log_summands(
+    b: tuple[NDArray[np.float64], NDArray[np.float64]],
+    energies: tuple[
+        tuple[Sequence[float], Sequence[float]],
+        tuple[Sequence[float], Sequence[float]],
+    ],
+    freqs: Sequence[float],
+    minus: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
+    panel_rows: int | None = None,
+    storage: Literal["memory", "disk", "recompute"] = "memory",
+    width: int | None = None,
+    batch: int | None = None,
+) -> list[float]:
+    """``ln det eps - tr(eps - I)`` per frequency of the spin-summed dRPA,
+    ``eps(iw) = I + sum_s B_s S_s(w)^2 B_s^T`` with
+    ``S^2 = 2 e_ia/(w^2 + e_ia^2)``, over occupied panels of the aux-major
+    ``b = (b_alpha, b_beta)``. ``energies`` are ``(eps_occ, eps_vir)`` per
+    spin; ``minus`` the subtracted factors of a signed interaction. The tier
+    ``storage`` and the frequencies per sweep ``batch`` change no bit;
+    ``panel_rows`` and ``width`` set the GEMM shapes. The energy is
+    ``sum_k w_k * summand_k / (2 pi)``."""
+    ...
+
+def u_b_ov_store_plan(
+    shape: tuple[int, int, tuple[int, int], tuple[int, int], int],
+    budget_bytes: int,
+    pairs: bool = False,
+    held: bool = False,
+    signed_ring: bool = False,
+) -> dict[str, Any]:
+    """Where both spins' ``B(P|ia)`` of an open-shell dRPA or SR-MP2 + LR-RPA
+    run would live under ``budget_bytes``. ``shape`` is ``(naux, nao,
+    (nocc, nvir) alpha, (nocc, nvir) beta, n_freq)``; ``pairs`` when the MP2
+    pair loops run on them, ``held`` when a Coulomb pair stays beside the
+    current one, ``signed_ring`` for the dRPA of a signed interaction. Keys:
+    ``residency`` and ``held`` (``Residency`` per spin), ``width``, ``batch``,
+    ``ao_budget``, ``peak_bytes``, ``resident_bytes``, ``fill_bytes``,
+    ``pair_bytes``, ``ring_bytes``. MemoryError when nothing the storage
+    policy allows fits."""
     ...
 
 def decide_tier_dependent(
@@ -10756,6 +10831,15 @@ def rpa_scale_factors(
     eps_occ: Sequence[float], eps_vir: Sequence[float], omega: float
 ) -> NDArray[np.float64]:
     """``s_ia = sqrt(4 e_ia / (omega^2 + e_ia^2))``, ``ia = i*nvir + a``."""
+    ...
+
+def dielectrics_over_channels(
+    channels: Sequence[tuple[NDArray[np.float64], NDArray[np.float64]]],
+    width: int | None = None,
+) -> NDArray[np.float64]:
+    """``eps_k = I + sum_c sum_panels (B_c,p * s_c,k)(B_c,p * s_c,k)^T`` over
+    ``(b, scales)`` channels (the spins of an unrestricted ``chi_0``), ``b``
+    ``(naux, nov_c)`` and ``scales`` ``(nfreq, nov_c)``."""
     ...
 
 def dielectrics_over_panels(
