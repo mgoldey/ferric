@@ -182,7 +182,10 @@ pub fn mixed_rows_into(
 }
 
 /// `Z[row][n] = Σ_x C[row][x] amps[n][x]`, one GEMM per panel of `c`.
-pub fn contract_rows(c: &mut Panels<'_>, amps: &Array2<f64>) -> Result<ArrayD<f64>, FerricError> {
+pub fn contract_rows(
+    c: &mut Panels<'_>,
+    amps: ArrayView2<'_, f64>,
+) -> Result<ArrayD<f64>, FerricError> {
     if amps.ncols() != c.cols() {
         return Err(bad(format!(
             "amplitudes have {} columns, the pair rows {}",
@@ -199,7 +202,7 @@ pub fn contract_rows(c: &mut Panels<'_>, amps: &Array2<f64>) -> Result<ArrayD<f6
         einsum_dyn_into(
             "rx,nx->rn",
             panel.into_dyn(),
-            amps.view().into_dyn(),
+            amps.into_dyn(),
             rows,
             1.0,
             0.0,
@@ -390,7 +393,7 @@ mod tests {
         );
         let mut c =
             Panels::build(n, n, "C", &at, |r0, o| antisym_rows_into(&b, nv, r0, o)).unwrap();
-        let z = contract_rows(&mut c, &pack_antisym(&tau).unwrap()).unwrap();
+        let z = contract_rows(&mut c, pack_antisym(&tau).unwrap().view()).unwrap();
         let mut out = ArrayD::zeros(IxDyn(&[no, no, nv, nv]));
         add_antisym(&z, &mut out).unwrap();
         out
@@ -428,7 +431,7 @@ mod tests {
             mixed_rows_into((&x, va), (&y, vb), r0, o)
         })
         .unwrap();
-        let z = contract_rows(&mut c, &pack_mixed(&tau).unwrap()).unwrap();
+        let z = contract_rows(&mut c, pack_mixed(&tau).unwrap().view()).unwrap();
         let mut out = ArrayD::zeros(IxDyn(&[oa, ob, va, vb]));
         add_mixed(&z, &mut out).unwrap();
         (out, tau)

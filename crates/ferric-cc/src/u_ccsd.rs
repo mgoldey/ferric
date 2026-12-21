@@ -34,8 +34,8 @@
 use crate::ccsd_closed_shell::{
     aux_store, decide_loop_then_ao, diis_jacobi_step, ladder_budget_bytes,
 };
-use crate::{CcConfig, CcsdLadder};
-use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule, F64_BYTES};
+use crate::{u_ladder, CcConfig, CcsdLadder};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -45,7 +45,6 @@ use ferric_mp2::mo_transform::{AoTier, DressedRi, AO_TENSOR_LABEL};
 use ferric_mp2::rimp2::active_occ;
 use ferric_scf::result::Spin;
 use ferric_scf::{PreparedAux, ScfResult};
-use ferric_tensors::contract::ladder::npair_strict;
 use ferric_tensors::contract::pair_ladder as pairs;
 use ferric_tensors::contract::pair_rows::{factor_rows_into, sweep, SweepOperands, SweepTerms};
 use ferric_tensors::store::{
@@ -167,19 +166,6 @@ pub struct URiBlocks {
     pub b_vv: [Array3<f64>; 2],
 }
 
-/// Why a `Spin::Unrestricted` result is not a stationary point of the UHF
-/// energy, so that `f_ia = 0` does not hold for its orbitals; `None` when
-/// nothing on the result says so. A semicanonicalized ROHF/ROKS result keeps
-/// its `rohf_spin_focks`, and every SCF driver stamps `xc`.
-fn not_uhf_stationary(scf: &ScfResult) -> Option<String> {
-    if scf.rohf_spin_focks.is_some() {
-        return Some("a semicanonicalized ROHF/ROKS result".into());
-    }
-    scf.xc
-        .as_ref()
-        .map(|xc| format!("a Kohn-Sham result (xc = {xc})"))
-}
-
 /// Occupied counts `(nocc_a, nocc_b)` and retained MO counts `(nmo_a, nmo_b)`
 /// of a UHF reference for `mol`.
 ///
@@ -197,32 +183,24 @@ pub fn uhf_counts(
     mol: &Molecule,
     scf: &ScfResult,
 ) -> Result<([usize; 2], [usize; 2]), FerricError> {
-    match scf.spin {
-        Spin::Unrestricted => {}
-        Spin::RestrictedOpen => {
-            return Err(FerricError::General(
-                "UCCSD needs a UHF reference: its equations have no occupied-virtual Fock \
-                 terms, which do not vanish for ROHF orbitals (semicanonicalized or not); \
-                 run solve_uhf"
-                    .into(),
-            ))
-        }
-        Spin::Restricted => {
-            return Err(FerricError::General(
-                "UCCSD needs a UHF reference; for a restricted reference use \
-                 ferric_cc::ccsd_closed_shell"
-                    .into(),
-            ))
-        }
+    if scf.spin == Spin::Restricted {
+        return Err(FerricError::General(
+            "UCCSD needs a UHF reference; for a restricted reference use \
+             ferric_cc::ccsd_closed_shell"
+                .into(),
+        ));
     }
-    if let Some(what) = not_uhf_stationary(scf) {
-        return Err(FerricError::General(format!(
-            "UCCSD needs a UHF reference, but this is {what}: the occupied-virtual blocks of \
-             its Hartree-Fock matrices do not vanish, and the UCCSD, (T) and spin-orbital \
-             equations here have no such terms, so the energy would be wrong; run solve_uhf \
-             with xc = None"
-        )));
-    }
+    // No equation here has an occupied-virtual Fock term.
+    ferric_scf::semicanonical::require_hf_stationary(scf, "UCCSD (run solve_uhf)")?;
+    spin_counts(mol, scf)
+}
+
+/// [`uhf_counts`] for any converged result with per-spin orbitals: nothing is
+/// asked of its occupied-virtual Fock blocks.
+pub(crate) fn spin_counts(
+    mol: &Molecule,
+    scf: &ScfResult,
+) -> Result<([usize; 2], [usize; 2]), FerricError> {
     if !scf.converged {
         return Err(FerricError::ScfConvergence {
             iterations: scf.iterations,
@@ -233,7 +211,7 @@ pub fn uhf_counts(
     let two_s = mol.multiplicity as i64 - 1;
     if nelec < two_s || (nelec + two_s) % 2 != 0 {
         return Err(FerricError::General(format!(
-            "UCCSD: {nelec} electrons cannot have multiplicity {}",
+            "{nelec} electrons cannot have multiplicity {}",
             mol.multiplicity
         )));
     }
@@ -249,12 +227,75 @@ pub fn uhf_counts(
         nmo[s] = (0..c.ncols()).take_while(|&p| !is_zero(p)).count();
         if nocc[s] > nmo[s] {
             return Err(FerricError::General(format!(
-                "UCCSD: {} occupied orbitals of spin {s} but only {} retained MOs",
+                "{} occupied orbitals of spin {s} but only {} retained MOs",
                 nocc[s], nmo[s]
             )));
         }
     }
     Ok((nocc, nmo))
+}
+
+/// One kind of dressed RI block.
+#[derive(Clone, Copy)]
+pub(crate) enum RiBlock {
+    Ov,
+    Oo,
+    Vv,
+}
+
+/// The active occupied and the virtual orbitals of each spin.
+pub(crate) struct SpinSpace {
+    pub(crate) no: [usize; 2],
+    pub(crate) nv: [usize; 2],
+    pub(crate) eo: [Vec<f64>; 2],
+    pub(crate) ev: [Vec<f64>; 2],
+    occ: [Array2<f64>; 2],
+    vir: [Array2<f64>; 2],
+}
+
+impl SpinSpace {
+    /// From the counts of [`spin_counts`], freezing `frozen` orbitals per spin.
+    pub(crate) fn new(
+        scf: &ScfResult,
+        frozen: usize,
+        nocc: [usize; 2],
+        nmo: [usize; 2],
+    ) -> Result<Self, FerricError> {
+        let mos = [scf.mos_a(), scf.mos_b()];
+        let eps = [scf.eps_a(), scf.eps_b()];
+        let cols =
+            |s: usize, p0: usize, p1: usize| mos[s].slice(ndarray::s![.., p0..p1]).to_owned();
+        Ok(Self {
+            no: [active_occ(nocc[0], frozen)?, active_occ(nocc[1], frozen)?],
+            nv: [nmo[0] - nocc[0], nmo[1] - nocc[1]],
+            eo: std::array::from_fn(|s| eps[s][frozen..nocc[s]].to_vec()),
+            ev: std::array::from_fn(|s| eps[s][nocc[s]..nmo[s]].to_vec()),
+            occ: std::array::from_fn(|s| cols(s, frozen, nocc[s])),
+            vir: std::array::from_fn(|s| cols(s, nocc[s], nmo[s])),
+        })
+    }
+
+    /// The blocks `kinds` of both spins, in one pass over the AO tensor.
+    pub(crate) fn ri_blocks(
+        &self,
+        ri: DressedRi<'_>,
+        kinds: &[RiBlock],
+    ) -> Result<Vec<[Array3<f64>; 2]>, FerricError> {
+        let pairs: Vec<MoPair<'_>> = kinds
+            .iter()
+            .flat_map(|k| {
+                [0, 1].map(|s| match k {
+                    RiBlock::Ov => MoPair::new(&self.occ[s], &self.vir[s]),
+                    RiBlock::Oo => MoPair::new(&self.occ[s], &self.occ[s]),
+                    RiBlock::Vv => MoPair::new(&self.vir[s], &self.vir[s]),
+                })
+            })
+            .collect();
+        let mut blocks = ri.blocks(&pairs)?.into_iter();
+        drop(ri);
+        let mut next = || blocks.next().expect("one block per pair");
+        Ok(kinds.iter().map(|_| [next(), next()]).collect())
+    }
 }
 
 impl URiBlocks {
@@ -288,44 +329,21 @@ impl URiBlocks {
         ao: AoTier,
     ) -> Result<Self, FerricError> {
         let (nocc, nmo) = uhf_counts(mol, scf)?;
-        let no = [
-            active_occ(nocc[0], frozen_core)?,
-            active_occ(nocc[1], frozen_core)?,
-        ];
-        let nv = [nmo[0] - nocc[0], nmo[1] - nocc[1]];
-        let mos = [scf.mos_a(), scf.mos_b()];
-        let eps = [scf.eps_a(), scf.eps_b()];
+        let space = SpinSpace::new(scf, frozen_core, nocc, nmo)?;
         let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
-        let occ: [Array2<f64>; 2] = std::array::from_fn(|s| {
-            mos[s]
-                .slice(ndarray::s![.., frozen_core..nocc[s]])
-                .to_owned()
-        });
-        let vir: [Array2<f64>; 2] =
-            std::array::from_fn(|s| mos[s].slice(ndarray::s![.., nocc[s]..nmo[s]]).to_owned());
-        // Every block of both spins in one pass over the AO tensor.
-        let pairs: Vec<MoPair<'_>> = (0..2)
-            .flat_map(|s| {
-                [
-                    MoPair::new(&occ[s], &vir[s]),
-                    MoPair::new(&occ[s], &occ[s]),
-                    MoPair::new(&vir[s], &vir[s]),
-                ]
-            })
-            .collect();
-        let mut blocks = ri.blocks(&pairs)?.into_iter();
-        drop(ri);
-        let mut next = || blocks.next().expect("six pairs in, six blocks out");
-        let [ov_a, oo_a, vv_a] = [next(), next(), next()];
-        let [ov_b, oo_b, vv_b] = [next(), next(), next()];
+        let mut blocks = space
+            .ri_blocks(ri, &[RiBlock::Ov, RiBlock::Oo, RiBlock::Vv])?
+            .into_iter();
+        let mut next = || blocks.next().expect("three blocks requested");
+        let (b_ov, b_oo, b_vv) = (next(), next(), next());
         Ok(Self {
-            no,
-            nv,
-            eo: std::array::from_fn(|s| eps[s][frozen_core..nocc[s]].to_vec()),
-            ev: std::array::from_fn(|s| eps[s][nocc[s]..nmo[s]].to_vec()),
-            b_ov: [ov_a, ov_b],
-            b_oo: [oo_a, oo_b],
-            b_vv: [vv_a, vv_b],
+            no: space.no,
+            nv: space.nv,
+            eo: space.eo,
+            ev: space.ev,
+            b_ov,
+            b_oo,
+            b_vv,
         })
     }
 
@@ -423,25 +441,6 @@ const OVVV_LABELS: [&str; 4] = [
     "(KD|ac) [a][K][D][c]",
 ];
 
-/// The spins of the pair `(a, b)` of each ladder block, in the order of
-/// [`UCcsdPlan::vvvv`].
-const LADDER_CASES: [(usize, usize); 3] = [(0, 0), (1, 1), (0, 1)];
-const LADDER_LABELS: [&str; 3] = [
-    "(ac|bd) - (ad|bc) aa [a<b][c<d]",
-    "(ac|bd) - (ad|bc) bb [a<b][c<d]",
-    "(ac|BD) [aB][Dc]",
-];
-
-/// Rows and f64 per row of ladder block `(sa, sb)`.
-fn ladder_dims(nv: [usize; 2], (sa, sb): (usize, usize)) -> (usize, usize) {
-    let n = if sa == sb {
-        npair_strict(nv[sa])
-    } else {
-        nv[sa].saturating_mul(nv[sb])
-    };
-    (n, n)
-}
-
 /// The blocks with three and four virtual indices, each where the plan put it.
 struct UStores<'b> {
     ovvv: [Panels<'b>; 4],
@@ -467,26 +466,9 @@ impl<'b> UStores<'b> {
                 move |a0, out| factor_rows_into(&b_ov[t], &b_vv[s], nv[s], a0, out),
             )
         };
-        let vvvv = |x: usize| {
-            let (s, t) = LADDER_CASES[x];
-            let (rows, cols) = ladder_dims(nv, (s, t));
-            Panels::build(
-                rows,
-                cols,
-                LADDER_LABELS[x],
-                &plan.vvvv[x],
-                move |r0, out| {
-                    if s == t {
-                        pairs::antisym_rows_into(&b_vv[s], nv[s], r0, out)
-                    } else {
-                        pairs::mixed_rows_into((&b_vv[s], nv[s]), (&b_vv[t], nv[t]), r0, out)
-                    }
-                },
-            )
-        };
         Ok(Self {
             ovvv: [ovvv(0)?, ovvv(1)?, ovvv(2)?, ovvv(3)?],
-            vvvv: [vvvv(0)?, vvvv(1)?, vvvv(2)?],
+            vvvv: u_ladder::build(b_vv, nv, &plan.vvvv)?,
         })
     }
 }
@@ -906,13 +888,13 @@ fn update_amps(t: &Amps, e: &UEris, st: &mut UStores<'_>) -> Result<Amps, Ferric
 
     // The ladders read tau last.
     let [c_aa, c_bb, c_ab] = &mut st.vvvv;
-    let z_aa = pairs::contract_rows(c_aa, &pairs::pack_antisym(&tauaa)?)?;
+    let z_aa = pairs::contract_rows(c_aa, pairs::pack_antisym(&tauaa)?.view())?;
     drop(tauaa);
-    let z_bb = pairs::contract_rows(c_bb, &pairs::pack_antisym(&taubb)?)?;
+    let z_bb = pairs::contract_rows(c_bb, pairs::pack_antisym(&taubb)?.view())?;
     drop(taubb);
     let amps = pairs::pack_mixed(&tauab)?;
     drop(tauab);
-    pairs::add_mixed(&pairs::contract_rows(c_ab, &amps)?, &mut u2ab)?;
+    pairs::add_mixed(&pairs::contract_rows(c_ab, amps.view())?, &mut u2ab)?;
     drop(amps);
 
     // --- ring terms ---
@@ -1035,14 +1017,6 @@ fn u_amp_elems([oa, ob]: [usize; 2], [va, vb]: [usize; 2]) -> usize {
 /// antisymmetrized `ovov` it was formed from.
 const BLOCK_TEMPORARIES: usize = 7;
 
-/// Most rows of a ladder block per panel, in units of the virtual count: past
-/// it a wider panel only adds scratch.
-const LADDER_ROWS_PER_VIRTUAL: usize = 16;
-/// Narrowest ladder panel: one GEMM job.
-const LADDER_MIN_ROWS: usize = 16;
-/// Share of the budget one ladder panel with its scratch may take.
-const LADDER_PANEL_BUDGET_SHARE: usize = 8;
-
 /// Panel widths of the pair-row tensors, from the shape and the budget only.
 #[derive(Clone, Copy)]
 struct PanelWidths {
@@ -1059,26 +1033,13 @@ impl PanelWidths {
                 let row = no[t].saturating_mul(nv[t]).saturating_mul(nv[s]);
                 crate::ovvv_store::rows_within(nv[s], row, budget_bytes / 4)
             }),
-            vvvv: LADDER_CASES.map(|(s, t)| {
-                let (rows, cols) = ladder_dims(nv, (s, t));
-                let scratch = pairs::antisym_scratch_elems(nv[s], usize::from(s == t));
-                let per_row = cols.saturating_mul(2).saturating_add(scratch);
-                let rule = WidthRule {
-                    min: LADDER_MIN_ROWS,
-                    max: LADDER_ROWS_PER_VIRTUAL.saturating_mul(nv[t]),
-                    align: LADDER_MIN_ROWS,
-                };
-                let share = budget_bytes / LADDER_PANEL_BUDGET_SHARE;
-                rule.width_within(share, per_row.saturating_mul(F64_BYTES))
-                    .min(rows.max(1))
-            }),
+            vvvv: u_ladder::panel_rows(nv, budget_bytes),
         }
     }
 
     /// The store requests that are not empty, each with its slot (`0..4` the
     /// `(kd|ac)` blocks, `4..7` the ladder blocks), in the order they leave
-    /// memory. A ladder block is rebuilt rather than put on disk unless disk
-    /// is forced: it is read whole every iteration, as fast as it is formed.
+    /// memory.
     fn wants(&self, shape: &UCcsdShape, policy: StoragePolicy) -> Vec<(usize, StoreWant)> {
         let UCcsdShape { no, nv, .. } = *shape;
         let ovvv = (0..4).map(|x| {
@@ -1087,14 +1048,9 @@ impl PanelWidths {
             let w = StoreWant::new(OVVV_LABELS[x], nv[s], cols, self.ovvv[x]);
             (x, w.recomputable())
         });
-        let vvvv = (0..3).map(|x| {
-            let (rows, cols) = ladder_dims(nv, LADDER_CASES[x]);
-            let mut w = StoreWant::new(LADDER_LABELS[x], rows, cols, self.vvvv[x]).recomputable();
-            w.movable = policy == StoragePolicy::Disk;
-            (4 + x, w)
-        });
-        ovvv.chain(vvvv)
-            .filter(|(_, w)| w.rows > 0 && w.cols > 0)
+        let vvvv = u_ladder::wants(nv, self.vvvv, policy);
+        ovvv.filter(|(_, w)| w.rows > 0 && w.cols > 0)
+            .chain(vvvv.into_iter().map(|(x, w)| (4 + x, w)))
             .collect()
     }
 }
@@ -1155,16 +1111,9 @@ fn u_ccsd_base_plan(shape: &UCcsdShape, widths: &PanelWidths, mut plan: MemoryPl
             .saturating_add(ov3.into_iter().fold(0, usize::max).saturating_mul(4)),
         Lifetime::Transient,
     );
-    // Beside the packed same-spin results: the packed tau of one spin with one
-    // panel's scratch, or tau_ab reordered and its result.
-    let packed = [0, 1].map(|s| npair_strict(no[s]).saturating_mul(npair_strict(nv[s])));
-    let same = [0, 1]
-        .map(|s| packed[s].saturating_add(pairs::antisym_scratch_elems(nv[s], widths.vvvv[s])));
     plan.reserve(
         "pp ladder scratch (packed tau, Z, one panel's (ac|bd))",
-        packed[0]
-            .saturating_add(packed[1])
-            .saturating_add(same[0].max(same[1]).max(qab.saturating_mul(2))),
+        u_ladder::scratch_elems(no, nv, widths.vvvv),
         Lifetime::Transient,
     );
     plan
