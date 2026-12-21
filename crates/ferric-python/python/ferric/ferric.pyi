@@ -10007,6 +10007,12 @@ def atom_ao_ranges(ints: AoIntegrals) -> list[tuple[int, int]]:
     the AO -> atom map is ``AoIntegrals.ao_atoms()``."""
     ...
 
+def subspace_union(spaces: Sequence[NDArray[np.float64]]) -> NDArray[np.float64]:
+    """Orthonormal (n, k) basis of the span of the orthonormal (n, k_s)
+    ``spaces`` (e.g. pair-specific virtuals); directions within ~1e-4 rad of
+    linear dependence are dropped."""
+    ...
+
 # ── CAS-CI (crates/ferric-python/src/ci.rs) ──
 
 class CasCiResult:

@@ -28,7 +28,7 @@
 //!    cut gives an orthonormal basis of the span. Its nonzero eigenvalues are
 //!    NOT bounded below by 1: two nearly parallel subspaces at angle θ give
 //!    `1 ± cos θ` (≈ 5e-5 at θ = 0.01), so the cut also decides when a
-//!    direction is too nearly dependent to keep (see `UNION_RANK_TOL`).
+//!    direction is too nearly dependent to keep ([`subspace_union`]).
 //! 2. **Orthogonalize.** Automatic — the eigenvectors of a symmetric `M` are
 //!    orthonormal by construction.
 //! 3. **Semicanonicalize.** See below. NOT optional.
@@ -142,25 +142,11 @@
 
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::FerricError;
-use ferric_mp2::local_pno::{build_pno_transforms, PnoTransforms};
+use ferric_mp2::local_pno::{build_pno_transforms, subspace_union, PnoTransforms};
 use ferric_mp2::pair_domains::complete_pair_domains;
 use ndarray::{Array2, Array3};
 
 use crate::dlpno_ccsd_t::TripleDomains;
-
-/// Tolerance on the union-projector eigenvalues deciding which directions lie in
-/// the span of a triple's three PNO subspaces.
-///
-/// `M^{ijk} = Σ P^{pq} (P^{pq})ᵀ` is a sum of orthogonal projectors: a direction
-/// orthogonal to every subspace has eigenvalue exactly `0` (rounding noise in
-/// practice). The span's eigenvalues are not bounded below by 1: two nearly
-/// parallel subspace directions at angle θ give `1 ± cos θ`, so `1 − cos θ ≈
-/// θ²/2` (≈ 5e-5 at θ = 0.01). The tolerance therefore does two things: it
-/// drops rounding-noise directions outside the span, and it drops directions
-/// so nearly dependent (θ ≲ 1.4e-4, where `1 − cos θ < 1e-8`) that keeping
-/// them would put an ill-conditioned vector in the basis. Same value as
-/// `ferric_rpa::dlpno_rpa`'s `UNION_RANK_TOL`.
-const UNION_RANK_TOL: f64 = 1e-8;
 
 /// The semicanonical TNO virtual basis of a single occupied triple `(i,j,k)`.
 #[derive(Debug, Clone)]
@@ -432,8 +418,8 @@ fn build_one_tno(
     // --- STEP 1: UNION. M = Σ P Pᵀ, a sum of orthogonal projectors, summed in
     // the canonical sorted pair order so the result is bit-identical under any
     // permutation of (i,j,k). ---
-    let mut m = Array2::<f64>::zeros((nvir, nvir));
     let mut source_pair_dims = Vec::with_capacity(pairs.len());
+    let mut spaces = Vec::with_capacity(pairs.len());
     for &(p, q) in &pairs {
         let entry = pnos.pairs.iter().find(|e| e.ij == (p, q)).ok_or_else(|| {
             FerricError::General(format!(
@@ -442,30 +428,10 @@ fn build_one_tno(
             ))
         })?;
         source_pair_dims.push(entry.transform.ncols());
-        m = m + entry.transform.dot(&entry.transform.t());
+        spaces.push(&entry.transform);
     }
 
-    let (eigs, vecs) = eigh_dc(&m, Uplo::Upper).map_err(|e| {
-        FerricError::General(format!(
-            "TNO union eigh failed for triple ({i},{j},{k}): {e}"
-        ))
-    })?;
-    let keep: Vec<usize> = (0..nvir).filter(|&c| eigs[c] > UNION_RANK_TOL).collect();
-    if keep.is_empty() {
-        return Err(FerricError::General(format!(
-            "TNO union subspace for triple ({i},{j},{k}) came out empty (largest \
-             projector eigenvalue {:.3e}); impossible for a sum of orthogonal \
-             projectors over {} pairs",
-            eigs.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
-            pairs.len()
-        )));
-    }
-    let mut q = Array2::<f64>::zeros((nvir, keep.len()));
-    for (slot, &c) in keep.iter().enumerate() {
-        for a in 0..nvir {
-            q[(a, slot)] = vecs[(a, c)];
-        }
-    }
+    let q = subspace_union(&format!("TNO union of triple ({i},{j},{k})"), nvir, spaces)?;
 
     // --- STEP 3: SEMICANONICALIZE (step 2, orthogonality, is automatic — the
     // eigenvectors of a symmetric M are orthonormal). NOT optional: the (T)
@@ -729,6 +695,7 @@ mod tests {
     use crate::dlpno_ccsd_t::{
         build_triple_domains, complete_triple_domains, screened_triple_energy,
     };
+    use ferric_mp2::local_pno::UNION_RANK_TOL;
     use ndarray::Array4;
 
     // ------------------------------------------------------------------
