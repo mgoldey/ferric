@@ -8,6 +8,7 @@ use crate::ecp::{
 use crate::engine::Engine;
 use crate::ffi;
 use crate::pair_screen::{PairScreen, ScreenOp, DEFAULT_PAIR_THRESHOLD};
+use crate::shell_pairs::Triangle;
 use ferric_core::basis::BasisSet;
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
@@ -50,20 +51,18 @@ fn build_symmetric(
 
     if nsh < PAR_SHELL_PAIR_THRESHOLD {
         let mut eng = make_eng();
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                if !screen.keep(s1, s2) {
-                    continue;
-                }
-                let block = eng.compute_1e_block(prep, s1, s2);
-                let n1 = dims[s1];
-                let n2 = dims[s2];
-                for i in 0..n1 {
-                    for j in 0..n2 {
-                        let v = block[i * n2 + j];
-                        out[(offs[s1] + i, offs[s2] + j)] = v;
-                        out[(offs[s2] + j, offs[s1] + i)] = v;
-                    }
+        for (s1, s2) in Triangle::Lower.pairs(nsh) {
+            if !screen.keep(s1, s2) {
+                continue;
+            }
+            let block = eng.compute_1e_block(prep, s1, s2);
+            let n1 = dims[s1];
+            let n2 = dims[s2];
+            for i in 0..n1 {
+                for j in 0..n2 {
+                    let v = block[i * n2 + j];
+                    out[(offs[s1] + i, offs[s2] + j)] = v;
+                    out[(offs[s2] + j, offs[s1] + i)] = v;
                 }
             }
         }

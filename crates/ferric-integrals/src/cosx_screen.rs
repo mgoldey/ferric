@@ -98,6 +98,7 @@ use std::f64::consts::PI;
 use crate::basis_bridge::PreparedBasis;
 use crate::md3c1e::{ferric_cart2sph, prim_norm, MAX_L};
 use crate::shell_pairs::packed_index;
+use crate::shell_pairs::Triangle;
 
 /// Screening policy for the per-grid-point shell-pair sweep.
 ///
@@ -343,91 +344,89 @@ impl PairBounds {
             });
         }
 
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                term_start.push(terms.len() as u32);
-                let (sa, sb) = (&sh[s1], &sh[s2]);
-                let (la, lb) = (sa.l, sb.l);
-                let q = [
-                    sa.center[0] - sb.center[0],
-                    sa.center[1] - sb.center[1],
-                    sa.center[2] - sb.center[2],
-                ];
-                let ab2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
-                let ab = ab2.sqrt();
-                let sfac = sa.sfac * sb.sfac;
-                let mut tot = 0.0_f64;
-                let mut sum_bg = 0.0_f64;
-                for (&a, &ca) in sa.exps.iter().zip(&sa.coefs) {
-                    for (&b, &cb) in sb.exps.iter().zip(&sb.coefs) {
-                        let p = a + b;
-                        let kab = (-(a * b / p) * ab2).exp();
-                        let w = ca * cb * kab * sfac;
-                        if w == 0.0 {
-                            continue;
-                        }
-                        let cen = [
-                            (a * sa.center[0] + b * sb.center[0]) / p,
-                            (a * sa.center[1] + b * sb.center[1]) / p,
-                            (a * sa.center[2] + b * sb.center[2]) / p,
-                        ];
-                        // d_A = |P-A| = b/p |A-B|, d_B = a/p |A-B|.
-                        let da = b / p * ab;
-                        let db = a / p * ab;
-                        // q_k: coefficients of rho^k in (rho+d_A)^{la} (rho+d_B)^{lb}.
-                        let mut qk = [0.0_f64; 2 * MAX_L + 1];
-                        for m in 0..=la {
-                            let ca_m = binom(la, m) * da.powi((la - m) as i32);
-                            for n in 0..=lb {
-                                qk[m + n] += ca_m * binom(lb, n) * db.powi((lb - n) as i32);
-                            }
-                        }
-                        let beta0 = w * (2.0 * PI / p) * qk[0];
-                        let mut s1k = 0.0_f64;
-                        for (k, &qv) in qk.iter().enumerate().skip(1) {
-                            if qv != 0.0 {
-                                s1k += qv * m_k(k, p);
-                            }
-                        }
-                        let beta1 = w * (4.0 * PI / p) * s1k;
-                        let g0 = 0.5 * (PI / p).sqrt();
-                        let g1 = 0.5 * (2.0 * PI / p).sqrt();
-                        tot += beta0 + beta1;
-                        sum_bg += beta0 * g0 + beta1 * g1;
-                        terms.push(PrimTerm {
-                            cen,
-                            beta0: beta0 * ROUNDING_SLACK,
-                            beta1: beta1 * ROUNDING_SLACK,
-                            g0,
-                            g1,
-                            a0: 0.0,
-                            c0: 1.0,
-                            a1: 0.0,
-                            c1: 1.0,
-                        });
+        for (s1, s2) in Triangle::Lower.pairs(nsh) {
+            term_start.push(terms.len() as u32);
+            let (sa, sb) = (&sh[s1], &sh[s2]);
+            let (la, lb) = (sa.l, sb.l);
+            let q = [
+                sa.center[0] - sb.center[0],
+                sa.center[1] - sb.center[1],
+                sa.center[2] - sb.center[2],
+            ];
+            let ab2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+            let ab = ab2.sqrt();
+            let sfac = sa.sfac * sb.sfac;
+            let mut tot = 0.0_f64;
+            let mut sum_bg = 0.0_f64;
+            for (&a, &ca) in sa.exps.iter().zip(&sa.coefs) {
+                for (&b, &cb) in sb.exps.iter().zip(&sb.coefs) {
+                    let p = a + b;
+                    let kab = (-(a * b / p) * ab2).exp();
+                    let w = ca * cb * kab * sfac;
+                    if w == 0.0 {
+                        continue;
                     }
+                    let cen = [
+                        (a * sa.center[0] + b * sb.center[0]) / p,
+                        (a * sa.center[1] + b * sb.center[1]) / p,
+                        (a * sa.center[2] + b * sb.center[2]) / p,
+                    ];
+                    // d_A = |P-A| = b/p |A-B|, d_B = a/p |A-B|.
+                    let da = b / p * ab;
+                    let db = a / p * ab;
+                    // q_k: coefficients of rho^k in (rho+d_A)^{la} (rho+d_B)^{lb}.
+                    let mut qk = [0.0_f64; 2 * MAX_L + 1];
+                    for m in 0..=la {
+                        let ca_m = binom(la, m) * da.powi((la - m) as i32);
+                        for n in 0..=lb {
+                            qk[m + n] += ca_m * binom(lb, n) * db.powi((lb - n) as i32);
+                        }
+                    }
+                    let beta0 = w * (2.0 * PI / p) * qk[0];
+                    let mut s1k = 0.0_f64;
+                    for (k, &qv) in qk.iter().enumerate().skip(1) {
+                        if qv != 0.0 {
+                            s1k += qv * m_k(k, p);
+                        }
+                    }
+                    let beta1 = w * (4.0 * PI / p) * s1k;
+                    let g0 = 0.5 * (PI / p).sqrt();
+                    let g1 = 0.5 * (2.0 * PI / p).sqrt();
+                    tot += beta0 + beta1;
+                    sum_bg += beta0 * g0 + beta1 * g1;
+                    terms.push(PrimTerm {
+                        cen,
+                        beta0: beta0 * ROUNDING_SLACK,
+                        beta1: beta1 * ROUNDING_SLACK,
+                        g0,
+                        g1,
+                        a0: 0.0,
+                        c0: 1.0,
+                        a1: 0.0,
+                        c1: 1.0,
+                    });
                 }
-                // Heaviest terms first so the early-exit in `exceeds` usually
-                // needs one term for a kept pair.
-                let lo = *term_start.last().expect("pushed above") as usize;
-                terms[lo..].sort_by(|x, y| {
-                    (y.beta0 + y.beta1)
-                        .partial_cmp(&(x.beta0 + x.beta1))
-                        .expect("finite weights")
-                });
-                coarse.push(Coarse {
-                    mid: [
-                        0.5 * (sa.center[0] + sb.center[0]),
-                        0.5 * (sa.center[1] + sb.center[1]),
-                        0.5 * (sa.center[2] + sb.center[2]),
-                    ],
-                    half: 0.5 * ab,
-                    total: tot * ROUNDING_SLACK * COARSE_SLACK,
-                    sum_bg: sum_bg * ROUNDING_SLACK * COARSE_SLACK,
-                    sum_c: tot * ROUNDING_SLACK * COARSE_SLACK,
-                    a_min: 0.0,
-                });
             }
+            // Heaviest terms first so the early-exit in `exceeds` usually
+            // needs one term for a kept pair.
+            let lo = *term_start.last().expect("pushed above") as usize;
+            terms[lo..].sort_by(|x, y| {
+                (y.beta0 + y.beta1)
+                    .partial_cmp(&(x.beta0 + x.beta1))
+                    .expect("finite weights")
+            });
+            coarse.push(Coarse {
+                mid: [
+                    0.5 * (sa.center[0] + sb.center[0]),
+                    0.5 * (sa.center[1] + sb.center[1]),
+                    0.5 * (sa.center[2] + sb.center[2]),
+                ],
+                half: 0.5 * ab,
+                total: tot * ROUNDING_SLACK * COARSE_SLACK,
+                sum_bg: sum_bg * ROUNDING_SLACK * COARSE_SLACK,
+                sum_c: tot * ROUNDING_SLACK * COARSE_SLACK,
+                a_min: 0.0,
+            });
         }
         term_start.push(terms.len() as u32);
         Ok(Self {
