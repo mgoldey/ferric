@@ -138,15 +138,29 @@ fn diagonalize_block(
     Ok((evecs, evals))
 }
 
+/// One spin's semi-canonical orbitals and what is left of its Fock matrix.
+pub(crate) struct SpinSemicanonical {
+    /// Rotated MO coefficients (nbasis, nmo), occupied block first.
+    pub(crate) c: Array2<f64>,
+    /// Diagonal of `F` in that basis.
+    pub(crate) eps: Vec<f64>,
+    /// The surviving occ–virt block `(nocc, nvir)`.
+    pub(crate) f_ov: Array2<f64>,
+}
+
+impl SpinSemicanonical {
+    /// Largest `|f_ia|`.
+    fn max_ov(&self) -> f64 {
+        self.f_ov.iter().fold(0.0f64, |m, x| m.max(x.abs()))
+    }
+}
+
 /// Rotate one spin's MOs into its semi-canonical basis.
-///
-/// Returns the rotated coefficients, the new orbital energies (block-diagonal entries of
-/// `F` in that basis), and the largest surviving occ–virt element.
-fn semicanonicalize_spin(
+pub(crate) fn semicanonicalize_spin(
     c: &Array2<f64>,
     f_ao: &Array2<f64>,
     nocc: usize,
-) -> Result<(Array2<f64>, Vec<f64>, f64), FerricError> {
+) -> Result<SpinSemicanonical, FerricError> {
     let nmo = c.ncols();
     let f_mo = c.t().dot(f_ao).dot(c);
 
@@ -171,16 +185,18 @@ fn semicanonicalize_spin(
     eps.extend(e_occ.iter().copied());
     eps.extend(e_vir.iter().copied());
 
-    // The occ-virt block in the NEW basis: non-zero, and worth reporting.
-    let f_new = c_new.t().dot(f_ao).dot(&c_new);
-    let mut max_ov = 0.0f64;
-    for i in 0..nocc {
-        for a in nocc..nmo {
-            max_ov = max_ov.max(f_new[[i, a]].abs());
-        }
-    }
+    // The occ-virt block in the NEW basis: non-zero for ROHF orbitals.
+    let f_ov = c_new
+        .slice(ndarray::s![.., ..nocc])
+        .t()
+        .dot(f_ao)
+        .dot(&c_new.slice(ndarray::s![.., nocc..]));
 
-    Ok((c_new, eps, max_ov))
+    Ok(SpinSemicanonical {
+        c: c_new,
+        eps,
+        f_ov,
+    })
 }
 
 /// Build `F_α`/`F_β` from a converged ROHF density and semi-canonicalize its orbitals.
@@ -344,24 +360,28 @@ pub fn semicanonicalize(
 
     // ROHF stores one spatial MO set in mos_alpha; both spins start from it.
     let c = &rohf.mos_alpha;
-    let (nocc_a, nocc_b) = rohf_occupations(mol)?;
+    let (nocc_a, nocc_b) = occupations(mol)?;
 
-    let (c_a, eps_a, max_ov_a) = semicanonicalize_spin(c, &f_a, nocc_a)?;
-    let (c_b, eps_b, max_ov_b) = semicanonicalize_spin(c, &f_b, nocc_b)?;
+    let a = semicanonicalize_spin(c, &f_a, nocc_a)?;
+    let b = semicanonicalize_spin(c, &f_b, nocc_b)?;
 
-    Ok(SemicanonicalOrbitals {
-        mos_alpha: c_a,
-        mos_beta: c_b,
-        eps_alpha: eps_a,
-        eps_beta: eps_b,
-        nocc_alpha: nocc_a,
-        nocc_beta: nocc_b,
-        max_ov_alpha: max_ov_a,
-        max_ov_beta: max_ov_b,
-    })
+    Ok(SemicanonicalOrbitals::from_spins(a, b))
 }
 
 impl SemicanonicalOrbitals {
+    fn from_spins(a: SpinSemicanonical, b: SpinSemicanonical) -> Self {
+        Self {
+            max_ov_alpha: a.max_ov(),
+            max_ov_beta: b.max_ov(),
+            nocc_alpha: a.f_ov.nrows(),
+            nocc_beta: b.f_ov.nrows(),
+            mos_alpha: a.c,
+            mos_beta: b.c,
+            eps_alpha: a.eps,
+            eps_beta: b.eps,
+        }
+    }
+
     /// Repackage as an unrestricted [`ScfResult`], suitable for any consumer that
     /// expects UHF-shaped input.
     ///
@@ -461,19 +481,10 @@ pub fn semicanonicalize_from_spin_focks(
         )
     })?;
     let c = &rohf.mos_alpha;
-    let (nocc_a, nocc_b) = rohf_occupations(mol)?;
-    let (c_a, eps_a, max_ov_a) = semicanonicalize_spin(c, f_a, nocc_a)?;
-    let (c_b, eps_b, max_ov_b) = semicanonicalize_spin(c, f_b, nocc_b)?;
-    Ok(SemicanonicalOrbitals {
-        mos_alpha: c_a,
-        mos_beta: c_b,
-        eps_alpha: eps_a,
-        eps_beta: eps_b,
-        nocc_alpha: nocc_a,
-        nocc_beta: nocc_b,
-        max_ov_alpha: max_ov_a,
-        max_ov_beta: max_ov_b,
-    })
+    let (nocc_a, nocc_b) = occupations(mol)?;
+    let a = semicanonicalize_spin(c, f_a, nocc_a)?;
+    let b = semicanonicalize_spin(c, f_b, nocc_b)?;
+    Ok(SemicanonicalOrbitals::from_spins(a, b))
 }
 
 /// The reference an unrestricted correlated method (U-RI-MP2, U-PDEP-RPA, U-GW, the
@@ -489,9 +500,9 @@ pub fn semicanonicalize_from_spin_focks(
 ///   mEh. The occupied span of each spin is unchanged, so the reference determinant,
 ///   density and energy are the ROHF ones.
 ///
-/// Methods with single excitations must still add the non-zero `f_ia` of each spin
-/// (ROHF is not a UHF stationary point); the doubles-only methods that call this
-/// (U-RI-MP2, RPA, GW) do not include singles.
+/// The non-zero `f_ia` of each spin (ROHF is not a UHF stationary point) are not in
+/// the orbital energies. Second-order and RPA energies add them through
+/// [`crate::singles::rohf_singles_energy`]; GW and any Kohn-Sham reference do not.
 pub fn unrestricted_reference<'a>(
     mol: &ferric_core::mol::Molecule,
     scf: &'a ScfResult,
@@ -508,13 +519,85 @@ pub fn unrestricted_reference<'a>(
     Ok(std::borrow::Cow::Owned(u))
 }
 
+/// Whether `scf` is an unrestricted-form result made from a ROHF/ROKS one
+/// ([`unrestricted_reference`], [`SemicanonicalOrbitals::to_unrestricted_result`]):
+/// `Spin::Unrestricted` that kept the ROHF spin Focks.
+pub fn is_semicanonicalized(scf: &ScfResult) -> bool {
+    scf.spin == Spin::Unrestricted && scf.rohf_spin_focks.is_some()
+}
+
+/// Whether the orbitals of `scf` are ROHF/ROKS orbitals, semicanonicalized or
+/// not: the occupied-virtual blocks of each spin's own Fock matrix do not
+/// vanish.
+pub(crate) fn has_rohf_orbitals(scf: &ScfResult) -> bool {
+    scf.spin == Spin::RestrictedOpen || is_semicanonicalized(scf)
+}
+
+/// Why `scf` is not a stationary point of the (restricted or unrestricted)
+/// Hartree-Fock energy, so that `f_ia = 0` does not hold for its orbitals:
+/// ROHF/ROKS orbitals, semicanonicalized or not, or a Kohn-Sham result (every
+/// SCF driver stamps [`ScfResult::xc`]). `None` when nothing on the result
+/// says so; convergence is not judged here.
+///
+/// A route whose equations drop the `f_ia` terms calls
+/// [`require_hf_stationary`]; one that needs stationarity but takes a
+/// Kohn-Sham reference calls [`require_stationary_orbitals`].
+pub fn not_hf_stationary(scf: &ScfResult) -> Option<String> {
+    if has_rohf_orbitals(scf) {
+        return Some(ROHF_ORBITALS.into());
+    }
+    scf.xc.as_ref().map(|xc| {
+        format!(
+            "a Kohn-Sham result (xc = {xc}), whose orbitals diagonalize the Kohn-Sham matrix, \
+             not the Hartree-Fock one"
+        )
+    })
+}
+
+const ROHF_ORBITALS: &str = "a ROHF/ROKS result, raw or semicanonicalized: it is stationary under \
+     closed/open/virtual rotations only, so the occupied-virtual blocks of its alpha and beta Fock \
+     matrices do not vanish";
+
+/// Refuse ROHF/ROKS orbitals, raw or semicanonicalized, for `who`, a route
+/// that assumes each spin's orbitals make its energy stationary. A Kohn-Sham
+/// (RKS/UKS) result passes.
+///
+/// # Errors
+///
+/// `scf` has ROHF/ROKS orbitals.
+pub fn require_stationary_orbitals(scf: &ScfResult, who: &str) -> Result<(), FerricError> {
+    if has_rohf_orbitals(scf) {
+        return Err(FerricError::General(format!(
+            "{who}: the reference is {ROHF_ORBITALS}, and this method assumes they do; use a \
+             UHF/UKS reference"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse a reference that is not a Hartree-Fock stationary point
+/// ([`not_hf_stationary`]) for `who`, a route that drops the `f_ia` terms.
+///
+/// # Errors
+///
+/// `scf` has ROHF/ROKS orbitals or converged with a functional.
+pub fn require_hf_stationary(scf: &ScfResult, who: &str) -> Result<(), FerricError> {
+    match not_hf_stationary(scf) {
+        None => Ok(()),
+        Some(what) => Err(FerricError::General(format!(
+            "{who}: needs a converged Hartree-Fock (RHF or UHF) reference, for which the \
+             occupied-virtual Fock blocks vanish; this is {what}"
+        ))),
+    }
+}
+
 /// Derive (nocc_α, nocc_β) from the molecule's electron count and multiplicity.
 ///
 /// Same derivation `solve_uhf` uses (`uhf.rs:161-168`), taken from the `Molecule` rather
 /// than inferred from the density: `ScfResult` does not record occupations, and
 /// reconstructing them from `tr(D_σ S)` would need the overlap matrix that
 /// `ScfResult` also does not carry.
-fn rohf_occupations(mol: &ferric_core::mol::Molecule) -> Result<(usize, usize), FerricError> {
+pub(crate) fn occupations(mol: &ferric_core::mol::Molecule) -> Result<(usize, usize), FerricError> {
     let nelec = mol.nelec() as i64;
     let two_s = mol.multiplicity as i64 - 1;
     if two_s < 0 || (nelec - two_s) < 0 || (nelec + two_s) % 2 != 0 {
@@ -569,6 +652,44 @@ mod tests {
         );
     }
 
+    /// The stationarity checks: a UHF result passes both, raw and
+    /// semicanonicalized ROHF fail both, and a Kohn-Sham tag fails only the
+    /// Hartree-Fock one. The refused ROHF result really has `f_ov != 0`.
+    #[test]
+    fn stationarity_checks_accept_uhf_and_refuse_rohf_and_ks() {
+        let mol = oh();
+        let (prep, bounds, ctx) = setup(&mol);
+        let uhf = crate::uhf::solve_uhf(&ctx, &mol, &prep, &bounds, &cfg()).unwrap();
+        assert!(uhf.converged && not_hf_stationary(&uhf).is_none());
+        require_hf_stationary(&uhf, "t").unwrap();
+        require_stationary_orbitals(&uhf, "t").unwrap();
+
+        let rohf = crate::rohf::solve_rohf(&ctx, &mol, &prep, Operator::coulomb(), &bounds, &cfg())
+            .unwrap();
+        let sc = semicanonicalize_from_spin_focks(&mol, &rohf).unwrap();
+        assert!(sc.max_ov_alpha.max(sc.max_ov_beta) > 1e-3);
+        let semi = unrestricted_reference(&mol, &rohf).unwrap();
+        assert!(is_semicanonicalized(&semi) && !is_semicanonicalized(&rohf));
+        for r in [&rohf, &*semi] {
+            for e in [
+                require_hf_stationary(r, "route").unwrap_err(),
+                require_stationary_orbitals(r, "route").unwrap_err(),
+            ] {
+                let e = e.to_string();
+                assert!(
+                    e.contains("route") && e.contains("semicanonicalized"),
+                    "{e}"
+                );
+            }
+        }
+
+        let mut ks = uhf.clone();
+        ks.xc = Some("PBE".into());
+        require_stationary_orbitals(&ks, "t").unwrap();
+        let e = require_hf_stationary(&ks, "t").unwrap_err().to_string();
+        assert!(e.contains("Kohn-Sham") && e.contains("PBE"), "{e}");
+    }
+
     /// With an ECP, the rebuild path's hcore must carry V_ECP as the SCF's does:
     /// the stored-Fock view and the rebuilt-Fock construction agree on HI+
     /// (doublet, def2-SVP ECP on I). A bare T + V_nuc hcore misses by the size
@@ -620,7 +741,7 @@ mod tests {
         let view = unrestricted_reference(&mol, &rohf).unwrap();
         let u: &ScfResult = &view;
         assert_eq!(u.spin, Spin::Unrestricted);
-        let (nocc_a, nocc_b) = rohf_occupations(&mol).unwrap();
+        let (nocc_a, nocc_b) = occupations(&mol).unwrap();
         let (f_a, f_b) = rohf.rohf_spin_focks.as_ref().unwrap();
 
         for (c, f, eps, nocc, d_ref, d_view) in [
