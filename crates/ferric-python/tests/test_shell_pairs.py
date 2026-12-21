@@ -1,0 +1,89 @@
+"""`ShellBounds`, `ShellPairSet`, `packed_index`, `packed_len`: the shared
+shell-pair bounds and lists of `ferric_integrals::shell_pairs`.
+
+The anchors are independent: `ShellBounds.q` against `AoIntegrals.schwarz()`
+(the table the direct builders screen with), the kept set against a numpy
+mask of the same rule, and the packed index against `np.tril_indices`.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+import ferric
+
+BUTANE = (
+    "14\n\n"
+    "C 0.000 0.000 0.000\nC 1.530 0.000 0.000\nC 2.040 1.443 0.000\nC 3.570 1.443 0.000\n"
+    "H -0.363 -1.028 0.000\nH -0.363 0.514 0.890\nH -0.363 0.514 -0.890\n"
+    "H 1.893 -0.514 0.890\nH 1.893 -0.514 -0.890\nH 1.677 1.957 0.890\n"
+    "H 1.677 1.957 -0.890\nH 3.933 2.471 0.000\nH 3.933 0.929 0.890\nH 3.933 0.929 -0.890\n"
+)
+
+
+@pytest.fixture(scope="module")
+def ints():
+    mol = ferric.Molecule.from_xyz_string(BUTANE)
+    return ferric.AoIntegrals(mol, ferric.BasisSet.bundled("def2-svp"))
+
+
+def test_bounds_are_the_screening_table(ints):
+    b = ferric.ShellBounds(ints)
+    q = ints.schwarz()
+    assert b.nshells == q.shape[0]
+    assert np.array_equal(b.q, q)
+    assert np.array_equal(b.row_max, q.max(axis=1))
+    assert b.max == q.max()
+    tight = ferric.ShellBounds(ints, flavor="tight")
+    # Same integrals at engine precision 1e-30: the dropped primitive tails
+    # only lower a bound (to exactly 0 for some far pairs), and above
+    # q = 1e-6 the two agree to rounding (measured max rel 3.1e-16, butane).
+    assert np.all(tight.q <= q * (1 + 1e-15))
+    big = q > 1e-6
+    assert np.allclose(tight.q[big], q[big], rtol=1e-14, atol=0)
+
+
+def test_pair_set_is_the_strict_rule_in_row_major_order(ints):
+    b = ferric.ShellBounds(ints)
+    q = b.q
+    thresh, f = 1e-6, [b.max]
+    s = ferric.ShellPairSet(b, thresh, f)
+    i, j = np.tril_indices(q.shape[0])
+    keep = q[i, j] * b.max > thresh
+    want = np.stack([i[keep], j[keep]], axis=1)
+    assert 0 < len(s) < len(i), "the screen must drop some pairs and keep some"
+    assert np.array_equal(s.pairs, want)
+    assert np.array_equal(s.bounds, q[i[keep], j[keep]])
+    # thresh <= 0 keeps every pair.
+    assert len(ferric.ShellPairSet(b, 0.0)) == len(i)
+
+
+def test_bound_descending_order_and_count_above(ints):
+    b = ferric.ShellBounds(ints)
+    rm = ferric.ShellPairSet(b, 1e-8, [b.max])
+    bd = ferric.ShellPairSet(b, 1e-8, [b.max], order="bound_descending")
+    assert bd.order == "bound_descending"
+    assert np.all(np.diff(bd.bounds) <= 0)
+    order = np.argsort(-rm.bounds, kind="stable")
+    assert np.array_equal(bd.pairs, rm.pairs[order])
+    assert bd.count_above(1e-2) == int(np.sum(bd.bounds > 1e-2))
+    assert np.array_equal(bd.in_order("row_major").pairs, rm.pairs)
+
+
+def test_full_triangle_partners(ints):
+    b = ferric.ShellBounds(ints)
+    s = ferric.ShellPairSet(b, 1e-4, triangle="full")
+    q = b.q
+    for row in (0, q.shape[0] // 2, q.shape[0] - 1):
+        assert np.array_equal(s.partners(row), np.nonzero(q[row] > 1e-4)[0])
+
+
+def test_packed_index_and_len():
+    n = 7
+    i, j = np.tril_indices(n)
+    assert [ferric.packed_index(int(a), int(c)) for a, c in zip(i, j)] == list(range(len(i)))
+    assert ferric.packed_len(n) == len(i)
+    with pytest.raises(ValueError):
+        ferric.packed_index(1, 2)
+    assert len(ferric.ShellPairSet.all(n)) == ferric.packed_len(n)

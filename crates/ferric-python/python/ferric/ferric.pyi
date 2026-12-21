@@ -1516,6 +1516,93 @@ class GridLrCoulomb:
         V_ne^LR (= dE/dD), E = 1/2 D.J^LR.D + D.V_ne^LR + E_nn^LR."""
         ...
 
+class ShellBounds:
+    """Schwarz-type shell-pair bounds of one operator over an AoIntegrals
+    basis: q[i, j] = sqrt(max |(mu nu|mu nu)|), row_max[i] = max_j q[i, j].
+    flavor="schwarz" is the table every direct/DF/LinK screen uses
+    (prescreening off, floored at 1e-100, terfc inflated); "tight" is the
+    QQR-3 seed (engine precision 1e-30, no floor)."""
+
+    def __init__(
+        self,
+        ints: AoIntegrals,
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+        flavor: Literal["schwarz", "tight"] = "schwarz",
+    ) -> None: ...
+    @staticmethod
+    def from_table(q: NDArray[np.float64]) -> ShellBounds:
+        """Wrap a square table of pair factors (any bound)."""
+        ...
+    @staticmethod
+    def aux(
+        ints: AoIntegrals,
+        aux: BasisSet,
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+        flavor: Literal["schwarz", "tight"] = "schwarz",
+    ) -> NDArray[np.float64]:
+        """Per-aux-shell factors sqrt(max_a |(P_a|P_a)|), shape (naux_shell,)."""
+        ...
+    @property
+    def q(self) -> NDArray[np.float64]: ...
+    @property
+    def row_max(self) -> NDArray[np.float64]: ...
+    @property
+    def max(self) -> float: ...
+    @property
+    def nshells(self) -> int: ...
+
+class ShellPairSet:
+    """The kept shell pairs of a ShellBounds table under ferric's one keep
+    rule: keep (i, j) iff q[i, j] * factors[0] * factors[1] ... > thresh
+    (strict); thresh <= 0 keeps every pair. triangle="lower" enumerates
+    j <= i, "full" every ordered pair; order="row_major" is i then j
+    ascending, "bound_descending" the same pairs stably sorted by q, largest
+    first (ties in row-major order)."""
+
+    def __init__(
+        self,
+        bounds: ShellBounds,
+        thresh: float,
+        factors: list[float] = ...,
+        *,
+        triangle: Literal["lower", "full"] = "lower",
+        order: Literal["row_major", "bound_descending"] = "row_major",
+    ) -> None: ...
+    @staticmethod
+    def all(nshells: int, triangle: Literal["lower", "full"] = "lower") -> ShellPairSet:
+        """Every pair of the triangle, row-major, without bounds."""
+        ...
+    @property
+    def pairs(self) -> NDArray[np.int64]:
+        """The pairs, shape (npairs, 2), in order."""
+        ...
+    @property
+    def bounds(self) -> NDArray[np.float64] | None:
+        """The unscaled table value of each pair; None for all()."""
+        ...
+    def in_order(self, order: Literal["row_major", "bound_descending"]) -> ShellPairSet: ...
+    def partners(self, i: int) -> NDArray[np.uint32]:
+        """Partners j of row i, ascending (row-major sets)."""
+        ...
+    def count_above(self, cut: float) -> int:
+        """Number of leading pairs with bound > cut (bound-descending sets)."""
+        ...
+    @property
+    def nshells(self) -> int: ...
+    @property
+    def order(self) -> Literal["row_major", "bound_descending"]: ...
+    def __len__(self) -> int: ...
+
+def packed_index(p: int, q: int) -> int:
+    """Packed lower-triangle index of (p, q), p >= q: p (p + 1) / 2 + q."""
+    ...
+
+def packed_len(n: int) -> int:
+    """Length of a packed lower triangle over n indices: n (n + 1) / 2."""
+    ...
+
 class DfJk:
     """Density-fitted J and K from AoIntegrals.df_jk(aux); TOTAL density in,
     so the closed-shell Fock matrix is hcore() + J - 0.5 * K."""

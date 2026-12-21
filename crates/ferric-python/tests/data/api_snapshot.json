@@ -5309,6 +5309,174 @@
     }
    }
   },
+  "ShellBounds": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "ints"
+    },
+    {
+     "default": "'coulomb'",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "operator"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "omega"
+    },
+    {
+     "default": "'schwarz'",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "flavor"
+    }
+   ],
+   "members": {
+    "aux": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "ints"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
+      },
+      {
+       "default": "'coulomb'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega"
+      },
+      {
+       "default": "'schwarz'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "flavor"
+      }
+     ]
+    },
+    "from_table": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "q"
+      }
+     ]
+    },
+    "max": {
+     "kind": "attribute"
+    },
+    "nshells": {
+     "kind": "attribute"
+    },
+    "q": {
+     "kind": "attribute"
+    },
+    "row_max": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "ShellPairSet": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "bounds"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "thresh"
+    },
+    {
+     "default": "Ellipsis",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "factors"
+    },
+    {
+     "default": "'lower'",
+     "kind": "KEYWORD_ONLY",
+     "name": "triangle"
+    },
+    {
+     "default": "'row_major'",
+     "kind": "KEYWORD_ONLY",
+     "name": "order"
+    }
+   ],
+   "members": {
+    "all": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "nshells"
+      },
+      {
+       "default": "'lower'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "triangle"
+      }
+     ]
+    },
+    "bounds": {
+     "kind": "attribute"
+    },
+    "count_above": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "cut"
+      }
+     ]
+    },
+    "in_order": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "order"
+      }
+     ]
+    },
+    "nshells": {
+     "kind": "attribute"
+    },
+    "order": {
+     "kind": "attribute"
+    },
+    "pairs": {
+     "kind": "attribute"
+    },
+    "partners": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "i"
+      }
+     ]
+    }
+   }
+  },
   "SortedBasis": {
    "constructor": [
     {
@@ -6868,6 +7036,22 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "result"
+   }
+  ],
+  "packed_index": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "p"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "q"
+   }
+  ],
+  "packed_len": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "n"
    }
   ],
   "resp_charges": [
