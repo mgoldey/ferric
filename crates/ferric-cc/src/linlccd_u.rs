@@ -545,3 +545,134 @@ fn denominators(sp: &SpinSpace) -> [ArrayD<f64>; 3] {
         block(all(&sp.eo[0], &sp.eo[1]), all(&sp.ev[1], &sp.ev[0])),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::u_ccsd::URiBlocks;
+    use ferric_core::parallel::ParallelContext;
+    use ferric_scf::rhf::RhfConfig;
+    use ferric_scf::screening::SchwarzBounds;
+
+    fn worst(x: &ArrayD<f64>) -> f64 {
+        x.iter().fold(0.0, |m, v| m.max(v.abs()))
+    }
+
+    /// The converged blocks, expanded, solve the spin-orbital equations
+    /// `D t = <ij||ab> + <kl||ij> t_klab / 2 + <ab||cd> t_ijcd / 2` built from
+    /// dense antisymmetrized integrals without any spin block, and give the
+    /// energy `<ij||ab> t / 4`.
+    fn solves_the_spin_orbital_equations(xyz: &str, mult: usize, rohf: bool) {
+        let mol = Molecule::parse_xyz(xyz, 0, mult).unwrap();
+        let basis = |n| PreparedBasis::new(&mol, &ferric_core::basis::bundled(n).unwrap()).unwrap();
+        let (obs, aux) = (basis("6-31g"), basis("cc-pvdz-ri"));
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let ctx = ParallelContext::default();
+        let scf_cfg = RhfConfig::default()
+            .with_density_conv(1e-9)
+            .with_max_iter(300);
+        let scf = if rohf {
+            let r = ferric_scf::rohf::solve_rohf(&ctx, &mol, &obs, op, &bounds, &scf_cfg).unwrap();
+            ferric_scf::semicanonical::semicanonicalize_from_spin_focks(&mol, &r)
+                .unwrap()
+                .to_unrestricted_result(&r)
+        } else {
+            ferric_scf::uhf::solve_uhf(&ctx, &mol, &obs, &bounds, &scf_cfg).unwrap()
+        };
+        let cfg = CcConfig {
+            energy_conv: 1e-13,
+            max_iter: 200,
+            ..Default::default()
+        };
+
+        let space = open_shell_space(&mol, &scf, &cfg).unwrap();
+        let mut b = space
+            .ri_blocks(
+                DressedRi::with_tier(op, &obs, &aux, AoTier::Dense).unwrap(),
+                &[RiBlock::Ov, RiBlock::Oo, RiBlock::Vv],
+            )
+            .unwrap()
+            .into_iter();
+        let ri = URiBlocks {
+            no: space.no,
+            nv: space.nv,
+            eo: space.eo.clone(),
+            ev: space.ev.clone(),
+            b_ov: b.next().unwrap(),
+            b_oo: b.next().unwrap(),
+            b_vv: b.next().unwrap(),
+        };
+        // Alpha spin orbitals first, then beta.
+        let (oo, ov, _, vv, eo, ev) = crate::ccsd::so_uhf_tensors(&ri);
+        let v = crate::ccsd::so_asym(&ov, &ov, &ov, &ov);
+        let v_oooo = crate::ccsd::so_asym(&oo, &oo, &oo, &oo);
+        let v_vvvv = crate::ccsd::so_asym(&vv, &vv, &vv, &vv);
+        let interleaved = |n: [usize; 2]| -> Vec<usize> {
+            (0..n[0])
+                .map(|p| 2 * p)
+                .chain((0..n[1]).map(|p| 2 * p + 1))
+                .collect()
+        };
+        let (io, iv) = (interleaved(space.no), interleaved(space.nv));
+
+        for variant in [
+            LadderVariant::DriversOnly,
+            LadderVariant::Hh,
+            LadderVariant::Full,
+        ] {
+            let r = u_linlccd(&mol, &obs, &aux, op, &scf, &cfg, variant).unwrap();
+            let t = ArrayD::from_shape_fn(v.raw_dim(), |k| {
+                r.t2[[io[k[0]], io[k[1]], iv[k[2]], iv[k[3]]]]
+            });
+            let hh = crate::u_ccsd::ein("klij,klab->ijab", &[&v_oooo, &t]) * 0.5;
+            let pp = crate::u_ccsd::ein("ijcd,abcd->ijab", &[&t, &v_vvvv]) * 0.5;
+            let mut residual = v.clone();
+            if variant.needs_oooo() {
+                residual += &hh;
+            }
+            if variant.needs_vvvv() {
+                residual += &pp;
+            }
+            residual.indexed_iter_mut().for_each(|(k, x)| {
+                *x -= (eo[k[0]] + eo[k[1]] - ev[k[2]] - ev[k[3]]) * t[&k];
+            });
+            let e = 0.25 * dot(&v, &t);
+            let context = format!("multiplicity {mult}, ROHF {rohf}, {variant:?}");
+            // Each ladder is large beside the bar, so a missing one shows.
+            assert!(worst(&hh) > 1e-4 && worst(&pp) > 1e-3, "{context}");
+            // |dE| < 1e-13 leaves the amplitudes good to its square root.
+            assert!(
+                worst(&residual) < 1e-6,
+                "{context}: residual {:.1e}",
+                worst(&residual)
+            );
+            assert!(
+                (e - r.correlation_energy).abs() < 1e-11,
+                "{context}: {e} vs {}",
+                r.correlation_energy
+            );
+        }
+    }
+
+    const OH: &str = "2\n\nO 0.0 0.0 0.0\nH 0.0 0.0 0.9697\n";
+    const NH: &str = "2\n\nN 0.0 0.0 0.0\nH 0.0 0.0 1.0362\n";
+
+    #[test]
+    fn uhf_doublet_solves_the_spin_orbital_equations() {
+        solves_the_spin_orbital_equations(OH, 2, false);
+    }
+
+    #[test]
+    fn uhf_triplet_solves_the_spin_orbital_equations() {
+        solves_the_spin_orbital_equations(NH, 3, false);
+    }
+
+    /// Semicanonicalized ROHF orbitals: the doubles equations hold; the
+    /// singles they leave out are the module's documented omission.
+    #[test]
+    fn rohf_doublet_and_triplet_solve_the_spin_orbital_equations() {
+        solves_the_spin_orbital_equations(OH, 2, true);
+        solves_the_spin_orbital_equations(NH, 3, true);
+    }
+}

@@ -63,7 +63,7 @@ fn references_with_a_nonzero_ov_fock_are_refused() {
     ks.xc = Some("PBE".into());
 
     for (what, scf, needle) in [
-        ("raw ROHF", &rohf, "UHF reference"),
+        ("raw ROHF", &rohf, "ROHF"),
         ("semicanonical ROHF", &semi, "semicanonicalized"),
         ("Kohn-Sham", &ks, "Kohn-Sham"),
     ] {
