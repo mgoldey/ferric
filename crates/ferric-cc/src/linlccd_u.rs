@@ -20,6 +20,17 @@
 //! ROHF reference and directs the caller to
 //! [`ferric_scf::semicanonical::semicanonicalize`], which produces genuine per-spin
 //! orbitals and eigenvalues.
+//!
+//! # Singles are omitted
+//!
+//! This is a doubles-only method. For a UHF reference `f_ia = 0`, so no
+//! singles enter at this order. A semicanonicalized ROHF or ROKS reference is
+//! not a UHF stationary point: its occupied-virtual Fock blocks do not
+//! vanish, and the energy returned here leaves out the singles they would
+//! drive (at lowest order `Sum_ia f_ia^2 / (e_i - e_a)` per spin). That is the
+//! convention of the double hybrids that use it
+//! ([`crate::double_hybrid`]). Do not read the result as the complete
+//! correlation energy of a ROHF reference.
 
 use crate::linlccd::LadderVariant;
 use crate::{CcConfig, CcResult};
@@ -47,7 +58,7 @@ fn chemist(b1: &Array3<f64>, b2: &Array3<f64>) -> ArrayD<f64> {
 /// Solve the LinLCCD amplitude equations with an unrestricted reference.
 ///
 /// `scf` must be `Spin::Unrestricted`. For a ROHF reference, semi-canonicalize first
-/// (see the module docs).
+/// (see the module docs); the singles its non-zero `f_ia` would drive are omitted.
 pub fn u_linlccd(
     mol: &Molecule,
     obs: &PreparedBasis,

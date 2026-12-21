@@ -20,6 +20,8 @@
 //! * `open_shell_refusals_are_named`: `ccd`, `eom-ccsd` and `ccsd` with
 //!   `task = "optimize"` are refused on a doublet with a message naming what
 //!   is available.
+//! * `an_explicit_ladder_is_refused`: `[cc] ladder = "ri"` or `"dense"`, which
+//!   UCCSD does not read, is an error and not a warning; `"auto"` runs.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -251,4 +253,27 @@ fn open_shell_refusals_are_named() {
             run.stderr
         );
     }
+}
+
+#[test]
+fn an_explicit_ladder_is_refused() {
+    let with = |ladder: &str| {
+        let cc = format!("\n[cc]\nladder = \"{ladder}\"\n");
+        run_cli(&toml("ccsd", "energy", &cc))
+    };
+    for ladder in ["ri", "dense"] {
+        let run = with(ladder);
+        assert!(
+            !run.ok,
+            "ladder = {ladder} must be refused:\n{}",
+            run.stdout
+        );
+        assert!(
+            run.stderr.contains("[cc]") && run.stderr.contains("closed-shell CCSD only"),
+            "{ladder}: {}",
+            run.stderr
+        );
+    }
+    let run = with("auto");
+    assert!(run.ok, "ladder = auto must run:\n{}", run.stderr);
 }

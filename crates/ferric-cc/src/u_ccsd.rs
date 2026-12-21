@@ -21,7 +21,7 @@
 //! span `(no_a + no_b)` occupied and `(nv_a + nv_b)` virtual spin orbitals and
 //! it never uses spin blocks.
 
-use crate::CcConfig;
+use crate::{CcConfig, CcsdLadder};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -145,6 +145,19 @@ pub struct URiBlocks {
     pub b_vv: [Array3<f64>; 2],
 }
 
+/// Why a `Spin::Unrestricted` result is not a stationary point of the UHF
+/// energy, so that `f_ia = 0` does not hold for its orbitals; `None` when
+/// nothing on the result says so. A semicanonicalized ROHF/ROKS result keeps
+/// its `rohf_spin_focks`, and every SCF driver stamps `xc`.
+fn not_uhf_stationary(scf: &ScfResult) -> Option<String> {
+    if scf.rohf_spin_focks.is_some() {
+        return Some("a semicanonicalized ROHF/ROKS result".into());
+    }
+    scf.xc
+        .as_ref()
+        .map(|xc| format!("a Kohn-Sham result (xc = {xc})"))
+}
+
 /// Occupied counts `(nocc_a, nocc_b)` and retained MO counts `(nmo_a, nmo_b)`
 /// of a UHF reference for `mol`.
 ///
@@ -154,8 +167,10 @@ pub struct URiBlocks {
 ///
 /// # Errors
 ///
-/// A reference that is not `Spin::Unrestricted`, an unconverged SCF, an
-/// impossible electron count, or more occupied orbitals than retained MOs.
+/// A reference that is not a UHF stationary point: `Spin::Restricted` or
+/// `Spin::RestrictedOpen`, a semicanonicalized ROHF/ROKS result, a Kohn-Sham
+/// result. Also an unconverged SCF, an impossible electron count, or more
+/// occupied orbitals than retained MOs.
 pub fn uhf_counts(
     mol: &Molecule,
     scf: &ScfResult,
@@ -164,8 +179,9 @@ pub fn uhf_counts(
         Spin::Unrestricted => {}
         Spin::RestrictedOpen => {
             return Err(FerricError::General(
-                "UCCSD needs a UHF reference: a ROHF result has no per-spin orbital energies \
-                 (semi-canonicalize first: ferric_scf::semicanonical)"
+                "UCCSD needs a UHF reference: its equations have no occupied-virtual Fock \
+                 terms, which do not vanish for ROHF orbitals (semicanonicalized or not); \
+                 run solve_uhf"
                     .into(),
             ))
         }
@@ -176,6 +192,14 @@ pub fn uhf_counts(
                     .into(),
             ))
         }
+    }
+    if let Some(what) = not_uhf_stationary(scf) {
+        return Err(FerricError::General(format!(
+            "UCCSD needs a UHF reference, but this is {what}: the occupied-virtual blocks of \
+             its Hartree-Fock matrices do not vanish, and the UCCSD, (T) and spin-orbital \
+             equations here have no such terms, so the energy would be wrong; run solve_uhf \
+             with xc = None"
+        )));
     }
     if !scf.converged {
         return Err(FerricError::ScfConvergence {
@@ -914,6 +938,24 @@ pub fn u_ccsd_memory_plan(shape: UCcsdShape, budget_bytes: Option<usize>) -> Mem
     plan
 }
 
+/// Refuse a pp-ladder setting other than [`CcsdLadder::Auto`]: UCCSD has no
+/// ladder choice, so any other value would be ignored silently. The CLI and
+/// Python call this before they run the solver, which also calls it.
+///
+/// # Errors
+///
+/// `ladder` is `Dense` or `Ri`.
+pub fn check_ladder_setting(ladder: CcsdLadder) -> Result<(), FerricError> {
+    if ladder == CcsdLadder::Auto {
+        return Ok(());
+    }
+    Err(FerricError::General(format!(
+        "ladder = \"{}\" is read by closed-shell CCSD only; the UHF route of an open-shell \
+         molecule has no ladder choice (use ladder = \"auto\" or leave it out)",
+        ladder.as_str()
+    )))
+}
+
 /// Spin-blocked RI-UCCSD correlation energy on a UHF reference.
 ///
 /// `cfg.frozen_core` orbitals are frozen in EACH spin (the lowest
@@ -924,8 +966,8 @@ pub fn u_ccsd_memory_plan(shape: UCcsdShape, budget_bytes: Option<usize>) -> Mem
 ///
 /// # Errors
 ///
-/// A non-UHF or unconverged reference ([`uhf_counts`]), a memory plan over
-/// budget (before any integral is built), or `FerricError::Convergence`
+/// A non-UHF or unconverged reference ([`uhf_counts`]), a ladder setting
+/// ([`check_ladder_setting`]), a memory plan over budget (before any integral is built), or `FerricError::Convergence`
 /// after `cfg.max_iter` iterations.
 pub fn u_ccsd(
     mol: &Molecule,
@@ -935,6 +977,7 @@ pub fn u_ccsd(
     scf: &ScfResult,
     cfg: &CcConfig,
 ) -> Result<UCcsdResult, FerricError> {
+    check_ladder_setting(cfg.ladder)?;
     let (nocc, nmo) = uhf_counts(mol, scf)?;
     let no = [
         active_occ(nocc[0], cfg.frozen_core)?,

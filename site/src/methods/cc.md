@@ -35,7 +35,7 @@ implementations:
   streams over canonical occupied triples in four spin classes (aaa, aab,
   abb, bbb) and prints each class. `[mp2] frozen_core` (Python
   `frozen_core`) drops the lowest orbitals of each spin. The three VVVV
-  blocks are held dense; `[cc] ladder` does not apply. Equations:
+  blocks are held dense; an explicit `[cc] ladder` is an error. Equations:
   `book/src/16-coupled-cluster/08-uccsd.md#uccsd-equations`.
 
 There is no open-shell CCD or EOM-CCSD, and no ROHF-reference CCSD. The
