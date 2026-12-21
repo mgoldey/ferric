@@ -257,29 +257,6 @@ pub fn ao_source_budget(budget: usize, naux: usize, nao: usize) -> Result<usize,
     })
 }
 
-/// Runs of the store route per tier (memory, disk, recompute) since the
-/// process started: lets an end-to-end test see which tier a run reached (its
-/// energy alone cannot tell). Observability only.
-static STORED_TIER_RUNS: [std::sync::atomic::AtomicUsize; 3] = [
-    std::sync::atomic::AtomicUsize::new(0),
-    std::sync::atomic::AtomicUsize::new(0),
-    std::sync::atomic::AtomicUsize::new(0),
-];
-
-fn tier_slot(tier: Tier) -> usize {
-    match tier {
-        Tier::Memory => 0,
-        Tier::Disk => 1,
-        Tier::Recompute => 2,
-    }
-}
-
-/// Runs of the aux-basis log-det store route that held `B` at `tier`.
-#[doc(hidden)]
-pub fn stored_tier_runs(tier: Tier) -> usize {
-    STORED_TIER_RUNS[tier_slot(tier)].load(std::sync::atomic::Ordering::Relaxed)
-}
-
 /// The store route of the aux-basis log-det dRPA: where `B` lives, its panel
 /// width and AO budget, and the pool charge held for the run.
 #[derive(Debug)]
@@ -364,7 +341,6 @@ pub(crate) fn plan_stored_route(
     plan.reserve(drpa_label, acc.saturating_add(scratch), Lifetime::Transient);
     let residency = decide_all(&mut plan, &[BOvPanels::want(m, nov, width)])?[0];
     plan.check()?;
-    STORED_TIER_RUNS[tier_slot(residency.tier)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let ao_budget = budget.saturating_sub(plan.peak_bytes()).max(1);
     let _charge = ferric_core::memory::pool::reserve_global(plan.label(), plan.peak_bytes())?;
     Ok(Some(StoredPlan {
