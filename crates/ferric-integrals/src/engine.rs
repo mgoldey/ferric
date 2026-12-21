@@ -876,6 +876,11 @@ impl Engine {
     }
 
     /// Create a 3-center integral engine for density fitting: (P|mu nu).
+    ///
+    /// `precision` controls primitive screening. For libint2 operators it is
+    /// libint2's estimate-based threshold. For the exact terf/terfc table
+    /// engine it is a proven bound: dropped primitives change any one integral
+    /// by at most `precision`. 0 evaluates every primitive in both.
     pub fn new_3center(
         op: Operator,
         obs: &PreparedBasis,
@@ -1960,6 +1965,42 @@ impl Engine {
             "reference eri3 ({sh_p}|{sh1},{sh2}): status {written}"
         );
         Some(out)
+    }
+
+    /// `(evaluated, total)` primitive triples of [`Self::compute_eri3`] for one
+    /// shell triple on a terf/terfc table engine: the rest are dropped by the
+    /// primitive screen at the engine's precision. `None` on any other engine.
+    #[doc(hidden)]
+    pub fn debug_eri3_prims(
+        &mut self,
+        obs: &PreparedBasis,
+        dfbs: &PreparedBasis,
+        sh_p: usize,
+        sh1: usize,
+        sh2: usize,
+    ) -> Option<(usize, usize)> {
+        if !self.is_terfc {
+            return None;
+        }
+        let mut total: c_int = 0;
+        // SAFETY: a live terf/terfc table handle; the shim checks the shell
+        // indices and writes one c_int.
+        let kept = unsafe {
+            ffi::scf_debug_md_eri3_prims(
+                self.handles[0].1,
+                obs.handle(),
+                dfbs.handle(),
+                sh_p as c_int,
+                sh1 as c_int,
+                sh2 as c_int,
+                &mut total,
+            )
+        };
+        assert!(
+            kept >= 0,
+            "eri3 primitive count ({sh_p}|{sh1},{sh2}): status {kept}"
+        );
+        Some((kept as usize, total as usize))
     }
 
     /// The reference McMurchie-Davidson derivative kernel of a terf/terfc

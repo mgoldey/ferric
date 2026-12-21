@@ -613,6 +613,18 @@ extern "C" {
         sh2: c_int,
         out: *mut c_double,
     ) -> c_int;
+    /// Validation hook: how many primitive triples the 3-centre value kernel of
+    /// a terf/terfc table engine evaluates for one shell triple at the engine's
+    /// precision; `total` receives how many there are. Negative on error.
+    pub fn scf_debug_md_eri3_prims(
+        eng: *mut c_void,
+        obs: *const c_void,
+        dfbs: *const c_void,
+        shP: c_int,
+        sh1: c_int,
+        sh2: c_int,
+        total: *mut c_int,
+    ) -> c_int;
     /// Validation hook: the reference McMurchie-Davidson 3-center derivative
     /// kernel of a terf/terfc table engine, for comparison with
     /// [`scf_compute_terf_table_eri3_deriv`]. Same layout and contract.
