@@ -142,7 +142,8 @@
 //! `nc·2·no`, `nc·no²` or `nc·no`, the contraction length and every element's
 //! dot product stay those of the per-`c` GEMMs, so `nc` never moves a bit).
 //! `nc` is the widest that keeps `min(jobs, MIN_BAND_JOBS)` jobs in the band
-//! (`job_shape`); the reduction is the
+//! and the job's raw blocks within `RAW_BATCH_BYTES` (`job_shape`), so the
+//! per-triple fold reads them from cache; the reduction is the
 //! spin-orbital sibling's chunk-then-collect-then-serial-fold idiom: band
 //! and `nc` are pure functions of `(no, nv)` and the byte budget (never
 //! `rayon::current_num_threads()`), every GEMM runs on one BLAS thread, and job
@@ -265,13 +266,27 @@ fn precomputed_block_bytes(no: usize, nv: usize) -> usize {
 /// count, not the thread count, so the decomposition stays deterministic.
 const MIN_BAND_JOBS: usize = 64;
 
+/// Bytes of raw `W` blocks one job keeps between its batched GEMMs and the
+/// per-triple fold (`12·nc·no³` doubles, [`RawBlocks`]). The fold reads every
+/// block back, permuted, once per triple; past a core's share of cache it
+/// reads them from DRAM, which cost more than the wider GEMMs saved. On
+/// benzene/cc-pVDZ (no=15, nv=93, 2 threads) the triples loop took 18.5 s at
+/// nc=1, 15.7 s at nc=4 and 8, 16.4 s at nc=16 and 23.0 s at nc=nv. A fixed
+/// constant, so `nc` stays a function of shape and budget.
+const RAW_BATCH_BYTES: usize = 2 << 20;
+
+/// The widest `c` batch whose raw blocks fit [`RAW_BATCH_BYTES`] (at least 1).
+fn cache_c_batch(no: usize) -> usize {
+    (RAW_BATCH_BYTES / (12 * no.pow(3) * 8).max(1)).max(1)
+}
+
 /// `(c batch width, band width in jobs)` from a band byte budget: the widest
-/// `nc` (up to `nv`) at which a band of `min(jobs, MIN_BAND_JOBS)` jobs fits,
-/// then as many jobs at that `nc` as fit, floored at 1. A function of
-/// `(no, nv, band budget)` only.
+/// `nc` (up to `nv` and [`cache_c_batch`]) at which a band of
+/// `min(jobs, MIN_BAND_JOBS)` jobs fits, then as many jobs at that `nc` as
+/// fit, floored at 1. A function of `(no, nv, band budget)` only.
 fn job_shape(no: usize, nv: usize, band_budget_bytes: usize) -> (usize, usize) {
     let keep = (nv * (nv + 1) / 2).clamp(1, MIN_BAND_JOBS);
-    let nc = ferric_core::memory::plan::widest_fitting(nv, |nc| {
+    let nc = ferric_core::memory::plan::widest_fitting(nv.min(cache_c_batch(no)), |nc| {
         peak_job_bytes(no, nv, nc).saturating_mul(keep) <= band_budget_bytes
     });
     let per_job = peak_job_bytes(no, nv, nc).max(1);
@@ -448,7 +463,7 @@ struct KernelInputs<'a> {
 /// Raw `w0` blocks for every `c` of one batch `[c0, c0 + nc)` of an `(a,b)`
 /// job, written by GEMMs batched over `c`; block `(p, h)` is `rr[h]` of
 /// [`PERM_PAIRS`]`[p]` for that `c`, split into its term-1 and term-2 parts
-/// (summed when [`triple_energy`] folds them into `W`).
+/// ([`gather_raw_block`] sums them into one contiguous block per triple).
 ///
 /// `w0(i,j,k)[x,y,z] = Σ_d (ia|bd)·t2[k,j,c,d] − Σ_l (ia|lj)·t2[l,k,b,c]`
 /// with `(x, y, z)` the pair's permuted virtual triple. Which index varies
@@ -495,6 +510,8 @@ impl RawBlocks {
 /// `W` and the three `[no,no]` singles slices of one triple.
 struct EnergyScratch {
     w: Array3<f64>,
+    /// One raw block, contiguous ([`gather_raw_block`]).
+    r: Array3<f64>,
     s_bc: Array2<f64>,
     s_ac: Array2<f64>,
     s_ab: Array2<f64>,
@@ -504,6 +521,7 @@ impl EnergyScratch {
     fn new(no: usize) -> Self {
         EnergyScratch {
             w: Array3::zeros((no, no, no)),
+            r: Array3::zeros((no, no, no)),
             s_bc: Array2::zeros((no, no)),
             s_ac: Array2::zeros((no, no)),
             s_ab: Array2::zeros((no, no)),
@@ -589,35 +607,77 @@ fn raw_w_batch(
     });
 }
 
-/// The `(o, o, o)` term-1 and term-2 parts of raw block `(p, h)` for batch
-/// entry `cc` of `nc` (see [`BatchScratch`]).
-fn raw_parts<'s>(
-    sc: &'s RawBlocks,
+/// Which [`RawBlocks`] buffer a raw part lives in.
+#[derive(Clone, Copy)]
+enum RawBuf {
+    T10,
+    T112(usize),
+    T2N(usize),
+    T2M(usize),
+}
+
+/// Buffer, offset and `(i, j, k)` strides of the term-1 and term-2 parts of
+/// raw block `(p, h)` for batch entry `cc` of `nc`.
+#[allow(clippy::type_complexity)]
+fn raw_layout(
     no: usize,
     nc: usize,
     cc: usize,
     (p, h): (usize, usize),
-) -> (ArrayView3<'s, f64>, ArrayView3<'s, f64>) {
+) -> (
+    (RawBuf, usize, (usize, usize, usize)),
+    (RawBuf, usize, (usize, usize, usize)),
+) {
     let (o2, o3) = (no * no, no * no * no);
     let blk = nc * o3;
-    let v3 = |data: &'s [f64], off: usize, strides: (usize, usize, usize)| {
-        ArrayView3::from_shape((no, no, no).strides(strides), &data[off..])
-            .expect("in-bounds raw block")
-    };
     let t1 = match p {
         // [h, i, c, j, k]
-        0 => v3(&sc.t1_0[..2 * blk], h * blk + cc * o2, (nc * o2, no, 1)),
+        0 => (RawBuf::T10, h * blk + cc * o2, (nc * o2, no, 1)),
         // [c, h, i, j, k]
-        q => v3(&sc.t1_12[q - 1][..2 * blk], (cc * 2 + h) * o3, (o2, no, 1)),
+        q => (RawBuf::T112(q - 1), (cc * 2 + h) * o3, (o2, no, 1)),
     };
     let t2 = match (p, h) {
         // [i, j, c, k]
-        (0, h) => v3(&sc.t2_n[h][..blk], cc * no, (nc * o2, nc * no, 1)),
-        (q, 0) => v3(&sc.t2_n[q + 1][..blk], cc * no, (nc * o2, nc * no, 1)),
+        (0, h) => (RawBuf::T2N(h), cc * no, (nc * o2, nc * no, 1)),
+        (q, 0) => (RawBuf::T2N(q + 1), cc * no, (nc * o2, nc * no, 1)),
         // [c, i, j, k]
-        (q, _) => v3(&sc.t2_m[q - 1][..blk], cc * o3, (o2, no, 1)),
+        (q, _) => (RawBuf::T2M(q - 1), cc * o3, (o2, no, 1)),
     };
     (t1, t2)
+}
+
+/// Write raw block `(p, h)` of batch entry `cc` of `nc` (term 1 + term 2)
+/// into the contiguous `out`. Both parts are read in their own `(i, j, k)`
+/// order with `k` at unit stride, so the gather streams; the permuted fold in
+/// [`triple_energy`] then reads one cache-resident `no³` block, as in the
+/// per-`c` kernel, instead of a block strided across the whole batch.
+fn gather_raw_block(
+    sc: &RawBlocks,
+    no: usize,
+    nc: usize,
+    cc: usize,
+    (p, h): (usize, usize),
+    out: &mut Array3<f64>,
+) {
+    let ((b1, o1, s1), (b2, o2, s2)) = raw_layout(no, nc, cc, (p, h));
+    let buf = |b: RawBuf| -> &[f64] {
+        match b {
+            RawBuf::T10 => &sc.t1_0,
+            RawBuf::T112(q) => &sc.t1_12[q],
+            RawBuf::T2N(q) => &sc.t2_n[q],
+            RawBuf::T2M(q) => &sc.t2_m[q],
+        }
+    };
+    let x = ArrayView3::from_shape((no, no, no).strides(s1), &buf(b1)[o1..])
+        .expect("in-bounds term-1 block");
+    let y = ArrayView3::from_shape((no, no, no).strides(s2), &buf(b2)[o2..])
+        .expect("in-bounds term-2 block");
+    // The raw block's own sum first, as when term 2 accumulated into term 1
+    // inside one GEMM.
+    ndarray::Zip::from(out)
+        .and(&x)
+        .and(&y)
+        .for_each(|r, &x, &y| *r = x + y);
 }
 
 /// `Σ_{i,j,k} W̃[i,j,k]·V[i,j,k] / D[i,j,k]` for one virtual triple `(a,b,c)`,
@@ -652,14 +712,9 @@ fn triple_energy(
             for (t, &pt) in perm.iter().enumerate() {
                 inv[pt] = t;
             }
-            let (t1, t2) = raw_parts(raw, no, nc, cc, (p, h));
             k.clock.time(STEP_PERMSUM, || {
-                // w += (term 1 + term 2): the raw block's own sum first, as
-                // when term 2 accumulated into term 1 inside one GEMM.
-                ndarray::Zip::from(&mut sc.w)
-                    .and(t1.permuted_axes(inv))
-                    .and(t2.permuted_axes(inv))
-                    .for_each(|w, &x, &y| *w += x + y);
+                gather_raw_block(raw, no, nc, cc, (p, h), &mut sc.r);
+                sc.w += &sc.r.view().permuted_axes(inv);
             });
         }
     }
