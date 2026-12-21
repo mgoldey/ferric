@@ -17,6 +17,8 @@ pub mod ragged;
 pub mod residency;
 pub mod scratch;
 pub mod slab_file;
+pub mod sparse;
+pub mod tile_map;
 
 pub use history::{LaneDot, VecHistory};
 pub use panel::PanelStore;
@@ -28,3 +30,5 @@ pub use residency::{
 };
 pub use scratch::{scratch_dir, set_scratch_dir};
 pub use slab_file::{read_ahead, Chunk, SlabFile};
+pub use sparse::{ColumnRun, PanelRuns, PanelRunsMut, SparsePanels, TileRows};
+pub use tile_map::{ColRun, RowExtents, TileMap, Tiling};

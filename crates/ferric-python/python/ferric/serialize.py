@@ -117,6 +117,8 @@ NOT_SERIALIZED: dict[str, frozenset[str]] = {
     # to_dict(result.full) etc.
     "RsMp2RpaResult": frozenset({"full", "lr", "sr"}),
     "SortedBasis": frozenset({"aos", "atoms", "molecule", "shells"}),
+    # Tiling objects.
+    "TileMap": frozenset({"cols", "rows"}),
 }
 
 # The result schema (roadmap item 13), generated from the reflected field set
@@ -433,6 +435,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "scf_jk sos_corr total_energy"
         ),
     ),
+    "SparsePanels": _s("kept_panels panel_rows tier total"),
     "SplitRiJ": _s("memory_bytes naux"),
     "StoreDiis": _s(""),
     "StoreWant": _s("cols label movable panel_rows recomputable rows"),
@@ -458,6 +461,8 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
         ),
     ),
     "TdhfStaticPolarizabilityResult": _s("certificate iso nocc nvir tensor"),
+    "TileMap": _s("kept_elems kept_fraction"),
+    "Tiling": _s("edges n"),
     "UGwResult": _s(
         (
             "certificate eps_mf_a eps_mf_b eps_qp_a eps_qp_b mo_indices "

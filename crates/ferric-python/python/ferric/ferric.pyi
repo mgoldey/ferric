@@ -10452,6 +10452,104 @@ class Panels:
     def for_each_panel(self, f: Callable[[int, NDArray[np.float64]], Any]) -> None: ...
     def to_numpy(self) -> NDArray[np.float64]: ...
 
+class Tiling:
+    """Contiguous index ranges covering 0..n of one axis: tiles of at most
+    ``width`` indices that never split a unit of ``offsets`` (the first index of
+    each shell or atom)."""
+
+    def __init__(
+        self, n: int, width: int, offsets: Sequence[int] | None = None
+    ) -> None: ...
+    def scaled(self, inner: int) -> Tiling:
+        """The tiling of the axis [i][k], k < inner, flattened."""
+        ...
+    @property
+    def n(self) -> int: ...
+    @property
+    def edges(self) -> list[int]: ...
+    def tile_of(self, i: int) -> int: ...
+    def __len__(self) -> int: ...
+
+class TileMap:
+    """The kept tiles of a two-axis quantity, as column runs per row tile. A
+    tile is kept iff it holds an element bound above ``thresh`` (``thresh <= 0``
+    keeps all): tiles index the element rule, they never replace it."""
+
+    def __init__(
+        self,
+        rows: Tiling,
+        cols: Tiling,
+        bounds: NDArray[np.float64],
+        thresh: float,
+    ) -> None: ...
+    @staticmethod
+    def from_tile_bounds(
+        rows: Tiling,
+        cols: Tiling,
+        bounds: NDArray[np.float64],
+        thresh: float,
+    ) -> TileMap:
+        """From the largest element bound of each tile, (len(rows), len(cols))."""
+        ...
+    @staticmethod
+    def dense(rows: Tiling, cols: Tiling) -> TileMap: ...
+    @property
+    def rows(self) -> Tiling: ...
+    @property
+    def cols(self) -> Tiling: ...
+    def col_runs(self, rt: int) -> list[tuple[int, int]]:
+        """Half-open (start, end) column runs of row tile ``rt``."""
+        ...
+    def bound(self, rt: int, ct: int) -> float | None: ...
+    @property
+    def kept_elems(self) -> int: ...
+    @property
+    def kept_fraction(self) -> float: ...
+
+class SparsePanels:
+    """A tensor [row][k][column], k < inner, storing only the tiles ``map``
+    keeps, in memory, on scratch disk, or recomputed per panel of rows.
+    ``producer(r0, r1, c0, c1)`` returns the ((r1 - r0) * inner, c1 - c0) array
+    of one run; it is never asked for a dropped tile and must be deterministic."""
+
+    def __init__(
+        self,
+        map: TileMap,
+        producer: Callable[[int, int, int, int], NDArray[np.float64]],
+        inner: int = 1,
+        residency: Residency | str | None = None,
+        panel_rows: int | None = None,
+    ) -> None: ...
+    @staticmethod
+    def want(
+        label: str,
+        map: TileMap,
+        inner: int = 1,
+        panel_rows: int = 1,
+        *,
+        recomputable: bool = True,
+    ) -> StoreWant:
+        """Its ``StoreWant``: only the kept tiles are charged."""
+        ...
+    @property
+    def total(self) -> int: ...
+    @property
+    def panel_rows(self) -> int: ...
+    @property
+    def kept_panels(self) -> list[int]:
+        """The panels that keep something: the only ones produced and read."""
+        ...
+    @property
+    def tier(self) -> str: ...
+    def __len__(self) -> int: ...
+    def panel(self, k: int) -> list[tuple[int, int, int, int, NDArray[np.float64]]]:
+        """(r0, r1, c0, c1, data) for every run of panel ``k``."""
+        ...
+    def panels(
+        self,
+    ) -> list[list[tuple[int, int, int, int, NDArray[np.float64]]]]: ...
+    def to_numpy(self) -> NDArray[np.float64]: ...
+
 class PanelStore:
     """A row-major ``rows x cols`` matrix in memory or in a scratch file,
     written and read in whole rows (no recompute tier: use ``Panels``)."""
