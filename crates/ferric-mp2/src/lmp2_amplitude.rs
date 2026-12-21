@@ -66,7 +66,9 @@
 //!   attaches; the measured record (C16/erfc/ε=1e-3 crossover, aux-domain
 //!   saturation) is in `wiki/amplitude-threshold-lmp2.md` §§23–26.
 
-use ferric_core::layout::{rows_as_points, submatrix, IndexRuns};
+use ferric_core::layout::{
+    rows_as_points, spatial_order, submatrix, CurveFrame, IndexRuns, Permutation, DEFAULT_CELL_BOHR,
+};
 use ferric_scf::PreparedAux;
 use ndarray::{s, Array2, ArrayView2, Axis};
 use std::collections::HashMap;
@@ -686,6 +688,47 @@ pub struct VvHv {
     pub n_valence: usize,
     /// Number of hard virtuals (the trailing columns of `c_vloc`).
     pub n_hard: usize,
+}
+
+impl VvHv {
+    /// The same orbitals with the valence and the hard block each ordered
+    /// along the spatial curve of `mol` ([`spatial_order`] of the dipole
+    /// centroids), valence still first. A pair's virtual domain is then few
+    /// long index runs, which is what the PCG gathers copy
+    /// ([`crate::ragged::gather_into`]).
+    ///
+    /// A relabelling only: no element, domain or energy depends on the order
+    /// beyond summation round-off. The blocks are sorted apart because their
+    /// domains have different radii, so mixing them would cut the runs.
+    pub fn sorted(self, mol: &Molecule, obs: &PreparedBasis) -> Result<Self, FerricError> {
+        let nv = self.c_vloc.ncols();
+        let mut centers = Array2::<f64>::zeros((nv, 3));
+        for (x, dm) in dipole(obs, [0.0; 3])?.iter().enumerate() {
+            for (a, v) in column_expectations(dm, &self.c_vloc)
+                .into_iter()
+                .enumerate()
+            {
+                centers[(a, x)] = v;
+            }
+        }
+        let centers = rows_as_points(centers.view());
+        let atoms: Vec<[f64; 3]> = mol.atoms.iter().map(|a| [a.x, a.y, a.zpos]).collect();
+        let frame = CurveFrame::around(&atoms, DEFAULT_CELL_BOHR)?;
+        let (valence, hard) = centers.split_at(self.n_valence);
+        let mut order = spatial_order(valence, &frame).order();
+        order.extend(
+            spatial_order(hard, &frame)
+                .order()
+                .into_iter()
+                .map(|k| self.n_valence + k),
+        );
+        let sorted = Permutation::from_order(order)?.gather_axis(self.c_vloc.view(), Axis(1));
+        Ok(Self {
+            c_vloc: sorted.as_standard_layout().into_owned(),
+            n_valence: self.n_valence,
+            n_hard: self.n_hard,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1492,7 +1535,8 @@ pub fn checked_vvhv_with(
 /// pseudo-canonicalizes the hard virtuals supplied by the caller
 /// ([`build_vvhv_with_fock`], [`crate::vvhv_local::build_vvhv_local_with_fock`]):
 /// the seam for a reference whose Fock operator is not `rhf.fock_r()`.
-/// The construction check is the same.
+/// The construction check is the same. The virtuals come back in the order of
+/// [`VvHv::sorted`], here for every local method at once.
 pub fn checked_vvhv_with_fock(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -1523,6 +1567,7 @@ pub fn checked_vvhv_with_fock(
             (loc.vv, report)
         }
     };
+    let vv = vv.sorted(mol, obs)?;
     let nocc_total = (mol.nelec() as usize) / 2;
     verify_vvhv(obs, rhf, nocc_total, &vv.c_vloc, full, who)?;
     Ok((vv, t0.elapsed().as_secs_f64(), report))
@@ -3830,6 +3875,61 @@ mod tests {
             ((new - old) / old).abs() <= 1e-13,
             "lambda {new:.17e} vs {old:.17e}"
         );
+    }
+
+    /// [`VvHv::sorted`] on C8H18/6-31G: a relabelling within each block, the
+    /// same integral-direct LMP2 energy as the unsorted space to 1e-12 Ha
+    /// (tight CG, so the two differ by summation round-off only), and longer
+    /// column runs in the PCG gathers.
+    #[test]
+    fn sorted_virtuals_keep_the_energy_and_lengthen_the_gather_runs() {
+        use crate::lmp2_direct::{
+            amplitude_lmp2_direct_with_virtuals, assemble_ragged_direct_local, DirectConfig,
+        };
+        let (mol, obs, bs, rhf) = rhf_631g("alkane_8.xyz");
+        let aux_bs = ferric_core::basis::bundled("cc-pvdz-ri").unwrap();
+        let dfbs = PreparedBasis::new(&mol, &aux_bs).unwrap();
+        let op = Operator::coulomb();
+        let plain = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
+        let sorted = plain.clone().sorted(&mol, &obs).unwrap();
+
+        assert_eq!(sorted.n_valence, plain.n_valence);
+        let nl = plain.n_valence;
+        let mut taken = vec![false; plain.c_vloc.ncols()];
+        let mut moved = 0;
+        for (k, col) in sorted.c_vloc.columns().into_iter().enumerate() {
+            let old = (0..taken.len())
+                .find(|&a| !taken[a] && plain.c_vloc.column(a) == col)
+                .expect("every sorted column is an input column");
+            taken[old] = true;
+            assert_eq!(old < nl, k < nl, "column {old} left its block");
+            moved += usize::from(old != k);
+        }
+        assert!(moved > 0, "the input was already sorted: vacuous");
+
+        let cfg = AmplitudeLmp2Config {
+            eps: 1e-3,
+            frozen_core: 8,
+            pair_gate_cal: Some(0.7),
+            ..AmplitudeLmp2Config::strict_cg()
+        };
+        let dcfg = DirectConfig::production();
+        let run = |v: &VvHv| {
+            let (r, _) =
+                amplitude_lmp2_direct_with_virtuals(&mol, &obs, &dfbs, op, &rhf, &cfg, &dcfg, v)
+                    .unwrap();
+            assert!(r.cg_converged);
+            let sp = localized_spaces(&mol, &obs, &rhf, 8, v).unwrap();
+            let gate = cfg.pair_gate_cal;
+            let (rg, _, _) =
+                assemble_ragged_direct_local(&mol, &obs, &dfbs, op, &sp, cfg.eps, 1.0, gate, &dcfg)
+                    .unwrap();
+            (r.e_corr, crate::ragged::mean_gather_run(&rg))
+        };
+        let ((e0, run0), (e1, run1)) = (run(&plain), run(&sorted));
+        eprintln!("E {e0:.14} {e1:.14}; mean gather run {run0:.2} -> {run1:.2}");
+        assert!((e1 - e0).abs() <= 1e-12, "order moved E by {:.3e}", e1 - e0);
+        assert!(run1 > run0, "runs {run0:.2} -> {run1:.2}");
     }
 
     /// End to end: the integral-direct LMP2 energy through every fix

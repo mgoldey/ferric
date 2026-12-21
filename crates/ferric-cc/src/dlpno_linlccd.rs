@@ -86,7 +86,7 @@
 //! **transform overhead** separately, because for the DLPNO-(T) sibling the
 //! transform cost more than the kernel it saved.
 
-use crate::dlpno_ccsd_kernel::{pno_denominators, PairIndex, PairOverlaps};
+use crate::dlpno_ccsd_kernel::{pno_denominators, PairOverlaps};
 use crate::dlpno_ccsd_virtual::{PairPno, PairPnoBasis};
 use crate::linlccd::LadderVariant;
 use crate::{CcConfig, CcResult};
@@ -95,7 +95,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::DressedRi;
-use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains};
+use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains, PairIndex};
 use ferric_mp2::spinorbital::{asym_oovv, asym_same, ri_b};
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, Axis};
@@ -325,7 +325,7 @@ pub fn pno_hh_ladder(
                 if v == 0.0 {
                     continue;
                 }
-                if let Some(p_kl) = index.get(k, l) {
+                if let Some((p_kl, _)) = index.get(k, l) {
                     terms.push((k, p_kl, v));
                 }
             }
@@ -650,7 +650,7 @@ pub fn dlpno_linlccd_hh(
     // on scratch disk or is recomputed, and the hh ladder streams it one block
     // row at a time.
     let overlaps = PairOverlaps::build_within_budget(&basis, plan.remaining())?;
-    let index = PairIndex::new(&basis, no2)?;
+    let index = basis.pair_index(no2)?;
     let denoms = pno_denominators(&basis, &eo)?;
 
     // ---- Per-pair driver integrals, rotated in ONCE, outside the loop ----
@@ -817,6 +817,9 @@ pub struct HhFlopCount {
 
 impl HhFlopCount {
     /// Derive the counts from a basis and an occupied spin-orbital count.
+    ///
+    /// # Panics
+    /// If the basis holds a pair outside `i <= j < no2`.
     pub fn of(basis: &PairPnoBasis, no2: usize) -> Self {
         let nv = basis.nvir;
         let npno: Vec<usize> = basis.pairs.iter().map(|p| p.transform.ncols()).collect();
@@ -832,13 +835,15 @@ impl HhFlopCount {
         let conv = |m: usize, n: usize| m * n * n + m * m * n + m * m;
         let dense_conv = conv(nv, nv);
 
-        let idx = pair_lookup(basis);
+        let index = basis
+            .pair_index(no2)
+            .expect("a pair list is i <= j < no2, each pair once");
         let mut lad_pno = 0usize;
         let mut lad_n = 0usize;
         for (p_ij, _pair) in basis.pairs.iter().enumerate() {
             for k in 0..no2 {
                 for l in 0..no2 {
-                    let Some(&p_kl) = idx.get(&(k, l)) else {
+                    let Some((p_kl, _)) = index.get(k, l) else {
                         continue;
                     };
                     lad_pno += conv(npno[p_ij], npno[p_kl]);
@@ -921,16 +926,6 @@ impl HhFlopCount {
         ));
         s
     }
-}
-
-fn pair_lookup(basis: &PairPnoBasis) -> std::collections::HashMap<(usize, usize), usize> {
-    let mut m = std::collections::HashMap::new();
-    for (p, pair) in basis.pairs.iter().enumerate() {
-        let (i, j) = pair.ij;
-        m.insert((i, j), p);
-        m.insert((j, i), p);
-    }
-    m
 }
 
 /// Accessor used by tests and callers wanting the per-pair PNO count directly.
@@ -1074,7 +1069,7 @@ mod tests {
         assert!(basis.is_complete(), "t_cut_pno = 0 must keep every virtual");
 
         let overlaps = PairOverlaps::build(&basis);
-        let index = PairIndex::new(&basis, b.no2).unwrap();
+        let index = basis.pair_index(b.no2).unwrap();
         let t_pno = so_t2_to_pno(&b.t, &basis).unwrap();
 
         let pno = pno_hh_ladder(&t_pno, &b.oooo, &basis, &overlaps, &index).unwrap();
@@ -1111,7 +1106,7 @@ mod tests {
         let b = blocks(&s);
         let basis = build_basis(&b, 0.0);
         let overlaps = PairOverlaps::build(&basis);
-        let index = PairIndex::new(&basis, b.no2).unwrap();
+        let index = basis.pair_index(b.no2).unwrap();
         let t_pno = so_t2_to_pno(&b.t, &basis).unwrap();
 
         let got = so_t2_from_pno(
@@ -1266,7 +1261,7 @@ mod tests {
 
         let go = |basis: &PairPnoBasis| {
             let ov = PairOverlaps::build(basis);
-            let ix = PairIndex::new(basis, b.no2).unwrap();
+            let ix = basis.pair_index(b.no2).unwrap();
             let tp = so_t2_to_pno(&b.t, basis).unwrap();
             so_t2_from_pno(
                 &pno_hh_ladder(&tp, &b.oooo, basis, &ov, &ix).unwrap(),
@@ -1299,7 +1294,7 @@ mod tests {
         let b = blocks(&s);
         let basis = build_basis(&b, 0.0);
         let overlaps = PairOverlaps::build(&basis);
-        let index = PairIndex::new(&basis, b.no2).unwrap();
+        let index = basis.pair_index(b.no2).unwrap();
         let t_pno = so_t2_to_pno(&b.t, &basis).unwrap();
 
         // Wrong block count.
