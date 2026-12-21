@@ -7238,6 +7238,39 @@
   "DEFAULT_TEMPERATURE_K": "298.15"
  },
  "functions": {
+  "adc2_plan": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shape"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "50",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "max_space"
+   }
+  ],
+  "antisym_pair_rows": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "n"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "r0"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   }
+  ],
   "atom_ao_ranges": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -7963,6 +7996,28 @@
     "name": "memory_budget_gb"
    }
   ],
+  "factor_pair_rows": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "whole"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "split"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ext"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "r0"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   }
+  ],
   "gpu_status": [],
   "gw_screened_elements_rows": [
    {
@@ -8059,6 +8114,32 @@
     "name": "functional"
    }
   ],
+  "mixed_pair_rows": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "x"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nx"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "y"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ny"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "r0"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   }
+  ],
   "mp2_t2_densities": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -8150,6 +8231,46 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "n"
+   }
+  ],
+  "pair_row_sweep": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "s"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "dims"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "last"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "third"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pairs"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "triples"
+   }
+  ],
+  "pair_rows_ladder": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "c"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "tau"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "same_set"
    }
   ],
   "resp_charges": [
@@ -16622,6 +16743,51 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "memory_budget_gb"
+   }
+  ],
+  "u_ccsd_plan": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shape"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "6",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "diis_subspace"
+   }
+  ],
+  "u_ccsd_t_plan": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shape"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   }
+  ],
+  "u_linlccd_plan": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shape"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "'full'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "variant"
+   },
+   {
+    "default": "6",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "diis_subspace"
    }
   ],
   "weighted_stats": [
