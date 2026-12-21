@@ -445,6 +445,9 @@ fn time_the_primitive_screen() {
         "primitive triples {kept} of {total}: {:.2}x fewer",
         total as f64 / kept as f64
     );
+    let (diff, top, ..) = screened_against_unscreened(op, &obs, &dfbs, precisions[1], stride);
+    eprintln!("worst difference {diff:.1e}, largest element {top:.1e}");
+    assert!(diff <= precisions[1] + REL_TOL * top);
 }
 
 /// Serial wall time of every (P|μν) triple of benzene / cc-pVDZ +

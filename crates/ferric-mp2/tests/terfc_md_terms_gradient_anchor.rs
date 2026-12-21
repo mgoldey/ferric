@@ -5,9 +5,13 @@
 //!
 //! The kernels compute the same finite sums in a different association
 //! (`crates/ferric-integrals/tests/terfc_md_terms_vs_reference.rs`: at most
-//! 5e-15 absolute per integral, ≤ 1.4e-15 of the tensor maximum). Nothing
-//! else changes: the Coulomb RHF, the Z-vector and the four-centre term do
-//! not touch the table engine, so both runs share the reference bit for bit
+//! 5e-15 absolute per integral, ≤ 1.4e-15 of the tensor maximum), and the
+//! value kernel also drops the primitive triples of a shell triple whose
+//! proven bounds sum to at most the engine's precision (the primitive screen
+//! of `book/src/04-operators/02-terf-table-engine.md`). So they differ by
+//! rounding and by that screen. Nothing else changes: the Coulomb RHF, the
+//! Z-vector and the four-centre term do not touch the table engine, so both
+//! runs share the reference bit for bit
 //! and the gradients differ only through the terf/terfc integrals.
 //!
 //! # Bar (derived)
@@ -19,10 +23,12 @@
 //! For the largest case here (benzene / 6-31G + cc-pVDZ-RI,
 //! `N ≈ naux · nbf² ≈ 2e6`) that is `2e-16 · 1.4e3 ≈ 3e-13` Ha/Bohr; the
 //! Z-vector solve passes it on with the conditioning of the orbital
-//! Hessian. The bar is `1e-12` Ha/Bohr per component. The energy is a sum
+//! Hessian. The bar is `1e-12` Ha/Bohr per component. The screen is not in
+//! this estimate: its bound per integral times `N` does not guarantee the bar,
+//! which is checked, not proven, for it. The energy is a sum
 //! of the same kind over `B[P,ia]` and moves by less than one unit in the
 //! last place of `|E| ≈ 1e2`; its bar is `1e-12` Ha. Measured: `|ΔE| = 0`
-//! and `max|Δg|` 4.7e-15 (H2O), 7.5e-15 (CH3F), 2.0e-13 (benzene); both
+//! and `max|Δg|` 3.1e-15 (H2O), 3.5e-15 (CH3F), 3.4e-13 (benzene); both
 //! paths are deterministic (a repeated run is bit-identical). A kernel error
 //! (a wrong term, sign or offset) moves the integrals by `O(1)` of their
 //! size and the gradient by `1e-4` or more.
