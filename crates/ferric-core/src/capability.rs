@@ -123,6 +123,8 @@ pub const OPEN_SHELL_ENERGY_KINDS: &[&str] = &[
     // Spin-blocked UCCSD / UCCSD(T) on a UHF reference.
     "ccsd",
     "ccsd(t)",
+    // Runs its own UHF/ROHF/UKS/ROKS reference (`[opmp3] reference`).
+    "opmp3",
 ];
 
 /// Kinds with an open-shell analytic gradient for `task = "optimize"` and
@@ -426,6 +428,11 @@ mod tests {
     #[test]
     fn supported_routes_pass() {
         assert!(check(&Route::energy("ccsd(t)")).is_ok());
+        assert!(check(&Route {
+            open_shell: true,
+            ..Route::energy("opmp3")
+        })
+        .is_ok());
         let g = Route {
             task: Task::Gradient,
             open_shell: true,

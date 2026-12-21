@@ -747,8 +747,9 @@ pub(crate) fn refuse_rimp2_gradient(
     };
     if mol.multiplicity > 1 {
         return refuse(format!(
-            "is closed-shell only (there is no unrestricted RI-MP2 gradient), but the \
-             molecule has multiplicity {}",
+            "is closed-shell only, but the molecule has multiplicity {}; the unrestricted \
+             RI-MP2 gradient runs through run_optimize(method=\"rimp2\") and \
+             run_frequencies(method=\"rimp2\")",
             mol.multiplicity
         ));
     }

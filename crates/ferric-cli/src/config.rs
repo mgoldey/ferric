@@ -5622,7 +5622,7 @@ impl Config {
         }
         if (self.dft.lambda.is_some() || self.dft.omega.is_some()) && kind != "wb97x-l-v" {
             return Err(format!(
-                "[dft] lambda / omega are the HSE06-L-V double-hybrid parameters and are only \
+                "[dft] lambda / omega are the wB97X-L-V double-hybrid parameters and are only \
                  read by method.kind = \"wb97x-l-v\"; got kind = \"{kind}\", which would \
                  silently ignore them"
             ));
@@ -5735,9 +5735,13 @@ impl Config {
             "rhf" => "use kind = \"uhf\" or \"rohf\" for an open-shell Hartree-Fock reference \
                       (with [dft] functional for UKS/ROKS)"
                 .to_string(),
-            "pdep-rpa" | "gw" | "mp2-v" => format!(
+            "pdep-rpa" => format!(
                 "kind = \"{kind}\" accepts an open-shell molecule for task = \"energy\" only; \
                  its task = \"{task}\" path builds an RHF reference"
+            ),
+            "gw" | "mp2-v" | "opmp3" => format!(
+                "kind = \"{kind}\" accepts an open-shell molecule, but for task = \"energy\" \
+                 only: it has no nuclear gradient, for a closed shell either"
             ),
             "rimp2" => format!(
                 "kind = \"rimp2\" accepts an open-shell molecule (on a UHF reference) for \
@@ -5768,7 +5772,7 @@ impl Config {
                        no open-shell variant exists in the CLI (open-shell RPA is \
                        kind = \"pdep-rpa\")"
                 .to_string(),
-            "wb97x-l-v" => "open-shell HSE06-L-V is library-only \
+            "wb97x-l-v" => "open-shell wB97X-L-V is library-only \
                             (ferric_cc::double_hybrid::u_solve_wb97x_l_v)"
                 .to_string(),
             _ => format!("no open-shell variant of kind = \"{kind}\" is available from the CLI"),
@@ -6940,7 +6944,7 @@ mod compat_guard_tests {
 
     /// The kinds with an open-shell route for `task = "energy"`, spelled out
     /// here independently of `OPEN_SHELL_ENERGY_KINDS`.
-    const OPEN_SHELL_ENERGY_EXPECTED: [&str; 18] = [
+    const OPEN_SHELL_ENERGY_EXPECTED: [&str; 19] = [
         "uhf",
         "rohf",
         "ksdft",
@@ -6959,6 +6963,7 @@ mod compat_guard_tests {
         "dsd-pbep86",
         "ccsd",
         "ccsd(t)",
+        "opmp3",
     ];
 
     fn cfg(kind: &str, task: &str, extra: &str) -> Config {
@@ -7508,9 +7513,15 @@ mod compat_guard_tests {
                 assert!(e.contains("multiplicity = 2"), "{kind}/{task}: {e}");
             }
         }
-        assert!(cfg("wb97x-l-v", "energy", "")
+        let e = cfg("wb97x-l-v", "energy", "")
             .validate_multiplicity(2)
-            .is_err());
+            .unwrap_err();
+        assert!(e.contains("open-shell wB97X-L-V"), "{e}");
+        // Kinds without any gradient say so rather than name an RHF path.
+        let e = cfg("mp2-v", "optimize", "")
+            .validate_multiplicity(2)
+            .unwrap_err();
+        assert!(e.contains("no nuclear gradient"), "{e}");
     }
 
     /// `[dft] dispersion` on a double hybrid selects the kind's own D3(BJ)
