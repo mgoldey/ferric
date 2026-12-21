@@ -15,6 +15,7 @@ use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 
 use crate::energy::PanelAllowance;
+use crate::u_b_ov_store::{SpinFactors, UStore, UStoreLoad, UStorePlan};
 use crate::PdepRpaConfig;
 
 /// Which algebraic form of the range-separated MP2 + RPA functional to use.
@@ -233,7 +234,9 @@ impl Default for RsMp2RpaConfig {
 /// Component breakdown.
 ///
 /// `e_corr` is the selected formulation's correlation energy; semantics follow
-/// `formulation`. `total_energy = rhf + e_corr`.
+/// `formulation`. `total_energy = rhf + e_corr`, plus `e_singles` on ROHF
+/// orbitals (UHF orbitals have none; Kohn-Sham ones get none, because there the
+/// term needs the Hartree-Fock Fock matrix of the Kohn-Sham orbitals).
 ///
 /// ## Always-present fields (all formulations)
 ///
@@ -272,9 +275,15 @@ pub struct RsMp2RpaResult {
     /// ΔdRPA\[erfc\] = E_dRPA\[erfc\] − 2·E_OS\[erfc\] (CoupledRings only).
     /// Subtracted from ΔdRPA\[Coulomb\] to exclude pure-SR rings beyond 2nd order.
     pub e_delta_drpa_sr: Option<f64>,
-    /// Correlation energy of the selected formulation.
+    /// Correlation energy of the selected formulation, without
+    /// [`e_singles`](Self::e_singles).
     pub e_corr: f64,
-    /// Reference SCF energy plus `e_corr`, Ha.
+    /// Second-order singles energy of a ROHF reference, Ha
+    /// ([`ferric_scf::singles::rohf_singles_energy`]), `None` for every other
+    /// reference. It belongs to the full MP2 the formulation starts from, so
+    /// it enters once and is the same at every ω and r0.
+    pub e_singles: Option<f64>,
+    /// Reference SCF energy plus `e_corr` plus the singles, Ha.
     pub total_energy: f64,
     /// Everything the Coulomb operator contributed: MP2 and its spin
     /// components, dMP2, and the Coulomb dRPA when computed
@@ -290,12 +299,21 @@ pub struct RsMp2RpaResult {
     pub local_eps: Option<f64>,
 }
 
+impl RsMp2RpaResult {
+    /// The total correlation energy: `e_corr` plus the singles energy of a
+    /// ROHF reference.
+    pub fn e_corr_total(&self) -> f64 {
+        self.e_corr + self.e_singles.unwrap_or(0.0)
+    }
+}
+
 impl std::fmt::Display for RsMp2RpaResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "RS-MP2+RPA total: {:.10} Ha (corr: {:.10})",
-            self.total_energy, self.e_corr
+            self.total_energy,
+            self.e_corr_total()
         )
     }
 }
@@ -931,7 +949,7 @@ pub struct ErfTerfGrid<'a> {
     pub r0s: &'a [f64],
 }
 
-/// The erf ω scan and the terf r0 scan in one run (closed shell).
+/// The erf ω scan and the terf r0 scan in one run, closed or open shell.
 ///
 /// Returns `(erf, terf)`: `erf[i * formulations.len() + j]` is `grid.omegas[i]`
 /// (Bohr⁻¹, erf/erfc split) with `formulations[j]`, as from
@@ -941,12 +959,11 @@ pub struct ErfTerfGrid<'a> {
 ///
 /// Shared across both scans: the caller's SCF, the Coulomb RI intermediates
 /// and MP2 spin components, and (for T) the Coulomb dRPA. The Coulomb `b_ov`
-/// is held for the whole run (the terf points need it), so the memory charge
-/// is the terf scan's for every point.
+/// stays through the terf points, which run first, and is dropped before the
+/// erf ones; the memory charge is the terf scan's.
 ///
 /// # Errors
-/// Either list empty, a non-finite or non-positive value, an open-shell
-/// reference, and the checks of [`rs_mp2_lr_rpa_scan`] and
+/// Either list empty, a non-finite or non-positive value, and the checks of [`rs_mp2_lr_rpa_scan`] and
 /// [`rs_mp2_lr_rpa_r0_scan`].
 pub fn rs_mp2_lr_rpa_erf_terf_scan(
     mol: &Molecule,
@@ -966,12 +983,6 @@ pub fn rs_mp2_lr_rpa_erf_terf_scan(
         "erf+terf scan values",
         &omegas.iter().chain(r0s).copied().collect::<Vec<f64>>(),
     )?;
-    if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
-        return Err(FerricError::General(
-            "rs-mp2-rpa erf+terf scan is closed-shell only; run the erf and terf scans separately"
-                .into(),
-        ));
-    }
     let terf_cfg = RsMp2RpaConfig {
         attenuator: Attenuator::Terf,
         ..cfg.clone()
@@ -1083,8 +1094,7 @@ fn scan_impl(
 
     let ri_cfg = RiMp2Config {
         frozen_core: cfg.frozen_core,
-        // The AO tier's budget; never 0, which would read as unset.
-        memory_budget_bytes: Some(charge.ao_budget.max(1)),
+        memory_budget_bytes: Some(ao_budget_under_policy(&charge, obs, dfbs)?),
         ..Default::default()
     };
 
@@ -1104,7 +1114,25 @@ fn scan_impl(
         rhf,
         eps: rhf.eps_r(),
     };
-    scan_points(&case, ops, &terf_flags, &need, formulations, rhf.energy)
+    scan_points(
+        &case,
+        ops,
+        &terf_flags,
+        &need,
+        formulations,
+        (rhf.energy, None),
+    )
+}
+
+/// The AO tier's budget of `charge`, out of memory under
+/// `storage = "disk"` / `"recompute"`; never 0, which would read as unset.
+fn ao_budget_under_policy(
+    charge: &crate::budget::ScanCharge,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+) -> Result<usize, FerricError> {
+    let budget = charge.ao_budget.max(1);
+    Ok(crate::b_ov_store::ao_source_budget(budget, dfbs.nbasis(), obs.nbasis())?.max(1))
 }
 
 /// Everything the closed- and open-shell scans share: the system, the
@@ -1181,19 +1209,26 @@ impl ScanCtx<'_> {
 /// and dRPA ring energy computed from them. The terf long range is the
 /// signed factor `[B_C; B_terfc]` (`SignedBOv`, signature (+, −)); terf is
 /// never fitted in its own indefinite metric.
+///
+/// The factors are read through `&mut`: a stored one is read off disk or
+/// regenerated.
 trait SpinCase {
-    /// One operator's intermediates (one `RpaIntermediates`, or one per spin).
+    /// One operator's factors (one set, or one per spin).
     type Inter;
-    /// `V^{-1/2}(P|op|ia)`, with the RSS seam check.
-    fn build(&self, op: Operator) -> Result<Self::Inter, FerricError>;
-    fn parts(&self, it: &Self::Inter) -> Result<RangeTerms, FerricError>;
+    /// `V^{-1/2}(P|op|ia)`; `held` for the Coulomb set a terf scan keeps.
+    fn build(&self, op: Operator, held: bool) -> Result<Self::Inter, FerricError>;
+    fn parts(&self, it: &mut Self::Inter) -> Result<RangeTerms, FerricError>;
     /// [`SpinCase::parts`] of the signed factor of `(pos, neg)`.
-    fn signed_parts(&self, pos: &Self::Inter, neg: &Self::Inter)
-        -> Result<RangeTerms, FerricError>;
+    fn signed_parts(
+        &self,
+        pos: &mut Self::Inter,
+        neg: &mut Self::Inter,
+    ) -> Result<RangeTerms, FerricError>;
     /// The dRPA energy of `it`, built for `op`.
-    fn ring(&self, it: &Self::Inter, op: Operator) -> Result<f64, FerricError>;
+    fn ring(&self, it: &mut Self::Inter, op: Operator) -> Result<f64, FerricError>;
     /// [`SpinCase::ring`] of the signed factor of `(pos, neg)`.
-    fn signed_ring(&self, pos: &Self::Inter, neg: &Self::Inter) -> Result<f64, FerricError>;
+    fn signed_ring(&self, pos: &mut Self::Inter, neg: &mut Self::Inter)
+        -> Result<f64, FerricError>;
 }
 
 /// `op`'s MP2 parts, and its ring energy if `range` is needed, from one
@@ -1204,9 +1239,9 @@ fn range_numbers<S: SpinCase>(
     range: Range,
     need: &BTreeSet<Range>,
 ) -> Result<(RangeTerms, Option<f64>), FerricError> {
-    let it = s.build(op)?;
-    let parts = s.parts(&it)?;
-    let ring = ring_if_needed(need, range, || s.ring(&it, op))?;
+    let mut it = s.build(op, false)?;
+    let parts = s.parts(&mut it)?;
+    let ring = ring_if_needed(need, range, || s.ring(&mut it, op))?;
     Ok((parts, ring))
 }
 
@@ -1223,47 +1258,50 @@ fn range_numbers<S: SpinCase>(
 /// long range is terf, which needs it for every point. A terf point builds
 /// one terfc set that feeds the signed long range and the short-range
 /// numbers; any other point builds its long- and short-range sets in turn.
-/// A range's ring energy is computed only if `need` has it.
+/// The terf points run first, so the Coulomb set is dropped before the others.
+/// `reference` is the SCF energy and the singles energy of a ROHF one. A range's ring energy is computed only if `need` has it.
 fn scan_points<S: SpinCase>(
     s: &S,
     ops: &[(Operator, Operator)],
     terf_flags: &[bool],
     need: &BTreeSet<Range>,
     formulations: &[RsMp2RpaFormulation],
-    e_ref: f64,
+    reference: (f64, Option<f64>),
 ) -> Result<Vec<RsMp2RpaResult>, FerricError> {
     let signed = terf_flags.iter().any(|&t| t);
-    let (full, ring_full, held_full) = {
-        let it_full = s.build(Operator::coulomb())?;
-        let full = s.parts(&it_full)?;
-        let ring_full =
-            ring_if_needed(need, Range::Full, || s.ring(&it_full, Operator::coulomb()))?;
-        (full, ring_full, signed.then_some(it_full))
+    let (full, mut held_full) = {
+        let mut it = s.build(Operator::coulomb(), signed)?;
+        let parts = s.parts(&mut it)?;
+        let ring = ring_if_needed(need, Range::Full, || s.ring(&mut it, Operator::coulomb()))?;
+        (RangeTerms { ring, ..parts }, signed.then_some(it))
     };
-    let mut out = Vec::with_capacity(ops.len() * formulations.len());
-    for (&(op_lr, op_sr), &is_terf) in ops.iter().zip(terf_flags) {
-        let ((lr, ring_lr), (sr, ring_sr)) = match (is_terf, held_full.as_ref()) {
-            (true, Some(held)) => {
-                let it_sr = s.build(op_sr)?;
-                let lr = s.signed_parts(held, &it_sr)?;
-                let ring_lr = ring_if_needed(need, Range::Lr, || s.signed_ring(held, &it_sr))?;
-                let sr = s.parts(&it_sr)?;
-                let ring_sr = ring_if_needed(need, Range::Sr, || s.ring(&it_sr, op_sr))?;
-                ((lr, ring_lr), (sr, ring_sr))
+    let mut points: Vec<Option<[RangeTerms; 2]>> = vec![None; ops.len()];
+    for terf in [true, false] {
+        if !terf {
+            held_full = None;
+        }
+        for (k, &(op_lr, op_sr)) in ops.iter().enumerate() {
+            if terf_flags[k] != terf {
+                continue;
             }
-            // op_lr is erf(ω) for Erf, and the LR dRPA must use that same
-            // operator.
-            _ => (
-                range_numbers(s, op_lr, Range::Lr, need)?,
-                range_numbers(s, op_sr, Range::Sr, need)?,
-            ),
-        };
-        let rings = Rings {
-            terms: [
-                RangeTerms {
-                    ring: ring_full,
-                    ..full
-                },
+            let ((lr, ring_lr), (sr, ring_sr)) = match held_full.as_mut() {
+                Some(held) => {
+                    let mut it_sr = s.build(op_sr, false)?;
+                    let lr = s.signed_parts(held, &mut it_sr)?;
+                    let ring_lr =
+                        ring_if_needed(need, Range::Lr, || s.signed_ring(held, &mut it_sr))?;
+                    let sr = s.parts(&mut it_sr)?;
+                    let ring_sr = ring_if_needed(need, Range::Sr, || s.ring(&mut it_sr, op_sr))?;
+                    ((lr, ring_lr), (sr, ring_sr))
+                }
+                // op_lr is erf(ω) for Erf, and the LR dRPA must use that same
+                // operator.
+                None => (
+                    range_numbers(s, op_lr, Range::Lr, need)?,
+                    range_numbers(s, op_sr, Range::Sr, need)?,
+                ),
+            };
+            points[k] = Some([
                 RangeTerms {
                     ring: ring_lr,
                     ..lr
@@ -1272,13 +1310,21 @@ fn scan_points<S: SpinCase>(
                     ring: ring_sr,
                     ..sr
                 },
-            ],
-        };
-        for &formulation in formulations {
-            out.push(rings.assemble(formulation, e_ref));
+            ]);
         }
     }
-    Ok(out)
+    Ok(points
+        .into_iter()
+        .flatten()
+        .flat_map(|[lr, sr]| {
+            let rings = Rings {
+                terms: [full, lr, sr],
+            };
+            formulations
+                .iter()
+                .map(move |&f| rings.assemble(f, reference))
+        })
+        .collect())
 }
 
 /// The closed-shell [`SpinCase`].
@@ -1291,14 +1337,14 @@ struct ClosedCase<'a> {
 impl SpinCase for ClosedCase<'_> {
     type Inter = ferric_mp2::rimp2::RpaIntermediates;
 
-    fn build(&self, op: Operator) -> Result<Self::Inter, FerricError> {
+    fn build(&self, op: Operator, _held: bool) -> Result<Self::Inter, FerricError> {
         let c = &self.ctx;
         let it = compute_rpa_intermediates(c.mol, c.obs, c.dfbs, op, self.rhf, &c.ri_cfg)?;
         c.warn_rss("RS-MP2-RPA RpaIntermediates build", op);
         Ok(it)
     }
 
-    fn parts(&self, it: &Self::Inter) -> Result<RangeTerms, FerricError> {
+    fn parts(&self, it: &mut Self::Inter) -> Result<RangeTerms, FerricError> {
         let _spin = self.ctx.spin_guard();
         Ok(closed_shell_parts(&spin_components_from_b_ov(
             &it.b_ov,
@@ -1312,8 +1358,8 @@ impl SpinCase for ClosedCase<'_> {
 
     fn signed_parts(
         &self,
-        pos: &Self::Inter,
-        neg: &Self::Inter,
+        pos: &mut Self::Inter,
+        neg: &mut Self::Inter,
     ) -> Result<RangeTerms, FerricError> {
         let _spin = self.ctx.spin_guard();
         Ok(closed_shell_parts(&spin_components_from_signed_b_ov(
@@ -1329,7 +1375,7 @@ impl SpinCase for ClosedCase<'_> {
         )))
     }
 
-    fn ring(&self, it: &Self::Inter, op: Operator) -> Result<f64, FerricError> {
+    fn ring(&self, it: &mut Self::Inter, op: Operator) -> Result<f64, FerricError> {
         let c = &self.ctx;
         let _guards = c.drpa_guards()?;
         // Energy only: the aux-basis log-det route when nothing is
@@ -1343,7 +1389,11 @@ impl SpinCase for ClosedCase<'_> {
         Ok(r.e_rpa)
     }
 
-    fn signed_ring(&self, pos: &Self::Inter, neg: &Self::Inter) -> Result<f64, FerricError> {
+    fn signed_ring(
+        &self,
+        pos: &mut Self::Inter,
+        neg: &mut Self::Inter,
+    ) -> Result<f64, FerricError> {
         let c = &self.ctx;
         let _soft = c.signed_drpa_guard();
         let channel = crate::energy::SignedChannel {
@@ -1396,20 +1446,6 @@ fn lr_terf_flags(
         )));
     }
     Ok(flags)
-}
-
-/// Whether the long-range operators of `ops` are terf, which the scan forms as
-/// Coulomb RI minus terfc RI. All points share one attenuator (the open-shell
-/// scan does not mix erf and terf points).
-fn signed_lr(ops: &[(Operator, Operator)], cfg: &RsMp2RpaConfig) -> Result<bool, FerricError> {
-    let flags = lr_terf_flags(ops, cfg)?;
-    let n = flags.iter().filter(|&&t| t).count();
-    if n != 0 && n != flags.len() {
-        return Err(FerricError::General(
-            "rs-mp2-rpa: a scan mixes terf and non-terf long-range operators".into(),
-        ));
-    }
-    Ok(n != 0)
 }
 
 /// Everything one `Range` contributes to a scan point: the operator's MP2
@@ -1470,7 +1506,12 @@ impl Rings {
     /// `E_MP2[C] + Σ_k sign_k · Δ[range_k]` over `formulation.terms()`
     /// (B: `E_MP2[C] + Δ[lr]`; T: `E_MP2[C] + Δ[C] − Δ[sr]`), with the
     /// per-range fields of [`RsMp2RpaResult`] read off the terms.
-    pub(crate) fn assemble(&self, formulation: RsMp2RpaFormulation, e_ref: f64) -> RsMp2RpaResult {
+    /// `reference` is the SCF energy and the singles energy of a ROHF one.
+    pub(crate) fn assemble(
+        &self,
+        formulation: RsMp2RpaFormulation,
+        (e_ref, e_singles): (f64, Option<f64>),
+    ) -> RsMp2RpaResult {
         let [full, lr, sr] = self.terms;
         let mut e_corr = full.e_mp2;
         let (mut e_drpa_lr, mut e_corr_naive) = (None, None);
@@ -1498,7 +1539,8 @@ impl Rings {
             e_delta_drpa_full,
             e_delta_drpa_sr,
             e_corr,
-            total_energy: e_ref + e_corr,
+            e_singles,
+            total_energy: e_ref + e_corr + e_singles.unwrap_or(0.0),
             full,
             lr,
             sr,
@@ -1722,12 +1764,14 @@ fn signed_allowance_unrestricted(
 /// Per operator one pair of spin intermediates `B_σ = V^{-1/2}(P|op|ia)_σ`
 /// feeds the U-MP2 blocks (`u_ri_mp2_from_parts`: `E_αα`, `E_ββ`, `E_αβ`),
 /// the same-spin direct sums `D_σσ` and the spin-summed dRPA
-/// (`ε̃ = I + Π_α + Π_β`, [`crate::u_pdep_rpa_from_intermediates`]). The pair
+/// (`ε̃ = I + Π_α + Π_β`). The pair
 /// is dropped before the next operator's is built. The assembly is the
 /// closed-shell one with `dMP2 = E_αβ + ½(D_αα + D_ββ)`.
 ///
-/// Memory: the closed-shell charge model ([`crate::budget::scan_charge`]),
-/// extended to two co-resident spin sets
+/// Memory: with the log-det dRPA (the default) the factors live on the tensor
+/// store ([`StoredOpenCase`], planned by [`UStorePlan`]). A dRPA that needs the
+/// static eigenbasis, or a GPU, takes dense factors ([`OpenCase`]) and the
+/// closed-shell charge model extended to two co-resident spin sets
 /// ([`crate::budget::scan_charge_unrestricted`]).
 fn scan_impl_unrestricted(
     mol: &Molecule,
@@ -1739,7 +1783,8 @@ fn scan_impl_unrestricted(
     formulations: &[RsMp2RpaFormulation],
 ) -> Result<Vec<RsMp2RpaResult>, FerricError> {
     let need = ranges_needed(formulations, cfg.rings);
-    let signed = signed_lr(ops, cfg)?;
+    let terf_flags = lr_terf_flags(ops, cfg)?;
+    let signed = terf_flags.iter().any(|&t| t);
     if signed && need.contains(&Range::Lr) {
         refuse_unsupported_signed_drpa(cfg, mol)?;
     }
@@ -1754,12 +1799,37 @@ fn scan_impl_unrestricted(
             mol.atoms.len()
         )));
     }
+    let reference = (
+        rhf.energy,
+        crate::reference_singles(mol, rhf, cfg.frozen_core)?,
+    );
     let view = ferric_scf::semicanonical::unrestricted_reference(mol, rhf)?;
     let uhf: &ScfResult = &view;
     let (eps_a, eps_b) = (uhf.eps_a(), uhf.eps_b());
 
     let resolved_budget_bytes =
         ferric_core::memory::resolve_budget_bytes(cfg.drpa.memory_budget_bytes);
+    if open_scan_is_stored(cfg, mol.atoms.len()) {
+        let store = UStore::new(
+            format!(
+                "U-RS-MP2-RPA (naux={}, points={}, formulations={formulations:?})",
+                dfbs.nbasis(),
+                ops.len()
+            ),
+            (mol, obs, dfbs, uhf),
+            cfg.frozen_core,
+            (open_scan_load(cfg), cfg.drpa.quadrature.n_points),
+            resolved_budget_bytes,
+        )?;
+        crate::refuse_ungapped_spins(store.energies())?;
+        let (freqs, weights) = crate::quadrature::build_quadrature(&cfg.drpa.quadrature);
+        let case = StoredOpenCase {
+            store: &store,
+            freqs,
+            weights,
+        };
+        return scan_points(&case, ops, &terf_flags, &need, formulations, reference);
+    }
     let shapes = scan_shapes_unrestricted(mol, obs, dfbs, cfg)?;
     let label = format!(
         "U-RS-MP2-RPA preflight (naux={}, nocc_a={}, nvir_a={}, nocc_b={}, nvir_b={}, \
@@ -1805,7 +1875,7 @@ fn scan_impl_unrestricted(
     )?;
     let ri_cfg = RiMp2Config {
         frozen_core: cfg.frozen_core,
-        memory_budget_bytes: Some(charge.ao_budget.max(1)),
+        memory_budget_bytes: Some(ao_budget_under_policy(&charge, obs, dfbs)?),
         ..Default::default()
     };
 
@@ -1826,12 +1896,114 @@ fn scan_impl_unrestricted(
         eps_a,
         eps_b,
     };
-    // `signed_lr` has checked that every point shares one attenuator.
-    let terf_flags = vec![signed; ops.len()];
-    scan_points(&case, ops, &terf_flags, &need, formulations, rhf.energy)
+    scan_points(&case, ops, &terf_flags, &need, formulations, reference)
 }
 
-/// The open-shell [`SpinCase`]: one intermediate set per spin.
+/// Whether the open-shell scan keeps its factors on the tensor store: the
+/// dRPA is the aux-basis log-det (as [`scan_drpa_planes`] decides for a closed
+/// shell) and no GPU kernel, which reads dense factors, is in play.
+fn open_scan_is_stored(cfg: &RsMp2RpaConfig, n_atoms: usize) -> bool {
+    scan_drpa_planes(cfg, n_atoms) == crate::budget::EnergyRoutePlanes::AuxBasisLogDet
+        && !ferric_mp2::rimp2::device_in_play()
+}
+
+/// What an open-shell scan of `cfg` does with its stored factors.
+fn open_scan_load(cfg: &RsMp2RpaConfig) -> UStoreLoad {
+    let terf = cfg.attenuator == Attenuator::Terf;
+    UStoreLoad {
+        pairs: true,
+        held: terf,
+        signed_ring: terf,
+    }
+}
+
+/// The [`UStorePlan`] an open-shell scan of `cfg` makes for this system, or
+/// `None` when it takes the in-core route (a truncated or Laplace dRPA, a GPU).
+/// `cfg.attenuator` is `Terf` for a combined erf+terf scan.
+pub fn open_scan_plan(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    cfg: &RsMp2RpaConfig,
+) -> Result<Option<UStorePlan>, FerricError> {
+    if !open_scan_is_stored(cfg, mol.atoms.len()) {
+        return Ok(None);
+    }
+    let shape = crate::u_b_ov_store::u_store_shape(
+        (mol, obs, dfbs),
+        cfg.frozen_core,
+        cfg.drpa.quadrature.n_points,
+    )?;
+    let budget = ferric_core::memory::resolve_budget_bytes(cfg.drpa.memory_budget_bytes);
+    UStorePlan::decide("U-RS-MP2-RPA", shape, open_scan_load(cfg), budget).map(Some)
+}
+
+/// The open-shell [`SpinCase`] with both spins' factors on the tensor store
+/// ([`crate::u_b_ov_store`]): the U-MP2 blocks from the panel pair loop, the
+/// dRPA from the spin-summed aux-basis log-det.
+struct StoredOpenCase<'s, 'a> {
+    store: &'s UStore<'a>,
+    freqs: Vec<f64>,
+    weights: Vec<f64>,
+}
+
+impl<'s> StoredOpenCase<'s, '_> {
+    fn terms(
+        &self,
+        pos: &mut SpinFactors<'s>,
+        neg: Option<&mut SpinFactors<'s>>,
+    ) -> Result<RangeTerms, FerricError> {
+        let (c, [d_aa, d_bb]) = self.store.pair_energies(pos, neg)?;
+        Ok(open_shell_terms(&c, d_aa, d_bb))
+    }
+
+    fn drpa(
+        &self,
+        pos: &mut SpinFactors<'s>,
+        neg: Option<&mut SpinFactors<'s>>,
+    ) -> Result<f64, FerricError> {
+        let summands = self.store.trace_log_summands(pos, neg, &self.freqs)?;
+        Ok(crate::energy::rpa_correlation_energy_from_summands(
+            &self.weights,
+            &summands,
+        ))
+    }
+}
+
+impl<'s> SpinCase for StoredOpenCase<'s, '_> {
+    type Inter = SpinFactors<'s>;
+
+    fn build(&self, op: Operator, held: bool) -> Result<Self::Inter, FerricError> {
+        self.store.build(op, held)
+    }
+
+    fn parts(&self, it: &mut Self::Inter) -> Result<RangeTerms, FerricError> {
+        self.terms(it, None)
+    }
+
+    fn signed_parts(
+        &self,
+        pos: &mut Self::Inter,
+        neg: &mut Self::Inter,
+    ) -> Result<RangeTerms, FerricError> {
+        self.terms(pos, Some(neg))
+    }
+
+    fn ring(&self, it: &mut Self::Inter, _op: Operator) -> Result<f64, FerricError> {
+        self.drpa(it, None)
+    }
+
+    fn signed_ring(
+        &self,
+        pos: &mut Self::Inter,
+        neg: &mut Self::Inter,
+    ) -> Result<f64, FerricError> {
+        self.drpa(pos, Some(neg))
+    }
+}
+
+/// The open-shell [`SpinCase`] with dense factors, one intermediate set per
+/// spin: a dRPA that needs the static eigenbasis, or a GPU run.
 struct OpenCase<'a> {
     ctx: ScanCtx<'a>,
     uhf: &'a ScfResult,
@@ -1848,7 +2020,7 @@ type SpinPair = (
 impl SpinCase for OpenCase<'_> {
     type Inter = SpinPair;
 
-    fn build(&self, op: Operator) -> Result<SpinPair, FerricError> {
+    fn build(&self, op: Operator, _held: bool) -> Result<SpinPair, FerricError> {
         use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
         let c = &self.ctx;
         let a =
@@ -1859,21 +2031,21 @@ impl SpinCase for OpenCase<'_> {
         Ok((a, b))
     }
 
-    fn parts(&self, (a, b): &SpinPair) -> Result<RangeTerms, FerricError> {
+    fn parts(&self, (a, b): &mut SpinPair) -> Result<RangeTerms, FerricError> {
         let _spin = self.ctx.spin_guard();
         open_shell_parts(a, b, self.eps_a, self.eps_b)
     }
 
     fn signed_parts(
         &self,
-        (pa, pb): &SpinPair,
-        (na, nb): &SpinPair,
+        (pa, pb): &mut SpinPair,
+        (na, nb): &mut SpinPair,
     ) -> Result<RangeTerms, FerricError> {
         let _spin = self.ctx.spin_guard();
-        open_shell_signed_parts((pa, na), (pb, nb), self.eps_a, self.eps_b)
+        open_shell_signed_parts((&*pa, &*na), (&*pb, &*nb), self.eps_a, self.eps_b)
     }
 
-    fn ring(&self, (a, b): &SpinPair, _op: Operator) -> Result<f64, FerricError> {
+    fn ring(&self, (a, b): &mut SpinPair, _op: Operator) -> Result<f64, FerricError> {
         let c = &self.ctx;
         let _guards = c.drpa_guards()?;
         Ok(
@@ -1882,7 +2054,11 @@ impl SpinCase for OpenCase<'_> {
         )
     }
 
-    fn signed_ring(&self, (pa, pb): &SpinPair, (na, nb): &SpinPair) -> Result<f64, FerricError> {
+    fn signed_ring(
+        &self,
+        (pa, pb): &mut SpinPair,
+        (na, nb): &mut SpinPair,
+    ) -> Result<f64, FerricError> {
         let c = &self.ctx;
         let _soft = c.signed_drpa_guard();
         fn channel<'a>(

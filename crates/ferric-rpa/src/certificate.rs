@@ -183,6 +183,7 @@ mod tests {
     fn result(converged: bool) -> PdepRpaResult {
         PdepRpaResult {
             e_rpa: -0.1,
+            e_singles: None,
             // As the static route returns them: the kept modes only, out
             // of a 5-function dressed basis. (The denominator once read
             // `eigenvalues_static.len()`, which is the kept count: every
