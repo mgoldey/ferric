@@ -251,6 +251,7 @@ fn uks_cpks_factored_k_matches_the_density_path() {
         n_angular: 110,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     };
     let ctx = ParallelContext::default();
     let (mol, prep, bounds) = distorted_water(1, 2);

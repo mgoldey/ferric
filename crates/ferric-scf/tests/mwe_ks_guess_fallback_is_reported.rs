@@ -55,6 +55,7 @@ fn run(solver: &str, ratio: Option<f64>) {
             n_angular,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         })
     };
     let mut c = RhfConfig::default()

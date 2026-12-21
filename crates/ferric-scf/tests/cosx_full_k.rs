@@ -313,6 +313,7 @@ fn cosx_full_k_cell() {
             n_angular: 110,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         },
         final_grid: None,
         ..CosxConfig::flat_reference()

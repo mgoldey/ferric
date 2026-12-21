@@ -43,6 +43,7 @@ MATCHED = dict(
     grid_angular=110,
     grid_prune="none",
     grid_weight_cut=0,
+    grid_partition="becke",
     scf_ri_j_precision="f64",
     scf_density_conv=1e-8,
 )

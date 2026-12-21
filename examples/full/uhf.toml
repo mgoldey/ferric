@@ -103,6 +103,7 @@ stability_descent = false   # follow a downhill mode at a saddle and re-converge
 # grid_prune: none | nwchem | nwchem-radial | defgrid1..3; not read here: only on a run with a Kohn-Sham grid
 # grid_radial: radial points per atom; not read here: only on a run with a Kohn-Sham grid
 # grid_angular: Lebedev order; not read here: only on a run with a Kohn-Sham grid
+# grid_partition: ssf | becke; not read here: only on a run with a Kohn-Sham grid
 # grid_weight_cut: drop grid points with |weight| below this; 0 = off; not read here: only on a run with a Kohn-Sham grid
 # dispersion: d3bj | d3bj(<functional>) | mbd | mbd(<functional>); not read here: Kohn-Sham SCF and the MP2 double hybrids only
 

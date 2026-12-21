@@ -394,6 +394,7 @@ fn ks_coarse_grid_is_refused() {
             n_angular: ang,
             prune,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         });
         let r = run_sym(&mol, "sto-3g", &c);
         match (ok, r) {

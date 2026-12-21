@@ -1024,7 +1024,7 @@ fn rsh_lr_dict(
 /// `grid_weight_cut` kwargs into the main KS grid config (`RhfConfig::dft_grid`).
 ///
 /// All `None` returns `None`, which every KS path resolves to
-/// `AtomicGridConfig::production()` (75x110, nwchem-radial, 1e-14 weight
+/// `AtomicGridConfig::production()` (75x302, nwchem-radial, 1e-14 weight
 /// cutoff). Any one set materialises an explicit config: unset sizes from that
 /// same grid, and an unset `grid_prune` / `grid_weight_cut` keeps the default
 /// scheme / cutoff (`AtomicGridConfig::production_sized`); `"none"` / `0.0`
@@ -1048,6 +1048,7 @@ fn resolve_dft_grid_with_cut(
     grid_angular: Option<usize>,
     grid_prune: Option<&str>,
     grid_weight_cut: Option<f64>,
+    grid_partition: Option<&str>,
 ) -> PyResult<Option<ferric_dft::grid::AtomicGridConfig>> {
     use ferric_dft::prune::{validate_xc_scheme, PruneScheme, SUPPORTED_LEBEDEV_ORDERS};
     let prune = match grid_prune {
@@ -1069,10 +1070,18 @@ fn resolve_dft_grid_with_cut(
     // resolves to `AtomicGridConfig::production`). An explicit size keeps the
     // default scheme and cutoff unless grid_prune / grid_weight_cut say
     // otherwise ("none", 0), exactly as the CLI's `[dft]` section does.
+    let partition = match grid_partition {
+        None => None,
+        Some(s) => Some(
+            ferric_dft::becke::PartitionScheme::parse_config_str(s)
+                .map_err(|e| crate::errors::input_err_msg(&e, format!("grid_partition: {e}")))?,
+        ),
+    };
     if grid_radial.is_none()
         && grid_angular.is_none()
         && grid_prune.is_none()
         && grid_weight_cut.is_none()
+        && grid_partition.is_none()
     {
         return Ok(None);
     }
@@ -1122,6 +1131,7 @@ fn resolve_dft_grid_with_cut(
         n_angular,
         prune,
         weight_cut,
+        partition: partition.unwrap_or(sized.partition),
     }))
 }
 

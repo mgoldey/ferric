@@ -1882,19 +1882,20 @@ impl PyAoIntegrals {
     }
     /// The exchange-correlation functional `functional` on the grid
     /// `run_dft` uses (same `grid_radial` / `grid_angular` / `grid_prune` /
-    /// `grid_weight_cut` kwargs and defaults), built once and reused per
+    /// `grid_weight_cut` / `grid_partition` kwargs and defaults), built once and reused per
     /// density.
     #[pyo3(signature = (
         functional, grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None,
+        grid_partition=None,
     ))]
     fn xc_functional(
         &self,
-        py: Python<'_>,
         functional: &str,
         grid_radial: Option<usize>,
         grid_angular: Option<usize>,
         grid_prune: Option<&str>,
         grid_weight_cut: Option<f64>,
+        grid_partition: Option<&str>,
     ) -> PyResult<PyXcFunctional> {
         use ferric_dft::xc_trait::XcContribution;
         let main = super::resolve_dft_grid_with_cut(
@@ -1902,6 +1903,7 @@ impl PyAoIntegrals {
             grid_angular,
             grid_prune,
             grid_weight_cut,
+            grid_partition,
         )?
         .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
         let grids = ferric_scf::ks_gradient::KsGradGrids {
@@ -1909,10 +1911,10 @@ impl PyAoIntegrals {
             nlc: ferric_dft::grid::AtomicGridConfig::default_nlc(),
         };
         let (mol, bs) = (&self.mol, &self.bs);
-        let closed = py
-            .allow_threads(|| {
-                ferric_dft::ks::KsXc::new(mol, bs, functional, &grids.main, &grids.nlc)
-            })
+        // `py` comes from with_gil (the GIL is already held here), which keeps
+        // this method at seven arguments.
+        let build = || ferric_dft::ks::KsXc::new(mol, bs, functional, &grids.main, &grids.nlc);
+        let closed = Python::with_gil(|py| py.allow_threads(build))
             .map_err(|e| crate::errors::input_err(format!("functional '{functional}': {e}")))?;
         let k = closed.k_mix();
         let x = PyXcFunctional {

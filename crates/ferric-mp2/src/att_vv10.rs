@@ -446,6 +446,7 @@ fn default_nlc_grid() -> AtomicGridConfig {
         n_angular: 50,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     }
 }
 

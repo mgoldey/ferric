@@ -100,7 +100,8 @@ check_stability = false            # diagnostic orbital-Hessian check of the con
 functional = "LDA"            # XC functional name (LDA, PBE, B3LYP, ...) or libxc name
 grid_prune = "nwchem-radial"  # none | nwchem | nwchem-radial | defgrid1..3
 grid_radial = 75              # radial points per atom
-grid_angular = 110            # Lebedev order
+grid_angular = 302            # Lebedev order
+grid_partition = "ssf"        # ssf | becke
 grid_weight_cut = 1e-14       # drop grid points with |weight| below this; 0 = off
 # lambda: wB97X-L-V double-hybrid lambda; not read here: wb97x-l-v only
 # omega: wB97X-L-V double-hybrid omega, Bohr^-1; not read here: wb97x-l-v only
