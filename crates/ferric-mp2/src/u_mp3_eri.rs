@@ -16,8 +16,8 @@
 //! first index `a`, so the RI path holds `O(nv³)` there, not `O(nv⁴)`.
 
 use ferric_core::FerricError;
-use ndarray::linalg::general_mat_mul;
-use ndarray::{s, Array2, Array3, Array4, ArrayView2, ArrayView3, ArrayViewMut2};
+use ferric_tensors::contract::panels::gemm_acc;
+use ndarray::{s, Array2, Array3, Array4, ArrayView2, ArrayView3};
 
 /// Occupied or virtual orbital space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,19 +61,6 @@ impl SpinOrbitals {
     pub fn n(&self, space: Space) -> usize {
         self.coeffs(space).ncols()
     }
-}
-
-/// `c += alpha · a · b`, skipping empty products (a zero-width spin channel).
-pub(crate) fn gemm_acc(
-    alpha: f64,
-    a: ArrayView2<f64>,
-    b: ArrayView2<f64>,
-    c: &mut ArrayViewMut2<f64>,
-) {
-    if a.nrows() == 0 || a.ncols() == 0 || b.ncols() == 0 {
-        return;
-    }
-    general_mat_mul(alpha, &a, &b, 1.0, c);
 }
 
 /// `xᵀ · c` for `x` viewed as `(n, rest)`: contracts the leading index and

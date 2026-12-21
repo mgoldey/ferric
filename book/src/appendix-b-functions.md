@@ -76,7 +76,7 @@ The text also has 2149 distinct backticked snake_case names that are not in this
 | `ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd_plan` | function | [16.5](16-coupled-cluster/05-linlccd.md) |
 | `ferric-cc/src/linlccd_exact.rs::linlccd_exact` | function | [16.5](16-coupled-cluster/05-linlccd.md) |
 | `ferric-cc/src/linlccd_u.rs::u_linlccd` | function | [16.5](16-coupled-cluster/05-linlccd.md) |
-| `ferric-cc/src/ri_ladder.rs::ri_ladder_contract` | function | [16.2](16-coupled-cluster/02-closed-shell-ccsd.md) |
+| `ferric-cc/src/ri_ladder.rs::ri_ladder_undressed_into` | function | [16.2](16-coupled-cluster/02-closed-shell-ccsd.md) |
 | `ferric-cc/src/u_ccsd.rs::energy` | function | [16.8](16-coupled-cluster/08-uccsd.md) |
 | `ferric-cc/src/u_ccsd.rs::u_ccsd` | function | [16.8](16-coupled-cluster/08-uccsd.md) |
 | `ferric-cc/src/u_ccsd.rs::update_amps` | function | [16.8](16-coupled-cluster/08-uccsd.md) |
@@ -814,7 +814,6 @@ The text also has 2149 distinct backticked snake_case names that are not in this
 | `ferric-mp2/src/orbital_gradient_gemm.rs::pair_gamma_rows` | function | [12.2](12-oo-laplace/02-unrestricted-oo-rimp2.md) |
 | `ferric-mp2/src/orbital_gradient_gemm.rs::pair_ooov_term` | function | [12.2](12-oo-laplace/02-unrestricted-oo-rimp2.md) |
 | `ferric-mp2/src/orbital_rotation.rs::cayley_rotation` | function | [Notation](00-notation.md), [12.1](12-oo-laplace/01-oo-rimp2.md) |
-| `ferric-mp2/src/packed_ladder.rs::ri_ladder_contract_bare` | function | [16.5](16-coupled-cluster/05-linlccd.md) |
 | `ferric-mp2/src/pair_energy_screen.rs::build_pair_domains_by_energy` | function | [13.3](13-local-mp2/03-pno-dlpno.md) |
 | `ferric-mp2/src/ragged.rs::PairBlock` | type | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
 | `ferric-mp2/src/ragged.rs::check_swap_closed` | function | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
@@ -1776,6 +1775,7 @@ The text also has 2149 distinct backticked snake_case names that are not in this
 | Item | Kind | Sections |
 |---|---|---|
 | `ferric-tensors/src/axis.rs::Axis` | type | [2.4](02-molecules-and-numerics/04-tensors.md) |
+| `ferric-tensors/src/contract/ladder.rs::ri_ladder_contract_bare` | function | [16.5](16-coupled-cluster/05-linlccd.md) |
 | `ferric-tensors/src/einsum.rs::einsum_binary` | function | [2.4](02-molecules-and-numerics/04-tensors.md) |
 | `ferric-tensors/src/einsum.rs::einsum_binary_batched` | function | [2.4](02-molecules-and-numerics/04-tensors.md) |
 | `ferric-tensors/src/einsum.rs::einsum_dyn` | function | [2.4](02-molecules-and-numerics/04-tensors.md) |

@@ -1,35 +1,29 @@
-//! The pair-packed particle–particle ladder `Z_ijab = Σ_cd W_abcd τ_ijcd` of
-//! the closed-shell, spin-adapted amplitude methods, for a `W` with the pair
-//! symmetry `W_abcd = W_badc` and a `τ` with `τ_ijcd = τ_jidc`.
+//! The pair-packed particle–particle ladder `Z_ijab = Σ_cd W_abcd τ_ijcd` for
+//! a `W` with the pair symmetry `W_abcd = W_badc` and a `τ` with
+//! `τ_ijcd = τ_jidc` (closed-shell, spin-adapted amplitudes).
 //!
 //! Two routes share it. The dense route holds the packed `(ac|bd)` rows
-//! ([`packed_vacbd`](crate::packed_ladder::packed_vacbd), `nv²·nv(nv+1)/2`) and contracts them
-//! ([`packed_dense_ladder`](crate::packed_ladder::packed_dense_ladder)); the RI route never holds them and rebuilds
-//! `W` from RI factors in pair-packed `a` panels of width `blk`
-//! ([`ri_ladder_panels`](crate::packed_ladder::ri_ladder_panels), [`ri_ladder_contract_bare`](crate::packed_ladder::ri_ladder_contract_bare), panel memory
-//! [`ri_panel_elems`](crate::packed_ladder::ri_panel_elems)). Closed-shell CCSD (`ferric_cc::ccsd_closed_shell`,
-//! whose t1-dressed `W` is `ferric_cc::ri_ladder::ri_ladder_contract`),
-//! closed-shell LinLCCD (`ferric_cc::linlccd_closed_shell`) and the
-//! closed-shell RI OP-MP3 ([`crate::opmp3_closed_shell`]) all call it.
-//!
-//! Moved here from `ferric_cc::ri_ladder` (ferric-cc depends on ferric-mp2,
-//! not the reverse, and the MP3 pp term is the same contraction on the
-//! first-order amplitudes); the arithmetic is unchanged, so the CC energies
-//! are bit-identical. `ferric_cc::ri_ladder` re-exports the public items.
+//! ([`packed_vacbd`], `nv²·nv(nv+1)/2`) and contracts them
+//! ([`packed_dense_ladder`]); the RI route never holds them and rebuilds `W`
+//! from RI factors in pair-packed `a` panels of width `blk`
+//! ([`ri_ladder_panels`], [`ri_ladder_contract_bare`], panel memory
+//! [`ri_panel_elems`]), or from factors on the tensor store in blocks of
+//! packed pairs ([`ri_ladder_store_rows_into`], [`PackedLadder`]). A `W`
+//! dressed by singles enters through the `L` and `X` factors of
+//! [`ri_ladder_panels`].
 
-use crate::panel_contract::placed;
+use crate::einsum_dyn_into;
+use crate::store::{placed, PanelStore, Panels, Residency, Tier};
+use ferric_core::blas_threads::with_blas_threads;
 use ferric_core::FerricError;
-use ferric_integrals::blas_threads::with_blas_threads;
-use ferric_tensors::einsum_dyn_into;
-use ferric_tensors::store::{PanelStore, Panels, Residency, Tier};
 use ndarray::{s, Array2, ArrayD, ArrayView2, ArrayViewMut2, IxDyn};
 use rayon::prelude::*;
 
 // ===================== pair-packed ladder (both routes) =====================
 //
-// The ladder `Z_ijab = Σ_cd W_abcd τ_ijcd` has two symmetries in closed-shell
-// CCSD: `τ_ijcd = τ_jidc` (t2 and t1⊗t1 are symmetric under the pair swap) and
-// `W_abcd = W_badc` (`(ac|bd) = (bd|ac)`, and the two t1 dressings map into
+// The ladder `Z_ijab = Σ_cd W_abcd τ_ijcd` has two symmetries for closed-shell
+// amplitudes: `τ_ijcd = τ_jidc` (t2 and t1⊗t1 are symmetric under the pair swap)
+// and `W_abcd = W_badc` (`(ac|bd) = (bd|ac)`, and the two t1 dressings map into
 // each other). Splitting both factors into parts symmetric and antisymmetric
 // under `c↔d`,
 //
@@ -405,8 +399,8 @@ fn z_value(
 }
 
 /// Unpack `Z⁺`/`Z⁻` and ADD the `[i,j,a,b]` ladder into `out` (standard
-/// layout), minus the optional dense-route t1 term `x1[a,i,j,b] +
-/// x1[b,j,i,a]` (see `ferric_cc::ccsd_closed_shell::dense_ladder`), in one
+/// layout), minus the optional dense-route singles term `x1[a,i,j,b] +
+/// x1[b,j,i,a]` (see [`packed_dense_ladder`]), in one
 /// parallel element-wise pass. Into zeros this is the ladder itself, bit for
 /// bit.
 fn unpack_ladder_into(
@@ -496,9 +490,8 @@ fn split_a_rows(
 
 /// The dense route's packed ladder over the resident [`packed_vacbd`] block:
 /// `Z_ijab = Σ_cd (ac|bd) τ_ijcd − x1[a,i,j,b] − x1[b,j,i,a]`, the `x1` term
-/// being the t1 dressing (`ferric_cc::ccsd_closed_shell::dense_ladder`). With
-/// `x1 = None` it is the bare ladder `Σ_cd (ac|bd) τ_ijcd` (closed-shell
-/// LinLCCD, `ferric_cc::linlccd_closed_shell`).
+/// being the singles dressing of `W`, already contracted with `τ`. With
+/// `x1 = None` it is the bare ladder `Σ_cd (ac|bd) τ_ijcd`.
 pub fn packed_dense_ladder(
     c: &Array2<f64>,
     tau: &ArrayD<f64>,
@@ -516,10 +509,8 @@ pub fn packed_dense_ladder(
 }
 
 /// The bare RI particle-particle ladder `Z_ijab = Σ_cd (ac|bd) τ_ijcd`,
-/// integral-direct: `ferric_cc::ri_ladder::ri_ladder_contract` at `t1 = 0`
-/// without building the zero `Bx` or its GEMM half (`L = R = B_vv`, no `X`),
-/// so one GEMM per panel row group and no `2·naux·nv²` dressing scratch. The
-/// closed-shell LinLCCD pp ladder (`ferric_cc::linlccd_closed_shell`).
+/// integral-direct: [`ri_ladder_panels`] at `L = R = B_vv` and no `X`, so one
+/// GEMM per panel row group and no `2·naux·nv²` dressing scratch.
 ///
 /// `tau` must have the pair symmetry `τ_ijcd = τ_jidc` (only `i ≤ j` is
 /// read); `blk` is the `a`-block width.
@@ -536,8 +527,7 @@ pub fn ri_ladder_contract_bare(
 
 /// [`ri_ladder_contract_bare`] ADDED into `out` (`(no, no, nv, nv)`, standard
 /// layout) instead of returned, so a caller that accumulates the ladder into
-/// a residual holds no second `no²·nv²` tensor (the closed-shell RI MP3
-/// residual, [`crate::opmp3_closed_shell`]).
+/// a residual holds no second `no²·nv²` tensor.
 pub fn ri_ladder_bare_into(
     b_vv: &ArrayD<f64>,
     tau: &ArrayD<f64>,
@@ -781,9 +771,8 @@ fn ladder_row_blocks(
 /// The bare RI particle–particle ladder `Σ_cd (ac|bd) τ_ijcd` ADDED into
 /// `out` (`[i][j][a][b]`, `no²·nv²`), from `B_vv` read as [`Panels`] and the
 /// packed `τ±` of [`pack_tau_store`], in blocks of `rows` packed pairs
-/// `(a, b ≥ a)`. The closed-shell RI OP-MP3 pp term
-/// ([`crate::opmp3_closed_shell`]) when the residual is held whole;
-/// [`PackedLadder`] is the same ladder for a residual that is not.
+/// `(a, b ≥ a)`, for a residual that is held whole; [`PackedLadder`] is the
+/// same ladder for one that is not.
 ///
 /// The block's own `Z±` rows are unpacked straight into `out`, so `Z±` is
 /// never formed whole. With one aux panel (`panel_rows = naux`) every element
