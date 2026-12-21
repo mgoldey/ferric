@@ -102,6 +102,7 @@ impl<'p> RaggedStore<'p> {
         produce: impl Fn(usize, &mut [f64]) -> Result<(), FerricError> + Send + Sync + 'p,
     ) -> Result<Self, FerricError> {
         if tier == Tier::Recompute {
+            super::trace::note(what, tier, lens.len(), panel_rows);
             return Ok(Self {
                 offsets: offsets_of(lens),
                 panel_rows: panel_rows.clamp(1, lens.len().max(1)),
@@ -166,6 +167,7 @@ impl<'p> RaggedStore<'p> {
                 )))
             }
         };
+        super::trace::note(what, tier, lens.len(), panel_rows);
         Ok(Self {
             offsets,
             panel_rows: panel_rows.clamp(1, lens.len().max(1)),

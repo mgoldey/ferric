@@ -16555,6 +16555,12 @@
    }
   ],
   "storage_policy": [],
+  "subspace_union": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "spaces"
+   }
+  ],
   "syrk_upper_accumulate": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",

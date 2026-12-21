@@ -297,7 +297,6 @@ fn keys() -> Vec<Key> {
         key!("molecule", "multiplicity", "2S + 1", |c| Set(c.mult.to_string())),
         key!("basis", "name", "bundled basis name, case-insensitive (required unless path is set)", |_| Off("required")),
         key!("basis", "path", "Gaussian-94 basis file", |_| Off("read only when name is absent")),
-        key!("basis", "order", "AO order of a correlated method: input | curve", |_| s("input")),
         key!("method", "kind", "the method (required)", |_| Off("required")),
         key!("method", "task", "energy | optimize | frequencies | md", |c| s(&c.task)),
         // ---- [scf]

@@ -166,7 +166,15 @@ fn fold_result_bytes(nbf: usize, nmat: u64) -> usize {
     )
 }
 /// Spatial sort box edge (Bohr) that groups points into compact chunks.
-pub(crate) const SORT_BOX: f64 = 2.0;
+const SORT_BOX: f64 = 2.0;
+
+/// Point indices sorted by their [`SORT_BOX`] cell `(x, y, z)`; points of one
+/// cell keep their grid order. Chunks of this order are spatially compact.
+pub(crate) fn sort_box_order(pts: &[GridPoint]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..pts.len()).collect();
+    order.sort_by_key(|&i| pts[i].xyz.map(|x| (x / SORT_BOX).floor() as i64));
+    order
+}
 
 /// A Stage-2 periodic-DFT refusal or grid-construction error, by name.
 #[derive(Debug, Clone, PartialEq)]
@@ -1043,15 +1051,7 @@ fn lattice_ao_chunks(
 
     // Spatially sorted chunks.
     let pts = grid.points();
-    let mut order: Vec<usize> = (0..npts).collect();
-    let key = |p: &[f64; 3]| {
-        [
-            (p[0] / SORT_BOX).floor() as i64,
-            (p[1] / SORT_BOX).floor() as i64,
-            (p[2] / SORT_BOX).floor() as i64,
-        ]
-    };
-    order.sort_by_key(|&i| key(&pts[i].xyz));
+    let order = sort_box_order(pts);
 
     let trans = image_translations(cell, pts, r_ao, ledger)?;
 
@@ -1208,15 +1208,7 @@ impl<'a> LatticeAoHess<'a> {
     /// Spatially compact chunks of at most `chunk` point indices (the energy
     /// path's sort box).
     pub(crate) fn chunks(pts: &[GridPoint], chunk: usize) -> Vec<Vec<usize>> {
-        let mut order: Vec<usize> = (0..pts.len()).collect();
-        let key = |p: &[f64; 3]| {
-            [
-                (p[0] / SORT_BOX).floor() as i64,
-                (p[1] / SORT_BOX).floor() as i64,
-                (p[2] / SORT_BOX).floor() as i64,
-            ]
-        };
-        order.sort_by_key(|&i| key(&pts[i].xyz));
+        let order = sort_box_order(pts);
         order.chunks(chunk.max(1)).map(|c| c.to_vec()).collect()
     }
 
