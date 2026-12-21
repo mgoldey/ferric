@@ -254,8 +254,10 @@ derivation is [book section 16.10](https://github.com/mgoldey/ferric/blob/main/b
 polarization propagator, strict ADC(3), for singlet excitations of a
 closed-shell RHF reference with RI integrals. The singles block goes to third
 order and the singles–doubles coupling to second. The doubles block gains the
-first-order ring and ladder interactions, so the doubles can no longer be
-folded into the singles as in ADC(2). The roots come from a non-symmetric
+first-order ring and ladder interactions, so it is no longer diagonal: the
+doubles could still be folded into the singles through the resolvent
+(ω − M₂₂)⁻¹, but not with ADC(2)'s cheap diagonal
+denominators. The roots come from a non-symmetric
 Davidson over the whole singles+doubles space, EOM-CCSD's solver. The equations
 are PySCF's (`pyscf/adc/radc_ee.py`), carried into Rust by
 `scripts/gen_adc3_terms.py`, one call per contraction.
@@ -275,7 +277,7 @@ What pins it is agreement with PySCF on the same integrals:
 |---|---|---|---|---|
 | Lowest five singlet ω | H2O / 6-31G (cc-pVDZ-RI) | PySCF RADC `adc(3)` on like-for-like DF integrals, whole matrix diagonalized | ≤ 1.6e-10 Ha | `ferric-cc/tests/adc3_anchors.rs` |
 | Lowest five singlet ω | H2O / cc-pVDZ (cc-pVDZ-RI) | the same, PySCF's Davidson | ≤ 9.7e-10 Ha | `ferric-cc/tests/validation_adc3.rs` (validation tier) |
-| Third-order singles block less its zeroth order | both | the same | trace ≤ 1.3e-10, norm ≤ 2.2e-11 | `ferric-cc/tests/adc3_anchors.rs` |
+| Third-order singles block less its zeroth order | both | the same | trace ≤ 1.3e-10, norm ≤ 2.2e-11 | `ferric-cc/tests/adc3_anchors.rs` (6-31G), `ferric-cc/tests/validation_adc3.rs` (cc-pVDZ, validation tier) |
 
 The agreement column gives the measured differences. The tests enforce
 looser bars: 1e-7 Ha on each ω and 1e-9 on the trace and norm.

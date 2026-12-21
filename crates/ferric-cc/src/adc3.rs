@@ -149,6 +149,13 @@ pub fn adc3_memory_plan(shape: Adc3Shape, budget_bytes: usize) -> MemoryPlan {
         Lifetime::Transient,
     );
     plan.reserve("vvvv <ab|cd>", sq(sq(nv)), Lifetime::Resident);
+    // `ein` builds (ac|bd) in its natural `acbd` order, then copies it into
+    // `abcd` while the first array is still alive: a second v⁴ during setup.
+    plan.reserve(
+        "vvvv layout copy during setup",
+        sq(sq(nv)),
+        Lifetime::Transient,
+    );
     plan.reserve(
         "ovvv, ovvo, oovv, ovoo, oooo",
         no.saturating_mul(nv.saturating_pow(3))
@@ -497,6 +504,9 @@ pub struct Adc3Operator {
     shape: Adc3Shape,
     budget: usize,
     _charge: ferric_core::memory::pool::Reservation,
+    /// The pool charge for Davidson columns past the planned space, taken by
+    /// [`Self::ensure_space`].
+    _grown: Option<ferric_core::memory::pool::Reservation>,
 }
 
 impl Adc3Operator {
@@ -619,29 +629,46 @@ impl Adc3Operator {
             shape,
             budget,
             _charge: charge,
+            _grown: None,
         })
     }
 
-    /// Check that a Davidson subspace of `space` columns still fits the
-    /// budget this operator was planned against. A no-op up to the planned
-    /// space; past it (a degenerate diagonal adds guess vectors) the whole
-    /// plan is checked again at `space`.
+    /// Make room for a Davidson subspace of `space` columns. A no-op up to
+    /// the planned space. Past it (a degenerate diagonal adds guess vectors)
+    /// the whole plan is checked again at `space` against this operator's
+    /// budget, and the added vectors and products are charged to the global
+    /// pool, if one is installed, for as long as the operator lives.
     ///
     /// # Errors
     ///
-    /// The plan at `space` exceeds the budget.
-    pub fn ensure_space(&self, space: usize) -> Result<(), FerricError> {
-        if space <= self.shape.max_space {
+    /// The plan at `space` exceeds the budget, or the pool cannot cover the
+    /// added columns.
+    pub fn ensure_space(&mut self, space: usize) -> Result<(), FerricError> {
+        let planned = self.shape.max_space;
+        if space <= planned {
             return Ok(());
         }
-        adc3_memory_plan(
-            Adc3Shape {
-                max_space: space,
-                ..self.shape
-            },
-            self.budget,
-        )
-        .check()
+        let grown = Adc3Shape {
+            max_space: space,
+            ..self.shape
+        };
+        adc3_memory_plan(grown, self.budget).check()?;
+        if let Some(pool) = ferric_core::memory::pool::global() {
+            let nov = self.no * self.nv;
+            let dim = nov + nov * nov;
+            let mut extra = MemoryPlan::with_budget_bytes(
+                self.budget,
+                format!("ADC(3) Davidson growth ({planned} -> {space} columns)"),
+            );
+            extra.reserve(
+                "added Davidson vectors and products",
+                dim.saturating_mul(space - planned).saturating_mul(2),
+                Lifetime::Resident,
+            );
+            self._grown = Some(extra.with_pool(&pool).commit()?);
+        }
+        self.shape = grown;
+        Ok(())
     }
 
     /// `(no, nv)`: active occupied and virtual counts.
@@ -809,7 +836,7 @@ pub fn adc3_singlets(
     // is known (the operator caps it at the dimension); re-checked below once
     // the diagonal can add degenerate guess vectors.
     let space = nonsym_max_space_floor(usize::MAX, cfg.n_roots, cfg.max_space);
-    let opr = Adc3Operator::new(
+    let mut opr = Adc3Operator::new(
         mol,
         obs,
         dfbs,
