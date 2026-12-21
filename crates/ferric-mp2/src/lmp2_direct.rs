@@ -56,10 +56,12 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use ferric_core::error::FerricError;
+use ferric_core::layout::{rows_as_points, IndexRuns};
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::{PairCut, PairOrder, ShellPairSet, Triangle};
 use ferric_scf::result::ScfResult;
 
 use crate::lmp2_amplitude::{
@@ -720,7 +722,7 @@ fn strip_heap_bytes(rows: usize, cols: usize, naux: usize, nv: usize) -> usize {
 /// scratch is left at 0 for the caller to fill.
 fn preflight_memory(
     maps: &LocalityMaps,
-    need: &[(usize, usize)],
+    need: &ShellPairSet,
     dfbs: &PreparedBasis,
     no: usize,
     nv: usize,
@@ -737,7 +739,7 @@ fn preflight_memory(
         .sum();
     let metric_bytes = need
         .iter()
-        .map(|&(sp, sq)| 8 * dims_df[sp] * dims_df[sq])
+        .map(|(sp, sq)| 8 * dims_df[sp] * dims_df[sq])
         .sum::<usize>()
         + 4 * dfbs.nshells() * dfbs.nshells();
     let (mut pair_block_bytes, mut pcg_vector_bytes) = (0usize, 0usize);
@@ -998,7 +1000,7 @@ impl MetricBlocks {
 /// The metric shell pairs `(sp ≥ sq)` inside some `D̃_i²`, in lexicographic
 /// `(sp, sq)` order (the order the former `BTreeSet` produced), marked in a
 /// lower-triangle bitmap instead of a tree. Each `aux_ext` list is sorted.
-fn metric_need_pairs(aux_ext: &[Vec<usize>], nsh: usize) -> Vec<(usize, usize)> {
+fn metric_need_pairs(aux_ext: &[Vec<usize>], nsh: usize) -> ShellPairSet {
     let mut mark = vec![false; nsh * nsh];
     for shells in aux_ext {
         for (x, &sp) in shells.iter().enumerate() {
@@ -1007,15 +1009,7 @@ fn metric_need_pairs(aux_ext: &[Vec<usize>], nsh: usize) -> Vec<(usize, usize)> 
             }
         }
     }
-    let mut need = Vec::new();
-    for sp in 0..nsh {
-        for sq in 0..=sp {
-            if mark[sp * nsh + sq] {
-                need.push((sp, sq));
-            }
-        }
-    }
-    need
+    ShellPairSet::from_fn(nsh, Triangle::Lower, |sp, sq| mark[sp * nsh + sq])
 }
 
 /// Evaluate the needed metric blocks (rayon, one 2-center engine per
@@ -1023,20 +1017,21 @@ fn metric_need_pairs(aux_ext: &[Vec<usize>], nsh: usize) -> Vec<(usize, usize)> 
 fn eval_metric_blocks(
     op: Operator,
     dfbs: &PreparedBasis,
-    need: &[(usize, usize)],
+    need: &ShellPairSet,
 ) -> Result<MetricBlocks, FerricError> {
     use rayon::prelude::*;
     let dims_df = dfbs.shell_dims();
     let nsh = dfbs.nshells();
     Engine::new_2center(op, dfbs, DF_ERI_PRECISION)?;
-    let blocks: Vec<Array2<f64>> = need
-        .par_iter()
+    let blocks: Vec<Array2<f64>> = (0..need.len())
+        .into_par_iter()
         .map_init(
             || {
                 Engine::new_2center(op, dfbs, DF_ERI_PRECISION)
                     .expect("2-center engine (pre-validated)")
             },
-            |eng, &(sp, sq)| {
+            |eng, k| {
+                let (sp, sq) = need.get(k);
                 let (np, nq) = (dims_df[sp], dims_df[sq]);
                 let vals = eng.compute_eri2(dfbs, sp, sq);
                 let mut blk = Array2::<f64>::zeros((np, nq));
@@ -1050,7 +1045,7 @@ fn eval_metric_blocks(
         )
         .collect();
     let mut id = vec![u32::MAX; nsh * nsh];
-    for (k, &(sp, sq)) in need.iter().enumerate() {
+    for (k, (sp, sq)) in need.iter().enumerate() {
         id[sp * nsh + sq] = u32::try_from(k).map_err(|_| {
             FerricError::General("lmp2_direct: more than 2^32 metric shell pairs".to_string())
         })?;
@@ -2739,32 +2734,63 @@ struct NeedPair {
 /// this many shell pairs (twice when the eval/scatter split is on).
 const FILL_CHUNK: usize = 64;
 
+impl NeedPair {
+    /// The pair of `shells[x]`, `shells[y]` with the slab orientations it
+    /// feeds; `None` when it feeds neither. `in_s` / `in_n`: the shell is on
+    /// that axis.
+    fn new(
+        (ua, ub): (usize, usize),
+        in_s: impl Fn(usize) -> bool,
+        in_n: impl Fn(usize) -> bool,
+    ) -> Option<Self> {
+        let need_ab = in_s(ua) && in_n(ub);
+        let need_ba = in_s(ub) && in_n(ua);
+        (need_ab || need_ba).then_some(Self {
+            ua,
+            ub,
+            need_ab,
+            need_ba,
+            q: 0.0,
+        })
+    }
+}
+
 /// The batch's needed shell pairs, built ONCE per batch (was: every
 /// `u_shells²` pair re-tested per aux shell). With the triple cut on they
-/// are stably sorted by `Q(μν)` descending, so for each aux shell the
-/// surviving pairs are a prefix found by binary search.
+/// are in the bound-descending order of [`ShellPairSet`] (`Q(μν)`, ties
+/// row-major), so for each aux shell the surviving pairs are a prefix found
+/// by binary search. The prefix test stays [`fill_slab`]'s
+/// `√(P|P)·Q(μν) ≥ skip`: [`ShellPairSet::count_above`] is a strict `>` on
+/// `Q(μν)` alone.
 fn batch_pairs(ctx: &BatchCtx<'_>, ax: &BatchAxes) -> Vec<NeedPair> {
-    let mut pairs = Vec::new();
-    for (ux, &ua) in ax.u_shells.iter().enumerate() {
-        for &ub in &ax.u_shells[..=ux] {
-            let need_ab = ax.in_s[ua] && ax.in_n[ub];
-            let need_ba = ax.in_s[ub] && ax.in_n[ua];
-            if need_ab || need_ba {
-                let q = ctx.qpair.map_or(0.0, |(q, _)| q[(ua, ub)]);
-                pairs.push(NeedPair {
-                    ua,
-                    ub,
-                    need_ab,
-                    need_ba,
-                    q,
-                });
-            }
-        }
-    }
-    if ctx.qpair.is_some() {
-        pairs.sort_by(|a, b| b.q.partial_cmp(&a.q).expect("NaN Schwarz factor"));
-    }
-    pairs
+    let need = |x: usize, y: usize| {
+        let ab = (ax.u_shells[x], ax.u_shells[y]);
+        NeedPair::new(ab, |s| ax.in_s[s], |s| ax.in_n[s])
+    };
+    let nu = ax.u_shells.len();
+    let Some((q, _)) = ctx.qpair else {
+        return Triangle::Lower
+            .pairs(nu)
+            .filter_map(|(x, y)| need(x, y))
+            .collect();
+    };
+    let table = Array2::from_shape_fn((nu, nu), |(x, y)| {
+        let v = q[(ax.u_shells[x], ax.u_shells[y])];
+        assert!(!v.is_nan(), "NaN Schwarz factor");
+        v
+    });
+    // Keep-all cut: a dropped pair must still be counted as skipped.
+    let set = ShellPairSet::build(
+        table.view(),
+        &PairCut::above(0.0, &[]),
+        Triangle::Lower,
+        PairOrder::BoundDescending,
+    );
+    let bounds = set.bounds().expect("built from a table");
+    set.iter()
+        .zip(bounds)
+        .filter_map(|((x, y), &q)| need(x, y).map(|p| NeedPair { q, ..p }))
+        .collect()
 }
 
 /// Write one (P|μν) block of aux shell `sp` into `t_slab[(pl, s, n)]` (both
@@ -3263,34 +3289,26 @@ fn scatter_aux_block(
 }
 
 /// The needed shell pairs of aux shell `sp` that survive the Schwarz cut, plus
-/// the count cut. Same product and comparison as the batch pass.
+/// the count cut. Same product and comparison as the batch pass. Row-major and
+/// unsorted: the list serves this one aux shell, so one test per pair decides
+/// it and a bound-descending order would only add a sort.
 fn aux_pairs(ctx: &BatchCtx<'_>, ax: &AuxAxes, w: &AuxWorker, sp: usize) -> (Vec<NeedPair>, u64) {
     let u_shells = sorted_union([ax.s_shells.iter().copied(), ax.n_shells.iter().copied()]);
     let qp = ctx.qpair.map(|(q, qp_shell)| (q, qp_shell[sp]));
-    let mut kept = Vec::new();
+    let on = |start: &[usize], s: usize| start[s] != usize::MAX;
     let mut cut = 0u64;
-    for (ux, &ua) in u_shells.iter().enumerate() {
-        for &ub in &u_shells[..=ux] {
-            let need_ab = w.s_start[ua] != usize::MAX && w.n_start[ub] != usize::MAX;
-            let need_ba = w.s_start[ub] != usize::MAX && w.n_start[ua] != usize::MAX;
-            if !(need_ab || need_ba) {
-                continue;
-            }
-            if let Some((q, qp)) = qp {
-                if qp * q[(ua, ub)] < ctx.schwarz_skip {
-                    cut += 1;
-                    continue;
-                }
-            }
-            kept.push(NeedPair {
-                ua,
-                ub,
-                need_ab,
-                need_ba,
-                q: 0.0,
-            });
-        }
-    }
+    let kept = Triangle::Lower
+        .pairs(u_shells.len())
+        .filter_map(|(x, y)| {
+            let ab = (u_shells[x], u_shells[y]);
+            NeedPair::new(ab, |s| on(&w.s_start, s), |s| on(&w.n_start, s))
+        })
+        .filter(|p| {
+            let dropped = qp.is_some_and(|(q, qp)| qp * q[(p.ua, p.ub)] < ctx.schwarz_skip);
+            cut += u64::from(dropped);
+            !dropped
+        })
+        .collect();
     (kept, cut)
 }
 
@@ -3602,8 +3620,29 @@ struct LocalityMaps {
     stripe: Option<RankStripe>,
 }
 
-fn centers(m: &Array2<f64>) -> Vec<[f64; 3]> {
-    m.rows().into_iter().map(|r| [r[0], r[1], r[2]]).collect()
+/// Per orbital centroid of `occ_xyz`, the members of `points` within `radius`
+/// of it, ascending.
+fn domains_within(occ_xyz: &[[f64; 3]], points: &[[f64; 3]], radius: f64) -> Vec<Vec<usize>> {
+    occ_xyz
+        .iter()
+        .map(|&c| IndexRuns::within(points, c, radius).iter().collect())
+        .collect()
+}
+
+/// Each occupied's fit domain `D_i`: the aux shells whose atom (`mol`
+/// positions) lies within `radius` Bohr of its centroid.
+fn aux_shell_domains(
+    mol: &Molecule,
+    dfbs: &PreparedBasis,
+    occ_xyz: &[[f64; 3]],
+    radius: f64,
+) -> Vec<Vec<usize>> {
+    let shells: Vec<[f64; 3]> = dfbs
+        .shell_to_atom()
+        .iter()
+        .map(|&a| [mol.atoms[a].x, mol.atoms[a].y, mol.atoms[a].zpos])
+        .collect();
+    domains_within(occ_xyz, &shells, radius)
 }
 
 /// The Cartesian axis along which `pts` spread most (largest variance; the
@@ -3869,28 +3908,11 @@ fn build_locality_maps(
         None => (vec![true; no * no], 0),
     };
     let atom_xyz: Vec<[f64; 3]> = mol.atoms.iter().map(|a| [a.x, a.y, a.zpos]).collect();
-    let occ_xyz = centers(&spaces.occ_centers);
-    let virt_xyz = centers(&spaces.virt_centers);
-    let df_shell_atom = dfbs.shell_to_atom();
-    let r_aux2 = dcfg.aux_radius_bohr * dcfg.aux_radius_bohr;
-    let aux_dom: Vec<Vec<usize>> = occ_xyz
-        .iter()
-        .map(|oc| {
-            (0..dfbs.nshells())
-                .filter(|&sp| dist2(atom_xyz[df_shell_atom[sp]], *oc) <= r_aux2)
-                .collect()
-        })
-        .collect();
+    let occ_xyz = rows_as_points(spaces.occ_centers.view());
+    let aux_dom = aux_shell_domains(mol, dfbs, &occ_xyz, dcfg.aux_radius_bohr);
     let virt_dom: Vec<Vec<usize>> = match dcfg.virt_radius_bohr {
         None => (0..no).map(|_| (0..nv).collect()).collect(),
-        Some(rv) => occ_xyz
-            .iter()
-            .map(|oc| {
-                (0..nv)
-                    .filter(|&a| dist2(virt_xyz[a], *oc) <= rv * rv)
-                    .collect()
-            })
-            .collect(),
+        Some(rv) => domains_within(&occ_xyz, &rows_as_points(spaces.virt_centers.view()), rv),
     };
     let occ_supp = (0..no)
         .map(|i| supp_shells(obs, spaces.c_locc.column(i), dcfg.ao_tail))
@@ -5590,33 +5612,10 @@ pub fn assemble_pp_fitted_direct(
 ) -> Result<Vec<PpFitted>, FerricError> {
     use ndarray_linalg::InverseC;
     use rayon::prelude::*;
-    let no = spaces.no;
-    let atom_xyz: Vec<[f64; 3]> = mol.atoms.iter().map(|a| [a.x, a.y, a.zpos]).collect();
-    let occ_xyz: Vec<[f64; 3]> = (0..no)
-        .map(|i| {
-            [
-                spaces.occ_centers[(i, 0)],
-                spaces.occ_centers[(i, 1)],
-                spaces.occ_centers[(i, 2)],
-            ]
-        })
-        .collect();
-    let df_shell_atom = dfbs.shell_to_atom();
-    let r_aux2 = dcfg.aux_radius_bohr * dcfg.aux_radius_bohr;
-    let aux_dom: Vec<Vec<usize>> = (0..no)
-        .map(|i| {
-            (0..dfbs.nshells())
-                .filter(|&sp| dist2(atom_xyz[df_shell_atom[sp]], occ_xyz[i]) <= r_aux2)
-                .collect()
-        })
-        .collect();
-    let mut dom_groups: HashMap<Vec<usize>, Vec<usize>> = HashMap::new();
-    for (px, pb) in rg.pairs.iter().enumerate() {
-        let dsh = sorted_union([aux_dom[pb.i].iter().copied(), aux_dom[pb.j].iter().copied()]);
-        dom_groups.entry(dsh).or_default().push(px);
-    }
-    let mut group_list: Vec<(Vec<usize>, Vec<usize>)> = dom_groups.into_iter().collect();
-    group_list.sort_unstable_by_key(|(_, pxs)| pxs[0]);
+    let occ_xyz = rows_as_points(spaces.occ_centers.view());
+    let aux_dom = aux_shell_domains(mol, dfbs, &occ_xyz, dcfg.aux_radius_bohr);
+    let unique: Vec<(usize, usize)> = rg.pairs.iter().map(|pb| (pb.i, pb.j)).collect();
+    let group_list = group_by_domain(pair_domains(&unique, &aux_dom));
     Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?; // surface construction errors serially
     let n_workers = rayon::current_num_threads()
         .max(1)
@@ -5971,7 +5970,7 @@ mod stage_b_tests {
             })
             .collect();
         let want = metric_need_oracle(&aux_ext);
-        assert_eq!(metric_need_pairs(&aux_ext, nsh), want);
+        assert_eq!(metric_need_pairs(&aux_ext, nsh).to_vec(), want);
         assert!(want.iter().any(|&(p, q)| p == q) && want.len() > 50);
     }
 
@@ -6487,7 +6486,7 @@ mod stage_b_tests {
             .iter()
             .map(|vs| sorted_union(vs.iter().map(|&a| maps.virt_supp[a].iter().copied())))
             .collect();
-        let npairs = nsh * (nsh + 1) / 2;
+        let npairs = ferric_integrals::shell_pairs::packed_len(nsh);
         let mut seen = vec![false; npairs * nshdf];
         // triples, integrals, (for each map) in order
         let (mut t_b, mut i_b, mut t_u, mut i_u, mut fl_b) = (0u64, 0f64, 0u64, 0f64, 0f64);
@@ -6506,7 +6505,7 @@ mod stage_b_tests {
                     if !((ins[ua] && inn[ub]) || (ins[ub] && inn[ua])) {
                         continue;
                     }
-                    let id = ua * (ua + 1) / 2 + ub;
+                    let id = ferric_integrals::shell_pairs::packed_index(ua, ub);
                     for &sp in &ps {
                         if qp[sp] * q[(ua, ub)] >= skip {
                             let w = (ddf[sp] * dobs[ua] * dobs[ub]) as f64;
