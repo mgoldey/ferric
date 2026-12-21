@@ -1,6 +1,6 @@
 //! Index layout for prototyping (`ferric_core::layout`, design
 //! `ordering-sparsity.md` §4): `Permutation`, `CurveFrame` +
-//! `spatial_order`, `IndexRuns`, `OrbitalSet`, and `atom_ao_ranges`
+//! `spatial_order`, `IndexRuns`, `submatrix`, `OrbitalSet`, and `atom_ao_ranges`
 //! (`PreparedBasis`'s AO → atom map is `AoIntegrals.ao_atoms()`).
 
 use super::{make_err, PyAoIntegrals};
@@ -229,6 +229,19 @@ impl PyIndexRuns {
             inner: IndexRuns::from_sorted(&ids, n),
         })
     }
+    /// The `points` (n, 3) within `r` of `centre` (boundary included), over
+    /// 0..n; ValueError unless r >= 0 (`inf` keeps every point).
+    #[staticmethod]
+    fn within(points: PyReadonlyArray2<'_, f64>, centre: [f64; 3], r: f64) -> PyResult<Self> {
+        if !(r >= 0.0) {
+            return Err(input_err(format!(
+                "IndexRuns.within: r must be >= 0, got {r}"
+            )));
+        }
+        Ok(Self {
+            inner: IndexRuns::within(&to_points(&points, "IndexRuns.within")?, centre, r),
+        })
+    }
     fn __len__(&self) -> usize {
         self.inner.len()
     }
@@ -272,6 +285,28 @@ impl PyIndexRuns {
             inner: self.inner.union(&other.inner),
         })
     }
+}
+
+/// The dense block `a[rows, cols]`, copied run by run.
+#[pyfunction]
+fn submatrix<'py>(
+    py: Python<'py>,
+    a: PyReadonlyArray2<'py, f64>,
+    rows: &PyIndexRuns,
+    cols: &PyIndexRuns,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let a = a.as_array();
+    let want = (rows.inner.universe(), cols.inner.universe());
+    if a.dim() != want {
+        return Err(input_err(format!(
+            "submatrix: a is {:?}, the index sets range over {want:?}",
+            a.dim()
+        )));
+    }
+    Ok(PyArray2::from_owned_array(
+        py,
+        layout::submatrix(a, &rows.inner, &cols.inner),
+    ))
 }
 
 /// Orbital columns with centroids and spreads, optionally curve-sorted.
@@ -341,5 +376,6 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyIndexRuns>()?;
     m.add_class::<PyOrbitalSet>()?;
     m.add_function(wrap_pyfunction!(spatial_order, m)?)?;
+    m.add_function(wrap_pyfunction!(submatrix, m)?)?;
     m.add_function(wrap_pyfunction!(atom_ao_ranges, m)?)
 }

@@ -57,6 +57,7 @@ mod layout;
 mod memory_plan;
 mod mo_factors;
 mod ov_pair;
+mod pair_domains;
 mod provenance;
 mod ragged_store;
 mod rpa_panels;
@@ -4271,6 +4272,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyUcphf>()?;
     layout::register(m)?;
     shell_pairs::register(m)?;
+    pair_domains::register(m)?;
     m.add_class::<PySortedBasis>()?;
     m.add_function(wrap_pyfunction!(certificate_from_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(ri_ov_pair_blocks, m)?)?;
