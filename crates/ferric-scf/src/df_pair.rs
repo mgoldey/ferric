@@ -106,6 +106,31 @@ pub fn half_transform_rows(n: usize, nocc: usize, naux: usize) -> usize {
     (HALF_TRANSFORM_BYTES / (n * nocc * 8).max(1)).clamp(1, naux.max(1))
 }
 
+/// The rows `partners` of the row-major `n × ncol` matrix `c`, as one
+/// contiguous row-major block: a slice of `c` itself when the partners are one
+/// run of consecutive functions, else copied into `buf`.
+fn partner_rows<'a>(
+    c: &'a [f64],
+    ncol: usize,
+    partners: &[u32],
+    buf: &'a mut Vec<f64>,
+) -> &'a [f64] {
+    let (Some(&first), Some(&last)) = (partners.first(), partners.last()) else {
+        return &[];
+    };
+    let (first, last) = (first as usize, last as usize);
+    // Ascending and distinct, so the span has no gap iff it has no spare room.
+    if last - first + 1 == partners.len() {
+        return &c[first * ncol..(last + 1) * ncol];
+    }
+    buf.clear();
+    for &nu in partners {
+        let nu = nu as usize;
+        buf.extend_from_slice(&c[nu * ncol..(nu + 1) * ncol]);
+    }
+    buf
+}
+
 /// Which AO pairs the pair-major tensor stores: per function `μ` the
 /// ascending list `sig(μ)` of partners, decided per shell pair.
 #[derive(Debug, Clone)]
@@ -1547,35 +1572,34 @@ impl PairMajor {
         }
         let t: &mut [f64] = buf;
         let (one, zero) = (1.0f64, 0.0f64);
+        let c = c.as_standard_layout();
+        let c_rows: &[f64] = c
+            .as_slice()
+            .ok_or_else(|| FerricError::General("pair-major K: C is not contiguous".into()))?;
         let mut p0 = 0usize;
         while p0 < naux {
             let pb = rows.min(naux - p0);
             let ld = pb * nocc;
             // T column μ (column-major, `ld` long) = B_μ[p0.., sig] · C[sig, :].
-            t[..n * ld]
-                .par_chunks_mut(ld)
-                .enumerate()
-                .for_each(|(mu, tcol)| {
+            t[..n * ld].par_chunks_mut(ld).enumerate().for_each_init(
+                Vec::new,
+                |gathered: &mut Vec<f64>, (mu, tcol)| {
                     let partners = self.layout.partners(mu);
                     let ns = partners.len();
                     if ns == 0 {
                         tcol.fill(0.0);
                         return;
                     }
-                    // C[sig, :] column-major (ns × nocc).
-                    let mut csig = vec![0.0f64; ns * nocc];
-                    for (r, &nu) in partners.iter().enumerate() {
-                        for i in 0..nocc {
-                            csig[i * ns + r] = c[(nu as usize, i)];
-                        }
-                    }
+                    // C[sig, :] row-major, i.e. its transpose column-major.
+                    let csig = partner_rows(c_rows, nocc, partners, gathered);
                     let (m, nn, kk, lda) = (pb as i32, nocc as i32, ns as i32, naux as i32);
                     // SAFETY: A is rows [p0, p0+pb) of the `naux × ns` block
-                    // (lda = naux), B is `ns × nocc`, C is `pb × nocc` = `tcol`.
+                    // (lda = naux), B is `nocc × ns` (ldb = nocc) and enters
+                    // transposed, C is `pb × nocc` = `tcol`.
                     unsafe {
                         dgemm_(
                             b"N\0".as_ptr(),
-                            b"N\0".as_ptr(),
+                            b"T\0".as_ptr(),
                             &m,
                             &nn,
                             &kk,
@@ -1583,13 +1607,14 @@ impl PairMajor {
                             self.block_ptr(mu).add(p0),
                             &lda,
                             csig.as_ptr(),
-                            &kk,
+                            &nn,
                             &zero,
                             tcol.as_mut_ptr(),
                             &m,
                         );
                     }
-                });
+                },
+            );
             // K += Tᵀ T as one DSYRK per fixed chunk of T's rows (the (P, i)
             // index), the partials folded in chunk order.
             let tptr = t.as_ptr() as usize;
@@ -2168,6 +2193,78 @@ mod tests {
         // The right size still dresses, through the same helper.
         let mut t = PairMajor::fill(op, &sys.obs, &sys.dfbs, layout).unwrap();
         t.dress(&sys.linv).unwrap();
+    }
+
+    /// [`partner_rows`] is the row selection of `c`: a consecutive partner list
+    /// is borrowed from `c` (nothing copied), one with gaps is gathered.
+    #[test]
+    fn partner_rows_borrows_a_run_and_gathers_the_rest() {
+        let (n, m) = (6usize, 3usize);
+        let c: Vec<f64> = (0..n * m).map(|x| x as f64).collect();
+        for (list, borrowed) in [
+            (vec![], true),
+            (vec![4], true),
+            (vec![1, 2, 3], true),
+            (vec![0, 1, 2, 3, 4, 5], true),
+            (vec![0, 2, 3, 5], false),
+        ] {
+            let want: Vec<f64> = list
+                .iter()
+                .flat_map(|&nu: &u32| (0..m).map(move |i| (nu as usize * m + i) as f64))
+                .collect();
+            // Stale content of an earlier, longer list must not survive.
+            let mut buf = vec![-1.0; 40];
+            assert_eq!(partner_rows(&c, m, &list, &mut buf), want, "{list:?}");
+            assert_eq!(buf.len() == 40, borrowed, "{list:?}");
+        }
+    }
+
+    /// K against `Σ_P (B_P C)(B_P C)ᵀ` formed by ndarray on a layout whose
+    /// partner lists come both as one run and with gaps, for `C` in row-major
+    /// and in column-major memory. Catches a factor block read with the wrong
+    /// stride or transposition on either path. Bar: 1e-11 of the largest
+    /// element (reassociation only).
+    #[test]
+    fn k_is_right_for_partner_lists_with_and_without_gaps() {
+        let sys = system("sto-3g");
+        let n = sys.obs.nbasis();
+        // A shell table that drops the pairs (s1, s2) with s1 + s2 = 4 or 7:
+        // gaps inside some rows, others untouched.
+        let nsh = sys.obs.nshells();
+        let q = Array2::from_shape_fn((nsh, nsh), |(a, b)| {
+            if a != b && (a + b == 4 || a + b == 7) {
+                0.0
+            } else {
+                1.0
+            }
+        });
+        let (dims, offs) = (sys.obs.shell_dims(), sys.obs.shell_offsets());
+        let layout = PairLayout::from_shell_bounds(&q, dims, offs, 1.0, 0.5);
+        let one_run = |mu: usize| {
+            let p = layout.partners(mu);
+            (p[p.len() - 1] - p[0]) as usize + 1 == p.len()
+        };
+        let runs = (0..n).filter(|&mu| one_run(mu)).count();
+        assert!(
+            runs > 0 && runs < n,
+            "vacuous: {runs} of {n} lists are runs"
+        );
+        let b = reference_b(&sys, &layout);
+        let mut t = PairMajor::fill(Operator::coulomb(), &sys.obs, &sys.dfbs, layout).unwrap();
+        t.dress(&sys.linv).unwrap();
+        let c = factor(n, 4);
+        let mut k_ref = Array2::<f64>::zeros((n, n));
+        for bp in b.outer_iter() {
+            let m = bp.dot(&c);
+            k_ref += &m.dot(&m.t());
+        }
+        let c_col_major = c.t().as_standard_layout().into_owned().reversed_axes();
+        assert!(!c_col_major.is_standard_layout());
+        for (what, c) in [("row-major C", &c), ("column-major C", &c_col_major)] {
+            let mut k = Array2::<f64>::zeros((n, n));
+            t.build_k_occ(c, &mut k).unwrap();
+            assert_close(what, &k, &k_ref, 1e-11);
+        }
     }
 
     /// Catches a K (or J) whose bits depend on the rayon pool: a reduction
