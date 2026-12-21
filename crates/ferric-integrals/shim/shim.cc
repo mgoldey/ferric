@@ -827,6 +827,54 @@ int scf_compute_eri_quartet_view(scf_engine *eng, const scf_basis *bs,
   }
 }
 
+int scf_engine_shell_pair_screen(const scf_engine *eng, double *ln_prec, int *method) {
+    if (!eng || !ln_prec || !method) return SCF_EINVAL;
+    if (static_cast<int>(eng->engine.oper()) <
+        static_cast<int>(Operator::first_2body_oper)) {
+        return SCF_EINVAL;
+    }
+    *ln_prec = ln_precision_of(eng->engine);
+    *method = static_cast<int>(eng->engine.screening_method());
+    return SCF_OK;
+}
+
+int scf_basis_empty_shell_pairs(const scf_basis *bs, double ln_prec, int method,
+                                unsigned char *empty) {
+    if (!bs || !empty) return SCF_EINVAL;
+    const auto m = static_cast<libint2::ScreeningMethod>(method);
+    // The two methods ShellPair::init takes without a Schwarz evaluator, and
+    // the only ones a compute() call without precomputed pair data accepts.
+    if (m != libint2::ScreeningMethod::Original &&
+        m != libint2::ScreeningMethod::Conservative) {
+        return SCF_EINVAL;
+    }
+  try {
+    ShellPair pair;
+    const size_t nsh = bs->bs.size();
+    size_t k = 0;
+    for (size_t i = 0; i < nsh; ++i) {
+        for (size_t j = 0; j <= i; ++j, ++k) {
+            // libint2 may build the pair in either order (it swaps by angular
+            // momentum) and the last bit of ln_scr depends on the order, so a
+            // pair counts as empty only if both orders are.
+            pair.init(bs->bs[i], bs->bs[j], ln_prec, m);
+            bool none = pair.primpairs.empty();
+            if (none) {
+                pair.init(bs->bs[j], bs->bs[i], ln_prec, m);
+                none = pair.primpairs.empty();
+            }
+            empty[k] = none ? 1 : 0;
+        }
+    }
+    return SCF_OK;
+  } catch (const std::exception &ex) {
+    std::fprintf(stderr, "%s: %s\n", __func__, ex.what());
+    return SCF_EINTERNAL;
+  } catch (...) {
+    return SCF_EINTERNAL;
+  }
+}
+
 void scf_engine_set_shellpair_cache_enabled(scf_engine *eng, int enabled) {
     eng->shellpair_cache.set_enabled(enabled != 0);
 }

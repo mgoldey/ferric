@@ -7,8 +7,10 @@ use crate::engine_pool::DF_ERI_PRECISION;
 use crate::operator::Operator;
 use crate::qqr3::QqrBounds3;
 use crate::schwarz::{schwarz, schwarz3_aux};
+use crate::shell_pairs::EmptyPairs;
 use ferric_core::FerricError;
 use ndarray::{Array2, Array3};
+use std::sync::OnceLock;
 
 /// Below this many aux shells, run the serial loop directly — avoids
 /// rayon/engine-construction overhead for free-atom/tiny-basis jobs.
@@ -84,6 +86,37 @@ fn coulomb_metric_2c_untimed(
 /// benzene/cc-pVDZ (~2e5 triples) 2.6x faster.
 pub const PAR_ERI3_TRIPLE_THRESHOLD: usize = 10_000;
 
+/// [`for_each_with_engine`] over 3-centre engines `(P|op|μν)` at
+/// [`DF_ERI_PRECISION`], with the orbital shell pairs those engines return
+/// null for at every aux shell: `f(engine, empty, i)` for `i` in `0..n`.
+///
+/// Every 3-index fill (dense, pair-screened RI-J, pair-major RI-K, shell
+/// block) runs on this, and skips the pairs in `empty` before it calls the
+/// engine. The skip changes no output: the engine returns `None` for them
+/// ([`EmptyPairs`]), which every fill treats as "leave the zeros".
+pub fn for_each_eri3_engine<E>(
+    (op, obs, dfbs): (Operator, &PreparedBasis, &PreparedBasis),
+    parallel: bool,
+    n: usize,
+    f: impl Fn(&mut Engine, &EmptyPairs, usize) -> Result<(), E> + Sync,
+) -> Result<(), E>
+where
+    E: From<FerricError> + Send,
+{
+    // Read from the first engine built; the others have the same settings.
+    let empty: OnceLock<EmptyPairs> = OnceLock::new();
+    for_each_with_engine(
+        parallel,
+        n,
+        || {
+            let eng = Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?;
+            empty.get_or_init(|| eng.empty_pairs(obs));
+            Ok(eng)
+        },
+        |eng, i| f(eng, empty.get().expect("set with the first engine"), i),
+    )
+}
+
 /// Build 3-center integrals (P|mn), shape (naux, nbasis, nbasis).
 ///
 /// Parallelized over `(aux shell, s1)` tasks (`fill_band`), one pooled
@@ -138,7 +171,8 @@ impl TripleScreen<'_> {
 /// orbital shell pair `(s1, s2 ≤ s1)` with `s1` in `s1s`, into a
 /// `(band_p1 - band_p0, nbas, nbas)` tensor holding the global aux rows
 /// `[band_p0, band_p1)`: the rows of `sp` outside the band are skipped, and so
-/// is every triple `screen` skips (it stays zero).
+/// is every triple `screen` skips and every pair in `empty`, which the engine
+/// would return null for (they stay zero).
 ///
 /// Returns `(kept, total)` shell-triple counts: `total` counts every
 /// `s1 ≥ s2` triple visited (0 for an `sp` that misses the band), `kept`
@@ -151,7 +185,7 @@ impl TripleScreen<'_> {
 /// with `s2 ≤ s1` and `s2' ≤ s1'`, i.e. `s1 = s1'`. So any split of the `s1`
 /// range across tasks gives the same tensor, bit for bit.
 fn fill_aux_shell_band(
-    eng: &mut Engine,
+    (eng, empty): (&mut Engine, &EmptyPairs),
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     (sp, s1s): (usize, std::ops::Range<usize>),
@@ -169,7 +203,7 @@ fn fill_aux_shell_band(
     for s1 in s1s {
         for s2 in 0..=s1 {
             total += 1;
-            if screen.skips(sp, s1, s2) {
+            if empty.contains(s1, s2) || screen.skips(sp, s1, s2) {
                 continue;
             }
             evaluated += 1;
@@ -213,6 +247,7 @@ static ERI3_SHELL_TRIPLES_EVALUATED: std::sync::atomic::AtomicUsize =
 /// Shell triples `(P|s1 s2)` handed to the integral engine by the aux-shell
 /// fill behind [`eri3_tensor`], [`eri3_block`] and every `ThreeIndexSource`
 /// tier, process-wide, since start or the last [`reset_eri3_triple_count`].
+/// Pairs skipped as [`EmptyPairs`] are not handed over, so not counted.
 ///
 /// One relaxed atomic add per fill task. It lets an MPI test check that a
 /// distributed fill evaluates, summed over the ranks, exactly the triples of
@@ -257,14 +292,14 @@ fn fill_band(
     let n_tasks = shells.len() * nsh_obs;
     let parallel = n_tasks * (nsh_obs + 1) / 2 >= PAR_ERI3_TRIPLE_THRESHOLD;
     let (n_kept, n_total) = (AtomicUsize::new(0), AtomicUsize::new(0));
-    for_each_with_engine(
+    for_each_eri3_engine(
+        (op, obs, dfbs),
         parallel,
         n_tasks,
-        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
-        |eng, t| -> Result<(), FerricError> {
+        |eng, empty, t| -> Result<(), FerricError> {
             let (sp, s1) = (shells[t / nsh_obs], t % nsh_obs);
             let (kept, total) = fill_aux_shell_band(
-                eng,
+                (eng, empty),
                 obs,
                 dfbs,
                 (sp, s1..s1 + 1),
@@ -428,13 +463,18 @@ pub fn eri3_shell_block(
     let parallel = nsh_df * pairs.len() >= PAR_ERI3_TRIPLE_THRESHOLD;
     let eri_ptr = eri.as_mut_ptr() as usize;
     let plane = n_l * n_r;
-    for_each_with_engine(
+    for_each_eri3_engine(
+        (op, obs, dfbs),
         parallel,
         nsh_df,
-        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
-        |eng, sp| -> Result<(), FerricError> {
+        |eng, empty, sp| -> Result<(), FerricError> {
             let (np, p0) = (dims_df[sp], offs_df[sp]);
+            let mut evaluated = 0;
             for &(s1, s2) in &pairs {
+                if empty.contains(s1, s2) {
+                    continue;
+                }
+                evaluated += 1;
                 let (hi, lo) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
                 let Some(block) = eng.compute_eri3(obs, dfbs, sp, hi, lo) else {
                     continue;
@@ -472,11 +512,10 @@ pub fn eri3_shell_block(
                     }
                 }
             }
+            ERI3_SHELL_TRIPLES_EVALUATED.fetch_add(evaluated, std::sync::atomic::Ordering::Relaxed);
             Ok(())
         },
     )?;
-    ERI3_SHELL_TRIPLES_EVALUATED
-        .fetch_add(nsh_df * pairs.len(), std::sync::atomic::Ordering::Relaxed);
     Ok(eri)
 }
 

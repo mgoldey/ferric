@@ -134,6 +134,11 @@
        "default": "1.0",
        "kind": "KEYWORD_ONLY",
        "name": "cache_gb"
+      },
+      {
+       "default": "False",
+       "kind": "KEYWORD_ONLY",
+       "name": "spatial_blocks"
       }
      ]
     },
@@ -8228,6 +8233,17 @@
     "name": "beta"
    }
   ],
+  "empty_shell_pairs": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ints"
+   },
+   {
+    "default": "1e-14",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "precision"
+   }
+  ],
   "esp_at_atoms": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -8593,6 +8609,16 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "coupling_cutoff"
+   }
+  ],
+  "partition_points": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "points"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "max_points"
    }
   ],
   "resp_charges": [

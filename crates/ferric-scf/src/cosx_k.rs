@@ -131,10 +131,12 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::timing::{PhaseAccumulator, PhaseToken};
 use ferric_core::FerricError;
 use ferric_dft::grid::{build_atomic_grid_pruned, AtomicGridConfig};
+use ferric_dft::xc_batch::partition_points;
 use ferric_integrals::ao_grid::AoEvalPlan;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::contraction_rotation::RotatedBasis;
-use ferric_integrals::cosx_a::{a_matrix_at_point_with, CosxScreen, PairBounds};
+use ferric_integrals::cosx_a::{a_matrix_at_point_with, CosxScreen};
+use ferric_integrals::cosx_screen::CoarseBounds;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi;
 use ferric_integrals::md3c1e::{Md3c1e, Md3c1eScratch, PointKernel, PrimPairSum, MAX_LTOT};
@@ -432,7 +434,7 @@ pub struct CosxConfig {
     /// ```
     ///
     /// where `bound_A` is the Hölder pair bound of `ferric_integrals::cosx_screen`
-    /// (`PairBounds::coarse_estimate_sphere` over the batch's bounding sphere;
+    /// (`CoarseBounds::coarse_estimate_sphere` over the batch's bounding sphere;
     /// never underestimates `max|A^g_{mu,nu}|`, anchored there over all
     /// `(la, lb)` to `(4, 4)`). The `max` over BOTH shells is required because
     /// the block feeds `G_{s1} += A F_{s2}` AND the mirror `G_{s2} += A F_{s1}`;
@@ -618,6 +620,18 @@ pub struct CosxConfig {
     /// `fp64_multiplier > 0` is refused. The SCF drivers and the COSX
     /// gradient still refuse anything but Coulomb.
     pub operator: Operator,
+    /// Reorder the grid so that every `COSX_BLOCK_POINTS` block, and every
+    /// kernel sub-batch inside it, is spatially compact (recursive bisection,
+    /// `ferric_dft::xc_batch::partition_points`). `false` (the default) keeps
+    /// the grid's atom order, whose blocks straddle atoms: a compact block
+    /// reaches fewer AOs, so the sparse half transforms and `K` products are
+    /// smaller. Same points and weights, so `K` differs from the atom-ordered
+    /// one by the screens' error (which blocks and sub-batches a shell is
+    /// dropped from) and by rounding. The order depends on the coordinates
+    /// only. Applies to every grid built from this config (SCF, coarse
+    /// schedule, final pass). The COSX gradient builds its own atom-ordered
+    /// grid with owners and weight derivatives and does not read this.
+    pub spatial_blocks: bool,
 }
 
 /// The record of a COSX final-grid pass ([`CosxConfig::final_grid`]).
@@ -812,6 +826,7 @@ impl CosxConfig {
             schedule: None,
             gc_rotation: None,
             operator: Operator::coulomb(),
+            spatial_blocks: false,
         }
     }
 }
@@ -960,7 +975,9 @@ pub struct CosxK<'a> {
     cfg: CosxConfig,
     points: Vec<[f64; 3]>,
     sqrt_w: Vec<f64>,
-    bounds: Option<PairBounds>,
+    /// The pair screen's data, one record per shell pair (md3c1e with a
+    /// `screen_thresh`; the cosx_a backend runs unscreened).
+    bounds: Option<CoarseBounds>,
     /// Analytic AO overlap `S`, only when `overlap_fit`.
     s_ao: Option<Array2<f64>>,
     /// Geometry-only; built during the first `build` and reused.
@@ -1083,9 +1100,28 @@ impl<'a> CosxK<'a> {
         if grid.is_empty() {
             return Err(FerricError::General("CosxK: empty exchange grid".into()));
         }
-        let points: Vec<[f64; 3]> = grid.iter().map(|p| p.xyz).collect();
-        let sqrt_w: Vec<f64> = grid.iter().map(|p| p.weight.abs().sqrt()).collect();
-        let block_group = check_budget(prep.nbasis(), cfg.backend, cfg.half_transform, mem_budget)?;
+        let mut points: Vec<[f64; 3]> = grid.iter().map(|p| p.xyz).collect();
+        let mut sqrt_w: Vec<f64> = grid.iter().map(|p| p.weight.abs().sqrt()).collect();
+        if cfg.spatial_blocks {
+            // Everything later built per point (`X`, `F`, `G`, the AO cache)
+            // is computed from these two in their order.
+            let order = spatial_order(&points);
+            points = order.iter().map(|&i| points[i as usize]).collect();
+            sqrt_w = order.iter().map(|&i| sqrt_w[i as usize]).collect();
+        }
+        // The kernel shells are the parent's, rotated or not: same count.
+        let bounds_bytes = if screens_pairs(&cfg) {
+            CoarseBounds::bytes_for(prep.nshells())
+        } else {
+            0
+        };
+        let block_group = check_budget(
+            prep.nbasis(),
+            cfg.backend,
+            cfg.half_transform,
+            bounds_bytes,
+            mem_budget,
+        )?;
         if let CosxHalfTransform::Sparse { eps_ao, eps_d } = cfg.half_transform {
             if !(eps_ao >= 0.0 && eps_ao.is_finite() && eps_d >= 0.0 && eps_d.is_finite()) {
                 return Err(FerricError::General(format!(
@@ -1135,17 +1171,15 @@ impl<'a> CosxK<'a> {
             (Some(k), true) => k.pair_flops_table(),
             _ => Vec::new(),
         };
-        let bounds = match cfg.screen_thresh {
-            Some(_) if rotated => Some(PairBounds::build_renormalized(kprep)?),
-            Some(_) => Some(PairBounds::build(kprep)?),
-            None => None,
-        };
         // The short-range kernel decays as a Gaussian beyond ~1/ω: bound it
         // so (the Coulomb 1/R bound is valid but keeps pairs erfc kills).
-        let bounds = match (bounds, point_kernel) {
-            (Some(b), PointKernel::Erfc { omega }) => Some(b.attenuate_erfc(omega)?),
-            (b, _) => b,
+        let erfc_omega = match point_kernel {
+            PointKernel::Erfc { omega } => Some(omega),
+            _ => None,
         };
+        let bounds = screens_pairs(&cfg)
+            .then(|| CoarseBounds::build(kprep, rotated, erfc_omega))
+            .transpose()?;
         let s_ao = cfg
             .overlap_fit
             .then(|| ferric_integrals::oneelectron::overlap(prep));
@@ -1278,15 +1312,6 @@ impl<'a> CosxK<'a> {
         Ok(x)
     }
 
-    /// Screen arguments for the A-build (`None` bounds + vacuous screen unless
-    /// `screen_thresh` is set).
-    fn screen_args(&self) -> (Option<&PairBounds>, CosxScreen) {
-        match self.cfg.screen_thresh {
-            None => (None, CosxScreen::none()),
-            Some(t) => (self.bounds.as_ref(), CosxScreen::at(t)),
-        }
-    }
-
     /// cosx_a backend: per-point dense `A^g` then a GEMV, parallel over
     /// points; each point owns one contiguous row of `G^T` `(B, nbf)`, returned
     /// transposed as a `(nbf, B)` view of the same memory (so the block GEMM
@@ -1299,7 +1324,6 @@ impl<'a> CosxK<'a> {
         acc: &BlockCounters,
     ) -> Result<Array2<f64>, FerricError> {
         let nbf = self.prep.nbasis();
-        let (bounds, screen) = self.screen_args();
         let prep = self.prep;
         let mut gt = Array2::<f64>::zeros((pts.len(), nbf));
         let rows = gt
@@ -1308,8 +1332,9 @@ impl<'a> CosxK<'a> {
         rows.par_chunks_mut(nbf).enumerate().try_for_each(
             |(g, row)| -> Result<(), FerricError> {
                 let t0 = Instant::now();
-                let pt = engines
-                    .with(|eng| a_matrix_at_point_with(eng, prep, &pts[g], bounds, screen))?;
+                let pt = engines.with(|eng| {
+                    a_matrix_at_point_with(eng, prep, &pts[g], None, CosxScreen::none())
+                })?;
                 let t1 = Instant::now();
                 let col = pt.a.dot(&f.column(g));
                 row.copy_from_slice(col.as_slice().expect("dot result contiguous"));
@@ -2634,7 +2659,7 @@ impl Region {
     /// The tightest valid geometric bound for this region: the smaller of the
     /// ball and the box bounds, both of which hold over every point in it.
     #[inline]
-    fn bound(&self, bounds: &PairBounds, s1: usize, s2: usize) -> f64 {
+    fn bound(&self, bounds: &CoarseBounds, s1: usize, s2: usize) -> f64 {
         let sph = bounds.coarse_estimate_sphere(s1, s2, &self.centre, self.radius);
         let bx = bounds.coarse_estimate_box(s1, s2, &self.lo, &self.hi);
         sph.min(bx)
@@ -2650,7 +2675,7 @@ impl Region {
 /// is preserved by construction: every group's bound is applied only to points
 /// in that group, and the union is what survives.
 struct BatchScreen<'b> {
-    bounds: &'b PairBounds,
+    bounds: &'b CoarseBounds,
     thresh: f64,
     /// Router threshold `fp64_multiplier * thresh`; `0.0` = router off.
     tau: f64,
@@ -2764,6 +2789,28 @@ fn note_cosx_precision(f32_blocks: usize, f32_fallbacks: usize) {
     }
 }
 
+/// The grid order of [`CosxConfig::spatial_blocks`]: `points` bisected into
+/// blocks of `COSX_BLOCK_POINTS`, and each block into kernel sub-batches of
+/// `COSX_SUB_BATCH_POINTS`. Every part but the last is full, so the fixed
+/// chunking of the build loops lands exactly on the parts. A function of the
+/// coordinates alone.
+fn spatial_order(points: &[[f64; 3]]) -> Vec<u32> {
+    let mut order = Vec::with_capacity(points.len());
+    for block in partition_points(points, COSX_BLOCK_POINTS) {
+        let xyz: Vec<[f64; 3]> = block.iter().map(|&i| points[i as usize]).collect();
+        for sub in partition_points(&xyz, COSX_SUB_BATCH_POINTS) {
+            order.extend(sub.iter().map(|&k| block[k as usize]));
+        }
+    }
+    order
+}
+
+/// Whether `cfg` screens shell pairs per sub-batch (and so holds pair bounds):
+/// the md3c1e backend with a `screen_thresh`; cosx_a refuses a positive one.
+fn screens_pairs(cfg: &CosxConfig) -> bool {
+    cfg.backend == CosxBackend::Md3c1e && cfg.screen_thresh.is_some()
+}
+
 /// Refuse a router multiplier that cannot act (the repo's dead-knob rule).
 fn check_router(cfg: &CosxConfig) -> Result<(), FerricError> {
     let m = cfg.fp64_multiplier;
@@ -2812,11 +2859,12 @@ fn shell_fmax_range(kern: &Md3c1e, f: &[f64], n: usize, g0: usize, g1: usize) ->
 /// planes (2 nbf x `COSX_SUB_BATCH_POINTS`) for md3c1e. The sparse half
 /// transform adds, at its dense worst case, two more planes (`X[A]`, `G[B]`)
 /// and two squares (`D[Λ,A]`, `D_occ`); its gathered products are bounded by
-/// the planes already counted.
+/// the planes already counted. `bounds_bytes` is what the pair screen keeps.
 fn check_budget(
     nbf: usize,
     backend: CosxBackend,
     half: CosxHalfTransform,
+    bounds_bytes: usize,
     mem_budget: usize,
 ) -> Result<usize, FerricError> {
     let budget = if mem_budget == 0 {
@@ -2847,13 +2895,15 @@ fn check_budget(
         .saturating_mul(8);
     let needed = planes
         .saturating_add(squares)
+        .saturating_add(bounds_bytes)
         .saturating_add(threads.saturating_mul(per_thread));
     if needed > budget {
         return Err(FerricError::General(format!(
-            "CosxK: one grid block needs {:.2} GB (nbf={nbf}, {COSX_BLOCK_POINTS} pts x {n_planes} planes + {threads} per-thread {} buffers) \
+            "CosxK: one grid block needs {:.2} GB (nbf={nbf}, {COSX_BLOCK_POINTS} pts x {n_planes} planes + {threads} per-thread {} buffers + {:.2} GB pair bounds) \
              but the memory budget is {:.2} GB — raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB or use fewer threads",
             needed as f64 / 1e9,
             backend.as_str(),
+            bounds_bytes as f64 / 1e9,
             budget as f64 / 1e9
         )));
     }
@@ -3178,7 +3228,7 @@ mod tests {
             ferric_core::mol::Molecule::parse_xyz("2\nh2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
         let bs = ferric_core::basis::bundled("sto-3g").unwrap();
         let prep = PreparedBasis::new(&mol, &bs).unwrap();
-        let bounds = PairBounds::build(&prep).unwrap();
+        let bounds = CoarseBounds::build(&prep, false, None).unwrap();
         // A single-group screen over a small ball, built from the points whose
         // Region reproduces the old (centre, radius) pair exactly.
         let pts = [[0.0, 0.0, 0.2], [0.0, 0.0, 1.2]];
@@ -3229,7 +3279,7 @@ mod tests {
             ferric_core::mol::Molecule::parse_xyz("2\nh2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
         let bs = ferric_core::basis::bundled("sto-3g").unwrap();
         let prep = PreparedBasis::new(&mol, &bs).unwrap();
-        let bounds = PairBounds::build(&prep).unwrap();
+        let bounds = CoarseBounds::build(&prep, false, None).unwrap();
         let region = Region::of(&[[0.0, 0.0, 0.2], [0.0, 0.0, 1.2]]);
         let est = region.bound(&bounds, 1, 0);
         // Two identical regions; group 0 has p0 = 0.5 est, group 1 p1 = 3 est
@@ -3425,12 +3475,46 @@ mod tests {
         assert!(validate_grid(&bad_rad).is_err());
     }
 
+    /// The reordered grid is the same set of points, and the build loops'
+    /// fixed chunks are the compact parts: far smaller than the input order's.
+    #[test]
+    fn spatial_order_permutes_and_fills_the_fixed_chunks_compactly() {
+        // Two interleaved clouds 40 Bohr apart: any input-order chunk spans both.
+        let pts: Vec<[f64; 3]> = (0..4 * COSX_BLOCK_POINTS)
+            .map(|i| {
+                let t = i as f64;
+                let c = if i % 2 == 0 { 0.0 } else { 40.0 };
+                [
+                    c + 3.0 * (1.7 * t).sin(),
+                    3.0 * (2.3 * t).sin(),
+                    3.0 * (3.1 * t).sin(),
+                ]
+            })
+            .collect();
+        let order = spatial_order(&pts);
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert!(sorted.iter().copied().eq(0..pts.len() as u32));
+        let q: Vec<[f64; 3]> = order.iter().map(|&i| pts[i as usize]).collect();
+        let mean_radius = |p: &[[f64; 3]], m: usize| {
+            let r: Vec<f64> = p.chunks(m).map(|c| Region::of(c).radius).collect();
+            r.iter().sum::<f64>() / r.len() as f64
+        };
+        for m in [COSX_BLOCK_POINTS, COSX_SUB_BATCH_POINTS] {
+            assert!(mean_radius(&pts, m) > 19.0);
+            assert!(mean_radius(&q, m) < 6.0, "{m}: {}", mean_radius(&q, m));
+        }
+    }
+
     #[test]
     fn budget_check_errors_when_too_small_and_passes_when_ample() {
         for b in [CosxBackend::Md3c1e, CosxBackend::CosxA] {
             for h in [CosxHalfTransform::Dense, CosxHalfTransform::SPARSE_DEFAULT] {
-                assert!(check_budget(100, b, h, 1).is_err());
-                assert!(check_budget(100, b, h, usize::MAX).is_ok());
+                assert!(check_budget(100, b, h, 0, 1).is_err());
+                assert!(check_budget(100, b, h, 0, usize::MAX).is_ok());
+                // What the pair screen keeps counts against the budget.
+                assert!(check_budget(100, b, h, 1 << 30, 1 << 30).is_err());
+                assert!(check_budget(100, b, h, 0, 1 << 30).is_ok());
             }
         }
     }
@@ -3448,13 +3532,13 @@ mod tests {
                 let (mut lo, mut hi) = (1usize, 1usize << 40);
                 while lo < hi {
                     let mid = lo + (hi - lo) / 2;
-                    if check_budget(100, b, h, mid).is_ok() {
+                    if check_budget(100, b, h, 0, mid).is_ok() {
                         hi = mid;
                     } else {
                         lo = mid + 1;
                     }
                 }
-                assert_eq!(check_budget(100, b, h, lo).ok(), Some(1));
+                assert_eq!(check_budget(100, b, h, 0, lo).ok(), Some(1));
             });
         assert!(ferric_core::memory::width_collapse_was_reported(
             "COSX grid-block group"

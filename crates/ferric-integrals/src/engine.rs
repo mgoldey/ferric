@@ -9,6 +9,7 @@ use crate::capability::{require_libint_class, LibintClass};
 use crate::ffi;
 use crate::ffi::CAtom;
 use crate::operator::{Operator, OperatorKind};
+use crate::shell_pairs::EmptyPairs;
 use ferric_core::external_potential::PointCharge;
 use ferric_core::FerricError;
 use std::os::raw::{c_int, c_void};
@@ -392,6 +393,34 @@ impl Engine {
         self.compute_quartet_checked(prep, sh1, sh2, sh3, sh4)
             .ok()
             .flatten()
+    }
+
+    /// The shell pairs of `prep` for which this two-electron engine returns
+    /// null whatever the other side is, because libint2 keeps no primitive
+    /// pair of theirs at this engine's precision. Read from libint2's own
+    /// pair data at the engine's own settings, and memoized on `prep`.
+    ///
+    /// [`EmptyPairs::none`] for the terf/terfc engines, which do not evaluate
+    /// through libint2's primitive screen (or, for the libint2-native one, can
+    /// refuse a call), for one-electron engines, and for a composite operator
+    /// whose components are screened differently.
+    pub fn empty_pairs(&self, prep: &PreparedBasis) -> EmptyPairs {
+        if self.can_refuse() {
+            return EmptyPairs::none();
+        }
+        let mut key: Option<(u64, c_int)> = None;
+        for &(_, h) in &self.handles {
+            let (mut ln_prec, mut method) = (0.0f64, 0 as c_int);
+            // SAFETY: `h` is a valid engine handle owned by this Engine; the
+            // shim writes the two locals.
+            let status = unsafe { ffi::scf_engine_shell_pair_screen(h, &mut ln_prec, &mut method) };
+            let this = (ln_prec.to_bits(), method);
+            if status != 0 || key.is_some_and(|k| k != this) {
+                return EmptyPairs::none();
+            }
+            key = Some(this);
+        }
+        key.map_or_else(EmptyPairs::none, |k| prep.empty_pairs(k))
     }
 
     /// True for the terf/terfc table engines, whose 4-center path can REFUSE a

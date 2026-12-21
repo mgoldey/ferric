@@ -32,6 +32,7 @@ use ferric_core::mol::Molecule;
 use ferric_integrals::ao_grid::eval_basis_on_points;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::cosx_a::{CosxScreen, PairBounds};
+use ferric_integrals::cosx_screen::CoarseBounds;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::md3c1e::Md3c1e;
 use ferric_integrals::oneelectron;
@@ -468,6 +469,42 @@ fn legacy_signed_overlap_bound_underestimates() {
         n_same_centre_zero > 0,
         "legacy same-centre mixed-l bounds should be ~0; checker did not see it"
     );
+}
+
+/// `CoarseBounds::build` never holds the per-point terms, and must still give
+/// exactly the region bounds of the `PairBounds` that does.
+#[test]
+fn coarse_bounds_alone_equal_the_full_build() {
+    let mol = Molecule::load_xyz(&testdata("testdata/molecules/alkane_4.xyz")).expect("xyz");
+    let prep = PreparedBasis::new(&mol, &bundled("def2-svp").expect("basis")).expect("prep");
+    for renormalize in [false, true] {
+        for omega in [None, Some(0.4)] {
+            let mut full = if renormalize {
+                PairBounds::build_renormalized(&prep)
+            } else {
+                PairBounds::build(&prep)
+            }
+            .expect("full bounds");
+            if let Some(w) = omega {
+                full = full.attenuate_erfc(w).expect("attenuate");
+            }
+            let alone = CoarseBounds::build(&prep, renormalize, omega).expect("coarse bounds");
+            assert_eq!(alone.nshells(), prep.nshells());
+            let mut positive = 0usize;
+            for s1 in 0..prep.nshells() {
+                for s2 in 0..=s1 {
+                    assert_eq!(alone.max_estimate(s1, s2), full.max_estimate(s1, s2));
+                    for (_, r) in probes(&mol, 4) {
+                        let e = alone.coarse_estimate(s1, s2, &r);
+                        assert_eq!(e, full.coarse_estimate(s1, s2, &r));
+                        positive += usize::from(e > 0.0);
+                    }
+                }
+            }
+            assert!(positive > 0);
+        }
+    }
+    assert!(CoarseBounds::build(&prep, false, Some(0.0)).is_err());
 }
 
 /// Trivial limit: a threshold of 0 (vacuous) and a threshold far below any

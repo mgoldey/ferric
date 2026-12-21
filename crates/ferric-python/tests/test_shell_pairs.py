@@ -89,3 +89,21 @@ def test_packed_index_and_len():
     with pytest.raises(ValueError):
         ferric.packed_index(1, 2)
     assert len(ferric.ShellPairSet.all(n)) == ferric.packed_len(n)
+
+
+def test_empty_shell_pairs_have_zero_integrals(ints):
+    e = ferric.empty_shell_pairs(ints)
+    n = ferric.ShellBounds(ints).nshells
+    assert e.shape == (n, n) and e.dtype == bool
+    assert np.array_equal(e, e.T)
+    assert e.any() and not e.diagonal().any()
+    # Tighter precision keeps more primitives; 0 keeps them all.
+    tight = ferric.empty_shell_pairs(ints, 1e-20)
+    assert not np.any(tight & ~e) and tight.sum() < e.sum()
+    assert not ferric.empty_shell_pairs(ints, 0.0).any()
+    # Independent bound: every dropped primitive product is below 1e-14, so
+    # the pair's Schwarz factor (an unscreened table) is negligible.
+    q = ferric.ShellBounds(ints).q
+    assert q[e].max() < 1e-11
+    with pytest.raises(ValueError):
+        ferric.empty_shell_pairs(ints, -1.0)

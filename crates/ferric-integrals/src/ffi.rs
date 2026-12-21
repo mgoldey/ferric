@@ -184,6 +184,24 @@ extern "C" {
     /// Returns 1 if the shell-pair cache is (or would be, if unset) enabled
     /// for this engine, 0 otherwise. Diagnostic/test use only.
     pub fn scf_engine_shellpair_cache_enabled(eng: *const c_void) -> c_int;
+    /// The primitive-pair screen of a 2-body engine: `log(precision)` as
+    /// libint2 holds it, and its `ScreeningMethod`. Returns `SCF_OK`, or
+    /// `SCF_EINVAL` for a null argument or a 1-body engine.
+    pub fn scf_engine_shell_pair_screen(
+        eng: *const c_void,
+        ln_prec: *mut c_double,
+        method: *mut c_int,
+    ) -> c_int;
+    /// Writes 1 to `empty[i(i+1)/2 + j]`, `j <= i`, when libint2's own
+    /// `ShellPair` of shells `i` and `j` holds no primitive pair at
+    /// `(ln_prec, method)`, else 0 (`nshells(nshells+1)/2` bytes). Returns
+    /// `SCF_OK`, `SCF_EINVAL` or [`SCF_EINTERNAL`].
+    pub fn scf_basis_empty_shell_pairs(
+        bs: *const c_void,
+        ln_prec: c_double,
+        method: c_int,
+        empty: *mut u8,
+    ) -> c_int;
     /// Fills `qmat` (row-major `nshells x nshells`, symmetric) with
     /// `Q[i,j] = sqrt(max_ab |(ab|ab)|)` over functions `a` in shell `i`, `b` in
     /// shell `j`, using the engine's operator. Returns `SCF_OK` (0) or

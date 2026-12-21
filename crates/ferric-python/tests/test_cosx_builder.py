@@ -196,3 +196,30 @@ def test_provenance_separates_the_two_modes(butane):
     ints.cosx_k(p, grid=GRID, unit_scale=False)
     text = str(ints.provenance())
     assert "unit_scale=true" in text and "unit_scale=false" in text
+
+
+def test_partition_points_fills_compact_batches():
+    r = np.random.default_rng(3)
+    # Two interleaved clouds 40 Bohr apart.
+    pts = r.uniform(-3, 3, (1000, 3))
+    pts[::2, 0] += 40.0
+    parts = ferric.partition_points(pts, 100)
+    assert np.array_equal(np.sort(np.concatenate(parts)), np.arange(1000))
+    assert [len(p) for p in parts] == [100] * 10
+    assert max(np.ptp(pts[p, 0]) for p in parts) < 10 < np.ptp(pts[:100, 0])
+    with pytest.raises(ValueError):
+        ferric.partition_points(pts[:, :2], 100)
+    with pytest.raises(ValueError):
+        ferric.partition_points(pts, 0)
+
+
+def test_spatial_blocks_reorder_only(octane):
+    ints, p = octane
+    a = ints.cosx_k(p, grid=GRID)
+    ck = ints.cosx_builder(grid=GRID, spatial_blocks=True)
+    b = ck.k(p)
+    # The same quadrature under other block screens: the bar is the screening
+    # bar of tests/cosx_k_anchors.rs. Different bits show the order changed.
+    assert 0 < np.abs(a - b).max() < 1e-6
+    # The kept AO values follow the order too.
+    assert ck.cache_bytes > 0 and np.array_equal(ck.k(p), b)

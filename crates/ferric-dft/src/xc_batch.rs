@@ -322,13 +322,17 @@ pub(crate) fn owned_shells(shells: &[LocatedShell]) -> Vec<OwnedShell> {
 ///
 /// Recursive bisection along the longest bounding-box axis. The split index is
 /// `max_pts · ceil(k/2)` with `k = ceil(n / max_pts)`, so leaves are full
-/// `max_pts` batches except for a few remainders (a plain median split would
+/// `max_pts` batches except the last (a plain median split would
 /// leave batches anywhere in `(max_pts/2, max_pts]`). The comparator is a
 /// total order — coordinate by `f64::total_cmp`, ties by index — and
 /// `select_nth_unstable_by` is a deterministic algorithm, so the partition is
 /// a pure function of `(xyz, max_pts)`. Each batch's indices are returned in
-/// ascending order. Every index appears in exactly one batch.
-pub(crate) fn partition_points(xyz: &[[f64; 3]], max_pts: usize) -> Vec<Vec<u32>> {
+/// ascending order. Every index appears in exactly one batch. Every batch but
+/// the last holds exactly `max_pts` points, so the batches laid end to end are
+/// the `max_pts`-point chunks of the reordered grid.
+///
+/// Also orders the COSX exchange grid (`ferric_scf::cosx_k`).
+pub fn partition_points(xyz: &[[f64; 3]], max_pts: usize) -> Vec<Vec<u32>> {
     let max_pts = max_pts.max(1);
     assert!(
         xyz.len() <= u32::MAX as usize,
@@ -2977,6 +2981,9 @@ mod tests {
                 seen.iter().all(|&c| c == 1),
                 "n={n} cap={cap}: not a partition"
             );
+            // Only the last batch may be short.
+            let full = parts.len().saturating_sub(1);
+            assert!(parts[..full].iter().all(|p| p.len() == cap));
         }
     }
 

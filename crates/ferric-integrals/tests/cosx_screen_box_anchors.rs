@@ -1,5 +1,5 @@
 //! Anchors for the axis-aligned-box region bound
-//! (`PairBounds::coarse_estimate_box`), written BEFORE it compiled per the
+//! (`CoarseBounds::coarse_estimate_box`), written BEFORE it compiled per the
 //! repo rule (EXACTNESS ANCHOR FIRST).
 //!
 //! # What is being added, and why

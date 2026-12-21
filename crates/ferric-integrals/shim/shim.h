@@ -155,6 +155,19 @@ void scf_engine_set_shellpair_cache_enabled(scf_engine *eng, int enabled);
 /* Returns 1 if the cache is currently enabled for this engine, 0 otherwise. */
 int  scf_engine_shellpair_cache_enabled(const scf_engine *eng);
 
+/* The primitive-pair screen of a 2-body engine: log(precision) as libint2
+ * holds it and the libint2 ScreeningMethod. Read only. Returns SCF_OK, or
+ * SCF_EINVAL for a null argument or a 1-body engine. */
+int scf_engine_shell_pair_screen(const scf_engine *eng, double *ln_prec, int *method);
+/* empty[i(i+1)/2 + j] = 1, j <= i, when libint2's own ShellPair of shells i
+ * and j holds no primitive pair at (ln_prec, method), else 0. A 2-body engine
+ * with that screen then returns null for every integral with this pair on one
+ * side. empty is caller-allocated, nshells(nshells+1)/2 bytes. Returns SCF_OK,
+ * SCF_EINVAL (null argument, or a method that needs Schwarz factors) or
+ * SCF_EINTERNAL. */
+int scf_basis_empty_shell_pairs(const scf_basis *bs, double ln_prec, int method,
+                                unsigned char *empty);
+
 /* Compute the shell-pair Schwarz Q matrix, Q[i,j] = sqrt(max |(ij|ij)|).
  * out is caller-allocated row-major (nshells, nshells).
  * Returns SCF_OK or SCF_EINTERNAL. */
