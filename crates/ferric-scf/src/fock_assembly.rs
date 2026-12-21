@@ -82,6 +82,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::packed_len;
 use ferric_integrals::three_index_source::{jk_storage, JkStorage};
 use ndarray::Array2;
 
@@ -744,7 +745,7 @@ fn dress_first(
         && ThreeIndexSource::dress_first_wanted(nao, naux, budget, dressed)
         && (!shared_with_j || crate::split_rij::SplitRiJ::supports(op, prep, dfbs));
     if taken {
-        let packed = naux * nao * (nao + 1) / 2 * 8;
+        let packed = naux * packed_len(nao) * 8;
         eprintln!(
             "[jk_storage] {}: the raw 3-index tensor ({:.2} GB packed) and DF-K's dressed \
              band ({:.2} GB) do not fit the memory budget ({:.2} GB) together; raw is \

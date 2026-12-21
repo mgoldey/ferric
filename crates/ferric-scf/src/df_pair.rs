@@ -78,7 +78,7 @@ use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::for_each_with_engine;
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
-use ferric_integrals::shell_pairs::{PairCut, PairOrder, ShellPairSet, Triangle};
+use ferric_integrals::shell_pairs::{packed_len, PairCut, PairOrder, ShellPairSet, Triangle};
 use ndarray::{Array2, Array3};
 use rayon::prelude::*;
 
@@ -236,7 +236,7 @@ impl PairLayout {
             shell_partners: vec![partners],
             shell_dims: dims.to_vec(),
             shell_offs: offs[..nsh].to_vec(),
-            kept_shell_pairs: nsh * (nsh + 1) / 2,
+            kept_shell_pairs: packed_len(nsh),
             thresh: 0.0,
             full: true,
         }

@@ -43,6 +43,7 @@
 //! report its own retained-pair fraction, so the accuracy/cost curve can be measured
 //! on a given system rather than assumed from either optimism or this caveat.
 
+use ferric_core::layout::IndexRuns;
 use ferric_core::FerricError;
 use ndarray::Array2;
 
@@ -98,14 +99,142 @@ impl PairDomains {
     }
 }
 
-/// Squared distance between two Boys centers.
-fn dist_sq(centers: &Array2<f64>, i: usize, j: usize) -> f64 {
-    let mut d = 0.0;
-    for ax in 0..3 {
-        let x = centers[(i, ax)] - centers[(j, ax)];
-        d += x * x;
+/// Slot of each retained unique pair `(i, j)`, `i <= j`, in a pair list; an
+/// ordered pair with `a > b` resolves to the transpose of `(b, a)`. Dense
+/// `nocc²` table, so a lookup is one load.
+#[derive(Debug, Clone)]
+pub struct PairIndex {
+    nocc: usize,
+    slot: Vec<Option<usize>>,
+}
+
+impl PairIndex {
+    /// Index `pairs` (position in the slice = slot).
+    ///
+    /// # Errors
+    ///
+    /// [`FerricError::General`] when a pair is not `i <= j < nocc` or is listed
+    /// twice.
+    pub fn new(nocc: usize, pairs: &[(usize, usize)]) -> Result<Self, FerricError> {
+        let mut slot = vec![None; nocc * nocc];
+        for (p, &(i, j)) in pairs.iter().enumerate() {
+            if i > j || j >= nocc {
+                return Err(FerricError::General(format!(
+                    "PairIndex: pair ({i}, {j}) is not i <= j < {nocc}"
+                )));
+            }
+            if slot[i * nocc + j].replace(p).is_some() {
+                return Err(FerricError::General(format!(
+                    "PairIndex: pair ({i}, {j}) is listed twice"
+                )));
+            }
+        }
+        Ok(Self { nocc, slot })
     }
-    d
+
+    /// `(slot, transposed)` of the ordered pair `(a, b)`, or `None` when the
+    /// pair is not in the list.
+    ///
+    /// # Panics
+    /// If an index is `>= nocc`.
+    pub fn get(&self, a: usize, b: usize) -> Option<(usize, bool)> {
+        let (i, j) = (a.min(b), a.max(b));
+        assert!(
+            j < self.nocc,
+            "PairIndex: orbital {j} out of range 0..{}",
+            self.nocc
+        );
+        self.slot[i * self.nocc + j].map(|p| (p, a > b))
+    }
+
+    /// Number of occupied orbitals the index spans.
+    pub fn nocc(&self) -> usize {
+        self.nocc
+    }
+}
+
+/// Require `(nocc, 3)` Boys centers.
+///
+/// # Errors
+///
+/// [`FerricError::General`] on any other shape.
+pub fn check_centers(centers: &Array2<f64>) -> Result<(), FerricError> {
+    if centers.ncols() != 3 {
+        return Err(FerricError::General(format!(
+            "Boys centers must be (nocc, 3); got ({}, {})",
+            centers.nrows(),
+            centers.ncols()
+        )));
+    }
+    Ok(())
+}
+
+/// Require a screening cutoff `>= 0` (`f64::INFINITY` disables a screen; NaN
+/// is refused).
+///
+/// # Errors
+///
+/// [`FerricError::General`] naming `what` otherwise.
+pub fn check_cutoff(what: &str, cutoff_bohr: f64) -> Result<(), FerricError> {
+    if !(cutoff_bohr >= 0.0) {
+        return Err(FerricError::General(format!(
+            "{what} cutoff must be >= 0 (got {cutoff_bohr}); use f64::INFINITY to disable \
+             screening"
+        )));
+    }
+    Ok(())
+}
+
+/// Squared distance between two Boys centers.
+pub fn center_dist_sq(centers: &Array2<f64>, i: usize, j: usize) -> f64 {
+    (0..3)
+        .map(|ax| (centers[(i, ax)] - centers[(j, ax)]).powi(2))
+        .sum()
+}
+
+impl PairDomains {
+    /// Domains over the pairs `i <= j` that `keep(i, j)` retains (diagonal pairs
+    /// always), coupled when their centroids lie within `coupling_cutoff_bohr`.
+    /// The core of every pair screen; `pair_cutoff` is recorded as given.
+    ///
+    /// # Errors
+    ///
+    /// [`FerricError::General`] on a malformed `centers` or coupling cutoff.
+    pub fn from_criterion(
+        centers: &Array2<f64>,
+        keep: impl Fn(usize, usize) -> bool,
+        pair_cutoff: f64,
+        coupling_cutoff_bohr: f64,
+    ) -> Result<Self, FerricError> {
+        check_centers(centers)?;
+        check_cutoff("pair coupling", coupling_cutoff_bohr)?;
+        let nocc = centers.nrows();
+        let pairs: Vec<(usize, usize)> = (0..nocc)
+            .flat_map(|i| (i..nocc).map(move |j| (i, j)))
+            .filter(|&(i, j)| i == j || keep(i, j))
+            .collect();
+        let centroids: Vec<[f64; 3]> = pairs
+            .iter()
+            .map(|&(i, j)| std::array::from_fn(|ax| 0.5 * (centers[(i, ax)] + centers[(j, ax)])))
+            .collect();
+        // A pair is at distance zero from itself, so it always couples to itself.
+        let coupled = centroids
+            .iter()
+            .map(|&c| {
+                IndexRuns::within(&centroids, c, coupling_cutoff_bohr)
+                    .iter()
+                    .collect()
+            })
+            .collect();
+        Ok(Self {
+            nocc,
+            pairs,
+            coupled,
+            centers: centers.to_owned(),
+            pair_cutoff,
+            coupling_cutoff: coupling_cutoff_bohr,
+        })
+    }
 }
 
 /// Build occupied pair domains from Boys centers.
@@ -129,63 +258,16 @@ pub fn build_pair_domains(
     pair_cutoff_bohr: f64,
     coupling_cutoff_bohr: f64,
 ) -> Result<PairDomains, FerricError> {
-    if centers.ncols() != 3 {
-        return Err(FerricError::General(format!(
-            "Boys centers must be (nocc, 3); got ({}, {})",
-            centers.nrows(),
-            centers.ncols()
-        )));
-    }
-    if pair_cutoff_bohr < 0.0 || coupling_cutoff_bohr < 0.0 {
-        return Err(FerricError::General(format!(
-            "pair domain cutoffs must be >= 0 (got pair={pair_cutoff_bohr}, \
-             coupling={coupling_cutoff_bohr}); use f64::INFINITY to disable screening"
-        )));
-    }
-    let nocc = centers.nrows();
-
-    // --- Pair list: i <= j, kept when close enough. Diagonals always kept. ---
+    // Before the criterion reads three columns.
+    check_centers(centers)?;
+    check_cutoff("pair domain", pair_cutoff_bohr)?;
     let pair_cut_sq = pair_cutoff_bohr * pair_cutoff_bohr;
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
-    for i in 0..nocc {
-        for j in i..nocc {
-            if i == j || dist_sq(centers, i, j) <= pair_cut_sq {
-                pairs.push((i, j));
-            }
-        }
-    }
-
-    // --- Pair centroids, for the coupling screen. ---
-    let centroid = |p: (usize, usize)| -> [f64; 3] {
-        std::array::from_fn(|ax| 0.5 * (centers[(p.0, ax)] + centers[(p.1, ax)]))
-    };
-    let cents: Vec<[f64; 3]> = pairs.iter().map(|&p| centroid(p)).collect();
-
-    let coup_cut_sq = coupling_cutoff_bohr * coupling_cutoff_bohr;
-    let mut coupled: Vec<Vec<usize>> = Vec::with_capacity(pairs.len());
-    for p in 0..pairs.len() {
-        let mut row = Vec::new();
-        for q in 0..pairs.len() {
-            if p == q {
-                row.push(q);
-                continue;
-            }
-            let d: f64 = (0..3).map(|ax| (cents[p][ax] - cents[q][ax]).powi(2)).sum();
-            if d <= coup_cut_sq {
-                row.push(q);
-            }
-        }
-        coupled.push(row);
-    }
-
-    Ok(PairDomains {
-        nocc,
-        pairs,
-        coupled,
-        centers: centers.to_owned(),
-        pair_cutoff: pair_cutoff_bohr,
-        coupling_cutoff: coupling_cutoff_bohr,
-    })
+    PairDomains::from_criterion(
+        centers,
+        |i, j| center_dist_sq(centers, i, j) <= pair_cut_sq,
+        pair_cutoff_bohr,
+        coupling_cutoff_bohr,
+    )
 }
 
 /// Convenience: unscreened domains over `nocc` orbitals, for exactness baselines.
@@ -245,20 +327,13 @@ pub fn screened_hh_ladder(
     }
 
     // Spatial-pair -> retained-pair-index lookup, so the inner loop is O(1).
-    let nocc = domains.nocc;
-    let mut pair_index = vec![usize::MAX; nocc * nocc];
-    for (idx, &(i, j)) in domains.pairs.iter().enumerate() {
-        pair_index[i * nocc + j] = idx;
-        pair_index[j * nocc + i] = idx;
-    }
+    let index = PairIndex::new(domains.nocc, &domains.pairs)?;
     // Which spatial (k,l) may couple into spatial (i,j)?
     let couples = |i: usize, j: usize, k: usize, l: usize| -> bool {
-        let p = pair_index[i * nocc + j];
-        let q = pair_index[k * nocc + l];
-        if p == usize::MAX || q == usize::MAX {
-            return false; // one of the pairs was screened out entirely
+        match (index.get(i, j), index.get(k, l)) {
+            (Some((p, _)), Some((q, _))) => domains.coupled[p].binary_search(&q).is_ok(),
+            _ => false, // one of the pairs was screened out entirely
         }
-        domains.coupled[p].binary_search(&q).is_ok()
     };
 
     let mut x = ndarray::ArrayD::<f64>::zeros(ndarray::IxDyn(&[no2, no2, nv2, nv2]));
@@ -389,6 +464,35 @@ mod tests {
         let c = two_clusters();
         assert!(build_pair_domains(&c, -1.0, f64::INFINITY).is_err());
         assert!(build_pair_domains(&c, f64::INFINITY, -1.0).is_err());
+        assert!(build_pair_domains(&c, f64::NAN, 1.0).is_err());
+        assert!(build_pair_domains(&c, 1.0, f64::NAN).is_err());
+    }
+
+    #[test]
+    fn pair_index_resolves_both_orders_and_missing_pairs() {
+        let idx = PairIndex::new(3, &[(0, 0), (0, 2), (1, 1)]).unwrap();
+        assert_eq!(idx.nocc(), 3);
+        assert_eq!(idx.get(0, 0), Some((0, false)));
+        assert_eq!(idx.get(0, 2), Some((1, false)));
+        assert_eq!(idx.get(2, 0), Some((1, true)));
+        assert_eq!(idx.get(1, 2), None);
+        assert!(PairIndex::new(3, &[(2, 0)]).is_err(), "not i <= j");
+        assert!(PairIndex::new(3, &[(0, 3)]).is_err(), "out of range");
+        assert!(PairIndex::new(3, &[(0, 1), (0, 1)]).is_err(), "repeated");
+    }
+
+    /// Coupling rows against an explicit centroid-distance loop.
+    #[test]
+    fn coupling_matches_a_direct_centroid_scan() {
+        let c = two_clusters();
+        let d = build_pair_domains(&c, f64::INFINITY, 9.0).unwrap();
+        let x = |p: usize| 0.5 * (c[(d.pairs[p].0, 0)] + c[(d.pairs[p].1, 0)]);
+        for (p, row) in d.coupled.iter().enumerate() {
+            let want: Vec<usize> = (0..d.pairs.len())
+                .filter(|&q| (x(p) - x(q)).abs() <= 9.0)
+                .collect();
+            assert_eq!(row, &want, "pair {p}");
+        }
     }
 
     /// A malformed centers array is a caller bug and must error, not panic later.

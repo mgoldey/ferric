@@ -64,7 +64,9 @@
 //! `naux·|T|`, with no `naux·nao²` and no `naux·no·nv` tensor. The VV-HV build
 //! and Boys localization are dense `nao³`-class steps.
 
+use ferric_core::layout::{rows_as_points, submatrix, IndexRuns};
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;
+use ferric_integrals::shell_pairs::packed_len;
 use std::time::Instant;
 
 use ferric_core::basis::BasisSet;
@@ -186,14 +188,12 @@ impl std::fmt::Display for LocalStats {
 
 /// Per-LMO domains and the derived index sets.
 struct LocalDomains {
-    /// Per LMO: AO indices of the neighbourhood `N_i`, in shell order.
-    ao: Vec<Vec<usize>>,
+    /// Per LMO: AOs of the neighbourhood `N_i` (whole shells).
+    ao: Vec<IndexRuns>,
     /// Column offsets of each LMO's block of `X` (over `N_i`); length `n_lmo + 1`.
     x_off: Vec<usize>,
-    /// Per LMO, per shell: local AO offset of that shell in `N_i`, or `u32::MAX`.
-    shell_pos: Vec<Vec<u32>>,
-    /// Per LMO: sorted LVO indices of `V_i`.
-    vir: Vec<Vec<usize>>,
+    /// Per LMO: the LVOs of `V_i`.
+    vir: Vec<IndexRuns>,
     /// Column offsets of each LMO's block of `T`; length `n_lmo + 1`.
     t_off: Vec<usize>,
     /// Per LMO: kept partners `j` (T3), sorted, including `i`.
@@ -203,8 +203,14 @@ struct LocalDomains {
     pair_owners: Vec<((usize, usize), Vec<(u32, u8)>)>,
 }
 
-fn dist2(a: &Array2<f64>, i: usize, b: [f64; 3]) -> f64 {
-    (0..3).map(|k| (a[(i, k)] - b[k]).powi(2)).sum()
+/// Start of each block when blocks of `sets[i].len()` are laid end to end;
+/// length `sets.len() + 1`.
+fn block_offsets(sets: &[IndexRuns]) -> Vec<usize> {
+    let mut off = vec![0usize; sets.len() + 1];
+    for (i, v) in sets.iter().enumerate() {
+        off[i + 1] = off[i] + v.len();
+    }
+    off
 }
 
 fn build_local_domains(
@@ -217,65 +223,45 @@ fn build_local_domains(
     let n_lmo = occ_c.nrows();
     let n_lvo = vir_c.nrows();
     let nsh = obs.nshells();
-    let sc = obs.shell_centers();
     let offs = obs.shell_offsets();
-    let shells_within = |r: f64| -> Vec<Vec<usize>> {
-        (0..n_lmo)
-            .map(|i| {
-                (0..nsh)
-                    .filter(|&s| dist2(occ_c, i, sc[s]) <= r * r)
-                    .collect()
-            })
+    let lmo_centres = rows_as_points(occ_c.view());
+    let within = |points: &[[f64; 3]], r: f64| -> Vec<IndexRuns> {
+        lmo_centres
+            .iter()
+            .map(|&c| IndexRuns::within(points, c, r))
             .collect()
     };
-    let occ_shells = shells_within(radii.occ);
+    let occ_shells = within(&obs.shell_centers(), radii.occ);
     // TA: Schwarz-significant partners of the LMO support.
-    let nshells: Vec<Vec<usize>> = occ_shells
+    let nshells: Vec<IndexRuns> = occ_shells
         .iter()
         .map(|d1| {
-            (0..nsh)
-                .filter(|&y| d1.iter().any(|&x| q_sh[(x, y)] >= radii.pair_tau))
-                .collect()
+            let near: Vec<bool> = (0..nsh)
+                .map(|y| d1.iter().any(|x| q_sh[(x, y)] >= radii.pair_tau))
+                .collect();
+            IndexRuns::from_mask(&near)
         })
         .collect();
 
-    let mut ao = Vec::with_capacity(n_lmo);
-    let mut shell_pos = Vec::with_capacity(n_lmo);
-    let mut x_off = vec![0usize; n_lmo + 1];
-    for (i, dom) in nshells.iter().enumerate() {
-        let mut pos = vec![u32::MAX; nsh];
-        let mut list = Vec::new();
-        for &s in dom {
-            pos[s] = list.len() as u32;
-            list.extend(offs[s]..offs[s + 1]);
-        }
-        x_off[i + 1] = x_off[i] + list.len();
-        ao.push(list);
-        shell_pos.push(pos);
-    }
-
-    let vir: Vec<Vec<usize>> = (0..n_lmo)
-        .map(|i| {
-            (0..n_lvo)
-                .filter(|&a| {
-                    let c = [vir_c[(a, 0)], vir_c[(a, 1)], vir_c[(a, 2)]];
-                    dist2(occ_c, i, c) <= radii.vir * radii.vir
-                })
-                .collect()
+    let ao: Vec<IndexRuns> = nshells
+        .iter()
+        .map(|dom| {
+            let list: Vec<usize> = dom.iter().flat_map(|s| offs[s]..offs[s + 1]).collect();
+            IndexRuns::from_sorted(&list, obs.nbasis())
         })
         .collect();
-    let mut t_off = vec![0usize; n_lmo + 1];
-    for (i, v) in vir.iter().enumerate() {
-        t_off[i + 1] = t_off[i] + v.len();
-    }
+    let x_off = block_offsets(&ao);
+
+    let vir = within(&rows_as_points(vir_c.view()), radii.vir);
+    let t_off = block_offsets(&vir);
 
     let nbrs = partners(&vir, n_lvo);
 
     let mut owners: std::collections::BTreeMap<(usize, usize), Vec<(u32, u8)>> = Default::default();
     for i in 0..n_lmo {
         let mut bits: std::collections::BTreeMap<(usize, usize), u8> = Default::default();
-        for &x in &occ_shells[i] {
-            for &y in &nshells[i] {
+        for x in occ_shells[i].iter() {
+            for y in nshells[i].iter() {
                 if x >= y {
                     *bits.entry((x, y)).or_default() |= 1;
                 } else {
@@ -291,7 +277,6 @@ fn build_local_domains(
     LocalDomains {
         ao,
         x_off,
-        shell_pos,
         vir,
         t_off,
         nbrs,
@@ -300,18 +285,18 @@ fn build_local_domains(
 }
 
 /// T3: `j` is a partner of `i` when `V_i` and `V_j` share an LVO.
-fn partners(vir: &[Vec<usize>], n_lvo: usize) -> Vec<Vec<usize>> {
+fn partners(vir: &[IndexRuns], n_lvo: usize) -> Vec<Vec<usize>> {
     let n_lmo = vir.len();
     let mut lmos_of_lvo: Vec<Vec<usize>> = vec![Vec::new(); n_lvo];
     for (i, v) in vir.iter().enumerate() {
-        for &a in v {
+        for a in v.iter() {
             lmos_of_lvo[a].push(i);
         }
     }
     vir.iter()
         .map(|v| {
             let mut seen = vec![false; n_lmo];
-            for &a in v {
+            for a in v.iter() {
                 for &j in &lmos_of_lvo[a] {
                     seen[j] = true;
                 }
@@ -335,7 +320,7 @@ fn energy_cut(
     let mut new_vir = Vec::with_capacity(dom.vir.len());
     for (i, v) in dom.vir.iter().enumerate() {
         let mut kept = Vec::new();
-        for (q, &a) in v.iter().enumerate() {
+        for (q, a) in v.iter().enumerate() {
             let col = dom.t_off[i] + q;
             let norm2: f64 = h_hat.column(col).iter().map(|x| x * x).sum();
             if norm2 / (f_vir[a] - f_occ[i]) >= tau {
@@ -343,15 +328,11 @@ fn energy_cut(
                 keep_cols.push(col);
             }
         }
-        new_vir.push(kept);
-    }
-    let mut t_off = vec![0usize; new_vir.len() + 1];
-    for (i, v) in new_vir.iter().enumerate() {
-        t_off[i + 1] = t_off[i] + v.len();
+        new_vir.push(IndexRuns::from_sorted(&kept, n_lvo));
     }
     dom.nbrs = partners(&new_vir, n_lvo);
+    dom.t_off = block_offsets(&new_vir);
     dom.vir = new_vir;
-    dom.t_off = t_off;
     h_hat.select(ndarray::Axis(1), &keep_cols)
 }
 
@@ -395,8 +376,11 @@ fn occ_half_transform(
                     let ci = dom.x_off[i];
                     let fwd = bits & 1 != 0;
                     let rev = bits & 2 != 0 && s1 != s2;
-                    let pos1 = dom.shell_pos[i][s1] as usize;
-                    let pos2 = dom.shell_pos[i][s2] as usize;
+                    // Column of a shell's first AO in this LMO's block; only the
+                    // shell on the N_i side of a term is in N_i.
+                    let col = |s: usize| dom.ao[i].local_of(offs_obs[s]).expect("shell in N_i");
+                    let pos1 = if rev { col(s1) } else { 0 };
+                    let pos2 = if fwd { col(s2) } else { 0 };
                     for p in 0..np {
                         // SAFETY: row p0+p belongs to aux shell sp, which only this
                         // worker touches; columns stay inside [0, ntot).
@@ -436,9 +420,7 @@ fn vir_transform(x: &Array2<f64>, c_vl: &Array2<f64>, dom: &LocalDomains) -> Arr
     let blocks: Vec<Array2<f64>> = (0..dom.vir.len())
         .into_par_iter()
         .map(|i| {
-            let n_i = &dom.ao[i];
-            let v_i = &dom.vir[i];
-            let c = Array2::from_shape_fn((n_i.len(), v_i.len()), |(p, q)| c_vl[(n_i[p], v_i[q])]);
+            let c = submatrix(c_vl.view(), &dom.ao[i], &dom.vir[i]);
             x.slice(s![.., dom.x_off[i]..dom.x_off[i + 1]]).dot(&c)
         })
         .collect();
@@ -456,9 +438,9 @@ fn point_energy(h_hat: &Array2<f64>, dom: &LocalDomains, e: &Array2<f64>, q: &Ar
     for (i, vi) in dom.vir.iter().enumerate() {
         let (ci0, ci1) = (dom.t_off[i], dom.t_off[i + 1]);
         for &j in &dom.nbrs[i] {
-            let vj = &dom.vir[j];
             let eij = e[(i, j)];
-            let g = Array2::from_shape_fn((vj.len(), vi.len()), |(x, y)| eij * q[(vj[x], vi[y])]);
+            let mut g = submatrix(q.view(), &dom.vir[j], vi);
+            g.mapv_inplace(|x| eij * x);
             let hj = h_hat.slice(s![.., dom.t_off[j]..dom.t_off[j + 1]]);
             let mut wi = w.slice_mut(s![.., ci0..ci1]);
             general_mat_mul(1.0, &hj, &g, 1.0, &mut wi);
@@ -523,12 +505,12 @@ pub fn sos_local_energy(
     st.n_lmo = c_occ.ncols();
     st.n_lvo = c_vl.ncols();
     st.t_size = *dom.t_off.last().unwrap();
-    st.vdom_max = dom.vir.iter().map(Vec::len).max().unwrap_or(0);
+    st.vdom_max = dom.vir.iter().map(IndexRuns::len).max().unwrap_or(0);
     st.vdom_mean = st.t_size as f64 / st.n_lmo.max(1) as f64;
     st.ao_mean = *dom.x_off.last().unwrap() as f64 / st.n_lmo.max(1) as f64;
     st.n_pairs = dom.nbrs.iter().map(Vec::len).sum();
     st.n_shell_pairs = dom.pair_owners.len();
-    st.n_shell_pairs_total = obs.nshells() * (obs.nshells() + 1) / 2;
+    st.n_shell_pairs_total = packed_len(obs.nshells());
     st.boys_converged = boys.converged;
     st.t_spaces = t0.elapsed().as_secs_f64();
 
@@ -576,7 +558,7 @@ pub fn sos_local_energy(
             .collect();
         let cut = energy_cut(h_hat, &mut dom, &f_occ, &f_vir, radii.energy_tau, st.n_lvo);
         st.t_size = *dom.t_off.last().unwrap();
-        st.vdom_max = dom.vir.iter().map(Vec::len).max().unwrap_or(0);
+        st.vdom_max = dom.vir.iter().map(IndexRuns::len).max().unwrap_or(0);
         st.vdom_mean = st.t_size as f64 / st.n_lmo.max(1) as f64;
         st.n_pairs = dom.nbrs.iter().map(Vec::len).sum();
         cut

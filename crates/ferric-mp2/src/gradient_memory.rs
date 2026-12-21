@@ -22,6 +22,7 @@ use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::shell_pairs::packed_len;
 use ferric_integrals::three_index_source::jk_storage::{memory_tier, Tier};
 
 /// Upper bound on `Σ_s m_s²` over the exchange channels of the fitted
@@ -84,7 +85,7 @@ impl FittedGradientShape {
 /// lower triangle, or one streaming block when it spills.
 fn raw_tensor_elems(nao: usize, naux: usize, budget_bytes: usize) -> usize {
     let square = naux * nao * nao;
-    let packed = naux * nao * (nao + 1) / 2;
+    let packed = naux * packed_len(nao);
     match memory_tier(nao, naux, budget_bytes) {
         Some(Tier::InCore) => square,
         Some(Tier::InCorePacked) => packed + gradient_block_elems(nao, naux, budget_bytes),
@@ -143,7 +144,7 @@ pub fn fitted_gradient_plan(
         )
         .reserve(
             "RI-K dressed band, packed (JK aux)",
-            naux_jk * nao * (nao + 1) / 2,
+            naux_jk * packed_len(nao),
             Lifetime::Resident,
         )
         .reserve(
@@ -326,7 +327,7 @@ pub fn fitted_gradient_plan_unrestricted(
     )
     .reserve(
         "RI-K dressed band, packed (JK aux)",
-        naux_jk * nao * (nao + 1) / 2,
+        naux_jk * packed_len(nao),
         Lifetime::Resident,
     )
     .reserve(

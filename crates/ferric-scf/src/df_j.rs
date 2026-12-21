@@ -101,6 +101,7 @@ use ferric_core::timing::Stage;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::packed_len;
 use ferric_integrals::three_index_source::{
     F32Declined, F32Rounding, PairScreen, ThreeIndexSource,
 };
@@ -1233,7 +1234,7 @@ fn pass2_block(
 /// doubled, written without the intermediate halving, so a non-symmetric `D`
 /// gives exactly the contraction the unpacked path computes.
 pub(crate) fn packed_density_weights(d: &Array2<f64>, n: usize) -> Array1<f64> {
-    let mut w = Array1::<f64>::zeros(n * (n + 1) / 2);
+    let mut w = Array1::<f64>::zeros(packed_len(n));
     let mut k = 0usize;
     for mu in 0..n {
         for nu in 0..mu {
@@ -1302,7 +1303,7 @@ impl DfJ<'_> {
         let n = self.source.nao();
         let chunk = chunk_width(n);
         let w = packed_density_weights(d, n);
-        let pair = n * (n + 1) / 2;
+        let pair = packed_len(n);
 
         let mut d_p = Array1::<f64>::zeros(naux);
         let pass1 = self.source.for_each_packed_block(chunk, |blk| {
@@ -1744,8 +1745,7 @@ mod tests {
             PreparedBasis::new(&mol, &basis::bundled("def2-universal-jkfit").unwrap()).unwrap();
         let op = Operator::coulomb();
         let budget = 1usize << 30;
-        let need =
-            ThreeIndexSource::ri_j_f32_bytes(dfbs.nbasis(), obs.nbasis() * (obs.nbasis() + 1) / 2);
+        let need = ThreeIndexSource::ri_j_f32_bytes(dfbs.nbasis(), packed_len(obs.nbasis()));
         let stream =
             || ThreeIndexSource::build_dress_stream(op, &mol, &obs, &dfbs, budget).unwrap();
         assert!(

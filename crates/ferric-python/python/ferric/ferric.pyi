@@ -9960,6 +9960,13 @@ class IndexRuns:
     def __init__(self, ids: Sequence[int], n: int) -> None:
         """From ascending ``ids`` (repeats merged); ValueError otherwise."""
         ...
+    @staticmethod
+    def within(
+        points: NDArray[np.float64], centre: Sequence[float], r: float
+    ) -> IndexRuns:
+        """The ``points`` (n, 3) within ``r`` of ``centre`` (boundary
+        included), over 0..n; ValueError unless ``r >= 0``."""
+        ...
     def __len__(self) -> int: ...
     def __contains__(self, i: int) -> bool: ...
     @property
@@ -10000,6 +10007,34 @@ class OrbitalSet:
 
 def spatial_order(points: NDArray[np.float64], frame: CurveFrame) -> Permutation:
     """The permutation sorting ``points`` (n, 3) by (curve key, input index)."""
+    ...
+
+def submatrix(
+    a: NDArray[np.float64], rows: IndexRuns, cols: IndexRuns
+) -> NDArray[np.float64]:
+    """The dense block ``a[rows, cols]``, copied run by run."""
+    ...
+
+class PairIndex:
+    """Slot of each retained pair (i, j), i <= j, in a pair list."""
+
+    def __init__(self, nocc: int, pairs: Sequence[tuple[int, int]]) -> None:
+        """ValueError on a repeated pair or one that is not i <= j < nocc."""
+        ...
+    @property
+    def nocc(self) -> int: ...
+    def get(self, a: int, b: int) -> tuple[int, bool] | None:
+        """(slot, transposed) of the ordered pair (a, b), or None."""
+        ...
+
+def pair_domains(
+    centers: NDArray[np.float64],
+    pair_cutoff: float | None = None,
+    coupling_cutoff: float | None = None,
+) -> tuple[list[tuple[int, int]], list[list[int]]]:
+    """Pairs i <= j whose ``centers`` (nocc, 3) lie within ``pair_cutoff``
+    (diagonal pairs always), and per pair the slots of the pairs whose
+    centroids lie within ``coupling_cutoff``. Bohr; None disables a screen."""
     ...
 
 def atom_ao_ranges(ints: AoIntegrals) -> list[tuple[int, int]]:

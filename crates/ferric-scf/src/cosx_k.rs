@@ -139,6 +139,7 @@ use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi;
 use ferric_integrals::md3c1e::{Md3c1e, Md3c1eScratch, PointKernel, PrimPairSum, MAX_LTOT};
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ndarray::Array2;
 use ndarray_linalg::{Cholesky, Diag, SolveTriangular, UPLO};
 use rayon::prelude::*;
@@ -1614,18 +1615,16 @@ impl<'a> CosxK<'a> {
                 let mut scr = kern.scratch();
                 let mut blk = Vec::new();
                 let mut sab = Vec::new();
-                for s1 in 0..kern.nshells() {
-                    for s2 in 0..=s1 {
-                        let r = screen.as_mut().map(|sc| sc.classify(s1, s2));
-                        if r != Some(Route::F32) {
-                            continue;
-                        }
-                        let need = kern.shell_dim(s1) * kern.shell_dim(s2) * n;
-                        blk.resize(need, 0.0);
-                        sab.resize(need, 0.0);
-                        kern.pair_block_f32_bound(s1, s2, sub, &mut scr, sum, &mut blk, &mut sab)?;
-                        accumulate_pair(kern, s1, s2, n, &blk, &fabs, &mut y);
+                for (s1, s2) in Triangle::Lower.pairs(kern.nshells()) {
+                    let r = screen.as_mut().map(|sc| sc.classify(s1, s2));
+                    if r != Some(Route::F32) {
+                        continue;
                     }
+                    let need = kern.shell_dim(s1) * kern.shell_dim(s2) * n;
+                    blk.resize(need, 0.0);
+                    sab.resize(need, 0.0);
+                    kern.pair_block_f32_bound(s1, s2, sub, &mut scr, sum, &mut blk, &mut sab)?;
+                    accumulate_pair(kern, s1, s2, n, &blk, &fabs, &mut y);
                 }
                 Ok(y)
             })

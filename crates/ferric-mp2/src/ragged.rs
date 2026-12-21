@@ -4,6 +4,7 @@
 //! assembly path — the block layout, Eq-8 pattern conventions, and the
 //! solver are documented there and in wiki/amplitude-threshold-lmp2.md.
 
+use crate::ragged_transport::position_map;
 use ndarray::Array2;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -377,14 +378,8 @@ pub fn pair_block_from_g_cand_gated(
         }
     }
     let nv_glob = fv.len();
-    let mut pos_da = vec![usize::MAX; nv_glob];
-    for (k, &a) in da.iter().enumerate() {
-        pos_da[a] = k;
-    }
-    let mut pos_db = vec![usize::MAX; nv_glob];
-    for (k, &b) in db.iter().enumerate() {
-        pos_db[b] = k;
-    }
+    let position = |dom: &[usize]| position_map(dom, nv_glob).expect("domain within the virtuals");
+    let (pos_da, pos_db) = (position(&da), position(&db));
     Some(PairBlock {
         i,
         j,
@@ -1760,6 +1755,26 @@ fn pair_index_of(rg: &Ragged) -> HashMap<(usize, usize), usize> {
         .collect()
 }
 
+impl RingTriple {
+    /// The triple of `idx` with its block of the first operand gathered.
+    fn gather((p_ik, p_kj, cset, rows, cols): TripleIndex, x: &[Array2<f64>]) -> Self {
+        let xs = &x[p_ik];
+        let mut panel_x = Array2::<f64>::zeros((rows.len(), cset.len()));
+        for (rr, &(_, rx)) in rows.iter().enumerate() {
+            for (cc, &(cx, _)) in cset.iter().enumerate() {
+                panel_x[(rr, cc)] = xs[(rx, cx)];
+            }
+        }
+        RingTriple {
+            p_kj,
+            cset,
+            rows,
+            cols,
+            panel_x,
+        }
+    }
+}
+
 impl RingPlan {
     /// Bytes a [`RingPlan`] built on `rg` holds: every gathered `panel_x`
     /// (`rows × cset` f64) plus its three `(usize, usize)` index lists.
@@ -1802,22 +1817,7 @@ impl RingPlan {
             .map(|out_pb| {
                 triple_index_sets(rg, &pair_index, out_pb)
                     .into_iter()
-                    .map(|(p_ik, p_kj, cset, rows, cols)| {
-                        let xs = &x[p_ik];
-                        let mut panel_x = Array2::<f64>::zeros((rows.len(), cset.len()));
-                        for (rr, &(_, rx)) in rows.iter().enumerate() {
-                            for (cc, &(cx, _)) in cset.iter().enumerate() {
-                                panel_x[(rr, cc)] = xs[(rx, cx)];
-                            }
-                        }
-                        RingTriple {
-                            p_kj,
-                            cset,
-                            rows,
-                            cols,
-                            panel_x,
-                        }
-                    })
+                    .map(|idx| RingTriple::gather(idx, x))
                     .collect()
             })
             .collect();
@@ -1879,84 +1879,14 @@ fn accumulate_triple(acc: &mut Array2<f64>, t: &RingTriple, y: &[Array2<f64>]) {
 /// callers project with [`apply_pattern`] when required.
 pub fn ring_product(rg: &Ragged, x: &[Array2<f64>], y: &[Array2<f64>]) -> Vec<Array2<f64>> {
     use rayon::prelude::*;
-    let pair_index: HashMap<(usize, usize), usize> = rg
-        .pairs
-        .iter()
-        .enumerate()
-        .map(|(p, pb)| ((pb.i, pb.j), p))
-        .collect();
+    let pair_index = pair_index_of(rg);
     rg.pairs
         .par_iter()
         .map(|out_pb| {
-            let (i, j) = (out_pb.i, out_pb.j);
-            let (na, nb) = (out_pb.da.len(), out_pb.db.len());
-            let mut acc = Array2::<f64>::zeros((na, nb));
-            // middle occupieds: pairs (i, k) present via by_i[i]
-            if let Some(iks) = rg.by_i.get(&i) {
-                for &p_ik in iks {
-                    let ik = &rg.pairs[p_ik];
-                    let k = ik.j;
-                    let Some(&p_kj) = pair_index.get(&(k, j)) else {
-                        continue;
-                    };
-                    let kj = &rg.pairs[p_kj];
-                    // contraction set: Db_ik ∩ Da_kj (global virtual ids)
-                    let cset: Vec<(usize, usize)> = ik
-                        .db
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(cx, &c)| {
-                            let ry = kj.pos_da[c];
-                            (ry != usize::MAX).then_some((cx, ry))
-                        })
-                        .collect();
-                    if cset.is_empty() {
-                        continue;
-                    }
-                    // output rows: Da_ij ∩ Da_ik; output cols: Db_ij ∩ Db_kj
-                    let rows: Vec<(usize, usize)> = out_pb
-                        .da
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(r, &a)| {
-                            let rx = ik.pos_da[a];
-                            (rx != usize::MAX).then_some((r, rx))
-                        })
-                        .collect();
-                    let cols: Vec<(usize, usize)> = out_pb
-                        .db
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(c, &b)| {
-                            let cy = kj.pos_db[b];
-                            (cy != usize::MAX).then_some((c, cy))
-                        })
-                        .collect();
-                    if rows.is_empty() || cols.is_empty() {
-                        continue;
-                    }
-                    // gather domain-sized sub-blocks and GEMM
-                    let xs = &x[p_ik];
-                    let ys = &y[p_kj];
-                    let mut xa = Array2::<f64>::zeros((rows.len(), cset.len()));
-                    for (rr, &(_, rx)) in rows.iter().enumerate() {
-                        for (cc, &(cx, _)) in cset.iter().enumerate() {
-                            xa[(rr, cc)] = xs[(rx, cx)];
-                        }
-                    }
-                    let mut yb = Array2::<f64>::zeros((cset.len(), cols.len()));
-                    for (rr, &(_, ry)) in cset.iter().enumerate() {
-                        for (cc, &(_, cy)) in cols.iter().enumerate() {
-                            yb[(rr, cc)] = ys[(ry, cy)];
-                        }
-                    }
-                    let prod = xa.dot(&yb);
-                    for (rr, &(r, _)) in rows.iter().enumerate() {
-                        for (cc, &(c, _)) in cols.iter().enumerate() {
-                            acc[(r, c)] += prod[(rr, cc)];
-                        }
-                    }
-                }
+            let mut acc = Array2::<f64>::zeros((out_pb.da.len(), out_pb.db.len()));
+            // One gathered panel at a time; [`RingPlan`] keeps them all.
+            for idx in triple_index_sets(rg, &pair_index, out_pb) {
+                accumulate_triple(&mut acc, &RingTriple::gather(idx, x), y);
             }
             acc
         })
@@ -1996,14 +1926,8 @@ mod tests {
     /// A block on global domains `da` × `db` of an `nv`-virtual space (only
     /// the index fields matter to a gather).
     fn index_block(da: Vec<usize>, db: Vec<usize>, nv: usize) -> PairBlock {
-        let mut pos_da = vec![usize::MAX; nv];
-        for (k, &a) in da.iter().enumerate() {
-            pos_da[a] = k;
-        }
-        let mut pos_db = vec![usize::MAX; nv];
-        for (k, &b) in db.iter().enumerate() {
-            pos_db[b] = k;
-        }
+        let pos_da = position_map(&da, nv).unwrap();
+        let pos_db = position_map(&db, nv).unwrap();
         let (na, nb) = (da.len(), db.len());
         PairBlock {
             i: 0,

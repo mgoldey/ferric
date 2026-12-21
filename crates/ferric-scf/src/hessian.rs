@@ -215,6 +215,7 @@ use ferric_integrals::engine_pool::EnginePool;
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::ffi;
 use ferric_integrals::operator::{Operator, OperatorKind};
+use ferric_integrals::shell_pairs::Triangle;
 use ndarray::{s, Array1, Array2, ArrayView2};
 
 mod rohf;
@@ -2304,15 +2305,13 @@ fn contract_external_deriv2(
     for chunk in extra.chunks(EXTERNAL_CHUNK) {
         eng.set_point_charges_only(chunk)?;
         let mut centres = vec![EXTERNAL_CENTRE; 2 + chunk.len()];
-        for s1 in 0..prep.nshells() {
-            for s2 in 0..=s1 {
-                centres[0] = sh2at[s1];
-                centres[1] = sh2at[s2];
-                let wv = pair_weights(weight, offs[s1], dims[s1], offs[s2], dims[s2], s1 != s2);
-                let blocks = eng.compute_1e_deriv2_block(prep, s1, s2, chunk.len());
-                let vals = contract_blocks(blocks, &wv);
-                scatter_unique_pairs(&mut h, &vals, &centres);
-            }
+        for (s1, s2) in Triangle::Lower.pairs(prep.nshells()) {
+            centres[0] = sh2at[s1];
+            centres[1] = sh2at[s2];
+            let wv = pair_weights(weight, offs[s1], dims[s1], offs[s2], dims[s2], s1 != s2);
+            let blocks = eng.compute_1e_deriv2_block(prep, s1, s2, chunk.len());
+            let vals = contract_blocks(blocks, &wv);
+            scatter_unique_pairs(&mut h, &vals, &centres);
         }
     }
     Ok(h)
@@ -2346,15 +2345,13 @@ fn contract_1e_deriv2(
     let offs = prep.shell_offsets();
     let sh2at = prep.shell_to_atom();
     let mut h = Array2::<f64>::zeros((3 * natoms, 3 * natoms));
-    for s1 in 0..prep.nshells() {
-        for s2 in 0..=s1 {
-            centres[0] = sh2at[s1];
-            centres[1] = sh2at[s2];
-            let wv = pair_weights(weight, offs[s1], dims[s1], offs[s2], dims[s2], s1 != s2);
-            let blocks = eng.compute_1e_deriv2_block(prep, s1, s2, n_charges);
-            let vals = contract_blocks(blocks, &wv);
-            scatter_unique_pairs(&mut h, &vals, &centres);
-        }
+    for (s1, s2) in Triangle::Lower.pairs(prep.nshells()) {
+        centres[0] = sh2at[s1];
+        centres[1] = sh2at[s2];
+        let wv = pair_weights(weight, offs[s1], dims[s1], offs[s2], dims[s2], s1 != s2);
+        let blocks = eng.compute_1e_deriv2_block(prep, s1, s2, n_charges);
+        let vals = contract_blocks(blocks, &wv);
+        scatter_unique_pairs(&mut h, &vals, &centres);
     }
     Ok(h)
 }
@@ -2580,23 +2577,21 @@ fn deriv1_1e_matrices(
     let offs = prep.shell_offsets();
     let sh2at = prep.shell_to_atom();
     let mut mats = vec![Array2::<f64>::zeros((nbf, nbf)); 3 * natoms];
-    for s1 in 0..prep.nshells() {
-        for s2 in 0..=s1 {
-            centres[0] = sh2at[s1];
-            centres[1] = sh2at[s2];
-            let Some(blocks) = eng.compute_1e_deriv_block_n(prep, s1, s2, n_charges) else {
+    for (s1, s2) in Triangle::Lower.pairs(prep.nshells()) {
+        centres[0] = sh2at[s1];
+        centres[1] = sh2at[s2];
+        let Some(blocks) = eng.compute_1e_deriv_block_n(prep, s1, s2, n_charges) else {
+            continue;
+        };
+        let n = dims[s1] * dims[s2];
+        for (k, &atom) in centres.iter().enumerate() {
+            if atom == EXTERNAL_CENTRE {
                 continue;
-            };
-            let n = dims[s1] * dims[s2];
-            for (k, &atom) in centres.iter().enumerate() {
-                if atom == EXTERNAL_CENTRE {
-                    continue;
-                }
-                for a in 0..3 {
-                    let src = &blocks[(3 * k + a) * n..(3 * k + a + 1) * n];
-                    let pair = (offs[s1], dims[s1], offs[s2], dims[s2]);
-                    scatter_pair_block(&mut mats[3 * atom + a], src, pair, s1 != s2);
-                }
+            }
+            for a in 0..3 {
+                let src = &blocks[(3 * k + a) * n..(3 * k + a + 1) * n];
+                let pair = (offs[s1], dims[s1], offs[s2], dims[s2]);
+                scatter_pair_block(&mut mats[3 * atom + a], src, pair, s1 != s2);
             }
         }
     }

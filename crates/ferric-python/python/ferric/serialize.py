@@ -358,6 +358,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "OptimizeResult": _s("certificate converged energy energy_trace steps"),
     "OrbitalSet": _s("c centers order spreads"),
     "PackedLadder": _s("no nv tier"),
+    "PairIndex": _s("nocc"),
     "PanelStore": _s("cols panel_rows rows tier what"),
     "Panels": _s("cols npanels panel_rows rows tier"),
     "PdepRpaResult": _s(

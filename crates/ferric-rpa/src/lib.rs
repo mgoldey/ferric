@@ -223,22 +223,11 @@ fn build_atom_seed(dfbs: &PreparedBasis) -> Result<Array2<f64>, FerricError> {
 
     let naux = dfbs.nbasis();
     let natoms = dfbs.natoms();
-    let shell_to_atom = dfbs.shell_to_atom();
-    let shell_offsets = dfbs.shell_offsets();
 
     let n_seed_cols = 4 * natoms;
     let mut seed = Array2::<f64>::zeros((naux, n_seed_cols));
 
-    for atom in 0..natoms {
-        // Collect aux-function indices for this atom
-        let mut aux_indices: Vec<usize> = Vec::new();
-        for (sh, &a) in shell_to_atom.iter().enumerate() {
-            if a == atom {
-                for p in shell_offsets[sh]..shell_offsets[sh + 1] {
-                    aux_indices.push(p);
-                }
-            }
-        }
+    for (atom, aux_indices) in dfbs.atom_ao_ranges().into_iter().enumerate() {
         if aux_indices.is_empty() {
             continue;
         }
@@ -247,7 +236,7 @@ fn build_atom_seed(dfbs: &PreparedBasis) -> Result<Array2<f64>, FerricError> {
 
         // Isotropic: 1/sqrt(n) for each aux function on this atom
         let inv_norm = n_on_atom.sqrt().recip();
-        for &p in &aux_indices {
+        for p in aux_indices.clone() {
             seed[(p, 4 * atom)] = inv_norm;
         }
 
@@ -256,7 +245,7 @@ fn build_atom_seed(dfbs: &PreparedBasis) -> Result<Array2<f64>, FerricError> {
         // seeding the x/y/z directional response components.
         for dim in 0..3usize {
             let mut col: Array1<f64> = Array1::zeros(naux);
-            for (k, &p) in aux_indices.iter().enumerate() {
+            for (k, p) in aux_indices.clone().enumerate() {
                 if k % 3 == dim {
                     col[p] = 1.0;
                 }

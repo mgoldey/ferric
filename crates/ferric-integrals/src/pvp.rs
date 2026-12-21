@@ -24,6 +24,7 @@
 use crate::basis_bridge::PreparedBasis;
 use crate::engine::{deriv2_pair_index, Engine};
 use crate::ffi;
+use crate::shell_pairs::Triangle;
 use ferric_core::external_potential::PointCharge;
 use ferric_core::FerricError;
 use ndarray::Array2;
@@ -50,20 +51,18 @@ pub fn pvp(prep: &PreparedBasis, charges: &[PointCharge]) -> Result<Array2<f64>,
         eng.set_point_charges_only(chunk)?;
         let ncoord = 3 * (2 + chunk.len());
         let blocks = [0usize, 1, 2].map(|a| deriv2_pair_index(ncoord, a, 3 + a));
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                let n1 = dims[s1];
-                let n2 = dims[s2];
-                let nn = n1 * n2;
-                let d2 = eng.compute_1e_deriv2_block(prep, s1, s2, chunk.len());
-                for i in 0..n1 {
-                    for j in 0..n2 {
-                        let k = i * n2 + j;
-                        let v: f64 = blocks.iter().map(|&blk| d2[blk * nn + k]).sum();
-                        out[(offs[s1] + i, offs[s2] + j)] += v;
-                        if s1 != s2 {
-                            out[(offs[s2] + j, offs[s1] + i)] += v;
-                        }
+        for (s1, s2) in Triangle::Lower.pairs(nsh) {
+            let n1 = dims[s1];
+            let n2 = dims[s2];
+            let nn = n1 * n2;
+            let d2 = eng.compute_1e_deriv2_block(prep, s1, s2, chunk.len());
+            for i in 0..n1 {
+                for j in 0..n2 {
+                    let k = i * n2 + j;
+                    let v: f64 = blocks.iter().map(|&blk| d2[blk * nn + k]).sum();
+                    out[(offs[s1] + i, offs[s2] + j)] += v;
+                    if s1 != s2 {
+                        out[(offs[s2] + j, offs[s1] + i)] += v;
                     }
                 }
             }

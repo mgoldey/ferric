@@ -87,3 +87,28 @@ def test_atom_ao_ranges_match_ao_atoms():
     assert ranges == [(0, 5), (5, 6), (6, 7)]
     for a, (lo, hi) in enumerate(ranges):
         assert (ao_atoms[lo:hi] == a).all()
+
+
+def test_index_runs_within_and_submatrix_match_numpy():
+    rng = np.random.default_rng(3)
+    pts = rng.uniform(-4.0, 4.0, (40, 3))
+    centre, r = [0.5, -0.2, 0.1], 3.0
+    want = np.flatnonzero(((pts - centre) ** 2).sum(axis=1) <= r * r)
+    rows = ferric.IndexRuns.within(pts, centre, r)
+    assert 0 < len(rows) < 40
+    assert rows.universe == 40
+    assert rows.indices() == want.tolist()
+    assert len(ferric.IndexRuns.within(pts, centre, np.inf)) == 40
+    # The boundary is a member.
+    line = np.array([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]])
+    assert ferric.IndexRuns.within(line, [0.0, 0.0, 0.0], 2.0).indices() == [0, 1]
+    with pytest.raises(ValueError):
+        ferric.IndexRuns.within(pts, centre, -1.0)
+
+    a = rng.normal(size=(40, 12))
+    cols = ferric.IndexRuns([0, 1, 2, 5, 9, 10], 12)
+    np.testing.assert_array_equal(
+        ferric.submatrix(a, rows, cols), a[np.ix_(want, cols.indices())]
+    )
+    with pytest.raises(ValueError):
+        ferric.submatrix(a.T, rows, cols)

@@ -63,13 +63,11 @@ pub(crate) fn nonzero_field(ext: Option<&ExternalPotential>) -> Option<[f64; 3]>
 }
 
 /// AO indices carried by each atom, in shell order.
-fn ao_by_atom(prep: &PreparedBasis, natoms: usize) -> Vec<Vec<usize>> {
-    let mut out = vec![Vec::new(); natoms];
-    let (dims, offs) = (prep.shell_dims(), prep.shell_offsets());
-    for (sh, &atom) in prep.shell_to_atom().iter().enumerate() {
-        out[atom].extend(offs[sh]..offs[sh] + dims[sh]);
-    }
-    out
+fn ao_by_atom(prep: &PreparedBasis) -> Vec<Vec<usize>> {
+    prep.atom_ao_ranges()
+        .into_iter()
+        .map(Vec::from_iter)
+        .collect()
 }
 
 fn sub_molecule(mol: &Molecule, atoms: &[usize]) -> Molecule {
@@ -127,7 +125,7 @@ pub(crate) fn field_first_derivative_matrices(
     let natoms = mol.atoms.len();
     let nbf = prep.nbasis();
     let bs = prep.basis_set();
-    let aos = ao_by_atom(prep, natoms);
+    let aos = ao_by_atom(prep);
     let mut mats = vec![Array2::<f64>::zeros((nbf, nbf)); 3 * natoms];
     for a in 0..natoms {
         for axis in 0..3 {
@@ -222,7 +220,7 @@ pub(crate) fn field_skeleton_hessian(
 ) -> Result<Array2<f64>, FerricError> {
     let natoms = mol.atoms.len();
     let bs = prep.basis_set();
-    let aos = ao_by_atom(prep, natoms);
+    let aos = ao_by_atom(prep);
     let mut h = Array2::<f64>::zeros((3 * natoms, 3 * natoms));
     for a in 0..natoms {
         for c in a + 1..natoms {

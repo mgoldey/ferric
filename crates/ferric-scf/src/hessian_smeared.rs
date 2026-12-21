@@ -32,6 +32,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ferric_integrals::site_basis::SiteBasis;
 use ndarray::Array2;
 
@@ -84,22 +85,20 @@ pub(crate) fn smeared_first_derivative_matrices(
     );
     for i in 0..smeared.len() {
         let (sh_p, c) = (st.basis.site_shell[i], st.coeff(smeared, i));
-        for s1 in 0..prep.nshells() {
-            for s2 in 0..=s1 {
-                let Some(blk) = st
-                    .eng
-                    .compute_eri3_deriv(prep, &st.basis.prep, sh_p, s1, s2)
-                else {
-                    continue;
-                };
-                let (n1, n2) = (dims[s1], dims[s2]);
-                let n = n1 * n2;
-                for (k, atom) in [sh2at[s1], sh2at[s2]].into_iter().enumerate() {
-                    for x in 0..3 {
-                        let src = &blk[(3 + 3 * k + x) * n..(4 + 3 * k + x) * n];
-                        let m = &mut mats[3 * atom + x];
-                        scatter(m, src, (offs[s1], n1, offs[s2], n2), c, s1 != s2);
-                    }
+        for (s1, s2) in Triangle::Lower.pairs(prep.nshells()) {
+            let Some(blk) = st
+                .eng
+                .compute_eri3_deriv(prep, &st.basis.prep, sh_p, s1, s2)
+            else {
+                continue;
+            };
+            let (n1, n2) = (dims[s1], dims[s2]);
+            let n = n1 * n2;
+            for (k, atom) in [sh2at[s1], sh2at[s2]].into_iter().enumerate() {
+                for x in 0..3 {
+                    let src = &blk[(3 + 3 * k + x) * n..(4 + 3 * k + x) * n];
+                    let m = &mut mats[3 * atom + x];
+                    scatter(m, src, (offs[s1], n1, offs[s2], n2), c, s1 != s2);
                 }
             }
         }
@@ -178,13 +177,11 @@ pub(crate) fn smeared_skeleton_hessian(
     );
     for i in 0..smeared.len() {
         let (sh_p, c) = (st.basis.site_shell[i], st.coeff(smeared, i));
-        for s1 in 0..prep.nshells() {
-            for s2 in 0..=s1 {
-                let pair = (offs[s1], dims[s1], offs[s2], dims[s2]);
-                let w = weights(d, pair, c, s1 != s2);
-                let atoms = [sh2at[s1], sh2at[s2]];
-                pair_stencil(&mut h, &mut st, prep, (sh_p, s1, s2), atoms, &w)?;
-            }
+        for (s1, s2) in Triangle::Lower.pairs(prep.nshells()) {
+            let pair = (offs[s1], dims[s1], offs[s2], dims[s2]);
+            let w = weights(d, pair, c, s1 != s2);
+            let atoms = [sh2at[s1], sh2at[s2]];
+            pair_stencil(&mut h, &mut st, prep, (sh_p, s1, s2), atoms, &w)?;
         }
     }
     Ok(h)

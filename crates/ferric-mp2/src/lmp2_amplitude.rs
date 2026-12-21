@@ -66,6 +66,7 @@
 //!   attaches; the measured record (C16/erfc/ε=1e-3 crossover, aux-domain
 //!   saturation) is in `wiki/amplitude-threshold-lmp2.md` §§23–26.
 
+use ferric_core::layout::{rows_as_points, submatrix, IndexRuns};
 use ferric_scf::PreparedAux;
 use ndarray::{s, Array2, ArrayView2, Axis};
 use std::collections::HashMap;
@@ -933,18 +934,6 @@ pub(crate) fn cross_overlap_with_minimal_atoms(
     Ok((s_x, nmin, min_atom))
 }
 
-/// Per-AO parent-atom map for the orbital basis.
-pub(crate) fn ao_to_atom(prep: &PreparedBasis) -> Vec<usize> {
-    let mut out = vec![0usize; prep.nbasis()];
-    for (sh, &ai) in prep.shell_to_atom().iter().enumerate() {
-        let off = prep.shell_offsets()[sh];
-        for f in 0..prep.shell_dims()[sh] {
-            out[off + f] = ai;
-        }
-    }
-    out
-}
-
 // ---------------------------------------------------------------------------
 // VV-HV construction
 // ---------------------------------------------------------------------------
@@ -1059,7 +1048,7 @@ fn build_vvhv_traced(
         }
         let mut xn = Array2::<f64>::zeros((nao, keep_cols.len()));
         let mut parents = Vec::with_capacity(keep_cols.len());
-        let a2a = ao_to_atom(obs);
+        let a2a = obs.ao_to_atom();
         for (k, &(c, nrm)) in keep_cols.iter().enumerate() {
             xn.column_mut(k).assign(&(x.column(c).mapv(|v| v / nrm)));
             parents.push(a2a[c]);
@@ -1907,7 +1896,7 @@ pub fn assemble_localized(
             let btilde = vis.dot(&lb.b_flat); // (naux, no*nv)
             btilde.t().dot(&btilde) // (no*nv, no*nv)
         }
-        Some(r) => domain_fit_j(&lb.b_flat, &lb.v2c, mol, dfbs, &lb.occ_centers, no, nv, r)?,
+        Some(r) => DomainFit::new(&lb, mol, dfbs, r).dense()?,
     };
     Ok(LocalizedProblem {
         j_dense,
@@ -1922,97 +1911,87 @@ pub fn assemble_localized(
     })
 }
 
+/// Position of each function's parent atom (`mol` positions), Bohr.
+fn function_points(mol: &Molecule, prep: &PreparedBasis) -> Vec<[f64; 3]> {
+    prep.ao_to_atom()
+        .into_iter()
+        .map(|ai| {
+            let at = &mol.atoms[ai];
+            [at.x, at.y, at.zpos]
+        })
+        .collect()
+}
+
 /// Per-pair domain-local same-kernel RI fit: J_ij = A_{i,D} V_DD⁻¹ A_{j,D}
 /// with D = aux functions within `radius` Bohr of either pair centroid.
 /// With one shared domain and the same-kernel metric the Dunlap robust
 /// correction cancels identically (first-order fit error is zero by
 /// construction) — the formulation the ferric domain-fitting lane validated.
-#[allow(clippy::too_many_arguments)]
-fn domain_fit_j(
-    b_flat: &Array2<f64>, // (naux, no*nv), UNWHITENED (P|ia)
-    v: &Array2<f64>,
-    mol: &Molecule,
-    dfbs: &PreparedBasis,
-    occ_centers: &Array2<f64>,
-    no: usize,
+struct DomainFit<'a> {
+    /// (naux, no*nv), UNWHITENED (P|ia).
+    b_flat: &'a Array2<f64>,
+    v: &'a Array2<f64>,
     nv: usize,
     radius: f64,
-) -> Result<Array2<f64>, FerricError> {
-    let naux = b_flat.nrows();
-    // aux function -> parent atom position
-    let aux_atom = ao_to_atom(dfbs);
-    let mut aux_xyz = Array2::<f64>::zeros((naux, 3));
-    for (p, &ai) in aux_atom.iter().enumerate() {
-        let at = &mol.atoms[ai];
-        aux_xyz[(p, 0)] = at.x;
-        aux_xyz[(p, 1)] = at.y;
-        aux_xyz[(p, 2)] = at.zpos;
+    /// Per occupied: the aux functions within `radius` of its centroid.
+    aux_of: Vec<IndexRuns>,
+}
+
+impl<'a> DomainFit<'a> {
+    fn new(lb: &'a LocalizedBasis, mol: &Molecule, dfbs: &PreparedBasis, radius: f64) -> Self {
+        let aux = function_points(mol, dfbs);
+        let aux_of = rows_as_points(lb.occ_centers.view())
+            .into_iter()
+            .map(|c| IndexRuns::within(&aux, c, radius))
+            .collect();
+        Self {
+            b_flat: &lb.b_flat,
+            v: &lb.v2c,
+            nv: lb.nv,
+            radius,
+            aux_of,
+        }
     }
-    let r2 = radius * radius;
-    let mut j_dense = Array2::<f64>::zeros((no * nv, no * nv));
-    for i in 0..no {
-        for j in i..no {
-            let blk = domain_fit_pair(b_flat, v, &aux_xyz, occ_centers, i, j, nv, r2, radius)?;
-            for a in 0..nv {
-                for b in 0..nv {
-                    j_dense[(i * nv + a, j * nv + b)] = blk[(a, b)];
-                    j_dense[(j * nv + b, i * nv + a)] = blk[(a, b)];
+
+    /// One pair's fit block J_ij (nv, nv).
+    fn pair(&self, i: usize, j: usize) -> Result<Array2<f64>, FerricError> {
+        use ndarray_linalg::InverseC;
+        let dom = self.aux_of[i].union(&self.aux_of[j]);
+        if dom.is_empty() {
+            return Err(FerricError::General(format!(
+                "lmp2_amplitude: empty aux domain for pair ({i},{j}) at radius {} Bohr",
+                self.radius
+            )));
+        }
+        // SPD same-kernel metric: Cholesky-based inverse (faster + tighter than LU)
+        let vdd_inv = submatrix(self.v.view(), &dom, &dom).invc().map_err(|e| {
+            FerricError::General(format!("lmp2_amplitude V_DD Cholesky inverse: {e}"))
+        })?;
+        let nv = self.nv;
+        let rows_of = |k: usize| {
+            let bk = self.b_flat.slice(s![.., k * nv..(k + 1) * nv]);
+            submatrix(bk, &dom, &IndexRuns::full(nv))
+        };
+        Ok(rows_of(i).t().dot(&vdd_inv.dot(&rows_of(j))))
+    }
+
+    /// Every pair's block, as the dense (no*nv, no*nv) matrix.
+    fn dense(&self) -> Result<Array2<f64>, FerricError> {
+        let (no, nv) = (self.aux_of.len(), self.nv);
+        let mut j_dense = Array2::<f64>::zeros((no * nv, no * nv));
+        for i in 0..no {
+            for j in i..no {
+                let blk = self.pair(i, j)?;
+                for a in 0..nv {
+                    for b in 0..nv {
+                        j_dense[(i * nv + a, j * nv + b)] = blk[(a, b)];
+                        j_dense[(j * nv + b, i * nv + a)] = blk[(a, b)];
+                    }
                 }
             }
         }
+        Ok(j_dense)
     }
-    Ok(j_dense)
-}
-
-/// One pair's domain-local same-kernel fit block J_ij (nv, nv) — see
-/// [`domain_fit_j`] for the formulation notes.
-#[allow(clippy::too_many_arguments)]
-fn domain_fit_pair(
-    b_flat: &Array2<f64>,
-    v: &Array2<f64>,
-    aux_xyz: &Array2<f64>,
-    occ_centers: &Array2<f64>,
-    i: usize,
-    j: usize,
-    nv: usize,
-    r2: f64,
-    radius: f64,
-) -> Result<Array2<f64>, FerricError> {
-    use ndarray_linalg::InverseC;
-    let naux = b_flat.nrows();
-    let dist2 = |p: usize, k: usize| -> f64 {
-        (0..3)
-            .map(|x| (aux_xyz[(p, x)] - occ_centers[(k, x)]).powi(2))
-            .sum()
-    };
-    let dom: Vec<usize> = (0..naux)
-        .filter(|&p| dist2(p, i) <= r2 || dist2(p, j) <= r2)
-        .collect();
-    if dom.is_empty() {
-        return Err(FerricError::General(format!(
-            "lmp2_amplitude: empty aux domain for pair ({i},{j}) at radius {radius} Bohr"
-        )));
-    }
-    let d = dom.len();
-    let mut vdd = Array2::<f64>::zeros((d, d));
-    for (r_, &pp) in dom.iter().enumerate() {
-        for (c_, &qq) in dom.iter().enumerate() {
-            vdd[(r_, c_)] = v[(pp, qq)];
-        }
-    }
-    // SPD same-kernel metric: Cholesky-based inverse (faster + tighter than LU)
-    let vdd_inv = vdd
-        .invc()
-        .map_err(|e| FerricError::General(format!("lmp2_amplitude V_DD Cholesky inverse: {e}")))?;
-    let mut a_i = Array2::<f64>::zeros((d, nv));
-    let mut a_j = Array2::<f64>::zeros((d, nv));
-    for (r_, &pp) in dom.iter().enumerate() {
-        for a in 0..nv {
-            a_i[(r_, a)] = b_flat[(pp, i * nv + a)];
-            a_j[(r_, a)] = b_flat[(pp, j * nv + a)];
-        }
-    }
-    Ok(a_i.t().dot(&vdd_inv.dot(&a_j)))
 }
 
 /// The integral-free R⁻⁶ pair gate (paper's linked gate): returns the
@@ -2649,25 +2628,14 @@ pub fn assemble_ragged_direct_aux(
 
     let fo: Vec<f64> = (0..no).map(|i| f_oo[(i, i)]).collect();
     let fv: Vec<f64> = (0..nv).map(|a| f_vv[(a, a)]).collect();
-    let (btilde, aux_xyz) = match fit_radius_bohr {
+    let (btilde, domain_fit) = match fit_radius_bohr {
         None => {
             let t = ferric_core::timing::Stage::start("lmp2:whiten B");
             let bt = whiten_b(&lb.v2c, &lb.b_flat, op)?;
             t.end();
             (Some(bt), None)
         }
-        Some(_) => {
-            let aux_atom = ao_to_atom(dfbs);
-            let naux = lb.b_flat.nrows();
-            let mut xyz = Array2::<f64>::zeros((naux, 3));
-            for (pp, &ai) in aux_atom.iter().enumerate() {
-                let at = &mol.atoms[ai];
-                xyz[(pp, 0)] = at.x;
-                xyz[(pp, 1)] = at.y;
-                xyz[(pp, 2)] = at.zpos;
-            }
-            (None, Some(xyz))
-        }
+        Some(r) => (None, Some(DomainFit::new(lb, mol, dfbs, r))),
     };
     // Schwarz on the SCALED integrals: |scale·J| <= (√s·q)_ia (√s·q)_jb
     let sq = scale.sqrt();
@@ -2810,25 +2778,14 @@ pub fn assemble_ragged_direct_aux(
             .collect(),
         // per-pair domain-local fit: every virtual is a candidate
         (None, _, _) => {
-            let (xyz, radius) = match (&aux_xyz, fit_radius_bohr) {
-                (Some(x), Some(r)) => (x, r),
-                _ => unreachable!("btilde/aux_xyz exactly one is Some"),
+            let Some(fit) = &domain_fit else {
+                unreachable!("exactly one of btilde and domain_fit is Some")
             };
             let fitted: Vec<Result<PairOut, FerricError>> = unique
                 .par_iter()
                 .map(|&(i, j)| {
                     let cand = cands_of(i, j);
-                    let mut g = domain_fit_pair(
-                        &lb.b_flat,
-                        &lb.v2c,
-                        xyz,
-                        &lb.occ_centers,
-                        i,
-                        j,
-                        nv,
-                        radius * radius,
-                        radius,
-                    )?;
+                    let mut g = fit.pair(i, j)?;
                     if scale != 1.0 {
                         g.mapv_inplace(|x| scale * x);
                     }
@@ -3648,7 +3605,7 @@ mod tests {
             }
             let mut xn = Array2::<f64>::zeros((nao, keep_cols.len()));
             let mut parents = Vec::with_capacity(keep_cols.len());
-            let a2a = ao_to_atom(obs);
+            let a2a = obs.ao_to_atom();
             for (k, &(c, nrm)) in keep_cols.iter().enumerate() {
                 xn.column_mut(k).assign(&(x.column(c).mapv(|v| v / nrm)));
                 parents.push(a2a[c]);

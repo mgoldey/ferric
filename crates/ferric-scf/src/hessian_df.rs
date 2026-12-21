@@ -141,6 +141,7 @@ use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::Triangle;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ndarray::{s, Array1, Array2};
@@ -749,34 +750,32 @@ fn shell_partial_3c(
     let atom_p = dfbs.shell_to_atom()[sp];
     let mut dxp = Array2::<f64>::zeros((n3, np));
     let mut j1p = Array2::<f64>::zeros((n3, nbf * nbf));
-    for s1 in 0..obs.nshells() {
-        for s2 in 0..=s1 {
-            let Some(deriv) = eng.compute_eri3_deriv(obs, dfbs, sp, s1, s2) else {
-                continue;
-            };
-            let (n1, n2) = (od[s1], od[s2]);
-            let bs = np * n1 * n2;
-            let atoms = [atom_p, o_at[s1], o_at[s2]];
-            for p in 0..np {
-                let cp = c[pf0 + p];
-                for i in 0..n1 {
-                    for j in 0..n2 {
-                        let (mu, nu) = (oo[s1] + i, oo[s2] + j);
-                        let idx = (p * n1 + i) * n2 + j;
-                        let dsym = if s1 != s2 {
-                            d[(mu, nu)] + d[(nu, mu)]
-                        } else {
-                            d[(mu, nu)]
-                        };
-                        for (centre, &atom) in atoms.iter().enumerate() {
-                            for q in 0..3 {
-                                let v = deriv[(3 * centre + q) * bs + idx];
-                                let x = 3 * atom + q;
-                                dxp[(x, p)] += v * dsym;
-                                j1p[(x, mu * nbf + nu)] += v * cp;
-                                if s1 != s2 {
-                                    j1p[(x, nu * nbf + mu)] += v * cp;
-                                }
+    for (s1, s2) in Triangle::Lower.pairs(obs.nshells()) {
+        let Some(deriv) = eng.compute_eri3_deriv(obs, dfbs, sp, s1, s2) else {
+            continue;
+        };
+        let (n1, n2) = (od[s1], od[s2]);
+        let bs = np * n1 * n2;
+        let atoms = [atom_p, o_at[s1], o_at[s2]];
+        for p in 0..np {
+            let cp = c[pf0 + p];
+            for i in 0..n1 {
+                for j in 0..n2 {
+                    let (mu, nu) = (oo[s1] + i, oo[s2] + j);
+                    let idx = (p * n1 + i) * n2 + j;
+                    let dsym = if s1 != s2 {
+                        d[(mu, nu)] + d[(nu, mu)]
+                    } else {
+                        d[(mu, nu)]
+                    };
+                    for (centre, &atom) in atoms.iter().enumerate() {
+                        for q in 0..3 {
+                            let v = deriv[(3 * centre + q) * bs + idx];
+                            let x = 3 * atom + q;
+                            dxp[(x, p)] += v * dsym;
+                            j1p[(x, mu * nbf + nu)] += v * cp;
+                            if s1 != s2 {
+                                j1p[(x, nu * nbf + mu)] += v * cp;
                             }
                         }
                     }
