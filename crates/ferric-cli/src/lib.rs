@@ -5439,7 +5439,7 @@ fn require_restricted(result: &ferric_scf::result::ScfResult, kind: &str) -> Res
     Ok(())
 }
 
-/// `method.kind = "ccd"`. RI-CCD (`ferric_cc::ccd::ccd`, spin-orbital) on
+/// `method.kind = "ccd"`. RI-CCD (`ferric_cc::ccd::ccd`, spin-adapted) on
 /// the converged closed-shell reference; aux and frozen core from `[mp2]`
 /// like `ccsd`. Same library call as Python `run_ccd`.
 fn run_ccd(

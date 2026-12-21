@@ -999,6 +999,37 @@ pub fn ccsd_closed_shell_with_kernel(
     cfg: &CcConfig,
     kernel: LadderKernel,
 ) -> Result<(CcResult, usize), FerricError> {
+    let sys = (mol, obs, dfbs, op);
+    solve(sys, rhf, cfg, kernel, Singles::Solved)
+}
+
+/// Whether the singles amplitudes are solved for or held at zero.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Singles {
+    /// CCSD.
+    Solved,
+    /// CCD: the doubles equations at `t1 = 0`.
+    Zero,
+}
+
+impl Singles {
+    fn method(self) -> &'static str {
+        match self {
+            Self::Solved => "CCSD",
+            Self::Zero => "CCD",
+        }
+    }
+}
+
+/// The solver of [`ccsd_closed_shell`] and of [`crate::ccd::ccd`]; also
+/// returns the iteration count.
+pub(crate) fn solve(
+    (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
+    rhf: &ScfResult,
+    cfg: &CcConfig,
+    kernel: LadderKernel,
+    singles: Singles,
+) -> Result<(CcResult, usize), FerricError> {
     let shape = cs_shape(mol, obs, dfbs, rhf, cfg)?;
     let (no, nv) = (shape.no, shape.nv); // spatial active occ / virtual
     let first_occ = cfg.frozen_core;
@@ -1521,6 +1552,9 @@ pub fn ccsd_closed_shell_with_kernel(
         // The DIIS error is the increment t_new - t (t is last pass's
         // extrapolated amplitude, which is what the history holds).
         let tok = phases.begin("iter: update + DIIS");
+        if singles == Singles::Zero {
+            r1.fill(0.0);
+        }
         (t1, t2) = diis_step_two(&mut diis, &r1, &dia, &t1, &r2, &dijab, &t2)?;
         drop(r2);
         phases.stop(tok);
@@ -1541,8 +1575,10 @@ pub fn ccsd_closed_shell_with_kernel(
             let t2_out = t2.into_dimensionality::<ndarray::Ix4>().unwrap();
             let t1_out = t1.into_dimensionality::<ndarray::Ix2>().unwrap();
             println!(
-                "closed-shell CCSD converged in {} iterations. E_corr = {:.10}",
-                iter, e_corr
+                "closed-shell {} converged in {} iterations. E_corr = {:.10}",
+                singles.method(),
+                iter,
+                e_corr
             );
             return Ok((
                 CcResult {
@@ -1557,9 +1593,10 @@ pub fn ccsd_closed_shell_with_kernel(
         e_old = e_corr;
     }
 
-    Err(FerricError::Convergence(
-        "closed-shell CCSD did not converge".into(),
-    ))
+    Err(FerricError::Convergence(format!(
+        "closed-shell {} did not converge",
+        singles.method()
+    )))
 }
 
 /// [`ccsd_closed_shell`] on the system `aux` was prepared on; see [`PreparedAux`] for
