@@ -757,7 +757,7 @@ impl SingletOvFxc {
             nocc,
             nvir,
         };
-        Self::from_source(xc, grid, ao, spin, mo_coeff, window)
+        Self::from_source((xc, grid, usize::MAX), ao, spin, mo_coeff, window)
     }
 
     /// [`Self::new_with_spin`] without a dense kernel: the AO values and
@@ -774,7 +774,9 @@ impl SingletOvFxc {
     /// (`ov_operator_on_points_equals_the_kernel_route`).
     ///
     /// Live memory: the operator itself ([`Self::resident_doubles`]) plus,
-    /// per block being built, [`Self::block_scratch_doubles`].
+    /// per block being built, [`Self::block_scratch_doubles`]. At most
+    /// `live_blocks` blocks are built at once (at least 1; `usize::MAX` for no
+    /// limit); the operator's bits do not depend on it.
     ///
     /// # Errors
     ///
@@ -782,7 +784,7 @@ impl SingletOvFxc {
     pub fn on_points(
         mol: &Molecule,
         bs: &BasisSet,
-        (xc, grid): (&XcDef, &[GridPoint]),
+        (xc, grid, live_blocks): (&XcDef, &[GridPoint], usize),
         spin: ResponseSpin,
         d_alpha: &Array2<f64>,
         mo_coeff: &Array2<f64>,
@@ -796,7 +798,7 @@ impl SingletOvFxc {
             d_alpha,
             tau: has_tau(xc),
         };
-        Self::from_source(xc, grid, ao, spin, mo_coeff, window)
+        Self::from_source((xc, grid, live_blocks), ao, spin, mo_coeff, window)
     }
 
     /// `f64` elements one block under construction holds in
@@ -808,10 +810,10 @@ impl SingletOvFxc {
         (4 + density) * nbf.saturating_mul(OV_BLOCK_PTS)
     }
 
-    /// The operator from the AO data `ao` on `grid`.
+    /// The operator from the AO data `ao` on `grid`, at most `live_blocks`
+    /// blocks under construction at once.
     fn from_source(
-        xc: &XcDef,
-        grid: &[GridPoint],
+        (xc, grid, live_blocks): (&XcDef, &[GridPoint], usize),
         ao: AoSource<'_>,
         spin: ResponseSpin,
         mo_coeff: &Array2<f64>,
@@ -841,13 +843,23 @@ impl SingletOvFxc {
             gradients,
             triplet: spin == ResponseSpin::Triplet,
         };
-        let blocks = starts
-            .into_par_iter()
-            .map(|lo| {
-                let hi = (lo + OV_BLOCK_PTS).min(npts);
-                ao.block(&ctx, lo, hi)
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        // One fan-out over every block unless it could exceed `live_blocks`: a
+        // worker waiting inside a block's nested parallel AO evaluation can
+        // steal another block, so a full fan-out holds up to two per worker.
+        let fan_out = 2 * rayon::current_num_threads().max(1);
+        let wave = if live_blocks >= fan_out {
+            starts.len().max(1)
+        } else {
+            live_blocks.max(1)
+        };
+        let mut blocks = Vec::with_capacity(starts.len());
+        for part in starts.chunks(wave) {
+            let built = part
+                .par_iter()
+                .map(|&lo| ao.block(&ctx, lo, (lo + OV_BLOCK_PTS).min(npts)))
+                .collect::<Result<Vec<_>, String>>()?;
+            blocks.extend(built);
+        }
         Ok(Self {
             blocks,
             nocc,
@@ -1366,21 +1378,27 @@ mod tests {
             .flat_map(|n| [ResponseSpin::Singlet, ResponseSpin::Triplet].map(|s| (n, s)))
         {
             let spec = resolve_singlet_response_xc(name, WHO).unwrap();
-            let lean = SingletOvFxc::on_points(
-                &mol,
-                &bs,
-                (&spec.xc_kernel, &points),
-                spin,
-                &scf.density_alpha,
-                scf.mos_r(),
-                OvWindow {
-                    first_act: 0,
-                    nocc_total: nocc,
-                    nocc,
-                    nvir,
-                },
-            )
-            .unwrap();
+            let lean = |live_blocks: usize| {
+                SingletOvFxc::on_points(
+                    &mol,
+                    &bs,
+                    (&spec.xc_kernel, &points, live_blocks),
+                    spin,
+                    &scf.density_alpha,
+                    scf.mos_r(),
+                    OvWindow {
+                        first_act: 0,
+                        nocc_total: nocc,
+                        nocc,
+                        nvir,
+                    },
+                )
+                .unwrap()
+                .apply(&x)
+            };
+            // Built one block at a time and all at once: the same bits.
+            let a = lean(usize::MAX);
+            assert!(a == lean(1), "{name} {spin:?}: live_blocks changed bits");
             let kern = SingletKernel::on_grid(
                 &mol,
                 &bs,
@@ -1401,7 +1419,7 @@ mod tests {
                 nvir,
             )
             .unwrap();
-            let (a, b) = (lean.apply(&x), dense.apply(&x));
+            let b = dense.apply(&x);
             let diff = (&a - &b).iter().fold(0.0_f64, |m, &v| m.max(v.abs()));
             assert!(a == b, "{name} {spin:?}: the two routes differ by {diff:e}");
         }
