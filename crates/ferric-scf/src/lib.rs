@@ -160,6 +160,8 @@ pub mod qqr;
 pub mod screening;
 /// Semi-canonical orbital transformation for frozen-core post-HF.
 pub mod semicanonical;
+/// The second-order singles energy of a ROHF reference.
+pub mod singles;
 pub use cosmo::{CosmoCavity, CosmoConfig, CosmoResult};
 /// Integral-direct Coulomb (J) matrix builder.
 pub mod direct_j;
