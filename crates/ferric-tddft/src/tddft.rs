@@ -75,8 +75,8 @@ use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_mp2::metric_factor::MetricFactor;
-use ferric_mp2::mo_factors::{dressed_mo_blocks, MoPair};
-use ferric_mp2::rimp2::{eri3_budget_bytes, MO_STREAM_CHUNK};
+use ferric_mp2::mo_factors::{ao_source_budget_beside, dressed_mo_blocks, MoPair};
+use ferric_mp2::rimp2::{eri3_budget_bytes, mo_stream_scratch_bytes, MO_STREAM_CHUNK};
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, UPLO};
@@ -538,11 +538,9 @@ impl<'a> RiInputs<'a> {
 /// production basis), and it is the term that shows up first in the breakdown
 /// when this gate fires.
 ///
-/// The `naux×nao²` AO source is streamed aux-blocked under the SAME budget
-/// (`ThreeIndexSource::build` spills to disk rather than allocating past it),
-/// so it is not charged here — but its ceiling now comes from
-/// `eri3_budget_bytes(memory_budget_bytes)` rather than the hardcoded
-/// `eri3_budget_bytes(None)` that used to discard a caller's budget outright.
+/// The `naux×nao²` AO source is not charged here: it is built at what the
+/// budget leaves beside the RI tensors ([`stream_ri_set`]) and spills to disk
+/// rather than allocating past it.
 pub(crate) fn build_b_tensors(
     ri: RiInputs<'_>,
     c_occ: &Array2<f64>,
@@ -571,23 +569,24 @@ pub(crate) fn build_b_tensors(
         ri.tag,
     );
     plan.check()?;
-    stream_ri_set(ri, op, &m, (c_occ, c_vir), need)
+    stream_ri_set(ri, op, &m, (c_occ, c_vir), need, plan)
 }
 
 /// The `(b_ov, b_oo, b_vv)` of `op` that `need` names, dressed by `m`, from
 /// ONE pass over `op`'s AO source ([`dressed_mo_blocks`], the shared AO→MO
 /// streamer, in its default aux chunks); the others come back as `(0, 0)`.
-/// The AO source is aux-blocked under the run's budget
-/// (`ThreeIndexSource::build` spills to disk rather than allocating past it).
+/// The AO source gets what the run's budget leaves beside every RI tensor
+/// `plan` declares, the metric factor and the stream's MO chunk
+/// ([`ao_source_budget_beside`]), and spills to disk rather than allocating
+/// past it; its tier changes no bit.
 fn stream_ri_set(
     ri: RiInputs<'_>,
     op: Operator,
     m: &Array2<f64>,
     (c_occ, c_vir): (&Array2<f64>, &Array2<f64>),
     need: RiNeed,
+    plan: &MemoryPlan,
 ) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError> {
-    let budget = eri3_budget_bytes(ri.memory_budget_bytes);
-    let mut src = ThreeIndexSource::build(op, ri.obs, ri.dfbs, budget)?;
     let wanted = [
         (need.ov, c_occ, c_vir),
         (need.exchange, c_occ, c_occ),
@@ -598,6 +597,14 @@ fn stream_ri_set(
         .filter(|(want, ..)| *want)
         .map(|&(_, l, r)| MoPair::new(l, r))
         .collect();
+    let beside = ri_tensor_bytes(plan).saturating_add(m.len().saturating_mul(8));
+    let budget = ao_source_budget_beside(
+        eri3_budget_bytes(ri.memory_budget_bytes),
+        beside,
+        m.ncols(),
+        pairs.iter().map(MoPair::width).sum(),
+    );
+    let mut src = ThreeIndexSource::build(op, ri.obs, ri.dfbs, budget)?;
     let mut blocks = dressed_mo_blocks(&mut src, m, &pairs, None, MO_STREAM_CHUNK)?.into_iter();
     let mut take = |want: bool| match want {
         true => blocks.next().expect("one block per wanted pair"),
@@ -658,9 +665,26 @@ pub(crate) const COULOMB_RI_LABELS: RiLabels =
 /// The erf-metric tensors' labels (range-separated hybrids).
 pub(crate) const ERF_RI_LABELS: RiLabels = ["B_erf(P|ia)", "B_erf(P|ij)", "B_erf(P|ab)"];
 
+/// Bytes of every RI tensor `plan` declares: both operators' and both spins'.
+/// The response matrices it also declares do not exist while these are built.
+fn ri_tensor_bytes(plan: &MemoryPlan) -> usize {
+    plan.reservations()
+        .iter()
+        .filter(|r| r.lifetime == Lifetime::Resident)
+        .filter(|r| {
+            COULOMB_RI_LABELS
+                .iter()
+                .chain(&ERF_RI_LABELS)
+                .any(|l| r.label.starts_with(l))
+        })
+        .map(|r| r.bytes())
+        .fold(0, usize::saturating_add)
+}
+
 /// Declare the RI tensors `need` names of one operator's three,
 /// `(naux, nocc·nvir)`, `(naux, nocc²)` and `(naux, nvir²)`, all live for the
-/// whole run.
+/// whole run, and what building them holds beside them: the metric factor
+/// `(naux, naux)` and the MO chunk of the one stream that fills them all.
 ///
 /// `tag` is appended to every label and MUST differ between the spins of an
 /// unrestricted run ([`crate::unrestricted`] passes " [alpha]" / " [beta]";
@@ -688,6 +712,20 @@ pub(crate) fn reserve_ri_set(
             &format!("{label}{tag}"),
             naux.saturating_mul(width),
             Lifetime::Resident,
+        );
+    }
+    let width: usize = widths
+        .iter()
+        .zip(built)
+        .filter(|(_, built)| *built)
+        .map(|(w, _)| *w)
+        .sum();
+    if width > 0 {
+        plan.reserve(
+            &format!("building {} and its set (metric, MO chunk){tag}", labels[0]),
+            naux.saturating_mul(naux)
+                .saturating_add(mo_stream_scratch_bytes(naux, width) / 8),
+            Lifetime::Transient,
         );
     }
 }
@@ -720,7 +758,7 @@ pub(crate) fn build_lr_tensors(
         ri.tag,
     );
     plan.check()?;
-    let (b_ov, b_oo, b_vv) = stream_ri_set(ri, op, &m, (c_occ, c_vir), RiNeed::ALL)?;
+    let (b_ov, b_oo, b_vv) = stream_ri_set(ri, op, &m, (c_occ, c_vir), RiNeed::ALL, plan)?;
     Ok(RiTensors {
         b_ov,
         b_oo,
