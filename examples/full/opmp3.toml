@@ -38,6 +38,7 @@ task = "energy"  # energy | optimize | frequencies | md
 max_iter = 200       # SCF iteration cap
 energy_conv = 1e-10  # energy-change bound, a sanity bound and not the convergence signal
 density_conv = 1e-8  # density-change threshold, the convergence signal
+# density_max_conv: exit test on the largest density change (ORCA TolMaxP); not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
 # diis_size: DIIS subspace size; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
 # diis: pulay | adiis | ediis; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: refused: this kind runs its own reference SCF, which reads only max_iter, energy_conv and density_conv

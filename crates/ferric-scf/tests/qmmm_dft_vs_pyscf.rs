@@ -43,7 +43,9 @@ use ferric_core::{basis, elements};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
-use ferric_scf::ks_gradient::{ks_gradient_closed, ks_gradient_uks};
+use ferric_scf::ks_gradient::{
+    ks_gradient_closed_with_exchange_on_grids, ks_gradient_uks_with_exchange_on_grids, KsGradGrids,
+};
 use ferric_scf::qmmm::{mm_forces, QmSelection, QmmmAtom, QmmmSystem};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -162,6 +164,9 @@ fn run(r: &QmmmDftRef) -> Run {
 
     let base_cfg = RhfConfig::default()
         .with_xc(r.xc.clone())
+        // The grid the PySCF reference was generated on: flat 75 x 110, no weight
+        // cut (`AtomicGridConfig::default()`), not the KS default.
+        .with_dft_grid(ferric_dft::grid::AtomicGridConfig::default())
         .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_density_conv(1e-8);
@@ -173,16 +178,38 @@ fn run(r: &QmmmDftRef) -> Run {
             let s = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).unwrap();
             let gas = solve_rhf(&ctx, &mol, &prep, op, &bounds, &base_cfg).unwrap();
             assert!(s.converged && gas.converged);
-            let grad =
-                ks_gradient_closed(&mol, &prep, &bs, op, &bounds, &r.xc, &s, ext.as_ref()).unwrap();
+            let grad = ks_gradient_closed_with_exchange_on_grids(
+                &mol,
+                &prep,
+                &bs,
+                op,
+                &bounds,
+                &r.xc,
+                &s,
+                ext.as_ref(),
+                None,
+                &KsGradGrids::from_config(&cfg),
+            )
+            .unwrap();
             (s.energy, gas.energy, s.density_total().clone(), grad)
         }
         "uks" => {
             let s = solve_uhf(&ctx, &mol, &prep, &bounds, &cfg).unwrap();
             let gas = solve_uhf(&ctx, &mol, &prep, &bounds, &base_cfg).unwrap();
             assert!(s.converged && gas.converged);
-            let grad =
-                ks_gradient_uks(&mol, &prep, &bs, op, &bounds, &r.xc, &s, ext.as_ref()).unwrap();
+            let grad = ks_gradient_uks_with_exchange_on_grids(
+                &mol,
+                &prep,
+                &bs,
+                op,
+                &bounds,
+                &r.xc,
+                &s,
+                ext.as_ref(),
+                None,
+                &KsGradGrids::from_config(&cfg),
+            )
+            .unwrap();
             (s.energy, gas.energy, s.density_total().clone(), grad)
         }
         m => panic!("unknown method {m}"),

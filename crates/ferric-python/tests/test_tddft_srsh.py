@@ -32,6 +32,7 @@ MATCHED = dict(
     grid_angular=110,
     grid_prune="none",
     grid_weight_cut=0,
+    grid_partition="becke",
     scf_ri_j_precision="f64",
     scf_density_conv=1e-8,
     solver="davidson",
@@ -96,7 +97,13 @@ def test_solvent_shift_matches_pyscf(formaldehyde):
 
 def test_scf_energies_carry_the_override(formaldehyde):
     ref, mol, bs, _ = formaldehyde
-    kw = dict(grid_radial=75, grid_angular=110, grid_prune="none", grid_weight_cut=0)
+    kw = dict(
+        grid_radial=75,
+        grid_angular=110,
+        grid_prune="none",
+        grid_weight_cut=0,
+        grid_partition="becke",
+    )
     e = ferric.run_dft(mol, bs, functional=SRSH, **kw).energy
     # run_dft's default density_conv and RI-J storage differ from the
     # reference's: compare at 1e-5 Ha, far inside the beta-shift gap.

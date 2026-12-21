@@ -78,6 +78,9 @@ pub mod pvp;
 pub mod qqr3;
 /// Schwarz upper bounds for integral screening.
 pub mod schwarz;
+/// Coulomb kernel for the low-`l` quartets of segmented s and p shells (the
+/// direct J/K builder's unrotated walk, `FERRIC_SEG_KERNEL`).
+pub mod seg_kernel;
 /// Shell-pair lists ([`ShellPairSet`]): the one enumeration, keep rule and
 /// packed index.
 pub mod shell_pairs;

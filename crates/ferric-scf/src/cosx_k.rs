@@ -322,6 +322,7 @@ pub fn grid_from_parts(
         n_angular,
         prune,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     };
     validate_grid(&grid)?;
     Ok(grid)
@@ -382,6 +383,7 @@ pub fn default_final_grid() -> AtomicGridConfig {
         n_angular,
         prune,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     }
 }
 
@@ -774,6 +776,7 @@ impl Default for CosxConfig {
                 n_angular,
                 prune,
                 weight_cut: None,
+                partition: ferric_dft::becke::PartitionScheme::Becke,
             },
             final_grid: Some(default_final_grid()),
             final_pass_explicit: false,
@@ -794,6 +797,7 @@ impl CosxConfig {
                 n_angular: 110,
                 prune: None,
                 weight_cut: None,
+                partition: ferric_dft::becke::PartitionScheme::Becke,
             },
             overlap_fit: true,
             screen_thresh: Some(COSX_DEFAULT_SCREEN_THRESH),
@@ -3406,6 +3410,7 @@ mod tests {
             n_angular: 194,
             prune: Some(ferric_dft::prune::PruneScheme::Sgx),
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         };
         assert!(validate_grid(&sgx).is_ok());
         assert!(validate_grid(&AtomicGridConfig {

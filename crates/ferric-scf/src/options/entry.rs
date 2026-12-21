@@ -138,6 +138,7 @@ impl ScfKnob {
                 "grid_angular",
                 "grid_prune",
                 "grid_weight_cut",
+                "grid_partition",
             ],
             ScfKnob::Dispersion => &["dispersion"],
             ScfKnob::DfGuess => &["df_guess"],
@@ -439,6 +440,8 @@ impl ScfEntryPoint {
             max_iter,
             energy_conv,
             density_conv,
+            // No Python kwarg yet: the default (dp_max not gated).
+            density_max_conv: None,
             diis_size,
             diis_flavor,
             integral_thresh,

@@ -78,7 +78,7 @@ use std::borrow::Cow;
 /// The gradient is the derivative of the energy the SCF converged, which is a
 /// functional of the SCF's `dft_grid` (and, for VV10 functionals, its
 /// `nlc_grid`), including any angular pruning. `Default` is the SCF's own
-/// default pair (`AtomicGridConfig::production` main: 75x110 pruned with
+/// default pair (`AtomicGridConfig::production` main: 75x302 pruned with
 /// `nwchem-radial` and a 1e-14 weight cut; flat 50x50 nonlocal), so a caller that
 /// ran its SCF with no grid override gets identical bits from either entry
 /// point. A caller that set `dft_grid` / `nlc_grid` must pass
@@ -125,7 +125,7 @@ impl KsGradGrids {
 ///
 /// Known error sources (all measured against PySCF, see
 /// `tests/dft_gradient_vs_pyscf.rs` and `tests/dft_gradient_mgga.rs`):
-/// - Grid integration: ~1e-5 Ha/Bohr at the default (75, 110) grid for s/p
+/// - Grid integration: ~1e-5 Ha/Bohr on a (75, 110) grid for s/p
 ///   bases; ~6e-5 once d shells are present (the same residual for GGA and
 ///   meta-GGA — it is an AO-Hessian/grid limit, not functional-specific).
 /// - VV10 nonlocal correlation IS included when the functional carries it.

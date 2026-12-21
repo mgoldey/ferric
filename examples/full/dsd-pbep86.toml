@@ -49,6 +49,7 @@ ri_j_precision = "f64"   # RI-J tensor storage precision: f32 | f64 (omitted: f6
 ri_k_precision = "f64"   # RI-K tensor storage precision: f64 | f32
 mom_after_iter = 0       # maximum-overlap pinning after this many iterations; 0 = aufbau
 verbose = false          # one line per SCF iteration
+# density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: only with diis = "adiis" or "ediis" (default 1e-1)
 # smearing_sigma: Fermi-Dirac smearing width, Hartree; unset by default: integer occupations
 # guess_basis: secondary-basis guess: converge in this basis first, then project; unset by default: no secondary-basis guess
@@ -98,7 +99,8 @@ verbose = false          # one line per SCF iteration
 [dft]
 grid_prune = "nwchem-radial"  # none | nwchem | nwchem-radial | defgrid1..3
 grid_radial = 75              # radial points per atom
-grid_angular = 110            # Lebedev order
+grid_angular = 302            # Lebedev order
+grid_partition = "ssf"        # ssf | becke
 grid_weight_cut = 1e-14       # drop grid points with |weight| below this; 0 = off
 # functional: XC functional name (LDA, PBE, B3LYP, ...) or libxc name; not read here: this kind sets its functional elsewhere
 # lambda: wB97X-L-V double-hybrid lambda; not read here: wb97x-l-v only

@@ -308,6 +308,13 @@ fn keys() -> Vec<Key> {
         key!("scf", "density_conv", "density-change threshold, the convergence signal", |c| {
             n(if c.is(&["opmp3"]) { "1e-8" } else { "1e-6" })
         }),
+        key!("scf", "density_max_conv", "exit test on the largest density change (ORCA TolMaxP)", |c| {
+            if c.task != "energy" && c.is(&["rimp2", "scs-mp2", "att-rimp2", "scs-mp2-2terfc", "pdep-rpa"]) {
+                Off("refused: the gradient re-solves its reference SCF with its own convergence settings")
+            } else {
+                Unset("no max-element test; the density and energy changes gate the exit, with the orbital-gradient check")
+            }
+        }),
         key!("scf", "diis_size", "DIIS subspace size", |_| n("8")),
         key!("scf", "diis", "pulay | adiis | ediis", |c| if c.mult == 1 { s("pulay") } else { Off("the open-shell SCF runs Pulay DIIS; adiis/ediis are refused") }),
         key!("scf", "diis_switch_thresh", "error level where ADIIS/EDIIS hand over to Pulay", |_| Off("only with diis = \"adiis\" or \"ediis\" (default 1e-1)")),
@@ -385,7 +392,8 @@ fn keys() -> Vec<Key> {
         key!("dft", "omega", "wB97X-L-V double-hybrid omega, Bohr^-1", |c| c.only(&["wb97x-l-v"], n("0.1"), "wb97x-l-v only")),
         key!("dft", "grid_prune", "none | nwchem | nwchem-radial | defgrid1..3", |c| if c.ks_grid() { s("nwchem-radial") } else { Off(NO_GRID) }),
         key!("dft", "grid_radial", "radial points per atom", |c| if c.ks_grid() { n("75") } else { Off(NO_GRID) }),
-        key!("dft", "grid_angular", "Lebedev order", |c| if c.ks_grid() { n("110") } else { Off(NO_GRID) }),
+        key!("dft", "grid_angular", "Lebedev order", |c| if c.ks_grid() { n("302") } else { Off(NO_GRID) }),
+        key!("dft", "grid_partition", "ssf | becke", |c| if c.ks_grid() { s("ssf") } else { Off(NO_GRID) }),
         key!("dft", "grid_weight_cut", "drop grid points with |weight| below this; 0 = off", |c| if c.ks_grid() { n("1e-14") } else { Off(NO_GRID) }),
         key!("dft", "dispersion", "d3bj | d3bj(<functional>) | mbd | mbd(<functional>)", |c| {
             if c.is(&["ksdft", "b2plyp", "dsd-pbep86"]) && (c.energy() || c.is(&["ksdft"])) { Unset("no dispersion correction") } else { Off("Kohn-Sham SCF and the MP2 double hybrids only") }

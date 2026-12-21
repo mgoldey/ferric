@@ -56,14 +56,16 @@ multiplicity > 1), and in Python through
 
 - Functional: LDA if `[dft] functional` is omitted.
 - Grid: Becke partitioning of atom-centred Treutler–Ahlrichs radial ×
-  Lebedev angular grids, up to **75 × 110** points per atom, **pruned** by
+  Lebedev angular grids, up to **75 × 302** points per atom, **pruned** by
   default (`grid_prune = "nwchem-radial"`: NWChem angular regions, and 50
   radial shells for H and He, 66 for Li–Ne, 75 for heavier atoms) with a
-  **1e-14 weight cutoff** (`grid_weight_cut`, ORCA's `WeightCut`). That is
-  42-47% fewer points than the flat 75 × 110 grid on organic molecules, with
-  energies within 2e-7 to 4e-6 Ha of it on PBE/def2-SVP (the flat grid's own
-  error against a 99 × 590 grid is 4.5e-4 to 3.3e-3 Ha on C10–C32 alkanes).
-- The flat 75 × 110 grid is `grid_prune = "none"` with `grid_weight_cut = 0`.
+  **1e-14 weight cutoff** (`grid_weight_cut`, ORCA's `WeightCut`), the class
+  of PySCF's level-3 default. PBE0/def2-SVP energies are within 0.2 to
+  3.5 µHa of a flat 150 × 974 grid on H2O, (H2O)2, benzene and (H2O)8, 12 µHa
+  on aspirin and 26 µHa on caffeine (`benchmarks/xc-grid/`). Until Dec 2026
+  the default was 75 × 110, off by up to 354 µHa on the same set (benzene);
+  `grid_angular = 110` reproduces it.
+- The flat grid is `grid_prune = "none"` with `grid_weight_cut = 0`.
   `"nwchem"` prunes the angular grid only (about 23% fewer points,
   `examples/water-pbe-pruned-grid.toml`); `"defgrid1"`–`"defgrid3"` are
   ORCA 6.1's DEFGRIDs, with their own sizes: fewer radial shells than the
@@ -744,8 +746,9 @@ Butane, one thread; TZ is def2-TZVP (184 functions), QZ is def2-QZVP (528).
 
 | `[scf]` setting | What it is | Exact? | Scope |
 |---|---|---|---|
-| *(default)* | Schwarz-screened direct four-centre J + K | yes | all SCF types |
-| `k_builder = "link"` | LinK: pair-list-screened direct K | yes (== direct to 9e-12 Ha, butane/def2-SVP) | RHF, UHF, ROHF |
+| *(default)* | exact four-centre J + K: fused LinK (J and K in one pass) for a closed-shell solve, unless the in-core ERI store serves it; the combined direct builder for open shells | yes | all SCF types |
+| `k_builder = "direct"` | Schwarz-screened direct four-centre J + K, also for closed shells | yes | all SCF types |
+| `k_builder = "link"` | LinK: pair-list-screened direct K (closed shell: J in the same pass) | yes (== direct to 9e-12 Ha, butane/def2-SVP) | RHF, UHF, ROHF |
 | `df_j_aux` / `df_k_aux` | density-fitted J and K (RI-JK) | fitting error, grows with size (see *Kohn–Sham DFT* above) | all SCF types |
 | `k_builder = "cosx"` | seminumerical (COSX) K on a grid; with RI-J active this is RIJCOSX | grid-dependent error, see below | RHF/UHF/ROHF and their Kohn–Sham variants, Coulomb operator only; analytic gradient for all six (see below) |
 | `jk = "rijk"` | RI-J + RI-K for the reference SCF of an MP2-family kind, on `jk_aux` | fitting error, below the RI-MP2 fit error on the matched set (see *MP2*) | MP2-family kinds; the default with `jk` omitted for a closed-shell energy and for `rimp2` / `scs-mp2` / `oo-rimp2` optimizations, whose gradient checks its peak memory against `[memory] budget_gb` first |
@@ -892,21 +895,49 @@ is a property of the integral library, not of the digestion.
 
 **Need exact exchange?** Direct or LinK; both are exact to the screening
 threshold as *K builders* (butane/def2-SVP: `link` == direct to 9e-12 Ha).
-LinK's cost is being re-measured, so no LinK timing is quoted here.
+For an SCF with exact J, LinK builds J and K in one integral pass: each quartet is computed once, as in the direct builder, but the ket
+pairs come from LinK's significant-pair list and the exchange half of the
+digest runs only where the exchange density key passes. It computes the same
+quartets as the direct builder and gives the same energy to the screening
+threshold, in less time. PBE0/def2-SVP water chains, exact J/K, 4 threads,
+J/K time summed over the SCF:
+
+| Waters | direct | LinK |
+|---:|---:|---:|
+| 8 | 4.8 s | 2.2 s |
+| 16 | 11.4 s | 9.6 s |
+| 24 | 28.8 s | 23.3 s |
+| 32 | 60.5 s | 42.8 s |
+| 48 | 123.2 s | 86.3 s |
+
+Before the single pass, LinK ran beside a separate direct-J pass that
+recomputed every exchange integral, and it was never faster than `direct`.
+The single pass covers RHF/RKS and the open-shell solvers, UHF/UKS and
+ROHF/ROKS (J of the total density, K of each spin; the exchange key is the
+larger of the two spins' blocks), on segmented and contraction-rotated
+(cc-pVXZ) shells alike; on rotated shells it uses the shared-primitive
+kernel of `gc_kernel`, as the direct builder does. Measured the same way
+(J/K time over the SCF, 4 threads): UKS on the `(H2O)_n⁺` doublet chain at
+def2-SVP, 12.5 s against 6.7 s at 8 waters and 63.2 s against 49.7 s at 16;
+RKS at cc-pVDZ, 3.8 s against 2.7 s at 8 waters and 13.0 s against 11.4 s at
+16 (direct against LinK). The direct builder's in-core ERI store, which it
+uses for small systems, is still faster below that: 0.3 s against 0.8 s for
+four waters at cc-pVDZ. The exact short-range
+exchange of a range-separated hybrid (`rsh_sr_exchange = "link"`) shares no
+integrals with J, so LinK builds it alone.
 LinK runs on the contraction-rotated shells of `gc_rotation` (cc-pVXZ and
 similar; a segmented basis is unchanged), and after the first iterations it
 builds K from the density change ΔD and adds it to the previous K, on the
 same schedule as the direct builder's incremental build (a full rebuild every
 8 iterations; on when the convergence targets are at least 10⁴ and 10³ times
-`integral_thresh`, and `FERRIC_SCF_INCREMENTAL` forces it on or off). The
-direct J beside it follows the same schedule. COSX always builds from the full
+`integral_thresh`, and `FERRIC_SCF_INCREMENTAL` forces it on or off). J,
+built in the same pass or by the direct J builder beside it, follows the same
+schedule. COSX always builds from the full
 density: at its default screens K(D_last) + K(ΔD) does not reproduce K(D)
 closely enough.
 `k_builder` is honoured by UHF and ROHF as well as RHF: the open-shell solvers
 build K_α and K_β from one builder instance, refreshing its density-dependent
-state per spin. Whether LinK is the faster choice for a given system is a
-separate question from whether it is honoured; see the cost note above, which
-is being re-measured. `link` is skipped with a warning, never silently,
+state per spin. `link` is skipped with a warning, never silently,
 whenever density-fitted J/K is active, and so is an explicit `direct` whenever
 exchange is not built by the direct four-centre builder (RI-K active, a pure
 functional, or a range-separated one); `direct` with RI-J alone is honoured.
@@ -1409,6 +1440,70 @@ Measured on sulfamethoxazole / cc-pVDZ (28 atoms, 297 functions),
 build (2026-11-24): a fresh run took 17.3 s and 18.3 s, the run that saved
 the reference 18.9 s (the file is 2.8 MB), and a run reading it 5.3 s and
 5.9 s, with the same RI-MP2 energy to the last bit.
+
+### Density-fitted guess (`df_guess`)
+
+A closed-shell SCF with a four-centre J or K build (or COSX exchange) first
+runs a cheap density-fitted SCF on `def2-universal-jkfit` and starts from its
+density (`[scf] df_guess`, on by default; Python `df_guess=`). From that
+start the exact SCF typically needs 5 or 6 Fock builds instead of about 12
+from the atomic guess, so the pre-stage pays whenever a fitted iteration is
+much cheaper than an exact one.
+
+That holds for compact molecules and for larger or diffuse bases, and fails
+for long, sparse systems in small bases: there Schwarz screening keeps the
+exact build growing roughly as N², while the fitted exchange grows as
+N³ to N⁴. Left unset, `df_guess` therefore decides per run from a cost
+estimate made before any SCF iteration (the Schwarz-surviving quartets against
+the fitted work `naux·nbf²·nocc`; the run log's `df_guess_cost` record has
+the numbers):
+
+- it runs to the fitted SCF's stall point where fitted builds are very cheap
+  (benzene, alkanes, short chains);
+- it stops at a loose threshold where they are cheap but not very cheap;
+- it is skipped where a fitted build costs about as much as an exact one
+  (from about 32 waters in a chain in def2-SVP). The stderr line says so.
+
+A Kohn-Sham pre-stage integrates XC on a coarse 50 × 110 grid: the guess only
+needs a starting density, and on the production grid its grid build and XC
+were most of its cost.
+
+MEASURED 2026-12-20, 4 threads, exact J/K, wall time per run (before = the
+previous default, tight pre-stage on the SCF's own grid; water chains on a
+flat 75 × 302 grid, the others on the default grid):
+
+| system | policy | before | after | `df_guess = false` |
+|---|---|---:|---:|---:|
+| (H2O)8, PBE0/def2-SVP | tight | 7.41 s | 4.98 s | 7.84 s |
+| (H2O)16, PBE0/def2-SVP | tight | 19.20 s | 14.73 s | 21.29 s |
+| (H2O)24, PBE0/def2-SVP | loose | 49.68 s | 37.68 s | 48.67 s |
+| (H2O)32, PBE0/def2-SVP | skipped | 104.69 s | 78.69 s | 79.34 s |
+| (H2O)48, PBE0/def2-SVP | skipped | 320.43 s | 184.99 s | 186.64 s |
+| benzene, HF/aug-cc-pVDZ | tight | 5.73 s | 5.82 s | 8.11 s |
+| benzene, PBE0/aug-cc-pVDZ | tight | 6.34 s | 5.78 s | 7.01 s |
+| benzene, PBE0/def2-TZVP | tight | 8.43 s | 8.30 s | 11.56 s |
+| dodecane, HF/cc-pVDZ | tight | 18.89 s | 19.35 s | 35.45 s |
+| dodecane, PBE0/def2-SVP | tight | 16.56 s | 15.81 s | 30.52 s |
+| C24H50, HF/cc-pVDZ | tight | 90.41 s | 93.30 s | 181.57 s |
+| ferrocene, PBE0/def2-SVP | tight | 13.35 s | 11.47 s | 22.68 s |
+| Mo(CO)6, PBE0/def2-SVP (Mo ECP) | tight | 7.98 s | 7.44 s | 9.28 s |
+
+The Hartree-Fock rows run the same pre-stage before and after (no grid to
+coarsen, same policy), so their differences are run-to-run noise. Final
+energies agree within 5e-10 Ha across the three columns. Ferrocene needs 22
+exact iterations from the atomic guess and 6 after the pre-stage. Water with
+both O-H bonds stretched to 1.5x and N2 at 1.5x its bond length (HF and PBE0,
+def2-SVP/TZVP) reach the same energy with and without it, in 5 or 6 exact
+iterations after it against 10 to 12 without.
+
+**When to set it yourself.** Leave it unset for single-point energies. Set
+`df_guess = false` when you supply a good starting point another way (a
+reference file, `guess_basis`, a nearby geometry) or when you time the exact
+SCF alone. An explicit `df_guess = true` always runs the pre-stage, loosely
+where the estimate would have skipped it. A system whose SCF needs many more
+iterations than usual from the atomic guess (ferrocene above: 22) moves the
+balance toward the pre-stage, so try `df_guess = true` there if the skip line
+appears.
 
 ### Secondary-basis guess (Q-Chem `BASIS2`)
 

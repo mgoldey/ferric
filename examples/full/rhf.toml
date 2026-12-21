@@ -56,6 +56,7 @@ df_guess_aux = "def2-universal-jkfit"  # aux basis of the DF-guess pre-stage
 check_stability = false                # diagnostic orbital-Hessian check of the converged SCF
 stability_descent = false              # follow a downhill mode at a saddle and re-converge
 symmetry = false                       # point-group-blocked closed-shell RHF/RKS
+# density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: only with diis = "adiis" or "ediis" (default 1e-1)
 # smearing_sigma: Fermi-Dirac smearing width, Hartree; unset by default: integer occupations
 # guess_basis: secondary-basis guess: converge in this basis first, then project; unset by default: no secondary-basis guess
@@ -102,6 +103,7 @@ symmetry = false                       # point-group-blocked closed-shell RHF/RK
 # grid_prune: none | nwchem | nwchem-radial | defgrid1..3; not read here: only on a run with a Kohn-Sham grid
 # grid_radial: radial points per atom; not read here: only on a run with a Kohn-Sham grid
 # grid_angular: Lebedev order; not read here: only on a run with a Kohn-Sham grid
+# grid_partition: ssf | becke; not read here: only on a run with a Kohn-Sham grid
 # grid_weight_cut: drop grid points with |weight| below this; 0 = off; not read here: only on a run with a Kohn-Sham grid
 # dispersion: d3bj | d3bj(<functional>) | mbd | mbd(<functional>); not read here: Kohn-Sham SCF and the MP2 double hybrids only
 

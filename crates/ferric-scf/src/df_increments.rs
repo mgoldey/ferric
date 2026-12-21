@@ -449,6 +449,7 @@ pub fn solve_rhf_with_df_increments(
                 sig,
                 DF_INCREMENTS_INNER_ENERGY_CONV,
                 DF_INCREMENTS_INNER_DENSITY_CONV,
+                Some(10.0 * DF_INCREMENTS_INNER_DENSITY_CONV),
             )
             .is_some()
             {
@@ -504,7 +505,12 @@ pub fn solve_rhf_with_df_increments(
         last_exact_energy = Some(energy);
 
         let sig = ConvergenceSignals { de, dp_rms, dp_max };
-        let conv = scf_converged(sig, base.energy_conv, base.density_conv);
+        let conv = scf_converged(
+            sig,
+            base.energy_conv,
+            base.density_conv,
+            base.density_max_conv,
+        );
 
         if let Some(exit) = conv {
             let density_alpha = 0.5 * &d_cur;

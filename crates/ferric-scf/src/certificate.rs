@@ -145,7 +145,9 @@ pub fn scf_jk_route(result: &ScfResult, config: &RhfConfig) -> Option<crate::JkR
 }
 
 /// An integration grid as certificates write it:
-/// `(n_radial, n_angular), <prune>, <weight cut>`.
+/// `(n_radial, n_angular), <prune>, <weight cut>`, followed by `, ssf
+/// partition` on the SSF partition (the Becke partition, which every grid used
+/// before Dec 2026, is not named).
 pub fn grid_text(g: &ferric_dft::grid::AtomicGridConfig) -> String {
     let prune = g
         .prune
@@ -153,7 +155,11 @@ pub fn grid_text(g: &ferric_dft::grid::AtomicGridConfig) -> String {
     let cut = g
         .weight_cut
         .map_or("no weight cut".to_string(), |w| format!("weight cut {w:e}"));
-    format!("({}, {}), {prune}, {cut}", g.n_radial, g.n_angular)
+    let partition = g.partition.certificate_suffix();
+    format!(
+        "({}, {}), {prune}, {cut}{partition}",
+        g.n_radial, g.n_angular
+    )
 }
 
 /// `(name, detail)` of every approximation in effect, in a fixed order.
@@ -198,7 +204,10 @@ fn approximations(
     }
     // The pluggable exchange builder the solver ran: the route's decision,
     // so a `k_builder` that density fitting overrode is not certified.
-    let pluggable = scf_jk_route(result, config).and_then(|r| r.pluggable_k(config.k_builder));
+    // With `k_builder` unset, the default a restricted solve recorded.
+    let pluggable = scf_jk_route(result, config)
+        .and_then(|r| r.pluggable_k(config.k_builder))
+        .or_else(|| config.k_builder_route.get());
     match pluggable {
         Some(KBuilderKind::Link) => out.push(("link", "LinK screened exchange".to_string())),
         Some(KBuilderKind::Cosx) => {

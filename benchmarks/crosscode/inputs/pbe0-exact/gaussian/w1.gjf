@@ -1,0 +1,11 @@
+%nprocshared=4
+%mem=12GB
+# PBE1PBE/Def2SVP Int(Grid=75302) SCF(Conver=7) NoSymm
+
+water chain n=1 (not run: Gaussian needs a license)
+
+0 1
+O      0.00000000     0.00000000     0.00000000
+H      0.95720000     0.00000000     0.00000000
+H     -0.23998700     0.92662700     0.00000000
+

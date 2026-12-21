@@ -38,6 +38,11 @@ use ferric_cc::linlccd::{linlccd_on, LinLccdIntegrals};
 use ferric_cc::CcConfig;
 use ferric_core::basis;
 use ferric_core::basis::BasisSet;
+/// Every `method.kind` the CLI dispatches; the list lives in
+/// [`ferric_core::capability`] (see its doc for the drift test against the
+/// dispatch arms).
+pub use ferric_core::capability::SUPPORTED_METHOD_KINDS;
+use ferric_core::capability::{CORRELATED_GRADIENT_KINDS, GRADIENT_KINDS};
 use ferric_core::certificate::Certificate;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -175,51 +180,6 @@ pub const EPISTEMIC_WARNINGS: &[(&str, &str)] = &[
          and HF/PBE0 references match Q-Chem at cc-pVDZ; DFT references beyond PBE0 and larger \
          systems are not compared with an independent code.",
     ),
-];
-
-/// Every `method.kind` the CLI dispatches, in the order the unknown-kind
-/// error lists them.
-///
-/// SINGLE SOURCE for both the accept check in [`try_run`] and the error message
-/// ([`unsupported_method_message`]). The two used to be a `matches!` and a
-/// hand-written string, and the string drifted: it omitted two kinds the
-/// `matches!` accepted. `tests/method_kinds_are_listed.rs`
-/// checks this list against the dispatch arms in `try_run`, so a kind added to
-/// one and not the other fails a test.
-pub const SUPPORTED_METHOD_KINDS: &[&str] = &[
-    "rhf",
-    "uhf",
-    "rohf",
-    "ksdft",
-    "rimp2",
-    "mp3",
-    "oo-rimp2",
-    "att-rimp2",
-    "mp2-v",
-    "scs-mp2",
-    "scs-mp2-2terfc",
-    "laplace-mp2",
-    "laplace-sos-mp2",
-    "pdep-rpa",
-    "rs-mp2-rpa",
-    "gw",
-    "bse-tda",
-    "tdhf-static-polarizability",
-    "ccsd",
-    "ccd",
-    "ccsd(t)",
-    "eom-ccsd",
-    "linlccd",
-    "drpa",
-    "rpax",
-    "wb97x-l-v",
-    "b2plyp",
-    "dsd-pbep86",
-    "tda",
-    "tddft",
-    "casscf",
-    "nevpt2",
-    "opmp3",
 ];
 
 /// The error text for an unrecognised `method.kind`, listing every entry of
@@ -585,8 +545,8 @@ fn print_df_guess_outcome<T>(
             "[ferric] SCF: DF-guess pre-stage abandoned (out of memory), {jk_mode} J/K stage from \
              its own guess"
         );
-    } else if dfg.skipped {
-        eprintln!("[ferric] SCF: DF-guess pre-stage skipped: the SCF itself fits J and K on {aux}");
+    } else if let Some(why) = &dfg.skip_reason {
+        eprintln!("[ferric] SCF: DF-guess pre-stage skipped ({aux}): {why}");
     } else {
         eprintln!(
             "[ferric] SCF: DF-guess pre-stage via {aux} ({} iters, {converged}), {jk_mode} J/K \
@@ -783,6 +743,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
         max_iter: Some(s.max_iter),
         energy_conv: Some(s.energy_conv),
         density_conv: Some(s.density_conv),
+        density_max_conv: s.density_max_conv,
         diis_size: Some(s.diis_size),
         diis_flavor: Some(diis_flavor),
         integral_thresh: Some(s.integral_thresh),
@@ -1219,7 +1180,12 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     }
     // The open-shell SCF drivers read neither `[scf] diis` (energy-based
     // flavours) nor `smearing_sigma`: refuse them rather than ignore them.
-    if let Err(e) = cfg.validate_open_shell_scf_keys(mol.multiplicity) {
+    // Then what is left of the route capability table after the tailored
+    // checks above (`Config::validate_route`), still before the basis loads.
+    if let Err(e) = cfg
+        .validate_open_shell_scf_keys(mol.multiplicity)
+        .and_then(|()| cfg.validate_route(mol.multiplicity))
+    {
         return Err(CliError::msg(e));
     }
     let bs = if let Some(name) = &cfg.basis.name {
@@ -1265,7 +1231,6 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     let sys = prepare_system(&cfg, ecp, ctx)?;
     let (ctx, mol, prep, op, bounds) = (sys.ctx(), sys.mol(), sys.basis(), sys.op(), sys.bounds());
     let screening_kind = sys.screening();
-    refuse_tddft_xc_without_kernel(&cfg, method)?;
     // Unified memory budget from [memory] (bytes), threaded into EVERY method
     // config below. `None` → each method's resolver auto-detects (0.8 × RAM).
     // Log the resolved value + source once, up front, so runs are auditable.
@@ -1297,6 +1262,8 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         ferric_core::memory::pool::install_global(pool);
         eprintln!("[ferric] {}", resolution.audit_line());
     }
+    // Refusals that need the prepared system or the budget, before the SCF.
+    refuse_before_scf(&cfg, &sys, &bs, method, budget_bytes)?;
     // GPU backend: resolve + probe + install the device pool, or refuse an
     // explicit `on` that cannot be honoured (no device, bad ordinal, or a build
     // without the gpu feature). Runs before anything calls `gpu::status()` so
@@ -1659,6 +1626,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             Some(rung0) => decide_df_guess(&cfg, &rung0.config, mol, df_guess_aux.as_deref())?,
             None => ferric_scf::ladder::DfGuessPlan {
                 reason: Some("empty ladder".into()),
+                requested: None,
                 aux: String::new(),
             },
         };
@@ -1705,20 +1673,23 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         // (`ReferenceRoute::of`). Closed-shell only: open-shell (UHF/ROHF) df_guess is not
         // implemented, and open-shell molecules took the branch above (which
         // warns that the key is ignored there).
-        let dfg = ferric_scf::ladder::solve_rhf_with_df_guess(
-            ctx,
-            mol,
-            prep,
-            op,
-            bounds,
-            &rhf_config,
-            df_guess_aux.as_deref(),
-        )
-        .map_err(|e| {
-            CliError::msg(format!(
-                "SCF failed (DF-guess pre-stage or the exact stage after it): {e:?}"
-            ))
-        })?;
+        let dfg =
+            ferric_scf::ladder::with_df_guess_requested(cfg.scf.df_guess == Some(true), || {
+                ferric_scf::ladder::solve_rhf_with_df_guess(
+                    ctx,
+                    mol,
+                    prep,
+                    op,
+                    bounds,
+                    &rhf_config,
+                    df_guess_aux.as_deref(),
+                )
+            })
+            .map_err(|e| {
+                CliError::msg(format!(
+                    "SCF failed (DF-guess pre-stage or the exact stage after it): {e:?}"
+                ))
+            })?;
         print_df_guess_outcome(&dfg, df_guess_aux.as_deref(), jk_route.mode);
         let _ = dfg.df_energy; // diagnostic only; the exact-stage result is authoritative
         dfg.result
@@ -6728,26 +6699,26 @@ fn double_hybrid_notices(method: &str, d3bj: bool, open_shell: bool) -> Vec<Stri
     let (parameters, shift) = match (method, d3bj) {
         ("b2plyp", false) => (
             "Grimme's 2006 set (0.53 HF, 0.47 B88, 0.73 LYP, 0.27 PT2)".to_string(),
-            "1.0e-6",
+            "5.9e-5",
         ),
         ("b2plyp", true) => (
             "Grimme's 2006 set (0.53 HF, 0.47 B88, 0.73 LYP, 0.27 PT2) plus D3(BJ) with the \
              B2PLYP row of Goerigk and Grimme 2011"
                 .to_string(),
-            "1.0e-6",
+            "5.9e-5",
         ),
         (_, false) => (
             "the no-dispersion set of Kozuch and Martin 2013 (0.72 HF, 0.28 PBE, 0.44 P86, \
              c_os = 0.51, c_ss = 0.36); the 2011 DSD-PBEP86-D2 set is not available"
                 .to_string(),
-            "1.2e-6",
+            "4.6e-5",
         ),
         (_, true) => (
             "the D3(BJ) refit set of Kozuch and Martin 2013 (0.69 HF, 0.31 PBE, 0.44 P86, \
              c_os = 0.52, c_ss = 0.22, D3(BJ) s6 = 0.48, a1 = 0, s8 = 0, a2 = 5.6); the 2011 \
              DSD-PBEP86-D2 set is not available"
                 .to_string(),
-            "1.2e-6",
+            "4.6e-5",
         ),
     };
     let scope = if open_shell {
@@ -6755,9 +6726,9 @@ fn double_hybrid_notices(method: &str, d3bj: bool, open_shell: bool) -> Vec<Stri
          validation_udh_pyscf.rs); the closed-shell grid and storage shifts are not measured \
          for it."
     } else {
-        "The energy is validated against PySCF on the flat (75, 110) grid with f64 RI-J storage; \
-         the default pruned grid and f32 RI-J storage shift the total by a measured {shift} Ha \
-         at most on the validation systems."
+        "The energy is validated against PySCF on the flat (75, 110) Becke grid with f64 RI-J \
+         storage; the finer default grid (75, 302 pruned, SSF partition) and f32 RI-J storage \
+         shift the total by a measured {shift} Ha at most on the validation systems."
     };
     let scope = scope.replace("{shift}", shift);
     vec![format!(
@@ -7386,22 +7357,13 @@ fn gw_vxc_diagonal(
     .map_err(|e| CliError::msg(format!("vxc_diagonal_mo failed: {e}")))
 }
 
-fn run_gw(
+/// The PDEP (`W`) and GW configs of the `"gw"` arm, from the config alone,
+/// so [`preflight_gw_bse`] sizes the run with the very configs the arm uses.
+fn gw_configs(
     cfg: &Config,
-    sys: &PreparedSystem,
-    bs: &BasisSet,
-    result: &ferric_scf::result::ScfResult,
+    mol: &Molecule,
     budget_bytes: Option<usize>,
-    scf_cert: &Certificate,
-) -> Result<(), CliError> {
-    let (mol, prep) = (sys.mol(), sys.basis());
-    let aux_name = cfg
-        .rpa
-        .auxbasis
-        .as_deref()
-        .unwrap_or(config::DEFAULT_CORRELATION_AUX);
-    let aux_bs = basis::bundled(aux_name)?;
-    let dfbs = sys.prepare_aux(&aux_bs)?;
+) -> Result<(PdepRpaConfig, ferric_gw::GwConfig), CliError> {
     let scheme = cfg
         .rpa
         .parse_quadrature()
@@ -7466,6 +7428,138 @@ fn run_gw(
         // verbose` TOML key rather than adding a parallel `[gw] verbose`.
         verbose: cfg.scf.verbose,
     };
+    Ok((rpa_cfg, gw_cfg))
+}
+
+/// The PDEP config and frozen-core count of the `"bse-tda"` arm, from the
+/// config alone (see [`gw_configs`]).
+fn bse_tda_pdep_config(
+    cfg: &Config,
+    mol: &Molecule,
+    budget_bytes: Option<usize>,
+) -> Result<(PdepRpaConfig, usize), CliError> {
+    let scheme = cfg
+        .rpa
+        .parse_quadrature()
+        .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
+    // frozen_core must match between the PDEP (W) build and the BSE/GW
+    // self-energy build for self-consistency, same as the "gw" arm.
+    // [gw].frozen_core is the source of truth when set; otherwise fall
+    // back to [rpa].frozen_core.
+    let bse_frozen_core = cfg
+        .gw
+        .frozen_core
+        .unwrap_or(cfg.rpa.frozen_core)
+        .resolve(mol);
+    let rpa_cfg = PdepRpaConfig {
+        frozen_core: bse_frozen_core,
+        trunc_thresh: cfg.rpa.trunc_thresh.unwrap_or(1e-4),
+        eigensolver_max_vecs: 0,
+        eigensolver_conv_thresh: cfg.rpa.eigensolver_conv_thresh_or(1e-6),
+        quadrature: QuadratureConfig {
+            scheme,
+            n_points: cfg.rpa.n_quad.unwrap_or(20),
+            u0: cfg.rpa.u0.unwrap_or(0.5),
+        },
+        sternheimer: SternheimerConfig::default(),
+        run_diagnostics: cfg.rpa.run_diagnostics,
+        eigensolver: ferric_rpa::Eigensolver::default(),
+        chi0_backend: ferric_rpa::config::Chi0Backend::default(),
+        chi0_sparsity: cfg
+            .rpa
+            .parse_chi0_sparsity()
+            .map_err(|e| CliError::verbatim(format!("config error: {e}")))?,
+        memory_budget_bytes: budget_bytes,
+        // run_bse_tda runs GW internally, which forces this on regardless
+        // of what's set here; set it explicitly for clarity at the call
+        // site too (matches the "gw" arm).
+        need_inv_dielectric_freq: true,
+        need_eigenvalues_freq: true,
+        verbose: cfg.scf.verbose,
+    };
+    Ok((rpa_cfg, bse_frozen_core))
+}
+
+/// The refusals `try_run` makes once the system is prepared and the memory
+/// budget resolved, before the reference SCF: a TDDFT functional with no
+/// kernel ([`refuse_tddft_xc_without_kernel`]), an SCS-MP2(2terfc) basis
+/// with no fit and no r0 (the arm resolves the parameters, but only after the
+/// SCF), and the GW / BSE memory pre-flight ([`preflight_gw_bse`]).
+fn refuse_before_scf(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    bs: &BasisSet,
+    method: &str,
+    budget_bytes: Option<usize>,
+) -> Result<(), CliError> {
+    refuse_tddft_xc_without_kernel(cfg, method)?;
+    if cfg.method.kind == "scs-mp2-2terfc" {
+        ferric_mp2::terfc_r0::resolve_scs_2terfc(
+            &bs.name,
+            cfg.mp2.r0_bonded,
+            cfg.mp2.r0_nonbonded,
+            cfg.mp2.c_os,
+            cfg.mp2.c_ss,
+        )
+        .map_err(|e| CliError::verbatim(format!("config error: [mp2] {e}")))?;
+    }
+    preflight_gw_bse(cfg, sys, method, budget_bytes)
+}
+
+/// The closed-shell `"gw"` / `"bse-tda"` memory pre-flight
+/// (`ferric_gw::preflight`), before the reference SCF: the planes the arms'
+/// own guards check only after the SCF and the screening (and, for BSE, an
+/// all-MO G0W0). Open-shell GW keeps its late guards.
+fn preflight_gw_bse(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    method: &str,
+    budget_bytes: Option<usize>,
+) -> Result<(), CliError> {
+    if !matches!(method, "gw" | "bse-tda") || sys.mol().multiplicity > 1 {
+        return Ok(());
+    }
+    let mol = sys.mol();
+    let aux_name = cfg
+        .rpa
+        .auxbasis
+        .as_deref()
+        .unwrap_or(config::DEFAULT_CORRELATION_AUX);
+    let aux_bs = basis::bundled(aux_name)?;
+    let dfbs = sys.prepare_aux(&aux_bs)?;
+    if method == "gw" {
+        let (rpa_cfg, gw_cfg) = gw_configs(cfg, mol, budget_bytes)?;
+        ferric_gw::preflight::gw(&dfbs, &rpa_cfg, &gw_cfg)?;
+    } else {
+        let (rpa_cfg, frozen_core) = bse_tda_pdep_config(cfg, mol, budget_bytes)?;
+        ferric_gw::preflight::bse(
+            &dfbs,
+            &rpa_cfg,
+            frozen_core,
+            ferric_gw::bse::BseMethod::Tda,
+            &ferric_gw::bse::BseOptions::default(),
+        )?;
+    }
+    Ok(())
+}
+
+fn run_gw(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    bs: &BasisSet,
+    result: &ferric_scf::result::ScfResult,
+    budget_bytes: Option<usize>,
+    scf_cert: &Certificate,
+) -> Result<(), CliError> {
+    let (mol, prep) = (sys.mol(), sys.basis());
+    let aux_name = cfg
+        .rpa
+        .auxbasis
+        .as_deref()
+        .unwrap_or(config::DEFAULT_CORRELATION_AUX);
+    let aux_bs = basis::bundled(aux_name)?;
+    let dfbs = sys.prepare_aux(&aux_bs)?;
+    let (rpa_cfg, gw_cfg) = gw_configs(cfg, mol, budget_bytes)?;
     let ha_to_ev = 27.211_386_245_988_f64;
     if mol.multiplicity > 1 {
         // Open-shell path: `try_run()` already solved the reference through
@@ -7709,45 +7803,7 @@ fn run_bse_tda(
         .unwrap_or(config::DEFAULT_CORRELATION_AUX);
     let aux_bs = basis::bundled(aux_name)?;
     let dfbs = sys.prepare_aux(&aux_bs)?;
-    let scheme = cfg
-        .rpa
-        .parse_quadrature()
-        .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
-    // frozen_core must match between the PDEP (W) build and the BSE/GW
-    // self-energy build for self-consistency, same as the "gw" arm.
-    // [gw].frozen_core is the source of truth when set; otherwise fall
-    // back to [rpa].frozen_core.
-    let bse_frozen_core = cfg
-        .gw
-        .frozen_core
-        .unwrap_or(cfg.rpa.frozen_core)
-        .resolve(mol);
-    let rpa_cfg = PdepRpaConfig {
-        frozen_core: bse_frozen_core,
-        trunc_thresh: cfg.rpa.trunc_thresh.unwrap_or(1e-4),
-        eigensolver_max_vecs: 0,
-        eigensolver_conv_thresh: cfg.rpa.eigensolver_conv_thresh_or(1e-6),
-        quadrature: QuadratureConfig {
-            scheme,
-            n_points: cfg.rpa.n_quad.unwrap_or(20),
-            u0: cfg.rpa.u0.unwrap_or(0.5),
-        },
-        sternheimer: SternheimerConfig::default(),
-        run_diagnostics: cfg.rpa.run_diagnostics,
-        eigensolver: ferric_rpa::Eigensolver::default(),
-        chi0_backend: ferric_rpa::config::Chi0Backend::default(),
-        chi0_sparsity: cfg
-            .rpa
-            .parse_chi0_sparsity()
-            .map_err(|e| CliError::verbatim(format!("config error: {e}")))?,
-        memory_budget_bytes: budget_bytes,
-        // run_bse_tda runs GW internally, which forces this on regardless
-        // of what's set here; set it explicitly for clarity at the call
-        // site too (matches the "gw" arm).
-        need_inv_dielectric_freq: true,
-        need_eigenvalues_freq: true,
-        verbose: cfg.scf.verbose,
-    };
+    let (rpa_cfg, bse_frozen_core) = bse_tda_pdep_config(cfg, mol, budget_bytes)?;
     let ha_to_ev = 27.211_386_245_988_f64;
     let bse = ferric_gw::bse::run_bse_tda_on(&dfbs, result, &rpa_cfg, bse_frozen_core)?;
     println!(
@@ -8054,31 +8110,6 @@ fn run_rohf(
     // (optimize_geometry_rohf), which returns before reaching here.
     Ok(())
 }
-
-/// `method.kind`s with a correlated analytic nuclear gradient: the surfaces
-/// `task = "optimize"` and `task = "frequencies"` both differentiate.
-const CORRELATED_GRADIENT_KINDS: &[&str] = &[
-    "pdep-rpa",
-    "rimp2",
-    "scs-mp2",
-    "oo-rimp2",
-    "att-rimp2",
-    "scs-mp2-2terfc",
-];
-/// Every `method.kind` the `optimize` and `frequencies` tasks accept: the SCF
-/// kinds plus [`CORRELATED_GRADIENT_KINDS`].
-const GRADIENT_KINDS: &[&str] = &[
-    "rhf",
-    "ksdft",
-    "uhf",
-    "rohf",
-    "pdep-rpa",
-    "rimp2",
-    "scs-mp2",
-    "oo-rimp2",
-    "att-rimp2",
-    "scs-mp2-2terfc",
-];
 
 /// `task = "frequencies"` for a correlated `method.kind`
 /// ([`CORRELATED_GRADIENT_KINDS`]): central differences (`[frequencies]
@@ -8999,6 +9030,7 @@ fn rimp2_gradient_scf_jk(
     kind: &str,
     rhf_config: &ferric_scf::rhf::RhfConfig,
 ) -> Result<ferric_scf::scf_jk::ScfJk, String> {
+    refuse_gradient_density_max_conv(kind, rhf_config.density_max_conv)?;
     let route = ferric_scf::scf_jk::effective_jk(rhf_config);
     let jk = match (route.mode, route.j_aux) {
         ("exact", _) => ferric_scf::scf_jk::ScfJk::exact(),
@@ -9016,6 +9048,23 @@ fn rimp2_gradient_scf_jk(
     Ok(jk
         .with_jk_digest(rhf_config.jk_digest)
         .with_gc_kernel(rhf_config.gc_kernel))
+}
+
+/// `[scf] density_max_conv` on a correlated optimize or frequency run: the
+/// gradient re-solves its reference at each geometry from the J/K route
+/// alone, so the setting would not reach those SCFs. Refused, not ignored.
+fn refuse_gradient_density_max_conv(
+    kind: &str,
+    density_max_conv: Option<f64>,
+) -> Result<(), String> {
+    match density_max_conv {
+        Some(_) => Err(format!(
+            "[scf] density_max_conv is not read by method.kind = \"{kind}\", task = \"optimize\" \
+             or \"frequencies\": the gradient re-solves its reference SCF at each geometry with \
+             its own convergence settings. Remove it."
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The `[rpa]` pieces of an RI-dRPA gradient run (`task = "optimize"` or
@@ -9038,6 +9087,8 @@ fn rpa_gradient_setup(
     ),
     CliError,
 > {
+    refuse_gradient_density_max_conv(&cfg.method.kind, cfg.scf.density_max_conv)
+        .map_err(CliError::msg)?;
     let aux_name = cfg
         .rpa
         .auxbasis
@@ -11191,6 +11242,18 @@ mod scf_config_lowering_tests {
                 }
             }
         }
+    }
+
+    /// The RI-MP2-family gradients re-solve their reference with their own
+    /// settings, so `[scf] density_max_conv` is refused there, not ignored.
+    #[test]
+    fn correlated_gradients_refuse_an_unread_density_max_conv() {
+        let mut c = ferric_scf::rhf::RhfConfig::default();
+        assert!(rimp2_gradient_scf_jk("rimp2", &c).is_ok());
+        c.density_max_conv = Some(1e-6);
+        let err = rimp2_gradient_scf_jk("scs-mp2", &c).unwrap_err();
+        assert!(err.contains("[scf] density_max_conv is not read"), "{err}");
+        assert!(err.contains("scs-mp2"), "{err}");
     }
 
     /// The `pdep-rpa` gradient route (`optimize` and `frequencies` share

@@ -13,7 +13,7 @@ import pytest
 ferric = pytest.importorskip("ferric")
 
 WATER = Path(__file__).resolve().parents[3] / "testdata" / "molecules" / "water.xyz"
-PRODUCTION = (75, 110, "nwchem-radial", 1e-14)
+PRODUCTION = (75, 302, "nwchem-radial", 1e-14)
 META_GGA = (150, 434, "nwchem-radial", 1e-14)
 
 

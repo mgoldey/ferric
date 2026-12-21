@@ -44,9 +44,14 @@ pub struct RhfConfig {
     /// in the SCF convergence gate: a "not still descending" check, not the
     /// accuracy target. Default 1e-3.
     pub energy_conv: f64,
-    /// Convergence threshold on the RMS density change; the max element of
-    /// the change must also be below `10 × density_conv`. Default 1e-6.
+    /// Convergence threshold on the RMS density change. Default 1e-6.
     pub density_conv: f64,
+    /// Optional threshold on the largest element of the density change
+    /// (ORCA's `TolMaxP`): when set, an exit also needs `dp_max` below it.
+    /// Default `None`: the exit tests `density_conv` and `energy_conv` only,
+    /// as NWChem and PySCF do. Before 2026-12-20 the gate always required
+    /// `dp_max < 10 × density_conv`; set `Some(10.0 * density_conv)` for that.
+    pub density_max_conv: Option<f64>,
     /// Maximum number of DIIS history vectors. Default 8.
     pub diis_size: usize,
     /// DIIS family: `Pulay` (default, plain commutator DIIS — historical
@@ -127,7 +132,7 @@ pub struct RhfConfig {
     /// (byte-identical path). Hard error via libxc if `xc` has no `_omega`
     /// parameter (never silently ignored).
     pub xc_omega: Option<f64>,
-    /// Main DFT grid spec. `None` = `AtomicGridConfig::production()` (75x110,
+    /// Main DFT grid spec. `None` = `AtomicGridConfig::production()` (75x302,
     /// `nwchem-radial` pruned, 1e-14 weight cut) on every KS path.
     pub dft_grid: Option<ferric_dft::grid::AtomicGridConfig>,
     /// NLC (VV10) grid spec. `None` = `AtomicGridConfig::default_nlc()` (flat
@@ -587,6 +592,11 @@ pub struct RhfConfig {
     /// from, for the certificate. Written by the solver.
     #[doc(hidden)]
     pub eri_route: crate::incore_jk::EriRouteRecord,
+    /// Internal: the exchange builder the last restricted SCF on this config
+    /// took by default (`k_builder` unset), for the certificate. Written by
+    /// the solver.
+    #[doc(hidden)]
+    pub k_builder_route: crate::options::KBuilderRecord,
     /// The internal contraction rotation of generally contracted shells
     /// (cc-pVXZ) in the exact four-centre J/K builds
     /// ([`crate::direct_jk::GcRotate`]; `crate::direct_jk::gc_rotation`):
@@ -642,6 +652,7 @@ impl Default for RhfConfig {
             max_iter: crate::options::DEFAULT_SCF_MAX_ITER,
             energy_conv: crate::options::DEFAULT_SCF_ENERGY_CONV,
             density_conv: crate::options::DEFAULT_SCF_DENSITY_CONV,
+            density_max_conv: None,
             diis_size: crate::options::DEFAULT_DIIS_SIZE,
             diis_flavor: crate::diis::DiisFlavor::Pulay,
             diis_switch_thresh: 1e-1,
@@ -699,6 +710,7 @@ impl Default for RhfConfig {
             raw_handoff: None,
             eri: crate::incore_jk::EriMode::Auto,
             eri_route: Default::default(),
+            k_builder_route: Default::default(),
             gc_rotation: None,
             jk_digest: None,
             gc_kernel: None,
@@ -1245,8 +1257,9 @@ pub(crate) struct ConvergenceSignals {
 ///
 /// Converged ⟺ density settled **and** energy not actively descending:
 /// - `dp_rms < density_conv`         (primary, tight — the real signal)
-/// - `dp_max < 10·density_conv`      (ORCA `TolMaxP` companion: guards a single
-///   still-moving element while the RMS looks settled)
+/// - `dp_max < density_max_conv`     (optional, off by default: ORCA's `TolMaxP`
+///   companion, guarding a single still-moving element while the RMS looks
+///   settled; NWChem and PySCF stop without it)
 /// - `de   < energy_conv`            (LOOSE sanity bound, default 1e-3 — well
 ///   above the ~2e-5 DF energy floor, so it excludes a descending run without
 ///   demanding an unreachable tight ΔE)
@@ -1265,9 +1278,10 @@ pub(crate) fn scf_converged(
     sig: ConvergenceSignals,
     energy_conv: f64,
     density_conv: f64,
+    density_max_conv: Option<f64>,
 ) -> Option<crate::result::ScfExit> {
     let dp_rms_ok = sig.dp_rms < density_conv;
-    let dp_max_ok = sig.dp_max < 10.0 * density_conv;
+    let dp_max_ok = density_max_conv.is_none_or(|m| sig.dp_max < m);
     let energy_not_descending = sig.de < energy_conv;
     if dp_rms_ok && dp_max_ok && energy_not_descending {
         Some(crate::result::ScfExit::Converged)
@@ -2477,13 +2491,22 @@ fn solve_rhf_impl(
         config.diis_flavor != crate::diis::DiisFlavor::Pulay && config.diis_switch_thresh > 0.0,
         env.ooc_budget,
     );
-    let (route, df_j, df_k) = RhfRoute::resolve(
+    let (mut route, df_j, df_k) = RhfRoute::resolve(
         &mut phases,
         (ctx, mol, op, prep, config),
         &env,
         k_mix,
         xc_contrib.is_some(),
     )?;
+    route.pluggable_k = default_exact_k_builder(
+        &route,
+        (ctx, op, prep, bounds, config),
+        env.ooc_budget,
+        inj_jk.is_some(),
+    );
+    config
+        .k_builder_route
+        .set(route.pluggable_k.filter(|_| config.k_builder.is_none()));
 
     // `LinkBound::SchwarzRef` applies whichever refinement the wrapped value
     // carries — CSB's Eq. (8) `min` for `csb_m`, CSAM's multiplicative factor
@@ -2495,8 +2518,10 @@ fn solve_rhf_impl(
     // which reads no bound at all).
     let link_schwarz = link_screen(route.pluggable_k, op, prep, config)?;
     if let Some(ls) = &link_schwarz {
-        // LinK follows the SCF's contraction-rotation request, as DirectJ/K do.
+        // LinK follows the SCF's contraction-rotation request and its
+        // shared-primitive kernel setting, as DirectJ/K do.
         ls.gc.copy_request_from(&bounds.gc);
+        ls.gc_kernel.copy_from(&bounds.gc_kernel);
     }
     let link_bound =
         crate::screening::LinkBound::SchwarzRef(link_schwarz.as_ref().unwrap_or(bounds));
@@ -2674,6 +2699,51 @@ fn rhf_initial_density(
     };
     phases.stop(guess_t);
     Ok(d)
+}
+
+/// The exchange builder of a closed-shell SCF whose `k_builder` is unset:
+/// fused LinK ([`crate::link_k::LinkK`], J and K in one pass) on the exact
+/// four-centre route with the Coulomb operator, unless the in-core store will
+/// serve the run (`eri = "incore"`, or `auto` on a compact molecule, where
+/// the store's dense J/K is faster). The fused walk computes the same
+/// quartets as `DirectJK` and digests exchange only where its key passes
+/// (energies equal to the direct builder's to about 1e-10 Ha): measured on
+/// PBE0/def2-SVP water chains, 4 threads, 96 atoms 65.5 s direct against
+/// 62.9 s fused, a tie at 48 atoms. `k_builder = "direct"` keeps the
+/// combined direct builder, and so does `eri = "direct"` or `"incore"` or a
+/// `jk_digest` choice, in the config or `FERRIC_JK_DIGEST` (each names one
+/// of its routes). A named builder, a density-fitted route, an injected J/K
+/// pair or a range-separated / pure functional keep what the route resolved.
+fn default_exact_k_builder(
+    route: &RhfRoute,
+    (ctx, op, prep, bounds, config): (
+        &ParallelContext,
+        Operator,
+        &PreparedBasis,
+        &SchwarzBounds,
+        &RhfConfig,
+    ),
+    budget_bytes: usize,
+    injected: bool,
+) -> Option<KBuilderKind> {
+    // An explicit `eri` ("direct" or "incore") or `jk_digest`, in the config
+    // or in `FERRIC_JK_DIGEST`, names the combined direct builder's own
+    // routes, so either keeps it.
+    let exact = config.k_builder.is_none()
+        && config.eri == crate::incore_jk::EriMode::Auto
+        && config.jk_digest.is_none()
+        && ferric_core::config::env_lookup(crate::quartet_scatter::JK_DIGEST_ENV).is_none()
+        && route.pluggable_k.is_none()
+        && !route.df_any
+        && route.k_buf_consumed
+        && !injected
+        && op == Operator::coulomb()
+        && bounds.op == Operator::coulomb();
+    if exact && !crate::incore_jk::store_would_serve(ctx, prep, bounds, config, budget_bytes) {
+        Some(KBuilderKind::Link)
+    } else {
+        route.pluggable_k
+    }
 }
 
 /// The LinK screening bound for `KBuilderKind::Link`, else `None`.
@@ -2902,6 +2972,12 @@ struct RhfJk<'a> {
     /// The same schedule for the DirectJ beside a ΔD-fed pluggable K (LinK
     /// with exact Coulomb): on exactly when `k_delta` is.
     j_delta: crate::fock_assembly::DeltaFock,
+    /// The pluggable K builder also builds the four-centre J in its own
+    /// integral pass ([`KBuilder::fuses_coulomb`]: LinK on the Coulomb
+    /// operator), so the exact-J route runs one walk per iteration instead
+    /// of DirectJ plus a K walk. Both buffers then follow `k_delta`'s
+    /// schedule, as two channels of one source.
+    fused_jk: bool,
     total_quartets: usize,
     /// The long-range exchange of a range-separated hybrid under
     /// `rsh_lr_exchange = "cosx"` or `rsh_lr_anchor` ([`crate::rsh_lr`]);
@@ -2937,7 +3013,7 @@ impl<'a> RhfJk<'a> {
             Option<crate::split_rij::RiJ<'a>>,
             Option<crate::df_k::DfK<'a>>,
         ),
-        (cosx_sched, k_builder): crate::cosx_schedule::StartedK<'a>,
+        (cosx_sched, mut k_builder): crate::cosx_schedule::StartedK<'a>,
         (inj_jk, inj_xc, inj_k_consumed): (
             Option<(Box<dyn JBuilder + 'a>, Box<dyn KBuilder + 'a>)>,
             Option<Box<dyn XcBuilder + 'a>>,
@@ -3066,6 +3142,16 @@ impl<'a> RhfJk<'a> {
                     k_builder.as_deref(),
                 ),
         );
+        // Exact J beside a builder that can build it in the same pass:
+        // asked once, before the loop (a configuration decision, the same on
+        // every rank).
+        let fused_jk = direct_j.is_some()
+            && !route.df_any
+            && route.k_buf_consumed
+            && inj_jk.is_none()
+            && k_builder
+                .as_deref_mut()
+                .is_some_and(KBuilder::fuses_coulomb);
         Ok(RhfJk {
             xc_contrib,
             inj_jk,
@@ -3086,6 +3172,7 @@ impl<'a> RhfJk<'a> {
             d_last_fock: None,
             j_delta: crate::fock_assembly::DeltaFock::new(k_delta.enabled()),
             k_delta,
+            fused_jk,
             total_quartets: 0,
             rsh_lr: None,
             lr_e_corr: 0.0,
@@ -3235,6 +3322,21 @@ impl<'a> RhfJk<'a> {
             let e_xc_joined = self.build_df_j(d, st.d_occ.as_ref(), phases)?;
             self.build_df_route_k(iter, d, st.d_occ.as_ref(), phases)?;
             e_xc_joined
+        } else if self.fused_jk {
+            let kb = self.k_builder.as_mut().expect("fused J/K builder");
+            self.total_quartets += self.k_delta.build_fused(
+                iter,
+                &[d],
+                &mut [&mut self.j_buf, &mut self.k_buf],
+                |src, out| match out {
+                    [j, k] => kb.build_jk(src[0], j, k),
+                    _ => unreachable!("closed-shell fused build: J and K"),
+                },
+            )?;
+            if crate::link_k::link_debug() {
+                link_debug_check(inp, iter, d, &self.k_buf)?;
+            }
+            None
         } else if self.k_builder.is_some() {
             let dj = self.direct_j.as_mut().expect("DirectJ built before loop");
             self.total_quartets +=
@@ -3760,6 +3862,7 @@ impl RhfState {
             err_max,
             energy_conv: config.energy_conv,
             density_conv: config.density_conv,
+            density_max_conv: config.density_max_conv,
             de_noise_floor: crate::noise_floor::floor_for_config(
                 config,
                 energy.abs(),
@@ -3822,7 +3925,12 @@ impl RhfState {
             &mut jk.cosx_sched,
             iter,
             sig.dp_max,
-            scf_converged(sig, config.energy_conv, config.density_conv),
+            scf_converged(
+                sig,
+                config.energy_conv,
+                config.density_conv,
+                config.density_max_conv,
+            ),
         );
         let (conv_exit, fallback) =
             veto_stalled_energy_diis(conv_exit, &mut self.diis, err_max, iter, config.diis_flavor);
@@ -6170,7 +6278,8 @@ mod tests {
         assert_eq!(c.iteration, r.iterations);
         assert_eq!(c.energy_conv, config.energy_conv);
         assert_eq!(c.density_conv, config.density_conv);
-        assert!(c.dp_rms < c.density_conv && c.dp_max < 10.0 * c.density_conv);
+        assert!(c.dp_rms < c.density_conv);
+        assert_eq!(c.density_max_conv, None);
         assert!(c.unmet().is_empty(), "{}", c.describe());
     }
 
@@ -6906,7 +7015,7 @@ mod tests {
     #[test]
     fn scf_converged_accepts_settled_density_and_nondescending_energy() {
         // ΔP under the tight tol AND ΔE under the loose sanity bound → Converged.
-        let r = scf_converged(sig(2e-5, 5e-7, 4e-6), E_CONV, D_CONV);
+        let r = scf_converged(sig(2e-5, 5e-7, 4e-6), E_CONV, D_CONV, Some(10.0 * D_CONV));
         assert_eq!(r, Some(ScfExit::Converged));
     }
 
@@ -6917,7 +7026,7 @@ mod tests {
         // ~1e-9. The gate accepts on ΔP; the loose ΔE bound (1e-3) clears the
         // 2e-5 energy floor. This is the whole point of the redesign: BOTH the
         // gradient and ΔE floor with naux, only ΔP converges.
-        let r = scf_converged(sig(2e-5, 1e-9, 9e-8), E_CONV, D_CONV);
+        let r = scf_converged(sig(2e-5, 1e-9, 9e-8), E_CONV, D_CONV, Some(10.0 * D_CONV));
         assert_eq!(
             r,
             Some(ScfExit::Converged),
@@ -6928,7 +7037,7 @@ mod tests {
     #[test]
     fn scf_converged_rejects_still_descending_density() {
         // Density still moving (dp_rms ≫ density_conv): a mid-descent iteration.
-        let r = scf_converged(sig(2e-5, 3e-5, 1e-3), E_CONV, D_CONV);
+        let r = scf_converged(sig(2e-5, 3e-5, 1e-3), E_CONV, D_CONV, Some(10.0 * D_CONV));
         assert_eq!(r, None, "a still-moving density must not be accepted");
     }
 
@@ -6937,7 +7046,7 @@ mod tests {
         // Density looks settled but the energy is still dropping fast (ΔE ≫ the
         // loose bound) — an early iteration where DIIS briefly stalls the density
         // while the energy is far from settled. The loose ΔE bound still catches it.
-        let r = scf_converged(sig(1e-2, 5e-7, 4e-6), E_CONV, D_CONV);
+        let r = scf_converged(sig(1e-2, 5e-7, 4e-6), E_CONV, D_CONV, Some(10.0 * D_CONV));
         assert_eq!(
             r, None,
             "an actively-descending energy must not be accepted"
@@ -6948,7 +7057,7 @@ mod tests {
     fn scf_converged_dp_max_companion_guards_a_single_moving_element() {
         // dp_rms looks settled but one density element is still swinging
         // (dp_max > 10·density_conv) → reject (ORCA TolMaxP guard).
-        let r = scf_converged(sig(2e-5, 5e-7, 5e-5), E_CONV, D_CONV);
+        let r = scf_converged(sig(2e-5, 5e-7, 5e-5), E_CONV, D_CONV, Some(10.0 * D_CONV));
         assert_eq!(
             r, None,
             "dp_max companion must reject a single moving element"

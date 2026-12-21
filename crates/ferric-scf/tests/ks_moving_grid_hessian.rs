@@ -223,7 +223,17 @@ fn production_gradient_difference_matches_the_moving_grid_hessian() {
         return;
     }
     let mut cfg = config("LDA");
-    cfg.dft_grid = None;
+    // The default grid, on the Becke partition. On the SSF default the miss is
+    // reference noise, not the Hessian: it GROWS as the FD step shrinks
+    // (4.2e-9, 6.5e-9, 1.1e-8 at H_FROZEN = 1e-3, 5e-4, 2.5e-4; Becke 4.8e-11,
+    // 1.0e-10, 1.7e-10; 2026-12-20), as ~1e-12 jumps in the production SSF
+    // gradient divided by h would. The SSF weight gradient and
+    // Hessian are checked against finite differences at the kernel level
+    // (`ssf_gradient_and_hessian_match_finite_differences`, 1e-12 / 6e-12).
+    cfg.dft_grid = Some(ferric_dft::grid::AtomicGridConfig {
+        partition: ferric_dft::becke::PartitionScheme::Becke,
+        ..ferric_dft::grid::AtomicGridConfig::production()
+    });
     full_hessian_case(&cfg, "LDA", "6-31g", TOL_HESS_FD);
 }
 

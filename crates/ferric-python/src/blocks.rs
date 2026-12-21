@@ -1896,19 +1896,20 @@ impl PyAoIntegrals {
     }
     /// The exchange-correlation functional `functional` on the grid
     /// `run_dft` uses (same `grid_radial` / `grid_angular` / `grid_prune` /
-    /// `grid_weight_cut` kwargs and defaults), built once and reused per
+    /// `grid_weight_cut` / `grid_partition` kwargs and defaults), built once and reused per
     /// density.
     #[pyo3(signature = (
         functional, grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None,
+        grid_partition=None,
     ))]
     fn xc_functional(
         &self,
-        py: Python<'_>,
         functional: &str,
         grid_radial: Option<usize>,
         grid_angular: Option<usize>,
         grid_prune: Option<&str>,
         grid_weight_cut: Option<f64>,
+        grid_partition: Option<&str>,
     ) -> PyResult<PyXcFunctional> {
         use ferric_dft::xc_trait::XcContribution;
         let main = super::resolve_dft_grid_with_cut(
@@ -1916,6 +1917,7 @@ impl PyAoIntegrals {
             grid_angular,
             grid_prune,
             grid_weight_cut,
+            grid_partition,
         )?
         .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
         let grids = ferric_scf::ks_gradient::KsGradGrids {
@@ -1923,10 +1925,10 @@ impl PyAoIntegrals {
             nlc: ferric_dft::grid::AtomicGridConfig::default_nlc(),
         };
         let (mol, bs) = (&self.mol, &self.bs);
-        let closed = py
-            .allow_threads(|| {
-                ferric_dft::ks::KsXc::new(mol, bs, functional, &grids.main, &grids.nlc)
-            })
+        // `py` comes from with_gil (the GIL is already held here), which keeps
+        // this method at seven arguments.
+        let build = || ferric_dft::ks::KsXc::new(mol, bs, functional, &grids.main, &grids.nlc);
+        let closed = Python::with_gil(|py| py.allow_threads(build))
             .map_err(|e| crate::errors::input_err(format!("functional '{functional}': {e}")))?;
         let k = closed.k_mix();
         let x = PyXcFunctional {
@@ -2987,11 +2989,12 @@ impl FockResponse {
     }
 
     /// J and K of a response density, homogeneous in `d`
-    /// (`build_jk_with_pool_homogeneous`): the `1e-12` quartet screen sees
-    /// `d` normalized to `max|d| ∈ (½, 1]`, so the map stays linear as the
-    /// CG trial vectors shrink with the residual. The plain `build_jk` screen
-    /// is absolute: on a `1e-13` density it drops a different quartet set
-    /// than on a unit one, and (A + B) p stops being a linear map of p.
+    /// (`build_jk_with_pool_homogeneous`): the [`RESPONSE_SCREEN`] quartet
+    /// screen sees `d` normalized to `max|d| ∈ (½, 1]`, so the map stays
+    /// linear as the CG trial vectors shrink with the residual. The plain
+    /// `build_jk` screen is absolute: on a `1e-13` density it drops a
+    /// different quartet set than on a unit one, and (A + B) p stops being a
+    /// linear map of p.
     fn jk(&self, bounds: &SchwarzBounds, d: &Array2<f64>) -> Result<[Array2<f64>; 2], FerricError> {
         let n = self.prep.nbasis();
         let (mut j, mut k) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
@@ -3000,7 +3003,7 @@ impl FockResponse {
             &ParallelContext::default(),
             &self.prep,
             bounds,
-            1e-12,
+            RESPONSE_SCREEN,
             d,
             &mut j,
             &mut k,
@@ -3104,6 +3107,19 @@ impl SpinFrame {
         self.c_vir.t().dot(f).dot(&self.c_occ)
     }
 }
+
+/// Quartet screen of the response J/K ([`FockResponse::jk`]), on the
+/// density normalized to `max|d| ∈ (½, 1]`. The screen depends on the trial
+/// density, so (A + B) is symmetric only to what it drops: at `1e-12` the
+/// elements that symmetry makes zero came out about 1e-12 one way and 1e-15
+/// the other (water cc-pVDZ), and CG on that operator stalled at a true
+/// residual of 4.6e-13 to 6.3e-12 depending on which quartets the SCF's
+/// round-off (thread count) put on either side of the screen; 1.1e-10 to
+/// 2.1e-10 in cc-pVTZ. At `1e-14` the floor is 1.1e-13 to 1.5e-13 (cc-pVDZ)
+/// and 7.7e-13 to 2.4e-12 (cc-pVTZ) on 1, 2 and 4 threads, and the solve
+/// costs the same on water and 11% more on an 8-water chain (192 basis
+/// functions, 4 threads). MEASURED 2026-12-19.
+const RESPONSE_SCREEN: f64 = 1e-14;
 
 /// The orbital-Hessian (A + B) action and its preconditioned-CG solve for
 /// one or two spin frames. Closed shell: one frame, occupation 2.

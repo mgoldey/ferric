@@ -4905,7 +4905,7 @@
   },
   "crates/ferric-cli/src/config.rs::impl:DftCfg::sets_any_grid_key": {
     "cc": 3.0,
-    "mi": 130.43812834510078
+    "mi": 117.9
   },
   "crates/ferric-cli/src/config.rs::impl:DftCfg::sets_grid_size": {
     "cc": 2.0,
@@ -5741,7 +5741,7 @@
   },
   "crates/ferric-cli/src/config.rs::impl:ScfCfg::default": {
     "cc": 1.0,
-    "mi": 74.64384503383602
+    "mi": 69.4
   },
   "crates/ferric-cli/src/config.rs::impl:TddftCfg#1::default": {
     "cc": 1.0,
@@ -8768,7 +8768,7 @@
     "mi": 107.0800999188241
   },
   "crates/ferric-cli/src/lib.rs::try_run": {
-    "cc": 160.0,
+    "cc": 164.0,
     "mi": -28.410931174615527
   },
   "crates/ferric-cli/src/lib.rs::try_run::<anonymous>": {
@@ -16017,7 +16017,7 @@
   },
   "crates/ferric-dft/src/becke.rs::table_weight_has_the_bits_of_becke_weights_all": {
     "cc": 1.0,
-    "mi": 85.39968233715271
+    "mi": 74.9
   },
   "crates/ferric-dft/src/becke.rs::table_weight_keeps_the_sign_of_zero_outside_the_stop_domain": {
     "cc": 3.0,
@@ -17597,7 +17597,7 @@
   },
   "crates/ferric-dft/src/grid.rs::impl:AtomicGridConfig#1::default_nlc": {
     "cc": 1.0,
-    "mi": 117.64716500971318
+    "mi": 112.5
   },
   "crates/ferric-dft/src/grid.rs::impl:AtomicGridConfig#1::meta_gga_response": {
     "cc": 1.0,
@@ -52992,7 +52992,7 @@
     "mi": 104.71831975317565
   },
   "crates/ferric-python/src/lib.rs::resolve_dft_grid_with_cut": {
-    "cc": 25.0,
+    "cc": 30.0,
     "mi": 53.9313631226961
   },
   "crates/ferric-python/src/lib.rs::resolve_dft_grid_with_cut::<anonymous>": {
@@ -59645,7 +59645,7 @@
   },
   "crates/ferric-scf/src/certificate.rs::grid_text": {
     "cc": 3.0,
-    "mi": 105.52633074726064
+    "mi": 93.6
   },
   "crates/ferric-scf/src/certificate.rs::grid_text::<anonymous>": {
     "cc": 1.0,
@@ -60145,7 +60145,7 @@
   },
   "crates/ferric-scf/src/checkpoint/format.rs::decode_final": {
     "cc": 12.0,
-    "mi": 75.55599597847892
+    "mi": 68.9
   },
   "crates/ferric-scf/src/checkpoint/format.rs::default_ri_k_precision": {
     "cc": 1.0,
@@ -60201,7 +60201,7 @@
   },
   "crates/ferric-scf/src/checkpoint/format.rs::final_to_meta": {
     "cc": 1.0,
-    "mi": 97.5887809937209
+    "mi": 90.8
   },
   "crates/ferric-scf/src/checkpoint/format.rs::impl:Observed<'_>#1::seek": {
     "cc": 1.0,
@@ -64985,7 +64985,7 @@
   },
   "crates/ferric-scf/src/direct_jk.rs::impl:DirectJK<'a>#1::new": {
     "cc": 1.0,
-    "mi": 100.13350678937188
+    "mi": 94.5
   },
   "crates/ferric-scf/src/direct_jk.rs::impl:DirectJK<'a>#1::screened_bra_pairs": {
     "cc": 7.0,
@@ -73393,7 +73393,7 @@
   },
   "crates/ferric-scf/src/rhf.rs::impl:RhfConfig::default": {
     "cc": 1.0,
-    "mi": 69.41486113605079
+    "mi": 64.1
   },
   "crates/ferric-scf/src/rhf.rs::incremental_default_follows_convergence_thresholds": {
     "cc": 2.0,

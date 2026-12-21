@@ -675,6 +675,7 @@ fn h_atom_sto3g_pbe0_box_limit_is_hyb_times_the_uhf_c3() {
                 n_angular: 302,
                 prune: None,
                 weight_cut: None,
+                partition: ferric_dft::becke::PartitionScheme::Becke,
             })
             .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
             .with_df_k_aux(ferric_scf::options::AuxBasis::Off)

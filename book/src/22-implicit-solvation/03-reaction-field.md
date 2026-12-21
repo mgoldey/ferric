@@ -226,4 +226,4 @@ block is independent of the others. A tessera that coincides with a nucleus
   solvent and would be added.
 - The CLI wires `[pcm]` for the energy task on the listed kinds, and for
   `task = "optimize"` on a subset (`PCM_KINDS`, `PCM_OPTIMIZE_KINDS` in
-  `crates/ferric-cli/src/config.rs`); frequencies with `[pcm]` are refused.
+  `crates/ferric-core/src/capability.rs`); frequencies with `[pcm]` are refused.

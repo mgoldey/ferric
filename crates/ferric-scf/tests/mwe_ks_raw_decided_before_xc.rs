@@ -86,6 +86,9 @@ fn cfg(budget: usize, max_iter: usize) -> RhfConfig {
         .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .with_max_iter(max_iter);
     c.three_index_budget_bytes = budget;
+    // The pool ratios below were sized on the 75 x 110 production grid that
+    // was the default until Dec 2026; pin it so the tiers they reach stay put.
+    c.dft_grid = Some(AtomicGridConfig::production_v0());
     c
 }
 
@@ -244,6 +247,7 @@ fn the_raw_tier_does_not_read_the_thread_count() {
         n_angular: 50,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     };
     let p = s.tensor * 95 / 100;
     let mut rows = Vec::new();
@@ -318,6 +322,7 @@ fn vv10_cfg(budget: usize, max_iter: usize) -> RhfConfig {
             n_angular: 50,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         });
     c.three_index_budget_bytes = budget;
     c.nlc_grid = Some(AtomicGridConfig {
@@ -325,6 +330,7 @@ fn vv10_cfg(budget: usize, max_iter: usize) -> RhfConfig {
         n_angular: 14,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     });
     c
 }

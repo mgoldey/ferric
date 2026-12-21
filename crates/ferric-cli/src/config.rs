@@ -1,4 +1,11 @@
 use ferric_core::mol::Molecule;
+// The method-kind route lists live in `ferric_core::capability`, the one
+// table the CLI's checks and the Python bindings both read.
+pub use ferric_core::capability::X2C_KINDS;
+use ferric_core::capability::{
+    COSX_GRADIENT_KINDS, ENERGY_ONLY_KINDS, OPEN_SHELL_ENERGY_KINDS, OPEN_SHELL_OPTIMIZE_KINDS,
+    OPEN_SHELL_SCF_KINDS, PCM_KINDS, PCM_OPTIMIZE_KINDS,
+};
 use serde::{Deserialize, Serialize};
 
 /// Correlation (RI) auxiliary basis used when `[mp2] auxbasis` / `[rpa]
@@ -657,7 +664,7 @@ pub struct DftCfg {
     /// gradient as for the energy.
     pub grid_radial: Option<usize>,
     /// Lebedev order (angular points per radial shell) on the MAIN DFT grid.
-    /// Omitted = the library default (110). Must be a supported Lebedev order
+    /// Omitted = the library default (302). Must be a supported Lebedev order
     /// (`ferric_dft::prune::SUPPORTED_LEBEDEV_ORDERS`); anything else is an
     /// error here rather than a panic inside the grid build.
     pub grid_angular: Option<usize>,
@@ -672,6 +679,15 @@ pub struct DftCfg {
     /// (the XC grid-response term drops the same points). Applies to the main
     /// grid only; the VV10/NLC grid is uncut.
     pub grid_weight_cut: Option<f64>,
+    /// Atomic partition of the MAIN DFT grid: `"ssf"` (Stratmann-Scuseria-Frisch,
+    /// the default) or `"becke"` (Becke 1988, the default before Dec 2026;
+    /// `"stratmann"` is accepted for `"ssf"`). Omitted = the production
+    /// partition, `ferric_dft::grid::DEFAULT_PARTITION`. Unknown values are a
+    /// hard error. Both use Becke's atomic-size adjustment; they differ in the
+    /// cell smoothing, by about the grid's own quadrature error (see
+    /// `AtomicGridConfig::partition`). Optimize / frequency runs differentiate
+    /// the partition they converged. Same as the Python `grid_partition=` kwarg.
+    pub grid_partition: Option<String>,
     /// Empirical dispersion correction to ADD to the SCF energy.
     ///
     ///   omitted / absent  — no correction. The reported energy is the plain
@@ -701,9 +717,25 @@ impl DftCfg {
     }
 
     /// Whether any main-grid key (`grid_radial`, `grid_angular`,
-    /// `grid_prune`, `grid_weight_cut`) is set.
+    /// `grid_prune`, `grid_weight_cut`, `grid_partition`) is set.
     pub fn sets_any_grid_key(&self) -> bool {
-        self.sets_grid_size() || self.grid_prune.is_some() || self.grid_weight_cut.is_some()
+        self.sets_grid_size()
+            || self.grid_prune.is_some()
+            || self.grid_weight_cut.is_some()
+            || self.grid_partition.is_some()
+    }
+
+    /// `[dft] grid_partition`, strictly parsed: `Ok(None)` when unset (the
+    /// caller then keeps the production partition), the scheme when set, and an
+    /// error for any other value.
+    pub fn grid_partition(&self) -> Result<Option<ferric_dft::becke::PartitionScheme>, String> {
+        self.grid_partition
+            .as_deref()
+            .map(|p| {
+                ferric_dft::becke::PartitionScheme::parse_config_str(p)
+                    .map_err(|e| format!("[dft] grid_partition: {e}"))
+            })
+            .transpose()
     }
 
     /// `[dft] grid_weight_cut`, strictly checked: `Ok(None)` when unset (the
@@ -728,7 +760,7 @@ impl DftCfg {
     /// config's `weight_cut`.
     ///
     /// All four unset returns `None`: the production grid
-    /// (`AtomicGridConfig::production`, 75x110, nwchem-radial, 1e-14 weight
+    /// (`AtomicGridConfig::production`, 75x302, nwchem-radial, 1e-14 weight
     /// cutoff), which every KS path resolves `None` to. Any one set
     /// materialises an explicit config: unset sizes from that grid, and an
     /// unset `grid_prune` / `grid_weight_cut` keeps its scheme / cutoff
@@ -763,12 +795,14 @@ impl DftCfg {
         let weight_cut = self
             .grid_weight_cut
             .map_or(sized.weight_cut, |_| weight_cut);
+        let partition = self.grid_partition()?.unwrap_or(sized.partition);
         validate_grid_sizes(n_radial, n_angular, prune)?;
         Ok(ferric_dft::grid::AtomicGridConfig {
             n_radial,
             n_angular,
             prune,
             weight_cut,
+            partition,
         })
     }
 
@@ -3005,6 +3039,7 @@ impl Mp2Cfg {
             // n_angular = 50, which is this grid's default.
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         };
 
         cfg.frozen_core = self.frozen_core.resolve(mol);
@@ -3713,6 +3748,12 @@ pub struct ScfCfg {
     pub energy_conv_set: bool,
     #[serde(default = "default_density_conv")]
     pub density_conv: f64,
+    /// Optional exit test on the largest element of the density change
+    /// (ORCA's `TolMaxP`). Unset (the default): the SCF stops on
+    /// `density_conv` and `energy_conv` alone, as NWChem and PySCF do. Set it
+    /// to `10 × density_conv` for the gate Ferric used before 2026-12-20.
+    #[serde(default)]
+    pub density_max_conv: Option<f64>,
     #[serde(default = "default_diis_size")]
     pub diis_size: usize,
     /// DIIS family: "pulay" (default), "adiis", or "ediis". ADIIS/EDIIS use an
@@ -4198,6 +4239,7 @@ impl Default for ScfCfg {
             energy_conv: 1e-3,
             energy_conv_set: false,
             density_conv: 1e-6,
+            density_max_conv: None,
             diis_size: 8,
             diis: None,
             diis_switch_thresh: None,
@@ -5318,58 +5360,6 @@ fn open_shell_kinds(task: &str) -> &'static [&'static str] {
     }
 }
 
-/// Kinds with an open-shell route for `task = "energy"`.
-const OPEN_SHELL_ENERGY_KINDS: &[&str] = &[
-    "uhf",
-    "rohf",
-    "ksdft",
-    "rimp2",
-    "oo-rimp2",
-    "att-rimp2",
-    "scs-mp2",
-    "scs-mp2-2terfc",
-    "rs-mp2-rpa",
-    "pdep-rpa",
-    "gw",
-    "mp2-v",
-    "tda",
-    "tddft",
-    // The MP2-based double hybrids run on a UKS reference.
-    "b2plyp",
-    "dsd-pbep86",
-    // Spin-blocked UCCSD / UCCSD(T) on a UHF reference.
-    "ccsd",
-    "ccsd(t)",
-];
-
-/// Kinds with an open-shell analytic gradient for `task = "optimize"` and
-/// (by finite differences of it) `task = "frequencies"`; `rimp2` is the
-/// unrestricted RI-MP2 gradient on a UHF reference
-/// (`ferric_mp2::u_rimp2_gradient`), `att-rimp2` its erfc- and
-/// terfc-attenuated forms
-/// (`ferric_mp2::att_rimp2_gradient::total_u_att_rimp2_gradient_on`,
-/// `total_u_terfc_rimp2_gradient_on`), `scs-mp2-2terfc` its two-cutoff
-/// spin-scaled form
-/// (`ferric_mp2::scs_2terfc_gradient::total_u_scs_mp2_2terfc_gradient_on`).
-const OPEN_SHELL_OPTIMIZE_KINDS: &[&str] = &[
-    "uhf",
-    "rohf",
-    "ksdft",
-    "rimp2",
-    "att-rimp2",
-    "scs-mp2-2terfc",
-];
-
-/// Kinds with an open-shell route for every other task.
-const OPEN_SHELL_SCF_KINDS: &[&str] = &["uhf", "rohf", "ksdft"];
-
-/// Correlated `method.kind`s with no nuclear gradient, refused up front by
-/// [`Config::validate_task_compat`] for `optimize`/`frequencies` so the run
-/// stops before the basis is even loaded. (`run_optimize`/`run_frequencies`
-/// also refuse every kind they do not handle, but only after the geometry,
-/// basis and memory pool are set up.)
-const ENERGY_ONLY_KINDS: &[&str] = &["ccd", "ccsd(t)", "eom-ccsd", "drpa", "rpax"];
-
 /// `method.kind`s whose Kohn-Sham reference is chosen by `[rpa] xc` (the same
 /// list `run()` uses to turn `[rpa] xc` into the SCF functional).
 const RPA_XC_KINDS: &[&str] = &["pdep-rpa", "gw", "tdhf-static-polarizability"];
@@ -5676,13 +5666,27 @@ impl Config {
         // GW's Sigma_x - v_xc correction evaluates v_xc on the default grid,
         // so ANY grid key, even one that turns pruning or the cutoff off
         // ("none", 0), would move the reference SCF off that grid.
-        if kind == "gw" && (self.dft.grid_prune.is_some() || self.dft.grid_weight_cut.is_some()) {
+        if kind == "gw"
+            && (self.dft.grid_prune.is_some()
+                || self.dft.grid_weight_cut.is_some()
+                || self.dft.grid_partition.is_some())
+        {
             return Err(
-                "[dft] grid_prune / grid_weight_cut are not supported with method.kind = \
-                 \"gw\": the Sigma_x - v_xc correction evaluates v_xc on the DEFAULT grid, \
-                 so any other reference grid (\"none\" and 0 included) would not match it"
+                "[dft] grid_prune / grid_weight_cut / grid_partition are not supported with \
+                 method.kind = \"gw\": the Sigma_x - v_xc correction evaluates v_xc on the \
+                 DEFAULT grid, so any other reference grid (\"none\" and 0 included) would \
+                 not match it"
                     .to_string(),
             );
+        }
+        // Value first (an error on any kind), then whether a grid reads it.
+        if self.dft.grid_partition()?.is_some() && !self.runs_a_ks_grid() {
+            let p = self.dft.grid_partition.as_deref().unwrap_or_default();
+            return Err(format!(
+                "[dft] grid_partition = \"{p}\" has no Kohn-Sham grid to partition: \
+                 method.kind = \"{kind}\" runs no exchange-correlation functional here, so \
+                 the key would be silently ignored"
+            ));
         }
         // Value first (an error on any kind); a cutoff of 0 asks for nothing,
         // so it is harmless anywhere.
@@ -5817,6 +5821,42 @@ impl Config {
         }
         Ok(())
     }
+    /// The route capability table (`ferric_core::capability::check`) on the
+    /// run as configured: kind, task (`optimize` / `frequencies` need a
+    /// gradient), an open-shell molecule, `[pcm]` and `[scf] relativistic`.
+    /// `try_run` calls it right after [`Config::validate_multiplicity`] and
+    /// the open-shell key check, before the basis is loaded, so the
+    /// tailored messages of those checks (and of `validate_task_compat`)
+    /// come first and this is what is left: chiefly a gradient task on a kind
+    /// with no gradient outside `ENERGY_ONLY_KINDS`, which
+    /// `run_optimize` / `run_frequencies` refused only after the basis and
+    /// memory pool were set up. The message names every kind that runs the
+    /// whole route.
+    pub fn validate_route(&self, multiplicity: usize) -> Result<(), String> {
+        use ferric_core::capability::{capabilities, check, Route, Task};
+        let kind = self.method.kind.as_str();
+        let task = self.method.task.as_str();
+        if capabilities(kind).is_none() || !matches!(task, "energy" | "optimize" | "frequencies") {
+            // Unknown kinds and tasks have their own messages in `try_run`.
+            return Ok(());
+        }
+        let route = Route {
+            kind,
+            task: Task::from_cli(task),
+            open_shell: multiplicity > 1,
+            solvent: self.pcm.is_some(),
+            relativistic: matches!(self.scf.relativistic_resolved(), Ok(Some(_))),
+        };
+        check(&route).map_err(|e| {
+            if route.task.needs_gradient()
+                && !ferric_core::capability::GRADIENT_KINDS.contains(&kind)
+            {
+                format!("method.task = \"{task}\" needs a method.kind with a nuclear gradient: {e}")
+            } else {
+                format!("method.kind = \"{kind}\" (task = \"{task}\"): {e}")
+            }
+        })
+    }
 
     /// Refuse a `[scf]`/`[rpa]` setting that the selected `method.task` path
     /// never reads, or reads inconsistently.
@@ -5856,6 +5896,17 @@ impl Config {
                 ));
             }
         }
+        // The TDHF static polarizability is wired and checked on a Kohn-Sham
+        // reference only. The arm refused a missing `[rpa] xc` too, but only
+        // after the (HF) reference SCF had run.
+        if kind == "tdhf-static-polarizability" && self.rpa.xc.is_none() {
+            return Err(
+                "method.kind = \"tdhf-static-polarizability\" requires [rpa] xc \
+                 (e.g. xc = \"PBE\") -- this path is only wired and checked for a \
+                 Kohn-Sham reference"
+                    .to_string(),
+            );
+        }
         if task != "energy" && ENERGY_ONLY_KINDS.contains(&kind) {
             return Err(format!(
                 "method.kind = \"{kind}\" supports task = \"energy\" only (got \"{task}\"): \
@@ -5877,37 +5928,6 @@ impl Config {
         Ok(())
     }
 }
-
-/// `method.kind`s whose optimize / frequencies tasks differentiate COSX
-/// exchange (`ferric_scf::gradient::restricted_scf_gradient` /
-/// `unrestricted_scf_gradient` / `restricted_open_scf_gradient` behind
-/// `optimize_geometry*` and the frequency driver): RHF/RKS, UHF/UKS and
-/// ROHF/ROKS (the library refuses the overlap fit with a functional, and for
-/// ROHF/ROKS, before the SCF). Every other kind's gradient ignores `k_builder`.
-const COSX_GRADIENT_KINDS: &[&str] = &["rhf", "ksdft", "uhf", "rohf"];
-
-/// `method.kind`s whose run honours `[pcm]`: the SCF-only kinds (the
-/// reported energy IS the solvated SCF energy; `solve_rhf`/`solve_uhf`/
-/// `solve_rohf` all fold the IEF-PCM reaction field into the Fock matrix every
-/// iteration) and `pdep-rpa`, whose total is that solvated reference plus the
-/// RPA correlation evaluated on its orbitals (the same scope as the Python
-/// `run_pdep_rpa(solvent=)`; the correlation itself carries no reaction-field
-/// response term).
-const PCM_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft", "pdep-rpa", "tda", "tddft"];
-
-/// The kinds `[scf] relativistic` (X2C-1e) runs with: the SCF energies and
-/// the post-SCF energies that read the reference's orbitals and orbital
-/// energies and never rebuild the core Hamiltonian. Kinds that rebuild it
-/// (OO-RI-MP2, CASSCF, NEVPT2) or are not checked against it are refused.
-pub const X2C_KINDS: &[&str] = &[
-    "rhf", "uhf", "rohf", "ksdft", "rimp2", "scs-mp2", "ccsd", "ccsd(t)",
-];
-
-/// `method.kind`s whose `task = "optimize"` honours `[pcm]`: the SCF kinds,
-/// whose gradients (`restricted_scf_gradient` / `unrestricted_scf_gradient` /
-/// `restricted_open_scf_gradient`) add the analytic IEF-PCM term
-/// (`ferric_pcm::pcm_gradient`).
-const PCM_OPTIMIZE_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft"];
 
 impl Config {
     /// The typed `[gpu]` + `[precision]` request (call after
@@ -7037,16 +7057,16 @@ mod compat_guard_tests {
         let cases = [
             (
                 "grid_radial = 99\n",
-                (99, 110, Some(PruneScheme::NwchemRadial), cut),
+                (99, 302, Some(PruneScheme::NwchemRadial), cut),
             ),
             (
-                "grid_angular = 302\n",
-                (75, 302, Some(PruneScheme::NwchemRadial), cut),
+                "grid_angular = 434\n",
+                (75, 434, Some(PruneScheme::NwchemRadial), cut),
             ),
-            ("grid_prune = \"none\"\n", (75, 110, None, cut)),
+            ("grid_prune = \"none\"\n", (75, 302, None, cut)),
             (
                 "grid_weight_cut = 0\n",
-                (75, 110, Some(PruneScheme::NwchemRadial), None),
+                (75, 302, Some(PruneScheme::NwchemRadial), None),
             ),
         ];
         for (keys, want) in cases {
@@ -8051,6 +8071,33 @@ mod compat_guard_tests {
             assert_eq!(cfg(kind, "energy", "").validate_task_compat(), Ok(()));
         }
         assert_eq!(cfg("rimp2", "optimize", "").validate_task_compat(), Ok(()));
+    }
+
+    /// Every kind the capability table gives no gradient refuses
+    /// `optimize`/`frequencies` in `validate_route`, before the basis, and the
+    /// message names the kinds that do have one; every kind it gives a
+    /// gradient passes. Before the table, the kinds outside
+    /// `ENERGY_ONLY_KINDS` reached `run_optimize` / `run_frequencies` first.
+    #[test]
+    fn capability_table_refuses_gradient_tasks_up_front() {
+        use ferric_core::capability::{GRADIENT_KINDS, SUPPORTED_METHOD_KINDS};
+        for kind in SUPPORTED_METHOD_KINDS {
+            for task in ["optimize", "frequencies"] {
+                let r = cfg(kind, task, "").validate_route(1);
+                if GRADIENT_KINDS.contains(kind) {
+                    assert_eq!(r, Ok(()), "{kind}/{task}");
+                    continue;
+                }
+                let e = r.expect_err(kind);
+                assert!(
+                    e.contains("needs a method.kind with a nuclear gradient")
+                        && e.contains(&format!("a nuclear gradient for method kind \"{kind}\""))
+                        && e.contains("\"rimp2\"")
+                        && e.contains(task),
+                    "{kind}/{task}: {e}"
+                );
+            }
+        }
     }
 
     /// `[mp2] linlccd_variant` is strict. Each accepted spelling is checked
@@ -16298,6 +16345,82 @@ mod cli_wired_keys_tests {
             "[dft]\ngrid_radial = 99\n[rpa]\nxc = \"PBE\"\n",
         );
         assert!(gw.validate_dft_section().unwrap_err().contains("gw"));
+    }
+
+    // ---- [dft] grid_partition ----
+
+    /// `[dft] grid_partition` parses strictly and lands on the grid config:
+    /// absent keeps the production grid (`None`, whose partition is
+    /// `DEFAULT_PARTITION`); `"becke"` and `"ssf"` (or `"stratmann"`) build the
+    /// production sizes on that partition, and keep it beside the other grid
+    /// keys; an unknown value is an error; and it is refused on a kind with no
+    /// KS grid and on `gw`.
+    #[test]
+    fn grid_partition_parses_strictly() {
+        use ferric_dft::becke::PartitionScheme;
+        let c = cfg("ksdft", "energy", 1, "[dft]\nfunctional = \"PBE\"\n");
+        assert!(c.dft.grid_config(None).unwrap().is_none());
+        assert_eq!(
+            ferric_dft::grid::AtomicGridConfig::production().partition,
+            ferric_dft::grid::DEFAULT_PARTITION
+        );
+        for (value, want) in [
+            ("becke", PartitionScheme::Becke),
+            ("ssf", PartitionScheme::Ssf),
+            ("stratmann", PartitionScheme::Ssf),
+            ("Becke", PartitionScheme::Becke),
+        ] {
+            let c = cfg(
+                "ksdft",
+                "energy",
+                1,
+                &format!("[dft]\nfunctional = \"PBE\"\ngrid_partition = \"{value}\"\n"),
+            );
+            c.validate_dft_section().unwrap();
+            c.validate_cli_wired_keys().unwrap();
+            let g = c.dft.grid_config(None).unwrap().unwrap();
+            let d = ferric_dft::grid::AtomicGridConfig::production();
+            assert_eq!(
+                (g.n_radial, g.n_angular, g.prune, g.weight_cut),
+                (d.n_radial, d.n_angular, d.prune, d.weight_cut),
+                "{value}"
+            );
+            assert_eq!(g.partition, want, "{value}");
+        }
+        // Beside the other grid keys.
+        let c = cfg(
+            "ksdft",
+            "optimize",
+            1,
+            "[dft]\ngrid_radial = 99\ngrid_angular = 434\ngrid_partition = \"becke\"\n",
+        );
+        c.validate_cli_wired_keys().unwrap();
+        let g = c.dft.grid_config(None).unwrap().unwrap();
+        assert_eq!((g.n_radial, g.n_angular), (99, 434));
+        assert_eq!(g.partition, PartitionScheme::Becke);
+        // A size key alone keeps the production partition.
+        let c = cfg("ksdft", "energy", 1, "[dft]\ngrid_angular = 434\n");
+        let g = c.dft.grid_config(None).unwrap().unwrap();
+        assert_eq!(g.partition, ferric_dft::grid::DEFAULT_PARTITION);
+        // Unknown values are errors.
+        let c = cfg(
+            "ksdft",
+            "energy",
+            1,
+            "[dft]\ngrid_partition = \"hirshfeld\"\n",
+        );
+        let e = c.validate_dft_section().unwrap_err();
+        assert!(e.contains("grid_partition"), "{e}");
+        assert!(c.dft.grid_config(None).is_err());
+        // No KS grid to partition, and gw's fixed v_xc grid.
+        let e = cfg("rhf", "energy", 1, "[dft]\ngrid_partition = \"becke\"\n")
+            .validate_dft_section()
+            .unwrap_err();
+        assert!(e.contains("no Kohn-Sham grid"), "{e}");
+        let e = cfg("gw", "energy", 1, "[dft]\ngrid_partition = \"becke\"\n")
+            .validate_dft_section()
+            .unwrap_err();
+        assert!(e.contains("grid_partition"), "{e}");
     }
 
     // ---- [dft] grid_weight_cut ----

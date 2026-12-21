@@ -113,6 +113,7 @@ fn check_or_write_grid(system: &str) {
         n_angular: 50,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     };
     let grid = ferric_scf::ks_fixed_grid::FixedGridKs::new(&mol, "LDA", &cfg).unwrap();
     let (pts, w) = grid.points_and_weights();

@@ -72,7 +72,9 @@ use errors::{_core_error_variants, _raise_core_error};
 mod method_result;
 
 mod blocks;
+mod capability;
 mod cc;
+use capability::{check_route, route_capabilities};
 mod cdft;
 mod ci;
 mod compute_once;
@@ -1024,7 +1026,7 @@ fn rsh_lr_dict(
 /// `grid_weight_cut` kwargs into the main KS grid config (`RhfConfig::dft_grid`).
 ///
 /// All `None` returns `None`, which every KS path resolves to
-/// `AtomicGridConfig::production()` (75x110, nwchem-radial, 1e-14 weight
+/// `AtomicGridConfig::production()` (75x302, nwchem-radial, 1e-14 weight
 /// cutoff). Any one set materialises an explicit config: unset sizes from that
 /// same grid, and an unset `grid_prune` / `grid_weight_cut` keeps the default
 /// scheme / cutoff (`AtomicGridConfig::production_sized`); `"none"` / `0.0`
@@ -1048,6 +1050,7 @@ fn resolve_dft_grid_with_cut(
     grid_angular: Option<usize>,
     grid_prune: Option<&str>,
     grid_weight_cut: Option<f64>,
+    grid_partition: Option<&str>,
 ) -> PyResult<Option<ferric_dft::grid::AtomicGridConfig>> {
     use ferric_dft::prune::{validate_xc_scheme, PruneScheme, SUPPORTED_LEBEDEV_ORDERS};
     let prune = match grid_prune {
@@ -1069,10 +1072,18 @@ fn resolve_dft_grid_with_cut(
     // resolves to `AtomicGridConfig::production`). An explicit size keeps the
     // default scheme and cutoff unless grid_prune / grid_weight_cut say
     // otherwise ("none", 0), exactly as the CLI's `[dft]` section does.
+    let partition = match grid_partition {
+        None => None,
+        Some(s) => Some(
+            ferric_dft::becke::PartitionScheme::parse_config_str(s)
+                .map_err(|e| crate::errors::input_err_msg(&e, format!("grid_partition: {e}")))?,
+        ),
+    };
     if grid_radial.is_none()
         && grid_angular.is_none()
         && grid_prune.is_none()
         && grid_weight_cut.is_none()
+        && grid_partition.is_none()
     {
         return Ok(None);
     }
@@ -1122,6 +1133,7 @@ fn resolve_dft_grid_with_cut(
         n_angular,
         prune,
         weight_cut,
+        partition: partition.unwrap_or(sized.partition),
     }))
 }
 
@@ -2068,6 +2080,13 @@ fn add_gw_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+/// `check_route` / `route_capabilities`: the route capability table.
+fn add_capability_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(check_route, m)?)?;
+    m.add_function(wrap_pyfunction!(route_capabilities, m)?)?;
+    Ok(())
+}
+
 #[pymodule]
 fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Threading model (see ferric_core::blas_threads): thread stacks large
@@ -2222,6 +2241,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_u_pdep_rpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_rs_mp2_rpa, m)?)?;
     add_gw_functions(m)?;
+    add_capability_functions(m)?;
     m.add_function(wrap_pyfunction!(run_tddft, m)?)?;
     m.add_function(wrap_pyfunction!(compute_eri3, m)?)?;
     m.add_function(wrap_pyfunction!(compute_eri3_mo, m)?)?;

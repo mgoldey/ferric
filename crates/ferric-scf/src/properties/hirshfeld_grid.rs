@@ -171,6 +171,7 @@ pub fn hirshfeld_volume_grid_config() -> ferric_dft::grid::AtomicGridConfig {
         // it most (the far tail, which `r³` weights up).
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     }
 }
 

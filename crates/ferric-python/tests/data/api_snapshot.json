@@ -1158,6 +1158,11 @@
        "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "grid_weight_cut"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "grid_partition"
       }
      ]
     }
@@ -7353,6 +7358,32 @@
     "name": "reference"
    }
   ],
+  "check_route": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "kind"
+   },
+   {
+    "default": "'energy'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "task"
+   },
+   {
+    "default": "1",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "multiplicity"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "solvent"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "relativistic"
+   }
+  ],
   "chelpg_charges": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -7645,6 +7676,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "grid_weight_cut"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_partition"
    }
   ],
   "dielectrics_over_panels": [
@@ -8300,6 +8336,7 @@
     "name": "blk"
    }
   ],
+  "route_capabilities": [],
   "row_panels_gemm_acc": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -9731,6 +9768,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "rsh_sr_ace"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_partition"
    }
   ],
   "run_double_hybrid": [
@@ -10920,6 +10962,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "relativistic"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_partition"
    }
   ],
   "run_laplace_mp2": [
@@ -14156,6 +14203,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "gc_kernel"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_partition"
    }
   ],
   "run_roks_gamma": [
@@ -14975,6 +15027,11 @@
     "default": "'full'",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "kernel"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_partition"
    }
   ],
   "run_tdhf_static_polarizability": [
@@ -16021,6 +16078,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "gc_kernel"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_partition"
    }
   ],
   "run_uks_gamma": [

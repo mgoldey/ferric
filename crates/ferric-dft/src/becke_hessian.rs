@@ -37,7 +37,10 @@
 //! a cell's first and second derivatives are below `~1e-16 T` (and the log form
 //! never divides by a vanishing `s`). Cost `O(n³)` per point for `n` atoms.
 
-use crate::becke::{bragg_slater_bohr, BeckeGradScratch, BeckeScratch, BeckeTable};
+use crate::becke::{
+    bragg_slater_bohr, ssf_smoothing_derivs, BeckeGradScratch, BeckeScratch, BeckeTable,
+    PartitionScheme,
+};
 use ferric_core::mol::Molecule;
 
 /// Relative cell screen: cells with `P_A ≤ CELL_SCREEN · Σ_C P_C` carry no
@@ -156,14 +159,42 @@ fn mu_derivs_from(
 
 /// `s_AB` with its local gradient and Hessian, or `None` for coincident nuclei
 /// (skipped, as in `becke_weights_all`).
-fn pair_term(ra: [f64; 3], rb: [f64; 3], r: [f64; 3], a_corr: f64) -> Option<PairTerm> {
-    mu_derivs(ra, rb, r).map(|mu| pair_term_from(mu, a_corr))
+fn pair_term(
+    ra: [f64; 3],
+    rb: [f64; 3],
+    r: [f64; 3],
+    a_corr: f64,
+    scheme: PartitionScheme,
+) -> Option<PairTerm> {
+    mu_derivs(ra, rb, r).map(|mu| pair_term_from(mu, a_corr, scheme))
 }
 
-/// [`pair_term`] from `μ_AB` and its derivatives.
-fn pair_term_from((mu, mux, muxx): (f64, [f64; 6], [[f64; 6]; 6]), a_corr: f64) -> PairTerm {
+/// `g(ν)` with its first and second derivatives for `scheme` (`s = ½(1 − g)`).
+fn smooth_derivs(scheme: PartitionScheme, nu: f64) -> (f64, f64, f64) {
+    match scheme {
+        PartitionScheme::Becke => smooth3(nu),
+        PartitionScheme::Ssf => ssf_smoothing_derivs(nu),
+    }
+}
+
+/// [`pair_term`] from `μ_AB` and its derivatives. An SSF factor that is exactly
+/// zero (or rounds below it) is `+0.0` with zero derivatives, as
+/// `crate::becke::partition_cell_factor` clips it; its cell is then zero and
+/// carries no derivatives.
+fn pair_term_from(
+    (mu, mux, muxx): (f64, [f64; 6], [[f64; 6]; 6]),
+    a_corr: f64,
+    scheme: PartitionScheme,
+) -> PairTerm {
     let nu = mu + a_corr * (1.0 - mu * mu);
-    let (f, f1, f2) = smooth3(nu);
+    let (f, f1, f2) = smooth_derivs(scheme, nu);
+    if scheme == PartitionScheme::Ssf && 0.5 * (1.0 - f) <= 0.0 {
+        return PairTerm {
+            s: 0.0,
+            d: [0.0; 6],
+            dd: [[0.0; 6]; 6],
+        };
+    }
     let n1 = 1.0 - 2.0 * a_corr * mu;
     let s_mu = -0.5 * f1 * n1;
     let s_mumu = -0.5 * f2 * n1 * n1 + 0.5 * f1 * 2.0 * a_corr;
@@ -271,6 +302,19 @@ pub fn becke_home_weight_hess_screened(
     home: usize,
     screen: f64,
 ) -> HomeWeightDerivs {
+    home_weight_hess_screened_with(mol, r, home, screen, PartitionScheme::Becke)
+}
+
+/// [`becke_home_weight_hess_screened`] for `scheme`'s partition: the reference
+/// [`HomeWeightTable::derivs`] is pinned to for SSF too.
+#[doc(hidden)]
+pub fn home_weight_hess_screened_with(
+    mol: &Molecule,
+    r: [f64; 3],
+    home: usize,
+    screen: f64,
+    scheme: PartitionScheme,
+) -> HomeWeightDerivs {
     let n = mol.atoms.len();
     let m = 3 * n;
     let zero = |w: f64| HomeWeightDerivs {
@@ -288,7 +332,7 @@ pub fn becke_home_weight_hess_screened(
                 None
             } else {
                 let a_corr = size_adjustment(mol.atoms[a].z, mol.atoms[b].z);
-                pair_term(atom_pos(mol, a), atom_pos(mol, b), r, a_corr)
+                pair_term(atom_pos(mol, a), atom_pos(mol, b), r, a_corr, scheme)
             });
         }
     }
@@ -371,6 +415,8 @@ pub struct HomeWeightTable {
     pair: Vec<Radial>,
     /// `a_AB` at `a·n + b`.
     a_corr: Vec<f64>,
+    /// The partition's cell smoothing.
+    scheme: PartitionScheme,
 }
 
 /// Per-thread work space of [`HomeWeightTable`].
@@ -408,8 +454,14 @@ pub struct HomeWeightDerivsRef<'s> {
 }
 
 impl HomeWeightTable {
-    /// The per-molecule pair geometry.
+    /// The per-molecule pair geometry of the Becke partition.
     pub fn new(mol: &Molecule) -> Self {
+        Self::new_with(mol, PartitionScheme::Becke)
+    }
+
+    /// [`Self::new`] for `scheme`'s partition (the grid's
+    /// [`crate::grid::AtomicGridConfig::partition`]).
+    pub fn new_with(mol: &Molecule, scheme: PartitionScheme) -> Self {
         let n = mol.atoms.len();
         let xyz: Vec<[f64; 3]> = (0..n).map(|a| atom_pos(mol, a)).collect();
         let mut pair = Vec::with_capacity(n * n);
@@ -422,10 +474,11 @@ impl HomeWeightTable {
         }
         Self {
             n,
-            table: BeckeTable::new_for_grad(mol),
+            table: BeckeTable::new_for_grad_with(mol, scheme),
             xyz,
             pair,
             a_corr,
+            scheme,
         }
     }
 
@@ -534,7 +587,7 @@ impl HomeWeightTable {
                     None
                 } else {
                     mu_derivs_from(&s.radial[a], &s.radial[b], &self.pair[ab])
-                        .map(|mu| pair_term_from(mu, self.a_corr[ab]))
+                        .map(|mu| pair_term_from(mu, self.a_corr[ab], self.scheme))
                 };
                 if let Some(pt) = &s.row[b] {
                     add_log_pair(pt, a, b, m, &mut s.lg, &mut s.lh);
@@ -687,6 +740,118 @@ mod tests {
             largest > 1e-2,
             "the points must exercise the weight Hessian"
         );
+    }
+
+    /// SSF partition: the table's weight is `partition_weight_over(Ssf, ..)`
+    /// over the molecule's atoms, and the weights sum to one at every point.
+    #[test]
+    fn ssf_table_weight_is_the_neighbour_list_kernel() {
+        use crate::becke::{partition_weight_over, NeighbourAtom};
+        let mol = mol4();
+        let list: Vec<NeighbourAtom> = mol
+            .atoms
+            .iter()
+            .map(|a| NeighbourAtom {
+                xyz: [a.x, a.y, a.zpos],
+                z: a.z,
+            })
+            .collect();
+        let table = BeckeTable::new_with(&mol, PartitionScheme::Ssf);
+        let mut sc = table.scratch();
+        let mut zeros = 0;
+        for r in points() {
+            let mut sum = 0.0;
+            for h in 0..mol.atoms.len() {
+                let w = table.weight(r, h, &mut sc);
+                let want = partition_weight_over(PartitionScheme::Ssf, &list, h, r);
+                assert!((w - want).abs() < 1e-14, "{r:?} {h}: {w} vs {want}");
+                zeros += usize::from(w == 0.0);
+                sum += w;
+            }
+            assert!((sum - 1.0).abs() < 1e-14, "{r:?}: {sum}");
+        }
+        assert!(zeros > 0, "SSF must give exactly-zero weights somewhere");
+    }
+
+    /// SSF partition: the analytic weight gradient (`BeckeTable::home_weight_grad`
+    /// through [`HomeWeightTable::grad`]) is the central difference of the
+    /// weight, and the Hessian ([`HomeWeightTable::derivs`]) is the central
+    /// difference of that gradient (Richardson, steps 1e-3 and 5e-4 Bohr).
+    /// Measured: gradient 1.0e-12, Hessian 5.8e-12 (max |w''| 2.3).
+    /// Mutant: the sign of `g''` in `ssf_smoothing_derivs` flipped misses the
+    /// Hessian by 4.9.
+    #[test]
+    fn ssf_gradient_and_hessian_match_finite_differences() {
+        let mol = mol4();
+        let n = mol.atoms.len();
+        let m = 3 * n;
+        let weight = |mol: &Molecule, r: [f64; 3], h: usize| {
+            let t = BeckeTable::new_with(mol, PartitionScheme::Ssf);
+            let mut sc = t.scratch();
+            t.weight(r, h, &mut sc)
+        };
+        let grad = |mol: &Molecule, r: [f64; 3], h: usize| -> Vec<f64> {
+            let t = HomeWeightTable::new_with(mol, PartitionScheme::Ssf);
+            let mut sc = t.scratch();
+            t.grad(r, h, &mut sc).iter().flatten().copied().collect()
+        };
+        let rich = |f: &dyn Fn(f64) -> Vec<f64>| -> Vec<f64> {
+            let (p1, m1, p2, m2) = (f(1e-3), f(-1e-3), f(5e-4), f(-5e-4));
+            (0..p1.len())
+                .map(|i| (4.0 * (p2[i] - m2[i]) / 1e-3 - (p1[i] - m1[i]) / 2e-3) / 3.0)
+                .collect()
+        };
+        let (mut worst_g, mut worst_h, mut largest_h) = (0.0f64, 0.0f64, 0.0f64);
+        let table = HomeWeightTable::new_with(&mol, PartitionScheme::Ssf);
+        let mut sc = table.scratch();
+        for r in points() {
+            for h in 0..n {
+                let d = table.derivs(r, h, &mut sc);
+                let (an_g, an_h) = (d.grad.to_vec(), d.hess.to_vec());
+                let g_table = grad(&mol, r, h);
+                for c in 0..m {
+                    let fd = rich(&|s| vec![weight(&displaced(&mol, c, s), r, h)])[0];
+                    worst_g = worst_g.max((g_table[c] - fd).abs());
+                    worst_g = worst_g.max((an_g[c] - fd).abs());
+                    let fdh = rich(&|s| grad(&displaced(&mol, c, s), r, h));
+                    for i in 0..m {
+                        worst_h = worst_h.max((an_h[i * m + c] - fdh[i]).abs());
+                        largest_h = largest_h.max(an_h[i * m + c].abs());
+                    }
+                }
+            }
+        }
+        eprintln!("SSF weight gradient vs FD {worst_g:.2e}; Hessian vs FD {worst_h:.2e} (max |w''| {largest_h:.2e})");
+        assert!(worst_g < 1e-10, "gradient {worst_g:.3e}");
+        assert!(worst_h < 1e-9, "Hessian {worst_h:.3e}");
+        assert!(largest_h > 1e-2, "the points must exercise the SSF Hessian");
+    }
+
+    /// SSF: [`HomeWeightTable::derivs`] equals the reference
+    /// [`home_weight_hess_screened_with`] bit for bit.
+    #[test]
+    fn ssf_table_derivs_are_the_reference() {
+        let mol = mol4();
+        let table = HomeWeightTable::new_with(&mol, PartitionScheme::Ssf);
+        let mut sc = table.scratch();
+        for r in points() {
+            for h in 0..mol.atoms.len() {
+                let want =
+                    home_weight_hess_screened_with(&mol, r, h, CELL_SCREEN, PartitionScheme::Ssf);
+                let got = table.derivs(r, h, &mut sc);
+                assert_eq!(got.weight.to_bits(), want.weight.to_bits());
+                assert!(got
+                    .grad
+                    .iter()
+                    .zip(&want.grad)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()));
+                assert!(got
+                    .hess
+                    .iter()
+                    .zip(&want.hess)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()));
+            }
+        }
     }
 
     /// The Hessian is symmetric.
