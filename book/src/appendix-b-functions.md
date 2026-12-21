@@ -478,12 +478,14 @@ The text also has 2151 distinct backticked snake_case names that are not in this
 | `ferric-integrals/src/engine.rs::Engine` | type | [3.2](03-integrals/02-two-electron.md), [3.3](03-integrals/03-derivatives.md), [7.3](07-hartree-fock/03-direct-and-incremental.md) |
 | `ferric-integrals/src/engine.rs::Engine::compute_1e_deriv_block` | function | [3.3](03-integrals/03-derivatives.md) |
 | `ferric-integrals/src/engine.rs::Engine::compute_quartet_checked` | function | [3.2](03-integrals/02-two-electron.md) |
+| `ferric-integrals/src/engine.rs::Engine::new_3center` | function | [4.2](04-operators/02-terf-table-engine.md) |
 | `ferric-integrals/src/engine.rs::Engine::new_3center_deriv` | function | [4.2](04-operators/02-terf-table-engine.md), [15.2](15-correlated-gradients/02-rimp2-gradient.md) |
 | `ferric-integrals/src/engine.rs::deriv2_pair_index` | function | [3.3](03-integrals/03-derivatives.md) |
 | `ferric-integrals/src/engine.rs::deriv2_pairs` | function | [3.3](03-integrals/03-derivatives.md) |
 | `ferric-integrals/src/engine.rs::is_table_engine` | function | [4.2](04-operators/02-terf-table-engine.md) |
 | `ferric-integrals/src/engine.rs::new_2e_geminal` | function | [4.3](04-operators/03-yukawa-geminal.md) |
 | `ferric-integrals/src/engine.rs::new_terf_libint2` | function | [4.2](04-operators/02-terf-table-engine.md) |
+| `ferric-integrals/src/engine_pool.rs::DF_ERI_PRECISION` | constant | [4.2](04-operators/02-terf-table-engine.md) |
 | `ferric-integrals/src/gc_kernel.rs::GcKernelBasis` | type | [7.3](07-hartree-fock/03-direct-and-incremental.md) |
 | `ferric-integrals/src/md3c1e.rs::Md3c1e` | type | [3.4](03-integrals/04-md-three-center.md) |
 | `ferric-integrals/src/md3c1e.rs::Md3c1e::pair_block` | function | [3.4](03-integrals/04-md-three-center.md) |
@@ -555,6 +557,7 @@ The text also has 2151 distinct backticked snake_case names that are not in this
 | `ferric-integrals/tests/operator_positivity_gate.rs::terf_plus_terfc_reconstructs_coulomb` | test | [4.1](04-operators/01-erf-terf.md) |
 | `ferric-integrals/tests/pvp.rs::same_centre_s_and_p_match_the_closed_forms` | test | [3.6](03-integrals/06-pvp-x2c.md) |
 | `ferric-integrals/tests/terf_asymptotic_crossover.rs::asymptotic_matches_the_exact_series_at_the_crossover` | test | [4.2](04-operators/02-terf-table-engine.md) |
+| `ferric-integrals/tests/terfc_md_terms_vs_reference.rs::the_primitive_bound_is_at_least_the_integral` | test | [4.2](04-operators/02-terf-table-engine.md) |
 | `ferric-integrals/tests/terfc_schwarz_screening.rs::terfc_schwarz_never_undershoots_quartets` | test | [5.1](05-screening/01-schwarz.md) |
 | `ferric-integrals/tests/terfc_series_anchors.rs::series_g_at_s_zero_equals_boys_s25` | test | [4.2](04-operators/02-terf-table-engine.md) |
 | `ferric-integrals/tests/validation_terfc_integrals.rs::terfc_integrals_h2o_cc_pvdz_vs_kspace` | test | [4.2](04-operators/02-terf-table-engine.md) |

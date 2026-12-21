@@ -339,6 +339,10 @@ int scf_compute_eri_deriv2_quartet(scf_engine *eng, const scf_basis *bs,
  *            (16_4_2.bin, 8_10_5.bin, 4_20_20.bin, 2_20_80.bin)
  *
  * omega must satisfy the curvature constraint: r0 * omega = 1/sqrt(2).
+ *
+ * precision: the largest absolute error the primitive screen of the 3-center
+ * values may put into one contracted integral (a proven bound; 0 evaluates every
+ * primitive). The 2- and 4-center values and the derivatives are not screened.
  */
 
 scf_engine *scf_engine_create_terfc_3center(double r0, double omega,
@@ -437,6 +441,12 @@ int scf_debug_md_coulomb_eri2_deriv(const scf_basis *dfbs, int shP, int shQ,
 int scf_debug_md_reference_eri3(scf_engine *eng, const scf_basis *obs,
                                 const scf_basis *dfbs, int shP, int sh1, int sh2,
                                 double *out);
+/* Validation hook: how many primitive triples scf_compute_terf{,c}_eri3
+ * evaluates for (shP|sh1 sh2) at the engine's precision (the rest are dropped by
+ * the primitive screen); *total receives how many there are. Negative on error. */
+int scf_debug_md_eri3_prims(scf_engine *eng, const scf_basis *obs,
+                            const scf_basis *dfbs, int shP, int sh1, int sh2,
+                            int *total);
 int scf_debug_md_reference_eri3_deriv(scf_engine *eng, const scf_basis *obs,
                                       const scf_basis *dfbs, int shP, int sh1,
                                       int sh2, double *out, int out_len);

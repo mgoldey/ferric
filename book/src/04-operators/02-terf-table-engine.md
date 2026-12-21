@@ -452,6 +452,88 @@ pair with $S > 50$ already has $\sqrt S - \sqrt s > 6.36$, and the branch is
 the same as with the first test alone. The 6.36 is
 $\sqrt{50} - \sqrt{1/2}$, the smallest gap the constraint allows.
 
+## Primitive screening {#terf-table-engine-primitive-screening}
+
+A contracted $(P|\mu\nu)$ is a sum over primitive triples, and in a molecule
+most triples of a tight or distant orbital pair are negligible: the pair carries
+the factor $e^{-\mu|\mathbf{AB}|^2}$, $\mu = ab/(a+b)$. The three-centre value
+kernel drops a triple when a bound on it is small enough. The bound needs only the
+size of the kernel, not the size of its derivatives, although the
+McMurchie–Davidson formula for $l > 0$ is built from derivatives.
+
+**The kernel.** For $r \ge 0$,
+$\operatorname{terf}(0) = 0$ and
+$\operatorname{terf}'(r) = (\omega/\sqrt\pi)\big(e^{-\omega^2(r-r_0)^2} + e^{-\omega^2(r+r_0)^2}\big) > 0$,
+with limit 1. So $0 \le \operatorname{terf} \le 1$, and terf$/r$, terfc$/r$ and
+$1/r$ itself are all kernels with $0 \le K(r) \le 1/r$. This holds for any
+$r_0 \ge 0$ and $\omega > 0$, linked or not.
+
+**The integral.** Let $f$ and $g$ be the two charge distributions, with their
+polynomial factors. Taking absolute values inside the integral,
+
+$$ |(f|K|g)| \le \iint \frac{|f(\mathbf r_1)|\,|g(\mathbf r_2)|}{r_{12}} \le \Big(\int |f|\Big)\, \sup_{\mathbf r}\int \frac{|g(\mathbf r_2)|}{|\mathbf r - \mathbf r_2|}\, d\mathbf r_2 . $$
+
+**The potential.** Let $\int|g| \le N$ and $|g| \le M$. Take the ball of radius
+$R$ about $\mathbf r$ with $\tfrac{4\pi}{3}R^3M = N$. The function
+$1/\rho - 1/R$ is positive inside the ball and negative outside, so
+$\int|g|\,(1/\rho - 1/R) \le M\int_{\rho<R}(1/\rho - 1/R)$. The $1/R$ terms are
+$-\int|g|/R$ on the left and $-N/R$ on the right. Since $\int|g| \le N$, moving them
+to the right leaves a term that is at most zero:
+
+$$ \int\frac{|g|}{\rho} \le 2\pi R^2M = C\,N^{2/3}M^{1/3} \equiv V, \qquad C = \tfrac32\Big(\frac{4\pi}{3}\Big)^{1/3} = 2.418 . $$
+
+The two charges may be exchanged, which gives the bound the code uses:
+
+$$ |(f|K|g)| \le \min\big(N_fV_g,\; V_fN_g\big) . $$
+
+**The norms.** A Cartesian monomial of degree $l$ is at most $\rho^l$. So is a real
+solid harmonic in libint2's normalization, because
+$\sum_m S_{lm}^2 = \rho^{2l}$. One bound therefore covers a block before and after
+the transform to pure functions. For the orbital pair, with
+$q = a + b$ and $\mathbf Q$ its centre, $|\mathbf r - \mathbf A| \le \rho + |\mathbf{QA}|$ gives
+
+$$ |g| \le e^{-\mu|\mathbf{AB}|^2}\sum_k c_k\,\rho^ke^{-q\rho^2}, \qquad \sum_k c_kx^k = (x + |\mathbf{QA}|)^{l_A}(x + |\mathbf{QB}|)^{l_B}, $$
+
+and the norms follow term by term:
+
+$$ N = \sum_k c_k\,2\pi\,\Gamma\big(\tfrac{k+3}{2}\big)\,q^{-(k+3)/2}, \qquad M = \sum_k c_k\Big(\frac{k}{2eq}\Big)^{k/2} . $$
+
+The auxiliary function is the single term $k = l_P$ at exponent $p$.
+
+**The cut.** For a requested precision $\tau$ and $n$ primitive triples, a triple is
+dropped when its bound, times the absolute contraction coefficients, is below
+$\tau/n$. At most $n$ triples are dropped, so the contracted integral moves by at
+most $\tau$. $\tau$ is the `precision` argument of
+`ferric-integrals/src/engine.rs::Engine::new_3center`; the density-fitting
+callers pass `ferric-integrals/src/engine_pool.rs::DF_ERI_PRECISION`, $10^{-14}$,
+and 0 keeps every triple. The decision reads the three shells and $\tau$ only, so
+it is the same on any thread and in any batch.
+
+**How loose it is.** For $s$ functions on one centre the bound is 1.21 to 1.71
+times the Coulomb integral. It grows with $l$, because the absolute value removes
+the cancellation of the lobes, and it does not fall with the distance between the
+two charges. A looser bound costs time, never accuracy.
+
+> **Verified equation {#eq:operators-terf-primitive-bound}** · the primitive bound of the terf/terfc kernel
+>
+> $|(f|K|g)| \le \min(N_fV_g, V_fN_g)$ for every kernel with $0 \le K \le 1/r$, and
+> dropping triples below $\tau/n$ moves a contracted integral by at most $\tau$.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/terf_primitive_screen_sympy.py`, claims kernel, bathtub, moments, harmonics, ss-ratio (symbolic); bound, total (30-digit McMurchie–Davidson values, $l \le 4$ on every centre, exponents 0.02 to $10^4$) |
+> | Negative control | dropping the shifts $\lvert\mathbf{QA}\rvert$, $\lvert\mathbf{QB}\rvert$, or not dividing the cut by $n$, must fail (recorded mutations) |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-integrals/src/engine.rs::Engine::new_3center`; `md_terms::charge_norms`, `md_terms::eri3_values` in `crates/ferric-integrals/shim/shim.cc` |
+> | Code test | `crates/ferric-integrals/tests/terfc_md_terms_vs_reference.rs` |
+>
+> <!-- verified: id=operators.terf.primitive-bound; script=scripts/terf_primitive_screen_sympy.py; claim=bound; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-integrals/src/engine.rs::Engine::new_3center; rust_test=ferric-integrals/tests/terfc_md_terms_vs_reference.rs::the_primitive_bound_is_at_least_the_integral -->
+
+The two-centre and four-centre values and the derivative integrals evaluate every
+primitive. A two-centre integral has no pair factor to make a primitive small. The
+four-centre values supply Schwarz diagonals, whose square root would turn an error
+of $10^{-14}$ into $10^{-7}$ in the bound.
+
 ## Derivative integrals {#terf-table-engine-derivative-integrals}
 
 A terfc-attenuated RI-MP2 gradient (section
@@ -524,9 +606,11 @@ replaced, `compute_cart_eri3` and `compute_cart_eri3_deriv`, stay in the shim
 as the reference the tests compare against.
 
 **Screening.** The derivative loop of the RI-MP2 gradient screens nothing:
-every $(P|\mu\nu)$ shell triple is evaluated. The terfc energy is also
-unscreened (it has no `eri3_screen_thresh`), so the gradient differentiates
-the same sum. Schwarz bounds are not used for terfc derivatives.
+every $(P|\mu\nu)$ shell triple is evaluated. The terfc energy also evaluates
+every shell triple (it has no `eri3_screen_thresh`) and drops only primitives, at
+$10^{-14}$ per integral
+(@sec:terf-table-engine-primitive-screening), so the gradient differentiates
+the same sum to that precision. Schwarz bounds are not used for terfc derivatives.
 
 ### What is proven and what is not {#terf-table-engine-proven}
 
@@ -543,9 +627,9 @@ $R_{\mathrm{Coulomb}} + R_{\mathrm{terf}}$ fails the second and third.
 
 `crates/ferric-integrals/tests/terfc_md_terms_vs_reference.rs` compares the
 term-list kernels with the reference kernels on every class of water /
-cc-pVTZ + cc-pVTZ-RI. terf values are bit-identical; terfc values and all
-derivatives agree to $5.1\times10^{-15}$, against a bar of $10^{-13}$ times
-the largest element. Flipping the sign of the terf seed, swapping $u$ and $v$
+cc-pVTZ + cc-pVTZ-RI. Without primitive screening, values and derivatives agree to
+$5.1\times10^{-15}$; the bar is $10^{-13}$ times the largest element plus the
+engine's precision, $10^{-15}$. Flipping the sign of the terf seed, swapping $u$ and $v$
 in the pair index, or dropping $-i\,E^{i-1,j}$ each fails it.
 
 `scripts/terfc_rimp2_gradient_sympy.py` proves the $s$-type closed forms and
