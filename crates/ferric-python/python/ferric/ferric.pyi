@@ -1623,6 +1623,13 @@ class ShellPairSet:
     def order(self) -> Literal["row_major", "bound_descending"]: ...
     def __len__(self) -> int: ...
 
+def empty_shell_pairs(ints: AoIntegrals, precision: float = ...) -> NDArray[np.bool_]:
+    """Shell pairs libint2 returns null for whatever the other side is: no
+    primitive pair of theirs survives its screen at precision (default 1e-14,
+    the density-fitting value; 0 = no screen). Symmetric (nshell, nshell).
+    The 3-index fills skip them; terf/terfc integrals do not use this screen."""
+    ...
+
 def packed_index(p: int, q: int) -> int:
     """Packed lower-triangle index of (p, q), p >= q: p (p + 1) / 2 + q."""
     ...

@@ -24,6 +24,7 @@
 //! stores.
 
 use ndarray::ArrayView2;
+use std::sync::Arc;
 
 /// Which shell pairs a set enumerates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -342,6 +343,56 @@ impl ShellPairSet {
             + self.s2.capacity() * 4
             + self.bound.capacity() * 8
             + self.row_start.capacity() * std::mem::size_of::<usize>()
+    }
+}
+
+/// The shell pairs of a basis whose libint2 primitive-pair list is empty at an
+/// engine's precision ([`crate::engine::Engine::empty_pairs`]).
+///
+/// libint2 returns null for every integral with such a pair on one side,
+/// whatever is on the other, so a loop may skip the pair once for all its
+/// partners and leave its output untouched, exactly as if it had called the
+/// engine. A pair that is not listed can still give a null for some partners.
+///
+/// Cheap to clone (shared storage).
+#[derive(Clone, Debug, Default)]
+pub struct EmptyPairs {
+    /// By [`packed_index`]; `None` when nothing is known to be empty.
+    lower: Option<Arc<[bool]>>,
+}
+
+impl EmptyPairs {
+    /// No pair is known to be empty.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// From one flag per pair of the packed lower triangle.
+    pub(crate) fn from_lower(flags: Vec<bool>) -> Self {
+        Self {
+            lower: flags.contains(&true).then(|| flags.into()),
+        }
+    }
+
+    /// Whether the pair of shells `s1`, `s2` (either order) is empty.
+    #[inline]
+    pub fn contains(&self, s1: usize, s2: usize) -> bool {
+        match &self.lower {
+            Some(f) => f[packed_index(s1.max(s2), s1.min(s2))],
+            None => false,
+        }
+    }
+
+    /// Number of empty pairs `s2 ≤ s1`.
+    pub fn len(&self) -> usize {
+        self.lower
+            .as_ref()
+            .map_or(0, |f| f.iter().filter(|&&e| e).count())
+    }
+
+    /// Whether no pair is empty.
+    pub fn is_empty(&self) -> bool {
+        self.lower.is_none()
     }
 }
 

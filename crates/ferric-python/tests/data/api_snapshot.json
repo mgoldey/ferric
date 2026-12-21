@@ -7884,6 +7884,17 @@
     "name": "beta"
    }
   ],
+  "empty_shell_pairs": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ints"
+   },
+   {
+    "default": "1e-14",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "precision"
+   }
+  ],
   "esp_at_atoms": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",

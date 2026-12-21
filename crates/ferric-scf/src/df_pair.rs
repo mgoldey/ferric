@@ -74,11 +74,9 @@ use ferric_core::memory::pool::Reservation;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
-use ferric_integrals::engine::Engine;
-use ferric_integrals::engine_pool::for_each_with_engine;
-use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::{packed_len, PairCut, PairOrder, ShellPairSet, Triangle};
+use ferric_integrals::threeindex::for_each_eri3_engine;
 use ndarray::{Array2, Array3};
 use rayon::prelude::*;
 
@@ -586,17 +584,20 @@ fn fill_lower(
         .sum();
     let parallel = dfbs.nshells() * kept >= ferric_integrals::threeindex::PAR_ERI3_TRIPLE_THRESHOLD;
     let m_lo = mus.0;
-    for_each_with_engine(
+    for_each_eri3_engine(
+        (op, obs, dfbs),
         parallel,
         shells.1 - shells.0,
-        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
-        |eng, idx| -> Result<(), FerricError> {
+        |eng, empty, idx| -> Result<(), FerricError> {
             let s1 = shells.0 + idx;
             let (n1, m0) = (dims[s1], offs[s1]);
             for &(s2, pos) in layout.partner_shells(s1) {
                 let (s2, pos) = (s2 as usize, pos as usize);
                 if s2 > s1 {
                     break;
+                }
+                if empty.contains(s1, s2) {
+                    continue; // null for every aux shell
                 }
                 let n2 = dims[s2];
                 for sp in 0..dfbs.nshells() {

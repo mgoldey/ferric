@@ -35,8 +35,6 @@
 //! `Σ (P|μν) D_μν`, bounded the same way with `|D_μν|` in place of `|c_P|`.
 
 use crate::basis_bridge::PreparedBasis;
-use crate::engine::Engine;
-use crate::engine_pool::DF_ERI_PRECISION;
 use crate::operator::Operator;
 use crate::shell_pairs::{packed_len, PairCut, PairOrder, ShellPairSet, Triangle};
 use ferric_core::FerricError;
@@ -240,11 +238,11 @@ pub fn fill_eri3_pairs_with<T: Copy + Send + Sync>(
     let (dims_df, offs_df) = (dfbs.shell_dims(), dfbs.shell_offsets());
     // One pooled engine per rayon worker (never one per rayon split); an
     // engine-construction error surfaces here.
-    let filled = crate::engine_pool::for_each_with_engine(
+    let filled = crate::threeindex::for_each_eri3_engine(
+        (op, obs, dfbs),
         true,
         dfbs.nshells(),
-        || Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION),
-        |eng, sp| -> Result<(), FillStop> {
+        |eng, empty, sp| -> Result<(), FillStop> {
             let (pbase, np) = (offs_df[sp], dims_df[sp]);
             if pbase + np <= p0 || pbase >= p1 {
                 return Ok(());
@@ -253,6 +251,9 @@ pub fn fill_eri3_pairs_with<T: Copy + Send + Sync>(
             // disjoint from every other shell's, and `out` outlives the loop.
             let base = out_ptr as *mut T;
             for (k, (s1, s2)) in screen.shell_pairs.iter().enumerate() {
+                if empty.contains(s1, s2) {
+                    continue; // null for every aux shell
+                }
                 let Some(block) = eng.compute_eri3(obs, dfbs, sp, s1, s2) else {
                     continue; // engine-screened: the row keeps its value, as unscreened
                 };
