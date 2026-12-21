@@ -49,7 +49,7 @@ const BLOCK_HEADER: usize = 6;
 
 /// The position map of `dom` over `n` virtuals: `pos[dom[k]] = k`,
 /// `usize::MAX` elsewhere. `None` if an index is out of range.
-fn position_map(dom: &[usize], n: usize) -> Option<Vec<usize>> {
+pub(crate) fn position_map(dom: &[usize], n: usize) -> Option<Vec<usize>> {
     let mut pos = vec![usize::MAX; n];
     for (k, &a) in dom.iter().enumerate() {
         *pos.get_mut(a)? = k;
