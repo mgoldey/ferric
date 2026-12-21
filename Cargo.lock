@@ -790,6 +790,7 @@ dependencies = [
  "ferric-mp2",
  "ferric-pcm",
  "ferric-scf",
+ "ferric-testkit",
  "ndarray",
  "ndarray-linalg",
  "rayon",
