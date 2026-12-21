@@ -42,12 +42,10 @@
 
 use ferric_core::memory::plan::{WidthRule, F64_BYTES};
 use ferric_core::FerricError;
-use ferric_integrals::blas_threads::with_blas_threads;
-use ferric_tensors::store::{Panels, Residency, StoreWant};
-use ferric_tensors::{combine4, einsum_dyn_into, PermSrc};
-use ndarray::linalg::general_mat_mul;
-use ndarray::{s, ArrayD, ArrayView2, ArrayViewD, ArrayViewMut2, Axis, IxDyn, Slice};
-use rayon::prelude::*;
+use ferric_tensors::contract::pair_rows::{self, SweepOperands};
+use ferric_tensors::store::{PanelStore, Panels, Residency, StoreWant};
+use ferric_tensors::{combine4, PermSrc};
+use ndarray::{ArrayD, IxDyn};
 
 /// The plan label of the `ovvv` tensor.
 pub(crate) const OVVV_LABEL: &str = "ovvv (kd|ac) [a][k][d][c]";
@@ -72,16 +70,23 @@ pub(crate) fn min_panel_rows(nv: usize) -> usize {
 /// Rows per panel, from the shape and the budget alone (never the tier).
 /// The whole tensor when it fits the share.
 pub(crate) fn panel_rows(no: usize, nv: usize, budget_bytes: usize) -> usize {
-    let two_rows = row_elems(no, nv).saturating_mul(2 * F64_BYTES);
+    rows_within(nv, row_elems(no, nv), budget_bytes)
+}
+
+/// [`panel_rows`] for any pair-row tensor of `rows` rows of `row_elems`.
+pub(crate) fn rows_within(rows: usize, row_elems: usize, budget_bytes: usize) -> usize {
     let rule = WidthRule {
-        min: min_panel_rows(nv),
-        max: nv.max(1),
+        min: min_panel_rows(rows),
+        max: rows.max(1),
         align: 2,
     };
-    let w = rule.width_within(budget_bytes / OVVV_PANEL_BUDGET_SHARE, two_rows);
-    // Do not leave a panel of one row behind when `nv` is odd.
-    if w + 1 >= nv {
-        nv.max(1)
+    let w = rule.width_within(
+        budget_bytes / OVVV_PANEL_BUDGET_SHARE,
+        row_elems.saturating_mul(2 * F64_BYTES),
+    );
+    // Do not leave a panel of one row behind when `rows` is odd.
+    if w + 1 >= rows {
+        rows.max(1)
     } else {
         w
     }
@@ -92,43 +97,17 @@ pub(crate) fn want(no: usize, nv: usize, panel_rows: usize) -> StoreWant {
     StoreWant::new(OVVV_LABEL, nv, row_elems(no, nv), panel_rows).recomputable()
 }
 
-fn shape_err(e: ndarray::ShapeError) -> FerricError {
-    FerricError::General(format!("ovvv store: {e}"))
-}
-
 /// The tensor at the decided tier, from `B_ov` `(naux, no nv)` and `B_vv`
-/// `(naux, nv^2)`. One GEMM of `no nv` rows per `a`, written in place, so the
-/// bits of a row do not depend on the panel it is built in.
+/// `(naux, nv^2)` ([`pair_rows::factor_rows_into`]).
 pub(crate) fn build<'b>(
-    b_ov: ArrayView2<'b, f64>,
-    b_vv: ArrayView2<'b, f64>,
+    b_ov: &'b PanelStore,
+    b_vv: &'b PanelStore,
     (no, nv): (usize, usize),
     at: &Residency,
 ) -> Result<Panels<'b>, FerricError> {
-    Panels::build(
-        nv,
-        row_elems(no, nv),
-        OVVV_LABEL,
-        at,
-        move |a0, mut panel: ArrayViewMut2<'_, f64>| {
-            for (r, row) in panel.outer_iter_mut().enumerate() {
-                let a = a0 + r;
-                let out = row
-                    .into_shape_with_order((no * nv, nv))
-                    .map_err(shape_err)?;
-                einsum_dyn_into(
-                    "pm,pn->mn",
-                    b_ov.view().into_dyn(),
-                    b_vv.slice(s![.., a * nv..(a + 1) * nv]).into_dyn(),
-                    out.into_dyn(),
-                    1.0,
-                    0.0,
-                )
-                .map_err(|e| FerricError::General(format!("ovvv store: {e}")))?;
-            }
-            Ok(())
-        },
-    )
+    Panels::build(nv, row_elems(no, nv), OVVV_LABEL, at, move |a0, panel| {
+        pair_rows::factor_rows_into(b_ov, b_vv, nv, a0, panel)
+    })
 }
 
 /// Everything the iteration needs from `ovvv`, from one sweep.
@@ -157,78 +136,37 @@ impl OvvvTerms {
     }
 }
 
-/// Rows `a0..` of `out` = `spec(left, right)`; the row count is the panel's.
-fn rows_into(
-    spec: &str,
-    a0: usize,
-    left: &ArrayViewD<'_, f64>,
-    right: &ArrayD<f64>,
-    out: &mut ArrayD<f64>,
-) -> Result<(), FerricError> {
-    let w = left.shape()[0];
-    let rows = out.slice_axis_mut(Axis(0), Slice::from(a0..a0 + w));
-    einsum_dyn_into(spec, left.view(), right.view(), rows, 1.0, 0.0)
-        .map_err(|e| FerricError::General(format!("ovvv sweep {spec}: {e}")))
-}
-
-/// One sweep over the store. `t1` is `(no, nv)`; `tau` is `t2 + t1 t1` at
-/// `[i,j,a,b]` with `tau_ijcd = tau_jidc`. Both C-contiguous.
-///
-/// `vovo` is one small GEMM per `(a, k)` in rayon jobs, because its contracted
-/// index sits between free ones; gathering the panel into another order would
-/// need a second panel. The other three are one GEMM per panel.
+/// One sweep over the store ([`pair_rows::sweep`]). `t1` is `(no, nv)`; `tau`
+/// is `t2 + t1 t1` at `[i,j,a,b]` with `tau_ijcd = tau_jidc`. Both
+/// C-contiguous.
 pub(crate) fn sweep(
     ovvv: &mut Panels<'_>,
     t1: &ArrayD<f64>,
     tau: &ArrayD<f64>,
 ) -> Result<OvvvTerms, FerricError> {
     let (no, nv) = (t1.shape()[0], t1.shape()[1]);
-    let zeros = |shape: &[usize]| ArrayD::<f64>::zeros(IxDyn(shape));
-    let mut out = OvvvTerms {
-        voov: zeros(&[nv, no, nv, no]),
-        vovo: zeros(&[nv, no, nv, no]),
-        y: zeros(&[nv, no, no, no]),
-        r1: zeros(&[nv, no]),
-    };
-    if no * nv == 0 {
-        return Ok(out);
-    }
-    let t1_mat = ArrayView2::from_shape(
-        (no, nv),
-        t1.as_slice()
-            .ok_or_else(|| FerricError::General("ovvv sweep: t1 not contiguous".into()))?,
-    )
-    .map_err(shape_err)?;
     // u[i,k,d,c] = 2 tau_ikcd - tau_ikdc.
     let u = combine4(&[PermSrc::new(tau, [0, 1, 3, 2]), PermSrc::id(tau)], |v| {
         2.0 * v[0] - v[1]
     });
-    let slab = nv * no;
-    ovvv.for_each_panel(|a0, panel| {
-        let w = panel.nrows();
-        let flat = panel
-            .as_slice()
-            .ok_or_else(|| FerricError::General("ovvv sweep: panel not contiguous".into()))?;
-        let s4 = ArrayViewD::from_shape(IxDyn(&[w, no, nv, nv]), flat).map_err(shape_err)?;
-        // S[a,k,c,d] = (kc|ad).
-        rows_into("akcd,id->akci", a0, &s4, t1, &mut out.voov)?;
-        // tau_ijcd = tau_jidc puts the pair (d, c) in the order S has it.
-        rows_into("akdc,jidc->akji", a0, &s4, tau, &mut out.y)?;
-        rows_into("akdc,ikdc->ai", a0, &s4, &u, &mut out.r1)?;
-        let vovo = out.vovo.as_slice_mut().expect("fresh array");
-        with_blas_threads(1, || {
-            vovo[a0 * no * slab..(a0 + w) * no * slab]
-                .par_chunks_mut(slab)
-                .zip(flat.par_chunks(nv * nv))
-                .try_for_each(|(o, dc)| -> Result<(), FerricError> {
-                    let dc = ArrayView2::from_shape((nv, nv), dc).map_err(shape_err)?;
-                    let mut o = ArrayViewMut2::from_shape((nv, no), o).map_err(shape_err)?;
-                    general_mat_mul(1.0, &dc.t(), &t1_mat.t(), 0.0, &mut o);
-                    Ok(())
-                })
-        })
-    })?;
-    Ok(out)
+    let t = pair_rows::sweep(
+        ovvv,
+        (no, nv, nv),
+        &SweepOperands {
+            // S[a,k,c,d] = (kc|ad).
+            last: t1,
+            third: t1,
+            // tau_ijcd = tau_jidc puts the pair (d, c) in the order S has it.
+            pairs: tau,
+            triples: &u,
+        },
+    )?;
+    Ok(OvvvTerms {
+        voov: t.last,
+        vovo: t.third,
+        y: t.pairs,
+        r1: t.triples,
+    })
 }
 
 #[cfg(test)]
@@ -245,6 +183,12 @@ mod tests {
                 .wrapping_add(1442695040888963407);
             (s >> 11) as f64 / (1u64 << 53) as f64 - 0.5
         }
+    }
+
+    fn aux_store(b: &Array2<f64>) -> PanelStore {
+        let (naux, cols) = b.dim();
+        let data = b.iter().copied().collect();
+        PanelStore::from_vec(naux, cols, naux, "factor", data).unwrap()
     }
 
     struct Case {
@@ -283,7 +227,8 @@ mod tests {
 
     fn run(c: &Case, tier: Tier, panel_rows: usize) -> (OvvvTerms, ArrayD<f64>) {
         let at = Residency { tier, panel_rows };
-        let mut p = build(c.b_ov.view(), c.b_vv.view(), (c.no, c.nv), &at).unwrap();
+        let (b_ov, b_vv) = (aux_store(&c.b_ov), aux_store(&c.b_vv));
+        let mut p = build(&b_ov, &b_vv, (c.no, c.nv), &at).unwrap();
         assert_eq!(p.tier(), tier);
         let t = sweep(&mut p, &c.t1, &c.tau).unwrap();
         let l = t.lvv();

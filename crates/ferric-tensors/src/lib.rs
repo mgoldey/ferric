@@ -31,6 +31,7 @@ pub use axis::Axis;
 pub mod tensor;
 pub use tensor::{MaybeLabeled, Tensor};
 pub mod combine;
+pub mod contract;
 pub use combine::{combine4, combine4_into, compose, PermSrc};
 pub mod einsum;
 pub mod einsum_chain;

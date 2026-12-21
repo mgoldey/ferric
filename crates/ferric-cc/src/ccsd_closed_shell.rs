@@ -472,30 +472,11 @@ pub fn cs_ccsd_plan(
     let route = choice.route;
     let label = choice.plan.label().to_string();
     let mut plan = labelled_plan(shape, route, budget_bytes, label);
-    // The AO tensor is dropped before the loop, so the loop's stores are
-    // decided without it and it then takes what they leave the setup.
-    if policy != StoragePolicy::Memory {
-        plan.reserve(
-            AO_TENSOR_LABEL,
-            shape.nbas.saturating_mul(shape.nbas),
-            Lifetime::Transient,
-        );
-    }
     let wants = [
         diis_want(shape),
         crate::ovvv_store::want(shape.no, shape.nv, ovvv_rows),
     ];
-    let tiers = decide_all(&mut plan, &wants)?;
-    plan.reserve(
-        AO_TENSOR_LABEL,
-        shape
-            .naux
-            .saturating_mul(shape.nbas)
-            .saturating_mul(shape.nbas),
-        Lifetime::Transient,
-    );
-    let ao = plan_ao_tensor(&mut plan, shape.naux, shape.nbas)?;
-    plan.check()?;
+    let (tiers, ao) = decide_loop_then_ao(&mut plan, &wants, shape.naux, shape.nbas)?;
     note_auto_fallback(
         "closed-shell CCSD",
         cfg.ladder,
@@ -510,6 +491,32 @@ pub fn cs_ccsd_plan(
         diis: tiers[0].tier,
         ovvv: tiers[1],
     })
+}
+
+/// Decide the stores of an amplitude loop, then the AO 3-index tensor of the
+/// setup before it. The AO tensor is dropped before the loop, so it is charged
+/// at one recomputed row while the loop's stores are decided (unless nothing
+/// may leave memory) and then takes what they leave the setup. On success
+/// `plan` fits. Shared by the closed-shell and the unrestricted CCSD.
+pub(crate) fn decide_loop_then_ao(
+    plan: &mut MemoryPlan,
+    wants: &[StoreWant],
+    naux: usize,
+    nbas: usize,
+) -> Result<(Vec<Residency>, AoTier), FerricError> {
+    let row = nbas.saturating_mul(nbas);
+    if storage_policy()? != StoragePolicy::Memory {
+        plan.reserve(AO_TENSOR_LABEL, row, Lifetime::Transient);
+    }
+    let tiers = decide_all(plan, wants)?;
+    plan.reserve(
+        AO_TENSOR_LABEL,
+        naux.saturating_mul(row),
+        Lifetime::Transient,
+    );
+    let ao = plan_ao_tensor(plan, naux, nbas)?;
+    plan.check()?;
+    Ok((tiers, ao))
 }
 
 /// [`plan_ladder`] for any closed-shell solver with a particle-particle ladder
@@ -1070,14 +1077,8 @@ pub fn ccsd_closed_shell_with_kernel(
     // (kd|ac) at [a][k][d][c], in memory, on disk or rebuilt per panel.
     let tok = phases.begin("setup: ovvv");
     let b_vv = aux_store(b_vv.into_inner())?;
-    let b_vv_flat = b_vv
-        .as_memory()
-        .ok_or_else(|| FerricError::General("closed-shell CCSD: B_vv is not in memory".into()))?;
-    let b_ov_flat = b_ov
-        .view()
-        .into_shape_with_order((shape.naux, no * nv))
-        .map_err(|e| FerricError::General(format!("closed-shell CCSD: b_ov reshape: {e}")))?;
-    let mut ovvv = crate::ovvv_store::build(b_ov_flat, b_vv_flat, (no, nv), &ovvv_at)?;
+    let b_ov = aux_store(b_ov.into_inner())?;
+    let mut ovvv = crate::ovvv_store::build(&b_ov, &b_vv, (no, nv), &ovvv_at)?;
     phases.stop(tok);
 
     // Every GEMM operand the iteration reads from a loop-invariant integral
@@ -1573,11 +1574,11 @@ pub fn ccsd_closed_shell_on(
 }
 
 /// `B[P,p,q]` as an in-memory store of `naux` rows, moved rather than copied.
-fn aux_store(b: ArrayD<f64>) -> Result<PanelStore, FerricError> {
+pub(crate) fn aux_store(b: ArrayD<f64>) -> Result<PanelStore, FerricError> {
     let naux = b.shape()[0];
     let cols = b.shape()[1] * b.shape()[2];
     let (data, _) = b.into_raw_vec_and_offset();
-    PanelStore::from_vec(naux, cols, naux, "B(P|ab)", data)
+    PanelStore::from_vec(naux, cols, naux, "B(P|pq)", data)
 }
 
 /// Build the outer-product `tau1[p,q,r,s] = t1[p,r] * t1[q,s]` in the axis order
