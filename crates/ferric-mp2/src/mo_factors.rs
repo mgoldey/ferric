@@ -347,9 +347,18 @@ pub fn split_ao_source(
     } else {
         beside_panels.min(room / 2)
     };
+    let mut beside = resident.saturating_add(source_budget);
+    if beside.saturating_add(t.whole) <= budget {
+        // The tensor would fit whole, but its one pass also holds the chunk:
+        // charge it, up to what the narrowest panels leave.
+        beside = beside
+            .saturating_add(t.chunk)
+            .min(budget.saturating_sub(t.floor))
+            .max(beside);
+    }
     SourceSplit {
         source_budget,
-        beside: resident.saturating_add(source_budget),
+        beside,
     }
 }
 
@@ -884,7 +893,7 @@ mod tests {
             if s.beside + t.whole > budget {
                 panelled += 1;
             } else {
-                assert!(resident + t.whole + held <= budget, "{budget}");
+                assert!(resident + t.whole + t.chunk + held <= budget, "{budget}");
             }
         }
         assert!(panelled > 0, "no budget reached the panels");
@@ -892,6 +901,26 @@ mod tests {
         let budget = ample - ao / 2;
         let s = split_ao_source((naux, nao), t, resident, budget);
         assert!(s.source_budget < ao && s.beside + t.whole <= budget);
+    }
+
+    /// A small aux basis, whose MO chunk is as large as the tensor: a budget
+    /// that holds the source and the tensor but not the chunk gives panels,
+    /// and still holds the narrowest ones.
+    #[test]
+    fn a_split_budget_charges_the_chunk_of_a_tensor_that_fits_whole() {
+        let (naux, n) = (200usize, 100usize);
+        let row = n * n * 8;
+        let t = StreamedBytes {
+            whole: naux * row,
+            chunk: naux * row,
+            floor: 3 * 8 * naux * n * 8,
+        };
+        let budget = 430 * row;
+        assert!(2 * naux * row <= budget && 3 * naux * row > budget);
+        let s = split_ao_source((naux, n), t, 0, budget);
+        assert_eq!(s.source_budget, naux * row);
+        assert!(s.beside + t.whole > budget, "whole without its chunk");
+        assert!(s.beside + t.floor <= budget);
     }
 
     fn lcg(seed: &mut u64) -> f64 {
