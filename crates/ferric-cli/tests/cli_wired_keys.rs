@@ -1440,3 +1440,82 @@ fn omega_ri_is_refused_where_it_is_not_honoured() {
         &["closed-shell"],
     );
 }
+
+/// `[rpa] n_quad` reaches the dRPA of every rs-mp2-rpa route: the certificate
+/// reports the points used (20 when unset) and the energy moves with them. A
+/// key the routes do not read stops the run.
+#[test]
+fn rs_mp2_rpa_reads_n_quad_and_refuses_unread_rpa_keys() {
+    let run =
+        |tag: &str, extra: &str| run_ok(tag, &body("water.xyz", 1, "sto-3g", "rs-mp2-rpa", extra));
+    let default = run("rs_nquad_default", "");
+    assert!(default.contains("20 points"), "{default}");
+    let single = run("rs_nquad_single", "[rpa]\nn_quad = 6\n");
+    assert!(
+        single.contains(", 6 points") && !single.contains("20 points"),
+        "{single}"
+    );
+    let (a, b) = (
+        value(&default, "Total energy"),
+        value(&single, "Total energy"),
+    );
+    assert!((a - b).abs() > 1e-9, "6 and 20 points agree: {a} vs {b}");
+    let scan = run(
+        "rs_nquad_scan",
+        "[mp2]\nomega_scan = [0.42]\n[rpa]\nn_quad = 6\n",
+    );
+    assert!(scan.contains(", 6 points"), "{scan}");
+    assert_close("scan at 6 points", value(&scan, "Total energy"), b, 1e-9);
+    assert_refused(
+        "rs_rpa_unread",
+        &body(
+            "water.xyz",
+            1,
+            "sto-3g",
+            "rs-mp2-rpa",
+            "[rpa]\nchi0_sparsity = \"boys\"\n",
+        ),
+        &["[rpa] chi0_sparsity", "n_quad"],
+    );
+}
+
+/// `attenuator = "both"` on an open shell (triplet O2): the blocks of the one
+/// combined run print the energies of the separate erf and terf runs.
+#[test]
+fn rs_mp2_rpa_both_scan_runs_on_an_open_shell() {
+    let Some(_tdir) = terf_dir() else {
+        eprintln!("skipping: terf interpolation tables not found");
+        return;
+    };
+    let run = |tag: &str, mp2: &str| {
+        run_ok(
+            tag,
+            &body(
+                "o2.xyz",
+                3,
+                "sto-3g",
+                "rs-mp2-rpa",
+                &format!("{TIGHT}[mp2]\n{mp2}"),
+            ),
+        )
+    };
+    let totals = |out: &str| -> Vec<f64> {
+        out.lines()
+            .filter(|l| l.trim().starts_with("Total energy"))
+            .map(|l| value(l, "Total energy"))
+            .collect()
+    };
+    let both = totals(&run(
+        "rs_both_open",
+        "attenuator = \"both\"\nomega_scan = [0.42]\nr0_sweep = [1.2]\n",
+    ));
+    let erf = totals(&run("rs_erf_open", "omega_scan = [0.42]\n"));
+    let terf = totals(&run(
+        "rs_terf_open",
+        "attenuator = \"terf\"\nr0_sweep = [1.2]\n",
+    ));
+    assert_eq!((both.len(), erf.len(), terf.len()), (2, 1, 1));
+    assert_close("erf block", both[0], erf[0], 1e-9);
+    assert_close("terf block", both[1], terf[0], 1e-9);
+    assert!((erf[0] - terf[0]).abs() > 1e-7, "the splits must differ");
+}

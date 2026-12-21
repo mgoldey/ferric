@@ -484,10 +484,10 @@ fn keys() -> Vec<Key> {
         key!("rpa", "auxbasis", "RI auxiliary basis", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s(DEFAULT_CORRELATION_AUX) }),
         key!("rpa", "frozen_core", "as [mp2] frozen_core", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("0") }),
         key!("rpa", "n_quad", "frequency quadrature points", |c| {
-            if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else if c.is(&["gw"]) { n("40") } else if c.energy() { n("20") } else { n("16") }
+            if c.is(&["gw"]) { n("40") } else if c.energy() { n("20") } else { n("16") }
         }),
-        key!("rpa", "quadrature", "gauss-legendre | minimax | chebyshev-tan", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s("gauss-legendre") }),
-        key!("rpa", "u0", "quadrature scale (ignored under minimax)", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("0.5") }),
+        key!("rpa", "quadrature", "gauss-legendre | minimax | chebyshev-tan", |_| s("gauss-legendre")),
+        key!("rpa", "u0", "quadrature scale (ignored under minimax)", |_| n("0.5")),
         key!("rpa", "trunc_thresh", "PDEP truncation; 0 = full rank", |c| n(if c.is(&["rs-mp2-rpa"]) { "0.0" } else { "1e-4" })),
         key!("rpa", "gradient", "fd | analytic", |_| Off("pdep-rpa with task = \"optimize\" or \"frequencies\" only")),
         key!("rpa", "eigensolver_conv_thresh", "PDEP eigensolver convergence (alias davidson_conv_thresh)", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("1e-6") }),
@@ -604,7 +604,7 @@ fn keys() -> Vec<Key> {
     ]
 }
 
-const RS_RPA: &str = "rs-mp2-rpa reads only trunc_thresh from [rpa]";
+const RS_RPA: &str = "rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]";
 
 /// Sections that switch a feature on: their absence is the default, so no
 /// full file writes them.
