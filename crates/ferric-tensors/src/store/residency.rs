@@ -21,9 +21,11 @@
 //! The panel width is the consumer's, fixed before the decision from (shape,
 //! budget) alone, so the arithmetic is the same on every tier and so are the bits.
 
+use super::tile_map::RowExtents;
 use ferric_core::error::FerricError;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 
 /// Where a tensor lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,7 +112,7 @@ pub struct StoreWant {
     pub label: String,
     /// Rows along the panel axis.
     pub rows: usize,
-    /// f64 per row.
+    /// f64 per row, dropped tiles included.
     pub cols: usize,
     /// Rows per panel the consumer reads (and computes with). At least 1.
     pub panel_rows: usize,
@@ -120,6 +122,10 @@ pub struct StoreWant {
     /// Whether the consumer can regenerate any panel on demand (it builds the
     /// tensor through [`super::Panels::build`] with a producer).
     pub recomputable: bool,
+    /// The stored part of each row, for a tensor built with
+    /// [`super::SparsePanels`]; `None` stores every element. Only what is
+    /// stored is charged, in memory and on disk.
+    pub sparsity: Option<Arc<RowExtents>>,
 }
 
 impl StoreWant {
@@ -132,7 +138,16 @@ impl StoreWant {
             panel_rows: panel_rows.clamp(1, rows.max(1)),
             movable: true,
             recomputable: false,
+            sparsity: None,
         }
+    }
+
+    /// A movable want of a tensor stored as the runs `extents` keeps
+    /// ([`super::SparsePanels`]).
+    pub fn sparse(label: impl Into<String>, extents: Arc<RowExtents>, panel_rows: usize) -> Self {
+        let mut w = Self::new(label, extents.rows(), extents.dense_cols(), panel_rows);
+        w.sparsity = Some(extents);
+        w
     }
 
     /// This want may also be recomputed instead of stored.
@@ -142,7 +157,10 @@ impl StoreWant {
     }
 
     fn elems(&self) -> usize {
-        self.rows.saturating_mul(self.cols)
+        match &self.sparsity {
+            Some(e) => e.total(),
+            None => self.rows.saturating_mul(self.cols),
+        }
     }
 
     fn bytes(&self) -> u64 {
@@ -150,7 +168,10 @@ impl StoreWant {
     }
 
     fn panel_elems(&self) -> usize {
-        self.panel_rows.saturating_mul(self.cols).min(self.elems())
+        match &self.sparsity {
+            Some(e) => e.max_panel_elems(self.panel_rows),
+            None => self.panel_rows.saturating_mul(self.cols).min(self.elems()),
+        }
     }
 
     /// Memory charged at `tier` (what [`decide_all`] declares for it).

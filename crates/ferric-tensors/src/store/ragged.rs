@@ -59,7 +59,7 @@ impl std::fmt::Debug for RaggedStore<'_> {
     }
 }
 
-fn offsets_of(lens: &[usize]) -> Vec<usize> {
+pub(super) fn offsets_of(lens: &[usize]) -> Vec<usize> {
     let mut offsets = Vec::with_capacity(lens.len() + 1);
     offsets.push(0usize);
     for &l in lens {
@@ -70,7 +70,7 @@ fn offsets_of(lens: &[usize]) -> Vec<usize> {
 
 /// Element count of the largest run of `panel_rows` consecutive rows, in the
 /// panel partition `[0, p), [p, 2p), …`.
-fn max_panel_elems(offsets: &[usize], panel_rows: usize) -> usize {
+pub(super) fn max_panel_elems(offsets: &[usize], panel_rows: usize) -> usize {
     let rows = offsets.len() - 1;
     let step = panel_rows.max(1);
     (0..rows)
