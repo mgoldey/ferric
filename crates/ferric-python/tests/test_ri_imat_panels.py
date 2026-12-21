@@ -21,7 +21,9 @@ NMO = NT + NVIR
 
 def _inputs():
     rng = np.random.default_rng(3)
-    return rng.standard_normal((NAUX, NOCC * NVIR)), rng.standard_normal((NAUX, NMO, NMO))
+    return rng.standard_normal((NAUX, NOCC * NVIR)), rng.standard_normal(
+        (NAUX, NMO, NMO)
+    )
 
 
 def _reference(x, b):

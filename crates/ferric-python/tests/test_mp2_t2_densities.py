@@ -43,7 +43,13 @@ def _reference(b, eps, c_os, c_ss):
 def test_matches_numpy(scaling):
     b, eps = _inputs()
     got = ferric.mp2_t2_densities(
-        b, eps, NOCC, NFROZEN + NOCC, first_occ=NFROZEN, c_os=scaling[0], c_ss=scaling[1]
+        b,
+        eps,
+        NOCC,
+        NFROZEN + NOCC,
+        first_occ=NFROZEN,
+        c_os=scaling[0],
+        c_ss=scaling[1],
     )
     for g, w in zip(got, _reference(b, eps, *scaling)):
         np.testing.assert_allclose(g, w, rtol=0, atol=1e-12 * np.abs(w).max())

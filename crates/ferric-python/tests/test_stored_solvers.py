@@ -34,7 +34,9 @@ def test_davidson_nonsymmetric_finds_the_lowest_roots_on_every_tier():
 def test_davidson_nonsymmetric_rejects_bad_arguments():
     a, _ = _nonsymmetric(10)
     with pytest.raises(ValueError):
-        ferric.davidson_nonsymmetric(lambda x: a @ x, np.diag(a).copy(), 1, storage="recompute")
+        ferric.davidson_nonsymmetric(
+            lambda x: a @ x, np.diag(a).copy(), 1, storage="recompute"
+        )
     with pytest.raises(ValueError):
         ferric.davidson_nonsymmetric(lambda x: x[:-1], np.diag(a).copy(), 1)
 

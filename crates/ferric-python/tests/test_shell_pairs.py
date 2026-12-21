@@ -82,7 +82,9 @@ def test_full_triangle_partners(ints):
 def test_packed_index_and_len():
     n = 7
     i, j = np.tril_indices(n)
-    assert [ferric.packed_index(int(a), int(c)) for a, c in zip(i, j)] == list(range(len(i)))
+    assert [ferric.packed_index(int(a), int(c)) for a, c in zip(i, j)] == list(
+        range(len(i))
+    )
     assert ferric.packed_len(n) == len(i)
     with pytest.raises(ValueError):
         ferric.packed_index(1, 2)

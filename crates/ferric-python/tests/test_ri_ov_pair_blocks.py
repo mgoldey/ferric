@@ -56,7 +56,12 @@ def test_two_factors_and_every_tier_give_the_same_bits():
                 storage=storage,
                 wave=wave,
             )
-            for storage, wave in (("memory", 1), ("memory", 4), ("disk", 2), ("recompute", 3))
+            for storage, wave in (
+                ("memory", 1),
+                ("memory", 4),
+                ("disk", 2),
+                ("recompute", 3),
+            )
         ]
         for run in runs:
             for g, w, g0 in zip(run, want, runs[0]):

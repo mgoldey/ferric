@@ -44,9 +44,9 @@ def test_default_frame_sorts_a_shuffled_chain():
     z = [c[2] for c in sb.molecule.coords_bohr()]
     assert z == sorted(z)
     frame = ferric.CurveFrame(np.asarray(mol.coords_bohr()))
-    assert ferric.SortedBasis(mol, ferric.BasisSet.bundled("sto-3g"), frame=frame).atoms.order == (
-        sb.atoms.order
-    )
+    assert ferric.SortedBasis(
+        mol, ferric.BasisSet.bundled("sto-3g"), frame=frame
+    ).atoms.order == (sb.atoms.order)
 
 
 def test_bad_inputs_are_refused(water):
@@ -55,7 +55,9 @@ def test_bad_inputs_are_refused(water):
         ferric.SortedBasis(mol, bs, atoms=ferric.Permutation.identity(2))
     with pytest.raises(ValueError):
         ferric.SortedBasis(
-            mol, bs, frame=ferric.CurveFrame(np.asarray(mol.coords_bohr())),
+            mol,
+            bs,
+            frame=ferric.CurveFrame(np.asarray(mol.coords_bohr())),
             atoms=ferric.Permutation.identity(3),
         )
     sb = ferric.SortedBasis(mol, bs)
