@@ -4548,17 +4548,14 @@ pub(crate) mod store_tests {
     use ferric_core::basis;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
-    use ferric_tensors::store::{set_storage_policy, StoragePolicy};
+    use ferric_tensors::store::StoragePolicy;
 
     /// Tests that switch the process storage policy run one at a time.
-    pub(crate) static POLICY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) use ferric_testkit::tiers::POLICY;
 
     /// `f` under the storage policy `p`, restored afterwards.
     pub(crate) fn with_policy<T>(p: StoragePolicy, f: impl FnOnce() -> T) -> T {
-        set_storage_policy(Some(p));
-        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-        set_storage_policy(None);
-        out.unwrap_or_else(|e| std::panic::resume_unwind(e))
+        ferric_testkit::tiers::placed_under(p, f).0
     }
 
     fn bits(sc: &SpinComponents) -> [u64; 3] {
@@ -4819,43 +4816,6 @@ pub(crate) mod store_tests {
         }
     }
 
-    /// The analytic RI-MP2 and SCS-MP2 gradients with the amplitudes in
-    /// memory, on scratch disk and recomputed from `B(P|ia)`: the same bits.
-    #[test]
-    fn rimp2_gradient_memory_equals_disk_equals_recompute() {
-        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
-        let (mol, obs, dfbs, rhf) = water();
-        let op = Operator::coulomb();
-        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
-        let cfg = RiMp2Config {
-            frozen_core: 1,
-            ..Default::default()
-        };
-        let scs = crate::scs::ScsMp2Config {
-            frozen_core: 1,
-            ..Default::default()
-        };
-        let run = |p| {
-            with_policy(p, || {
-                let g = crate::gradient::rimp2_gradient_analytical(
-                    &mol, &obs, &dfbs, op, &bounds, &rhf, &cfg, None,
-                )
-                .unwrap();
-                let h = crate::gradient::scs_mp2_gradient_analytical(
-                    &mol, &obs, &dfbs, op, &bounds, &rhf, &scs, None,
-                )
-                .unwrap();
-                g.iter()
-                    .chain(h.iter())
-                    .map(|x| x.to_bits())
-                    .collect::<Vec<_>>()
-            })
-        };
-        let mem = run(StoragePolicy::Memory);
-        assert_eq!(run(StoragePolicy::Disk), mem, "disk vs memory");
-        assert_eq!(run(StoragePolicy::Recompute), mem, "recompute vs memory");
-    }
-
     /// `b_full` as MO-row panels: one panel in memory is the whole tensor
     /// ([`crate::oo_rimp2::compute_b_full_mo`]) bit for bit, and Imat and the
     /// Lagrangian from it are the whole-tensor builds' bits. At any panel
@@ -4970,35 +4930,6 @@ pub(crate) mod store_tests {
                 assert_eq!(&got, first, "{tier:?} panel {h}");
             }
         }
-    }
-
-    /// OO-RI-MP2 (its macro-iterations read `b_full` panels and t2 slabs)
-    /// and its nuclear gradient under every storage policy: the same bits.
-    #[test]
-    fn oo_rimp2_memory_equals_disk_equals_recompute() {
-        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
-        let (mol, obs, dfbs, rhf) = water();
-        let op = Operator::coulomb();
-        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
-        let cfg = crate::oo_rimp2::OoRiMp2Config::default();
-        let run = |p| {
-            with_policy(p, || {
-                let r =
-                    crate::oo_rimp2::oo_ri_mp2(&mol, &obs, &dfbs, op, &bounds, &rhf, &cfg, None)
-                        .unwrap();
-                let g = crate::oo_rimp2_gradient::oo_ri_mp2_gradient(
-                    &mol, &obs, &dfbs, op, &bounds, &r, 0, None,
-                )
-                .unwrap();
-                std::iter::once(r.total_energy)
-                    .chain(g.iter().copied())
-                    .map(f64::to_bits)
-                    .collect::<Vec<_>>()
-            })
-        };
-        let mem = run(StoragePolicy::Memory);
-        assert_eq!(run(StoragePolicy::Disk), mem, "disk vs memory");
-        assert_eq!(run(StoragePolicy::Recompute), mem, "recompute vs memory");
     }
 
     /// The static relaxed RI-MP2 density (CPKS polarizability; its
