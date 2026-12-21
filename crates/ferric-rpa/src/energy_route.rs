@@ -222,7 +222,12 @@ pub fn run_pdep_rpa_energy(
             crate::b_ov_store::stored_aux_summands((mol, obs, dfbs, op, rhf), config, &plan)?;
         let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
         let e_rpa = energy::rpa_correlation_energy_from_summands(&quad_weights, &summands);
-        return Ok(aux_route_result(naux, e_rpa, (quad_freqs, quad_weights), None));
+        return Ok(aux_route_result(
+            naux,
+            e_rpa,
+            (quad_freqs, quad_weights),
+            None,
+        ));
     }
     let mut pool_charge = crate::preflight_check_closed_shell(
         mol,

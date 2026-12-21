@@ -67,9 +67,9 @@ pub mod lmp2_direct;
 pub mod lmp2_pair_skip;
 /// Pair natural orbital (PNO) construction and truncation.
 pub mod local_pno;
+pub mod metric_factor;
 /// One AO-to-MO pass for every dressed RI factor a method needs.
 pub mod mo_factors;
-pub mod metric_factor;
 /// AO-to-MO integral transformation utilities.
 pub mod mo_transform;
 /// Third-order Moller-Plesset perturbation theory (MP3).
@@ -99,14 +99,14 @@ pub mod orbital_rotation;
 /// Pair-packed particle–particle ladder (dense and RI panel routes) of the
 /// closed-shell CC and MP3 amplitude methods.
 pub mod packed_ladder;
-/// Panelled RI building blocks (dressed factors as memory/disk/recompute
-/// panels, panel-by-panel GEMMs, pair-slab amplitude stores) shared by the
-/// amplitude methods.
-pub mod panel_contract;
 /// Projected atomic orbital (PAO) domain construction for local correlation.
 pub mod pair_domains;
 /// Energy-based pair screening for local correlation methods.
 pub mod pair_energy_screen;
+/// Panelled RI building blocks (dressed factors as memory/disk/recompute
+/// panels, panel-by-panel GEMMs, pair-slab amplitude stores) shared by the
+/// amplitude methods.
+pub mod panel_contract;
 /// Ragged per-pair domain-block storage for local correlation.
 pub mod ragged;
 mod ragged_transport;

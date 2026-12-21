@@ -3,15 +3,15 @@
 //! `B^P_pq = Σ_Q M[P,Q] (c_leftᵀ (Q|μν) c_right)[pq]` for several
 //! `(c_left, c_right)` pairs at once, from AO rows that arrive in any
 //! blocking: a dense in-core tensor (one block), or a
-//! [`ThreeIndexSource`] of any tier (in core, packed, recomputed, spilled
+//! `ThreeIndexSource` of any tier (in core, packed, recomputed, spilled
 //! to disk).
 //!
 //! # Bits
 //!
 //! The MO transform of an aux row reads only that row
-//! ([`crate::rimp2::mo_transform_rows`]), so its bits do not depend on the
+//! (`crate::rimp2::mo_transform_rows`), so its bits do not depend on the
 //! blocking. The dressing sums over `Q` and is k-blocked, so its bits depend
-//! on the chunk boundaries: [`DressStream`] places them at multiples of
+//! on the chunk boundaries: `DressStream` places them at multiples of
 //! `chunk` in the GLOBAL aux index, buffering a chunk that straddles two
 //! source blocks. A source's block size (a function of its budget and tier)
 //! therefore never changes the result: memory and disk give the same bits,

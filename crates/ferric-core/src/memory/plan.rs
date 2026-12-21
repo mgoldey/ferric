@@ -107,7 +107,9 @@ impl WidthRule {
     /// The widest admissible width `w` with `w × per_unit_bytes ≤ avail_bytes`,
     /// or `min` when none fits.
     pub fn width_within(self, avail_bytes: usize, per_unit_bytes: usize) -> usize {
-        let raw = avail_bytes.checked_div(per_unit_bytes).unwrap_or(usize::MAX);
+        let raw = avail_bytes
+            .checked_div(per_unit_bytes)
+            .unwrap_or(usize::MAX);
         let clamped = raw.max(self.min).min(self.max.max(self.min));
         let align = self.align.max(1);
         (clamped - clamped % align).max(self.min)

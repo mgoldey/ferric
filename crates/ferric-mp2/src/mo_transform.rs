@@ -28,7 +28,7 @@
 //! change nothing outside noise, so they were left alone.
 //!
 //! When a family's memory plan cannot hold the dense AO tensor,
-//! [`plan_ao_tensor`] moves it to the tensor store: `DressedRi` then reads it
+//! `plan_ao_tensor` moves it to the tensor store: `DressedRi` then reads it
 //! as panels of aux rows from scratch disk, or regenerates each panel from the
 //! integrals on every pass, with the same bits as the dense tensor.
 
@@ -330,14 +330,21 @@ impl<'a> DressedRi<'a> {
             }
             AoTier::Panels(r) => {
                 let (naux, nao) = (dfbs.nbasis(), obs.nbasis());
-                let panels = Panels::build(naux, nao * nao, AO_TENSOR_LABEL, &r, move |p0, mut out| {
-                    let blk = ferric_integrals::threeindex::eri3_block(op, obs, dfbs, p0, p0 + out.nrows())?;
-                    let flat = blk
-                        .into_shape_with_order((out.nrows(), nao * nao))
-                        .map_err(|e| FerricError::General(format!("AO panel shape: {e}")))?;
-                    out.assign(&flat);
-                    Ok(())
-                })?;
+                let panels =
+                    Panels::build(naux, nao * nao, AO_TENSOR_LABEL, &r, move |p0, mut out| {
+                        let blk = ferric_integrals::threeindex::eri3_block(
+                            op,
+                            obs,
+                            dfbs,
+                            p0,
+                            p0 + out.nrows(),
+                        )?;
+                        let flat = blk
+                            .into_shape_with_order((out.nrows(), nao * nao))
+                            .map_err(|e| FerricError::General(format!("AO panel shape: {e}")))?;
+                        out.assign(&flat);
+                        Ok(())
+                    })?;
                 Self {
                     naux,
                     nao,
@@ -401,8 +408,12 @@ impl<'a> DressedRi<'a> {
                 let mut panels = panels
                     .lock()
                     .map_err(|_| FerricError::General("DressedRi: poisoned AO panels".into()))?;
-                let mut stream =
-                    crate::mo_factors::DressStream::new(&self.m, pairs, (0, self.naux), MO_STREAM_CHUNK);
+                let mut stream = crate::mo_factors::DressStream::new(
+                    &self.m,
+                    pairs,
+                    (0, self.naux),
+                    MO_STREAM_CHUNK,
+                );
                 let nao = self.nao;
                 panels.for_each_panel(|p0, rows| {
                     let ao = rows

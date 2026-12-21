@@ -312,8 +312,8 @@ fn dense_k(prep: &PreparedBasis, d: &Array2<f64>, thresh: f64) -> Array2<f64> {
 /// LinK K at `thresh` under the selected bound type.
 fn link_k(
     kind: BoundKind,
-    mol: &Molecule,
-    bs: &BasisSet,
+    _mol: &Molecule,
+    _bs: &BasisSet,
     prep: &PreparedBasis,
     d: &Array2<f64>,
     thresh: f64,

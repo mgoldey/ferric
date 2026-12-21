@@ -1,5 +1,5 @@
 //! Panelled building blocks shared by the RI amplitude methods: dressed RI
-//! factors as [`Panels`] (in memory, on disk, or recomputed), and the
+//! factors as `Panels` (in memory, on disk, or recomputed), and the
 //! contractions that read a stored or recomputed tensor one panel at a time.
 //!
 //! A method supplies shapes and producers; these pieces do the panel loops,
@@ -124,7 +124,7 @@ fn declared(
 /// tier the round chose, and the plan's own terms are the assumed tiers', so
 /// the plan is exact for what runs. When a round is refused, the cheapest
 /// floor the policy allows is tried with its own terms
-/// ([`floor_candidates`]): it runs if it fits, else its plan is the refusal
+/// (`floor_candidates`): it runs if it fits, else its plan is the refusal
 /// (the minimum, naming the terms). Under [`StoragePolicy::Auto`], `notice`
 /// hears each want that left memory (as from
 /// [`ferric_tensors::store::decide_all`]).

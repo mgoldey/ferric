@@ -646,12 +646,14 @@ pub(crate) fn set_storage(storage: Option<&str>, scratch_dir: Option<&str>) -> P
 #[pyfunction]
 pub(crate) fn storage_policy() -> PyResult<&'static str> {
     use ferric_tensors::store::StoragePolicy;
-    Ok(match ferric_tensors::store::storage_policy().map_err(make_err)? {
-        StoragePolicy::Auto => "auto",
-        StoragePolicy::Memory => "memory",
-        StoragePolicy::Disk => "disk",
-        StoragePolicy::Recompute => "recompute",
-    })
+    Ok(
+        match ferric_tensors::store::storage_policy().map_err(make_err)? {
+            StoragePolicy::Auto => "auto",
+            StoragePolicy::Memory => "memory",
+            StoragePolicy::Disk => "disk",
+            StoragePolicy::Recompute => "recompute",
+        },
+    )
 }
 
 /// The directory scratch files are created in now (see :func:`set_storage`).

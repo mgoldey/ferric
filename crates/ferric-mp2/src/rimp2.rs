@@ -1430,7 +1430,7 @@ pub fn ri_mp2_spin_components_fitted(
 ///
 /// # Memory plan
 ///
-/// [`OvStorePlan`]: one pair-loop worker's `g_i` (`nocc·nvir²`, the hard
+/// `OvStorePlan`: one pair-loop worker's `g_i` (`nocc·nvir²`, the hard
 /// minimum of [`check_mo_side_alloc`]) and the factor at its tier (all of it
 /// in memory, two panels on disk, one recomputed), plus the panel being
 /// produced when a panel is narrower than `nocc`. The run is refused only when
@@ -2599,7 +2599,7 @@ impl Mp2Intermediates {
 
 /// The closed-shell MP2 amplitudes of [`Mp2Intermediates`] as occupied
 /// slabs (row `i` = the `nvir × nov` slab `t2[(i,·), :]`): a memory or disk
-/// [`PanelStore`], or nothing when they are recomputed from `b_ov` per panel
+/// `PanelStore`, or nothing when they are recomputed from `b_ov` per panel
 /// ([`crate::oo_rimp2::t2_panels`]). The struct that owns `b_ov` owns this,
 /// so the recomputing producer borrows `b_ov` only while the panels are read
 /// ([`Self::panels`]).
@@ -2775,7 +2775,7 @@ impl SpinScaling {
 /// (`T̃ = 2t − t̄`), through the same tasks: `P_vv = Σ_i A_i A_iᵀ` per slab
 /// `A_i = t2[(i,·), :]`, and `P_oo` per `k` over gathered `A_ik` blocks, so it
 /// runs on occupied slabs in memory, on disk or recomputed with the same bits
-/// ([`crate::oo_rimp2::pair_density_panels`]). One BLAS thread per GEMM and
+/// (`crate::oo_rimp2::pair_density_panels`). One BLAS thread per GEMM and
 /// the terms added in index order: thread-count independent.
 pub fn opposite_spin_density(t2: &[f64], nocc: usize, nvir: usize) -> (Array2<f64>, Array2<f64>) {
     let nov = nocc * nvir;

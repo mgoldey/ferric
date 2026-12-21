@@ -3,7 +3,7 @@
 //! by row or in panels of whole rows.
 //!
 //! The ragged sibling of [`super::Panels`], with the same three tiers a
-//! [`super::decide_all`] [`Residency`] names:
+//! [`super::decide_all`] [`Residency`](super::Residency) names:
 //!
 //! * [`Tier::Memory`]: the rows packed end to end in one buffer, located by an
 //!   offset table; reads are zero-copy.

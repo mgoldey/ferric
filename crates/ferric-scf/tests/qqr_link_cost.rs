@@ -51,7 +51,7 @@
 //! Check `/proc/pressure/memory` before and after; DISCARD any run whose
 //! `full avg10` is nonzero (see the repo's PSI discipline note).
 
-use ferric_core::basis::{self, BasisSet};
+use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;

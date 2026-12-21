@@ -359,7 +359,7 @@ fn ldot(x: &Array1<f64>, y: &Array1<f64>) -> f64 {
 /// [`POSITIVE_ROOT`]) of the operator whose product is `apply` (columns of
 /// the argument → columns of `A x`), preconditioned by `diag`.
 ///
-/// The subspace and its products live at `settings.tier` ([`Subspace`]).
+/// The subspace and its products live at `settings.tier` (`Subspace`).
 ///
 /// # Errors
 ///

@@ -36,7 +36,7 @@ use ndarray::{Array2, Array4};
 /// in-memory slots are whole store chunks, so a slot is `per_tensor_elems`
 /// rounded up to a chunk ([`VecHistory::capacity_elems`](
 /// ferric_tensors::store::VecHistory::capacity_elems)): exactly what
-/// [`plan_diis`] charges under the same label, so a plan that fits here fits
+/// `plan_diis` charges under the same label, so a plan that fits here fits
 /// there.
 pub fn diis_history_elems(per_tensor_elems: usize, subspace: usize) -> usize {
     ferric_tensors::store::VecHistory::capacity_elems(subspace.max(1), per_tensor_elems)

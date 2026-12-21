@@ -4,7 +4,7 @@
 //! # Layout
 //!
 //! `B_ov` is `(naux, nov)`, aux-major, `nov = nocc·nvir` columns `ia = i·nvir + a`.
-//! It is held as [`Panels`] of `ceil(nov / W)` rows: row `k` is the ov panel
+//! It is held as `Panels` of `ceil(nov / W)` rows: row `k` is the ov panel
 //! `B[:, kW .. min((k+1)W, nov)]`, stored aux-major as `(naux, W)` and
 //! zero-padded past the ragged end of the last panel. `W` is the frequency
 //! loop's panel width.
@@ -107,7 +107,9 @@ impl<'p> BOvPanels<'p> {
         let panels = Panels::build(w.rows, w.cols, &w.label, residency, move |k0, mut rows| {
             for (dk, row) in rows.outer_iter_mut().enumerate() {
                 let (c0, c1) = panel_cols(k0 + dk, width, nov);
-                let mut panel = row.into_shape_with_order((naux, width)).map_err(shape_err)?;
+                let mut panel = row
+                    .into_shape_with_order((naux, width))
+                    .map_err(shape_err)?;
                 panel.slice_mut(s![.., c1 - c0..]).fill(0.0);
                 fill(c0, c1, panel.slice_mut(s![.., ..c1 - c0]))?;
             }
@@ -226,7 +228,9 @@ impl OvPanelSource for BOvPanels<'_> {
         self.panels.for_each_panel(|k0, rows| {
             for (dk, row) in rows.outer_iter().enumerate() {
                 let (c0, c1) = panel_cols(k0 + dk, width, nov);
-                let panel = row.into_shape_with_order((naux, width)).map_err(shape_err)?;
+                let panel = row
+                    .into_shape_with_order((naux, width))
+                    .map_err(shape_err)?;
                 f(c0, c1, panel.slice(s![.., ..c1 - c0]))?;
             }
             Ok(())
@@ -454,7 +458,10 @@ mod tests {
             let reference =
                 eval_trace_log_summands_aux_panelled(&b, &eo, &ev, &freqs, allowance).unwrap();
             for tier in TIERS {
-                let r = Residency { tier, panel_rows: 1 };
+                let r = Residency {
+                    tier,
+                    panel_rows: 1,
+                };
                 let mut stored = BOvPanels::from_dense(b.view(), w, &r).unwrap();
                 assert_eq!(stored.tier(), tier);
                 assert_eq!(stored.to_dense().unwrap(), b, "W = {w}, {tier:?}");
@@ -463,7 +470,10 @@ mod tests {
             }
         }
         widths.dedup();
-        assert_eq!(widths.len(), 3, "the allowances must give three widths: {widths:?}");
+        assert_eq!(
+            widths.len(),
+            3,
+            "the allowances must give three widths: {widths:?}"
+        );
     }
 }
-

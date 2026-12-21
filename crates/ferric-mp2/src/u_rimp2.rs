@@ -406,7 +406,10 @@ fn u_energy_stored(
     let mut both = ov_panels(
         &src,
         &v_inv_sqrt,
-        &[MoPair::new(&sa.c_occ, &sa.c_vir), MoPair::new(&sb.c_occ, &sb.c_vir)],
+        &[
+            MoPair::new(&sa.c_occ, &sa.c_vir),
+            MoPair::new(&sb.c_occ, &sb.c_vir),
+        ],
         MO_STREAM_CHUNK,
         &plan.residency,
         "U-RI-MP2 B(P|ia) occupied panels",
@@ -427,26 +430,27 @@ fn u_energy_stored(
         nocc_total: s.nocc_total,
     };
     let (ch_a, ch_b) = (ch(&sa, scf.eps_a()), ch(&sb, scf.eps_b()));
-    let same = |b: &mut ferric_tensors::store::Panels<'_>,
-                c: SpinChannel|
-     -> Result<f64, FerricError> {
-        let mut parts: Vec<f64> = Vec::with_capacity(c.nocc);
-        let wave = plan.wave(b, U_G_I_WIDTH);
-        ov_pair_loop(
-            b,
-            None,
-            (c.nvir, c.nvir),
-            true,
-            wave,
-            |i, g| same_spin_block_energy(&g, i, c),
-            |_, e| parts.push(e),
-        )?;
-        Ok(parts.into_iter().sum())
-    };
+    let same =
+        |b: &mut ferric_tensors::store::Panels<'_>, c: SpinChannel| -> Result<f64, FerricError> {
+            let mut parts: Vec<f64> = Vec::with_capacity(c.nocc);
+            let wave = plan.wave(b, U_G_I_WIDTH);
+            ov_pair_loop(
+                b,
+                None,
+                (c.nvir, c.nvir),
+                true,
+                wave,
+                |i, g| same_spin_block_energy(&g, i, c),
+                |_, e| parts.push(e),
+            )?;
+            Ok(parts.into_iter().sum())
+        };
     let e_aa = same(&mut b_a, ch_a)?;
     let e_bb = same(&mut b_b, ch_b)?;
     let mut parts: Vec<f64> = Vec::with_capacity(ch_a.nocc);
-    let wave = plan.wave(&b_a, U_G_I_WIDTH).min(plan.wave(&b_b, U_G_I_WIDTH));
+    let wave = plan
+        .wave(&b_a, U_G_I_WIDTH)
+        .min(plan.wave(&b_b, U_G_I_WIDTH));
     ov_pair_loop(
         &mut b_a,
         Some(&mut b_b),

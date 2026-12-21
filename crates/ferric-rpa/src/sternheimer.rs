@@ -101,7 +101,7 @@ impl TileOut {
 }
 
 /// `c ← A·Aᵀ + beta·c` on the upper triangle of `c`, as
-/// [`syrk_upper_one_call`], cut into fixed [`SYRK_TILE`]-square tiles that
+/// `syrk_upper_one_call`, cut into fixed [`SYRK_TILE`]-square tiles that
 /// run as parallel tasks (one `dsyrk` per diagonal tile, one `dgemm` per
 /// tile above it), so a pool wider than the frequency count has work.
 ///

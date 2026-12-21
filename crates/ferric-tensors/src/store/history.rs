@@ -99,7 +99,15 @@ impl VecHistory {
         let cap = cap.max(1);
         let chunk = HISTORY_CHUNK.min(dim.div_ceil(8) * 8).max(8);
         let nchunk = dim.div_ceil(chunk).max(1);
-        let store = PanelStore::new(cap * nchunk, chunk, what, &Residency { tier, panel_rows: 1 })?;
+        let store = PanelStore::new(
+            cap * nchunk,
+            chunk,
+            what,
+            &Residency {
+                tier,
+                panel_rows: 1,
+            },
+        )?;
         Ok(Self {
             cap,
             dim,
@@ -171,7 +179,10 @@ impl VecHistory {
 
     /// Slot of the newest entry. Panics when empty.
     pub fn last_slot(&self) -> usize {
-        assert!(self.total_pushed > 0, "VecHistory::last_slot on an empty history");
+        assert!(
+            self.total_pushed > 0,
+            "VecHistory::last_slot on an empty history"
+        );
         (self.next_slot + self.cap - 1) % self.cap
     }
 
@@ -221,8 +232,9 @@ impl VecHistory {
         f: impl FnOnce(&[f64]) -> R,
     ) -> Result<R, FerricError> {
         let n = self.piece(k).len();
-        self.store
-            .with_rows(slot * self.nchunk + k, 1, buf, |p| f(&p.as_slice().expect("row")[..n]))
+        self.store.with_rows(slot * self.nchunk + k, 1, buf, |p| {
+            f(&p.as_slice().expect("row")[..n])
+        })
     }
 
     /// `f(entry slot)` on the whole entry as one slice: zero-copy in memory,
@@ -234,9 +246,10 @@ impl VecHistory {
         f: impl FnOnce(&[f64]) -> R,
     ) -> Result<R, FerricError> {
         let dim = self.dim;
-        self.store.with_rows(slot * self.nchunk, self.nchunk, buf, |v| {
-            f(&v.as_slice().expect("whole rows are contiguous")[..dim])
-        })
+        self.store
+            .with_rows(slot * self.nchunk, self.nchunk, buf, |v| {
+                f(&v.as_slice().expect("whole rows are contiguous")[..dim])
+            })
     }
 
     /// Copy entry `slot` into `out`.
@@ -326,7 +339,11 @@ mod tests {
         // the real chunk and a dim that is not a multiple of 8.
         let dim = 1003;
         let vecs: Vec<Vec<f64>> = (0..7)
-            .map(|s| (0..dim).map(|k| ((s * dim + k) as f64 * 0.017).sin()).collect())
+            .map(|s| {
+                (0..dim)
+                    .map(|k| ((s * dim + k) as f64 * 0.017).sin())
+                    .collect()
+            })
             .collect();
         let mut results = Vec::new();
         for tier in [Tier::Memory, Tier::Disk] {
@@ -338,7 +355,8 @@ mod tests {
             assert_eq!(live.len(), 4);
             let dots = h.dots_with(&live, &vecs[6]).unwrap();
             let mut out = vec![0.0; dim];
-            h.combine(&[0.5, -1.25, 2.0, 0.125], &live, &mut out).unwrap();
+            h.combine(&[0.5, -1.25, 2.0, 0.125], &live, &mut out)
+                .unwrap();
             let mut last = vec![0.0; dim];
             h.read(h.last_slot(), &mut last).unwrap();
             assert_eq!(last, vecs[6]);
@@ -346,9 +364,6 @@ mod tests {
         }
         assert_eq!(results[0], results[1]);
         // The oldest live entry is the 4th pushed; its dot matches the reference.
-        assert_eq!(
-            results[0].0[0],
-            reference_dot(&vecs[3], &vecs[6]).to_bits()
-        );
+        assert_eq!(results[0].0[0], reference_dot(&vecs[3], &vecs[6]).to_bits());
     }
 }

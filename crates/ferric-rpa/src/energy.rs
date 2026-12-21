@@ -472,7 +472,7 @@ pub(crate) fn panel_sizing_workers() -> usize {
 
 /// How many of `live` workers hold frequency-loop scratch at once:
 /// `min(live, NOMINAL_PANEL_WORKERS)`. For a pre-flight charge only; widths
-/// use [`panel_sizing_workers`].
+/// use `panel_sizing_workers`.
 pub fn frequency_scratch_workers(live: usize) -> usize {
     live.clamp(1, NOMINAL_PANEL_WORKERS)
 }

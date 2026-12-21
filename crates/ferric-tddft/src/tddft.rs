@@ -561,7 +561,15 @@ pub(crate) fn build_b_tensors(
     // large allocation (the AO source and the stream below), which is the
     // property that matters.
     let (nocc, nvir) = (c_occ.ncols(), c_vir.ncols());
-    reserve_ri_set(plan, &COULOMB_RI_LABELS, m.nrows(), nocc, nvir, need, ri.tag);
+    reserve_ri_set(
+        plan,
+        &COULOMB_RI_LABELS,
+        m.nrows(),
+        nocc,
+        nvir,
+        need,
+        ri.tag,
+    );
     plan.check()?;
     stream_ri_set(ri, op, &m, (c_occ, c_vir), need)
 }

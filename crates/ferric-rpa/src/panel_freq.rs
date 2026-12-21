@@ -3,11 +3,11 @@
 //!
 //! `ε̃(iω) = I + Σ_panels (B_p∘s_p(ω))(B_p∘s_p(ω))ᵀ`, `naux × naux`, for every
 //! frequency at once: each panel is read once (in memory, from disk with read
-//! ahead, or regenerated — whatever the [`OvPanelSource`] is) and added into
+//! ahead, or regenerated — whatever the `OvPanelSource` is) and added into
 //! every frequency's accumulator. The kernel, its scratch width and the panel
 //! order are the in-core frequency-outer loop's
 //! (`energy::eval_trace_log_summands_aux_panelled`, via
-//! [`accumulate_scaled_panel`] and [`finish_panelled_dielectric`]), so for one
+//! `accumulate_scaled_panel` and `finish_panelled_dielectric`), so for one
 //! `B` and one panel width the dielectrics have its bits.
 //!
 //! Callers supply only the source (shape and panels) and the per-frequency

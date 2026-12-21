@@ -55,7 +55,11 @@ pub fn scratch_dir_with(
     env: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> PathBuf {
     explicit
-        .or_else(|| env(SCRATCH_DIR_ENV).filter(|v| !v.is_empty()).map(PathBuf::from))
+        .or_else(|| {
+            env(SCRATCH_DIR_ENV)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
         .unwrap_or_else(std::env::temp_dir)
 }
 

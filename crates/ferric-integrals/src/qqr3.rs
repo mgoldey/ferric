@@ -455,8 +455,17 @@ mod tests {
         let b = QqrBounds3::new(Operator::erfc(0.4), &mol, &obs, &aux).unwrap();
         let (aux_m, aux_o) = old(&mol, &aux_bs);
         let bits3 = |c: [f64; 3]| c.map(f64::to_bits);
-        assert_eq!(b.aux_min_exp.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), aux_m);
-        assert_eq!(b.aux_centers.iter().map(|&c| bits3(c)).collect::<Vec<_>>(), aux_o);
+        assert_eq!(
+            b.aux_min_exp
+                .iter()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>(),
+            aux_m
+        );
+        assert_eq!(
+            b.aux_centers.iter().map(|&c| bits3(c)).collect::<Vec<_>>(),
+            aux_o
+        );
         let (obs_m, obs_o) = old(&mol, &obs_bs);
         let n = b.nsh_obs;
         for i in 0..n {

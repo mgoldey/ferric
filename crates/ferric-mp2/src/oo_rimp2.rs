@@ -1680,7 +1680,7 @@ fn density_oo_task<'b>(
     acc
 }
 
-/// The t2 amplitudes as occupied slabs: [`Panels`](ferric_tensors::store::Panels)
+/// The t2 amplitudes as occupied slabs: [`Panels`]
 /// of `nocc` rows, row `i` the `nvir × nov` slab `t2[(i,·), :]` of
 /// [`compute_t2`]'s flat array, held in memory, on disk or recomputed from
 /// `b_flat` per panel, as `residency` says.

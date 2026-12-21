@@ -26,10 +26,13 @@ pub mod reference_io;
 mod thermo_ir;
 
 use crate::error::CliError;
-use config::{load_config, Config};
 /// The `[local]` model types, re-exported for the Python bindings, which
 /// apply the SAME rules to their `local=`/`eps=` kwargs.
-pub use config::{check_scratch_dir, parse_storage_policy, CgEnergyTargetSpec, LocalCfg, LocalDirectKnobs, LocalModel, LocalScheme, Mp2Cfg};
+pub use config::{
+    check_scratch_dir, parse_storage_policy, CgEnergyTargetSpec, LocalCfg, LocalDirectKnobs,
+    LocalModel, LocalScheme, Mp2Cfg,
+};
+use config::{load_config, Config};
 use ferric_cc::ccd::ccd_on;
 use ferric_cc::ccsd_closed_shell::ccsd_closed_shell_on;
 use ferric_cc::ccsd_t_closed_shell::ccsd_t_closed_shell_on;

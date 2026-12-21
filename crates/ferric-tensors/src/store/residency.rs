@@ -319,7 +319,14 @@ mod tests {
     #[test]
     fn everything_in_memory_when_it_fits() {
         let mut p = plan(4.0);
-        let r = decide_all_with(&mut p, &wants(), StoragePolicy::Auto, None, &mut |_, _| panic!()).unwrap();
+        let r = decide_all_with(
+            &mut p,
+            &wants(),
+            StoragePolicy::Auto,
+            None,
+            &mut |_, _| panic!(),
+        )
+        .unwrap();
         assert!(r.iter().all(|r| r.tier == Tier::Memory));
     }
 
@@ -340,16 +347,25 @@ mod tests {
     #[test]
     fn refuses_only_when_disk_does_not_fit_either() {
         let mut p = plan(0.85);
-        let e = decide_all_with(&mut p, &wants(), StoragePolicy::Auto, None, &mut |_, _| {}).unwrap_err();
+        let e = decide_all_with(&mut p, &wants(), StoragePolicy::Auto, None, &mut |_, _| {})
+            .unwrap_err();
         assert!(format!("{e}").contains("memory plan"));
     }
 
     #[test]
     fn memory_policy_never_moves_and_disk_policy_always_does() {
         let mut p = plan(1.5);
-        assert!(decide_all_with(&mut p, &wants(), StoragePolicy::Memory, None, &mut |_, _| {}).is_err());
+        assert!(decide_all_with(
+            &mut p,
+            &wants(),
+            StoragePolicy::Memory,
+            None,
+            &mut |_, _| {}
+        )
+        .is_err());
         let mut p = plan(100.0);
-        let r = decide_all_with(&mut p, &wants(), StoragePolicy::Disk, None, &mut |_, _| {}).unwrap();
+        let r =
+            decide_all_with(&mut p, &wants(), StoragePolicy::Disk, None, &mut |_, _| {}).unwrap();
         assert!(r.iter().all(|r| r.tier == Tier::Disk));
     }
 
@@ -373,15 +389,26 @@ mod tests {
         let ws = vec![wants().remove(0).recomputable(), wants().remove(1)];
         let mut p = plan(1.5);
         let mut seen = Vec::new();
-        let r = decide_all_with(&mut p, &ws, StoragePolicy::Auto, Some(1_000_000), &mut |w, t| {
-            seen.push((w.label.clone(), t))
-        })
+        let r = decide_all_with(
+            &mut p,
+            &ws,
+            StoragePolicy::Auto,
+            Some(1_000_000),
+            &mut |w, t| seen.push((w.label.clone(), t)),
+        )
         .unwrap();
         assert_eq!(r[0].tier, Tier::Recompute);
         assert_eq!(seen, vec![("big".to_string(), Tier::Recompute)]);
         // Without room and not recomputable: refused.
         let mut p = plan(1.5);
-        assert!(decide_all_with(&mut p, &wants(), StoragePolicy::Auto, Some(1_000_000), &mut |_, _| {}).is_err());
+        assert!(decide_all_with(
+            &mut p,
+            &wants(),
+            StoragePolicy::Auto,
+            Some(1_000_000),
+            &mut |_, _| {}
+        )
+        .is_err());
     }
 
     #[test]
@@ -398,8 +425,12 @@ mod tests {
     fn recompute_policy_recomputes_what_it_can() {
         let ws = vec![wants().remove(0).recomputable(), wants().remove(1)];
         let mut p = plan(100.0);
-        let r = decide_all_with(&mut p, &ws, StoragePolicy::Recompute, None, &mut |_, _| {}).unwrap();
+        let r =
+            decide_all_with(&mut p, &ws, StoragePolicy::Recompute, None, &mut |_, _| {}).unwrap();
         assert_eq!((r[0].tier, r[1].tier), (Tier::Recompute, Tier::Disk));
-        assert_eq!("recompute".parse::<StoragePolicy>(), Ok(StoragePolicy::Recompute));
+        assert_eq!(
+            "recompute".parse::<StoragePolicy>(),
+            Ok(StoragePolicy::Recompute)
+        );
     }
 }

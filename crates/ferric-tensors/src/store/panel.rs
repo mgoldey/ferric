@@ -180,13 +180,18 @@ impl PanelStore {
         match &self.backend {
             Backend::Memory(v) => {
                 let s = &v[r0 * self.cols..(r0 + n) * self.cols];
-                Ok(f(ArrayView2::from_shape((n, self.cols), s).map_err(shape_err)?))
+                Ok(f(
+                    ArrayView2::from_shape((n, self.cols), s).map_err(shape_err)?
+                ))
             }
             Backend::Disk(file) => {
                 buf.resize(n * self.cols, 0.0);
                 file.read_rows(r0, &mut buf[..n * self.cols])?;
-                Ok(f(ArrayView2::from_shape((n, self.cols), &buf[..n * self.cols])
-                    .map_err(shape_err)?))
+                Ok(f(ArrayView2::from_shape(
+                    (n, self.cols),
+                    &buf[..n * self.cols],
+                )
+                .map_err(shape_err)?))
             }
         }
     }
@@ -211,7 +216,10 @@ impl PanelStore {
             Backend::Disk(file) => {
                 buf.resize(n * cols, 0.0);
                 file.read_rows(r0, &mut buf[..n * cols])?;
-                f(ArrayViewMut2::from_shape((n, cols), &mut buf[..n * cols]).map_err(shape_err)?);
+                f(
+                    ArrayViewMut2::from_shape((n, cols), &mut buf[..n * cols])
+                        .map_err(shape_err)?,
+                );
                 file.write_rows(r0, &buf[..n * cols])
             }
         }
@@ -236,7 +244,10 @@ impl PanelStore {
                 Ok(())
             }
             Backend::Disk(file) => file.stream(step, |r0, s| {
-                f(r0, ArrayView2::from_shape((s.len() / cols, cols), s).map_err(shape_err)?)
+                f(
+                    r0,
+                    ArrayView2::from_shape((s.len() / cols, cols), s).map_err(shape_err)?,
+                )
             }),
         }
     }
@@ -278,8 +289,16 @@ mod tests {
 
     fn both(rows: usize, cols: usize, panel: usize) -> [PanelStore; 2] {
         [Tier::Memory, Tier::Disk].map(|tier| {
-            PanelStore::new(rows, cols, "test store", &Residency { tier, panel_rows: panel })
-                .unwrap()
+            PanelStore::new(
+                rows,
+                cols,
+                "test store",
+                &Residency {
+                    tier,
+                    panel_rows: panel,
+                },
+            )
+            .unwrap()
         })
     }
 

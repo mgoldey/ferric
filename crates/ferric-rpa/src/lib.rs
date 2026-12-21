@@ -29,9 +29,6 @@
 pub mod ao_rpa;
 /// `B(P|ia)` on the tensor store (memory, disk or recomputed ov panels).
 pub mod b_ov_store;
-/// The panel-outer frequency loop: one dielectric accumulator per frequency
-/// over the ov panels of `B(P|ia)` from any source (memory, disk, recomputed).
-pub mod panel_freq;
 /// Boys orbital localization for RPA seed construction.
 pub mod boys_localize;
 /// Memory budget estimation for PDEP-RPA stages.
@@ -53,6 +50,9 @@ pub mod dispersion;
 pub mod dlpno_rpa;
 /// Imaginary-frequency quadrature evaluation and RPA correlation energy.
 pub mod energy;
+/// The panel-outer frequency loop: one dielectric accumulator per frequency
+/// over the ov panels of `B(P|ia)` from any source (memory, disk, recomputed).
+pub mod panel_freq;
 
 pub mod energy_route;
 /// RPA variants with exchange (SOSEX, RPAx-I/II, RPAX2, Szabo-Ostlund), dense reference route.
@@ -556,12 +556,8 @@ pub(crate) fn closed_shell_charge_of(
         let floor = at(1);
         let allowance =
             budget::panel_budget_beside(explicit, floor.persistent.saturating_add(floor.drpa_hard));
-        let width = energy::panel_width(
-            shape.n_keep,
-            nov,
-            energy::panel_sizing_workers(),
-            allowance,
-        );
+        let width =
+            energy::panel_width(shape.n_keep, nov, energy::panel_sizing_workers(), allowance);
         (allowance, width)
     } else {
         (energy::PanelAllowance::Unbudgeted, nov.max(1))

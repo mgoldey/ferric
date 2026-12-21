@@ -531,7 +531,7 @@ pub(crate) fn screened_batch_states(m_modes: usize, n_act: usize, n_states: usiz
     )
 }
 
-/// [`screened_elements`] for the `m_proj` rows `rows` at once, one
+/// `screened_elements` for the `m_proj` rows `rows` at once, one
 /// `(n_act, w_tilde.len())` per row in order.
 ///
 /// `V = [M[:, r, :] for r in rows]` is gathered once as one
@@ -540,7 +540,7 @@ pub(crate) fn screened_batch_states(m_modes: usize, n_act: usize, n_states: usiz
 /// [`ferric_core::linalg::par_gemm_into`]), then
 /// `W_{(r,n),k} = Σ_α V[α,(r,n)]·WV_k[α,(r,n)]` column by column, α in
 /// order. So the parallelism is the GEMM's columns, not the number of
-/// states; the rows are taken in batches of [`screened_batch_states`].
+/// states; the rows are taken in batches of `screened_batch_states`.
 ///
 /// Exactness: the batch stacks columns (N) only; the sums over `α` and `β`
 /// are the same length either way, so a batched element and a single-state

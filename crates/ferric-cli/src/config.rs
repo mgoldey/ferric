@@ -466,8 +466,7 @@ pub struct MemoryCfg {
 
 /// Parse a `[memory] storage` value; the error names the allowed values.
 pub fn parse_storage_policy(s: &str) -> Result<ferric_tensors::store::StoragePolicy, String> {
-    s.parse()
-        .map_err(|e: String| format!("[memory] {e}"))
+    s.parse().map_err(|e: String| format!("[memory] {e}"))
 }
 
 /// Check that a `[memory] scratch_dir` exists and is a directory.
@@ -14406,8 +14405,18 @@ three_index_budget_gb = 6.0
 
     #[test]
     fn memory_storage_unknown_value_names_the_allowed_ones() {
-        let e = memory_toml("storage = \"tape\"").memory.validate().unwrap_err();
-        assert!(e.contains("tape") && e.contains("auto") && e.contains("memory") && e.contains("disk") && e.contains("recompute"), "{e}");
+        let e = memory_toml("storage = \"tape\"")
+            .memory
+            .validate()
+            .unwrap_err();
+        assert!(
+            e.contains("tape")
+                && e.contains("auto")
+                && e.contains("memory")
+                && e.contains("disk")
+                && e.contains("recompute"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -14416,7 +14425,10 @@ three_index_budget_gb = 6.0
             .memory
             .validate()
             .unwrap_err();
-        assert!(e.contains("scratch_dir") && e.contains("/nonexistent/ferric/scratch"), "{e}");
+        assert!(
+            e.contains("scratch_dir") && e.contains("/nonexistent/ferric/scratch"),
+            "{e}"
+        );
         // A regular file is not a directory.
         let file = std::env::current_exe().unwrap();
         let e = memory_toml(&format!("scratch_dir = {:?}", file.to_str().unwrap()))
@@ -17080,11 +17092,20 @@ mod basis_order_tests {
             let c = cfg(kind, Some("input"));
             assert_eq!(c.basis.order_resolved(kind).unwrap(), SpatialOrder::Input);
         }
-        let e = cfg("rimp2", Some("hilbert")).basis.order_resolved("rimp2").unwrap_err();
+        let e = cfg("rimp2", Some("hilbert"))
+            .basis
+            .order_resolved("rimp2")
+            .unwrap_err();
         assert!(e.contains("[basis]") && e.contains("hilbert"), "{e}");
-        let e = cfg("rhf", Some("curve")).basis.order_resolved("rhf").unwrap_err();
+        let e = cfg("rhf", Some("curve"))
+            .basis
+            .order_resolved("rhf")
+            .unwrap_err();
         assert!(e.contains("correlated methods only"), "{e}");
-        let e = cfg("rimp2", Some("curve")).basis.order_resolved("rimp2").unwrap_err();
+        let e = cfg("rimp2", Some("curve"))
+            .basis
+            .order_resolved("rimp2")
+            .unwrap_err();
         assert!(e.contains("not applied"), "{e}");
     }
 }

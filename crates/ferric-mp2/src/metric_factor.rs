@@ -170,7 +170,11 @@ mod tests {
         let bits = |a: &Array2<f64>, b: &Array2<f64>| {
             a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
         };
-        for op in [Operator::coulomb(), Operator::erfc(0.4), Operator::terfc(2.0)] {
+        for op in [
+            Operator::coulomb(),
+            Operator::erfc(0.4),
+            Operator::terfc(2.0),
+        ] {
             match MetricFactor::of_metric(op, &v).unwrap() {
                 MetricFactor::Cholesky(m) => assert!(bits(&m, &chol)),
                 other => panic!("{op:?}: {other:?}"),
@@ -181,7 +185,10 @@ mod tests {
             other => panic!("erf: {other:?}"),
         }
         assert!(MetricFactor::of_metric(Operator::terf(2.0), &v).is_err());
-        assert!(bits(MetricFactor::cholesky(&v).unwrap().matrix().unwrap(), &chol));
+        assert!(bits(
+            MetricFactor::cholesky(&v).unwrap().matrix().unwrap(),
+            &chol
+        ));
     }
 
     #[test]
@@ -190,7 +197,11 @@ mod tests {
         let (pos, neg) = signed_split(terf).unwrap();
         assert_eq!(pos, Operator::coulomb());
         assert_eq!(neg, Operator::terfc_with_omega(2.5, 0.7));
-        for op in [Operator::coulomb(), Operator::erf(0.3), Operator::terfc(2.0)] {
+        for op in [
+            Operator::coulomb(),
+            Operator::erf(0.3),
+            Operator::terfc(2.0),
+        ] {
             assert!(signed_split(op).is_none());
         }
     }

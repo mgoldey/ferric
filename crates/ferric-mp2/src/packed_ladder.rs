@@ -147,7 +147,7 @@ fn packed_tau_zeros(no: usize, nv: usize) -> (Array2<f64>, Array2<f64>) {
 }
 
 /// `(τ⁺, τ⁻)` from `τ` held as a `(no², nv²)` store of `(i,j)` slabs, read
-/// panel by panel (the same per-row packing as [`pack_tau`], so the same
+/// panel by panel (the same per-row packing as `pack_tau`, so the same
 /// bits on either tier and at any panel width).
 pub fn pack_tau_store(
     tau: &PanelStore,
@@ -706,7 +706,7 @@ fn unpack_block_into(
 /// forms (to roundoff: the job cuts may round differently); narrower panels
 /// k-block the sum over `P`, which is the same on every tier. `B_vv` is read (or recomputed) once
 /// per block. Inside a block the rows are cut into [`PP_BLOCK_JOBS`] large
-/// GEMM jobs ([`block_jobs`]), so even `blk = 1` runs in parallel, with bits
+/// GEMM jobs (`block_jobs`), so even `blk = 1` runs in parallel, with bits
 /// independent of the thread count and of the tier.
 pub fn ri_ladder_bare_store_into(
     b_vv: &mut Panels<'_>,

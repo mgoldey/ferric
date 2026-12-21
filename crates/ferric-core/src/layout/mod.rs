@@ -3,12 +3,13 @@
 //! Design: `docs/design/ordering-sparsity.md` §4.1–4.3. The pieces are generic
 //! (no basis or orbital types); methods supply the points and sizes.
 //!
-//! * [`Permutation`]: a bijection held both ways, block expansion
+//! * [`Permutation`](crate::layout::Permutation): a bijection held both ways, block expansion
 //!   (atom → shell → AO) and gather/scatter along an array axis.
-//! * [`CurveFrame`] and [`spatial_order`]: a generalized Hilbert curve on a
+//! * [`CurveFrame`](crate::layout::CurveFrame) and
+//!   [`spatial_order`](crate::layout::spatial_order): a generalized Hilbert curve on a
 //!   rectangular grid of fixed cells; integer keys, ties by input index, so
 //!   an order is a pure function of the points and the frame.
-//! * [`IndexRuns`]: a sorted index set stored as runs, with its inverse map.
+//! * [`IndexRuns`](crate::layout::IndexRuns): a sorted index set stored as runs, with its inverse map.
 //!
 //! Bits: none of these do arithmetic on data. A permutation changes downstream
 //! results only through summation order.

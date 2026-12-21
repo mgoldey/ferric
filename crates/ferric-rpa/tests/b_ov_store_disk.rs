@@ -95,14 +95,19 @@ fn stored_b_ov_is_the_same_bits_on_every_tier() {
     for width in [2 * nvir, nvir + 5] {
         let mut dense = Vec::new();
         for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
-            let r = Residency { tier, panel_rows: 1 };
+            let r = Residency {
+                tier,
+                panel_rows: 1,
+            };
             let mut b = BOvPanels::build(&mut src, &m, (&c_occ, &c_vir), width, &r).unwrap();
             assert_eq!(b.tier(), tier);
             dense.push(b.to_dense().unwrap());
         }
         for (k, d) in dense.iter().enumerate().skip(1) {
             assert!(
-                d.iter().zip(&dense[0]).all(|(a, b)| a.to_bits() == b.to_bits()),
+                d.iter()
+                    .zip(&dense[0])
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
                 "W = {width}: tier {k} differs from memory"
             );
         }
@@ -128,8 +133,7 @@ fn stored_b_ov_is_the_same_bits_on_every_tier() {
 }
 
 fn drpa(s: &Sys, cfg: &PdepRpaConfig) -> f64 {
-    let r = run_pdep_rpa_energy(&s.mol, &s.obs, &s.dfbs, Operator::coulomb(), &s.rhf, cfg)
-        .unwrap();
+    let r = run_pdep_rpa_energy(&s.mol, &s.obs, &s.dfbs, Operator::coulomb(), &s.rhf, cfg).unwrap();
     assert_eq!(r.route, ferric_rpa::RpaEnergyRoute::AuxBasisLogDet);
     r.e_rpa
 }
@@ -173,7 +177,10 @@ fn drpa_energy_is_the_same_bits_on_disk_and_recomputed() {
             );
         }
         let (e_disk, e_rec) = (store[0], store[1]);
-        assert!(e_mem < -0.1, "budget {budget}: implausible dRPA energy {e_mem}");
+        assert!(
+            e_mem < -0.1,
+            "budget {budget}: implausible dRPA energy {e_mem}"
+        );
         assert_eq!(
             e_disk.to_bits(),
             e_rec.to_bits(),
@@ -199,9 +206,8 @@ fn exchange_variant_energies_are_the_same_bits_with_the_ao_source_out_of_memory(
         frozen_core: 1,
         ..Default::default()
     };
-    let run = || {
-        run_rpa_variants(&s.mol, &s.obs, &s.dfbs, Operator::coulomb(), &s.rhf, &cfg).unwrap()
-    };
+    let run =
+        || run_rpa_variants(&s.mol, &s.obs, &s.dfbs, Operator::coulomb(), &s.rhf, &cfg).unwrap();
     let mem = under(StoragePolicy::Memory, run);
     for policy in [StoragePolicy::Disk, StoragePolicy::Recompute] {
         let other = under(policy, run);
@@ -209,12 +215,19 @@ fn exchange_variant_energies_are_the_same_bits_with_the_ao_source_out_of_memory(
         for v in ferric_rpa::RpaVariant::ALL {
             match (mem.energy(v), other.energy(v)) {
                 (Some(a), Some(b)) => {
-                    assert_eq!(a.to_bits(), b.to_bits(), "{policy:?} {v:?}: {a:.16e} vs {b:.16e}");
+                    assert_eq!(
+                        a.to_bits(),
+                        b.to_bits(),
+                        "{policy:?} {v:?}: {a:.16e} vs {b:.16e}"
+                    );
                     compared += 1;
                 }
                 (a, b) => assert_eq!(a.is_some(), b.is_some(), "{policy:?} {v:?}"),
             }
         }
-        assert!(compared >= 4, "{policy:?}: only {compared} variants compared");
+        assert!(
+            compared >= 4,
+            "{policy:?}: only {compared} variants compared"
+        );
     }
 }

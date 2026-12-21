@@ -39,9 +39,7 @@ pub struct SlabFile {
 impl SlabFile {
     /// Create a file for `rows × len` f64, after the free-space preflight.
     pub fn create(rows: usize, len: usize, what: &str) -> Result<Self, FerricError> {
-        let bytes = (rows as u64)
-            .saturating_mul(len as u64)
-            .saturating_mul(8);
+        let bytes = (rows as u64).saturating_mul(len as u64).saturating_mul(8);
         scratch::preflight(bytes, what)?;
         Self::create_preflighted(rows, len, what)
     }
@@ -49,11 +47,8 @@ impl SlabFile {
     /// [`create`](Self::create) for a caller that ran its own free-space
     /// preflight (with its own remedies) against [`scratch::scratch_dir`].
     pub fn create_preflighted(rows: usize, len: usize, what: &str) -> Result<Self, FerricError> {
-        let bytes = (rows as u64)
-            .saturating_mul(len as u64)
-            .saturating_mul(8);
-        let file = tempfile::tempfile_in(scratch::scratch_dir())
-            .map_err(io_err(what, "create"))?;
+        let bytes = (rows as u64).saturating_mul(len as u64).saturating_mul(8);
+        let file = tempfile::tempfile_in(scratch::scratch_dir()).map_err(io_err(what, "create"))?;
         file.set_len(bytes).map_err(io_err(what, "size"))?;
         Ok(Self {
             file,
@@ -154,12 +149,21 @@ impl SlabFile {
         let len = n * self.len * 8;
         let Some(direct) = self.direct.as_ref() else {
             let mut buf = vec![0.0_f64; n * self.len];
-            os::read_exact_at(&self.file, bytemuck::cast_slice_mut(&mut buf[..]), off as u64)
-                .map_err(io_err(&self.what, "read"))?;
+            os::read_exact_at(
+                &self.file,
+                bytemuck::cast_slice_mut(&mut buf[..]),
+                off as u64,
+            )
+            .map_err(io_err(&self.what, "read"))?;
             // The range is copied out: drop its pages (advisory).
             os::fadvise(&self.file, off as u64, len as u64, Advice::DontNeed);
             let len = buf.len();
-            return Ok(Chunk { r0, buf, start: 0, len });
+            return Ok(Chunk {
+                r0,
+                buf,
+                start: 0,
+                len,
+            });
         };
         let off_a = off / DIRECT_ALIGN * DIRECT_ALIGN;
         let total = (off + len).div_ceil(DIRECT_ALIGN) * DIRECT_ALIGN - off_a;
@@ -170,8 +174,12 @@ impl SlabFile {
         let mut done = 0usize;
         while done < need {
             // A short read is legal at the end of the file; zero progress is not.
-            let got = os::read_at(direct, &mut bytes[s0 + done..s0 + total], (off_a + done) as u64)
-                .map_err(io_err(&self.what, "read"))?;
+            let got = os::read_at(
+                direct,
+                &mut bytes[s0 + done..s0 + total],
+                (off_a + done) as u64,
+            )
+            .map_err(io_err(&self.what, "read"))?;
             if got == 0 {
                 return Err(FerricError::General(format!(
                     "{}: scratch read: unexpected end of file",
@@ -213,7 +221,13 @@ impl SlabFile {
         if self.direct.is_none() {
             os::fadvise(&self.file, 0, 0, Advice::Sequential);
         }
-        read_ahead(self.rows, step.max(1), self.len, |r0, n| self.read_block(r0, n), f)
+        read_ahead(
+            self.rows,
+            step.max(1),
+            self.len,
+            |r0, n| self.read_block(r0, n),
+            f,
+        )
     }
 }
 
@@ -298,7 +312,9 @@ mod tests {
     use super::*;
 
     fn filled(rows: usize, len: usize) -> Vec<f64> {
-        (0..rows * len).map(|x| (x as f64).sin() * 1e3 + 0.5).collect()
+        (0..rows * len)
+            .map(|x| (x as f64).sin() * 1e3 + 0.5)
+            .collect()
     }
 
     #[test]
@@ -364,7 +380,14 @@ mod tests {
             1000,
             1,
             1,
-            |r0, n| Ok(Chunk { r0, buf: vec![0.0; n], start: 0, len: n }),
+            |r0, n| {
+                Ok(Chunk {
+                    r0,
+                    buf: vec![0.0; n],
+                    start: 0,
+                    len: n,
+                })
+            },
             |r0, _| {
                 if r0 == 2 {
                     Err(FerricError::General("stop".into()))

@@ -52,7 +52,7 @@
 //! place) with `W^(3)`. `R` always stays in memory. `T1` is charged from
 //! `W^(2)` on (it does not exist during the RI setup), the `B_vv` build band
 //! only when `B_vv` is built in bands, and a recomputed `B_vv` its AO block
-//! and band ([`decide_tier_dependent`]).
+//! and band (`decide_tier_dependent`).
 //!
 //! When the plan does not fit, `T1` and then `B_vv` leave memory
 //! ([`ferric_tensors::store::decide_all`]) and are read in panels: `T1` is
@@ -72,7 +72,7 @@
 //! output band of `vv_rows` at a time), `T1` in pair panels of `t1_rows`
 //! (the hh ladder `R += W[:, panel] T1[panel, :]`), and by single `(i,k)`
 //! slabs in the rings. Those widths, the pp block and the ring `k` batch
-//! ([`cs_opmp3_widths`]) are functions of the shape and the budget only,
+//! (`cs_opmp3_widths`) are functions of the shape and the budget only,
 //! never of the tier or the thread count, so memory, disk and recompute give
 //! the same bits, at any thread count. On a budget where everything fits in
 //! memory the panels are the full extents (one panel each). Only a budget
@@ -371,7 +371,7 @@ fn fits_with(
 ///    passes) in disk panels: the widest `T1` panel at width 1, then the pp
 ///    width and the `k` batch.
 /// 3. Otherwise both stores in disk panels of a common row count (capped at
-///    [`DISK_PANEL_ROWS_MAX`]) at width 1, then the pp width and the `k`
+///    `DISK_PANEL_ROWS_MAX`) at width 1, then the pp width and the `k`
 ///    batch. Below the all-disk width-1 plan everything is 1 ([`ferric_tensors::store::decide_all`]
 ///    may still fit it by recomputing `B_vv` in one panel).
 ///

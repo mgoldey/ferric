@@ -109,7 +109,8 @@ pub(super) fn dipole_band_width_with_threads(
     // parallelism on tight budgets and keeps the estimate a property of the
     // problem rather than of the budget.
     let band_bytes = budget_bytes / BAND_BUDGET_DENOM * BAND_BUDGET_NUMER;
-    ferric_core::memory::plan::WidthRule::up_to(usize::MAX).width_within(band_bytes, per_partial_bytes.max(1))
+    ferric_core::memory::plan::WidthRule::up_to(usize::MAX)
+        .width_within(band_bytes, per_partial_bytes.max(1))
 }
 
 /// Rayon-parallel, thread-count-independent, MEMORY-BOUNDED accumulation of

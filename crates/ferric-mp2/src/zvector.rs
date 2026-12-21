@@ -837,7 +837,7 @@ fn slab_of(t2: &[f64], i: usize, nov: usize, nvir: usize) -> &[f64] {
     &t2[i * nvir * nov..(i + 1) * nvir * nov]
 }
 
-/// [`build_x_ov_weighted`] from the amplitudes as occupied slabs
+/// `build_x_ov_weighted` from the amplitudes as occupied slabs
 /// ([`crate::oo_rimp2::t2_panels`]): the same per-`i` GEMM from the same slab,
 /// so the same bits on every tier and at every panel height. In memory the
 /// slabs are read in place; off memory each panel is read (or regenerated)
@@ -957,15 +957,15 @@ pub(crate) fn build_imat_ri(
     imat
 }
 
-/// [`build_imat_ri`] from `b_full` as MO-row panels
+/// `build_imat_ri` from `b_full` as MO-row panels
 /// ([`crate::oo_rimp2::b_full_panels`]: the panel of rows `[q0, q1)` is the
 /// aux-major block `b_full[:, q0..q1, :]`). Each panel fills its own rows of
 /// `Imat`, read once (disk) or regenerated once (recompute). A row block of
 /// `Imat` reads one panel only (panel heights are multiples of
-/// [`IMAT_ROW_BLOCK`], or one panel) and gathers the same slab of `b_full`
+/// `IMAT_ROW_BLOCK`, or one panel) and gathers the same slab of `b_full`
 /// the unpanelled build gathers, so it runs the same GEMMs: given the same
 /// panel values, every tier and every panel height gives the bits of
-/// [`build_imat_ri`].
+/// `build_imat_ri`.
 pub fn build_imat_ri_panels(
     x_ov: &Array2<f64>,
     b: &mut Panels<'_>,

@@ -657,8 +657,7 @@ mod tests {
         };
         let frozen_core = 1; // exercise the active-block slicing too
         let build = |src: &mut ThreeIndexSource, spins: &[SpinOrbitals<'_>]| {
-            build_mo_bs_from_source(src, &v_inv_sqrt, spins, frozen_core, None, Some(2..9))
-                .unwrap()
+            build_mo_bs_from_source(src, &v_inv_sqrt, spins, frozen_core, None, Some(2..9)).unwrap()
         };
 
         // In-core: single aux block.
@@ -680,9 +679,18 @@ mod tests {
                     .zip(b.b_full.iter())
                     .all(|(x, y)| x.to_bits() == y.to_bits())
         };
-        assert!(same(&full[0], &both[0]), "spilled alpha differs from in-core");
-        assert!(same(&full2[0], &both[1]), "spilled beta differs from in-core");
-        assert!(!same(&both[0], &both[1]), "the two spins must differ (vacuity)");
+        assert!(
+            same(&full[0], &both[0]),
+            "spilled alpha differs from in-core"
+        );
+        assert!(
+            same(&full2[0], &both[1]),
+            "spilled beta differs from in-core"
+        );
+        assert!(
+            !same(&both[0], &both[1]),
+            "the two spins must differ (vacuity)"
+        );
         assert_eq!(both[0].rows, 1..8);
         assert_eq!(full[0].n_occ_act, 4);
         assert_eq!(full[0].eps_act, both[0].eps_act);

@@ -500,7 +500,7 @@ impl GridLrCoulomb {
     }
     /// Peak bytes one [`build`](Self::build) allocates on top of
     /// [`memory_bytes`](Self::memory_bytes): the density accumulator and one
-    /// band of group grids ([`density_band`](Self::density_band), a shape-only
+    /// band of group grids (`density_band`, a shape-only
     /// count), the source and potential, two complex padded arrays, and the
     /// AO-matrix assembly (the `nao × nao` result and the per-pair blocks, at
     /// most another `nao × nao`). Per-worker scratch of one primitive pair's
