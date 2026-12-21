@@ -1185,9 +1185,11 @@
     },
     "laplace-sos-mp2": {
       "book": [
-        "book/src/12-oo-laplace/03-laplace-mp2.md#laplace-mp2"
+        "book/src/12-oo-laplace/03-laplace-mp2.md#laplace-mp2",
+        "book/src/12-oo-laplace/03-laplace-mp2.md#laplace-mp2-open-shell"
       ],
       "scripts": [
+        "scripts/laplace_open_shell_sos_sympy.py",
         "scripts/mp2_family_sympy.py",
         "scripts/mp2_variant_identities.py"
       ]
