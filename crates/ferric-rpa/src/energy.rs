@@ -881,7 +881,9 @@ pub(crate) fn eval_signed_summands_panelled(
     quad_freqs: &[f64],
     allowance: PanelAllowance,
 ) -> Result<Vec<f64>, FerricError> {
-    use crate::sternheimer::{build_scale_factors_with_prefactor, syrk_aat_accumulate_into};
+    use crate::sternheimer::{
+        build_scale_factors_with_prefactor, finish_signed_dielectric, syrk_aat_accumulate_into,
+    };
     use ndarray::{s, Axis, Zip};
 
     let first = channels
@@ -955,17 +957,7 @@ pub(crate) fn eval_signed_summands_panelled(
                     c0 = c1;
                 }
             }
-            // dsyrk wrote one triangle: mirror it, then apply the signature to
-            // the rows of the minus block and add the identity.
-            for i in 0..m {
-                for j in 0..i {
-                    out[(i, j)] = out[(j, i)];
-                }
-            }
-            out.slice_mut(s![n_pos.., ..]).mapv_inplace(|x| -x);
-            for alpha in 0..m {
-                out[(alpha, alpha)] += 1.0;
-            }
+            finish_signed_dielectric(out, n_pos);
             dielectric_trace_log_summand(out, "signed dielectric log-det failed")
         },
     )

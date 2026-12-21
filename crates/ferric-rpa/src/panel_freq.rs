@@ -79,6 +79,16 @@ impl OvPanelSource for DenseOvPanels<'_> {
     }
 }
 
+/// One term of a dielectric summed over channels (the spins of an
+/// unrestricted `χ₀`; one channel for a closed shell): the ov panels of its
+/// `B` and its column scales, one `nov`-long scale per frequency.
+pub struct OvChannel<'a> {
+    /// The panels of this channel's `B(P|ia)`.
+    pub src: &'a mut dyn OvPanelSource,
+    /// `s_k` per frequency.
+    pub scales: &'a [Array1<f64>],
+}
+
 /// `ε̃(iω_k) = I + Σ_panels (B_p∘s_k)(B_p∘s_k)ᵀ` for every `s_k` in `scales`
 /// (each `nov` long), full symmetric, panel-outer and frequency-inner (see
 /// the module docs).
@@ -86,16 +96,53 @@ pub fn dielectrics_over_panels(
     src: &mut dyn OvPanelSource,
     scales: &[Array1<f64>],
 ) -> Result<Vec<Array2<f64>>, FerricError> {
+    dielectrics_over_channels(&mut [OvChannel { src, scales }])
+}
+
+/// `ε̃(iω_k) = I + Σ_c Σ_panels (B_c,p∘s_c,k)(B_c,p∘s_c,k)ᵀ`: the channels of
+/// one auxiliary basis summed in order into one accumulator per frequency.
+/// [`dielectrics_over_panels`] is the one-channel case.
+pub fn dielectrics_over_channels(
+    channels: &mut [OvChannel<'_>],
+) -> Result<Vec<Array2<f64>>, FerricError> {
+    use rayon::prelude::*;
+    let mut accs = accumulate_channels(channels)?;
+    accs.par_iter_mut().for_each(finish_panelled_dielectric);
+    Ok(accs)
+}
+
+/// The panel sums of [`dielectrics_over_channels`] in ONE triangle, before
+/// the identity and the mirror (the signed route applies its signature
+/// between the two).
+pub(crate) fn accumulate_channels(
+    channels: &mut [OvChannel<'_>],
+) -> Result<Vec<Array2<f64>>, FerricError> {
     use ferric_integrals::blas_threads::with_blas_threads;
     use rayon::prelude::*;
-    let (m, nov, width) = (src.naux(), src.nov(), src.width());
-    if let Some(bad) = scales.iter().find(|s| s.len() != nov) {
-        return Err(FerricError::General(format!(
-            "panel frequency loop: a scale of {} entries for {nov} ov columns",
-            bad.len()
-        )));
+    let Some(first) = channels.first() else {
+        return Err(FerricError::General(
+            "panel frequency loop: no channel".into(),
+        ));
+    };
+    let (m, n_freq) = (first.src.naux(), first.scales.len());
+    for c in channels.iter() {
+        let nov = c.src.nov();
+        if let Some(bad) = c.scales.iter().find(|s| s.len() != nov) {
+            return Err(FerricError::General(format!(
+                "panel frequency loop: a scale of {} entries for {nov} ov columns",
+                bad.len()
+            )));
+        }
+        if (c.src.naux(), c.scales.len()) != (m, n_freq) {
+            return Err(FerricError::General(format!(
+                "panel frequency loop: channels of {} and {m} aux rows, {} and {n_freq} \
+                 frequencies",
+                c.src.naux(),
+                c.scales.len()
+            )));
+        }
     }
-    let mut accs: Vec<Array2<f64>> = scales.iter().map(|_| Array2::zeros((m, m))).collect();
+    let mut accs: Vec<Array2<f64>> = (0..n_freq).map(|_| Array2::zeros((m, m))).collect();
     // BLAS pinned to 1 inside the rayon regions, as in the in-core loop
     // (`energy::per_frequency`): the SYRKs must not nest OpenBLAS threads
     // under rayon workers. A regenerated panel's producer runs outside them,
@@ -103,24 +150,28 @@ pub fn dielectrics_over_panels(
     // At most `NOMINAL_PANEL_WORKERS` ordered groups of frequencies, one
     // scaled scratch each, whatever the pool (the scratch the plans charge);
     // a wider pool works inside each SYRK's tiles.
-    let group = scales
-        .len()
-        .div_ceil(crate::energy::NOMINAL_PANEL_WORKERS)
-        .max(1);
-    src.for_each_panel(&mut |c0, c1, panel| {
-        with_blas_threads(1, || {
-            accs.par_chunks_mut(group)
-                .zip(scales.par_chunks(group))
-                .for_each(|(accs, scales)| {
-                    let mut scratch = Array2::<f64>::zeros((m, width));
-                    for (acc, scale) in accs.iter_mut().zip(scales) {
-                        accumulate_scaled_panel(panel, scale.slice(s![c0..c1]), &mut scratch, acc)
-                    }
-                })
-        });
-        Ok(())
-    })?;
-    accs.par_iter_mut().for_each(finish_panelled_dielectric);
+    let group = n_freq.div_ceil(crate::energy::NOMINAL_PANEL_WORKERS).max(1);
+    for channel in channels.iter_mut() {
+        let (scales, width) = (channel.scales, channel.src.width());
+        channel.src.for_each_panel(&mut |c0, c1, panel| {
+            with_blas_threads(1, || {
+                accs.par_chunks_mut(group)
+                    .zip(scales.par_chunks(group))
+                    .for_each(|(accs, scales)| {
+                        let mut scratch = Array2::<f64>::zeros((m, width));
+                        for (acc, scale) in accs.iter_mut().zip(scales) {
+                            accumulate_scaled_panel(
+                                panel,
+                                scale.slice(s![c0..c1]),
+                                &mut scratch,
+                                acc,
+                            )
+                        }
+                    })
+            });
+            Ok(())
+        })?;
+    }
     Ok(accs)
 }
 
@@ -160,6 +211,47 @@ mod tests {
                 assert_eq!(got.to_bits(), want[k].to_bits(), "W = {w}, freq {k}");
             }
         }
+    }
+
+    /// Two channels give the dielectric of the two `B` side by side (whose
+    /// Gram matrix is the sum of theirs), at any panel widths. Bar: `nov`
+    /// rounding errors on a sum of absolute terms below 1, 1e-14.
+    #[test]
+    fn two_channels_are_the_concatenated_factor() {
+        let (naux, na, nb) = (7, 10, 6);
+        let b = Array2::from_shape_fn((naux, na + nb), |(p, c)| {
+            ((p * 13 + c * 5) % 11) as f64 * 0.02 - 0.1
+        });
+        let scale = |n: usize, k: usize| Array1::from_shape_fn(n, |c| 0.4 + 0.1 * (c + k) as f64);
+        let scales_a: Vec<_> = (0..3).map(|k| scale(na, k)).collect();
+        let scales_b: Vec<_> = (0..3).map(|k| scale(nb, 2 * k)).collect();
+        let got = dielectrics_over_channels(&mut [
+            OvChannel {
+                src: &mut DenseOvPanels::new(b.slice(s![.., ..na]), 4),
+                scales: &scales_a,
+            },
+            OvChannel {
+                src: &mut DenseOvPanels::new(b.slice(s![.., na..]), 5),
+                scales: &scales_b,
+            },
+        ])
+        .unwrap();
+        for (k, e) in got.iter().enumerate() {
+            let mut y = b.clone();
+            for (c, mut col) in y.columns_mut().into_iter().enumerate() {
+                let f = if c < na {
+                    scales_a[k][c]
+                } else {
+                    scales_b[k][c - na]
+                };
+                col *= f;
+            }
+            let want = y.dot(&y.t()) + Array2::<f64>::eye(naux);
+            let err = (e - &want).iter().fold(0.0f64, |m, x| m.max(x.abs()));
+            assert!(err < 1e-14, "freq {k}: {err:e}");
+        }
+        assert!(got[0] != got[1], "vacuous");
+        assert!(dielectrics_over_channels(&mut []).is_err());
     }
 
     #[test]
