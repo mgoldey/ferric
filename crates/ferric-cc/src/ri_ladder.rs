@@ -150,7 +150,7 @@
 use ferric_core::FerricError;
 use ferric_integrals::blas_threads::with_blas_threads;
 use ferric_mp2::packed_ladder::{
-    flat_vv, pack_tau_store, ri_ladder_bare_store_into, ri_ladder_panels,
+    flat_vv, ladder_block_elems, pack_tau_store, ri_ladder_bare_store_into, ri_ladder_panels,
 };
 use ferric_tensors::store::{PanelStore, Panels};
 use ndarray::{Array2, ArrayD, ArrayView2, IxDyn};
@@ -161,7 +161,7 @@ use rayon::prelude::*;
 // t1 dressing below is CCSD's own.
 pub use ferric_mp2::packed_ladder::{
     packed_dense_ladder, packed_ladder_scratch_elems, packed_tau_elems, packed_vacbd,
-    packed_w_elems, ri_ladder_contract_bare, ri_panel_elems, ri_panel_z_elems, ri_store_pack_elems,
+    packed_w_elems, ri_ladder_contract_bare, ri_panel_elems,
 };
 
 /// Elements [`ri_ladder_undressed_into`] holds at `a`-block width `blk`: the
@@ -170,9 +170,8 @@ pub use ferric_mp2::packed_ladder::{
 /// and packing rows.
 pub fn ri_ladder_undressed_scratch_elems(no: usize, nv: usize, blk: usize) -> usize {
     let tau = no.saturating_mul(no).saturating_mul(nv.saturating_mul(nv));
-    let block = ri_panel_elems(nv, blk)
-        .saturating_add(ri_panel_z_elems(no, nv, blk))
-        .saturating_add(ri_store_pack_elems(nv, blk));
+    let rows = ri_panel_elems(nv, blk) / nv.saturating_mul(nv).max(1);
+    let block = ladder_block_elems((no, nv), rows);
     packed_tau_elems(no, nv).saturating_add(tau.max(block))
 }
 

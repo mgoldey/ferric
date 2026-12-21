@@ -50,22 +50,23 @@ const CHILD: &str = "CS_CCSD_BITS_CHILD";
 /// e_corr by ~2e-16 Ha and every amplitude hash) and on the ladder's
 /// summation order: the pair-packed pp ladder (33b834915) is not bit-exact
 /// with the old one and is held to it at <= 1e-10 by
-/// `tests/cs_ccsd_packed_ladder.rs` instead. The `ovvv` sweep (`ovvv_store`)
-/// regroups the t1 terms and moves the last bits too; the values below predate
-/// it. Re-record on the base of the next refactor this pin is meant to check.
+/// `tests/cs_ccsd_packed_ladder.rs` instead. Recorded 2026-12-21, after the
+/// `ovvv` sweep (`ovvv_store`) regrouped the t1 terms: against the values
+/// before it, e_corr moved by 0 (dense) and 1.7e-16 Eh (ri).
+/// Re-record on the base of the next refactor this pin is meant to check.
 const RECORDED: &[(&str, u64, u64, u64)] = &[
     (
         "dense",
         0xbfcd62189dda7f89,
-        0xf0ccb5be4066c7b5,
-        0xe38b807bb7c15a87,
+        0x552124ba8f41d3cf,
+        0x8c1a9e3b22fb5650,
     ), // e_corr -2.295561571854672e-1
     (
         "ri",
-        0xbfcd62189dda7f8c,
-        0xb20a96d04a044898,
-        0xf12b0c320b80fbb5,
-    ), // e_corr -2.295561571854673e-1
+        0xbfcd62189dda7f86,
+        0x0d991cdc40c3f26f,
+        0xe5897f40ca77bc1a,
+    ), // e_corr -2.295561571854671e-1
 ];
 
 /// FNV-1a over the IEEE bit patterns, in iteration (standard) order.

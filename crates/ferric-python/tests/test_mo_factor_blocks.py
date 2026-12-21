@@ -219,6 +219,22 @@ def test_packed_ladder_unpacks_to_the_ladder(sys, tier):
         z.add_into(np.zeros((1, nv, nv + 1)))
 
 
+def test_ccsd_undressed_ladder(sys):
+    b_vv, tau, ref = _ladder_inputs(sys)
+    no, nv = tau.shape[0], tau.shape[2]
+    store = ferric.PanelStore.from_array(b_vv.reshape(-1, nv * nv), panel_rows=10)
+    for blk in (1, 3, nv):
+        np.testing.assert_allclose(
+            ferric.ri_ladder_undressed(store, tau, blk), ref, atol=1e-11
+        )
+    got = ferric.ri_ladder_undressed(store, tau, nv, start=np.ones_like(ref))
+    np.testing.assert_allclose(got, 1.0 + ref, atol=1e-11)
+    with pytest.raises(ValueError, match="start has shape"):
+        ferric.ri_ladder_undressed(store, tau, start=np.zeros((1, 1, nv, nv)))
+    held = [ferric.ri_ladder_undressed_scratch_elems(no, nv, b) for b in (1, nv)]
+    assert held[0] >= no**2 * nv**2 and held[1] >= held[0]
+
+
 def test_ladder_block_scratch_is_the_panel_its_z_rows_and_the_packing_rows():
     no, nv, blk = 3, 20, 2
     rows = nv + (nv - 1)

@@ -9477,6 +9477,20 @@ def decide_tier_dependent(
     free scratch bytes (None: ample)."""
     ...
 
+def cs_ccsd_plan(
+    shape: tuple[int, int, int, int],
+    budget_bytes: int,
+    ladder: str = "auto",
+    ri_ladder_block: int | None = None,
+    diis_subspace: int = 6,
+) -> dict[str, Any]:
+    """The plan closed-shell CCSD would run under ``budget_bytes``, from the
+    shape ``(no, nv, nbas, naux)`` alone: ``ladder_route``, ``ladder_block``,
+    the tiers ``ao`` (setup's 3-index tensor) and ``diis``, the ``Residency``
+    ``ovvv`` of the ``(kd|ac)`` integrals and the ``MemoryPlan`` ``plan``.
+    MemoryError when nothing the storage policy allows fits."""
+    ...
+
 def ri_store_pack_elems(nv: int, blk: int) -> int:
     """f64 elements of the per-job ``nv**2`` packing rows the store pp ladder
     may hold at once at ``a``-block width ``blk``: at most 16 shape-fixed GEMM
@@ -10624,6 +10638,21 @@ class PackedLadder:
         """Add the ``(a, b)`` slabs of the pairs ``i*no + j`` from ``ij0`` on
         into ``out`` ``(n, nv, nv)`` in place."""
         ...
+
+def ri_ladder_undressed(
+    b_vv: PanelStore,
+    tau: NDArray[np.float64],
+    blk: int = 16,
+    start: NDArray[np.float64] | None = None,
+) -> NDArray[np.float64]:
+    """Closed-shell CCSD's RI ladder without its t1 terms, ``start + sum_cd
+    (ac|bd) tau_ijcd``, from ``b_vv`` ``(naux, nv*nv)`` as a ``PanelStore``."""
+    ...
+
+def ri_ladder_undressed_scratch_elems(no: int, nv: int, blk: int) -> int:
+    """f64 ``ri_ladder_undressed`` holds at block width ``blk``, its copy of
+    ``tau`` included."""
+    ...
 
 def ladder_block_elems(no: int, nv: int, rows: int) -> int:
     """f64 of scratch of one store-ladder block of ``rows`` packed pairs (the

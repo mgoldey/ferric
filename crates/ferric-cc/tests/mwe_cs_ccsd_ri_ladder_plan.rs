@@ -159,7 +159,11 @@ fn ladder_scratch_terms_are_charged_exactly() {
     for blk in [1usize, 7, NV] {
         // Pair rows (a, b >= a) of the first block.
         let rows: usize = (0..blk).map(|a| NV - a).sum();
-        let block = rows * NV * NV + rows * (po + pom) + (16 + blk) * NV * NV;
+        // A block is a fixed number of pairs, so the last ones, whose `a` have
+        // the fewest, touch the most `a`: k + 1 of them at k(k + 1)/2 >= rows.
+        let k = (0..NV).find(|k| k * (k + 1) / 2 >= rows).unwrap_or(NV);
+        let packing = (16 + (k + 1).min(NV)) * NV * NV;
+        let block = rows * NV * NV + rows * (po + pom) + packing;
         let tau_copy = NO * NO * NV * NV;
         let want = packed_tau + block.max(tau_copy) + 2 * NO.pow(3) * NV;
         assert_eq!(

@@ -141,6 +141,49 @@ pub(super) fn ri_ladder_scratch_elems(no: usize, nv: usize, blk: usize) -> usize
     pl::ladder_block_elems((no, nv), rows).saturating_add(pl::packed_tau_elems(no, nv))
 }
 
+/// The bare RI ladder of closed-shell CCSD, `sum_cd (ac|bd) tau_ijcd`
+/// (`ferric_cc::ri_ladder::ri_ladder_undressed_into`): `b_vv` is a `PanelStore`
+/// `(naux, nv*nv)`, `blk` the `a`-block width. Returns
+/// `start` (`(no, no, nv, nv)`, default zero, not modified) plus the ladder.
+/// The t1 terms of the CCSD ladder are not in it.
+#[pyfunction]
+#[pyo3(signature = (b_vv, tau, blk=16, start=None))]
+pub(super) fn ri_ladder_undressed<'py>(
+    py: Python<'py>,
+    b_vv: PyRef<'py, PyPanelStore>,
+    tau: PyReadonlyArray4<'py, f64>,
+    blk: usize,
+    start: Option<PyReadonlyArray4<'py, f64>>,
+) -> PyResult<Bound<'py, PyArray4<f64>>> {
+    let (no, nv) = tau_dims(tau.shape())?;
+    let owned = |a: ndarray::ArrayView4<'_, f64>| a.as_standard_layout().into_owned().into_dyn();
+    let t = owned(tau.as_array());
+    let mut z = match &start {
+        Some(o) if o.shape() != [no, no, nv, nv] => {
+            return Err(crate::errors::input_err(format!(
+                "start has shape {:?}, expected ({no}, {no}, {nv}, {nv})",
+                o.shape()
+            )))
+        }
+        Some(o) => owned(o.as_array()),
+        None => ndarray::ArrayD::zeros(ndarray::IxDyn(&[no, no, nv, nv])),
+    };
+    let store = &b_vv.inner;
+    py.allow_threads(|| {
+        ferric_cc::ri_ladder::ri_ladder_undressed_into(store, &t, blk.max(1), &mut z)
+    })
+    .map_err(make_err)?;
+    let z = z.into_dimensionality::<Ix4>().map_err(make_err)?;
+    Ok(PyArray4::from_owned_array(py, z))
+}
+
+/// f64 `ri_ladder_undressed` holds at `a`-block width `blk`, its `tau` copy
+/// included (`ferric_cc::ri_ladder::ri_ladder_undressed_scratch_elems`).
+#[pyfunction]
+pub(super) fn ri_ladder_undressed_scratch_elems(no: usize, nv: usize, blk: usize) -> usize {
+    ferric_cc::ri_ladder::ri_ladder_undressed_scratch_elems(no, nv, blk)
+}
+
 /// f64 of the scratch one store-ladder block of `rows` packed pairs
 /// `(a, b >= a)` holds: the `W` panel, its `Z+ | Z-` rows and the per-job
 /// packing rows (`ferric_mp2::packed_ladder::ladder_block_elems`). The packed
@@ -300,6 +343,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ri_ladder_panels, m)?)?;
     m.add_function(wrap_pyfunction!(ri_ladder_scratch_elems, m)?)?;
     m.add_function(wrap_pyfunction!(ladder_block_elems, m)?)?;
+    m.add_function(wrap_pyfunction!(ri_ladder_undressed, m)?)?;
+    m.add_function(wrap_pyfunction!(ri_ladder_undressed_scratch_elems, m)?)?;
     m.add_class::<PyPackedLadder>()?;
     m.add_function(wrap_pyfunction!(form_rows, m)?)?;
     m.add_function(wrap_pyfunction!(aux_panels_tgemm_acc, m)?)?;
