@@ -174,17 +174,19 @@ budget checks removed:
 ```rust
 let rho = self.density_on_grid(d);                       // smoothed electrons
 let h3 = self.grid.h.powi(3);
-let electrons = rho.par_iter().sum::<f64>() * h3;        // charge check
+let electrons = compensated_sum_with_abs(rho.iter().copied()).0 * h3; // charge check
 let src: Vec<f64> = self.nuclei.iter().zip(&rho).map(|(n, r)| n - r).collect(); // nuclei - electrons
 drop(rho);
 let v = self.conv.potential(&src);                       // Hockney convolution
-let energy =
-    0.5 * h3 * src.par_iter().zip(&v).map(|(s, v)| s * v).sum::<f64>() - self.self_energy; // E_LR
+let sv = compensated_sum_with_abs(src.iter().zip(&v).map(|(s, v)| s * v)).0; // <src, V>
+let energy = 0.5 * h3 * sv - self.self_energy;           // E_LR
 let matrix = self.matrix_from_potential(&v);             // M = J^LR + V_ne^LR
 ```
 
 Points about it:
 
+- **The two sums are compensated** and run in grid order, so they do not depend
+  on the thread count.
 - **The nuclei are fixed.** The smoothed nuclei are sampled once, at set-up,
   and stored; each build reads them.
 - **The real FFT skips empty lines.** In the forward transform only the lines
