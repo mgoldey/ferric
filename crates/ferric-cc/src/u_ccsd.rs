@@ -860,6 +860,17 @@ pub struct UCcsdShape {
     pub diis_subspace: usize,
 }
 
+impl UCcsdShape {
+    /// f64 of the per-spin RI blocks ([`URiBlocks`]).
+    pub(crate) fn ri_elems(&self) -> usize {
+        (0..2).fold(0usize, |n, s| {
+            let (o, v) = (self.no[s], self.nv[s]);
+            let pq = o.saturating_mul(o + v).saturating_add(v.saturating_mul(v));
+            n.saturating_add(self.naux.saturating_mul(pq))
+        })
+    }
+}
+
 /// Elements of one packed UCCSD amplitude set (`t2aa`, `t2ab`, `t2bb`, `t1a`,
 /// `t1b`): the length of the DIIS vector.
 fn u_amp_elems([oa, ob]: [usize; 2], [va, vb]: [usize; 2]) -> usize {
