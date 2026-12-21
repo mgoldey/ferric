@@ -5773,11 +5773,17 @@ pub fn amplitude_lmp2_direct(
     // The virtual space is built on each rank alone and can fail on one
     // (its full-space check is an environment read per process), while the
     // strip build that follows is collective: agreed first.
-    let (vvhv, t_spaces_s, report) = agree_on_stripe(
+    let (mut vvhv, t_spaces_s, report) = agree_on_stripe(
         dcfg,
         "the virtual space",
         checked_vvhv_with(mol, obs, obs_bs, rhf, "lmp2_direct", &cfg.virtual_space),
     )?;
+    // Every rank takes rank 0's orbitals: a last-bit difference between ranks
+    // can move a centroid across a curve cell and so relabel the virtuals.
+    if let Some(c) = dcfg.mpi.filter(|c| c.size > 1) {
+        let flat = vvhv.c_vloc.as_slice_mut();
+        c.broadcast_from_root(flat.expect("sorted virtuals are row-major"));
+    }
     mem_trace("vvhv", &[]);
     let (mut r, st) =
         amplitude_lmp2_direct_with_virtuals(mol, obs, dfbs, op, rhf, cfg, dcfg, &vvhv)?;

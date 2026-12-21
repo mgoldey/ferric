@@ -1582,6 +1582,21 @@ fn column_runs(dst: &PairBlock, src: &PairBlock) -> Vec<(usize, usize, usize)> {
     runs
 }
 
+/// Mean length of the [`column_runs`] between blocks that share an occupied,
+/// i.e. of the axpys in the PCG's `f_ik t_kj` gathers.
+#[cfg(test)]
+pub(crate) fn mean_gather_run(rg: &Ragged) -> f64 {
+    let (mut cols, mut runs) = (0usize, 0usize);
+    for dst in &rg.pairs {
+        for src in rg.pairs.iter().filter(|s| s.j == dst.j) {
+            let r = column_runs(dst, src);
+            cols += r.iter().map(|&(_, _, len)| len).sum::<usize>();
+            runs += r.len();
+        }
+    }
+    cols as f64 / runs as f64
+}
+
 /// Gather and accumulate a sub-block of the ring product into `out`:
 /// `out[r, c] += coeff · tq[sr, sc]` over every row and column of `dst`
 /// that `src` also holds (`sr`, `sc` their positions in `src`).
