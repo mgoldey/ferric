@@ -6,3 +6,5 @@
 
 pub mod ladder;
 pub mod panels;
+pub mod rings;
+pub mod spin_ladder;

@@ -1,0 +1,618 @@
+//! Particle–particle ladders of spin-blocked doubles amplitudes,
+//! `Z_ijab = Σ_cd (ac|bd) T_ijcd`, streamed from RI factors and an amplitude
+//! store, and the matching hole–hole matrices.
+//!
+//! A [`SpinPair`] fixes how one spin block is stored, one occupied pair per
+//! row:
+//!
+//! * [`SpinPair::Same`]: `T` antisymmetric in `ij` and in `ab`, stored as its
+//!   strict pairs `(i<j)` × `(a<b)`, a quarter of the full block. Summing
+//!   over `c<d` with `C⁻ = (ac|bd) − (ad|bc)` gives the same ladder.
+//! * [`SpinPair::Mixed`]: `T[(i,J), (a,B)]`, nothing to pack.
+//!
+//! `W` is formed in blocks of virtual pairs (the blocks of
+//! [`super::ladder`]); each is contracted with the amplitudes a panel of
+//! occupied pairs at a time. Those are the columns of the product, so nothing
+//! is summed across the amplitude panels, and neither tensor is ever whole in
+//! memory unless its store is.
+
+use super::ladder::{
+    for_w_blocks, npair_strict, pack_antisymmetric_rows, split_job_rows, strict_start, PairRows,
+    VvSource, PP_BLOCK_JOBS,
+};
+use super::panels::gemm_acc;
+use crate::store::{placed, PanelStore, Residency, Tier};
+use ferric_core::blas_threads::with_blas_threads;
+use ferric_core::FerricError;
+use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
+use rayon::prelude::*;
+
+/// One spin block of doubles amplitudes and its storage (see the module
+/// notes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpinPair {
+    /// Both electrons of one spin: strict pairs `(i<j)` × `(a<b)`.
+    Same {
+        /// Occupied orbitals.
+        no: usize,
+        /// Virtual orbitals.
+        nv: usize,
+    },
+    /// One electron of each spin: `(i,J)` × `(a,B)`.
+    Mixed {
+        /// Occupied orbitals of the first and the second spin.
+        no: [usize; 2],
+        /// Virtual orbitals of the first and the second spin.
+        nv: [usize; 2],
+    },
+}
+
+impl SpinPair {
+    /// Occupied pairs: rows of the store.
+    pub fn rows(self) -> usize {
+        match self {
+            SpinPair::Same { no, .. } => npair_strict(no),
+            SpinPair::Mixed { no, .. } => no[0].saturating_mul(no[1]),
+        }
+    }
+
+    /// Virtual pairs: f64 per row.
+    pub fn cols(self) -> usize {
+        match self {
+            SpinPair::Same { nv, .. } => npair_strict(nv),
+            SpinPair::Mixed { nv, .. } => nv[0].saturating_mul(nv[1]),
+        }
+    }
+
+    /// f64 in the block.
+    pub fn len(self) -> usize {
+        self.rows().saturating_mul(self.cols())
+    }
+
+    /// Whether the block has no element (a spin with fewer than two electrons).
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// First occupied indices `i`.
+    pub fn first(self) -> usize {
+        match self {
+            SpinPair::Same { no, .. } => no,
+            SpinPair::Mixed { no, .. } => no[0],
+        }
+    }
+
+    /// The store row of the first pair whose first index is `i` (all rows at
+    /// `i = first()`).
+    pub fn row_start(self, i: usize) -> usize {
+        match self {
+            SpinPair::Same { no, .. } => strict_start(i, no),
+            SpinPair::Mixed { no, .. } => i.min(no[0]) * no[1],
+        }
+    }
+
+    /// f64 per `W` row: `(d, c)` before any packing.
+    fn w_width(self) -> usize {
+        let (nd, nc) = self.w_dims();
+        nd.saturating_mul(nc)
+    }
+
+    /// The widths of `d` and `c` in a `W` row (the inner electron's, then the
+    /// outer one's). For a mixed pair the second spin is the outer electron,
+    /// so a row is `[c][D]` as the amplitudes are.
+    fn w_dims(self) -> (usize, usize) {
+        match self {
+            SpinPair::Same { nv, .. } => (nv, nv),
+            SpinPair::Mixed { nv, .. } => (nv[0], nv[1]),
+        }
+    }
+
+    fn w_pairs(self) -> PairRows {
+        match self {
+            SpinPair::Same { nv, .. } => PairRows::Strict(nv),
+            SpinPair::Mixed { nv, .. } => PairRows::Rect {
+                outer: nv[1],
+                inner: nv[0],
+            },
+        }
+    }
+
+    /// The amplitude column of the ladder row `p`.
+    fn column_of(self, p: usize) -> usize {
+        match self {
+            SpinPair::Same { .. } => p,
+            SpinPair::Mixed { nv, .. } => (p % nv[0]) * nv[1] + p / nv[0],
+        }
+    }
+}
+
+/// What a ladder does with its rows `Z[p, (ij)]`, `p` the virtual pairs in
+/// block order.
+pub enum LadderOut<'o> {
+    /// Add `Σ_{rows, cols} Z T` over the stored pairs.
+    Overlap(&'o mut f64),
+    /// Hand over each finished block, `(p0, Z)`.
+    Rows(&'o mut dyn FnMut(usize, ArrayView2<'_, f64>) -> Result<(), FerricError>),
+}
+
+/// `Σ_{p, q} z[p, q] t[q, col(p0 + p)]`, one row of `z` at a time in order.
+fn tile_overlap(pair: SpinPair, p0: usize, z: ArrayView2<'_, f64>, t: ArrayView2<'_, f64>) -> f64 {
+    let parts: Vec<f64> = (0..z.nrows())
+        .into_par_iter()
+        .map(|p| {
+            let col = t.column(pair.column_of(p0 + p));
+            z.row(p).iter().zip(col).map(|(x, y)| x * y).sum()
+        })
+        .collect();
+    parts.iter().sum()
+}
+
+/// The ladder of the amplitudes `t` (a [`SpinPair`] store) over `vv`, in
+/// blocks of `rows` virtual pairs. The factors are read once and the
+/// amplitudes once per block.
+pub fn spin_ladder(
+    vv: VvSource<'_, '_>,
+    pair: SpinPair,
+    t: &PanelStore,
+    rows: usize,
+    mut out: LadderOut<'_>,
+) -> Result<(), FerricError> {
+    if (t.rows(), t.cols()) != (pair.rows(), pair.cols()) {
+        return Err(FerricError::General(format!(
+            "spin ladder: a {}×{} amplitude store for {pair:?}",
+            t.rows(),
+            t.cols()
+        )));
+    }
+    if pair.is_empty() {
+        return Ok(());
+    }
+    let (nij, ncd, width) = (pair.rows(), pair.cols(), pair.w_width());
+    let pairs = pair.w_pairs();
+    let mut z = vec![0.0f64; rows.min(pairs.total()) * nij];
+    let err = |e| FerricError::General(format!("spin ladder: {e}"));
+    for_w_blocks(vv, pairs, pair.w_dims(), rows, |p0, jobs, mut slots| {
+        if let SpinPair::Same { nv, .. } = pair {
+            slots.par_iter_mut().for_each(|slot| {
+                let mut tmp = vec![0.0; width];
+                pack_antisymmetric_rows(nv, slot, &mut tmp);
+            });
+        }
+        let n: usize = jobs.iter().map(|&(_, b0, b1)| b1 - b0).sum();
+        let z = &mut z[..n * nij];
+        z.fill(0.0);
+        t.for_each_panel(|ij0, tp| {
+            let ij1 = ij0 + tp.nrows();
+            let z_jobs = split_job_rows(&mut *z, jobs, nij);
+            with_blas_threads(1, || {
+                slots
+                    .par_iter()
+                    .zip(z_jobs)
+                    .map(|(slot, zj)| {
+                        let m = slot.len() / width;
+                        let c = ArrayView2::from_shape((m, width), &**slot).map_err(err)?;
+                        let mut zj = ArrayViewMut2::from_shape((m, nij), zj).map_err(err)?;
+                        let mut zj = zj.slice_mut(s![.., ij0..ij1]);
+                        gemm_acc(1.0, c.slice(s![.., ..ncd]), tp.t(), &mut zj);
+                        Ok::<(), FerricError>(())
+                    })
+                    .collect::<Result<Vec<()>, FerricError>>()
+            })?;
+            if let LadderOut::Overlap(sum) = &mut out {
+                let zv = ArrayView2::from_shape((n, nij), &*z).map_err(err)?;
+                **sum += tile_overlap(pair, p0, zv.slice(s![.., ij0..ij1]), tp);
+            }
+            Ok(())
+        })?;
+        match &mut out {
+            LadderOut::Overlap(_) => Ok(()),
+            LadderOut::Rows(f) => f(p0, ArrayView2::from_shape((n, nij), &*z).map_err(err)?),
+        }
+    })
+}
+
+/// Add the ladder rows `z` (from row `p0`) of the occupied pairs from `ij0`
+/// on into `out`, whole amplitude rows of those pairs.
+fn add_ladder_rows(
+    pair: SpinPair,
+    (p0, ij0): (usize, usize),
+    z: ArrayView2<'_, f64>,
+    out: &mut [f64],
+) {
+    out.par_chunks_mut(pair.cols().max(1))
+        .enumerate()
+        .for_each(|(r, row)| {
+            for (p, &x) in z.column(ij0 + r).iter().enumerate() {
+                row[pair.column_of(p0 + p)] += x;
+            }
+        });
+}
+
+/// [`spin_ladder`] ADDED into `out`, the whole block in the amplitudes'
+/// layout.
+pub fn spin_ladder_into(
+    vv: VvSource<'_, '_>,
+    pair: SpinPair,
+    t: &PanelStore,
+    rows: usize,
+    out: &mut [f64],
+) -> Result<(), FerricError> {
+    if out.len() != pair.len() {
+        return Err(FerricError::General(format!(
+            "spin ladder: out has {} f64, not the {} of {pair:?}",
+            out.len(),
+            pair.len()
+        )));
+    }
+    let mut add = |p0: usize, z: ArrayView2<'_, f64>| -> Result<(), FerricError> {
+        add_ladder_rows(pair, (p0, 0), z, out);
+        Ok(())
+    };
+    spin_ladder(vv, pair, t, rows, LadderOut::Rows(&mut add))
+}
+
+/// A ladder kept as a store of its rows (`pair.cols()` virtual pairs of
+/// `pair.rows()`), for a residual formed a panel of occupied pairs at a time.
+pub struct SpinLadder {
+    pair: SpinPair,
+    store: PanelStore,
+}
+
+impl SpinLadder {
+    /// Rows per panel read back. Shape only; it groups element-wise
+    /// additions, so it never moves a bit.
+    pub fn panel_rows(pair: SpinPair) -> usize {
+        match pair {
+            SpinPair::Same { nv, .. } => nv.max(1),
+            SpinPair::Mixed { nv, .. } => nv[0].max(1),
+        }
+    }
+
+    /// [`spin_ladder`] stored at `tier` under the label `what`.
+    pub fn build(
+        vv: VvSource<'_, '_>,
+        pair: SpinPair,
+        t: &PanelStore,
+        rows: usize,
+        (tier, what): (Tier, &str),
+    ) -> Result<Self, FerricError> {
+        let r = Residency {
+            tier,
+            panel_rows: Self::panel_rows(pair),
+        };
+        let (n, m) = (pair.cols(), pair.rows());
+        let mut store = PanelStore::new(n, m, what, &placed(n, m, r))?;
+        let mut write = |p0: usize, z: ArrayView2<'_, f64>| -> Result<(), FerricError> {
+            store.write_rows(p0, z.as_slice().expect("whole rows are contiguous"))
+        };
+        spin_ladder(vv, pair, t, rows, LadderOut::Rows(&mut write))?;
+        store.finish_writes();
+        Ok(SpinLadder { pair, store })
+    }
+
+    /// Add the ladder of the occupied pairs from row `ij0` on into `out`
+    /// (whole amplitude rows).
+    pub fn add_into(&self, ij0: usize, out: &mut [f64]) -> Result<(), FerricError> {
+        let cols = self.pair.cols();
+        if !out.len().is_multiple_of(cols.max(1)) || ij0 * cols + out.len() > self.pair.len() {
+            return Err(FerricError::General(format!(
+                "spin ladder: {} f64 from row {ij0} are not rows of {:?}",
+                out.len(),
+                self.pair
+            )));
+        }
+        if out.is_empty() {
+            return Ok(());
+        }
+        self.store.for_each_panel(|p0, z| {
+            add_ladder_rows(self.pair, (p0, ij0), z, out);
+            Ok(())
+        })
+    }
+}
+
+/// Elements of the scratch of one block of `rows` virtual pairs of
+/// [`spin_ladder`]: the `W` panel, its ladder rows and, for a same-spin pair,
+/// the per-job packing rows.
+pub fn spin_ladder_block_elems(pair: SpinPair, rows: usize) -> usize {
+    if pair.is_empty() {
+        return 0;
+    }
+    let rows = rows.min(pair.cols());
+    let pack = match pair {
+        // At most PP_BLOCK_JOBS jobs plus one per first index touched, and
+        // never more than one per row.
+        SpinPair::Same { nv, .. } => (PP_BLOCK_JOBS + first_indices(nv, rows))
+            .min(rows)
+            .saturating_mul(pair.w_width()),
+        SpinPair::Mixed { .. } => 0,
+    };
+    rows.saturating_mul(pair.w_width().saturating_add(pair.rows()))
+        .saturating_add(pack)
+}
+
+/// The most first indices `a` that `rows` consecutive strict pairs of `nv`
+/// touch: the last pairs have the shortest rows.
+fn first_indices(nv: usize, rows: usize) -> usize {
+    let k = (0..nv).find(|&k| npair_strict(k) >= rows).unwrap_or(nv);
+    (k + 1).min(nv)
+}
+
+/// `img[(p,q),(r,s)]` (`(d0·d1, d2·d3)`, as a GEMM of two factors leaves it)
+/// copied to `[(p,r),(q,s)]`.
+fn swap_middle(img: ArrayView2<'_, f64>, (n1, n2): (usize, usize)) -> Array2<f64> {
+    img.into_shape_with_order((n1, n1, n2, n2))
+        .expect("the GEMM image is (n1², n2²)")
+        .permuted_axes([0, 2, 1, 3])
+        .as_standard_layout()
+        .into_owned()
+        .into_shape_with_order((n1 * n2, n1 * n2))
+        .expect("fresh copy")
+}
+
+/// The hole–hole matrix `V[(i,j),(k,l)] = (ik|jl)` from its image
+/// `[(i,k),(j,l)]`, `i, k` in the first occupied space and `j, l` in the
+/// second. The hh ladder is `V T`, rows of `T` the pairs `(k,l)`
+/// ([`super::panels::row_panels_gemm_acc`]).
+pub fn hole_matrix(img: ArrayView2<'_, f64>, no: (usize, usize)) -> Array2<f64> {
+    swap_middle(img, no)
+}
+
+/// [`hole_matrix`] for amplitudes stored as strict pairs:
+/// `V[(i<j),(k<l)] = (ik|jl) − (il|jk)`.
+pub fn strict_hole_matrix(img: ArrayView2<'_, f64>, no: usize) -> Array2<f64> {
+    let pairs: Vec<(usize, usize)> = (0..no)
+        .flat_map(|i| (i + 1..no).map(move |j| (i, j)))
+        .collect();
+    Array2::from_shape_fn((pairs.len(), pairs.len()), |(p, q)| {
+        let ((i, j), (k, l)) = (pairs[p], pairs[q]);
+        img[[i * no + k, j * no + l]] - img[[i * no + l, j * no + k]]
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::panels::row_panels_gemm_acc;
+    use super::*;
+    use crate::store::Panels;
+
+    fn f(x: usize) -> f64 {
+        (x as f64 * 0.731_058_5).sin()
+    }
+
+    const NAUX: usize = 11;
+
+    fn factor(seed: usize, n: usize) -> Array2<f64> {
+        Array2::from_shape_fn((NAUX, n * n), |(p, x)| {
+            let (a, c) = ((x / n).min(x % n), (x / n).max(x % n));
+            f(seed + p * 131 + a * 17 + c * 3) / (1.0 + p as f64)
+        })
+    }
+
+    fn panels(b: &Array2<f64>, tier: Tier, panel_rows: usize) -> Panels<'static> {
+        let b = b.clone();
+        let r = Residency { tier, panel_rows };
+        Panels::build(b.nrows(), b.ncols(), "test B_vv", &r, move |p0, mut out| {
+            let p1 = p0 + out.nrows();
+            out.assign(&b.slice(s![p0..p1, ..]));
+            Ok(())
+        })
+        .expect("factor panels")
+    }
+
+    /// The full `T_ijcd` behind a store row and column.
+    fn full(pair: SpinPair, t: &Array2<f64>, ij: (usize, usize), cd: (usize, usize)) -> f64 {
+        match pair {
+            SpinPair::Mixed { no, nv } => t[[ij.0 * no[1] + ij.1, cd.0 * nv[1] + cd.1]],
+            SpinPair::Same { no, nv } => {
+                if ij.0 == ij.1 || cd.0 == cd.1 {
+                    return 0.0;
+                }
+                let at = |x: (usize, usize), n: usize| {
+                    let (lo, hi) = (x.0.min(x.1), x.0.max(x.1));
+                    strict_start(lo, n) + hi - lo - 1
+                };
+                let sign = if (ij.0 < ij.1) == (cd.0 < cd.1) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                sign * t[[at(ij, no), at(cd, nv)]]
+            }
+        }
+    }
+
+    /// The occupied (or virtual) pairs of the store rows (or columns).
+    fn pairs_of(same: bool, n: [usize; 2]) -> Vec<(usize, usize)> {
+        (0..n[0])
+            .flat_map(|i| (if same { i + 1 } else { 0 }..n[1]).map(move |j| (i, j)))
+            .collect()
+    }
+
+    fn spaces(pair: SpinPair) -> (bool, [usize; 2], [usize; 2]) {
+        match pair {
+            SpinPair::Same { no, nv } => (true, [no; 2], [nv; 2]),
+            SpinPair::Mixed { no, nv } => (false, no, nv),
+        }
+    }
+
+    /// `Σ_cd Σ_P B1[P,ac] B2[P,bd] T_ijcd` by nested sums over the full
+    /// (unpacked) tensors.
+    fn reference(pair: SpinPair, b: [&Array2<f64>; 2], t: &Array2<f64>) -> Array2<f64> {
+        let (same, no, nv) = spaces(pair);
+        let (occ, vir) = (pairs_of(same, no), pairs_of(same, nv));
+        Array2::from_shape_fn((occ.len(), vir.len()), |(r, k)| {
+            let (a, v) = vir[k];
+            let mut z = 0.0;
+            for c in 0..nv[0] {
+                for d in 0..nv[1] {
+                    let w: f64 = (0..NAUX)
+                        .map(|p| b[0][[p, a * nv[0] + c]] * b[1][[p, v * nv[1] + d]])
+                        .sum();
+                    z += w * full(pair, t, occ[r], (c, d));
+                }
+            }
+            z
+        })
+    }
+
+    const PAIRS: [SpinPair; 2] = [
+        SpinPair::Same { no: 4, nv: 7 },
+        SpinPair::Mixed {
+            no: [4, 3],
+            nv: [6, 7],
+        },
+    ];
+
+    /// Same- and mixed-spin ladders equal the nested sum over the unpacked
+    /// tensors, whole, as an overlap and through the packed store, with the
+    /// same bits on every tier and at 1 and 4 threads.
+    #[test]
+    fn spin_ladders_match_the_nested_sum_on_every_tier() {
+        for pair in PAIRS {
+            let (same, _, nv) = spaces(pair);
+            let (b1, b2) = (factor(1, nv[0]), factor(if same { 1 } else { 900 }, nv[1]));
+            let t =
+                Array2::from_shape_fn((pair.rows(), pair.cols()), |(r, c)| f(5 + 97 * r + 7 * c));
+            let want = reference(pair, [&b1, &b2], &t);
+            assert!(want.iter().any(|x| x.abs() > 1e-2), "vacuous");
+            for (rows, pr, tr) in [(1, NAUX, 100), (5, 4, 2), (1000, 3, 5)] {
+                let mut seen: Vec<Vec<u64>> = Vec::new();
+                for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
+                    let t_tier = if tier == Tier::Recompute {
+                        Tier::Disk
+                    } else {
+                        tier
+                    };
+                    let r = Residency {
+                        tier: t_tier,
+                        panel_rows: tr,
+                    };
+                    let mut ts = PanelStore::new(pair.rows(), pair.cols(), "test T", &r).unwrap();
+                    ts.write_rows(0, t.as_slice().unwrap()).unwrap();
+                    ts.finish_writes();
+                    let (mut p1, mut p2) = (panels(&b1, tier, pr), panels(&b2, tier, pr));
+                    let mut run = |out: LadderOut<'_>| {
+                        let vv = if same {
+                            VvSource::Same(&mut p1)
+                        } else {
+                            VvSource::Mixed {
+                                outer: &mut p2,
+                                inner: &mut p1,
+                            }
+                        };
+                        spin_ladder(vv, pair, &ts, rows, out).unwrap();
+                    };
+                    let mut z = vec![0.0; pair.len()];
+                    let mut add = |p0: usize, v: ArrayView2<'_, f64>| -> Result<(), FerricError> {
+                        add_ladder_rows(pair, (p0, 0), v, &mut z);
+                        Ok(())
+                    };
+                    let pool = rayon::ThreadPoolBuilder::new()
+                        .num_threads(if tier == Tier::Disk { 1 } else { 4 })
+                        .build()
+                        .unwrap();
+                    pool.in_place_scope(|_| run(LadderOut::Rows(&mut add)));
+                    let mut e = 0.0;
+                    run(LadderOut::Overlap(&mut e));
+                    let e_want: f64 = want.iter().zip(&t).map(|(x, y)| x * y).sum();
+                    assert!((e - e_want).abs() < 1e-11, "{pair:?}: {e} vs {e_want}");
+                    for (x, y) in z.iter().zip(&want) {
+                        assert!((x - y).abs() < 1e-12, "{pair:?} {tier:?}: {x} vs {y}");
+                    }
+                    let vv = if same {
+                        VvSource::Same(&mut p1)
+                    } else {
+                        VvSource::Mixed {
+                            outer: &mut p2,
+                            inner: &mut p1,
+                        }
+                    };
+                    let kept = SpinLadder::build(vv, pair, &ts, rows, (t_tier, "test Z")).unwrap();
+                    let mut unpacked = vec![0.0; pair.len()];
+                    let step = 2 * pair.cols();
+                    for (k, run) in unpacked.chunks_mut(step).enumerate() {
+                        kept.add_into(2 * k, run).unwrap();
+                    }
+                    assert!(unpacked == z, "{pair:?} {tier:?}: packed store");
+                    let mut bits: Vec<u64> = z.iter().map(|x| x.to_bits()).collect();
+                    bits.push(e.to_bits());
+                    seen.push(bits);
+                }
+                assert!(seen.iter().all(|b| *b == seen[0]), "{pair:?} rows {rows}");
+            }
+        }
+    }
+
+    /// Dense integrals give the ladder their own factors give.
+    #[test]
+    fn a_dense_source_gives_the_factored_ladder() {
+        for pair in PAIRS {
+            let (same, _, nv) = spaces(pair);
+            let (b1, b2) = (factor(1, nv[0]), factor(if same { 1 } else { 900 }, nv[1]));
+            let t = Array2::from_shape_fn((pair.rows(), pair.cols()), |(r, c)| f(r * 31 + c));
+            let want = reference(pair, [&b1, &b2], &t);
+            let flat = t.iter().copied().collect();
+            let ts = PanelStore::from_vec(pair.rows(), pair.cols(), 3, "test T", flat).unwrap();
+            let v = b1.t().dot(&b2); // [(b d), (a c)]
+            let mut z = vec![0.0; pair.len()];
+            spin_ladder_into(VvSource::Dense(v.view()), pair, &ts, 4, &mut z).unwrap();
+            for (x, y) in z.iter().zip(&want) {
+                assert!((x - y).abs() < 1e-12, "{pair:?}: {x} vs {y}");
+            }
+        }
+    }
+
+    /// The hole matrices contract to `Σ_kl (ik|jl) T_kl` over all `k, l`.
+    #[test]
+    fn hole_matrices_match_the_nested_sum() {
+        for pair in PAIRS {
+            let (same, no, nv) = spaces(pair);
+            let img = Array2::from_shape_fn((no[0] * no[0], no[1] * no[1]), |(x, y)| f(x * 7 + y));
+            let t = Array2::from_shape_fn((pair.rows(), pair.cols()), |(r, c)| f(r * 31 + c));
+            let v = if same {
+                strict_hole_matrix(img.view(), no[0])
+            } else {
+                hole_matrix(img.view(), (no[0], no[1]))
+            };
+            let flat = t.iter().copied().collect();
+            let ts = PanelStore::from_vec(pair.rows(), pair.cols(), 2, "test T", flat).unwrap();
+            let mut got = Array2::<f64>::zeros(t.raw_dim());
+            row_panels_gemm_acc(v.view(), &ts, &mut got.view_mut()).unwrap();
+            let (occ, vir) = (pairs_of(same, no), pairs_of(same, nv));
+            for (r, &(i, j)) in occ.iter().enumerate() {
+                for (c, &ab) in vir.iter().enumerate() {
+                    let mut want = 0.0;
+                    for k in 0..no[0] {
+                        for l in 0..no[1] {
+                            let w = img[[i * no[0] + k, j * no[1] + l]];
+                            want += w * full(pair, &t, (k, l), ab);
+                        }
+                    }
+                    assert!((got[[r, c]] - want).abs() < 1e-12);
+                }
+            }
+        }
+    }
+
+    /// No block holds more packing rows than it is charged for.
+    #[test]
+    fn a_block_is_charged_for_every_job() {
+        for nv in [2, 5, 13] {
+            let pair = SpinPair::Same { no: 3, nv };
+            for rows in 1..=npair_strict(nv) {
+                let mut most = 0;
+                let b = Array2::<f64>::zeros((1, nv * nv));
+                let mut p = panels(&b, Tier::Memory, 1);
+                let vv = VvSource::Same(&mut p);
+                for_w_blocks(vv, pair.w_pairs(), pair.w_dims(), rows, |_, jobs, _| {
+                    most = most.max(jobs.len());
+                    Ok(())
+                })
+                .unwrap();
+                let held = rows * (nv * nv + pair.rows()) + most * nv * nv;
+                assert!(held <= spin_ladder_block_elems(pair, rows), "{nv} {rows}");
+            }
+        }
+    }
+}
