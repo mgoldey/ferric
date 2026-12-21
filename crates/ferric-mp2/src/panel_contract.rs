@@ -17,9 +17,10 @@
 //! same bits on every tier.
 
 use crate::mo_factors::{DressStream, MoPair};
-use crate::rimp2::MO_STREAM_CHUNK;
+use crate::rimp2::{mo_transform_rows, DressRows, MO_STREAM_CHUNK};
 use crate::u_mp3_eri::gemm_acc;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::zeros_huge_paged;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -193,28 +194,33 @@ pub enum AoRows<'a> {
 }
 
 impl<'a> AoRows<'a> {
-    /// The AO rows a factor at `tier` should read: the dense tensor when
-    /// the factor is stored (the producer runs once, at build), otherwise
-    /// (recomputed) integral-direct in blocks of `blk` aux rows, dropping
-    /// the dense tensor.
-    pub fn for_tier(
-        eri3: Array3<f64>,
-        tier: Tier,
+    /// The AO rows for a factor that will live at `tier`, `rows` aux rows
+    /// held at once: the dense tensor when that is all of them and the
+    /// factor is stored, otherwise integral-direct in blocks of `rows` (at
+    /// most `MO_STREAM_CHUNK`, all the transform reads at a time;
+    /// [`direct_rows`](Self::direct_rows)). A recomputed factor is always
+    /// direct: it would otherwise hold the dense tensor for the whole run.
+    /// The blocking never changes a bit.
+    pub fn for_rows(
         (op, obs, aux): (Operator, &'a PreparedBasis, &'a PreparedBasis),
-        blk: usize,
-    ) -> Self {
-        match tier {
-            Tier::Recompute => {
-                drop(eri3);
-                AoRows::Direct {
-                    op,
-                    obs,
-                    aux,
-                    blk: blk.max(1),
-                }
-            }
-            Tier::Memory | Tier::Disk => AoRows::Dense(eri3),
+        rows: usize,
+        tier: Tier,
+    ) -> Result<Self, FerricError> {
+        if tier != Tier::Recompute && rows >= aux.nbasis() {
+            let eri3 = ferric_integrals::threeindex::eri3_tensor(op, obs, aux)?;
+            return Ok(AoRows::Dense(eri3));
         }
+        Ok(AoRows::Direct {
+            op,
+            obs,
+            aux,
+            blk: Self::direct_rows(rows, aux.nbasis()),
+        })
+    }
+
+    /// Aux rows per integral-direct block when `rows` of `naux` are asked for.
+    pub fn direct_rows(rows: usize, naux: usize) -> usize {
+        rows.min(naux).clamp(1, MO_STREAM_CHUNK)
     }
 
     /// Feed every AO row, in order, to `stream`.
@@ -233,49 +239,148 @@ impl<'a> AoRows<'a> {
             }
         }
     }
+
+    /// The MO rows `c_leftᵀ (Q|μν) c_right` for `Q` in `q0..q1`. Each row
+    /// reads only its own AO row, so the AO blocks never change a bit.
+    fn mo_rows(
+        &self,
+        (q0, q1): (usize, usize),
+        (left, right): (&Array2<f64>, &Array2<f64>),
+    ) -> Result<Array2<f64>, FerricError> {
+        let (op, obs, aux, blk) = match self {
+            AoRows::Dense(eri3) => {
+                let rows = eri3.slice(s![q0..q1, .., ..]);
+                return Ok(mo_transform_rows(rows, left, right));
+            }
+            AoRows::Direct { op, obs, aux, blk } => (*op, *obs, *aux, (*blk).max(1)),
+        };
+        let part = |r0: usize, r1: usize| -> Result<Array2<f64>, FerricError> {
+            let rows = ferric_integrals::threeindex::eri3_block(op, obs, aux, r0, r1)?;
+            Ok(mo_transform_rows(rows.view(), left, right))
+        };
+        if blk >= q1 - q0 {
+            return part(q0, q1);
+        }
+        let mut out = Array2::<f64>::zeros((q1 - q0, left.ncols() * right.ncols()));
+        for r0 in (q0..q1).step_by(blk) {
+            let r1 = (r0 + blk).min(q1);
+            out.slice_mut(s![r0 - q0..r1 - q0, ..])
+                .assign(&part(r0, r1)?);
+        }
+        Ok(out)
+    }
+}
+
+/// The dressed blocks of `pairs` (`(naux, width)` each, in pair order) from
+/// one pass over `ao`: [`crate::mo_factors::dressed_mo_blocks`] with the AO
+/// rows of a panelled factor, the same bits at any AO blocking.
+pub fn dressed_blocks_from(
+    ao: &AoRows<'_>,
+    m: &Array2<f64>,
+    pairs: &[MoPair<'_>],
+) -> Result<Vec<Array2<f64>>, FerricError> {
+    let mut stream = DressStream::new(m, pairs, (0, m.nrows()), MO_STREAM_CHUNK);
+    ao.feed(m.ncols(), &mut stream)?;
+    Ok(stream.finish())
+}
+
+/// Dress the output row bands `(p0, rows)` of one factor in ONE pass over
+/// `ao` (`rows` arrive zeroed). Each band runs its own dressing GEMM per
+/// global `MO_STREAM_CHUNK` chunk, exactly as if it were dressed alone, so
+/// how many bands share a pass never changes a bit.
+fn dress_bands(
+    ao: &AoRows<'_>,
+    (m, dress): (&Array2<f64>, &DressRows),
+    coeffs: (&Array2<f64>, &Array2<f64>),
+    bands: &mut [(usize, Array2<f64>)],
+) -> Result<(), FerricError> {
+    let naux = m.ncols();
+    for q0 in (0..naux).step_by(MO_STREAM_CHUNK) {
+        let q1 = (q0 + MO_STREAM_CHUNK).min(naux);
+        let mo = ao.mo_rows((q0, q1), coeffs)?;
+        for (p0, out) in bands.iter_mut() {
+            let band = (*p0, *p0 + out.nrows());
+            dress.chunk(m, band, (q0, q1), &mo.view(), out);
+        }
+    }
+    Ok(())
+}
+
+/// [`dressed_factor_panels_built`] with one panel dressed per pass over the
+/// AO rows.
+pub fn dressed_factor_panels<'a>(
+    ao: AoRows<'a>,
+    m: Array2<f64>,
+    coeffs: (Array2<f64>, Array2<f64>),
+    what: &str,
+    r: Residency,
+) -> Result<Panels<'a>, FerricError> {
+    dressed_factor_panels_built(ao, m, coeffs, what, (r, r.panel_rows))
 }
 
 /// The dressed RI factor `B[P, (pq)] = Σ_Q m[P,Q] (c_leftᵀ (Q|μν) c_right)_pq`
-/// (`naux × nleft·nright`, rows `P`) as [`Panels`] at `r`.
+/// (`naux × nleft·nright`, rows `P`) as [`Panels`] at `r`, a stored one built
+/// `build_rows` aux rows per pass over the AO rows (rounded down to whole
+/// panels, at least one).
 ///
-/// The producer dresses one output band of `r.panel_rows` aux rows over
-/// every AO row, k-blocked in the global `MO_STREAM_CHUNK` chunks, so the
-/// AO blocking (dense or direct) never changes a bit and the tier never
-/// does: one band (`panel_rows = naux`) is the bits of
-/// [`crate::mo_transform::DressedRi`]; a narrower band splits the dressing
-/// GEMM's rows, which may move the last bits, so the band must come from
+/// Every panel of `r.panel_rows` aux rows is dressed by its own GEMMs,
+/// k-blocked in the global `MO_STREAM_CHUNK` chunks, so neither the AO
+/// blocking (dense or direct), nor `build_rows`, nor the tier ever changes a
+/// bit: one panel (`panel_rows = naux`) is the bits of
+/// [`crate::mo_transform::DressedRi`]; a narrower one splits the dressing
+/// GEMM's rows, which may move the last bits, so the panel must come from
 /// (shape, budget) like every other width. A recomputed panel re-runs the
 /// integrals (when `ao` is direct) and the transform of every aux row, so it
-/// is the last resort. Holds one band beside its panel while producing,
-/// except in memory in one band, where the dressed block becomes the store.
-pub fn dressed_factor_panels<'a>(
+/// is the last resort. Holds one chunk of MO rows and the rows being built
+/// (one panel when recomputed) while producing; in memory in one panel the
+/// dressed block becomes the store.
+pub fn dressed_factor_panels_built<'a>(
     ao: AoRows<'a>,
     m: Array2<f64>,
     (left, right): (Array2<f64>, Array2<f64>),
     what: &str,
-    r: Residency,
+    (r, build_rows): (Residency, usize),
 ) -> Result<Panels<'a>, FerricError> {
     let naux = m.nrows();
     let cols = left.ncols() * right.ncols();
     let r = placed(naux, cols, r);
-    if r.tier == Tier::Memory && r.panel_rows >= naux {
-        // One band in memory: the dressed block IS the store (no band copy).
-        let pairs = [MoPair::new(&left, &right)];
-        let mut stream = DressStream::new(&m, &pairs, (0, naux), MO_STREAM_CHUNK);
-        ao.feed(naux, &mut stream)?;
-        let block = stream.finish().pop().expect("one pair in, one block out");
-        let (data, _) = block.into_raw_vec_and_offset();
-        return Ok(Panels::stored(PanelStore::from_vec(
-            naux, cols, naux, what, data,
-        )?));
+    let dress = DressRows::of(&m);
+    let zeros = move |n: usize| -> Array2<f64> { zeros_huge_paged((n, cols)) };
+    if r.tier == Tier::Recompute {
+        return Panels::build(naux, cols, what, &r, move |p0, mut out| {
+            let mut band = [(p0, zeros(out.nrows()))];
+            dress_bands(&ao, (&m, &dress), (&left, &right), &mut band)?;
+            out.assign(&band[0].1);
+            Ok(())
+        });
     }
-    Panels::build(naux, cols, what, &r, move |p0, mut out| {
-        let pairs = [MoPair::new(&left, &right)];
-        let mut stream = DressStream::new(&m, &pairs, (p0, p0 + out.nrows()), MO_STREAM_CHUNK);
-        ao.feed(naux, &mut stream)?;
-        out.assign(&stream.finish().pop().expect("one pair in, one block out"));
-        Ok(())
-    })
+    let panel = r.panel_rows.clamp(1, naux.max(1));
+    let build = |p0: usize, p1: usize| -> Result<Vec<(usize, Array2<f64>)>, FerricError> {
+        let mut bands: Vec<(usize, Array2<f64>)> = (p0..p1)
+            .step_by(panel)
+            .map(|p| (p, zeros(panel.min(p1 - p))))
+            .collect();
+        dress_bands(&ao, (&m, &dress), (&left, &right), &mut bands)?;
+        Ok(bands)
+    };
+    if r.tier == Tier::Memory && panel >= naux {
+        // One panel in memory: the dressed block IS the store (no copy).
+        let data = match build(0, naux)?.pop() {
+            Some((_, block)) => block.into_raw_vec_and_offset().0,
+            None => Vec::new(), // naux = 0
+        };
+        let store = PanelStore::from_vec(naux, cols, naux, what, data)?;
+        return Ok(Panels::stored(store));
+    }
+    let mut store = PanelStore::new(naux, cols, what, &r)?;
+    let step = (build_rows / panel).max(1) * panel;
+    for p0 in (0..naux).step_by(step) {
+        for (p, rows) in build(p0, (p0 + step).min(naux))? {
+            store.write_rows(p, rows.as_slice().expect("a standard-layout block"))?;
+        }
+        store.finish_writes();
+    }
+    Ok(Panels::stored(store))
 }
 
 /// `out += lhsᵀ B` with `lhs` `(naux, m)` and `B` `(naux, n)` read one aux
@@ -358,6 +463,31 @@ pub fn write_pair_column(
             None => t.write_rows(j * no + k, &row.to_vec())?,
         }
     }
+    Ok(())
+}
+
+/// Form the rows `r0..r0 + n` of a store that is still zero there:
+/// `f` gets them zeroed, in place in memory, else in `buf`, which is then
+/// written out (and flushed, so the page cache never holds the whole store).
+/// Nothing is read back.
+pub fn form_rows(
+    t: &mut PanelStore,
+    (r0, n): (usize, usize),
+    buf: &mut Vec<f64>,
+    f: impl FnOnce(&mut [f64]) -> Result<(), FerricError>,
+) -> Result<(), FerricError> {
+    if t.tier() == Tier::Memory {
+        let mut res = Ok(());
+        t.update_rows(r0, n, buf, |mut rows| {
+            res = f(rows.as_slice_mut().expect("whole rows are contiguous"));
+        })?;
+        return res;
+    }
+    buf.clear();
+    buf.resize(n * t.cols(), 0.0);
+    f(&mut buf[..])?;
+    t.write_rows(r0, &buf[..])?;
+    t.finish_writes();
     Ok(())
 }
 
@@ -477,7 +607,52 @@ mod tests {
                 seen.push(bits(&got));
             }
             assert!(seen.iter().all(|b| *b == seen[0]), "band {band}");
+            // How many panels one AO pass dresses changes no bit.
+            for build_rows in [1, 2 * band, naux] {
+                for tier in [Tier::Memory, Tier::Disk] {
+                    let p = dressed_factor_panels_built(
+                        AoRows::Dense(eri.clone()),
+                        m.clone(),
+                        (cl.clone(), cr.clone()),
+                        "test factor",
+                        (res(tier, band), build_rows),
+                    )
+                    .unwrap();
+                    let all = p.store().unwrap().to_vec().unwrap();
+                    let got: Vec<u64> = all.iter().map(|x| x.to_bits()).collect();
+                    assert!(got == seen[0], "band {band}, build {build_rows}, {tier:?}");
+                }
+            }
         }
+    }
+
+    /// Rows formed through `form_rows` arrive zeroed and are the same on
+    /// either tier; a producer's error comes back.
+    #[test]
+    fn formed_rows_are_tier_free_and_errors_propagate() {
+        let mut out = Vec::new();
+        for tier in [Tier::Memory, Tier::Disk] {
+            let mut t = PanelStore::new(5, 3, "test rows", &res(tier, 1)).unwrap();
+            let mut buf = vec![7.0; 4];
+            for r0 in [0, 2, 4] {
+                let n = 2.min(5 - r0);
+                form_rows(&mut t, (r0, n), &mut buf, |rows| {
+                    assert_eq!(rows.len(), n * 3);
+                    for (k, x) in rows.iter_mut().enumerate() {
+                        assert_eq!(*x, 0.0);
+                        *x += (10 * r0 + k) as f64;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            }
+            let bad = form_rows(&mut t, (0, 1), &mut buf, |_| {
+                Err(FerricError::General("no".into()))
+            });
+            assert!(bad.is_err());
+            out.push(t.to_vec().unwrap());
+        }
+        assert_eq!(out[0], out[1]);
     }
 
     /// Both panel GEMMs: one panel is the plain GEMM; narrower panels give
