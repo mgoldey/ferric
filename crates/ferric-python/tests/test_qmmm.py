@@ -245,9 +245,15 @@ def test_run_qmmm_rks_pbe_matches_pyscf():
     sys = _water_dft_ref_system(ref)
     r = ferric.run_qmmm(sys, "sto-3g", method="rks", xc="PBE", density_conv=1e-8)
     assert r.converged
-    # 2e-5: the same PBE/cc-pVDZ absolute-energy bar dft_pbe.rs uses (see
-    # crates/ferric-scf/tests/qmmm_dft_vs_pyscf.rs for the measured floor).
-    assert r.energy == pytest.approx(ref["e_total"], abs=2e-5)
+    # run_qmmm has no grid keywords, so it runs the default grid (75 x 302,
+    # SSF partition), while the stored reference is PySCF on a flat 75 x 110
+    # grid that sits 36 uHa from a 150 x 974 grid. PySCF with the stored
+    # reference's recipe (scripts/gen_pyscf_qmmm_dft_refs.py) but
+    # atom_grid = (75, 302) and becke_scheme = stratmann gives the value
+    # below; ferric's default meets it to 5e-8 Ha (2026-12-20).
+    pyscf_75x302_ssf = -75.2520104014
+    assert r.energy == pytest.approx(pyscf_75x302_ssf, abs=1e-6)
+    assert abs(ref["e_total"] - pyscf_75x302_ssf) > 1e-5  # the grids do differ
 
 
 def test_run_qmmm_uks_pbe_matches_pyscf():

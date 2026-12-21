@@ -1058,6 +1058,7 @@ class AoIntegrals:
         grid_angular: int | None = None,
         grid_prune: str | None = None,
         grid_weight_cut: float | None = None,
+        grid_partition: Literal["ssf", "becke"] | None = None,
     ) -> XcFunctional:
         """The functional on run_dft's grid (same grid kwargs), built once."""
         ...
@@ -5721,6 +5722,7 @@ def run_uks(
     fock_hook_grad: SpinFockHookGrad | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
+    grid_partition: Literal["ssf", "becke"] | None = None,
 ) -> UhfResult:
     """Unrestricted Kohn-Sham (open-shell DFT): solve_uhf with RhfConfig.xc set,
     the route the CLI takes for kind="ksdft" on an open-shell molecule.
@@ -5796,6 +5798,7 @@ def run_roks(
     fock_hook_grad: SpinFockHookGrad | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
+    grid_partition: Literal["ssf", "becke"] | None = None,
 ) -> UhfResult:
     """Restricted open-shell Kohn-Sham: solve_rohf with RhfConfig.xc set, the
     route the CLI takes for kind="rohf" with [dft] functional.
@@ -7376,6 +7379,7 @@ def run_dft(
     rsh_lr_anchor: Literal["link"] | None = None,
     rsh_lr_anchor_threshold: float | None = None,
     rsh_sr_ace: int | None = None,
+    grid_partition: Literal["ssf", "becke"] | None = None,
 ) -> DftResult:
     """Kohn-Sham DFT (closed-shell).
 
@@ -7459,7 +7463,7 @@ def run_dft(
     a zero correction".
 
     `grid_radial` / `grid_angular` / `grid_prune` set the main XC grid. All
-    `None` (the default) is the production grid: 75x110 pruned with
+    `None` (the default) is the production grid: 75x302 pruned with
     `"nwchem-radial"` (50 radial shells for H/He, 66 for Li-Ne) and a 1e-14
     weight cutoff. A size given alone keeps that scheme at that size. `grid_angular`
     must be a supported Lebedev order: 6, 14, 26, 38, 50, 74, 86, 110, 146,
@@ -7472,6 +7476,12 @@ def run_dft(
     `"defgrid1"` / `"defgrid2"` / `"defgrid3"` are ORCA's DEFGRIDs, which fix
     both grid sizes themselves, so combining one with `grid_radial` or
     `grid_angular` raises ValueError. Any other value raises ValueError.
+    `grid_partition` splits space among the atoms: `"ssf"` (the default,
+    Stratmann-Scuseria-Frisch: a compact step, so distant atoms drop out and
+    the weights cost about `O(natoms)` per point) or `"becke"` (Becke 1988,
+    the default before Dec 2026; PySCF's `grids.becke_scheme = original_becke`,
+    with `radii_adjust = becke_atomic_radii_adjust`). The two differ by about
+    the grid's own quadrature error. Any other value raises ValueError.
     Pruning has no table at `grid_angular=50`. With `with_gradient=True` the analytic gradient
     differentiates the grid the SCF ran on (including a pruned one).
     `grid_weight_cut` (ORCA's WeightCut, e.g. 1e-14) drops every main-grid
@@ -7603,6 +7613,7 @@ def run_dft(
     rsh_lr_anchor: Literal["link"] | None = None,
     rsh_lr_anchor_threshold: float | None = None,
     rsh_sr_ace: int | None = None,
+    grid_partition: Literal["ssf", "becke"] | None = None,
 ) -> SymmetricRhfResult:
     """Point-group-blocked closed-shell RKS (see the ``symmetry=True``
     paragraph of the DftResult overload). Same density-fitting defaults:
@@ -7700,6 +7711,7 @@ def run_dft(
     rsh_lr_anchor: Literal["link"] | None = None,
     rsh_lr_anchor_threshold: float | None = None,
     rsh_sr_ace: int | None = None,
+    grid_partition: Literal["ssf", "becke"] | None = None,
 ) -> DftResult | SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...
@@ -7710,6 +7722,7 @@ def dft_grid_point_count(
     grid_angular: int | None = None,
     grid_prune: str | None = None,
     grid_weight_cut: float | None = None,
+    grid_partition: Literal["ssf", "becke"] | None = None,
 ) -> int:
     """Number of points in the main XC grid `run_dft` builds with these kwargs.
 
@@ -7756,6 +7769,7 @@ def run_ksdft(
     ri_j_precision: str | None = None,
     dm0: NDArray[np.float64] | None = None,
     relativistic: Literal["x2c1e"] | None = None,
+    grid_partition: Literal["ssf", "becke"] | None = None,
 ) -> DftResult:
     """Kohn-Sham DFT (closed-shell). Alias of run_dft (same grid_* kwargs,
     grid_weight_cut included).
@@ -7807,6 +7821,7 @@ def run_ksdft(
     ri_j_precision: str | None = None,
     dm0: None = None,
     relativistic: Literal["x2c1e"] | None = None,
+    grid_partition: Literal["ssf", "becke"] | None = None,
 ) -> SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...
@@ -7841,6 +7856,7 @@ def run_ksdft(
     ri_j_precision: str | None = None,
     dm0: NDArray[np.float64] | None = None,
     relativistic: Literal["x2c1e"] | None = None,
+    grid_partition: Literal["ssf", "becke"] | None = None,
 ) -> DftResult | SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...
@@ -8837,6 +8853,7 @@ def run_tddft(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     kernel: str = "full",
+    grid_partition: Literal["ssf", "becke"] | None = None,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
@@ -8855,7 +8872,7 @@ def run_tddft(
     Grid: the grid_* kwargs mean what they mean in run_dft. With none set, a
     meta-GGA (SCAN, r2SCAN, TPSS, or a hybrid such as TPSSh, M06-2X) runs
     on 150x434 nwchem-radial (default
-    weight cut), every other functional on the production 75x110
+    weight cut), every other functional on the production 75x302
     nwchem-radial grid. On 75x110, r2SCAN water roots sit up to 2.1e-3 eV
     from a flat 150x590 grid; on 150x434, within 1e-4 eV. Any grid_* kwarg
     replaces that default. With functional=None a grid_* kwarg is a

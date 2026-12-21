@@ -84,6 +84,7 @@ impl Default for CosxGridSchedule {
                 n_angular,
                 prune,
                 weight_cut: None,
+                partition: ferric_dft::becke::PartitionScheme::Becke,
             },
             switch_dp_max: COSX_DEFAULT_SWITCH_DP_MAX,
         }
@@ -378,6 +379,7 @@ mod tests {
                 n_angular: 26,
                 prune: Some(ferric_dft::prune::PruneScheme::Sgx),
                 weight_cut: None,
+                partition: ferric_dft::becke::PartitionScheme::Becke,
             },
             ..Default::default()
         };

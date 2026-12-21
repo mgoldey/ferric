@@ -1200,6 +1200,11 @@
        "default": "None",
        "kind": "POSITIONAL_OR_KEYWORD",
        "name": "grid_weight_cut"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "grid_partition"
       }
      ]
     }
@@ -6006,6 +6011,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "grid_weight_cut"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_partition"
    }
   ],
   "einsum": [
@@ -7770,6 +7780,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "rsh_sr_ace"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_partition"
    }
   ],
   "run_double_hybrid": [
@@ -8959,6 +8974,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "relativistic"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_partition"
    }
   ],
   "run_laplace_mp2": [
@@ -12195,6 +12215,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "gc_kernel"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_partition"
    }
   ],
   "run_roks_gamma": [
@@ -13014,6 +13039,11 @@
     "default": "'full'",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "kernel"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_partition"
    }
   ],
   "run_tdhf_static_polarizability": [
@@ -14060,6 +14090,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "gc_kernel"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grid_partition"
    }
   ],
   "run_uks_gamma": [

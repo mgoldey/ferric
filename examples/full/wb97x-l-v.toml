@@ -100,7 +100,8 @@ lambda = 0.6                  # wB97X-L-V double-hybrid lambda
 omega = 0.1                   # wB97X-L-V double-hybrid omega, Bohr^-1
 grid_prune = "nwchem-radial"  # none | nwchem | nwchem-radial | defgrid1..3
 grid_radial = 75              # radial points per atom
-grid_angular = 110            # Lebedev order
+grid_angular = 302            # Lebedev order
+grid_partition = "ssf"        # ssf | becke
 grid_weight_cut = 1e-14       # drop grid points with |weight| below this; 0 = off
 # functional: XC functional name (LDA, PBE, B3LYP, ...) or libxc name; not read here: this kind sets its functional elsewhere
 # dispersion: d3bj | d3bj(<functional>) | mbd | mbd(<functional>); not read here: Kohn-Sham SCF and the MP2 double hybrids only
