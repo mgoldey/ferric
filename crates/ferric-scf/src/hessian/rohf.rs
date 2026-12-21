@@ -150,6 +150,7 @@ use crate::hessian_df_k::{RikMutants, UhfDfMutants};
 use crate::result::{ScfResult, Spin};
 use crate::rhf::RhfConfig;
 use crate::screening::SchwarzBounds;
+use crate::semicanonical::is_semicanonicalized;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
@@ -576,12 +577,6 @@ impl Response<'_> {
         }
         first + tri(&dy[0], fb, db) + tri(da, fy_b, db) + tri(da, fb, &dy[1])
     }
-}
-
-/// A `Spin::Unrestricted` result that kept the ROHF spin Focks: the output of
-/// [`crate::semicanonical::unrestricted_reference`].
-fn is_semicanonicalized(res: &ScfResult) -> bool {
-    res.spin == Spin::Unrestricted && res.rohf_spin_focks.is_some()
 }
 
 /// Rebuild the ROHF result (one orbital set `closed | open | virtual`) from a

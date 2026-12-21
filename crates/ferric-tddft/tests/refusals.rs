@@ -155,12 +155,17 @@ fn open_shell_references_unrestricted_accepted_restricted_open_refused() {
             err.contains("spin-conserving"),
             "{xc:?}: refusal must say why: {err}"
         );
-        let err = run_tddft(&mol, &obs, &dfbs, &rohf, &cfg)
-            .expect_err("ROHF/ROKS must be refused")
-            .to_string();
-        assert!(
-            err.contains("ROHF/ROKS"),
-            "{xc:?}: refusal must say why: {err}"
-        );
+        // Raw, and as the unrestricted-form semicanonicalized result.
+        let semi = ferric_scf::semicanonical::unrestricted_reference(&mol, &rohf).unwrap();
+        assert_eq!(semi.spin, ferric_scf::Spin::Unrestricted);
+        for reference in [&rohf, &*semi] {
+            let err = run_tddft(&mol, &obs, &dfbs, reference, &cfg)
+                .expect_err("ROHF/ROKS must be refused")
+                .to_string();
+            assert!(
+                err.contains("ROHF/ROKS"),
+                "{xc:?}: refusal must say why: {err}"
+            );
+        }
     }
 }

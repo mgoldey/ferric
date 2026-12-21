@@ -60,11 +60,8 @@ pub fn m_proj_rows_bytes(m_modes: usize, n_rows: usize, n_act: usize) -> usize {
 ///
 /// ferric-gw does NOT charge this -- `ferric_integrals::three_index_source`
 /// hard-charges it itself, inside `ThreeIndexSource::build`, and charging it
-/// twice would double-count. But ferric-gw must still SUBTRACT it when
-/// deciding whether one of its own charges may be taken, which is what
-/// `b_full_fits_beside_the_ao_source` is for. The rule from the ferric-rpa
-/// migration, verbatim: whatever you decline to CHARGE because another crate
-/// charges it, you must also decline to SPEND.
+/// twice would double-count. `mo_b::build_mo_bs` charges `b_full` first and
+/// builds the source at what is left, so it spills when both do not fit.
 pub fn ao_source_bytes(naux: usize, nao: usize) -> usize {
     naux.saturating_mul(nao)
         .saturating_mul(nao)
@@ -162,26 +159,13 @@ pub fn contour_worker_scratch_bytes(m_modes: usize, n_vir: usize) -> usize {
 /// May a ferric-gw plane of `want` bytes be taken, given that the AO 3-index
 /// source is about to be (or already is) charged by ferric-integrals?
 ///
-/// # The defect this shape avoids
+/// `pending_hard` is what other crates have yet to charge. Bytes already
+/// outstanding must not be passed: `available_bytes()` has been debited for
+/// them, and subtracting them again refuses a job that fits.
 ///
-/// This is the ferric-rpa starvation bug transplanted to GW's ordering. In
-/// `mo_b::build_mo_bs_from_source` the order is:
-///
-/// ```text
-///   1. ThreeIndexSource::build          HARD, by ferric-integrals
-///   2. b_full                           this crate's charge
-/// ```
-///
-/// so in GW the mandatory integrals plane asks FIRST and its bytes are already
-/// outstanding when `b_full` asks. The starvation risk therefore runs the
-/// other way and the naive fix (subtract the AO bytes again) would DOUBLE-
-/// count them: `available_bytes()` has already been debited.
-///
-/// `build_full_b_both_spins` is where it matters. One AO source is built and
-/// both spins' `b_full` are charged before its one pass, so at the β charge
-/// the pool holds the AO source AND α's `b_full`; a gate that re-subtracted `ao_source_bytes` there would refuse a
-/// job that fits. Hence this helper takes `already_charged`: the caller passes
-/// the AO bytes only when they are NOT yet outstanding.
+/// `mo_b::build_mo_bs` needs no such question: it charges every spin's
+/// `b_full` first and builds the AO source, which can spill, at what they
+/// leave.
 ///
 /// Returns `true` when the plane fits. `None` from `global_available_bytes`
 /// (no pool) is `true` unconditionally -- the trivial limit.

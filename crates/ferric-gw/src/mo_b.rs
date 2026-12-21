@@ -14,7 +14,7 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
 use ferric_mp2::metric_factor::MetricFactor;
-use ferric_mp2::mo_factors::{dressed_mo_blocks, MoPair};
+use ferric_mp2::mo_factors::{ao_source_budget_beside, dressed_mo_blocks, MoPair};
 use ferric_scf::{ScfResult, Spin};
 use ndarray::{s, Array2, Array3};
 
@@ -110,7 +110,7 @@ impl MoB {
     /// charge would make the pool tests measure a different object from the
     /// one production uses.
     ///
-    /// HARD, for the reason `build_mo_bs_from_source` documents at length:
+    /// HARD, for the reason `charge_b_full` documents at length:
     /// `b_full` has no streamed alternative.
     pub fn from_parts(
         b_full: Array3<f64>,
@@ -349,10 +349,8 @@ fn build_full_b_with_mos(
     memory_budget_bytes: Option<usize>,
     qp_mos: Option<std::ops::Range<usize>>,
 ) -> Result<MoB, FerricError> {
-    let (v_inv_sqrt, mut ao_src) = metric_and_source(obs, dfbs, op, memory_budget_bytes)?;
-    let mut built = build_mo_bs_from_source(
-        &mut ao_src,
-        &v_inv_sqrt,
+    let mut built = build_mo_bs(
+        (obs, dfbs, op),
         &[SpinOrbitals {
             c,
             eps_full,
@@ -365,37 +363,122 @@ fn build_full_b_with_mos(
     Ok(built.pop().expect("one spin in, one MoB out"))
 }
 
-/// The Cholesky dressing `L⁻¹` of `op`'s metric and the aux-blocked AO
-/// source, the two inputs of [`build_mo_bs_from_source`].
+/// One MoB per spin channel of `spins`: admit and charge the `b_full`s, then
+/// build the metric dressing and the AO source beside them and stream
+/// ([`build_mo_bs_from_source`]).
 ///
-/// Cholesky whatever the operator: `redress_eigenpotentials`
-/// (`crate::w_pdep`) back-substitutes through the triangular factor, and maps
-/// an erf PDEP basis onto it ([`MetricFactor::cholesky`]).
+/// The `b_full`s have no other tier and the AO source has (it streams from
+/// disk), so they are charged first and the source gets what they leave
+/// ([`ao_source_budget_beside`]). The other order held the whole AO tensor
+/// first and refused budgets a spilled source runs in.
 ///
-/// The AO 3-index tensor is streamed aux-blocked under the SAME budget the
-/// `b_full` guard uses, rather than materialized as the dense
-/// `(naux, nbf, nbf)` tensor (~37 GB at dimer/aTZ). The explicit budget is
-/// threaded in (`resolve_budget_bytes(None)` would discard it).
-fn metric_and_source(
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
+/// The dressing is the Cholesky factor `L⁻¹` whatever the operator:
+/// `redress_eigenpotentials` (`crate::w_pdep`) back-substitutes through the
+/// triangular factor, and maps an erf PDEP basis onto it
+/// ([`MetricFactor::cholesky`]).
+fn build_mo_bs(
+    (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
+    spins: &[SpinOrbitals<'_>],
+    frozen_core: usize,
     memory_budget_bytes: Option<usize>,
-) -> Result<(Array2<f64>, ThreeIndexSource), FerricError> {
+    qp_mos: Option<std::ops::Range<usize>>,
+) -> Result<Vec<MoB>, FerricError> {
+    let (naux, nbas) = (dfbs.nbasis(), obs.nbasis());
+    let adm = admit_b_fulls(
+        (naux, nbas),
+        spins,
+        frozen_core,
+        memory_budget_bytes,
+        qp_mos,
+    )?;
+
     let t = crate::timing::Stage::start("gw:mo_b:metric(V^-1/2)");
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
     let v_inv_sqrt = MetricFactor::cholesky(&v2c)?.into_matrix()?;
     t.end();
+
     let t = crate::timing::Stage::start("gw:mo_b:ao_source(ERI3)");
-    // Under `storage = "disk"` or `"recompute"` the source takes its spill tier.
-    let budget = ferric_rpa::b_ov_store::ao_source_budget(
+    let budget = ao_source_budget_beside(
         ferric_core::memory::resolve_budget_bytes(memory_budget_bytes),
-        dfbs.nbasis(),
-        obs.nbasis(),
-    )?;
-    let ao_src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
+        adm.bytes(naux),
+        naux,
+        spins.len() * adm.rows.len() * adm.n_act,
+    );
+    // Under `storage = "disk"` or `"recompute"` the source takes its spill tier.
+    let budget = ferric_rpa::b_ov_store::ao_source_budget(budget, naux, nbas)?;
+    let mut ao_src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
     t.end();
-    Ok((v_inv_sqrt, ao_src))
+    build_mo_bs_from_source(&mut ao_src, &v_inv_sqrt, spins, frozen_core, adm)
+}
+
+/// The `b_full`s of one build, admitted against the budget and charged to the
+/// pool, not yet allocated.
+struct AdmittedB {
+    /// The kept rows, as active-MO indices.
+    rows: std::ops::Range<usize>,
+    n_act: usize,
+    /// One pool charge per spin channel, moved into its [`MoB`].
+    charges: Vec<ferric_core::memory::pool::Reservation>,
+}
+
+impl AdmittedB {
+    /// Bytes of every channel's `b_full`.
+    fn bytes(&self, naux: usize) -> usize {
+        crate::budget::b_full_rows_bytes(naux, self.rows.len(), self.n_act)
+            .saturating_mul(self.charges.len())
+    }
+}
+
+/// Validate the row window and every spin's occupied count, then guard and
+/// charge each spin's `b_full`, before anything is allocated.
+///
+/// The ceiling check (`guard_b_full_rows`) runs first: it decides whether the
+/// job is admissible at all, and it is the only gate on the unbudgeted path,
+/// where the pool is inert. Deleting it in favour of the pool would RELAX the
+/// guard for every caller that does not install a pool -- which today is
+/// every caller except the CLI. Then the shared ledger is debited (see
+/// `charge_b_full` for why it is hard).
+fn admit_b_fulls(
+    (naux, nmo): (usize, usize),
+    spins: &[SpinOrbitals<'_>],
+    frozen_core: usize,
+    memory_budget_bytes: Option<usize>,
+    qp_mos: Option<std::ops::Range<usize>>,
+) -> Result<AdmittedB, FerricError> {
+    let n_act = nmo.saturating_sub(frozen_core);
+    // The kept rows, as active-MO indices (`None`: all of them).
+    let rows = match qp_mos {
+        None => 0..n_act,
+        Some(r) => {
+            if r.start < frozen_core {
+                return Err(FerricError::General(format!(
+                    "qp_mos index {} is in the frozen-core block",
+                    r.start
+                )));
+            }
+            if r.end > nmo || r.start > r.end {
+                return Err(FerricError::General(format!(
+                    "build_window_b: qp_mos {r:?} is not a range of the {nmo} MOs"
+                )));
+            }
+            (r.start - frozen_core)..(r.end - frozen_core)
+        }
+    };
+    let mut charges = Vec::with_capacity(spins.len());
+    for sp in spins {
+        if frozen_core > sp.nocc_total {
+            return Err(FerricError::General(
+                "build_full_b: frozen_core exceeds occupied count".into(),
+            ));
+        }
+        guard_b_full_rows(naux, rows.len(), n_act, "build_full_b", memory_budget_bytes)?;
+        charges.push(charge_b_full(naux, rows.len(), n_act)?);
+    }
+    Ok(AdmittedB {
+        rows,
+        n_act,
+        charges,
+    })
 }
 
 /// One spin channel's orbitals: every MO coefficient column `c`, every
@@ -415,20 +498,17 @@ struct SpinOrbitals<'a> {
 /// per spin (`c_act` the full active-MO square this function has always
 /// computed, `c_rows` the kept rows of it), in its default aux chunks (the
 /// bits of a separate `stream_dressed_mo_band` per spin). Its peak footprint
-/// is the dressed `(naux, n_rows, n_act)` tensors `guard_b_full_rows` guards
-/// and `charge_b_full` charges (both spins' were co-resident before too, the
-/// caller holds both), plus the transient `(≤256, n_rows·n_act)` MO chunk per
+/// is the dressed `(naux, n_rows, n_act)` tensors of `admitted` (the caller
+/// holds both spins'), plus the transient `(≤256, n_rows·n_act)` MO chunk per
 /// spin, dwarfed by them.
 fn build_mo_bs_from_source(
     ao_src: &mut ThreeIndexSource,
     v_inv_sqrt: &Array2<f64>,
     spins: &[SpinOrbitals<'_>],
     frozen_core: usize,
-    memory_budget_bytes: Option<usize>,
-    qp_mos: Option<std::ops::Range<usize>>,
+    admitted: AdmittedB,
 ) -> Result<Vec<MoB>, FerricError> {
-    let nbas = ao_src.nao();
-    let nmo = nbas;
+    let nmo = ao_src.nao();
     let naux = v_inv_sqrt.nrows();
     if ao_src.naux() != naux {
         return Err(FerricError::General(format!(
@@ -436,51 +516,14 @@ fn build_mo_bs_from_source(
             ao_src.naux()
         )));
     }
-    // The kept rows, as active-MO indices (`None`: all of them).
-    let rows = match qp_mos {
-        None => 0..nmo.saturating_sub(frozen_core),
-        Some(r) => {
-            if r.start < frozen_core {
-                return Err(FerricError::General(format!(
-                    "qp_mos index {} is in the frozen-core block",
-                    r.start
-                )));
-            }
-            if r.end > nmo || r.start > r.end {
-                return Err(FerricError::General(format!(
-                    "build_window_b: qp_mos {r:?} is not a range of the {nmo} MOs"
-                )));
-            }
-            (r.start - frozen_core)..(r.end - frozen_core)
-        }
-    };
+    let AdmittedB {
+        rows,
+        n_act,
+        charges,
+    } = admitted;
     let n_rows = rows.len();
-    let n_act = nmo.saturating_sub(frozen_core);
-
-    // Per spin: validate, guard and charge BEFORE the stream allocates.
-    //
-    // The ceiling check (`guard_b_full_rows`) runs first: it decides whether
-    // the job is admissible at all, and it is the only gate on the unbudgeted
-    // path, where the pool is inert. Deleting it in favour of the pool would
-    // RELAX the guard for every caller that does not install a pool -- which
-    // today is every caller except the CLI.
-    //
-    // Then the SHARED ledger is debited (see `charge_b_full` for why it is
-    // hard). The AO source's bytes are ALREADY outstanding by the time we get
-    // here (`ThreeIndexSource::build` hard-charges the in-core tensor) and the
-    // source is live across the stream below -- so `available_bytes()`
-    // already reflects the co-residency and must NOT have the AO bytes
-    // subtracted from it a second time.
-    let mut charges = Vec::with_capacity(spins.len());
     let mut c_acts = Vec::with_capacity(spins.len());
     for sp in spins {
-        if frozen_core > sp.nocc_total {
-            return Err(FerricError::General(
-                "build_full_b: frozen_core exceeds occupied count".into(),
-            ));
-        }
-        guard_b_full_rows(naux, n_rows, n_act, "build_full_b", memory_budget_bytes)?;
-        charges.push(charge_b_full(naux, n_rows, n_act)?);
         let c_act = sp.c.slice(s![.., frozen_core..nmo]).to_owned();
         // Left-hand orbitals: the kept rows only. Each kept element is the
         // same contraction as in the full square (`c_left` narrower).
@@ -580,7 +623,6 @@ fn build_b_both_spins(
     // One aux-blocked AO source and ONE pass over it for both spins. α and β
     // MoBs co-reside (the caller holds both); no separate MO intermediate is
     // co-resident.
-    let (v_inv_sqrt, mut ao_src) = metric_and_source(obs, dfbs, op, memory_budget_bytes)?;
     let spins = [
         SpinOrbitals {
             c: scf.mos_a(),
@@ -593,9 +635,8 @@ fn build_b_both_spins(
             nocc_total: nocc_b,
         },
     ];
-    let [mo_b_a, mo_b_b]: [MoB; 2] = build_mo_bs_from_source(
-        &mut ao_src,
-        &v_inv_sqrt,
+    let [mo_b_a, mo_b_b]: [MoB; 2] = build_mo_bs(
+        (obs, dfbs, op),
         &spins,
         frozen_core,
         memory_budget_bytes,
@@ -657,7 +698,9 @@ mod tests {
         };
         let frozen_core = 1; // exercise the active-block slicing too
         let build = |src: &mut ThreeIndexSource, spins: &[SpinOrbitals<'_>]| {
-            build_mo_bs_from_source(src, &v_inv_sqrt, spins, frozen_core, None, Some(2..9)).unwrap()
+            let shape = (src.naux(), src.nao());
+            let adm = admit_b_fulls(shape, spins, frozen_core, None, Some(2..9)).unwrap();
+            build_mo_bs_from_source(src, &v_inv_sqrt, spins, frozen_core, adm).unwrap()
         };
 
         // In-core: single aux block.

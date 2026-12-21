@@ -393,6 +393,41 @@ fn orbital_energies_mo(c: &Array2<f64>, f: &Array2<f64>) -> Vec<f64> {
     (0..f_mo.nrows()).map(|i| f_mo[(i, i)]).collect()
 }
 
+/// Bytes of the co-resident amplitude trio `t_aa + t_bb + t_ab`.
+fn u_amplitude_bytes(nocc_a: usize, nvir_a: usize, nocc_b: usize, nvir_b: usize) -> usize {
+    let ova = nocc_a.saturating_mul(nvir_a);
+    let ovb = nocc_b.saturating_mul(nvir_b);
+    ova.saturating_mul(ova)
+        .saturating_add(ovb.saturating_mul(ovb))
+        .saturating_add(ova.saturating_mul(ovb))
+        .saturating_mul(8)
+}
+
+/// The budget to build [`u_oo_ri_mp2`]'s AO source at. It lives across the
+/// whole optimization, beside the point's amplitudes and `b_ov` and, in the
+/// gradient, both spins' `b_full`, the MO chunk that fills them and the
+/// gradient's intermediates; or beside a second point's amplitudes while a
+/// step is tried. Those have no smaller tier, and the source spills.
+fn u_oo_source_budget((naux, nao): (usize, usize), sp: &USpaces, budget: usize) -> usize {
+    let ov = sp
+        .nocc_a
+        .saturating_mul(sp.nvir_a)
+        .saturating_add(sp.nocc_b.saturating_mul(sp.nvir_b));
+    let point = u_amplitude_bytes(sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b)
+        .saturating_add(naux.saturating_mul(ov).saturating_mul(8));
+    let square = nao.saturating_mul(nao);
+    let gradient = naux
+        .saturating_mul(square)
+        .saturating_mul(2)
+        .saturating_add(crate::u_rimp2::u_gradient_intermediate_elems(
+            naux, sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b,
+        ))
+        .saturating_mul(8);
+    let beside = point.saturating_add(gradient.max(point));
+    let left = crate::mo_factors::ao_source_budget_beside(budget, beside, naux, square);
+    crate::mo_factors::usable_source_budget(left, (naux, nao), budget)
+}
+
 /// Fail-fast pre-flight guard for the amplitude trio `t_aa`/`t_bb`/`t_ab` that
 /// [`compute_u_mp2_amplitudes`] builds and [`u_oo_ri_mp2`] keeps resident
 /// across the whole orbital-optimization loop (`amps`, see the "MEMORY NOTE"
@@ -408,22 +443,7 @@ fn check_u_amplitude_alloc(
     nvir_b: usize,
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
-    let t_aa_elems = nocc_a
-        .saturating_mul(nocc_a)
-        .saturating_mul(nvir_a)
-        .saturating_mul(nvir_a);
-    let t_bb_elems = nocc_b
-        .saturating_mul(nocc_b)
-        .saturating_mul(nvir_b)
-        .saturating_mul(nvir_b);
-    let t_ab_elems = nocc_a
-        .saturating_mul(nocc_b)
-        .saturating_mul(nvir_a)
-        .saturating_mul(nvir_b);
-    let peak = t_aa_elems
-        .saturating_add(t_bb_elems)
-        .saturating_add(t_ab_elems)
-        .saturating_mul(8);
+    let peak = u_amplitude_bytes(nocc_a, nvir_a, nocc_b, nvir_b);
     ferric_core::memory::check_alloc(
         &format!(
             "{label} (nocc_a={nocc_a}, nvir_a={nvir_a}, nocc_b={nocc_b}, nvir_b={nvir_b}; \
@@ -913,8 +933,10 @@ pub fn u_oo_ri_mp2(
     // iterations, and the gradient step holds b_full_a AND b_full_b
     // (naux·nmo² each) simultaneously — the remaining O(N⁴) residents here.
     // Both are guarded by `check_u_amplitude_alloc`/`check_u_bfull_alloc`
-    // rather than left as an unchecked O(N⁴) allocation.
-    let ao = OoRiMp2AoTensors::build_with_budget(obs, dfbs, op, budget_bytes)?;
+    // rather than left as an unchecked O(N⁴) allocation, and the AO source is
+    // built at what they leave (`u_oo_source_budget`).
+    let source_budget = u_oo_source_budget((dfbs.nbasis(), nbas), &sp, budget_bytes);
+    let ao = OoRiMp2AoTensors::build_with_budget(obs, dfbs, op, source_budget)?;
     let jk = UOoJk::for_reference(&ctx, mol, obs, bounds, uhf, budget_bytes)?;
     let jk_route = jk.fitted_route().cloned();
 
@@ -1387,6 +1409,29 @@ mod tests {
 
     /// Per-spin orbital gradients `(g_α, g_β)`.
     type UGrad = (Array2<f64>, Array2<f64>);
+
+    /// The AO source is in core when the budget holds it beside the
+    /// gradient's tensors, spills when it does not, and never exceeds the
+    /// budget or falls below a block of a few rows.
+    #[test]
+    fn the_ao_source_is_sized_beside_the_gradient_tensors() {
+        let (naux, nao) = (1621usize, 536usize);
+        let sp = USpaces {
+            nocc_total_a: 49,
+            nocc_total_b: 47,
+            nocc_a: 49,
+            nocc_b: 47,
+            nvir_a: nao - 49,
+            nvir_b: nao - 47,
+            first_occ: 0,
+        };
+        let ao = naux * nao * nao * 8;
+        assert!(u_oo_source_budget((naux, nao), &sp, 200_000_000_000) >= ao);
+        let least = 64 * nao * nao * 8;
+        // Room for `b_full_a + b_full_b` alone: admitted, and all of it taken.
+        assert_eq!(u_oo_source_budget((naux, nao), &sp, 2 * ao), least);
+        assert_eq!(u_oo_source_budget((naux, nao), &sp, 1000), 1000);
+    }
 
     const U_FD_STEP: f64 = 1e-3;
     const U_ORB_GRAD_BAR: f64 = 1e-7;

@@ -242,19 +242,22 @@ fn rimp2_gradient_intermediates_timed(
     config: &RiMp2Config,
     acc: &mut PhaseAccumulator,
 ) -> Result<crate::rimp2::Mp2Intermediates, FerricError> {
-    check_frozen_core_split_closed(mol, rhf, config)?;
+    check_closed_reference(mol, rhf, config)?;
     acc.time("intermediates (b_ov, t2, P)", || {
         compute_mp2_intermediates_ov_only(mol, obs, dfbs, op, rhf, config)
     })
 }
 
-/// [`crate::zvector::check_frozen_core_split`] on a closed-shell reference,
-/// before any correlated work.
-fn check_frozen_core_split_closed(
+/// The reference checks of the closed-shell correlated gradients, before any
+/// correlated work: a Hartree-Fock result (the Z-vector and Lagrangian are the
+/// RHF ones; the MP2 ENERGY takes a Kohn-Sham reference, its gradient does
+/// not), and [`crate::zvector::check_frozen_core_split`].
+fn check_closed_reference(
     mol: &Molecule,
     rhf: &ScfResult,
     config: &RiMp2Config,
 ) -> Result<(), FerricError> {
+    ferric_scf::semicanonical::require_hf_stationary(rhf, "RI-MP2 analytic gradient")?;
     let nocc_total = (mol.nelec() / 2) as usize;
     crate::zvector::check_frozen_core_split(&rhf.eps_alpha, config.frozen_core, nocc_total)
 }
@@ -319,6 +322,7 @@ pub fn relaxed_ri_gradient(
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
     ferric_scf::x2c::refuse_relativistic(rhf.relativistic, "RI correlation analytic gradient")?;
+    ferric_scf::semicanonical::require_hf_stationary(rhf, "RI correlation analytic gradient")?;
     relaxed_gradient_from_intermediates(
         mol,
         obs,
@@ -1384,7 +1388,7 @@ pub(crate) fn rimp2_terms_gradient_timed(
     controls: ZvectorControls,
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
-    check_frozen_core_split_closed(mol, rhf, config)?;
+    check_closed_reference(mol, rhf, config)?;
     let mut sum: Option<(
         ferric_core::orbitals::OrbitalSpace,
         [Array2<f64>; 3],

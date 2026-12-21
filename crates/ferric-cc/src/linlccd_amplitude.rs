@@ -72,6 +72,7 @@ use ferric_mp2::lmp2_direct::{
 use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
 use ferric_mp2::mo_transform::whitened_oo_vv;
 use ferric_mp2::ragged::{kept_fraction, matvec_indexed, solve_ragged_with, Ragged};
+use ferric_mp2::rimp2::mo_stream_scratch_bytes;
 
 /// Configuration for amplitude-threshold LinLCCD.
 #[derive(Debug, Clone)]
@@ -173,27 +174,37 @@ pub fn amplitude_linlccd(
 }
 
 /// The ladder planes the in-core local LinLCCD holds beside the localized
-/// basis, declared on `plan`: `eri3_ao` (naux·nbas², built once for `oo_g`
-/// and again for `bvv_t` under `Full`; transient and non-overlapping, so
-/// charged once), `oo_g` (no⁴, resident) and `bvv_t` (naux·nv², resident,
-/// `Full` only). None has a streaming fallback in this driver, so this is
-/// also its smallest tier.
+/// basis, declared on `plan`: `oo_g` (no⁴, resident) and `bvv_t` (naux·nv²,
+/// resident, `Full` only), beside what
+/// [`whitened_oo_vv`](ferric_mp2::mo_transform::whitened_oo_vv) holds to
+/// build them: first the AO tensor, the metric factor, the whitened OO block
+/// and the stream's MO chunk, while `oo_g` does not exist yet (so its bytes
+/// are taken off); then the OO block beside `oo_g`. None has a streaming
+/// fallback in this driver, so this is also its smallest tier.
 fn reserve_ladders(plan: &mut MemoryPlan, s: &LocalShapes, variant: LadderVariant) {
     let LocalShapes { nbas, naux, no, nv } = *s;
+    let full = variant.needs_vvvv_pub();
+    let (oo, vv) = (no.saturating_pow(2), nv.saturating_pow(2));
+    let oo_g = oo.saturating_mul(oo);
+    let b_oo = naux.saturating_mul(oo);
+    // Both blocks come from one pass: its chunk holds a part of each.
+    let chunk = if full { oo.saturating_add(vv) } else { oo };
+    let stream = naux
+        .saturating_mul(nbas)
+        .saturating_mul(nbas)
+        .saturating_add(naux.saturating_mul(naux))
+        .saturating_add(b_oo)
+        .saturating_add(mo_stream_scratch_bytes(naux, chunk) / 8);
     plan.reserve(
-        "eri3_ao (P|mn) (built once for oo_g, and again for bvv_t under Full — non-overlapping)",
-        naux.saturating_mul(nbas).saturating_mul(nbas),
+        "building the whitened blocks (P|mn, metric factor, OO block, MO chunk)",
+        stream.saturating_sub(oo_g).max(b_oo),
         Lifetime::Transient,
     );
-    plan.reserve(
-        "oo_g (ik|jl) whitened Gram",
-        no.saturating_pow(2).saturating_mul(no.saturating_pow(2)),
-        Lifetime::Resident,
-    );
-    if variant.needs_vvvv_pub() {
+    plan.reserve("oo_g (ik|jl) whitened Gram", oo_g, Lifetime::Resident);
+    if full {
         plan.reserve(
             "bvv_t whitened (naux, nv^2)",
-            naux.saturating_mul(nv.saturating_pow(2)),
+            naux.saturating_mul(vv),
             Lifetime::Resident,
         );
     }
@@ -487,5 +498,42 @@ impl LadderVariant {
     /// memory shape per variant.
     pub fn needs_vvvv_pub(self) -> bool {
         matches!(self, LadderVariant::Full)
+    }
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    /// The build peak of the ladder blocks, plane by plane: the AO tensor,
+    /// the metric factor, both whitened blocks and the MO chunk, with `oo_g`
+    /// not built yet.
+    #[test]
+    fn the_ladder_plan_is_what_the_whitening_holds() {
+        let (nbas, naux, no, nv) = (536usize, 1621usize, 49usize, 468usize);
+        let s = LocalShapes { nbas, naux, no, nv };
+        for (variant, bvv, chunk) in [
+            (LadderVariant::Hh, 0, 256 * no * no),
+            (
+                LadderVariant::Full,
+                naux * nv * nv,
+                256 * (no * no + nv * nv),
+            ),
+        ] {
+            let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "t");
+            reserve_ladders(&mut plan, &s, variant);
+            let building = naux * nbas * nbas + naux * naux + naux * no * no + bvv + chunk;
+            assert_eq!(plan.peak_bytes(), building * 8, "{variant:?}");
+        }
+        // Many occupied, few AO functions: the Gram beside the OO block.
+        let s = LocalShapes {
+            nbas: 41,
+            naux: 60,
+            no: 40,
+            nv: 1,
+        };
+        let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "t");
+        reserve_ladders(&mut plan, &s, LadderVariant::Hh);
+        assert_eq!(plan.peak_bytes(), (40usize.pow(4) + 60 * 1600) * 8);
     }
 }

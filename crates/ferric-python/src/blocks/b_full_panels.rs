@@ -3,8 +3,10 @@
 //! `b_full` panels at any panel height and storage tier
 //! ([`ferric_mp2::zvector::build_imat_ri_panels`]), and
 //! `rows_residency(...)`, where a row-panelled tensor lives and its panel
-//! height ([`ferric_mp2::mo_factors::rows_residency`]), for prototyping
-//! RI gradients and budget decisions in numpy.
+//! height ([`ferric_mp2::mo_factors::rows_residency`]), and
+//! `split_ao_source(...)`, how a budget divides between an AO source and the
+//! tensor streamed out of it ([`ferric_mp2::mo_factors::split_ao_source`]),
+//! for prototyping RI gradients and budget decisions in numpy.
 
 use super::make_err;
 use ferric_core::orbitals::OrbitalSpace;
@@ -76,6 +78,38 @@ pub(super) fn ri_imat_panels<'py>(
         })
         .map_err(make_err)?;
     Ok(PyArray2::from_owned_array(py, imat))
+}
+
+/// How `budget_bytes` divides between the AO `(P|μν)` source `(naux, nao²)`
+/// and a tensor streamed out of it, beside `resident_bytes`, as
+/// `(source_budget, beside)`: the budget to build the source at, and the
+/// `resident_bytes` to pass `rows_residency` for the tensor. `whole_bytes` is
+/// the tensor, `chunk_bytes` the MO chunk its one pass holds, `floor_bytes`
+/// its narrowest live panels.
+#[pyfunction]
+#[pyo3(signature = (
+    naux, nao, whole_bytes, resident_bytes, budget_bytes, chunk_bytes=0, floor_bytes=0
+))]
+pub(super) fn split_ao_source(
+    naux: usize,
+    nao: usize,
+    whole_bytes: usize,
+    resident_bytes: usize,
+    budget_bytes: usize,
+    chunk_bytes: usize,
+    floor_bytes: usize,
+) -> (usize, usize) {
+    let s = ferric_mp2::mo_factors::split_ao_source(
+        (naux, nao),
+        ferric_mp2::mo_factors::StreamedBytes {
+            whole: whole_bytes,
+            chunk: chunk_bytes,
+            floor: floor_bytes,
+        },
+        resident_bytes,
+        budget_bytes,
+    );
+    (s.source_budget, s.beside)
 }
 
 /// Where a tensor of `rows × cols` f64 lives beside `resident_bytes` under

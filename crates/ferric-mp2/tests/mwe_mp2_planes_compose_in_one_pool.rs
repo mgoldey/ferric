@@ -29,19 +29,19 @@
 //!
 //! # Artifact hypothesis (stated before measuring)
 //!
-//! If the composition property is REAL, a pool sized to admit the AO tensor
-//! but NOT the AO tensor plus the MO side must refuse the run with an error
-//! naming the MO plane and listing the AO tensor as the incumbent. If the
-//! charges are DECORATION (taken and immediately released, or taken against a
-//! ceiling rather than the ledger), the same pool admits the run and the test
-//! sees a successful energy. Those predictions differ, so the test can
-//! distinguish them.
+//! If the composition property is REAL, a pool sized to admit the MO blocks
+//! but NOT the MO blocks plus a plane the caller holds must refuse the run
+//! with an error listing that plane as the incumbent. If the charges are
+//! DECORATION (taken and immediately released, or taken against a ceiling
+//! rather than the ledger), the same pool admits the run and the test sees a
+//! successful energy. Those predictions differ, so the test can distinguish
+//! them.
 //!
 //! The counter-hypothesis that would make this test a LIE is that the pool is
-//! simply too small for the AO tensor alone -- in which case the refusal proves
-//! nothing about composition. `the_refusal_budget_admits_the_ao_tensor_alone`
-//! is the reachability guard for that, and it is why the budget here is
-//! calibrated to a MEASURED figure rather than guessed.
+//! simply too small for the MO blocks alone -- in which case the refusal
+//! proves nothing about composition.
+//! `the_ao_source_spills_rather_than_refusing_the_blocks` is the reachability
+//! guard for that: the same pool without the held plane completes.
 
 use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
 use ferric_core::mol::Molecule;
@@ -65,9 +65,8 @@ struct Fixture {
 }
 
 /// water/cc-pVDZ. Small enough to run in a test, and -- per
-/// `the_refusal_budget_admits_the_ao_tensor_alone`'s third assertion -- one
-/// where `b_ov` is a large enough fraction of the AO tensor that CONTRACT 2's
-/// budget window is a real measurement rather than a rounding error.
+/// `the_ao_source_spills_rather_than_refusing_the_blocks` -- one where the
+/// blocks fit a pool the AO tensor does not fit beside them.
 fn fixture() -> Fixture {
     let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").expect("water.xyz");
     let bs = ferric_core::basis::bundled("cc-pvdz").expect("cc-pvdz");
@@ -94,7 +93,15 @@ fn fixture() -> Fixture {
     }
 }
 
+/// Label of the plane a caller holds beside the intermediates in the
+/// refusal tests.
+const HELD: &str = "a plane the caller holds";
+
 impl Fixture {
+    /// A pool that holds the intermediates' `B` blocks and half a `b_ov` more.
+    fn tight_capacity(&self) -> usize {
+        self.b_flat_bytes() + self.b_oo_vv_bytes() + self.b_flat_bytes() / 2
+    }
     fn ao_bytes(&self) -> usize {
         self.naux * self.nao * self.nao * 8
     }
@@ -192,23 +199,27 @@ fn a_pool_that_fits_each_plane_but_not_their_sum_refuses() {
     // construction and escapes into the returned struct, so it is hard, and it
     // is the right place to assert composition.
     //
-    // Calibrated to the MEASURED shapes: big enough that the AO tensor alone
-    // fits with room to spare (the reachability guard below pins that), too
-    // small for the AO tensor plus the MO blocks.
-    let capacity = f.ao_bytes() + f.b_flat_bytes() / 2;
+    // The other plane is one the caller holds (`HELD`): the blocks fit the
+    // pool alone (the reachability guard below pins that) and not beside it.
+    // The AO tensor is no longer that plane: it is built after the blocks and
+    // spills when they leave no room for it
+    // (`the_ao_source_spills_rather_than_refusing_the_blocks`).
+    let capacity = f.tight_capacity();
     let pool = MemoryPool::with_capacity_bytes(capacity);
     install_global(pool.clone());
+    let held = ferric_core::memory::pool::reserve_global(HELD, f.b_flat_bytes()).expect("held");
     let outcome = f.run_intermediates();
+    drop(held);
     clear_global();
 
     let err = match outcome {
         Err(e) => e.to_string(),
         Ok(v) => panic!(
-            "a {capacity}-byte pool admitted an intermediates build needing {} (AO) + {} \
+            "a {capacity}-byte pool admitted an intermediates build needing {} (held) + {} \
              (b_ov) + {} (b_oo+b_vv) and returned E_mp2 = {v:.12}. Each plane fits on its \
              own; their SUM does not. Admitting it means the second asker re-read the \
              ceiling instead of the ledger -- the exact defect the pool exists to fix.",
-            f.ao_bytes(),
+            f.b_flat_bytes(),
             f.b_flat_bytes(),
             f.b_oo_vv_bytes()
         ),
@@ -221,7 +232,7 @@ fn a_pool_that_fits_each_plane_but_not_their_sum_refuses() {
     // The breakdown must name the incumbent, or the message does not tell the
     // user WHICH plane to shrink.
     assert!(
-        err.contains("DF 3-index") || err.contains("b_ov") || err.contains("b_vv"),
+        err.contains(HELD),
         "the occupancy breakdown must name the planes in play: {err}"
     );
 }
@@ -230,37 +241,30 @@ fn a_pool_that_fits_each_plane_but_not_their_sum_refuses() {
 /// condition is REACHABLE -- a gate whose GO conditions are mutually exclusive
 /// returns arithmetic, not measurement").
 ///
-/// CONTRACT 2 proves composition only if its budget genuinely admits the AO
-/// tensor. If the budget were below the AO tensor itself, the refusal would
-/// prove nothing except that the pool is smaller than one plane -- which a
-/// plain ceiling check already does. This pins that the budget is in the
-/// regime where only the SUM fails.
+/// CONTRACT 2 proves composition only if its pool genuinely admits the blocks
+/// alone. If it were below the blocks themselves, the refusal would prove
+/// nothing except that the pool is smaller than one plane -- which a plain
+/// ceiling check already does. The same pool without the held plane must run,
+/// with the bits of an ample one: it holds the blocks and not the AO tensor
+/// too, which used to be refused because the AO tensor was taken first.
 #[test]
-fn the_refusal_budget_admits_the_ao_tensor_alone() {
+fn the_ao_source_spills_rather_than_refusing_the_blocks() {
     let _s = CleanSlot::acquire();
     let f = fixture();
-    let capacity = f.ao_bytes() + f.b_flat_bytes() / 2;
-    assert!(
-        capacity > f.ao_bytes(),
-        "CONTRACT 2's budget ({capacity}) must exceed the AO tensor ({}) or its refusal \
-         proves nothing about composition",
-        f.ao_bytes()
-    );
-    assert!(
-        capacity < f.ao_bytes() + f.b_flat_bytes() + f.b_oo_vv_bytes(),
-        "and it must fall SHORT of the AO tensor plus the MO blocks ({}), or CONTRACT 2 \
-         cannot fail even with the charges removed",
-        f.ao_bytes() + f.b_flat_bytes() + f.b_oo_vv_bytes()
-    );
-    // And the gap must be a meaningful fraction, not a rounding error: a
-    // contract whose margin is one byte is a coin flip against allocator
-    // detail.
-    assert!(
-        f.b_flat_bytes() * 20 > f.ao_bytes(),
-        "b_ov ({}) is under 5% of the AO tensor ({}) at this fixture, so CONTRACT 2's \
-         margin is too thin to be a measurement. Pick a larger basis.",
-        f.b_flat_bytes(),
-        f.ao_bytes()
+    let capacity = f.tight_capacity();
+    let blocks = f.b_flat_bytes() + f.b_oo_vv_bytes();
+    assert!(capacity > blocks && capacity < blocks + f.ao_bytes());
+
+    install_global(MemoryPool::with_capacity_bytes(64_000_000_000));
+    let ample = f.run_intermediates().expect("ample pool");
+    install_global(MemoryPool::with_capacity_bytes(capacity));
+    let tight = f.run_intermediates();
+    clear_global();
+    let tight = tight.expect("the blocks fit and the AO source has a disk tier");
+    assert_eq!(
+        ample.to_bits(),
+        tight.to_bits(),
+        "the AO source's tier changed the energy"
     );
 }
 
@@ -398,9 +402,11 @@ fn the_charge_is_outstanding_while_the_tensors_are_alive() {
 fn the_refusal_message_is_actionable() {
     let _s = CleanSlot::acquire();
     let f = fixture();
-    let pool = MemoryPool::with_capacity_bytes(f.ao_bytes() + f.b_flat_bytes() / 2);
+    let pool = MemoryPool::with_capacity_bytes(f.tight_capacity());
     install_global(pool);
+    let held = ferric_core::memory::pool::reserve_global(HELD, f.b_flat_bytes()).expect("held");
     let err = f.run_intermediates().expect_err("must refuse").to_string();
+    drop(held);
     clear_global();
 
     for needle in ["memory pool exhausted", "short by", "GB", "budget_gb"] {

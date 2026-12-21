@@ -380,13 +380,21 @@ fn u_energy_stored(
     (naux, no_a, nv_a, no_b, nv_b): (usize, usize, usize, usize, usize),
 ) -> Result<(f64, f64, f64), FerricError> {
     use crate::mo_factors::{ov_pair_loop, ov_panels, MoPair};
-    use crate::rimp2::{spin_ov_blocks, OvStorePlan, MO_STREAM_CHUNK};
+    use crate::rimp2::{spin_ov_blocks, OvSource, OvStorePlan, MO_STREAM_CHUNK};
     use ferric_tensors::store::Tier;
     let budget = crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes);
-    let plan = OvStorePlan::decide_with(
+    let (plan, source_budget) = OvStorePlan::decide_with(
         "U-RI-MP2",
         &[(naux, no_a, nv_a), (naux, no_b, nv_b)],
         crate::rimp2::u_mo_side_worker_bytes(no_a, nv_a, no_b, nv_b),
+        budget,
+    )?
+    .beside_source(
+        OvSource {
+            naux,
+            nao: obs.nbasis(),
+            chunk: MO_STREAM_CHUNK,
+        },
         budget,
     )?;
     let _charge = plan.charge("U-RI-MP2 B(P|ia) alpha + beta, g_i");
@@ -400,7 +408,12 @@ fn u_energy_stored(
     let (src_op, v_inv_sqrt) =
         crate::omega_ri::fit_dressing(&crate::rimp2::RiFit::Coulomb, op, dfbs, budget)?;
     let src = std::cell::RefCell::new(Some(
-        ferric_integrals::three_index_source::ThreeIndexSource::build(src_op, obs, dfbs, budget)?,
+        ferric_integrals::three_index_source::ThreeIndexSource::build(
+            src_op,
+            obs,
+            dfbs,
+            source_budget,
+        )?,
     ));
     let mut both = ov_panels(
         &src,

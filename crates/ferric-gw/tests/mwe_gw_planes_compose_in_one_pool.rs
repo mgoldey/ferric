@@ -131,6 +131,49 @@ fn a_capacity_that_holds_both_planes_runs_both() {
     );
 }
 
+/// The AO source yields to `b_full`: a pool (and budget) that holds the
+/// tensor and only half the AO `(P|mn)` tensor beside it builds it, with the
+/// bits of an ample run. The source used to be built first, at the whole
+/// budget, and the `b_full` charge was then refused.
+#[test]
+fn the_ao_source_spills_beside_b_full_instead_of_refusing_it() {
+    use ferric_integrals::{basis_bridge::PreparedBasis, operator::Operator};
+    use ferric_scf::rhf::{solve_rhf, RhfConfig};
+    let mol = ferric_core::mol::Molecule::parse_xyz(
+        "3\nH2O\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n",
+        0,
+        1,
+    )
+    .expect("water");
+    let basis = |name: &str| {
+        let set = ferric_core::basis::bundled(name).expect("bundled basis");
+        PreparedBasis::new(&mol, &set).expect("prepared basis")
+    };
+    let (obs, dfbs) = (basis("sto-3g"), basis("cc-pvdz-ri"));
+    let op = Operator::coulomb();
+    let (naux, nbf) = (dfbs.nbasis(), obs.nbasis());
+    let b_full = budget::b_full_bytes(naux, nbf);
+    // No frozen core, so the two tensors are the same size here.
+    assert_eq!(b_full, budget::ao_source_bytes(naux, nbf));
+    let capacity = b_full + b_full / 2;
+
+    let ample_pool = Installed::new(1 << 40);
+    let bounds = ferric_scf::screening::SchwarzBounds::compute(op, &obs).expect("schwarz");
+    let ctx = ferric_core::parallel::ParallelContext::default();
+    let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &RhfConfig::default()).expect("rhf");
+    let build = |b: usize| ferric_gw::mo_b::build_full_b(&mol, &obs, &dfbs, op, &rhf, 0, Some(b));
+    let ample = build(1 << 40).expect("ample");
+    drop(ample_pool);
+
+    let _p = Installed::new(capacity);
+    let tight = build(capacity).expect("b_full fits and the AO source has a disk tier");
+    assert!(ample
+        .b_full
+        .iter()
+        .zip(tight.b_full.iter())
+        .all(|(x, y)| x.to_bits() == y.to_bits()));
+}
+
 /// CONTRACT 3 (the lifetime): dropping the tensor CREDITS the bytes back.
 ///
 /// The property a plain ceiling check structurally cannot have. Without it an

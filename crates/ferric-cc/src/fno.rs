@@ -54,7 +54,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::DressedRi;
-use ferric_mp2::rimp2::active_occ;
+use ferric_mp2::rimp2::{active_occ, MO_STREAM_CHUNK};
 use ferric_mp2::worker_width::{ordered_waves, WorkerWidth};
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{s, Array2, Array3};
@@ -221,7 +221,8 @@ pub fn fno_reference_raw(
 /// coefficient blocks, and the output reference (a clone of the SCF result,
 /// counted as six `nbas²` matrices plus the new MO matrix). On top of that,
 /// the largest of three phases:
-/// - the AO three-index tensor with its occupied half- and full transforms;
+/// - the AO three-index tensor, the dressed ov block streamed out of it and
+///   the stream's MO chunk;
 /// - the undressed and dressed (transposed) `B` factors together;
 /// - `B` with everything the pair passes and the density step hold: per
 ///   worker `K`, `t`, `X`, a density accumulator and a rotated pair block
@@ -240,7 +241,7 @@ fn fno_peak_bytes(nbas: usize, naux: usize, no: usize, nv: usize, workers: usize
 fn fno_resident_bytes(nbas: usize, naux: usize, no: usize, nv: usize) -> usize {
     let nmo = no + nv;
     let persistent = 2 * naux * naux + nbas * (no + 2 * nv) + nbas * nmo + 6 * nbas * nbas;
-    let ao = naux * nbas * nbas + naux * no * nbas + naux * no * nv;
+    let ao = naux * nbas * nbas + naux * no * nv + MO_STREAM_CHUNK.min(naux) * no * nv;
     let dress = 2 * naux * no * nv;
     let pairs = naux * no * nv + 19 * nv * nv;
     (persistent + ao.max(dress).max(pairs)).saturating_mul(std::mem::size_of::<f64>())
@@ -825,6 +826,19 @@ mod tests {
         assert!(fno_peak_bytes(101, 5, 1, 100, 1) >= 10 * 100 * 100 * 8 + 5 * 100 * 8);
         // The default budget admits the water case (the other tests run it).
         assert!(check_fno_memory(nbas, naux, 4, 19, None).is_ok());
+    }
+
+    /// The AO phase is the tensor, the dressed block and one MO chunk; no
+    /// `naux·no·nbas` half transform of the whole tensor is ever held.
+    #[test]
+    fn the_ao_phase_charges_what_the_stream_holds() {
+        let (nbas, naux, no, nv) = (536usize, 1621usize, 49usize, 468usize);
+        let persistent =
+            2 * naux * naux + nbas * (no + 2 * nv) + nbas * (no + nv) + 6 * nbas * nbas;
+        assert_eq!(
+            fno_resident_bytes(nbas, naux, no, nv),
+            8 * (persistent + naux * nbas * nbas + (naux + 256) * no * nv)
+        );
     }
 
     /// The admission is a function of the shapes and the budget: the same

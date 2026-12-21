@@ -185,6 +185,8 @@ pub struct OoRiMp2AoTensors {
     pub eri3_ao: crate::mo_factors::SharedSource,
     naux: usize,
     nao: usize,
+    /// The most the AO source holds: its budget, or the whole tensor.
+    source_bytes: usize,
 }
 
 impl std::fmt::Debug for OoRiMp2AoTensors {
@@ -228,7 +230,18 @@ impl OoRiMp2AoTensors {
             eri3_ao: RefCell::new(Some(src)),
             naux,
             nao,
+            source_bytes: naux
+                .saturating_mul(nao)
+                .saturating_mul(nao)
+                .saturating_mul(8)
+                .min(budget_bytes),
         })
+    }
+
+    /// The most bytes the AO source holds, for a plan of what lives beside it.
+    /// Follows shape and budget, not the tier the pool allowed.
+    pub(crate) fn source_bytes(&self) -> usize {
+        self.source_bytes
     }
 
     /// Number of auxiliary basis functions (rows of the 3-index tensor).
@@ -337,7 +350,8 @@ pub(crate) fn compute_b_full_mo_with_metric(
     c: &Array2<f64>,
 ) -> Result<Array3<f64>, FerricError> {
     let (naux, nmo) = (dfbs.nbasis(), c.ncols());
-    let BFullSource { v_inv_sqrt, src } = BFullSource::build(obs, dfbs, op, Some(metric))?;
+    let BFullSource { v_inv_sqrt, src } =
+        BFullSource::build(obs, dfbs, op, Some(metric), usize::MAX)?;
     let mut src = src.into_inner().expect("a source just built");
     let b_flat = crate::rimp2::stream_dressed_mo_band(&mut src, &v_inv_sqrt, c, c, None)?;
     b_flat
@@ -357,16 +371,33 @@ pub struct BFullSource<'m> {
 }
 
 impl<'m> BFullSource<'m> {
-    /// The source on `op`, with `metric` when the caller holds it (a factor
-    /// of another operator, or of another aux basis size, is an error), else
-    /// the metric and its factor are built.
+    /// [`Self::build`] with `b_full` on `nmo` orbitals placed beside it: the
+    /// budget is divided between the two ([`split_b_full`]), both live beside
+    /// `resident` bytes.
+    pub(crate) fn build_with_b_full(
+        (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
+        metric: Option<MetricFactor<'m>>,
+        nmo: usize,
+        resident: usize,
+        budget: usize,
+    ) -> Result<(Self, Residency), FerricError> {
+        let naux = dfbs.nbasis();
+        let split = split_b_full((naux, obs.nbasis(), nmo), resident, budget);
+        let residency = b_full_residency(naux, nmo, split.beside, budget)?;
+        let source = Self::build(obs, dfbs, op, metric, split.source_budget)?;
+        Ok((source, residency))
+    }
+
+    /// The source under `budget` bytes on `op`, with `metric` when the caller
+    /// holds it (a factor of another operator, or of another aux basis size,
+    /// is an error), else the metric and its factor are built.
     pub(crate) fn build(
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
         op: Operator,
         metric: Option<MetricFactor<'m>>,
+        budget: usize,
     ) -> Result<Self, FerricError> {
-        let budget = ferric_core::memory::resolve_budget_bytes(None);
         let v_inv_sqrt = match metric {
             Some(metric) => {
                 if metric.op != op {
@@ -412,8 +443,9 @@ pub const B_FULL_LABEL: &str = "RI b_full (P|pq) MO rows";
 /// bytes under `budget`, through [`crate::mo_factors::rows_residency`]:
 /// whole when it fits; else panels whose height is a multiple of the Imat
 /// GEMM row block (so [`crate::zvector::build_imat_ri_panels`] runs the
-/// GEMMs of the whole tensor) with two panels live (one read or produced,
-/// one being copied); recomputable from the AO source.
+/// GEMMs of the whole tensor) with three panels live (two on disk, one read
+/// or produced); recomputable from the AO source. `resident` includes the AO
+/// source: [`split_b_full`] says what it holds.
 pub fn b_full_residency(
     naux: usize,
     nmo: usize,
@@ -426,8 +458,34 @@ pub fn b_full_residency(
             rows: nmo,
             cols: naux * nmo,
             align: crate::zvector::IMAT_ROW_BLOCK,
-            live: 2,
+            live: B_FULL_LIVE_PANELS,
             recomputable: true,
+        },
+        resident,
+        budget,
+    )
+}
+
+/// `b_full` panels [`b_full_residency`] sizes for.
+const B_FULL_LIVE_PANELS: usize = 3;
+
+/// How `budget` divides between the AO source `(naux, nao²)` and the `b_full`
+/// on `nmo` orbitals streamed out of it, beside `resident` bytes
+/// ([`crate::mo_factors::split_ao_source`]). Every caller that holds both
+/// builds the source at `source_budget` and passes `beside` to
+/// [`b_full_residency`].
+pub fn split_b_full(
+    (naux, nao, nmo): (usize, usize, usize),
+    resident: usize,
+    budget: usize,
+) -> crate::mo_factors::SourceSplit {
+    let row = naux.saturating_mul(nmo).saturating_mul(8);
+    crate::mo_factors::split_ao_source(
+        (naux, nao),
+        crate::mo_factors::StreamedBytes {
+            whole: nmo.saturating_mul(row),
+            chunk: crate::rimp2::mo_stream_scratch_bytes(naux, nmo.saturating_mul(nmo)),
+            floor: row.saturating_mul(B_FULL_LIVE_PANELS * crate::zvector::IMAT_ROW_BLOCK.min(nmo)),
         },
         resident,
         budget,
@@ -912,7 +970,7 @@ fn orbital_gradient_solver_frame(
             live: 3,
             recomputable: true,
         },
-        gradient_intermediate_elems(nocc, nvir, b.naux, nocc_total + nvir).saturating_mul(8),
+        t2_stage_bytes(b.naux, orb).saturating_add(ao.source_bytes()),
         budget_bytes,
     )?;
     let _t2_charge = crate::rimp2::charge_mo_side_soft(
@@ -947,11 +1005,58 @@ fn orbital_gradient_solver_frame(
     Ok((u_v.dot(&g_sc).dot(&u_o.t()), response_jk))
 }
 
+/// Bytes beside `b_full` and the AO source while the gradient's B blocks are
+/// copied out: the blocks and the point's own `b_ov`.
+fn b_block_stage_bytes(naux: usize, orb: &OrbitalSpace) -> usize {
+    crate::orbital_gradient_gemm::GradientB::elems(naux, orb.nocc, orb.nvir)
+        .saturating_add(naux.saturating_mul(orb.nocc).saturating_mul(orb.nvir))
+        .saturating_mul(8)
+}
+
+/// Bytes beside the t2 slabs and the AO source in the gradient's GEMMs: its
+/// intermediates ([`gradient_intermediate_elems`]) and the point's `b_ov`.
+fn t2_stage_bytes(naux: usize, orb: &OrbitalSpace) -> usize {
+    let OrbitalSpace {
+        nocc,
+        nvir,
+        nocc_total,
+        ..
+    } = *orb;
+    gradient_intermediate_elems(nocc, nvir, naux, nocc_total + nvir)
+        .saturating_add(naux.saturating_mul(nocc).saturating_mul(nvir))
+        .saturating_mul(8)
+}
+
+/// The budget of the AO source an OO-RI-MP2 run holds throughout: what the
+/// tighter of the gradient's two stages leaves it, `b_full` beside its B
+/// blocks ([`split_b_full`]) or the t2 slabs beside the intermediates.
+fn oo_source_budget((naux, nao): (usize, usize), orb: &OrbitalSpace, budget: usize) -> usize {
+    let nmo = orb.nocc_total + orb.nvir;
+    let b_full = split_b_full((naux, nao, nmo), b_block_stage_bytes(naux, orb), budget);
+    let slab = orb
+        .nvir
+        .saturating_mul(orb.nocc)
+        .saturating_mul(orb.nvir)
+        .saturating_mul(8);
+    let t2 = crate::mo_factors::split_ao_source(
+        (naux, nao),
+        crate::mo_factors::StreamedBytes {
+            whole: slab.saturating_mul(orb.nocc),
+            chunk: 0,
+            floor: slab.saturating_mul(3),
+        },
+        t2_stage_bytes(naux, orb),
+        budget,
+    );
+    b_full.source_budget.min(t2.source_budget)
+}
+
 /// The B blocks the orbital gradient reads ([`GradientB`](crate::orbital_gradient_gemm::GradientB)),
 /// copied out of `b_full` on `c` held as MO-row panels
 /// ([`OoRiMp2AoTensors::b_full_panels`]) placed by [`b_full_residency`]
-/// beside the t2 and the blocks: whole in memory when it fits (one pass, the
-/// bits of [`compute_b_full_mo_with`]), else on disk or recomputed in panels.
+/// beside the blocks, the point's `b_ov` and the AO source: whole in memory
+/// when it fits (one pass, the bits of [`compute_b_full_mo_with`]), else on
+/// disk or recomputed in panels.
 /// `b_full` is dropped here, before the amplitudes are built.
 fn gradient_b_blocks(
     ao: &OoRiMp2AoTensors,
@@ -968,11 +1073,7 @@ fn gradient_b_blocks(
         first_occ,
     } = *orb;
     let (naux, nmo) = (ao.naux(), c.ncols());
-    let nov = nocc.saturating_mul(nvir);
-    let resident = nov
-        .saturating_mul(nov)
-        .saturating_add(GradientB::elems(naux, nocc, nvir))
-        .saturating_mul(8);
+    let resident = b_block_stage_bytes(naux, orb).saturating_add(ao.source_bytes());
     let residency = b_full_residency(naux, nmo, resident, budget_bytes)?;
     // Soft: the bytes the store holds in memory (all of `b_full`, or one
     // panel being read or produced), while the blocks are copied out.
@@ -2203,8 +2304,14 @@ pub fn oo_ri_mp2(
     let s_ao = oneelectron::overlap(obs);
 
     // AO-side invariants: built once, reused every iteration + backtrack.
-    // Thread the config budget (M1 resolver) rather than the env-only default.
-    let ao = OoRiMp2AoTensors::build_with_budget(obs, dfbs, op, budget_bytes)?;
+    // The source lives through the run, so it takes what the gradient's
+    // tensors leave of the config budget (M1 resolver).
+    let ao = OoRiMp2AoTensors::build_with_budget(
+        obs,
+        dfbs,
+        op,
+        oo_source_budget((dfbs.nbasis(), nbas), &orb, budget_bytes),
+    )?;
 
     // EnginePool is geometry/basis-only (density-independent) — build ONCE
     // here and reuse across every J/K build in the outer iteration and
@@ -2535,6 +2642,43 @@ mod tests {
             }
         }
         ((p_oo, p_vv), (s_oo, s_vv))
+    }
+
+    /// `b_full` that does not fit goes to disk, in panels as wide as the three
+    /// live ones allow. Sized for two, the disk tier (charged three) never
+    /// fitted and every such run recomputed its panels.
+    #[test]
+    fn b_full_panels_are_sized_for_the_disk_tier() {
+        let _g = crate::rimp2::store_tests::POLICY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (naux, nmo) = (100, 80);
+        let row = naux * nmo * 8;
+        let r = b_full_residency(naux, nmo, 0, 55 * row).unwrap();
+        assert_eq!(r.tier, ferric_tensors::store::Tier::Disk);
+        assert_eq!(r.panel_rows, 16);
+    }
+
+    /// The run's AO source leaves room for the narrowest panels of either
+    /// stage of the gradient at every budget those run at, and with room for
+    /// everything it is whole.
+    #[test]
+    fn the_oo_source_fits_beside_both_gradient_stages() {
+        let (naux, nao, nmo) = (1621usize, 536usize, 517usize);
+        let orb = OrbitalSpace::new(49, 468, 49, 0);
+        let ao = naux * nao * nao * 8;
+        let stages = [
+            (b_block_stage_bytes(naux, &orb), 3 * 8 * naux * nmo * 8),
+            (t2_stage_bytes(naux, &orb), 3 * 468 * 49 * 468 * 8),
+        ];
+        assert!(oo_source_budget((naux, nao), &orb, 1 << 40) >= ao);
+        let least = stages.iter().map(|(r, f)| r + f).max().unwrap();
+        for budget in (0..40).map(|k| least + k * 200_000_000) {
+            let source = oo_source_budget((naux, nao), &orb, budget).min(ao);
+            for (resident, floor) in stages {
+                assert!(resident + source + floor <= budget, "{budget}: {source}");
+            }
+        }
     }
 
     /// `build_mp2_density` (GEMMs over amplitude blocks) against the scalar
