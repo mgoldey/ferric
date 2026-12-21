@@ -17004,6 +17004,38 @@
     "name": "frame"
    }
   ],
+  "split_ao_source": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "naux"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nao"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "whole_bytes"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "resident_bytes"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "chunk_bytes"
+   },
+   {
+    "default": "0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "floor_bytes"
+   }
+  ],
   "storage_policy": [],
   "submatrix": [
    {

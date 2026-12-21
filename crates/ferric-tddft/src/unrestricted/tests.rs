@@ -190,9 +190,18 @@ fn ri_elems(t: &RiTensors) -> usize {
     t.b_ov.len() + t.b_oo.len() + t.b_vv.len() + t.lr.as_deref().map_or(0, ri_elems)
 }
 
+/// Elements the widest of one spin's RI sets holds while it is built, beside
+/// the tensors: the metric factor and one 256-row MO chunk of each tensor.
+fn ri_build_elems(t: &RiTensors) -> usize {
+    let naux = t.b_ov.nrows();
+    let chunk = naux.min(256) * (t.b_ov.ncols() + t.b_oo.ncols() + t.b_vv.ncols());
+    (naux * naux + chunk).max(t.lr.as_deref().map_or(0, ri_build_elems))
+}
+
 /// The unrestricted run declares BOTH spins' RI tensors in its one plan: the
 /// plan's peak is exactly the bytes of the α and β tensors that are resident
-/// together, Coulomb-only (HF) and with the erf set (CAM-B3LYP exchange).
+/// together plus the widest set's build scratch, Coulomb-only (HF) and with
+/// the erf set (CAM-B3LYP exchange).
 ///
 /// Mutation (applied and reverted, 2026-12-05): passing the same tag for both
 /// spins in `build_spin_tensors` (the pre-fix labels) charges only the β
@@ -209,7 +218,8 @@ fn two_spin_plan_charges_both_spins_ri_tensors() {
         let mut acc = PhaseAccumulator::new();
         let ri = build_spin_tensors(&c.obs, &c.dfbs, &sp, mix, &cfg, &mut plan, &mut acc).unwrap();
         assert_eq!(ri[0].lr.is_some(), xc.is_some(), "{xc:?}: erf set");
-        let held = (ri_elems(&ri[0]) + ri_elems(&ri[1])) * 8;
+        let build = ri_build_elems(&ri[0]).max(ri_build_elems(&ri[1]));
+        let held = (ri_elems(&ri[0]) + ri_elems(&ri[1]) + build) * 8;
         assert_eq!(plan.peak_bytes(), held, "{xc:?}:\n{}", plan.report());
     }
 }

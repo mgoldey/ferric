@@ -1,5 +1,6 @@
-"""`ferric.ri_imat_panels` and `ferric.rows_residency`: the RI-MP2 Lagrangian
-matrix from `b_full` held as MO-row panels, and the panel decision.
+"""`ferric.ri_imat_panels`, `ferric.rows_residency` and
+`ferric.split_ao_source`: the RI-MP2 Lagrangian matrix from `b_full` held as
+MO-row panels, and the panel and AO-source decisions.
 
 Anchor: the textbook numpy contraction on the same arrays. ferric's GEMM
 blocking differs from numpy's, so the bar is rounding (1e-12 relative to the
@@ -70,3 +71,23 @@ def test_rows_residency_whole_or_aligned():
     assert ferric.rows_residency(rows, cols, 0, 10 * whole) == ("memory", rows)
     _, panel = ferric.rows_residency(rows, cols, 0, whole // 2, align=8)
     assert panel % 8 == 0 and 8 <= panel < rows
+
+
+def test_split_ao_source_leaves_the_tensor_whole_when_the_source_can_spill():
+    naux, nao = 400, 100
+    ao = naux * nao**2 * 8
+    whole, resident = ao // 2, 10**6
+    ample = resident + whole + ao
+    assert ferric.split_ao_source(naux, nao, whole, resident, ample) == (
+        ao,
+        resident + ao,
+    )
+    budget = ample - ao // 2
+    source, beside = ferric.split_ao_source(naux, nao, whole, resident, budget)
+    assert source < ao and beside + whole <= budget
+    floor = whole // 10
+    budget = resident + 2 * floor
+    source, beside = ferric.split_ao_source(
+        naux, nao, whole, resident, budget, floor_bytes=floor
+    )
+    assert source > 0 and beside + floor <= budget

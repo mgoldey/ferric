@@ -9433,6 +9433,24 @@ def rows_residency(
     storage policy. Raises when nothing fits."""
     ...
 
+def split_ao_source(
+    naux: int,
+    nao: int,
+    whole_bytes: int,
+    resident_bytes: int,
+    budget_bytes: int,
+    chunk_bytes: int = 0,
+    floor_bytes: int = 0,
+) -> tuple[int, int]:
+    """How ``budget_bytes`` divides between the AO ``(P|mn)`` source
+    ``(naux, nao**2)`` and a tensor streamed out of it, beside
+    ``resident_bytes``, as ``(source_budget, beside)``: the budget to build
+    the source at, and the ``resident_bytes`` to give :func:`rows_residency`
+    for the tensor. The tensor (``whole_bytes``) stays whole when a spilled
+    source fits beside it and its MO chunk (``chunk_bytes``); else it is held
+    in panels, the narrowest live ones being ``floor_bytes``."""
+    ...
+
 def ri_ov_pair_blocks(
     b_left: NDArray[np.float64],
     nvir_left: int,

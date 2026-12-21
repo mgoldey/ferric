@@ -914,12 +914,17 @@ pub fn ccsd_t_closed_shell(
     let ovvv: Array4<f64> = einsum!("Pia,Pbd->iabd", &b_ov, &b_vv)
         .into_dimensionality()
         .expect("ovvv 4D");
+    // Each B block goes after its last contraction: the triples loop reads
+    // the chemist blocks only.
+    drop(b_vv);
     let ovoo: Array4<f64> = einsum!("Pia,Plj->ialj", &b_ov, &b_oo)
         .into_dimensionality()
         .expect("ovoo 4D");
+    drop(b_oo);
     let ovov: Array4<f64> = einsum!("Pia,Pjb->iajb", &b_ov, &b_ov)
         .into_dimensionality()
         .expect("ovov 4D");
+    drop(b_ov);
     let vooo = Array4::from_shape_fn((nv, no, no, no), |(a, i, j, l)| ovoo[[i, a, l, j]]);
     drop(ovoo);
     let t2 = &cc.t2;
