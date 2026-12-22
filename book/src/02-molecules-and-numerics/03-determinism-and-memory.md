@@ -123,7 +123,10 @@ An OpenBLAS worker that runs out of work polls in `sched_yield` for a timeout,
 about 75 ms by default, before it sleeps, and would compete with the rayon
 workers that follow a serial section. At a baseline of 1, `init_threading`
 shortens that timeout once at start-up (`WORKER_TIMEOUT_LOG2`), so the workers
-sleep soon after the section ends. The pool is never stopped after that.
+sleep soon after the section ends. It leaves the timeout alone when
+`OPENBLAS_THREAD_TIMEOUT` is set, and where OpenBLAS does not offer the two
+entry points this needs, as on Windows; idle workers then poll for longer,
+with the same results. The pool is never stopped after start-up.
 Stopping it while another thread's call is still running on it would wait for
 ever, and ferric cannot rule such a call out: the count is process-wide, so
 any thread's BLAS call uses the workers while one thread has it raised. No
