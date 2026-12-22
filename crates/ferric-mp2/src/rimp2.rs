@@ -2280,14 +2280,7 @@ fn spin_components_from_blocks<F>(
 where
     F: Fn(usize) -> Array2<f64> + Sync,
 {
-    let n = dims.0;
-    let mut partials = Vec::with_capacity(n);
-    ferric_core::worker_width::ordered_waves(
-        n,
-        width.wave_len(G_I_WIDTH, n),
-        |i| pair_partial(&pair_block, eps, dims, kappa, i),
-        |_, p| partials.push(p),
-    );
+    let partials = pair_partials_from_blocks(pair_block, eps, dims, kappa, 0..dims.0, width);
     sum_pair_partials(&partials)
 }
 
@@ -2313,23 +2306,28 @@ pub(crate) fn sum_pair_partials(partials: &[(f64, f64)]) -> SpinComponents {
 /// for the occupied indices `occ` only (in order), `pair_block(i)` giving
 /// `g_i[a, (j−i)·nvir + b] = (ia|jb)` for `j >= i`. The serial path asks for
 /// `0..nocc`; an MPI rank asks for the occupied range it owns, from its own
-/// copy of the `j >= i` tail (`crate::mpi_rimp2`).
+/// copy of the `j >= i` tail (`crate::mpi_rimp2`). At most `width` blocks are
+/// live at once; the partials do not depend on it.
 pub(crate) fn pair_partials_from_blocks<F>(
     pair_block: F,
     eps: &[f64],
-    (nocc, nvir, first_occ, nocc_total): (usize, usize, usize, usize),
+    dims: (usize, usize, usize, usize),
     kappa: Option<f64>,
     occ: std::ops::Range<usize>,
+    width: WorkerWidth,
 ) -> Vec<(f64, f64)>
 where
     F: Fn(usize) -> Array2<f64> + Sync,
 {
-    use rayon::prelude::*;
-    assert!(occ.end <= nocc, "pair partials: occupied range past nocc");
-    let dims = (nocc, nvir, first_occ, nocc_total);
-    occ.into_par_iter()
-        .map(|i| pair_partial(&pair_block, eps, dims, kappa, i))
-        .collect()
+    assert!(occ.end <= dims.0, "pair partials: occupied range past nocc");
+    let mut partials = Vec::with_capacity(occ.len());
+    ferric_core::worker_width::ordered_waves(
+        occ.len(),
+        width.wave_len(G_I_WIDTH, occ.len()),
+        |k| pair_partial(&pair_block, eps, dims, kappa, occ.start + k),
+        |_, p| partials.push(p),
+    );
+    partials
 }
 
 /// The `(e_os_i, e_ss_i)` partial of occupied `i` from its block

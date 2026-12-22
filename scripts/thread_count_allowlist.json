@@ -34,7 +34,7 @@
     "crates/ferric-dft/src/xc_batch.rs": {
       "count": 3,
       "class": "ABD",
-      "reason": "soft charge that picks resident or recomputed AO blocks (bitwise equal); fused order (bitwise equal); one-thread branch whose GEMM may use threaded BLAS otherwise (the OpenBLAS partition, a library-wide item)"
+      "reason": "soft charge that picks resident or recomputed AO blocks (bitwise equal) and dies with the SCF; fused order (bitwise equal); one-thread branch whose GEMM may use threaded BLAS otherwise (last bits unless blas_threads = 1, stated in blas_threads.rs)"
     },
     "crates/ferric-gw/src/sigma.rs": {
       "count": 2,
@@ -62,9 +62,9 @@
       "reason": "tasks in flight; each output has one independent GEMM"
     },
     "crates/ferric-mp2/src/mpi_rimp2.rs": {
-      "count": 4,
-      "class": "ACDT",
-      "reason": "sizes the rank pool; figures for a test hook; the panel peaks that select the distributed route (open)"
+      "count": 2,
+      "class": "A",
+      "reason": "sizes the rank pool"
     },
     "crates/ferric-mp2/src/orbital_gradient_gemm.rs": {
       "count": 1,
@@ -179,7 +179,7 @@
     "crates/ferric-tensors/src/einsum.rs": {
       "count": 7,
       "class": "ADT",
-      "reason": "element-wise and per-batch chunks; the one-thread GEMM branches (the OpenBLAS partition, a library-wide item); tests"
+      "reason": "element-wise and per-batch chunks; the one-thread GEMM branches (last bits unless blas_threads = 1, stated in blas_threads.rs); tests"
     }
   },
   "reductions": {

@@ -1439,7 +1439,9 @@ impl ScreenedGrid {
     /// only while this figure steers nothing but the resident-vs-recompute
     /// choice, whose two modes are bit-identical. It is also charged to the
     /// pool, so a plane whose tier reads the pool (the raw 3-index tensor) must
-    /// be decided BEFORE this charge: the SCF drivers commit XC storage last. (Contrast `ks.rs`'s old `resolve_batch_size`,
+    /// be decided BEFORE this charge: the SCF drivers commit XC storage last. The
+    /// evaluator dies with its SCF, so no post-SCF step sizes itself beside this
+    /// charge (`a_finished_scf_leaves_no_thread_sized_charge_behind`). (Contrast `ks.rs`'s old `resolve_batch_size`,
     /// whose output fixed a summation order and therefore must not.)
     pub(crate) fn transient_bytes(&self, is_uks: bool) -> usize {
         let nmats = if is_uks { 2 } else { 1 };

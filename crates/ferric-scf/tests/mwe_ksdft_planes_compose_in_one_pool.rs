@@ -74,6 +74,29 @@ fn try_ksdft(basis: &str) -> Result<f64, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The XC evaluator charges scratch for every thread, and holds it while it
+/// lives. A step after the SCF that sizes something from what the pool has left
+/// (the response exchange, the (T) bands, OP-MP3) must not see that charge, or
+/// its choice would follow the core count. So: when the SCF returns, on 1, 4 or
+/// 64 threads, the pool holds nothing.
+#[test]
+fn a_finished_scf_leaves_no_thread_sized_charge_behind() {
+    let _s = CleanSlot::acquire();
+    for threads in [1, 4, 64] {
+        let pool = MemoryPool::with_capacity_bytes(1 << 36);
+        install_global(pool.clone());
+        let e = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| try_ksdft("sto-3g"));
+        clear_global();
+        assert!(e.is_ok(), "{threads} threads: {e:?}");
+        assert!(pool.peak_bytes() > 0, "vacuous: the SCF charged nothing");
+        assert_eq!(pool.outstanding_bytes(), 0, "{threads} threads");
+    }
+}
+
 /// THE property item 4 of the task is about: a charge must OUTLIVE the gate.
 ///
 /// If the DF 3-index reservation were taken and dropped inside the build
