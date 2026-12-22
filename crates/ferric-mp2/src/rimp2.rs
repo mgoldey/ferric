@@ -1147,11 +1147,11 @@ pub fn ri_mp2_robust_attenuated_metric(
     // build them once and call
     // [`ri_mp2_robust_attenuated_metric_with`] instead of paying for them per
     // point (8x redundant on the gate's omega_m grid).
-    let mut src_c = ThreeIndexSource::build(op, obs, dfbs, budget_bytes)?;
+    let mut src_c = crate::mo_factors::ao_source(op, obs, dfbs, budget_bytes)?;
     let j_ov = stream_dressed_mo_band(&mut src_c, &identity, &c_occ, &c_vir, None)?;
     let v_c = threeindex::coulomb_metric_2c(op, dfbs)?;
 
-    let mut src_a = ThreeIndexSource::build(metric_op, obs, dfbs, budget_bytes)?;
+    let mut src_a = crate::mo_factors::ao_source(metric_op, obs, dfbs, budget_bytes)?;
     let a_ov = stream_dressed_mo_band(&mut src_a, &identity, &c_occ, &c_vir, None)?;
 
     // Fit coefficients c = V_w^{-1} A.
@@ -1247,7 +1247,7 @@ pub fn ri_mp2_robust_attenuated_metric_with(
     let identity = Array2::<f64>::eye(naux);
     let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
 
-    let mut src_a = ThreeIndexSource::build(metric_op, obs, dfbs, budget_bytes)?;
+    let mut src_a = crate::mo_factors::ao_source(metric_op, obs, dfbs, budget_bytes)?;
     let a_ov = stream_dressed_mo_band(&mut src_a, &identity, c_occ, c_vir, None)?;
 
     let v_w = threeindex::coulomb_metric_2c(metric_op, dfbs)?;
@@ -1276,7 +1276,7 @@ pub fn robust_fit_coulomb_parts(
     let naux = dfbs.nbasis();
     let identity = Array2::<f64>::eye(naux);
     let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
-    let mut src_c = ThreeIndexSource::build(op, obs, dfbs, budget_bytes)?;
+    let mut src_c = crate::mo_factors::ao_source(op, obs, dfbs, budget_bytes)?;
     let j_ov = stream_dressed_mo_band(&mut src_c, &identity, c_occ, c_vir, None)?;
     let v_c = threeindex::coulomb_metric_2c(op, dfbs)?;
     Ok((j_ov, v_c))
@@ -1943,7 +1943,7 @@ impl<A> RiMp2Prep<A> {
             src_op,
             obs,
             dfbs,
-            source_budget,
+            crate::mo_factors::ao_source_budget(source_budget, naux, obs.nbasis())?,
             0,
             naux,
             screen,
@@ -3172,7 +3172,7 @@ pub fn compute_rpa_intermediates_spin_fitted(
     // ri_mp2_spin_components's identical migration. Exactness: same
     // contraction, reordered per aux-block, not approximated — see
     // stream_dressed_mo_band's doc.
-    let mut src = ThreeIndexSource::build(src_op, obs, dfbs, budget_bytes)?;
+    let mut src = crate::mo_factors::ao_source(src_op, obs, dfbs, budget_bytes)?;
     let b_ov = stream_dressed_mo_band(&mut src, &v_inv_sqrt, &c_occ, &c_vir, None)?;
 
     Ok(RpaIntermediates {
@@ -3259,7 +3259,7 @@ pub fn compute_rpa_intermediates_fitted(
 
     // Stream + dress on the fly (see compute_rpa_intermediates_spin's doc for
     // why this replaces eri3_mo_ov_blocked + a separate dressing GEMM).
-    let mut src = ThreeIndexSource::build(src_op, obs, dfbs, budget_bytes)?;
+    let mut src = crate::mo_factors::ao_source(src_op, obs, dfbs, budget_bytes)?;
     let b_ov = stream_dressed_mo_band(&mut src, &v_inv_sqrt, &c_occ, &c_vir, None)?;
 
     Ok(RpaIntermediates {
@@ -3390,7 +3390,7 @@ fn compute_mp2_intermediates_impl(
     } else {
         nocc * nvir
     };
-    let mut src = ThreeIndexSource::build(
+    let mut src = crate::mo_factors::ao_source(
         op,
         obs,
         dfbs,

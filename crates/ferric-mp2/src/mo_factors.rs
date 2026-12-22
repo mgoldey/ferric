@@ -326,6 +326,19 @@ pub fn ao_source_budget(budget: usize, naux: usize, nao: usize) -> Result<usize,
     })
 }
 
+/// The raw AO `(P|μν)` source of `op` under `budget` bytes and the storage
+/// policy ([`ao_source_budget`]): in core, or spilled to scratch disk when the
+/// budget does not hold it or `[memory] storage` keeps it off memory.
+pub fn ao_source(
+    op: ferric_integrals::operator::Operator,
+    obs: &ferric_integrals::basis_bridge::PreparedBasis,
+    dfbs: &ferric_integrals::basis_bridge::PreparedBasis,
+    budget: usize,
+) -> Result<ThreeIndexSource, FerricError> {
+    let budget = ao_source_budget(budget, dfbs.nbasis(), obs.nbasis())?;
+    ThreeIndexSource::build(op, obs, dfbs, budget)
+}
+
 /// What a tensor streamed out of an AO source holds, in bytes, for
 /// [`split_ao_source`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

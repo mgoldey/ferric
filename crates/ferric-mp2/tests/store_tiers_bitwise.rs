@@ -20,6 +20,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::three_index_source::AO_SPILL_LABEL;
 use ferric_mp2::att_rimp2_gradient::{
     att_rimp2_gradient_analytical, terfc_rimp2_gradient_analytical,
     u_att_rimp2_gradient_analytical, u_terfc_rimp2_gradient_analytical,
@@ -48,16 +49,20 @@ use ndarray::Array2;
 const WATER: &str = "3\nwater\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n";
 const NH2: &str = "3\nNH2\nN 0 0 0.150\nH 0 0.800 -0.450\nH 0 -0.800 -0.450\n";
 
+/// The AO `(P|mn)` integrals every factor is streamed from: on scratch disk
+/// under both `disk` and `recompute`.
+const AO: Moves<'static> = (AO_SPILL_LABEL, Tier::Disk);
 /// The dressed occupied-virtual factor of the energies.
-const B_OV: &[Moves<'static>] = &[("RI-MP2 B(P|ia) occupied panels", Tier::Recompute)];
-const U_B_OV: &[Moves<'static>] = &[("U-RI-MP2 B(P|ia) occupied panels", Tier::Recompute)];
+const B_OV: &[Moves<'static>] = &[("RI-MP2 B(P|ia) occupied panels", Tier::Recompute), AO];
+const U_B_OV: &[Moves<'static>] = &[("U-RI-MP2 B(P|ia) occupied panels", Tier::Recompute), AO];
 /// The amplitudes and the all-orbital factor of the closed-shell Lagrangian.
 const T2_AND_B_FULL: &[Moves<'static>] = &[
     ("MP2 t2 occupied slabs", Tier::Recompute),
     (B_FULL_LABEL, Tier::Recompute),
+    AO,
 ];
 /// The open-shell gradient keeps `t_aa`, `t_bb`, `t_ab` in memory.
-const B_FULL: &[Moves<'static>] = &[(B_FULL_LABEL, Tier::Recompute)];
+const B_FULL: &[Moves<'static>] = &[(B_FULL_LABEL, Tier::Recompute), AO];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ref {

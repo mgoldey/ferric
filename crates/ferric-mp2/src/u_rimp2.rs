@@ -407,14 +407,12 @@ fn u_energy_stored(
     let sb = spin_ov_blocks(mol, obs, scf, config.frozen_core, false)?;
     let (src_op, v_inv_sqrt) =
         crate::omega_ri::fit_dressing(&crate::rimp2::RiFit::Coulomb, op, dfbs, budget)?;
-    let src = std::cell::RefCell::new(Some(
-        ferric_integrals::three_index_source::ThreeIndexSource::build(
-            src_op,
-            obs,
-            dfbs,
-            source_budget,
-        )?,
-    ));
+    let src = std::cell::RefCell::new(Some(crate::mo_factors::ao_source(
+        src_op,
+        obs,
+        dfbs,
+        source_budget,
+    )?));
     let mut both = ov_panels(
         &src,
         &v_inv_sqrt,

@@ -7,12 +7,11 @@
 //! `o²v²` array is ever formed: the factor lives where the budget and the
 //! storage policy put it, and one worker holds the blocks of one `i`.
 
-use crate::mo_factors::{ao_source_budget, ov_pair_loop, ov_panels, MoPair};
+use crate::mo_factors::{ao_source, ov_pair_loop, ov_panels, MoPair};
 use crate::rimp2::{OvSource, OvStorePlan, RiFit, MO_STREAM_CHUNK};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_tensors::store::{Residency, Tier};
 use ndarray::{Array2, ArrayView2};
 
@@ -84,12 +83,7 @@ pub fn ov_pair_blocks<T: Send>(
 
     let (src_op, dress) =
         crate::omega_ri::fit_dressing(&RiFit::Coulomb, job.op, job.dfbs, job.budget_bytes)?;
-    let src = std::cell::RefCell::new(Some(ThreeIndexSource::build(
-        src_op,
-        job.obs,
-        job.dfbs,
-        ao_source_budget(source_budget, naux, nao)?,
-    )?));
+    let src = std::cell::RefCell::new(Some(ao_source(src_op, job.obs, job.dfbs, source_budget)?));
     let resident = Residency {
         tier: Tier::Memory,
         panel_rows: no.max(1),
