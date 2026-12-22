@@ -293,7 +293,8 @@ fn parse_aimd_reference(reference: Option<&str>, mol: &Molecule) -> PyResult<fer
     remove_com_motion=true, stride=1, reference=None, xc=None, dispersion=None,
     df_j_aux=None, df_k_aux=None, scf_max_iter=None, scf_energy_conv=None,
     scf_density_conv=None, scf_warm_start=None, masses_amu=None,
-    trajectory_path=None, energies_path=None, memory_budget_gb=None, scf_ri_k_local=None,))]
+    trajectory_path=None, energies_path=None, memory_budget_gb=None, scf_ri_k_local=None,
+))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_aimd(
     py: Python<'_>,

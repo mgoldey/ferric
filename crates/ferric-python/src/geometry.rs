@@ -177,7 +177,8 @@ pub(crate) fn optimize_result_certificate(
     scf_relativistic=None, fock_hook=None, fock_hook_grad=None, coordinates=None,
     rpa_gradient=None, n_quad=None, quadrature=None, trunc_thresh=None, omega=None,
     initial_hessian=None, trust_update=None, att_operator=None, r0=None,
-    r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None,))]
+    r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None,
+))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_optimize(
     py: Python<'_>,
@@ -1947,7 +1948,8 @@ impl PyFrequencyResult {
     method="scf", auxbasis=None, frozen_core=None, rpa_gradient=None, n_quad=None,
     quadrature=None, trunc_thresh=None, omega=None, scf_jk=None, jk_auxbasis=None,
     memory_budget_gb=None, oo_max_iter=None, oo_grad_conv=None, c_os=None, c_ss=None,
-    att_operator=None, r0=None, r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None,))]
+    att_operator=None, r0=None, r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None,
+))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_frequencies(
     py: Python<'_>,

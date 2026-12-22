@@ -1231,7 +1231,8 @@ pub(crate) fn run_pdep_rpa(
     memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
     save_reference=None, read_reference=None, reference_file=None,
-    read_reference_other_build=false, scf_ri_k_local=None,))]
+    read_reference_other_build=false, scf_ri_k_local=None,
+))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_pdep_rpa(
     py: Python<'_>,

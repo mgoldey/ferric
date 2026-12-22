@@ -422,7 +422,8 @@ fn check_hartree_kernel(
     solvent=None, pcm_solvation="nonequilibrium", pcm_eps_optical=None, pcm_lebedev_order=None,
     amplitudes=false, atom_character=None, memory_budget_gb=None,
     save_reference=None, read_reference=None, reference_file=None,
-    read_reference_other_build=false, kernel="full", grid_partition=None, scf_ri_k_local=None,))]
+    read_reference_other_build=false, kernel="full", grid_partition=None, scf_ri_k_local=None,
+))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_tddft(
     py: Python<'_>,

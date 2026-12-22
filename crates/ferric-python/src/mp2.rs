@@ -2025,7 +2025,8 @@ impl PyOoRiMp2Result {
     max_iter=None, grad_conv=None, level_shift=None, diis_size=None,
     memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
-    oo_max_iter=None, with_gradient=false, scf_eri=None, scf_df_guess=None, scf_ri_k_local=None,))]
+    oo_max_iter=None, with_gradient=false, scf_eri=None, scf_df_guess=None, scf_ri_k_local=None,
+))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_oo_rimp2(
     py: Python<'_>,

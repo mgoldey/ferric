@@ -577,9 +577,7 @@ impl ScfConv {
         cfg.max_iter = self.max_iter.unwrap_or(cfg.max_iter);
         cfg.energy_conv = self.energy_conv.unwrap_or(cfg.energy_conv);
         cfg.density_conv = self.density_conv.unwrap_or(cfg.density_conv);
-        if self.ri_k_local.is_some() {
-            cfg.ri_k_local = self.ri_k_local;
-        }
+        cfg.ri_k_local = self.ri_k_local.or(cfg.ri_k_local);
     }
 }
 
@@ -1611,7 +1609,8 @@ fn parse_saddle_hessian(
     max_steps=None, trust_radius=None, follow_mode=None, delta=None,
     point_charges=None, external_field=None, hessian="fd",
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
-    scf_warm_start=None, scf_ri_j_precision=None, memory_budget_gb=None, scf_ri_k_local=None,))]
+    scf_warm_start=None, scf_ri_j_precision=None, memory_budget_gb=None, scf_ri_k_local=None,
+))]
 #[allow(clippy::too_many_arguments)]
 fn run_saddle(
     mol: &PyMolecule,
@@ -1886,7 +1885,8 @@ fn run_saddle(
     step=None, max_steps=None, g_max_thresh=None, initial_displacement=None,
     point_charges=None, external_field=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
-    scf_warm_start=None, scf_ri_j_precision=None, memory_budget_gb=None, scf_ri_k_local=None,))]
+    scf_warm_start=None, scf_ri_j_precision=None, memory_budget_gb=None, scf_ri_k_local=None,
+))]
 #[allow(clippy::too_many_arguments)]
 fn run_irc(
     mol: &PyMolecule,
