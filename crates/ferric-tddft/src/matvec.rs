@@ -38,11 +38,15 @@
 //! thread count nor the pool's state. Against the former per-P products
 //! (`K = nvir` then `nocc`, 32 groups) this regroups the sum over P: the
 //! last bits move (`exchange_groups_match_a_compensated_reference`).
+//!
+//! `B_vv` is read in panels of `a` ([`crate::vv_store`]; one in memory):
+//! `K_A` runs the products above once per panel, on that panel's `a`.
 
+use crate::vv_store::VvFactor;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_dft::lr_kernel::{fold_groups_in_bands, SingletOvFxc};
-use ndarray::{Array1, Array2};
+use ndarray::{Array1, Array2, ArrayView2};
 
 /// Auxiliary functions per group of the exchange products: the most whose
 /// group intermediates (`2·nvec·nocc·nvir + 2·nvec·nvir² + 2·nocc·nvir + nocc²`
@@ -60,12 +64,22 @@ pub(crate) fn exchange_group_rows(naux: usize, nocc: usize, nvir: usize, nvec: u
     ferric_core::memory::plan::WidthRule::up_to(naux.max(1)).width_within(budget / 16, per_p.max(1))
 }
 
-/// The `ov`, `oo` and `vv` RI blocks of one operator, `(naux, n·m)` each.
+/// The `ov`, `oo` and `vv` RI blocks of one operator, `(naux, n·m)` each, the
+/// last on the tensor store ([`crate::vv_store`]).
 #[derive(Clone, Copy)]
 pub(crate) struct ExchangeTensors<'a> {
     pub(crate) b_ov: &'a Array2<f64>,
     pub(crate) b_oo: &'a Array2<f64>,
-    pub(crate) b_vv: &'a Array2<f64>,
+    /// `None` when the run reads no exchange over this operator.
+    pub(crate) b_vv: Option<&'a VvFactor>,
+}
+
+impl<'a> ExchangeTensors<'a> {
+    /// `B(P|ab)`, which every exchange `(ij|ab)` reads.
+    pub(crate) fn vv(&self) -> Result<&'a VvFactor, FerricError> {
+        self.b_vv
+            .ok_or_else(|| FerricError::General("TDDFT exchange: B(P|ab) was not built".into()))
+    }
 }
 
 /// The response operator of one closed-shell reference.
@@ -96,6 +110,88 @@ struct Want {
     b: bool,
 }
 
+/// `K_A` partial of the auxiliary functions `p0..p1` on one panel of `a`
+/// (module docs): `b_vv` is `(naux, na·nvir)`, the result `(nocc, nvec·na)`.
+fn exchange_a_group(
+    (b_oo, b_vv): (&Array2<f64>, ArrayView2<'_, f64>),
+    (p0, p1): (usize, usize),
+    xj: &Array2<f64>,
+    nvec: usize,
+) -> Array2<f64> {
+    use ferric_core::linalg::par_gemm;
+    let (o, v, k) = (xj.nrows(), xj.ncols() / nvec, p1 - p0);
+    let na = b_vv.ncols() / v;
+    let xr = xj
+        .view()
+        .into_shape_with_order((o * nvec, v))
+        .expect("standard layout");
+    // The group's B_vv rows as [(P a)][b].
+    let bvv = b_vv
+        .slice(ndarray::s![p0..p1, ..])
+        .into_shape_with_order((k * na, v))
+        .expect("contiguous rows");
+    let mut tt = Array2::<f64>::zeros((o * nvec, k * na)); // [(j n)][(P a)]
+    par_gemm(1.0, &xr, &bvv.t(), 0.0, &mut tt);
+    let mut tr = Array2::<f64>::zeros((k * o, nvec * na)); // [(P j)][(n a)]
+    for dp in 0..k {
+        for j in 0..o {
+            for nn in 0..nvec {
+                tr.slice_mut(ndarray::s![dp * o + j, nn * na..(nn + 1) * na])
+                    .assign(&tt.slice(ndarray::s![j * nvec + nn, dp * na..(dp + 1) * na]));
+            }
+        }
+    }
+    drop(tt);
+    let mut boo = Array2::<f64>::zeros((o, k * o)); // [i][(P j)]
+    for dp in 0..k {
+        let row = b_oo.row(p0 + dp);
+        for i in 0..o {
+            for j in 0..o {
+                boo[(i, dp * o + j)] = row[i * o + j];
+            }
+        }
+    }
+    let mut out = Array2::<f64>::zeros((o, nvec * na));
+    par_gemm(1.0, &boo.view(), &tr.view(), 0.0, &mut out);
+    out
+}
+
+/// `K_B` partial of the auxiliary functions `p0..p1` (module docs).
+fn exchange_b_group(
+    b_ov: &Array2<f64>,
+    (p0, p1): (usize, usize),
+    xj: &Array2<f64>,
+    nvec: usize,
+) -> Array2<f64> {
+    use ferric_core::linalg::par_gemm;
+    let (o, v, k) = (xj.nrows(), xj.ncols() / nvec, p1 - p0);
+    // [j][(P a)] and [i][(P b)]: the same reorder of the group's B_ov rows.
+    let mut bja = Array2::<f64>::zeros((o, k * v));
+    for dp in 0..k {
+        let row = b_ov.row(p0 + dp);
+        for j in 0..o {
+            bja.slice_mut(ndarray::s![j, dp * v..(dp + 1) * v])
+                .assign(&row.slice(ndarray::s![j * v..(j + 1) * v]));
+        }
+    }
+    // M[(n b)][(P a)] = Σ_j X_n[j, b] B^P[j, a].
+    let mut m = Array2::<f64>::zeros((nvec * v, k * v));
+    par_gemm(1.0, &xj.t(), &bja.view(), 0.0, &mut m);
+    let mut mr = Array2::<f64>::zeros((k * v, nvec * v)); // [(P b)][(n a)]
+    for dp in 0..k {
+        for b in 0..v {
+            for nn in 0..nvec {
+                mr.slice_mut(ndarray::s![dp * v + b, nn * v..(nn + 1) * v])
+                    .assign(&m.slice(ndarray::s![nn * v + b, dp * v..(dp + 1) * v]));
+            }
+        }
+    }
+    drop(m);
+    let mut out = Array2::<f64>::zeros((o, nvec * v));
+    par_gemm(1.0, &bja.view(), &mr.view(), 0.0, &mut out);
+    out
+}
+
 impl ResponseOperator<'_> {
     fn delta(&self, x: &Array2<f64>) -> Array2<f64> {
         let mut y = x.clone();
@@ -117,7 +213,7 @@ impl ResponseOperator<'_> {
         t: ExchangeTensors<'_>,
         x: &Array2<f64>,
         want: Want,
-    ) -> (Array2<f64>, Array2<f64>) {
+    ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
         let (nocc, nvir) = (self.nocc, self.nvir);
         let nvec = x.ncols();
         let naux = t.b_ov.nrows();
@@ -127,37 +223,39 @@ impl ResponseOperator<'_> {
         });
         let rows = exchange_group_rows(naux, nocc, nvir, nvec);
         let ngroups = naux.div_ceil(rows).max(1);
-        let planes = usize::from(want.a) + usize::from(want.b);
-        let partial_bytes = (planes * nocc * width).saturating_mul(std::mem::size_of::<f64>());
+        let label = "TDDFT exchange product: reduction partials";
+        let group = |g: usize| (g * rows, ((g + 1) * rows).min(naux));
+        let (b_ov, b_oo) = (t.b_ov, t.b_oo);
         let mut ka = Array2::<f64>::zeros((nocc, width));
+        if want.a {
+            t.vv()?.for_each_panel(|a0, b_vv| {
+                let na = b_vv.ncols() / nvir;
+                let mut part = Array2::<f64>::zeros((nocc, nvec * na));
+                fold_groups_in_bands(
+                    label,
+                    ngroups,
+                    std::mem::size_of_val(part.as_slice().expect("standard layout")),
+                    |g| exchange_a_group((b_oo, b_vv), group(g), &xj, nvec),
+                    |o| part += &o,
+                );
+                for nn in 0..nvec {
+                    ka.slice_mut(ndarray::s![.., nn * nvir + a0..nn * nvir + a0 + na])
+                        .assign(&part.slice(ndarray::s![.., nn * na..(nn + 1) * na]));
+                }
+                Ok(())
+            })?;
+        }
         let mut kb = Array2::<f64>::zeros((nocc, width));
-        fold_groups_in_bands(
-            "TDDFT exchange product: reduction partials",
-            ngroups,
-            partial_bytes,
-            |g| {
-                let (p0, p1) = (g * rows, ((g + 1) * rows).min(naux));
-                let oa = want
-                    .a
-                    .then(|| self.exchange_a_group(t, (p0, p1), &xj, nvec));
-                let ob = want
-                    .b
-                    .then(|| self.exchange_b_group(t, (p0, p1), &xj, nvec));
-                (
-                    oa.unwrap_or_else(|| Array2::zeros((nocc, 0))),
-                    ob.unwrap_or_else(|| Array2::zeros((nocc, 0))),
-                )
-            },
-            |(oa, ob)| {
-                if want.a {
-                    ka += &oa;
-                }
-                if want.b {
-                    kb += &ob;
-                }
-            },
-        );
-        (self.unpack_inb(&ka, nvec), self.unpack_inb(&kb, nvec))
+        if want.b {
+            fold_groups_in_bands(
+                label,
+                ngroups,
+                std::mem::size_of_val(kb.as_slice().expect("standard layout")),
+                |g| exchange_b_group(b_ov, group(g), &xj, nvec),
+                |o| kb += &o,
+            );
+        }
+        Ok((self.unpack_inb(&ka, nvec), self.unpack_inb(&kb, nvec)))
     }
 
     /// `[i][n][a]` (`(nocc, nvec·nvir)`) to `(nocc·nvir, nvec)`.
@@ -166,89 +264,6 @@ impl ResponseOperator<'_> {
         Array2::from_shape_fn((self.nocc * nvir, nvec), |(ia, n)| {
             m[(ia / nvir, n * nvir + ia % nvir)]
         })
-    }
-
-    /// `K_A` partial of the auxiliary functions `p0..p1` (module docs).
-    fn exchange_a_group(
-        &self,
-        t: ExchangeTensors<'_>,
-        (p0, p1): (usize, usize),
-        xj: &Array2<f64>,
-        nvec: usize,
-    ) -> Array2<f64> {
-        use ferric_core::linalg::par_gemm;
-        let (o, v, k) = (self.nocc, self.nvir, p1 - p0);
-        let xr = xj
-            .view()
-            .into_shape_with_order((o * nvec, v))
-            .expect("standard layout");
-        // The group's B_vv rows as [(P a)][b].
-        let bvv = t
-            .b_vv
-            .slice(ndarray::s![p0..p1, ..])
-            .into_shape_with_order((k * v, v))
-            .expect("contiguous rows");
-        let mut tt = Array2::<f64>::zeros((o * nvec, k * v)); // [(j n)][(P a)]
-        par_gemm(1.0, &xr, &bvv.t(), 0.0, &mut tt);
-        let mut tr = Array2::<f64>::zeros((k * o, nvec * v)); // [(P j)][(n a)]
-        for dp in 0..k {
-            for j in 0..o {
-                for nn in 0..nvec {
-                    tr.slice_mut(ndarray::s![dp * o + j, nn * v..(nn + 1) * v])
-                        .assign(&tt.slice(ndarray::s![j * nvec + nn, dp * v..(dp + 1) * v]));
-                }
-            }
-        }
-        drop(tt);
-        let mut boo = Array2::<f64>::zeros((o, k * o)); // [i][(P j)]
-        for dp in 0..k {
-            let row = t.b_oo.row(p0 + dp);
-            for i in 0..o {
-                for j in 0..o {
-                    boo[(i, dp * o + j)] = row[i * o + j];
-                }
-            }
-        }
-        let mut out = Array2::<f64>::zeros((o, nvec * v));
-        par_gemm(1.0, &boo.view(), &tr.view(), 0.0, &mut out);
-        out
-    }
-
-    /// `K_B` partial of the auxiliary functions `p0..p1` (module docs).
-    fn exchange_b_group(
-        &self,
-        t: ExchangeTensors<'_>,
-        (p0, p1): (usize, usize),
-        xj: &Array2<f64>,
-        nvec: usize,
-    ) -> Array2<f64> {
-        use ferric_core::linalg::par_gemm;
-        let (o, v, k) = (self.nocc, self.nvir, p1 - p0);
-        // [j][(P a)] and [i][(P b)]: the same reorder of the group's B_ov rows.
-        let mut bja = Array2::<f64>::zeros((o, k * v));
-        for dp in 0..k {
-            let row = t.b_ov.row(p0 + dp);
-            for j in 0..o {
-                bja.slice_mut(ndarray::s![j, dp * v..(dp + 1) * v])
-                    .assign(&row.slice(ndarray::s![j * v..(j + 1) * v]));
-            }
-        }
-        // M[(n b)][(P a)] = Σ_j X_n[j, b] B^P[j, a].
-        let mut m = Array2::<f64>::zeros((nvec * v, k * v));
-        par_gemm(1.0, &xj.t(), &bja.view(), 0.0, &mut m);
-        let mut mr = Array2::<f64>::zeros((k * v, nvec * v)); // [(P b)][(n a)]
-        for dp in 0..k {
-            for b in 0..v {
-                for nn in 0..nvec {
-                    mr.slice_mut(ndarray::s![dp * v + b, nn * v..(nn + 1) * v])
-                        .assign(&m.slice(ndarray::s![nn * v + b, dp * v..(dp + 1) * v]));
-                }
-            }
-        }
-        drop(m);
-        let mut out = Array2::<f64>::zeros((o, nvec * v));
-        par_gemm(1.0, &bja.view(), &mr.view(), 0.0, &mut out);
-        out
     }
 
     /// The former per-P products, P in order: the reference the grouped
@@ -267,12 +282,13 @@ impl ResponseOperator<'_> {
         });
         let mut ka = Array2::<f64>::zeros((nocc, width));
         let mut kb = Array2::<f64>::zeros((nocc, width));
+        let b_vv = t.vv().unwrap().to_dense();
         for p in 0..t.b_ov.nrows() {
             let xr = xj
                 .view()
                 .into_shape_with_order((nocc * nvec, nvir))
                 .unwrap();
-            let bvv = t.b_vv.row(p).into_shape_with_order((nvir, nvir)).unwrap();
+            let bvv = b_vv.row(p).into_shape_with_order((nvir, nvir)).unwrap();
             let boo = t.b_oo.row(p).into_shape_with_order((nocc, nocc)).unwrap();
             let tt = xr
                 .dot(&bvv.t())
@@ -311,11 +327,11 @@ impl ResponseOperator<'_> {
         }
         let want = Want { a: true, b: false };
         if self.c_hf != 0.0 {
-            let (ka, _) = acc.time("product: RI exchange", || self.exchange(self.coul, x, want));
+            let (ka, _) = acc.time("product: RI exchange", || self.exchange(self.coul, x, want))?;
             y.scaled_add(-self.c_hf, &ka);
         }
         if let Some((t, dc)) = self.long_range {
-            let (ka, _) = acc.time("product: RI erf exchange", || self.exchange(t, x, want));
+            let (ka, _) = acc.time("product: RI erf exchange", || self.exchange(t, x, want))?;
             y.scaled_add(-dc, &ka);
         }
         if let Some(f) = acc.time("product: f_xc", || self.fxc(x)) {
@@ -344,12 +360,13 @@ impl ResponseOperator<'_> {
         }
         let want = Want { a: true, b: true };
         if self.c_hf != 0.0 {
-            let (ka, kb) = acc.time("product: RI exchange", || self.exchange(self.coul, x, want));
+            let (ka, kb) =
+                acc.time("product: RI exchange", || self.exchange(self.coul, x, want))?;
             p.scaled_add(-self.c_hf, &(&ka + &kb));
             m.scaled_add(-self.c_hf, &(&ka - &kb));
         }
         if let Some((t, dc)) = self.long_range {
-            let (ka, kb) = acc.time("product: RI erf exchange", || self.exchange(t, x, want));
+            let (ka, kb) = acc.time("product: RI erf exchange", || self.exchange(t, x, want))?;
             p.scaled_add(-dc, &(&ka + &kb));
             m.scaled_add(-dc, &(&ka - &kb));
         }
@@ -363,6 +380,30 @@ impl ResponseOperator<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An operator with the exchange terms alone.
+    fn bare_exchange<'a>(
+        b_ov: &'a Array2<f64>,
+        b_oo: &'a Array2<f64>,
+        b_vv: &'a VvFactor,
+        (nocc, nvir): (usize, usize),
+    ) -> ResponseOperator<'a> {
+        ResponseOperator {
+            diag: Array1::zeros(nocc * nvir),
+            coul: ExchangeTensors {
+                b_ov,
+                b_oo,
+                b_vv: Some(b_vv),
+            },
+            nocc,
+            nvir,
+            c_j: 2.0,
+            c_hf: 1.0,
+            long_range: None,
+            fxc: None,
+            pcm: None,
+        }
+    }
 
     /// The grouped exchange products (one GEMM per contraction per group of
     /// auxiliary functions) are within the a-priori rounding bound of a
@@ -383,35 +424,34 @@ mod tests {
         let b_oo = Array2::from_shape_fn((naux, nocc * nocc), |_| next());
         let b_vv = Array2::from_shape_fn((naux, nvir * nvir), |_| next());
         let x = Array2::from_shape_fn((nocc * nvir, nvec), |_| next());
-        let t = ExchangeTensors {
-            b_ov: &b_ov,
-            b_oo: &b_oo,
-            b_vv: &b_vv,
-        };
-        let op = ResponseOperator {
-            diag: Array1::zeros(nocc * nvir),
-            coul: t,
-            nocc,
-            nvir,
-            c_j: 2.0,
-            c_hf: 1.0,
-            long_range: None,
-            fxc: None,
-            pcm: None,
-        };
         let want = Want { a: true, b: true };
-        let at = |threads: usize| {
+        // `B_vv` in memory whole (`None`), or cut into panels of `rows`
+        // virtuals. Built inside the pool: it is not `Sync`.
+        let factor = |rows: Option<usize>| match rows {
+            Some(rows) => VvFactor::cut(&b_vv, nvir, rows),
+            None => VvFactor::whole(b_vv.clone(), nvir, "test vv").unwrap(),
+        };
+        let run = |rows: Option<usize>, threads: usize| {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .build()
                 .unwrap()
-                .install(|| op.exchange(t, &x, want))
+                .install(|| {
+                    let vv = factor(rows);
+                    let op = bare_exchange(&b_ov, &b_oo, &vv, (nocc, nvir));
+                    op.exchange(op.coul, &x, want).unwrap()
+                })
         };
-        let ((ka1, kb1), (ka4, kb4)) = (at(1), at(4));
+        let ((ka1, kb1), (ka4, kb4)) = (run(None, 1), run(None, 4));
+        let ((kac, kbc), (kac4, _)) = (run(Some(5), 1), run(Some(5), 4));
         let bits = |a: &Array2<f64>| a.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&ka1), bits(&ka4));
         assert_eq!(bits(&kb1), bits(&kb4));
-        let (ra, rb) = op.exchange_reference(t, &x);
+        assert_eq!(bits(&kac), bits(&kac4));
+        assert_eq!(bits(&kb1), bits(&kbc));
+        let vv = factor(None);
+        let op = bare_exchange(&b_ov, &b_oo, &vv, (nocc, nvir));
+        let (ra, rb) = op.exchange_reference(op.coul, &x);
         let (o, v) = (nocc, nvir);
         let n_terms = naux * o * v;
         let mut worst = 0.0_f64;
@@ -437,6 +477,7 @@ mod tests {
                     }));
                     for (got, old, (exact, abs), what) in [
                         (ka1[(ia, k)], ra[(ia, k)], ka_ref, "K_A"),
+                        (kac[(ia, k)], ra[(ia, k)], ka_ref, "K_A in panels"),
                         (kb1[(ia, k)], rb[(ia, k)], kb_ref, "K_B"),
                     ] {
                         let tol = contraction_tolerance(n_terms, 3, abs);

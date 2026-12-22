@@ -290,7 +290,7 @@ pub fn ao_source_budget_beside(budget: usize, beside: usize, naux: usize, width:
 /// tier, where the exact remainder can be nothing. The run is admitted on
 /// those tensors, so a spilled source streams in blocks of a few rows rather
 /// than one row at a time.
-pub(crate) fn usable_source_budget(
+pub fn usable_source_budget(
     source_budget: usize,
     (naux, nao): (usize, usize),
     budget: usize,
@@ -305,6 +305,25 @@ fn least_source_bytes(naux: usize, nao: usize) -> usize {
         .saturating_mul(nao)
         .saturating_mul(nao)
         .saturating_mul(8)
+}
+
+/// The budget to build an AO `(naux, nao, nao)` [`ThreeIndexSource`] at under
+/// the storage policy: `budget` itself, or under `storage = "disk"` or
+/// `"recompute"` one byte below the packed in-core tensor, so the source
+/// leaves memory (its spill tier, blocks on scratch disk) whatever the
+/// budget. The AO→MO stream chunks at global aux multiples, so the source's
+/// tier never changes the bits of what is read from it.
+pub fn ao_source_budget(budget: usize, naux: usize, nao: usize) -> Result<usize, FerricError> {
+    use ferric_tensors::store::{storage_policy, StoragePolicy};
+    Ok(match storage_policy()? {
+        StoragePolicy::Disk | StoragePolicy::Recompute => {
+            let packed = naux
+                .saturating_mul(nao.saturating_mul(nao + 1) / 2)
+                .saturating_mul(8);
+            budget.min(packed.saturating_sub(1)).max(1)
+        }
+        _ => budget,
+    })
 }
 
 /// What a tensor streamed out of an AO source holds, in bytes, for

@@ -12,6 +12,7 @@ mod matvec;
 mod pcm;
 pub mod tddft;
 mod unrestricted;
+mod vv_store;
 
 pub use character::AtomPartitioner;
 pub use tddft::{

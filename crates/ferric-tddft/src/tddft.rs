@@ -55,6 +55,7 @@ use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
 use crate::pcm::PcmKernel;
 pub use crate::pcm::{PcmSolvation, TddftPcm};
+use crate::vv_store::{RebuiltVv, VvFactor};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
@@ -75,10 +76,14 @@ use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_mp2::metric_factor::MetricFactor;
-use ferric_mp2::mo_factors::{ao_source_budget_beside, dressed_mo_blocks, MoPair};
+use ferric_mp2::mo_factors::{
+    ao_source_budget, ao_source_budget_beside, dressed_mo_blocks, usable_source_budget, MoPair,
+};
+use ferric_mp2::panel_contract::decide_tier_dependent;
 use ferric_mp2::rimp2::{eri3_budget_bytes, mo_stream_scratch_bytes, MO_STREAM_CHUNK};
 use ferric_mp2::worker_width::WorkerWidth;
 use ferric_scf::{PreparedAux, ScfResult};
+use ferric_tensors::store::{storage_policy, Residency, StoragePolicy, StoreWant, Tier};
 use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, UPLO};
 
@@ -498,17 +503,24 @@ impl std::fmt::Display for TddftResult {
 
 /// What every RI tensor build of a response run reads besides the orbitals:
 /// the orbital and auxiliary bases, the 3-index streaming budget
-/// (`TddftConfig::memory_budget_bytes`), and the label suffix its rows are
-/// charged under in the run's plan ([`reserve_ri_set`]).
+/// (`TddftConfig::memory_budget_bytes`), the label suffix its rows are
+/// charged under in the run's plan ([`reserve_ri_set`]), and where the
+/// Coulomb and the erf `B(P|ab)` live ([`place_vv`]; in memory unless set).
 #[derive(Clone, Copy)]
 pub(crate) struct RiInputs<'a> {
     pub(crate) obs: &'a PreparedBasis,
     pub(crate) dfbs: &'a PreparedBasis,
     pub(crate) memory_budget_bytes: Option<usize>,
     pub(crate) tag: &'a str,
+    pub(crate) vv: [Option<Residency>; 2],
 }
 
 impl<'a> RiInputs<'a> {
+    /// These inputs with `B(P|ab)` where [`place_vv`] put it.
+    pub(crate) fn with_vv(self, vv: [Option<Residency>; 2]) -> Self {
+        Self { vv, ..self }
+    }
+
     /// The inputs of a run under `config`'s budget, rows labelled with `tag`.
     pub(crate) fn new(
         obs: &'a PreparedBasis,
@@ -521,6 +533,7 @@ impl<'a> RiInputs<'a> {
             dfbs,
             memory_budget_bytes: config.memory_budget_bytes,
             tag,
+            vv: [None; 2],
         }
     }
 }
@@ -533,11 +546,11 @@ impl<'a> RiInputs<'a> {
 ///   - `b_vv`: (naux, nvir*nvir)  — for exchange `(ij|ab)`
 ///
 /// Only the tensors `need` names are built ([`RiNeed`]); the others come back
-/// as `(0, 0)` arrays, which no reader of this run touches. The built ones are
-/// returned to the caller and stay live for the whole of [`run_tddft`], so
-/// they are `Resident` in `plan`. `b_vv` is the largest (nvir ≫ nocc at any
-/// production basis), and it is the term that shows up first in the breakdown
-/// when this gate fires.
+/// as `(0, 0)` arrays (`b_vv`: `None`), which no reader of this run touches.
+/// The built ones are returned to the caller and stay live for the whole of
+/// [`run_tddft`], so they are `Resident` in `plan`. `b_vv` is the largest
+/// (nvir ≫ nocc at any production basis) and is on the tensor store
+/// ([`VvFactor`], placed by [`place_vv`]).
 ///
 /// The `naux×nao²` AO source is not charged here: it is built at what the
 /// budget leaves beside the RI tensors ([`stream_ri_set`]) and spills to disk
@@ -548,10 +561,10 @@ pub(crate) fn build_b_tensors(
     c_vir: &Array2<f64>,
     need: RiNeed,
     plan: &mut MemoryPlan,
-) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError> {
+) -> Result<RiSetBlocks, FerricError> {
     let empty = || Array2::<f64>::zeros((0, 0));
     if !need.ov && !need.exchange {
-        return Ok((empty(), empty(), empty()));
+        return Ok((empty(), empty(), None));
     }
     let op = Operator::coulomb();
     let m = MetricFactor::for_operator(op, ri.dfbs)?.into_matrix()?;
@@ -559,19 +572,22 @@ pub(crate) fn build_b_tensors(
     // declared here rather than at the entry point — still BEFORE the first
     // large allocation (the AO source and the stream below), which is the
     // property that matters.
-    let (nocc, nvir) = (c_occ.ncols(), c_vir.ncols());
-    reserve_ri_set(
-        plan,
-        &COULOMB_RI_LABELS,
-        m.nrows(),
-        nocc,
-        nvir,
+    let set = RiSet {
+        labels: &COULOMB_RI_LABELS,
+        naux: m.nrows(),
+        nao: ri.obs.nbasis(),
+        nocc: c_occ.ncols(),
+        nvir: c_vir.ncols(),
         need,
-        ri.tag,
-    );
+        tag: ri.tag,
+    };
+    reserve_ri_set(plan, &set, ri.vv[0]);
     plan.check()?;
-    stream_ri_set(ri, op, &m, (c_occ, c_vir), need, plan)
+    stream_ri_set(ri, op, m, (c_occ, c_vir), (&set, ri.vv[0]), plan)
 }
+
+/// `(b_ov, b_oo, b_vv)` of one operator.
+pub(crate) type RiSetBlocks = (Array2<f64>, Array2<f64>, Option<VvFactor>);
 
 /// The `(b_ov, b_oo, b_vv)` of `op` that `need` names, dressed by `m`, from
 /// ONE pass over `op`'s AO source ([`dressed_mo_blocks`], the shared AO→MO
@@ -579,19 +595,26 @@ pub(crate) fn build_b_tensors(
 /// The AO source gets what the run's budget leaves beside every RI tensor
 /// `plan` declares, the metric factor and the stream's MO chunk
 /// ([`ao_source_budget_beside`]), and spills to disk rather than allocating
-/// past it; its tier changes no bit.
+/// past it, or when `[memory] storage` says so ([`ao_source_budget`]); its
+/// tier changes no bit.
+///
+/// A `b_vv` that is not whole in memory is filled after the other two, a
+/// panel per pass, or keeps the metric and a source of a few aux rows to be
+/// rebuilt from.
 fn stream_ri_set(
     ri: RiInputs<'_>,
     op: Operator,
-    m: &Array2<f64>,
+    m: Array2<f64>,
     (c_occ, c_vir): (&Array2<f64>, &Array2<f64>),
-    need: RiNeed,
+    (set, vv): (&RiSet<'_>, Option<Residency>),
     plan: &MemoryPlan,
-) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError> {
+) -> Result<RiSetBlocks, FerricError> {
+    let need = set.need;
+    let vv_whole = set.vv_whole(vv);
     let wanted = [
         (need.ov, c_occ, c_vir),
         (need.exchange, c_occ, c_occ),
-        (need.exchange, c_vir, c_vir),
+        (need.exchange && vv_whole, c_vir, c_vir),
     ];
     let pairs: Vec<MoPair<'_>> = wanted
         .iter()
@@ -599,19 +622,41 @@ fn stream_ri_set(
         .map(|&(_, l, r)| MoPair::new(l, r))
         .collect();
     let beside = ri_tensor_bytes(plan).saturating_add(m.len().saturating_mul(8));
-    let budget = ao_source_budget_beside(
+    let (naux_ao, nao) = (m.ncols(), ri.obs.nbasis());
+    let left = ao_source_budget_beside(
         eri3_budget_bytes(ri.memory_budget_bytes),
         beside,
-        m.ncols(),
-        pairs.iter().map(MoPair::width).sum(),
+        naux_ao,
+        set.chunk_width(vv),
     );
+    // A source kept to recompute from is charged at its least size.
+    let kept = vv.is_some_and(|r| r.tier == Tier::Recompute) && need.exchange;
+    let budget = if kept {
+        usable_source_budget(0, (naux_ao, nao), left)
+    } else {
+        left
+    };
+    let budget = ao_source_budget(budget, naux_ao, nao)?;
     let mut src = ThreeIndexSource::build(op, ri.obs, ri.dfbs, budget)?;
-    let mut blocks = dressed_mo_blocks(&mut src, m, &pairs, None, MO_STREAM_CHUNK)?.into_iter();
+    let mut blocks = dressed_mo_blocks(&mut src, &m, &pairs, None, MO_STREAM_CHUNK)?.into_iter();
     let mut take = |want: bool| match want {
         true => blocks.next().expect("one block per wanted pair"),
         false => Array2::<f64>::zeros((0, 0)),
     };
-    Ok((take(need.ov), take(need.exchange), take(need.exchange)))
+    let (b_ov, b_oo) = (take(need.ov), take(need.exchange));
+    let label = set.labels[2];
+    let b_vv = match vv {
+        _ if !need.exchange => None,
+        Some(at) if !vv_whole => Some(VvFactor::build(RebuiltVv {
+            src: std::cell::RefCell::new(Some(src)),
+            m,
+            c_vir: c_vir.clone(),
+            at,
+            label,
+        })?),
+        _ => Some(VvFactor::whole(take(true), set.nvir, label)?),
+    };
+    Ok((b_ov, b_oo, b_vv))
 }
 
 /// Which Coulomb-metric RI tensors a run reads.
@@ -666,7 +711,11 @@ pub(crate) const COULOMB_RI_LABELS: RiLabels =
 /// The erf-metric tensors' labels (range-separated hybrids).
 pub(crate) const ERF_RI_LABELS: RiLabels = ["B_erf(P|ia)", "B_erf(P|ij)", "B_erf(P|ab)"];
 
-/// Bytes of every RI tensor `plan` declares: both operators' and both spins'.
+/// Label (its start) of what a recomputed `B(P|ab)` keeps to be rebuilt from.
+const VV_KEPT_LABEL: &str = "metric, orbitals and AO rows";
+
+/// Bytes of every RI tensor `plan` declares: both operators' and both spins',
+/// and what the recomputed ones keep.
 /// The response matrices it also declares do not exist while these are built.
 fn ri_tensor_bytes(plan: &MemoryPlan) -> usize {
     plan.reservations()
@@ -677,58 +726,200 @@ fn ri_tensor_bytes(plan: &MemoryPlan) -> usize {
                 .iter()
                 .chain(&ERF_RI_LABELS)
                 .any(|l| r.label.starts_with(l))
+                || r.label.starts_with(VV_KEPT_LABEL)
         })
         .map(|r| r.bytes())
         .fold(0, usize::saturating_add)
 }
 
-/// Declare the RI tensors `need` names of one operator's three,
-/// `(naux, nocc·nvir)`, `(naux, nocc²)` and `(naux, nvir²)`, all live for the
-/// whole run, and what building them holds beside them: the metric factor
-/// `(naux, naux)` and the MO chunk of the one stream that fills them all.
+/// One operator's RI tensors for one spin, as the plan sees them.
 ///
 /// `tag` is appended to every label and MUST differ between the spins of an
 /// unrestricted run ([`crate::unrestricted`] passes " [alpha]" / " [beta]";
 /// a closed-shell run passes ""): [`MemoryPlan::reserve`] REPLACES a
 /// re-declared label, so the two spins under one label would charge one
 /// spin's tensors while both are resident.
-pub(crate) fn reserve_ri_set(
-    plan: &mut MemoryPlan,
-    labels: &RiLabels,
-    naux: usize,
-    nocc: usize,
-    nvir: usize,
-    need: RiNeed,
-    tag: &str,
-) {
-    let built = [need.ov, need.exchange, need.exchange];
-    let widths = [nocc * nvir, nocc * nocc, nvir * nvir];
-    for ((label, width), _) in labels
-        .iter()
-        .zip(widths)
-        .zip(built)
-        .filter(|(_, built)| *built)
-    {
-        plan.reserve(
-            &format!("{label}{tag}"),
-            naux.saturating_mul(width),
-            Lifetime::Resident,
-        );
+#[derive(Clone, Copy)]
+pub(crate) struct RiSet<'a> {
+    pub(crate) labels: &'static RiLabels,
+    pub(crate) naux: usize,
+    pub(crate) nao: usize,
+    pub(crate) nocc: usize,
+    pub(crate) nvir: usize,
+    pub(crate) need: RiNeed,
+    pub(crate) tag: &'a str,
+}
+
+impl RiSet<'_> {
+    /// `B(P|ab)` as a store of `nvir` rows, `rows` per panel.
+    fn vv_want(&self, rows: usize) -> StoreWant {
+        StoreWant::new(
+            format!("{}{}", self.labels[2], self.tag),
+            self.nvir,
+            self.naux.saturating_mul(self.nvir),
+            rows,
+        )
+        .recomputable()
     }
-    let width: usize = widths
-        .iter()
-        .zip(built)
-        .filter(|(_, built)| *built)
-        .map(|(w, _)| *w)
-        .sum();
+
+    /// Whether `vv` is one panel in memory (`None`: the default).
+    fn vv_whole(&self, vv: Option<Residency>) -> bool {
+        vv.is_none_or(|r| r.tier == Tier::Memory && r.panel_rows >= self.nvir)
+    }
+
+    /// MO pairs of the widest stream that fills the set: one pass for all of
+    /// it, or one for `b_ov` and `b_oo` and one per panel of `b_vv`.
+    fn chunk_width(&self, vv: Option<Residency>) -> usize {
+        let (o, v) = (self.nocc, self.nvir);
+        let ov = if self.need.ov { o * v } else { 0 };
+        let (oo, vv_pass) = match (self.need.exchange, vv) {
+            (false, _) => (0, 0),
+            (true, None) => (o * o, v * v),
+            (true, Some(r)) => (o * o, r.panel_rows.min(v) * v),
+        };
+        if self.vv_whole(vv) {
+            ov + oo + vv_pass
+        } else {
+            (ov + oo).max(vv_pass)
+        }
+    }
+}
+
+/// Declare the RI tensors `set.need` names of one operator's three,
+/// `(naux, nocc·nvir)`, `(naux, nocc²)` and `(naux, nvir²)`, all live for the
+/// whole run, and what building them holds beside them: the metric factor
+/// `(naux, naux)` and the MO chunk of the widest stream that fills them. The
+/// last tensor is charged where `vv` puts it; recomputed, it also keeps its
+/// metric, virtual orbitals and a small AO source for the run, and a second
+/// panel while one is rebuilt.
+pub(crate) fn reserve_ri_set(plan: &mut MemoryPlan, set: &RiSet<'_>, vv: Option<Residency>) {
+    let RiSet {
+        labels,
+        naux,
+        nao,
+        nocc,
+        nvir,
+        need,
+        tag,
+    } = *set;
+    let in_core = [(need.ov, nocc * nvir), (need.exchange, nocc * nocc)];
+    for (label, (built, width)) in labels.iter().zip(in_core) {
+        if built {
+            plan.reserve(
+                &format!("{label}{tag}"),
+                naux.saturating_mul(width),
+                Lifetime::Resident,
+            );
+        }
+    }
+    let mut metric = naux.saturating_mul(naux);
+    let mut rebuilt_panel = 0;
+    if need.exchange {
+        let at = vv.unwrap_or(Residency::memory(nvir));
+        let want = set.vv_want(at.panel_rows);
+        plan.reserve(&want.label, want.charged_elems(at.tier), Lifetime::Resident);
+        if at.tier == Tier::Recompute {
+            plan.reserve(
+                &format!("{VV_KEPT_LABEL} of {}", want.label),
+                metric
+                    .saturating_add(nao.saturating_mul(nvir))
+                    .saturating_add(usable_source_budget(0, (naux, nao), usize::MAX) / 8),
+                Lifetime::Resident,
+            );
+            metric = 0;
+            rebuilt_panel = want.charged_elems(Tier::Recompute);
+        }
+    }
+    let width = set.chunk_width(vv);
     if width > 0 {
         plan.reserve(
             &format!("building {} and its set (metric, MO chunk){tag}", labels[0]),
-            naux.saturating_mul(naux)
+            metric
+                .saturating_add(rebuilt_panel)
                 .saturating_add(mo_stream_scratch_bytes(naux, width) / 8),
             Lifetime::Transient,
         );
     }
+}
+
+/// Decide where every `B(P|ab)` of the run lives, from `[memory] storage` and
+/// then the budget, and re-declare the sets in `plan` accordingly. `plan`
+/// already declares everything the run holds, with these tensors in memory
+/// ([`reserve_response_tensors`]). When that fits and the policy does not
+/// say otherwise it is left alone; else the tensors go to scratch disk or are
+/// recomputed, all in panels of one height set by the shapes and the budget.
+/// Returns one residency per set, `None` for a set without the tensor.
+pub(crate) fn place_vv(
+    plan: &mut MemoryPlan,
+    sets: &[RiSet<'_>],
+) -> Result<Vec<Option<Residency>>, FerricError> {
+    let policy = storage_policy()?;
+    let stored: Vec<RiSet<'_>> = sets.iter().filter(|s| s.need.exchange).copied().collect();
+    let fits = plan.check().is_ok();
+    if stored.is_empty()
+        || policy == StoragePolicy::Memory
+        || (policy == StoragePolicy::Auto && fits)
+    {
+        return Ok(vec![None; sets.len()]);
+    }
+    let rows = if fits {
+        usize::MAX
+    } else {
+        vv_panel_rows(plan, &stored)
+    };
+    let plan_for = |tiers: &[Tier]| {
+        let mut p = plan.clone();
+        let wants = stored
+            .iter()
+            .enumerate()
+            .map(|(k, set)| {
+                let want = set.vv_want(rows);
+                let at = Residency {
+                    tier: tiers.get(k).copied().unwrap_or(Tier::Memory),
+                    panel_rows: want.panel_rows,
+                };
+                reserve_ri_set(&mut p, set, Some(at));
+                want
+            })
+            .collect();
+        (p, wants)
+    };
+    let label = plan.label().to_string();
+    let free = ferric_tensors::store::scratch::free_bytes(&ferric_tensors::store::scratch_dir());
+    let (decided_plan, decided) = decide_tier_dependent(plan_for, policy, free, &mut |w, tier| {
+        ferric_tensors::store::move_notice(&label, w, tier)
+    });
+    let mut decided = decided?.into_iter();
+    *plan = decided_plan;
+    Ok(sets
+        .iter()
+        .map(|s| s.need.exchange.then(|| decided.next()).flatten())
+        .collect())
+}
+
+/// Virtuals per panel of the `B(P|ab)` of `sets`: the most whose panels (two
+/// per tensor on disk, one more and its MO chunk while one is produced) fit
+/// what `plan` leaves beside its smallest form, at least 1.
+fn vv_panel_rows(plan: &MemoryPlan, sets: &[RiSet<'_>]) -> usize {
+    let mut least = plan.clone();
+    let one = Residency {
+        tier: Tier::Recompute,
+        panel_rows: 1,
+    };
+    let (mut held, mut produced, mut nvir) = (0usize, 0usize, 1usize);
+    for set in sets {
+        reserve_ri_set(&mut least, set, Some(one));
+        let row = set
+            .vv_want(1)
+            .charged_elems(Tier::Recompute)
+            .saturating_mul(8);
+        held = held.saturating_add(row.saturating_mul(2));
+        produced = produced.max(row.saturating_add(mo_stream_scratch_bytes(set.naux, set.nvir)));
+        nvir = nvir.max(set.nvir);
+    }
+    let spare = plan.budget_bytes().saturating_sub(least.peak_bytes());
+    ferric_core::memory::plan::WidthRule::up_to(nvir)
+        .width_within(spare, held.saturating_add(produced).max(1))
 }
 
 /// The erf(ωr)/r tensors of a range-separated hybrid (`book/src/19-tddft/04-rsh.md#rsh-split`):
@@ -749,17 +940,18 @@ pub(crate) fn build_lr_tensors(
     // modes, so the tensors have `m.nrows() <= naux` rows, and that is what
     // is charged — before the first tensor is streamed.
     let m = MetricFactor::for_operator(op, ri.dfbs)?.into_matrix()?;
-    reserve_ri_set(
-        plan,
-        &ERF_RI_LABELS,
-        m.nrows(),
+    let set = RiSet {
+        labels: &ERF_RI_LABELS,
+        naux: m.nrows(),
+        nao: ri.obs.nbasis(),
         nocc,
         nvir,
-        RiNeed::ALL,
-        ri.tag,
-    );
+        need: RiNeed::ALL,
+        tag: ri.tag,
+    };
+    reserve_ri_set(plan, &set, ri.vv[1]);
     plan.check()?;
-    let (b_ov, b_oo, b_vv) = stream_ri_set(ri, op, &m, (c_occ, c_vir), RiNeed::ALL, plan)?;
+    let (b_ov, b_oo, b_vv) = stream_ri_set(ri, op, m, (c_occ, c_vir), (&set, ri.vv[1]), plan)?;
     Ok(RiTensors {
         b_ov,
         b_oo,
@@ -877,22 +1069,26 @@ fn subtract_exchange_a(
     nocc: usize,
     nvir: usize,
     coef: f64,
-) {
-    // (ij|ab) = Σ_P B_oo[P, i*nocc+j] * B_vv[P, a*nvir+b]
-    let k_ij_ab = t.b_oo.t().dot(t.b_vv); // (nocc*nocc, nvir*nvir)
-    for i in 0..nocc {
-        for a_idx in 0..nvir {
-            let ia = i * nvir + a_idx;
-            for j in 0..nocc {
-                for b_idx in 0..nvir {
-                    let jb = j * nvir + b_idx;
-                    let ij = i * nocc + j;
-                    let ab = a_idx * nvir + b_idx;
-                    a[(ia, jb)] -= coef * k_ij_ab[(ij, ab)];
+) -> Result<(), FerricError> {
+    // (ij|ab) = Σ_P B_oo[P, i*nocc+j] * B_vv[P, a*nvir+b], a panel of `a` at
+    // a time.
+    t.vv()?.for_each_panel(|a0, b_vv| {
+        let k_ij_ab = t.b_oo.t().dot(&b_vv); // (nocc*nocc, na*nvir)
+        for i in 0..nocc {
+            for da in 0..b_vv.ncols() / nvir {
+                let ia = i * nvir + a0 + da;
+                for j in 0..nocc {
+                    for b_idx in 0..nvir {
+                        let jb = j * nvir + b_idx;
+                        let ij = i * nocc + j;
+                        let ab = da * nvir + b_idx;
+                        a[(ia, jb)] -= coef * k_ij_ab[(ij, ab)];
+                    }
                 }
             }
         }
-    }
+        Ok(())
+    })
 }
 
 /// Subtract `coef · (ib|aj)` from the `(ia, jb)` element of `b`, given
@@ -935,7 +1131,7 @@ pub(crate) fn build_a_matrix(
     ri: &RiTensors,
     mix: ExchangeMix,
     c_j: f64,
-) -> Array2<f64> {
+) -> Result<Array2<f64>, FerricError> {
     let dim = nocc * nvir;
     let mut a = Array2::<f64>::zeros((dim, dim));
 
@@ -953,16 +1149,16 @@ pub(crate) fn build_a_matrix(
         a += &(c_j * &coulomb);
     }
     if mix.c_sr != 0.0 {
-        subtract_exchange_a(&mut a, ri.tensors(), nocc, nvir, mix.c_sr);
+        subtract_exchange_a(&mut a, ri.tensors(), nocc, nvir, mix.c_sr)?;
     }
     if let (Some(lr), Some(dc)) = (ri.lr.as_deref(), mix.long_range()) {
-        subtract_exchange_a(&mut a, lr.tensors(), nocc, nvir, dc);
+        subtract_exchange_a(&mut a, lr.tensors(), nocc, nvir, dc)?;
     }
 
     // The (ia|f_xc|jb) block is added by `run_tddft` after this returns (it
     // needs the kernel and the reference density, and the SAME block also
     // goes into B). For an HF reference it is identically zero: CIS.
-    a
+    Ok(a)
 }
 
 /// Build the TDDFT B matrix in the (ia, jb) compound-index space.
@@ -1325,19 +1521,36 @@ pub(crate) fn reserve_fxc_kernel(plan: &mut MemoryPlan, def: &XcDef, nbf: usize,
 /// basis size as the row count (the metric pseudo-inverse keeps at most that
 /// many; [`build_b_tensors`] / [`build_lr_tensors`] re-declare the exact
 /// count under the same labels before streaming).
-pub(crate) fn reserve_response_tensors(
-    plan: &mut MemoryPlan,
-    naux: usize,
+pub(crate) fn reserve_response_tensors(plan: &mut MemoryPlan, sets: &[RiSet<'_>]) {
+    for set in sets {
+        reserve_ri_set(plan, set, None);
+    }
+}
+
+/// The Coulomb set of one spin and, for a range-separated hybrid, its erf
+/// set, on `(naux, nao)` functions.
+pub(crate) fn response_sets<'a>(
+    (naux, nao): (usize, usize),
     space: &OvSpace,
     mix: ExchangeMix,
     need: RiNeed,
-    tag: &str,
-) {
-    let (nocc, nvir) = (space.nocc, space.nvir);
-    reserve_ri_set(plan, &COULOMB_RI_LABELS, naux, nocc, nvir, need, tag);
-    if mix.long_range().is_some() {
-        reserve_ri_set(plan, &ERF_RI_LABELS, naux, nocc, nvir, RiNeed::ALL, tag);
-    }
+    tag: &'a str,
+) -> Vec<RiSet<'a>> {
+    let coulomb = RiSet {
+        labels: &COULOMB_RI_LABELS,
+        naux,
+        nao,
+        nocc: space.nocc,
+        nvir: space.nvir,
+        need,
+        tag,
+    };
+    let erf = mix.long_range().map(|_| RiSet {
+        labels: &ERF_RI_LABELS,
+        need: RiNeed::ALL,
+        ..coulomb
+    });
+    std::iter::once(coulomb).chain(erf).collect()
 }
 
 /// Check the whole run's plan and debit its peak from the process memory
@@ -1517,7 +1730,8 @@ impl OvSpace {
 pub(crate) struct RiTensors {
     pub(crate) b_ov: Array2<f64>,
     pub(crate) b_oo: Array2<f64>,
-    pub(crate) b_vv: Array2<f64>,
+    /// `None` when the run reads no exchange over this operator.
+    pub(crate) b_vv: Option<VvFactor>,
     /// The erf-operator set of a range-separated hybrid (None otherwise).
     pub(crate) lr: Option<Box<RiTensors>>,
 }
@@ -1527,7 +1741,7 @@ impl RiTensors {
         ExchangeTensors {
             b_ov: &self.b_ov,
             b_oo: &self.b_oo,
-            b_vv: &self.b_vv,
+            b_vv: self.b_vv.as_ref(),
         }
     }
 }
@@ -1610,7 +1824,7 @@ fn solve_dense(
     let (spin, c_j) = (config.spin, coulomb_factor(config.spin));
     let mut a = acc.time("dense: A assembly", || {
         build_a_matrix(eps, nocc, nvir, ri, mix, c_j)
-    });
+    })?;
     // The PCM term sits where c_J (ia|jb) does, in A and in B.
     let pcm_block = pcm
         .filter(|_| c_j != 0.0)
@@ -1846,7 +2060,7 @@ fn plan_response_memory(
         reserve_davidson(&mut plan, config, dim);
     }
     let need = RiNeed::restricted(mix, coulomb_factor(config.spin));
-    reserve_response_tensors(&mut plan, naux, space, mix, need, "");
+    reserve_response_tensors(&mut plan, &response_sets((naux, nbf), space, mix, need, ""));
     if let Some((def, npts)) = fxc {
         if solver == TddftSolver::Davidson {
             reserve_fxc_operator(&mut plan, def, space, nbf, npts);
@@ -1884,7 +2098,7 @@ pub(crate) fn build_response_tensors(
     Ok(RiTensors {
         b_ov: b_ov.as_standard_layout().into_owned(),
         b_oo: b_oo.as_standard_layout().into_owned(),
-        b_vv: b_vv.as_standard_layout().into_owned(),
+        b_vv,
         lr,
     })
 }
@@ -1943,6 +2157,10 @@ fn transition_properties(
 /// under-counting OOMs, over-counting refuses jobs that would have fit.
 /// Davidson: the RI tensors, the subspace (`dim × max_space` per stored
 /// product) and the MO values of the f_xc operator on the grid.
+/// `B(P|ab)`, the largest RI tensor, and the AO tensor they are all built
+/// from follow `[memory] storage` and the budget: in memory, on scratch disk
+/// (read once per product) or recomputed, with the same bits. Everything else
+/// is in memory.
 ///
 /// # Errors
 ///
@@ -2007,10 +2225,12 @@ pub fn run_tddft(
     // commit and the committed peak holds them.
     let (pcm_kernel, pcm_record) =
         pcm_response(config, (mol, obs), &space, solver, &mut plan, &mut acc)?;
-    let _charge = commit_plan(&plan)?;
     let need = RiNeed::restricted(mix, coulomb_factor(config.spin));
+    let sets = response_sets((dfbs.nbasis(), obs.nbasis()), &space, mix, need, "");
+    let vv = place_vv(&mut plan, &sets)?;
+    let _charge = commit_plan(&plan)?;
     let ri = build_response_tensors(
-        RiInputs::new(obs, dfbs, config, ""),
+        RiInputs::new(obs, dfbs, config, "").with_vv([vv[0], vv.get(1).copied().flatten()]),
         &space,
         mix,
         need,
@@ -2456,12 +2676,7 @@ mod tests {
         let space = OvSpace::new(&c.scf, nocc).unwrap();
         let (nvir, dim) = (space.nvir, space.dim());
         let mut plan = MemoryPlan::resolve(None, "test");
-        let inputs = RiInputs {
-            obs: &c.obs,
-            dfbs: &c.dfbs,
-            memory_budget_bytes: None,
-            tag: "",
-        };
+        let inputs = RiInputs::new(&c.obs, &c.dfbs, &TddftConfig::default(), "");
         let (b_ov, b_oo, b_vv) =
             build_b_tensors(inputs, &space.c_occ, &space.c_vir, RiNeed::ALL, &mut plan).unwrap();
         let lr = mix.long_range().map(|_| {
@@ -2472,14 +2687,14 @@ mod tests {
         let ri = RiTensors {
             b_ov: b_ov.as_standard_layout().into_owned(),
             b_oo: b_oo.as_standard_layout().into_owned(),
-            b_vv: b_vv.as_standard_layout().into_owned(),
+            b_vv,
             lr,
         };
         let grid = AtomicGridConfig::production();
         let kernel = build_kernel(&c.mol, &c.obs, def, &grid, &c.scf).unwrap();
         let eps = c.scf.eps_r();
         let c_j = coulomb_factor(spin);
-        let mut a = build_a_matrix(eps, nocc, nvir, &ri, mix, c_j);
+        let mut a = build_a_matrix(eps, nocc, nvir, &ri, mix, c_j).unwrap();
         let mut b = build_b_matrix(nocc, nvir, &ri, mix, c_j);
         let mut fxc_bar = 0.0;
         if let Some(k) = kernel.as_ref() {
@@ -2524,7 +2739,8 @@ mod tests {
         let maxabs = |m: &Array2<f64>| m.iter().fold(0.0_f64, |x, &y| x.max(y.abs()));
         let sums = |t: &RiTensors| {
             let s_j = maxabs(&t.b_ov.mapv(f64::abs).t().dot(&t.b_ov.mapv(f64::abs)));
-            let s_k = maxabs(&t.b_oo.mapv(f64::abs).t().dot(&t.b_vv.mapv(f64::abs))).max(s_j);
+            let vv = t.b_vv.as_ref().expect("built").to_dense();
+            let s_k = maxabs(&t.b_oo.mapv(f64::abs).t().dot(&vv.mapv(f64::abs))).max(s_j);
             (s_j, s_k)
         };
         let (s_j, s_k) = sums(&ri);
@@ -2688,15 +2904,15 @@ mod tests {
                 [
                     !lean.b_ov.is_empty(),
                     !lean.b_oo.is_empty(),
-                    !lean.b_vv.is_empty()
+                    lean.b_vv.is_some()
                 ],
                 [ov, hybrid, hybrid],
                 "{what}: built tensors"
             );
             let eps = c.scf.eps_r();
             assert!(
-                build_a_matrix(eps, nocc, nvir, &full, mix, c_j)
-                    == build_a_matrix(eps, nocc, nvir, &lean, mix, c_j),
+                build_a_matrix(eps, nocc, nvir, &full, mix, c_j).unwrap()
+                    == build_a_matrix(eps, nocc, nvir, &lean, mix, c_j).unwrap(),
                 "{what}: dense A moved"
             );
             assert!(
