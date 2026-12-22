@@ -341,8 +341,14 @@ impl PyCasScfResult {
 ///     ``"check"`` computes the eigenvalue only: a saddle is returned, emits a
 ///     ``RuntimeWarning`` and caps the certificate to ``"ungraded"``. ``"off"``
 ///     skips the check, so the result may be a saddle.
+///     ``casscf_stability_max_iter`` (default 100) and
+///     ``casscf_stability_max_subspace`` (default 40, at least 4) limit that
+///     check's eigensolve. One that reaches them without confirming its lowest
+///     eigenvalue goes on once with twice the iterations and, if the memory
+///     budget holds it, twice the subspace; only then is the check
+///     INDETERMINATE. ``ValueError`` with ``casscf_stability="off"``.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, n_active, n_elec_active, n_core=None, casscf_grad_tol=1e-7, casscf_energy_tol=1e-12, casscf_max_iter=300, casscf_max_step=0.2, ci_conv_thresh=1e-10, ci_max_subspace=50, ci_max_iter=200, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, canonicalize=false, casscf_integrals="auto", casscf_integral_thresh=None, casscf_optimizer="ah", casscf_auxbasis=None, casscf_stability="follow"))]
+#[pyo3(signature = (mol, basis_set, n_active, n_elec_active, n_core=None, casscf_grad_tol=1e-7, casscf_energy_tol=1e-12, casscf_max_iter=300, casscf_max_step=0.2, ci_conv_thresh=1e-10, ci_max_subspace=50, ci_max_iter=200, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, canonicalize=false, casscf_integrals="auto", casscf_integral_thresh=None, casscf_optimizer="ah", casscf_auxbasis=None, casscf_stability="follow", casscf_stability_max_iter=None, casscf_stability_max_subspace=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_casscf(
     py: Python<'_>,
@@ -368,6 +374,8 @@ fn run_casscf(
     casscf_optimizer: &str,
     casscf_auxbasis: Option<&str>,
     casscf_stability: &str,
+    casscf_stability_max_iter: Option<usize>,
+    casscf_stability_max_subspace: Option<usize>,
 ) -> PyResult<PyCasScfResult> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let integrals = ferric_ci::casscf::CasScfIntegrals::parse_config_str(
@@ -380,6 +388,12 @@ fn run_casscf(
         .map_err(|e| make_err(format!("run_casscf: casscf_{e}")))?;
     let stability = ferric_ci::CasScfStabilityMode::parse_config_str(casscf_stability)
         .map_err(|e| make_err(format!("run_casscf: casscf_{e}")))?;
+    let stability_limits = crate::scf::stability_limits(
+        "casscf_",
+        stability != ferric_ci::CasScfStabilityMode::Off,
+        casscf_stability_max_iter,
+        casscf_stability_max_subspace,
+    )?;
     let sys = prepare(py, mol, basis_set)?;
     let mol = sys.mol();
     let n_core = match n_core {
@@ -417,6 +431,7 @@ fn run_casscf(
         integrals,
         optimizer,
         stability,
+        stability_limits,
         ..Default::default()
     };
     let r = py
@@ -567,7 +582,7 @@ impl PyNevpt2Result {
 ///     a CASSCF (``reference="casscf"``, the ``run_casscf`` settings) or CAS-CI
 ///     (``reference="casci"``, on the canonical RHF orbitals) reference from
 ///     the exact-J/K RHF; ``casscf_optimizer``, ``casscf_integrals``,
-///     ``casscf_auxbasis`` and ``casscf_stability`` as in ``run_casscf`` (``"ri"`` also density-fits the
+///     ``casscf_auxbasis``, ``casscf_stability`` and its limits as in ``run_casscf`` (``"ri"`` also density-fits the
 ///     SC-NEVPT2 integrals, and is refused with ``reference="casci"``). Dyall
 ///     zeroth-order Hamiltonian; core and virtual
 ///     orbitals canonical in ``F^I + F^A``, as PySCF ``mrpt.NEVPT``. Raises
@@ -575,7 +590,7 @@ impl PyNevpt2Result {
 ///     when the memory budget cannot hold the dense AO integrals and the
 ///     ``n_active**6`` intermediates. Single root.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, n_active, n_elec_active, n_core=None, reference="casscf", casscf_grad_tol=1e-7, casscf_energy_tol=1e-12, casscf_max_iter=300, casscf_max_step=0.2, ci_conv_thresh=1e-10, ci_max_subspace=50, ci_max_iter=200, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, casscf_integrals="auto", casscf_integral_thresh=None, casscf_optimizer="ah", casscf_auxbasis=None, casscf_stability="follow"))]
+#[pyo3(signature = (mol, basis_set, n_active, n_elec_active, n_core=None, reference="casscf", casscf_grad_tol=1e-7, casscf_energy_tol=1e-12, casscf_max_iter=300, casscf_max_step=0.2, ci_conv_thresh=1e-10, ci_max_subspace=50, ci_max_iter=200, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, casscf_integrals="auto", casscf_integral_thresh=None, casscf_optimizer="ah", casscf_auxbasis=None, casscf_stability="follow", casscf_stability_max_iter=None, casscf_stability_max_subspace=None))]
 #[allow(clippy::too_many_arguments)]
 fn run_nevpt2(
     py: Python<'_>,
@@ -601,6 +616,8 @@ fn run_nevpt2(
     casscf_optimizer: &str,
     casscf_auxbasis: Option<&str>,
     casscf_stability: &str,
+    casscf_stability_max_iter: Option<usize>,
+    casscf_stability_max_subspace: Option<usize>,
 ) -> PyResult<PyNevpt2Result> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let integrals = ferric_ci::casscf::CasScfIntegrals::parse_config_str(
@@ -615,6 +632,13 @@ fn run_nevpt2(
         .map_err(|e| make_err(format!("run_nevpt2: casscf_{e}")))?;
     let on = ferric_ci::driver::Nevpt2On::parse_config_str(reference)
         .map_err(|e| make_err(format!("run_nevpt2: {e}")))?;
+    let stability_limits = crate::scf::stability_limits(
+        "casscf_",
+        on != ferric_ci::driver::Nevpt2On::Casci
+            && stability != ferric_ci::CasScfStabilityMode::Off,
+        casscf_stability_max_iter,
+        casscf_stability_max_subspace,
+    )?;
     let sys = prepare(py, mol, basis_set)?;
     let mol = sys.mol();
     let n_core = match n_core {
@@ -651,6 +675,7 @@ fn run_nevpt2(
         integrals,
         optimizer,
         stability,
+        stability_limits,
         ..Default::default()
     };
     let run = py

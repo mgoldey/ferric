@@ -713,6 +713,25 @@ pub(crate) fn parse_eri(s: Option<&str>) -> PyResult<ferric_scf::incore_jk::EriM
     })
 }
 
+/// The kwargs `{prefix}stability_max_iter` / `{prefix}stability_max_subspace`
+/// (the CLI's `stability_max_*` keys): `ValueError` out of range, or when
+/// `runs` is false and no stability eigensolve would read them.
+pub(crate) fn stability_limits(
+    prefix: &str,
+    runs: bool,
+    max_iter: Option<usize>,
+    max_subspace: Option<usize>,
+) -> PyResult<ferric_scf::stability::StabilityLimits> {
+    if !runs && (max_iter.is_some() || max_subspace.is_some()) {
+        return Err(crate::errors::input_err(format!(
+            "{prefix}stability_max_iter and {prefix}stability_max_subspace limit a stability \
+             eigensolve that this call does not run; leave them out or turn the check on"
+        )));
+    }
+    ferric_scf::stability::StabilityLimits::from_keys(max_iter, max_subspace)
+        .map_err(|e| crate::errors::input_err(format!("{prefix}{e}")))
+}
+
 /// Strict parse of a `gc_rotation` kwarg (exactly `"auto"`, `"rot1"` or
 /// `"off"`, as `[scf] gc_rotation`); `None` leaves `RhfConfig::gc_rotation` unset
 /// (`FERRIC_GC_ROTATE`, then `"auto"`), the library default.
@@ -857,6 +876,13 @@ pub(crate) fn parse_relativistic(
 ///     saddle of the orbital Hessian, follow the downhill eigenvector and
 ///     re-converge, keeping the lowest state. Default False.
 ///
+///     stability_max_iter / stability_max_subspace: iterations (default 100) and
+///     vectors held (default 40, at least 4) of that check's eigensolve. One that
+///     reaches them without confirming its lowest eigenvalue goes on once with
+///     twice the iterations and, if the memory budget holds it, twice the
+///     subspace; only then is the check INDETERMINATE. ValueError without
+///     stability_descent=True.
+///
 ///     df_j_aux / df_k_aux: an aux basis name selects RI-J / RI-K; "" / "exact" /
 ///     "none" / "off" / "conventional" select conventional four-centre integrals
 ///     (the same spellings run_dft accepts, also for run_uhf / run_rohf).
@@ -922,6 +948,7 @@ pub(crate) fn parse_relativistic(
     guess_basis=None, guess_projection=None, ri_j_precision=None, dm0=None,
     with_gradient=false, eri=None, relativistic=None, fock_hook_grad=None,
     gc_rotation=None, gc_kernel=None, df_guess=None,
+    stability_max_iter=None, stability_max_subspace=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rhf(
@@ -970,6 +997,8 @@ pub(crate) fn run_rhf(
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
     df_guess: Option<bool>,
+    stability_max_iter: Option<usize>,
+    stability_max_subspace: Option<usize>,
 ) -> PyResult<PyObject> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_rhf", dm0.is_some(), guess, guess_basis)?;
@@ -1049,6 +1078,12 @@ pub(crate) fn run_rhf(
         .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
         .py()?;
     config.gc_rotation = parse_gc_rotation(gc_rotation)?;
+    config.stability_limits = stability_limits(
+        "",
+        stability_descent == Some(true),
+        stability_max_iter,
+        stability_max_subspace,
+    )?;
     config.gc_kernel = parse_gc_kernel(gc_kernel)?;
     if with_gradient {
         config = scf_gradient_config("run_rhf", ScfGradientKind::Rhf, &config, fock_hook)?;
@@ -1823,6 +1858,8 @@ impl PyUhfResult {
 ///                     minimum, exactly as PySCF's own default guess does) and
 ///                     N2+/6-31G. Before this kwarg the repair was unreachable
 ///                     from Python.
+///   stability_max_iter, stability_max_subspace
+///                     The limits of that eigensolve, as in `run_rhf`.
 ///   trah_trigger    None (default) = off. A positive DIIS-error threshold turns
 ///                   on the trust-region augmented-Hessian (TRAH) solver once the
 ///                   DIIS error drops below it. A convergence RESCUE: it wins
@@ -1853,6 +1890,7 @@ impl PyUhfResult {
     fock_hook_grad=None,
     soscf=None, smeared_charges=None, solvent=None, pcm_lebedev_order=None,
     gc_rotation=None, gc_kernel=None,
+    stability_max_iter=None, stability_max_subspace=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_uhf(
@@ -1896,6 +1934,8 @@ pub(crate) fn run_uhf(
     pcm_lebedev_order: Option<usize>,
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
+    stability_max_iter: Option<usize>,
+    stability_max_subspace: Option<usize>,
 ) -> PyResult<PyUhfResult> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_uhf", dm0.is_some(), guess, guess_basis)?;
@@ -1967,6 +2007,12 @@ pub(crate) fn run_uhf(
         .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
         .py()?;
     config.gc_rotation = parse_gc_rotation(gc_rotation)?;
+    config.stability_limits = stability_limits(
+        "",
+        stability_descent == Some(true),
+        stability_max_iter,
+        stability_max_subspace,
+    )?;
     config.gc_kernel = parse_gc_kernel(gc_kernel)?;
     solve_open_shell_entry(
         py,

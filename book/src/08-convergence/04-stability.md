@@ -25,8 +25,8 @@ and describe the descent.
 | Entry point | Location |
 |---|---|
 | Rust | `ferric-scf/src/stability.rs::{rhf_internal_stability,rhf_external_stability,uhf_internal_stability}`, `ferric-scf/src/uhf.rs::stability_descent`, `ferric-scf/src/rhf.rs::rhf_stability_descent` |
-| CLI | `[scf] check_stability`, `stability_descent` |
-| Python | `stability_descent=` on the SCF entry points |
+| CLI | `[scf] check_stability`, `stability_descent`, `stability_max_iter`, `stability_max_subspace` |
+| Python | `stability_descent=`, `stability_max_iter=`, `stability_max_subspace=` on the SCF entry points |
 
 ## The stability operators {#stability-stability-operators}
 
@@ -162,6 +162,14 @@ when a root lies below the block. The solver therefore reports two things:
 `converged`, that the returned pair is an eigenpair, and `lowest_confirmed`,
 that the whole block converged (or the subspace became the whole space).
 
+A solve that reaches its limits with the lowest root unconfirmed is not given
+up at once. `davidson_lowest_confirmed` continues it, on the same vectors, with
+twice the iterations and twice the subspace. The larger subspace is charged to
+the memory budget; if it does not fit, the subspace keeps its size and restarts
+more often. Either way the message says that the solve was extended, and
+whether the budget held the subspace back. The limits themselves are `[scf]
+stability_max_iter` (100) and `[scf] stability_max_subspace` (40).
+
 ## The verdict {#stability-verdict}
 
 The verdict is four-way and is what callers branch on.
@@ -195,7 +203,7 @@ for its sign. The order of the tests matters. An unconverged pair is checked
 first. A converged negative value proves a saddle whatever the rest of the
 block did. Any other value counts only once the block has confirmed it as
 the lowest; until then the verdict is `INDETERMINATE`, and the message lists
-the residuals of the tracked roots.
+the residuals of the tracked roots and names the limits to raise.
 
 The eigenvalues carry the code's Hessian scale (a quarter of the RHF energy
 curvature, half of the UHF one), so a threshold on $\lambda$ is not a

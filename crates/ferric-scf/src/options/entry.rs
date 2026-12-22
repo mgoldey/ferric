@@ -69,7 +69,9 @@ pub enum ScfKnob {
     Aurora,
     /// `trah_trigger=`.
     TrahTrigger,
-    /// `stability_descent=`.
+    /// `stability_descent=`, with the limits of its eigensolve
+    /// (`stability_max_iter=`, `stability_max_subspace=`; the binding writes
+    /// those to `RhfConfig::stability_limits` itself).
     StabilityDescent,
     /// `mom_reference=`.
     MomReference,
@@ -129,7 +131,11 @@ impl ScfKnob {
             ScfKnob::Soscf => &["soscf"],
             ScfKnob::Aurora => &["aurora"],
             ScfKnob::TrahTrigger => &["trah_trigger"],
-            ScfKnob::StabilityDescent => &["stability_descent"],
+            ScfKnob::StabilityDescent => &[
+                "stability_descent",
+                "stability_max_iter",
+                "stability_max_subspace",
+            ],
             ScfKnob::MomReference => &["mom_reference"],
             ScfKnob::Symmetry => &["symmetry", "irrep_nelec"],
             ScfKnob::Functional => &["functional"],
