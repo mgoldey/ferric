@@ -521,6 +521,7 @@ impl IncoreEri {
             quartets: self.quartets,
             build_seconds: 0.0,
             _charge: Reservation::inert("in-core ERI abs copy"),
+            k_width: self.k_width,
             rot: None,
         })
     }
