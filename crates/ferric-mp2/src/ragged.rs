@@ -1670,7 +1670,7 @@ pub fn matvec_indexed_from(
             let (na, nb) = (pb.da.len(), pb.db.len());
             let mut fl = (na * na * nb + na * nb * nb) as u64;
             let mut r = pb.fvv_aa.dot(&t[p_idx]);
-            r += &t[p_idx].dot(&pb.fvv_bb);
+            r += &t[p_idx].dot(&*pb.fvv_bb);
             for &q in &rg.by_j[&pb.j] {
                 let qb = &rg.pairs[q];
                 let f = f_oo[(pb.i, qb.i)];
@@ -1912,7 +1912,7 @@ fn matvec_planned_from(
             let (mut r, mut fl) = match &plan.fvv_sparse[p_idx] {
                 None => {
                     let mut r = pb.fvv_aa.dot(&t[p_idx]);
-                    r += &t[p_idx].dot(&pb.fvv_bb);
+                    r += &t[p_idx].dot(&*pb.fvv_bb);
                     (r, (na * na * nb + na * nb * nb) as u64)
                 }
                 Some(nz) => (

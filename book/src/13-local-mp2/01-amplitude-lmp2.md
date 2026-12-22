@@ -91,7 +91,7 @@ after it removed:
 <!-- excerpt: ferric-mp2/src/ragged.rs::matvec_indexed_from -->
 ```rust
 let mut r = pb.fvv_aa.dot(&t[p_idx]);
-r += &t[p_idx].dot(&pb.fvv_bb);
+r += &t[p_idx].dot(&*pb.fvv_bb);
 for &q in &rg.by_j[&pb.j] {
     let qb = &rg.pairs[q];
     let f = f_oo[(pb.i, qb.i)];
@@ -114,7 +114,7 @@ apply_pattern(&mut r, &pb.pat, nb);
 | Code | Equation |
 |---|---|
 | `pb.fvv_aa.dot(&t[p_idx])` | $F\,t_{ij}$, the particle $a$ |
-| `t[p_idx].dot(&pb.fvv_bb)` | $t_{ij}\,F$, the particle $b$ |
+| `t[p_idx].dot(&*pb.fvv_bb)` | $t_{ij}\,F$, the particle $b$ |
 | the loop over `rg.by_j[&pb.j]`, `f_oo[(pb.i, qb.i)]` | $-\sum_k f_{ik}\,t_{kj}$: pairs $(k,j)$ with the same $j$ |
 | the loop over `rg.by_i[&pb.i]`, `f_oo[(qb.j, pb.j)]` | $-\sum_k f_{kj}\,t_{ik}$: pairs $(i,k)$ with the same $i$ |
 | `apply_pattern` | zero the dropped amplitudes |
