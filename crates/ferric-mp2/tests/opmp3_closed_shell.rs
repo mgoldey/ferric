@@ -266,7 +266,7 @@ fn preflight_follows_the_route() {
 /// S22 #5 (uracil dimer, aug-cc-pVDZ, frozen core 16, aug-cc-pVDZ-RIFIT):
 /// no = 42 active, nv = 382, nbas = 440, naux = 1336. The in-core spin-blocked
 /// peak is the 36.45 GB the CLI refused with; the closed-shell route's minimum
-/// (the narrowest pp panel, every store on disk) and full-width in-memory
+/// (the narrowest pp panel, every store on disk) and widest-block in-memory
 /// peaks are printed; the minimum must be well below it. Computed from shapes
 /// only.
 #[test]
@@ -292,7 +292,8 @@ fn s22_5_preflight_peaks_old_vs_new() {
     let shape = CsOpmp3Shape { no, nv, nbas, naux };
     let (w_min, min) = cs_opmp3_plan(shape, 0);
     let (w_full, full) = cs_opmp3_plan(shape, usize::MAX);
-    assert_eq!((w_min, w_full), (128, nv * (nv + 1) / 2));
+    // Ample memory stops at 32 nv pairs per pp block, not all nv(nv+1)/2.
+    assert_eq!((w_min, w_full), (128, 32 * nv));
     let gb = |b: usize| b as f64 / 1e9;
     eprintln!(
         "S22#5 OP-MP3 peak: spin-blocked {:.2} GB; closed-shell {:.2} GB (narrowest) .. {:.2} GB \

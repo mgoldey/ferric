@@ -13,9 +13,20 @@ use crate::panel_contract::AoRows;
 use crate::rimp2::MO_STREAM_CHUNK;
 use ferric_core::memory::plan::{widest_fitting, MemoryPlan};
 use ferric_core::FerricError;
+use ferric_tensors::contract::ladder::PP_BLOCK_JOBS;
 use ferric_tensors::store::{
     decide_tier_dependent, move_notice, scratch_dir, storage_policy, StoragePolicy, StoreWant, Tier,
 };
+
+/// Virtual pairs per pp block, in units of `nv`, beyond which a block with
+/// `B_vv` in memory is not widened. A GEMM job covers pairs of one first
+/// virtual, so past `PP_BLOCK_JOBS · nv` pairs a wider block has more jobs, not
+/// larger ones; twice that is 32 jobs, the granularity that also bounds how many
+/// run side by side. A disk or recompute policy forced under an ample budget
+/// reads or rebuilds B_vv once per block (3 times in the case below). Benzene cation,
+/// cc-pVDZ (nv 94, 8742 pairs), 4 threads: 11.4 s in blocks of 2881 pairs with
+/// a 215 MB panel, 12.2 s as one block with 641 MB, 12.2 s in blocks of 689.
+const PP_BLOCK_NV: usize = 2 * PP_BLOCK_JOBS;
 
 /// Full extents of the axes a run is cut along.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +50,8 @@ pub struct Extents {
 /// the last bits. `ao_rows` and `build_rows` never do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Widths {
-    /// Packed virtual pairs per `W` panel of the pp ladder.
+    /// Packed virtual pairs per `W` panel of the pp ladder; full is all of
+    /// them, or 32 `nv` when that is fewer.
     pub pp_rows: usize,
     /// Aux rows per `B_vv` panel: the k-block of the pp-ladder `W` and the
     /// ring `J_k` sums over `P`.
@@ -66,7 +78,7 @@ impl Widths {
         let e = extents.into();
         let naux = e.naux.max(1);
         Widths {
-            pp_rows: e.pairs.max(1),
+            pp_rows: e.pairs.min(PP_BLOCK_NV.saturating_mul(e.nv)).max(1),
             vv_rows: naux,
             t1_rows: e.t1_rows.max(1),
             k_batch: e.occ.max(1),
@@ -215,7 +227,12 @@ impl<J: ThirdOrderJob> Room<'_, J> {
     /// them takes room from another.
     fn grow(&self, base: Widths) -> Widths {
         let e = self.job.extents();
-        let pp = widest_fitting(e.pairs, |r| self.fits(base.with_pp_rows(e, r)));
+        // Each block reads B_vv once: free from memory, not from disk.
+        let widest = match self.policy {
+            StoragePolicy::Disk => e.pairs,
+            _ => Widths::full(e).pp_rows,
+        };
+        let pp = widest_fitting(widest, |r| self.fits(base.with_pp_rows(e, r)));
         let mut w = base.with_pp_rows(e, pp);
         if self.policy == StoragePolicy::Disk {
             // What the pp block could not use widens the disk panels.
