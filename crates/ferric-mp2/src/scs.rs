@@ -440,19 +440,10 @@ mod tests {
     /// to agree with itself. Requires the terfc interpolation tables.
     #[test]
     fn scs_2terfc_matches_eq12_assembled_by_hand() {
-        if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-            eprintln!("SKIP: FERRIC_TERF_TABLE_DIR not set; terfc tables unavailable");
-            return;
-        }
+        ferric_testkit::paths::use_terf_tables();
         let (mol, obs, dfbs, rhf) = setup_h2o();
         let cfg = ScsMp2TerfcConfig::default();
-        let got = match scs_mp2_2terfc(&mol, &obs, &dfbs, &rhf, &cfg) {
-            Ok(r) => r,
-            Err(e) => {
-                eprintln!("SKIP: terfc path unavailable at runtime: {e}");
-                return;
-            }
-        };
+        let got = scs_mp2_2terfc(&mol, &obs, &dfbs, &rhf, &cfg).unwrap();
 
         // Independent reassembly.
         let ri = RiMp2Config {

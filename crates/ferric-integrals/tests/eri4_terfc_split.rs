@@ -21,11 +21,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi;
 use ferric_integrals::operator::Operator;
+use ferric_testkit::paths::use_terf_tables;
 use std::os::raw::{c_int, c_void};
-
-fn tables_available() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR").is_ok()
-}
 
 fn water() -> PreparedBasis {
     let mol = Molecule::load_xyz(concat!(
@@ -70,10 +67,7 @@ fn eri4_via(
 
 #[test]
 fn terf4_plus_terfc4_reconstructs_the_coulomb_quartet() {
-    if !tables_available() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset (terf tables are untracked data)");
-        return;
-    }
+    use_terf_tables();
     let prep = water();
     let r0 = 2.0_f64;
 

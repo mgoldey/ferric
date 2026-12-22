@@ -2711,29 +2711,14 @@ mod tests {
     // SAME exact limits as erf/erfc — but the mapping to r0 is INVERTED vs ω:
     //   large r0 ⇒ ω=1/(r0√2)→0 ⇒ terfc→Coulomb, terf→0  ⇒ plain MP2
     //   small r0 ⇒ ω→∞          ⇒ terfc→0, terf→Coulomb  ⇒ MP2 + ΔdRPA[Coulomb]
-    // These tests need the interpolation tables. They resolve FERRIC_TERF_TABLE_DIR
-    // (or the main-repo `terf-tables/` — the worktree copy is generators-only, the
-    // .bin tables are uncommitted), and SKIP with a note if absent, matching
-    // crates/ferric-integrals/tests/terfc_base_validation.rs.
-
-    /// Locate the terf .bin tables; None (→ skip) if not found.
-    fn terf_tables_available() -> bool {
-        if let Ok(d) = std::env::var("FERRIC_TERF_TABLE_DIR") {
-            if std::path::Path::new(&d).join("16_4_2.bin").exists() {
-                return true;
-            }
-        }
-        false
-    }
+    // These tests need the interpolation tables: the repository's committed
+    // `terf-tables/`, or those of FERRIC_TERF_TABLE_DIR. They fail without them.
 
     /// terf, large r0 (ω→0): terf→0 ⇒ both DeltaLr and CoupledRings reduce to
     /// plain RI-MP2. r0=20 Bohr ⇒ ω≈0.035 Bohr⁻¹.
     #[test]
     fn terf_large_r0_reduces_to_mp2() {
-        if !terf_tables_available() {
-            eprintln!("SKIP terf_large_r0_reduces_to_mp2: terf tables absent");
-            return;
-        }
+        ferric_testkit::paths::use_terf_tables();
         let (mol, obs, dfbs, rhf) = setup_h2();
         let full = ferric_mp2::rimp2::ri_mp2(
             &mol,
@@ -2782,10 +2767,7 @@ mod tests {
     /// equality — pushing r0 smaller runs off the terf table domain.
     #[test]
     fn terf_small_r0_is_mp2_plus_delta_drpa() {
-        if !terf_tables_available() {
-            eprintln!("SKIP terf_small_r0_is_mp2_plus_delta_drpa: terf tables absent");
-            return;
-        }
+        ferric_testkit::paths::use_terf_tables();
         let (mol, obs, dfbs, rhf) = setup_h2();
         let ri_cfg = RiMp2Config::default();
         let (sc, _) =

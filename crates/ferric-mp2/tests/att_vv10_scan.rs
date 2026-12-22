@@ -16,13 +16,11 @@ use ferric_mp2::att_vv10::{
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_testkit::paths::use_terf_tables;
 
 #[test]
 fn scan_matches_all_in_one_for_every_arm_and_b() {
-    if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR not set; terfc interpolation tables unavailable");
-        return;
-    }
+    use_terf_tables();
     let xyz = "3\nwater\nO 0.000 0.000 0.118\nH 0.000 0.755 -0.471\nH 0.000 -0.755 -0.471\n";
     let mol = Molecule::parse_xyz(xyz, 0, 1).unwrap();
     let bs_obs = basis::bundled("cc-pvdz").unwrap();
@@ -70,13 +68,8 @@ fn scan_matches_all_in_one_for_every_arm_and_b() {
         },
     ];
     let bs = [8.0, 11.0, 14.5];
-    let scan = match att_mp2_vv10_scan(&mol, &obs, &bs_obs, &dfbs, &rhf, &base, &arms, &bs, true) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("SKIP: terfc path unavailable at runtime: {e}");
-            return;
-        }
-    };
+    let scan =
+        att_mp2_vv10_scan(&mol, &obs, &bs_obs, &dfbs, &rhf, &base, &arms, &bs, true).unwrap();
     assert!(scan.e_c_mp2_coulomb.unwrap() < scan.arms[0].e_c_att_mp2 - 1e-4);
     for (a, arm) in arms.iter().enumerate() {
         for (k, &b) in bs.iter().enumerate() {

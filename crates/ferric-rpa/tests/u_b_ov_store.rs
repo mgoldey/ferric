@@ -37,6 +37,7 @@ use ferric_scf::singles::rohf_singles_energy;
 use ferric_scf::uhf::solve_uhf;
 use ferric_scf::ScfResult;
 use ferric_tensors::store::Tier;
+use ferric_testkit::paths::use_terf_tables;
 use ferric_testkit::tiers::{
     assert_off_memory_tiers_agree, assert_tiers_agree, policy_lock, Moves,
 };
@@ -112,16 +113,6 @@ fn cfg(frozen_core: usize, n_points: usize, budget: Option<usize>) -> PdepRpaCon
         },
         ..ferric_rpa::energy_route::exact_drpa_config(frozen_core, budget)
     }
-}
-
-fn terf_tables() -> bool {
-    let found = std::env::var("FERRIC_TERF_TABLE_DIR")
-        .map(|d| std::path::Path::new(&d).join("16_4_2.bin").exists())
-        == Ok(true);
-    if !found {
-        eprintln!("SKIP the terf part: FERRIC_TERF_TABLE_DIR tables absent");
-    }
-    found
 }
 
 #[test]
@@ -265,9 +256,7 @@ fn scan_cfg(attenuator: Attenuator) -> RsMp2RpaConfig {
 /// the same singles.
 #[test]
 fn open_shell_erf_terf_scan_is_bitwise_the_separate_scans() {
-    if !terf_tables() {
-        return;
-    }
+    use_terf_tables();
     let s = Sys::new(NH2, 2, "6-31g");
     let (omegas, r0s) = ([0.2, 0.4], [2.0, 3.18]);
     let grid = || ErfTerfGrid {

@@ -22,6 +22,7 @@ use ferric_mp2::att_vv10::{
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::{ScfResult, Spin};
+use ferric_testkit::paths::use_terf_tables;
 
 struct Case {
     mol: Molecule,
@@ -180,7 +181,7 @@ fn test_grid() -> AtomicGridConfig {
 /// The erfc attenuator, so these tests need no terfc interpolation tables.
 /// Correctness of the *combination* (the thing under test here) is independent
 /// of which short-range operator supplies E_c; the terfc path is covered by
-/// `terfc_path_runs_when_tables_present` below, which skips when tables are absent.
+/// `terfc_path_runs_when_tables_present` below, which fails when tables are absent.
 fn erfc_test_config() -> AttVv10Config {
     AttVv10Config {
         nlc_grid: test_grid(),
@@ -799,31 +800,22 @@ fn nonpositive_r0_is_rejected() {
 // ---------------------------------------------------------------------------
 
 /// The paper's actual method needs the terfc interpolation tables. This test
-/// runs the published `mp2_v_terfc_atz()` configuration end-to-end when
-/// `FERRIC_TERF_TABLE_DIR` is set and SKIPS otherwise, rather than silently
-/// substituting erfc.
+/// runs the published `mp2_v_terfc_atz()` configuration end-to-end on
+/// the committed tables (or those of `FERRIC_TERF_TABLE_DIR`) and fails when
+/// they are missing, rather than silently substituting erfc.
 ///
 /// NOTE: this runs in cc-pVDZ, not the aug-cc-pVTZ the parameters were fitted
 /// for — it is a plumbing test (does the terfc path execute and produce finite,
 /// correctly-ordered components), NOT a validation of the parameterization.
 #[test]
 fn terfc_path_runs_when_tables_present() {
-    if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR not set; terfc interpolation tables unavailable");
-        return;
-    }
+    use_terf_tables();
     let c = water_ccpvdz();
     let cfg = AttVv10Config {
         nlc_grid: test_grid(),
         ..AttVv10Config::mp2_v_terfc_atz()
     };
-    let r = match att_mp2_vv10(&c.mol, &c.obs, &c.bs, &c.dfbs, &c.rhf, &cfg) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("SKIP: terfc path unavailable at runtime: {e}");
-            return;
-        }
-    };
+    let r = att_mp2_vv10(&c.mol, &c.obs, &c.bs, &c.dfbs, &c.rhf, &cfg).unwrap();
     eprintln!(
         "MP2-V(terfc) plumbing on water/cc-pVDZ (NOT the fitted basis): \
          E_HF = {:.10}, E_c = {:.10}, E_nl = {:.10}, total = {:.10}",
@@ -847,10 +839,7 @@ fn terfc_path_runs_when_tables_present() {
 /// different arithmetic.
 #[test]
 fn decoupled_omega_at_linked_value_matches_linked() {
-    if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR not set; terfc interpolation tables unavailable");
-        return;
-    }
+    use_terf_tables();
     let c = water_ccpvdz();
     let linked = AttVv10Config {
         nlc_grid: test_grid(),
@@ -864,13 +853,7 @@ fn decoupled_omega_at_linked_value_matches_linked() {
         omega: Some(w_linked),
         ..linked.clone()
     };
-    let r_linked = match att_mp2_vv10(&c.mol, &c.obs, &c.bs, &c.dfbs, &c.rhf, &linked) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("SKIP: terfc path unavailable at runtime: {e}");
-            return;
-        }
-    };
+    let r_linked = att_mp2_vv10(&c.mol, &c.obs, &c.bs, &c.dfbs, &c.rhf, &linked).unwrap();
     let r_dec = att_mp2_vv10(&c.mol, &c.obs, &c.bs, &c.dfbs, &c.rhf, &decoupled).unwrap();
     let d_total = (r_dec.total - r_linked.total).abs();
     let d_vv10 = (r_dec.e_nl_vv10 - r_linked.e_nl_vv10).abs();
@@ -915,10 +898,7 @@ fn decoupled_omega_at_linked_value_matches_linked() {
 /// is also pinned so a future "fix" that silently flips it fails loudly.
 #[test]
 fn sharp_omega_completes_and_matches_coulomb_when_seam_is_outside_the_density() {
-    if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR not set; terfc interpolation tables unavailable");
-        return;
-    }
+    use_terf_tables();
     let c = water_ccpvdz();
     let linked = AttVv10Config {
         nlc_grid: test_grid(),
@@ -928,13 +908,7 @@ fn sharp_omega_completes_and_matches_coulomb_when_seam_is_outside_the_density() 
         omega: Some(4.0 / linked.r0_bohr), // r0*omega = 4, seam at 1.89 Bohr
         ..linked.clone()
     };
-    let r_linked = match att_mp2_vv10(&c.mol, &c.obs, &c.bs, &c.dfbs, &c.rhf, &linked) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("SKIP: terfc path unavailable at runtime: {e}");
-            return;
-        }
-    };
+    let r_linked = att_mp2_vv10(&c.mol, &c.obs, &c.bs, &c.dfbs, &c.rhf, &linked).unwrap();
     let r_sharp = att_mp2_vv10(&c.mol, &c.obs, &c.bs, &c.dfbs, &c.rhf, &sharp).unwrap();
     eprintln!(
         "attMP2 piece: linked {:.10}, r0w=4 {:.10}; VV10: linked {:.10}, r0w=4 {:.10}",
@@ -1599,22 +1573,13 @@ fn open_shell_nonpositive_r0_is_rejected() {
 /// dimer, so this asserts finiteness and ordering, never a parameterized value.
 #[test]
 fn open_shell_terfc_path_runs_when_tables_present() {
-    if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR not set; terfc interpolation tables unavailable");
-        return;
-    }
+    use_terf_tables();
     let c = oh_radical_uhf();
     let cfg = AttVv10Config {
         nlc_grid: test_grid(),
         ..AttVv10Config::mp2_v_terfc_atz()
     };
-    let r = match u_att_mp2_vv10(&c.mol, &c.obs, &c.bs, &c.dfbs, &c.scf, &cfg) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("SKIP: terfc path unavailable at runtime: {e}");
-            return;
-        }
-    };
+    let r = u_att_mp2_vv10(&c.mol, &c.obs, &c.bs, &c.dfbs, &c.scf, &cfg).unwrap();
     eprintln!(
         "MP2-V(terfc) open-shell plumbing on OH/STO-3G (NOT the fitted basis, NOT a \
          parameterized spin case): E_HF = {:.10}, E_c = {:.10}, E_nl = {:.10}, total = {:.10}",

@@ -14,7 +14,6 @@ builders); a lax parser stops raising.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -153,18 +152,6 @@ def test_jk_auxbasis_without_scf_jk_raises_on_exact_default(water):
         ferric.run_rimp2(*water, jk_auxbasis=JK)
 
 
-def _terf_tables_present() -> bool:
-    d = os.environ.get("FERRIC_TERF_TABLE_DIR", "")
-    return bool(d) and (Path(d) / "16_4_2.bin").is_file()
-
-
-needs_terf = pytest.mark.skipif(
-    not _terf_tables_present(),
-    reason="terfc interpolation tables absent (set FERRIC_TERF_TABLE_DIR to a "
-    "directory holding 16_4_2.bin)",
-)
-
-
 def _hf_energy(r) -> float:
     """The reference SCF energy a result carries (LaplaceMp2Result has none,
     so it is total minus correlation)."""
@@ -186,15 +173,14 @@ HONOURING = [
     pytest.param("run_attenuated_rimp2", {}, id="attenuated_rimp2"),
     pytest.param("run_scs_mp2", {}, id="scs_mp2"),
     pytest.param("run_rs_mp2_rpa", {}, id="rs_mp2_rpa"),
-    pytest.param("run_terfc_rimp2", {}, id="terfc_rimp2", marks=needs_terf),
+    pytest.param("run_terfc_rimp2", {}, id="terfc_rimp2"),
     pytest.param(
         "run_scs_mp2_2terfc",
         # cc-pVDZ has no aTZ-fit default: both r0 are explicit.
         {"r0_bonded": 0.75, "r0_nonbonded": 1.05},
         id="scs_mp2_2terfc",
-        marks=needs_terf,
     ),
-    pytest.param("run_mp2_v", {}, id="mp2_v", marks=needs_terf),
+    pytest.param("run_mp2_v", {}, id="mp2_v"),
 ]
 
 

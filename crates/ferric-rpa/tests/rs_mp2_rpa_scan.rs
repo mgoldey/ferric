@@ -25,7 +25,7 @@
 //!
 //! Systems: water and the S22 water dimer at aug-cc-pVDZ (aug-cc-pvdz-rifit),
 //! ω ∈ {0.2, 0.42, 0.673} Å⁻¹. The Terf case needs the interpolation tables
-//! (`FERRIC_TERF_TABLE_DIR`) and skips with a note without them.
+//! (the committed `terf-tables/`, or `FERRIC_TERF_TABLE_DIR`) and fails without them.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -40,6 +40,7 @@ use ferric_rpa::rs_mp2_rpa::{
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::ScfResult;
+use ferric_testkit::paths::use_terf_tables;
 
 const ANG_INV: f64 = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
 const OMEGAS_ANG: [f64; 3] = [0.2, 0.42, 0.673];
@@ -192,13 +193,7 @@ fn scan_is_bitwise_the_single_omega_calls_water_dimer() {
 
 #[test]
 fn scan_is_bitwise_the_single_omega_calls_terf() {
-    if std::env::var("FERRIC_TERF_TABLE_DIR")
-        .map(|d| std::path::Path::new(&d).join("16_4_2.bin").exists())
-        != Ok(true)
-    {
-        eprintln!("SKIP scan terf: FERRIC_TERF_TABLE_DIR tables absent");
-        return;
-    }
+    use_terf_tables();
     let sys = setup(WATER);
     let cfg = RsMp2RpaConfig {
         attenuator: Attenuator::Terf,
@@ -214,13 +209,7 @@ fn scan_is_bitwise_the_single_omega_calls_terf() {
 /// the erf branch, changes the numbers.
 #[test]
 fn erf_terf_scan_is_bitwise_the_separate_scans() {
-    if std::env::var("FERRIC_TERF_TABLE_DIR")
-        .map(|d| std::path::Path::new(&d).join("16_4_2.bin").exists())
-        != Ok(true)
-    {
-        eprintln!("SKIP erf+terf scan: FERRIC_TERF_TABLE_DIR tables absent");
-        return;
-    }
+    use_terf_tables();
     let sys = setup(WATER);
     let ws = omegas_bohr();
     let r0s = [2.0, 3.18];
@@ -510,13 +499,7 @@ fn rings_all_carries_every_range_from_one_run() {
 /// Needs the interpolation tables.
 #[test]
 fn rings_all_terf_sr_is_terfc_rimp2() {
-    if std::env::var("FERRIC_TERF_TABLE_DIR")
-        .map(|d| std::path::Path::new(&d).join("16_4_2.bin").exists())
-        != Ok(true)
-    {
-        eprintln!("SKIP rings all terf: FERRIC_TERF_TABLE_DIR tables absent");
-        return;
-    }
+    use_terf_tables();
     let sys = setup(WATER);
     let r0 = 3.18;
     let cfg = RsMp2RpaConfig {

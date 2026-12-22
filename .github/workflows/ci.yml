@@ -308,6 +308,12 @@ jobs:
       - name: ferric-testkit is dev-only
         run: python3 scripts/check_testkit_dev_only.py
 
+      # A terf/terfc test that returns when the tables are missing passes
+      # without running (finding 12 of the 2026-12-22 audit). They are in the
+      # repository; a test finds them with ferric_testkit::paths::use_terf_tables().
+      - name: terf tests never skip
+        run: python3 scripts/check_terf_tests_never_skip.py
+
       - name: Check (all targets)
         timeout-minutes: 60
         # --locked from here on every cargo invocation in this workflow.

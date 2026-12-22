@@ -46,8 +46,7 @@
 //! `ferric_mp2::rimp2::signed_pair_block`) gives, at r0 = 10, dMP2[lr] =
 //! -1.5e-1 and B - U-MP2 = +1.5e-1 Ha; the first bar fails by assertion.
 //!
-//! Needs the terf interpolation tables (`FERRIC_TERF_TABLE_DIR`); skips with a
-//! note without them.
+//! Needs the terf interpolation tables (`FERRIC_TERF_TABLE_DIR`); fails without them.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -59,14 +58,9 @@ use ferric_rpa::rs_mp2_rpa::{rs_mp2_lr_rpa, Attenuator, RsMp2RpaConfig, RsMp2Rpa
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::ScfResult;
+use ferric_testkit::paths::use_terf_tables;
 
 const OH: &str = "2\nOH\nO 0 0 0\nH 0 0 0.97\n";
-
-fn tables() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR")
-        .map(|d| std::path::Path::new(&d).join("16_4_2.bin").exists())
-        .unwrap_or(false)
-}
 
 struct Sys {
     mol: Molecule,
@@ -112,10 +106,7 @@ fn terf_b(r0: f64) -> RsMp2RpaConfig {
 /// Open-shell terf B tends to U-RI-MP2 as r0 grows (see the module header).
 #[test]
 fn open_shell_terf_b_tends_to_ump2_at_large_r0() {
-    if !tables() {
-        eprintln!("SKIP open_shell_terf_b_tends_to_ump2_at_large_r0: terf tables absent");
-        return;
-    }
+    use_terf_tables();
     let sys = oh_uhf();
     let ump2 = ferric_mp2::u_rimp2::u_ri_mp2(
         &sys.mol,
