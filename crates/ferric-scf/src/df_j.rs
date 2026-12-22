@@ -996,6 +996,10 @@ impl<'a> DfJ<'a> {
             ))
         })?;
         t.end();
+        // An unpacked in-core tensor is packed here, once: every f64 tier then
+        // contracts the same packed rows in the same chunks, so J has the same
+        // bits wherever the tensor fits, over half the columns.
+        let source = source.into_packed(budget_bytes)?;
         // Store ctx only when it actually implies a reduction (>1 rank); a size-1
         // ctx behaves exactly like None (full band, no all_reduce).
         let ctx = ctx.filter(|c| c.size > 1);
@@ -1316,17 +1320,14 @@ pub(crate) fn unpack_symmetric(packed: &[f64], n: usize, j: &mut Array2<f64>) {
 }
 
 impl DfJ<'_> {
-    /// Two-pass J over the packed in-core tensor.
+    /// Two-pass J over the packed rows of every unscreened f64 tier (in core,
+    /// spilled, recomputed).
     ///
-    /// Same structure and determinism as the unpacked path (pass 1: disjoint
-    /// per-chunk GEMV slices of `d_P`; pass 2: `grouped_deterministic_sum` over
-    /// the same fixed chunks) but every GEMV runs over `n(n+1)/2` columns, so
-    /// the resident tensor and the per-iteration bytes are half. Chunk edges
-    /// depend only on the band height and `n`, never on the thread count.
-    ///
-    /// The result equals the unpacked path to summation-order rounding: the
-    /// packed dot product adds each off-diagonal pair `B[μν] (D[μν] + D[νμ])`
-    /// where the unpacked one adds `B[μν] D[μν] + B[νμ] D[νμ]`.
+    /// Pass 1: disjoint per-chunk GEMV slices of `d_P`; pass 2: the ordered
+    /// fold of the same fixed chunks. Every GEMV runs over `n(n+1)/2` columns,
+    /// each off-diagonal pair once with `D[μν] + D[νμ]`: half the terms, and so
+    /// half the rounding bound, of a sum over all `n²`. Chunk edges depend only
+    /// on the band height and `n`, never on the tier or the thread count.
     fn build_packed(&mut self, d: &Array2<f64>, j: &mut Array2<f64>) -> Result<(), FerricError> {
         let naux = self.source.naux();
         let n = self.source.nao();
@@ -1530,7 +1531,7 @@ impl DfJ<'_> {
 
     /// Is the raw tensor the packed f64 in-core tier (read by unpacking)?
     pub fn is_packed_raw(&self) -> bool {
-        self.source.resident_f64_bytes().is_some() && self.source.incore_flat().is_none()
+        self.source.packed_flat().is_some()
     }
 
     /// GLOBAL number of auxiliary functions.
@@ -1653,80 +1654,7 @@ impl JBuilder for DfJ<'_> {
             self.build_pair_screened(d, j)?;
             return Ok(0);
         }
-        if self.source.supports_packed_stream() {
-            self.build_packed(d, j)?;
-            return Ok(0);
-        }
-        let naux = self.source.naux();
-        let n = self.source.nao();
-        let chunk = chunk_width(n);
-
-        let d_flat = d
-            .view()
-            .into_shape_with_order(n * n)
-            .map_err(|e| FerricError::General(format!("D reshape: {e}")));
-
-        // Pass 1: d_P = Σ_{μν} B[P,μν] D[μν]. Each block is split into
-        // rayon-parallel aux-chunks; every chunk's GEMV writes a disjoint
-        // slice of d_p (indexed by aux row P), so no reduction/ordering is
-        // needed — the result is bit-identical regardless of thread count by
-        // construction.
-        let mut d_p = ndarray::Array1::<f64>::zeros(naux);
-        let pass1 = d_flat.and_then(|d_flat| {
-            self.source.for_each_block(|blk| {
-                let b = blk.data.shape()[0];
-                let flat = blk
-                    .data
-                    .into_shape_with_order((b, n * n))
-                    .map_err(|e| FerricError::General(format!("blk reshape: {e}")))?;
-                let n_chunks = b.div_ceil(chunk);
-                let parts: Vec<(usize, usize, ndarray::Array1<f64>)> = (0..n_chunks)
-                    .into_par_iter()
-                    .map(|ci| -> Result<_, FerricError> {
-                        let q0 = ci * chunk;
-                        let q1 = (q0 + chunk).min(b);
-                        let sub = flat.slice(ndarray::s![q0..q1, ..]);
-                        let part = sub.dot(&d_flat); // (q1-q0,)
-                        Ok((q0, q1, part))
-                    })
-                    .collect::<Result<Vec<_>, FerricError>>()?;
-                for (q0, q1, part) in parts {
-                    d_p.slice_mut(ndarray::s![blk.p0 + q0..blk.p0 + q1])
-                        .assign(&part);
-                }
-                Ok(())
-            })
-        });
-
-        let d_p = self.settle_d_p(pass1.map(|()| d_p))?;
-
-        // c_P = V^{-1} d_P by Cholesky solve (full d_P → identical c_P on
-        // every rank). Pass 2's steps are settled in the J reduction.
-        let pass2 = self.solve_metric(&d_p).and_then(|c_p| {
-            // Pass 2: J[μν] = Σ_P B[P,μν] c_P. This IS a true reduction (every P
-            // contributes to every μν), so accumulate through the ordered column
-            // fold, over rayon-parallel aux-chunks within each block.
-            let band = pass2_band(n, self.budget_bytes);
-            let mut scratch = Vec::new();
-            let mut acc = vec![0.0_f64; n * n];
-            self.source.for_each_block(|blk| {
-                let b = blk.data.shape()[0];
-                let flat = blk
-                    .data
-                    .into_shape_with_order((b, n * n))
-                    .map_err(|e| FerricError::General(format!("blk reshape: {e}")))?;
-                let c_blk = c_p.slice(ndarray::s![blk.p0..blk.p0 + b]);
-                pass2_block(&mut acc, flat, c_blk, chunk, band, &mut scratch);
-                Ok(())
-            })?;
-            let acc = ndarray::ArrayView2::from_shape((n, n), &acc)
-                .map_err(|e| FerricError::General(format!("J reshape: {e}")))?;
-            j.assign(&acc);
-            Ok(())
-        });
-
-        self.settle_j(pass2, j)?;
-
+        self.build_packed(d, j)?;
         Ok(0)
     }
 
@@ -1835,11 +1763,10 @@ mod tests {
         }
     }
 
-    /// The unpacked path places a block by its global aux index. An in-core band
-    /// starting past zero is the case where getting that wrong shows, in pass 1 and in
-    /// pass 2: without a reduction, this J is exactly the band's own contribution.
+    /// J places a block by its global aux index. An in-core band starting past
+    /// zero is the case where getting that wrong shows, in pass 1 and in pass 2: without a reduction, this J is exactly the band's own contribution.
     #[test]
-    fn unpacked_j_uses_the_global_aux_index_of_a_band() {
+    fn j_uses_the_global_aux_index_of_a_band() {
         let mol = alkane(2);
         let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
         let dfbs =
@@ -1851,10 +1778,6 @@ mod tests {
         let d = dense_density(n, false);
 
         let mut full = DfJ::new(op, &obs, &dfbs, usize::MAX).unwrap();
-        assert!(
-            !full.source.supports_packed_stream(),
-            "not the unpacked path"
-        );
         let mut b = Array2::<f64>::zeros((naux, n * n));
         full.source
             .for_each_block(|blk| {
@@ -1879,7 +1802,7 @@ mod tests {
         }
 
         let src = ThreeIndexSource::build_band(op, &obs, &dfbs, usize::MAX, p0, naux).unwrap();
-        assert!(!src.supports_packed_stream(), "not the unpacked path");
+        assert!(src.is_incore());
         let mut band =
             DfJ::from_source(src, op, &dfbs, usize::MAX, None, RiJPrecision::F64).unwrap();
         let mut j = Array2::<f64>::zeros((n, n));
@@ -2110,7 +2033,85 @@ mod tests {
         d
     }
 
-    /// Packed J vs the unpacked in-core J on the same raw tensor.
+    /// J over all `n²` columns in the same aux chunks: the order a tensor held
+    /// unpacked used to be contracted in.
+    fn j_over_square_rows(dfj: &DfJ<'_>, raw: &ThreeIndexSource, d: &Array2<f64>) -> Array2<f64> {
+        let (n, naux) = (raw.nao(), raw.naux());
+        assert!(raw.is_incore());
+        let chunk = chunk_width(n);
+        let flat = raw.incore_flat().unwrap();
+        let w = Array1::from_iter(d.iter().copied());
+        let mut d_p = Array1::<f64>::zeros(naux);
+        for q0 in (0..naux).step_by(chunk) {
+            let at = ndarray::s![q0..(q0 + chunk).min(naux), ..];
+            let part = flat.slice(at).dot(&w);
+            d_p.slice_mut(ndarray::s![q0..q0 + part.len()])
+                .assign(&part);
+        }
+        let c = dfj.solve_metric(&d_p).unwrap();
+        let mut acc = vec![0.0_f64; n * n];
+        pass2_block(&mut acc, flat, c.view(), chunk, 4, &mut Vec::new());
+        Array2::from_shape_vec((n, n), acc).unwrap()
+    }
+
+    /// The tier of a raw tensor (unpacked, packed, spilled) does not move a bit
+    /// of J, for one density and for several, while the sum over all `n²`
+    /// columns that the unpacked tier used to take does move it.
+    #[test]
+    fn j_has_the_same_bits_whether_the_tensor_was_built_unpacked_packed_or_spilled() {
+        let mol = alkane(3);
+        let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+        let dfbs =
+            PreparedBasis::new(&mol, &basis::bundled("def2-universal-jkfit").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let n = obs.nbasis();
+        // No short mantissas: a density of few bits sums exactly in any order.
+        let ds: Vec<Array2<f64>> = (0..3)
+            .map(|k| {
+                Array2::from_shape_fn((n, n), |(a, b)| ((a * 7 + b * 3 + k) as f64 * 0.37).sin())
+            })
+            .collect();
+        let refs: Vec<&Array2<f64>> = ds.iter().collect();
+        let bits = |j: &Array2<f64>| j.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        for budget in [usize::MAX, packed_tier_budget(&obs, &dfbs), n * n * 8 * 40] {
+            let raw = ThreeIndexSource::build(op, &obs, &dfbs, budget).unwrap();
+            seen.push((
+                raw.is_incore(),
+                raw.is_packed_incore_for_test(),
+                raw.is_spilled_for_test(),
+            ));
+            let mut dfj =
+                DfJ::from_source(raw, op, &dfbs, budget, None, RiJPrecision::F64).unwrap();
+            let mut one = Array2::zeros((n, n));
+            dfj.build(&ds[0], &mut one).unwrap();
+            let many = dfj.build_many(&refs).unwrap();
+            out.push((bits(&one), many.iter().map(bits).collect::<Vec<_>>()));
+        }
+        assert_eq!(
+            seen,
+            [
+                (true, false, false),
+                (false, true, false),
+                (false, false, true)
+            ],
+            "every tier must be reached"
+        );
+        assert!(out[0] == out[1], "unpacked and packed tiers differ");
+        assert!(out[0] == out[2], "in-core and spilled tiers differ");
+
+        let raw = ThreeIndexSource::build(op, &obs, &dfbs, usize::MAX).unwrap();
+        let dfj = DfJ::new(op, &obs, &dfbs, usize::MAX).unwrap();
+        let square = j_over_square_rows(&dfj, &raw, &ds[0]);
+        assert!(
+            bits(&square) != out[0].0,
+            "vacuous: the sum over n² columns has the same bits"
+        );
+    }
+
+    /// Packed J vs J over the square rows of the same raw tensor.
     ///
     /// Tolerance: the two paths differ only in summation order. A dot product
     /// of m terms of size |B||D| carries a rounding error of at most
@@ -2124,15 +2125,13 @@ mod tests {
         let op = Operator::coulomb();
         let n = obs.nbasis();
         let d = dense_density(n, symmetric);
-        let mut j_ref = Array2::zeros((n, n));
-        let mut ref_j = DfJ::new(op, &obs, &dfbs, usize::MAX).unwrap();
-        assert!(ref_j.source.is_incore());
-        ref_j.build(&d, &mut j_ref).unwrap();
+        let raw = ThreeIndexSource::build(op, &obs, &dfbs, usize::MAX).unwrap();
         let mut j_packed = Array2::zeros((n, n));
         let budget = packed_tier_budget(&obs, &dfbs);
         let mut pj = DfJ::new(op, &obs, &dfbs, budget).unwrap();
         assert!(pj.source.is_packed_incore_for_test(), "must be packed tier");
         pj.build(&d, &mut j_packed).unwrap();
+        let j_ref = j_over_square_rows(&pj, &raw, &d);
         let scale = j_ref.iter().fold(1.0_f64, |a, v| a.max(v.abs()));
         let diff = (&j_packed - &j_ref)
             .iter()

@@ -535,6 +535,16 @@ impl Reservation {
         &self.label
     }
 
+    /// Keep `bytes` of the reservation and give the rest back: the plane
+    /// shrank in place. Never grows it.
+    pub fn shrink_to(&mut self, bytes: usize) {
+        if let Some(pool) = &self.pool {
+            let freed = self.bytes.saturating_sub(bytes);
+            pool.release(&self.label, freed);
+            self.bytes -= freed;
+        }
+    }
+
     /// Give the bytes back now rather than at end of scope. Idempotent.
     pub fn release_now(&mut self) {
         if let Some(pool) = self.pool.take() {
@@ -851,6 +861,18 @@ mod tests {
         // The breakdown names the incumbent, so the report says WHICH plane is
         // dominant.
         assert!(msg.contains("DF 3-index"), "{msg}");
+    }
+
+    #[test]
+    fn a_shrunk_reservation_holds_and_then_releases_what_it_kept() {
+        let pool = MemoryPool::with_capacity_bytes(4 * GB);
+        let mut r = pool.reserve("tensor", 3 * GB).unwrap();
+        r.shrink_to(GB);
+        assert_eq!((r.bytes(), pool.available_bytes()), (GB, 3 * GB));
+        r.shrink_to(2 * GB);
+        assert_eq!(r.bytes(), GB, "never grows");
+        drop(r);
+        assert_eq!(pool.available_bytes(), 4 * GB);
     }
 
     #[test]
