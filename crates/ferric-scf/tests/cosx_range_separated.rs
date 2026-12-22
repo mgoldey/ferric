@@ -57,7 +57,9 @@ fn water() -> (Molecule, PreparedBasis) {
 }
 
 fn max_abs_diff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-    (a - b).mapv(f64::abs).fold(0.0_f64, |m, &v| max_or_nan(m, v))
+    (a - b)
+        .mapv(f64::abs)
+        .fold(0.0_f64, |m, &v| max_or_nan(m, v))
 }
 
 /// Probe points: off-atom, ON the oxygen nucleus (T = 0 in every Boys call)

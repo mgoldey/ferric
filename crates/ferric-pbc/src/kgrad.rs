@@ -887,7 +887,11 @@ pub(crate) fn check_inputs_rsh(
     let dk = kpts
         .iter()
         .zip(mesh.kpts())
-        .map(|(a, b)| (0..3).map(|i| (a[i] - b[i]).abs()).fold(0.0_f64, max_or_nan))
+        .map(|(a, b)| {
+            (0..3)
+                .map(|i| (a[i] - b[i]).abs())
+                .fold(0.0_f64, max_or_nan)
+        })
         .fold(0.0_f64, max_or_nan);
     if kpts.len() != nk || !(dk <= 1e-12) {
         return Err(FerricError::General(format!(
@@ -1932,7 +1936,10 @@ pub(crate) fn ecp_presence(
         if let Some(ve) = &hk.v_ecp {
             r -= &ve[k];
         }
-        worst = max_or_nan(worst, r.iter().fold(0.0_f64, |m, z| max_or_nan(m, z.norm())));
+        worst = max_or_nan(
+            worst,
+            r.iter().fold(0.0_f64, |m, z| max_or_nan(m, z.norm())),
+        );
     }
     match (&hk.v_ecp, kept) {
         (Some(_), Some(n)) => {
