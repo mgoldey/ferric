@@ -11,7 +11,7 @@
 //! requested output shape. Any required permutation copy is logged at debug
 //! level so hot transposes are discoverable.
 
-use ferric_core::blas_threads::{opt_in_blas_threads, with_blas_threads};
+use ferric_core::exec::Exec;
 use ferric_einsum_spec::Spec;
 use ndarray::linalg::general_mat_mul;
 use ndarray::{ArrayD, ArrayView3, ArrayViewD, ArrayViewMutD, IxDyn};
@@ -442,13 +442,13 @@ fn axpby(alpha: f64, v: f64, beta: f64, o: &mut f64) {
 /// than the loop.
 const PAR_KERNEL_MIN_ELEMS: usize = 1 << 16;
 
-/// Whether a kernel of `work` elements should use rayon: large enough, a pool
-/// with more than one worker, and not already inside a parallel region (the
-/// enclosing region owns the threads).
+/// Most tiles an element-wise kernel is cut into. A constant, so the cut follows
+/// the shape and not the core count.
+const ELEMENTWISE_TILES: usize = 256;
+
+/// Whether a kernel of `work` elements is worth cutting into tiles here.
 fn par_ok(work: usize) -> bool {
-    work >= PAR_KERNEL_MIN_ELEMS
-        && rayon::current_num_threads() >= 2
-        && rayon::current_thread_index().is_none()
+    work >= PAR_KERNEL_MIN_ELEMS && Exec::kernel().fans_out()
 }
 
 /// `out[b] = alpha * l[b] * r[b] + beta * out[b]` for the (nb, 1, 1) x
@@ -462,23 +462,19 @@ fn hadamard_into(
     beta: f64,
 ) {
     use ndarray::Axis;
-    use rayon::prelude::*;
     let l1 = l3.index_axis(Axis(2), 0).index_axis_move(Axis(1), 0);
     let r1 = r3.index_axis(Axis(2), 0).index_axis_move(Axis(1), 0);
     let mut o1 = ndarray::ArrayViewMut1::from_shape(out.len(), out).expect("1-d out");
     if par_ok(o1.len()) {
-        let chunk = o1
-            .len()
-            .div_ceil(rayon::current_num_threads() * 4)
-            .max(4096);
-        let mut parts: Vec<_> = o1
+        let chunk = o1.len().div_ceil(ELEMENTWISE_TILES).max(4096);
+        let parts: Vec<_> = o1
             .axis_chunks_iter_mut(Axis(0), chunk)
             .zip(l1.axis_chunks_iter(Axis(0), chunk))
             .zip(r1.axis_chunks_iter(Axis(0), chunk))
             .collect();
-        parts
-            .par_iter_mut()
-            .for_each(|((o, l), r)| hadamard_chunk(o, l, r, alpha, beta));
+        Exec::kernel().tiles_into(parts, |((mut o, l), r)| {
+            hadamard_chunk(&mut o, &l, &r, alpha, beta)
+        });
     } else {
         hadamard_chunk(&mut o1, &l1, &r1, alpha, beta);
     }
@@ -503,7 +499,6 @@ fn hadamard_chunk(
 /// GEMM it replaces when `alpha == 1, beta == 0`; parallel over output rows.
 fn outer_into(l3: &ArrayView3<f64>, r3: &ArrayView3<f64>, out: &mut [f64], alpha: f64, beta: f64) {
     use ndarray::Axis;
-    use rayon::prelude::*;
     let (_, lf, _) = l3.dim();
     let rf = r3.dim().2;
     let l2 = l3.index_axis(Axis(2), 0); // (nb, lf)
@@ -527,13 +522,12 @@ fn outer_into(l3: &ArrayView3<f64>, r3: &ArrayView3<f64>, out: &mut [f64], alpha
     };
     let rows_per_task = (PAR_KERNEL_MIN_ELEMS / rf.max(1)).max(1);
     if par_ok(out.len()) {
-        out.par_chunks_mut(rows_per_task * rf)
-            .enumerate()
-            .for_each(|(t, chunk)| {
-                for (j, o) in chunk.chunks_mut(rf).enumerate() {
-                    row(t * rows_per_task + j, o);
-                }
-            });
+        let tiles = out.chunks_mut(rows_per_task * rf).enumerate().collect();
+        Exec::kernel().tiles_into(tiles, |(t, chunk): (usize, &mut [f64])| {
+            for (j, o) in chunk.chunks_mut(rf).enumerate() {
+                row(t * rows_per_task + j, o);
+            }
+        });
     } else {
         for (idx, o) in out.chunks_mut(rf).enumerate() {
             row(idx, o);
@@ -549,10 +543,10 @@ fn outer_into(l3: &ArrayView3<f64>, r3: &ArrayView3<f64>, out: &mut [f64], alpha
 /// nothing:
 ///
 /// - both contracted axes unit-stride (`ijab,ijab->ij`): per-batch contiguous
-///   dot, rayon over batch rows;
+///   dot, tiles of batch rows;
 /// - both batch axes unit-stride (`kij,kij->ij`): accumulate whole k-rows
-///   into the batch vector (the k loop outside, unit-stride inside), rayon
-///   over batch chunks;
+///   into the batch vector (the k loop outside, unit-stride inside), tiles
+///   of batch chunks;
 /// - anything else: the operand that does not fit is gathered into a
 ///   contiguous `(batch, k)` copy first.
 ///
@@ -566,7 +560,6 @@ fn batched_dot_into(
     beta: f64,
 ) {
     use ndarray::Axis;
-    use rayon::prelude::*;
     let l2 = l3.index_axis(Axis(1), 0); // (nb, k)
     let r2 = r3.index_axis(Axis(2), 0); // (nb, k)
     let (nb, k) = l2.dim();
@@ -578,7 +571,7 @@ fn batched_dot_into(
         // (k, nb) with the batch unit-stride: add whole rows.
         let (lt, rt) = (l2.t(), r2.t());
         let chunk = if parallel {
-            nb.div_ceil(rayon::current_num_threads() * 4).max(2048)
+            nb.div_ceil(ELEMENTWISE_TILES).max(2048)
         } else {
             nb
         };
@@ -609,7 +602,7 @@ fn batched_dot_into(
             }
         };
         if parallel {
-            out.par_chunks_mut(chunk).enumerate().for_each(work);
+            Exec::kernel().tiles_into(out.chunks_mut(chunk).enumerate().collect(), work);
         } else {
             out.chunks_mut(chunk).enumerate().for_each(work);
         }
@@ -645,7 +638,13 @@ fn batched_dot_into(
         axpby(alpha, dot_kernel(xs, ys), beta, o);
     };
     if parallel {
-        out.par_iter_mut().enumerate().for_each(|(b, o)| row(b, o));
+        let rows = (PAR_KERNEL_MIN_ELEMS / 8 / k.max(1)).max(1);
+        let tiles = out.chunks_mut(rows).enumerate().collect();
+        Exec::kernel().tiles_into(tiles, |(t, chunk): (usize, &mut [f64])| {
+            for (j, o) in chunk.iter_mut().enumerate() {
+                row(t * rows + j, o);
+            }
+        });
     } else {
         out.iter_mut().enumerate().for_each(|(b, o)| row(b, o));
     }
@@ -697,7 +696,6 @@ fn batched_gemm(
     o3: &mut ndarray::ArrayViewMut3<f64>,
 ) {
     use ndarray::Axis;
-    use rayon::prelude::*;
     let (nb, m, k) = l3.dim();
     let n = r3.dim().2;
     let slice_flops = 2usize.saturating_mul(m).saturating_mul(n).saturating_mul(k);
@@ -716,29 +714,22 @@ fn batched_gemm(
     }
     let parallel = nb >= 2
         && slice_flops.saturating_mul(nb) >= PAR_GEMM_MIN_FLOPS
-        && rayon::current_num_threads() >= 2
-        && rayon::current_thread_index().is_none();
+        && Exec::kernel().fans_out();
     if parallel {
-        // Literal 1, evaluated on the caller before the fan-out (see
-        // `gemm_row_banded_ab` for why it must not be `opt_in_blas_threads()`).
-        // ndarray's own `rayon` feature is off in this workspace (see
-        // `gemm_row_banded_ab`): drive rayon over a Vec of disjoint slice views.
-        let mut slices: Vec<ndarray::ArrayViewMut2<f64>> = o3.axis_iter_mut(Axis(0)).collect();
-        with_blas_threads(1, || {
-            slices.par_iter_mut().enumerate().for_each(|(b, ob)| {
-                gemm_kblocked_ab(
-                    alpha,
-                    &l3.index_axis(Axis(0), b),
-                    &r3.index_axis(Axis(0), b),
-                    beta,
-                    ob,
-                );
-            });
+        let slices: Vec<_> = o3.axis_iter_mut(Axis(0)).enumerate().collect();
+        Exec::kernel().tiles_into(slices, |(b, mut ob)| {
+            gemm_kblocked_ab(
+                alpha,
+                &l3.index_axis(Axis(0), b),
+                &r3.index_axis(Axis(0), b),
+                beta,
+                &mut ob,
+            );
         });
         return;
     }
     // One resolve + set/restore for the whole loop rather than per slice.
-    with_blas_threads(opt_in_blas_threads(), || {
+    Exec::kernel().wide(|| {
         for b in 0..nb {
             let mut ob = o3.index_axis_mut(Axis(0), b);
             gemm_kblocked_ab(
@@ -992,7 +983,7 @@ fn try_device_gemm(
     let GpuStatus::Ready(info) = ferric_core::gpu::status() else {
         return false;
     };
-    if rayon::current_thread_index().is_some() {
+    if !ferric_core::exec::on_driver() {
         note_cpu(CpuReason::InsideRayonWorker);
         return false;
     }
@@ -1072,22 +1063,17 @@ fn try_device_gemm(
 /// while at width 256 twelve workers lose the small/medium shapes entirely
 /// (400-row case 0.97x vs 2.64x at width 32).
 ///
-/// **OpenBLAS is pinned to 1 inside the region.** `with_blas_threads(1, ..)` is
-/// evaluated on the CALLER thread, before the `par_iter`, so it must be the
-/// literal `1` — calling `opt_in_blas_threads()` here would return the user's
-/// `FERRIC_BLAS_THREADS` (its rayon-worker self-guard only fires when called
-/// FROM a worker) and raise the global count for the whole parallel region,
-/// which is the rayon×OpenBLAS oversubscription / worker-stack-overflow hazard
-/// documented in `ferric-core/src/blas_threads.rs`. `ferric_cc::ccsd_t` avoids the same bug.
+/// The bands are [`Exec`] tiles (one BLAS thread each). Their width is the one
+/// width in this crate that reads the thread count; [`Exec`]'s own rule forbids
+/// that, and the bit-identity of even widths is what licenses it here.
 ///
 /// **No per-worker allocation.** Workers write disjoint mutable views of the
 /// caller's existing `out`; nothing is allocated per band, so the memory story
 /// is unchanged from the serial path.
 ///
 /// Below [`PAR_GEMM_MIN_FLOPS`], or when there is at most one band, or when
-/// already running inside a rayon worker (an enclosing parallel region owns the
-/// threads — nesting would oversubscribe), this degrades to the serial
-/// [`gemm_kblocked`] with the caller's existing opt-in BLAS behavior intact.
+/// already running inside a parallel region, this is one [`Exec::wide`]
+/// [`gemm_kblocked`], which inside a region stays at one BLAS thread.
 fn gemm_row_banded_ab(
     alpha: f64,
     left: &ndarray::ArrayView2<f64>,
@@ -1095,8 +1081,6 @@ fn gemm_row_banded_ab(
     beta: f64,
     out: &mut ndarray::ArrayViewMut2<f64>,
 ) {
-    use rayon::prelude::*;
-
     // The device GEMM computes a plain product (no alpha/beta).
     #[cfg(feature = "gpu")]
     if alpha == 1.0 && beta == 0.0 && try_device_gemm(left, right, out) {
@@ -1105,29 +1089,21 @@ fn gemm_row_banded_ab(
 
     let (m, k) = (left.nrows(), left.ncols());
     let n = right.ncols();
-    let workers = rayon::current_num_threads();
-    let width = row_band_width(m, workers);
+    let exec = Exec::kernel();
+    let width = row_band_width(m, rayon::current_num_threads());
     let flops = 2usize.saturating_mul(m).saturating_mul(n).saturating_mul(k);
     let serial = flops < PAR_GEMM_MIN_FLOPS
         || m <= width
-        // One worker: banding can only lose. A band is a strictly worse-blocked
+        // One worker, or inside a parallel region (the enclosing region owns the
+        // threads): banding can only lose. A band is a strictly worse-blocked
         // GEMM than the whole product, so with no concurrency to buy back the
         // lost cache reuse it is pure overhead — measured 0.55x at width 32 on
         // 2500³, and still 0.93x at width 256. Safe to branch on the worker
         // count because every even width is bit-identical (see
         // `is_valid_band_width`), so this changes only speed, never the answer.
-        || workers < 2
-        // Already inside a parallel region: the enclosing rayon region owns the
-        // threads and this GEMM is one of many running concurrently. Banding
-        // here would nest par_iter inside par_iter for no gain.
-        || rayon::current_thread_index().is_some();
+        || !exec.fans_out();
     if serial {
-        // Preserve the EXISTING opt-in BLAS behavior for the serial path
-        // (default: the rayon pool size, and forced back to 1
-        // by the resolver's own guard when this runs on a rayon worker).
-        with_blas_threads(opt_in_blas_threads(), || {
-            gemm_kblocked_ab(alpha, left, right, beta, out)
-        });
+        exec.wide(|| gemm_kblocked_ab(alpha, left, right, beta, out));
         return;
     }
 
@@ -1155,14 +1131,10 @@ fn gemm_row_banded_ab(
             "row bands must cover every output row exactly once"
         );
     }
-    with_blas_threads(1, || {
-        bands
-            .par_iter_mut()
-            .zip(bounds.par_iter())
-            .for_each(|(band, &(r0, r1))| {
-                let lb = left.slice(ndarray::s![r0..r1, ..]);
-                gemm_kblocked_ab(alpha, &lb, right, beta, band);
-            });
+    let tiles: Vec<_> = bands.into_iter().zip(bounds).collect();
+    exec.tiles_into(tiles, |(mut band, (r0, r1))| {
+        let lb = left.slice(ndarray::s![r0..r1, ..]);
+        gemm_kblocked_ab(alpha, &lb, right, beta, &mut band);
     });
 }
 
@@ -1735,7 +1707,6 @@ mod tests {
     #[ignore]
     fn gemm_band_width_sweep() {
         use ndarray::Array2;
-        use rayon::prelude::*;
         use std::time::Instant;
 
         // Band at an explicit width, bypassing row_band_width. Same 1-row-tail
@@ -1764,14 +1735,10 @@ mod tests {
                 bands.push(h);
                 rest = t;
             }
-            with_blas_threads(1, || {
-                bands
-                    .par_iter_mut()
-                    .zip(bounds.par_iter())
-                    .for_each(|(band, &(a, b))| {
-                        let lb = left.slice(ndarray::s![a..b, ..]);
-                        gemm_kblocked(&lb, right, band);
-                    });
+            let tiles: Vec<_> = bands.into_iter().zip(bounds).collect();
+            Exec::driver().tiles_into(tiles, |(mut band, (a, b))| {
+                let lb = left.slice(ndarray::s![a..b, ..]);
+                gemm_kblocked(&lb, right, &mut band);
             });
         }
 
@@ -2046,7 +2013,7 @@ mod tests {
     /// produce and requires one identical bit pattern across all of them.
     ///
     /// It deliberately does NOT go through `pool.install(gemm_row_banded)`:
-    /// that would take the `current_thread_index().is_some()` serial fallback
+    /// that would take the serial fallback of a rayon worker
     /// and pass vacuously no matter how broken the banding was. Instead it
     /// drives `row_band_width`/`row_band_bounds` for each simulated worker
     /// count directly, which is the code path whose thread-dependence is at

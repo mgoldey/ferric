@@ -14,11 +14,10 @@
 
 use crate::einsum_dyn_into;
 use crate::store::{PanelStore, Panels};
-use ferric_core::blas_threads::with_blas_threads;
+use ferric_core::exec::Exec;
 use ferric_core::FerricError;
 use ndarray::linalg::general_mat_mul;
 use ndarray::{s, ArrayD, ArrayView2, ArrayViewD, ArrayViewMut2, Axis, IxDyn, Slice};
-use rayon::prelude::*;
 
 fn shape_err(e: ndarray::ShapeError) -> FerricError {
     FerricError::General(format!("pair rows: {e}"))
@@ -181,16 +180,15 @@ pub fn sweep(
             return Ok(());
         }
         let third = out.third.as_slice_mut().expect("fresh array");
-        with_blas_threads(1, || {
-            third[a0 * nk * slab..(a0 + w) * nk * slab]
-                .par_chunks_mut(slab)
-                .zip(flat.par_chunks(nd * nc))
-                .try_for_each(|(o, dc)| -> Result<(), FerricError> {
-                    let dc = ArrayView2::from_shape((nd, nc), dc).map_err(shape_err)?;
-                    let mut o = ArrayViewMut2::from_shape((nc, nt), o).map_err(shape_err)?;
-                    general_mat_mul(1.0, &dc.t(), &x3.t(), 0.0, &mut o);
-                    Ok(())
-                })
+        let tiles: Vec<_> = third[a0 * nk * slab..(a0 + w) * nk * slab]
+            .chunks_mut(slab)
+            .zip(flat.chunks(nd * nc))
+            .collect();
+        Exec::until_migrated().try_tiles_into(tiles, |(o, dc)| -> Result<(), FerricError> {
+            let dc = ArrayView2::from_shape((nd, nc), dc).map_err(shape_err)?;
+            let mut o = ArrayViewMut2::from_shape((nc, nt), o).map_err(shape_err)?;
+            general_mat_mul(1.0, &dc.t(), &x3.t(), 0.0, &mut o);
+            Ok(())
         })
     })?;
     Ok(out)

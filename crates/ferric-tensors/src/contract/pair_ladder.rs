@@ -20,7 +20,7 @@
 use super::ladder::{npair_strict, split_job_rows};
 use crate::store::{PanelStore, Panels};
 use crate::{einsum_dyn_into, permute_to_owned};
-use ferric_core::blas_threads::with_blas_threads;
+use ferric_core::exec::Exec;
 use ferric_core::FerricError;
 use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayD, ArrayView2, ArrayViewMut2, Axis, IxDyn, Slice};
@@ -88,18 +88,14 @@ fn form_w(
         let beta = if p0 == 0 { 0.0 } else { 1.0 };
         x.with_rows(p0, np, &mut xbuf, |xp| {
             y.with_rows(p0, np, &mut ybuf, |yp| {
-                with_blas_threads(1, || {
-                    slots
-                        .par_iter_mut()
-                        .zip(jobs)
-                        .try_for_each(|(w, &(a, b0, b1))| {
-                            let r = xp.slice(s![.., a * nx..(a + 1) * nx]);
-                            let l = yp.slice(s![.., b0 * ny..b1 * ny]);
-                            let mut w = ArrayViewMut2::from_shape(((b1 - b0) * ny, nx), &mut **w)
-                                .map_err(shape_err)?;
-                            general_mat_mul(1.0, &l.t(), &r, beta, &mut w);
-                            Ok::<(), FerricError>(())
-                        })
+                let tiles: Vec<_> = slots.iter_mut().zip(jobs).collect();
+                Exec::until_migrated().try_tiles_into(tiles, |(w, &(a, b0, b1))| {
+                    let r = xp.slice(s![.., a * nx..(a + 1) * nx]);
+                    let l = yp.slice(s![.., b0 * ny..b1 * ny]);
+                    let mut w = ArrayViewMut2::from_shape(((b1 - b0) * ny, nx), &mut **w)
+                        .map_err(shape_err)?;
+                    general_mat_mul(1.0, &l.t(), &r, beta, &mut w);
+                    Ok::<(), FerricError>(())
                 })
             })
         })???;

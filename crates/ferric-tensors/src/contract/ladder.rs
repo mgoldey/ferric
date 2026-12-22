@@ -14,7 +14,7 @@
 
 use crate::einsum_dyn_into;
 use crate::store::{placed, PanelStore, Panels, Residency, Tier};
-use ferric_core::blas_threads::with_blas_threads;
+use ferric_core::exec::Exec;
 use ferric_core::FerricError;
 use ndarray::{s, Array2, ArrayD, ArrayView2, ArrayViewMut2, IxDyn};
 use rayon::prelude::*;
@@ -457,14 +457,9 @@ pub fn packed_vacbd(b_vv: &ArrayD<f64>) -> Result<Array2<f64>, FerricError> {
         .map_err(|e| FerricError::General(format!("packed (ac|bd): b_vv reshape: {e}")))?;
     let mut c = Array2::<f64>::zeros((npair(nv), nv * nv));
     let slots = split_a_rows(c.as_slice_mut().expect("fresh"), 0, nv, nv, nv * nv);
-    with_blas_threads(1, || {
-        slots
-            .into_par_iter()
-            .map(|(a, slot)| {
-                let mut tmp = vec![0.0; nv * nv];
-                fill_packed_w_rows(a, nv, &b_flat, &b_flat, None, slot, &mut tmp)
-            })
-            .collect::<Result<Vec<()>, FerricError>>()
+    Exec::until_migrated().try_tiles_into(slots, |(a, slot)| {
+        let mut tmp = vec![0.0; nv * nv];
+        fill_packed_w_rows(a, nv, &b_flat, &b_flat, None, slot, &mut tmp)
     })?;
     Ok(c)
 }
@@ -641,21 +636,17 @@ pub fn ri_ladder_panels_into(
             .zip(zm_rows.by_ref().take(alen))
             .map(|(((a, slot), (_, zpr)), (_, zmr))| (a, slot, zpr, zmr))
             .collect();
-        with_blas_threads(1, || {
-            jobs.into_par_iter()
-                .map(|(a, slot, zpr, zmr)| {
-                    let rows = nv - a;
-                    let mut tmp = vec![0.0; nvv];
-                    fill_packed_w_rows(a, nv, r_flat, l_flat, x_flat, slot, &mut tmp)?;
-                    let c = ArrayView2::from_shape((rows, nvv), &*slot)
-                        .map_err(|e| FerricError::General(format!("RI ladder: {e}")))?;
-                    let zp_a = ArrayViewMut2::from_shape((rows, po), zpr)
-                        .map_err(|e| FerricError::General(format!("RI ladder: {e}")))?;
-                    let zm_a = ArrayViewMut2::from_shape((rows, pom), zmr)
-                        .map_err(|e| FerricError::General(format!("RI ladder: {e}")))?;
-                    packed_ladder_gemms(&c, &tp, &tm, zp_a, zm_a)
-                })
-                .collect::<Result<Vec<()>, FerricError>>()
+        Exec::until_migrated().try_tiles_into(jobs, |(a, slot, zpr, zmr)| {
+            let rows = nv - a;
+            let mut tmp = vec![0.0; nvv];
+            fill_packed_w_rows(a, nv, r_flat, l_flat, x_flat, slot, &mut tmp)?;
+            let c = ArrayView2::from_shape((rows, nvv), &*slot)
+                .map_err(|e| FerricError::General(format!("RI ladder: {e}")))?;
+            let zp_a = ArrayViewMut2::from_shape((rows, po), zpr)
+                .map_err(|e| FerricError::General(format!("RI ladder: {e}")))?;
+            let zm_a = ArrayViewMut2::from_shape((rows, pom), zmr)
+                .map_err(|e| FerricError::General(format!("RI ladder: {e}")))?;
+            packed_ladder_gemms(&c, &tp, &tm, zp_a, zm_a)
         })?;
         a0 += alen;
     }
@@ -754,32 +745,24 @@ fn ladder_row_blocks(
         let mut slots = split_job_rows(&mut g_panel, &jobs, nvv);
         let mut beta = 0.0;
         b_vv.for_each_panel(|_, chunk| {
-            with_blas_threads(1, || {
-                jobs.par_iter()
-                    .zip(slots.par_iter_mut())
-                    .map(|(&job, slot)| w_rows_gemm(job, nv, &chunk, &chunk, None, slot, beta))
-                    .collect::<Result<Vec<()>, FerricError>>()
+            let tiles: Vec<_> = jobs.iter().zip(slots.iter_mut()).collect();
+            Exec::until_migrated().try_tiles_into(tiles, |(&job, slot)| {
+                w_rows_gemm(job, nv, &chunk, &chunk, None, slot, beta)
             })?;
             beta = 1.0;
             Ok(())
         })?;
         let zp_rows = split_job_rows(&mut zp[..n * po], &jobs, po);
         let zm_rows = split_job_rows(&mut zm[..n * pom], &jobs, pom);
-        with_blas_threads(1, || {
-            jobs.par_iter()
-                .zip(slots)
-                .zip(zp_rows)
-                .zip(zm_rows)
-                .map(|(((&(a, b0, b1), slot), zpr), zmr)| {
-                    let n = b1 - b0;
-                    let mut tmp = vec![0.0; nvv];
-                    pack_w_rows(nv, slot, &mut tmp, b0 == a);
-                    let c = ArrayView2::from_shape((n, nvv), &*slot).map_err(err)?;
-                    let zp_j = ArrayViewMut2::from_shape((n, po), zpr).map_err(err)?;
-                    let zm_j = ArrayViewMut2::from_shape((n, pom), zmr).map_err(err)?;
-                    packed_ladder_gemms(&c, tp, tm, zp_j, zm_j)
-                })
-                .collect::<Result<Vec<()>, FerricError>>()
+        let tiles: Vec<_> = jobs.iter().zip(slots).zip(zp_rows).zip(zm_rows).collect();
+        Exec::until_migrated().try_tiles_into(tiles, |(((&(a, b0, b1), slot), zpr), zmr)| {
+            let n = b1 - b0;
+            let mut tmp = vec![0.0; nvv];
+            pack_w_rows(nv, slot, &mut tmp, b0 == a);
+            let c = ArrayView2::from_shape((n, nvv), &*slot).map_err(err)?;
+            let zp_j = ArrayViewMut2::from_shape((n, po), zpr).map_err(err)?;
+            let zm_j = ArrayViewMut2::from_shape((n, pom), zmr).map_err(err)?;
+            packed_ladder_gemms(&c, tp, tm, zp_j, zm_j)
         })?;
         sink(p0, &zp[..n * po], &zm[..n * pom])?;
         p0 += n;
@@ -1045,25 +1028,21 @@ pub fn build_bx(
     // One (nv,no)·(no,nv) product per P, each writing its own contiguous
     // `[b, d]` slab: parallel over P with no reduction, so the bits do not
     // depend on the thread count.
-    with_blas_threads(1, || {
-        bx.as_slice_mut()
-            .expect("fresh")
-            .par_chunks_mut(nv * nv)
-            .enumerate()
-            .try_for_each(|(p, slab)| -> Result<(), FerricError> {
-                let bp = b_ov_flat
-                    .slice(ndarray::s![p, ..])
-                    .into_shape_with_order((no, nv))
-                    .map_err(|e| {
-                        FerricError::General(format!("RI ladder: b_ov[P] reshape: {e}"))
-                    })?;
-                let prod = t1n.dot(&bp); // (nv, nv) = (nv,no)·(no,nv)
-                for ((b, d), v) in prod.indexed_iter() {
-                    slab[b * nv + d] = *v;
-                }
-                Ok(())
-            })
-    })?;
+    let slabs = bx.as_slice_mut().expect("fresh").chunks_mut(nv * nv);
+    Exec::until_migrated().try_tiles_into(
+        slabs.enumerate().collect(),
+        |(p, slab): (usize, &mut [f64])| -> Result<(), FerricError> {
+            let bp = b_ov_flat
+                .slice(ndarray::s![p, ..])
+                .into_shape_with_order((no, nv))
+                .map_err(|e| FerricError::General(format!("RI ladder: b_ov[P] reshape: {e}")))?;
+            let prod = t1n.dot(&bp); // (nv, nv) = (nv,no)·(no,nv)
+            for ((b, d), v) in prod.indexed_iter() {
+                slab[b * nv + d] = *v;
+            }
+            Ok(())
+        },
+    )?;
     Ok(bx)
 }
 
