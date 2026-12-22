@@ -4238,6 +4238,11 @@ class BoysResult:
     def converged(self) -> bool: ...
     @property
     def iterations(self) -> int: ...
+    @property
+    def newton_iters(self) -> int:
+        """Newton iterations after the sweeps (always 0 from ``boys_localize``)."""
+        ...
+
     def c_loc(self) -> NDArray[np.float64]:
         """Localized MO coefficients (n_bf, n_orb)."""
         ...
@@ -9934,6 +9939,27 @@ def boys_localize(
     max_iter: int = 200,
 ) -> BoysResult:
     """Boys (Foster-Boys) localization of given orbitals."""
+    ...
+
+def boys_localize_with(
+    mol: Molecule,
+    basis_set: BasisSet,
+    c_orbs: NDArray[np.float64],
+    max_iter: int = 200,
+    grad_tol: float | None = None,
+    step_tol: float | None = None,
+    newton_iters: int | None = None,
+) -> BoysResult:
+    """`boys_localize` that finishes stalled sweeps and never returns
+    unconverged orbitals: at most `max_iter` Jacobi sweeps, whose result is
+    returned unchanged when they converge, else Newton iterations from the last
+    sweep to a point checked to be a maximum of the Boys functional. The
+    localization of the local correlation methods.
+
+    `grad_tol` (Bohr^2, largest pair gradient), `step_tol` (radians, largest
+    entry of the Newton step) and `newton_iters` (iteration cap) control the
+    Newton stage; None = the values the methods use (1e-8, 1e-8, 30). Raises if
+    neither stage converges."""
     ...
 
 def shell_info(

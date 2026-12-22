@@ -149,7 +149,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
             "temperature_k weights"
         ),
     ),
-    "BoysResult": _s("converged iterations"),
+    "BoysResult": _s("converged iterations newton_iters"),
     "BseResult": _s(
         (
             "certificate eps_qp iterations method nocc nvir omega "

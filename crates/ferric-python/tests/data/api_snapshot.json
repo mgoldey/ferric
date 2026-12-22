@@ -1500,6 +1500,9 @@
     },
     "iterations": {
      "kind": "attribute"
+    },
+    "newton_iters": {
+     "kind": "attribute"
     }
    }
   },
@@ -7690,6 +7693,40 @@
     "default": "200",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "max_iter"
+   }
+  ],
+  "boys_localize_with": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "mol"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "basis_set"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "c_orbs"
+   },
+   {
+    "default": "200",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "max_iter"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "grad_tol"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "step_tol"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "newton_iters"
    }
   ],
   "build_info": [],

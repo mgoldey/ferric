@@ -375,7 +375,9 @@ the files only.
   Jacobi sweeps creep (valence virtuals of the pyrazine dimer, aug-cc-pVDZ).
   Runs that miss the sweep limit are now finished by the second-order solver
   the λ-Boys occupieds use, and the result is checked to be a maximum. Runs
-  whose sweeps converge are unchanged bit for bit.
+  whose sweeps converge are unchanged bit for bit. The Boys-screened RPA
+  intermediates use the same solver, and Python has it as
+  `boys_localize_with`.
 - **Local correlation runs on ECP basis sets.** Local MP2, OP-MP3, LinLCCD
   and dRPA refused atoms with an effective core potential; the minimal basis
   behind their valence virtuals now leaves out the core the potential

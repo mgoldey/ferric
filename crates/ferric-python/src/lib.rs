@@ -2247,6 +2247,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(compute_eri3_mo, m)?)?;
     m.add_function(wrap_pyfunction!(compute_metric_2c, m)?)?;
     m.add_function(wrap_pyfunction!(boys_localize, m)?)?;
+    m.add_function(wrap_pyfunction!(boys_localize_with, m)?)?;
     register_device_and_geometry(m)?;
     register_progress(m)?;
     // Tail call (no `?`): the module initialiser sits at its complexity baseline.

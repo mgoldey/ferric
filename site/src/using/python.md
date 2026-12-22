@@ -1113,7 +1113,8 @@ These take `omega`/`r0` in raw Bohr units, unlike the `run_*` drivers.
 | `compute_metric_2c` | 2-centre metric (P\|w\|Q) over the auxiliary basis, Coulomb by default. | — |
 | `shell_info` | Shell centres (Bohr), first-function offsets and sizes, for building fitting domains. | — |
 | `boys_localize` | Foster–Boys localization of given orbitals; returns a `BoysResult`. | — |
-| `BoysResult` | Result of `boys_localize`: `c_loc()`, `centers()`, `converged`, `iterations`. | |
+| `boys_localize_with` | The same, with stalled sweeps finished by Newton iterations to a maximum of the Boys functional; raises instead of returning unconverged orbitals. | — |
+| `BoysResult` | Result of either: `c_loc()`, `centers()`, `converged`, `iterations`, `newton_iters`. | |
 
 ### Conformer ensembles
 
