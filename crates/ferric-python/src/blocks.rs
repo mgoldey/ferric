@@ -3093,10 +3093,13 @@ struct SpinFrame {
 
 impl SpinFrame {
     fn new(c: &Array2<f64>, e: &[f64], nocc: usize, what: &str) -> PyResult<Self> {
-        let nmo = c.ncols();
-        if e.len() != nmo || nocc == 0 || nocc >= nmo {
+        let given = c.ncols();
+        // A lindep-padded zero column is not a virtual orbital.
+        let nmo = ferric_core::orbitals::retained_mo_count(c)
+            .map_err(|e| crate::errors::input_err(format!("{what}: {e}")))?;
+        if e.len() != given || nocc == 0 || nocc >= nmo {
             return Err(crate::errors::input_err(format!(
-                "{what}: need mo_energy of length {nmo} (got {}) and 0 < nocc < {nmo} (got {nocc})",
+                "{what}: need mo_energy of length {given} (got {}) and 0 < nocc < {nmo} (got {nocc})",
                 e.len()
             )));
         }
@@ -3109,7 +3112,7 @@ impl SpinFrame {
         }
         Ok(SpinFrame {
             c_occ: c.slice(ndarray::s![.., ..nocc]).to_owned(),
-            c_vir: c.slice(ndarray::s![.., nocc..]).to_owned(),
+            c_vir: c.slice(ndarray::s![.., nocc..nmo]).to_owned(),
             denom,
         })
     }
