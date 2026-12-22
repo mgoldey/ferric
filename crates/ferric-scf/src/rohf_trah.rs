@@ -78,7 +78,7 @@
 use crate::fock::{JBuilder, KBuilder};
 use crate::result::{ScfExit, ScfResult, Spin};
 use crate::rhf::{PeriodicInjection, RhfConfig, XcBuilder};
-use crate::stability::{davidson_lowest_confirmed, StabilityConfig};
+use crate::stability::{davidson_lowest_confirmed, StabilityConfig, SubspaceGrowth};
 use crate::trah::{solve_trust_region, TrahConfig};
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -717,7 +717,7 @@ pub fn rohf_second_order(
             ..StabilityConfig::default()
         };
         let pair = davidson_lowest_confirmed(
-            Some(ctx),
+            SubspaceGrowth::IfFits(Some(ctx)),
             np,
             |vs: &[&[f64]]| {
                 vs.iter()

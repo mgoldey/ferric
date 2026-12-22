@@ -5,7 +5,7 @@
 use ferric_core::FerricError;
 use ferric_scf::stability::{
     davidson_lowest_batched, davidson_lowest_confirmed, LimitExtension, LowestEigenpair,
-    StabilityConfig,
+    StabilityConfig, SubspaceGrowth,
 };
 use ferric_testkit::matrices::{hidden_lowest_root, spectrum, with_spectrum};
 use ndarray::{Array2, ArrayView1};
@@ -26,8 +26,12 @@ fn plain(a: &Array2<f64>, cfg: &StabilityConfig) -> LowestEigenpair {
 }
 
 fn confirmed(a: &Array2<f64>, cfg: &StabilityConfig) -> LowestEigenpair {
+    grown(a, cfg, SubspaceGrowth::IfFits(None))
+}
+
+fn grown(a: &Array2<f64>, cfg: &StabilityConfig, growth: SubspaceGrowth<'_>) -> LowestEigenpair {
     let diag = a.diag().to_vec();
-    davidson_lowest_confirmed(None, diag.len(), |v: &[&[f64]]| images(a, v), &diag, cfg).unwrap()
+    davidson_lowest_confirmed(growth, diag.len(), |v: &[&[f64]]| images(a, v), &diag, cfg).unwrap()
 }
 
 /// `r²/gap` of the pair plus the rounding of a matrix of norm `norm`.
@@ -141,6 +145,27 @@ fn a_tight_budget_keeps_the_subspace_and_says_so() {
     assert!(r.lowest_confirmed, "{r:?}");
     assert!(r.extension.unwrap().held_by_budget);
     assert!((r.eigenvalue - w[0]).abs() <= bar(1e-6, w[1] - w[0], w[N - 1]));
+}
+
+/// `SubspaceGrowth::Always` gives the same bits whatever the budget.
+#[test]
+fn growth_without_the_memory_question_ignores_the_budget() {
+    let (a, _) = cluster();
+    let solve = |budget: usize| {
+        let cfg = StabilityConfig {
+            max_iter: 10,
+            max_subspace: 12,
+            memory_budget_bytes: Some(budget),
+            ..StabilityConfig::default()
+        };
+        grown(&a, &cfg, SubspaceGrowth::Always)
+    };
+    let (tight, roomy) = (solve(1), solve(1 << 40));
+    let e = tight.extension.expect("ten iterations are too few");
+    assert_eq!((e.max_subspace, e.held_by_budget), (24, false));
+    assert!(tight.lowest_confirmed, "{tight:?}");
+    assert_eq!(tight.eigenvalue.to_bits(), roomy.eigenvalue.to_bits());
+    assert_eq!(tight.iterations, roomy.iterations);
 }
 
 /// Gaps of 2 Ha and more at a tolerance of 1e-8: the corrections of the last

@@ -62,7 +62,7 @@ use ferric_core::FerricError;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_scf::stability::{
     davidson_lowest_confirmed, unconfirmed_lowest_note, LimitExtension, StabilityConfig,
-    StabilityLimits, StabilityVerdict,
+    StabilityLimits, StabilityVerdict, SubspaceGrowth,
 };
 use ferric_solve::space::{Dense, VectorSpace};
 use ferric_solve::{pcg, positive, Halt, LinearOutcome, Residual, Rules};
@@ -465,7 +465,7 @@ impl CasScfProblem<'_> {
             Ok(v)
         };
         let r = davidson_lowest_confirmed(
-            Some(&ParallelContext::default()),
+            SubspaceGrowth::IfFits(Some(&ParallelContext::default())),
             self.pairs.len(),
             |xs: &[&[f64]]| xs.iter().map(|x| product(x)).collect(),
             &diag,

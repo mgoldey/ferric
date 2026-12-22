@@ -626,7 +626,8 @@ pub fn uhf_internal_stability(
             .collect())
     };
 
-    let dav = davidson_lowest_confirmed(Some(ctx), dim, matvecs, &diag, cfg)?;
+    let dav =
+        davidson_lowest_confirmed(SubspaceGrowth::IfFits(Some(ctx)), dim, matvecs, &diag, cfg)?;
     let (va, vb) = dav.eigenvector.split_at(dim_a);
     Ok(StabilityResult {
         kind: StabilityKind::UhfInternal,
@@ -716,7 +717,8 @@ pub fn rhf_internal_stability_jk(
     }
 
     let matvecs = |vs: &[&[f64]]| rhf_block_matvec(ctx, inp, jk, &pool, (nv, no), false, vs);
-    let dav = davidson_lowest_confirmed(Some(ctx), dim, matvecs, &diag, cfg)?;
+    let dav =
+        davidson_lowest_confirmed(SubspaceGrowth::IfFits(Some(ctx)), dim, matvecs, &diag, cfg)?;
     Ok(StabilityResult {
         kind: StabilityKind::RhfInternal,
         lowest_eigenvalue: dav.eigenvalue,
@@ -831,7 +833,8 @@ pub fn rhf_external_stability_jk(
     }
 
     let matvecs = |vs: &[&[f64]]| rhf_block_matvec(ctx, inp, jk, &pool, (nv, no), true, vs);
-    let dav = davidson_lowest_confirmed(Some(ctx), dim, matvecs, &diag, cfg)?;
+    let dav =
+        davidson_lowest_confirmed(SubspaceGrowth::IfFits(Some(ctx)), dim, matvecs, &diag, cfg)?;
     Ok(StabilityResult {
         kind: StabilityKind::RhfExternalTriplet,
         lowest_eigenvalue: dav.eigenvalue,
@@ -1010,9 +1013,8 @@ where
 ///   The larger subspace is charged at its largest holding
 ///   ([`Extension::peak_elems`]) against
 ///   [`memory_budget_bytes`](StabilityConfig::memory_budget_bytes); if it does
-///   not fit, the subspace keeps its size and restarts more often. With `ctx`,
-///   the ranks agree on that choice (one collective per call), as they must
-///   when `matvecs` is collective. [`LowestEigenpair::extension`] records it.
+///   not fit, the subspace keeps its size and restarts more often. `growth`
+///   says who decides. [`LowestEigenpair::extension`] records it.
 /// * The cut below which a correction adds no direction is at most 1e-2 of
 ///   `conv_thresh`. At the fixed cut of [`davidson_lowest_batched`], a
 ///   `conv_thresh` of 1e-8 can stall: a correction is the residual over an
@@ -1026,7 +1028,7 @@ where
 ///
 /// As [`davidson_lowest_batched`].
 pub fn davidson_lowest_confirmed<F>(
-    ctx: Option<&ParallelContext>,
+    growth: SubspaceGrowth<'_>,
     dim: usize,
     matvecs: F,
     diag: &[f64],
@@ -1036,14 +1038,26 @@ where
     F: Fn(&[&[f64]]) -> Result<Vec<Vec<f64>>, FerricError>,
 {
     let opts = block_options(dim, cfg, NULL_DIRECTION.min(1e-2 * cfg.conv_thresh));
-    let more = extended_limits(ctx, dim, &opts, cfg.memory_budget_bytes);
+    let more = extended_limits(growth, dim, &opts, cfg.memory_budget_bytes);
     lowest_pair(dim, matvecs, diag, cfg, &opts, Some(more))
 }
 
-/// Twice the limits of `opts`, the subspace only if its largest holding fits
-/// what `budget` leaves.
+/// When [`davidson_lowest_confirmed`] may double its subspace.
+#[derive(Debug, Clone, Copy)]
+pub enum SubspaceGrowth<'a> {
+    /// When it fits the memory budget. With a context, the ranks agree on it
+    /// (one collective per call), as they must when the products are
+    /// collective.
+    IfFits(Option<&'a ParallelContext>),
+    /// Always: for vectors so short that memory is no question. The result
+    /// then does not depend on what is free, so ranks that solve the same
+    /// problem on their own, without a vote, get the same answer.
+    Always,
+}
+
+/// Twice the limits of `opts`, the subspace only if `growth` allows it.
 fn extended_limits(
-    ctx: Option<&ParallelContext>,
+    growth: SubspaceGrowth<'_>,
     dim: usize,
     opts: &SymmetricOptions,
     budget: Option<usize>,
@@ -1054,10 +1068,15 @@ fn extended_limits(
         max_iter,
         max_space,
     };
-    let fits = max_space <= opts.max_space
-        || doubled.peak_elems(opts, dim).saturating_mul(8)
-            <= ferric_core::memory::budget_left_now(budget);
-    let fits = ctx.map_or(fits, |c| c.all_true(fits, "stability subspace extension"));
+    let fits = match growth {
+        SubspaceGrowth::Always => true,
+        SubspaceGrowth::IfFits(ctx) => {
+            let fits = max_space <= opts.max_space
+                || doubled.peak_elems(opts, dim).saturating_mul(8)
+                    <= ferric_core::memory::budget_left_now(budget);
+            ctx.map_or(fits, |c| c.all_true(fits, "stability subspace extension"))
+        }
+    };
     LimitExtension {
         max_iter,
         max_subspace: if fits { max_space } else { opts.max_space },

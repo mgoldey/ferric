@@ -382,7 +382,9 @@ fn boys_uphill_from_saddle(
     u: &Array2<f64>,
     curvature: StabilityLimits,
 ) -> Result<Stationary, ferric_core::FerricError> {
-    use ferric_scf::stability::{davidson_lowest_confirmed, residual_list, StabilityConfig};
+    use ferric_scf::stability::{
+        davidson_lowest_confirmed, residual_list, StabilityConfig, SubspaceGrowth,
+    };
     let n = f0.nrows();
     if n < 2 {
         return Ok(Stationary::Maximum);
@@ -403,7 +405,9 @@ fn boys_uphill_from_saddle(
     };
     let diag: Vec<f64> = pairs.iter().map(|&pq| system.prec[pq]).collect();
     let low = davidson_lowest_confirmed(
-        None,
+        // Under MPI every rank localizes on its own, so the solve must not
+        // follow what is free on one of them.
+        SubspaceGrowth::Always,
         pairs.len(),
         |vs: &[&[f64]]| {
             let products = vs.iter().map(|v| {
