@@ -6953,6 +6953,11 @@ def run_mp3(
 ) -> Mp3Result:
     """Spin-orbital MP3 via einsum.
 
+    An open-shell molecule (multiplicity > 1) runs the spin-blocked RI U-MP3 on a UHF
+    reference (``e_hf`` is then the UHF energy; ``e_mp2`` and ``e_mp3`` are the second-
+    and third-order terms). Its memory plan is checked before the SCF, and a reference
+    that is not converged UHF (ROHF, Kohn-Sham orbitals) is refused by name.
+
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
     run_rimp2 (``reference_file`` reads the file when it exists, else solves
@@ -9291,6 +9296,45 @@ def run_rpax(
     """
     ...
 
+def run_u_rpax(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet,
+    frozen_core: int | str | None = None,
+    operator: str
+    | tuple[str, float]
+    | tuple[str, float | None, float | None]
+    | None = None,
+    k_builder: str | None = None,
+    memory_budget_gb: float | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
+) -> dict[str, object]:
+    """Open-shell RPAx (TDHF kernel) correlation energy on a UHF reference.
+
+    The open-shell sibling of ``run_rpax`` (which takes a pre-solved closed-shell
+    ``RhfResult``): this function solves its own UHF reference (multiplicity > 1, or a
+    closed shell treated as UHF), then sums the plasmon energies of the
+    spin-conserving and spin-flip exchange channels, ``ferric_rpa::rpax_on_uhf``. The
+    reference is always converged UHF: ROHF and Kohn-Sham orbitals are refused by name,
+    and the dense (no*nv)^2 memory plan is checked before the SCF.
+
+    ``operator``, the dict keys and the channel records are ``run_rpax``'s, with the
+    channels named ``spin-conserving-exchange`` and ``spin-flip-exchange``;
+    ``uhf_energy`` replaces ``rhf_energy`` and ``route`` is always ``"ri"``.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2. ``scf_df_guess``: run_rimp2's (blocked on an open shell).
+    """
+    ...
+
 def run_linlccd(
     mol: Molecule,
     basis_set: BasisSet,
@@ -9311,7 +9355,7 @@ def run_linlccd(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
 ) -> dict[str, object]:
-    """Linearized ladder CCD, closed-shell. variant: "hh" (default),
+    """Linearized ladder CCD, closed-shell RHF or open-shell UHF. variant: "hh" (default),
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
@@ -9321,6 +9365,12 @@ def run_linlccd(
     with eps (required) runs the local approximation (compute_reference adds
     the exact energy as local["e_corr_exact"]). The dict carries "local" and
     "certificate" (capability "linlccd"; schema of ``RhfResult.certificate``).
+
+    An open-shell molecule (multiplicity > 1) runs the spin-blocked RI solver on a UHF
+    reference: variant "hh" or "drivers-only" (the two with an independent reference
+    test; "full" is refused), canonical RI only (``local=`` is refused), the memory plan
+    checked before the SCF; a reference that is not converged UHF is refused by name.
+    "rhf_energy" is then the UHF energy; the dict's "reference" is "rhf" or "uhf".
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.

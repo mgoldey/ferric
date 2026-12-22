@@ -2239,6 +2239,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     cc::register(m)?;
     m.add_function(wrap_pyfunction!(run_pdep_rpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_u_pdep_rpa, m)?)?;
+    m.add_function(wrap_pyfunction!(run_u_rpax, m)?)?;
     m.add_function(wrap_pyfunction!(run_rs_mp2_rpa, m)?)?;
     add_gw_functions(m)?;
     add_capability_functions(m)?;

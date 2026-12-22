@@ -968,6 +968,30 @@ pub(crate) fn local_rhf_reference(
     Ok(solve_rhf_reference(file, who, sys, &config, &df_guess)?)
 }
 
+/// The converged UHF reference of the open-shell branches of `run_mp3`,
+/// `run_linlccd` and `run_u_rpax`, with the SCF configuration that solved it
+/// (for the certificate) and the read-route provenance of a reference file.
+/// The DF-guess rule is `who`'s (an open shell blocks the pre-stage), the
+/// solve is `PreparedSystem::solve_reference`, which is UHF above
+/// multiplicity 1, and the file keywords store it as the CLI's do.
+pub(crate) fn uhf_reference(
+    sys: &PreparedSystem,
+    k_builder: Option<&str>,
+    memory_budget_gb: Option<f64>,
+    conv: ScfConv,
+    (who, scf_df_guess): (&str, Option<bool>),
+    file: Option<&ReferenceFile>,
+) -> PyResult<(
+    ferric_scf::result::ScfResult,
+    ferric_scf::rhf::RhfConfig,
+    Option<String>,
+)> {
+    let config = rhf_config_conv(k_builder, budget_bytes_from_gb(memory_budget_gb), conv)?;
+    let df_guess = crate::scf::reference_plan(who, scf_df_guess, &config, sys.mol())?;
+    let (scf, read_from) = solve_reference(file, sys, &config, &df_guess)?;
+    Ok((scf, config, read_from))
+}
+
 /// Largest |C^T S C - I| `run_rimp2(orbitals=...)` accepts: supplied orbitals
 /// must be orthonormal in the AO metric, as an SCF's are.
 const SUPPLIED_ORTHONORMALITY_TOL: f64 = 1e-8;
@@ -1602,7 +1626,7 @@ pub(crate) fn run_drpa_scan(
     Ok(out.into())
 }
 
-/// Linearized ladder CCD on an RHF reference (closed-shell). `variant`:
+/// Linearized ladder CCD on an RHF reference, or on a UHF one for an open-shell molecule. `variant`:
 /// `"hh"` (default, LinLCCD(hh)), `"drivers-only"` (no ladder; reproduces
 /// RI-MP2) or `"full"` (hh + pp ladders; the pp ladder through the CCSD
 /// packed-pair machinery) — the CLI's `[mp2] linlccd_variant` spellings,
@@ -1616,8 +1640,15 @@ pub(crate) fn run_drpa_scan(
 /// exact method of the same variant. `compute_reference=True` (local only)
 /// also runs the exact LinLCCD and reports it as `local["e_corr_exact"]`.
 ///
-/// Returns a dict: e_corr, total_energy, rhf_energy, variant, and `local`
-/// (None for the exact method, else scheme/eps/keep_fraction/integral_direct
+/// An open-shell molecule (multiplicity > 1) runs the spin-blocked RI solver
+/// `ferric_cc::linlccd_u::u_linlccd_on` on a UHF reference: `variant` `"hh"` or
+/// `"drivers-only"` (the two with an independent PySCF/numpy reference test; `"full"` is refused),
+/// canonical RI only (`local=` is refused), the memory plan checked before the SCF, and a
+/// reference that is not converged UHF (ROHF, Kohn-Sham orbitals) refused by name. `rhf_energy` is
+/// then the UHF energy.
+///
+/// Returns a dict: e_corr, total_energy, rhf_energy, reference ("rhf" or "uhf"), variant, and
+/// `local` (None for the exact method, else scheme/eps/keep_fraction/integral_direct
 /// plus cg_iterations, converged and e_corr_exact).
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
@@ -1682,16 +1713,38 @@ pub(crate) fn run_linlccd(
             ..Default::default()
         },
     )?;
-    if mol.inner.multiplicity > 1 {
-        return Err(crate::errors::input_err(format!(
-            "run_linlccd: closed-shell (RHF) only, but the molecule has multiplicity {}; \
-             open-shell LinLCCD(hh) is library-only (ferric_cc::linlccd_u)",
-            mol.inner.multiplicity
-        )));
+    let open_shell = mol.inner.multiplicity > 1;
+    if open_shell {
+        // The open-shell LinLCCD is the canonical RI solver on a UHF
+        // reference, for the variants with an independent reference test.
+        // Every refusal comes before the SCF.
+        if model.is_some() {
+            return Err(crate::errors::input_err(format!(
+                "run_linlccd: local= is closed-shell only (it localizes one restricted occupied \
+                 space), but the molecule has multiplicity {}",
+                mol.inner.multiplicity
+            )));
+        }
+        ferric_cc::linlccd_u::check_exposed_variant(var)
+            .map_err(|e| crate::errors::input_err(format!("run_linlccd: {e}")))?;
     }
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let mol = sys.mol();
+    if open_shell {
+        return run_u_linlccd_dict(
+            py,
+            (&sys, &dfbs, basis_set, auxbasis),
+            var,
+            frozen_core.unwrap_or(0),
+            (k_builder, memory_budget_gb),
+            (
+                ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+                scf_df_guess,
+            ),
+            reference_file.as_ref(),
+        );
+    }
     let (rhf, read_from) = local_rhf_reference(
         &sys,
         k_builder,
@@ -1753,6 +1806,7 @@ pub(crate) fn run_linlccd(
     d.set_item("e_corr", e_corr)?;
     d.set_item("total_energy", rhf.energy + e_corr)?;
     d.set_item("rhf_energy", rhf.energy)?;
+    d.set_item("reference", "rhf")?;
     d.set_item("variant", var.as_str())?;
     let certificate = ferric_cc::certificate::linlccd_certificate(
         &with_read_route(
@@ -1773,6 +1827,71 @@ pub(crate) fn run_linlccd(
         var,
         local_cert,
         cg_converged,
+    );
+    d.set_item("certificate", certificate_dict(py, &certificate)?)?;
+    Ok(d.into())
+}
+
+/// The open-shell branch of [`run_linlccd`]: `ferric_cc::linlccd_u::u_linlccd_on` on a UHF
+/// reference, with its memory plan checked before the SCF. The dict has the closed-shell keys
+/// (`local` is `None`; `rhf_energy` is the UHF energy) and `reference = "uhf"`.
+fn run_u_linlccd_dict(
+    py: Python<'_>,
+    (sys, dfbs, basis_set, auxbasis): (
+        &PreparedSystem,
+        &ferric_scf::PreparedAux<'_>,
+        &PyBasisSet,
+        &PyBasisSet,
+    ),
+    var: ferric_cc::linlccd::LadderVariant,
+    fc: usize,
+    (k_builder, memory_budget_gb): (Option<&str>, Option<f64>),
+    (conv, scf_df_guess): (ScfConv, Option<bool>),
+    file: Option<&ReferenceFile>,
+) -> PyResult<Py<pyo3::types::PyDict>> {
+    let mol = sys.mol();
+    let cc = ferric_cc::CcConfig {
+        frozen_core: fc,
+        memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
+        ..Default::default()
+    };
+    ferric_cc::linlccd_u::u_linlccd_preflight(
+        mol,
+        sys.basis().nbasis(),
+        dfbs.basis().nbasis(),
+        &cc,
+        var,
+        ferric_core::memory::resolve_budget_bytes(cc.memory_budget_bytes),
+    )
+    .map_err(make_err)?;
+    let (uhf, scf_config, read_from) = uhf_reference(
+        sys,
+        k_builder,
+        memory_budget_gb,
+        conv,
+        ("run_linlccd", scf_df_guess),
+        file,
+    )?;
+    let e_corr = ferric_cc::linlccd_u::u_linlccd_on(dfbs, &uhf, &cc, var)
+        .map_err(make_err)?
+        .correlation_energy;
+    let d = pyo3::types::PyDict::new(py);
+    d.set_item("local", py.None())?;
+    d.set_item("e_corr", e_corr)?;
+    d.set_item("total_energy", uhf.energy + e_corr)?;
+    d.set_item("rhf_energy", uhf.energy)?;
+    d.set_item("reference", "uhf")?;
+    d.set_item("variant", var.as_str())?;
+    let certificate = ferric_cc::certificate::linlccd_certificate(
+        &with_read_route(
+            reference_certificate(mol, &uhf, &scf_config, &basis_set.inner),
+            read_from,
+        ),
+        Some(&auxbasis.inner.name),
+        fc,
+        var,
+        None,
+        true,
     );
     d.set_item("certificate", certificate_dict(py, &certificate)?)?;
     Ok(d.into())
@@ -2216,6 +2335,11 @@ impl PyMp3Result {
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
+///
+/// An open-shell molecule (multiplicity > 1) runs the spin-blocked RI U-MP3 on a UHF reference
+/// (`ferric_mp2::u_mp3::u_mp3_on`; `e_hf` is then the UHF energy). Its memory plan is checked
+/// before the SCF, and the reference is always converged UHF: ROHF and Kohn-Sham orbitals are
+/// refused by name.
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false))]
 #[allow(clippy::too_many_arguments)]
@@ -2251,6 +2375,54 @@ pub(crate) fn run_mp3(
     let budget = budget_bytes_from_gb(memory_budget_gb);
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
+    if sys.mol().multiplicity > 1 {
+        // Open shell: the spin-blocked U-MP3 on a UHF reference, the CLI's
+        // route (`ferric_mp2::u_mp3::u_mp3_on`, which refuses a reference that
+        // is not a converged UHF one). Its memory plan comes before the SCF.
+        let fc = frozen_core.unwrap_or(0);
+        ferric_mp2::u_mp3::u_mp3_preflight(
+            sys.mol(),
+            sys.basis().nbasis(),
+            dfbs.basis().nbasis(),
+            fc,
+            false,
+            ferric_core::memory::resolve_budget_bytes(budget),
+        )
+        .map_err(make_err)?;
+        let (uhf, scf_config, read_from) = uhf_reference(
+            &sys,
+            k_builder,
+            memory_budget_gb,
+            ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+            ("run_mp3", scf_df_guess),
+            reference_file.as_ref(),
+        )?;
+        let r = ferric_mp2::u_mp3::u_mp3_on(
+            &dfbs,
+            &uhf,
+            &ferric_mp2::u_mp3::UMp3Config {
+                frozen_core: fc,
+                memory_budget_bytes: budget,
+            },
+        )
+        .map_err(make_err)?;
+        return Ok(PyMp3Result {
+            e_hf: r.e_ref,
+            e_mp2: r.e2.total(),
+            e_mp3: r.e3.total(),
+            e_corr: r.e_corr(),
+            e_total: r.e_total,
+            certificate_data: ferric_mp2::certificate::mp3_certificate(
+                &with_read_route(
+                    reference_certificate(sys.mol(), &uhf, &scf_config, &basis_set.inner),
+                    read_from,
+                ),
+                &auxbasis.inner.name,
+                fc,
+                &op,
+            ),
+        });
+    }
     let rhf_config = rhf_config_conv(
         k_builder,
         budget,
