@@ -424,7 +424,8 @@ fn dress_pass_cost(raw: &ThreeIndexSource, passes: usize) -> Option<String> {
         Backend::InCore(_)
         | Backend::InCorePacked { .. }
         | Backend::InCorePairScreened { .. }
-        | Backend::InCoreF32 { .. } => None,
+        | Backend::InCoreF32 { .. }
+        | Backend::RoundedF32(_) => None,
     }
 }
 
@@ -1216,23 +1217,31 @@ fn pack_plane(row: &[f64], nao: usize, packed: &mut [f64]) {
 }
 
 /// [`pack_lower_triangle`] over `blk`'s own storage, returning the packed length.
-/// A packed element's index never exceeds its source's, so the ascending walk
-/// only ever overwrites what it has already read.
+/// Each row is packed to its own front (a packed element's index never exceeds
+/// its source's, so the ascending walk only overwrites what it has read), then
+/// the rows move down in ascending order.
 fn pack_lower_triangle_in_place(blk: &mut Array3<f64>, nao: usize) -> Result<usize, FerricError> {
-    let b = blk.shape()[0];
+    use rayon::prelude::*;
+    let (b, pair, plane) = (blk.shape()[0], packed_len(nao), nao * nao);
     let flat = blk
         .as_slice_mut()
-        .ok_or_else(|| FerricError::General("spill: non-contiguous block".into()))?;
-    let mut k = 0usize;
-    for pl in 0..b {
+        .ok_or_else(|| FerricError::General("pack: non-contiguous block".into()))?;
+    if plane == 0 {
+        return Ok(0);
+    }
+    flat.par_chunks_exact_mut(plane).for_each(|row| {
+        let mut k = 0usize;
         for mu in 0..nao {
             for nu in 0..=mu {
-                flat[k] = flat[(pl * nao + mu) * nao + nu];
+                row[k] = row[mu * nao + nu];
                 k += 1;
             }
         }
+    });
+    for p in 1..b {
+        flat.copy_within(p * plane..p * plane + pair, p * pair);
     }
-    Ok(k)
+    Ok(b * pair)
 }
 
 /// Inverse of [`pack_lower_triangle`]: expand `src` back into the full
@@ -1334,6 +1343,11 @@ enum Backend {
         data: Array2<f32>,
         screen: Option<std::sync::Arc<PairScreen>>,
     },
+    /// RI-J only: the f32 tier's values without its tensor. An f64 source
+    /// whose rows are rounded to f32 as they are read
+    /// ([`ThreeIndexSource::read_as_ri_j_f32`]), for when the f32 tensor does
+    /// not fit in memory.
+    RoundedF32(Box<f32_store::RoundedStream>),
     /// Rebuild each aux block on demand instead of storing the tensor.
     ///
     /// The middle ground between the two other modes -- whole tensor
@@ -1905,6 +1919,43 @@ impl ThreeIndexSource {
         })
     }
 
+    /// This source with an unpacked in-core tensor packed in place into the
+    /// packed in-core tier: the same values, half the memory and pool charge,
+    /// and the reads of the tier a smaller budget holds, so what is computed
+    /// from it does not depend on which of the two fitted. Its unpack scratch
+    /// is sized to `budget_bytes` as a built one's. Any other tier is returned
+    /// as it is.
+    pub fn into_packed(mut self, budget_bytes: usize) -> Result<Self, FerricError> {
+        let empty = Backend::InCore(unallocated_block(self.nao));
+        let mut eri = match std::mem::replace(&mut self.backend, empty) {
+            Backend::InCore(eri) => eri,
+            other => {
+                self.backend = other;
+                return Ok(self);
+            }
+        };
+        let (rows, pair) = (eri.shape()[0], packed_len(self.nao));
+        let len = pack_lower_triangle_in_place(&mut eri, self.nao)?;
+        let (mut data, offset) = eri.into_raw_vec_and_offset();
+        if offset.unwrap_or(0) != 0 {
+            return Err(FerricError::General(
+                "pack: the in-core tensor does not start at its allocation".into(),
+            ));
+        }
+        data.truncate(len);
+        data.shrink_to_fit();
+        let packed = Array2::from_shape_vec((rows, pair), data)
+            .map_err(|e| FerricError::General(format!("pack: {e}")))?;
+        let bytes = len.saturating_mul(8);
+        self._charge.shrink_to(bytes);
+        self.block_naux = packed_scratch_rows(bytes, self.nao, budget_bytes).min(rows.max(1));
+        self.backend = Backend::InCorePacked {
+            packed,
+            scratch: None,
+        };
+        Ok(self)
+    }
+
     /// A band of the packed `(P|μν)` tensor, or of DF-K's dressed one,
     /// filled outside this module (the RI-JK fill spread over MPI ranks,
     /// `ferric_scf::df_aux_dist`): `packed` holds the rows `band` of the
@@ -2255,6 +2306,7 @@ impl ThreeIndexSource {
     /// the spill and recompute backends, which hold only a block).
     pub fn tensor_resident_bytes(&self) -> usize {
         match &self.backend {
+            Backend::RoundedF32(s) => s.source().tensor_resident_bytes(),
             Backend::InCore(a) => a.len().saturating_mul(8),
             Backend::InCorePacked { packed, .. } => packed.len().saturating_mul(8),
             Backend::InCorePairScreened { data, .. } => data.len().saturating_mul(8),
@@ -2266,7 +2318,8 @@ impl ThreeIndexSource {
     /// Bytes a packed stream of `rows` rows holds beyond the tensor.
     fn packed_stream_bytes(&self, rows: usize) -> usize {
         let pair = packed_len(self.nao);
-        match self.backend {
+        match &self.backend {
+            Backend::RoundedF32(s) => s.source().packed_stream_bytes(rows),
             Backend::DiskSpill { .. } => 3 * rows * pair * 8,
             Backend::Recompute { .. } => rows * (self.nao * self.nao + pair) * 8,
             Backend::InCore(_)
@@ -2331,10 +2384,11 @@ impl ThreeIndexSource {
     /// True when the tensor is held in memory in any layout (dense, packed,
     /// pair-screened or f32), i.e. neither spilled to disk nor recomputed.
     pub fn is_resident(&self) -> bool {
-        !matches!(
-            self.backend,
-            Backend::DiskSpill { .. } | Backend::Recompute { .. }
-        )
+        match &self.backend {
+            Backend::DiskSpill { .. } | Backend::Recompute { .. } => false,
+            Backend::RoundedF32(s) => s.source().is_resident(),
+            _ => true,
+        }
     }
 
     /// True when the whole band is resident (no disk spill).
@@ -2503,11 +2557,12 @@ impl ThreeIndexSource {
             _ => None,
         };
         match &mut self.backend {
-            Backend::InCore(_) | Backend::InCorePairScreened { .. } | Backend::InCoreF32 { .. } => {
-                Err(FerricError::General(
-                    "packed streaming needs a packed, spilled or recompute source".into(),
-                ))
-            }
+            Backend::InCore(_)
+            | Backend::InCorePairScreened { .. }
+            | Backend::InCoreF32 { .. }
+            | Backend::RoundedF32(_) => Err(FerricError::General(
+                "packed streaming needs a packed, spilled or recompute source".into(),
+            )),
             Backend::InCorePacked { packed, .. } => stream_packed_whole(packed, band_p0, f),
             Backend::DiskSpill { file, .. } => {
                 stream_spill_packed(file, packed_len(nao), (band_p0, rows), f)
@@ -2630,8 +2685,9 @@ impl ThreeIndexSource {
                 "a pair-screened source has no unpacked blocks: read it through pair_screened()"
                     .into(),
             )),
-            Backend::InCoreF32 { .. } => Err(FerricError::General(
-                "the f32 RI-J tier has no f64 blocks: read it through ri_j_f32()".into(),
+            Backend::InCoreF32 { .. } | Backend::RoundedF32(_) => Err(FerricError::General(
+                "the f32 RI-J tier has no f64 blocks: read it through for_each_ri_j_f32_block()"
+                    .into(),
             )),
             Backend::InCorePacked { packed, scratch } => {
                 // The unpacked block is allocated on this first pass; charge it
@@ -2668,7 +2724,10 @@ impl ThreeIndexSource {
 fn streams_packed(backend: &Backend) -> bool {
     !matches!(
         backend,
-        Backend::InCore(_) | Backend::InCorePairScreened { .. } | Backend::InCoreF32 { .. }
+        Backend::InCore(_)
+            | Backend::InCorePairScreened { .. }
+            | Backend::InCoreF32 { .. }
+            | Backend::RoundedF32(_)
     )
 }
 
@@ -2684,6 +2743,7 @@ fn drop_stream_block(backend: &mut Backend, nao: usize) {
         Backend::DiskSpill { scratch, .. } | Backend::Recompute { scratch, .. } => {
             *scratch = unallocated_block(nao);
         }
+        Backend::RoundedF32(s) => s.release_scratch(),
         Backend::InCore(_) | Backend::InCorePairScreened { .. } | Backend::InCoreF32 { .. } => {}
     }
 }
@@ -2696,6 +2756,7 @@ fn stream_block_bytes(backend: &Backend) -> usize {
         Backend::DiskSpill { scratch, .. } | Backend::Recompute { scratch, .. } => {
             scratch.len() * 8
         }
+        Backend::RoundedF32(s) => s.source().scratch_bytes(),
         _ => 0,
     }
 }
@@ -4122,6 +4183,13 @@ mod tests {
             reassembled == dense,
             "unpacked packed-tier blocks != dense eri3"
         );
+        // The unpacked tier packed in place is the packed tier.
+        let held = ThreeIndexSource::build(op, &obs, &dfbs, usize::MAX).unwrap();
+        assert!(held.is_incore());
+        let held = held.into_packed(usize::MAX).unwrap();
+        assert!(held.is_packed_incore_for_test());
+        assert_eq!(held.resident_f64_bytes(), Some(packed));
+        assert!(held.packed_flat().unwrap() == pk, "packed in place");
         // Just under the packed footprint (+ scratch row) it must spill.
         let src = ThreeIndexSource::build(op, &obs, &dfbs, packed).unwrap();
         assert!(src.is_spilled_for_test());

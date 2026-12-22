@@ -87,6 +87,29 @@ impl Ledger {
         self.budget.saturating_sub(self.resident)
     }
 
+    /// Bytes of one pair-FT chunk of a sum over G vectors:
+    /// [`G_CHUNK_BYTES`](crate::hcore::G_CHUNK_BYTES) whatever the budget, so
+    /// the sum is cut the same way at every budget that has them left. Fewer
+    /// left narrow the chunk, which regroups the sum, and the run says so
+    /// ([`ferric_core::memory::choices`]).
+    pub(crate) fn g_chunk_budget(&self) -> usize {
+        use ferric_core::memory::choices;
+        const SITE: &str = "pbc-g-chunk";
+        let (full, left) = (crate::hcore::G_CHUNK_BYTES, self.remaining());
+        if left >= full {
+            return full;
+        }
+        let budget = ferric_core::memory::resolve_numeric_budget(None);
+        let chosen = format!("G-vector sums in chunks of {left} bytes");
+        let why = format!("{full} bytes a chunk are not left");
+        if budget.explicit_bytes().is_some() {
+            choices::record_narrowed(SITE, chosen, budget, why);
+        } else {
+            choices::record_changed(SITE, chosen, budget, why);
+        }
+        left
+    }
+
     /// Check `bytes` of `quantity` against the remaining budget WITHOUT
     /// reserving it (for per-chunk buffers that are freed each iteration).
     pub(crate) fn check(&self, quantity: &str, bytes: usize) -> Result<(), FerricError> {
@@ -112,6 +135,21 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The G chunk is the constant at two budgets that hold it beside what is
+    /// resident, and what is left (never more) below that.
+    #[test]
+    fn the_g_chunk_is_fixed_until_too_little_is_left() {
+        let full = crate::hcore::G_CHUNK_BYTES;
+        for budget in [full + 1000, 100 * full] {
+            let mut l = Ledger::new(budget);
+            l.reserve("resident", 1000).unwrap();
+            assert_eq!(l.g_chunk_budget(), full);
+        }
+        let mut l = Ledger::new(full);
+        l.reserve("resident", 1000).unwrap();
+        assert_eq!(l.g_chunk_budget(), full - 1000);
+    }
 
     #[test]
     fn ledger_composes_and_names_the_numbers() {

@@ -255,6 +255,11 @@ pub(crate) struct StoredPlan {
 /// fits and the policy is `auto`, or the policy is `memory`, or the run asks
 /// for the diagnostic energy, which reads the dense `B`).
 ///
+/// The in-core loop and the store give the same bits at one width. A set
+/// budget fixes the width; without one the in-core loop runs at full width, so
+/// a run that live memory sends to the store sums in narrower panels, and that
+/// is recorded as a change.
+///
 /// The panel width `W` is a function of the shape and the budget only, never
 /// of the tier or the policy: when the in-core plan fits, the in-core loop's
 /// own width; otherwise the widest `W` (a multiple of `nvir` once it reaches
@@ -320,6 +325,22 @@ pub(crate) fn plan_stored_route(
             w
         }
     };
+    {
+        use ferric_core::memory::{choices, resolve_numeric_budget, BudgetSource};
+        const SITE: &str = "rpa-frequency-panel";
+        let numeric = resolve_numeric_budget(config.memory_budget_bytes);
+        let chosen = format!("panels of {width} of {nov} occupied-virtual columns");
+        if numeric.source == BudgetSource::Nominal && !in_core_fits {
+            let why = format!(
+                "the full-width loop needs {:.3} GB, more than the {:.3} GB budget",
+                charge.total as f64 / 1e9,
+                budget as f64 / 1e9
+            );
+            choices::record_changed(SITE, chosen, numeric, why);
+        } else {
+            choices::record(SITE, chosen, numeric);
+        }
+    }
     let scratch = (1 + workers).saturating_mul(m).saturating_mul(width);
     plan.reserve(drpa_label, acc.saturating_add(scratch), Lifetime::Transient);
     let residency = decide_all(&mut plan, &[BOvPanels::want(m, nov, width)])?[0];

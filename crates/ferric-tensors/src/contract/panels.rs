@@ -4,12 +4,15 @@
 //!
 //! # Bits
 //!
-//! Every panel loop here k-blocks its sum by the panel rows, which the
-//! caller fixes from (shape, budget). A tensor read in one panel gives the
-//! bits of the plain GEMM over the whole tensor; any panel width gives the
+//! Every panel loop here sums over the panelled rows in blocks of
+//! [`GEMM_K_BLOCK`] at multiples of that size counted from row 0. Panels of a
+//! multiple of it (or of all the rows) therefore give the same bits whatever
+//! their width; narrower panels cut the blocks too. Any panel width gives the
 //! same bits on every tier.
 
+use crate::einsum::GEMM_K_BLOCK;
 use crate::store::{PanelStore, Panels, Tier};
+use ferric_core::memory::plan::sum_blocks;
 use ferric_core::FerricError;
 use ndarray::linalg::general_mat_mul;
 use ndarray::{s, ArrayView2, ArrayViewMut2};
@@ -23,7 +26,7 @@ pub fn gemm_acc(alpha: f64, a: ArrayView2<f64>, b: ArrayView2<f64>, c: &mut Arra
 }
 
 /// `out += lhsᵀ B` with `lhs` `(naux, m)` and `B` `(naux, n)` read one aux
-/// panel at a time (`out += lhs[panel]ᵀ B[panel]` per panel, in order).
+/// panel at a time, summed in the blocks of the module notes, in order.
 pub fn aux_panels_tgemm_acc(
     lhs: ArrayView2<'_, f64>,
     b: &mut Panels<'_>,
@@ -39,14 +42,16 @@ pub fn aux_panels_tgemm_acc(
         )));
     }
     b.for_each_panel(|p0, panel| {
-        let p1 = p0 + panel.nrows();
-        gemm_acc(1.0, lhs.slice(s![p0..p1, ..]).t(), panel, out);
+        for (lo, hi) in sum_blocks(GEMM_K_BLOCK, p0, p0 + panel.nrows()) {
+            let rows = panel.slice(s![lo - p0..hi - p0, ..]);
+            gemm_acc(1.0, lhs.slice(s![lo..hi, ..]).t(), rows, out);
+        }
         Ok(())
     })
 }
 
 /// `out += W T` with `W` `(m, rows)` and `T` a row store `(rows, n)` read
-/// in its panels (`out += W[:, panel] T[panel, :]` per panel, in order).
+/// in its panels, summed in the blocks of the module notes, in order.
 pub fn row_panels_gemm_acc(
     w: ArrayView2<'_, f64>,
     t: &PanelStore,
@@ -62,8 +67,10 @@ pub fn row_panels_gemm_acc(
         )));
     }
     t.for_each_panel(|r0, panel| {
-        let r1 = r0 + panel.nrows();
-        gemm_acc(1.0, w.slice(s![.., r0..r1]), panel, out);
+        for (lo, hi) in sum_blocks(GEMM_K_BLOCK, r0, r0 + panel.nrows()) {
+            let rows = panel.slice(s![lo - r0..hi - r0, ..]);
+            gemm_acc(1.0, w.slice(s![.., lo..hi]), rows, out);
+        }
         Ok(())
     })
 }
@@ -182,7 +189,7 @@ mod tests {
         assert_eq!(out[0], out[1]);
     }
 
-    /// Both panel GEMMs: one panel is the plain GEMM; narrower panels give
+    /// Both panel GEMMs, fewer rows than a block: one panel is the plain GEMM; narrower panels give
     /// the same bits on every tier and agree to rounding.
     #[test]
     fn panel_gemms_are_the_plain_gemm_at_one_panel_and_tier_free_at_any() {
@@ -228,6 +235,41 @@ mod tests {
             assert_eq!(seen[0], seen[4]);
             assert_eq!(seen[1], seen[3]);
         }
+    }
+
+    /// Panels of whole summation blocks give the bits of one panel, at three
+    /// widths; the unblocked GEMM on the same data does not, so the widths
+    /// could have shown.
+    #[test]
+    fn panel_gemms_have_the_same_bits_at_every_width_of_whole_blocks() {
+        let (rows, m, n) = (3 * GEMM_K_BLOCK + 17, 11, 13);
+        let mut seed = 11u64;
+        let lhs = Array2::from_shape_fn((rows, m), |_| lcg(&mut seed));
+        let b = Array2::from_shape_fn((rows, n), |_| lcg(&mut seed));
+        let w = lhs.t().to_owned();
+        let at = |pr: usize| {
+            let mut t = PanelStore::new(rows, n, "test T", &res(Tier::Memory, pr)).unwrap();
+            t.write_rows(0, b.as_slice().unwrap()).unwrap();
+            t.finish_writes();
+            let mut by_rows = Array2::<f64>::zeros((m, n));
+            row_panels_gemm_acc(w.view(), &t, &mut by_rows.view_mut()).unwrap();
+            let mut p = Panels::build(rows, n, "test B", &res(Tier::Disk, pr), |r0, mut v| {
+                let r1 = r0 + v.nrows();
+                v.assign(&b.slice(s![r0..r1, ..]));
+                Ok(())
+            })
+            .unwrap();
+            let mut by_aux = Array2::<f64>::zeros((m, n));
+            aux_panels_tgemm_acc(lhs.view(), &mut p, &mut by_aux.view_mut()).unwrap();
+            (bits(&by_rows), bits(&by_aux))
+        };
+        let one = at(rows);
+        for blocks in [1, 2] {
+            assert!(at(blocks * GEMM_K_BLOCK) == one, "{blocks} blocks a panel");
+        }
+        let mut plain = Array2::<f64>::zeros((m, n));
+        gemm_acc(1.0, w.view(), b.view(), &mut plain.view_mut());
+        assert!(bits(&plain) != one.0, "vacuous: the cut moves no bit");
     }
 
     /// Pair columns written into a store read back as their slabs.

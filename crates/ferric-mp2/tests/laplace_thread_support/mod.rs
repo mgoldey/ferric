@@ -18,8 +18,7 @@ pub use ferric_scf::screening::SchwarzBounds;
 pub const THREAD_COUNTS: [usize; 4] = [1, 2, 3, 12];
 
 /// 0.5 GiB: chosen so the panel widths BIND at this fixture (see the module
-/// doc). Held FIXED across every run — the budget is allowed to affect the
-/// numerics, the thread count is not.
+/// doc). Held fixed across the thread counts.
 pub const BUDGET: Option<usize> = Some(512 * 1024 * 1024);
 
 /// The fixture's shape, for the reachability guard. Benzene/cc-pVDZ.
@@ -62,6 +61,10 @@ pub fn fixture() -> Fixture {
 }
 
 pub fn energy_at(f: &Fixture, n_quad: usize, threads: usize) -> f64 {
+    energy_with(f, n_quad, threads, BUDGET)
+}
+
+pub fn energy_with(f: &Fixture, n_quad: usize, threads: usize, budget: Option<usize>) -> f64 {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()
@@ -75,7 +78,7 @@ pub fn energy_at(f: &Fixture, n_quad: usize, threads: usize) -> f64 {
                 &f.rhf,
                 n_quad,
                 0,
-                BUDGET,
+                budget,
             )
             .unwrap()
             .mp2_corr

@@ -6,7 +6,8 @@
 * complexity_gate.py --diff-base REF: per-function regressions against the
   tree at REF (needs rust-code-analysis-cli; skipped without it).
 * thread_count_ratchet.py: reads of the thread count and unordered parallel
-  reductions are found in code only, and a file's count can only fall.
+  reductions are found in code only, and a file's count can only fall; the
+  same for reads of free memory.
 * No library source installs the process memory pool: a unit test that does
   refuses the tests running beside it.
 """
@@ -123,16 +124,16 @@ READ = "let n = rayon::current_num_threads();\n"
 
 @pytest.fixture
 def tree(tmp_path):
-    """Write `body` as crate a's lib.rs, allow `reads` / `reductions` sites in
-    it, and run the thread-count ratchet."""
+    """Write `body` as crate a's lib.rs, allow `reads` / `reductions` /
+    `memory` sites in it, and run the thread-count ratchet."""
     lib = tmp_path / "crates/a/src/lib.rs"
     lib.parent.mkdir(parents=True)
     allow = tmp_path / "scripts/thread_count_allowlist.json"
     allow.parent.mkdir()
 
-    def run(body, *args, reads=0, reductions=0, reason="schedule only"):
+    def run(body, *args, reads=0, reductions=0, memory=0, reason="schedule only"):
         lib.write_text(body)
-        rows = {"reads": reads, "reductions": reductions}
+        rows = {"reads": reads, "reductions": reductions, "memory": memory}
         data = {
             kind: {"crates/a/src/lib.rs": {"count": n, "class": "A", "reason": reason}}
             if n
@@ -192,6 +193,38 @@ def test_thread_count_rows_need_a_reason(tree):
 
 
 @pytest.mark.parametrize(
+    "read",
+    [
+        "memory::resolve_budget(None).bytes",
+        "resolve_budget_bytes(\n    None,\n)",
+        "budget_left_now(None)",
+        "available_budget_now(b)",
+        "pool::global_available_bytes()",
+        "pool.map(MemoryPool::available_bytes)",
+    ],
+)
+def test_a_new_free_memory_read_fails_until_it_is_listed(tree, read):
+    r, _ = tree(f"let b = {read};\n")
+    assert r.returncode == 1 and "1 free-memory reads > 0 allowed" in r.stdout
+    assert "numeric_budget(explicit)" in r.stdout
+    assert tree(f"let b = {read};\n", memory=1)[0].returncode == 0
+    assert tree(f"let b = {read};\n" * 2, memory=1)[0].returncode == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "let b = numeric_budget(None);",
+        "let b = resolve_budget_bytes(cfg.memory_budget_bytes);",
+        "use ferric_core::memory::pool::global_available_bytes;",
+        "// resolve_budget_bytes(None)",
+    ],
+)
+def test_the_numeric_budget_and_a_passed_budget_are_not_free_memory_reads(tree, body):
+    assert tree(body + "\n")[0].returncode == 0
+
+
+@pytest.mark.parametrize(
     "chain",
     [
         "x.par_iter().map(|a| a * 2.0).sum::<f64>()",
@@ -221,8 +254,9 @@ def test_an_ordered_sum_is_not_a_reduction_site(tree, chain):
 
 def test_no_library_source_installs_the_process_memory_pool():
     """Tests of one binary share the pool, and `CleanSlot` stops only the tests
-    that take it. A test that needs a pool passes its own in, or lives in a
-    file of `tests/`, which is a process of its own."""
+    that take it. A test that needs a pool passes its own in, lives in a file of
+    `tests/`, which is a process of its own, or starts one with
+    `rerun_in_own_process`."""
     root = SCRIPTS.parent
     entry_points = ("crates/ferric-cli/", "crates/ferric-python/")
     owner = "crates/ferric-core/src/memory/pool.rs"
@@ -233,6 +267,9 @@ def test_no_library_source_installs_the_process_memory_pool():
         for f in files
         if f != owner
         and not f.startswith(entry_points)
-        and "install_global(" in (root / f).read_text()
+        and any(
+            "install_global(" in test and "rerun_in_own_process()" not in test
+            for test in (root / f).read_text().split("#[test]")
+        )
     ]
     assert found == []

@@ -1,5 +1,5 @@
 {
-  "_comment": "Reads of the thread count and unordered parallel reductions that are allowed, with their class (see scripts/thread_count_ratchet.py). Counts are only lowered: scripts/thread_count_ratchet.py --update.",
+  "_comment": "Reads of the thread count and of free memory, and unordered parallel reductions that are allowed, with their class (see scripts/thread_count_ratchet.py). Counts are only lowered: scripts/thread_count_ratchet.py --update.",
   "reads": {
     "crates/ferric-cc/src/ccsd_t_closed_shell.rs": {
       "count": 1,
@@ -257,6 +257,228 @@
       "count": 1,
       "class": "T",
       "reason": "test-only reference compared to a tolerance"
+    }
+  },
+  "memory": {
+    "crates/ferric-cc/src/ccsd_closed_shell.rs": {
+      "count": 1,
+      "class": "N",
+      "reason": "the live figure of plan_numeric_choice, which records a changed ladder"
+    },
+    "crates/ferric-cc/src/ccsd_t.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "triples held at a time, added in index order"
+    },
+    "crates/ferric-cc/src/ccsd_t_closed_shell.rs": {
+      "count": 2,
+      "class": "AH",
+      "reason": "c batches cut GEMM columns, triples are added in index order; admission of the driver"
+    },
+    "crates/ferric-cc/src/eom_ccsd.rs": {
+      "count": 1,
+      "class": "N",
+      "reason": "the live figure of choose_run_route, which records a changed ladder"
+    },
+    "crates/ferric-cli/src/bin/ferric-batch.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "splits the machine's budget over child processes, each of which gets a set budget"
+    },
+    "crates/ferric-dft/src/gradient.rs": {
+      "count": 3,
+      "class": "N",
+      "reason": "batch capped by the numeric budget; a batch the pool narrows is recorded"
+    },
+    "crates/ferric-dft/src/ks.rs": {
+      "count": 4,
+      "class": "BH",
+      "reason": "resident or recomputed AO blocks over a fixed grid partition; admission of the VV10 cache"
+    },
+    "crates/ferric-dft/src/lr_kernel.rs": {
+      "count": 2,
+      "class": "A",
+      "reason": "partials held at a time, folded in group order"
+    },
+    "crates/ferric-gw/src/budget.rs": {
+      "count": 1,
+      "class": "B",
+      "reason": "keep or stream one plane"
+    },
+    "crates/ferric-gw/src/sigma.rs": {
+      "count": 3,
+      "class": "AR",
+      "reason": "sweep width over independent states; states per GEMM batch (columns only); printed figure"
+    },
+    "crates/ferric-integrals/src/ao_grid.rs": {
+      "count": 2,
+      "class": "H",
+      "reason": "admission of the AO values on a grid"
+    },
+    "crates/ferric-integrals/src/qqr3.rs": {
+      "count": 1,
+      "class": "H",
+      "reason": "admission of the pair tables"
+    },
+    "crates/ferric-integrals/src/three_index_source.rs": {
+      "count": 1,
+      "class": "B",
+      "reason": "storage tier of one tensor"
+    },
+    "crates/ferric-integrals/src/three_index_source/dressed_packed.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "tiles dressed at a time, each written to its own place"
+    },
+    "crates/ferric-integrals/src/three_index_source/jk_storage.rs": {
+      "count": 1,
+      "class": "B",
+      "reason": "storage tier of one tensor"
+    },
+    "crates/ferric-mp2/src/canonical.rs": {
+      "count": 1,
+      "class": "H",
+      "reason": "admission"
+    },
+    "crates/ferric-mp2/src/cpks_polar.rs": {
+      "count": 5,
+      "class": "AT",
+      "reason": "partials held at a time by the response J/K, folded in group order; tests"
+    },
+    "crates/ferric-mp2/src/oo_rimp2.rs": {
+      "count": 2,
+      "class": "BT",
+      "reason": "storage tier of the raw 3-index tensor; test"
+    },
+    "crates/ferric-mp2/src/oo_rimp2_gradient.rs": {
+      "count": 1,
+      "class": "H",
+      "reason": "admission"
+    },
+    "crates/ferric-mp2/src/opmp3_closed_shell.rs": {
+      "count": 1,
+      "class": "N",
+      "reason": "the live figure of placed_widths, which records changed widths"
+    },
+    "crates/ferric-mp2/src/ragged.rs": {
+      "count": 2,
+      "class": "B",
+      "reason": "precomputed solve plan or the plan-free product (bitwise equal)"
+    },
+    "crates/ferric-mp2/src/u_oo_rimp2.rs": {
+      "count": 2,
+      "class": "T",
+      "reason": "tests"
+    },
+    "crates/ferric-mp2/src/zvector.rs": {
+      "count": 4,
+      "class": "T",
+      "reason": "tests"
+    },
+    "crates/ferric-rpa/src/ao_rpa.rs": {
+      "count": 2,
+      "class": "H",
+      "reason": "admission"
+    },
+    "crates/ferric-rpa/src/dispersion/mbd_rsscs.rs": {
+      "count": 1,
+      "class": "H",
+      "reason": "admission"
+    },
+    "crates/ferric-rpa/src/lib.rs": {
+      "count": 2,
+      "class": "N",
+      "reason": "panels of the frequency loop when the pool holds no full-width one, recorded"
+    },
+    "crates/ferric-rpa/src/properties.rs": {
+      "count": 1,
+      "class": "H",
+      "reason": "admission of the frequency loop and its worker width"
+    },
+    "crates/ferric-scf/src/cfmm.rs": {
+      "count": 1,
+      "class": "H",
+      "reason": "admission of the pair table"
+    },
+    "crates/ferric-scf/src/cosx_gradient.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "partials held at a time by the response J, folded in group order"
+    },
+    "crates/ferric-scf/src/cosx_k.rs": {
+      "count": 1,
+      "class": "H",
+      "reason": "admission of one worker's planes, then the worker width"
+    },
+    "crates/ferric-scf/src/df_j_gpu.rs": {
+      "count": 1,
+      "class": "D",
+      "reason": "open: device memory decides whether J runs on the GPU"
+    },
+    "crates/ferric-scf/src/df_k_gpu.rs": {
+      "count": 2,
+      "class": "D",
+      "reason": "open: device memory sets the aux chunk and whether an f64 copy joins the f32 one"
+    },
+    "crates/ferric-scf/src/driver.rs": {
+      "count": 1,
+      "class": "T",
+      "reason": "test"
+    },
+    "crates/ferric-scf/src/gradient/deriv_walk.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "partials held at a time, folded in group order"
+    },
+    "crates/ferric-scf/src/fock_assembly.rs": {
+      "count": 1,
+      "class": "N",
+      "reason": "J by Split-RI-J when free memory does not hold the tensor the numeric budget does, recorded as a change"
+    },
+    "crates/ferric-scf/src/hessian.rs": {
+      "count": 1,
+      "class": "N",
+      "reason": "the CPHF block, whose narrowing is recorded"
+    },
+    "crates/ferric-scf/src/properties.rs": {
+      "count": 1,
+      "class": "T",
+      "reason": "test"
+    },
+    "crates/ferric-scf/src/properties/hirshfeld_grid.rs": {
+      "count": 3,
+      "class": "HA",
+      "reason": "admission, then the worker width over fixed chunks"
+    },
+    "crates/ferric-scf/src/qqr.rs": {
+      "count": 1,
+      "class": "H",
+      "reason": "admission of the pair tables"
+    },
+    "crates/ferric-scf/src/quartet_scatter.rs": {
+      "count": 3,
+      "class": "T",
+      "reason": "test"
+    },
+    "crates/ferric-scf/src/reduce.rs": {
+      "count": 2,
+      "class": "A",
+      "reason": "partials held at a time, folded in group order"
+    },
+    "crates/ferric-scf/src/response_jk.rs": {
+      "count": 1,
+      "class": "N",
+      "reason": "the occupied half transform given up for the density route, recorded"
+    },
+    "crates/ferric-scf/src/rsh_response.rs": {
+      "count": 2,
+      "class": "T",
+      "reason": "test"
+    },
+    "crates/ferric-scf/src/semicanonical.rs": {
+      "count": 1,
+      "class": "B",
+      "reason": "storage tier of the f64 SR and LR tensors"
     }
   }
 }

@@ -161,7 +161,7 @@ use crate::grad::GRAD_NUCLEUS_EXPONENT;
 use crate::hcore::kpoint::PeriodicHcoreK;
 use crate::hcore::{
     gvector_list_bytes, hcore_pair_images, lr_gcut, sr_attraction_deriv_visit, PeriodicHcoreConfig,
-    G_CHUNK_BYTES, ONE_E_ENGINE_PRECISION,
+    ONE_E_ENGINE_PRECISION,
 };
 use crate::kdense_aft::KDenseAftEri;
 pub use crate::kgrad::FOCK_CONSISTENCY_BAR;
@@ -726,7 +726,7 @@ pub(crate) fn one_electron_pass(
         .into_iter()
         .filter(|g| g[0] * g[0] + g[1] * g[1] + g[2] * g[2] > 0.0)
         .collect();
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let mut e_vlr = 0.0_f64;
     let mut s_vlr = ZERO3;
     out.n_chunks = pair_ft_strain_residues_chunked(
@@ -1829,7 +1829,7 @@ fn dense_two_electron_strain(
         };
         let kof: Vec<usize> = (0..nk).map(|j| mesh.k_minus_q(j, mq_used)).collect();
         let is_q0 = mq == [0, 0, 0];
-        let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+        let chunk_budget = ledger.g_chunk_budget();
         out.n_chunks += pair_ft_strain_residues_chunked(
             cell,
             prep,

@@ -21,8 +21,10 @@ use super::ladder::{
     VvSource, PP_BLOCK_JOBS,
 };
 use super::panels::gemm_acc;
+use crate::einsum::GEMM_K_BLOCK;
 use crate::store::{placed, PanelStore, Residency, Tier};
 use ferric_core::blas_threads::with_blas_threads;
+use ferric_core::memory::plan::sum_blocks;
 use ferric_core::FerricError;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 use rayon::prelude::*;
@@ -200,7 +202,12 @@ pub fn spin_ladder(
             })?;
             if let LadderOut::Overlap(sum) = &mut out {
                 let zv = ArrayView2::from_shape((n, nij), &*z).map_err(err)?;
-                **sum += tile_overlap(pair, p0, zv.slice(s![.., ij0..ij1]), tp);
+                // In the summation blocks of `panels`, so whole-block panels
+                // of any width give the same bits.
+                for (lo, hi) in sum_blocks(GEMM_K_BLOCK, ij0, ij1) {
+                    let rows = tp.slice(s![lo - ij0..hi - ij0, ..]);
+                    **sum += tile_overlap(pair, p0, zv.slice(s![.., lo..hi]), rows);
+                }
             }
             Ok(())
         })?;
@@ -541,6 +548,63 @@ mod tests {
                 }
                 assert!(seen.iter().all(|b| *b == seen[0]), "{pair:?} rows {rows}");
             }
+        }
+    }
+
+    /// Amplitude panels of 128, 256 and all the pair rows (more than 256)
+    /// give the same bits, for the ladder rows and for the overlap; 64-row
+    /// panels, which cut the summation blocks, do not. Fails when the overlap
+    /// is added up once per panel.
+    #[test]
+    fn amplitude_panels_of_whole_blocks_give_the_same_bits() {
+        let pairs = [
+            SpinPair::Same { no: 26, nv: 7 },
+            SpinPair::Mixed {
+                no: [18, 17],
+                nv: [6, 7],
+            },
+        ];
+        for pair in pairs {
+            assert!(pair.rows() > 2 * GEMM_K_BLOCK, "too few pair rows");
+            let (same, _, nv) = spaces(pair);
+            let (b1, b2) = (factor(1, nv[0]), factor(if same { 1 } else { 900 }, nv[1]));
+            let t =
+                Array2::from_shape_fn((pair.rows(), pair.cols()), |(r, c)| f(5 + 97 * r + 7 * c));
+            let at = |panel: usize| {
+                let flat = t.iter().copied().collect();
+                let ts =
+                    PanelStore::from_vec(pair.rows(), pair.cols(), panel, "test T", flat).unwrap();
+                let (mut p1, mut p2) = (
+                    panels(&b1, Tier::Memory, NAUX),
+                    panels(&b2, Tier::Memory, NAUX),
+                );
+                let mut run = |out: LadderOut<'_>| {
+                    let vv = if same {
+                        VvSource::Same(&mut p1)
+                    } else {
+                        VvSource::Mixed {
+                            outer: &mut p2,
+                            inner: &mut p1,
+                        }
+                    };
+                    spin_ladder(vv, pair, &ts, 1000, out).unwrap();
+                };
+                let (mut z, mut e) = (vec![0.0; pair.len()], 0.0);
+                run(LadderOut::Rows(&mut |p0, v| {
+                    add_ladder_rows(pair, (p0, 0), v, &mut z);
+                    Ok(())
+                }));
+                run(LadderOut::Overlap(&mut e));
+                let z: Vec<u64> = z.iter().map(|x| x.to_bits()).collect();
+                (z, e.to_bits())
+            };
+            let whole = at(pair.rows());
+            for panel in [GEMM_K_BLOCK, 2 * GEMM_K_BLOCK] {
+                let got = at(panel);
+                assert!(got.0 == whole.0, "{pair:?}, {panel}: ladder rows");
+                assert_eq!(got.1, whole.1, "{pair:?}, {panel}: overlap");
+            }
+            assert_ne!(at(64).1, whole.1, "vacuous: {pair:?}, the cut moves no bit");
         }
     }
 

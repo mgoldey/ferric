@@ -49,12 +49,12 @@ fn stored_band_bytes_follow_the_built_layout() {
     assert_eq!(kept.nominal_band_bytes(), packed32);
 
     // An f32 request whose packed dressing is not taken (the band does not
-    // fit this budget) keeps the square f64 tensor, with no device mode and no
-    // hook. `stored_layout` reports it; the deterministic figure
+    // fit this budget) keeps the square f64 tensor and rounds it on reading,
+    // with no device mode and no hook. `stored_layout` reports it; the deterministic figure
     // (`nominal_band_bytes`, what the f32 RI-J decision counts) stays packed
     // f32.
     let declined = build(packed32 / 2, RiKPrecision::F32);
-    assert_eq!(declined.precision(), RiKPrecision::F64);
+    assert_eq!(declined.precision(), RiKPrecision::F32);
     assert_eq!(declined.stored_layout(), DressedLayout::Square);
     assert_eq!(declined.stored_band_bytes(), square);
     assert_eq!(declined.nominal_layout(), DressedLayout::PackedF32);

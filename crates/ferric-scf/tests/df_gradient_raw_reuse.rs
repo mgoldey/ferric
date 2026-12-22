@@ -161,7 +161,7 @@ fn reuse_vs_recompute(s: &Setup, r: Ref, cfg: &RhfConfig, expect_bytes: Option<u
 
 #[test]
 fn reused_raw_gradient_equals_recomputed() {
-    // Water, default budget: the unpacked in-core tier.
+    // Water, default budget: built unpacked, held packed by RI-J.
     let s = setup(water_xyz());
     let d = reuse_vs_recompute(&s, Ref::Rks, &b3lyp_geometry_config(), None);
     eprintln!("water/def2-SVP B3LYP: max|g_reuse - g_recompute| = {d:.3e}");
@@ -237,8 +237,9 @@ fn guess_basis_tensor_never_reaches_the_gradient() {
     let sto = ferric_core::basis::bundled("sto-3g").unwrap();
     let nao_s = PreparedBasis::new(&s.mol, &sto).unwrap().nbasis();
     let nocc = (s.mol.nelec() / 2) as usize;
-    // Secondary unpacked tensor + intermediates fit; the main one does not.
-    let budget = naux * nao_s * nao_s * 8
+    // The secondary tensor (held packed), the block it is unpacked into (at
+    // most the whole square) and the intermediates fit; the main ones do not.
+    let budget = naux * (nao_s * (nao_s + 1) / 2 + nao_s * nao_s) * 8
         + ferric_scf::raw_handoff::gradient_intermediate_bytes(naux, &[nocc])
         + 1;
     let cfg = with_fresh_handoff(&{

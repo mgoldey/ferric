@@ -562,8 +562,8 @@ pub fn rohf_second_order(
     let np = rohf_rotation_count(n, nd, no);
     // Memory: the n×n working set (two points + Hessian temporaries, ~40
     // matrices) is checked; the product cache is SIZED from what is left of
-    // a quarter of the budget (it only saves work, so it shrinks, never
-    // errors). Davidson's own subspace inside crate::trah is bounded by
+    // a quarter of the numeric budget, or of the live one when that is less
+    // (it only saves work, so it shrinks, never errors). Davidson's own subspace inside crate::trah is bounded by
     // `trah.davidson_max_vecs` vectors of length np + 1 and is included.
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.budget_bytes);
     let dav_bytes = 2 * cfg.trah.davidson_max_vecs.max(4) * (np + 1) * 8;
@@ -577,8 +577,20 @@ pub fn rohf_second_order(
         budget,
     )?;
     let per_dir = 2 * np.max(1) * 8;
-    let cache_share = (budget / 4).saturating_sub(work_bytes);
-    let cap = np.min(256).min(cache_share / per_dir);
+    let share = |b: usize| (b / 4).saturating_sub(work_bytes);
+    let numeric = ferric_core::memory::resolve_numeric_budget(cfg.budget_bytes);
+    let rule = ferric_core::memory::plan::WidthRule {
+        min: 0,
+        max: np.min(256),
+        align: 1,
+    };
+    let cap = rule.for_site(
+        "rohf-hessian-products",
+        (numeric, share(numeric.bytes)),
+        share(budget),
+        per_dir,
+        "cached Hessian products",
+    );
 
     let trace = crate::rohf::rohf_trace();
     let t = &cfg.trah;

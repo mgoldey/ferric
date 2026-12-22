@@ -432,7 +432,7 @@ Hessian at fixed RDMs.
 `CasScfConfig::integrals` (`casscf_ints.rs`) selects the route.
 
 - **Auto** (the default) takes the dense route when its $n_\text{bas}^4$
-  block and transients fit in half of the memory budget, and the direct
+  block and transients fit in half of the numeric budget, and the direct
   route otherwise.
 - **Direct** builds $J$ and $K$ with ferric-scf's direct builder
   (`build_jk_with_pool`, Schwarz and density screened), and $(pu|vw)$ for

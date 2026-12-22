@@ -165,7 +165,7 @@ forces it on or off.
 small systems. Below about 200 functions the unscreened integrals of one
 geometry are stored as the packed lower triangle of the pair matrix, and $J$
 and $K$ come from matrix products. `"auto"` takes the store when it fits a
-quarter of the memory budget and both $J$ and $K$ are four-centre. The
+quarter of the numeric budget (section @sec:determinism-and-memory-memory-budget) and both $J$ and $K$ are four-centre. The
 incremental build is off with the store: a stored-integral build costs the
 same for $\Delta D$ as for $D$, so there is nothing to save.
 

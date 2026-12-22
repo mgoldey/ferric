@@ -72,6 +72,40 @@ def test_width_rule_and_widest_fitting():
         ferric.widest_fitting(10, boom)
 
 
+def test_sum_blocks_keep_their_block_at_every_budget_that_holds_one():
+    cuts = [ferric.SumBlocks(1000, a, 8, block=64) for a in (64 * 8, 200 * 8, 10**9)]
+    assert [c.block for c in cuts] == [64, 64, 64]
+    assert [c.outer for c in cuts] == [64, 192, 1000]
+    terms = np.sin(np.arange(1000.0)) * 10.0 ** (np.arange(1000) % 17 - 8)
+
+    def total(c):
+        s = 0.0
+        for p0, p1 in c.spans():
+            for b0, b1 in c.blocks_in(p0, p1):
+                s += float(np.add.accumulate(terms[b0:b1])[-1])
+        return s
+
+    assert len({total(c) for c in cuts}) == 1
+    # One sum per held span instead differs: the terms are not benign.
+    held = {
+        sum(float(np.add.accumulate(terms[a:b])[-1]) for a, b in c.spans()) for c in cuts
+    }
+    assert len(held) > 1
+    tight = ferric.SumBlocks(1000, 10 * 8, 8, block=64)
+    assert (tight.block, tight.outer) == (10, 10)
+    assert ferric.SumBlocks(1000, 10**9, 8).block == 256
+
+
+def test_numeric_budget_is_the_set_one_or_a_fixed_figure(monkeypatch):
+    assert ferric.numeric_budget(12345)[0] == 12345
+    for v in ("FERRIC_MEM_BUDGET_GB", "FERRIC_OOC_BUDGET_GB", "FERRIC_ERI3_BUDGET_GB"):
+        monkeypatch.delenv(v, raising=False)
+    nominal, source = ferric.numeric_budget()
+    assert "nominal" in source and nominal == ferric.numeric_budget()[0]
+    monkeypatch.setenv("FERRIC_MEM_BUDGET_GB", "3")
+    assert ferric.numeric_budget() == (3 * 2**30, "FERRIC_MEM_BUDGET_GB")
+
+
 # ── decide_all ──
 
 

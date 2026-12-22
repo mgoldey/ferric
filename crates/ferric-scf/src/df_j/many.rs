@@ -10,11 +10,10 @@
 //! - pass 2: `J_k = Σ_P B_Pk c_P` for all densities, through the ordered column
 //!   fold, so the sum order of every element is fixed by the chunk edges.
 //!
-//! Every f64 tier takes this path: in-core (full `nbf²` columns), packed,
-//! spilled or recomputed (the packed lower triangle, streamed by block) and
-//! pair-screened (the kept pairs). The f32 and device tiers build one density
-//! at a time, as does a single density, so a one-density call is
-//! [`DfJ::build`] exactly.
+//! Every f64 tier takes this path: in core, spilled or recomputed (the packed
+//! lower triangle, streamed by block) and pair-screened (the kept pairs). The
+//! f32 and device tiers build one density at a time, as does a single density,
+//! so a one-density call is [`DfJ::build`] exactly.
 
 use super::{chunk_width, packed_density_weights, pair_density_weights, scatter_pair_cols};
 use super::{unpack_symmetric, DfJ};
@@ -25,15 +24,24 @@ use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
 use rayon::prelude::*;
 
+/// A lockstep pass holds a multiple of this many densities. The bits of a GEMM
+/// column depend on where the column falls in the BLAS kernel, 4 or 8 columns
+/// wide, so passes of whole groups give every density the bits it has in one
+/// pass over them all, whatever width the budget allows.
+const PASS_COLUMNS: usize = 8;
+
 /// Densities per lockstep pass for `cols` stored tensor columns and `naux`
 /// auxiliary functions under `band_bytes`: each density holds its weight
 /// column, its accumulator row and [`crate::reduce::MAX_FOLD_PARTIALS`] pass-2
-/// partial rows (`cols` each) plus `d_P` and `c_P` (`naux` each). At least one.
-/// A pure function of the sizes and the budget, never of the thread count.
+/// partial rows (`cols` each) plus `d_P` and `c_P` (`naux` each). A multiple of
+/// [`PASS_COLUMNS`] and at least that; the caller holds two dense `n²` matrices
+/// per density, as much as four of these rows. A pure function of the sizes
+/// and the budget, never of the thread count.
 pub(super) fn lockstep_width(cols: usize, naux: usize, band_bytes: usize) -> usize {
     let per_density =
         ((2 + crate::reduce::MAX_FOLD_PARTIALS) * cols + 2 * naux) * std::mem::size_of::<f64>();
-    (band_bytes / per_density.max(1)).max(1)
+    let fit = band_bytes / per_density.max(1);
+    (fit / PASS_COLUMNS).max(1) * PASS_COLUMNS
 }
 
 /// Pass-2 partials held at once for `n` densities of `cols` columns.
@@ -43,18 +51,40 @@ fn lockstep_band(n: usize, cols: usize, band_bytes: usize) -> usize {
 }
 
 impl DfJ<'_> {
-    /// The Coulomb matrices of every density of `ds`, in order: the in-core f64
-    /// tensor in lockstep passes of at most `lockstep_width` densities, any
-    /// other tier (or a single density) one [`DfJ::build`] per density.
+    /// The Coulomb matrices of every density of `ds`, in order: an f64 tensor
+    /// of any tier in lockstep passes of `lockstep_width` densities, an
+    /// f32 or device one (or a single density) by one [`DfJ::build`] per density.
     pub fn build_many(&mut self, ds: &[&Array2<f64>]) -> Result<Vec<Array2<f64>>, FerricError> {
         if ds.len() < 2 || !self.lockstep_supported() {
             return ds.iter().map(|d| self.build_one(d)).collect();
         }
         let band_bytes = crate::reduce::resolve_band_bytes(self.budget_bytes);
         let width = lockstep_width(self.stored_cols(), self.source.naux(), band_bytes);
+        self.build_in_passes(ds, width, band_bytes)
+    }
+
+    /// `ds` in lockstep passes of `width` densities, a multiple of
+    /// [`PASS_COLUMNS`] so that the width moves no bit. A density left alone
+    /// joins the pass before it: BLAS runs a GEMM of one column as a GEMV,
+    /// which sums in another order.
+    fn build_in_passes(
+        &mut self,
+        ds: &[&Array2<f64>],
+        width: usize,
+        band_bytes: usize,
+    ) -> Result<Vec<Array2<f64>>, FerricError> {
+        debug_assert!(width > 0 && width.is_multiple_of(PASS_COLUMNS));
         let mut out = Vec::with_capacity(ds.len());
-        for pass in ds.chunks(width) {
+        let mut rest = ds;
+        while !rest.is_empty() {
+            let take = if rest.len() <= width + 1 {
+                rest.len()
+            } else {
+                width
+            };
+            let (pass, after) = rest.split_at(take);
             out.extend(self.build_lockstep(pass, band_bytes)?);
+            rest = after;
         }
         Ok(out)
     }
@@ -71,18 +101,13 @@ impl DfJ<'_> {
         if cfg!(feature = "gpu") || self.source.is_ri_j_f32() {
             return false;
         }
-        self.source.is_incore()
-            || self.source.pair_screened().is_some()
-            || self.source.supports_packed_stream()
+        self.source.pair_screened().is_some() || self.source.supports_packed_stream()
     }
 
-    /// Stored columns per auxiliary row: all `n²` in core, the kept pairs, or
-    /// the packed `n(n+1)/2`.
+    /// Stored columns per auxiliary row: the kept pairs, or the packed
+    /// `n(n+1)/2`.
     fn stored_cols(&self) -> usize {
         let n = self.source.nao();
-        if self.source.is_incore() {
-            return n * n;
-        }
         match self.source.pair_screened() {
             Some((data, _)) => data.ncols(),
             None => packed_len(n),
@@ -93,11 +118,6 @@ impl DfJ<'_> {
     fn lockstep_weights(&self, ds: &[&Array2<f64>]) -> Array2<f64> {
         let mut w = Array2::<f64>::zeros((self.stored_cols(), ds.len()));
         for (i, d) in ds.iter().enumerate() {
-            if self.source.is_incore() {
-                let flat: ndarray::Array1<f64> = d.iter().copied().collect();
-                w.column_mut(i).assign(&flat);
-                continue;
-            }
             let col = match self.source.pair_screened() {
                 Some((_, screen)) => pair_density_weights(d, screen.cols()),
                 None => packed_density_weights(d, self.source.nao()),
@@ -109,10 +129,6 @@ impl DfJ<'_> {
 
     /// Write one density's accumulator row into its full symmetric `j`.
     fn lockstep_scatter(&self, acc: &[f64], j: &mut Array2<f64>) {
-        if self.source.is_incore() {
-            j.iter_mut().zip(acc).for_each(|(x, a)| *x = *a);
-            return;
-        }
         match self.source.pair_screened() {
             Some((_, screen)) => scatter_pair_cols(acc, screen.cols(), j),
             None => unpack_symmetric(acc, self.source.nao(), j),
@@ -125,9 +141,6 @@ impl DfJ<'_> {
         chunk: usize,
         mut f: impl FnMut(usize, ArrayView2<'_, f64>) -> Result<(), FerricError>,
     ) -> Result<(), FerricError> {
-        if let Some(data) = self.source.incore_flat() {
-            return f(self.source.band().0, data);
-        }
         if let Some((data, _)) = self.source.pair_screened() {
             return f(self.source.band().0, data);
         }
@@ -254,8 +267,8 @@ mod tests {
     use ferric_testkit::compare::max_abs;
 
     /// The pass width reads the sizes and the budget only: the same under
-    /// every pool, at least one, and its live set within the budget whenever
-    /// more than one density fits.
+    /// every pool, whole groups, and its live set within the budget whenever
+    /// more than one group fits.
     #[test]
     fn lockstep_width_is_charged_and_ignores_the_pool() {
         for threads in [1usize, 2, 12] {
@@ -265,11 +278,11 @@ mod tests {
                 .unwrap();
             pool.install(|| {
                 let mib = 1usize << 20;
-                assert_eq!(lockstep_width(3403, 600, 512 * mib), 748);
-                assert_eq!(lockstep_width(3403, 600, 1), 1);
-                let w = lockstep_width(100_000, 5000, 64 * mib);
-                let live = w * ((2 + crate::reduce::MAX_FOLD_PARTIALS) * 100_000 + 2 * 5000) * 8;
-                assert!(w >= 1 && live <= 64 * mib);
+                assert_eq!(lockstep_width(3403, 600, 512 * mib), 744);
+                assert_eq!(lockstep_width(3403, 600, 1), PASS_COLUMNS);
+                let w = lockstep_width(10_000, 5000, 64 * mib);
+                let live = w * ((2 + crate::reduce::MAX_FOLD_PARTIALS) * 10_000 + 2 * 5000) * 8;
+                assert!(w > PASS_COLUMNS && w.is_multiple_of(PASS_COLUMNS) && live <= 64 * mib);
                 assert_eq!(
                     lockstep_band(40, 3403, 512 * mib),
                     crate::reduce::MAX_FOLD_PARTIALS
@@ -287,10 +300,49 @@ mod tests {
         &x + &x.t()
     }
 
-    /// `build_many` equals one `build` per density on the in-core and the
-    /// packed (or spilled) tier. The routes differ only in summation order:
-    /// pass 1 (`cols` terms per `d_P`, whose error the metric solve amplifies
-    /// by up to `cond(V)`, the metric's eigenvalue ratio) and pass 2 (`naux`
+    /// The width of a pass, which the budget sets, moves no bit of any J, with
+    /// 0 to 7 densities beyond the last whole group. Fails when a density left
+    /// alone is its own pass; passes that cut a group do move bits.
+    #[test]
+    fn the_pass_width_moves_no_bit() {
+        use ferric_integrals::basis_bridge::PreparedBasis;
+        use ferric_integrals::operator::Operator;
+        let mol = ferric_testkit::molecules::water_xyz();
+        let prep =
+            |b: &str| PreparedBasis::new(&mol, &ferric_core::basis::bundled(b).unwrap()).unwrap();
+        let (obs, aux) = (prep("def2-svp"), prep("def2-universal-jkfit"));
+        let n = obs.nbasis();
+        // No short mantissas: a density of few bits sums exactly in any order.
+        let ds: Vec<Array2<f64>> = (0..24)
+            .map(|k| {
+                Array2::from_shape_fn((n, n), |(i, j)| ((i * 7 + j * 3 + k) as f64 * 0.37).sin())
+            })
+            .collect();
+        let refs: Vec<&Array2<f64>> = ds.iter().collect();
+        let mut df = DfJ::new(Operator::coulomb(), &obs, &aux, 1 << 30).unwrap();
+        let bits = |js: Vec<Array2<f64>>| -> Vec<Vec<u64>> {
+            js.iter()
+                .map(|j| j.iter().map(|x| x.to_bits()).collect())
+                .collect()
+        };
+        for count in 16..=24 {
+            let refs = &refs[..count];
+            let whole = bits(df.build_lockstep(refs, 1 << 24).unwrap());
+            for width in [8, 16] {
+                let got = bits(df.build_in_passes(refs, width, 1 << 24).unwrap());
+                assert!(got == whole, "{count} densities in passes of {width}");
+            }
+            let cut: Vec<Vec<u64>> = refs
+                .chunks(5)
+                .flat_map(|p| bits(df.build_lockstep(p, 1 << 24).unwrap()))
+                .collect();
+            assert!(cut != whole, "vacuous: passes of 5 move no bit");
+        }
+    }
+
+    /// `build_many` equals one `build` per density in core and on disk. The
+    /// routes differ only in summation order: pass 1 (`cols` terms per `d_P`,
+    /// whose error the metric solve amplifies by up to `cond(V)`, the metric's eigenvalue ratio) and pass 2 (`naux`
     /// terms per element). Bar: `(cols + naux)·ε·cond(V)·max|J|`.
     #[test]
     fn many_densities_equal_one_build_each() {
@@ -316,12 +368,11 @@ mod tests {
         let cond = eigs[naux - 1] / eigs[0];
         let ds: Vec<Array2<f64>> = (0..5).map(|k| density(n, k)).collect();
         let refs: Vec<&Array2<f64>> = ds.iter().collect();
-        let unpacked = naux * n * n * 8;
         let mut tiers = Vec::new();
-        for budget in [1usize << 30, unpacked - 1] {
+        for budget in [1usize << 30, n * n * 8 * 40] {
             let mut df = DfJ::new(op, &obs, &aux, budget).unwrap();
             assert!(df.lockstep_supported());
-            tiers.push(df.source.is_incore());
+            tiers.push(df.source.is_packed_incore_for_test());
             let cols = df.stored_cols();
             let many = df.build_many(&refs).unwrap();
             for (k, d) in ds.iter().enumerate() {

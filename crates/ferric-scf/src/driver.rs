@@ -622,7 +622,7 @@ pub(crate) fn build_df_fitters<'a>(
             prep,
             jk_route.j_aux.as_ref(),
             jk_route.k_aux.as_ref(),
-            env.ooc_budget,
+            crate::fock_assembly::JkBudget::new(env.ooc_budget, config.three_index_budget_bytes),
             config.integral_thresh,
             config.resolved_ri_j_precision(
                 crate::df_j::ri_j_site(prep.nbasis(), xc_k_mix),

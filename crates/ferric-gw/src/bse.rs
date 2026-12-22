@@ -1223,6 +1223,9 @@ struct BseFactors {
     vv: Array3<f64>,
     /// Weight of each factor in the screened exchange (`1` for the bare ones).
     w: Vec<f64>,
+    /// The caller's memory budget (`None`: the run's, see
+    /// `ferric_core::memory::numeric_budget`).
+    budget: Option<usize>,
 }
 
 impl BseFactors {
@@ -1252,6 +1255,7 @@ impl BseFactors {
             oo,
             vv,
             w,
+            budget: None,
         }
     }
 
@@ -1289,9 +1293,8 @@ impl BseFactors {
     /// * `S_B`, per chunk: `T = [L^q_ia]_(q,i),a · Xᵀ_a,(n,j)` (K = `v`), then
     ///   `S_B += [w_q T]_(n,i),(q,j) · [L^q_jb]_(q,j),b` (K = `qc·o`).
     ///
-    /// The factor sum runs in fixed chunks in order (`qc` from the shape and
-    /// the budget, [`Self::factor_chunk`]), replacing a rayon fold whose
-    /// tree depended on the worker count. Cost: the same FLOPs as the
+    /// The factor sum runs in fixed chunks in order ([`Self::factor_chunk`]),
+    /// the same at every budget that holds one chunk. Cost: the same FLOPs as the
     /// per-factor products, `≈ 2·nq·nvec·o·v·(o + v)` for `S_A` and `4·nq·nvec·o²·v`
     /// for `S_B`; memory `≈ 3·qc·nvec·o·v` doubles of chunk intermediates.
     fn products_block(
@@ -1398,11 +1401,14 @@ impl BseFactors {
         (c, sa_out, sb_out)
     }
 
-    /// Factors per chunk of [`Self::products_block`]: the most whose chunk
-    /// intermediates (`Y`, `Z`, `T`, the weighted copy and the sliced
-    /// factors: about `3·nvec·o·v + v² + 2·nvec·o² + o²` doubles per factor)
-    /// fit an eighth of the memory budget. From the shape and the budget
-    /// only; it sets where the ordered factor sum is cut into GEMMs.
+    /// Factors per chunk of [`Self::products_block`]: [`PAIR_SUM_BLOCK`],
+    /// a constant because it sets where the ordered factor sum is cut into
+    /// GEMMs. Narrowed (and reported) only when the chunk intermediates (`Y`,
+    /// `Z`, `T`, the weighted copy and the sliced factors: about
+    /// `3·nvec·o·v + v² + 2·nvec·o² + o²` doubles per factor) do not fit an
+    /// eighth of the numeric budget.
+    ///
+    /// [`PAIR_SUM_BLOCK`]: ferric_core::memory::plan::PAIR_SUM_BLOCK
     fn factor_chunk(&self, nvec: usize) -> usize {
         let (o, v) = (self.nocc, self.nvir);
         let per_q = 3usize
@@ -1412,9 +1418,15 @@ impl BseFactors {
             .saturating_add(2usize.saturating_mul(nvec).saturating_mul(o * o))
             .saturating_add(o * o)
             .saturating_mul(8);
-        let budget = ferric_core::memory::resolve_budget_bytes(None);
-        ferric_core::memory::plan::WidthRule::up_to(self.w.len().max(1))
-            .width_within(budget / 8, per_q.max(1))
+        use ferric_core::memory::plan::{SumBlocks, PAIR_SUM_BLOCK};
+        SumBlocks::for_site(
+            "bse-factor-chunks",
+            self.w.len(),
+            PAIR_SUM_BLOCK,
+            (self.budget, 8),
+            per_q.max(1),
+        )
+        .block
     }
 
     /// The per-factor products of one vector, factor by factor in order: the
@@ -1510,7 +1522,10 @@ fn bse_davidson(
         ferric_core::memory::resolve_budget_bytes(budget),
     )?;
     let _reservation = ferric_core::memory::pool::reserve_global(&label, bytes)?;
-    let f = BseFactors::new(b, m, w_red, nocc, nvir);
+    let f = BseFactors {
+        budget,
+        ..BseFactors::new(b, m, w_red, nocc, nvir)
+    };
     let mut delta = Array1::<f64>::zeros(n);
     for i in 0..nocc {
         for a in 0..nvir {
@@ -2855,6 +2870,41 @@ mod tests {
     // FERRIC_MEM_BUDGET_GB is process-global; serialize env-mutating tests
     // (blas_threads.rs / ferric-core memory.rs pattern).
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Catches: a chunk of screened factors that follows the budget (it was
+    /// every factor that fitted an eighth of it, read again at each product and
+    /// never the caller's), so that two budgets cut the factor sum differently.
+    #[test]
+    fn bse_products_have_the_same_bits_at_every_budget_that_holds_a_chunk() {
+        use ferric_core::memory::plan::PAIR_SUM_BLOCK;
+        let (naux, nm, nocc, nvir, nvec) = (110, 40, 4, 11, 5);
+        let nmo = nocc + nvir;
+        let wave = |a: usize, b: usize, c: usize| {
+            ((a * 7919 + b * 104_729 + c * 1_299_709) as f64 * 0.37).sin()
+        };
+        let b = Array3::from_shape_fn((naux, nmo, nmo), |(q, r, s)| wave(q, r, s));
+        let m = Array3::from_shape_fn((nm, nmo, nmo), |(q, r, s)| wave(s, q, r));
+        let w_red: Vec<f64> = (0..nm).map(|k| 0.3 + 0.01 * k as f64).collect();
+        let xb = Array2::from_shape_fn((nocc * nvir, nvec), |(p, q)| wave(q, p, 1));
+        let mut f = BseFactors::new(&b, &m, &w_red, nocc, nvir);
+        let (o, v) = (nocc, nvir);
+        let per_q = (3 * nvec * o * v + v * v + 2 * nvec * o * o + o * o) * 8;
+        // Budgets at which the old chunk was 40, 90 and every factor.
+        let budget = |q: usize| Some(8 * per_q * q);
+        let mut run = |b: Option<usize>| {
+            f.budget = b;
+            (f.factor_chunk(nvec), f.products_block(&xb, true))
+        };
+        let first = run(budget(40));
+        assert_eq!(first.0, PAIR_SUM_BLOCK);
+        for q in [90, naux + nm] {
+            assert_eq!(run(budget(q)), first, "{q}");
+        }
+        // The cut does move bits, and the caller's budget reaches it.
+        let narrow = run(budget(7));
+        assert_eq!(narrow.0, 7);
+        assert_ne!(narrow.1, first.1, "vacuous sums");
+    }
 
     /// The batched BSE products are within the a-priori rounding bound of a
     /// compensated reference sum, element by element (as is the former

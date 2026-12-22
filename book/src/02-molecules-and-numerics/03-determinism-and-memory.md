@@ -261,7 +261,30 @@ once, with this precedence (`ferric-core/src/memory.rs::resolve_budget_bytes`):
 | 5 | 2 GiB, with a one-time warning, when detection fails |
 
 In step 4, the available memory is the smaller of the process's cgroup limit
-and `MemAvailable`, and the factor 0.8 leaves headroom.
+and `MemAvailable`, and the factor 0.8 leaves headroom. It is read once per
+process.
+
+### What free memory may decide
+
+Free memory differs from run to run, so it decides only whether a job is
+admitted and where a tensor lives, and every storage tier gives the same bits.
+A choice that can move a digit (the integral route, a precision, a subspace
+size, the length of a summation block) is made from the problem shape and the
+**numeric budget** (`ferric-core/src/memory.rs::resolve_numeric_budget`):
+sources 1 to 3 of the table, else one fixed figure, `NOMINAL_BUDGET_BYTES`,
+which is 8 GiB.
+
+When the numeric choice does not fit the memory that is free, the run first
+moves the tensor to disk or recomputes it. Only where that is impossible does
+it take a smaller choice, and then it prints a warning and records it in the
+certificate. A machine with much more memory than 8 GiB therefore needs
+`budget_gb` to reach the routes that memory allows; a machine with less should
+set a figure it holds.
+
+Long sums are cut into blocks of a fixed length at fixed positions
+(`ferric-core/src/memory/plan.rs::SumBlocks`). The budget sets how many blocks
+are in memory at once, not where they are cut, so budgets that hold at least
+one block give the same bits.
 
 ### Tensors on disk
 
@@ -284,7 +307,7 @@ tensor and puts the other movable ones on disk. An unknown `storage` value, or a
 exist or is not a directory, is an error at start-up.
 
 All four modes give identical bits. Every panel width and every summation
-order is a function of the problem shape and the budget only, never of the
+order is a function of the problem shape and the numeric budget only, never of the
 tier or the thread count, and the tests compare disk against memory with
 `f64::to_bits`.
 

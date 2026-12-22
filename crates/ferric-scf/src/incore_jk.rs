@@ -99,10 +99,13 @@ use crate::screening::SchwarzBounds;
 /// The accepted `[scf] eri` spellings, in the order error messages list them.
 pub const ERI_MODES: &[&str] = &["auto", "direct", "incore"];
 
-/// `auto` takes the store when it fits in `budget / AUTO_BUDGET_DIVISOR`: the
-/// store stays resident for the SCF and every response build that follows on
-/// the same bounds (a correlated method's own tensors among them), so it may
-/// claim a quarter of the budget, not all of it.
+/// `auto` takes the store when it fits in `budget / AUTO_BUDGET_DIVISOR`, the
+/// budget being the numeric one
+/// ([`ferric_core::memory::resolve_numeric_budget`]: the user's, else a fixed
+/// figure), because the store and the direct builders give energies about
+/// 1e-10 Ha apart. The store stays resident for the SCF and every response
+/// build that follows on the same bounds (a correlated method's own tensors
+/// among them), so it may claim a quarter of the budget, not all of it.
 pub const AUTO_BUDGET_DIVISOR: usize = 4;
 
 /// `auto` takes the store only when at least this fraction of the integrals
@@ -166,7 +169,7 @@ pub fn k_l_block(n: usize) -> usize {
 /// How the exact four-centre route builds J and K (`[scf] eri`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EriMode {
-    /// The in-core store when it fits [`AUTO_BUDGET_DIVISOR`] of the budget
+    /// The in-core store when it fits [`AUTO_BUDGET_DIVISOR`] of the numeric budget
     /// and the route is exact four-centre J and K; direct otherwise.
     #[default]
     Auto,
@@ -978,11 +981,53 @@ impl EriRoute {
     }
 }
 
+/// The site of the `eri = "auto"` decision in the record of numerical choices.
+const ERI_AUTO_SITE: &str = "eri-auto";
+
+/// Does `eri = "auto"` take the store planned in `plan`? The numeric budget
+/// decides (`config`'s when set). A store it takes and live memory does not
+/// hold has no other tier (every J/K contracts all of it), so that switch to
+/// the direct builders is printed and recorded as a change.
+///
+/// The one decision [`store_would_serve`] and [`attach_for_scf`] share.
+fn auto_takes_store(prep: &PreparedBasis, config: &RhfConfig, plan: &MemoryPlan) -> bool {
+    use ferric_core::memory::choices;
+    let set = crate::rhf::set_three_index_budget(config.three_index_budget_bytes);
+    let budget = ferric_core::memory::resolve_numeric_budget(set);
+    let bytes = store_elems(prep.nbasis())
+        .unwrap_or(usize::MAX)
+        .saturating_mul(F64_BYTES);
+    if bytes > budget.bytes / AUTO_BUDGET_DIVISOR {
+        choices::record(ERI_AUTO_SITE, "integral-direct J/K", budget);
+        if config.verbose {
+            eprintln!(
+                "[ferric] SCF J/K: direct four-centre ([scf] eri = \"auto\": the in-core store \
+                 needs {:.3} GB, more than 1/{AUTO_BUDGET_DIVISOR} of the {:.3} GB numeric budget)",
+                bytes as f64 / 1e9,
+                budget.bytes as f64 / 1e9
+            );
+        }
+        return false;
+    }
+    if let Err(e) = plan.commit() {
+        choices::record_changed(
+            ERI_AUTO_SITE,
+            "integral-direct J/K",
+            budget,
+            format!("the in-core ERI store does not fit the free memory: {e}"),
+        );
+        return false;
+    }
+    choices::record(ERI_AUTO_SITE, "in-core ERI store", budget);
+    true
+}
+
 /// Whether [`attach_for_scf`] would serve an exact closed-shell SCF on
 /// `bounds` from the in-core store: `eri = "incore"`, or `auto` on one rank
-/// with a store already attached, or one the Schwarz fraction and the budget
-/// admit. Read before the route is fixed, so the default exchange builder
-/// ([`crate::options::KBuilderKind`]) can leave such runs on the store.
+/// with a store already attached, or one the Schwarz fraction and
+/// [`auto_takes_store`] admit. Read before the route is fixed, so the default
+/// exchange builder ([`crate::options::KBuilderKind`]) can leave such runs on
+/// the store.
 pub(crate) fn store_would_serve(
     ctx: &ParallelContext,
     prep: &PreparedBasis,
@@ -1014,10 +1059,7 @@ pub(crate) fn store_would_serve(
     let Ok(plan) = IncoreEri::plan(prep, budget_bytes) else {
         return false;
     };
-    let store_bytes = store_elems(prep.nbasis())
-        .unwrap_or(usize::MAX)
-        .saturating_mul(8);
-    store_bytes <= plan.budget_bytes() / AUTO_BUDGET_DIVISOR
+    auto_takes_store(prep, config, &plan)
 }
 
 /// The exact four-centre builder for an SCF, with the in-core store attached
@@ -1128,25 +1170,10 @@ pub fn attach_for_scf(
         }
     }
     let plan = IncoreEri::plan(prep, budget_bytes)?;
-    let store_bytes = store_elems(prep.nbasis())
-        .unwrap_or(usize::MAX)
-        .saturating_mul(8);
-    if mode == EriMode::Auto && store_bytes > plan.budget_bytes() / AUTO_BUDGET_DIVISOR {
-        if config.verbose {
-            eprintln!(
-                "[ferric] SCF J/K: direct four-centre ([scf] eri = \"auto\": the in-core store \
-                 needs {:.3} GB, more than 1/{AUTO_BUDGET_DIVISOR} of the {:.3} GB budget)",
-                store_bytes as f64 / 1e9,
-                plan.budget_bytes() as f64 / 1e9
-            );
-        }
+    if mode == EriMode::Auto && !auto_takes_store(prep, config, &plan) {
         return clear();
     }
-    let charge = match (mode, plan.commit()) {
-        (_, Ok(c)) => c,
-        (EriMode::Auto, Err(_)) => return clear(),
-        (_, Err(e)) => return Err(e),
-    };
+    let charge = plan.commit()?;
     let store = Arc::new(IncoreEri::build_in(
         ctx, prep, rot, bounds.op, &plan, charge,
     )?);
@@ -1291,6 +1318,51 @@ mod tests {
                 assert_eq!(exchange(threads, budget).unwrap(), ample, "{threads}");
             }
         }
+    }
+
+    /// `eri = "auto"` under two free memories that both hold the store, one of
+    /// them less than [`AUTO_BUDGET_DIVISOR`] stores, takes the store in both.
+    /// Catches: the free memory choosing between two routes whose energies
+    /// differ by about 1e-10 Ha. A memory that cannot hold the store goes
+    /// direct and records a change; a set budget below the divisor goes direct
+    /// as an ordinary choice.
+    #[test]
+    fn auto_takes_the_store_whatever_memory_is_free() {
+        if ferric_testkit::pool::rerun_in_own_process() {
+            return;
+        }
+        use ferric_core::memory::{choices, pool};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let mol = ferric_testkit::molecules::water_xyz();
+        let bs = ferric_core::basis::bundled("6-31g").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let n = prep.nbasis();
+        let store = store_elems(n).unwrap() * F64_BYTES;
+        let least = store + k_l_block(n) * n * n * F64_BYTES;
+        let tight = AUTO_BUDGET_DIVISOR * store - 1;
+        assert!(tight >= least, "vacuous: the tight memory must hold it");
+        let ctx = ParallelContext::default();
+        // Held, what was recorded, and whether the record is a change.
+        let run = |capacity: usize, set: usize| {
+            let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(capacity));
+            let config = RhfConfig {
+                three_index_budget_bytes: set,
+                ..Default::default()
+            };
+            let held = attach_for_scf(&ctx, &prep, &bounds, &config, capacity, (true, 0.0))
+                .unwrap()
+                .is_some();
+            let mut site = choices::snapshot();
+            site.retain(|c| c.site == ERI_AUTO_SITE);
+            pool::clear_global();
+            assert_eq!(site.len(), 1);
+            (held, site[0].changed.is_some())
+        };
+        assert_eq!(run(1 << 30, 0), (true, false));
+        assert_eq!(run(tight, 0), (true, false));
+        assert_eq!(run(least - 1, 0), (false, true));
+        assert_eq!(run(1 << 30, tight), (false, false));
     }
 
     /// The K block: the whole of `l` up to n = 16 (the old fixed 16, so those

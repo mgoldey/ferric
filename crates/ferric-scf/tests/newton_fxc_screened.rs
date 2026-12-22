@@ -1015,3 +1015,73 @@ fn uks_stability_fxc_is_dense_when_it_fits_else_screened_else_refused() {
     );
     assert!(err.to_string().contains("GB"), "carries the numbers: {err}");
 }
+
+/// The two tiers of the UKS stability f_xc response differ only by the AO
+/// screening of the XC grid: OH/cc-pVDZ, PBE, one random symmetric pair of
+/// perturbations. At XC screening threshold t an AO value below t is dropped,
+/// so `max|V_dense - V_screened| <= t n max|V|`: any of the n functions can be
+/// dropped from the density response at a point. At t = 0 only the order of the
+/// grid sum differs (100 rounding units of `max|V|`).
+#[test]
+fn uks_stability_fxc_tiers_agree_to_the_screening_threshold() {
+    use ferric_scf::rohf::{dense_first_polarized_fxc_response, FxcTier};
+    let mol = Molecule::parse_xyz(OH, 0, 2).unwrap();
+    let bs = basis::bundled("cc-pvdz").unwrap();
+    let prep = PreparedBasis::new(&mol, &bs).unwrap();
+    let bounds = SchwarzBounds::compute(Operator::coulomb(), &prep).unwrap();
+    let ctx = ParallelContext::default();
+    let hf = ferric_scf::uhf::solve_uhf(&ctx, &mol, &prep, &bounds, &RhfConfig::default()).unwrap();
+    let occ = |c: &Array2<f64>, no: usize| {
+        let o = c.slice(s![.., ..no]);
+        o.dot(&o.t())
+    };
+    let (na, nb) = ((mol.nelec() as usize).div_ceil(2), mol.nelec() as usize / 2);
+    let d = (
+        occ(&hf.mos_alpha, na),
+        occ(hf.mos_beta.as_ref().unwrap(), nb),
+    );
+    let grid = AtomicGridConfig::production();
+    let cfg = RhfConfig::default()
+        .with_xc("PBE")
+        .with_dft_grid(grid.clone());
+    let n = prep.nbasis();
+    let mut rng = Xorshift64(0x0DDB_A11C_AFE5_7A7E);
+    let mut sym = || {
+        let m = Array2::<f64>::from_shape_fn((n, n), |_| 0.01 * rng.next_f64());
+        &m + &m.t()
+    };
+    let (da, db) = (sym(), sym());
+    // The response of the tier a dense limit of `limit` bytes leaves.
+    let at = |screen_thresh: f64, limit: Option<usize>| {
+        let batch = XcBatchConfig {
+            screen_thresh,
+            ..Default::default()
+        };
+        let ks = ferric_dft::ks::KsXcUks::new_with_batch_config(
+            &mol, &bs, "PBE", &grid, &grid, None, None, batch,
+        )
+        .unwrap();
+        let sys = (&mol, &prep, &cfg, "PBE");
+        let (f, tier) =
+            dense_first_polarized_fxc_response(Some(&ks), sys, (&d.0, &d.1), limit).unwrap();
+        (f(&da, &db), tier)
+    };
+    let ((va, vb), tier) = at(1e-10, None);
+    assert_eq!(tier, FxcTier::Dense);
+    let scale = va.iter().chain(&vb).fold(0.0f64, |m, x| m.max(x.abs()));
+    let rounding = 100.0 * f64::EPSILON * scale;
+    let mut last = 0.0;
+    for t in [0.0, 1e-10, 1e-8, 1e-6, 1e-4, 1e-3] {
+        let ((sa, sb), tier) = at(t, Some(1));
+        assert_eq!(tier, FxcTier::Screened);
+        let e = (&sa - &va)
+            .iter()
+            .chain(&(&sb - &vb))
+            .fold(0.0f64, |m, x| m.max(x.abs()));
+        let bar = t * n as f64 * scale + rounding;
+        eprintln!("t {t:.0e}: max|dV| {e:.3e} (bar {bar:.3e}), max|V| {scale:.3e}");
+        assert!(e <= bar, "t {t:.0e}: {e:.3e} > {bar:.3e}");
+        last = e;
+    }
+    assert!(last > 1e6 * rounding, "vacuous: the screen drops nothing");
+}

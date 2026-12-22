@@ -6,6 +6,11 @@
 //! refused a charge it never asked for). Hold a [`CleanSlot`] for the whole
 //! test: it takes a binary-wide lock and clears the global pool on entry
 //! **and** on exit. Both halves are needed.
+//!
+//! The lock stops only the tests that take it. Any other test of the binary
+//! that runs a calculation meanwhile is charged to the installed pool, so a
+//! library unit test that installs one runs in a process of its own
+//! ([`rerun_in_own_process`]); a file of `tests/` already is one.
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -44,4 +49,47 @@ impl Drop for CleanSlot {
     fn drop(&mut self) {
         clear_global();
     }
+}
+
+/// Set in the process [`rerun_in_own_process`] starts.
+const OWN_PROCESS: &str = "FERRIC_TEST_OWN_PROCESS";
+
+/// Runs the test it is called from alone, in a new process of the same test
+/// binary, and returns true once that passed; false in that new process:
+///
+/// ```ignore
+/// if ferric_testkit::pool::rerun_in_own_process() {
+///     return;
+/// }
+/// ```
+///
+/// Call it first, on the test's own thread (libtest names that thread after
+/// the test). Panics with the child's output when it fails or runs no test.
+#[must_use = "return when this is true: the test already ran"]
+pub fn rerun_in_own_process() -> bool {
+    if std::env::var_os(OWN_PROCESS).is_some() {
+        return false;
+    }
+    let thread = std::thread::current();
+    let name = match thread.name() {
+        Some(n) if n != "main" => n.to_string(),
+        // `--test-threads=1` runs the tests on the main thread.
+        _ => panic!("rerun_in_own_process needs the test's name: run with 2 or more test threads"),
+    };
+    let exe = std::env::current_exe().expect("the test binary");
+    let out = std::process::Command::new(exe)
+        .args([name.as_str(), "--exact", "--include-ignored", "--nocapture"])
+        .args(["--test-threads", "2"])
+        .env(OWN_PROCESS, "1")
+        .output()
+        .expect("start the test binary");
+    let (text, err) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        out.status.success() && text.contains("1 passed"),
+        "{name} in its own process:\n{text}\n{err}"
+    );
+    true
 }

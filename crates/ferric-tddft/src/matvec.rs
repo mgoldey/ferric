@@ -31,11 +31,11 @@
 //! * `K_B`: `M = X_{(nb),j} [B^P_ja]_{j,(Pa)}` (K = `nocc`), reordered to
 //!   `[(Pb)][(na)]`, then `out += [B^P_ib]_{i,(Pb)} M` (K = `X'·nvir`).
 //!
-//! The group size `X'` is a function of the shape and the memory budget
-//! ([`exchange_group_rows`]), the groups are contiguous P ranges and their
-//! partials are summed in group order, a budget-sized band at a time
-//! ([`fold_groups_in_bands`]), so a product depends on neither the rayon
-//! thread count nor the pool's state. Against the former per-P products
+//! The group size `X'` is fixed ([`exchange_groups`]), the groups are contiguous
+//! P ranges and their partials are summed in group order, a budget-sized band
+//! at a time ([`fold_groups_in_bands`]), so a product depends on neither the
+//! rayon thread count, the pool's state, nor any budget that holds one group.
+//! Against the former per-P products
 //! (`K = nvir` then `nocc`, 32 groups) this regroups the sum over P: the
 //! last bits move (`exchange_groups_match_a_compensated_reference`).
 //!
@@ -43,25 +43,39 @@
 //! `K_A` runs the products above once per panel, on that panel's `a`.
 
 use crate::vv_store::VvFactor;
+use ferric_core::memory::plan::{SumBlocks, PAIR_SUM_BLOCK};
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_dft::lr_kernel::{fold_groups_in_bands, SingletOvFxc};
 use ndarray::{Array1, Array2, ArrayView2};
 
-/// Auxiliary functions per group of the exchange products: the most whose
-/// group intermediates (`2·nvec·nocc·nvir + 2·nvec·nvir² + 2·nocc·nvir + nocc²`
-/// doubles per function, two of them for `K_A` and `K_B`) fit a sixteenth of
-/// the memory budget, at least 1. From the shape and the budget only; it
-/// sets where the ordered sum over P is cut.
-pub(crate) fn exchange_group_rows(naux: usize, nocc: usize, nvir: usize, nvec: usize) -> usize {
+/// The groups of auxiliary functions of the exchange products, and the bytes
+/// one group works in (`2·nvec·nocc·nvir + 2·nvec·nvir² + 2·nocc·nvir + nocc²`
+/// doubles per function, two of them for `K_A` and `K_B`).
+///
+/// [`PAIR_SUM_BLOCK`] functions each: it sets where the ordered sum over P is
+/// cut, so it is a constant, narrowed (and reported) only when a group does
+/// not fit a sixteenth of the numeric budget `budget`.
+pub(crate) fn exchange_groups(
+    naux: usize,
+    (nocc, nvir): (usize, usize),
+    nvec: usize,
+    budget: Option<usize>,
+) -> (usize, usize) {
     let per_p = 2usize
         .saturating_mul(nvec)
         .saturating_mul(nocc * nvir)
         .saturating_add(2usize.saturating_mul(nvec).saturating_mul(nvir * nvir))
         .saturating_add(2 * nocc * nvir + nocc * nocc)
         .saturating_mul(8);
-    let budget = ferric_core::memory::resolve_budget_bytes(None);
-    ferric_core::memory::plan::WidthRule::up_to(naux.max(1)).width_within(budget / 16, per_p.max(1))
+    let cut = SumBlocks::for_site(
+        "tddft-exchange-groups",
+        naux,
+        PAIR_SUM_BLOCK,
+        (budget, 16),
+        per_p.max(1),
+    );
+    (cut.block, cut.block.saturating_mul(per_p))
 }
 
 /// The `ov`, `oo` and `vv` RI blocks of one operator, `(naux, n·m)` each, the
@@ -101,6 +115,9 @@ pub(crate) struct ResponseOperator<'a> {
     pub(crate) fxc: Option<SingletOvFxc>,
     /// The PCM response term, scaled by `c_j` like `J` (`None`: vacuum).
     pub(crate) pcm: Option<&'a crate::pcm::PcmKernel>,
+    /// The caller's memory budget (`None`: the run's, see
+    /// `ferric_core::memory::numeric_budget`).
+    pub(crate) budget: Option<usize>,
 }
 
 /// Which exchange contractions to form.
@@ -221,9 +238,9 @@ impl ResponseOperator<'_> {
         let xj = Array2::from_shape_fn((nocc, width), |(j, nb)| {
             x[(j * nvir + nb % nvir, nb / nvir)]
         });
-        let rows = exchange_group_rows(naux, nocc, nvir, nvec);
+        let (rows, group_bytes) = exchange_groups(naux, (nocc, nvir), nvec, self.budget);
         let ngroups = naux.div_ceil(rows).max(1);
-        let label = "TDDFT exchange product: reduction partials";
+        let label = "TDDFT exchange product: group intermediates and partials";
         let group = |g: usize| (g * rows, ((g + 1) * rows).min(naux));
         let (b_ov, b_oo) = (t.b_ov, t.b_oo);
         let mut ka = Array2::<f64>::zeros((nocc, width));
@@ -234,7 +251,7 @@ impl ResponseOperator<'_> {
                 fold_groups_in_bands(
                     label,
                     ngroups,
-                    std::mem::size_of_val(part.as_slice().expect("standard layout")),
+                    group_bytes,
                     |g| exchange_a_group((b_oo, b_vv), group(g), &xj, nvec),
                     |o| part += &o,
                 );
@@ -250,7 +267,7 @@ impl ResponseOperator<'_> {
             fold_groups_in_bands(
                 label,
                 ngroups,
-                std::mem::size_of_val(kb.as_slice().expect("standard layout")),
+                group_bytes,
                 |g| exchange_b_group(b_ov, group(g), &xj, nvec),
                 |o| kb += &o,
             );
@@ -402,7 +419,46 @@ mod tests {
             long_range: None,
             fxc: None,
             pcm: None,
+            budget: None,
         }
+    }
+
+    /// Catches: a group width that follows the budget (it was every function
+    /// that fitted a sixteenth of it, read again at each product and never the
+    /// caller's), so that two budgets sum over P in different groups; and a
+    /// caller's budget that does not reach the width.
+    #[test]
+    fn exchange_products_have_the_same_bits_at_every_budget_that_holds_a_group() {
+        let (naux, nocc, nvir, nvec) = (150, 5, 13, 3);
+        let wave = |a: usize, b: usize| ((a * 7919 + b * 104_729) as f64 * 0.37).sin();
+        let b_ov = Array2::from_shape_fn((naux, nocc * nvir), |(p, q)| wave(p, q));
+        let b_oo = Array2::from_shape_fn((naux, nocc * nocc), |(p, q)| wave(p + 1, q));
+        let b_vv = Array2::from_shape_fn((naux, nvir * nvir), |(p, q)| wave(p + 2, q));
+        let x = Array2::from_shape_fn((nocc * nvir, nvec), |(p, q)| wave(q, p));
+        let (_, bytes) = exchange_groups(naux, (nocc, nvir), nvec, Some(1 << 40));
+        let per_p = bytes / PAIR_SUM_BLOCK;
+        // Budgets at which the old width was 40, 90 and every function.
+        let budget = |p: usize| Some(16 * per_p * p);
+        let budgets = [budget(40), budget(90), budget(naux)];
+        let vv = VvFactor::whole(b_vv, nvir, "test vv").unwrap();
+        let mut op = bare_exchange(&b_ov, &b_oo, &vv, (nocc, nvir));
+        let want = Want { a: true, b: true };
+        let mut run = |b: Option<usize>| {
+            op.budget = b;
+            let (ka, kb) = op.exchange(op.coul, &x, want).unwrap();
+            (exchange_groups(naux, (nocc, nvir), nvec, b).0, ka, kb)
+        };
+        let first = run(budgets[0]);
+        assert_eq!(first.0, PAIR_SUM_BLOCK);
+        assert!(naux.div_ceil(first.0) >= 2, "vacuous: one group");
+        for b in &budgets[1..] {
+            assert_eq!(run(*b), first, "{b:?}");
+        }
+        // The grouping does move bits, and the caller's budget is seen: too
+        // small for one group, it narrows.
+        let narrow = run(budget(7));
+        assert_eq!(narrow.0, 7);
+        assert_ne!((&narrow.1, &narrow.2), (&first.1, &first.2), "vacuous sums");
     }
 
     /// The grouped exchange products (one GEMM per contraction per group of

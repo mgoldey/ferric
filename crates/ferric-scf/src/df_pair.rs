@@ -67,6 +67,7 @@
 //! [`K_REDUCE_ROWS`]: crate::df_pair::K_REDUCE_ROWS
 //! [`half_transform_rows`]: crate::df_pair::half_transform_rows
 
+use crate::fock_assembly::JkBudget;
 pub(crate) use crate::rank_agree::{agree_ok, agree_plan};
 use ferric_core::blas_ffi::{dgemm_, dgemv_, dsyrk_, dtrmm_};
 use ferric_core::config::{ThreadOverride, ThreadOverrideGuard};
@@ -1315,7 +1316,8 @@ impl PairMajor {
         level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
         budget_bytes: usize,
     ) -> Result<Option<Self>, FerricError> {
-        let plan = Self::plan_on(ctx, op, (obs, dfbs), screen, level, budget_bytes);
+        let budget = JkBudget::explicit(budget_bytes);
+        let plan = Self::plan_on(ctx, op, (obs, dfbs), screen, level, budget);
         let plan = agree_plan(ctx, plan, "pair-major set-up")?;
         plan.map(|plan| plan.build(linv)).transpose()
     }
@@ -1332,7 +1334,8 @@ impl PairMajor {
         level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
         budget_bytes: usize,
     ) -> Result<Option<PairPlan<'b>>, FerricError> {
-        Self::plan_on(&serial(), op, (obs, dfbs), screen, level, budget_bytes)
+        let budget = JkBudget::explicit(budget_bytes);
+        Self::plan_on(&serial(), op, (obs, dfbs), screen, level, budget)
     }
 
     /// [`Self::plan`] for this rank of `ctx` ([`Self::build_on`]). No
@@ -1341,13 +1344,17 @@ impl PairMajor {
     /// multi-rank world the budget test is this rank's peak during the set-up
     /// ([`PairLayout::rank_peak_bytes`]) and the charge its band; a set-up
     /// whose exchange would not fit MPI's `int` counts is declined.
+    ///
+    /// The numeric budget decides the route. A tensor it holds and live memory
+    /// does not has no other tier (K reads it whole), so that decline changes
+    /// the route and is recorded.
     pub fn plan_on<'b>(
         ctx: &ParallelContext,
         op: Operator,
         (obs, dfbs): (&'b PreparedBasis, &'b PreparedBasis),
         (q_aux_max, thresh): (f64, f64),
         level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
-        budget_bytes: usize,
+        budget: JkBudget,
     ) -> Result<Option<PairPlan<'b>>, FerricError> {
         use ferric_integrals::contraction_rotation::RotatedBasis;
         let t = ferric_core::timing::Stage::start("dfpair:rotate");
@@ -1370,13 +1377,24 @@ impl PairMajor {
         } else {
             (layout.tensor_bytes(naux), layout.tensor_bytes(naux), None)
         };
-        if need > budget_bytes {
+        if need > budget.numeric.bytes {
             return Ok(None);
         }
-        // A pool that cannot hold the tensor is a reason to take the
+        // Memory that cannot hold the tensor is a reason to take the
         // aux-major route (which can spill or recompute), not to end the run.
-        let Some(charge) = ferric_core::memory::pool::try_reserve_global(PAIR_TENSOR_LABEL, held)
-        else {
+        let charge = (need <= budget.live)
+            .then(|| ferric_core::memory::pool::try_reserve_global(PAIR_TENSOR_LABEL, held))
+            .flatten();
+        let Some(charge) = charge else {
+            ferric_core::memory::choices::record_changed(
+                crate::fock_assembly::RI_JK_ROUTE,
+                "the aux-major tensors",
+                budget.numeric,
+                format!(
+                    "the pair-major tensor needs {:.3} GB, more than the free memory",
+                    need as f64 / 1e9
+                ),
+            );
             return Ok(None);
         };
         Ok(Some(PairPlan {
@@ -2333,7 +2351,7 @@ mod tests {
                 &serial(),
                 op,
                 (&sys.obs, &sys.dfbs),
-                budget,
+                crate::fock_assembly::JkBudget::explicit(budget),
                 1e-12,
                 crate::df_k::RiKPrecision::F64,
                 None,

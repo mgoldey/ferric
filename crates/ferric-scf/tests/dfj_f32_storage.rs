@@ -623,6 +623,58 @@ fn the_f32_tier_charges_half_the_f64_bytes() {
     }
 }
 
+/// The f32 RI-J tensor a pool cannot hold: J still reads the f32 values, from
+/// an f64 source through the same rounding, and has the bits of the J read
+/// from the held tensor, packed and pair-screened, from the SCF constructor
+/// and from the response one. Catches: a tight memory turning the default f32
+/// RI-J into f64 (1e-7 to 1e-5 Ha), and a streamed pass cut into other chunks.
+/// The two capacities straddle the tensor (one run holds it, one does not),
+/// and the f64 J differs, so equal bits are not automatic.
+#[test]
+fn a_pool_too_small_for_the_f32_tensor_keeps_its_j_bit_for_bit() {
+    use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
+    let _g = lock();
+    let sys = benzene();
+    let n = sys.n();
+    let d = density(n);
+    let run = |capacity: usize, f32: bool, thresh: f64| {
+        let _prev = install_global(MemoryPool::with_capacity_bytes(capacity));
+        let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let response = DfJ::new_with_precision(
+                Operator::coulomb(),
+                &sys.obs,
+                &sys.dfbs,
+                usize::MAX,
+                precision(f32),
+            )
+            .unwrap();
+            let mut out = Vec::new();
+            for mut b in [sys.dfj(f32, usize::MAX, thresh), response] {
+                assert_eq!(b.precision(), precision(f32));
+                let held = b.source_mut_for_test().ri_j_f32().is_some();
+                let mut j = Array2::<f64>::zeros((n, n));
+                b.build(&d, &mut j).unwrap();
+                out.push((held, j.iter().map(|v| v.to_bits()).collect::<Vec<_>>()));
+            }
+            out
+        }));
+        clear_global();
+        got.unwrap_or_else(|e| std::panic::resume_unwind(e))
+    };
+    for thresh in [0.0, dropping_thresh(&sys)] {
+        let (b64, _) = f64_rows(&sys, thresh);
+        let ample = run(64 << 30, true, thresh);
+        let tight = run(b64.len() * 4 / 2, true, thresh);
+        let f64_j = run(64 << 30, false, thresh);
+        for (what, i) in [("SCF", 0), ("response", 1)] {
+            assert!(ample[i].0, "{what}: the ample pool did not hold the tensor");
+            assert!(!tight[i].0, "{what}: the tight pool held the tensor");
+            assert!(ample[i].1 == tight[i].1, "{what} at {thresh:e}: other bits");
+            assert!(ample[i].1 != f64_j[i].1, "{what}: f32 is invisible");
+        }
+    }
+}
+
 /// f32 by default since 2026-11-07: an unset precision resolves to f32 on a
 /// CPU build and builds the f32 tier (one `dfj-f32` count per build); an
 /// explicit f64 builds the f64 tier and is bit-identical to the forced-off

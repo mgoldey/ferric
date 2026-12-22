@@ -1239,7 +1239,6 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // Log the resolved value + source once, up front, so runs are auditable.
     let budget_bytes: Option<usize> = cfg.memory.budget_bytes();
     {
-        let resolution = ferric_core::memory::resolve_budget(budget_bytes);
         // Install ONE process-global pool from the SAME resolution that the
         // audit line reports, so the printed ceiling and the enforced ledger
         // can never disagree.
@@ -1261,8 +1260,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         // install one (pinned by
         // ferric-core/tests/mwe_pool_no_budget_is_a_noop.rs and
         // ferric-scf/tests/mwe_ksdft_pool_is_inert_without_a_pool.rs).
-        let pool = ferric_core::memory::pool::MemoryPool::with_capacity_bytes(resolution.bytes);
-        ferric_core::memory::pool::install_global(pool);
+        // The pool also carries `budget_gb` itself, so code that takes no
+        // budget argument still sees it.
+        let (resolution, _) = ferric_core::memory::pool::install_resolved_global(budget_bytes);
         eprintln!("[ferric] {}", resolution.audit_line());
     }
     // Refusals that need the prepared system or the budget, before the SCF.
