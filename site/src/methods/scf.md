@@ -483,8 +483,10 @@ the kept-modes one by 7e-14).
 | 32 (96) | 3.5e-8 | 7.5e-12 | 406 s (spills to disk) | 81 s | 38 s |
 | 48 (144) | 1.3e-9 | 1.3e-11 | not run | 320 s | 91 s |
 
-- **Extensivity.** The bound is on the whole molecule, so the total error stays
-  under `tol` as the chain grows. Per water, the error at `1e-6` is
+- **Extensivity.** The bound is on each build's exchange energy for the whole
+  molecule, not per atom; in the table the converged total-energy error also
+  stayed under `tol` as the chain grew, a measured result, not a proven one
+  (see above). Per water, the error at `1e-6` is
   2.4-2.7e-13 Ha from 72 to 144 atoms (1.6e-11 at 48, one step looser). At
   `1e-4` it rises from 4.6e-10 at 48 atoms to 1.1e-9 at 96, then falls to
   2.7e-11 at 144, where the bound needed a tighter step.

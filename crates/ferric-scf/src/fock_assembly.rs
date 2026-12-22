@@ -991,6 +991,18 @@ impl RshKRequest {
     pub fn local_share(tol: f64, (c_sr, c_lr): (f64, f64)) -> f64 {
         tol / (c_sr.abs() + c_lr.abs()).max(1.0)
     }
+
+    /// The request with its local tolerance checked
+    /// ([`crate::df_pair::local::check_tol`]) before any route is picked, so
+    /// a bad value fails whichever route (pair-major, aux-major, the memory
+    /// or MPI fallback) would have taken it.
+    fn validated(self) -> Result<Self, FerricError> {
+        if let Some(t) = self.local {
+            crate::df_pair::local::check_tol(t)
+                .map_err(|e| FerricError::General(format!("[scf] {e}")))?;
+        }
+        Ok(self)
+    }
 }
 
 impl From<crate::df_k::RiKPrecision> for RshKRequest {
@@ -1024,7 +1036,7 @@ pub fn build_rsh_lr_dfk<'a>(
         (prep, &dfbs_prep),
         Operator::erf(omega),
         ooc_budget,
-        request.into(),
+        request.into().validated()?,
     )
 }
 
@@ -1048,7 +1060,7 @@ pub fn build_rsh_sr_dfk<'a>(
         (prep, &dfbs_prep),
         Operator::erfc(omega),
         ooc_budget,
-        request.into(),
+        request.into().validated()?,
     )
 }
 
@@ -1065,7 +1077,7 @@ pub fn build_rsh_dfk_pair<'a>(
     ooc_budget: usize,
     request: impl Into<RshKRequest>,
 ) -> Result<(DfK<'a>, DfK<'a>), FerricError> {
-    let mut request = request.into();
+    let mut request = request.into().validated()?;
     install_tier_drop_note();
     let dfbs_prep = aux.prepare(mol)?;
     let bases = (prep, &dfbs_prep);
@@ -1139,8 +1151,10 @@ fn rsh_fitter<'a>(
             k_precision,
             request.gc_rotation,
         )?;
-        if let Some(tensor) = tensor {
-            return DfK::from_pair_major(tensor, budget, None).with_local_tol(request.local);
+        if let Some((tensor, route)) = tensor {
+            return DfK::from_pair_major(tensor, budget, None)
+                .with_metric_route(route)
+                .with_local_tol(request.local);
         }
     }
     let (p0, p1) = ctx.aux_band(dfbs.nbasis());

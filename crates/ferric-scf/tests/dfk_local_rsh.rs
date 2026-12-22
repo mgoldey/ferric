@@ -18,13 +18,14 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_scf::df_k::DfK;
-use ferric_scf::df_pair::local::override_local_force_for_test;
+use ferric_scf::df_k::{DfK, DfkMetricRoute, RiKPrecision};
+use ferric_scf::df_pair::local::{override_local_force_for_test, override_local_tol_for_test};
 use ferric_scf::df_pair::pair_major_count_for_test;
 use ferric_scf::fock::KBuilder;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::uhf::solve_uhf;
+use ferric_scf::RshKRequest;
 use ndarray::Array2;
 
 const AUX: &str = "def2-universal-jkfit";
@@ -59,8 +60,25 @@ fn banded_factor(n: usize, m: usize, width: f64) -> Array2<f64> {
     })
 }
 
+/// Largest `|a_ij|`; a NaN or infinite entry fails the test (`f64::max`
+/// would skip a NaN and report 0).
 fn max_abs(a: &Array2<f64>) -> f64 {
+    assert!(a.iter().all(|v| v.is_finite()), "a non-finite entry");
     a.iter().fold(0.0f64, |m, v| m.max(v.abs()))
+}
+
+/// The pair-major fitter of `op` at `tol`, with `FERRIC_RI_K_LOCAL` ignored
+/// while it is set up, so `None` is the dense K whatever the environment says
+/// (an explicit tolerance still wins). The override is per thread: called
+/// inside a rayon pool, it holds on that thread.
+fn attenuated<'a>(
+    op: Operator,
+    bases: (&PreparedBasis, &PreparedBasis),
+    thresh: f64,
+    tol: Option<f64>,
+) -> Result<Option<DfK<'a>>, ferric_core::error::FerricError> {
+    let _env = override_local_tol_for_test(None);
+    DfK::pair_major_attenuated_for_test(op, bases, thresh, tol)
 }
 
 fn k_occ(dfk: &mut DfK<'_>, c: &Array2<f64>) -> Array2<f64> {
@@ -81,7 +99,7 @@ fn both_attenuated_tensors_give_the_aux_major_k() {
         let c = banded_factor(n, 10, 8.0);
         for op in [Operator::erfc(OMEGA), Operator::erf(OMEGA)] {
             let mut aux = DfK::new(op, &obs, &dfbs, usize::MAX / 4).unwrap();
-            let mut pair = DfK::pair_major_attenuated_for_test(op, (&obs, &dfbs), 0.0, None)
+            let mut pair = attenuated(op, (&obs, &dfbs), 0.0, None)
                 .unwrap()
                 .expect("an unbounded budget takes the pair route");
             assert!(pair.is_pair_major() && !aux.is_pair_major());
@@ -116,9 +134,7 @@ fn the_pair_screen_moves_k_by_less_than_1e_11() {
     let c = banded_factor(obs.nbasis(), 20, 8.0);
     for op in [Operator::erfc(OMEGA), Operator::erf(OMEGA)] {
         let mut aux = DfK::new(op, &obs, &dfbs, usize::MAX / 4).unwrap();
-        let mut pair = DfK::pair_major_attenuated_for_test(op, (&obs, &dfbs), 1e-12, None)
-            .unwrap()
-            .unwrap();
+        let mut pair = attenuated(op, (&obs, &dfbs), 1e-12, None).unwrap().unwrap();
         let err = max_abs(&(&k_occ(&mut pair, &c) - &k_occ(&mut aux, &c)));
         println!("{:?}: {err:e}", op.kind);
         assert!(err < 1e-11, "{:?}: {err:e}", op.kind);
@@ -131,16 +147,46 @@ fn the_pair_screen_moves_k_by_less_than_1e_11() {
 fn the_long_range_tensor_holds_only_the_kept_modes() {
     let (obs, dfbs) = bases(2, "def2-svp");
     let naux = dfbs.nbasis();
-    let rows = |op| {
-        DfK::pair_major_attenuated_for_test(op, (&obs, &dfbs), 1e-12, None)
-            .unwrap()
-            .unwrap()
-            .pair_rows_for_test()
-            .unwrap()
-    };
-    let (sr, lr) = (rows(Operator::erfc(OMEGA)), rows(Operator::erf(OMEGA)));
-    assert_eq!(sr, naux);
-    assert!(lr < naux && lr > naux / 2, "{lr} of {naux} rows");
+    let fitter = |op| attenuated(op, (&obs, &dfbs), 1e-12, None).unwrap().unwrap();
+    let (sr, lr) = (fitter(Operator::erfc(OMEGA)), fitter(Operator::erf(OMEGA)));
+    let rows = |k: &DfK<'_>| k.pair_rows_for_test().unwrap();
+    assert_eq!(rows(&sr), naux);
+    assert!(
+        rows(&lr) < naux && rows(&lr) > naux / 2,
+        "{} of {naux} rows",
+        rows(&lr)
+    );
+    // The fitter reports the factorisation that dressed it.
+    assert_eq!(sr.metric_route(), DfkMetricRoute::Cholesky);
+    assert_eq!(lr.metric_route(), DfkMetricRoute::Eigh);
+}
+
+/// A bad local tolerance is refused whichever route the request would take:
+/// here f32 storage, where the pair-major route declines and the aux-major
+/// one would otherwise build without reading it.
+#[test]
+fn a_bad_local_tolerance_is_refused_before_a_route_is_picked() {
+    let mol = Molecule::parse_xyz(&chain(1), 0, 1).unwrap();
+    let prep = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    let ctx = ParallelContext::default();
+    for bad in [0.0, -1e-6, f64::NAN] {
+        let request = RshKRequest {
+            precision: RiKPrecision::F32,
+            local: Some(bad),
+            pair_thresh: 1e-12,
+            gc_rotation: None,
+        };
+        let got = ferric_scf::build_rsh_dfk_pair(
+            &ctx,
+            &mol,
+            &prep,
+            &ferric_scf::FitBasis::bundled(AUX).unwrap(),
+            OMEGA,
+            usize::MAX / 4,
+            request,
+        );
+        assert!(got.is_err(), "ri_k_local = {bad} was taken");
+    }
 }
 
 /// The fixed blocking of the fill and the dressing sets every bit.
@@ -155,9 +201,7 @@ fn the_long_range_k_is_bit_identical_across_thread_counts() {
             .unwrap()
             .install(|| {
                 let op = Operator::erf(OMEGA);
-                let mut t = DfK::pair_major_attenuated_for_test(op, (&obs, &dfbs), 1e-12, None)
-                    .unwrap()
-                    .unwrap();
+                let mut t = attenuated(op, (&obs, &dfbs), 1e-12, None).unwrap().unwrap();
                 k_occ(&mut t, &c)
             })
     };
@@ -186,9 +230,7 @@ fn the_long_range_k_does_not_depend_on_the_atom_order() {
         let c = banded_factor(n, 10, 8.0);
         let c = Array2::from_shape_fn(c.dim(), |(i, j)| c[(at(i), j)]);
         let op = Operator::erf(OMEGA);
-        let mut dfk = DfK::pair_major_attenuated_for_test(op, (&obs, &dfbs), 0.0, None)
-            .unwrap()
-            .unwrap();
+        let mut dfk = attenuated(op, (&obs, &dfbs), 0.0, None).unwrap().unwrap();
         let k = k_occ(&mut dfk, &c);
         Array2::from_shape_fn((n, n), |(i, j)| k[(at(i), at(j))])
     };
@@ -215,11 +257,7 @@ fn each_half_stays_within_its_reported_bound() {
             ("early stop", stopped.clone(), [1e-2, 1e-4]),
         ] {
             let p = c.dot(&c.t());
-            let build = |tol| {
-                DfK::pair_major_attenuated_for_test(op, (&obs, &dfbs), 1e-12, tol)
-                    .unwrap()
-                    .unwrap()
-            };
+            let build = |tol| attenuated(op, (&obs, &dfbs), 1e-12, tol).unwrap().unwrap();
             let dense = k_occ(&mut build(None), &c);
             let mut taken = 0;
             for tol in tols {
@@ -241,7 +279,10 @@ fn each_half_stays_within_its_reported_bound() {
 
 /// An ωB97X run of `xyz` (doublet when `charge` is 1): the energy and how many
 /// pair-major tensors its set-up built.
+/// `FERRIC_RI_K_LOCAL` is ignored, so an unset `ri_k_local` is the default
+/// route whatever the environment says.
 fn wb97x(xyz: &str, charge: i32, tweak: impl Fn(RhfConfig) -> RhfConfig) -> (f64, usize) {
+    let _env = override_local_tol_for_test(None);
     let aux = || ferric_scf::options::AuxBasis::parse(AUX).unwrap();
     let mol = Molecule::parse_xyz(xyz, charge, 1 + charge as usize).unwrap();
     let prep = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();

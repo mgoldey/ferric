@@ -631,7 +631,8 @@ impl<'a> DfK<'a> {
     /// certified Cholesky factor as there, and `erf`, whose metric has
     /// near-null modes in every JK-fit basis, with the kept eigenmodes
     /// ([`metric_modes_factor`]). What differs is the pair screen, whose
-    /// dropped pairs have `Q_μν · max_P Q_P ≤ thresh`.
+    /// dropped pairs have `Q_μν · max_P Q_P ≤ thresh`. Returned with the
+    /// metric route that dressed it, for [`Self::with_metric_route`].
     pub(crate) fn try_pair_major_attenuated(
         op: Operator,
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
@@ -639,7 +640,8 @@ impl<'a> DfK<'a> {
         thresh: f64,
         precision: RiKPrecision,
         gc_rotation: Option<crate::direct_jk::GcRotate>,
-    ) -> Result<Option<std::sync::Arc<crate::df_pair::PairMajor>>, FerricError> {
+    ) -> Result<Option<(std::sync::Arc<crate::df_pair::PairMajor>, DfkMetricRoute)>, FerricError>
+    {
         use crate::df_pair::PairMajor;
         use ferric_integrals::operator::OperatorKind;
         let setting = effective_metric_setting()?;
@@ -680,8 +682,8 @@ impl<'a> DfK<'a> {
         } else {
             None
         };
-        let tensor = match linv {
-            Some(linv) => full.build(&linv)?,
+        let (tensor, route) = match linv {
+            Some(linv) => (full.build(&linv)?, DfkMetricRoute::Cholesky),
             None => {
                 // Replanned for the kept modes, no more than the rows that fit.
                 drop(full);
@@ -689,11 +691,19 @@ impl<'a> DfK<'a> {
                 let Some(plan) = plan(m.nrows())? else {
                     return Ok(None);
                 };
-                plan.build_modes(&m)?
+                (plan.build_modes(&m)?, DfkMetricRoute::Eigh)
             }
         };
         crate::df_pair::note_pair_major_taken(&tensor);
-        Ok(Some(std::sync::Arc::new(tensor)))
+        Ok(Some((std::sync::Arc::new(tensor), route)))
+    }
+
+    /// Record the metric route that dressed the tensor
+    /// ([`Self::try_pair_major_attenuated`]): [`Self::from_pair_major`]
+    /// assumes Cholesky.
+    pub(crate) fn with_metric_route(mut self, route: DfkMetricRoute) -> Self {
+        self.metric_route = route;
+        self
     }
 
     /// Bytes the pair-major tensor of `op` would hold with every aux function
@@ -726,7 +736,11 @@ impl<'a> DfK<'a> {
         let tensor =
             Self::try_pair_major_attenuated(op, bases, budget, thresh, RiKPrecision::F64, None)?;
         tensor
-            .map(|t| Self::from_pair_major(t, budget, None).with_local_tol(tol))
+            .map(|(t, route)| {
+                Self::from_pair_major(t, budget, None)
+                    .with_metric_route(route)
+                    .with_local_tol(tol)
+            })
             .transpose()
     }
 

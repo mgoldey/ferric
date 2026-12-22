@@ -825,6 +825,9 @@ pub(crate) fn run_dft(
         stability_descent == Some(true),
         rsh_sr_ace,
     )?;
+    // Checked before the system is prepared (Schwarz bounds): a bad value
+    // fails before any integral work.
+    let ri_k_local = crate::scf::parse_ri_k_local(ri_k_local)?;
     let sys = crate::system::prepare_screened(py, mol, basis_set, screening.unwrap_or_default())?;
     let (ctx, emol, prep, op) = (sys.ctx(), sys.mol(), sys.basis(), sys.op());
     // Parse the string/PyO3 kwargs in the order the pre-`ScfOptions`
@@ -933,7 +936,7 @@ pub(crate) fn run_dft(
         .py()?;
     cfg.gc_rotation = crate::scf::parse_gc_rotation(gc_rotation)?;
     cfg.gc_kernel = crate::scf::parse_gc_kernel(gc_kernel)?;
-    cfg.ri_k_local = crate::scf::parse_ri_k_local(ri_k_local)?;
+    cfg.ri_k_local = ri_k_local;
     ferric_scf::rsh_lr::preflight_sr_ace(&cfg).map_err(crate::errors::input_err)?;
     if cfg.symmetry {
         // The blocked solver has no pre-stage: an explicit df_guess=True is
@@ -1581,6 +1584,9 @@ fn run_open_ks(
     // Refuse a molecule whose electron count cannot carry the multiplicity
     // before any integral work (an odd count with multiplicity 1, ...).
     let n_spin = spin_counts(ecp.mol(), who)?;
+    // Checked before the system is prepared (Schwarz bounds): a bad value
+    // fails before any integral work.
+    let ri_k_local = crate::scf::parse_ri_k_local(ri_k_local)?;
     let sys = prepare_ecp(py, ecp)?;
     let (emol, prep) = (sys.mol(), sys.basis());
     let dm0 = blocks::checked_dm0_spin(dm0, prep, n_spin, who)?;
@@ -1659,7 +1665,7 @@ fn run_open_ks(
         .py()?;
     config.gc_rotation = crate::scf::parse_gc_rotation(gc_rotation)?;
     config.gc_kernel = crate::scf::parse_gc_kernel(gc_kernel)?;
-    config.ri_k_local = crate::scf::parse_ri_k_local(ri_k_local)?;
+    config.ri_k_local = ri_k_local;
     let (solver, gradient_kind) = match kind {
         OpenKs::Uks => (blocks::OpenShell::Uhf, ScfGradientKind::Uhf),
         OpenKs::Roks => (blocks::OpenShell::Rohf, ScfGradientKind::Rohf),

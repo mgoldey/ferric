@@ -371,9 +371,17 @@ fn rsh_exchange<'a>(
             omega
         )));
     };
+    // Every rank resolves the tolerance (FERRIC_RI_K_LOCAL may differ
+    // between them): one vote, so a bad value fails on every rank before
+    // the fitters' first collective.
+    let local_tol = ferric_core::rank_agree::agree_ok(
+        ctx,
+        crate::df_pair::local::resolve_local_tol(config.ri_k_local),
+        "range-separated local RI-K tolerance",
+    )?;
     let request = crate::fock_assembly::RshKRequest {
         precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
-        local: crate::df_pair::local::resolve_local_tol(config.ri_k_local)?
+        local: local_tol
             .map(|tol| crate::fock_assembly::RshKRequest::local_share(tol, (k_mix.sr, k_mix.lr))),
         pair_thresh: config.integral_thresh,
         gc_rotation: config.gc_rotation,

@@ -1001,6 +1001,9 @@ pub(crate) fn run_rhf(
     // without an ECP basis), so nelec() gives the valence count; the
     // effective nuclear charge is set inside PreparedBasis::new from
     // basis_set.ecps.
+    // Checked before the system is prepared (Schwarz bounds): a bad value
+    // fails before any integral work.
+    let ri_k_local = parse_ri_k_local(ri_k_local)?;
     let sys = prepare(py, mol, basis_set)?;
     let (emol, prep) = (sys.mol(), sys.basis());
     let init_guess_density = blocks::checked_dm0(dm0, prep, emol.nelec() as f64, "run_rhf")?;
@@ -1071,7 +1074,7 @@ pub(crate) fn run_rhf(
         .py()?;
     config.gc_rotation = parse_gc_rotation(gc_rotation)?;
     config.gc_kernel = parse_gc_kernel(gc_kernel)?;
-    config.ri_k_local = parse_ri_k_local(ri_k_local)?;
+    config.ri_k_local = ri_k_local;
     if with_gradient {
         config = scf_gradient_config("run_rhf", ScfGradientKind::Rhf, &config, fock_hook)?;
         if hook.as_ref().is_some_and(FockHook::lacks_grad) {
@@ -1931,6 +1934,9 @@ pub(crate) fn run_uhf(
     // silently select a different SCF state (on O2/STO-3G the two guesses
     // land on states 0.255 Ha apart).
     let use_sad_guess = parse_guess(guess)?;
+    // Checked before the system is prepared (Schwarz bounds): a bad value
+    // fails before any integral work.
+    let ri_k_local = parse_ri_k_local(ri_k_local)?;
     let sys = prepare(py, mol, basis_set)?;
     let dm0 = match dm0 {
         Some(d) => {
@@ -1991,7 +1997,7 @@ pub(crate) fn run_uhf(
         .py()?;
     config.gc_rotation = parse_gc_rotation(gc_rotation)?;
     config.gc_kernel = parse_gc_kernel(gc_kernel)?;
-    config.ri_k_local = parse_ri_k_local(ri_k_local)?;
+    config.ri_k_local = ri_k_local;
     solve_open_shell_entry(
         py,
         blocks::OpenShell::Uhf,
@@ -2087,6 +2093,9 @@ pub(crate) fn run_rohf(
     refuse_dm0_with_guess("run_rohf", dm0.is_some(), guess, guess_basis)?;
     let hook = parse_fock_hook("run_rohf", fock_hook, fock_hook_grad, with_gradient)?;
     let guess_basis = parse_guess_basis(guess_basis, guess_projection)?;
+    // Checked before the system is prepared (Schwarz bounds): a bad value
+    // fails before any integral work.
+    let ri_k_local = parse_ri_k_local(ri_k_local)?;
     let sys = prepare(py, mol, basis_set)?;
     let dm0 = match dm0 {
         Some(d) => {
@@ -2145,7 +2154,7 @@ pub(crate) fn run_rohf(
         .py()?;
     config.gc_rotation = parse_gc_rotation(gc_rotation)?;
     config.gc_kernel = parse_gc_kernel(gc_kernel)?;
-    config.ri_k_local = parse_ri_k_local(ri_k_local)?;
+    config.ri_k_local = ri_k_local;
     solve_open_shell_entry(
         py,
         blocks::OpenShell::Rohf,
