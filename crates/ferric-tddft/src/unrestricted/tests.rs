@@ -131,8 +131,13 @@ fn ri_bar(ri: &RiTensors, mix: ExchangeMix, c_j: f64) -> f64 {
     let gamma = naux * f64::EPSILON / (1.0 - naux * f64::EPSILON);
     let sums = |t: &RiTensors| {
         let s_j = maxabs(&t.b_ov.mapv(f64::abs).t().dot(&t.b_ov.mapv(f64::abs)));
-        let vv = t.b_vv.as_ref().expect("built").to_dense();
-        let s_k = maxabs(&t.b_oo.mapv(f64::abs).t().dot(&vv.mapv(f64::abs))).max(s_j);
+        // Without exchange B(P|ab) is not built and no term reads it.
+        let exchange = mix.c_sr != 0.0 || mix.long_range().is_some();
+        assert_eq!(t.b_vv.is_some(), exchange, "{mix:?}");
+        let s_k = t.b_vv.as_ref().map_or(s_j, |vv| {
+            let vv = vv.to_dense().mapv(f64::abs);
+            maxabs(&t.b_oo.mapv(f64::abs).t().dot(&vv)).max(s_j)
+        });
         (s_j, s_k)
     };
     let (s_j, s_k) = sums(ri);

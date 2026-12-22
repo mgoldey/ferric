@@ -77,9 +77,10 @@ fn water(
     let obs = PreparedBasis::new(&mol, &basis::bundled(obs).unwrap()).unwrap();
     let dfbs = PreparedBasis::new(&mol, &basis::bundled(aux).unwrap()).unwrap();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
-    let cfg = RhfConfig {
-        xc: xc.map(str::to_string),
-        ..Default::default()
+    let cfg = RhfConfig::default();
+    let cfg = match xc {
+        Some(xc) => cfg.with_xc(xc),
+        None => cfg,
     };
     let scf = solve_rhf(&ParallelContext::default(), &mol, &obs, op, &bounds, &cfg).unwrap();
     (mol, obs, dfbs, scf)
@@ -87,11 +88,11 @@ fn water(
 
 #[test]
 fn both_operators_of_a_range_separated_hybrid_leave_memory() {
-    let (mol, obs, dfbs, scf) = water("6-31g", "cc-pvdz-ri", Some("CAM-B3LYP"));
+    let (mol, obs, dfbs, scf) = water("6-31g", "cc-pvdz-ri", Some("HYB_GGA_XC_CAM_B3LYP"));
     for solver in [TddftSolver::Dense, TddftSolver::Davidson] {
         let cfg = TddftConfig {
             n_roots: 2,
-            xc: Some("CAM-B3LYP".into()),
+            xc: Some("HYB_GGA_XC_CAM_B3LYP".into()),
             solver,
             ..Default::default()
         };

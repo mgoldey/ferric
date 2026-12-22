@@ -461,27 +461,30 @@ mod tests {
             memory_budget_bytes: Some(ferric_core::memory::gib_to_bytes(1e-6)),
             ..Default::default()
         };
-        let err = match ccd(&mol, &obs, &dfbs, op, &rhf, &cc_cfg) {
-            Err(e) => e,
-            Ok(_) => panic!("CCD should fail fast under tiny budget"),
-        };
-        let msg = err.to_string();
-        assert!(
-            msg.contains("CCD") && msg.contains("budget is"),
-            "unexpected: {msg}"
-        );
-        // The plan's breakdown must NAME the terms, not just report a total —
-        // that breakdown is the whole reason `check_alloc` was replaced by a
-        // `MemoryPlan` here (a bare "needs X GB" is what made the historical
-        // incidents slow to diagnose).
-        assert!(msg.contains("memory plan"), "no plan breakdown: {msg}");
-        assert!(
-            msg.contains("v_vvvv"),
-            "breakdown must name the ladder: {msg}"
-        );
+        // The driver refuses the amplitudes it returns; the spin-orbital
+        // reference refuses its VVVV ladder.
+        let driver = ccd(&mol, &obs, &dfbs, op, &rhf, &cc_cfg);
+        let reference = ccd_spinorbital(&mol, &obs, &dfbs, op, &rhf, &cc_cfg);
+        for (run, term) in [(driver, "t2 over spin orbitals"), (reference, "v_vvvv")] {
+            let err = match run {
+                Err(e) => e,
+                Ok(_) => panic!("CCD should fail fast under tiny budget"),
+            };
+            let msg = err.to_string();
+            assert!(
+                msg.contains("CCD") && msg.contains("budget is"),
+                "unexpected: {msg}"
+            );
+            // The plan's breakdown must NAME the terms, not just report a
+            // total (a bare "needs X GB" is slow to diagnose).
+            assert!(msg.contains("memory plan"), "no plan breakdown: {msg}");
+            assert!(msg.contains(term), "breakdown must name {term}: {msg}");
+        }
     }
 
-    /// `eri3_ao` must be charged by the guard.
+    /// `eri3_ao` must be charged by the guard of the spin-orbital reference
+    /// (the driver's own plan is the spin-adapted solver's, whose charge
+    /// `cs_ccsd_charge_covers_the_heap` measures).
     ///
     /// The regression: this file's guard charged only the VVVV ladder and
     /// silently omitted the dense AO 3-center tensor, even though the sibling
@@ -516,7 +519,7 @@ mod tests {
             // Only the guard's verdict matters: a budget error is a REFUSAL,
             // anything else (including a converged/unconverged energy) means
             // the guard let it through.
-            match ccd(&mol, &obs, &dfbs, op, &rhf, &cfg) {
+            match ccd_spinorbital(&mol, &obs, &dfbs, op, &rhf, &cfg) {
                 Err(e) => !e.to_string().contains("budget is"),
                 Ok(_) => true,
             }
@@ -576,7 +579,8 @@ mod tests {
         );
     }
 
-    /// The DIIS amplitude/error history must be charged.
+    /// The DIIS amplitude/error history must be charged by the spin-orbital
+    /// reference.
     ///
     /// `Diis::step` copies BOTH its arguments into separate ring histories
     /// every call, so a subspace of n holds 2n full `oovv`-shaped tensors —
@@ -638,7 +642,7 @@ mod tests {
             memory_budget_bytes: Some(budget_between),
             ..Default::default()
         };
-        let refused = match ccd(&mol, &obs, &dfbs, op, &rhf, &cfg) {
+        let refused = match ccd_spinorbital(&mol, &obs, &dfbs, op, &rhf, &cfg) {
             Err(e) => e.to_string().contains("budget is"),
             Ok(_) => false,
         };

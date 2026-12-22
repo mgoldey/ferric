@@ -590,7 +590,7 @@ fn for_each_panel_triple(
                     for kc in kb..n {
                         let held = (kc == kb).then(|| (b0, b.view()));
                         with_ovvv_panel(pc, kc, held, &mut bc, |c0, c| {
-                            f([(a0, a.view()), (b0, b.view()), (c0, c)])
+                            f([(a0, a.view()), (b0, b.view()), (c0, c.view())])
                         })?;
                     }
                     Ok(())
@@ -1329,7 +1329,11 @@ pub fn ccsd_t_closed_shell(
         let [ra, rb, rc] = [&panels[0], &panels[1], &panels[2]].map(range);
         let kin = KernelInputs {
             ints: &ints,
-            ovvv: OvvvRows { panels, no, nv },
+            ovvv: OvvvRows {
+                panels: panels.each_ref().map(|(r0, p)| (*r0, p.view())),
+                no,
+                nv,
+            },
             eijk: &eijk,
             ev: &ev,
             no,
