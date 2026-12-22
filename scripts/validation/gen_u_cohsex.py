@@ -41,7 +41,7 @@ Entry point: `run_u_gw` (ferric-gw lib.rs) with `GwMethod::Cohsex` dispatches to
     (PdepRpaConfig.quadrature) is not read by COHSEX.
   * Frozen core: none (GwConfig.frozen_core = PdepRpaConfig.frozen_core = 0).
   * QP window: HOMO-2 .. LUMO+2 of the spin with more electrons
-    (lib.rs default_u_qp_range; gen_gw.window), same indices for both spins.
+    (lib.rs default_qp_range; gen_gw.window), same indices for both spins.
   * SCF: exact 4-index UHF, stability-checked (common.run_open_shell), the
     U-G0W0 row's state. Basis and aux: ferric's bundled JSON (common.py), AO
     and aux counts checked against ferric's parser.
