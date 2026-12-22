@@ -343,15 +343,16 @@ self.v_chol
 
 The signed route for an indefinite density is two occupied builds:
 
-<!-- excerpt: ferric-scf/src/df_k.rs::build_signed_dense -->
+<!-- excerpt: ferric-scf/src/df_k.rs::{build_from_density_factor,build_signed_dense} -->
 ```rust
-let held = self.local_tol.take();
+Some((x_pos, x_neg)) if x_neg.ncols() > 0 => self.build_signed_dense(&x_pos, &x_neg, k),
+Some((x_pos, _)) => self.build_from_occ_impl(&x_pos, k).map(|_| 0),
+// ...
 let mut k_neg = Array2::<f64>::zeros(k.raw_dim());
 let built = self
     .build_from_occ_impl(x_pos, k)
     .and_then(|_| self.build_from_occ_impl(x_neg, &mut k_neg));
-self.local_tol = held;
-built?;
+// ...
 *k -= &k_neg;
 Ok(0)
 ```
@@ -359,15 +360,14 @@ Ok(0)
 | Code | Equation |
 |---|---|
 | `x_pos`, `x_neg` | $X_\pm = W_\pm\lvert\Lambda_\pm\rvert^{1/2}$ |
-| `build_from_occ_impl(x, k)` | $K_{\rm occ}(X) = \sum_P(B^PX)(B^PX)^{\mathsf T}$ |
+| `build_from_occ_impl(&x, k)` | $K_{\rm occ}(X) = \sum_P(B^PX)(B^PX)^{\mathsf T}$ |
 | `*k -= &k_neg` | $K = K_{\rm occ}(X_+) - K_{\rm occ}(X_-)$ |
 
-`local_tol` is the tolerance of the opt-in local RI-K route. Its error bound
-on each half is against that half's own density, not against $D$, so the
-route is off for these two builds and restored afterwards. A density with no
-negative eigenvalues takes one occupied build in `build_from_density_factor`
-instead. When `density_factor` returns `None` (a non-symmetric $D$, or too
-many columns), that function runs the density route.
+A density with no negative eigenvalues skips the second build. The signed
+build runs with the local RI-K route off, because that route bounds its error
+against each half's own density rather than against $D$. When
+`density_factor` returns `None` (a non-symmetric $D$, or too many columns),
+the `None` arm runs the density route.
 
 ## Precision {#ri-j-ri-k-split-ri-j-precision}
 

@@ -1,0 +1,17 @@
+start h2o
+memory total 4000 mb
+geometry units angstrom noautoz nocenter noautosym
+O      0.00000000     0.00000000     0.11779000
+H      0.00000000     0.75545300    -0.47116100
+H      0.00000000    -0.75545300    -0.47116100
+end
+basis spherical
+  * library def2-svp
+end
+scf
+  rhf
+  thresh 1e-8
+  tol2e 1e-12
+  direct
+end
+task scf energy

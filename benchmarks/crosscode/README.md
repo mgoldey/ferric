@@ -4,6 +4,43 @@ Water chain (H2O)_n, n = 1, 2, 4, 8, 16, the launch pack's geometry (one water
 at the origin, copies 2.85 Å apart along x; the parity/scaling thread uses the
 same chain). def2-SVP, 24 basis functions per water.
 
+## Energy parity
+
+`tools/compare.py` runs H2O, (H2O)2 and benzene x RHF, PBE0 and RI-MP2
+(def2-SVP) in all four codes, with every energy-moving setting matched:
+
+- RHF, PBE0 and the RI-MP2 reference: exact four-centre J and K.
+- PBE0: a flat (unpruned) 75 x 302 grid on the Becke partition. ferric sets
+  `grid_partition = "becke"` (its default is SSF); PySCF sets
+  `radii_adjust = becke_atomic_radii_adjust`.
+- RI-MP2: the def2-SVP RI fit set, all electrons correlated. NWChem does not
+  ship that set, so its inputs carry it, and they run `task rimp2`.
+- SCF: energy 1e-10 (NWChem's RHF: gradient 1e-8).
+
+```bash
+make parity                      # image build included; results in out/
+```
+
+It fails if a run fails or a code's energy differs from ferric's by more than
+1 uHa (RHF), 15 uHa (PBE0) or 5 uHa (RI-MP2).
+`.github/workflows/crosscode.yml` runs it on main, nightly and on each release,
+then times water chains of n = 1, 2, 4 and 8 (`make ci-timings`). It uploads
+every input and output as an artifact. A manual run can ask for n up to 32.
+
+E(code) - E(ferric) in uHa (2026-12-22, the Docker image):
+
+| System | Method | ferric (Ha) | pyscf | psi4 | nwchem |
+|:---|:---|---:|---:|---:|---:|
+| H2O | RHF | -75.96096983 | +0.0000 | +0.0000 | -0.0038 |
+| (H2O)2 | RHF | -151.93112512 | +0.0000 | +0.0000 | -0.0067 |
+| Benzene | RHF | -230.53554833 | +0.0000 | +0.0001 | -0.0117 |
+| H2O | PBE0 | -76.27628330 | +0.0000 | +0.1298 | +0.0932 |
+| (H2O)2 | PBE0 | -152.56554874 | -0.0002 | -0.5814 | -1.5406 |
+| Benzene | PBE0 | -231.80197849 | -0.0001 | +3.0484 | -6.3301 |
+| H2O | RI-MP2 | -76.16452822 | -0.0004 | +0.0001 | +0.0007 |
+| (H2O)2 | RI-MP2 | -152.34094243 | -0.0006 | +0.0005 | +0.0019 |
+| Benzene | RI-MP2 | -231.33330698 | +0.0018 | +0.0211 | +0.0059 |
+
 ## Setup
 
 - Machine: 4-core Intel Xeon @ 2.30 GHz VM, 15 GB RAM, Ubuntu 24.04. Each run is
@@ -261,8 +298,9 @@ conda-forge (linked to MKL), not Ubuntu's 1.3.2 on OpenBLAS, so its Psi4
 timings are a different series from the 2026-12-19 ones. NWChem is Ubuntu
 24.04's package and PySCF is the version pinned in `uv.lock`.
 
-- `make extract-ferric` builds the repository's top-level `Dockerfile` and
-  copies the ferric binary and its libint2 and libxc out of it into `ferric/`.
+- `make extract-ferric` builds the `ferric-payload` stage of the repository's
+  top-level `Dockerfile` and writes the ferric binary, libint2 and libxc into
+  `ferric/`. `JOBS=n` caps the compile jobs.
 - `make build` builds the harness image around that payload.
 - `make smoke` runs every code on one water with one thread (seconds).
 - `make benchmarks` runs the full set. `THREADS`, `NS`, `CASES`, `CODES`,
@@ -296,7 +334,11 @@ Run outputs (ferric's `.jsonl` event logs, NWChem scratch files, `.log` and
 - `python3 tools/run_nwchem_compare.py inputs out.json [pbe0-exact|pbe0-exact-link]`
   runs the two NWChem reruns: 48 and 96 atoms, 3 rounds, ferric then NWChem
   in each round (`FERRIC_BIN` and `NWCHEM_CMD` override the commands).
-- `python3 tools/summarize.py results.json` prints the tables above.
+- `python3 tools/summarize.py results.json` prints the timing tables.
+- `inputs/parity/<method>/<code>/`: the energy-parity inputs, also written by
+  `tools/gen_inputs.py`; `python3 -m unittest discover -s tools` checks that
+  the committed files match it. `tools/compare.py inputs OUTDIR` keeps each
+  run's inputs and outputs under `OUTDIR/runs/`.
 
 The PySCF inputs here differ from the ones that ran only in layout (imports
 first, unused imports removed, the `gto.M` call split over lines, for lint);
