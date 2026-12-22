@@ -78,7 +78,7 @@ use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::site_basis::SiteBasis;
 use ferric_mp2::canonical::dense_ao_eri;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+use ferric_mp2::rimp2::compute_rpa_intermediates;
 use ferric_pbc::dense_aft::{
     DenseAftEri, ExxDiv, DEFAULT_DENSE_AFT_MAX_BYTES, DEFAULT_DENSE_AFT_PRECISION,
 };
@@ -853,16 +853,12 @@ fn run_pdep_rpa_from_parts_reproduces_the_molecular_path_bitwise() {
     // Exactly the config gamma_drpa hands to ferric-rpa.
     let cfg = pdep_config(DEFAULT_GAMMA_DRPA_QUAD_POINTS, AMPLE);
     let inter = compute_rpa_intermediates(
-        &mol,
         &obs,
         &dfbs,
         op,
         &rhf,
-        &RiMp2Config {
-            frozen_core: cfg.frozen_core,
-            memory_budget_bytes: cfg.memory_budget_bytes,
-            ..Default::default()
-        },
+        &rhf.orbital_spaces(&mol, cfg.frozen_core).unwrap(),
+        cfg.memory_budget_bytes,
     )
     .unwrap();
     let (nocc, nvir) = (inter.nocc, inter.nvir);

@@ -1241,8 +1241,27 @@ fn u_parts_entries_reproduce_the_molecular_drivers_bitwise() {
         memory_budget_bytes: cfg.memory_budget_bytes,
         ..Default::default()
     };
-    let ia = compute_rpa_intermediates_spin(&mol, &obs, &dfbs, op, &u, &mp2_cfg, true).unwrap();
-    let ib = compute_rpa_intermediates_spin(&mol, &obs, &dfbs, op, &u, &mp2_cfg, false).unwrap();
+    let spaces = u.orbital_spaces(&mol, mp2_cfg.frozen_core).unwrap();
+    let ia = compute_rpa_intermediates_spin(
+        &obs,
+        &dfbs,
+        op,
+        &u,
+        &spaces,
+        mp2_cfg.memory_budget_bytes,
+        true,
+    )
+    .unwrap();
+    let ib = compute_rpa_intermediates_spin(
+        &obs,
+        &dfbs,
+        op,
+        &u,
+        &spaces,
+        mp2_cfg.memory_budget_bytes,
+        false,
+    )
+    .unwrap();
     assert_eq!((ia.nocc, ib.nocc), (2, 1));
 
     // UMP2.

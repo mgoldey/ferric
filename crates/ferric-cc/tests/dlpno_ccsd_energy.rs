@@ -55,12 +55,12 @@ fn water_ccsd() -> Case {
     let nvir = obs.nbasis() - nocc;
     let ovov = {
         let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
-            &mol,
             &obs,
             &dfbs,
             Operator::coulomb(),
             &rhf,
-            &ferric_mp2::rimp2::RiMp2Config::default(),
+            &rhf.orbital_spaces(&mol, 0).unwrap(),
+            None,
         )
         .unwrap();
         let b = &inter.b_ov; // (naux, nocc*nvir)

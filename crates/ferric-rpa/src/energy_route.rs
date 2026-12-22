@@ -39,7 +39,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config, RpaIntermediates};
+use ferric_mp2::rimp2::{compute_rpa_intermediates, RpaIntermediates};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ndarray::Array2;
@@ -239,14 +239,15 @@ pub fn run_pdep_rpa_energy(
         "PDEP-RPA",
         crate::budget::EnergyRoutePlanes::AuxBasisLogDet,
     )?;
-    let mp2_cfg = RiMp2Config {
-        frozen_core: config.frozen_core,
-        // The AO tier's budget (what the persistent planes leave).
-        memory_budget_bytes: Some(pool_charge.ao_budget()),
-        ..Default::default()
-    };
     let t_setup = crate::timing::Stage::start("pdep:rpa_intermediates(ERI3+metric+MOtransform)");
-    let inter = compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
+    let inter = compute_rpa_intermediates(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &rhf.orbital_spaces(mol, config.frozen_core)?,
+        Some(pool_charge.ao_budget()),
+    )?;
     t_setup.end();
     let freq = pool_charge.reserve_drpa_phase()?;
     let (eps_occ, eps_vir) = active_energies(&inter, rhf);

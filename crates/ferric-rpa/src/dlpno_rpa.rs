@@ -374,14 +374,16 @@ pub fn run_pdep_rpa_pno(
     config: &PdepRpaConfig,
     t_cut_pno: f64,
 ) -> Result<(f64, usize, DlpnoRpaTransform), FerricError> {
-    use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+    use ferric_mp2::rimp2::compute_rpa_intermediates;
 
-    let mp2_cfg = RiMp2Config {
-        frozen_core: config.frozen_core,
-        memory_budget_bytes: config.memory_budget_bytes,
-        ..Default::default()
-    };
-    let inter = compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
+    let inter = compute_rpa_intermediates(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &rhf.orbital_spaces(mol, config.frozen_core)?,
+        config.memory_budget_bytes,
+    )?;
     let eps = rhf.eps_r();
 
     // Boys centers are only needed as diagnostics when no occupied screening is
@@ -475,7 +477,7 @@ mod tests {
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_integrals::operator::Operator;
-    use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+    use ferric_mp2::rimp2::compute_rpa_intermediates;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
     use ferric_scf::ScfResult;
@@ -547,16 +549,12 @@ mod tests {
 
     fn intermediates(r: &Ref) -> RpaIntermediates {
         compute_rpa_intermediates(
-            &r.mol,
             &r.obs,
             &r.dfbs,
             r.op,
             &r.rhf,
-            &RiMp2Config {
-                frozen_core: 0,
-                memory_budget_bytes: None,
-                ..Default::default()
-            },
+            &r.rhf.orbital_spaces(&r.mol, 0).unwrap(),
+            None,
         )
         .unwrap()
     }

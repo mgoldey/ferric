@@ -96,12 +96,12 @@ fn intermediates_have_the_retained_virtual_count() {
     let c = pair(&water());
     for case in &c {
         let i = compute_rpa_intermediates(
-            &case.mol,
             &case.obs,
             &case.dfbs,
             op(),
             &case.scf,
-            &RiMp2Config::default(),
+            &case.scf.orbital_spaces(&case.mol, 0).unwrap(),
+            None,
         )
         .unwrap();
         assert_eq!((i.nocc, i.nvir), (5, 19));

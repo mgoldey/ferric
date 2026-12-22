@@ -77,7 +77,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config, RpaIntermediates};
+use ferric_mp2::rimp2::{compute_rpa_intermediates, RpaIntermediates};
 use ferric_rpa::energy::{
     eval_trace_log_summands_aux_budgeted, eval_trace_log_summands_budgeted,
     rpa_correlation_energy_from_summands, trace_log_sum,
@@ -123,11 +123,15 @@ fn system(file: &str, frozen_core: usize) -> System {
         .with_density_conv(1e-9);
     let rhf = solve_rhf(&ParallelContext::default(), &mol, &obs, op, &bounds, &cfg).unwrap();
     assert!(rhf.converged, "{file}: RHF not converged");
-    let mp2_cfg = RiMp2Config {
-        frozen_core,
-        ..Default::default()
-    };
-    let inter = compute_rpa_intermediates(&mol, &obs, &dfbs, op, &rhf, &mp2_cfg).unwrap();
+    let inter = compute_rpa_intermediates(
+        &obs,
+        &dfbs,
+        op,
+        &rhf,
+        &rhf.orbital_spaces(&mol, frozen_core).unwrap(),
+        None,
+    )
+    .unwrap();
     System {
         mol,
         obs,

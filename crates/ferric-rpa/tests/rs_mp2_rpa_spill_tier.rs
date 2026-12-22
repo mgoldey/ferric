@@ -68,7 +68,7 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::jk_storage::Tier;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_mp2::rimp2::{
-    compute_rpa_intermediates, spin_components_from_b_ov, stream_dressed_mo_band, RiMp2Config,
+    compute_rpa_intermediates, spin_components_from_b_ov, stream_dressed_mo_band,
 };
 use ferric_rpa::budget::ScanCharge;
 use ferric_rpa::rs_mp2_rpa::{
@@ -234,11 +234,6 @@ fn ample_budget_is_bitwise_the_in_core_path() {
         assert_eq!(charge_at(&sys, AMPLE).ao_tier, Tier::InCore);
         let got =
             rs_mp2_lr_rpa_scan(&sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, &cfg, &[w], &BOTH).unwrap();
-        let ri = RiMp2Config {
-            frozen_core: cfg.frozen_core,
-            memory_budget_bytes: Some(AMPLE),
-            ..Default::default()
-        };
         // The scan's dRPA is energy-only (`energy_only_drpa_cfg`): no
         // per-frequency eigenvalues or inverse dielectric, no diagnostic, so
         // with nothing truncated it takes the aux-basis log-det route
@@ -252,8 +247,15 @@ fn ample_budget_is_bitwise_the_in_core_path() {
         };
         let eps = sys.rhf.eps_r();
         let parts = |op: Operator| {
-            let it = compute_rpa_intermediates(&sys.mol, &sys.obs, &sys.dfbs, op, &sys.rhf, &ri)
-                .unwrap();
+            let it = compute_rpa_intermediates(
+                &sys.obs,
+                &sys.dfbs,
+                op,
+                &sys.rhf,
+                &sys.rhf.orbital_spaces(&sys.mol, cfg.frozen_core).unwrap(),
+                Some(AMPLE),
+            )
+            .unwrap();
             let sc = spin_components_from_b_ov(
                 &it.b_ov,
                 eps,
@@ -296,12 +298,15 @@ fn abs_majorant(sys: &Sys, op: Operator) -> Array2<f64> {
 }
 
 fn intermediates(sys: &Sys, op: Operator, budget: usize) -> ferric_mp2::rimp2::RpaIntermediates {
-    let ri = RiMp2Config {
-        frozen_core: 2,
-        memory_budget_bytes: Some(budget),
-        ..Default::default()
-    };
-    compute_rpa_intermediates(&sys.mol, &sys.obs, &sys.dfbs, op, &sys.rhf, &ri).unwrap()
+    compute_rpa_intermediates(
+        &sys.obs,
+        &sys.dfbs,
+        op,
+        &sys.rhf,
+        &sys.rhf.orbital_spaces(&sys.mol, 2).unwrap(),
+        Some(budget),
+    )
+    .unwrap()
 }
 
 /// The first-order sensitivity sums of the bar, for one operator, from the
@@ -388,14 +393,16 @@ fn b_ov_differs_by_at_most_the_reduction_order_bound() {
             for op in [Operator::coulomb(), Operator::erf(w), Operator::erfc(w)] {
                 let m_b = abs_majorant(&sys, op);
                 let at = |b: usize| {
-                    let ri = RiMp2Config {
-                        frozen_core: 2,
-                        memory_budget_bytes: Some(b),
-                        ..Default::default()
-                    };
-                    compute_rpa_intermediates(&sys.mol, &sys.obs, &sys.dfbs, op, &sys.rhf, &ri)
-                        .unwrap()
-                        .b_ov
+                    compute_rpa_intermediates(
+                        &sys.obs,
+                        &sys.dfbs,
+                        op,
+                        &sys.rhf,
+                        &sys.rhf.orbital_spaces(&sys.mol, 2).unwrap(),
+                        Some(b),
+                    )
+                    .unwrap()
+                    .b_ov
                 };
                 let (a, b) = (at(AMPLE), at(ao_budget));
                 let mut worst: f64 = 0.0;

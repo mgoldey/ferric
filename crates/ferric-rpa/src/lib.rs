@@ -114,7 +114,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::omega_ri::RiFit;
-use ferric_mp2::rimp2::{compute_rpa_intermediates_fitted, RiMp2Config};
+use ferric_mp2::rimp2::compute_rpa_intermediates_fitted;
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{Array1, Array2};
 
@@ -441,7 +441,7 @@ impl RpaPoolCharge {
 
     /// The budget the AO tier is chosen at: what the run's budget leaves
     /// after the persistent planes and the stream chunk. Hand it to
-    /// `ThreeIndexSource::build` through `RiMp2Config::memory_budget_bytes`
+    /// `ThreeIndexSource::build` through the builders' `memory_budget_bytes`
     /// (never 0, which reads as unset), so the tier built is the tier
     /// charged.
     pub(crate) fn ao_budget(&self) -> usize {
@@ -836,14 +836,16 @@ pub fn run_pdep_rpa_fitted(
     // Step 1: Build RI-MO B^P_ia tensor and V^{-1/2}. RPA only needs the
     // occ-vir block; skip the full-MP2 amplitudes/density that the gradient
     // path requires.
-    let mp2_cfg = RiMp2Config {
-        frozen_core: config.frozen_core,
-        // The AO tier's budget (what the persistent planes leave).
-        memory_budget_bytes: Some(pool_charge.ao_budget()),
-        ..Default::default()
-    };
     let _t_setup = crate::timing::Stage::start("pdep:rpa_intermediates(ERI3+metric+MOtransform)");
-    let inter = compute_rpa_intermediates_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, fit)?;
+    let inter = compute_rpa_intermediates_fitted(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &rhf.orbital_spaces(mol, config.frozen_core)?,
+        Some(pool_charge.ao_budget()),
+        fit,
+    )?;
     _t_setup.end();
     let freq = pool_charge.reserve_drpa_phase()?;
     run_pdep_rpa_from_intermediates_panelled(&inter, mol, obs, dfbs, op, rhf, (config, freq))
@@ -1201,7 +1203,7 @@ pub(crate) fn run_pdep_rpa_eigensolve(
 /// test can catch it — there is nothing to catch. This was found 2026-07-26 by
 /// mutation testing: two seeded mutations (wrong `op`, zeroed `frozen_core`)
 /// escaped every test, while their harmful siblings — wrong *intermediates*,
-/// and `frozen_core` dropped from the `RiMp2Config` that BUILDS the
+/// and `frozen_core` dropped from the `OrbitalSpaces` that BUILD the
 /// intermediates — were caught immediately.
 ///
 /// **Callers must keep `op` consistent with the operator used to build `inter`
@@ -1754,16 +1756,28 @@ pub fn run_u_pdep_rpa_fitted(
         ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
     )?;
 
-    let mp2_cfg = RiMp2Config {
-        frozen_core: config.frozen_core,
-        memory_budget_bytes: config.memory_budget_bytes,
-        ..Default::default()
-    };
     let _t_setup = crate::timing::Stage::start("updep:rpa_intermediates(ERI3+metric+MOtransform)");
-    let inter_a =
-        compute_rpa_intermediates_spin_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, true, fit)?;
-    let inter_b =
-        compute_rpa_intermediates_spin_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, false, fit)?;
+    let spaces = rhf.orbital_spaces(mol, config.frozen_core)?;
+    let inter_a = compute_rpa_intermediates_spin_fitted(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &spaces,
+        config.memory_budget_bytes,
+        true,
+        fit,
+    )?;
+    let inter_b = compute_rpa_intermediates_spin_fitted(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &spaces,
+        config.memory_budget_bytes,
+        false,
+        fit,
+    )?;
     _t_setup.end();
     debug_assert_eq!(inter_a.naux, inter_b.naux);
     u_pdep_rpa_from_intermediates(&inter_a, &inter_b, rhf, (config, freq))
