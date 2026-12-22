@@ -320,7 +320,7 @@
       "class": "H",
       "reason": "admission"
     },
-    "crates/ferric-mp2/src/opmp3_closed_shell.rs": {
+    "crates/ferric-mp2/src/third_order.rs": {
       "count": 1,
       "class": "N",
       "reason": "the live figure of placed_widths, which records changed widths"
