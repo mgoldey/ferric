@@ -291,7 +291,9 @@ fn final_pass_follows_the_scf_gc_rotation() {
     rc.df_j_aux = Some(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     let r = solve_rhf(&ctx, &mol, &prep, op, &bounds, &rc).expect("rhf");
     let fp = r.cosx_final.expect("final pass ran");
-    let reported = fp.e_final - fp.e_scf_grid;
+    // The grid half alone (RI-J is on, so `e_final` also carries the exact-J
+    // term, `fp.delta_j`).
+    let reported = fp.delta_k;
     let d = r.density_r();
     let n = prep.nbasis();
     let scf_grid = |rot| CosxConfig {

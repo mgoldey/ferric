@@ -5601,7 +5601,7 @@ def run_rhf(
     ``k_builder`` says. A grid is ``(radial, angular)`` or
     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
     ``"nwchem"``. With ``k_builder="cosx"`` the default is the pruned sgx
-    (35, 194) SCF grid plus one final pass on the sgx (50, 302) grid; the
+    (35, 194) SCF grid plus one final pass on the sgx (50, 434) grid; the
     long-range band uses the same SCF grid and no final pass.
     stability_descent: when True, check internal (singlet) stability and, at a
     saddle of the orbital Hessian, follow the downhill eigenvector and
@@ -5791,7 +5791,7 @@ def run_uhf(
     ``k_builder`` raises ValueError). A grid is ``(radial, angular)`` or
     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
     ``"nwchem"``. The default is the pruned sgx (35, 194) SCF grid plus one
-    final pass on the sgx (50, 302) grid.
+    final pass on the sgx (50, 434) grid.
     ``guess`` is ``"minao"`` (default; ``"sad"`` is an alias) or ``"hcore"``. ``stability_descent=True``
     checks internal stability and follows a downhill orbital-Hessian mode off a
     saddle (e.g. O2 triplet/STO-3G, whose default-guess solution is a saddle
@@ -7638,7 +7638,7 @@ def run_dft(
     ``k_builder`` raises ValueError). A grid is ``(radial, angular)`` or
     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
     ``"nwchem"``. The default is the pruned sgx (35, 194) SCF grid plus one
-    final pass on the sgx (50, 302) grid.
+    final pass on the sgx (50, 434) grid.
     `dispersion` adds a dispersion correction to the SCF energy (and, with
     `with_gradient=True`, its analytic gradient to the gradient):
     `"d3bj"` is D3(BJ) with the damping parameters published for

@@ -972,6 +972,8 @@ fn cosx_and_external_potential_results_are_refused() {
         e_final: 0.0,
         npts_scf: 0,
         npts_final: 0,
+        delta_k: 0.0,
+        delta_j: None,
     });
     let err = hessian_of(c, &cosx, &scf_config()).expect_err("COSX");
     assert!(err.to_string().contains("COSX"), "{err}");

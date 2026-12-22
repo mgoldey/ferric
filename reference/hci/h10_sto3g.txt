@@ -1,0 +1,23 @@
+# reference/hci/geometries/h10_chain_0.95.xyz sto-3g (5a,5b) electrons in 10 orbitals (active_start 0); E_RHF -5.23552213; setup 0.1s
+# FCI (ferric CAS-CI): -5.38768431 Ha, 63504 dets, 0.7s, converged true
+     eps1      n_det            E_var          E_PT2      E_var+E_PT2        S2  t_total   t_diag    t_pt2    n_pt2
+   1.0e-2        269      -5.37229837   -1.217910e-2      -5.38447746   1.06e-3     0.0s     0.0s     0.0s    10006
+                             1.539e-2                        3.207e-3   (error vs FCI)
+   3.0e-3        610      -5.37996071   -6.368226e-3      -5.38632894   1.08e-3     0.0s     0.0s     0.0s    14744
+                             7.724e-3                        1.355e-3   (error vs FCI)
+   1.0e-3       2323      -5.38456837   -2.610319e-3      -5.38717869   1.31e-3     0.1s     0.0s     0.0s    23922
+                             3.116e-3                        5.056e-4   (error vs FCI)
+   3.0e-4       8066      -5.38724383   -3.829572e-4      -5.38762679   1.60e-4     0.4s     0.1s     0.0s    21824
+                             4.405e-4                        5.753e-5   (error vs FCI)
+   1.0e-4      13107      -5.38758488   -8.787473e-5      -5.38767276   1.92e-5     0.8s     0.2s     0.1s    18493
+                             9.943e-5                        1.156e-5   (error vs FCI)
+   3.0e-5      22663      -5.38767086   -1.237276e-5      -5.38768323   4.51e-6     1.3s     0.5s     0.1s     9085
+                             1.345e-5                        1.082e-6   (error vs FCI)
+   1.0e-5      29300      -5.38768367   -6.082146e-7      -5.38768427   1.05e-7     1.8s     0.7s     0.2s     2452
+                             6.468e-7                        3.863e-8   (error vs FCI)
+   3.0e-6      31524      -5.38768431   -6.542022e-9      -5.38768431   1.67e-9     2.0s     0.7s     0.2s      228
+                             6.718e-9                       1.757e-10   (error vs FCI)
+   1.0e-6      31752      -5.38768431     0.000000e0      -5.38768431  7.76e-22     2.1s     0.7s     0.2s        0
+                           -5.329e-14                      -5.329e-14   (error vs FCI)
+# extrapolation to E_PT2 -> 0 (last 3 points): E = -5.38768431 (slope -0.064, rms 9.8e-11); from E_var alone: -5.38768431
+# extrapolation error vs FCI: -1.199e-10; best E_var+E_PT2 error: -5.329e-14
