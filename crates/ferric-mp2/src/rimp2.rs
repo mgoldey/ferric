@@ -21,7 +21,7 @@ use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::store::{Panels, Residency, StoreWant, Tier};
-use ndarray::{Array2, Array3, CowArray};
+use ndarray::{Array2, Array3};
 use ndarray_linalg::{Cholesky, Eigh, UPLO};
 
 /// Configuration for RI-MP2.
@@ -962,95 +962,65 @@ pub(crate) fn mo_transform_rows_into(
     c_right: &Array2<f64>,
     out: ndarray::ArrayViewMut2<'_, f64>,
 ) {
-    mo_transform_rows_with(c_left.ncols(), c_right, out, |q| {
-        // Contract the SMALLER MO index (c_left, typically nocc) first:
-        // half = c_left^T (Q|μν) is (nleft, nao), costing nao^2*nleft;
-        // then half·c_right is (nleft, nright), costing nao*nleft*nright.
-        // The old order (c_right first) cost nao^2*nright then
-        // nao*nleft*nright -- since nright (nvir) >> nleft (nocc) at
-        // production scale, that was ~nright/nleft times more FLOPs on
-        // the dominant first GEMM (e.g. ~14x at benzene/aug-cc-pVTZ,
-        // nocc=15 vs nvir=393). Same contraction, reordered per the
-        // exactness note above -- not approximated. Matches PySCF's
-        // ao2mo (nr_ao2mo.c AO2MOmmm_nr_s2_iltj, occupied-first),
-        // Psi4's DFMP2 form_Aia (occupied N-dim first), and NWChem's
-        // XF3cI_Step12b (q->i before p->a); this is the same
-        // occupied-orbital-first pattern already applied to the SCF
-        // DF-K exchange build (see df_k.rs's build_from_occ_impl).
-        CowArray::from(c_left.t().dot(&rows.slice(ndarray::s![q, .., ..])))
-    })
+    let pair = [crate::mo_factors::MoPair::new(c_left, c_right)];
+    mo_transform_pairs_into(rows, &pair, &mut [out]);
 }
 
-/// The first half of [`mo_transform_rows`] alone: `half[q] = c_leftᵀ (Q|μν)`
-/// `(qc, nleft, nao)`, for several pairs that share `c_left`
-/// ([`mo_transform_rows_from_half_into`] finishes each with the same bits).
-pub(crate) fn mo_half_rows(
+/// [`mo_transform_rows_into`] for several pairs at once, `outs[k]` for
+/// `pairs[k]`. Pairs with the same (one and the same array) `c_left` share the
+/// first product of each row, which one worker holds for one row at a time
+/// (`nleft·nao`): a row's bits are those of the pair transformed alone.
+///
+/// Each row of `rows` owns its output rows and reads only its own AO slab.
+/// Serial below [`PAR_MO_TRANSFORM_WORK_THRESHOLD`], over rayon with BLAS at
+/// one thread above.
+pub(crate) fn mo_transform_pairs_into(
     rows: ndarray::ArrayView3<'_, f64>,
-    c_left: &Array2<f64>,
-) -> ndarray::Array3<f64> {
-    let (qc, nao) = (rows.shape()[0], rows.shape()[2]);
-    let mut half = ndarray::Array3::<f64>::zeros((qc, c_left.ncols(), nao));
-    let one = |q: usize, mut h: ndarray::ArrayViewMut2<f64>| {
-        h.assign(&c_left.t().dot(&rows.slice(ndarray::s![q, .., ..])));
-    };
-    if qc * c_left.ncols() * nao < PAR_MO_TRANSFORM_WORK_THRESHOLD {
-        for (q, h) in half.outer_iter_mut().enumerate() {
-            one(q, h);
+    pairs: &[crate::mo_factors::MoPair<'_>],
+    outs: &mut [ndarray::ArrayViewMut2<'_, f64>],
+) {
+    let qc = rows.shape()[0];
+    let width: usize = pairs.iter().map(|p| p.width()).sum();
+    assert_eq!(pairs.len(), outs.len(), "one output per pair");
+    let mut jobs: Vec<Vec<ndarray::ArrayViewMut1<'_, f64>>> =
+        (0..qc).map(|_| Vec::with_capacity(pairs.len())).collect();
+    for (p, out) in pairs.iter().zip(outs) {
+        assert_eq!(out.dim(), (qc, p.width()), "MO rows of another shape");
+        for (job, row) in jobs.iter_mut().zip(out.outer_iter_mut()) {
+            job.push(row);
         }
-    } else {
-        use rayon::prelude::*;
-        ferric_integrals::blas_threads::with_blas_threads(1, || {
-            half.outer_iter_mut()
-                .into_par_iter()
-                .enumerate()
-                .for_each(|(q, h)| one(q, h));
-        });
     }
-    half
-}
-
-/// [`mo_transform_rows_into`] from its first half ([`mo_half_rows`]): the same
-/// second GEMM per row, so the same bits.
-pub(crate) fn mo_transform_rows_from_half_into(
-    half: ndarray::ArrayView3<'_, f64>,
-    c_right: &Array2<f64>,
-    out: ndarray::ArrayViewMut2<'_, f64>,
-) {
-    mo_transform_rows_with(half.shape()[1], c_right, out, |q| {
-        CowArray::from(half.slice(ndarray::s![q, .., ..]))
-    })
-}
-
-/// The per-row driver of [`mo_transform_rows`]: `mo[q] = half(q) · c_right`,
-/// serial below [`PAR_MO_TRANSFORM_WORK_THRESHOLD`], over rayon above. Each
-/// q owns a disjoint output row and reads only its own AO slab, so a row's
-/// bits do not depend on the fan-out; BLAS stays at its ambient (serial,
-/// OPENBLAS_NUM_THREADS=1) count inside each closure, never raised under rayon.
-fn mo_transform_rows_with<'h>(
-    nleft: usize,
-    c_right: &Array2<f64>,
-    mut mo_blk: ndarray::ArrayViewMut2<'_, f64>,
-    half: impl Fn(usize) -> CowArray<'h, f64, ndarray::Ix2> + Sync,
-) {
-    let width = nleft * c_right.ncols();
-    let qc = mo_blk.nrows();
-    assert_eq!(mo_blk.ncols(), width, "MO rows of another width");
-    let mo_transform_row = |q: usize, mut row: ndarray::ArrayViewMut1<f64>| {
-        let bq_mo = half(q).dot(c_right); // (nleft, nright)
-        row.assign(&bq_mo.into_shape_with_order(width).unwrap());
+    let lead = crate::mo_factors::shared_left(pairs);
+    let transform_row = |q: usize, outs: &mut [ndarray::ArrayViewMut1<'_, f64>]| {
+        for (first, p) in pairs.iter().enumerate().filter(|&(k, _)| lead[k] == k) {
+            // Contract the SMALLER MO index (c_left, typically nocc) first:
+            // half = c_left^T (Q|μν) is (nleft, nao), costing nao^2*nleft;
+            // then half·c_right is (nleft, nright), costing nao*nleft*nright.
+            // The other order costs nao^2*nright first, nright/nleft times
+            // more on the dominant GEMM (~14x at benzene/aug-cc-pVTZ,
+            // nocc=15 vs nvir=393). PySCF's ao2mo (nr_ao2mo.c), Psi4's DFMP2
+            // form_Aia and NWChem's XF3cI_Step12b also take the occupied index
+            // first, as does the SCF DF-K build (df_k.rs, build_from_occ_impl).
+            let half = p.left.t().dot(&rows.slice(ndarray::s![q, .., ..]));
+            for k in (first..pairs.len()).filter(|&k| lead[k] == first) {
+                let mo = half.dot(pairs[k].right); // (nleft, nright)
+                let flat = mo.into_shape_with_order(outs[k].len());
+                outs[k].assign(&flat.expect("a GEMM result is contiguous"));
+            }
+        }
     };
     if qc * width < PAR_MO_TRANSFORM_WORK_THRESHOLD {
-        for q in 0..qc {
-            mo_transform_row(q, mo_blk.slice_mut(ndarray::s![q, ..]));
+        for (q, outs) in jobs.iter_mut().enumerate() {
+            transform_row(q, outs);
         }
     } else {
         use rayon::prelude::*;
         // Pin BLAS to 1 for the fan-out: a caller may have raised the
         // serial-section count around this whole function (gw mo_b).
         ferric_integrals::blas_threads::with_blas_threads(1, || {
-            ndarray::Zip::indexed(mo_blk.axis_iter_mut(ndarray::Axis(0)))
-                .into_par_iter()
-                .for_each(|(q, row)| mo_transform_row(q, row));
+            jobs.par_iter_mut()
+                .enumerate()
+                .for_each(|(q, outs)| transform_row(q, outs));
         });
     }
 }

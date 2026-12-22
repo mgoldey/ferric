@@ -384,19 +384,45 @@ impl Diis {
         f: &Array2<f64>,
         err: &Array2<f64>,
     ) -> Result<Array2<f64>, FerricError> {
+        match self.push_and_solve(f, err)? {
+            Some((c, kept)) => self.fock_hist.combine(&c, &kept),
+            None => Ok(f.clone()),
+        }
+    }
+
+    /// [`try_step`](Self::try_step) with the extrapolant written over `f`, so
+    /// a solver of large amplitude columns holds no third one: the same bits.
+    /// `f` must be in standard layout (a column always is).
+    pub fn try_step_in_place(
+        &mut self,
+        f: &mut Array2<f64>,
+        err: &Array2<f64>,
+    ) -> Result<(), FerricError> {
+        let Some((c, kept)) = self.push_and_solve(f, err)? else {
+            return Ok(());
+        };
+        let out = f.as_slice_mut().ok_or_else(|| {
+            FerricError::General("DIIS in place needs a standard-layout array".into())
+        })?;
+        self.fock_hist.live().combine(&c, &kept, out)
+    }
+
+    /// Push `(f, err)` and return the coefficients and slots of the
+    /// extrapolant; `None` when it is `f` itself.
+    fn push_and_solve(
+        &mut self,
+        f: &Array2<f64>,
+        err: &Array2<f64>,
+    ) -> Result<Option<(Vec<f64>, Vec<usize>)>, FerricError> {
         self.fock_hist.push(f)?;
         let new_slot = self.err_hist.push(err)?;
         let live = self.err_hist.logical_order();
         let dots = self.err_hist.dots_with(&live, err)?;
         self.gram.set_slot(new_slot, &live, &dots);
-
         if live.len() < 2 {
-            return Ok(f.clone());
+            return Ok(None);
         }
-        let Some((c, kept)) = solve_diis_coeffs(&live, |si, sj| self.gram.get(si, sj)) else {
-            return self.fock_hist.last();
-        };
-        self.fock_hist.combine(&c, &kept)
+        Ok(solve_diis_coeffs(&live, |si, sj| self.gram.get(si, sj)))
     }
 
     /// Coupled UHF DIIS step. Stores (F_α, F_β, err_α, err_β) pairs and
@@ -2420,11 +2446,14 @@ mod tests {
                 in_pool(threads, || {
                     let mut single = Diis::new(4);
                     let mut pair = Diis::new(4);
+                    let mut in_place = Diis::new(4);
                     for (it, ([fa, fb, ea, eb], (w, wa, wb))) in
                         inputs.iter().zip(&want).enumerate()
                     {
                         let got = single.step(fa, ea);
                         let (ga, gb) = pair.step_pair(fa, fb, ea, eb);
+                        let mut over = fa.clone();
+                        in_place.try_step_in_place(&mut over, ea).unwrap();
                         let same = |x: &Array2<f64>, y: &Array2<f64>| {
                             x.iter()
                                 .zip(y.iter())
@@ -2434,6 +2463,7 @@ mod tests {
                             same(&got, w),
                             "{rows}x{cols} step, {threads} threads, iter {it}"
                         );
+                        assert!(same(&over, w), "{rows}x{cols} in place, iter {it}");
                         assert!(
                             same(&ga, wa),
                             "{rows}x{cols} step_pair a, {threads} threads, iter {it}"

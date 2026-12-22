@@ -164,8 +164,7 @@ fn ladder_scratch_terms_are_charged_exactly() {
         let k = (0..NV).find(|k| k * (k + 1) / 2 >= rows).unwrap_or(NV);
         let packing = (16 + (k + 1).min(NV)) * NV * NV;
         let block = rows * NV * NV + rows * (po + pom) + packing;
-        let tau_copy = NO * NO * NV * NV;
-        let want = packed_tau + block.max(tau_copy) + 2 * NO.pow(3) * NV;
+        let want = packed_tau + block + 2 * NO.pow(3) * NV;
         assert_eq!(
             charged(
                 &in_memory(LadderRoute::Ri { block: blk }),

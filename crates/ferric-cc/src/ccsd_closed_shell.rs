@@ -371,37 +371,34 @@ fn staged(
 }
 
 /// What [`staged_ladder`] resolved.
-struct StagedLadder {
-    choice: LadderChoice,
-    ovvv_rows: usize,
+pub(crate) struct StagedLadder<S> {
+    /// The route and its plan at `stage`.
+    pub choice: LadderChoice,
+    /// Where the store tensors live.
+    pub stage: S,
     /// Least memory the dense route needs, for the messages.
-    dense_peak: usize,
+    pub dense_peak: usize,
 }
 
-/// Resolve the ladder with the store tensors free to leave memory. Each route
+/// Resolve the ladder with the store tensors free to leave memory:
+/// `stages` are the places they may take, in the order to try them, and
+/// `plan_for(route, stage, label)` is the solver's plan there. Each route
 /// takes the first stage at which it fits (the RI route: at block width 1, so
-/// a wide block never pushes a tensor out), and the RI block is then the
-/// widest that still fits that stage.
-fn staged_ladder(
-    shape: CsCcsdShape,
+/// a wide block never pushes a tensor out), else the last, and the RI block is
+/// then the widest that still fits that stage. Shared by closed-shell CCSD and
+/// closed-shell LinLCCD (`crate::linlccd_closed_shell`).
+pub(crate) fn staged_ladder<S: Copy>(
+    nv: usize,
     cfg: &CcConfig,
-    budget_bytes: usize,
-    policy: StoragePolicy,
-) -> Result<StagedLadder, FerricError> {
-    let stages = store_stages(shape, budget_bytes);
-    let allowed = match policy {
-        StoragePolicy::Memory => &stages[..1],
-        // Forced disk never recomputes.
-        StoragePolicy::Disk => &stages[..3],
-        StoragePolicy::Auto | StoragePolicy::Recompute => &stages[..],
-    };
-    let at = |route: LadderRoute, stage: StoreStage| {
-        let plan = cs_ccsd_memory_plan(shape, route, budget_bytes);
-        staged(plan, shape, stage, policy)
-    };
+    stages: &[S],
+    plan_for: &dyn Fn(LadderRoute, S, Option<String>) -> MemoryPlan,
+) -> Result<StagedLadder<S>, FerricError> {
     let first_fit = |route: LadderRoute| {
-        let fits = allowed.iter().find(|&&s| at(route, s).check().is_ok());
-        *fits.unwrap_or(&allowed[allowed.len() - 1])
+        let fits = |s: &&S| plan_for(route, **s, None).check().is_ok();
+        *stages
+            .iter()
+            .find(fits)
+            .unwrap_or(&stages[stages.len() - 1])
     };
     let dense = first_fit(LadderRoute::Dense);
     let ri = first_fit(LadderRoute::Ri {
@@ -411,17 +408,36 @@ fn staged_ladder(
         LadderRoute::Dense => dense,
         LadderRoute::Ri { .. } => ri,
     };
-    let choice = resolve_ladder(shape.nv, cfg, &|route, label| match label {
-        Some(label) => {
-            let plan = labelled_plan(shape, route, budget_bytes, label);
-            staged(plan, shape, stage_of(route), policy)
-        }
-        None => at(route, stage_of(route)),
+    let choice = resolve_ladder(nv, cfg, &|route, label| {
+        plan_for(route, stage_of(route), label)
     })?;
     Ok(StagedLadder {
-        ovvv_rows: stage_of(choice.route).ovvv_rows,
+        stage: stage_of(choice.route),
         choice,
-        dense_peak: at(LadderRoute::Dense, dense).peak_bytes(),
+        dense_peak: plan_for(LadderRoute::Dense, dense, None).peak_bytes(),
+    })
+}
+
+/// [`staged_ladder`] over the [`store_stages`] `policy` allows.
+fn staged_ccsd_ladder(
+    shape: CsCcsdShape,
+    cfg: &CcConfig,
+    budget_bytes: usize,
+    policy: StoragePolicy,
+) -> Result<StagedLadder<StoreStage>, FerricError> {
+    let stages = store_stages(shape, budget_bytes);
+    let allowed = match policy {
+        StoragePolicy::Memory => &stages[..1],
+        // Forced disk never recomputes.
+        StoragePolicy::Disk => &stages[..3],
+        StoragePolicy::Auto | StoragePolicy::Recompute => &stages[..],
+    };
+    staged_ladder(shape.nv, cfg, allowed, &|route, stage, label| {
+        let plan = match label {
+            Some(label) => labelled_plan(shape, route, budget_bytes, label),
+            None => cs_ccsd_memory_plan(shape, route, budget_bytes),
+        };
+        staged(plan, shape, stage, policy)
     })
 }
 
@@ -438,7 +454,7 @@ pub fn plan_ladder(
     cfg: &CcConfig,
     budget_bytes: usize,
 ) -> Result<LadderChoice, FerricError> {
-    Ok(staged_ladder(shape, cfg, budget_bytes, storage_policy()?)?.choice)
+    Ok(staged_ccsd_ladder(shape, cfg, budget_bytes, storage_policy()?)?.choice)
 }
 
 /// The plan of one closed-shell CCSD run: the ladder route, and where the
@@ -469,15 +485,15 @@ pub fn cs_ccsd_plan(
     let policy = storage_policy()?;
     let StagedLadder {
         choice,
-        ovvv_rows,
+        stage,
         dense_peak,
-    } = staged_ladder(shape, cfg, budget_bytes, policy)?;
+    } = staged_ccsd_ladder(shape, cfg, budget_bytes, policy)?;
     let route = choice.route;
     let label = choice.plan.label().to_string();
     let mut plan = labelled_plan(shape, route, budget_bytes, label);
     let wants = [
         diis_want(shape),
-        crate::ovvv_store::want(shape.no, shape.nv, ovvv_rows),
+        crate::ovvv_store::want(shape.no, shape.nv, stage.ovvv_rows),
     ];
     let (tiers, ao) = decide_loop_then_ao(&mut plan, &wants, shape.naux, shape.nbas)?;
     note_auto_fallback(
@@ -1846,7 +1862,7 @@ mod tests {
     fn floor(shape: CsCcsdShape, ladder: CcsdLadder, policy: StoragePolicy) -> usize {
         let cfg = ladder_cfg(ladder);
         let ok = |b: usize| {
-            let s = staged_ladder(shape, &cfg, b, policy).unwrap();
+            let s = staged_ccsd_ladder(shape, &cfg, b, policy).unwrap();
             s.choice.plan.check().is_ok()
         };
         let (mut lo, mut hi) = (0usize, 1usize << 50);
@@ -1899,7 +1915,7 @@ mod tests {
             diis_subspace: 6,
         };
         let auto = ladder_cfg(CcsdLadder::Auto);
-        let at = |b, policy| staged_ladder(shape, &auto, b, policy).unwrap().choice;
+        let at = |b, policy| staged_ccsd_ladder(shape, &auto, b, policy).unwrap().choice;
         let held = floor(shape, CcsdLadder::Dense, StoragePolicy::Memory);
         let free = floor(shape, CcsdLadder::Dense, StoragePolicy::Auto);
         assert!(free < held);

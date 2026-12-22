@@ -6,9 +6,9 @@
 //! (H2)3/cc-pVTZ: 3 occupied, 81 virtual orbitals, 180 auxiliary functions, so
 //! the AO 3-index tensor is 10.2 MB, `B_vv` 9.4 MB and `ovvv` 12.7 MB. The
 //! `Memory` run has a budget that holds everything, the others one that does
-//! not hold the AO tensor (nor, for (T), `ovvv`). DLPNO-LinLCCD and LCCD hold
-//! a spin-orbital or four-virtual block that dwarfs their AO tensor, so for
-//! them, on water, only the charge is checked.
+//! not hold the AO tensor (nor, for (T), `ovvv`). LCCD holds a four-virtual
+//! block and DLPNO-LinLCCD a pair-pair overlap cache that dwarf their AO
+//! tensor, so for them, on water, only the charge is checked.
 //!
 //! SLACK = 1 MiB is for what the plans leave out: integral engines, orbital
 //! coefficients and energies, one worker's dressing scratch.
@@ -98,6 +98,12 @@ fn charges_cover_the_heap_on_every_tier() {
             r.unwrap().correlation_energy
         });
     }
+    // In memory the ladder panel takes what 60 MB leave; at 24 MB, little more
+    // than the dressed blocks need, it is narrow and the stores are on disk.
+    check("LinLCCD Full", 24_000_000, ao, |b| {
+        let r = linlccd(mol, obs, aux, OP(), rhf, &cfg(b), LadderVariant::Full);
+        r.unwrap().correlation_energy
+    });
     check("FNO", 5_000_000, ao / 3, |b| {
         let keep = FnoConfig {
             criterion: FnoCriterion::Retained(0.99),

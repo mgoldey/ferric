@@ -54,6 +54,7 @@ use ndarray::Array2;
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::pool::try_reserve_global;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -71,7 +72,9 @@ use ferric_mp2::lmp2_direct::{
 };
 use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
 use ferric_mp2::mo_transform::{dressed_setup_elems, whitened_oo_vv, AoSetup};
-use ferric_mp2::ragged::{kept_fraction, matvec_indexed, solve_ragged_with, Ragged};
+use ferric_mp2::ragged::{
+    kept_fraction, matvec_indexed_from, pcg_tier, solve_bytes_at, solve_ragged_into, Ragged,
+};
 
 /// Configuration for amplitude-threshold LinLCCD.
 #[derive(Debug, Clone)]
@@ -305,13 +308,13 @@ pub fn amplitude_linlccd_with_virtuals(
     // HARD: every reservation on this plan is a dense tensor with no streaming
     // fallback in this driver but the AO tensor, whose tier is decided first, so
     // there is no None branch to take and a soft gate would be decoration.
-    // `_charge` is held to the end of the function, which is where those tensors
-    // die.
+    // The charge is the build's; the solve swaps it for its own
+    // ([`linlccd_masked_solve`]).
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
     let ao = ladder_setup(&shapes, variant).decide(&mut plan)?;
-    let _charge = plan.commit()?;
+    let build_charge = plan.commit()?;
 
     // hh ladder coefficients (ik|jl): the OOOO block is no⁴ — tiny — via
     // the same whitened RI Gram as the canonical implementation. pp ladder:
@@ -328,6 +331,7 @@ pub fn amplitude_linlccd_with_virtuals(
     )?;
     let oo_g = boo_t.t().dot(&boo_t); // rows (i,k), cols (j,l): (ik|jl)
     drop(boo_t);
+    drop(build_charge);
 
     let oo = if matches!(variant, LadderVariant::DriversOnly) {
         None
@@ -361,6 +365,11 @@ pub fn amplitude_linlccd_with_virtuals(
 /// Hylleraas functional: its solver error is first order in the residual).
 /// Non-convergence is a hard error, so
 /// `Ok` implies convergence.
+///
+/// The PCG vectors go where the budget beside the ladder factors and the pair
+/// blocks puts them ([`pcg_tier`]). The pool is debited for the ladder factors
+/// and for the solve as long as there is room; a debit that does not fit is
+/// not a refusal, because the pair blocks exist already.
 fn linlccd_masked_solve(
     rg: &Ragged,
     f_oo: &Array2<f64>,
@@ -368,17 +377,28 @@ fn linlccd_masked_solve(
     pp: PpSource<'_>,
     cfg: &AmplitudeLinLccdConfig,
 ) -> Result<(f64, usize, f64), FerricError> {
-    let matvec = |t: &[Array2<f64>], flops: &mut u64| -> Vec<Array2<f64>> {
-        // F(t) (rayon-parallel, deterministic), then the hh/pp ladders
-        // (ferric_mp2::ladders: per-output-pair tasks, pattern-projected).
-        let mut r = matvec_indexed(rg, f_oo, t, flops);
-        apply_ladders_into(rg, t, oo, &pp, &mut r, flops);
-        r
-    };
-
-    let (t, it, relres, converged, _flops) =
-        solve_ragged_with(rg, cfg.cg_rtol, cfg.cg_max_iter, matvec);
-    if !converged {
+    let ladders = oo.map_or(0, OoGram::heap_bytes) + pp.heap_bytes();
+    let budget = ferric_core::memory::resolve_budget_bytes(cfg.eri3_budget_bytes);
+    let tier = pcg_tier(rg, budget.saturating_sub(ladders));
+    let _ladder_charge = try_reserve_global("LinLCCD ladder factors", ladders);
+    let _solve_charge = try_reserve_global(
+        "LinLCCD pair blocks and PCG vectors",
+        solve_bytes_at(rg, cfg.cg_max_iter, tier),
+    );
+    // F(t) (rayon-parallel, deterministic), then the hh/pp ladders
+    // (ferric_mp2::ladders: per-output-pair tasks, pattern-projected).
+    let solve = solve_ragged_into(
+        rg,
+        cfg.cg_rtol,
+        cfg.cg_max_iter,
+        tier,
+        |t, first, out, flops| {
+            matvec_indexed_from(rg, f_oo, t, first, out, flops);
+            apply_ladders_into(rg, t, oo, &pp, first, out, flops);
+        },
+    )?;
+    let (t, it, relres) = (solve.t, solve.iterations, solve.relres);
+    if !solve.converged {
         return Err(FerricError::General(format!(
             "linlccd_amplitude(ragged): CG failed to converge (relres {relres:.2e} after {it} iters)"
         )));

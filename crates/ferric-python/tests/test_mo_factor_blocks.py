@@ -232,7 +232,10 @@ def test_ccsd_undressed_ladder(sys):
     with pytest.raises(ValueError, match="start has shape"):
         ferric.ri_ladder_undressed(store, tau, start=np.zeros((1, 1, nv, nv)))
     held = [ferric.ri_ladder_undressed_scratch_elems(no, nv, b) for b in (1, nv)]
-    assert held[0] >= no**2 * nv**2 and held[1] >= held[0]
+    pairs = [(n * (n + 1) // 2, n * (n - 1) // 2) for n in (no, nv)]
+    packed = sum(o * v for o, v in zip(*pairs))
+    rows = [nv, nv * (nv + 1) // 2]
+    assert held == [packed + ferric.ladder_block_elems(no, nv, r) for r in rows]
 
 
 def test_ladder_block_scratch_is_the_panel_its_z_rows_and_the_packing_rows():

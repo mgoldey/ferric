@@ -10,6 +10,8 @@
 //! * the `ovvv` integrals of closed-shell CCSD, on both ladder routes, and of
 //!   closed-shell (T), at budgets that read them in several panels,
 //! * the DIIS histories (closed-shell CCSD, LinLCCD; `VecHistory` on disk),
+//! * the drivers `(ia|jb)` of closed-shell LinLCCD (full), and `B_vv` of its
+//!   RI ladder,
 //! * the LCCD GMRES Krylov basis,
 //! * the EOM-CCSD Davidson subspace and its products.
 //!
@@ -17,7 +19,7 @@
 //!
 //! `DressedRi` is also checked directly with an odd panel width
 //! that cuts across the dressing chunks.
-use ferric_cc::ccsd_closed_shell::{ccsd_closed_shell, cs_ccsd_plan, CsCcsdShape};
+use ferric_cc::ccsd_closed_shell::{ccsd_closed_shell, cs_ccsd_plan, CsCcsdShape, LadderRoute};
 use ferric_cc::ccsd_t_closed_shell::{ccsd_t_closed_shell, cs_t_plan, CsTShape};
 use ferric_cc::dlpno_linlccd::dlpno_linlccd_hh;
 use ferric_cc::eom_ccsd::{eom_ccsd_singlets, EomCcsdConfig};
@@ -50,6 +52,8 @@ const AO: Moves<'static> = (AO_TENSOR_LABEL, Tier::Recompute);
 const OVVV: Moves<'static> = ("ovvv (kd|ac)", Tier::Recompute);
 /// Amplitude and error histories cannot be recomputed: they go to disk.
 const DIIS: Moves<'static> = ("DIIS error history", Tier::Disk);
+/// The drivers of closed-shell LinLCCD (full), read once per iteration.
+const OVOV: Moves<'static> = ("(ia|jb) at [(i,j)]", Tier::Disk);
 
 fn bits(xs: &[f64]) -> Vec<u64> {
     xs.iter().map(|x| x.to_bits()).collect()
@@ -116,7 +120,7 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
     });
 
     let variants: [(LadderVariant, &[Moves]); 3] = [
-        (LadderVariant::Full, &[AO, DIIS]),
+        (LadderVariant::Full, &[AO, OVOV, DIIS]),
         (LadderVariant::Hh, &[AO]),
         (LadderVariant::DriversOnly, &[AO]),
     ];
@@ -130,7 +134,12 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
         });
     }
 
-    assert_tiers_agree("DLPNO-LinLCCD", &[AO], || {
+    let moves = [
+        ("DLPNO-LinLCCD(hh) setup", Tier::Recompute),
+        ("PairOverlaps", Tier::Recompute),
+        DIIS,
+    ];
+    assert_tiers_agree("DLPNO-LinLCCD", &moves, || {
         let r = dlpno_linlccd_hh(&mol, &obs, &dfbs, op, &rhf, &cfg, 1e-6, None).unwrap();
         vec![r.correlation_energy]
     });
@@ -328,6 +337,51 @@ fn linlccd_hh_in_virtual_panels_is_the_one_panel_answer() {
     }
 }
 
+/// LinLCCD (full) on water/cc-pVDZ at the least budget it runs in at full DIIS
+/// depth: the RI ladder in place of the packed rows, every store off memory.
+/// The same bits from disk and with the AO tensor recomputed, and the ample
+/// dense-ladder answer to the convergence threshold.
+#[test]
+fn full_linlccd_off_memory_is_the_in_memory_answer() {
+    let w = water("cc-pvdz");
+    let op = Operator::coulomb();
+    let cfg = |b| CcConfig {
+        memory_budget_bytes: b,
+        energy_conv: 1e-12,
+        ..Default::default()
+    };
+    let shape = LinLccdShape {
+        no: 5,
+        nv: w.obs.nbasis() - 5,
+        nbas: w.obs.nbasis(),
+        naux: w.dfbs.nbasis(),
+        diis_subspace: cfg(None).diis_subspace,
+    };
+    let run = |b| {
+        let c = cfg(b);
+        let r = linlccd(&w.mol, &w.obs, &w.dfbs, op, &w.rhf, &c, LadderVariant::Full).unwrap();
+        (r.correlation_energy, r.ladder_route)
+    };
+    let plan = |b| cs_linlccd_plan(shape, LadderVariant::Full, &cfg(Some(b)), b).unwrap();
+    let budget = least_off_memory_budget(|b| {
+        let p = plan(b);
+        p.plan.check().is_ok() && p.diis_subspace == shape.diis_subspace
+    });
+    let tight = assert_off_memory_tiers_agree("LinLCCD full, tight", &[AO, OVOV], || {
+        let (e, route) = run(Some(budget));
+        assert!(matches!(route, Some(LadderRoute::Ri { .. })), "{route:?}");
+        vec![e]
+    });
+    let _g = policy_lock();
+    let (ample, route) = placed_under(StoragePolicy::Memory, || run(None)).0;
+    assert_eq!(route, Some(LadderRoute::Dense));
+    assert!((tight[0] - ample).abs() < 1e-11, "{} vs {ample}", tight[0]);
+    // Under `auto` the depth never shrinks while the history can leave.
+    let auto = placed_under(StoragePolicy::Auto, || plan(budget)).0;
+    assert_eq!(auto.diis_subspace, shape.diis_subspace);
+    assert_eq!(auto.diis, Tier::Disk);
+}
+
 /// Closed-shell (T) on water/cc-pVDZ at the least budget it runs in, `ovvv` in
 /// several panels: the same bits from disk and recomputed, and the in-memory
 /// answer to rounding.
@@ -365,7 +419,8 @@ fn cs_t_in_ovvv_panels_is_the_in_memory_answer() {
 }
 
 /// Local LinLCCD: the AO tensor behind the global route's whitened ladder
-/// blocks, and the RI strips of the integral-direct route.
+/// blocks, the RI strips of the integral-direct route, and on both the vectors
+/// of the amplitude solve.
 #[test]
 fn local_linlccd_energies_are_the_same_bits_on_every_tier() {
     let w = water("6-31g");
@@ -375,15 +430,25 @@ fn local_linlccd_energies_are_the_same_bits_on_every_tier() {
         frozen_core: 1,
         ..Default::default()
     };
-    let strips = [("lmp2_direct per-occupied RI strips", Tier::Disk)];
+    let solve = [
+        ("ragged PCG residual", Tier::Disk),
+        ("ragged PCG amplitudes", Tier::Disk),
+        ("ragged PCG A p", Tier::Disk),
+    ];
+    let global = [&[AO][..], &solve].concat();
+    let direct = [
+        &[("lmp2_direct per-occupied RI strips", Tier::Disk)][..],
+        &solve,
+    ]
+    .concat();
     for variant in [LadderVariant::Hh, LadderVariant::Full] {
-        assert_tiers_agree(&format!("local LinLCCD {variant:?}"), &[AO], || {
+        assert_tiers_agree(&format!("local LinLCCD {variant:?}"), &global, || {
             let r = amplitude_linlccd(&w.mol, &w.obs, &obs_bs, &w.dfbs, op, &w.rhf, &cfg, variant);
             vec![r.unwrap().e_corr]
         });
         assert_tiers_agree(
             &format!("direct local LinLCCD {variant:?}"),
-            &strips,
+            &direct,
             || {
                 let dcfg = DirectConfig::default();
                 let r = amplitude_linlccd_direct(

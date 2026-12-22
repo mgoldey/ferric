@@ -99,6 +99,8 @@ pub mod optimize;
 pub(crate) mod orbital_gradient_gemm;
 /// Cayley/exponential orbital rotation helpers for OO-MP2.
 pub mod orbital_rotation;
+/// Occupied-pair integral blocks `(ia|jb)` one pair at a time, from store panels.
+pub mod ov_pairs;
 /// Projected atomic orbital (PAO) domain construction for local correlation.
 pub mod pair_domains;
 /// Energy-based pair screening for local correlation methods.

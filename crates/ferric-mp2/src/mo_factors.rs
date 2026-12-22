@@ -18,7 +18,7 @@
 //! and a dense tensor gives the bits [`crate::mo_transform::DressedRi`]
 //! always gave (chunks of `MO_STREAM_CHUNK` from row 0).
 
-use crate::rimp2::{mo_transform_rows_into, DressRows};
+use crate::rimp2::{mo_transform_pairs_into, mo_transform_rows, DressRows};
 use ferric_core::FerricError;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_tensors::store::{PanelStore, Panels, Residency, Tier};
@@ -48,62 +48,18 @@ impl<'a> MoPair<'a> {
     }
 }
 
-/// The MO rows `c_leftᵀ (Q|μν) c_right` of each pair for ranges of one fed
-/// AO block: the transform both modes of the pass (dressed [`DressStream`],
-/// undressed [`MoStream`]) share.
-///
-/// Pairs that share their left coefficients (the same matrix, as `ov` and
-/// `oo` share `c_occ`) share the first half-transform `c_leftᵀ (Q|μν)` of
-/// each row range: computed once for the first such pair and kept until the
-/// range moves on (`qc·nleft·nao`). The second GEMM per row is the same as
-/// [`mo_transform_rows`]'s, so the bits are too.
-struct PairRows<'p, 'v> {
-    pairs: &'p [MoPair<'p>],
-    ao: ArrayView3<'v, f64>,
-    /// `lead[k]`: the first pair with pair k's left coefficients, when
-    /// another pair shares them.
-    lead: Vec<Option<usize>>,
-    cache: std::cell::RefCell<Option<(usize, usize, ndarray::Array3<f64>)>>,
-}
-
-impl<'p, 'v> PairRows<'p, 'v> {
-    fn new(pairs: &'p [MoPair<'p>], ao: ArrayView3<'v, f64>) -> Self {
-        let lead = (0..pairs.len())
-            .map(|k| {
-                let same = |j: usize| std::ptr::eq(pairs[j].left, pairs[k].left);
-                let first = (0..pairs.len()).find(|&j| same(j))?;
-                (0..pairs.len()).filter(|&j| same(j)).nth(1).map(|_| first)
-            })
-            .collect();
-        PairRows {
-            pairs,
-            ao,
-            lead,
-            cache: std::cell::RefCell::new(None),
-        }
-    }
-
-    /// Pair `k`'s MO rows `(r.len(), width)` for the local AO rows `r`.
-    fn rows(&self, k: usize, r: std::ops::Range<usize>) -> Array2<f64> {
-        let mut mo = Array2::zeros((r.len(), self.pairs[k].width()));
-        self.rows_into(k, r, mo.view_mut());
-        mo
-    }
-
-    /// [`rows`](Self::rows) written over `out`.
-    fn rows_into(&self, k: usize, r: std::ops::Range<usize>, out: ArrayViewMut2<'_, f64>) {
-        let p = self.pairs[k];
-        let rows = self.ao.slice(s![r.clone(), .., ..]);
-        let Some(l) = self.lead[k] else {
-            return mo_transform_rows_into(rows, p.left, p.right, out);
-        };
-        let mut c = self.cache.borrow_mut();
-        if !matches!(&*c, Some((s0, lk, _)) if *s0 == r.start && *lk == l) {
-            *c = Some((r.start, l, crate::rimp2::mo_half_rows(rows, p.left)));
-        }
-        let half = &c.as_ref().expect("just filled").2;
-        crate::rimp2::mo_transform_rows_from_half_into(half.view(), p.right, out)
-    }
+/// For each pair, the first pair with the same (one and the same array) left
+/// coefficients: pairs that share them (`ov` and `oo` share `c_occ`) share the
+/// first half-transform `c_leftᵀ (Q|μν)` of each row
+/// ([`crate::rimp2::mo_transform_pairs_into`]).
+pub(crate) fn shared_left(pairs: &[MoPair<'_>]) -> Vec<usize> {
+    (0..pairs.len())
+        .map(|k| {
+            (0..k)
+                .find(|&j| std::ptr::eq(pairs[j].left, pairs[k].left))
+                .unwrap_or(k)
+        })
+        .collect()
 }
 
 /// Dressed blocks accumulated from AO rows fed in increasing aux order, into
@@ -120,9 +76,8 @@ pub(crate) struct DressStream<'a, S: DataMut<Elem = f64> = OwnedRepr<f64>> {
     band: (usize, usize),
     chunk: usize,
     out: Vec<ArrayBase<S, Ix2>>,
-    /// MO rows of a chunk that straddles two fed blocks, one per pair
-    /// (allocated on first use: a dense tensor fed whole never needs them,
-    /// its short last chunk included).
+    /// MO rows of a chunk that straddles two fed blocks or whose pairs are
+    /// formed together, one per pair (allocated on first use).
     pend: Vec<Array2<f64>>,
     /// Global aux index of the next row to arrive (`None` before the first).
     pos: Option<usize>,
@@ -207,13 +162,17 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
     }
 
     /// Feed the AO rows `(n, nao, nao)` whose first global aux index is `q0`.
-    /// Rows must arrive in order without gaps. The MO rows come from
-    /// [`PairRows`] (pairs sharing `c_left` share the half-transform).
+    /// Rows must arrive in order without gaps. Pairs sharing `c_left` share
+    /// its half-transform, so their MO rows are formed together.
     pub(crate) fn feed(&mut self, q0: usize, ao: ArrayView3<'_, f64>) -> Result<(), FerricError> {
-        let rows = PairRows::new(self.pairs, ao);
-        let whole = |k, r| CowArray::from(rows.rows(k, r));
-        self.feed_with(q0, ao.shape()[0], whole, |k, r, out| {
-            rows.rows_into(k, r, out)
+        let pairs = self.pairs;
+        let whole = |k: usize, r: std::ops::Range<usize>| {
+            let rows = ao.slice(s![r, .., ..]);
+            CowArray::from(mo_transform_rows(rows, pairs[k].left, pairs[k].right))
+        };
+        let shared = shared_left(pairs).iter().enumerate().any(|(k, &l)| k != l);
+        self.feed_with(q0, ao.shape()[0], (!shared).then_some(whole), |r, outs| {
+            mo_transform_pairs_into(ao.slice(s![r, .., ..]), pairs, outs)
         })
     }
 
@@ -236,21 +195,27 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
         self.feed_with(
             q0,
             n,
-            |k, r| CowArray::from(mo[k].slice(s![r, ..])),
-            |k, r, mut out| out.assign(&mo[k].slice(s![r, ..])),
+            Some(|k: usize, r: std::ops::Range<usize>| CowArray::from(mo[k].slice(s![r, ..]))),
+            |r, outs| {
+                for (out, mo) in outs.iter_mut().zip(mo) {
+                    out.assign(&mo.slice(s![r.clone(), ..]));
+                }
+            },
         )
     }
 
     /// The chunking shared by [`feed`](Self::feed) and
     /// [`feed_mo`](Self::feed_mo): `mo_of(k, rows)` gives output `k`'s MO rows
-    /// for the local rows `rows` of the `n` fed, and `mo_into(k, rows, out)`
-    /// writes them over the part `out` of a chunk that straddles two blocks.
+    /// for the local rows `rows` of the `n` fed, one output at a time, where a
+    /// whole chunk lies in this block; `mo_into(rows, outs)` writes those of
+    /// every output into the chunk held in `pend`, where it straddles two
+    /// blocks or `mo_of` is `None`.
     fn feed_with<'m>(
         &mut self,
         q0: usize,
         n: usize,
-        mo_of: impl Fn(usize, std::ops::Range<usize>) -> CowArray<'m, f64, Ix2>,
-        mo_into: impl Fn(usize, std::ops::Range<usize>, ArrayViewMut2<'_, f64>),
+        mo_of: Option<impl Fn(usize, std::ops::Range<usize>) -> CowArray<'m, f64, Ix2>>,
+        mo_into: impl Fn(std::ops::Range<usize>, &mut [ArrayViewMut2<'_, f64>]),
     ) -> Result<(), FerricError> {
         let pos = *self.pos.get_or_insert(q0);
         if q0 != pos {
@@ -264,7 +229,8 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
             let take = (self.chunk - at % self.chunk).min(n - r);
             let end = at + take;
             let closes = end.is_multiple_of(self.chunk) || end == self.m.ncols();
-            if self.pend_len == 0 && closes {
+            let direct = mo_of.as_ref().filter(|_| self.pend_len == 0 && closes);
+            if let Some(mo_of) = direct {
                 // The rest of a global chunk (or of the aux basis, whose last
                 // chunk is short) lies inside this block: dress it directly.
                 for k in 0..self.widths.len() {
@@ -282,9 +248,9 @@ impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
                         .collect();
                 }
                 let at = self.pend_len..self.pend_len + take;
-                for (k, pend) in self.pend.iter_mut().enumerate() {
-                    mo_into(k, r..r + take, pend.slice_mut(s![at.clone(), ..]));
-                }
+                let pend = self.pend.iter_mut();
+                let mut outs: Vec<_> = pend.map(|p| p.slice_mut(s![at.clone(), ..])).collect();
+                mo_into(r..r + take, &mut outs);
                 self.pend_len += take;
             }
             r += take;
@@ -1028,7 +994,7 @@ fn stored_panel<'a>(
 /// Undressed MO blocks `c_leftᵀ (Q|μν) c_right` (no metric), fed AO rows in
 /// increasing aux order: every row of every pair lands at its global aux row.
 ///
-/// The undressed mode of the one AO→MO pass, on the same [`PairRows`]
+/// The undressed mode of the one AO→MO pass, on the same row
 /// transform as the dressed one. Each output row is the MO transform of its
 /// own AO row, with no sum over aux, so the blocking cannot change a bit, and
 /// the rows equal [`crate::mo_transform::transform_3center_ov`] and friends
@@ -1059,11 +1025,9 @@ impl<'a> MoStream<'a> {
             )));
         }
         let n = ao.shape()[0];
-        let rows = PairRows::new(self.pairs, ao);
-        for k in 0..self.pairs.len() {
-            let mo = rows.rows(k, 0..n);
-            self.out[k].slice_mut(s![q0..q0 + n, ..]).assign(&mo);
-        }
+        let out = self.out.iter_mut();
+        let mut outs: Vec<_> = out.map(|o| o.slice_mut(s![q0..q0 + n, ..])).collect();
+        mo_transform_pairs_into(ao, self.pairs, &mut outs);
         self.pos = q0 + n;
         Ok(())
     }
@@ -1276,7 +1240,7 @@ mod tests {
         let want = dressed_mo_blocks_dense(eri.view(), &m, &pair, chunk)
             .pop()
             .unwrap();
-        let mo = crate::rimp2::mo_transform_rows(eri.view(), &cl, &cr);
+        let mo = mo_transform_rows(eri.view(), &cl, &cr);
         let got = dress_mo_rows(&m, mo.view(), chunk);
         assert!(got
             .iter()

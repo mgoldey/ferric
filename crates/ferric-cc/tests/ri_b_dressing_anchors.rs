@@ -200,11 +200,13 @@ fn closed_shell_cc_family_matches_recorded() {
         -1.511024504710472e-1,
     );
 
-    let dl = dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, op, &r, &cfg, 1e-8, None).unwrap();
-    anchor(
-        "dlpno_linlccd_hh",
-        dl.correlation_energy,
-        -1.740434087888802e-1,
+    // Exact at t_cut_pno = 0; the reference solver converges on its own.
+    let hh = linlccd(&s.mol, &s.obs, &s.dfbs, op, &r, &cfg, LadderVariant::Hh).unwrap();
+    let dl = dlpno_linlccd_hh(&s.mol, &s.obs, &s.dfbs, op, &r, &cfg, 0.0, None).unwrap();
+    let dev = (dl.correlation_energy - hh.correlation_energy).abs();
+    assert!(
+        dev < 1e-9,
+        "dlpno_linlccd_hh is {dev:.3e} Ha off linlccd (hh)"
     );
 }
 

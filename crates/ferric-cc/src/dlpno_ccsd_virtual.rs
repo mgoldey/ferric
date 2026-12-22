@@ -76,7 +76,7 @@
 
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::FerricError;
-use ferric_mp2::local_pno::{build_pno_transforms, PnoTransforms};
+use ferric_mp2::local_pno::{build_pno_transforms, PnoPair, PnoTransforms};
 use ferric_mp2::pair_domains::{PairDomains, PairIndex};
 use ndarray::{Array2, Array4};
 
@@ -101,6 +101,45 @@ pub struct PairPno {
     /// Sum of discarded pair-density occupation weights — this pair's own
     /// estimate of what the truncation threw away.
     pub discarded_weight: f64,
+}
+
+impl PairPno {
+    /// Step 2 of [`PairPnoBasis::build`] for one pair: rediagonalize
+    /// `Qᵀ diag(ε_v) Q` in the PNO space `raw` keeps.
+    ///
+    /// # Errors
+    ///
+    /// [`FerricError::General`] when the eigensolve fails, with the pair named.
+    pub fn semicanonical(raw: &PnoPair, eps_vir: &[f64]) -> Result<Self, FerricError> {
+        let q = &raw.transform; // (nvir x npno), orthonormal columns
+        let npno = q.ncols();
+
+        // --- SEMICANONICALIZATION (see module docs; NOT optional) ---
+        // F^ij_ab = sum_c Q_ca eps_c Q_cb. Taking only a == b here is the
+        // silent-failure mode that cost DLPNO-MP2 0.117 Ha.
+        let mut f_pno = Array2::<f64>::zeros((npno, npno));
+        for a in 0..npno {
+            for b in 0..npno {
+                f_pno[(a, b)] = eps_vir
+                    .iter()
+                    .enumerate()
+                    .map(|(c, e)| q[(c, a)] * q[(c, b)] * e)
+                    .sum();
+            }
+        }
+        let (eps, u) = eigh_dc(&f_pno, Uplo::Upper).map_err(|e| {
+            FerricError::General(format!(
+                "DLPNO-CCSD semicanonicalization failed for pair {:?}: {e}",
+                raw.ij
+            ))
+        })?;
+        Ok(Self {
+            ij: raw.ij,
+            transform: q.dot(&u),
+            eps,
+            discarded_weight: raw.discarded_weight,
+        })
+    }
 }
 
 /// Per-pair semicanonical PNO bases for every retained pair.
@@ -168,35 +207,11 @@ impl PairPnoBasis {
             )));
         }
         let raw: PnoTransforms = build_pno_transforms(domains, nvir, t_cut_pno, t2_pair)?;
-
-        let mut pairs = Vec::with_capacity(raw.pairs.len());
-        for p in &raw.pairs {
-            let q = &p.transform; // (nvir x npno), orthonormal columns
-            let npno = q.ncols();
-
-            // --- SEMICANONICALIZATION (see module docs; NOT optional) ---
-            // F^ij_ab = sum_c Q_ca eps_c Q_cb. Taking only a == b here is the
-            // silent-failure mode that cost DLPNO-MP2 0.117 Ha.
-            let mut f_pno = Array2::<f64>::zeros((npno, npno));
-            for a in 0..npno {
-                for b in 0..npno {
-                    f_pno[(a, b)] = (0..nvir).map(|c| q[(c, a)] * q[(c, b)] * eps_vir[c]).sum();
-                }
-            }
-            let (eps, u) = eigh_dc(&f_pno, Uplo::Upper).map_err(|e| {
-                FerricError::General(format!(
-                    "DLPNO-CCSD semicanonicalization failed for pair {:?}: {e}",
-                    p.ij
-                ))
-            })?;
-
-            pairs.push(PairPno {
-                ij: p.ij,
-                transform: q.dot(&u),
-                eps,
-                discarded_weight: p.discarded_weight,
-            });
-        }
+        let pairs = raw
+            .pairs
+            .iter()
+            .map(|p| PairPno::semicanonical(p, eps_vir))
+            .collect::<Result<_, _>>()?;
         Ok(Self {
             pairs,
             nvir,
