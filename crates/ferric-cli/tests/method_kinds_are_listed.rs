@@ -1,12 +1,7 @@
-//! `SUPPORTED_METHOD_KINDS` must name exactly the `method.kind`s that `run()`
-//! dispatches, and the unknown-kind error must list every one of them.
-//!
-//! The error message used to be a hand-written string beside a separate
-//! `matches!` accept-list, and it drifted: two dispatched kinds were missing
-//! from the message, so a user who typo'd one was told it did not exist. The message is now derived from the list;
-//! this test pins that, and pins the list against the dispatch arms by parsing
-//! the source (running every kind would mean an SCF plus a correlated method
-//! per kind).
+//! The method table (`crates/ferric-cli/src/methods.rs`) is the one list of
+//! kinds: the unknown-kind error lists every one of them, and `run()` reaches
+//! a method through its row only. The source is parsed for the second part
+//! (running every kind would mean an SCF plus a correlated method per kind).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -65,72 +60,62 @@ fn unknown_kind_message_lists_every_supported_kind() {
     }
 }
 
-#[test]
-fn supported_kinds_match_the_dispatch_arms_in_run() {
-    let src = std::fs::read_to_string(workspace_root().join("crates/ferric-cli/src/lib.rs"))
-        .expect("read ferric-cli/src/lib.rs");
-
-    // The body of `try_run()` (the CLI behind `run()`): from its signature to
-    // the next top-level `fn`.
+/// The source of the top-level `name` of `src`, without its comments.
+fn body_of<'a>(src: &'a str, name: &str) -> Vec<&'a str> {
     let start = src
-        .find("pub fn try_run(args: Vec<String>)")
-        .expect("try_run() must exist");
-    let len = src[start..]
-        .find("\nfn ")
-        .expect("a top-level fn must follow try_run()");
-    let body = &src[start..start + len];
+        .find(&format!("fn {name}("))
+        .unwrap_or_else(|| panic!("{name} must exist in lib.rs"));
+    let len = src[start..].find("\n}\n").expect("a top-level fn ends");
+    src[start..start + len]
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect()
+}
 
-    let mut dispatched = BTreeSet::new();
-    // Early-return branches: `if method == "uhf" {` and
-    // `if matches!(method, "b2plyp" | "dsd-pbep86") {`.
-    for line in body.lines() {
-        let t = line.trim();
-        if (t.starts_with("if method == \"") || t.starts_with("if matches!(method, "))
-            && t.ends_with('{')
-        {
-            dispatched.extend(quoted(t));
-        }
-    }
-    // The rows of the method table that hold a run function.
-    let table = std::fs::read_to_string(workspace_root().join("crates/ferric-cli/src/methods.rs"))
-        .expect("read ferric-cli/src/methods.rs");
-    for row in table.split("\n    MethodEntry {\n").skip(1) {
-        let row = row.split("\n    },\n").next().unwrap();
-        if row.contains("\n        energy: Some(") {
-            dispatched.extend(quoted(row.lines().next().unwrap()));
-        }
-    }
-    // The kinds not in the table yet: `"rhf" => run_rhf(...), ... _ => unreachable!()`.
-    let m = body
-        .find("\"rhf\" => run_rhf(")
-        .expect("the main `match method` dispatch must exist in run()");
-    let arms_end = body[m..]
-        .find("_ => unreachable!()")
-        .expect("the dispatch must end in `_ => unreachable!()`");
-    for line in body[m..m + arms_end].lines() {
-        let t = line.trim();
-        if t.starts_with('"') {
-            if let Some(pat) = t.split("=>").next() {
-                dispatched.extend(quoted(pat));
+/// The method table is the only dispatch: it names every supported kind once,
+/// and no function on the way to a run tests for a kind by name. A kind given
+/// its own branch there would run without a row (or past the one it has).
+#[test]
+fn every_kind_is_dispatched_by_the_method_table_alone() {
+    let read = |name: &str| {
+        std::fs::read_to_string(workspace_root().join("crates/ferric-cli/src").join(name))
+            .unwrap_or_else(|e| panic!("read {name}: {e}"))
+    };
+    let table: Vec<String> = read("methods.rs")
+        .split("\n    MethodEntry {\n")
+        .skip(1)
+        .map(|row| {
+            let kind = row.lines().next().expect("a row has a first line");
+            assert!(kind.trim_start().starts_with("kind: "), "{kind}");
+            quoted(kind).remove(0)
+        })
+        .collect();
+    assert_eq!(table, ferric_cli::SUPPORTED_METHOD_KINDS);
+    let distinct: BTreeSet<&String> = table.iter().collect();
+    assert_eq!(distinct.len(), table.len(), "a kind has two rows");
+
+    let lib = read("lib.rs");
+    let mut table_reads = 0;
+    for name in [
+        "try_run",
+        "preflight_correlation",
+        "preflight_local",
+        "run_optimize",
+        "run_frequencies",
+        "run_frequencies_correlated",
+    ] {
+        for line in body_of(&lib, name) {
+            table_reads += line.matches("methods::entry(").count();
+            for kind in ferric_cli::SUPPORTED_METHOD_KINDS {
+                assert!(
+                    !line.contains(&format!("\"{kind}\"")),
+                    "{name} names \"{kind}\" instead of reading its row:\n{line}"
+                );
             }
         }
     }
-
-    let declared: BTreeSet<String> = ferric_cli::SUPPORTED_METHOD_KINDS
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    assert_eq!(
-        declared.len(),
-        ferric_cli::SUPPORTED_METHOD_KINDS.len(),
-        "SUPPORTED_METHOD_KINDS has duplicates"
-    );
-    // Reachability: an empty scan would compare two empty sets and pass.
-    assert!(dispatched.len() > 20, "scan found only {dispatched:?}");
-    assert_eq!(
-        declared, dispatched,
-        "SUPPORTED_METHOD_KINDS (left) and the kinds run() dispatches (right) differ"
-    );
+    // Reachability: the scan saw the dispatch it is about.
+    assert!(table_reads >= 6, "found {table_reads} reads of the table");
 }
 
 /// `SUPPORTED_TASKS` is the one list behind the accept check, the error text

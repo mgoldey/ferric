@@ -29,7 +29,7 @@ mod thermo_ir;
 
 use crate::error::CliError;
 use crate::methods::{
-    Energy, Frequencies, Functional, GeometryRun, GradientSurface, OpenShellSolve, PostScf,
+    Energy, Frequencies, Functional, GeometryRun, GradientSurface, OpenShellSolve, PostScf, PreScf,
     SurfaceOf,
 };
 /// The `[local]` model types, re-exported for the Python bindings, which
@@ -1089,19 +1089,12 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     if !SUPPORTED_TASKS.contains(&task) {
         return Err(CliError::msg(unsupported_task_message(task)));
     }
-    // CASSCF / SC-NEVPT2 run their own exact-J/K RHF start through
-    // `ferric_ci::driver` (the Python bindings' code path); `load_config`
-    // already resolved the `[cas]` plan and refused every key it would not read.
-    if matches!(method, "casscf" | "nevpt2") {
-        cas::run_cas(&cfg, cli_gpu.is_some())?;
-        return Ok(());
-    }
-    // OP-MP3 runs its own restricted reference SCF through
-    // `ferric_mp2::opmp3_driver` (the Python binding's code path); `load_config`
-    // already resolved the `[opmp3]` plan and refused every key it would not read.
-    if method == "opmp3" {
-        opmp3::run_opmp3(&cfg, cli_gpu.is_some())?;
-        return Ok(());
+    // The kinds with their own plan (CASSCF and SC-NEVPT2 through
+    // `ferric_ci::driver`, OP-MP3 through `ferric_mp2::opmp3_driver`, the
+    // Python bindings' code paths) run their own reference SCF; `load_config`
+    // already resolved the plan and refused every key it would not read.
+    if let Some(Energy::OwnPlan(run)) = methods::entry(method).energy {
+        return run(&cfg, cli_gpu.is_some());
     }
     // [dft] dispersion on `optimize` / `frequencies`: the correction is
     // applied inside `run_ksdft`, which only the "energy" task reaches, so each
@@ -1257,7 +1250,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         eprintln!("[ferric] {}", resolution.audit_line());
     }
     // Refusals that need the prepared system or the budget, before the SCF.
-    refuse_before_scf(&cfg, &sys, &bs, method, budget_bytes)?;
+    if let Some(refuse) = methods::entry(method).before_scf {
+        refuse(&cfg, &sys, &bs, budget_bytes)?;
+    }
     // GPU backend: resolve + probe + install the device pool, or refuse an
     // explicit `on` that cannot be honoured (no device, bad ordinal, or a build
     // without the gpu feature). Runs before anything calls `gpu::status()` so
@@ -1469,38 +1464,24 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         return Ok(());
     }
 
-    if method == "uhf" {
-        // `[cdft]` makes this the constrained solve of `cdft::run`.
-        run_uhf_or_cdft(&cfg, &sys, &bs, &rhf_config)?;
-        note_run_precision(&run_probe);
-        return Ok(());
-    }
-
-    if method == "rohf" {
-        run_rohf(&cfg, &sys, &bs, &rhf_config)?;
-        note_run_precision(&run_probe);
-        return Ok(());
-    }
-
     // Open-shell requests for closed-shell-only kinds (linlccd, the double
     // hybrids, tda/tddft, ...) were refused up front by
     // `Config::validate_multiplicity`, right after the geometry was resolved;
     // the open-shell correlated kinds it admits get a UHF reference from the
     // shared SCF below (`solve_open_shell_reference`).
 
-    // The wB97X-L-V double hybrid converges its OWN Kohn-Sham reference inside
-    // `run_wb97x_l_v` (it forces `xc = "wB97X-L-V"` and runs `ksdft_ladder`), so
-    // it returns early here rather than falling through to the unconditional
-    // `solve_rhf` below. Letting it fall through would run a full plain-HF SCF
-    // whose result is then thrown away, and — worse — the reference actually
-    // consumed would silently be the wrong one.
-    if method == "wb97x-l-v" {
-        run_wb97x_l_v_arm(&cfg, &sys, &bs, &rhf_config, budget_bytes)?;
-        note_run_precision(&run_probe);
-        return Ok(());
-    }
-    if matches!(method, "b2plyp" | "dsd-pbep86") {
-        run_mp2_double_hybrid_arm(&cfg, &sys, &bs, &rhf_config, budget_bytes, method)?;
+    // UHF / ROHF are their own reference (`[cdft]` makes `uhf` the constrained
+    // solve of `cdft::run`), and each double hybrid converges the Kohn-Sham
+    // reference of its definition. They end here: the shared SCF below would
+    // be thrown away, or worse, be the wrong reference.
+    if let Some(Energy::OwnReference(run)) = methods::entry(method).energy {
+        run(PreScf {
+            cfg: &cfg,
+            sys: &sys,
+            bs: &bs,
+            rhf_config: &rhf_config,
+            budget_bytes,
+        })?;
         note_run_precision(&run_probe);
         return Ok(());
     }
@@ -1777,34 +1758,20 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // Evaluated before the dispatch, printed after the method's own output.
     let pol_report = polarization::evaluate(mol, prep, scf_cert_config, &result);
 
-    if let Some(Energy::OnReference(run)) = methods::entry(method).energy {
-        run(PostScf {
-            cfg: &cfg,
-            sys: &sys,
-            bs: &bs,
-            rhf_config: &rhf_config,
-            budget_bytes,
-            result: &result,
-            cert: &scf_cert,
-            proatom: &proatom,
-        })?;
-    } else {
-        match method {
-            "rhf" => run_rhf(&cfg, &bs, prep, &result, &scf_cert),
-            "ksdft" => run_ksdft(&cfg, &bs, prep, &result, dispersion.as_ref(), &scf_cert),
-            "tda" | "tddft" => run_tddft_arm(
-                &cfg,
-                &sys,
-                &bs,
-                &result,
-                budget_bytes,
-                method,
-                &rhf_config,
-                &scf_cert,
-            )?,
-            _ => unreachable!(),
-        }
-    }
+    let Some(Energy::OnReference(run)) = methods::entry(method).energy else {
+        unreachable!("every other kind of energy returned above");
+    };
+    run(PostScf {
+        cfg: &cfg,
+        sys: &sys,
+        bs: &bs,
+        rhf_config: &rhf_config,
+        budget_bytes,
+        result: &result,
+        cert: &scf_cert,
+        dispersion: dispersion.as_ref(),
+        proatom: &proatom,
+    })?;
     polarization::report(pol_report);
 
     // Terminal record: the SCF result plus wall/cpu time and peak RSS.
@@ -6320,15 +6287,13 @@ fn preflight_local(
 /// Every pre-SCF memory refusal of a correlation method, in one place: an
 /// exact `drpa`, an `rpax`, a `linlccd`, an `opmp3`, a `[local]` run of any
 /// kind, or an RI-MP2-family energy whose MO side cannot fit is refused
-/// here, before the SCF. Each check is a no-op for the kinds it does not
-/// cover.
+/// here, before the SCF, by the check its row of the method table names.
 pub(crate) fn preflight_correlation(
     cfg: &Config,
     sys: &PreparedSystem,
     method: &str,
     budget: Option<usize>,
 ) -> Result<(), CliError> {
-    preflight_opmp3(cfg, sys, budget)?;
     if let Some(preflight) = methods::entry(method).preflight {
         preflight(cfg, sys, budget)?;
     }
@@ -6617,20 +6582,16 @@ fn run_wb97x_l_v_arm(
 /// Like wB97X-L-V, these converge their own KS reference (the SCF functional
 /// is baked into the double-hybrid definition), then add scaled RI-MP2
 /// correlation. Returns early — must not fall through to the generic SCF path.
-fn run_mp2_double_hybrid_arm(
-    cfg: &Config,
-    sys: &PreparedSystem,
-    bs: &BasisSet,
-    rhf_config: &RhfConfig,
-    budget_bytes: Option<usize>,
-    method: &str,
-) -> Result<(), CliError> {
+fn run_mp2_double_hybrid_arm(run: PreScf<'_>, base_kind: DoubleHybridKind) -> Result<(), CliError> {
+    let PreScf {
+        cfg,
+        sys,
+        bs,
+        rhf_config,
+        budget_bytes,
+    } = run;
+    let method = cfg.method.kind.as_str();
     let (mol, prep) = (sys.mol(), sys.basis());
-    let base_kind = match method {
-        "b2plyp" => DoubleHybridKind::B2plyp,
-        "dsd-pbep86" => DoubleHybridKind::DsdPbep86,
-        _ => unreachable!(),
-    };
     // `[dft] dispersion = "d3bj"` selects the published D3(BJ) set of this
     // double hybrid: B2PLYP keeps its coefficients, DSD-PBEP86 switches to the
     // refit set (0.69 HF, 0.31 PBE, 0.44 P86, c_os 0.52, c_ss 0.22). Already
@@ -7643,23 +7604,6 @@ fn bse_tda_pdep_config(
     Ok((rpa_cfg, bse_frozen_core))
 }
 
-/// The refusals `try_run` makes once the system is prepared and the memory
-/// budget resolved, before the reference SCF: a TDDFT functional with no
-/// kernel ([`refuse_tddft_xc_without_kernel`]) and what the kind's row refuses.
-fn refuse_before_scf(
-    cfg: &Config,
-    sys: &PreparedSystem,
-    bs: &BasisSet,
-    method: &str,
-    budget_bytes: Option<usize>,
-) -> Result<(), CliError> {
-    refuse_tddft_xc_without_kernel(cfg, method)?;
-    if let Some(refuse) = methods::entry(method).before_scf {
-        refuse(cfg, sys, bs, budget_bytes)?;
-    }
-    Ok(())
-}
-
 /// SCS-MP2(2terfc) on a basis with no fitted parameters and no `r0`: the run
 /// resolves them, but only after the SCF.
 fn refuse_2terfc_without_parameters(
@@ -8669,7 +8613,7 @@ fn run_frequencies(
     rhf_config: &RhfConfig,
     budget_bytes: Option<usize>,
 ) -> Result<(), CliError> {
-    use ferric_scf::frequencies::{FrequencyConfig, FrequencyReference, HessianMethod};
+    use ferric_scf::frequencies::{FrequencyConfig, HessianMethod};
 
     let resume_scf = geom_resume::ResumeScf {
         method,
@@ -8679,27 +8623,25 @@ fn run_frequencies(
         rhf_config,
     };
     let fd_resume = geom_resume::frequencies_resume(cfg, toml_path, ctx, resume_scf)?;
-    if let Some(Frequencies::Gradient(surface)) = methods::entry(method).frequencies {
-        let run = GeometryRun {
-            method,
-            cfg,
-            ctx,
-            mol,
-            bs,
-            op,
-            rhf_config,
-            budget_bytes,
-        };
-        return run_frequencies_correlated(run, surface, fd_resume);
-    }
-    let reference = match method {
-        "rhf" | "ksdft" => FrequencyReference::Rhf,
-        "uhf" => FrequencyReference::Uhf,
-        "rohf" => FrequencyReference::Rohf,
-        other => {
+    let reference = match methods::entry(method).frequencies {
+        Some(Frequencies::Scf(reference)) => reference,
+        Some(Frequencies::Gradient(surface)) => {
+            let run = GeometryRun {
+                method,
+                cfg,
+                ctx,
+                mol,
+                bs,
+                op,
+                rhf_config,
+                budget_bytes,
+            };
+            return run_frequencies_correlated(run, surface, fd_resume);
+        }
+        None => {
             return Err(CliError::msg(format!(
                 "method.task = \"frequencies\" needs a method.kind with a nuclear \
-                 gradient ({}); got \"{other}\", which has none, and a frequency run needs \
+                 gradient ({}); got \"{method}\", which has none, and a frequency run needs \
                  6N gradients.",
                 GRADIENT_KINDS.join(", ")
             )));
@@ -9370,9 +9312,8 @@ fn rpa_gradient_setup(
     Ok((aux_bs, rpa_cfg, route, fallback))
 }
 
-/// `task.method = "optimize"` dispatch. Extracted verbatim from the former
-/// `main()` `if task == "optimize" { ... }` block; each `method` sub-arm below
-/// is byte-for-byte the original match-arm body.
+/// `task = "optimize"`: the `[optimize]` settings, then the optimizer of the
+/// kind's row.
 #[allow(clippy::too_many_arguments)]
 fn run_optimize(
     method: &str,
@@ -9419,221 +9360,255 @@ fn run_optimize(
     ) {
         return Err(CliError::verbatim(format!("error in [optimize]: {e}")));
     }
-    if let Some(optimize) = methods::entry(method).optimize {
-        let run = GeometryRun {
-            method,
-            cfg,
-            ctx,
-            mol,
-            bs,
-            op,
-            rhf_config,
-            budget_bytes,
-        };
-        return optimize(run, &opt_config);
+    let Some(optimize) = methods::entry(method).optimize else {
+        return Err(CliError::msg(format!(
+            "geometry optimization is currently only supported for method.kind = {}",
+            GRADIENT_KINDS.join(", ")
+        )));
+    };
+    let run = GeometryRun {
+        method,
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        budget_bytes,
+    };
+    optimize(run, &opt_config)
+}
+
+/// `task = "optimize"` of `rhf` and `ksdft`: RHF, or RKS with a functional.
+fn run_optimize_rhf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result<(), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        ..
+    } = run;
+    // Dispersion (D3(BJ) or MBD@rsSCS) as an ADDITIVE correction on
+    // both halves. It is threaded as a closure rather than as a flag
+    // inside `ferric-scf` so that crate stays free of any dispersion
+    // model; see `optimize_geometry_with_scf_correction`, which hands
+    // the closure the converged SCF at each geometry (MBD@rsSCS needs
+    // its density for the Hirshfeld volumes).
+    //
+    // The energy and the gradient come from the SAME resolved
+    // parameters, which is the property that makes optimizing on this
+    // surface meaningful -- a mismatched pair converges to a geometry
+    // that is a stationary point of neither.
+    let model = dispersion_gradient_model(
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        "optimize",
+        ferric_scf::Spin::Restricted,
+    )?;
+    let mut last_scf = LastScf::default();
+    let opt_result = optimize_geometry_with_scf_correction(
+        ctx,
+        mol,
+        &bs.name,
+        op,
+        rhf_config,
+        opt_config,
+        |m, scf| {
+            last_scf.record(m, scf);
+            match &model {
+                Some(d) => {
+                    let (c, g) = d.evaluate(ctx, m, bs, op, rhf_config, scf)?;
+                    Ok((c.energy, Some(g)))
+                }
+                None => Ok((0.0, None)),
+            }
+        },
+    )
+    .map_err(|e| CliError::verbatim(format!("error during optimization: {e}")))?;
+    println!("\nFinal Optimized Geometry (Bohr):");
+    for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
+        println!(
+            "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
+            i, atom.symbol, atom.x, atom.y, atom.zpos
+        );
     }
-    match method {
-        "rhf" | "ksdft" => {
-            // Dispersion (D3(BJ) or MBD@rsSCS) as an ADDITIVE correction on
-            // both halves. It is threaded as a closure rather than as a flag
-            // inside `ferric-scf` so that crate stays free of any dispersion
-            // model; see `optimize_geometry_with_scf_correction`, which hands
-            // the closure the converged SCF at each geometry (MBD@rsSCS needs
-            // its density for the Hirshfeld volumes).
-            //
-            // The energy and the gradient come from the SAME resolved
-            // parameters, which is the property that makes optimizing on this
-            // surface meaningful -- a mismatched pair converges to a geometry
-            // that is a stationary point of neither.
-            let model = dispersion_gradient_model(
-                cfg,
-                ctx,
-                mol,
-                bs,
-                op,
-                rhf_config,
-                "optimize",
-                ferric_scf::Spin::Restricted,
-            )?;
-            let mut last_scf = LastScf::default();
-            let opt_result = optimize_geometry_with_scf_correction(
-                ctx,
-                mol,
-                &bs.name,
-                op,
-                rhf_config,
-                &opt_config,
-                |m, scf| {
-                    last_scf.record(m, scf);
-                    match &model {
-                        Some(d) => {
-                            let (c, g) = d.evaluate(ctx, m, bs, op, rhf_config, scf)?;
-                            Ok((c.energy, Some(g)))
-                        }
-                        None => Ok((0.0, None)),
-                    }
-                },
-            )
-            .map_err(|e| CliError::verbatim(format!("error during optimization: {e}")))?;
-            println!("\nFinal Optimized Geometry (Bohr):");
-            for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
-                println!(
-                    "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
-                    i, atom.symbol, atom.x, atom.y, atom.zpos
-                );
+    println!("\nOptimization Result:");
+    println!("  converged  = {}", opt_result.converged);
+    println!("  steps      = {}", opt_result.steps);
+    println!("  final E    = {:.10} Hartree", opt_result.energy);
+    certify_optimization(
+        method,
+        cfg,
+        ctx,
+        bs,
+        op,
+        rhf_config,
+        opt_config,
+        &opt_result.mol,
+        last_scf.take_for(&opt_result.mol),
+        (opt_result.converged, opt_result.steps, opt_result.energy),
+        opt_result.search,
+        "analytic",
+    )?;
+    Ok(())
+}
+
+/// `task = "optimize"` of `uhf`: UHF, or UKS with a functional.
+fn run_optimize_uhf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result<(), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        ..
+    } = run;
+    // UKS when `rhf_config.xc` is set (`kind = "uhf"` + functional, or
+    // `ksdft` on an open-shell molecule): `optimize_geometry_uhf_with_scf_correction` then
+    // takes `ks_gradient_uks`.
+    // `[dft] dispersion` is applied as on the closed-shell path: D3(BJ)
+    // from the geometry, MBD@rsSCS from the UKS spin densities with the
+    // unrestricted Z-vector relaxation term.
+    let label = open_shell_scf_label("UHF", "UKS", rhf_config);
+    let model = dispersion_gradient_model(
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        "optimize",
+        ferric_scf::Spin::Unrestricted,
+    )?;
+    let mut last_scf = LastScf::default();
+    let opt_result = optimize_geometry_uhf_with_scf_correction(
+        ctx,
+        mol,
+        &bs.name,
+        op,
+        rhf_config,
+        opt_config,
+        |m, scf| {
+            last_scf.record(m, scf);
+            match &model {
+                Some(d) => {
+                    let (c, g) = d.evaluate(ctx, m, bs, op, rhf_config, scf)?;
+                    Ok((c.energy, Some(g)))
+                }
+                None => Ok((0.0, None)),
             }
-            println!("\nOptimization Result:");
-            println!("  converged  = {}", opt_result.converged);
-            println!("  steps      = {}", opt_result.steps);
-            println!("  final E    = {:.10} Hartree", opt_result.energy);
-            certify_optimization(
-                method,
-                cfg,
-                ctx,
-                bs,
-                op,
-                rhf_config,
-                &opt_config,
-                &opt_result.mol,
-                last_scf.take_for(&opt_result.mol),
-                (opt_result.converged, opt_result.steps, opt_result.energy),
-                opt_result.search,
-                "analytic",
-            )?;
-        }
-        "uhf" => {
-            // UKS when `rhf_config.xc` is set (`kind = "uhf"` + functional, or
-            // `ksdft` on an open-shell molecule): `optimize_geometry_uhf_with_scf_correction` then
-            // takes `ks_gradient_uks`.
-            // `[dft] dispersion` is applied as on the closed-shell path: D3(BJ)
-            // from the geometry, MBD@rsSCS from the UKS spin densities with the
-            // unrestricted Z-vector relaxation term.
-            let label = open_shell_scf_label("UHF", "UKS", rhf_config);
-            let model = dispersion_gradient_model(
-                cfg,
-                ctx,
-                mol,
-                bs,
-                op,
-                rhf_config,
-                "optimize",
-                ferric_scf::Spin::Unrestricted,
-            )?;
-            let mut last_scf = LastScf::default();
-            let opt_result = optimize_geometry_uhf_with_scf_correction(
-                ctx,
-                mol,
-                &bs.name,
-                op,
-                rhf_config,
-                &opt_config,
-                |m, scf| {
-                    last_scf.record(m, scf);
-                    match &model {
-                        Some(d) => {
-                            let (c, g) = d.evaluate(ctx, m, bs, op, rhf_config, scf)?;
-                            Ok((c.energy, Some(g)))
-                        }
-                        None => Ok((0.0, None)),
-                    }
-                },
-            )
-            .map_err(|e| CliError::verbatim(format!("error during {label} optimization: {e}")))?;
-            println!("\nFinal Optimized Geometry (Bohr):");
-            for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
-                println!(
-                    "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
-                    i, atom.symbol, atom.x, atom.y, atom.zpos
-                );
-            }
-            println!("\n{label} Optimization Result:");
-            println!("  converged  = {}", opt_result.converged);
-            println!("  steps      = {}", opt_result.steps);
-            println!("  final E    = {:.10} Hartree", opt_result.energy);
-            certify_optimization(
-                method,
-                cfg,
-                ctx,
-                bs,
-                op,
-                rhf_config,
-                &opt_config,
-                &opt_result.mol,
-                last_scf.take_for(&opt_result.mol),
-                (opt_result.converged, opt_result.steps, opt_result.energy),
-                opt_result.search,
-                "analytic",
-            )?;
-        }
-        "rohf" => {
-            // ROKS (`ks_gradient_roks`) when `[dft] functional` is set.
-            // `[dft] dispersion` as on the UKS path: D3(BJ) from the geometry,
-            // MBD@rsSCS from the ROKS spin densities with the ROKS Z-vector
-            // relaxation term.
-            let label = open_shell_scf_label("ROHF", "ROKS", rhf_config);
-            let model = dispersion_gradient_model(
-                cfg,
-                ctx,
-                mol,
-                bs,
-                op,
-                rhf_config,
-                "optimize",
-                ferric_scf::Spin::RestrictedOpen,
-            )?;
-            let mut last_scf = LastScf::default();
-            let opt_result = optimize_geometry_rohf_with_scf_correction(
-                ctx,
-                mol,
-                &bs.name,
-                op,
-                rhf_config,
-                &opt_config,
-                |m, scf| {
-                    last_scf.record(m, scf);
-                    match &model {
-                        Some(d) => {
-                            let (c, g) = d.evaluate(ctx, m, bs, op, rhf_config, scf)?;
-                            Ok((c.energy, Some(g)))
-                        }
-                        None => Ok((0.0, None)),
-                    }
-                },
-            )
-            .map_err(|e| CliError::verbatim(format!("error during {label} optimization: {e}")))?;
-            println!("\nFinal Optimized Geometry (Bohr):");
-            for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
-                println!(
-                    "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
-                    i, atom.symbol, atom.x, atom.y, atom.zpos
-                );
-            }
-            println!("\n{label} Optimization Result:");
-            println!("  converged  = {}", opt_result.converged);
-            println!("  steps      = {}", opt_result.steps);
-            println!("  final E    = {:.10} Hartree", opt_result.energy);
-            certify_optimization(
-                method,
-                cfg,
-                ctx,
-                bs,
-                op,
-                rhf_config,
-                &opt_config,
-                &opt_result.mol,
-                last_scf.take_for(&opt_result.mol),
-                (opt_result.converged, opt_result.steps, opt_result.energy),
-                opt_result.search,
-                "analytic",
-            )?;
-        }
-        _ => {
-            return Err(CliError::msg(format!(
-                "geometry optimization is currently only supported for method.kind = {}",
-                GRADIENT_KINDS.join(", ")
-            )));
-        }
+        },
+    )
+    .map_err(|e| CliError::verbatim(format!("error during {label} optimization: {e}")))?;
+    println!("\nFinal Optimized Geometry (Bohr):");
+    for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
+        println!(
+            "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
+            i, atom.symbol, atom.x, atom.y, atom.zpos
+        );
     }
+    println!("\n{label} Optimization Result:");
+    println!("  converged  = {}", opt_result.converged);
+    println!("  steps      = {}", opt_result.steps);
+    println!("  final E    = {:.10} Hartree", opt_result.energy);
+    certify_optimization(
+        method,
+        cfg,
+        ctx,
+        bs,
+        op,
+        rhf_config,
+        opt_config,
+        &opt_result.mol,
+        last_scf.take_for(&opt_result.mol),
+        (opt_result.converged, opt_result.steps, opt_result.energy),
+        opt_result.search,
+        "analytic",
+    )?;
+    Ok(())
+}
+
+/// `task = "optimize"` of `rohf`: ROHF, or ROKS with a functional.
+fn run_optimize_rohf(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result<(), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        ..
+    } = run;
+    // ROKS (`ks_gradient_roks`) when `[dft] functional` is set.
+    // `[dft] dispersion` as on the UKS path: D3(BJ) from the geometry,
+    // MBD@rsSCS from the ROKS spin densities with the ROKS Z-vector
+    // relaxation term.
+    let label = open_shell_scf_label("ROHF", "ROKS", rhf_config);
+    let model = dispersion_gradient_model(
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        "optimize",
+        ferric_scf::Spin::RestrictedOpen,
+    )?;
+    let mut last_scf = LastScf::default();
+    let opt_result = optimize_geometry_rohf_with_scf_correction(
+        ctx,
+        mol,
+        &bs.name,
+        op,
+        rhf_config,
+        opt_config,
+        |m, scf| {
+            last_scf.record(m, scf);
+            match &model {
+                Some(d) => {
+                    let (c, g) = d.evaluate(ctx, m, bs, op, rhf_config, scf)?;
+                    Ok((c.energy, Some(g)))
+                }
+                None => Ok((0.0, None)),
+            }
+        },
+    )
+    .map_err(|e| CliError::verbatim(format!("error during {label} optimization: {e}")))?;
+    println!("\nFinal Optimized Geometry (Bohr):");
+    for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
+        println!(
+            "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
+            i, atom.symbol, atom.x, atom.y, atom.zpos
+        );
+    }
+    println!("\n{label} Optimization Result:");
+    println!("  converged  = {}", opt_result.converged);
+    println!("  steps      = {}", opt_result.steps);
+    println!("  final E    = {:.10} Hartree", opt_result.energy);
+    certify_optimization(
+        method,
+        cfg,
+        ctx,
+        bs,
+        op,
+        rhf_config,
+        opt_config,
+        &opt_result.mol,
+        last_scf.take_for(&opt_result.mol),
+        (opt_result.converged, opt_result.steps, opt_result.energy),
+        opt_result.search,
+        "analytic",
+    )?;
     Ok(())
 }
 
@@ -10229,10 +10204,12 @@ fn run_optimize_oo_rimp2(
 /// TDA/TDDFT on a functional with no complete f_xc kernel (VV10, a meta-GGA
 /// without one), or with an unknown `[tddft] solver` or `spin`, is refused;
 /// check it before the reference SCF is spent on a run that cannot finish.
-fn refuse_tddft_xc_without_kernel(cfg: &Config, method: &str) -> Result<(), CliError> {
-    if !matches!(method, "tda" | "tddft") {
-        return Ok(());
-    }
+fn refuse_tddft_xc_without_kernel(
+    cfg: &Config,
+    _sys: &PreparedSystem,
+    _bs: &BasisSet,
+    _budget: Option<usize>,
+) -> Result<(), CliError> {
     cfg.tddft.solver().map_err(CliError::msg)?;
     cfg.tddft.spin().map_err(CliError::msg)?;
     if let Some(xc_name) = cfg.tddft.xc.as_deref() {
@@ -10263,18 +10240,22 @@ fn tddft_grid_line(xc: &str, g: &ferric_dft::grid::AtomicGridConfig, explicit: b
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// `method.kind = "tda"` (`TddftMethod::Tda`) and `"tddft"` (Casida).
 fn run_tddft_arm(
-    cfg: &Config,
-    sys: &PreparedSystem,
-    _bs: &BasisSet,
-    result: &ferric_scf::result::ScfResult,
-    budget_bytes: Option<usize>,
-    method: &str,
-    rhf_config: &RhfConfig,
-    scf_cert: &Certificate,
+    run: PostScf<'_>,
+    tddft_method: ferric_tddft::TddftMethod,
 ) -> Result<(), CliError> {
-    use ferric_tddft::{TddftConfig, TddftMethod};
+    use ferric_tddft::TddftConfig;
+
+    let PostScf {
+        cfg,
+        sys,
+        rhf_config,
+        budget_bytes,
+        result,
+        cert: scf_cert,
+        ..
+    } = run;
 
     let auxbasis_name = cfg
         .mp2
@@ -10284,12 +10265,6 @@ fn run_tddft_arm(
     let dfbs_basis = basis::bundled(auxbasis_name)
         .map_err(|_| CliError::msg(format!("auxiliary basis '{auxbasis_name}' not found")))?;
     let dfbs = sys.prepare_aux(&dfbs_basis)?;
-
-    let tddft_method = match method {
-        "tda" => TddftMethod::Tda,
-        "tddft" => TddftMethod::Casida,
-        _ => unreachable!(),
-    };
 
     // `[tddft] xc` is the functional the reference SCF was converged with
     // (`try_run()` routes it into `RhfConfig::xc`), and it selects BOTH the

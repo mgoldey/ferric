@@ -8,11 +8,10 @@ The method list is DERIVED from the code, never hand-listed:
 
 * ``cli:<kind>`` for every entry of ``SUPPORTED_METHOD_KINDS``
   (``crates/ferric-cli/src/lib.rs``);
-* ``optimize:<kind>`` for every row of the CLI method table with an ``optimize``
-  function and every arm of ``run_optimize`` (the analytic-gradient routes) and ``frequencies:<kind>`` for every arm mapping to
-  a ``FrequencyReference`` in ``run_frequencies`` (the analytic-Hessian routes);
-* ``md:<kind>`` for every row of the method table with ``md: true``
-  (``crates/ferric-cli/src/methods.rs``), the kinds ``task = "md"`` runs;
+* ``optimize:<kind>``, ``frequencies:<kind>`` and ``md:<kind>`` for every row of
+  the CLI method table (``crates/ferric-cli/src/methods.rs``) with an
+  ``optimize`` function (the analytic-gradient routes), a
+  ``Frequencies::Scf`` reference (the analytic-Hessian routes) and ``md: true``;
 * ``py:<name>`` for every top-level ``def run_*`` or ``def tune_*`` in
   ``crates/ferric-python/python/ferric/ferric.pyi``, plus every top-level response,
   derivative or coupling function (name containing ``polariz``,
@@ -41,19 +40,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 REGISTRY = ROOT / "testdata" / "derivations" / "registry.json"
-CLI_LIB = ROOT / "crates" / "ferric-cli" / "src" / "lib.rs"
 CAPABILITY = ROOT / "crates" / "ferric-core" / "src" / "capability.rs"
 CLI_METHODS = ROOT / "crates" / "ferric-cli" / "src" / "methods.rs"
 CLI_CONFIG = ROOT / "crates" / "ferric-cli" / "src" / "config.rs"
 CLI_PERIODIC = ROOT / "crates" / "ferric-cli" / "src" / "periodic.rs"
 PYI = ROOT / "crates" / "ferric-python" / "python" / "ferric" / "ferric.pyi"
 TESTS = Path(__file__).resolve().parent
-
-
-def _fn_body(src, name):
-    start = src.index(f"\nfn {name}(")
-    end = re.compile(r"\n(?:pub )?fn |\n///").search(src, start + 1)
-    return src[start : end.start() if end else len(src)]
 
 
 def _method_rows():
@@ -66,21 +58,20 @@ def _method_rows():
 
 def derived_routes():
     """The method list, read from the CLI source and the Python stub."""
-    src = CLI_LIB.read_text()
     block = re.search(
         r"SUPPORTED_METHOD_KINDS: &\[&str\] = &\[(.*?)\];", CAPABILITY.read_text(), re.S
     )
     routes = {f"cli:{k}" for k in re.findall(r'"([^"]+)"', block.group(1))}
-    arm = re.compile(r'^ {8}("[^"]+"(?:\s*\|\s*"[^"]+")*)\s*=>(.*)$', re.M)
-    for m in arm.finditer(_fn_body(src, "run_optimize")):
-        routes |= {f"optimize:{k}" for k in re.findall(r'"([^"]+)"', m.group(1))}
-    for m in arm.finditer(_fn_body(src, "run_frequencies")):
-        if "FrequencyReference::" in m.group(2):
-            routes |= {f"frequencies:{k}" for k in re.findall(r'"([^"]+)"', m.group(1))}
-    routes |= {
-        f"optimize:{k}" for k, r in _method_rows() if "\n        optimize: Some(" in r
-    }
-    routes |= {f"md:{k}" for k, row in _method_rows() if "\n        md: true," in row}
+    for kind, row in _method_rows():
+        routes |= {
+            f"{task}:{kind}"
+            for task, column in (
+                ("optimize", "optimize: Some("),
+                ("frequencies", "frequencies: Some(Frequencies::Scf("),
+                ("md", "md: true,"),
+            )
+            if f"\n        {column}" in row
+        }
     pyi = PYI.read_text()
     sig = re.compile(r"^def ([A-Za-z_][A-Za-z0-9_]*)\((.*?)\)\s*->", re.M | re.S)
     for name, args in sig.findall(pyi):

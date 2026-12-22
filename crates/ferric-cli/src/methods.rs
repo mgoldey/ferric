@@ -28,12 +28,14 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::double_hybrid::DoubleHybridKind;
 use ferric_mp2::local_memory::LocalMemoryModel;
 use ferric_rpa::properties::RadialProatom;
+use ferric_scf::frequencies::FrequencyReference;
 use ferric_scf::optimize::OptimizeConfig;
 use ferric_scf::prepared::PreparedSystem;
 use ferric_scf::result::ScfResult;
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::warm_start::ScfWarmStart;
 use ferric_scf::Spin;
+use ferric_tddft::TddftMethod;
 
 /// One `[method] kind`.
 pub(crate) struct MethodEntry {
@@ -78,7 +80,7 @@ pub(crate) struct MethodEntry {
     pub preflight: Option<Preflight>,
     /// The local method that a `[local]` energy runs, for its memory refusal.
     pub local_memory: Option<LocalMemory>,
-    /// `task = "energy"`.
+    /// `task = "energy"`; every row has one.
     pub energy: Option<Energy>,
     /// `task = "optimize"`.
     pub optimize: Option<Optimize>,
@@ -95,8 +97,23 @@ type Optimize = fn(GeometryRun<'_>, &OptimizeConfig) -> Result<(), CliError>;
 /// How the energy of a kind runs.
 #[derive(Clone, Copy)]
 pub(crate) enum Energy {
+    /// From the plan `load_config` resolved for the kind, before any molecular
+    /// setup. The flag says whether `--gpu` was given.
+    OwnPlan(fn(&Config, bool) -> Result<(), CliError>),
+    /// On a reference the kind solves itself.
+    OwnReference(fn(PreScf<'_>) -> Result<(), CliError>),
     /// On the converged shared reference.
     OnReference(fn(PostScf<'_>) -> Result<(), CliError>),
+}
+
+/// What an energy that solves its own reference is given.
+#[derive(Clone, Copy)]
+pub(crate) struct PreScf<'a> {
+    pub cfg: &'a Config,
+    pub sys: &'a PreparedSystem,
+    pub bs: &'a BasisSet,
+    pub rhf_config: &'a RhfConfig,
+    pub budget_bytes: Option<usize>,
 }
 
 /// What an energy on the shared reference is given.
@@ -110,6 +127,8 @@ pub(crate) struct PostScf<'a> {
     pub result: &'a ScfResult,
     /// The certificate of `result`.
     pub cert: &'a Certificate,
+    /// The `[dft] dispersion` correction of a Kohn-Sham energy.
+    pub dispersion: Option<&'a crate::DispersionCorrection>,
     /// The free-atom densities of the Hirshfeld properties, in this basis.
     pub proatom: &'a dyn Fn(i32, i32) -> Option<RadialProatom>,
 }
@@ -131,6 +150,8 @@ pub(crate) struct GeometryRun<'a> {
 /// How the frequencies of a kind run.
 #[derive(Clone, Copy)]
 pub(crate) enum Frequencies {
+    /// The Hessian of an SCF energy.
+    Scf(FrequencyReference),
     /// Central differences of a correlated gradient. Returns the surface and
     /// the certificate's name for the gradient.
     Gradient(SurfaceOf),
@@ -305,6 +326,12 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             hf: PeriodicRoute::Rhf,
             ks: Some(PeriodicRoute::Rks),
         }),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_rhf(r.cfg, r.bs, r.sys.basis(), r.result, r.cert);
+            Ok(())
+        })),
+        optimize: Some(crate::run_optimize_rhf),
+        frequencies: Some(Frequencies::Scf(FrequencyReference::Rhf)),
         ..NONE
     },
     MethodEntry {
@@ -316,6 +343,11 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             hf: PeriodicRoute::Uhf,
             ks: Some(PeriodicRoute::Uks),
         }),
+        energy: Some(Energy::OwnReference(|r| {
+            crate::run_uhf_or_cdft(r.cfg, r.sys, r.bs, r.rhf_config)
+        })),
+        optimize: Some(crate::run_optimize_uhf),
+        frequencies: Some(Frequencies::Scf(FrequencyReference::Uhf)),
         ..NONE
     },
     MethodEntry {
@@ -327,6 +359,11 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             hf: PeriodicRoute::Rohf,
             ks: Some(PeriodicRoute::Roks),
         }),
+        energy: Some(Energy::OwnReference(|r| {
+            crate::run_rohf(r.cfg, r.sys, r.bs, r.rhf_config)
+        })),
+        optimize: Some(crate::run_optimize_rohf),
+        frequencies: Some(Frequencies::Scf(FrequencyReference::Rohf)),
         ..NONE
     },
     MethodEntry {
@@ -337,6 +374,12 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             hf: PeriodicRoute::Rks,
             ks: Some(PeriodicRoute::Rks),
         }),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_ksdft(r.cfg, r.bs, r.sys.basis(), r.result, r.dispersion, r.cert);
+            Ok(())
+        })),
+        optimize: Some(crate::run_optimize_rhf),
+        frequencies: Some(Frequencies::Scf(FrequencyReference::Rhf)),
         ..NONE
     },
     MethodEntry {
@@ -763,6 +806,9 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             "open-shell wB97X-L-V is library-only (ferric_cc::double_hybrid::u_solve_wb97x_l_v)",
         ),
         keys: mp2_keys(&[MP2_COMMON]),
+        energy: Some(Energy::OwnReference(|r| {
+            crate::run_wb97x_l_v_arm(r.cfg, r.sys, r.bs, r.rhf_config, r.budget_bytes)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -772,6 +818,9 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             mp2_based: true,
         },
         keys: mp2_keys(&[MP2_COMMON]),
+        energy: Some(Energy::OwnReference(|r| {
+            crate::run_mp2_double_hybrid_arm(r, DoubleHybridKind::B2plyp)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -781,6 +830,9 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             mp2_based: true,
         },
         keys: mp2_keys(&[MP2_COMMON]),
+        energy: Some(Energy::OwnReference(|r| {
+            crate::run_mp2_double_hybrid_arm(r, DoubleHybridKind::DsdPbep86)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -791,6 +843,10 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             tddft: true,
             ..Keys::NONE
         }),
+        before_scf: Some(crate::refuse_tddft_xc_without_kernel),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_tddft_arm(r, TddftMethod::Tda)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -801,16 +857,22 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             tddft: true,
             ..Keys::NONE
         }),
+        before_scf: Some(crate::refuse_tddft_xc_without_kernel),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_tddft_arm(r, TddftMethod::Casida)
+        })),
         ..NONE
     },
     MethodEntry {
         kind: "casscf",
         keys: None,
+        energy: Some(Energy::OwnPlan(crate::cas::run_cas)),
         ..NONE
     },
     MethodEntry {
         kind: "nevpt2",
         keys: None,
+        energy: Some(Energy::OwnPlan(crate::cas::run_cas)),
         ..NONE
     },
     MethodEntry {
@@ -825,6 +887,8 @@ pub(crate) static METHODS: &[MethodEntry] = &[
              small structures, and HF/PBE0 references match Q-Chem at cc-pVDZ; DFT references \
              beyond PBE0 and larger systems are not compared with an independent code.",
         ),
+        preflight: Some(crate::preflight_opmp3),
+        energy: Some(Energy::OwnPlan(crate::opmp3::run_opmp3)),
         ..NONE
     },
 ];
@@ -846,12 +910,13 @@ const fn same(a: &str, b: &str) -> bool {
 }
 
 // The table and the list the Python bindings read name the same kinds in the
-// same order.
+// same order, and every kind has a run function.
 const _: () = {
     assert!(METHODS.len() == SUPPORTED_METHOD_KINDS.len());
     let mut i = 0;
     while i < METHODS.len() {
         assert!(same(METHODS[i].kind, SUPPORTED_METHOD_KINDS[i]));
+        assert!(METHODS[i].energy.is_some());
         i += 1;
     }
 };
@@ -885,7 +950,9 @@ pub(crate) fn quoted(keep: impl Fn(&MethodEntry) -> bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferric_core::capability::{CORRELATED_GRADIENT_KINDS, OPEN_SHELL_ENERGY_KINDS};
+    use ferric_core::capability::{
+        CORRELATED_GRADIENT_KINDS, GRADIENT_KINDS, OPEN_SHELL_ENERGY_KINDS,
+    };
 
     /// The columns that restate a route fact in more detail agree with the
     /// route table.
@@ -897,6 +964,19 @@ mod tests {
                 m.gradient_reference != GradientReference::None,
                 CORRELATED_GRADIENT_KINDS.contains(&kind),
                 "{kind}: gradient reference"
+            );
+            assert_eq!(
+                matches!(m.frequencies, Some(Frequencies::Gradient(_))),
+                CORRELATED_GRADIENT_KINDS.contains(&kind),
+                "{kind}: gradient surface"
+            );
+            assert_eq!(
+                (m.optimize.is_some(), m.frequencies.is_some()),
+                (
+                    GRADIENT_KINDS.contains(&kind),
+                    GRADIENT_KINDS.contains(&kind)
+                ),
+                "{kind}: optimize, frequencies"
             );
             assert!(!m.md || m.is_scf(), "{kind}: md needs an SCF gradient");
             if m.open_shell != OpenShellSolve::Uhf {
