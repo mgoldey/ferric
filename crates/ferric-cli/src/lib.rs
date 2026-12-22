@@ -1733,6 +1733,15 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     } else {
         solve_rhf(ctx, mol, prep, op, bounds, &rhf_config)?
     };
+    // Off the ladder the SCF is the reference of a post-SCF method, whose
+    // number would look normal on orbitals that never settled: an error, as
+    // the UHF/ROHF solvers and the Python drivers already make it. `rhf` and
+    // `ksdft` report their own unconverged SCF (warning and certificate).
+    let result = if route == ReferenceRoute::Ladder {
+        result
+    } else {
+        converged_reference(result, method)?
+    };
     // Written before the correlated stage, so a failure there keeps it.
     if let (Some(reference_io::ReferenceAction::Save { path, key }), Some((plan, identity))) =
         (&reference_action, reference_plan)
@@ -2918,6 +2927,21 @@ fn solve_open_shell_reference(
     })
 }
 
+/// The reference SCF of a post-SCF `method`, or an error naming it when the
+/// SCF did not converge ([`ferric_scf::result::ScfResult::into_converged`]).
+fn converged_reference(
+    result: ferric_scf::result::ScfResult,
+    method: &str,
+) -> Result<ferric_scf::result::ScfResult, CliError> {
+    result.into_converged().map_err(|e| {
+        CliError::msg(format!(
+            "the SCF reference for method.kind = \"{method}\" did not converge, so no \
+             correlated result is computed on it: {e}. Raise [scf] max_iter, or help the SCF \
+             with level_shift or diis"
+        ))
+    })
+}
+
 /// A local (amplitude-threshold) run's model, as every printout and run-log
 /// record of `rimp2`/`drpa`/`linlccd` states it.
 struct LocalPrint {
@@ -3466,13 +3490,6 @@ fn run_rimp2_local(
             }),
         );
     }
-    if !result.converged {
-        eprintln!(
-            "warning: SCF did not converge (exit {:?} after {} iterations) — the correlation \
-             energy above is built on an unconverged reference and must not be quoted",
-            result.exit, result.iterations
-        );
-    }
     Ok(())
 }
 
@@ -3522,25 +3539,9 @@ fn run_rimp2(
     );
     println!("  nbasis     = {}", prep.nbasis());
     println!("  RHF energy = {:.10} Hartree", result.energy);
-    // SCF iteration count AND convergence state. Their previous absence was
-    // actively harmful, not merely unhelpful: `solve_rhf` returns `Ok` on a
-    // `MaxIter` exit carrying a best-effort density, so a run that never
-    // converged printed an energy that LOOKED right (the density is close, so
-    // the energy agrees to ~5e-10) with nothing to distinguish it from a
-    // converged one. That hole produced two wrong performance diagnoses: an
-    // integral-precision ramp measured as "6.5x slower" was in fact spinning to
-    // max_iter — 100 iterations against the baseline's 12 — while reporting a
-    // perfectly plausible energy. A wall time is uninterpretable unless the
-    // iteration count is printed beside it.
-    println!(
-        "  SCF iters  = {}{}",
-        result.iterations,
-        if result.converged {
-            ""
-        } else {
-            "  *** NOT CONVERGED ***"
-        }
-    );
+    // A wall time is uninterpretable unless the iteration count is printed
+    // beside it. The reference is converged (`converged_reference`).
+    println!("  SCF iters  = {}", result.iterations);
     println!("  MP2 corr   = {:.10} Hartree", mp2_result.mp2_corr);
     println!("  Total      = {:.10} Hartree", mp2_result.total_energy);
     let cert = print_certificate(&ferric_mp2::certificate::with_rimp2_envelope(
@@ -3564,10 +3565,7 @@ fn run_rimp2(
         &aux_bs,
     ));
     if let Some(rl) = ferric_scf::runlog::log() {
-        // The ANSWER, not the SCF reference `run_end` carries. `scf_converged`
-        // travels with it because an MP2 number built on an unconverged
-        // reference must not be quoted -- the warning below says so on stderr,
-        // and a machine reading the log needs the same signal.
+        // The ANSWER, not the SCF reference `run_end` carries.
         rl.result(
             "rimp2",
             mp2_result.total_energy,
@@ -3581,13 +3579,6 @@ fn run_rimp2(
                 "certificate": cert,
                 "mpi": mpi_share,
             }),
-        );
-    }
-    if !result.converged {
-        eprintln!(
-            "warning: SCF did not converge (exit {:?} after {} iterations) — the correlation \
-             energy above is built on an unconverged reference and must not be quoted",
-            result.exit, result.iterations
         );
     }
     Ok(())
@@ -3718,15 +3709,7 @@ fn run_u_rimp2(
         reference_name(result),
         result.energy
     );
-    println!(
-        "  SCF iters  = {}{}",
-        result.iterations,
-        if result.converged {
-            ""
-        } else {
-            "  *** NOT CONVERGED ***"
-        }
-    );
+    println!("  SCF iters  = {}", result.iterations);
     println!("  E(aa)      = {:.10} Hartree", r.components.e_aa);
     println!("  E(bb)      = {:.10} Hartree", r.components.e_bb);
     println!("  E(ab)      = {:.10} Hartree", r.components.e_ab);
@@ -3766,13 +3749,6 @@ fn run_u_rimp2(
                 "timings": serde_json::Value::Null,
                 "certificate": cert,
             }),
-        );
-    }
-    if !result.converged {
-        eprintln!(
-            "warning: SCF did not converge (exit {:?} after {} iterations) — the correlation \
-             energy above is built on an unconverged reference and must not be quoted",
-            result.exit, result.iterations
         );
     }
     Ok(())
@@ -3905,6 +3881,7 @@ fn run_oo_rimp2(
                 "e_corr": oo_result.mp2_corr,
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
+                "oo_converged": oo_result.converged,
                 "certificate": cert,
             }),
         );
