@@ -10,7 +10,7 @@
 //! * Each half's exchange-energy change stays within the bound the build
 //!   reports, and that within its tolerance.
 //! * ωB97X energies with `ri_k_local` set match the default route, closed and
-//!   open shell; two far-apart chains are additive within the tolerance; unset, or when the
+//!   open shell; two far-apart chains cost no error of their own; unset, or when the
 //!   two tensors do not fit the budget, the default route runs bit for bit.
 
 use ferric_core::basis;
@@ -283,31 +283,37 @@ fn wb97x_energies_match_the_default_route_closed_and_open_shell() {
     }
 }
 
-/// Two chains 60 Å apart: what the local route changes in the pair is twice
-/// what it changes in one, to within the tolerance. Not to rounding: the
-/// groups of 16 Cholesky vectors run across the two fragments (15 occupied
-/// orbitals each), so the truncation differs, each side of it held to `tol`.
-/// The cost gate is off, since it would keep the short chain dense.
+/// Two chains 500 Å apart, no pair of functions between them: each keeps its
+/// own groups of Cholesky vectors (15 occupied orbitals each, not a multiple
+/// of the group), so at the same schedule step what the local route changes in
+/// the pair is twice what it changes in one. The bound of the pair is twice
+/// one chain's, so the pair gets twice the tolerance: at an equal one it can
+/// take a tighter step, and then the two changes differ by up to the
+/// tolerance. The cost gate is off, since it would keep the short chain dense.
 #[test]
-fn far_apart_fragments_are_additive_within_the_tolerance() {
-    const TOL: f64 = 1e-5;
+fn far_apart_fragments_add_no_error() {
+    const TOL: f64 = 1e-3;
     let _f = override_local_force_for_test(true);
     let one = chain(3);
     let atoms: Vec<&str> = one.lines().skip(2).collect();
     let far = atoms.iter().map(|l| {
         let (xy, z) = l.rsplit_once(' ').unwrap();
-        format!("{xy} {}", z.parse::<f64>().unwrap() + 60.0)
+        format!("{xy} {}", z.parse::<f64>().unwrap() + 500.0)
     });
     let both: Vec<String> = atoms.iter().map(|l| l.to_string()).chain(far).collect();
     let both = format!("{}\n\n{}\n", both.len(), both.join("\n"));
-    let change = |xyz: &str| {
-        wb97x(xyz, 0, |c| c.with_ri_k_local(TOL)).0 - wb97x(xyz, 0, |c| c.with_ri_k_local(1e-9)).0
+    let change = |xyz: &str, tol: f64| {
+        let run = |tol| {
+            let tight = |c: RhfConfig| c.with_energy_conv(1e-11).with_density_conv(1e-9);
+            wb97x(xyz, 0, |c| tight(c).with_ri_k_local(tol)).0
+        };
+        run(tol) - run(1e-9)
     };
-    let (de2, de1) = (change(&both), change(&one));
+    let (de2, de1) = (change(&both, 2.0 * TOL), change(&one, TOL));
     println!("{de2:e} against 2 x {de1:e}");
-    assert!(de2 != 0.0, "nothing was truncated");
+    assert!(de1.abs() > 1e-8, "nothing was truncated: {de1:e}");
     assert!(
-        (de2 - 2.0 * de1).abs() <= TOL,
+        (de2 - 2.0 * de1).abs() <= 1e-10,
         "{de2:e} against 2 x {de1:e}"
     );
 }

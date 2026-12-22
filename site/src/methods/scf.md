@@ -488,12 +488,14 @@ the kept-modes one by 7e-14).
   2.4-2.7e-13 Ha from 72 to 144 atoms (1.6e-11 at 48, one step looser). At
   `1e-4` it rises from 4.6e-10 at 48 atoms to 1.1e-9 at 96, then falls to
   2.7e-11 at 144, where the bound needed a tighter step.
-- **Size consistency** holds to within the tolerance, not to rounding. Two
-  16-water chains 60 Å apart: the local route moves the pair by 5.0e-10 Ha at
-  `1e-4` against 1.5e-8 for twice one chain, and by −5e-12 against 5.2e-10 at
-  `1e-6`. The pair is held to the same total bound as one chain, so it can
-  take a tighter step, and where a fragment's occupied count is not a
-  multiple of 16 a group of Cholesky vectors spans both fragments.
+- **Size consistency** holds to within the tolerance, as for the Coulomb
+  route. A group never spans two separated fragments, so at the same schedule
+  step the errors add: two 3-water chains 500 Å apart at `2e-3` move by twice
+  what one moves at `1e-3`, to 2e-13 Ha. At one tolerance for both, the pair
+  has twice the bound and can take a tighter step, so the changes can differ
+  by up to the tolerance. Two 15-water chains 500 Å apart move by 3.07e-8 Ha
+  at `1e-3` and 1.73e-8 at `1e-4`, against 3.12e-8 and 1.77e-8 for twice one,
+  and by 9e-12 against 4.9e-10 at `1e-6`.
 - **Other functionals**, 16 waters at `1e-6`: CAM-B3LYP 1.2e-10 Ha, HSE06
   1.3e-12 Ha. Open shell: the 12-water cation (UKS ωB97X, doublet) below 1e-12.
 - **Compact clusters** get no locality gain: in an 18-water block (54 atoms)
