@@ -1840,6 +1840,11 @@ CASES = [
                 "2.0 * x - x",
                 "[FAIL] claim 9",
             ),
+            (
+                "weight = 1.0 if i == j else 2.0",
+                "weight = 1.0",
+                "[FAIL] claim 10",
+            ),
         ],
     ),
     (

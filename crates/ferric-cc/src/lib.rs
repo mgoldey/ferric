@@ -175,8 +175,8 @@ pub struct CcConfig {
     ///
     /// * `ccd`, `ccsd`, `ccsd_closed_shell`, `ccsd_t`, `ccsd_t_closed_shell`,
     ///   `linlccd`, `linlccd_u`, `linlccd_exact` — via `check_alloc`.
-    /// * [`dlpno_linlccd::dlpno_linlccd_hh`] — a `MemoryPlan` over the dense
-    ///   setup, composed with the `S^{P,Q}` cache guard below.
+    /// * [`dlpno_linlccd::dlpno_linlccd_hh`] — the pair-block setup, then a
+    ///   plan of the iteration on the PNO sizes the setup found.
     /// * [`dlpno_ccsd_kernel::PairOverlaps::build_within_budget`] — the
     ///   `O(nocc⁴·nvir²)` pair-pair overlap cache, the worst asymptotic here.
     /// * [`dlpno_ccsd_t_virtual::TripleTnoBasis::build_within_budget`] — the

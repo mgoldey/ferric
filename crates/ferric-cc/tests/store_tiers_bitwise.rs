@@ -130,7 +130,12 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
         });
     }
 
-    assert_tiers_agree("DLPNO-LinLCCD", &[AO], || {
+    let moves = [
+        ("DLPNO-LinLCCD(hh) setup", Tier::Recompute),
+        ("PairOverlaps", Tier::Recompute),
+        DIIS,
+    ];
+    assert_tiers_agree("DLPNO-LinLCCD", &moves, || {
         let r = dlpno_linlccd_hh(&mol, &obs, &dfbs, op, &rhf, &cfg, 1e-6, None).unwrap();
         vec![r.correlation_energy]
     });

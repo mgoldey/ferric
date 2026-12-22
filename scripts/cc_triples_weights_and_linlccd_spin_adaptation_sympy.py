@@ -67,6 +67,16 @@ Claims
      The energy is summed inside a panel as V (2 T_ij^ab - T_ji^ab), which
      needs T_ij^ba = T_ji^ab. Negative control: M with (ij|kl) for (ik|jl)
      must FAIL.
+  10 The pair equations of dlpno_linlccd.rs: with one orthonormal basis Q_ij
+     per unordered pair i <= j, S^{ij,kl} = Q_ij^T Q_kl, and the stored pairs
+     k <= l only,
+       D~ t~^ij = V~^ij + sum_{k<=l} S [(ik|jl) t~^kl
+                                        + (1 - d_kl) (il|jk) t~^kl^T] S^T,
+       E = sum_{i<=j} (2 - d_ij) sum V~ (2 t~ - t~^T),
+     with D~ = e_i + e_j - eps_a - eps_b from the eigenvalues of
+     Q^T diag(e_v) Q. For complete random orthogonal Q the energy and the
+     back-rotated amplitudes are those of claim 6 for hh. Negative control:
+     t~^kl in place of its transpose for the (l, k) orientation must FAIL.
 
 Independent routes: claims 4 and 4b compare with the dense spin-orbital (T)
 built from the antisymmetrized integrals; claim 6 solves the spin-orbital
@@ -85,7 +95,9 @@ Mutations (each turns the script red):
   - drop the 2 on T in the transcribed spatial LinLCCD energy
     (2 T_iajb - T_ibja) (marker "[FAIL] claim 6");
   - + instead of - in the packed C- row of claim 8 (marker
-    "[FAIL] claim 8").
+    "[FAIL] claim 8");
+  - the off-diagonal pair weight 2 dropped from the energy of claim 10
+    (marker "[FAIL] claim 10").
 
 Run: python3 scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py
 """
@@ -684,6 +696,66 @@ control(
     "direct solution with (ij|kl) for (ik|jl)",
     direct_linlccd("hh", nv_l, "Pij,Pkl->ijkl")[0],
     SO_LINLCCD["hh"][0],
+    1e-6,
+)
+
+
+# --------------------------------------------------------------- claim 10
+def pair_basis_linlccd(mirror=lambda t: t.T):
+    """dlpno_linlccd.rs at t_cut_pno = 0: unordered pairs, one basis per pair."""
+    bov, boo = Bl[:, ol, vl], Bl[:, ol, ol]
+    w = np.einsum("Pik,Pjl->ikjl", boo, boo)
+    pairs = [(i, j) for i in range(no_l) for j in range(i, no_l)]
+    q, eps = [], []
+    for _ in pairs:
+        q0, _ = np.linalg.qr(rng.normal(size=(nv_l, nv_l)))
+        e_pno, u = np.linalg.eigh(q0.T @ np.diag(ev) @ q0)
+        q.append(q0 @ u)
+        eps.append(e_pno)
+    v = [
+        x.T @ np.einsum("Pa,Pb->ab", bov[:, i], bov[:, j]) @ x
+        for x, (i, j) in zip(q, pairs)
+    ]
+    d = [
+        eo[i] + eo[j] - x[:, None] - x[None, :] for x, (i, j) in zip(eps, pairs)
+    ]
+    t = [x / y for x, y in zip(v, d)]
+    for _ in range(400):
+        new = []
+        for p, (i, j) in enumerate(pairs):
+            r = v[p].copy()
+            for k_l, (k, l) in enumerate(pairs):
+                s_pq = q[p].T @ q[k_l]
+                x = w[i, k, j, l] * t[k_l]
+                if k != l:
+                    x = x + w[i, l, j, k] * mirror(t[k_l])
+                r += s_pq @ x @ s_pq.T
+            new.append(r / d[p])
+        step = max(np.max(np.abs(a - b)) for a, b in zip(new, t))
+        t = new
+        if step < 1e-15:
+            break
+    e, dense = 0.0, np.zeros((no_l, no_l, nv_l, nv_l))
+    for p, (i, j) in enumerate(pairs):
+        weight = 1.0 if i == j else 2.0
+        e += weight * float(np.sum(v[p] * (2.0 * t[p] - t[p].T)))
+        dense[i, j] = q[p] @ t[p] @ q[p].T
+        dense[j, i] = dense[i, j].T
+    return e, dense
+
+
+e_so_l, t_so = SO_LINLCCD["hh"]
+e_p, t_p = pair_basis_linlccd()
+dev = np.max(np.abs(t_p - t_so[0::2, 1::2, 0::2, 1::2]))
+check(
+    "claim 10: pair-basis LinLCCD hh == spin-orbital",
+    abs(e_p - e_so_l) < 1e-12 * abs(e_so_l) and dev < 1e-12,
+    f"({e_p:.15e} vs {e_so_l:.15e}, max dev {dev:.1e})",
+)
+control(
+    "pair-basis ladder without the transpose of the (l, k) orientation",
+    pair_basis_linlccd(mirror=lambda t: t)[0],
+    e_so_l,
     1e-6,
 )
 
