@@ -25,7 +25,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 pub use ferric_quadrature::LaplaceQuadrature;
 use ferric_scf::{ScfResult, Spin};
-use ferric_tensors::store::{Panels, Tier};
+use ferric_tensors::store::{storage_policy, Panels, StoragePolicy, Tier};
 use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, Axis};
 use rayon::prelude::*;
@@ -414,6 +414,46 @@ impl SosPlan {
         }
         Ok(at(group).unwrap_or(one))
     }
+
+    /// [`decide`](Self::decide); where `budget` does not hold one quadrature
+    /// point beside the narrowest panels, the plan of the least budget that
+    /// does, with a warning: the run goes over instead of being refused, except
+    /// under `storage = "memory"`, which asks for the factors whole.
+    fn decide_or_least(
+        shapes: &[(usize, usize, usize)],
+        npoints: usize,
+        src: OvSource,
+        budget: usize,
+    ) -> Result<Self, FerricError> {
+        let refusal = match Self::decide(shapes, npoints, src, budget) {
+            Ok(plan) => return Ok(plan),
+            Err(e) => e,
+        };
+        if storage_policy()? == StoragePolicy::Memory {
+            return Err(refusal);
+        }
+        let row = shapes
+            .iter()
+            .map(|&(naux, _, v)| naux.saturating_mul(v).saturating_mul(8))
+            .fold(0usize, usize::saturating_add);
+        for panels in [4, 8, 16] {
+            let least = point_bytes(shapes).saturating_add(row.saturating_mul(panels));
+            if least <= budget {
+                continue;
+            }
+            if let Ok(plan) = Self::decide(shapes, npoints, src, least) {
+                eprintln!(
+                    "ferric WARNING [{LABEL}]: one quadrature point beside the narrowest \
+                     B(P|ia) panels takes {:.4} GB, over the {:.4} GB memory budget; running at \
+                     that size",
+                    least as f64 / 1e9,
+                    budget as f64 / 1e9
+                );
+                return Ok(plan);
+            }
+        }
+        Err(refusal)
+    }
 }
 
 /// The unscaled opposite-spin energy of a restricted, unrestricted or
@@ -457,7 +497,7 @@ pub(crate) fn reference_energy(
         nao: obs.nbasis(),
         chunk,
     };
-    let plan = SosPlan::decide(&shapes, quad.points.len(), src, budget)?;
+    let plan = SosPlan::decide_or_least(&shapes, quad.points.len(), src, budget)?;
     let _charge = plan
         .ov
         .charge("Laplace SOS-MP2 B(P|ia), J(t) of one read's points");
@@ -509,7 +549,7 @@ mod tests {
     use ferric_scf::rohf::solve_rohf;
     use ferric_scf::screening::SchwarzBounds;
     use ferric_scf::uhf::solve_uhf;
-    use ferric_tensors::store::{Residency, StoragePolicy};
+    use ferric_tensors::store::Residency;
 
     const WATER: &str = "3\n\nO 0 0 0.11779\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n";
     const OH: &str = "2\n\nO 0 0 0\nH 0 0 0.97\n";
@@ -876,5 +916,16 @@ mod tests {
         let tight = sys.sos(&rhf, 7, Some(budget), SosFormulation::Mo).unwrap();
         let ample = sys.sos(&rhf, 7, None, SosFormulation::Mo).unwrap();
         assert!((tight - ample).abs() < 1e-11, "{tight} vs {ample}");
+
+        // Below one quadrature point: the least plan runs, no refusal, unless
+        // the factors were asked for in memory.
+        let below = point_bytes(&shapes) / 2;
+        assert!(SosPlan::decide(&shapes, 7, src, below).is_err());
+        let least = sys.sos(&rhf, 7, Some(below), SosFormulation::Mo).unwrap();
+        assert!((least - ample).abs() < 1e-11, "{least} vs {ample}");
+        let forced = with_policy(StoragePolicy::Memory, || {
+            sys.sos(&rhf, 7, Some(below), SosFormulation::Mo)
+        });
+        assert!(forced.is_err());
     }
 }
