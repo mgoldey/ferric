@@ -2022,7 +2022,21 @@ pub fn spin_components_from_b_ov(
     first_occ: usize,
     nocc_total: usize,
 ) -> SpinComponents {
-    spin_components_from_b_ov_kappa_f64(b_ov, eps, nocc, nvir, first_occ, nocc_total, None)
+    let dims = (nocc, nvir, first_occ, nocc_total);
+    spin_components_from_b_ov_at_width(b_ov, eps, dims, WorkerWidth::UNBOUNDED)
+}
+
+/// [`spin_components_from_b_ov`] with at most `width` pair blocks live at once
+/// on the CPU, for a caller whose budget holds fewer than the pool's workers.
+/// `dims` is `(nocc, nvir, first_occ, nocc_total)`. The bits do not depend on
+/// the width.
+pub fn spin_components_from_b_ov_at_width(
+    b_ov: &Array2<f64>,
+    eps: &[f64],
+    dims: (usize, usize, usize, usize),
+    width: WorkerWidth,
+) -> SpinComponents {
+    dispatch_spin_components(b_ov, eps, dims, None, false, width)
 }
 
 /// [`spin_components_from_b_ov`] with optional κ-regularization. `None`
@@ -2406,23 +2420,24 @@ pub fn signed_pair_block(
 
 /// Closed-shell MP2 spin components of a signed factor (see [`SignedBOv`]):
 /// the pair loop of [`spin_components_from_b_ov_kappa_cpu`] with each `g_i`
-/// from [`signed_pair_block`]. CPU only, no κ-regularization.
+/// from [`signed_pair_block`], at most `width` of them live at once (the bits
+/// do not depend on it). CPU only, no κ-regularization. `dims` is
+/// `(nocc, nvir, first_occ, nocc_total)`.
 pub fn spin_components_from_signed_b_ov(
     f: SignedBOv,
     eps: &[f64],
-    nocc: usize,
-    nvir: usize,
-    first_occ: usize,
-    nocc_total: usize,
+    dims: (usize, usize, usize, usize),
+    width: WorkerWidth,
 ) -> SpinComponents {
+    let (nocc, nvir, ..) = dims;
     assert_eq!(f.pos.ncols(), nocc * nvir, "signed factor: pos width");
     assert_eq!(f.neg.ncols(), nocc * nvir, "signed factor: neg width");
     spin_components_from_blocks(
         |i| signed_pair_block(f, i * nvir..(i + 1) * nvir, f, i * nvir..),
         eps,
-        (nocc, nvir, first_occ, nocc_total),
+        dims,
         None,
-        WorkerWidth::UNBOUNDED,
+        width,
     )
 }
 

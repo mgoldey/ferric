@@ -181,8 +181,9 @@ fn rpa_energy_routes_charge_exactly_their_plans() {
         "log-det route: hard {hard} + max(scratch {loop_scratch}, AO {ao})"
     );
 
-    // Item 2, closed shell: the public estimate equals the scan's charge,
-    // and the scan's high-water mark is its plan.
+    // Item 2, closed shell: the public estimate equals the scan's charge, which
+    // holds one worker's scratch, and the high-water mark adds the others that
+    // ran.
     assert_eq!(m.scan_estimate, m.scan_charge_total);
     let persistent = (3 * n * n + n * nov) * F64;
     assert!(
@@ -194,7 +195,12 @@ fn rpa_energy_routes_charge_exactly_their_plans() {
         persistent + loop_scratch,
         "closed-shell scan"
     );
-    assert_eq!(m.scan_charge_total, persistent + loop_scratch);
+    let one = loop_scratch / THREADS;
+    assert!(
+        one > ao + n * nov * F64,
+        "fixture: one worker's scratch ({one}) must dominate the AO build ({ao})"
+    );
+    assert_eq!(m.scan_charge_total, persistent + one);
 
     // Item 2, open shell.
     let (nov_a, nov_b) = (5 * 2, 4 * 3);

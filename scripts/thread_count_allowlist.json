@@ -46,16 +46,6 @@
       "class": "B",
       "reason": "in-core or blocked dressing (same GEMMs per tile); a printed note"
     },
-    "crates/ferric-mp2/src/gradient.rs": {
-      "count": 1,
-      "class": "B",
-      "reason": "soft charge, cannot refuse"
-    },
-    "crates/ferric-mp2/src/gradient_memory.rs": {
-      "count": 2,
-      "class": "C",
-      "reason": "declared peak of the fitted gradient. A one-worker charge needs the width passed into the amplitude, x_ov and 3c-derivative loops, which cannot be narrowed from here"
-    },
     "crates/ferric-mp2/src/laplace.rs": {
       "count": 2,
       "class": "B",
@@ -76,17 +66,7 @@
       "class": "ACDT",
       "reason": "sizes the rank pool; figures for a test hook; the panel peaks that select the distributed route (open)"
     },
-    "crates/ferric-mp2/src/oo_rimp2_gradient.rs": {
-      "count": 1,
-      "class": "B",
-      "reason": "soft charge, cannot refuse"
-    },
     "crates/ferric-mp2/src/orbital_gradient_gemm.rs": {
-      "count": 1,
-      "class": "B",
-      "reason": "soft charge, cannot refuse"
-    },
-    "crates/ferric-mp2/src/zvector.rs": {
       "count": 1,
       "class": "B",
       "reason": "soft charge, cannot refuse"
@@ -146,35 +126,15 @@
       "class": "R",
       "reason": "reported value"
     },
-    "crates/ferric-rpa/src/ao_rpa.rs": {
-      "count": 1,
-      "class": "C",
-      "reason": "hard charge of the non-minimax entry's panels per worker (open)"
-    },
     "crates/ferric-rpa/src/energy.rs": {
       "count": 2,
       "class": "T",
       "reason": "test"
     },
-    "crates/ferric-rpa/src/lib.rs": {
-      "count": 4,
-      "class": "C",
-      "reason": "hard check on per-frequency scratch for up to 8 workers. One-worker admission needs a live-set width through every frequency loop (open)"
-    },
     "crates/ferric-rpa/src/properties.rs": {
-      "count": 3,
-      "class": "AC",
-      "reason": "schedule; hard check on per-frequency scratch for up to 8 workers. One-worker admission needs a live-set width through every frequency loop (open)"
-    },
-    "crates/ferric-rpa/src/properties/per_atom.rs": {
-      "count": 2,
-      "class": "AC",
-      "reason": "an unused argument; hard check on per-frequency scratch for up to 8 workers. One-worker admission needs a live-set width through every frequency loop (open)"
-    },
-    "crates/ferric-rpa/src/rs_mp2_rpa.rs": {
       "count": 1,
-      "class": "C",
-      "reason": "spin-phase scratch per worker in a hard check (open)"
+      "class": "A",
+      "reason": "schedule"
     },
     "crates/ferric-scf/src/checkpoint.rs": {
       "count": 1,
@@ -385,8 +345,13 @@
       "class": "H",
       "reason": "admission"
     },
+    "crates/ferric-rpa/src/energy.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "frequencies run at a time, each on its own at a panel width fixed beforehand"
+    },
     "crates/ferric-rpa/src/lib.rs": {
-      "count": 2,
+      "count": 1,
       "class": "N",
       "reason": "panels of the frequency loop when the pool holds no full-width one, recorded"
     },
@@ -394,6 +359,11 @@
       "count": 1,
       "class": "H",
       "reason": "admission of the frequency loop and its worker width"
+    },
+    "crates/ferric-rpa/src/rs_mp2_rpa.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "pair blocks held at a time, added in index order"
     },
     "crates/ferric-scf/src/cfmm.rs": {
       "count": 1,
@@ -425,15 +395,15 @@
       "class": "T",
       "reason": "test"
     },
-    "crates/ferric-scf/src/gradient/deriv_walk.rs": {
-      "count": 1,
-      "class": "A",
-      "reason": "partials held at a time, folded in group order"
-    },
     "crates/ferric-scf/src/fock_assembly.rs": {
       "count": 1,
       "class": "N",
       "reason": "J by Split-RI-J when free memory does not hold the tensor the numeric budget does, recorded as a change"
+    },
+    "crates/ferric-scf/src/gradient/deriv_walk.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "partials held at a time, folded in group order"
     },
     "crates/ferric-scf/src/hessian.rs": {
       "count": 1,

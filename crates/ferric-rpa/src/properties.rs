@@ -886,7 +886,7 @@ pub(crate) fn preflight_grid_path(
         // the estimate — see `need_inv_dielectric` below, which is the one
         // condition that changes that.
         n_quad: 1,
-        n_workers: rayon::current_num_threads().max(1),
+        n_workers: 1, // the loops run as many as the budget has room for
         // Pre-eigensolve, the retained-mode count is unknown; naux is the
         // untruncated upper bound and the honest conservative choice.
         n_keep: naux,
@@ -895,7 +895,7 @@ pub(crate) fn preflight_grid_path(
             nbf,
             natoms,
             dipole_band_width: band,
-            n_workers: rayon::current_num_threads().max(1),
+            n_workers: 1,
         }),
         // This preflight guards the grid ACCUMULATION, which consumes the
         // per-frequency dielectric and drops it. Callers that additionally
@@ -1250,6 +1250,11 @@ pub(crate) struct FrequencyAdmission {
     /// The resolved budget (before any pool narrowing), for callers that band
     /// other work against it.
     pub(crate) budget: usize,
+    /// What the phase before the loop may hold beyond its one-worker charge
+    /// ([`ResponseShape::prior_phase_bytes`]), and how much of that the charge
+    /// of a larger frequency loop already covers. See
+    /// [`FrequencyAdmission::grid_band`].
+    prior_room: (usize, usize),
     pub(crate) _charge: ferric_core::memory::pool::Reservation,
 }
 
@@ -1272,6 +1277,15 @@ pub(crate) fn admit_frequency_loop(
         width,
         full_width,
     } = frequency_response_plan(label, effective, shape);
+    let prior = shape.prior_phase_bytes;
+    let scratch = response_kernel_scratch_elems(shape.naux, shape.nov_per_spin)
+        .saturating_mul(ferric_core::memory::plan::F64_BYTES)
+        .saturating_mul(width);
+    let resident = plan.peak_bytes().saturating_sub(scratch.max(prior));
+    let prior_room = (
+        effective.saturating_sub(resident).saturating_sub(prior),
+        scratch.saturating_sub(prior),
+    );
     let plan = match &pool {
         Some(p) => plan.with_pool(p),
         None => plan,
@@ -1281,6 +1295,7 @@ pub(crate) fn admit_frequency_loop(
         width,
         full_width,
         budget,
+        prior_room,
         _charge: charge,
     })
 }
@@ -1323,7 +1338,38 @@ where
     })
 }
 
+/// What a narrowed Becke grid accumulation reports, and the label of the pool
+/// charge of its workers beyond the first.
+const GRID_WORKERS: &str = "Becke dipole grid workers";
+
 impl FrequencyAdmission {
+    /// How many chunks of a Becke grid of `npts` points the dipole accumulation
+    /// runs at once, and the pool charge of the AO values its workers hold
+    /// beyond the one worker the admission charged. The admission bounds the
+    /// chunks by the partials the budget holds and here by the AO values too, so
+    /// the core count sets neither. The partials are added in chunk order: the
+    /// dipoles do not depend on the band.
+    pub(crate) fn grid_band(
+        &self,
+        npts: usize,
+        nbf: usize,
+        natoms: usize,
+    ) -> (usize, ferric_core::memory::pool::Reservation) {
+        use ferric_core::memory::pool;
+        let chunks = crate::budget::effective_dipole_band_width(
+            dipole_band_width(natoms, nbf, self.budget),
+            npts,
+        );
+        let chi = crate::budget::grid_chi_bytes(nbf, npts);
+        let (room, covered) = self.prior_room;
+        let width =
+            ferric_core::worker_width::WorkerWidth::beside(chi, 0, chi.saturating_add(room));
+        let extra = chi.saturating_mul(width.live_workers(GRID_WORKERS, chunks) - 1);
+        let charge = pool::try_reserve_global(GRID_WORKERS, extra.saturating_sub(covered))
+            .unwrap_or_else(|| pool::Reservation::inert(GRID_WORKERS));
+        (width.wave_len(GRID_WORKERS, chunks).min(chunks), charge)
+    }
+
     /// Say so when the budget admitted fewer in-flight frequencies than an
     /// unconstrained run would use. Called by the code that runs the loop.
     pub(crate) fn warn_if_narrowed(&self) {
@@ -2554,6 +2600,86 @@ mod tests {
                 resid_norm < 1e-10,
                 "Cholesky solution does not satisfy ε̃y=w at rhs={d}: ||resid||={resid_norm}"
             );
+        }
+    }
+
+    /// Catches: the Becke grid phase charged or refused by the core count. On
+    /// 1, 4 and 64 threads the smallest admitted budget is one number, the
+    /// accumulation there holds one worker's AO values, an ample budget holds as
+    /// many as the pool runs, and the dipoles have the same bits at any band.
+    #[test]
+    fn the_becke_grid_phase_is_admitted_the_same_on_any_pool() {
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let (naux, novs, npts, nbf, natoms) = (6usize, [8usize], 24_750usize, 40usize, 3usize);
+        let admit = |b: usize| {
+            let shape = becke_points_shape(naux, &novs, npts, (nbf, natoms), 1, b);
+            admit_frequency_loop("grid", Some(b), shape)
+        };
+        let on = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let (mut lo, mut hi) = (1usize, 1usize << 36);
+                    assert!(admit(hi).is_ok() && admit(lo).is_err());
+                    while hi - lo > 1 {
+                        let mid = lo + (hi - lo) / 2;
+                        if admit(mid).is_ok() {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                    let tight = admit(hi).unwrap().grid_band(npts, nbf, natoms).0;
+                    let ample = admit(1 << 36).unwrap().grid_band(npts, nbf, natoms).0;
+                    (hi, tight, ample)
+                })
+        };
+        let one = on(1);
+        assert!(one.2 > 4, "vacuous: the ample band is {}", one.2);
+        for threads in [4, 64] {
+            let (b_min, tight, ample) = on(threads);
+            assert_eq!(b_min, one.0, "{threads} threads");
+            assert_eq!(tight, 1, "{threads} threads: one worker's room");
+            assert_eq!(ample, one.2, "{threads} threads");
+        }
+    }
+
+    /// The dipoles do not depend on the band the budget admits.
+    #[test]
+    fn the_becke_dipoles_have_the_same_bits_at_any_band() {
+        let (mol, obs, _, _, _) = build_h2();
+        let obs_bs = ferric_core::basis::bundled("cc-pvdz").unwrap();
+        let (nbf, natoms, npts) = (obs.nbasis(), mol.atoms.len(), 700usize);
+        assert_eq!(nbf, 10, "fixture: H2/cc-pVDZ");
+        let at = |k: usize, s: f64| ((k as f64 * s).sin() * 2.5, k % natoms);
+        let points: Vec<[f64; 3]> = (0..npts)
+            .map(|k| [at(k, 0.7).0, at(k, 1.3).0, at(k, 2.1).0])
+            .collect();
+        let home: Vec<usize> = (0..npts).map(|k| at(k, 1.0).1).collect();
+        let w: Vec<f64> = (0..npts).map(|k| 0.01 + at(k, 0.3).0.abs()).collect();
+        let pos: Vec<[f64; 3]> = mol.atoms.iter().map(|a| [a.x, a.y, a.zpos]).collect();
+        let bits = |threads: usize, band: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    accumulate_atom_centred_dipoles_pub(
+                        npts, natoms, nbf, &home, &w, &points, &pos, &mol, &obs_bs, band,
+                    )
+                })
+                .unwrap()
+                .iter()
+                .flatten()
+                .flat_map(|m| m.iter().map(|x| x.to_bits()).collect::<Vec<_>>())
+                .collect::<Vec<u64>>()
+        };
+        let one = bits(1, 1);
+        assert!(one.iter().any(|&b| f64::from_bits(b).abs() > 1e-3));
+        for (threads, band) in [(4, 1), (4, 3), (64, 1), (64, 64)] {
+            assert_eq!(bits(threads, band), one, "{threads} threads, band {band}");
         }
     }
 }

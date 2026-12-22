@@ -3,6 +3,8 @@
 //! E_c^RPA = (1/2π) Σ_k w_k Σ_α [ln(λ_α(iω_k)) + (1 − λ_α(iω_k))].
 
 use crate::channel::RpaChannel;
+use ferric_core::memory::pool;
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ndarray::Array2;
 
@@ -26,23 +28,24 @@ pub(crate) fn dielectric_lapack_err(what: &str, e: impl std::fmt::Display) -> Fe
 /// dielectric surfaces as `Err`, never a panic inside a worker.
 ///
 /// `init` builds the scratch of one ordered group of frequencies, reused
-/// across the group; there are at most [`NOMINAL_PANEL_WORKERS`] groups, so
-/// at most that many scratch sets live at once on any pool. Scratch-free
-/// callers pass `|| ()`.
+/// across the group. `per_worker_bytes` is what one group holds (`init`'s
+/// scratch and what `f` allocates), and the number of groups is what
+/// `allowance` has room for ([`frequency_groups`]): one always runs, so the
+/// loop never refuses. The grouping reaches no number: every frequency is
+/// evaluated on its own, at a panel width the caller fixed beforehand.
 /// `eval_eigenvalues_at_frequencies_budgeted` also builds on this: its
 /// panel-width scratch sizing happens from the memory budget BEFORE calling
 /// this function, then the resulting shape is what `init` allocates per
 /// worker — the sizing step doesn't need its own parallel scaffold.
 pub(crate) fn per_frequency<S: Send, T: Send>(
     quad_freqs: &[f64],
+    (per_worker_bytes, allowance): (usize, PanelAllowance),
     init: impl Fn() -> S + Sync + Send,
     f: impl Fn(&mut S, f64) -> Result<T, FerricError> + Sync + Send,
 ) -> Result<Vec<T>, FerricError> {
     use ferric_integrals::blas_threads::with_blas_threads;
     use rayon::prelude::*;
-    // At most NOMINAL_PANEL_WORKERS ordered groups of frequencies, each with
-    // one scratch set: the scratch the loops charge, whatever the pool.
-    let group = quad_freqs.len().div_ceil(NOMINAL_PANEL_WORKERS).max(1);
+    let (group, _scratch) = frequency_groups(quad_freqs.len(), per_worker_bytes, allowance);
     with_blas_threads(1, || {
         let groups = quad_freqs
             .par_chunks(group)
@@ -56,6 +59,37 @@ pub(crate) fn per_frequency<S: Send, T: Send>(
             .collect::<Result<Vec<Vec<T>>, FerricError>>()?;
         Ok(groups.into_iter().flatten().collect())
     })
+}
+
+/// What a narrowed frequency loop reports, and the label of its pool charge.
+const FREQUENCY_SCRATCH: &str = "RPA frequency scratch";
+
+/// How [`per_frequency`] splits `n` frequencies: the length of its ordered
+/// groups, and the pool's charge for the scratch of all of them, held while the
+/// loop runs. As many groups as workers may hold scratch at once
+/// ([`PanelAllowance::workers`]), never more than [`NOMINAL_PANEL_WORKERS`].
+/// The pre-flights charge ONE group, so the core count cannot refuse a run;
+/// the charge taken here is soft for the same reason.
+fn frequency_groups(
+    n: usize,
+    per_worker_bytes: usize,
+    allowance: PanelAllowance,
+) -> (usize, pool::Reservation) {
+    let live = allowance
+        .workers(per_worker_bytes)
+        .live_workers(FREQUENCY_SCRATCH, n.min(NOMINAL_PANEL_WORKERS));
+    let group = n.div_ceil(live).max(1);
+    let bytes = per_worker_bytes.saturating_mul(n.div_ceil(group));
+    let charge = pool::try_reserve_global(FREQUENCY_SCRATCH, bytes)
+        .unwrap_or_else(|| pool::Reservation::inert(FREQUENCY_SCRATCH));
+    (group, charge)
+}
+
+/// Bytes of `cols` columns and `planes` square planes of `m` rows: one
+/// worker's scratch in a frequency loop.
+fn scratch_bytes(m: usize, cols: usize, planes: usize) -> usize {
+    m.saturating_mul(cols.saturating_add(planes.saturating_mul(m)))
+        .saturating_mul(8)
 }
 
 /// Assemble per-frequency eigenvalue rows into the (N_quad, M) tensor consumed
@@ -163,7 +197,8 @@ pub fn rpa_correlation_energy(quad_weights: &[f64], eigenvalues_freq: &Array2<f6
 /// `dielectric_matrix`, and returns the eigenvalues of the projected
 /// dielectric matrix `Vᵀ ε̃(iω_k) V` (`m × m`, `m` = number of eigenpotentials)
 /// at each quadrature frequency. The output shape `(N_quad, M)` and convention
-/// are identical to the dense routine's.
+/// are identical to the dense routine's. The loop always runs at full width;
+/// `allowance` bounds only how many frequencies run at once.
 pub fn eval_eigenvalues_at_frequencies_laplace(
     eigenvectors: &Array2<f64>,
     b_ov: &Array2<f64>,
@@ -171,6 +206,7 @@ pub fn eval_eigenvalues_at_frequencies_laplace(
     eps_vir: &[f64],
     quad_freqs: &[f64],
     laplace: &ferric_quadrature::LaplaceQuadrature,
+    allowance: PanelAllowance,
 ) -> Result<Array2<f64>, FerricError> {
     use crate::laplace_chi0::dielectric_matrix_laplace_into;
 
@@ -181,8 +217,11 @@ pub fn eval_eigenvalues_at_frequencies_laplace(
     // Per-worker (rhs_scaled, out) scratch reused across the frequencies that
     // worker processes, instead of allocating an (m×nov) and (m×m) buffer per
     // quadrature point.
+    // Beside the scratch, the kernel's own copies
+    // (`budget::laplace_kernel_extra_bytes`).
     let rows = per_frequency(
         quad_freqs,
+        (scratch_bytes(m, 3 * nov, 2), allowance),
         || (Array2::<f64>::zeros((m, nov)), Array2::<f64>::zeros((m, m))),
         |(rhs_scaled, out), omega| {
             dielectric_matrix_laplace_into(
@@ -273,22 +312,14 @@ pub(crate) fn unrestricted_frequency_loop<T: Send>(
     let m = eigenvectors.ncols();
     let (y_a, y_b) = unrestricted_projections(eigenvectors, chan_a, chan_b);
     let nov = y_a.ncols().max(y_b.ncols());
-    let allowance = match allowance {
-        // Both projections are held, not one: size the scratch beside them.
-        PanelAllowance::Total(b) => {
-            let held = (y_a.len() + y_b.len()).saturating_mul(8);
-            match b.checked_sub(held) {
-                Some(rest) => PanelAllowance::Scratch(rest),
-                None => PanelAllowance::NoRoom,
-            }
-        }
-        a => a,
-    };
+    // Both projections are held, not one: size the scratch beside them.
+    let allowance = allowance.beside((y_a.len() + y_b.len()).saturating_mul(8));
     let width = unrestricted_panel_width(m, nov, panel_sizing_workers(), allowance);
     warn_if_panel_collapsed(width, nov, allowance);
 
     per_frequency(
         quad_freqs,
+        (scratch_bytes(m, width, 2), allowance),
         || {
             (
                 Array2::<f64>::zeros((m, width)),
@@ -341,7 +372,8 @@ pub(crate) fn unrestricted_panel_width(
 /// Laplace + unrestricted variant of [`eval_eigenvalues_at_frequencies`].
 ///
 /// Builds `ε̃ = I + Π_α + Π_β` at each ω_k using the Laplace-separable
-/// kernel per spin, diagonalizes, returns eigenvalue tensor.
+/// kernel per spin, diagonalizes, returns eigenvalue tensor. `allowance`
+/// bounds how many frequencies run at once.
 pub fn eval_eigenvalues_at_frequencies_laplace_unrestricted(
     eigenvectors: &Array2<f64>,
     chan_a: &RpaChannel,
@@ -349,14 +381,19 @@ pub fn eval_eigenvalues_at_frequencies_laplace_unrestricted(
     chan_b: &RpaChannel,
     laplace_b: &ferric_quadrature::LaplaceQuadrature,
     quad_freqs: &[f64],
+    allowance: PanelAllowance,
 ) -> Result<Array2<f64>, FerricError> {
     use crate::laplace_chi0::dielectric_matrix_laplace_unrestricted;
 
     let n_quad = quad_freqs.len();
     let m = eigenvectors.ncols();
+    // The kernel's scaled and unscaled projections of both spins, or the dense
+    // fallback's projection beside them.
+    let nov = chan_a.b_ov.ncols() + chan_b.b_ov.ncols();
 
     let rows = per_frequency(
         quad_freqs,
+        (scratch_bytes(m, 3 * nov, 2), allowance),
         || (),
         |(), omega| {
             let eps_proj = dielectric_matrix_laplace_unrestricted(
@@ -449,17 +486,15 @@ pub(crate) fn quad_panel_width(
 }
 
 /// The worker count a frequency loop's panel width is sized for, and the
-/// most per-frequency scratch sets a loop holds at once.
+/// most per-frequency scratch sets a loop holds at once (it holds fewer when
+/// the budget has no room for them, [`frequency_groups`]).
 ///
 /// The panel width k-blocks the DSYRK accumulation of every ε̃(iω)
 /// (`dielectric_matrix_from_projection_into_panelled`), so it changes the
 /// last bits of ε̃(iω) and of everything the loops return from it. It is
 /// therefore sized for this constant, never for the live pool: a function of
 /// the budget and the shape alone at every thread count (the same rule and
-/// constant as `ferric_mp2::laplace`'s `NOMINAL_TASK_WORKERS`). The loops
-/// hold at most this many scratch sets whatever the pool's width
-/// ([`per_frequency`] runs the frequencies in that many ordered groups), so
-/// the scratch they charge fits the budget on any pool; a wider pool gets
+/// constant as `ferric_mp2::laplace`'s `NOMINAL_TASK_WORKERS`). A wider pool gets
 /// its extra parallelism from the tiled SYRK inside each frequency
 /// (`sternheimer::syrk_upper_accumulate`).
 pub(crate) const NOMINAL_PANEL_WORKERS: usize = 8;
@@ -471,8 +506,8 @@ pub(crate) fn panel_sizing_workers() -> usize {
 }
 
 /// How many of `live` workers hold frequency-loop scratch at once:
-/// `min(live, NOMINAL_PANEL_WORKERS)`. For a pre-flight charge only; widths
-/// use `panel_sizing_workers`.
+/// `min(live, NOMINAL_PANEL_WORKERS)`. For the estimators of `budget.rs` only;
+/// the pre-flights pass them ONE worker, and widths use `panel_sizing_workers`.
 pub fn frequency_scratch_workers(live: usize) -> usize {
     live.clamp(1, NOMINAL_PANEL_WORKERS)
 }
@@ -504,6 +539,34 @@ impl From<Option<usize>> for PanelAllowance {
 }
 
 impl PanelAllowance {
+    /// What is left for the scratch alone once the loop's own projection(s) of
+    /// `held` bytes are in place: [`Total`](Self::Total) becomes
+    /// [`Scratch`](Self::Scratch); the others already exclude them.
+    fn beside(self, held: usize) -> Self {
+        match self {
+            PanelAllowance::Total(b) => b
+                .checked_sub(held)
+                .map_or(PanelAllowance::NoRoom, PanelAllowance::Scratch),
+            a => a,
+        }
+    }
+
+    /// How many workers may hold `per_worker_bytes` of scratch at once: what
+    /// this allowance and the process pool have room for, at least one. An
+    /// unbudgeted loop reads what the automatic budget leaves now. It may read
+    /// live memory because it sets only how many frequencies run at once; the
+    /// panel width, which moves last bits, comes from [`panel_width`].
+    fn workers(self, per_worker_bytes: usize) -> WorkerWidth {
+        let free = pool::global_available_bytes().unwrap_or(usize::MAX);
+        match self {
+            PanelAllowance::Unbudgeted => WorkerWidth::beside_live(per_worker_bytes, 0, None),
+            PanelAllowance::Total(b) | PanelAllowance::Scratch(b) => {
+                WorkerWidth::beside(per_worker_bytes, 0, b.min(free))
+            }
+            PanelAllowance::NoRoom => WorkerWidth::beside(per_worker_bytes, 0, 0),
+        }
+    }
+
     /// The bytes this allowance names, for a report (`None` unbudgeted).
     fn bytes(self) -> Option<usize> {
         match self {
@@ -653,6 +716,7 @@ pub(crate) fn eval_eigenvalues_panelled(
     // captured by `per_frequency`'s `init` closure — so this function shares
     // `per_frequency` rather than hand-rolling its own
     // with_blas_threads/par_iter/map_init scaffold.
+    let allowance = allowance.beside(y.len().saturating_mul(8));
     let panel_width = panel_width(m, nov, panel_sizing_workers(), allowance);
     warn_if_panel_collapsed(panel_width, nov, allowance);
 
@@ -673,6 +737,7 @@ pub(crate) fn eval_eigenvalues_panelled(
     // is actually needed does each worker's scratch narrow to (m, panel_width).
     let rows = per_frequency(
         quad_freqs,
+        (scratch_bytes(m, panel_width, 1), allowance),
         || {
             (
                 Array2::<f64>::zeros((m, panel_width)),
@@ -918,11 +983,14 @@ pub(crate) fn eval_signed_summands_panelled(
         nov_max = nov_max.max(nov);
     }
     let m = n_pos + n_neg;
+    // `Total(b)` leaves room for one factor of this shape, as `panel_width` does.
+    let allowance = allowance.beside(scratch_bytes(m, nov_max, 0));
     let panel_width = panel_width(m, nov_max, panel_sizing_workers(), allowance).max(1);
     warn_if_panel_collapsed(panel_width, nov_max, allowance);
 
     per_frequency(
         quad_freqs,
+        (scratch_bytes(m, panel_width, 1), allowance),
         || {
             (
                 Array2::<f64>::zeros((m, panel_width)),
@@ -1000,11 +1068,13 @@ fn trace_log_summands_of_projection(
     let nov = eps_occ.len() * eps_vir.len();
     assert_eq!(y.ncols(), nov, "projection width must be nocc * nvir");
 
+    let allowance = allowance.beside(y.len().saturating_mul(8));
     let panel_width = panel_width(m, nov, panel_sizing_workers(), allowance);
     warn_if_panel_collapsed(panel_width, nov, allowance);
 
     per_frequency(
         quad_freqs,
+        (scratch_bytes(m, panel_width, 1), allowance),
         || {
             (
                 Array2::<f64>::zeros((m, panel_width)),
@@ -1063,21 +1133,27 @@ fn assemble_projected_dielectric(
 /// the *matrix* W̃_d(iω) with specific B̃_{mn} vectors, so it needs eigenvalues
 /// and eigenvectors paired consistently — i.e. the full matrix in the fixed PDEP
 /// basis, not diagonal weights computed in a per-ω rotated basis.
+///
+/// `allowance` bounds how many frequencies run at once (each holds a scaled copy
+/// of the projection); the matrices do not depend on it.
 pub fn eval_inv_dielectric_matrices(
     eigenvectors: &Array2<f64>,
     b_ov: &Array2<f64>,
     eps_occ: &[f64],
     eps_vir: &[f64],
     quad_freqs: &[f64],
+    allowance: PanelAllowance,
 ) -> Result<Vec<Array2<f64>>, FerricError> {
     use crate::sternheimer::{build_scale_factors, dielectric_matrix_from_projection};
     use ndarray_linalg::Inverse;
 
     let m = eigenvectors.ncols();
     let y = project_onto_modes(eigenvectors, b_ov);
+    let allowance = allowance.beside(y.len().saturating_mul(8));
 
     per_frequency(
         quad_freqs,
+        (scratch_bytes(m, y.ncols(), 1), allowance),
         || (),
         |(), omega| {
             let scale = build_scale_factors(eps_occ, eps_vir, omega);
@@ -1096,11 +1172,14 @@ pub fn eval_inv_dielectric_matrices(
 
 /// Unrestricted variant of [`eval_inv_dielectric_matrices`]: full per-frequency
 /// `ε̃_U(iω)⁻¹ − I` (M×M) in the fixed PDEP basis, where ε̃_U = I + Π_α + Π_β.
+/// The panel and the frequencies run at once follow `allowance`, as in the
+/// energy loop.
 pub fn eval_inv_dielectric_matrices_unrestricted(
     eigenvectors: &Array2<f64>,
     chan_a: &RpaChannel,
     chan_b: &RpaChannel,
     quad_freqs: &[f64],
+    allowance: PanelAllowance,
 ) -> Result<Vec<Array2<f64>>, FerricError> {
     use ndarray_linalg::Inverse;
 
@@ -1109,7 +1188,7 @@ pub fn eval_inv_dielectric_matrices_unrestricted(
         eigenvectors,
         (chan_a, chan_b),
         quad_freqs,
-        PanelAllowance::Unbudgeted,
+        allowance,
         |eps_proj| {
             let mut winv = eps_proj.inv().map_err(|e| {
                 dielectric_lapack_err("U PDEP-basis dielectric inversion failed", e)
@@ -1987,5 +2066,91 @@ mod tests {
         let one = at(1);
         assert_eq!(one, at(4), "1 vs 4 threads");
         assert_eq!(one, at(12), "1 vs 12 threads");
+        assert_eq!(one, at(64), "1 vs 64 threads");
+    }
+
+    /// Catches: a loop that builds a scratch set per pool worker instead of per
+    /// worker its allowance has room for, and one that refuses or changes its
+    /// answer when only one worker's scratch fits. On 1, 4 and 64 threads a loop
+    /// with room for two workers builds at most two scratch sets, one with no
+    /// room builds one, and the values come back in frequency order.
+    #[test]
+    fn a_frequency_loop_builds_no_more_scratch_than_its_allowance_holds() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let freqs: Vec<f64> = (0..20).map(|k| 0.1 + 0.3 * k as f64).collect();
+        let want: Vec<f64> = freqs.iter().map(|w| w * w).collect();
+        let unit = 4096usize;
+        let run = |threads: usize, allowance: PanelAllowance| {
+            let built = AtomicUsize::new(0);
+            let got = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    per_frequency(
+                        &freqs,
+                        (unit, allowance),
+                        || built.fetch_add(1, Ordering::SeqCst),
+                        |_, w| Ok(w * w),
+                    )
+                })
+                .unwrap();
+            assert_eq!(got, want, "{threads} threads, {allowance:?}");
+            built.into_inner()
+        };
+        for (threads, two) in [(1, 1), (4, 2), (64, 2)] {
+            assert_eq!(run(threads, PanelAllowance::Scratch(2 * unit)), two);
+            assert_eq!(run(threads, PanelAllowance::Scratch(unit - 1)), 1);
+            assert_eq!(run(threads, PanelAllowance::NoRoom), 1);
+        }
+        // Not vacuous: with room for more, a wide pool does build more.
+        let ample = PanelAllowance::Scratch(1000 * unit);
+        assert!(run(64, ample) > 2 && run(64, ample) <= NOMINAL_PANEL_WORKERS);
+    }
+
+    /// The aux log-det loop at an allowance that holds ONE worker's scratch
+    /// runs on 1, 4 and 64 threads, with one set of bits.
+    #[test]
+    fn one_workers_scratch_gives_the_same_bits_on_any_pool() {
+        let (m, nocc, nvir) = (30usize, 3usize, 11usize);
+        let nov = nocc * nvir;
+        let b_ov = fill(m, nov, 5) * 0.2;
+        let eps_occ: Vec<f64> = (0..nocc).map(|i| -0.9 + 0.1 * i as f64).collect();
+        let eps_vir: Vec<f64> = (0..nvir).map(|a| 0.05 + 0.07 * a as f64).collect();
+        let (freqs, _) = crate::quadrature::gauss_legendre_nodes(12, 0.5);
+        let allowance = PanelAllowance::Scratch(scratch_bytes(m, 1, 1));
+        let at = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    eval_trace_log_summands_aux_panelled(
+                        &b_ov, &eps_occ, &eps_vir, &freqs, allowance,
+                    )
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.to_bits())
+                    .collect::<Vec<_>>()
+                })
+        };
+        let one = at(1);
+        assert_eq!(one, at(4), "1 vs 4 threads");
+        assert_eq!(one, at(64), "1 vs 64 threads");
+        // The full-width loop is the reference for the numbers themselves:
+        // both sum `nov` terms, so they agree to a few hundred ulps.
+        let full = eval_trace_log_summands_aux_panelled(
+            &b_ov,
+            &eps_occ,
+            &eps_vir,
+            &freqs,
+            PanelAllowance::Unbudgeted,
+        )
+        .unwrap();
+        for (a, b) in one.iter().zip(&full) {
+            let d = (f64::from_bits(*a) - b).abs();
+            assert!(d <= 1e3 * f64::EPSILON * m as f64, "{d:e}");
+        }
     }
 }

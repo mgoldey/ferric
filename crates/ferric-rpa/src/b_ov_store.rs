@@ -281,15 +281,21 @@ pub(crate) fn plan_stored_route(
     let planes = crate::budget::EnergyRoutePlanes::AuxBasisLogDet;
     let (shape, charge, allowance) = crate::closed_shell_charge(mol, obs, dfbs, config, planes)?;
     let budget = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
-    let in_core_fits = charge.total <= budget;
-    match storage_policy()? {
+    let workers = crate::energy::panel_sizing_workers();
+    // The pre-flight charges one worker's scratch; the loop's panels are sized
+    // for the nominal workers, so the in-core route "fits" when theirs does.
+    let more = charge.drpa_soft.saturating_mul(workers - 1);
+    let in_core_total = crate::budget::with_drpa_scratch(charge, more).total;
+    let in_core_fits = in_core_total <= budget;
+    let policy = storage_policy()?;
+    let in_core_runs = matches!(policy, StoragePolicy::Auto) && charge.total <= budget;
+    match policy {
         StoragePolicy::Memory => return Ok(None),
         StoragePolicy::Auto if in_core_fits => return Ok(None),
         _ => {}
     }
     let (m, nvir) = (shape.naux, shape.nvir);
     let nov = shape.nocc.saturating_mul(nvir);
-    let workers = crate::energy::panel_sizing_workers();
     let b_elems = m.saturating_mul(nov);
     let mut plan = MemoryPlan::with_budget_bytes(
         budget,
@@ -325,6 +331,22 @@ pub(crate) fn plan_stored_route(
             w
         }
     };
+    let scratch = (1 + workers).saturating_mul(m).saturating_mul(width);
+    plan.reserve(drpa_label, acc.saturating_add(scratch), Lifetime::Transient);
+    let admitted = decide_all(&mut plan, &[BOvPanels::want(m, nov, width)])
+        .and_then(|r| plan.check().map(|_| r[0]))
+        .and_then(|r| {
+            let charge =
+                ferric_core::memory::pool::reserve_global(plan.label(), plan.peak_bytes())?;
+            Ok((r, charge))
+        });
+    let (residency, _charge) = match admitted {
+        // The store does not fit either, but the in-core loop does with fewer
+        // workers' scratch: run that rather than refuse.
+        Err(_) if in_core_runs => return Ok(None),
+        r => r?,
+    };
+    let ao_budget = budget.saturating_sub(plan.peak_bytes()).max(1);
     {
         use ferric_core::memory::{choices, resolve_numeric_budget, BudgetSource};
         const SITE: &str = "rpa-frequency-panel";
@@ -333,7 +355,7 @@ pub(crate) fn plan_stored_route(
         if numeric.source == BudgetSource::Nominal && !in_core_fits {
             let why = format!(
                 "the full-width loop needs {:.3} GB, more than the {:.3} GB budget",
-                charge.total as f64 / 1e9,
+                in_core_total as f64 / 1e9,
                 budget as f64 / 1e9
             );
             choices::record_changed(SITE, chosen, numeric, why);
@@ -341,12 +363,6 @@ pub(crate) fn plan_stored_route(
             choices::record(SITE, chosen, numeric);
         }
     }
-    let scratch = (1 + workers).saturating_mul(m).saturating_mul(width);
-    plan.reserve(drpa_label, acc.saturating_add(scratch), Lifetime::Transient);
-    let residency = decide_all(&mut plan, &[BOvPanels::want(m, nov, width)])?[0];
-    plan.check()?;
-    let ao_budget = budget.saturating_sub(plan.peak_bytes()).max(1);
-    let _charge = ferric_core::memory::pool::reserve_global(plan.label(), plan.peak_bytes())?;
     Ok(Some(StoredPlan {
         residency,
         width,

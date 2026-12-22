@@ -644,9 +644,11 @@ pub fn pdep_dynamic_polarizability_truncated(
     // anything slightly MORE accurate (see DRESS_ROW_BLOCK's measurements) --
     // but it is a real change, not a no-op, and it is thread-count-independent
     // by construction (chunk_size is a pure function of npts).
+    let (band, grid_charge) = adm.grid_band(npts, nbf, natoms);
     let mut d_ai_ao = crate::properties::accumulate_atom_centred_dipoles_pub(
-        npts, natoms, nbf, &home_atom, &wts, &points, &atom_pos, mol, obs_bs, adm.budget,
+        npts, natoms, nbf, &home_atom, &wts, &points, &atom_pos, mol, obs_bs, band,
     )?;
+    drop(grid_charge);
     for a in 0..natoms {
         for d in 0..3 {
             let m = &mut d_ai_ao[a][d];
