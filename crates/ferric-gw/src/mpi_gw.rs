@@ -223,20 +223,35 @@ mod inner {
         // The inverse-dielectric stack stays resident through the projection
         // and the QP sweep: charge it for its life and size the later tensors
         // beside it, as `run_gw` does (`budget::StackCharge`).
-        let stack = crate::budget::StackCharge::of(&pdep)?;
         let sigma_x_all = sigma_x_diag(mo_b)?;
-        let m_proj =
-            project_b_into_pdep(mo_b, v_dressed, stack.beside(gw_cfg.memory_budget_bytes))?;
-        let inv_diel_freq = pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
-            FerricError::General(
-                "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)".into(),
-            )
-        })?;
         let quad_freqs = pdep.quad_freqs.clone();
         let quad_weights = pdep.quad_weights.clone();
         let ef = fermi_level(&mo_b.eps_act, mo_b.n_occ_act);
+        // The steps that can fail on one rank alone (the stack charge and the
+        // projection both draw on this rank's own pool) run in one closure
+        // whose result is agreed, so that no rank returns before the vote
+        // the others are in.
+        let local = (|| {
+            let stack = crate::budget::StackCharge::of(&pdep)?;
+            let m_proj =
+                project_b_into_pdep(mo_b, v_dressed, stack.beside(gw_cfg.memory_budget_bytes))?;
+            if pdep.inv_dielectric_freq.is_none() {
+                return Err(FerricError::General(
+                    "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)"
+                        .into(),
+                ));
+            }
+            Ok::<_, FerricError>((stack, m_proj))
+        })();
+        let (stack, m_proj) =
+            ferric_core::rank_agree::agree_ok(ctx, local, "GW stack charge and projection")?;
+        let inv_diel_freq = pdep
+            .inv_dielectric_freq
+            .as_ref()
+            .expect("checked in the agreed step above");
         // Built identically on every rank from replicated inputs; its check
-        // is deterministic, so every rank takes the same branch.
+        // is deterministic, so every rank takes the same branch. (It borrows
+        // `m_proj`, so it is a second vote, not part of the first.)
         let screen = crate::sigma::closed_shell_screen(
             gw_cfg,
             (&m_proj, mo_b, &mo_b.eps_act),
