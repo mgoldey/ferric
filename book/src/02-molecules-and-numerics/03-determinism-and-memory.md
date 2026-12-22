@@ -176,15 +176,19 @@ ferric_core::worker_width::ordered_waves(
 sum_pair_partials(&partials)
 ```
 
-The parallel half is `ferric-core/src/worker_width.rs::ordered_waves`. It runs
+The parallel half is `ferric-core/src/worker_width.rs::ordered_waves`, a thin
+wrapper of `ferric-core/src/worker_width.rs::try_ordered_waves`. It runs
 the tasks in waves of at most `wave` at once, each wave a rayon fan-out, and
 hands each wave's results to `consume` in index order:
 
-<!-- excerpt: ferric-core/src/worker_width.rs::ordered_waves -->
+<!-- excerpt: ferric-core/src/worker_width.rs::try_ordered_waves -->
 ```rust
 while i0 < n {
     let i1 = i0.saturating_add(wave).min(n);
-    let part: Vec<T> = (i0..i1).into_par_iter().map(&task).collect();  // ordered by i
+    let part: Vec<T> = (i0..i1)
+        .into_par_iter()
+        .map_init(&init, &task)          // init: one scratch per rayon task
+        .collect::<Result<_, E>>()?;     // ordered by i
     for (k, r) in part.into_iter().enumerate() {
         consume(i0 + k, r);              // ascending i, whatever worker ran it
     }

@@ -15,6 +15,8 @@
 //! consumed in ascending index order, so the answer has the same bits at any
 //! width and any pool size.
 
+use crate::memory::plan::MemoryPlan;
+use crate::memory::pool::{self, Reservation};
 use crate::FerricError;
 use rayon::prelude::*;
 
@@ -55,6 +57,52 @@ impl WorkerWidth {
         })
     }
 
+    /// [`WorkerWidth::admit`] against the smaller of `budget_bytes` and what
+    /// the process pool has free: for a caller that then charges the pool
+    /// ([`WorkerWidth::charge`]).
+    pub fn admit_in_pool(
+        label: &str,
+        resident_bytes: usize,
+        per_worker_bytes: usize,
+        budget_bytes: usize,
+    ) -> Result<Self, FerricError> {
+        let free = pool::global_available_bytes().unwrap_or(usize::MAX);
+        Self::admit(
+            label,
+            resident_bytes,
+            per_worker_bytes,
+            budget_bytes.min(free),
+        )
+    }
+
+    /// The fan-out whose FIRST worker's `per_worker_bytes` are already
+    /// reserved on `plan`: refuses exactly when `plan` does.
+    pub fn of_plan(plan: &MemoryPlan, per_worker_bytes: usize) -> Result<Self, FerricError> {
+        plan.check()?;
+        Self::admit(
+            plan.label(),
+            plan.peak_bytes().saturating_sub(per_worker_bytes),
+            per_worker_bytes,
+            plan.budget_bytes(),
+        )
+    }
+
+    /// Charge the process pool with what `n` tasks hold at the width they run
+    /// at ([`WorkerWidth::run_width`]).
+    pub fn charge(
+        &self,
+        label: &str,
+        what: &'static str,
+        n: usize,
+    ) -> Result<Reservation, FerricError> {
+        let run = if n <= 1 {
+            1
+        } else {
+            self.run_width(what).min(n)
+        };
+        pool::reserve_global(label, self.bytes_at(run))
+    }
+
     /// No budget-derived narrowing: every worker of the pool runs. The width
     /// of a caller that was not admitted through [`WorkerWidth::admit`] (an
     /// energy kernel called on intermediates someone else charged).
@@ -91,6 +139,9 @@ impl WorkerWidth {
     /// once when the budget holds the whole pool (rayon then balances the
     /// tasks itself), else the narrowed run width.
     pub fn wave_len(&self, what: &'static str, n: usize) -> usize {
+        if n <= 1 {
+            return 1; // one task: no width to lose
+        }
         let pool = rayon::current_num_threads().max(1);
         let run = self.run_width(what);
         if run >= pool {
@@ -123,22 +174,51 @@ pub fn floor_label(label: &str) -> String {
 /// The consumption order does not depend on `wave` or on the pool size, so a
 /// caller that folds the results in `consume` gets the same bits at any
 /// width. Only one wave's results are held at a time.
-pub fn ordered_waves<T, F, C>(n: usize, wave: usize, task: F, mut consume: C)
+pub fn ordered_waves<T, F, C>(n: usize, wave: usize, task: F, consume: C)
 where
     T: Send,
     F: Fn(usize) -> T + Sync + Send,
+    C: FnMut(usize, T),
+{
+    let done: Result<(), std::convert::Infallible> =
+        try_ordered_waves(n, wave, || (), |_, i| Ok(task(i)), consume);
+    match done {
+        Ok(()) => (),
+        Err(never) => match never {},
+    }
+}
+
+/// [`ordered_waves`] of tasks that can fail and that reuse scratch: `init`
+/// builds one per rayon task (`map_init`), and the first failing wave ends the
+/// run. The scratch must not influence a result's bits.
+pub fn try_ordered_waves<S, T, E, I, F, C>(
+    n: usize,
+    wave: usize,
+    init: I,
+    task: F,
+    mut consume: C,
+) -> Result<(), E>
+where
+    T: Send,
+    E: Send,
+    I: Fn() -> S + Sync + Send,
+    F: Fn(&mut S, usize) -> Result<T, E> + Sync + Send,
     C: FnMut(usize, T),
 {
     let wave = wave.max(1);
     let mut i0 = 0;
     while i0 < n {
         let i1 = i0.saturating_add(wave).min(n);
-        let part: Vec<T> = (i0..i1).into_par_iter().map(&task).collect();
+        let part: Vec<T> = (i0..i1)
+            .into_par_iter()
+            .map_init(&init, &task)
+            .collect::<Result<_, E>>()?;
         for (k, r) in part.into_iter().enumerate() {
             consume(i0 + k, r);
         }
         i0 = i1;
     }
+    Ok(())
 }
 
 /// Run `body(i, slab_i, slot_i)` over the axis-0 slabs of `t` and the
@@ -194,6 +274,66 @@ mod tests {
             let mut seen = Vec::new();
             ordered_waves(10, wave, |i| i * i, |i, r| seen.push((i, r)));
             assert_eq!(seen, (0..10).map(|i| (i, i * i)).collect::<Vec<_>>());
+        }
+    }
+
+    /// A narrow wave bounds the tasks that are live, not only what is charged,
+    /// and a failing task stops the run at its own wave.
+    #[test]
+    fn a_wave_bounds_the_live_tasks_and_stops_at_a_failure() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(8)
+            .build()
+            .unwrap();
+        let (live, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let run = |fail_at: usize| {
+            let mut seen = Vec::new();
+            let r = pool.install(|| {
+                try_ordered_waves(
+                    20,
+                    3,
+                    || (),
+                    |_, i| {
+                        most.fetch_max(live.fetch_add(1, SeqCst) + 1, SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                        live.fetch_sub(1, SeqCst);
+                        if i == fail_at {
+                            Err(i)
+                        } else {
+                            Ok(i)
+                        }
+                    },
+                    |i, _| seen.push(i),
+                )
+            });
+            (r, seen)
+        };
+        assert_eq!(run(99), (Ok(()), (0..20).collect()));
+        assert_eq!(run(7), (Err(7), (0..6).collect()));
+        assert!((1..=3).contains(&most.load(SeqCst)), "{most:?}");
+    }
+
+    /// The fan-out of a plan is refused exactly when the plan is, and its
+    /// verdict and width do not read the pool size.
+    #[test]
+    fn a_plan_with_one_worker_reserved_widens_into_the_rest() {
+        let plan = |budget: usize| {
+            let mut p = MemoryPlan::with_budget_bytes(budget, "t");
+            p.reserve_sized("fixed", 100, 1, crate::memory::plan::Lifetime::Resident, 1);
+            p.reserve_sized("one", 10, 1, crate::memory::plan::Lifetime::PerWorker, 1);
+            p
+        };
+        for threads in [1, 8] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    assert!(WorkerWidth::of_plan(&plan(109), 10).is_err());
+                    let w = WorkerWidth::of_plan(&plan(139), 10).unwrap();
+                    assert_eq!((w.width, w.floor_bytes), (3, 110));
+                });
         }
     }
 }
