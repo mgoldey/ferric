@@ -4,8 +4,9 @@
 //!
 //! Covered here: RI-MP2 (Coulomb, erfc, terfc), SCS-MP2 and SCS-MP2(2terfc)
 //! energies on RHF, UHF and ROHF references and their gradients on RHF and
-//! UHF, the static relaxed density, and OO-RI-MP2 (energy and gradient). The direct LMP2 is covered in
-//! `src/lmp2_direct.rs`, LCCD in `ferric-cc/tests/store_tiers_bitwise.rs`.
+//! UHF, the static relaxed density, OO-RI-MP2 (energy and gradient), Laplace
+//! MP2 and omega-RI-CDD-MP2. The direct LMP2 is covered in `src/lmp2_direct.rs`,
+//! LCCD in `ferric-cc/tests/store_tiers_bitwise.rs`.
 //!
 //! A tensor that fits in memory is read in one panel on every tier, so the
 //! `*_in_several_panels` tests shrink the budget below the in-memory floor and
@@ -28,6 +29,8 @@ use ferric_mp2::att_rimp2_gradient::{
 use ferric_mp2::attenuated::AttenuatedMp2Config;
 use ferric_mp2::cpks_polar::static_relaxed_density_ao;
 use ferric_mp2::gradient::{rimp2_gradient_analytical, scs_mp2_gradient_analytical};
+use ferric_mp2::laplace::laplace_ri_mp2;
+use ferric_mp2::omega_ri_cdd::{omega_ri_cdd_mp2, OmegaRiCddConfig};
 use ferric_mp2::oo_rimp2::{oo_ri_mp2, OoRiMp2Config, B_FULL_LABEL};
 use ferric_mp2::oo_rimp2_gradient::oo_ri_mp2_gradient;
 use ferric_mp2::rimp2::RiMp2Config;
@@ -56,6 +59,14 @@ const AO: Moves<'static> = (AO_SPILL_LABEL, Tier::Disk);
 /// The dressed occupied-virtual factor of the energies.
 const B_OV: &[Moves<'static>] = &[("RI-MP2 B(P|ia) occupied panels", Tier::Recompute), AO];
 const U_B_OV: &[Moves<'static>] = &[("U-RI-MP2 B(P|ia) occupied panels", Tier::Recompute), AO];
+/// The factor of the Laplace pair loop.
+const LAPLACE: &[Moves<'static>] = &[("Laplace-MP2", Tier::Recompute), AO];
+/// The dressed factor and its pseudo-MO transform at each point.
+const CDD: &[Moves<'static>] = &[
+    ("omega-RI-CDD B(P|ia)", Tier::Recompute),
+    ("omega-RI-CDD B(t)", Tier::Recompute),
+    AO,
+];
 /// The amplitudes and the all-orbital factor of the closed-shell Lagrangian.
 const T2_AND_B_FULL: &[Moves<'static>] = &[
     ("MP2 t2 occupied slabs", Tier::Recompute),
@@ -199,6 +210,38 @@ fn mp2_energies_in_several_panels() {
             components(&s, Operator::coulomb(), &cfg)
         });
     }
+}
+
+/// Laplace MP2 and omega-RI-CDD-MP2 (screened and truncated, so that the kept
+/// sets are part of the comparison), whole and below the in-memory floor.
+#[test]
+fn laplace_energies() {
+    let s = system(Ref::Rhf, "cc-pvdz");
+    let (no, nx, op) = (5, s.dfbs.nbasis(), Operator::coulomb());
+    let nv = s.obs.nbasis() - no;
+    let laplace = |budget| {
+        let r = laplace_ri_mp2(&s.mol, &s.obs, &s.dfbs, op, &s.scf, 5, 0, budget).unwrap();
+        vec![r.mp2_corr, r.e_os, r.e_ss]
+    };
+    let cdd = |budget| {
+        let cfg = OmegaRiCddConfig {
+            n_quad: 5,
+            schwarz_thresh: 1e-8,
+            pair_thresh: 1e-10,
+            memory_budget_bytes: budget,
+            ..Default::default()
+        };
+        let r = omega_ri_cdd_mp2(&s.mol, &s.obs, &s.dfbs, op, &s.scf, &cfg).unwrap();
+        vec![r.e_coulomb, r.e_exchange.unwrap(), r.exchange_range_work]
+    };
+    assert_tiers_agree("Laplace-MP2", LAPLACE, || laplace(None));
+    assert_tiers_agree("omega-RI-CDD-MP2", CDD, || cdd(None));
+    // Four fifths of what the tensors need, beside one worker.
+    let tensor = 4 * nx * no * nv / no;
+    let tight = Some(8 * (tensor + no * nv * nv + 8 * nv));
+    assert_off_memory_tiers_agree("Laplace-MP2, tight", LAPLACE, || laplace(tight));
+    let tight = Some(8 * (2 * tensor + nv * nv.max(2 * no) + 2 * nx * nx));
+    assert_off_memory_tiers_agree("omega-RI-CDD-MP2, tight", CDD, || cdd(tight));
 }
 
 #[test]

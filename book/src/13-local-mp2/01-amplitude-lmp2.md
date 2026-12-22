@@ -638,8 +638,9 @@ Points about the construction:
   so the code computes each unique pair $i \le j$ once and builds the
   $(j,i)$ block from the transpose.
 - **The Fock blocks follow the domain.** The block also stores the
-  restrictions of $F$ to its row and column domains (`fvv_aa`, `fvv_bb`)
-  and the diagonal denominators $F_{aa}+F_{bb}-f_{ii}-f_{jj}$ that
+  restrictions of $F$ to its row and column domains (`fvv_aa`, `fvv_bb`;
+  one matrix when the domains are equal, shared with the $(j,i)$ block)
+  and the orbital energies of the diagonal denominators $F_{aa}+F_{bb}-f_{ii}-f_{jj}$ that
   precondition the solve of @sec:amplitude-lmp2-accurate-solve.
 - **An empty pattern returns no block.** A pair with no kept element
   disappears from the ragged list, and the occupied coupling of @sec:amplitude-lmp2-amplitude-equations-energy

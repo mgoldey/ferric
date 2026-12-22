@@ -855,6 +855,34 @@ fn stored_panel<'a>(
     Ok(&buf[..n * cols])
 }
 
+/// `f(k, l, panel k, panel l)` for every pair of panels `k <= l` of `p`, `k`
+/// ascending and `l` within it: borrowed in memory, else panel `k` is read or
+/// regenerated once and held while the `l` pass by (two panels live).
+pub(crate) fn for_each_panel_pair(
+    p: &mut Panels<'_>,
+    mut f: impl FnMut(usize, usize, &[f64], &[f64]),
+) -> Result<(), FerricError> {
+    let (mut kbuf, mut lbuf) = (Vec::new(), Vec::new());
+    for k in 0..p.npanels() {
+        let in_memory = p.store().and_then(PanelStore::as_memory).is_some();
+        if !in_memory {
+            panel_data(p, k, &mut kbuf)?;
+        }
+        for l in k..p.npanels() {
+            if in_memory {
+                let st = p.store().expect("in memory");
+                let left = stored_panel(st, k, &mut kbuf)?;
+                f(k, l, left, stored_panel(st, l, &mut lbuf)?);
+            } else if k == l {
+                f(k, l, &kbuf, &kbuf);
+            } else {
+                f(k, l, &kbuf, panel_data(p, l, &mut lbuf)?);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Undressed MO blocks `c_leftᵀ (Q|μν) c_right` (no metric), fed AO rows in
 /// increasing aux order: every row of every pair lands at its global aux row.
 ///

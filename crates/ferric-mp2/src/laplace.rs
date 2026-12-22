@@ -15,9 +15,9 @@
 //!
 //! ## Implementation
 //! This module provides two implementations:
-//! 1. **MO-based (`compute_mo`)**: Transforms the 3-center integrals to the MO basis.
-//!    This is $O(N^4)$ and used primarily for validating the quadrature convergence.
-//! 2. **AO/MO hybrid (`compute_ao`)**: J term in AO basis via pseudo-densities (supports
+//! 1. **MO-based (`compute_mo_spin`)**: the RI-MP2 pair loop with the quadrature of the
+//!    denominator. This is what `laplace-mp2` runs; it follows `[memory] storage`.
+//! 2. **AO/MO hybrid (`compute_ao`)**: the local form (`laplace_lmp2`), in memory. J term in AO basis via pseudo-densities (supports
 //!    future sparse path); K term in MO basis via blocked wide-GEMM Gram contraction
 //!    (`laplace_exchange_energy`) on τ-weighted amplitudes hoisted out of the point loop.
 //!
@@ -33,7 +33,7 @@ use ferric_integrals::operator::Operator;
 use ferric_quadrature::LaplaceQuadrature;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
-use ndarray::Array2;
+use ndarray::{Array2, ArrayView2};
 
 use crate::boys::{
     boys_localize_checked, build_domains, build_pseudo_density_occ_sparse,
@@ -591,7 +591,9 @@ pub fn laplace_ri_mp2_on(
     )
 }
 
-/// AO-Laplace RI-MP2 via pseudo-density factorization of the denominator.
+/// RI-MP2 with the energy denominator replaced by its minimax Laplace
+/// quadrature ([`LaplaceMp2::compute_mo_spin`]). The AO form of the same
+/// energy is [`LaplaceMp2::compute_ao`].
 #[allow(clippy::too_many_arguments)]
 pub fn laplace_ri_mp2(
     mol: &Molecule,
@@ -604,13 +606,9 @@ pub fn laplace_ri_mp2(
     memory_budget_bytes: Option<usize>,
 ) -> Result<LaplaceMp2Result, FerricError> {
     let mut laplace = LaplaceMp2::new(n_quad);
-    // Without this the CLI's `laplace-mp2` arm discarded `[memory] budget_gb`
-    // entirely: `LaplaceMp2::memory_budget_bytes` exists precisely so callers
-    // can set a budget without changing `compute_ao`'s signature (see the
-    // field's own doc), but this entry point never set it — so only the
-    // sibling `laplace-sos-mp2` arm was ever rewired when that bug was fixed.
     laplace.memory_budget_bytes = memory_budget_bytes;
-    let (mp2_corr, e_os, e_ss) = laplace.compute_ao(mol, obs, dfbs, op, rhf, frozen_core, None)?;
+    let (e_os, e_ss) = laplace.compute_mo_spin(mol, obs, dfbs, op, rhf, frozen_core)?;
+    let mp2_corr = e_os + e_ss;
     Ok(LaplaceMp2Result {
         total_energy: rhf.energy + mp2_corr,
         mp2_corr,
@@ -802,11 +800,8 @@ impl LaplaceMp2 {
         Ok(())
     }
 
-    /// Compute the MP2 energy using MO-based RI-Laplace transform.
-    ///
-    /// This method transforms the 3-center integrals to the MO basis and is
-    /// useful for verifying the accuracy of the Laplace quadrature against
-    /// canonical RI-MP2 results.
+    /// The Laplace MP2 correlation energy in the MO basis:
+    /// [`compute_mo_spin`](Self::compute_mo_spin), summed.
     pub fn compute_mo(
         &mut self,
         mol: &Molecule,
@@ -816,11 +811,37 @@ impl LaplaceMp2 {
         rhf: &ScfResult,
         frozen_core: usize,
     ) -> Result<f64, FerricError> {
+        let (e_os, e_ss) = self.compute_mo_spin(mol, obs, dfbs, op, rhf, frozen_core)?;
+        Ok(e_os + e_ss)
+    }
+
+    /// Opposite- and same-spin parts of the Laplace MP2 correlation energy.
+    ///
+    /// At fixed quadrature the sums over points and over orbitals commute, so
+    /// the energy is the RI-MP2 pair energy with `1/Δ` replaced by its
+    /// quadrature,
+    /// ```text
+    /// D_ij^ab = Σ_k w_k e^{t_k(ε_i + ε_j - ε_a - ε_b)},
+    /// E_OS = -Σ_ijab D (ia|jb)²,   E_SS = -Σ_ijab D (ia|jb) [(ia|jb) - (ib|ja)],
+    /// ```
+    /// and one pass of the occupied-pair loop
+    /// ([`crate::ov_pairs::ov_pair_blocks_only`]) serves every point: no
+    /// weighted copy of `B(P|ia)` per point and no `(naux·nocc)²` exchange
+    /// image. `B(P|ia)` lives where `[memory] storage` and the budget put it,
+    /// with the same bits in every place.
+    pub fn compute_mo_spin(
+        &mut self,
+        mol: &Molecule,
+        obs: &PreparedBasis,
+        dfbs: &PreparedBasis,
+        op: Operator,
+        rhf: &ScfResult,
+        frozen_core: usize,
+    ) -> Result<(f64, f64), FerricError> {
         let nbas = obs.nbasis();
         let nocc_total = mol.nelec() as usize / 2;
         let nocc = active_occ(nocc_total, frozen_core)?;
         let nvir = nbas - nocc_total;
-        let naux = dfbs.nbasis();
 
         let eps = rhf.eps_r();
         let nmo = eps.len();
@@ -832,68 +853,73 @@ impl LaplaceMp2 {
         let c_occ = c.slice(ndarray::s![.., frozen_core..nocc_total]).to_owned();
         let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
 
-        // 1. Get (P|ia) RI amplitudes. The raw AO 3-index tensor is held within
-        // the eri3 budget (in core, packed, or on scratch disk) and transformed
-        // to MO one block at a time (bit-identical to the dense eri3_tensor +
-        // transform_3center_ov path on every tier).
-        let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-        let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
-        let eri3_mo = crate::rimp2::eri3_mo_ov_blocked(
-            op,
-            obs,
-            dfbs,
-            &c_occ,
-            &c_vir,
-            crate::rimp2::eri3_budget_bytes(self.memory_budget_bytes),
-        )?;
-        let eri3_mo_flat = eri3_mo.into_shape_with_order((naux, nocc * nvir)).unwrap();
-        let b_flat = dress_with_metric(&v_inv_sqrt, &eri3_mo_flat.view());
-        drop(eri3_mo_flat);
-
-        // Hoist per-orbital energies: only the diagonal τ-scaling depends on the
-        // quadrature point, `b_flat` (geometry/basis) is constant.
-        let occ_scale: Vec<f64> = (0..nocc).map(|i| eps[frozen_core + i]).collect();
-        let vir_scale: Vec<f64> = (0..nvir).map(|a| eps[nocc_total + a]).collect();
-        // Stage-seam RSS safety net: the AO->MO transform is complete and
-        // `b_flat` is resident, before the per-point quadrature fan-out
-        // multiplies its scratch by the thread count. Observational only.
-        ferric_core::memory::warn_if_rss_over(
-            "Laplace-MP2 AO->MO transform complete",
-            ferric_core::memory::resolve_budget_bytes(self.memory_budget_bytes),
-            1.1,
-        );
-
-        warn_if_task_workers_exceed_nominal(self.memory_budget_bytes, "MO quadrature");
-        let block_p = exchange_block(self.memory_budget_bytes, naux, nocc);
-
-        // 2. Parallel quadrature over points. The per-point terms are
-        // collected (in point order) and summed serially: a rayon `.sum()`
-        // splits the reduction by the pool's thread count, so its
-        // association, and the last bit of the energy, depended on the
-        // number of threads (1 ulp between 1 and 2 threads on water/cc-pVDZ,
-        // `tests/laplace_dressing_threads.rs`, once the SCF's last bits
-        // moved). The SOS and AO paths below already sum this way.
-        let per_point: Vec<f64> = self
+        // The Fermi level shifts out of every exponent (i, j, a, b enter as
+        // +, +, -, -), which keeps each factor in range.
+        let e_f = 0.5 * (eps[nocc_total] + eps[nocc_total - 1]);
+        let e_occ: Vec<f64> = eps[frozen_core..nocc_total]
+            .iter()
+            .map(|e| e - e_f)
+            .collect();
+        let vir_e: Vec<Vec<f64>> = self
             .points
-            .par_iter()
-            .zip(self.weights.par_iter())
-            .map(|(&t, &w)| {
-                // Weighted amplitudes: B_ia(t) = B_ia * exp(-t * (eps_a - eps_i) / 2)
-                let b_t = weighted_b_mo(&b_flat, &occ_scale, &vir_scale, nocc, nvir, t);
-
-                // e_coul = sum_PQ J_PQ^2, J_PQ = sum_{ia} B_ia^P B_ia^Q, from the
-                // lower triangle of the symmetric J.
-                let e_coul = sos_j_square_trace(&b_t);
-
-                // Exchange: single blocked wide GEMM instead of the dense (naux·nocc)² Gram.
-                let e_exch = laplace_exchange_energy(&b_t, naux, nocc, nvir, block_p);
-
-                -w * (2.0 * e_coul - e_exch)
+            .iter()
+            .map(|t| {
+                let decay = |e: &f64| (-t * (e - e_f)).exp();
+                eps[nocc_total..nocc_total + nvir]
+                    .iter()
+                    .map(decay)
+                    .collect()
             })
             .collect();
-        let e_corr: f64 = per_point.iter().sum();
-
-        Ok(e_corr)
+        let job = crate::ov_pairs::OvPairBlocks {
+            label: "Laplace-MP2",
+            obs,
+            dfbs,
+            op,
+            c_occ: &c_occ,
+            c_vir: &c_vir,
+            // One row of the quadrature denominators.
+            task_bytes: nvir.saturating_mul(8),
+            beside_bytes: vir_e.len().saturating_mul(nvir).saturating_mul(8),
+            budget_bytes: ferric_core::memory::resolve_budget_bytes(self.memory_budget_bytes),
+        };
+        let (points, weights) = (&self.points, &self.weights);
+        let pair_energies = |i: usize, g_i: ArrayView2<'_, f64>| {
+            let mut denominators = vec![0.0f64; nvir];
+            let (mut os, mut ss) = (0.0, 0.0);
+            for j in i..nocc {
+                let g = g_i.slice(ndarray::s![.., (j - i) * nvir..(j - i + 1) * nvir]);
+                let occ: Vec<f64> = points
+                    .iter()
+                    .zip(weights)
+                    .map(|(t, w)| w * (t * (e_occ[i] + e_occ[j])).exp())
+                    .collect();
+                let (mut os_ij, mut ss_ij) = (0.0, 0.0);
+                for a in 0..nvir {
+                    denominators.fill(0.0);
+                    for (c, v) in occ.iter().zip(&vir_e) {
+                        let c = c * v[a];
+                        for (d, x) in denominators.iter_mut().zip(v) {
+                            *d += c * x;
+                        }
+                    }
+                    for ((&g_ab, &g_ba), d) in g.row(a).iter().zip(g.column(a)).zip(&denominators) {
+                        os_ij += d * g_ab * g_ab;
+                        ss_ij += d * g_ab * (g_ab - g_ba);
+                    }
+                }
+                let pairs = if i == j { 1.0 } else { 2.0 };
+                os -= pairs * os_ij;
+                ss -= pairs * ss_ij;
+            }
+            (os, ss)
+        };
+        let (mut e_os, mut e_ss) = (0.0, 0.0);
+        crate::ov_pairs::ov_pair_blocks_only(&job, pair_energies, |_, (os, ss)| {
+            e_os += os;
+            e_ss += ss;
+        })?;
+        Ok((e_os, e_ss))
     }
 
     /// Compute the MP2 energy using a hybrid AO/MO Laplace-transform approach.
@@ -987,6 +1013,10 @@ impl LaplaceMp2 {
         // directs an over-budget caller to `compute_mo`. Charging the SAME
         // `laplace_dressing_peak_bytes` the pre-flight uses keeps the estimate
         // and the charge from drifting apart.
+        ferric_tensors::store::memory_only_notice(
+            "Laplace-MP2 in the AO basis (every point reads all of B(P|mn))",
+            laplace_dressing_peak_bytes(naux, nbas),
+        )?;
         let _dressing_charge = crate::rimp2::charge_mo_side(
             "Laplace-MP2 AO dressing peak (b_ao + eri3 + metric)",
             laplace_dressing_peak_bytes(naux, nbas),
@@ -1369,6 +1399,10 @@ impl LaplaceMp2 {
         // Same charge, same reasoning as `compute_ao` above: the pre-flight
         // just above refuses against the ceiling, this debits the shared
         // ledger so the peak composes with whatever else the process holds.
+        ferric_tensors::store::memory_only_notice(
+            "Laplace-SOS-MP2 in the AO basis (every point reads all of B(P|mn))",
+            laplace_dressing_peak_bytes(naux, nbas),
+        )?;
         let _dressing_charge = crate::rimp2::charge_mo_side(
             "Laplace-SOS-MP2 AO dressing peak (b_ao + eri3 + metric)",
             laplace_dressing_peak_bytes(naux, nbas),
@@ -3068,14 +3102,19 @@ mod tests {
         );
     }
 
-    /// End to end on water/cc-pVDZ: `compute_mo` (lower-triangle Coulomb term)
-    /// against the same energy with the full-GEMM Coulomb term, at every
-    /// quadrature point and summed, within the summation-order bound in the
-    /// section header (the exchange term is the identical call in both arms).
-    /// The Coulomb term enters as `-2 w S`, so the bar is doubled.
+    /// End to end on water/cc-pVDZ: the pair loop of `compute_mo` against the
+    /// same energy as Coulomb and exchange traces over the auxiliary basis,
+    /// point by point (another contraction order of the same sum), within the
+    /// rounding bounds of the two orders.
     ///
-    /// FAILS if the Coulomb trace is not doubled below the diagonal, the
-    /// ragged tile is dropped, or the factor 2 on the Coulomb term is lost.
+    /// Aux side: the bound of the section header, doubled (`-2 w S`). Pair
+    /// side: with `a = |b|ᵀ|b|` each `|δ(ia|jb)| <= γ(naux) a`, and
+    /// `2 g_ab² - g_ab g_ba` moves by at most `4|g_ab|δ_ab + |g_ab|δ_ba +
+    /// |g_ba|δ_ab`, which sums to `6 γ(naux) ‖g‖ ‖a‖` (Cauchy-Schwarz); adding
+    /// the `ov²` terms costs `γ(ov²) · 3 ‖g‖²`.
+    ///
+    /// FAILS if a pair i != j is not doubled, the exchange pairs (ia|jb) with
+    /// itself, or a quadrature point is dropped.
     #[test]
     fn mo_energy_matches_the_full_gemm_coulomb_oracle_within_the_summation_bound() {
         let (mol, obs, dfbs, rhf) = setup_sos("cc-pvdz");
@@ -3117,6 +3156,11 @@ mod tests {
             let e_exch = laplace_exchange_energy(&b_t, naux, nocc, nvir, block_p);
             e_oracle += -w * (2.0 * s_old - e_exch);
             bar += 2.0 * w.abs() * sos_j_trace_bound(&b_t);
+            let norm = |m: &Array2<f64>| m.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let (g, abs) = (norm(&b_t.t().dot(&b_t)), b_t.mapv(f64::abs));
+            let a = norm(&abs.t().dot(&abs));
+            let ov = nocc * nvir;
+            bar += w.abs() * (6.0 * gamma(naux) * g * a + 3.0 * gamma(ov * ov) * g * g);
             abs_terms += (w * (2.0 * s_old - e_exch)).abs();
         }
         bar += 2.0 * gamma(laplace.points.len()) * abs_terms;

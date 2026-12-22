@@ -374,20 +374,20 @@ n_quad=7: E_OS = -0.1524402626  error = -4.94e-08
 |---|---|---|
 | 1 | $y_{\min}$, $y_{\max}$, the grid (@eq:laplace-mp2-2) | `LaplaceMp2::init_quadrature`, `LaplaceQuadrature::new` |
 | 2 | $V$, $M = L^{-1}$ | `coulomb_metric_2c`, `cholesky_inverse_sqrt` |
-| 3 | MO path: $B^P_{ia}$, blocked transform then dressing | `eri3_mo_ov_blocked`, `dress_with_metric` |
+| 3 | MO path: dressed $B^P_{ia}$ | `ov_pair_blocks_only` (full MP2), `eri3_mo_ov_blocked` and `dress_with_metric` (SOS) |
 | 3′ | AO path: dressed $B^P_{\mu\nu}$, stored sparse (threshold $10^{-12}$) | `compute_ao`, `compute_sos_ao` |
-| 4 | per point, in parallel over $k$: $B(t_k)$, then $\sum J^2$ and (full MP2) $\sum G\cdot G$ | `weighted_b_mo`, `sos_j_square_trace`, `laplace_exchange_energy` |
-| 4′ | AO path, per point: $\underline P(t_k)$, $\underline Q(t_k)$, the trace (@eq:laplace-ao-trace) | `laplace_ao_coulomb_energy` |
+| 4 | full MP2: per occupied pair, $(ia\|jb)$ against $D_{ij}^{ab}$; SOS: per point, $B(t_k)$ and $\sum J^2$ | `compute_mo_spin`; `weighted_b_mo`, `sos_j_square_trace` |
+| 4′ | AO path, per point: $\underline P(t_k)$, $\underline Q(t_k)$, the trace (@eq:laplace-ao-trace), and (full MP2) $\sum G\cdot G$ | `laplace_ao_coulomb_energy`, `laplace_exchange_energy` |
 | 5 | $-\sum_k w_k(\ldots)$ | per-point terms collected, then summed in point order |
 
 Which path each entry point takes:
 
 | Entry | Coulomb term | Exchange term |
 |---|---|---|
-| `laplace-mp2` (`laplace_ri_mp2` → `compute_ao(.., None)`) | AO trace (@eq:laplace-ao-trace) | MO $G\cdot G$ |
+| `laplace-mp2` (`laplace_ri_mp2` → `compute_mo_spin`) | MO, per pair | MO, per pair |
 | `laplace-sos-mp2`, `mo` (default) | MO $J = B(t)B(t)^{\mathsf T}$ (`compute_sos_mo`) | none |
 | `laplace-sos-mp2`, `ao` | AO trace (`compute_sos_ao(.., None)`) | none |
-| `LaplaceMp2::compute_mo` | MO | MO; library and tests only, the MO side of the MO ≡ AO checks |
+| `LaplaceMp2::compute_ao` (`laplace_lmp2` with a cutoff) | AO trace (@eq:laplace-ao-trace) | MO $G\cdot G$; library and tests, the AO side of the MO ≡ AO checks |
 
 Only the scaling depends on $t$. $B^P_{ia}$ is built once (step 3); each
 point rescales a copy by a diagonal factor, which takes $n_o + n_v$
@@ -396,31 +396,31 @@ step 4.
 
 ## The kernel {#laplace-mp2-kernel}
 
-The per-point MO energy is the `map` closure of the quadrature loop in
-`ferric-mp2/src/laplace.rs::LaplaceMp2::compute_mo`, the library and test
-driver, with the code's comments replaced by the equation terms:
+At fixed nodes the sum over $k$ can move inside the sum over orbitals. The
+full MP2 energy is then the RI-MP2 pair energy with $1/\Delta$ replaced by
+its quadrature,
+
+$$ D_{ij}^{ab} = \sum_k w_k\, e^{t_k(\varepsilon_i+\varepsilon_j-\varepsilon_a-\varepsilon_b)}, \qquad
+E = -\sum_{ijab} D_{ij}^{ab}\,(ia|jb)\,[2(ia|jb) - (ib|ja)] . $$
+
+`ferric-mp2/src/laplace.rs::LaplaceMp2::compute_mo_spin` evaluates it in the
+occupied-pair loop of RI-MP2: one block $(ia|jb)$ per pair serves every
+quadrature point, and no copy of $B^P_{ia}$ is made. Its inner loop over
+$b$, for one pair and one $a$ (`denominators` holds $D_{ij}^{ab}$):
 
 ```rust
-.map(|(&t, &w)| {
-    let b_t = weighted_b_mo(&b_flat, &occ_scale, &vir_scale, nocc, nvir, t); // B^P_ia(t_k)
-    let e_coul = sos_j_square_trace(&b_t);                                   // sum_PQ J_PQ(t_k)^2
-    let e_exch = laplace_exchange_energy(&b_t, naux, nocc, nvir, k_budget); // sum G[i,j] G[j,i]
-    -w * (2.0 * e_coul - e_exch)                                             // -w_k [2 J^2 - G.G]
-})
-.sum();
+for ((&g_ab, &g_ba), d) in g.row(a).iter().zip(g.column(a)).zip(&denominators) {
+    os_ij += d * g_ab * g_ab;            // D (ia|jb)^2
+    ss_ij += d * g_ab * (g_ab - g_ba);   // D (ia|jb) [(ia|jb) - (ib|ja)]
+}
 ```
 
-| Code | Equation |
-|---|---|
-| `t`, `w` | $t_k$, $w_k$ of (@eq:laplace-mp2-2) |
-| `b_t` | $B^P_{ia}(t_k)$, scaled by $e^{t\varepsilon_i/2}e^{-t\varepsilon_a/2}$ |
-| `e_coul` | $\sum_{PQ}J_{PQ}(t_k)^2$ |
-| `e_exch` | $\sum_{PQ}\sum_{ij}G_{PQ}[i,j]G_{PQ}[j,i]$ |
+Pairs $i<j$ count twice. The occupied orbitals are added in ascending order,
+so the energy has the same bits on any number of threads.
 
-`compute_mo` ends in a rayon `.sum()`, which adds the per-point terms in a
-tree whose shape depends on the thread count. The production drivers do
-not. `ferric-mp2/src/laplace.rs::LaplaceMp2::compute_sos_mo` drops the exchange term, collects
-the terms in point order and adds them on one thread, for the reason of
+`ferric-mp2/src/laplace.rs::LaplaceMp2::compute_sos_mo` needs no exchange and
+keeps the factorized form. It collects the per-point terms in point order and
+adds them on one thread, for the reason of
 section @sec:pair-kernel-parallel-loop-fixed-summation:
 
 ```rust
@@ -432,10 +432,8 @@ section @sec:pair-kernel-parallel-loop-fixed-summation:
 let e_os: f64 = per_point.iter().sum();                                      // in point order
 ```
 
-`compute_ao` and `compute_sos_ao` collect the same way. With three to seven
-points the tree of `compute_mo` happens not to split differently in
-practice, so no bit moves today. The block widths do not depend on
-`RAYON_NUM_THREADS` either, so with `[parallel] blas_threads = 1` the SOS
+`compute_ao` and `compute_sos_ao` collect the same way. The block widths do not
+depend on `RAYON_NUM_THREADS`, so with `[parallel] blas_threads = 1` the SOS
 energy is bit-identical across thread counts, which
 `crates/ferric-cli/tests/thread_count_determinism.rs` checks in separate
 processes.
@@ -471,17 +469,19 @@ Three points about it:
   $n_{\mathrm{workers}}/8$. The code warns when that happens
   (`warn_if_task_workers_exceed_nominal`). The per-task share has a
   64 MiB floor (`MIN_PER_TASK`), which depends on nothing ambient.
-- **MO path.** It holds $B_{ov}$ ($N_{\mathrm{aux}}n_on_v$) and one weighted
-  copy per point in flight.
+- **MO path.** The full MP2 energy holds $B_{ov}$ ($N_{\mathrm{aux}}n_on_v$) in
+  memory, on scratch disk or recomputed, as `[memory] storage` and the budget
+  say, and $n_on_v^2$ per worker. The SOS energy holds $B_{ov}$ and one
+  weighted copy per point in flight.
 - **AO path.** It holds two $N_{\mathrm{aux}}N^2$ tensors at once, plus the
   sparsified copy. It fails fast when `laplace_dressing_peak_bytes` exceeds
-  the budget.
+  the budget. Every point reads the whole tensor, so it has no disk or
+  recomputed form, and says so under `storage = "disk"` or `"recompute"`.
 - **Choosing a path.** The AO peak grows as $N_{\mathrm{aux}}N^2$ against
   $N_{\mathrm{aux}}n_on_v$ for `mo`. For `laplace-sos-mp2` the two give the
   same energy (section @sec:laplace-mp2-anchors), so `mo` is the path to use when memory is
-  short. The kind `laplace-mp2` always takes the AO Coulomb path
-  (`laplace_ri_mp2` calls `compute_ao(.., None)`) and has no MO route from
-  the CLI.
+  short. The kind `laplace-mp2` always takes the MO
+  path.
 
 ## Anchors {#laplace-mp2-anchors}
 

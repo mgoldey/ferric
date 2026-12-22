@@ -59,11 +59,36 @@ pub fn ov_pair_blocks<T: Send>(
     task: impl Fn(usize, ArrayView2<'_, f64>) -> T + Sync + Send,
     consume: impl FnMut(usize, T),
 ) -> Result<Array2<f64>, FerricError> {
+    let b_oo = pair_blocks(job, true, task, consume)?;
+    b_oo.ok_or_else(|| FerricError::General(format!("{}: B(P|ij) left memory", job.label)))
+}
+
+/// [`ov_pair_blocks`] for a caller that needs no `B(P|ij)`: it is neither
+/// built nor charged.
+pub fn ov_pair_blocks_only<T: Send>(
+    job: &OvPairBlocks<'_>,
+    task: impl Fn(usize, ArrayView2<'_, f64>) -> T + Sync + Send,
+    consume: impl FnMut(usize, T),
+) -> Result<(), FerricError> {
+    pair_blocks(job, false, task, consume).map(|_| ())
+}
+
+/// The pair loop, with `B(P|ij)` when `with_oo`.
+fn pair_blocks<T: Send>(
+    job: &OvPairBlocks<'_>,
+    with_oo: bool,
+    task: impl Fn(usize, ArrayView2<'_, f64>) -> T + Sync + Send,
+    consume: impl FnMut(usize, T),
+) -> Result<Option<Array2<f64>>, FerricError> {
     let (naux, nao) = (job.dfbs.nbasis(), job.obs.nbasis());
     let (no, nv) = (job.c_occ.ncols(), job.c_vir.ncols());
     let bytes = |rows: usize, cols: usize| rows.saturating_mul(cols).saturating_mul(8);
     // B(P|ij): the block, and the caller's copy or the MO chunk of its fill.
-    let oo = bytes(naux.saturating_mul(2), no.saturating_mul(no));
+    let oo = if with_oo {
+        bytes(naux.saturating_mul(2), no.saturating_mul(no))
+    } else {
+        0
+    };
     let beside = job.beside_bytes.saturating_add(oo);
     let budget = job.budget_bytes.saturating_sub(beside);
     let per_worker = bytes(no.saturating_mul(nv), nv).saturating_add(job.task_bytes);
@@ -88,29 +113,29 @@ pub fn ov_pair_blocks<T: Send>(
         tier: Tier::Memory,
         panel_rows: no.max(1),
     };
-    let mut both = ov_panels(
+    let pairs = [
+        MoPair::new(job.c_occ, job.c_vir),
+        MoPair::new(job.c_occ, job.c_occ),
+    ];
+    let n = if with_oo { 2 } else { 1 };
+    let mut factors = ov_panels(
         &src,
         &dress,
-        &[
-            MoPair::new(job.c_occ, job.c_vir),
-            MoPair::new(job.c_occ, job.c_occ),
-        ],
+        &pairs[..n],
         MO_STREAM_CHUNK,
-        &[plan.residency[0], resident],
+        &[plan.residency[0], resident][..n],
         job.label,
     )?;
-    let b_oo = both.pop().expect("two factors in, two out");
-    let mut b_ov = both.pop().expect("two factors in, two out");
+    let b_oo = if with_oo { factors.pop() } else { None };
+    let mut b_ov = factors.pop().expect("one factor out per factor in");
     if b_ov.tier() != Tier::Recompute {
         drop(src.borrow_mut().take());
     }
     // One panel of a factor is aux-major: (naux, nocc·nocc).
-    let b_oo = b_oo
-        .store()
-        .and_then(|s| s.as_memory())
-        .and_then(|v| v.to_slice().map(<[f64]>::to_vec))
-        .and_then(|v| Array2::from_shape_vec((naux, no * no), v).ok())
-        .ok_or_else(|| FerricError::General(format!("{}: B(P|ij) left memory", job.label)))?;
+    let b_oo = b_oo.and_then(|b| {
+        let v = b.store()?.as_memory()?.to_slice()?.to_vec();
+        Array2::from_shape_vec((naux, no * no), v).ok()
+    });
     let wave = plan.wave(&b_ov, WIDTH);
     ov_pair_loop(&mut b_ov, None, (nv, nv), true, wave, task, consume)?;
     Ok(b_oo)

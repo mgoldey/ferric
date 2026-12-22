@@ -811,6 +811,7 @@ fn guard_full_mo_eri(
         peak,
         ferric_core::memory::resolve_budget_bytes(explicit_budget),
     )?;
+    ferric_tensors::store::memory_only_notice(&label, peak)?;
     crate::rimp2::charge_mo_side(&label, peak)
 }
 
