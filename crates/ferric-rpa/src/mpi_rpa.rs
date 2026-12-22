@@ -1,5 +1,10 @@
 //! MPI-distributed RPA imaginary-frequency quadrature (T10, RPA half).
 //!
+//! For the results that need the static eigenbasis: eigenpotentials,
+//! per-frequency eigenvalues, `W(iω)`, truncated energies. An energy with
+//! nothing truncated does not need it, and [`crate::dist_rpa`] computes it
+//! with `B` distributed instead of copied.
+//!
 //! ## Why frequency-point round-robin, not aux-band striping (T8/T9's lever)
 //!
 //! T8 (`ferric-scf::df_j`/`df_k`) and T9 (`ferric-mp2::mpi_rimp2`) both

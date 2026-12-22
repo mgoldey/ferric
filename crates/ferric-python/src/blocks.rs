@@ -49,6 +49,7 @@
 mod b_full_panels;
 mod cosx_builder;
 mod df_batches;
+mod dist;
 mod eigensolvers;
 mod gemm_batches;
 mod grid_lr;
@@ -110,6 +111,7 @@ use provenance::certificate_from_blocks;
 use pyo3::prelude::*;
 use rayon::prelude::*;
 use sorted_basis::PySortedBasis;
+pub(crate) use store::tier_name;
 use t2_slabs::mp2_t2_densities;
 
 /// `AoIntegrals.eri3_block`'s result: the block and its aux / left / right
@@ -4272,6 +4274,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     eigensolvers::register(m)?;
     gemm_batches::register_gemm_batches(m)?;
     store_plans::register(m)?;
+    dist::register(m)?;
     m.add_class::<PyDfMoBatches>()?;
     ragged_store::register(m)?;
     tile_map::register(m)?;

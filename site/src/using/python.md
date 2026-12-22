@@ -1434,7 +1434,9 @@ replicated and bound a single node's memory. The raw three-index integral work
 is replicated (above). Only float64 C-contiguous arrays go through the
 collectives; there are no point-to-point calls, communicators other than the
 world, or non-blocking collectives. `ThreeIndex.exact(world=)` keeps a band of
-an already-replicated factor and exists to test; it saves no memory. The other
+an already-replicated factor and exists to test; it saves no memory.
+`run_drpa_distributed` (closed-shell dRPA energy) keeps only a band of B(P\|ia)
+on each rank; one rank still factors each naux × naux response matrix. The other
 `run_*` drivers are unchanged: those that build J/K through ferric's own SCF
 paths are distributed as the `mpi` feature comment in
 `crates/ferric-python/Cargo.toml` describes, and the rest run replicated and

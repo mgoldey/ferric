@@ -141,14 +141,15 @@ abi3 = ["pyo3/abi3-py310"]
 #     mpi4py, if used too, must be imported AFTER `ferric.parallel` and link the
 #     SAME OpenMPI this extension links (see the ABI note in wheels.yml).
 #   * Only the DF-J/DF-K SCF path is distributed this way. The genuinely
-#     MPI-parallel correlation kernels (ferric_mp2::mpi_rimp2::run_mpi_ri_mp2,
-#     ferric_rpa::mpi_rpa, ferric_gw::mpi_gw) have NO Python binding at all
+#     MPI-parallel correlation kernels have a Python binding only for the dRPA
+#     energy (`run_drpa_distributed`, ferric_rpa::dist_rpa);
+#     ferric_mp2::mpi_rimp2::run_mpi_ri_mp2 and ferric_gw::mpi_gw have none
 #     and remain unreachable from this wheel.
 #
 # ferric-mp2/mpi is what chains ferric-scf/mpi and ferric-core/mpi. Enabling
 # ferric-core/mpi alone is the silently-wrong combination a const-assert in
 # ferric-scf/src/lib.rs now rejects at compile time; do not shortcut it here.
-mpi = ["ferric-mp2/mpi", "ferric-scf/mpi", "ferric-core/mpi"]
+mpi = ["ferric-rpa/mpi", "ferric-mp2/mpi", "ferric-scf/mpi", "ferric-core/mpi"]
 gpu = ["ferric-core/gpu", "ferric-cli/gpu"]
 # GFN-xTB geometry optimization / frequencies (run_xtb_optimize, run_xtb_frequencies,
 # run_xtb_energy_gradient). Needs libxtb (see ferric-xtb/build.rs). Without it the

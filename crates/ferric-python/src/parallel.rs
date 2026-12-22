@@ -25,7 +25,7 @@ static MPI_ENTRY: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Run `f` (which may call MPI) without the GIL and as the only thread of this
 /// extension inside MPI.
-fn in_mpi<R: Send>(py: Python<'_>, f: impl FnOnce() -> R + Send) -> R {
+pub(crate) fn in_mpi<R: Send>(py: Python<'_>, f: impl FnOnce() -> R + Send) -> R {
     py.allow_threads(|| {
         let _entry = MPI_ENTRY.lock().unwrap_or_else(|e| e.into_inner());
         f()

@@ -9321,6 +9321,36 @@ def run_drpa(
     """
     ...
 
+def run_drpa_distributed(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet,
+    frozen_core: int | str | None = None,
+    n_quad: int | None = None,
+    k_builder: str | None = None,
+    memory_budget_gb: float | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+) -> dict[str, object]:
+    """The untruncated closed-shell dRPA@HF energy over MPI ranks, with
+    ``B(P|ia)`` cut by auxiliary rows: no rank holds all of it. Run the script
+    under ``mpirun`` with an MPI build and call this on EVERY rank with the same
+    arguments; every rank returns the same energy. On one rank, or without MPI,
+    it is the serial energy.
+
+    Each rank keeps its rows in memory, on scratch disk or recomputes them, as
+    its share of ``memory_budget_gb`` (per node) allows. The response matrix of
+    a frequency is factored by one rank, which needs ``16 naux**2`` bytes
+    whatever the number of ranks. An error on one rank is raised on every rank.
+
+    Keys: ``e_rpa``, ``total_energy`` (Hartree), ``ranks``, ``distributed``
+    (False on one rank), and for this rank ``aux_rows`` ``(p0, p1)``, ``tier``,
+    ``bytes_sent`` and ``planned_peak_bytes`` (None, or 0 bytes sent, when not
+    distributed). ``n_quad``: imaginary frequencies, default that of the exact
+    dRPA energy. ``frozen_core`` as in ``run_drpa``."""
+    ...
+
 def run_drpa_scan(
     mol: Molecule,
     basis_set: BasisSet,
@@ -9852,6 +9882,61 @@ def linlccd_hh_solve(
     ``(E, T[i, j, a, b])`` by one ``o**2`` eigendecomposition, ``panel``
     virtuals at a time (``None``: all). ConvergenceError without a gap,
     ValueError on mismatched shapes."""
+    ...
+
+def distribute_by_cost(costs: list[float], ranks: int) -> list[tuple[int, int]]:
+    """Which panels each of ``ranks`` MPI ranks owns: one contiguous half-open
+    run per rank, near-equal in summed cost (within one panel), possibly empty.
+    ValueError for ``ranks < 1`` or a cost that is negative or not finite."""
+    ...
+
+def exchange_plan(
+    held: list[tuple[int, int, int, int]],
+    wanted: list[tuple[int, int, int, int]],
+    max_elems: int | None = None,
+) -> tuple[int, list[int], list[int]]:
+    """What moving a matrix between two cuts over MPI ranks costs. ``held`` and
+    ``wanted`` give one section ``(row0, row1, col0, col1)`` per rank; the held
+    ones must be disjoint. Returns ``(rounds, bytes_sent, buffer_bytes)``: the
+    number of all-to-all exchanges with at most ``max_elems`` f64 sent and
+    received per rank in each (default: MPI's count limit), the bytes each rank
+    sends to the others, and each rank's largest send plus receive buffer.
+    An error when the ranks do not hold exactly the wanted elements."""
+    ...
+
+def drpa_ring_plan(
+    naux: int,
+    nov: int,
+    n_freq: int,
+    ranks: int,
+    memory_budget_gb: float | None = None,
+    signed: bool = False,
+) -> dict[str, Any]:
+    """How ``run_drpa_distributed`` would divide ``naux`` auxiliary functions,
+    ``nov`` active pairs and ``n_freq`` frequencies over ``ranks`` ranks of
+    ``memory_budget_gb`` each (default: the process budget). ``signed``: the
+    two-part terf factor. Keys: ``panel_rows``, ``freq_batch`` (frequencies per
+    ring), ``planes`` (matrices one rank factors at once), and per rank
+    ``aux_rows``, ``bytes_sent`` and ``peak_bytes``, the last a dict over the
+    storage tiers ``"memory"``, ``"disk"`` and ``"recompute"`` of the rows. A
+    peak over the budget is a run that would be refused. An error when a
+    response matrix is too large to gather on one rank."""
+    ...
+
+def ring_log_det_summands(
+    b_ov: NDArray[np.float64],
+    scales: NDArray[np.float64],
+    ranks: int,
+    widths: tuple[int, int, int] | None = None,
+    n_pos: int | None = None,
+) -> tuple[list[float], list[int]]:
+    """``ln det(1 + Pi_k) - tr Pi_k`` with ``Pi_k = (b_ov * scales[k]) @
+    (b_ov * scales[k]).T`` for each row of ``scales`` ``(n_freq, nov)``, built
+    by the ring of ``run_drpa_distributed`` over ``ranks`` SIMULATED ranks
+    (threads of this process, no MPI), and the bytes each rank sent. ``widths``
+    is ``(panel_rows, freq_batch, planes)``; default one panel per rank, all
+    frequencies in one ring, one matrix at a time. ``n_pos``: rows from there on
+    enter with a minus sign (a signed factor)."""
     ...
 
 def ri_store_pack_elems(nv: int, blk: int) -> int:
