@@ -273,14 +273,14 @@ pub struct AmplitudeLmp2Config {
     /// [`crate::boys::LAMBDA_BOYS_SOLVER`]. Unused at `lambda_boys = 0`.
     pub lambda_boys_solver: crate::boys::LambdaBoysSolver,
     /// Compute the Hylleraas mask certificate
-    /// ([`crate::lmp2_mask_certificate`]) after the solve: a rigorous interval
+    /// ([`crate::lmp2_mask_certificate`]) after the solve: an interval
     /// on the error of the amplitude mask for the integrals solved. In-core
     /// global-metric path only (`fit_radius_bohr` and `aux_tail_frac` unset);
     /// the integral-direct driver refuses it. Default false.
     pub mask_certificate: bool,
     /// Near-set threshold τ of the mask certificate (library only; the CLI
     /// and Python use the default). `None` (default) is τ = `eps`. The
-    /// bounds are rigorous for every τ ≥ 0: a larger τ moves dropped
+    /// bounds hold for every τ ≥ 0: a larger τ moves dropped
     /// amplitudes from the near set into the far term (cheaper, looser);
     /// `f64::INFINITY` leaves the near set empty and the far term alone.
     pub mask_certificate_tau: Option<f64>,
@@ -1329,6 +1329,8 @@ pub struct LocalMp2Memory {
     pub eps: f64,
     /// The shared integral planes of the route.
     pub route: crate::local_memory::LocalRoute,
+    /// The run also computes the mask certificate.
+    pub mask_certificate: bool,
 }
 
 impl LocalMp2Memory {
@@ -1341,6 +1343,7 @@ impl LocalMp2Memory {
                 None => LocalRoute::GlobalFactor,
                 Some(_) => LocalRoute::GlobalFactorDomainFits,
             },
+            mask_certificate: cfg.mask_certificate,
         }
     }
 
@@ -1349,6 +1352,7 @@ impl LocalMp2Memory {
         Self {
             eps,
             route: crate::local_memory::LocalRoute::OwnIntegrals,
+            mask_certificate: false,
         }
     }
 }
@@ -1380,8 +1384,26 @@ impl crate::local_memory::LocalMemoryModel for LocalMp2Memory {
             crate::ragged::PCG_RESIDENT_VECTORS.saturating_mul(amplitudes),
             ferric_core::memory::plan::Lifetime::Transient,
         );
+        if self.mask_certificate {
+            reserve_exact_certificate(s, plan);
+        }
         "exact (eps = 0) plan-free PCG".into()
     }
+}
+
+/// The mask certificate's arrays at ε = 0, after the PCG: the whitened factor,
+/// the amplitudes and one three-word entry per amplitude. At ε > 0 the pattern
+/// is not known before the solve, and the certificate charges them itself.
+fn reserve_exact_certificate(
+    s: &crate::local_memory::LocalShapes,
+    plan: &mut ferric_core::memory::plan::MemoryPlan,
+) {
+    let ov = s.no.saturating_mul(s.nv);
+    plan.reserve(
+        "mask certificate (whitened RI factor, amplitudes, entries)",
+        ov.saturating_mul(s.naux.saturating_add(ov.saturating_mul(4))),
+        ferric_core::memory::plan::Lifetime::Transient,
+    );
 }
 
 /// The early memory check of a local MP2 run on the reference `rhf`
@@ -2885,8 +2907,9 @@ pub fn assemble_ragged_direct_aux(
 
 /// The Hylleraas mask certificate of the in-core solve when
 /// [`AmplitudeLmp2Config::mask_certificate`] is set (τ =
-/// `mask_certificate_tau`, default `eps`; node from
-/// [`operator_lambda_min_lower_bound`]), else `None`.
+/// `mask_certificate_tau`, default `eps`), else `None`. `B̃` and the retained
+/// amplitudes `t` are charged to the pool for the stage; the certificate
+/// charges its own arrays. Its `t_s` counts the whitening.
 fn mask_certificate_if_requested(
     cfg: &AmplitudeLmp2Config,
     lb: &LocalizedBasis,
@@ -2898,8 +2921,14 @@ fn mask_certificate_if_requested(
     if !cfg.mask_certificate {
         return Ok(None);
     }
+    let t0 = std::time::Instant::now();
+    let held = lb.b_flat.len() + t.iter().map(Array2::len).sum::<usize>();
+    let _charge = crate::rimp2::charge_mo_side(
+        "mask certificate inputs (whitened RI factor and amplitudes)",
+        held * std::mem::size_of::<f64>(),
+    )?;
     let btilde = whiten_b(&lb.v2c, &lb.b_flat, op)?;
-    crate::lmp2_mask_certificate::mask_certificate(
+    let mut cert = crate::lmp2_mask_certificate::mask_certificate(
         &crate::lmp2_mask_certificate::MaskCertificateInputs {
             rg,
             t,
@@ -2907,11 +2936,11 @@ fn mask_certificate_if_requested(
             f_vv: &lb.f_vv,
             btilde: &btilde,
             tau: cfg.mask_certificate_tau.unwrap_or(cfg.eps),
-            lambda_min: operator_lambda_min_lower_bound(&lb.f_oo, &lb.f_vv)?,
             e_corr,
         },
-    )
-    .map(Some)
+    )?;
+    cert.t_s = t0.elapsed().as_secs_f64();
+    Ok(Some(cert))
 }
 
 /// The mask certificate needs `g = B̃ᵀB̃` on the whole amplitude space, the

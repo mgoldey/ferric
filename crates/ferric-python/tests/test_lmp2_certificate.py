@@ -248,7 +248,7 @@ def test_fock_screen_kwarg_off_on_both_paths(water, integral_direct):
 
 def test_mask_certificate_encloses_the_canonical_energy(water):
     """`mask_certificate=True` (in core) fills `result.local["mask_certificate"]`;
-    its certified interval contains the canonical RI-MP2 correlation energy,
+    its interval contains the canonical RI-MP2 correlation energy,
     the E* it bounds on this path. Refused integral-direct and on the exact
     method (ValueError, as the CLI)."""
     mol, obs, aux = water

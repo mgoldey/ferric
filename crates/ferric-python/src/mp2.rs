@@ -457,8 +457,8 @@ pub(crate) fn local_correlation_operator(
 /// `fock_screen` (default true) runs the Fock-propagated mask screen, κ = 1;
 /// false keeps the plain integral mask. In core only, `mask_certificate=True`
 /// adds the Hylleraas mask certificate, `result.local["mask_certificate"]`
-/// (`ferric_mp2::lmp2_mask_certificate`: rigorous bounds on the mask error
-/// for the RI integrals solved, an estimate, the certified interval).
+/// (`ferric_mp2::lmp2_mask_certificate`: bounds on the mask error for the
+/// RI integrals solved, an estimate, the interval; f64 rounding not included).
 /// The rules are the CLI's: every local kwarg is a
 /// `ValueError` on the exact method, and `kappa` is a `ValueError` on the
 /// local one (it reads only `frozen_core` and `auxbasis`).

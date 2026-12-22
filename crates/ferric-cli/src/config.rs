@@ -1765,7 +1765,7 @@ pub struct LocalCfg {
     /// (`ferric_mp2::lmp2_amplitude::LMP2_CG_ENERGY_TARGET_DEFAULT`).
     pub cg_energy_target: Option<CgEnergyTargetSpec>,
     /// `kind = "rimp2"` / `"att-rimp2"` in-core only: compute the Hylleraas
-    /// mask certificate (`ferric_mp2::lmp2_mask_certificate`), a rigorous
+    /// mask certificate (`ferric_mp2::lmp2_mask_certificate`), an
     /// interval on the amplitude-mask error for the integrals solved.
     /// Default false; an error with `integral_direct = true`.
     pub mask_certificate: Option<bool>,

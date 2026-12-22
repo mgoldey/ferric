@@ -158,7 +158,7 @@ fn eps_zero_certificate_is_exactly_zero() {
     );
 }
 
-/// One measured case: the certified quantities against the true error.
+/// One measured case: the certificate against the true error.
 struct Case {
     err: f64,
     c: MaskCertificate,
@@ -174,7 +174,7 @@ fn case(su: &Setup, eps: f64, fock_screen: Option<f64>, e_star: &AmplitudeLmp2Re
     }
 }
 
-/// The rigorous bounds enclose the TRUE mask error, `L ≤ err ≤ U`, and the
+/// The bounds enclose the TRUE mask error, `L ≤ err ≤ U`, and the
 /// point estimate sits inside its measured band (x/err 0.92-0.96 on the
 /// tight plain-mask cases, 0.19-0.65 on the Fock-screen cases, measured
 /// 2026-11-19). `E*` is the unmasked
@@ -302,7 +302,7 @@ fn bounds_enclose_the_true_mask_error_benzene() {
 #[ignore = "measurement: ~minutes; prints the book's tables"]
 fn measure_mask_certificate_octane_naphthalene() {
     println!(
-        "| system | lambda | arm | eps | keep | err Ha | x/err | L/err | U/err | |N|/|P| | \
+        "| system | lambda | arm | eps | keep | err Ha | x/err | L/err | U/err | n_near/n_kept | \
          near up | far up | t_assembly s | t_solve s | t_cert s |"
     );
     println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");

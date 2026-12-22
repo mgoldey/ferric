@@ -1,5 +1,5 @@
 //! Hylleraas mask certificate of an amplitude-threshold local MP2 result:
-//! a rigorous two-sided interval on the error the amplitude mask makes, from
+//! a two-sided interval on the error the amplitude mask makes, from
 //! quantities available after the masked solve (book chapter 13,
 //! §lmp2-mask-certificate; sympy proof `scripts/lmp2_mask_certificate_sympy.py`).
 //!
@@ -19,6 +19,17 @@
 //! energy; the integral-direct path's maps and the pair-local fit change `g`
 //! and are refused here (`crate::lmp2_amplitude::amplitude_lmp2_with_virtuals`).
 //!
+//! # What the bounds guarantee
+//!
+//! Every inequality below is proven in exact arithmetic for the stored `t_P`,
+//! `B̃` and Fock blocks. The code evaluates them in f64 without a validated
+//! rounding bound: the residual, the energy `E_P`, the LAPACK eigenvalues in
+//! the node and the Gram difference all carry rounding of the order of the
+//! unit roundoff times their magnitude, which the interval does not include.
+//! It is therefore a numerical interval, not a machine-verified enclosure, and
+//! says nothing about differences at the rounding level (the PCG-converged,
+//! nothing-dropped limit). See book §lmp2-mask-certificate-rounding.
+//!
 //! # The cheap route
 //!
 //! The residual on the dropped set `Q` is split into a NEAR set
@@ -35,12 +46,15 @@
 //!   `U_far = (√3‖g_far‖ + ‖h_far‖_M)²/λ_min`;
 //! - lower: `L = x²/y`, the energy decrease of an exact line search from
 //!   `t_P` along `d = D⁻¹ r_N` (`x = ⟨M d, r_N⟩`, `y = ⟨M d, A d⟩`, `D` the
-//!   local Fock diagonal), which is a Hylleraas value and so rigorous;
+//!   local Fock diagonal), which is a Hylleraas value and so never below `E*`;
 //! - estimate: `x` itself (not a bound).
 //!
 //! Cost: two streaming passes over the `no² · nv²` amplitude space (no
 //! amplitude-sized object beyond the kept and near sets is stored), the
-//! integrals on `N`, and one naux × naux Gram.
+//! integrals on `N`, and one naux × naux Gram. The retained entries and the
+//! Gram are charged to the memory pool; the dense nv × nv scratch of each
+//! rayon worker is not, as in the ragged PCG
+//! ([`crate::ragged::solve_resident_bytes`]).
 
 use std::time::Instant;
 
@@ -48,12 +62,15 @@ use ndarray::{Array2, Axis};
 use rayon::prelude::*;
 
 use ferric_core::error::FerricError;
+use ferric_core::memory::pool::Reservation;
 
+use crate::lmp2_amplitude::operator_lambda_min_lower_bound;
 use crate::ragged::Ragged;
+use crate::rimp2::charge_mo_side;
 
-/// Relative allowance added to the Gram far-set norm for the rounding of the
-/// three sums it is the difference of (an upper bound must not go below the
-/// exact value through cancellation).
+/// Relative allowance added to the Gram far-set norm against the cancellation
+/// of the three sums it is the difference of. A fixed number, not a derived
+/// rounding bound.
 const GRAM_ROUNDING_REL: f64 = 1e-13;
 
 /// The mask certificate of one local MP2 run. Energies in Hartree; the error
@@ -63,12 +80,13 @@ const GRAM_ROUNDING_REL: f64 = 1e-13;
 pub struct MaskCertificate {
     /// Point estimate of the mask error, `x = ⟨M d, r_N⟩` (NOT a bound).
     pub error_estimate: f64,
-    /// Rigorous lower bound on the error (line search, `x²/y`).
+    /// Lower bound on the error (line search, `x²/y`); see the module doc for
+    /// what the bounds guarantee in f64.
     pub lower_bound: f64,
-    /// Rigorous upper bound on the error (`(√U_near + √U_far)²`); it also
+    /// Upper bound on the error (`(√U_near + √U_far)²`); it also
     /// covers the PCG residual on the kept set.
     pub upper_bound: f64,
-    /// Certified interval on `E*`: `[e_corr − upper_bound, e_corr − lower_bound]`.
+    /// Interval on `E*`: `[e_corr − upper_bound, e_corr − lower_bound]`.
     pub e_corr_interval: [f64; 2],
     /// `e_corr − error_estimate`: the optionally corrected correlation energy.
     pub e_corr_corrected: f64,
@@ -90,8 +108,9 @@ pub struct MaskCertificate {
     pub n_near: u64,
     /// Far-set size `|Q| − |N|`.
     pub n_far: u64,
-    /// Wall seconds of the certificate (both passes, the near integrals and
-    /// the Gram).
+    /// Wall seconds of the certificate: the node's eigenvalues, both passes,
+    /// the near integrals and the Gram, plus, from the local MP2 driver, the
+    /// whitening of B.
     pub t_s: f64,
 }
 
@@ -125,8 +144,9 @@ impl MaskCertificate {
 
 /// What the certificate bounds, in one sentence, for every printout.
 pub const SCOPE: &str = "the amplitude-mask error E_P - E* for the integrals actually solved \
-     (in-core global-metric RI: E* is the canonical RI-MP2 energy); it does not see the \
-     RI fit error against exact integrals";
+     (in-core global-metric RI: E* is the canonical RI-MP2 energy of the run's operator); it \
+     does not see the RI fit error against exact integrals. The inequalities hold in exact \
+     arithmetic; f64 rounding in evaluating them is not included";
 
 /// The inputs of [`mask_certificate`].
 pub struct MaskCertificateInputs<'a> {
@@ -143,8 +163,6 @@ pub struct MaskCertificateInputs<'a> {
     pub btilde: &'a Array2<f64>,
     /// Near-set threshold τ.
     pub tau: f64,
-    /// `2(ε_LUMO − ε_HOMO)` ([`crate::lmp2_amplitude::operator_lambda_min_lower_bound`]).
-    pub lambda_min: f64,
     /// The reported (Hylleraas) correlation energy of the masked solve.
     pub e_corr: f64,
 }
@@ -261,7 +279,9 @@ fn full_fock_product(
 
 /// Pass 1 over output pair (i, j): classify every element (kept / near /
 /// far), evaluate `g` on the near set, and return the pair's near-vector
-/// entries with its sums.
+/// entries with the pool charge that covers them and its sums. The charge is
+/// taken once the near set is counted, before the entries are allocated, and
+/// is hard: they have no smaller form.
 fn pass_one(
     inp: &MaskCertificateInputs<'_>,
     idx: &[usize],
@@ -269,7 +289,7 @@ fn pass_one(
     nv: usize,
     i: usize,
     j: usize,
-) -> (Vec<Entry>, Sums) {
+) -> Result<(Vec<Entry>, Reservation, Sums), FerricError> {
     let rg = inp.rg;
     let mut h = Array2::<f64>::zeros((nv, nv));
     full_fock_product(inp, idx, no, i, j, &mut h);
@@ -335,7 +355,12 @@ fn pass_one(
     }
     let fo = |k: usize| inp.f_oo[(k, k)];
     let fv = |a: usize| inp.f_vv[(a, a)];
-    let mut entries = Vec::with_capacity(s.n_kept as usize + near.len());
+    let n_entries = s.n_kept as usize + near.len();
+    let charge = charge_mo_side(
+        "mask certificate entries (kept and near amplitudes)",
+        n_entries * std::mem::size_of::<Entry>(),
+    )?;
+    let mut entries = Vec::with_capacity(n_entries);
     for a in 0..nv {
         for b in 0..nv {
             match cls[a * nv + b] {
@@ -365,7 +390,7 @@ fn pass_one(
             }
         }
     }
-    (entries, s)
+    Ok((entries, charge, s))
 }
 
 /// Pass-2 sums: `⟨Mv, Av⟩`, `‖Av‖²_M`, `⟨Md, Ad⟩`.
@@ -445,11 +470,21 @@ fn pass_two(
 }
 
 /// One-step Gauss–Radau upper bound on `⟨M v, A⁻¹ v⟩` in the M inner
-/// product, node `a ≤ λ_min(A)`, from `μ₀ = ⟨Mv, v⟩`, `α' = ⟨Mv, Av⟩` and
-/// `ν = ‖Av‖²_M`; never above the zero-step bound `μ₀/a`.
+/// product, node `0 < a ≤ λ_min(A)`, from `μ₀ = ⟨Mv, v⟩`, `α' = ⟨Mv, Av⟩` and
+/// `ν = ‖Av‖²_M`; never above the zero-step bound `μ₀/a`. `a ≤ λ_min` is the
+/// caller's to guarantee; a node that is not positive (or NaN) gives no bound,
+/// returned as `+∞`.
+///
+/// With `s = β²/(α − a) ≥ 0` the bound is `μ₀(a + s)/(a(α + s))`, whose
+/// denominator is the Radau determinant `αω − β²` with the leading terms
+/// cancelled on paper: as a floating-point subtraction it loses the digits of
+/// `a/α`, and the result can fall below the exact value.
 pub fn radau_one_step(mu0: f64, alpha_raw: f64, nu: f64, a: f64) -> f64 {
     if mu0 <= 0.0 {
         return 0.0;
+    }
+    if a.is_nan() || a <= 0.0 {
+        return f64::INFINITY;
     }
     let crude = mu0 / a;
     let alpha = alpha_raw / mu0;
@@ -457,15 +492,13 @@ pub fn radau_one_step(mu0: f64, alpha_raw: f64, nu: f64, a: f64) -> f64 {
     if alpha - a <= 1e-14 * alpha.abs() {
         return crude;
     }
-    let omega = a + beta2 / (alpha - a);
-    let det = alpha * omega - beta2;
-    if det <= 0.0 {
-        return crude;
-    }
-    (mu0 * omega / det).min(crude)
+    let s = beta2 / (alpha - a);
+    (mu0 * (a + s) / (a * (alpha + s))).min(crude)
 }
 
-/// The mask certificate of a masked solve ([`MaskCertificate`]).
+/// The mask certificate of a masked solve ([`MaskCertificate`]). The Radau
+/// node is computed here from the Fock blocks, so it is `λ_min(A)` and not a
+/// caller's guess; a system with no positive gap is an error.
 pub fn mask_certificate(inp: &MaskCertificateInputs<'_>) -> Result<MaskCertificate, FerricError> {
     let t0 = Instant::now();
     let (no, nv) = (inp.f_oo.nrows(), inp.f_vv.nrows());
@@ -483,22 +516,28 @@ pub fn mask_certificate(inp: &MaskCertificateInputs<'_>) -> Result<MaskCertifica
                 .into(),
         ));
     }
-    if !(inp.lambda_min.is_finite() && inp.lambda_min > 0.0) {
-        return Err(FerricError::General(format!(
-            "mask_certificate: the Radau node 2(e_LUMO - e_HOMO) = {} is not positive; the \
-             bounds are undefined",
-            inp.lambda_min
-        )));
+    let lmin = operator_lambda_min_lower_bound(inp.f_oo, inp.f_vv)?;
+    if !(lmin.is_finite() && lmin > 0.0) {
+        return Err(FerricError::General(
+            "mask_certificate: the Radau node 2(e_LUMO - e_HOMO) of the localized Fock blocks \
+             is not positive; the bounds are undefined"
+                .into(),
+        ));
     }
     let idx = pair_index(inp.rg, no)?;
-    let pass1: Vec<(Vec<Entry>, Sums)> = (0..no * no)
+    let pass1 = (0..no * no)
         .into_par_iter()
         .map(|ij| pass_one(inp, &idx, no, nv, ij / no, ij % no))
-        .collect();
-    let s = pass1
-        .iter()
-        .fold(Sums::default(), |acc, (_, s)| acc.add(*s));
-    let ent: Vec<Vec<Entry>> = pass1.into_iter().map(|(e, _)| e).collect();
+        .collect::<Result<Vec<_>, FerricError>>()?;
+    let mut s = Sums::default();
+    let mut ent: Vec<Vec<Entry>> = Vec::with_capacity(pass1.len());
+    // held until the entries are dropped at the end of the function
+    let mut _charges: Vec<Reservation> = Vec::with_capacity(pass1.len());
+    for (entries, charge, sums) in pass1 {
+        s = s.add(sums);
+        ent.push(entries);
+        _charges.push(charge);
+    }
     let s2 = (0..no * no)
         .into_par_iter()
         .map(|ij| pass_two(inp.f_oo, inp.f_vv, &ent, no, nv, ij / no, ij % no))
@@ -507,11 +546,12 @@ pub fn mask_certificate(inp: &MaskCertificateInputs<'_>) -> Result<MaskCertifica
             nu: a.nu + b.nu,
             y: a.y + b.y,
         });
-    let lmin = inp.lambda_min;
     let near_upper = radau_one_step(s.mu0, s2.alpha, s2.nu, lmin);
     let (g_far_sq, far_upper) = if s.n_far == 0 {
         (0.0, 0.0)
     } else {
+        let naux = inp.btilde.nrows();
+        let _gram = charge_mo_side("mask certificate Gram matrix", naux * naux * 8)?;
         let gram = inp.btilde.dot(&inp.btilde.t());
         let g_tot: f64 = gram.iter().map(|x| x * x).sum();
         let g_far_sq = (g_tot - s.g_p2 - s.g_n2).max(0.0) + GRAM_ROUNDING_REL * g_tot;
@@ -546,7 +586,8 @@ pub fn mask_certificate(inp: &MaskCertificateInputs<'_>) -> Result<MaskCertifica
 
 #[cfg(test)]
 mod tests {
-    use super::radau_one_step;
+    use super::*;
+    use crate::ragged::PairBlock;
 
     /// On a diagonal operator the one-step Radau bound is exact for a
     /// two-level vector with its node on the lower eigenvalue, and above the
@@ -566,5 +607,80 @@ mod tests {
             assert!(u >= exact && u <= mu0 / a, "node {a}: {u} vs {exact}");
         }
         assert_eq!(radau_one_step(0.0, 0.0, 0.0, 1.0), 0.0);
+    }
+
+    /// A node far below the spectrum: the determinant `αω − β²` evaluated as
+    /// a subtraction returned HALF the exact form at `a = 2⁻⁵³`, and was
+    /// 2e-9 (relative) below it at `a = 1e-6`.
+    #[test]
+    fn radau_one_step_keeps_its_digits_at_a_small_node() {
+        for (l1, l2) in [(2f64.powi(-53), 2.0), (1e-10, 3.0), (1e-6, 50.0)] {
+            let exact = 1.0 / l1 + 1.0 / l2;
+            let u = radau_one_step(2.0, l1 + l2, l1 * l1 + l2 * l2, l1);
+            assert!(
+                (u / exact - 1.0).abs() < 1e-14,
+                "{l1:e}: {u:e} vs {exact:e}"
+            );
+        }
+    }
+
+    /// No bound exists for a node outside `0 < a`; a finite number there
+    /// would read as one.
+    #[test]
+    fn radau_one_step_gives_no_bound_without_a_positive_node() {
+        for a in [0.0, -1.0, f64::NAN] {
+            assert_eq!(radau_one_step(2.0, 7.0, 29.0, a), f64::INFINITY, "{a}");
+        }
+    }
+
+    /// One occupied, one virtual orbital, one kept amplitude: `A = 2·f_vv −
+    /// 2·f_oo`, `g = 1`.
+    fn one_amplitude(f_oo: f64, f_vv: f64, t: f64) -> Result<MaskCertificate, FerricError> {
+        let m = |x: f64| Array2::from_elem((1, 1), x);
+        let rg = Ragged::from_pairs(vec![PairBlock {
+            i: 0,
+            j: 0,
+            da: vec![0],
+            db: vec![0],
+            pat: vec![true],
+            fvv_aa: m(f_vv),
+            fvv_bb: m(f_vv),
+            j_blk: m(1.0),
+            denom: m(2.0 * (f_vv - f_oo)),
+            pos_da: vec![0],
+            pos_db: vec![0],
+        }]);
+        mask_certificate(&MaskCertificateInputs {
+            rg: &rg,
+            t: &[m(t)],
+            f_oo: &m(f_oo),
+            f_vv: &m(f_vv),
+            btilde: &m(1.0),
+            tau: 0.0,
+            e_corr: 2.0 * t + t * (2.0 * (f_vv - f_oo)) * t,
+        })
+    }
+
+    #[test]
+    fn a_system_without_a_gap_is_refused() {
+        assert!(one_amplitude(0.0, 1.5, -0.25).is_ok());
+        let e = one_amplitude(1.5, 0.0, -0.25).unwrap_err().to_string();
+        assert!(e.contains("not positive"), "{e}");
+    }
+
+    /// The bounds are not a machine-verified enclosure: with `A = 3` and
+    /// `t = −fl(1/3)` the residual rounds to exactly 0, so the interval has
+    /// zero width although `E* = −1/3` is not an f64. Every printout and
+    /// serialized certificate must therefore say that rounding is not
+    /// included, and must not call the interval certified.
+    #[test]
+    fn a_rounded_residual_gives_a_zero_width_interval_and_the_scope_says_so() {
+        let c = one_amplitude(0.0, 1.5, -(1.0f64 / 3.0)).unwrap();
+        assert_eq!(c.upper_bound, 0.0);
+        assert_eq!(c.e_corr_interval[0], c.e_corr_interval[1]);
+        assert!(SCOPE.contains("f64 rounding"), "{SCOPE}");
+        for word in ["rigorous", "certified"] {
+            assert!(!SCOPE.contains(word), "{SCOPE}");
+        }
     }
 }

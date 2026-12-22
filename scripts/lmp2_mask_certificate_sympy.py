@@ -21,7 +21,7 @@ Claims (each: a symbolic proof and an independent numeric route):
      the one-step Lanczos form the Rust code evaluates (alpha, beta^2, omega)
      equals the moment form (mu0, mu1, mu2) in symbols; numeric enclosure.
  C6  the line search from t_P along any d lowers E by <Md, r>^2/<Md, Ad>, a
-     rigorous lower bound; x is reported as an estimate, with no bound
+     lower bound; x is reported as an estimate, with no bound
      claimed (2x is not a lower bound: the "C6" mutation).
  C7  ||B^T B||_F^2 = ||B B^T||_F^2 (the Gram identity) and the split bound
      <M r, A^-1 r> <= (sqrt e1 + sqrt e2)^2 for r = r1 + r2.
@@ -30,10 +30,16 @@ Claims (each: a symbolic proof and an independent numeric route):
      sqrt((sqrt3 |g_far| + |h_far|_M)^2 / lambda_min))^2 with |g_far|^2 from
      the Gram identity, L = x_N^2 / y_N with d = r_N / D: L <= E[t_P] - E*
      <= U on random masked models with INEXACT t_P, and Q empty gives an
-     estimate, lower bound and far term of exactly 0.
+     estimate, lower bound and far term of exactly 0; a residual that is an
+     eigenvector at the node gives mu0 / lambda_min.
+ C9  the Lanczos form as evaluated, mu0 (a + s) / (a (alpha + s)) with
+     s = beta^2 / (alpha - a), keeps its digits in f64 for nodes far below the
+     spectrum (against exact rationals); alpha omega - beta^2 does not.
+ C10 the f64 evaluation is not an enclosure: one kept amplitude whose residual
+     rounds to exactly 0 while E* is not a double.
 
 Independent route: every numeric check solves the full problem by dense
-linear algebra (numpy) and compares E[t_P] - E* to the certified quantities.
+linear algebra (numpy) and compares E[t_P] - E* to the bounds.
 
 Every check is an assert, so a failure exits nonzero with an AssertionError.
 Mutations (each turns the script red; recorded in
@@ -47,10 +53,16 @@ crates/ferric-python/tests/test_derivation_scripts.py):
   - 2x in place of x^2/y as the lower bound (marker "C6");
   - the split bound without its cross term, e1 + e2 (marker "C7");
   - the far term without the Gram norm of g (marker "C8: upper");
-  - A t_P dropped from the residual on Q, r_Q = g_Q (marker "C8: upper").
+  - A t_P dropped from the residual on Q, r_Q = g_Q (marker "C8: upper");
+  - the guard at alpha = a removed (marker "C8: one mode");
+  - the determinant as the subtraction alpha omega - beta^2 (marker "C9").
+Each registered marker is the text of a failed assertion ("FAIL [...]"), never
+a section title.
 
 Run: python scripts/lmp2_mask_certificate_sympy.py
 """
+
+from fractions import Fraction
 
 import numpy as np
 import sympy as sp
@@ -275,8 +287,16 @@ def radau_lanczos(mu0, alpha_raw, nu, a):
     """Transcription of radau_one_step (lmp2_mask_certificate.rs), no guards."""
     alpha = alpha_raw / mu0
     beta2 = nu / mu0 - alpha * alpha
-    omega = a + beta2 / (alpha - a)
-    return mu0 * omega / (alpha * omega - beta2)
+    s = beta2 / (alpha - a)
+    return mu0 * (a + s) / (a * (alpha + s))
+
+
+def radau_guarded(mu0, alpha_raw, nu, a):
+    """radau_lanczos with the guards of radau_one_step (numbers only)."""
+    alpha = alpha_raw / mu0
+    if alpha - a <= 1e-14 * abs(alpha):
+        return mu0 / a
+    return min(radau_lanczos(mu0, alpha_raw, nu, a), mu0 / a)
 
 
 m0, m1, m2, aa = sp.symbols("mu0 mu1 mu2 a", positive=True)
@@ -392,7 +412,7 @@ def cheap_route(foo, fvv, eo, ev, g, b, p, tp, tau):
     lam = node(foo, fvv, eo, ev)
     av = am @ v
     mu0 = mnorm2(m, v)
-    near_up = radau_lanczos(mu0, (m @ v) @ av, mnorm2(m, av), lam) if mu0 > 0 else 0.0
+    near_up = radau_guarded(mu0, (m @ v) @ av, mnorm2(m, av), lam) if mu0 > 0 else 0.0
     g_tot = float(np.sum((b @ b.T) ** 2))
     g_far2 = (
         max(g_tot - np.sum(g[p] ** 2) - np.sum(g[near] ** 2), 0.0) if far.any() else 0.0
@@ -444,5 +464,37 @@ assert (lo0, x0, far0, nn0) == (0.0, 0.0, 0.0, 0), (
     "FAIL [C8 anchor] Q empty is not exactly zero"
 )
 assert up0 < 1e-20, f"FAIL [C8 anchor] upper {up0:.2e} with an exact solve"
+
+# one mode, A = [2], g = [1], t_P = 0: r is an eigenvector at the node, where
+# the Radau quotient is 0/0 and the zero-step bound mu0 / lambda is exact
+one = np.ones((1, 1))
+up1 = cheap_route(
+    0.0 * one, one, np.zeros(1), np.ones(1), np.ones(1), one, np.ones(1, bool), [0.0], 0
+)[0]
+assert up1 <= 0.5 * (1 + 1e-15), (
+    f"FAIL [C8: one mode] upper {up1} is not finite and <= mu0 / lambda"
+)
+assert up1 >= 0.5 * (1 - 1e-15), f"FAIL [C8: one mode] upper {up1} below the exact 1/2"
 print(f"  C8: PASS (tightest U/err {worst_u:.3f}, largest L/err {worst_l:.3f})")
+
+# ---------------------------------------------------------------- C9
+section("C9: the evaluated Radau form keeps its digits at a small node")
+for l1, l2 in ((2.0**-53, 2.0), (1e-10, 3.0), (1e-6, 50.0), (1e-3, 50.0)):
+    # diag(l1, l2), v = (1, 1), node l1: the form is 1/l1 + 1/l2, in rationals
+    exact = 1 / Fraction(l1) + 1 / Fraction(l2)
+    got = Fraction(radau_guarded(2.0, l1 + l2, l1 * l1 + l2 * l2, l1))
+    rel = float(got / exact - 1)
+    assert abs(rel) < 1e-14, f"FAIL [C9 cancellation] node {l1:.1e}: {rel:.2e} relative"
+print("  C9: PASS")
+
+# ---------------------------------------------------------------- C10
+section("C10: the f64 interval is not a machine-verified enclosure")
+# one kept amplitude, fvv = 3/2, foo = 0 (A = 3), g = 1, t = -fl(1/3)
+t1 = -(1.0 / 3.0)
+r1 = 1.0 + (1.5 * t1 + 1.5 * t1)  # the code's residual: two virtual Fock products
+r1_exact = 1 + 3 * Fraction(t1)
+assert r1 == 0.0 and r1_exact != 0, "FAIL [C10 residual] does not round to zero"
+e1_f64 = 2.0 * t1 + t1 * (1.5 * t1 + 1.5 * t1)
+assert Fraction(e1_f64) != Fraction(-1, 3), "FAIL [C10 energy] -1/3 is a double"
+print("  C10: PASS (U = L = 0 but E_K != E*)")
 print("\nall claims PASS")

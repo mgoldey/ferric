@@ -6880,13 +6880,14 @@ def run_rimp2(
 
     Local in-core runs only: `mask_certificate=True` also computes the
     Hylleraas mask certificate, `result.local["mask_certificate"]` (None
-    otherwise): rigorous `lower_bound` and `upper_bound` on the error the
+    otherwise): `lower_bound` and `upper_bound` on the error the
     amplitude mask makes, the point estimate `error_estimate` (not a bound),
-    the certified interval `e_corr_interval_lo` / `e_corr_interval_hi` on the
+    the interval `e_corr_interval_lo` / `e_corr_interval_hi` on the
     unmasked correlation energy, `e_corr_corrected` (e_corr minus the
     estimate), the near-set counters and its cost `t_s`. It bounds the mask
     error for the RI integrals solved (so the interval is on the canonical
-    RI-MP2 energy), not the RI error. A ValueError with
+    RI-MP2 energy), not the RI error; the inequalities hold in exact
+    arithmetic and f64 rounding is not included. A ValueError with
     `integral_direct=True` and on the exact method.
 
     `scf_jk` sets how the reference SCF builds J/K: "exact" (default,

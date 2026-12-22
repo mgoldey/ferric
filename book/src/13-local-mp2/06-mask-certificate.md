@@ -14,7 +14,7 @@ exact answer is the difference to an unmasked solve, which is the
 calculation the mask was meant to avoid. The measured records of section
 @sec:amplitude-lmp2-fock-screen-measured answer the question on average,
 for the molecules they were measured on. This section computes an answer
-for the run in hand: two rigorous bounds and an estimate, from quantities
+for the run in hand: two bounds and an estimate, from quantities
 that exist after the masked solve, at a cost of the order of the solve
 itself (section @sec:lmp2-mask-certificate-measured).
 
@@ -74,7 +74,9 @@ itself; that path refuses the certificate.
 > **Verified equation @eq:lmp2-mask-certificate-identity** · the mask error is a quadratic form in the full residual, for any amplitudes
 >
 > $E_K - E^* = R_D^{\mathsf T}\Sigma^{-1}R_D$ with $\Sigma$ the Schur
-> complement, in symbols on a 2+1 block model (C1);
+> complement, in symbols on a 2+1 block toy model whose functional has no
+> swap metric, $\mathcal W = 1$ (C1; for MP2 the left factor is
+> $\mathcal W R$, which C3 proves);
 > $(\mathcal A^{-1})_{DD} = \Sigma^{-1}$, so the full $R$ may be used (C2);
 > $[\mathcal W,\mathcal A] = 0$ and $E_H(t) - E^* = \langle\mathcal W R(t),\mathcal A^{-1}R(t)\rangle$
 > for a symbolic $t$, and numerically on random swap-closed masks with
@@ -101,8 +103,9 @@ $$ \mu_0 = \lVert v\rVert_{\mathcal W}^2, \qquad
 \nu = \lVert \mathcal A v\rVert_{\mathcal W}^2 . $$
 
 Gauss–Radau quadrature with one free node and one node fixed at
-$a \le \lambda_{\min}(\mathcal A)$ overestimates the integral of
-$1/\lambda$. Its error is the third derivative of $1/\lambda$, which is
+$0 < a \le \lambda_{\min}(\mathcal A)$ overestimates the integral of
+$1/\lambda$ (at $a \le 0$ the interpolated $1/\lambda$ has its pole inside
+the interval, and there is no bound). Its error is the third derivative of $1/\lambda$, which is
 negative, times an integral of $(\lambda - a)$ times a square, which is
 non-negative. One Lanczos step from $v$ gives
 $\beta^2 = \nu/\mu_0 - \alpha^2$, and the Radau-modified Jacobi matrix
@@ -114,9 +117,23 @@ $$ \omega = a + \frac{\beta^2}{\alpha - a}, \qquad
 Check the limit: if $v$ is an eigenvector, $\beta = 0$, and
 $U_1 = \mu_0/\alpha$ is exact.
 
+The determinant $\alpha\omega - \beta^2$ subtracts two numbers of order
+$\alpha^2$ to give one of order $a\,\alpha$. In floating point that loses
+the digits of $a/\alpha$, and the computed value can fall below the exact
+one: for eigenvalues $2^{-53}$ and $2$ with unit weights it returns half the
+exact form. With $s = \beta^2/(\alpha - a) \ge 0$ the subtraction cancels on
+paper,
+
+$$ U_1(v) = \frac{\mu_0\,(a + s)}{a\,(\alpha + s)} , \label{eq:lmp2-mask-certificate-radau-stable} $$
+
+and only non-negative terms are added. The code evaluates this form.
+
 **The node.** $\lambda_{\min}(\mathcal A) = 2(\epsilon_{\mathrm{LUMO}} -
 \epsilon_{\mathrm{HOMO}})$, from the eigenvalues of the localized `f_oo`
-and `f_vv` blocks (section @sec:amplitude-lmp2-accurate-solve). The
+and `f_vv` blocks (section @sec:amplitude-lmp2-accurate-solve).
+`mask_certificate` computes it from the blocks it is given, so a caller
+cannot supply a node above $\lambda_{\min}$, and it stops with an error when
+the gap is not positive. The
 localized basis is a rotation of the canonical one, so these are the
 canonical orbital energies. The gap of the local Fock *diagonal*,
 $2(\min_a F_{aa} - \max_i f_{ii})$, is larger: a diagonal element lies
@@ -125,7 +142,7 @@ and the quadrature would no longer bound from above. On butane and benzene
 in 6-31G it is 1.9 to 2.0 times the canonical gap, and 1.6 times on
 water.
 
-The code evaluates (@eq:lmp2-mask-certificate-radau) as follows. The
+The code evaluates (@eq:lmp2-mask-certificate-radau-stable) as follows. The
 excerpt is copied unchanged:
 
 <!-- excerpt: ferric-mp2/src/lmp2_mask_certificate.rs::radau_one_step -->
@@ -136,12 +153,8 @@ let beta2 = (nu / mu0 - alpha * alpha).max(0.0);
 if alpha - a <= 1e-14 * alpha.abs() {
     return crude;
 }
-let omega = a + beta2 / (alpha - a);
-let det = alpha * omega - beta2;
-if det <= 0.0 {
-    return crude;
-}
-(mu0 * omega / det).min(crude)
+let s = beta2 / (alpha - a);
+(mu0 * (a + s) / (a * (alpha + s))).min(crude)
 ```
 
 | Code | Equation |
@@ -149,26 +162,30 @@ if det <= 0.0 {
 | `mu0`, `alpha_raw`, `nu` | $\mu_0$, $\mu_0\alpha$, $\nu$ |
 | `a` | the node $a = \lambda_{\min}$ |
 | `crude` | the crude bound $\mu_0/a$ |
-| `beta2`, `omega`, `det` | $\beta^2$, $\omega$, $\alpha\omega-\beta^2$ |
+| `beta2`, `s` | $\beta^2$, $s$ |
 
-Rounding can push $\beta^2$ slightly negative or the determinant to zero;
-both guards fall back to the crude bound, which is always valid.
+Rounding can push $\beta^2$ slightly negative; it is then set to zero, and
+the result is $\mu_0/\alpha$, capped at the crude bound. When $\alpha$ equals
+$a$ to rounding, $s$ is undefined and the function returns the crude bound
+$\mu_0/a$. A node that is not positive returns $+\infty$: no bound.
 
 > **Verified equation @eq:lmp2-mask-certificate-radau** · one-step Gauss–Radau bounds the quadratic form from above
 >
 > The Lanczos form the code evaluates equals the moment form
 > $(\mu_0,\mu_1,\mu_2)$ in symbols; on random SPD operators the bound holds
-> for every node $a \le \lambda_{\min}$ (C5).
+> at $a = \lambda_{\min}$ (C5). In f64, at nodes down to $2^{-53}$, it agrees
+> with exact rational arithmetic to $10^{-14}$, where the determinant form
+> does not (C9).
 > $\lambda_{\min}(\mathcal A) = 2(\epsilon_{\mathrm{LUMO}}-\epsilon_{\mathrm{HOMO}})$ in
 > every rotated basis, and the local Fock diagonal gap exceeds it (C4).
 >
 > | | |
 > |---|---|
-> | Proof | `scripts/lmp2_mask_certificate_sympy.py`, claims C4, C5 |
-> | Negative control | the runner uses the local Fock diagonal gap as $\lambda_{\min}$ ("C4"), puts the node at $1.5\,\lambda_{\min}$ ("C5") and drops $\beta^2$ from the Lanczos form ("C5: lanczos") |
+> | Proof | `scripts/lmp2_mask_certificate_sympy.py`, claims C4, C5, C9 |
+> | Negative control | the runner uses the local Fock diagonal gap as $\lambda_{\min}$ ("C4"), puts the node at $1.5\,\lambda_{\min}$ ("C5"), drops $\beta^2$ from the Lanczos form ("C5: lanczos") and evaluates the determinant as a subtraction ("C9") |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
 > | Code | `ferric-mp2/src/lmp2_mask_certificate.rs::radau_one_step`, `ferric-mp2/src/lmp2_amplitude.rs::operator_lambda_min_lower_bound` |
-> | Code test | `radau_one_step_is_exact_on_two_levels_and_an_upper_bound_below` (unit test); the node equals the canonical RHF gap in `crates/ferric-mp2/tests/lmp2_mask_certificate.rs` |
+> | Code test | `radau_one_step_is_exact_on_two_levels_and_an_upper_bound_below` and `radau_one_step_keeps_its_digits_at_a_small_node` (unit tests); the node equals the canonical RHF gap in `crates/ferric-mp2/tests/lmp2_mask_certificate.rs` |
 >
 > <!-- verified: id=lmp2.mask-certificate.radau; script=scripts/lmp2_mask_certificate_sympy.py; claim=C5; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/lmp2_mask_certificate.rs::radau_one_step,ferric-mp2/src/lmp2_amplitude.rs::operator_lambda_min_lower_bound; rust_test=ferric-mp2/tests/lmp2_mask_certificate.rs::eps_zero_certificate_is_exactly_zero; registry=local-mp2 -->
 
@@ -197,7 +214,7 @@ The code reports $x$ as the point estimate. No bound is claimed for it,
 and $2x$, which looks like a cheaper lower bound, is not one: the negative
 control below turns the proof red.
 
-> **Verified equation @eq:lmp2-mask-certificate-lower** · the line-search decrease is a rigorous lower bound
+> **Verified equation @eq:lmp2-mask-certificate-lower** · the line-search decrease is a lower bound
 >
 > $E_H(t) - \min_s E_H(t+s\,d) = \langle\mathcal W d,R\rangle^2/\langle\mathcal W d,\mathcal A d\rangle$
 > in symbols, and $L \le E_K - E^*$ for random directions on random
@@ -237,7 +254,8 @@ norms:
   $\lVert J\rVert^2 = \lVert\tilde B^{\mathsf T}\tilde B\rVert_F^2 = \lVert\tilde B\tilde B^{\mathsf T}\rVert_F^2$,
   an $n_{\mathrm{aux}}\times n_{\mathrm{aux}}$ product:
   $\lVert J_F\rVert^2 = \lVert\tilde B\tilde B^{\mathsf T}\rVert_F^2 - \lVert J_K\rVert^2 - \lVert J_N\rVert^2$,
-  plus a relative rounding allowance of $10^{-13}\lVert J\rVert^2$.
+  plus an allowance of $10^{-13}\lVert J\rVert^2$ for the cancellation (a
+  fixed number, not a derived bound).
 
 Since $R = v + R_F$ and the form of (@eq:lmp2-mask-certificate-identity)
 is an inner product, Cauchy–Schwarz gives
@@ -253,7 +271,7 @@ Check the limits:
 - $\varepsilon = 0$: $D$ is empty, so $N$ and $F$ are empty, $x = L = 0$
   exactly, $U_F = 0$, and $U = U_1(R_K)$ bounds the solver error alone.
 - $\tau = \infty$: $N$ is empty, $v = R_K$, and the far term covers all
-  of $D$. The bound stays rigorous for every $\tau$; $\tau$ trades cost
+  of $D$. The bound holds for every $\tau$; $\tau$ trades cost
   against tightness.
 
 The assembly in the code, copied unchanged:
@@ -264,6 +282,8 @@ let near_upper = radau_one_step(s.mu0, s2.alpha, s2.nu, lmin);
 let (g_far_sq, far_upper) = if s.n_far == 0 {
     (0.0, 0.0)
 } else {
+    let naux = inp.btilde.nrows();
+    let _gram = charge_mo_side("mask certificate Gram matrix", naux * naux * 8)?;
     let gram = inp.btilde.dot(&inp.btilde.t());
     let g_tot: f64 = gram.iter().map(|x| x * x).sum();
     let g_far_sq = (g_tot - s.g_p2 - s.g_n2).max(0.0) + GRAM_ROUNDING_REL * g_tot;
@@ -289,7 +309,9 @@ Points about the construction:
   as kept, near or far, and accumulates $\mu_0$, $\lVert J_K\rVert^2$,
   $\lVert J_N\rVert^2$ and $\lVert H_F\rVert_{\mathcal W}^2$. A second pass
   applies $\mathcal A$ to $v$ and to $d$ for $\alpha$, $\nu$ and $y$. Pairs
-  run in parallel; nothing of size $(n_o n_v)^2$ is stored.
+  run in parallel; nothing of size $(n_o n_v)^2$ is stored. The retained
+  entries, the Gram matrix, $\tilde B$ and $t$ are charged to the memory
+  pool.
 - **$v$ includes $R_K$.** The PCG residual on the kept set enters the
   Radau vector, so $U$ covers the solver error and the mask error
   together, as (@eq:lmp2-mask-certificate-identity) requires.
@@ -453,8 +475,31 @@ The second row is why the node is tested directly against the canonical
 RHF gap, an independent construction: an enclosure test can pass with a
 wrong node.
 
+## Rounding {#lmp2-mask-certificate-rounding}
+
+Every inequality above holds in exact arithmetic for the stored $t$,
+$\tilde B$ and Fock blocks. The code evaluates them in double precision and
+adds no validated bound on that rounding. One kept amplitude shows the
+difference. Take $\mathcal A = 3$, $J = 1$ and $t = -\mathrm{fl}(1/3)$: the
+two virtual Fock products each round to $-1/2$, the residual rounds to
+exactly zero, and $L = U = 0$. The interval is then the single number
+$E_K = \mathrm{fl}(-1/3)$, while $E^* = -1/3$ is not a double (C10).
+
+A machine-verified enclosure would need a bound on every step. The residual
+and the energy are dot products, and the standard
+$\gamma_n = nu/(1-nu)$ bounds apply to them. The node is an eigenvalue from
+LAPACK, whose error bound is a modest function of the dimension that is not
+given explicitly, and $\lVert J_F\rVert^2$ is a difference of large sums.
+This is not done. Read $[E_K - U,\ E_K - L]$ as a numerical interval: it
+carries information while $U - L$ is large against the rounding of the
+energies, and none at $\varepsilon = 0$ with a converged solve.
+
+The CLI prints both ends rounded outward, so the printed interval contains
+the computed one.
+
 ## What it does not cover {#lmp2-mask-certificate-scope}
 
+- **Floating-point rounding**, section @sec:lmp2-mask-certificate-rounding.
 - **The RI fit error.** $E^*$ is canonical RI-MP2 in the run's auxiliary
   basis. The certificate says nothing about the distance from there to
   MP2 with exact integrals.

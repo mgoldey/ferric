@@ -618,16 +618,20 @@ The run prints it and logs it as `local.mask_certificate`:
 
 | Field | Meaning |
 |---|---|
-| `lower_bound`, `upper_bound` | rigorous bounds on the mask error `E_P - E*` (Ha, both ≥ 0) |
+| `lower_bound`, `upper_bound` | lower and upper bound on the mask error `E_P - E*` (Ha, both ≥ 0) |
 | `error_estimate` | point estimate of the same error (not a bound) |
-| `e_corr_interval_lo`, `e_corr_interval_hi` | the certified interval on `E*` |
+| `e_corr_interval_lo`, `e_corr_interval_hi` | the interval on `E*` they give |
 | `e_corr_corrected` | `e_corr - error_estimate` |
 | `n_kept`, `n_near`, `n_far` | kept amplitudes, and the dropped ones split at `tau = eps` |
 | `t_s` | the certificate's own cost (s) |
 
 **What it bounds.** `E*` is the energy of the unmasked solve on the same
 integrals: on the in-core path, the canonical RI-MP2 correlation energy.
-The upper bound also covers the PCG solver's error. **It does not see the
+The upper bound also covers the PCG solver's error. The inequalities are
+proven in exact arithmetic; the run evaluates them in double precision and
+does not add a bound on that rounding, so do not read meaning into the last
+digits or into a zero-width interval. The printed ends are rounded outward.
+**It does not see the
 RI fit error** against exact four-index integrals, and it is not available
 on the integral-direct path (`integral_direct = true` is refused), whose
 locality maps change the integrals themselves. The domain-fit options

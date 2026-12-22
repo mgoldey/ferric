@@ -681,7 +681,7 @@ fn rimp2_local_mask_certificate_prints_and_logs() {
     );
     for needle in [
         "mask certificate      = error in [",
-        "certified E_corr*",
+        "unmasked E_corr*",
         "certificate bounds",
     ] {
         assert!(r.stdout.contains(needle), "{needle}:\n{}", r.stdout);

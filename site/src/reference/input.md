@@ -351,7 +351,7 @@ On a kind outside the four above the section is an error.
 ## `[local]`
 
 The local approximation of a correlated method. `method.kind` names the
-method (`rimp2`, `drpa`, `linlccd`, `opmp3` (RI integrals only) or, integral-direct only, `att-rimp2`); this section says whether and how its
+method (`rimp2`, `drpa`, `linlccd`, `att-rimp2`, `opmp3` (RI integrals only)); this section says whether and how its
 amplitudes are truncated. Without it (or with `scheme = "none"`) the method is
 computed exactly. On any other kind the section is an error. The local runs
 are closed shell and `task = "energy"` only, and every printout and run-log
@@ -366,7 +366,7 @@ scheme, `eps` and kept fraction. See
 | `eps` | float | **required** with `amplitude-threshold` | ≥ 0, finite | The threshold is part of the model and has no default. `0` keeps every amplitude and reproduces the exact method. An error with `scheme = "none"`. |
 | `eps_sweep` | array of floats | none | each ≥ 0 | `drpa` only. Several ε on one SCF and one localized assembly; sorted and de-duplicated, one result block per point. Instead of `eps`, not with it. |
 | `reference` | bool | `false` | | Also compute the exact method (canonical RI-MP2, canonical plasmon dRPA, exact LinLCCD, canonical OP-MP3) and print the local error against it. Costs the full exact calculation. An error with `scheme = "none"`. |
-| `integral_direct` | bool | `false` | | `rimp2` only. The integral-direct local MP2: never forms the global 3-index tensor. |
+| `integral_direct` | bool | `false` | | `rimp2` / `att-rimp2` only. The integral-direct local MP2: never forms the global 3-index tensor. |
 | `aux_radius` | float | `10.0` | Bohr, > 0 | Integral-direct only (an error otherwise). Aux fit-domain radius. |
 | `virt_radius` | float | `20.0` | Bohr, > 0 | Integral-direct only. Virtual domain radius. |
 | `ao_tail` | float | `1e-4` | ≥ 0 | Integral-direct only. `0.0` keeps every shell. |
@@ -384,7 +384,7 @@ scheme, `eps` and kept fraction. See
 | `virtual_boys_tau` | float | `1e-8` | ≥ 0 | `virtual_space = "local"` only. Boys pair screen; `0` rotates every pair. |
 | `lambda_boys` | float | `10.0` | Bohr²/Ha², finite, ≥ 0 | `rimp2` / `att-rimp2` / `opmp3` only (an error on `drpa` / `linlccd`, which localize with plain Boys). Weight λ of Σᵢ Fᵢᵢ² in the λ-Boys occupied localization, started from the converged Boys orbitals; `0` is plain Boys. The ε = 0 energy does not depend on it. The printout's `occupied localization` line and the run log's `local.lambda_boys*` fields record it. |
 | `cg_energy_target` | float or `"strict"` | `1e-7` | Ha, finite, > 0; or `"strict"` | `rimp2` / `att-rimp2` only (an error on the other kinds). Stop of the amplitude PCG: the relative residual that puts the solver-error bound `3‖PJ‖²·relres²/λ_min` at a quarter of this energy, never above relres 1e-4. `"strict"` is the earlier rule (relres 1e-6, tightened while the bound exceeds 1e-10 Ha), bit-identical to it ([MP2: local](../methods/mp2.md)). Python `cg_energy_target=`. |
-| `mask_certificate` | bool | `false` | | `rimp2` / `att-rimp2` in core only (an error with `integral_direct = true` and on any other kind). Also compute the Hylleraas mask certificate: a rigorous lower and upper bound on the error the amplitude mask makes, a point estimate of it, and the corrected energy. It bounds the mask error for the RI integrals the run solves, so its interval is on the canonical RI-MP2 energy, not on the exact-integral MP2 energy. Printed as `mask certificate` lines and logged as `local.mask_certificate`. See [the mask certificate](../methods/mp2.md#the-mask-certificate). |
+| `mask_certificate` | bool | `false` | | `rimp2` / `att-rimp2` in core only (an error with `integral_direct = true` and on any other kind). Also compute the Hylleraas mask certificate: a lower and an upper bound on the error the amplitude mask makes, a point estimate of it, and the corrected energy. It bounds the mask error for the RI integrals the run solves, so its interval is on the canonical RI-MP2 energy, not on the exact-integral MP2 energy. Printed as `mask certificate` lines and logged as `local.mask_certificate`. See [the mask certificate](../methods/mp2.md#the-mask-certificate). |
 
 ## `[rpa]`
 

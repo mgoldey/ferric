@@ -28,7 +28,7 @@ pub mod lccd_cepa0;
 pub mod lmp2_amplitude;
 /// Model certificate carried by every amplitude-threshold LMP2 result.
 pub mod lmp2_certificate;
-/// Hylleraas mask certificate: a rigorous interval on the amplitude-mask error.
+/// Hylleraas mask certificate: an interval on the amplitude-mask error.
 pub mod lmp2_mask_certificate;
 /// The one early memory check of every local (amplitude-threshold) method.
 pub mod local_memory;
