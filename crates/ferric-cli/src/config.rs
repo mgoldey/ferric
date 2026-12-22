@@ -3836,7 +3836,8 @@ pub struct ScfCfg {
     /// elements and orbital columns, under a per-build bound of `tol` on the
     /// change in the exchange energy (`ferric_scf::df_pair::local`). A build
     /// whose bound would exceed `tol`, or that would not be cheaper, runs
-    /// the dense K. No effect on range-separated hybrids or without RI-K.
+    /// the dense K. A range-separated hybrid's two halves share `tol`. No
+    /// effect without RI-K.
     pub ri_k_local: Option<f64>,
     /// Exchange builder: "direct" (default), "link", or "cosx" (seminumerical
     /// COSX exchange). Honoured by RHF, UHF and ROHF. Ignored with a warning

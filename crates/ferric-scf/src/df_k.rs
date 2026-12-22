@@ -500,6 +500,11 @@ impl<'a> DfK<'a> {
         }
     }
 
+    /// Whether the dressed tensor is the pair-major one ([`crate::df_pair`]).
+    pub fn is_pair_major(&self) -> bool {
+        matches!(self.dressed, Dressed::Pair(_))
+    }
+
     /// Set the local route's tolerance (`[scf] ri_k_local`, else the test
     /// override, else `FERRIC_RI_K_LOCAL`, else off;
     /// [`crate::df_pair::local::resolve_local_tol`]). Resolved here, on the
@@ -617,6 +622,134 @@ impl<'a> DfK<'a> {
         Ok(PairRoute::Taken(std::sync::Arc::new(tensor)))
     }
 
+    /// The pair-major tensor of a range-separated hybrid's `erfc` or `erf`
+    /// operator, for the local exchange route ([`crate::df_pair::local`]):
+    /// `None` when the run keeps the aux-major tensor (another operator, the
+    /// `FERRIC_DF_LAYOUT=aux` opt-out, f32 storage, a device K, a square-tensor
+    /// request, or a tensor that does not fit `budget_bytes` and the pool).
+    /// One rank. The fit is the aux-major route's: `erfc` is dressed with the
+    /// certified Cholesky factor as there, and `erf`, whose metric has
+    /// near-null modes in every JK-fit basis, with the kept eigenmodes
+    /// ([`metric_modes_factor`]). What differs is the pair screen, whose
+    /// dropped pairs have `Q_μν · max_P Q_P ≤ thresh`.
+    pub(crate) fn try_pair_major_attenuated(
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        budget_bytes: usize,
+        thresh: f64,
+        precision: RiKPrecision,
+        gc_rotation: Option<crate::direct_jk::GcRotate>,
+    ) -> Result<Option<std::sync::Arc<crate::df_pair::PairMajor>>, FerricError> {
+        use crate::df_pair::PairMajor;
+        use ferric_integrals::operator::OperatorKind;
+        let setting = effective_metric_setting()?;
+        if !crate::df_pair::pair_layout_requested()?
+            || !matches!(
+                op.kind,
+                OperatorKind::ErfCoulomb | OperatorKind::ErfcCoulomb
+            )
+            || op.is_composite()
+            || device_may_take_k(obs.nbasis())
+            || square_forced()
+            || effective_precision(precision) != RiKPrecision::F64
+        {
+            return Ok(None);
+        }
+        let v = coulomb_metric_2c(op, dfbs)?;
+        let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
+        let level = crate::direct_jk::GcRotate::resolve(gc_rotation)?.level();
+        let ctx = ParallelContext::for_rank(0, 1);
+        let plan = |rows: usize| {
+            PairMajor::plan_rows(
+                &ctx,
+                op,
+                (obs, dfbs),
+                (q_aux_max, thresh),
+                level,
+                (budget_bytes, rows),
+            )
+        };
+        // Sized for every aux function first: a tensor that does not fit is
+        // declined before the `O(naux³)` factorisation the aux-major route
+        // would then repeat.
+        let Some(full) = plan(dfbs.nbasis())? else {
+            return Ok(None);
+        };
+        let linv = if attempts_cholesky(op, setting) {
+            timed_certified_cholesky(&v)
+        } else {
+            None
+        };
+        let tensor = match linv {
+            Some(linv) => full.build(&linv)?,
+            None => {
+                // Replanned for the kept modes, no more than the rows that fit.
+                drop(full);
+                let m = metric_modes_factor(op, dfbs, &v)?;
+                let Some(plan) = plan(m.nrows())? else {
+                    return Ok(None);
+                };
+                plan.build_modes(&m)?
+            }
+        };
+        crate::df_pair::note_pair_major_taken(&tensor);
+        Ok(Some(std::sync::Arc::new(tensor)))
+    }
+
+    /// Bytes the pair-major tensor of `op` would hold with every aux function
+    /// kept, from its pair screen alone (`erf` holds fewer rows once its
+    /// near-null modes are dropped).
+    pub(crate) fn pair_major_bytes(
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        thresh: f64,
+        gc_rotation: Option<crate::direct_jk::GcRotate>,
+    ) -> Result<usize, FerricError> {
+        let v = coulomb_metric_2c(op, dfbs)?;
+        let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(&v);
+        let level = crate::direct_jk::GcRotate::resolve(gc_rotation)?.level();
+        crate::df_pair::PairMajor::planned_bytes(op, (obs, dfbs), (q_aux_max, thresh), level)
+    }
+
+    /// A DF-K on the pair-major tensor of the `erfc`/`erf` operator `op`, as
+    /// [`Self::try_pair_major_attenuated`] builds it under an unbounded
+    /// budget, at the local tolerance `tol` ([`Self::with_local_tol`]); `None`
+    /// when it declines. Test hook.
+    #[doc(hidden)]
+    pub fn pair_major_attenuated_for_test(
+        op: Operator,
+        bases: (&PreparedBasis, &PreparedBasis),
+        thresh: f64,
+        tol: Option<f64>,
+    ) -> Result<Option<Self>, FerricError> {
+        let budget = usize::MAX / 4;
+        let tensor =
+            Self::try_pair_major_attenuated(op, bases, budget, thresh, RiKPrecision::F64, None)?;
+        tensor
+            .map(|t| Self::from_pair_major(t, budget, None).with_local_tol(tol))
+            .transpose()
+    }
+
+    /// The bound the local route holds K to for the factor `c`; `None` when
+    /// the build would be dense ([`crate::df_pair::PairMajor::local_bound_for_test`]).
+    /// Test hook.
+    #[doc(hidden)]
+    pub fn local_bound_for_test(&self, c: &Array2<f64>) -> Option<f64> {
+        match (&self.dressed, self.local_tol) {
+            (Dressed::Pair(t), Some(tol)) => t.local_bound_for_test(c, tol),
+            _ => None,
+        }
+    }
+
+    /// The pair-major tensor's held rows, `None` on an aux-major one. Test hook.
+    #[doc(hidden)]
+    pub fn pair_rows_for_test(&self) -> Option<usize> {
+        match &self.dressed {
+            Dressed::Pair(t) => Some(t.rows().1 - t.rows().0),
+            Dressed::Source(_) => None,
+        }
+    }
+
     /// A one-rank DF-K on the pair-major tensor of `(op, obs, dfbs)` with the
     /// Schwarz threshold `thresh`, when [`Self::try_pair_major`] takes the
     /// route under an unbounded budget; `None` when it declines. Test hook.
@@ -642,12 +775,6 @@ impl<'a> DfK<'a> {
                 PairRoute::Declined(_) => None,
             },
         )
-    }
-
-    /// Whether this DF-K reads the pair-major tensor.
-    #[cfg(test)]
-    pub(crate) fn is_pair_major(&self) -> bool {
-        matches!(self.dressed, Dressed::Pair(_))
     }
 }
 
@@ -1181,12 +1308,8 @@ fn dfk_metric_factor_agreed(
     }
 }
 
-fn v_inv_sqrt_lindep(
-    op: Operator,
-    dfbs: &PreparedBasis,
-    v: &Array2<f64>,
-) -> Result<Array2<f64>, FerricError> {
-    let naux = v.nrows();
+/// `eigh(V)` of a DF-K metric and the near-null cut on it.
+fn metric_eigen_lindep(v: &Array2<f64>) -> Result<(Vec<f64>, Array2<f64>, LindepCut), FerricError> {
     // One-time (naux, naux) setup factorization, called once per SCF
     // construction outside any rayon region. Divide and conquer (`dsyevd`):
     // the QR `dsyev` behind `Eigh::eigh` took 3.5 s of a 6.0 s DF-K setup on
@@ -1210,6 +1333,41 @@ fn v_inv_sqrt_lindep(
     t_st.end();
     let cut = metric_lindep_cut(&evals);
     warn_if_no_safe_gap(&cut, "DF-K");
+    Ok((evals, evecs, cut))
+}
+
+/// The truncated eigenfactor `M = λ^{-1/2} Uᵀ` over the kept modes only
+/// (`modes × naux`, ascending `λ`): `MᵀM` is the truncated `V⁻¹` of
+/// [`v_inv_sqrt_lindep`], from the same decomposition and the same cut, so a
+/// tensor dressed with it gives the same K on fewer rows. What the pair-major
+/// tensor of a range-separated operator is dressed with
+/// ([`DfK::try_pair_major_attenuated`]).
+fn metric_modes_factor(
+    op: Operator,
+    dfbs: &PreparedBasis,
+    v: &Array2<f64>,
+) -> Result<Array2<f64>, FerricError> {
+    let (evals, evecs, cut) = metric_eigen_lindep(v)?;
+    let naux = v.nrows();
+    let kept: Vec<usize> = (0..naux).filter(|&k| cut.keeps(evals[k])).collect();
+    let mut m = Array2::<f64>::zeros((kept.len(), naux));
+    for (row, &k) in kept.iter().enumerate() {
+        let s = 1.0 / evals[k].sqrt();
+        for q in 0..naux {
+            m[(row, q)] = s * evecs[(q, k)];
+        }
+    }
+    crate::raw_handoff::offer_metric(op, dfbs, v, evals, evecs);
+    Ok(m)
+}
+
+fn v_inv_sqrt_lindep(
+    op: Operator,
+    dfbs: &PreparedBasis,
+    v: &Array2<f64>,
+) -> Result<Array2<f64>, FerricError> {
+    let naux = v.nrows();
+    let (evals, evecs, cut) = metric_eigen_lindep(v)?;
     let mut u_scaled = evecs.clone();
     for k in 0..naux {
         if !cut.keeps(evals[k]) {

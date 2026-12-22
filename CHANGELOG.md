@@ -60,12 +60,22 @@ the files only.
   two 15-water chains 500 Å apart match twice one to 1e-11 Ha at `1e-3`, but
   the cost gate is decided for the whole molecule (a 7-water chain alone
   keeps the dense K, two of them go local: 5.0e-9 Ha apart at `1e-3`). An
-  explicit setting that an SCF cannot use (exact or COSX K, a
-  range-separated hybrid, a pure functional) prints one warning per process;
+  explicit setting that an SCF cannot use (exact or COSX K, a pure
+  functional) prints one warning per process;
   Python refuses `scf_ri_k_local` on correlated `optimize` and
   `frequencies` runs, whose per-geometry SCFs do not carry it.
-  Range-separated hybrids keep the aux-major RI-K, unchanged. See *SCF: Local RI-K* for the bound, the
-  measured errors per tolerance and the related methods.
+  See *SCF: Local RI-K* for the bound, the measured errors per tolerance and
+  the related methods.
+- **Local RI-K for range-separated hybrids, under the same `ri_k_local`.** Set,
+  the short-range (`erfc`) and long-range (`erf`) fitted exchange are held as
+  pair-major tensors and take the local route, sharing the one tolerance
+  according to the functional's coefficients. The fit is unchanged; the `erf`
+  tensor holds only its metric's kept modes, and the guess iteration goes
+  through the density's eigenfactor. Unset, on several MPI ranks, or when the
+  two tensors do not fit the memory budget together, the aux-major route runs
+  as before. ωB97X / def2-SVP water chains, 4 threads, `tol = 1e-6`: 72 atoms
+  107 s -> 24 s, 96 atoms 406 s -> 38 s, energies within 1.3e-11 Ha of the
+  dense pair-major route up to 144 atoms.
 
 - **Route capability table and up-front refusals.** The method-kind route
   lists the CLI checks (gradient, open-shell, IEF-PCM and X2C-1e kinds) moved

@@ -355,9 +355,10 @@ fn rsh_exchange<'a>(
     mol: &Molecule,
     prep: &PreparedBasis,
     config: &RhfConfig,
-    omega: f64,
+    k_mix: &ferric_dft::xc_trait::KMix,
     ooc_budget: usize,
 ) -> Result<RshExchangeParts<'a>, FerricError> {
+    let omega = k_mix.omega;
     // RSH exchange is density-fitted ONLY (at least its long-range half):
     // there is no conventional four-centre erf exchange path, so the explicit
     // opt-out `df_k_aux = AuxBasis::Off` cannot be honoured. Refuse it by name.
@@ -370,14 +371,20 @@ fn rsh_exchange<'a>(
             omega
         )));
     };
-    let precision = crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis());
+    let request = crate::fock_assembly::RshKRequest {
+        precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
+        local: crate::df_pair::local::resolve_local_tol(config.ri_k_local)?
+            .map(|tol| crate::fock_assembly::RshKRequest::local_share(tol, (k_mix.sr, k_mix.lr))),
+        pair_thresh: config.integral_thresh,
+        gc_rotation: config.gc_rotation,
+    };
     // `rsh_lr_exchange = "cosx"`: the long-range band comes from COSX on the
     // erf kernel (`crate::rsh_lr`), so its fitter is not built.
     let lr_fitted = config.rsh_lr_exchange == crate::rsh_lr::RshLrExchange::Fitted;
     let parts = if config.rsh_sr_exchange == crate::fock_assembly::RshSrExchange::Link {
         let lr = if lr_fitted {
             Some(RefCell::new(crate::fock_assembly::build_rsh_lr_dfk(
-                ctx, mol, prep, &aux, omega, ooc_budget, precision,
+                ctx, mol, prep, &aux, omega, ooc_budget, request,
             )?))
         } else {
             None
@@ -385,15 +392,13 @@ fn rsh_exchange<'a>(
         (None, lr, Some(exact_sr_bounds(prep, config, omega)?))
     } else if !lr_fitted {
         let sr = crate::raw_handoff::with_metric_capture(config, || {
-            crate::fock_assembly::build_rsh_sr_dfk(
-                ctx, mol, prep, &aux, omega, ooc_budget, precision,
-            )
+            crate::fock_assembly::build_rsh_sr_dfk(ctx, mol, prep, &aux, omega, ooc_budget, request)
         })?;
         (Some(RefCell::new(sr)), None, None)
     } else {
         let (sr, lr) = crate::raw_handoff::with_metric_capture(config, || {
             crate::fock_assembly::build_rsh_dfk_pair(
-                ctx, mol, prep, &aux, omega, ooc_budget, precision,
+                ctx, mol, prep, &aux, omega, ooc_budget, request,
             )
         })?;
         (Some(RefCell::new(sr)), Some(RefCell::new(lr)), None)
@@ -465,7 +470,7 @@ pub(crate) fn prepare<'a>(
     };
     let ooc_budget = raw_budget(ctx, config.three_index_budget_bytes, xc_plan);
     let (dfk_sr, dfk_lr, sr_exact) = if k_mix.omega > 0.0 {
-        rsh_exchange(ctx, mol, prep, config, k_mix.omega, ooc_budget)?
+        rsh_exchange(ctx, mol, prep, config, k_mix, ooc_budget)?
     } else {
         (None, None, None)
     };
@@ -658,7 +663,14 @@ pub(crate) fn build_df_fitters<'a>(
         })
         .map(|r| r.with_rsh_sr_exact(env.sr_exact.is_some()));
     if ctx.is_root() {
-        note_unused_ri_k_local(config.ri_k_local, df_k.as_ref().and_then(DfK::local_tol));
+        // A range-separated hybrid holds the tolerance on its two fitters.
+        let rsh = [&env.dfk_sr, &env.dfk_lr];
+        let held = df_k.as_ref().and_then(DfK::local_tol).or_else(|| {
+            rsh.into_iter()
+                .flatten()
+                .find_map(|k| k.borrow().local_tol())
+        });
+        note_unused_ri_k_local(config.ri_k_local, held);
     }
     Ok((df_j, df_k, df_jk_route))
 }
@@ -669,9 +681,9 @@ static RI_K_LOCAL_UNUSED_NOTED: std::sync::atomic::AtomicBool =
 
 /// The warning, once per process, that an explicitly set `ri_k_local`
 /// (`requested`) reached an SCF whose exchange is not the pair-major RI-K
-/// route (`held`: the tolerance the ω = 0 DF-K holds, `None` without one):
-/// exact or COSX exchange, a range-separated hybrid, a pure functional, or
-/// a set-up that declined the pair-major layout. The key then changes
+/// route (`held`: the tolerance the ω = 0 DF-K or a range-separated
+/// hybrid's fitters hold, `None` without one): exact or COSX exchange, a
+/// pure functional, or a set-up that declined the pair-major layout. The key then changes
 /// nothing, so a caller should hear it rather than assume the local route
 /// ran. `FERRIC_RI_K_LOCAL` alone never warns. Returns whether it printed.
 pub(crate) fn note_unused_ri_k_local(requested: Option<f64>, held: Option<f64>) -> bool {
@@ -684,7 +696,7 @@ pub(crate) fn note_unused_ri_k_local(requested: Option<f64>, held: Option<f64>) 
     eprintln!(
         "[ferric] warning: ri_k_local is set, but this SCF does not build its exchange \
          on the pair-major RI-K route (it needs fitted exchange, RI-K, for Hartree-Fock \
-         or a global hybrid), so the setting has no effect here; said once per process"
+         or a hybrid, held within the memory budget), so the setting has no effect here; said once per process"
     );
     true
 }
