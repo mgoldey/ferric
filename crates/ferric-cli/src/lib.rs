@@ -3030,6 +3030,10 @@ fn lmp2_local_json_with_vs(
             ("lambda_boys_max_grad", serde_json::json!(lb.max_grad)),
             ("lambda_boys_newton_step", serde_json::json!(lb.newton_step)),
             ("lambda_boys_t_s", serde_json::json!(lb.t_s)),
+            (
+                "boys_maximum_unconfirmed",
+                serde_json::json!(lb.maximum_unconfirmed),
+            ),
         ] {
             obj.insert(k.to_string(), v);
         }

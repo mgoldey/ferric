@@ -6846,6 +6846,10 @@ def run_rimp2(
     sweeps), `["lambda_boys_newton_iters"]`, `["lambda_boys_max_grad"]`,
     `["lambda_boys_newton_step"]` (last Newton step, the predicted distance
     to the maximum in radians) and `["lambda_boys_t_s"]` record it.
+    `["boys_maximum_unconfirmed"]` is True when a plain Boys localization
+    behind the run (occupieds or valence virtuals) converged to a point that
+    could not be confirmed as a maximum: a warning on stderr says why, and the
+    orbitals may be less local than they could be.
 
     Local runs only: `cg_energy_target` (the CLI's `[local]
     cg_energy_target`) is the stopping rule of the amplitude PCG. Omitted
@@ -10230,7 +10234,8 @@ def boys_localize_with(
     `grad_tol` (Bohr^2, largest pair gradient), `step_tol` (radians, largest
     entry of the Newton step) and `newton_iters` (iteration cap) control the
     Newton stage; None = the values the methods use (1e-8, 1e-8, 30). Raises if
-    neither stage converges."""
+    neither stage converges, or if the Newton end point cannot be confirmed as a
+    maximum."""
     ...
 
 def shell_info(

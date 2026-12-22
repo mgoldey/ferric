@@ -358,11 +358,14 @@ of its directions are virtual. The code builds them in four operations:
 4. Boys-localize them: at most 200 Jacobi sweeps, and if those do not
    converge, the Newton stage of section
    @sec:amplitude-lmp2-lambda-boys-newton at $\lambda = 0$ from the last
-   sweep (`ferric-mp2/src/boys.rs::boys_localize_with`). The valence
+   sweep (`ferric-mp2/src/boys.rs::boys_localize_checked`). The valence
    virtuals of a $\pi$ system have the same soft directions as its
-   occupieds, on which the sweeps creep. The result is accepted only as a
-   maximum: a negative lowest curvature of $-H$ is a saddle, which is left
-   along that direction. Sweeps that converge are kept bit for bit.
+   occupieds, on which the sweeps creep. A negative lowest curvature of
+   $-H$ is a saddle, which is left along that direction. If the eigensolve
+   cannot confirm the lowest curvature, the orbitals are used with a warning
+   and `boys_maximum_unconfirmed` is true in the result: they span the same
+   space, so only locality is at stake. `boys_localize_with` stops
+   there instead. Sweeps that converge are kept bit for bit.
 
 In $n_{\mathrm{min}} - n_{\mathrm{occ}}$ the core cancels: each core orbital
 is one minimal function and one occupied orbital. An ECP takes its
