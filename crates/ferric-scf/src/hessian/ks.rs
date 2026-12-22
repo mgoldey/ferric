@@ -1116,16 +1116,14 @@ fn rks_fixed_grid_hessian_core(
             let mut first = first_order_ao(prep, op, bounds, natoms, &[], &[spec], fock1)?;
             add_extra_first_order(&mut first, mol, prep, config)?;
             phases.stop_nested(sub);
-            for (f, g) in first.f1[0].iter_mut().zip(&fitted.first_order) {
-                *f += g;
-            }
+            first.add(0, &fitted.first_order)?;
             phases.stop(t);
+            super::first_order::xc_storage_notice(natoms, prep.nbasis(), 1)?;
             let t = phases.begin("XC first-order Fock");
             let vx = grid.first_order_fock_for(mode, &geo, d, &mutants.xc)?;
             phases.stop(t);
-            for (f, v) in first.f1[0].iter_mut().zip(vx) {
-                *f += &v;
-            }
+            first.add(0, &vx)?;
+            drop(vx);
             let t = phases.begin("XC response kernel build");
             let kernel = grid.response_mo(
                 &geo,
@@ -1157,7 +1155,7 @@ fn rks_fixed_grid_hessian_core(
         .with_xc_mo_response(&kernel, exx * mutants.response_exx)
         .with_density_path_k_if(mutants.cphf_density_path_k);
     let t = phases.begin("CPKS");
-    let resp = cpks_response_with(&g, rks, nocc, &first)?;
+    let resp = cpks_response_with(&g, rks, nocc, first)?;
     phases.stop(t);
     g.report_phases("RKS CPKS G builds");
     super::report_cphf_iterations("RKS", &resp);

@@ -531,11 +531,16 @@ pub fn rij_terms_with_aux_at_precision(
     // when it does not fit.
     let naux = fit.dfbs.nbasis();
     let per_matrix = 8 * n3 * nbf * nbf;
+    let need = per_matrix
+        .saturating_mul(3 + chunk_len(n3, nbf))
+        .saturating_add(8 * (3 * n3 * naux + 2 * naux * naux));
     let _charge = ferric_core::memory::pool::reserve_global(
         "RI-J Hessian J^x matrices, first-derivative partials and metric work",
-        per_matrix
-            .saturating_mul(3 + chunk_len(n3, nbf))
-            .saturating_add(8 * (3 * n3 * naux + 2 * naux * naux)),
+        need,
+    )?;
+    ferric_tensors::store::memory_only_notice(
+        "the RI-J Hessian's first-derivative matrices J^x",
+        need,
     )?;
     let t = ph.begin("3c integrals + fit c");
     let mut source = ThreeIndexSource::build(fit.op, obs, &fit.dfbs, fit.budget)?;

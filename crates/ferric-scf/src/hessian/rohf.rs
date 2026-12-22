@@ -156,7 +156,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ndarray::{Array1, Array2};
+use ndarray::{Array1, Array2, ArrayView2};
 use ndarray_linalg::{Eigh, UPLO};
 use std::ops::Range;
 
@@ -278,8 +278,8 @@ impl Frame {
         })
     }
 
-    fn to_mo(&self, m: &Array2<f64>) -> Array2<f64> {
-        self.c.t().dot(m).dot(&self.c)
+    fn to_mo(&self, m: ArrayView2<'_, f64>) -> Array2<f64> {
+        self.c.t().dot(&m).dot(&self.c)
     }
 
     fn to_ao(&self, m: &Array2<f64>) -> Array2<f64> {
@@ -410,14 +410,14 @@ fn commutator(f: &Array2<f64>, k: &Array2<f64>, diagonal_only: bool) -> Array2<f
     }
 }
 
-/// The per-spin first-order Fock `F_σ^x(D fixed)` seen through a mutation.
-fn fx(first: &FirstOrderAo, spin: usize, x: usize, mutation: RohfMutation) -> &Array2<f64> {
-    let s = match mutation {
+/// The spin whose first-order Fock `F_σ^x(D fixed)` stands for `spin`'s
+/// through a mutation.
+fn fock_spin(spin: usize, mutation: RohfMutation) -> usize {
+    match mutation {
         RohfMutation::OneSpinFockX => 0,
         RohfMutation::SwapSpinFockX => 1 - spin,
         _ => spin,
-    };
-    &first.f1[s][x]
+    }
 }
 
 struct Response<'a> {
@@ -456,7 +456,7 @@ impl Response<'_> {
         // `(n_q − n_p) κ_pq = (κ n + n κᵀ)_pq` (κ antisymmetric).
         let v = self.g_of(&kappa, &dk)?;
         let diag = self.mutation == RohfMutation::DiagonalGapOperator;
-        let m = [0, 1].map(|s| fr.to_mo(&v[s]) + commutator(&fr.f_mo[s], &kappa, diag));
+        let m = [0, 1].map(|s| fr.to_mo(v[s].view()) + commutator(&fr.f_mo[s], &kappa, diag));
         let mut out = fr.project(&m[0], &m[1]);
         if self.mutation == RohfMutation::DropOcBlock {
             fr.drop_oc(&mut out);
@@ -466,22 +466,22 @@ impl Response<'_> {
 
     /// `S^x_MO` and the AO overlap-part densities `D^S_σ`
     /// (`−½ S_pq (n_p + n_q) = (U n + n Uᵀ)_pq`, `U = −½ S^x_MO` symmetric).
-    fn overlap_densities(&self, x: usize) -> (Array2<f64>, [Array2<f64>; 2]) {
+    fn overlap_densities(&self, x: usize) -> Result<(Array2<f64>, [Array2<f64>; 2]), FerricError> {
         let fr = self.frame;
-        let s_mo = fr.to_mo(&self.first.s1[x]);
+        let s_mo = self.first.with_s1(x, |s| fr.to_mo(s))?;
         let ds = [0, 1].map(|s| {
             let n = &fr.n[s];
             fr.to_ao(&Array2::from_shape_fn(s_mo.dim(), |(p, q)| {
                 -0.5 * s_mo[(p, q)] * (n[p] + n[q])
             }))
         });
-        (s_mo, ds)
+        Ok((s_mo, ds))
     }
 
     /// The solve right-hand side `−B` for perturbation `x`.
     fn rhs(&self, x: usize) -> Result<Array2<f64>, FerricError> {
         let fr = self.frame;
-        let (s_mo, ds) = self.overlap_densities(x);
+        let (s_mo, ds) = self.overlap_densities(x)?;
         let gs = if self.mutation == RohfMutation::DropOverlapDensityG {
             [0, 1].map(|_| Array2::zeros(ds[0].dim()))
         } else {
@@ -492,10 +492,12 @@ impl Response<'_> {
         } else {
             1.0
         };
+        let f_mo = self.first.with_f1(x, |f| {
+            [0, 1].map(|s| fr.to_mo(f[fock_spin(s, self.mutation)]))
+        })?;
         let phi = [0, 1].map(|s| {
             let f = &fr.f_mo[s];
-            fr.to_mo(fx(self.first, s, x, self.mutation)) + fr.to_mo(&gs[s])
-                - sign * 0.5 * (s_mo.dot(f) + f.dot(&s_mo))
+            &f_mo[s] + &fr.to_mo(gs[s].view()) - sign * 0.5 * (s_mo.dot(f) + f.dot(&s_mo))
         });
         let mut rhs = -fr.project(&phi[0], &phi[1]);
         if self.mutation == RohfMutation::DropOcBlock {
@@ -528,7 +530,7 @@ impl Response<'_> {
             )));
         }
         let kappa = fr.kappa_matrix(&kvec);
-        let (s_mo, _) = self.overlap_densities(y);
+        let (s_mo, _) = self.overlap_densities(y)?;
         let u = &kappa - &(0.5 * &s_mo);
         let dy = [0, 1].map(|s| {
             let n = &fr.n[s];
@@ -542,21 +544,18 @@ impl Response<'_> {
         } else {
             self.g_of(&u, &dy)?
         };
-        let fy = [0, 1].map(|s| &self.first.f1[s][y] + &gy[s]);
+        let fy = self.first.with_f1(y, |f| [0, 1].map(|s| &f[s] + &gy[s]))?;
         let w = self.w_response(&dy, &fy);
 
-        let n3 = self.first.s1.len();
-        let col = Array1::from_shape_fn(n3, |x| {
-            let resp: f64 = (0..2)
-                .map(|s| (&dy[s] * fx(self.first, s, x, self.mutation)).sum())
+        let mut col = Array1::<f64>::zeros(self.first.n_coords());
+        self.first.for_each_f1(|x, f| {
+            col[x] = (0..2)
+                .map(|s| (&dy[s] * &f[fock_spin(s, self.mutation)]).sum())
                 .sum();
-            let ovl = if self.mutation == RohfMutation::DropWOverlap {
-                0.0
-            } else {
-                (&w * &self.first.s1[x]).sum()
-            };
-            resp - ovl
-        });
+        })?;
+        if self.mutation != RohfMutation::DropWOverlap {
+            self.first.for_each_s1(|x, sx| col[x] -= (&w * &sx).sum())?;
+        }
         Ok((col, iterations, residual))
     }
 
@@ -876,7 +875,7 @@ pub fn rohf_hessian_parts_df_mutated(
         first: &first,
         mutation,
     };
-    let n3 = first.s1.len();
+    let n3 = first.n_coords();
     let mut raw = Array2::<f64>::zeros((n3, n3));
     let (mut iterations, mut max_residual) = (Vec::with_capacity(n3), 0.0f64);
     for y in 0..n3 {
