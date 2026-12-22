@@ -8,6 +8,7 @@ use crate::panel_freq::{dielectrics_over_channels, DenseOvPanels, OvChannel};
 use crate::sternheimer::build_scale_factors;
 use ferric_core::rank_agree::inject_fault_for_test;
 use ferric_tensors::dist::fake::{run_ranks, FakeComm};
+use ferric_tensors::dist::Comm;
 
 const RANKS: [usize; 4] = [1, 2, 3, 6];
 const FREQS: [f64; 5] = [0.05, 0.3, 0.9, 2.5, 8.0];

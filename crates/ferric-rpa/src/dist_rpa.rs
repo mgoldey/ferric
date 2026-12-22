@@ -80,6 +80,19 @@ pub struct DistRpaEnergy {
     pub ring: Option<RingRun>,
 }
 
+/// What [`ring_drpa_energy`] plans with: `naux` auxiliary functions, `nov`
+/// active pairs and `parts` metric factors (2 for the signed terf, else 1).
+pub fn drpa_ring_shape(naux: usize, nov: usize, n_freq: usize, parts: usize) -> RingShape {
+    RingShape {
+        rows: parts * naux,
+        novs: vec![nov],
+        n_freq,
+        // The factors, and the metric with its working copy on rank 0.
+        resident: (parts + 2) * naux * naux,
+        producer: mo_stream_scratch_bytes(naux, nov) / 8,
+    }
+}
+
 /// One operator's dressed rows: `F` and the source of its `(Q|μν)`.
 struct OperatorRows {
     /// First row in the stacked factor.
@@ -196,14 +209,7 @@ pub fn ring_drpa_energy(
         "distributed dRPA: the memory budgets",
     )?;
     let budget = budgets.into_iter().fold(f64::INFINITY, f64::min) as usize;
-    let shape = RingShape {
-        rows: ops.len() * naux,
-        novs: vec![nov],
-        n_freq: freqs.len(),
-        // The factors, and the metric with its working copy on rank 0.
-        resident: (ops.len() + 2) * naux * naux,
-        producer: mo_stream_scratch_bytes(naux, nov) / 8,
-    };
+    let shape = drpa_ring_shape(naux, nov, freqs.len(), ops.len());
     let ring_plan = RingPlan::decide(&shape, size, budget)?;
     let mut memory = ring_plan.memory_plan(me);
     let placed = decide_all(&mut memory, &ring_plan.wants(me)).and_then(|r| {
@@ -229,7 +235,7 @@ pub fn ring_drpa_energy(
 
     let t = crate::timing::Stage::start("pdep:b_ov_rows(ERI3+metric+MOtransform)");
     let factors = shared_factors(&driver, &ops, dfbs)?;
-    let ao_budget = budget.saturating_sub(memory.peak_bytes()).max(1) / ops.len();
+    let ao_budget = (budget.saturating_sub(memory.peak_bytes()) / ops.len()).max(1);
     let parts = ops
         .iter()
         .zip(factors)
