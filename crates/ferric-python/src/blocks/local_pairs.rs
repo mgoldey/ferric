@@ -1,0 +1,597 @@
+//! `LocalizedSpaces`, `LocalPairs` and `PairBlocks`: the pieces of the local
+//! pair methods (`ferric_mp2::lmp2_amplitude`, `ferric_mp2::local_pairs`), for
+//! prototyping a mixed-operator local pair energy in Python: localized
+//! orbitals with their Fock blocks, a pair and virtual pattern, integrals of
+//! any operator on it, and the local MP2 operator applied or inverted for any
+//! right-hand side.
+//!
+//! Index order is `x[i, j, a, b]` for `(ia|jb)`; `i, j` run over the ACTIVE
+//! localized occupied orbitals, `a, b` over the localized virtuals.
+
+use super::mo_factors::parse_op;
+use super::store::{parse_tier, tier_name};
+use super::{make_err, PyAoIntegrals};
+use crate::errors::input_err;
+use crate::frozen_core::FrozenCoreArg;
+use crate::{PyBasisSet, PyRhfResult};
+use ferric_core::FerricError;
+use ferric_integrals::oneelectron;
+use ferric_mp2::lmp2_amplitude::{checked_vvhv, localized_spaces_lambda, LocalizedSpaces};
+use ferric_mp2::local_memory::LocalShapes;
+use ferric_mp2::local_pairs::{
+    canonical_rotations, dressed_local_factor, PairSystem, PairValues, Place,
+};
+use ferric_tensors::store::Tier;
+use ndarray::{s, Array2};
+use numpy::{PyArray1, PyArray2, PyArray4, PyReadonlyArray2, PyReadonlyArray4};
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use std::sync::Arc;
+
+/// `General` errors of `local_pairs` name a bad argument: `InputError`. The
+/// others keep their class.
+fn pair_err(e: FerricError) -> PyErr {
+    match e {
+        FerricError::General(_) => input_err(e),
+        other => make_err(other),
+    }
+}
+
+/// Localized orbitals of a closed-shell reference: Boys active occupieds and
+/// VV-HV virtuals, with the reference's Fock matrix in them.
+#[pyclass(frozen)]
+#[pyo3(name = "LocalizedSpaces")]
+pub(super) struct PyLocalizedSpaces {
+    ints: Py<PyAoIntegrals>,
+    sp: LocalizedSpaces,
+    u_occ: Array2<f64>,
+    u_vir: Array2<f64>,
+}
+
+#[pymethods]
+impl PyLocalizedSpaces {
+    /// Localize the orbitals of `rhf`, solved on the molecule and basis of
+    /// `ints`. `frozen_core` as in `run_rimp2`; `lambda_boys` (Bohr^2/Ha^2)
+    /// weights the orbital-energy spread in the occupied localization (0:
+    /// plain Boys). `f_oo` and `f_vv` are the reference's own Fock matrix, the
+    /// Kohn-Sham one for a KS reference.
+    #[new]
+    #[pyo3(signature = (ints, rhf, frozen_core=None, lambda_boys=0.0))]
+    fn new(
+        py: Python<'_>,
+        ints: Py<PyAoIntegrals>,
+        rhf: PyRef<'_, PyRhfResult>,
+        frozen_core: Option<FrozenCoreArg>,
+        lambda_boys: f64,
+    ) -> PyResult<Self> {
+        let this = ints.get();
+        let fc = crate::frozen_core::resolve(frozen_core, &this.mol, &this.bs)?.unwrap_or(0);
+        let scf = Arc::clone(&rhf.scf_data);
+        if !(lambda_boys.is_finite() && lambda_boys >= 0.0) {
+            return Err(input_err(format!(
+                "lambda_boys must be finite and >= 0, got {lambda_boys}"
+            )));
+        }
+        let (nao, rows) = (this.prep.nbasis(), scf.mos_r().nrows());
+        if rows != nao {
+            return Err(input_err(format!(
+                "rhf has {rows} basis functions and ints has {nao}"
+            )));
+        }
+        if !scf.converged {
+            return Err(input_err("the reference SCF did not converge"));
+        }
+        // the retained virtuals: the MO space is padded to nao columns when the
+        // basis is linearly dependent
+        let shapes = LocalShapes::of_reference(&this.mol, &scf, 0, fc).map_err(input_err)?;
+        let (nocc, nmo) = (fc + shapes.no, fc + shapes.no + shapes.nv);
+        let (sp, (u_occ, u_vir)) = py
+            .allow_threads(|| -> Result<_, FerricError> {
+                let (mol, prep) = (&this.mol, &this.prep);
+                let (vvhv, _) = checked_vvhv(mol, prep, &this.bs, &scf, "LocalizedSpaces")?;
+                let sp = localized_spaces_lambda(mol, prep, &scf, fc, &vvhv, lambda_boys)?;
+                let c_occ = scf.mos_r().slice(s![.., fc..nocc]).to_owned();
+                let c_vir = scf.mos_r().slice(s![.., nocc..nmo]).to_owned();
+                let s_ao = oneelectron::overlap(prep);
+                let u = canonical_rotations(&s_ao, (&c_occ, &c_vir), &sp)?;
+                Ok((sp, u))
+            })
+            .map_err(make_err)?;
+        this.note("localized_spaces");
+        Ok(Self {
+            ints,
+            sp,
+            u_occ,
+            u_vir,
+        })
+    }
+    /// Active (not frozen) occupied orbitals.
+    #[getter]
+    fn n_occ(&self) -> usize {
+        self.sp.no
+    }
+    /// Virtual orbitals.
+    #[getter]
+    fn n_vir(&self) -> usize {
+        self.sp.nv
+    }
+    /// Localized occupied coefficients (nao, n_occ).
+    #[getter]
+    fn c_occ<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        PyArray2::from_array(py, &self.sp.c_locc)
+    }
+    /// Localized virtual coefficients (nao, n_vir), orthonormal.
+    #[getter]
+    fn c_vir<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        PyArray2::from_array(py, &self.sp.c_vloc)
+    }
+    /// Fock matrix of the localized occupieds (Hartree).
+    #[getter]
+    fn f_oo<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        PyArray2::from_array(py, &self.sp.f_oo)
+    }
+    /// Fock matrix of the localized virtuals (Hartree).
+    #[getter]
+    fn f_vv<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        PyArray2::from_array(py, &self.sp.f_vv)
+    }
+    /// Occupied centroids `<i|r|i>` (n_occ, 3), Bohr.
+    #[getter]
+    fn occ_centers<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        PyArray2::from_array(py, &self.sp.occ_centers)
+    }
+    /// Occupied spreads `sqrt(<r^2> - |<r>|^2)`, Bohr.
+    #[getter]
+    fn occ_spreads<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
+        PyArray1::from_slice(py, &self.sp.occ_spreads)
+    }
+    /// Virtual centroids `<a|r|a>` (n_vir, 3), Bohr.
+    #[getter]
+    fn vir_centers<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        PyArray2::from_array(py, &self.sp.virt_centers)
+    }
+    /// `U` with `c_occ = C_canonical_active @ U`.
+    #[getter]
+    fn u_occ<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        PyArray2::from_array(py, &self.u_occ)
+    }
+    /// `U` with `c_vir = C_canonical_virtual @ U`.
+    #[getter]
+    fn u_vir<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
+        PyArray2::from_array(py, &self.u_vir)
+    }
+    /// The dressed RI factor `B[P, i*n_vir + a]` of `operator` in its own
+    /// metric, `(ia|jb) = B.T @ B`. `omega` in Bohr^-1, `r0` in Bohr, as
+    /// `compute_metric_2c` takes them. terf is refused: it has no positive
+    /// metric (`LocalPairs.integrals` forms it as Coulomb minus terfc).
+    #[pyo3(signature = (aux, operator="coulomb", omega=None, r0=None, memory_budget_gb=None))]
+    fn factor<'py>(
+        &self,
+        py: Python<'py>,
+        aux: &PyBasisSet,
+        operator: &str,
+        omega: Option<f64>,
+        r0: Option<f64>,
+        memory_budget_gb: Option<f64>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
+        let budget = crate::budget_bytes_from_gb(memory_budget_gb);
+        let b = self.dressed(py, aux, (operator, omega, r0), budget)?;
+        Ok(PyArray2::from_owned_array(py, b))
+    }
+    fn __repr__(&self) -> String {
+        format!(
+            "LocalizedSpaces(n_occ={}, n_vir={})",
+            self.sp.no, self.sp.nv
+        )
+    }
+}
+
+impl PyLocalizedSpaces {
+    fn dressed(
+        &self,
+        py: Python<'_>,
+        aux: &PyBasisSet,
+        (operator, omega, r0): (&str, Option<f64>, Option<f64>),
+        budget: Option<usize>,
+    ) -> PyResult<Array2<f64>> {
+        let this = self.ints.get();
+        let op = parse_op(operator, omega, r0)?;
+        let dfbs = this.aux_prep(aux)?;
+        let c = (&self.sp.c_locc, &self.sp.c_vloc);
+        let b = py
+            .allow_threads(|| dressed_local_factor((&this.prep, &dfbs), op, c, budget))
+            .map_err(pair_err)?;
+        this.log
+            .note(this.op_use("local_factor", operator, omega, Some(aux)));
+        Ok(b)
+    }
+}
+
+/// Where a handle puts its results.
+#[derive(Clone, Copy, Default)]
+struct Storage {
+    tier: Option<Tier>,
+    gb: Option<f64>,
+}
+
+impl Storage {
+    fn place(self) -> Place {
+        Place {
+            tier: self.tier,
+            budget_bytes: crate::budget_bytes_from_gb(self.gb),
+        }
+    }
+}
+
+/// A pattern of pairs and virtuals with the localized Fock data: what the
+/// local MP2 operator `A` acts on.
+#[pyclass(frozen)]
+#[pyo3(name = "LocalPairs")]
+pub(super) struct PyLocalPairs {
+    sys: Arc<PairSystem>,
+    at: Storage,
+}
+
+impl PyLocalPairs {
+    fn wrap(sys: Arc<PairSystem>) -> Self {
+        Self {
+            sys,
+            at: Storage::default(),
+        }
+    }
+    /// `make` without the GIL, under this handle's budget and storage.
+    fn run(
+        &self,
+        py: Python<'_>,
+        make: impl FnOnce(&Arc<PairSystem>, Place) -> Result<PairValues, FerricError> + Send,
+    ) -> PyResult<PyPairBlocks> {
+        let _pool = crate::memory_scope::enter(self.at.gb);
+        let (sys, at) = (&self.sys, self.at.place());
+        let x = py.allow_threads(|| make(sys, at)).map_err(pair_err)?;
+        Ok(PyPairBlocks { x, at: self.at })
+    }
+    fn check_block(&self, p: usize) -> PyResult<()> {
+        let n = self.sys.pairs().len();
+        if p >= n {
+            return Err(input_err(format!("block {p} out of range for {n} pairs")));
+        }
+        Ok(())
+    }
+}
+
+fn matrix(a: &PyReadonlyArray2<'_, f64>) -> Array2<f64> {
+    a.as_array().as_standard_layout().into_owned()
+}
+
+#[pymethods]
+impl PyLocalPairs {
+    /// An explicit pattern on the localized Fock blocks `f_oo`, `f_vv`.
+    /// `pairs` lists ordered pairs `(i, j)` (None: all), `virtuals[k]` the
+    /// strictly increasing virtuals of `pairs[k]` for both `a` and `b` (None:
+    /// all). `(j, i)` must be listed with the virtuals of `(i, j)`;
+    /// `add_mirrors=True` adds a missing one. ValueError otherwise.
+    #[new]
+    #[pyo3(signature = (f_oo, f_vv, pairs=None, virtuals=None, add_mirrors=false))]
+    fn new(
+        py: Python<'_>,
+        f_oo: PyReadonlyArray2<'_, f64>,
+        f_vv: PyReadonlyArray2<'_, f64>,
+        pairs: Option<Vec<(usize, usize)>>,
+        virtuals: Option<Vec<Vec<usize>>>,
+        add_mirrors: bool,
+    ) -> PyResult<Self> {
+        let (f_oo, f_vv) = (matrix(&f_oo), matrix(&f_vv));
+        py.allow_threads(|| {
+            let (p, v) = (pairs.as_deref(), virtuals.as_deref());
+            PairSystem::from_pattern(f_oo, f_vv, p, v, add_mirrors, None)
+        })
+        .map(Self::wrap)
+        .map_err(pair_err)
+    }
+    /// The pattern the local drivers use at threshold `eps`: `(i, j, a, b)` is
+    /// kept when `|(ia|jb)| > eps` or `|(ib|ja)| > eps` for the integrals of
+    /// the dressed factor `b` `(rows, n_occ*n_vir)`; `eps=0` keeps everything.
+    #[staticmethod]
+    fn from_factor(
+        py: Python<'_>,
+        f_oo: PyReadonlyArray2<'_, f64>,
+        f_vv: PyReadonlyArray2<'_, f64>,
+        b: PyReadonlyArray2<'_, f64>,
+        eps: f64,
+    ) -> PyResult<Self> {
+        let (f_oo, f_vv, b) = (matrix(&f_oo), matrix(&f_vv), b.as_array());
+        py.allow_threads(|| PairSystem::from_factor(b, f_oo, f_vv, eps, None))
+            .map(Self::wrap)
+            .map_err(pair_err)
+    }
+    /// `from_factor` with the factor of `operator` (`omega` in Bohr^-1, `r0`
+    /// in Bohr) in `spaces`. terf is refused: threshold its integrals with
+    /// `with_threshold`.
+    #[staticmethod]
+    #[pyo3(signature = (spaces, aux, eps, operator="coulomb", omega=None, r0=None))]
+    fn from_operator(
+        py: Python<'_>,
+        spaces: &Bound<'_, PyLocalizedSpaces>,
+        aux: &PyBasisSet,
+        eps: f64,
+        operator: &str,
+        omega: Option<f64>,
+        r0: Option<f64>,
+    ) -> PyResult<Self> {
+        let _pool = crate::memory_scope::enter(None);
+        let sp = spaces.get();
+        let b = sp.dressed(py, aux, (operator, omega, r0), None)?;
+        let (f_oo, f_vv) = (sp.sp.f_oo.clone(), sp.sp.f_vv.clone());
+        py.allow_threads(|| PairSystem::from_factor(b.view(), f_oo, f_vv, eps, None))
+            .map(Self::wrap)
+            .map_err(pair_err)
+    }
+    /// The part of this pattern where `|x_ij[a,b]| > eps` or `|x_ij[b,a]| >
+    /// eps`, for any `x` on it with `x_ji = x_ij^T` (a difference of operators,
+    /// say): a new `LocalPairs`.
+    fn with_threshold(
+        &self,
+        py: Python<'_>,
+        x: &Bound<'_, PyPairBlocks>,
+        eps: f64,
+    ) -> PyResult<Self> {
+        let x = &x.get().x;
+        let sys = py
+            .allow_threads(|| self.sys.with_threshold(x, eps))
+            .map_err(pair_err)?;
+        Ok(Self { sys, at: self.at })
+    }
+    /// The same pattern, whose results go to `tier` (`"memory"`, `"disk"`;
+    /// None: memory while `memory_budget_gb` holds them, else disk). Blocks of
+    /// the two handles mix freely; the tier changes no bit.
+    #[pyo3(signature = (tier=None, memory_budget_gb=None))]
+    fn with_storage(&self, tier: Option<&str>, memory_budget_gb: Option<f64>) -> PyResult<Self> {
+        let tier = tier.map(parse_tier).transpose()?;
+        if tier == Some(Tier::Recompute) {
+            return Err(input_err(
+                "pair blocks are stored: tier is 'memory' or 'disk'",
+            ));
+        }
+        Ok(Self {
+            sys: Arc::clone(&self.sys),
+            at: Storage {
+                tier,
+                gb: memory_budget_gb,
+            },
+        })
+    }
+    /// Occupied orbitals.
+    #[getter]
+    fn n_occ(&self) -> usize {
+        self.sys.n_occ()
+    }
+    /// Virtual orbitals.
+    #[getter]
+    fn n_vir(&self) -> usize {
+        self.sys.n_vir()
+    }
+    /// The kept ordered pairs `(i, j)`, in block order: each `i <= j`
+    /// ascending, followed by its mirror.
+    #[getter]
+    fn pairs(&self) -> Vec<(usize, usize)> {
+        self.sys.pairs()
+    }
+    /// Kept ordered pairs.
+    #[getter]
+    fn n_pairs(&self) -> usize {
+        self.sys.pairs().len()
+    }
+    /// Kept elements `(i, j, a, b)`.
+    #[getter]
+    fn n_kept(&self) -> usize {
+        self.sys.n_kept()
+    }
+    /// `n_kept / (n_occ * n_vir)**2`.
+    #[getter]
+    fn kept_fraction(&self) -> f64 {
+        self.sys.kept_fraction()
+    }
+    /// The virtuals of block `p`.
+    fn virtuals(&self, p: usize) -> PyResult<Vec<usize>> {
+        self.check_block(p)?;
+        Ok(self.sys.virtuals(p).unwrap_or_default().to_vec())
+    }
+    /// The kept elements of block `p`, a bool matrix over its virtuals.
+    fn mask<'py>(&self, py: Python<'py>, p: usize) -> PyResult<Bound<'py, PyArray2<bool>>> {
+        self.check_block(p)?;
+        let m = self.sys.mask(p).unwrap_or_default();
+        Ok(PyArray2::from_owned_array(py, m))
+    }
+    /// `(ia|jb)` of `operator` on the pattern, in the RI of its own metric
+    /// (terf: the Coulomb blocks minus the terfc blocks). `omega` in Bohr^-1,
+    /// `r0` in Bohr, as `compute_metric_2c` takes them; terf and terfc with
+    /// `omega=None` use `omega = 1/(sqrt(2) r0)`. `spaces` must be the ones
+    /// this pattern's Fock blocks came from.
+    #[pyo3(signature = (spaces, aux, operator="coulomb", omega=None, r0=None))]
+    fn integrals(
+        &self,
+        py: Python<'_>,
+        spaces: &Bound<'_, PyLocalizedSpaces>,
+        aux: &PyBasisSet,
+        operator: &str,
+        omega: Option<f64>,
+        r0: Option<f64>,
+    ) -> PyResult<PyPairBlocks> {
+        let sp = spaces.get();
+        let this = sp.ints.get();
+        let op = parse_op(operator, omega, r0)?;
+        let dfbs = this.aux_prep(aux)?;
+        let c = (&sp.sp.c_locc, &sp.sp.c_vloc);
+        let out = self.run(py, |s, at| {
+            s.values_of_operator((&this.prep, &dfbs), op, c, at)
+        })?;
+        this.log
+            .note(this.op_use("local_pair_integrals", operator, omega, Some(aux)));
+        Ok(out)
+    }
+    /// `(ia|jb) = sum_P b[P, i*n_vir + a] b[P, j*n_vir + b]` on the pattern,
+    /// from a dressed factor `b` `(rows, n_occ*n_vir)`.
+    fn blocks_from_factor(
+        &self,
+        py: Python<'_>,
+        b: PyReadonlyArray2<'_, f64>,
+    ) -> PyResult<PyPairBlocks> {
+        let b = b.as_array();
+        self.run(py, |s, at| s.values_from_factor(b, at))
+    }
+    /// The elements of a dense `x[i, j, a, b]` the pattern keeps.
+    fn blocks_from_dense(
+        &self,
+        py: Python<'_>,
+        x: PyReadonlyArray4<'_, f64>,
+    ) -> PyResult<PyPairBlocks> {
+        let x = x.as_array();
+        self.run(py, |s, at| s.values_from_dense(x, at))
+    }
+    /// `sum_k c_k x_k` of `[(c_k, x_k), ...]`, added in that order.
+    fn combine(
+        &self,
+        py: Python<'_>,
+        terms: Vec<(f64, Py<PyPairBlocks>)>,
+    ) -> PyResult<PyPairBlocks> {
+        let terms: Vec<(f64, &PairValues)> = terms.iter().map(|(c, x)| (*c, &x.get().x)).collect();
+        self.run(py, |s, at| s.combine(&terms, at))
+    }
+    /// The blocks `x` of another pattern of the same orbitals on this one:
+    /// elements both keep are copied, the rest are zero.
+    fn project(&self, py: Python<'_>, x: &Bound<'_, PyPairBlocks>) -> PyResult<PyPairBlocks> {
+        let x = &x.get().x;
+        self.run(py, |s, at| s.project(x, at))
+    }
+    /// `P A x`: `(A x)_ij = F_vv x_ij + x_ij F_vv - sum_k (F_ik x_kj + x_ik
+    /// F_kj)` on the pattern, positive definite (`eps_a + eps_b - eps_i -
+    /// eps_j` in canonical orbitals).
+    fn matvec(&self, py: Python<'_>, x: &Bound<'_, PyPairBlocks>) -> PyResult<PyPairBlocks> {
+        let x = &x.get().x;
+        self.run(py, |s, at| s.matvec(x, at))
+    }
+    /// `t` with `P A P t = rhs` (no sign is added: MP2 amplitudes are
+    /// `solve(-1 * j)`), by the local drivers' preconditioned CG to `|r| <
+    /// rtol |rhs|`; the right-hand side may have any symmetry or none. Returns
+    /// `(t, info)`, `info` with `converged`, `iterations`, `relres`, `kappa`
+    /// (a lower bound on the preconditioned condition number) and `matvec`
+    /// (`"planned"` or `"indexed"`, the same bits). Running out of `max_iter`
+    /// does not raise: check `info["converged"]`.
+    #[pyo3(signature = (rhs, rtol=1e-10, max_iter=200))]
+    fn solve<'py>(
+        &self,
+        py: Python<'py>,
+        rhs: &Bound<'py, PyPairBlocks>,
+        rtol: f64,
+        max_iter: usize,
+    ) -> PyResult<(PyPairBlocks, Bound<'py, PyDict>)> {
+        let _pool = crate::memory_scope::enter(self.at.gb);
+        let (rhs, at) = (&rhs.get().x, self.at.place());
+        let (x, i) = py
+            .allow_threads(|| self.sys.solve(rhs, rtol, max_iter, at))
+            .map_err(pair_err)?;
+        let d = PyDict::new(py);
+        d.set_item("converged", i.converged)?;
+        d.set_item("iterations", i.iterations)?;
+        d.set_item("relres", i.relres)?;
+        d.set_item("kappa", i.kappa)?;
+        d.set_item("matvec", i.path.as_str())?;
+        Ok((PyPairBlocks { x, at: self.at }, d))
+    }
+    fn __repr__(&self) -> String {
+        format!(
+            "LocalPairs(n_occ={}, n_vir={}, n_pairs={}, n_kept={})",
+            self.sys.n_occ(),
+            self.sys.n_vir(),
+            self.sys.pairs().len(),
+            self.sys.n_kept()
+        )
+    }
+}
+
+/// One value per kept `(i, j, a, b)` of a `LocalPairs`: integrals or
+/// amplitudes. `x + y`, `x - y` and `c * x` are `LocalPairs.combine`.
+#[pyclass(frozen)]
+#[pyo3(name = "PairBlocks")]
+pub(super) struct PyPairBlocks {
+    x: PairValues,
+    at: Storage,
+}
+
+impl PyPairBlocks {
+    /// `Σ c_k x_k` where this object's results go.
+    fn sum(&self, py: Python<'_>, terms: &[(f64, &PairValues)]) -> PyResult<Self> {
+        let handle = PyLocalPairs {
+            sys: Arc::clone(self.x.system()),
+            at: self.at,
+        };
+        handle.run(py, |s, at| s.combine(terms, at))
+    }
+}
+
+#[pymethods]
+impl PyPairBlocks {
+    /// `"memory"` or `"disk"`.
+    #[getter]
+    fn tier(&self) -> &'static str {
+        tier_name(self.x.tier())
+    }
+    /// Block `p`, `x_ij[a, b]` over the pair's virtuals.
+    fn block<'py>(&self, py: Python<'py>, p: usize) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let n = self.x.system().pairs().len();
+        if p >= n {
+            return Err(input_err(format!("block {p} out of range for {n} pairs")));
+        }
+        let b = self.x.block(p).map_err(pair_err)?;
+        Ok(PyArray2::from_owned_array(py, b))
+    }
+    /// `y_ij[a, b] = x_ij[b, a]`: `(ib|ja)` from `(ia|jb)`.
+    fn swap(&self, py: Python<'_>) -> PyResult<Self> {
+        let _pool = crate::memory_scope::enter(self.at.gb);
+        let x = py
+            .allow_threads(|| self.x.swap(self.at.place()))
+            .map_err(pair_err)?;
+        Ok(Self { x, at: self.at })
+    }
+    /// `sum x_ij[a,b] y_ij[a,b]` over the ordered pairs of one pattern.
+    fn dot(&self, py: Python<'_>, other: &Bound<'_, PyPairBlocks>) -> PyResult<f64> {
+        let y = &other.get().x;
+        py.allow_threads(|| self.x.dot(y)).map_err(pair_err)
+    }
+    /// The dense `[i, j, a, b]` array, zero off the pattern. For checks:
+    /// MemoryBudgetError when it exceeds the budget.
+    fn to_dense<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray4<f64>>> {
+        let budget = self.at.place().budget_bytes;
+        let x = py
+            .allow_threads(|| self.x.to_dense(budget))
+            .map_err(pair_err)?;
+        Ok(PyArray4::from_owned_array(py, x))
+    }
+    fn __add__(&self, py: Python<'_>, other: &Bound<'_, PyPairBlocks>) -> PyResult<Self> {
+        self.sum(py, &[(1.0, &self.x), (1.0, &other.get().x)])
+    }
+    fn __sub__(&self, py: Python<'_>, other: &Bound<'_, PyPairBlocks>) -> PyResult<Self> {
+        self.sum(py, &[(1.0, &self.x), (-1.0, &other.get().x)])
+    }
+    fn __mul__(&self, py: Python<'_>, c: f64) -> PyResult<Self> {
+        self.sum(py, &[(c, &self.x)])
+    }
+    fn __rmul__(&self, py: Python<'_>, c: f64) -> PyResult<Self> {
+        self.sum(py, &[(c, &self.x)])
+    }
+    fn __repr__(&self) -> String {
+        format!(
+            "PairBlocks(n_pairs={}, tier={:?})",
+            self.x.system().pairs().len(),
+            self.tier()
+        )
+    }
+}
+
+/// Register `LocalizedSpaces`, `LocalPairs` and `PairBlocks`.
+pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyLocalizedSpaces>()?;
+    m.add_class::<PyLocalPairs>()?;
+    m.add_class::<PyPairBlocks>()
+}

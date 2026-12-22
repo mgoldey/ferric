@@ -308,6 +308,13 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "LaplaceMp2Result": _s(
         "certificate e_os e_ss jk_auxbasis jk_label mp2_corr scf_jk total_energy"
     ),
+    "LocalPairs": _s("kept_fraction n_kept n_occ n_pairs n_vir pairs"),
+    "LocalizedSpaces": _s(
+        (
+            "c_occ c_vir f_oo f_vv n_occ n_vir occ_centers occ_spreads u_occ u_vir "
+            "vir_centers"
+        ),
+    ),
     "MbdRsscsResult": _s(
         (
             "alpha_0_rsscs alpha_0_ts beta c6_rsscs c6_ts energy omega_rsscs "
@@ -358,6 +365,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "OptimizeResult": _s("certificate converged energy energy_trace steps"),
     "OrbitalSet": _s("c centers order spreads"),
     "PackedLadder": _s("no nv tier"),
+    "PairBlocks": _s("tier"),
     "PairIndex": _s("nocc"),
     "PanelStore": _s("cols panel_rows rows tier what"),
     "Panels": _s("cols npanels panel_rows rows tier"),

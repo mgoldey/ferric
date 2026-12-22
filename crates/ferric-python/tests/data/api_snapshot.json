@@ -3656,6 +3656,378 @@
     }
    }
   },
+  "LocalPairs": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "f_oo"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "f_vv"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "pairs"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "virtuals"
+    },
+    {
+     "default": "False",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "add_mirrors"
+    }
+   ],
+   "members": {
+    "blocks_from_dense": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "x"
+      }
+     ]
+    },
+    "blocks_from_factor": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "b"
+      }
+     ]
+    },
+    "combine": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "terms"
+      }
+     ]
+    },
+    "from_factor": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "f_oo"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "f_vv"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "b"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "eps"
+      }
+     ]
+    },
+    "from_operator": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "spaces"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "eps"
+      },
+      {
+       "default": "'coulomb'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r0"
+      }
+     ]
+    },
+    "integrals": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "spaces"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
+      },
+      {
+       "default": "'coulomb'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r0"
+      }
+     ]
+    },
+    "kept_fraction": {
+     "kind": "attribute"
+    },
+    "mask": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "p"
+      }
+     ]
+    },
+    "matvec": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "x"
+      }
+     ]
+    },
+    "n_kept": {
+     "kind": "attribute"
+    },
+    "n_occ": {
+     "kind": "attribute"
+    },
+    "n_pairs": {
+     "kind": "attribute"
+    },
+    "n_vir": {
+     "kind": "attribute"
+    },
+    "pairs": {
+     "kind": "attribute"
+    },
+    "project": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "x"
+      }
+     ]
+    },
+    "solve": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "rhs"
+      },
+      {
+       "default": "1e-10",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "rtol"
+      },
+      {
+       "default": "200",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "max_iter"
+      }
+     ]
+    },
+    "virtuals": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "p"
+      }
+     ]
+    },
+    "with_storage": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "tier"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "memory_budget_gb"
+      }
+     ]
+    },
+    "with_threshold": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "x"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "eps"
+      }
+     ]
+    }
+   }
+  },
+  "LocalizedSpaces": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "ints"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "rhf"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "frozen_core"
+    },
+    {
+     "default": "0.0",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "lambda_boys"
+    }
+   ],
+   "members": {
+    "c_occ": {
+     "kind": "attribute"
+    },
+    "c_vir": {
+     "kind": "attribute"
+    },
+    "f_oo": {
+     "kind": "attribute"
+    },
+    "f_vv": {
+     "kind": "attribute"
+    },
+    "factor": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "aux"
+      },
+      {
+       "default": "'coulomb'",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "operator"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "omega"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r0"
+      },
+      {
+       "default": "None",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "memory_budget_gb"
+      }
+     ]
+    },
+    "n_occ": {
+     "kind": "attribute"
+    },
+    "n_vir": {
+     "kind": "attribute"
+    },
+    "occ_centers": {
+     "kind": "attribute"
+    },
+    "occ_spreads": {
+     "kind": "attribute"
+    },
+    "u_occ": {
+     "kind": "attribute"
+    },
+    "u_vir": {
+     "kind": "attribute"
+    },
+    "vir_centers": {
+     "kind": "attribute"
+    }
+   }
+  },
   "MbdRsscsResult": {
    "constructor": null,
    "members": {
@@ -4651,6 +5023,58 @@
     },
     "tier": {
      "kind": "attribute"
+    }
+   }
+  },
+  "PairBlocks": {
+   "constructor": null,
+   "members": {
+    "block": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "p"
+      }
+     ]
+    },
+    "dot": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "other"
+      }
+     ]
+    },
+    "swap": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "tier": {
+     "kind": "attribute"
+    },
+    "to_dense": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
     }
    }
   },
