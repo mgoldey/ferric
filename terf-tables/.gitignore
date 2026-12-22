@@ -1,0 +1,3 @@
+# The published tables are tracked (the root .gitignore skips *.bin here).
+!*.bin
+/dist/
