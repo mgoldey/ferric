@@ -2408,6 +2408,12 @@
       }
      ]
     },
+    "n_dropped": {
+     "kind": "attribute"
+    },
+    "n_retained": {
+     "kind": "attribute"
+    },
     "one_step_energy_drop": {
      "kind": "attribute"
     },
@@ -5862,6 +5868,12 @@
       }
      ]
     },
+    "n_dropped": {
+     "kind": "attribute"
+    },
+    "n_retained": {
+     "kind": "attribute"
+    },
     "one_step_energy_drop": {
      "kind": "attribute"
     },
@@ -7203,6 +7215,12 @@
        "name": "self"
       }
      ]
+    },
+    "n_dropped": {
+     "kind": "attribute"
+    },
+    "n_retained": {
+     "kind": "attribute"
     },
     "occupations_alpha": {
      "kind": "method",

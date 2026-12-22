@@ -108,6 +108,20 @@ impl MethodResult for PyDftResult {
 
 #[pymethods]
 impl PyDftResult {
+    /// Molecular orbitals the SCF kept. Below the number of basis functions
+    /// when the basis is nearly linearly dependent; the MO columns after
+    /// these are zero and carry the placeholder energy 1e6.
+    #[getter]
+    fn n_retained(&self) -> PyResult<usize> {
+        crate::scf::retained_and_dropped(&self.scf_data.mos_alpha).map(|(kept, _)| kept)
+    }
+    /// Basis functions the SCF dropped as linearly dependent: 0 for a
+    /// well-conditioned basis. When it is not 0 the certificate's `lindep`
+    /// entry gives the cutoff and the smallest overlap eigenvalue kept.
+    #[getter]
+    fn n_dropped(&self) -> PyResult<usize> {
+        crate::scf::retained_and_dropped(&self.scf_data.mos_alpha).map(|(_, dropped)| dropped)
+    }
     /// The DF-guess pre-stage (`df_guess=`), as `RhfResult.df_guess`;
     /// `iterations` counts the ladder's exact-stage iterations only.
     #[getter]

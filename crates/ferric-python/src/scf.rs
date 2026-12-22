@@ -148,6 +148,12 @@ pub(crate) fn scf_stationarity_tol(r: &ScfResult) -> Option<f64> {
     ))
 }
 
+/// Orbitals kept and basis functions dropped by the SCF that returned `c`.
+pub(crate) fn retained_and_dropped(c: &Array2<f64>) -> PyResult<(usize, usize)> {
+    let kept = ferric_core::orbitals::retained_mo_count(c).map_err(make_err)?;
+    Ok((kept, c.nrows() - kept))
+}
+
 /// Result of a closed-shell RHF (or `run_ksdft` KS-DFT) calculation.
 #[pyclass(frozen)]
 #[pyo3(name = "RhfResult")]
@@ -290,6 +296,20 @@ pub(crate) fn df_guess_dict(
 
 #[pymethods]
 impl PyRhfResult {
+    /// Molecular orbitals the SCF kept. Below the number of basis functions
+    /// when the basis is nearly linearly dependent; the MO columns after
+    /// these are zero and carry the placeholder energy 1e6.
+    #[getter]
+    fn n_retained(&self) -> PyResult<usize> {
+        retained_and_dropped(&self.scf_data.mos_alpha).map(|(kept, _)| kept)
+    }
+    /// Basis functions the SCF dropped as linearly dependent: 0 for a
+    /// well-conditioned basis. When it is not 0 the certificate's `lindep`
+    /// entry gives the cutoff and the smallest overlap eigenvalue kept.
+    #[getter]
+    fn n_dropped(&self) -> PyResult<usize> {
+        retained_and_dropped(&self.scf_data.mos_alpha).map(|(_, dropped)| dropped)
+    }
     /// The DF-guess pre-stage (`df_guess=`): `{"ran", "reason", "aux",
     /// "df_iterations", "df_converged", "df_energy", "fallback"}`. `ran`
     /// says whether the exact SCF started from the density-fitted
@@ -1686,6 +1706,20 @@ stored_method_result!(PyUhfResult, total_energy: energy, certificate: certificat
 
 #[pymethods]
 impl PyUhfResult {
+    /// Molecular orbitals the SCF kept. Below the number of basis functions
+    /// when the basis is nearly linearly dependent; the MO columns after
+    /// these are zero and carry the placeholder energy 1e6.
+    #[getter]
+    fn n_retained(&self) -> PyResult<usize> {
+        retained_and_dropped(&self.mos_alpha_data).map(|(kept, _)| kept)
+    }
+    /// Basis functions the SCF dropped as linearly dependent: 0 for a
+    /// well-conditioned basis. When it is not 0 the certificate's `lindep`
+    /// entry gives the cutoff and the smallest overlap eigenvalue kept.
+    #[getter]
+    fn n_dropped(&self) -> PyResult<usize> {
+        retained_and_dropped(&self.mos_alpha_data).map(|(_, dropped)| dropped)
+    }
     #[doc = alias_doc!(energy)]
     #[getter]
     fn total_energy(&self) -> f64 {

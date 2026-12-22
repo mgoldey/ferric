@@ -1715,6 +1715,20 @@ class RhfResult:
     """Result of a closed-shell RHF (or run_ksdft KS-DFT) calculation."""
 
     @property
+    def n_retained(self) -> int:
+        """Molecular orbitals the SCF kept. Below the number of basis functions
+        when the basis is nearly linearly dependent; the MO columns after these
+        are zero and carry the placeholder energy 1e6."""
+        ...
+
+    @property
+    def n_dropped(self) -> int:
+        """Basis functions the SCF dropped as linearly dependent (0 for a
+        well-conditioned basis). When it is not 0 the certificate's ``lindep``
+        entry gives the cutoff and the smallest overlap eigenvalue kept."""
+        ...
+
+    @property
     def ri_j_precision(self) -> str | None:
         """Storage precision of the RI-J tensor the SCF actually used:
         ``"f32"`` (f64 accumulation; the default with RI-J alone) or
@@ -1901,6 +1915,20 @@ class UhfResult:
     ROHF has one MO set: the beta coefficients and energies are the alpha
     ones (energies of the Roothaan effective Fock), and only the occupations
     differ. AOs are in ferric's shell order (see ``AoIntegrals``)."""
+
+    @property
+    def n_retained(self) -> int:
+        """Molecular orbitals the SCF kept. Below the number of basis functions
+        when the basis is nearly linearly dependent; the MO columns after these
+        are zero and carry the placeholder energy 1e6."""
+        ...
+
+    @property
+    def n_dropped(self) -> int:
+        """Basis functions the SCF dropped as linearly dependent (0 for a
+        well-conditioned basis). When it is not 0 the certificate's ``lindep``
+        entry gives the cutoff and the smallest overlap eigenvalue kept."""
+        ...
 
     @property
     def precision(self) -> dict[str, Any]:
@@ -3208,6 +3236,20 @@ class RsMp2RpaResult:
 
 class DftResult:
     """Result of a KS-DFT calculation."""
+
+    @property
+    def n_retained(self) -> int:
+        """Molecular orbitals the SCF kept. Below the number of basis functions
+        when the basis is nearly linearly dependent; the MO columns after these
+        are zero and carry the placeholder energy 1e6."""
+        ...
+
+    @property
+    def n_dropped(self) -> int:
+        """Basis functions the SCF dropped as linearly dependent (0 for a
+        well-conditioned basis). When it is not 0 the certificate's ``lindep``
+        entry gives the cutoff and the smallest overlap eigenvalue kept."""
+        ...
 
     @property
     def ri_j_precision(self) -> str | None:
