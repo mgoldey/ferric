@@ -228,6 +228,32 @@ impl WorkerWidth {
         }
     }
 
+    /// The wave length of `n` tasks whose results wait to be consumed in order:
+    /// never more than [`WorkerWidth::width`] of them are held, unlike
+    /// [`WorkerWidth::wave_len`], which bounds the running tasks only. A wave
+    /// longer than the pool is cut to whole rounds of it.
+    pub fn held_wave(&self, what: &'static str, n: usize) -> usize {
+        if n <= 1 {
+            return 1;
+        }
+        let pool = rayon::current_num_threads().max(1);
+        let run = self.run_width(what);
+        if self.width >= n {
+            n
+        } else if run < pool {
+            run
+        } else {
+            self.width - self.width % pool
+        }
+    }
+
+    /// [`WorkerWidth::charge_soft`] for `n` tasks in waves of
+    /// [`WorkerWidth::held_wave`], results included.
+    pub fn charge_held(&self, what: &'static str, n: usize) -> Reservation {
+        pool::try_reserve_global(what, self.bytes_at(self.held_wave(what, n)))
+            .unwrap_or_else(|| Reservation::inert(what))
+    }
+
     /// Run `f`, whose fan-outs take no wave, on at most
     /// [`WorkerWidth::run_width`] threads: in place when the budget holds the
     /// whole pool, else in a pool of the narrower width. Only for work whose
