@@ -524,8 +524,8 @@ pub(crate) fn local_correlation_operator(
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
-/// `local="amplitude-threshold"` refuses an ECP basis set: its localized virtual space cannot count
-/// valence virtuals on ECP atoms.
+/// `local="amplitude-threshold"` leaves the core an ECP replaces out of the minimal basis that
+/// defines its valence virtuals.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
@@ -1356,8 +1356,8 @@ pub(crate) fn drpa_result_to_dict(
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
 ///
-/// An ECP basis set is refused: the amplitude solver's localized virtual space cannot count valence
-/// virtuals on ECP atoms.
+/// With an ECP basis set the ECP is applied to the molecule; the amplitude solver leaves the core
+/// it replaces out of the minimal basis that defines its valence virtuals.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
@@ -1504,8 +1504,8 @@ pub(crate) fn run_drpa(
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
 ///
-/// An ECP basis set is refused: the amplitude solver's localized virtual space cannot count valence
-/// virtuals on ECP atoms.
+/// With an ECP basis set the ECP is applied to the molecule; the amplitude solver leaves the core
+/// it replaces out of the minimal basis that defines its valence virtuals.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
@@ -1625,8 +1625,8 @@ pub(crate) fn run_drpa_scan(
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves.
-/// `local="amplitude-threshold"` refuses an ECP basis set: its localized virtual space cannot count
-/// valence virtuals on ECP atoms.
+/// `local="amplitude-threshold"` leaves the core an ECP replaces out of the minimal basis that
+/// defines its valence virtuals.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to

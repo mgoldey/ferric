@@ -364,10 +364,13 @@ of its directions are virtual. The code builds them in four operations:
    maximum: a negative lowest curvature of $-H$ is a saddle, which is left
    along that direction. Sweeps that converge are kept bit for bit.
 
-The count $n_{\mathrm{min}} - n_{\mathrm{occ}}$ uses an all-electron
-minimal basis, so it is wrong on an atom whose core is an ECP. The code
-refuses such a molecule (`refuse_ecp_atoms`) instead of counting core
-functions as valence virtuals.
+In $n_{\mathrm{min}} - n_{\mathrm{occ}}$ the core cancels: each core orbital
+is one minimal function and one occupied orbital. An ECP takes its
+$n_{\mathrm{core}}/2$ orbitals out of $n_{\mathrm{occ}}$, so the same
+closed subshells are left out of the minimal basis of that element
+(`ferric-mp2/src/lmp2_amplitude.rs::minimal_valence_shells`). HI with a
+28-electron ECP then has $14 - 13 = 1$ valence virtual, the σ*, where the
+all-electron minimal basis would give $28 - 13 = 15$.
 
 **Hard virtuals.** The remaining
 $n_{\mathrm{AO}} - n_{\mathrm{occ}} - n_{\mathrm{val}}$ virtuals carry

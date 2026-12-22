@@ -970,13 +970,12 @@ fn default_config_does_not_compute_the_canonical_reference() {
     );
 }
 
-/// STO-3G now reaches Xe, so an ECP molecule no longer fails on a missing
-/// STO-3G element. The VV-HV build must still refuse it: its all-electron
-/// minimal basis would count the ECP core's functions as valence virtuals
-/// (HI/aug-cc-pVDZ-PP: 28 - 13 = 15). Every local-correlation driver
-/// (lmp2, lmp2_direct, drpa/rccd/linlccd amplitude) goes through build_vvhv.
+/// The minimal basis of an ECP atom leaves out the core the ECP replaces:
+/// HI/aug-cc-pVDZ-PP has 14 minimal functions and 13 occupieds, one valence
+/// virtual. The all-electron STO-3G count would give 28 - 13 = 15. Every
+/// local-correlation driver goes through build_vvhv.
 #[test]
-fn vvhv_refuses_ecp_molecules() {
+fn vvhv_counts_valence_virtuals_without_the_ecp_core() {
     let mut mol = Molecule::parse_xyz("2\nHI\nH 0 0 0\nI 0 0 1.609\n", 0, 1).unwrap();
     let obs_bs = basis::bundled("aug-cc-pvdz-pp").unwrap();
     mol.apply_ecp(&obs_bs);
@@ -992,14 +991,9 @@ fn vvhv_refuses_ecp_molecules() {
         &RhfConfig::default(),
     )
     .unwrap();
-    let msg = match build_vvhv(&mol, &obs, &obs_bs, &rhf) {
-        Ok(v) => panic!(
-            "HI/aug-cc-pVDZ-PP must be refused, got n_valence={}",
-            v.n_valence
-        ),
-        Err(e) => e.to_string(),
-    };
-    assert!(msg.contains("ECP") && msg.contains("I carries"), "{msg}");
+    let v = build_vvhv(&mol, &obs, &obs_bs, &rhf).unwrap();
+    assert_eq!(v.n_valence, 1);
+    assert_eq!(v.n_valence + v.n_hard + 13, obs.nbasis());
 }
 
 /// The plain local MP2 drivers refuse a Kohn-Sham reference with the typed

@@ -866,32 +866,103 @@ pub fn pivoted_cholesky_order(m: &Array2<f64>, rank: usize) -> Result<Vec<usize>
 // projected-minimal cross overlap via a combined basis
 // ---------------------------------------------------------------------------
 
-/// Refuse a molecule with ECP-substituted atoms. The valence-virtual count is
-/// `n_min − n_occ` with STO-3G, an ALL-ELECTRON minimal basis, while `n_occ`
-/// excludes the ECP core, so the count is wrong on such atoms (HI in
-/// aug-cc-pVDZ-PP: 28 STO-3G functions − 13 occupied = 15, which counts the
-/// ECP core's functions as valence virtuals). STO-3G stopped at Ar until PR #596, so
-/// these molecules used to fail here on a missing element; they still fail,
-/// now with the reason.
-fn refuse_ecp_atoms(mol: &Molecule, obs_bs: &BasisSet) -> Result<(), FerricError> {
-    let ecp_atom = mol
-        .atoms
+/// Closed s, p and d subshells of the core an ECP of `n_core` electrons
+/// replaces, or `None` for a count that is not one of these cores. Every core
+/// an element up to Xe (the end of STO-3G) can have is listed: He, Ne, Ar,
+/// Ar 3d¹⁰, Kr, Kr 4d¹⁰.
+fn ecp_core_subshells(n_core: i32) -> Option<[usize; 3]> {
+    Some(match n_core {
+        0 => [0, 0, 0],
+        2 => [1, 0, 0],
+        10 => [2, 1, 0],
+        18 => [3, 2, 0],
+        28 => [3, 2, 1],
+        36 => [4, 3, 1],
+        46 => [4, 3, 2],
+        _ => return None,
+    })
+}
+
+/// The STO-3G shells of element `z` without the core subshells the ECP of
+/// `obs_bs` replaces (all of them when it has no ECP for `z`).
+///
+/// # Why the valence-virtual count is then right
+///
+/// The all-electron minimal basis has one function per occupied or valence
+/// atomic orbital, `n_min = Σ_A (n_core,A + n_val,A)`, and the all-electron
+/// occupied space holds every core orbital, `n_occ = n_core + n_occ,val`. The
+/// valence virtuals are the difference `n_min − n_occ = n_val − n_occ,val`:
+/// the core cancels. An ECP of `n_core` electrons on atom A takes
+/// `n_core/2` orbitals out of `n_occ` (`Molecule::nelec` counts what is
+/// left), so the same `n_core/2` functions have to leave `n_min` for the
+/// cancellation to hold. They are the core's closed subshells: the lowest
+/// `n` of each `l` ([`ecp_core_subshells`]; `Σ_l (2l+1) n_l = n_core/2`).
+/// Left in, they would each add a spurious valence virtual: HI with a
+/// 28-electron ECP gives 28 − 13 = 15 instead of 14 − 13 = 1, the σ*.
+///
+/// STO-3G has one contracted shell per subshell, and within one `l` its
+/// largest exponent falls as `n` rises (checked for every element, H to Xe),
+/// so the core shells of an `l` are its tightest ones.
+///
+/// The choice is per element, so a ghost of an ECP element carries the same
+/// functions as the real atom, as a counterpoise calculation needs.
+fn minimal_valence_shells(
+    z: i32,
+    shells: &[ferric_core::basis::Shell],
+    obs_bs: &BasisSet,
+) -> Result<Vec<ferric_core::basis::Shell>, FerricError> {
+    let n_core = obs_bs.ecp_for_element(z).map_or(0, |e| e.n_core);
+    let core = ecp_core_subshells(n_core).ok_or_else(|| {
+        FerricError::Basis(format!(
+            "lmp2_amplitude: the ECP of basis {:?} replaces {n_core} electrons of Z={z}, \
+             which is not a closed-subshell core this code knows; the valence virtuals \
+             cannot be counted. Use the exact (non-local) method",
+            obs_bs.name
+        ))
+    })?;
+    let tightest =
+        |sh: &ferric_core::basis::Shell| sh.exponents.iter().fold(0.0f64, |m, &e| m.max(e));
+    let kept: Vec<_> = shells
         .iter()
-        .find(|a| !a.ghost && (a.n_core_ecp > 0 || obs_bs.ecp_for_element(a.z).is_some()));
-    match ecp_atom {
-        None => Ok(()),
-        Some(a) => Err(FerricError::Basis(format!(
-            "lmp2_amplitude: the VV-HV localized virtuals project an all-electron \
-             STO-3G minimal basis and cannot count valence virtuals on ECP atoms \
-             ({} carries an ECP in basis {:?}); use an all-electron basis or the \
-             exact (non-local) method",
-            a.symbol, obs_bs.name
-        ))),
+        .filter(|sh| {
+            // its place among the shells of the same l, tightest first
+            let rank = shells
+                .iter()
+                .filter(|o| o.l == sh.l && tightest(o) > tightest(sh))
+                .count();
+            rank >= core.get(sh.l as usize).copied().unwrap_or(0)
+        })
+        .cloned()
+        .collect();
+    let dropped = shells.len() - kept.len();
+    if dropped != core.iter().sum::<usize>() {
+        return Err(FerricError::Basis(format!(
+            "lmp2_amplitude: STO-3G has no shell for part of the {n_core}-electron core of Z={z}"
+        )));
     }
+    Ok(kept)
+}
+
+/// Refuse a molecule whose electron count does not match the ECPs of its
+/// basis (`Molecule::apply_ecp` not called, or called with another basis):
+/// the occupied count, and with it the valence-virtual count, would be wrong.
+fn check_ecp_applied(mol: &Molecule, obs_bs: &BasisSet) -> Result<(), FerricError> {
+    for a in mol.atoms.iter().filter(|a| !a.ghost) {
+        let n_core = obs_bs.ecp_for_element(a.z).map_or(0, |e| e.n_core);
+        if a.n_core_ecp != n_core {
+            return Err(FerricError::Basis(format!(
+                "lmp2_amplitude: {} has {} core electrons replaced by an ECP but basis {:?} \
+                 replaces {n_core}; call Molecule::apply_ecp with this basis",
+                a.symbol, a.n_core_ecp, obs_bs.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Overlap block ⟨obs AO | minimal AO⟩ computed by preparing ONE combined
-/// basis (obs shells then STO-3G shells per element) and slicing the full
+/// basis (obs shells then the [`minimal_valence_shells`] of STO-3G per
+/// element) and slicing the full
 /// overlap — ferric has no cross-basis 1e path, and per-atom shell order
 /// follows the merged `Vec<Shell>` order (basis_bridge walks
 /// `bs.for_element` per atom), so membership is reconstructible exactly.
@@ -910,7 +981,7 @@ pub(crate) fn cross_overlap_with_minimal_atoms(
     obs: &PreparedBasis,
     obs_bs: &BasisSet,
 ) -> Result<(Array2<f64>, usize, Vec<usize>), FerricError> {
-    refuse_ecp_atoms(mol, obs_bs)?;
+    check_ecp_applied(mol, obs_bs)?;
     let min_bs = ferric_core::basis::bundled("sto-3g")
         .map_err(|e| FerricError::General(format!("lmp2_amplitude: bundled sto-3g: {e}")))?;
     let mut merged: HashMap<i32, Vec<ferric_core::basis::Shell>> = HashMap::new();
@@ -927,7 +998,7 @@ pub(crate) fn cross_overlap_with_minimal_atoms(
             .for_element(z)
             .ok_or_else(|| FerricError::Basis(format!("no sto-3g shells for Z={z}")))?;
         let mut v: Vec<ferric_core::basis::Shell> = o.to_vec();
-        v.extend(m.iter().cloned());
+        v.extend(minimal_valence_shells(z, m, obs_bs)?);
         n_obs_shells.insert(z, o.len());
         merged.insert(z, v);
     }
@@ -3482,6 +3553,90 @@ H 4.65332561 1.15247121 -2.06186400
         let p = start.t().dot(&s_ao.dot(&r.c_loc));
         let ptp = p.t().dot(&p) - Array2::<f64>::eye(start.ncols());
         assert!(ptp.iter().all(|v| v.abs() < 1e-10));
+    }
+
+    /// The core subshells dropped for an ECP hold exactly its electrons, for
+    /// every ECP the bundled sets put on an element STO-3G covers, and are
+    /// tighter than every shell of the same l that stays.
+    #[test]
+    fn ecp_core_shells_hold_the_ecp_electrons() {
+        let min_bs = ferric_core::basis::bundled("sto-3g").unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for name in ["aug-cc-pvdz-pp", "def2-svp"] {
+            let bs = ferric_core::basis::bundled(name).unwrap();
+            for z in 1..=54 {
+                let all = min_bs.for_element(z).unwrap();
+                let kept = minimal_valence_shells(z, all, &bs).unwrap();
+                let nf = |v: &[ferric_core::basis::Shell]| -> usize {
+                    v.iter().map(|s| (2 * s.l + 1) as usize).sum()
+                };
+                let n_core = bs.ecp_for_element(z).map_or(0, |e| e.n_core);
+                assert_eq!(2 * (nf(all) - nf(&kept)), n_core as usize, "{name} Z={z}");
+                if n_core == 0 {
+                    assert_eq!(kept.as_slice(), all);
+                } else {
+                    seen.insert(n_core);
+                }
+                let top = |s: &ferric_core::basis::Shell| {
+                    s.exponents.iter().fold(0.0f64, |m, &e| m.max(e))
+                };
+                for d in all.iter().filter(|s| !kept.contains(s)) {
+                    assert!(kept.iter().all(|k| k.l != d.l || top(k) < top(d)));
+                }
+            }
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), [10, 28]);
+        assert!(ecp_core_subshells(12).is_none());
+    }
+
+    /// HBr (10-electron ECP) and HI (28) in aug-cc-pVDZ-PP have one valence
+    /// virtual, the σ*, and the whole VV-HV space is the complement of the
+    /// occupieds: `C_v C_vᵀ + C_o C_oᵀ = S⁻¹`. HBr all-electron (aug-cc-pVDZ)
+    /// has the same count. A molecule the ECP was not applied to is refused.
+    #[test]
+    fn valence_virtual_count_on_ecp_atoms() {
+        for (sym, r, basis, n_core) in [
+            ("Br", 1.414, "aug-cc-pvdz-pp", 10),
+            ("I", 1.609, "aug-cc-pvdz-pp", 28),
+            ("Br", 1.414, "aug-cc-pvdz", 0),
+        ] {
+            let bs = ferric_core::basis::bundled(basis).unwrap();
+            let bare =
+                Molecule::parse_xyz(&format!("2\nHX\n{sym} 0 0 0\nH 0 0 {r}\n"), 0, 1).unwrap();
+            let mut mol = bare.clone();
+            mol.apply_ecp(&bs);
+            assert_eq!(mol.atoms[0].n_core_ecp, n_core);
+            let obs = PreparedBasis::new(&mol, &bs).unwrap();
+            let op = Operator::coulomb();
+            let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+            let cfg = RhfConfig::default().with_energy_conv(1e-10);
+            let rhf =
+                solve_rhf(&ParallelContext::default(), &mol, &obs, op, &bounds, &cfg).unwrap();
+            let vv = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
+            assert_eq!(vv.n_valence, 1, "H{sym}/{basis}");
+            let nocc = (mol.nelec() as usize) / 2;
+            assert_eq!(vv.n_valence + vv.n_hard + nocc, obs.nbasis());
+            let s_ao = overlap(&obs);
+            let c_o = rhf.mos_r().slice(s![.., ..nocc]).to_owned();
+            let p = c_o.dot(&c_o.t()) + vv.c_vloc.dot(&vv.c_vloc.t());
+            let dev = max_abs_dev(&p.dot(&s_ao), &Array2::eye(obs.nbasis()));
+            assert!(
+                dev < 1e-9,
+                "H{sym}/{basis}: resolution of identity {dev:.2e}"
+            );
+            // the σ* has its centroid on the bond axis
+            let dip = dipole(&obs, [0.0; 3]).unwrap();
+            let sigma = vv.c_vloc.slice(s![.., ..1]).to_owned();
+            for d in &dip[..2] {
+                assert!(column_expectations(d, &sigma)[0].abs() < 1e-6);
+            }
+            if n_core > 0 {
+                let e = cross_overlap_with_minimal(&bare, &obs, &bs)
+                    .unwrap_err()
+                    .to_string();
+                assert!(e.contains("apply_ecp"), "{e}");
+            }
+        }
     }
 
     /// λ-Boys exactness anchors on C4/6-31G (frozen core 4, cc-pvdz-ri):
