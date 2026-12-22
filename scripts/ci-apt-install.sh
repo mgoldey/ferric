@@ -28,6 +28,10 @@ PACKAGES=(
 # /usr/include/boost, which the compiler searches by default.
 read -r -a LIMITS <<<"${CI_APT_LIMITS_S:-120 120 900}"
 
+# Every job that builds or tests runs this script, so all of them say which CPU
+# their times were measured on.
+bash "$(dirname "${BASH_SOURCE[0]}")/ci-cpu-model.sh"
+
 # The runner image ships third-party apt sources that ferric does not need.
 # When one serves a stale index, `apt-get update` exits 100 (runs 34384861042,
 # 34385792258: dl.google.com/linux/chrome-stable, Hash Sum mismatch). Match on

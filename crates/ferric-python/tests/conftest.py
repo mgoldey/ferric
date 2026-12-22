@@ -57,6 +57,7 @@ EXTENSION_FREE = frozenset(
         "test_ci_gate_clears_the_lock_before_every_stage.py",
         "test_ci_gate_clippy_scope.py",
         "test_ci_gate_timeout_starts_after_the_lock.py",
+        "test_ci_pytest_shards.py",
         "test_ci_shard_weights.py",
         "test_ci_test_scope.py",
         "test_release_notes.py",

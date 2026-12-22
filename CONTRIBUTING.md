@@ -427,6 +427,11 @@ decisions, including optimizations that were tried and rejected.
   those jobs reads it. `test_ci_changes.py` checks the Rust sources and `ci.yml`.
 - When the run warns "stale shard weights", regenerate them from three recent
   green runs: `scripts/ci-shard-weights.sh <run-id> <run-id> <run-id>`.
+- `platform-tests.yml` runs the Python suite on Windows (3 shards) and macOS (2),
+  split by test file. A new test file needs no registration. The "stale pytest
+  durations" warning means `scripts/ci-pytest-durations.tsv` needs regenerating
+  from the `python-tests-*` artifacts of recent green runs, with
+  `scripts/ci_pytest_shards.py durations`.
 
 ## Releasing
 

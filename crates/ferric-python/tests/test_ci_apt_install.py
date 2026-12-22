@@ -5,14 +5,14 @@ Extension-free (conftest.EXTENSION_FREE).
 """
 
 import os
-import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.skipif(
-    not shutil.which("timeout"), reason="needs coreutils timeout"
+    sys.platform != "linux", reason="apt and coreutils timeout, for Linux runners"
 )
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "ci-apt-install.sh"
