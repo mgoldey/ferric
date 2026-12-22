@@ -455,7 +455,7 @@ fn aux_basis_log_det_energy(
 /// The [`PdepRpaResult`] of the aux-basis log-det route: the energy, the
 /// quadrature, and empty eigenpotential fields (see
 /// [`PdepRpaResult::route`]).
-fn aux_route_result(
+pub(crate) fn aux_route_result(
     naux: usize,
     e_rpa: f64,
     (quad_freqs, quad_weights): (Vec<f64>, Vec<f64>),
