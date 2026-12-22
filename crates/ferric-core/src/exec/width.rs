@@ -134,6 +134,14 @@ impl WorkerWidth {
             .unwrap_or_else(|| Reservation::inert(what))
     }
 
+    /// Charge what `workers` hold beyond the first, for a loop whose caller has
+    /// charged one worker already (with its plan, say). Records what fits and
+    /// never refuses, like [`WorkerWidth::charge_soft`].
+    pub fn charge_others(&self, what: &'static str, workers: usize) -> Reservation {
+        pool::try_reserve_global(what, self.bytes_at(workers) - self.bytes_at(1))
+            .unwrap_or_else(|| Reservation::inert(what))
+    }
+
     /// Run `body(tile)` over owned `tiles` at this width ([`tile_waves`] of
     /// [`WorkerWidth::wave_len`]). Each tile owns its piece of the output, so
     /// the result does not depend on the width.
