@@ -6103,9 +6103,14 @@ fn preflight_rpax(
             ))
         });
     }
-    let nocc = (mol.nelec() as usize) / 2;
-    let no = nocc.saturating_sub(cfg.mp2.frozen_core.resolve(mol));
-    let nv = sys.basis().nbasis().saturating_sub(nocc);
+    let spaces = ferric_core::orbitals::OrbitalSpaces::restricted(
+        mol,
+        sys.basis().nbasis(),
+        cfg.mp2.frozen_core.resolve(mol),
+    )
+    .map_err(CliError::msg)?;
+    let space = spaces.closed_shell().map_err(CliError::msg)?;
+    let (no, nv) = (space.nocc, space.nvir);
     let need = ferric_rpa::rpax_peak_bytes(no, nv, dfbs.basis().nbasis(), sys.op());
     if need > have.bytes {
         let gib = |b: usize| b as f64 / (1024.0 * 1024.0 * 1024.0);
