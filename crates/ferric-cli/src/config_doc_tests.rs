@@ -413,28 +413,36 @@ fn cli_readme_lists_the_dispatched_kinds_and_tasks() {
     assert_eq!(row("task"), tasks, "README `task` row vs SUPPORTED_TASKS");
 }
 
-/// The `method.kind` matrix of the validation page has one row per kind, and
-/// its optimize and frequencies cells are "—" exactly where the kind's row of
-/// the method table has no function for the task.
+/// The `method.kind` matrix of the validation page has one row per kind. Its
+/// optimize and frequencies cells are "—" exactly where the kind's row of the
+/// method table has no function for the task, and its Reference cell names an
+/// open-shell reference exactly for the kinds with an open-shell energy.
 #[test]
 fn validation_matrix_agrees_with_the_method_table() {
     let page = std::fs::read_to_string(repo_root().join("site/src/reference/validation.md"))
         .unwrap()
         .replace("\\|", "/");
-    let rows: BTreeMap<&str, (bool, bool)> = page
+    let rows: BTreeMap<&str, [bool; 3]> = page
         .lines()
         .skip_while(|l| !l.starts_with("| `method.kind` |"))
         .skip(2)
         .take_while(|l| l.starts_with('|'))
         .map(|l| {
             let cells: Vec<&str> = l.split('|').map(str::trim).collect();
-            let has = |i: usize| cells[i] != "—";
-            (cells[1].trim_matches('`'), (has(5), has(6)))
+            let open_shell = ["UHF", "UKS", "ROHF", "ROKS"]
+                .iter()
+                .any(|r| cells[3].contains(r));
+            let row = [open_shell, cells[5] != "—", cells[6] != "—"];
+            (cells[1].trim_matches('`'), row)
         })
         .collect();
-    let table: BTreeMap<&str, (bool, bool)> = methods::METHODS
+    let table: BTreeMap<&str, [bool; 3]> = methods::METHODS
         .iter()
-        .map(|m| (m.kind, (m.optimize.is_some(), m.frequencies.is_some())))
+        .map(|m| {
+            let open_shell = ferric_core::capability::OPEN_SHELL_ENERGY_KINDS.contains(&m.kind);
+            let row = [open_shell, m.optimize.is_some(), m.frequencies.is_some()];
+            (m.kind, row)
+        })
         .collect();
     assert_eq!(rows, table, "page (left), method table (right)");
 }
