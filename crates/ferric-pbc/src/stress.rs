@@ -113,7 +113,7 @@ use crate::grad::{
 };
 use crate::hcore::{
     gvector_list_bytes, half_gvectors, hcore_pair_images, lr_gcut, sr_attraction_strain,
-    PeriodicHcore, PeriodicHcoreConfig, G_CHUNK_BYTES, ONE_E_ENGINE_PRECISION,
+    PeriodicHcore, PeriodicHcoreConfig, ONE_E_ENGINE_PRECISION,
 };
 use crate::lattice::Cell;
 use crate::pair_ft::{pair_ft_strain_chunked, PairFtStrainTerms};
@@ -1103,7 +1103,7 @@ fn assemble(
         gvector_list_bytes(cell, gcut_lr)?,
     )?;
     let gv_lr = half_gvectors(cell, gcut_lr)?;
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let mut e_vlr = 0.0_f64;
     let mut s_vlr = ZERO3;
     let mut n_chunks = pair_ft_strain_chunked(
@@ -1400,7 +1400,7 @@ fn dense_eri_strain(
         gvector_list_bytes(cell, gcut)?,
     )?;
     let gv = half_gvectors(cell, gcut)?;
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let mut s_acc = ZERO3;
     let mut e = 0.0_f64;
     let n_chunks = pair_ft_strain_chunked(

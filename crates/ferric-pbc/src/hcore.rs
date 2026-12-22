@@ -711,7 +711,7 @@ fn reciprocal_nuclear(
         .max()
         .unwrap_or(0);
     let bytes_per_g = pair_ft_bytes_per_g(n, lmax);
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let accumulate =
         |_g0: usize, gs: &[[f64; 3]], p: &Array3<Complex64>| -> Result<(), FerricError> {
             for (g, gvec) in gs.iter().enumerate() {

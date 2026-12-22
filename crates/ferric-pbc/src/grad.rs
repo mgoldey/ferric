@@ -207,8 +207,7 @@ use crate::ewald::{
 };
 use crate::hcore::{
     gvector_list_bytes, half_gvectors, hcore_pair_images, lr_gcut, sr_attraction_gradient,
-    PeriodicHcore, PeriodicHcoreConfig, GAUSSIAN_NUCLEUS_EXPONENT, G_CHUNK_BYTES,
-    ONE_E_ENGINE_PRECISION,
+    PeriodicHcore, PeriodicHcoreConfig, GAUSSIAN_NUCLEUS_EXPONENT, ONE_E_ENGINE_PRECISION,
 };
 use crate::lattice::Cell;
 use crate::ordered::{ordered_units, window_budget, Stored};
@@ -2029,7 +2028,7 @@ fn assemble(
     let gv_lr = half_gvectors(cell, gcut_lr)?;
     let mut g_vlr_basis = Array2::<f64>::zeros((natoms, 3));
     let mut g_vlr_nuc = Array2::<f64>::zeros((natoms, 3));
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let mut n_chunks = pair_ft_deriv_chunked(
         cell,
         prep,
@@ -2288,7 +2287,7 @@ fn dense_eri_gradient(
         gvector_list_bytes(cell, gcut_eri)?,
     )?;
     let gv_eri = half_gvectors(cell, gcut_eri)?;
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let n_chunks = pair_ft_deriv_chunked(
         cell,
         prep,

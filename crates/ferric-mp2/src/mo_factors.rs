@@ -446,6 +446,30 @@ pub fn dress_mo_rows(m: &Array2<f64>, mo: ArrayView2<'_, f64>, chunk: usize) -> 
     stream.finish().pop().expect("one block in, one block out")
 }
 
+/// Record how the occupied (or MO) rows of a run's factors are cut
+/// ([`ferric_core::memory::choices`]): whole when `need` bytes fit, else in
+/// panels of `panel_rows` of `rows`.
+///
+/// The cut runs along a free index, so it blocks no sum; a GEMM on fewer rows
+/// can still round its edge rows differently. A panel cannot be kept whole
+/// where memory does not hold it, so live memory decides here, and a run whose
+/// numeric budget would have held the whole tensor says so.
+pub(crate) fn note_row_panels(need: usize, panel_rows: usize, rows: usize) {
+    use ferric_core::memory::choices;
+    const SITE: &str = "mo-row-panels";
+    let budget = ferric_core::memory::resolve_numeric_budget(None);
+    if panel_rows >= rows {
+        return choices::record(SITE, "factors in one panel", budget);
+    }
+    let chosen = format!("factors in panels of {panel_rows} of {rows} rows");
+    let why = format!("the whole needs {:.3} GB", need as f64 / 1e9);
+    if need <= budget.bytes {
+        choices::record_changed(SITE, chosen, budget, why);
+    } else {
+        choices::record_narrowed(SITE, chosen, budget, why);
+    }
+}
+
 /// The shape and panel policy of a row-panelled f64 tensor, as
 /// [`rows_residency`] takes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -495,6 +519,8 @@ pub fn rows_residency(
         let w = WidthRule::up_to(rows.max(1)).width_within(avail, live.max(1) * row_bytes);
         (w / align * align).max(align).min(rows.max(1))
     };
+    let need = rows.saturating_mul(row_bytes).saturating_add(resident);
+    note_row_panels(need, panel_rows, rows.max(1));
     let mut plan = MemoryPlan::with_budget_bytes(budget, label);
     plan.reserve(
         &format!("{label}: resident beside it"),

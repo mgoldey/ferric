@@ -1663,6 +1663,8 @@ impl OvStorePlan {
         } else {
             WidthRule::up_to(nocc_max).width_within(avail, 3 * row_bytes)
         };
+        let need = whole.saturating_add(per_worker);
+        crate::mo_factors::note_row_panels(need, panel_rows, nocc_max);
         let mut plan = MemoryPlan::with_budget_bytes(budget, label);
         plan.reserve(
             &format!("{label} pair-loop g_i (one worker)"),

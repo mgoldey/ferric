@@ -56,7 +56,7 @@ use super::{
 };
 use crate::budget::{bytes_of, Ledger};
 use crate::dense_aft::ExxDiv;
-use crate::hcore::{gvector_list_bytes, G_CHUNK_BYTES};
+use crate::hcore::gvector_list_bytes;
 use crate::kpts::KPointMesh;
 use crate::kscf::eigh_herm;
 use crate::lattice::Cell;
@@ -401,7 +401,7 @@ impl KRsGdf {
             gvector_list_bytes(cell, gcut + qmax)?.saturating_mul(2),
         )?;
         let resident_bytes = ledger.resident();
-        let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+        let chunk_budget = ledger.g_chunk_budget();
 
         let phk: Vec<Vec<C64>> = (0..nk)
             .map(|k| {
