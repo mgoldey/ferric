@@ -153,6 +153,13 @@ fn packed_ladder_rows<'py>(
     })
 }
 
+/// f64 `packed_ladder_rows` holds beside its output of `rows` rows
+/// (`ferric_tensors::contract::ladder::packed_rows_scratch_elems`).
+#[pyfunction]
+fn packed_ladder_rows_scratch_elems(nv: usize, rows: usize) -> usize {
+    ladder::packed_rows_scratch_elems(nv, rows)
+}
+
 /// The closed-shell ladder `Z[i,j,a,b] = sum_cd (ac|bd) tau[i,j,c,d]` from
 /// `Panels` of the rows of `packed_ladder_rows`; `tau` must have the pair
 /// symmetry `tau_ijcd = tau_jidc` (only `i <= j` is read)
@@ -252,6 +259,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mixed_pair_rows, m)?)?;
     m.add_function(wrap_pyfunction!(pair_rows_ladder, m)?)?;
     m.add_function(wrap_pyfunction!(packed_ladder_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(packed_ladder_rows_scratch_elems, m)?)?;
     m.add_function(wrap_pyfunction!(stored_ladder, m)?)?;
     m.add_function(wrap_pyfunction!(factor_pair_rows, m)?)?;
     m.add_function(wrap_pyfunction!(pair_row_sweep, m)?)

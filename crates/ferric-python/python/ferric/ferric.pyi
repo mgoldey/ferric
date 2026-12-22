@@ -9796,6 +9796,11 @@ def packed_ladder_rows(
     :class:`Panels`."""
     ...
 
+def packed_ladder_rows_scratch_elems(nv: int, rows: int) -> int:
+    """f64 :func:`packed_ladder_rows` holds beside its output of ``rows`` rows,
+    whatever the thread count."""
+    ...
+
 def stored_ladder(c: Panels, tau: NDArray[np.float64]) -> NDArray[np.float64]:
     """``Z[i,j,a,b] = sum_cd (ac|bd) tau[i,j,c,d]`` from the rows of
     :func:`packed_ladder_rows`, two GEMMs per panel. ``tau`` must have the pair

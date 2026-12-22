@@ -80,7 +80,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
 use ferric_tensors::contract::ladder::{
-    npair, packed_rows_into, stored_ladder_into, stored_ladder_scratch_elems, VvSource,
+    npair, packed_rows_into, packed_rows_scratch_elems, stored_ladder_into,
+    stored_ladder_scratch_elems, VvSource,
 };
 use ferric_tensors::contract::spin_ladder::{
     hole_ladder_into, hole_matrix, spin_ladder_into, SpinPair,
@@ -642,6 +643,12 @@ fn lccd_plan(
         Tier::Recompute => naux.saturating_mul(nv2),
         _ => 0,
     };
+    // The packing rows of a panel being formed: in the solve only when the rows
+    // are recomputed, else before the amplitudes, which are more, exist.
+    let packing = |tier: Tier| match tier {
+        Tier::Recompute => packed_rows_scratch_elems(nv, pp_want(nv).panel_rows),
+        _ => 0,
+    };
     let setup = |tiers: &[Tier]| {
         let tier = pp_tier(tiers);
         AoSetup {
@@ -654,7 +661,8 @@ fn lccd_plan(
                 .saturating_add(oooo)
                 .saturating_add(amplitudes)
                 .saturating_add(pp_want(nv).charged_elems(tier))
-                .saturating_add(b_vv(tier)),
+                .saturating_add(b_vv(tier))
+                .saturating_add(packing(tier)),
         }
     };
     let plan_for = |tiers: &[Tier]| {
@@ -672,7 +680,16 @@ fn lccd_plan(
         );
         let kept = b_vv(pp_tier(tiers));
         if kept > 0 {
-            plan.reserve("B_vv, to form the (ac|bd) rows", kept, Lifetime::Resident);
+            plan.reserve(
+                "B_vv, kept in memory to form the (ac|bd) rows again",
+                kept,
+                Lifetime::Resident,
+            );
+            plan.reserve(
+                "packing rows of the (ac|bd) panel being formed",
+                packing(Tier::Recompute),
+                Lifetime::Resident,
+            );
         }
         // Before the amplitudes exist: the dressed blocks beside the MO blocks
         // formed from them (with one i of the (ia|jb) image and the (ik|jl)
@@ -693,7 +710,11 @@ fn lccd_plan(
     };
     let free = scratch::free_bytes(&scratch::scratch_dir());
     let (mut plan, decided) = decide_tier_dependent(plan_for, policy, free, &mut |w, tier| {
-        move_notice(&label, w, tier)
+        move_notice(&label, w, tier);
+        if tier == Tier::Recompute {
+            let gb = b_vv(tier) as f64 * 8.0 / 1e9;
+            eprintln!("[ferric] {label}: B_vv ({gb:.2} GB) stays in memory to form them");
+        }
     });
     let at = decided?;
     // The AO tensor takes what the solve leaves the setup; a store decided

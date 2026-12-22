@@ -98,6 +98,8 @@ def test_closed_shell_ladder():
     assert np.array_equal(got[0], got[1]) and np.array_equal(got[0], got[2])
     with pytest.raises(ValueError, match="pair rows"):
         ferric.packed_ladder_rows(store, nv, n - 1, 2)
+    held = [ferric.packed_ladder_rows_scratch_elems(nv, r) for r in (1, 5, 1000)]
+    assert held[0] == nv * nv and held[1] == 5 * nv * nv and held[2] < 1000 * nv * nv
     with pytest.raises(ValueError, match="virtuals"):
         ferric.stored_ladder(rows, tau[:, :, :-1, :-1])
 

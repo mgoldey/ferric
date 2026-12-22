@@ -54,8 +54,9 @@ use crate::CcResult;
 
 /// Plan label of the EOM Davidson subspace and its products.
 const DAVIDSON_LABEL: &str = "Davidson vectors and products (2 x max_space x dim)";
-use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::mol::Molecule;
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -66,6 +67,7 @@ use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::contract::ladder::{
     packed_dense_ladder, packed_vacbd, packed_w_elems, ri_ladder_undressed_into, ri_panel_elems,
+    ri_store_pack_elems,
 };
 use ferric_tensors::contract::spin_ladder::add_hole_ladder;
 use ferric_tensors::store::{decide_all, PanelStore, Tier, VecHistory};
@@ -152,23 +154,37 @@ impl EomShape {
         let nov = self.no * self.nv;
         nov + nov * (nov + 1) / 2
     }
+
+    /// Trial vectors the Davidson solve starts from.
+    fn n_guess(&self) -> usize {
+        guess_count(self.n_roots, self.dim())
+    }
+}
+
+/// Trial vectors for `n_roots` roots in `dim` dimensions.
+fn guess_count(n_roots: usize, dim: usize) -> usize {
+    (2 * n_roots).max(n_roots + 8).min(dim)
 }
 
 /// The EOM-CCSD memory plan for `shape` and `route`.
 ///
 /// Resident: the RI blocks, the chemist blocks (`ovvv` is the `no·nv³`
 /// term), the packed `(ae|bf)` rows (`nv⁴/2`) on the dense route, the EE
-/// intermediates (`W_vovv` is `no·nv³`), the amplitudes, and the Davidson vectors and
-/// products (`2·max_space·dim`). Transient: the AO 3-index tensor, the
-/// intermediate build (`3·no·nv³ + 6·no²nv²`) and one product's working set
-/// (`10·no²nv²`, an `no³nv` panel, and the RI ladder panel, at most `blk·nv³`).
+/// intermediates (`W_vovv` is `no·nv³`), the amplitudes, and the Davidson
+/// vectors and products (`2·max_space·dim`). Transient: the AO 3-index tensor,
+/// the intermediate build (`3·no·nv³ + 6·no²nv²`) and one product's working set
+/// (`10·no²nv²`, an `no³nv` panel, the Davidson's block of trial vectors with
+/// its products, and the RI ladder panel, at most `blk·nv³`, with one worker's
+/// `nv²` packing row). The run charges a row for every worker
+/// the budget then holds and packs on no more than those, so the core count
+/// refuses nothing.
 pub fn eom_memory_plan(shape: EomShape, route: LadderRoute, budget_bytes: usize) -> MemoryPlan {
     let EomShape {
         no,
         nv,
         nbas,
         naux,
-        n_roots: _,
+        n_roots: _, // in `product_elems`
         max_space,
     } = shape;
     let nv2 = nv.saturating_pow(2);
@@ -224,39 +240,101 @@ pub fn eom_memory_plan(shape: EomShape, route: LadderRoute, budget_bytes: usize)
             .saturating_add(oovv.saturating_mul(6)),
         Lifetime::Transient,
     );
-    let ladder_panel = match route {
-        LadderRoute::Dense => {
-            plan.reserve(
-                "(ae|bf) packed ladder rows",
-                packed_w_elems(nv),
-                Lifetime::Resident,
-            );
-            0
-        }
-        // The packed tau and result rows are among the `10 no^2 nv^2`.
-        LadderRoute::Ri { block } => ri_panel_elems(nv, block),
-    };
-    plan.reserve(
-        "one product: 10 no^2 nv^2 + no^3 nv panel + ladder panel",
-        oovv.saturating_mul(10)
-            .saturating_add(no2.saturating_mul(no).saturating_mul(nv))
-            .saturating_add(ladder_panel),
-        Lifetime::Transient,
-    );
+    if route == LadderRoute::Dense {
+        plan.reserve(
+            "(ae|bf) packed ladder rows",
+            packed_w_elems(nv),
+            Lifetime::Resident,
+        );
+    }
+    reserve_product(&mut plan, shape, route, 1);
     plan
 }
 
-/// Dense when it fits, otherwise the widest RI ladder block that fits;
-/// an error naming the plan when even block 1 does not.
+/// The `nv²` packing rows the RI ladder may hold at once: one per job of a
+/// block, however many workers there are. The dense route holds none.
+fn packing_jobs(nv: usize, route: LadderRoute) -> usize {
+    match route {
+        LadderRoute::Dense => 0,
+        LadderRoute::Ri { block } => ri_store_pack_elems(nv, block) / nv.pow(2).max(1),
+    }
+}
+
+/// f64 one product holds with `workers` packing at once.
+fn product_elems(shape: EomShape, route: LadderRoute, workers: usize) -> usize {
+    let (no, nv) = (shape.no, shape.nv);
+    let (no2, nv2) = (no.saturating_pow(2), nv.saturating_pow(2));
+    // The packed tau and result rows are among the `10 no^2 nv^2`.
+    let panel = match route {
+        LadderRoute::Dense => 0,
+        LadderRoute::Ri { block } => ri_panel_elems(nv, block),
+    };
+    let packing = workers.min(packing_jobs(nv, route)).saturating_mul(nv2);
+    // The block being multiplied and its products, the Ritz vectors and the
+    // preconditioner.
+    let vectors = (2 * shape.n_guess() + shape.n_roots + 1).saturating_mul(shape.dim());
+    no2.saturating_mul(nv2)
+        .saturating_mul(10)
+        .saturating_add(no2.saturating_mul(no).saturating_mul(nv))
+        .saturating_add(panel)
+        .saturating_add(packing)
+        .saturating_add(vectors)
+}
+
+/// Declare (again) one product in `plan` with `workers` packing at once.
+fn reserve_product(plan: &mut MemoryPlan, shape: EomShape, route: LadderRoute, workers: usize) {
+    plan.reserve(
+        "one product: 10 no^2 nv^2 + no^3 nv panel + trial vectors + ladder panel + its workers' \
+         packing rows",
+        product_elems(shape, route, workers),
+        Lifetime::Transient,
+    );
+}
+
+/// What the ladder's workers hold, in the messages about their number.
+const PACKING: &str = "EOM-CCSD RI ladder packing rows";
+
+/// The workers the RI ladder may pack on beside everything `plan` holds, at
+/// least the one it already charges; `plan` is charged for those that run.
+fn admit_ladder_workers(
+    plan: &mut MemoryPlan,
+    shape: EomShape,
+    route: LadderRoute,
+) -> Result<WorkerWidth, FerricError> {
+    let jobs = packing_jobs(shape.nv, route);
+    if jobs == 0 {
+        return Ok(WorkerWidth::UNBOUNDED);
+    }
+    let kept = plan
+        .reservations()
+        .iter()
+        .filter(|r| r.lifetime != Lifetime::Transient)
+        .fold(0usize, |n, r| n.saturating_add(r.bytes()));
+    let product = product_elems(shape, route, 0).saturating_mul(F64_BYTES);
+    let workers = WorkerWidth::admit(
+        plan.label(),
+        kept.saturating_add(product),
+        shape.nv.pow(2).saturating_mul(F64_BYTES),
+        plan.budget_bytes(),
+    )?;
+    reserve_product(plan, shape, route, workers.live_workers(PACKING, jobs));
+    Ok(workers)
+}
+
+/// Dense when it fits, otherwise the widest RI ladder block that fits with a
+/// packing row for each of its jobs (so that the block leaves every worker
+/// room, and never reads their number); an error naming the plan when even
+/// block 1 does not with one row.
 fn choose_route(shape: EomShape, budget: usize) -> Result<(LadderRoute, MemoryPlan), FerricError> {
     let dense = eom_memory_plan(shape, LadderRoute::Dense, budget);
     if dense.check().is_ok() {
         return Ok((LadderRoute::Dense, dense));
     }
     let block = ferric_core::memory::plan::widest_fitting(shape.nv, |block| {
-        eom_memory_plan(shape, LadderRoute::Ri { block }, budget)
-            .check()
-            .is_ok()
+        let route = LadderRoute::Ri { block };
+        let mut plan = eom_memory_plan(shape, route, budget);
+        reserve_product(&mut plan, shape, route, usize::MAX);
+        plan.check().is_ok()
     });
     let plan = eom_memory_plan(shape, LadderRoute::Ri { block }, budget);
     plan.check()?;
@@ -359,8 +437,12 @@ struct Blocks {
 enum Ladder {
     /// The pair-packed rows of `(ae|bf)` ([`packed_vacbd`]).
     Dense(Array2<f64>),
-    /// `B^P_ae` and the `a`-panel width.
-    Ri { b_vv: PanelStore, block: usize },
+    /// `B^P_ae`, the `a`-panel width and the workers that may pack at once.
+    Ri {
+        b_vv: PanelStore,
+        block: usize,
+        workers: WorkerWidth,
+    },
 }
 
 impl Ladder {
@@ -368,9 +450,15 @@ impl Ladder {
     fn apply(&self, tau: &ArrayD<f64>) -> Result<ArrayD<f64>, FerricError> {
         match self {
             Ladder::Dense(rows) => packed_dense_ladder(rows, tau, None),
-            Ladder::Ri { b_vv, block } => {
+            Ladder::Ri {
+                b_vv,
+                block,
+                workers,
+            } => {
                 let mut z = ArrayD::<f64>::zeros(tau.raw_dim());
-                ri_ladder_undressed_into(b_vv, tau, *block, &mut z)?;
+                workers.install(PACKING, || {
+                    ri_ladder_undressed_into(b_vv, tau, *block, &mut z)
+                })??;
                 Ok(z)
             }
         }
@@ -383,7 +471,7 @@ fn build_blocks(
     op: Operator,
     c_occ: &Array2<f64>,
     c_vir: &Array2<f64>,
-    route: LadderRoute,
+    (route, workers): (LadderRoute, WorkerWidth),
     ao: AoTier,
 ) -> Result<Blocks, FerricError> {
     let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
@@ -403,6 +491,7 @@ fn build_blocks(
             LadderRoute::Ri { block } => Ladder::Ri {
                 b_vv: aux_store(b_vv)?,
                 block,
+                workers,
             },
         },
     })
@@ -493,14 +582,22 @@ fn intermediates(
     // ebmf[e,b,m,f] = (me|bf)
     let ebmf = perm(ovvv, &[1, 2, 0, 3]);
     let w = ein("ebmf,miaf->eiab", &ebmf, t2)?;
-    let mut w_vovv = &(-0.5 * &perm(&w, &[0, 1, 3, 2])) - &w;
-    w_vovv = &w_vovv + &perm(&ebmf, &[1, 2, 3, 0]);
-    let tmp = &(-0.5 * &ebmf) + &perm(&ebmf, &[1, 0, 2, 3]);
-    w_vovv = &w_vovv + &ein("efmb,mifa->eiba", &tmp, &theta)?;
-    w_vovv = &w_vovv + &ein("meni,mnab->eiab", ovoo, &tau)?;
-    w_vovv = &w_vovv - &ein("me,miab->eiab", &fov, t2)?;
-    w_vovv = &w_vovv + &ein("ma,eimb->eiab", t1, &t_ovvo)?;
-    w_vovv = &w_vovv + &ein("ma,eimb->eiba", t1, &t_oovv)?;
+    // In place, each `no·nv³` tensor dropped after its last use: at most three
+    // of them beside `ovvv` and `w_vovv`, as the plan charges.
+    let mut w_vovv = perm(&w, &[0, 1, 3, 2]);
+    w_vovv *= -0.5;
+    w_vovv -= &w;
+    drop(w);
+    w_vovv += &perm(&ebmf, &[1, 2, 3, 0]);
+    let mut tmp = perm(&ebmf, &[1, 0, 2, 3]);
+    tmp.zip_mut_with(&ebmf, |t, &x| *t += -0.5 * x);
+    drop(ebmf);
+    w_vovv += &ein("efmb,mifa->eiba", &tmp, &theta)?;
+    drop(tmp);
+    w_vovv += &ein("meni,mnab->eiab", ovoo, &tau)?;
+    w_vovv -= &ein("me,miab->eiab", &fov, t2)?;
+    w_vovv += &ein("ma,eimb->eiab", t1, &t_ovvo)?;
+    w_vovv += &ein("ma,eimb->eiba", t1, &t_oovv)?;
     Ok(Imds {
         f_oo,
         f_vv,
@@ -681,7 +778,7 @@ impl EomCcsdOperator {
         }
         let nov = no * nv;
         let dim = nov + nov * (nov + 1) / 2;
-        let n_guess = (2 * n_roots).max(n_roots + 8).min(dim);
+        let n_guess = guess_count(n_roots, dim);
         let space = max_space
             .unwrap_or((n_guess + 10 * n_roots).max(50))
             .max(n_guess + 2 * n_roots)
@@ -711,6 +808,8 @@ impl EomCcsdOperator {
             &[VecHistory::want(DAVIDSON_LABEL, space, dim, 2)],
         )?[0]
             .tier;
+        // Last: more workers take only what the tensors leave.
+        let workers = admit_ladder_workers(&mut plan, shape, route)?;
         let charge = plan.commit()?;
 
         let eps = rhf.eps_r();
@@ -719,7 +818,7 @@ impl EomCcsdOperator {
         let c_vir = c.slice(s![.., nocc_total..nmo]).to_owned();
         let eo: Vec<f64> = (frozen_core..nocc_total).map(|p| eps[p]).collect();
         let ev: Vec<f64> = (nocc_total..nmo).map(|p| eps[p]).collect();
-        let blocks = build_blocks(obs, dfbs, op, &c_occ, &c_vir, route, ao)?;
+        let blocks = build_blocks(obs, dfbs, op, &c_occ, &c_vir, (route, workers), ao)?;
         let t1 = t1.clone().into_dyn();
         let t2 = t2.clone().into_dyn();
         let imds = intermediates(&t1, &t2, &blocks, &eo, &ev)?;

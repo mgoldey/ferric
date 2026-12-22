@@ -1167,7 +1167,7 @@ impl PackedLadder {
 ///
 /// A producer for [`Panels`], so the rows [`packed_vacbd`] holds whole can live
 /// on disk or be formed again on every pass. Its bits depend on the rows asked
-/// for and on `b_vv`'s panel width only.
+/// for and on `b_vv`'s panel width only. Holds [`packed_rows_scratch_elems`].
 pub fn packed_rows_into(
     b_vv: &mut Panels<'_>,
     nv: usize,
@@ -1189,14 +1189,25 @@ pub fn packed_rows_into(
         .ok_or_else(|| FerricError::General("packed ladder: rows not contiguous".into()))?;
     let mut src = VvSource::Same(b_vv);
     w_block(&mut src, PairRows::Upper(nv), (nv, nv), (p0, rows), out)?;
-    out.par_chunks_mut(cols).enumerate().for_each_init(
-        || vec![0.0; cols],
-        |tmp, (k, row)| {
-            let (a, b) = pair_at(p0 + k, nv);
-            pack_w_rows(nv, row, tmp, a == b);
-        },
-    );
+    // At most `PP_BLOCK_JOBS` pieces, each with one packing row.
+    out.par_chunks_mut(cols)
+        .enumerate()
+        .with_min_len(rows.div_ceil(PP_BLOCK_JOBS))
+        .for_each_init(
+            || vec![0.0; cols],
+            |tmp, (k, row)| {
+                let (a, b) = pair_at(p0 + k, nv);
+                pack_w_rows(nv, row, tmp, a == b);
+            },
+        );
     Ok(())
+}
+
+/// f64 [`packed_rows_into`] holds beside its output of `rows` rows, whatever the
+/// thread count: one packing row per piece.
+pub fn packed_rows_scratch_elems(nv: usize, rows: usize) -> usize {
+    rows.min(PP_BLOCK_JOBS)
+        .saturating_mul(nv.saturating_mul(nv))
 }
 
 /// The closed-shell ladder `Σ_cd (ac|bd) τ_ijcd` over the kept rows of
