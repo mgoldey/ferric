@@ -54,7 +54,11 @@ fn two_call_ring_algebra_matches_three_call_form() {
     let b: Vec<Array2<f64>> = rg.pairs.iter().map(|pb| pb.j_blk.clone()).collect();
     // an MP1-like amplitude as T so X != Y and both operand slots carry
     // structurally different data
-    let t: Vec<Array2<f64>> = rg.pairs.iter().map(|pb| -&pb.j_blk / &pb.denom).collect();
+    let t: Vec<Array2<f64>> = rg
+        .pairs
+        .iter()
+        .map(|pb| -pb.denom.divide(&pb.j_blk))
+        .collect();
 
     // 3-call form
     let bt = ring_product(&rg, &b, &t);

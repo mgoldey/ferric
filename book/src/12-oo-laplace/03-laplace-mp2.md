@@ -253,10 +253,10 @@ supply $1/\Delta$ point by point.
 > | Proof | `scripts/mp2_variant_identities.py`, claim 3 |
 > | Negative control | the half-exponent $-\tfrac12t \to -t$ must fail |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-mp2/src/laplace_os.rs::sos_j_square_trace`, `ferric-mp2/src/laplace.rs::laplace_exchange_energy` |
+> | Code | `ferric-mp2/src/laplace_os.rs::opposite_spin_energy`, `ferric-mp2/src/laplace.rs::laplace_exchange_energy` |
 > | Code test | `laplace_mp2_h2o_ccpvdz_vs_pyscf_dfmp2` in `crates/ferric-mp2/tests/validation_laplace_mp2.rs`: the MO energy, Coulomb and exchange, against the quadrature-isolated numpy reference, at most $3.1\times10^{-11}$ Ha |
 >
-> <!-- verified: id=laplace.factorization; script=scripts/mp2_variant_identities.py; claim=3; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/laplace_os.rs::sos_j_square_trace, ferric-mp2/src/laplace.rs::laplace_exchange_energy; rust_test=ferric-mp2/tests/validation_laplace_mp2.rs::laplace_mp2_h2o_ccpvdz_vs_pyscf_dfmp2 -->
+> <!-- verified: id=laplace.factorization; script=scripts/mp2_variant_identities.py; claim=3; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/laplace_os.rs::opposite_spin_energy, ferric-mp2/src/laplace.rs::laplace_exchange_energy; rust_test=ferric-mp2/tests/validation_laplace_mp2.rs::laplace_mp2_h2o_ccpvdz_vs_pyscf_dfmp2 -->
 
 ## The AO form of the Coulomb term {#laplace-mp2-ao-form-coulomb-term}
 
@@ -465,22 +465,22 @@ an open-shell reference.
 |---|---|---|
 | 1 | $y_{\min}$, $y_{\max}$, the grid (@eq:laplace-mp2-2, @eq:laplace-open-shell-range) | `opposite_spin_range`, `LaplaceQuadrature::new` |
 | 2 | $V$, $M = L^{-1}$ | `coulomb_metric_2c`, `cholesky_inverse_sqrt` |
-| 3 | `compute_mo`: $B^P_{ia}$, blocked transform then dressing | `eri3_mo_ov_blocked`, `dress_with_metric` |
+| 3 | full MP2, MO path: dressed $B^P_{ia}$ in occupied panels | `ov_pair_blocks_only` |
 | 3 (SOS) | $B^P_{ia}$ of each spin in occupied panels, one pass over the AO integrals when they fit | `ov_panels` |
 | 3′ | AO path: dressed $B^P_{\mu\nu}$, stored sparse (threshold $10^{-12}$) | `compute_ao`, `compute_sos_ao` |
-| 4 | `compute_mo`, per point: $B(t_k)$, then $\sum J^2$ and $\sum G\cdot G$ | `weighted_b_mo`, `sos_j_square_trace`, `laplace_exchange_energy` |
+| 4 | full MP2: per occupied pair, $(ia\|jb)$ against $D_{ij}^{ab}$ | `compute_mo_spin` |
 | 4 (SOS) | per panel and point: the panel's share of $J^\sigma(t_k)$; then the trace (@eq:laplace-open-shell) | `accumulate_j`, `lower_dot` |
-| 4′ | AO path, per point: $\underline P(t_k)$, $\underline Q(t_k)$, the trace (@eq:laplace-ao-trace) | `laplace_ao_coulomb_energy` |
+| 4′ | AO path, per point: $\underline P(t_k)$, $\underline Q(t_k)$, the trace (@eq:laplace-ao-trace), and (full MP2) $\sum G\cdot G$ | `laplace_ao_coulomb_energy`, `laplace_exchange_energy` |
 | 5 | $-\sum_k w_k(\ldots)$ | per-point terms collected, then summed in point order |
 
 Which path each entry point takes:
 
 | Entry | Coulomb term | Exchange term |
 |---|---|---|
-| `laplace-mp2` (`laplace_ri_mp2` → `compute_ao(.., None)`) | AO trace (@eq:laplace-ao-trace) | MO $G\cdot G$ |
+| `laplace-mp2` (`laplace_ri_mp2` → `compute_mo_spin`) | MO, per pair | MO, per pair |
 | `laplace-sos-mp2`, `mo` (default), closed or open shell | MO $J^\sigma = B^\sigma(t)B^\sigma(t)^{\mathsf T}$ (`compute_sos_mo`) | none |
 | `laplace-sos-mp2`, `ao` | AO trace (`compute_sos_ao(.., None)`) | none |
-| `LaplaceMp2::compute_mo` | MO | MO; library and tests only, the MO side of the MO ≡ AO checks |
+| `LaplaceMp2::compute_ao` (`laplace_lmp2` with a cutoff) | AO trace (@eq:laplace-ao-trace) | MO $G\cdot G$; library and tests, the AO side of the MO ≡ AO checks |
 
 Only the scaling depends on $t$. $B^P_{ia}$ is built once (step 3); each
 point rescales a copy by a diagonal factor, which takes $n_o + n_v$
@@ -490,35 +490,34 @@ stays near the size of $J$.
 
 ## The kernel {#laplace-mp2-kernel}
 
-The per-point MO energy is the `map` closure of the quadrature loop in
-`ferric-mp2/src/laplace.rs::LaplaceMp2::compute_mo`, the library and test
-driver, with the code's comments replaced by the equation terms:
+At fixed nodes the sum over $k$ can move inside the sum over orbitals. The
+full MP2 energy is then the RI-MP2 pair energy with $1/\Delta$ replaced by
+its quadrature,
+
+$$ D_{ij}^{ab} = \sum_k w_k\, e^{t_k(\varepsilon_i+\varepsilon_j-\varepsilon_a-\varepsilon_b)}, \qquad
+E = -\sum_{ijab} D_{ij}^{ab}\,(ia|jb)\,[2(ia|jb) - (ib|ja)] . $$
+
+`ferric-mp2/src/laplace.rs::LaplaceMp2::compute_mo_spin` evaluates it in the
+occupied-pair loop of RI-MP2: one block $(ia|jb)$ per pair serves every
+quadrature point, and no copy of $B^P_{ia}$ is made. Its inner loop over
+$b$, for one pair and one $a$ (`denominators` holds $D_{ij}^{ab}$):
 
 ```rust
-.map(|(&t, &w)| {
-    let b_t = weighted_b_mo(&b_flat, &occ_scale, &vir_scale, nocc, nvir, t); // B^P_ia(t_k)
-    let e_coul = sos_j_square_trace(&b_t);                                   // sum_PQ J_PQ(t_k)^2
-    let e_exch = laplace_exchange_energy(&b_t, naux, nocc, nvir, k_budget); // sum G[i,j] G[j,i]
-    -w * (2.0 * e_coul - e_exch)                                             // -w_k [2 J^2 - G.G]
-})
-.sum();
+for ((&g_ab, &g_ba), d) in g.row(a).iter().zip(g.column(a)).zip(&denominators) {
+    os_ij += d * g_ab * g_ab;            // D (ia|jb)^2
+    ss_ij += d * g_ab * (g_ab - g_ba);   // D (ia|jb) [(ia|jb) - (ib|ja)]
+}
 ```
 
-| Code | Equation |
-|---|---|
-| `t`, `w` | $t_k$, $w_k$ of (@eq:laplace-mp2-2) |
-| `b_t` | $B^P_{ia}(t_k)$, scaled by $e^{t\varepsilon_i/2}e^{-t\varepsilon_a/2}$ |
-| `e_coul` | $\sum_{PQ}J_{PQ}(t_k)^2$ |
-| `e_exch` | $\sum_{PQ}\sum_{ij}G_{PQ}[i,j]G_{PQ}[j,i]$ |
-
-The per-point terms are collected and added on one thread in point order,
-for the reason of section @sec:pair-kernel-parallel-loop-fixed-summation.
+Pairs $i<j$ count twice. The occupied orbitals are added in ascending order,
+so the energy has the same bits on any number of threads.
 
 The SOS energy, `ferric-mp2/src/laplace_os.rs::opposite_spin_energy`, has no exchange
-term, so nothing needs all of $B(t)$ at once. It reads the factors a panel of
-occupied orbitals at a time and adds each panel to $J^\sigma(t_k)$ of every point
-in flight. The core of `accumulate_j` is one GEMM per block of 128 columns,
-rows on and below the diagonal only:
+term and keeps the factorized form, so nothing needs all of $B(t)$ at once. It reads the
+factors a panel of occupied orbitals at a time and adds each panel to $J^\sigma(t_k)$ of
+every point in flight. The per-point terms are added on one thread in point order, for
+the reason of section @sec:pair-kernel-parallel-loop-fixed-summation. The core of
+`accumulate_j` is one GEMM per block of 128 columns, rows on and below the diagonal only:
 
 ```rust
 general_mat_mul(
@@ -552,9 +551,9 @@ Three points about it:
   and a per-virtual vector. Each $J$ element is a product of two $B(t)$, so
   the halves recombine into $e^{-t(\varepsilon_a - \varepsilon_i)}$. The
   negative control of verified equation @eq:laplace-identity changes this $\tfrac12$ to 1.
-- **The symmetric $J$.** `sos_j_square_trace` forms only the lower triangle
-  of $J = B(t)B(t)^{\mathsf T}$ and counts each off-diagonal square twice.
-  `accumulate_j` and `lower_dot` do the same for two matrices.
+- **The symmetric $J$.** `accumulate_j` forms only the lower triangle of
+  $J^\sigma = B^\sigma(t)B^\sigma(t)^{\mathsf T}$, and `lower_dot` counts each
+  off-diagonal product of $J^\alpha$ and $J^\beta$ twice.
 - **The exchange blocks.** `laplace_exchange_energy` reads `b_t` as an
   $(N_{\mathrm{aux}}n_o)\times n_v$ matrix $X$. It forms
   $Y = X_{\mathrm{blk}}X^{\mathsf T}$ in blocks of whole auxiliary indices $P$,
@@ -577,6 +576,9 @@ Three points about it:
   $n_{\mathrm{workers}}/8$. The code warns when that happens
   (`warn_if_task_workers_exceed_nominal`). The per-task share has a
   64 MiB floor (`MIN_PER_TASK`), which depends on nothing ambient.
+- **MO path, full MP2.** It holds $B_{ov}$ ($N_{\mathrm{aux}}n_on_v$) in
+  memory, on scratch disk or recomputed, as `[memory] storage` and the budget
+  say, and $n_on_v^2$ per worker.
 - **SOS, MO path.** The factors of all spins, $N_{\mathrm{aux}}\sum_\sigma
   n_o^\sigma n_v^\sigma$ numbers, are kept in memory when they fit beside one point's
   matrices, else on scratch disk or recomputed from the AO integrals, in panels
@@ -586,17 +588,15 @@ Three points about it:
   points reads the factors again. The panel height follows the shapes and
   the budget, so memory, disk and recompute give the same bits. The dense AO
   tensor is never required; the AO source spills when it does not fit.
-- **`compute_mo`.** It holds $B_{ov}$ ($N_{\mathrm{aux}}n_on_v$) and one weighted
-  copy per point in flight.
 - **AO path.** It holds two $N_{\mathrm{aux}}N^2$ tensors at once, plus the
   sparsified copy. It fails fast when `laplace_dressing_peak_bytes` exceeds
-  the budget.
+  the budget. Every point reads the whole tensor, so it has no disk or
+  recomputed form, and says so under `storage = "disk"` or `"recompute"`.
 - **Choosing a path.** The AO peak grows as $N_{\mathrm{aux}}N^2$ against
   $N_{\mathrm{aux}}n_on_v$ for `mo`. For `laplace-sos-mp2` the two give the
   same energy (section @sec:laplace-mp2-anchors), so `mo` is the path to use when memory is
-  short. The kind `laplace-mp2` always takes the AO Coulomb path
-  (`laplace_ri_mp2` calls `compute_ao(.., None)`) and has no MO route from
-  the CLI.
+  short. The kind `laplace-mp2` always takes the MO
+  path.
 
 ## Anchors {#laplace-mp2-anchors}
 

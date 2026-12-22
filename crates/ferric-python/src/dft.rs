@@ -108,6 +108,20 @@ impl MethodResult for PyDftResult {
 
 #[pymethods]
 impl PyDftResult {
+    /// Molecular orbitals the SCF kept. Below the number of basis functions
+    /// when the basis is nearly linearly dependent; the MO columns after
+    /// these are zero and carry the placeholder energy 1e6.
+    #[getter]
+    fn n_retained(&self) -> PyResult<usize> {
+        crate::scf::retained_and_dropped(&self.scf_data.mos_alpha).map(|(kept, _)| kept)
+    }
+    /// Basis functions the SCF dropped as linearly dependent: 0 for a
+    /// well-conditioned basis. When it is not 0 the certificate's `lindep`
+    /// entry gives the cutoff and the smallest overlap eigenvalue kept.
+    #[getter]
+    fn n_dropped(&self) -> PyResult<usize> {
+        crate::scf::retained_and_dropped(&self.scf_data.mos_alpha).map(|(_, dropped)| dropped)
+    }
     /// The DF-guess pre-stage (`df_guess=`), as `RhfResult.df_guess`;
     /// `iterations` counts the ladder's exact-stage iterations only.
     #[getter]
@@ -192,14 +206,15 @@ impl PyDftResult {
         PyArray2::from_array(py, &self.scf_data.density_total)
     }
 
-    /// Kohn-Sham orbital energies (Hartree), ascending: the eigenvalues of
-    /// the converged Fock matrix, one per column of `mo_coefficients()`.
+    /// Kohn-Sham orbital energies (Hartree), one per column of
+    /// `mo_coefficients()`: occupied, then virtual, each block ascending (the
+    /// whole list too, unless maximum overlap held a non-aufbau state).
     fn orbital_energies<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_vec(py, self.scf_data.eps_alpha.clone())
     }
 
-    /// Kohn-Sham MO coefficients C (n_bf x n_mo), column k = MO k in
-    /// ascending energy order (the matrix `eval_mo_on_points` indexes).
+    /// Kohn-Sham MO coefficients C (n_bf x n_mo), column k = MO k in the
+    /// order of `orbital_energies()` (the matrix `eval_mo_on_points` indexes).
     fn mo_coefficients<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.scf_data.mos_alpha)
     }

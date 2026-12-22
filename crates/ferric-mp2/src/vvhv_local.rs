@@ -36,8 +36,8 @@ use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 
 use crate::boys::LAMBDA_BOYS_SOLVER;
 use crate::lmp2_amplitude::{
-    boys_error, canonical_orth, cross_overlap_with_minimal_atoms, eigh, solve_spd, StageTimings,
-    VvHv, LMP2_BOYS_MAX_SWEEPS,
+    boys_error, build_vvhv_traced_dense, canonical_orth, cross_overlap_with_minimal_atoms, eigh,
+    solve_spd, StageTimings, VvHv, LMP2_BOYS_MAX_SWEEPS,
 };
 use crate::lmp2_certificate::CertValue;
 use crate::vvhv_bsr::{
@@ -721,6 +721,22 @@ pub(crate) fn build_vvhv_local_with(
     let s = overlap(obs);
     let nao = obs.nbasis();
     let nocc_total = (mol.nelec() as usize) / 2;
+    let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
+    if nmo < nao {
+        // The domain solves below invert blocks of S and take every AO as a
+        // candidate: neither exists once the SCF dropped a function.
+        eprintln!(
+            "local VV-HV: {} linearly dependent function(s) dropped by the SCF; running the \
+             dense build",
+            nao - nmo
+        );
+        let (vv, hard_aos) = build_vvhv_traced_dense(mol, obs, obs_bs, rhf, f_ao)?;
+        return Ok(LocalVvhv {
+            vv,
+            hard_aos,
+            stats,
+        });
+    }
     let (atom_group, ng) = atom_groups(mol);
     stats.n_groups = ng;
     let a2a = obs.ao_to_atom();

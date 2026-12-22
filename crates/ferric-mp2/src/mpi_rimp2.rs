@@ -859,6 +859,7 @@ fn distributed(
     rhf: &ScfResult,
     config: &RiMp2Config,
 ) -> Result<Route, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, config.frozen_core, "RI-MP2")?;
     let (rank, size) = (ctx.rank, ctx.size);
     let eps = rhf.eps_r();
     let (dims, c_occ, c_vir) = active_mo_blocks(mol, obs, rhf, config.frozen_core)?;
@@ -955,8 +956,9 @@ fn distributed(
             return Ok(mo_band);
         }
         let tok = acc.begin("3c AO (P|mn)");
+        let source_budget = crate::mo_factors::ao_source_budget(band_budget, rows, obs_r.nbasis())?;
         let mut src =
-            ThreeIndexSource::build_band(op, obs_r, dfbs, band_budget, aux_rows.0, aux_rows.1)?;
+            ThreeIndexSource::build_band(op, obs_r, dfbs, source_budget, aux_rows.0, aux_rows.1)?;
         acc.stop(tok);
         let tok = acc.begin("MO transform (own aux rows)");
         src.for_each_block(|blk| {

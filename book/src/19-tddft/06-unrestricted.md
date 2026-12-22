@@ -118,8 +118,8 @@ VV10 stays refused.
 $n_\alpha$ and $n_\beta$ come from the molecule's charge and multiplicity,
 and the occupied orbitals are the lowest $n_\sigma$ of each spin.
 
-- **A non-aufbau (MOM) reference** is refused, because its density is not
-  built from those orbitals.
+- **A non-aufbau (MOM) reference** is refused: an occupied orbital lies above
+  a virtual one, so the orbital-energy differences are not all positive.
 - **A triplet request** is refused, since the roots are not spin-adapted.
   What an open-shell reference gives is every spin-conserving
   ($\Delta M_S = 0$) excitation. For a triplet ground state such as O2

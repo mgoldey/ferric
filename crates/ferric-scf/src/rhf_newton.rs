@@ -52,10 +52,12 @@ use crate::fock::{JBuilder, KBuilder};
 use crate::rhf::build_jk_with_pool_homogeneous;
 use crate::rohf_newton::FxcResponse;
 use crate::screening::SchwarzBounds;
+use ferric_core::orbitals::{active_vir, leading_block, leading_columns, pad_mo_columns};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ndarray::Array2;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
 thread_local! {
@@ -257,7 +259,8 @@ pub struct RhfNewtonInputs<'a> {
     pub prep: &'a PreparedBasis,
     /// Schwarz bounds for the response J/K builds.
     pub bounds: &'a SchwarzBounds,
-    /// MO coeffs (n × n), columns ordered occ | virt.
+    /// MO coeffs (n × n_mo), columns ordered occ | virt. Zero columns padded
+    /// in for a linearly dependent basis may trail them.
     pub c: &'a Array2<f64>,
     /// Fock in the MO basis (current iter).
     pub f_mo: &'a Array2<f64>,
@@ -285,6 +288,29 @@ pub struct RhfNewtonInputs<'a> {
     pub ooc_budget: usize,
 }
 
+impl RhfNewtonInputs<'_> {
+    /// The MO matrix and MO Fock without the padding of a linearly dependent
+    /// basis (borrowed when nothing was dropped). `CᵀFC` gives a padded
+    /// orbital the energy 0, so every rotation into one would enter the
+    /// orbital Hessian as a false root at `-F[i,i]`.
+    pub(crate) fn retained(&self) -> Result<RetainedMos<'_>, FerricError> {
+        let n = self.nocc + active_vir(self.c, self.nocc)?;
+        Ok((leading_columns(self.c, n), leading_block(self.f_mo, n)))
+    }
+
+    /// These inputs over the MOs `kept` ([`Self::retained`]).
+    pub(crate) fn over<'s>(&'s self, kept: &'s RetainedMos<'_>) -> RhfNewtonInputs<'s> {
+        RhfNewtonInputs {
+            c: &kept.0,
+            f_mo: &kept.1,
+            ..*self
+        }
+    }
+}
+
+/// An MO matrix and an operator in its basis, both without padded orbitals.
+pub(crate) type RetainedMos<'a> = (Cow<'a, Array2<f64>>, Cow<'a, Array2<f64>>);
+
 /// One damped-Newton step on RHF/RKS MO coefficients.
 ///
 /// Returns `(C_new, kmax)` where `kmax` is the ∞-norm of the rotation (a
@@ -301,7 +327,10 @@ pub fn rhf_newton_step(
     cg_max_iter: usize,
     cg_conv: f64,
 ) -> Result<(Array2<f64>, f64), FerricError> {
-    let n = inp.c.nrows();
+    let padded_to = inp.c.ncols();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c.ncols();
     let no = inp.nocc;
 
     // EnginePool is geometry/basis-only (density-independent) — build ONCE
@@ -342,7 +371,7 @@ pub fn rhf_newton_step(
     }
 
     let c_new = crate::cayley::apply_cayley_ov(inp.c, &k, no, n)?;
-    Ok((c_new, kmax))
+    Ok((pad_mo_columns(c_new, padded_to), kmax))
 }
 
 /// Preconditioned conjugate-gradient refinement of `k` (on entry the diagonal
@@ -415,7 +444,7 @@ pub fn hessian_matvec_jk(
     jk: Option<&ScfJkResponse<'_, '_>>,
 ) -> Result<Array2<f64>, FerricError> {
     HVP_CALLS.with(|c| c.set(c.get() + 1));
-    let n = inp.c.nrows();
+    let n = inp.c.ncols();
     let no = inp.nocc;
 
     // Single-set MO density perturbation, then AO transform.
@@ -441,7 +470,7 @@ fn singlet_from_response(
     dj: Array2<f64>,
     dk: Option<Array2<f64>>,
 ) -> Result<Array2<f64>, FerricError> {
-    let n = inp.c.nrows();
+    let n = inp.c.ncols();
     let no = inp.nocc;
     // F = H + J − ½·K_total  ⇒  δF = δJ − ½·δK_total. For ω = 0, K_total =
     // k_mix·K[Coulomb]; for ω ≠ 0 it is c_SR·K[erfc(ω)] + c_LR·K[erf(ω)] from
@@ -684,7 +713,7 @@ pub fn triplet_hessian_matvec_jk(
     pool: &EnginePool,
     jk: Option<&ScfJkResponse<'_, '_>>,
 ) -> Result<Array2<f64>, FerricError> {
-    let n = inp.c.nrows();
+    let n = inp.c.ncols();
     let no = inp.nocc;
 
     // SAME density perturbation as the singlet channel: δD = 2·C(κ+κᵀ)Cᵀ.
@@ -707,7 +736,7 @@ pub fn triplet_hessian_matvec_jk(
 /// The triplet `H·κ` given its response Fock `δF = −½·δK_total` (the rest of
 /// [`triplet_hessian_matvec_jk`], shared with [`hessian_matvecs_direct`]).
 fn triplet_from_response(inp: &RhfNewtonInputs, k: &Array2<f64>, df: &Array2<f64>) -> Array2<f64> {
-    let n = inp.c.nrows();
+    let n = inp.c.ncols();
     let no = inp.nocc;
     let df_mo = inp.c.t().dot(df).dot(inp.c);
     let mut h = occ_virt_block(&df_mo, no, n);
@@ -747,7 +776,7 @@ pub fn hessian_matvecs_direct(
     triplet: bool,
 ) -> Result<Vec<Array2<f64>>, FerricError> {
     HVP_CALLS.with(|c| c.set(c.get() + ks.len()));
-    let n = inp.c.nrows();
+    let n = inp.c.ncols();
     let no = inp.nocc;
     let singles: Vec<Array2<f64>> = ks.iter().map(|k| ao_from_ov(inp.c, k, no, n)).collect();
     let dds: Vec<Array2<f64>> = singles.iter().map(|d| 2.0 * d).collect();

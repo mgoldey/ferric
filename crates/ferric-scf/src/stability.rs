@@ -421,7 +421,9 @@ pub fn uhf_internal_stability(
     inp: &UhfNewtonInputs,
     cfg: &StabilityConfig,
 ) -> Result<StabilityResult, FerricError> {
-    let n = inp.c_a.nrows();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c_a.ncols();
     let (na, nb) = (inp.nocc_a, inp.nocc_b);
     let (nva, nvb) = (n - na, n - nb);
     let dim_a = nva * na;
@@ -540,7 +542,9 @@ pub fn rhf_internal_stability_jk(
     jk: Option<&crate::rhf_newton::ScfJkResponse<'_, '_>>,
     cfg: &StabilityConfig,
 ) -> Result<StabilityResult, FerricError> {
-    let n = inp.c.nrows();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c.ncols();
     let no = inp.nocc;
     let nv = n - no;
     let dim = nv * no;
@@ -649,7 +653,9 @@ pub fn rhf_external_stability_jk(
             StabilitySkip::TripletXcKernel.reason()
         )));
     }
-    let n = inp.c.nrows();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c.ncols();
     let no = inp.nocc;
     let nv = n - no;
     let dim = nv * no;

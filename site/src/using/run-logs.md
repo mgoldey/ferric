@@ -150,6 +150,13 @@ records it as `guess_ri_j_auto_split` (as its iterations are
 `guess_scf_iter`), so `ri_j_auto_split` is only ever the decision of the SCF
 whose energy is the run's answer.
 
+### `lindep`
+
+Written when the SCF dropped functions from a nearly linearly dependent basis,
+and only then: `dropped`, `retained`, `n_basis`, `cutoff` (the overlap
+eigenvalue below which a direction is dropped) and `smallest_kept_eigenvalue`.
+See [Convergence](../methods/scf.md#convergence).
+
 ### `run_end`
 
 The terminal record: `energy`, `converged`, `exit`, `wall_s`, `cpu_s` and

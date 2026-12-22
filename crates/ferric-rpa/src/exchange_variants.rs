@@ -1310,7 +1310,7 @@ pub enum RingIntegrals<'a> {
     /// [`ferric_mp2::mo_factors::dressed_mo_blocks`]).
     Ri(&'a PreparedBasis),
     /// Exact four-centre integrals: the dense AO tensor
-    /// ([`ferric_mp2::canonical::dense_ao_eri`]) factorized exactly by a
+    /// ([`ferric_integrals::dense_eri::dense_ao_eri`]) factorized exactly by a
     /// symmetric eigendecomposition over AO pairs. `nbas⁴` memory and
     /// `O(nbas⁶)` time: small molecules only. Needs an operator whose kernel
     /// is positive semidefinite (Coulomb, erf, erfc); an indefinite one is
@@ -1377,7 +1377,7 @@ fn exact_ao_factors(obs: &PreparedBasis, op: Operator) -> Result<Array2<f64>, Fe
     )?;
     let pair_idx: Vec<(usize, usize)> = Triangle::Lower.pairs(nbas).collect();
     let g = {
-        let ao = ferric_mp2::canonical::dense_ao_eri(obs, op)?;
+        let ao = ferric_integrals::dense_eri::dense_ao_eri(obs, op)?;
         let at = |(m, n): (usize, usize), (l, t): (usize, usize)| {
             ao[((m * nbas + n) * nbas + l) * nbas + t]
         };
@@ -1545,6 +1545,9 @@ pub fn build_ring_problem(
     memory_budget_bytes: Option<usize>,
 ) -> Result<RingProblem, FerricError> {
     let budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
+    // The retained MOs only: the virtual block is re-diagonalized below, where
+    // a padded column would come back as a virtual at 0 Ha.
+    let scf = &*scf.retained()?;
     // Refuse the dense blocks before any integral is formed.
     {
         let nmo = scf.mos_a().ncols();
@@ -1567,6 +1570,7 @@ pub fn build_ring_problem(
             "rpa variants: a restricted reference must be closed shell".into(),
         ));
     }
+    ferric_scf::occupations::require_gap(mol, scf, "rpa variants")?;
     let one = |op: Operator| ring_problem_for(mol, obs, ints, op, scf, frozen_core, budget);
     match signed_split(op) {
         // terf = Coulomb − terfc, each fitted in its own positive definite

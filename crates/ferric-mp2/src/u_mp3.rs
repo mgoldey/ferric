@@ -268,6 +268,7 @@ pub(crate) fn spin_orbitals(
     frozen_core: usize,
 ) -> Result<SpinOrbitals, FerricError> {
     let first = nocc - active_occ(nocc, frozen_core)?;
+    let c = &*ferric_core::orbitals::retained_mos(c)?;
     let nmo = c.ncols();
     if eps.len() < nmo || nocc > nmo {
         return Err(FerricError::General(format!(
@@ -289,6 +290,7 @@ fn reference_orbitals(
     scf: &ScfResult,
     frozen_core: usize,
 ) -> Result<[SpinOrbitals; 2], FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, scf, frozen_core, "MP3")?;
     let (na, nb) = occupations(mol)?;
     if matches!(scf.spin, Spin::Restricted) {
         if na != nb {

@@ -69,7 +69,7 @@ impl LocalShapes {
     }
 
     /// After the SCF: the virtuals the closed-shell reference `rhf` retains
-    /// ([`crate::rimp2::active_vir`]).
+    /// ([`ferric_core::orbitals::active_vir`]).
     pub fn of_reference(
         mol: &Molecule,
         rhf: &ScfResult,
@@ -81,7 +81,7 @@ impl LocalShapes {
             nbas: rhf.mos_alpha.nrows(),
             naux,
             no: crate::rimp2::active_occ(nocc, frozen_core)?,
-            nv: crate::rimp2::active_vir(&rhf.mos_alpha, nocc)?,
+            nv: ferric_core::orbitals::active_vir(&rhf.mos_alpha, nocc)?,
         })
     }
 }
@@ -142,12 +142,16 @@ pub struct LocalAdmission {
 
 /// Bytes of the full ε = 0 ragged pair space for `no` occupied and `nv`
 /// virtual orbitals: every ordered pair `(i, j)` holds the whole virtual
-/// space (integral block, denominators and the two virtual Fock blocks in
-/// f64, the pattern in bytes, four `nv`-long index vectors).
+/// space (its integral block in f64, the pattern in bytes, four `nv`-long
+/// index vectors and the two energy vectors of its denominators), every
+/// unique pair one virtual Fock block.
 pub fn exact_ragged_bytes(no: usize, nv: usize) -> usize {
     let pairs = no.saturating_mul(no);
     let nv2 = nv.saturating_mul(nv);
-    pairs.saturating_mul(nv2.saturating_mul(4 * 8 + 1).saturating_add(4 * 8 * nv))
+    let unique = no.saturating_mul(no + 1) / 2;
+    pairs
+        .saturating_mul(nv2.saturating_mul(8 + 1).saturating_add(6 * 8 * nv))
+        .saturating_add(unique.saturating_mul(nv2).saturating_mul(8))
 }
 
 /// The plan of `model`'s smallest tier on `s`, against `budget_bytes`: the

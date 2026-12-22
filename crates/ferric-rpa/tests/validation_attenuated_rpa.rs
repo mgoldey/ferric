@@ -127,7 +127,7 @@ const U0: f64 = 0.5;
 /// default `RsMp2RpaConfig::default().omega`.
 const OMEGAS: [f64; 4] = [
     0.2,
-    0.420 * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
+    0.420 * ferric_core::units::BOHR_INV_PER_ANG_INV,
     0.42,
     1.0,
 ];

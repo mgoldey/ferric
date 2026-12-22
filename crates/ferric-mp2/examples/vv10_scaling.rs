@@ -14,12 +14,13 @@ use std::time::Instant;
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
+use ferric_core::units::BOHR_PER_ANG;
 use ferric_dft::grid::AtomicGridConfig;
 use ferric_dft::libxc::Vv10Params;
 use ferric_dft::vv10::{Vv10Damping, Vv10Screen};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::att_vv10::{vv10_energy_on_density, vv10_energy_on_density_screened, BOHR_PER_ANG};
+use ferric_mp2::att_vv10::{vv10_energy_on_density, vv10_energy_on_density_screened};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 

@@ -51,11 +51,12 @@
 
 use ferric_core::memory::pool::{self, Reservation};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::{ActiveOccupied, Virtuals};
 use ferric_core::worker_width::ordered_waves;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_pcm::{tessera_mo_potential_blocks, PcmConfig, PcmContext};
-use ndarray::{s, Array1, Array2, ArrayView2};
+use ndarray::{s, Array1, Array2};
 
 /// `(n_tess)^2` matrices alive at once while the response matrix is built
 /// (`ferric_tddft::pcm::PCM_SETUP_MATRICES`).
@@ -268,7 +269,7 @@ fn tessera_sum(
 
 impl PcmBlock {
     /// Build the cavity, `Q_sym` at the response dielectric and `L` for the
-    /// `(ia)` window `mos[:, first_act..nocc_total]` x `mos[:, nocc_total..+nvir]`.
+    /// `(ia)` space of the columns `(occ, vir)` of `mos`.
     /// The setup peak is checked against the budget before any `(n_tess)^2`
     /// matrix exists; the resident planes stay charged to the shared pool for
     /// the life of the returned reservation.
@@ -276,13 +277,12 @@ impl PcmBlock {
         cfg: &BsePcm,
         mol: &Molecule,
         obs: &PreparedBasis,
-        mos: ArrayView2<'_, f64>,
-        window: (usize, usize, usize),
+        mos: &Array2<f64>,
+        (occ, vir): (ActiveOccupied, Virtuals),
         budget: Option<usize>,
         full: bool,
     ) -> Result<(Self, Reservation), FerricError> {
-        let (first_act, nocc_total, nvir) = window;
-        let nocc = nocc_total - first_act;
+        let (nocc, nvir) = (occ.len(), vir.len());
         let n = nocc * nvir;
         let tess = match cfg.pcm.cavity.as_ref() {
             Some(t) => t.clone(),
@@ -346,8 +346,8 @@ impl PcmBlock {
         };
         let ctx = PcmContext::from_tesserae(tess, &resp_cfg)?;
         let q = ctx.response_matrix()?;
-        let c_occ = mos.slice(s![.., first_act..nocc_total]);
-        let c_vir = mos.slice(s![.., nocc_total..nocc_total + nvir]);
+        let c_occ = occ.columns(mos);
+        let c_vir = vir.columns(mos);
         if !cfg.state_specific {
             let mut out =
                 tessera_mo_potential_blocks(ctx.probe(), obs, ctx.tesserae(), &[(c_occ, c_vir)])?;
@@ -875,6 +875,7 @@ fn pcg(
 mod tests {
     use super::*;
     use ferric_core::basis;
+    use ferric_core::orbitals::OrbitalSpace;
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::operator::Operator;
     use ferric_pcm::tessera_mo_potentials;
@@ -919,12 +920,13 @@ mod tests {
     }
 
     fn block(w: &Water, cfg: &BsePcm, full: bool) -> PcmBlock {
+        let space = OrbitalSpace::checked(w.nocc, w.nocc + w.nvir, 0).unwrap();
         PcmBlock::build(
             cfg,
             &w.mol,
             &w.obs,
-            w.mos.view(),
-            (0, w.nocc, w.nvir),
+            &w.mos,
+            (space.active_occupied(), space.virtuals()),
             None,
             full,
         )

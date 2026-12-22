@@ -41,7 +41,7 @@ use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::ScfResult;
 
-const ANG_INV: f64 = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+const ANG_INV: f64 = ferric_core::units::BOHR_INV_PER_ANG_INV;
 const OMEGAS_ANG: [f64; 3] = [0.2, 0.42, 0.673];
 const BOTH: [RsMp2RpaFormulation; 2] = [
     RsMp2RpaFormulation::DeltaLr,

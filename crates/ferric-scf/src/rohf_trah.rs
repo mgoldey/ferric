@@ -81,6 +81,7 @@ use crate::rhf::{PeriodicInjection, RhfConfig, XcBuilder};
 use crate::stability::{davidson_lowest, StabilityConfig};
 use crate::trah::{solve_trust_region, TrahConfig};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::{pad_mo_columns, pad_orbital_energies, retained_mos};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -553,6 +554,12 @@ pub fn rohf_second_order(
             model.overlap().dim()
         )));
     }
+    // The rotation space holds the retained MOs only. A padded column has
+    // Fock diagonal 0, so it would add a Hessian root at -F[i,i] and sort in
+    // front of the virtuals when they are made semicanonical. The returned
+    // point keeps the retained columns.
+    let c0 = &*retained_mos(c0)?;
+    let n = c0.ncols();
     if nd + no > n {
         return Err(FerricError::General(format!(
             "rohf_second_order: {} occupied orbitals exceed {n} MOs",
@@ -567,10 +574,12 @@ pub fn rohf_second_order(
     // `trah.davidson_max_vecs` vectors of length np + 1 and is included.
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.budget_bytes);
     let dav_bytes = 2 * cfg.trah.davidson_max_vecs.max(4) * (np + 1) * 8;
-    let work_bytes = 40 * n * n * 8 + dav_bytes;
+    // The working matrices are AO- and MO-sized; the AO size bounds both.
+    let n_ao = c0.nrows();
+    let work_bytes = 40 * n_ao * n_ao * 8 + dav_bytes;
     ferric_core::memory::check_alloc(
         &format!(
-            "ROHF second-order working set (n = {n}: ~40 n×n matrices + the AH Davidson \
+            "ROHF second-order working set (n = {n_ao}: ~40 n×n matrices + the AH Davidson \
              subspace, {np} rotations)"
         ),
         work_bytes,
@@ -1064,6 +1073,7 @@ pub fn solve_rohf_injected_second_order<'a>(
         });
     }
     let (c, eps, f_eff) = semicanonicalize(&pt, &model.s, nocc_double, nocc_open)?;
+    let (c, eps) = (pad_mo_columns(c, n), pad_orbital_energies(eps, n));
     let result = ScfResult {
         pcm: None,
         guess_basis: None,

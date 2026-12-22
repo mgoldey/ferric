@@ -475,6 +475,7 @@ pub fn sos_local_energy(
 ) -> Result<(f64, LocalStats), FerricError> {
     let nocc_total = mol.nelec() as usize / 2;
     let naux = dfbs.nbasis();
+    let rhf = &*rhf.retained()?;
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
     let c_occ = c.slice(s![.., frozen_core..nocc_total]).to_owned();
@@ -525,6 +526,11 @@ pub fn sos_local_energy(
         ferric_core::memory::resolve_budget_bytes(memory_budget_bytes),
     )
     .map_err(|e| FerricError::General(format!("{e}, or reduce domain_cutoff_bohr")))?;
+
+    ferric_tensors::store::memory_only_notice(
+        "laplace-SOS-MP2 local (every point reads the whole local factor)",
+        8 * naux * nx.max(2 * st.t_size),
+    )?;
 
     let t1 = Instant::now();
     let x = occ_half_transform(op, obs, dfbs, &boys.c_loc, &dom)?;

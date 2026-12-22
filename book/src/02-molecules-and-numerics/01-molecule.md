@@ -296,7 +296,7 @@ electrons, and counting its element's core would freeze valence orbitals of
 the real atoms.
 
 Where the count enters an energy, chapters @sec:mp2 and @sec:coupled-cluster use
-`ferric-mp2/src/rimp2.rs::active_occ`, which returns an error rather than
+`ferric-core/src/orbitals.rs::active_occ`, which returns an error rather than
 underflow when the freeze covers every occupied orbital.
 
 ## Known limits

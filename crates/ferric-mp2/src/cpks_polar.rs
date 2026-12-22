@@ -11,7 +11,7 @@
 //! diagnostics.
 
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::OrbitalSpace;
+use ferric_core::orbitals::{active_vir, OrbitalSpace};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -49,6 +49,7 @@ pub fn mp2_polarizability_analytic(
     rhf: &ScfResult,
     mp2_config: &RiMp2Config,
 ) -> Result<Mp2Polarizability, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "MP2 polarizability")?;
     analytic_alpha_relaxed(ctx, mol, obs, dfbs, op, bounds, rhf, mp2_config)
 }
 
@@ -224,11 +225,11 @@ pub fn mp2_polarizability_analytic_hf(
     if !matches!(rhf.spin, Spin::Restricted) {
         return Err(FerricError::General("cpks HF α: Restricted only".into()));
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "HF polarizability")?;
     let c = rhf.mos_r();
     let eps = rhf.eps_r();
-    let nbas = obs.nbasis();
     let nocc = (mol.nelec() / 2) as usize;
-    let nvir = nbas - nocc;
+    let nvir = active_vir(c, nocc)?;
     let orb = OrbitalSpace::new(nocc, nvir, nocc, 0);
     // No RiMp2Config reachable on this pure-HF-α path — hoist ONE resolve
     // here (not per CG iteration / per axis) rather than re-resolving inside
@@ -285,7 +286,7 @@ pub fn mp2_polarizability_analytic_hf(
     })
 }
 
-use crate::rimp2::compute_mp2_intermediates;
+use crate::rimp2::compute_mp2_intermediates_ov_only;
 
 /// DIAGNOSTIC: analytic U-driven SCF density response ∂D vs FD of the converged
 /// SCF density. Returns (‖analytic‖, ‖fd‖, max|Δ|). Validates U normalization.
@@ -303,8 +304,8 @@ pub fn debug_dd_norms(
 ) -> Result<(f64, f64, f64), FerricError> {
     let nbas = obs.nbasis();
     let nocc = (mol.nelec() / 2) as usize;
-    let nvir = nbas - nocc;
     let c = rhf.mos_r();
+    let nvir = active_vir(c, nocc)?;
     let eps = rhf.eps_r();
     let orb = OrbitalSpace::new(nocc, nvir, nocc, 0);
     // No RiMp2Config reachable on this diagnostic path — hoist ONE resolve
@@ -371,8 +372,8 @@ pub fn debug_dd_traces(
 ) -> Result<([f64; 3], [f64; 3]), FerricError> {
     let nbas = obs.nbasis();
     let nocc = (mol.nelec() / 2) as usize;
-    let nvir = nbas - nocc;
     let c = rhf.mos_r();
+    let nvir = active_vir(c, nocc)?;
     let eps = rhf.eps_r();
     let orb = OrbitalSpace::new(nocc, nvir, nocc, 0);
     let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
@@ -436,7 +437,7 @@ pub fn debug_emp2_at_field(
         }
     }
     let r = crate::ff_polar::solve_rhf_with_external(ctx, mol, obs, bounds, scf_config, &v)?;
-    Ok(compute_mp2_intermediates(mol, obs, dfbs, op, &r, mp2_config)?.e_mp2)
+    Ok(compute_mp2_intermediates_ov_only(mol, obs, dfbs, op, &r, mp2_config)?.e_mp2)
 }
 
 /// Build (2J−K)[D]_vo in MO from an MO-basis density `dm_mo`, via build_jk on the
@@ -473,7 +474,7 @@ fn veff_vo_mo(
 
 /// Static relaxed RI-MP2 1-PDM in AO, `D = 2δ_core + (P+Pᵀ) + z`:
 ///   • P_oo, P_vv from `build_mp2_density`, assembled as P + Pᵀ.
-///   • `Xvo = L + (2J−K)[dm_P]_vo`   (L = build_lagrangian; dm_P = the P+Pᵀ density).
+///   • `Xvo = L + (2J−K)[dm_P]_vo`   (L = `P·F` + `Imatᵀ − Imat`; dm_P = the P+Pᵀ density).
 ///   • `(Δε + ½·compute_az_product) z = −Xvo`, the (A+B) Hessian of `solve_zvector`
 ///     (the two give the same z to the CG tolerance).
 ///
@@ -499,7 +500,8 @@ pub fn static_relaxed_density_ao(
             "static_relaxed_density_ao", mp2_config.frozen_core
         )));
     }
-    let inter = compute_mp2_intermediates(mol, obs, dfbs, op, rhf, mp2_config)?;
+    let rhf = &*rhf.retained()?;
+    let inter = compute_mp2_intermediates_ov_only(mol, obs, dfbs, op, rhf, mp2_config)?;
     let (nocc, nvir, first_occ, nocc_total) =
         (inter.nocc, inter.nvir, inter.first_occ, inter.nocc_total);
     let c = rhf.mos_r();
@@ -525,33 +527,31 @@ pub fn static_relaxed_density_ao(
         }
     }
 
-    // L = ferric Lagrangian (integral part; == PySCF Imat_vo to 4e-17 for canonical).
+    // L = the P·F terms (zero for canonical orbitals) + Imat[i,a] − Imat[a,i],
+    // the orbital derivative `solve_zvector` uses, from x_ov and b_full panels.
     let f_mo = c.t().dot(rhf.fock_r()).dot(c);
-    let t2 = inter.t2.to_vec(&inter.b_ov)?;
-    let naux = inter.naux;
-    let (source, residency) = crate::oo_rimp2::BFullSource::build_with_b_full(
-        (obs, dfbs, op),
-        None,
-        nmo,
-        // Beside the intermediates: the flat t2 and the gathered occupied
-        // rows of b_full.
-        inter.resident_bytes().saturating_add(
-            (t2.len())
-                .saturating_add(naux.saturating_mul(nocc_total).saturating_mul(nmo))
-                .saturating_mul(8),
-        ),
+    let f_vo = f_mo.slice(ndarray::s![nocc_total.., first_occ..first_occ + nocc]);
+    let imat = crate::zvector::lagrangian_imat_timed(
+        crate::zvector::ImatBasis {
+            prep: obs,
+            dfbs,
+            op,
+            metric: Some(crate::oo_rimp2::MetricFactor::of_ov_intermediates(
+                op, &inter,
+            )),
+        },
+        rhf,
+        &inter,
         budget_bytes,
+        &mut ferric_core::timing::PhaseAccumulator::new(),
     )?;
-    let l = crate::zvector::build_lagrangian(
-        &f_mo,
-        &t2,
-        p_oo,
-        p_vv,
-        &orb,
-        &mut source.panels(c, &residency)?,
-    )?;
-    drop(source);
-    drop(t2);
+    let mut l = f_vo.dot(&p_oo.t()) + p_vv.dot(&f_vo);
+    for a in 0..nvir {
+        for i in 0..nocc {
+            let (a_mo, i_mo) = (nocc_total + a, first_occ + i);
+            l[(a, i)] += imat[(i_mo, a_mo)] - imat[(a_mo, i_mo)];
+        }
+    }
 
     // Xvo = L + (2J−K)[dm_P]_vo.
     let veff = veff_vo_mo(ctx, obs, bounds, c, &dm_p, &orb)?;
@@ -685,6 +685,9 @@ fn relaxed_alpha_tensors(
             mp2_config.frozen_core
         )));
     }
+    // `reference_at_field` re-diagonalizes the Fock matrix in the MO basis,
+    // where a padded column (eigenvalue 0) would sort among the orbitals.
+    let rhf = &*rhf.retained()?;
     let c = rhf.mos_r();
     let eps = rhf.eps_r();
     let nocc = (mol.nelec() / 2) as usize;
@@ -813,6 +816,7 @@ fn guard_full_mo_eri(
         peak,
         ferric_core::memory::resolve_budget_bytes(explicit_budget),
     )?;
+    ferric_tensors::store::memory_only_notice(&label, peak)?;
     crate::rimp2::charge_mo_side(&label, peak)
 }
 
@@ -991,6 +995,7 @@ pub fn bse_gate0_residuals(
     rhf: &ScfResult,
 ) -> Result<(f64, f64), FerricError> {
     let _ = ctx;
+    let rhf = &*rhf.retained()?;
     let c = rhf.mos_r();
     let nmo = c.ncols();
     let nocc = (mol.nelec() / 2) as usize;
@@ -1037,6 +1042,7 @@ pub fn dynamic_cphf_alpha_iw(
             "dynamic_cphf_alpha_iw: Restricted only".into(),
         ));
     }
+    let rhf = &*rhf.retained()?;
     let c = rhf.mos_r();
     let nmo = c.ncols();
     let nocc = (mol.nelec() / 2) as usize;

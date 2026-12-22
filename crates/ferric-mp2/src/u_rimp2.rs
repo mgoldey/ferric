@@ -23,6 +23,7 @@
 
 use crate::rimp2::{compute_rpa_intermediates_spin, RiMp2Config, RpaIntermediates, SpinOv};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::{retained_mos, OrbitalSpaces};
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::worker_width::{ordered_waves, slab_waves, WorkerWidth};
 use ferric_core::FerricError;
@@ -157,14 +158,18 @@ pub struct UMp2Amplitudes {
 /// actionable "raise budget_gb" diagnostic.
 ///
 /// The occupancy arithmetic MIRRORS `compute_rpa_intermediates_spin` exactly
-/// (`nocc_σ = (N ± 2S)/2`, `nvir_σ = nbas − nocc_total_σ`, active occupied via
+/// (`nocc_σ = (N ± 2S)/2`, `nvir_σ = nmo_σ − nocc_total_σ`, active occupied via
 /// [`active_occ`]). That is a duplication, but a small, closed-form one over
 /// integer counts — not a second implementation of the ALLOCATION shapes, which
 /// is the drift class this pass is removing. Returning an error for a bad
 /// frozen-core count matches what the builder would have done.
+///
+/// `nmo` is `[α, β]`: the MOs a finished SCF retained, or before one the
+/// basis size, which is their upper bound (a linearly dependent basis loses
+/// functions).
 fn u_mo_side_dims(
     mol: &Molecule,
-    nbas: usize,
+    nmo: [usize; 2],
     naux: usize,
     frozen_core: usize,
 ) -> Result<(usize, usize, usize, usize, usize), FerricError> {
@@ -174,15 +179,25 @@ fn u_mo_side_dims(
     let nocc_total_b = ((nelec_total as i32 - two_s) / 2) as usize;
     let no_a = crate::rimp2::active_occ(nocc_total_a, frozen_core)?;
     let no_b = crate::rimp2::active_occ(nocc_total_b, frozen_core)?;
-    // `nbas`, not the retained count: `compute_rpa_intermediates_spin` builds
-    // its blocks over every column, lindep padding included (exact zeros).
-    Ok((naux, no_a, nbas - nocc_total_a, no_b, nbas - nocc_total_b))
+    Ok((
+        naux,
+        no_a,
+        nmo[0] - nocc_total_a,
+        no_b,
+        nmo[1] - nocc_total_b,
+    ))
+}
+
+/// `[α, β]` MO columns of an unrestricted-shaped `scf`.
+fn spin_mo_counts(scf: &ScfResult) -> [usize; 2] {
+    [scf.mos_a().ncols(), scf.mos_b().ncols()]
 }
 
 /// The U-RI-MP2 energy lane's MO-side admission ([`u_ri_mp2`]'s own check)
 /// from the molecule and the basis sizes alone, for a driver to call BEFORE
-/// the reference SCF. The shapes do not depend on the SCF, so this is the
-/// same verdict and width the post-SCF check returns.
+/// the reference SCF. The shapes depend on the SCF only when it drops
+/// linearly dependent functions, and then this charge is an upper bound;
+/// otherwise it is the same verdict and width the post-SCF check returns.
 pub fn u_ri_mp2_preflight(
     mol: &Molecule,
     nbas: usize,
@@ -190,7 +205,7 @@ pub fn u_ri_mp2_preflight(
     frozen_core: usize,
     budget_bytes: usize,
 ) -> Result<ferric_core::worker_width::WorkerWidth, FerricError> {
-    let (naux, no_a, nv_a, no_b, nv_b) = u_mo_side_dims(mol, nbas, naux, frozen_core)?;
+    let (naux, no_a, nv_a, no_b, nv_b) = u_mo_side_dims(mol, [nbas; 2], naux, frozen_core)?;
     crate::rimp2::check_u_mo_side_alloc("U-RI-MP2", naux, no_a, nv_a, no_b, nv_b, 0, budget_bytes)
 }
 
@@ -230,10 +245,16 @@ pub fn u_ri_mp2(
             "u_ri_mp2: requires UHF or ROHF reference".into(),
         ));
     }
+    ferric_scf::occupations::check_perturbative_reference(
+        mol,
+        scf,
+        config.frozen_core,
+        "U-RI-MP2",
+    )?;
     let e_singles = rohf_singles_energy(mol, scf, config.frozen_core)?;
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &scf_view;
+    let scf = &*scf_view.retained()?;
 
     // Gate BEFORE the spin intermediates, not after.
     //
@@ -249,7 +270,7 @@ pub fn u_ri_mp2(
     // The shapes are derived from the SCF result rather than from the built
     // intermediates, which is what makes the reordering possible at all.
     let (naux, no_a, nv_a, no_b, nv_b) =
-        u_mo_side_dims(mol, obs.nbasis(), dfbs.nbasis(), config.frozen_core)?;
+        u_mo_side_dims(mol, spin_mo_counts(scf), dfbs.nbasis(), config.frozen_core)?;
     let dims = (naux, no_a, nv_a, no_b, nv_b);
     let (e_aa, e_bb, e_ab) = if crate::rimp2::device_in_play() {
         u_energy_aux_major(mol, obs, dfbs, op, scf, config, dims)?
@@ -294,8 +315,25 @@ fn u_energy_aux_major(
         crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes),
     )?;
 
-    let inter_a = compute_rpa_intermediates_spin(mol, obs, dfbs, op, scf, config, true)?;
-    let inter_b = compute_rpa_intermediates_spin(mol, obs, dfbs, op, scf, config, false)?;
+    let spaces = scf.orbital_spaces(mol, config.frozen_core)?;
+    let inter_a = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        scf,
+        &spaces,
+        config.memory_budget_bytes,
+        true,
+    )?;
+    let inter_b = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        scf,
+        &spaces,
+        config.memory_budget_bytes,
+        false,
+    )?;
 
     // DEBIT the shared pool for BOTH spins' b_ov, held for the rest of this
     // function -- which is exactly how long they are resident.
@@ -415,7 +453,7 @@ fn u_energy_stored(
     for _ in 0..3 {
         crate::rimp2::note_mixed_ran_on_cpu(mixed_ok);
     }
-    let spins = both_spin_ov_blocks(mol, obs, scf, config.frozen_core)?;
+    let spins = both_spin_ov_blocks(scf, &scf.orbital_spaces(mol, config.frozen_core)?)?;
     let [mut b_a, mut b_b] = u_ov_panels(
         (obs, dfbs, op),
         &spins,
@@ -448,21 +486,19 @@ fn u_energy_stored(
 
 /// Both spins' [`SpinOv`] of a UHF-shaped reference, alpha first.
 pub fn both_spin_ov_blocks(
-    mol: &Molecule,
-    obs: &PreparedBasis,
     scf: &ScfResult,
-    frozen_core: usize,
+    spaces: &OrbitalSpaces,
 ) -> Result<[SpinOv; 2], FerricError> {
     Ok([
-        crate::rimp2::spin_ov_blocks(mol, obs, scf, frozen_core, true)?,
-        crate::rimp2::spin_ov_blocks(mol, obs, scf, frozen_core, false)?,
+        crate::rimp2::spin_ov_blocks(scf, spaces, true)?,
+        crate::rimp2::spin_ov_blocks(scf, spaces, false)?,
     ])
 }
 
 /// `B_σ(P|ia)` of both spins under `op` in occupied panels
 /// ([`crate::mo_factors::ov_panels`]), Coulomb-fitted: one metric
 /// factorization (at `metric_budget` bytes) and one AO source (built at
-/// `source_budget`) for the two spins, and one AO pass where both are stored
+/// `source_budget` under the storage policy, [`crate::mo_factors::ao_source`]) for the two spins, and one AO pass where both are stored
 /// whole. The source and the metric factor are freed on return unless a factor
 /// is recomputed, which keeps them for its producer.
 pub fn u_ov_panels<'p>(
@@ -476,12 +512,7 @@ pub fn u_ov_panels<'p>(
     use crate::mo_factors::{dressed_mo_blocks_into, ov_panels_by, MoPair};
     let (src_op, m) =
         crate::omega_ri::fit_dressing(&crate::rimp2::RiFit::Coulomb, op, dfbs, metric_budget)?;
-    let src = ferric_integrals::three_index_source::ThreeIndexSource::build(
-        src_op,
-        obs,
-        dfbs,
-        source_budget,
-    )?;
+    let src = crate::mo_factors::ao_source(src_op, obs, dfbs, source_budget)?;
     let naux = m.nrows();
     let held = std::rc::Rc::new((std::cell::RefCell::new(src), m));
     let both = ov_panels_by(
@@ -804,14 +835,14 @@ pub fn compute_u_mp2_amplitudes(
     }
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &scf_view;
+    let scf = &*scf_view.retained()?;
 
     // Gate BEFORE the spin intermediates — same defect and same reasoning as in
     // `u_ri_mp2` above: this guard charges `inter_a`/`inter_b` themselves, so
     // running it after they are built means an over-budget job OOMs inside the
     // allocation the guard exists to refuse. See `u_mo_side_dims`.
     let (naux, no_a, nv_a, no_b, nv_b) =
-        u_mo_side_dims(mol, obs.nbasis(), dfbs.nbasis(), config.frozen_core)?;
+        u_mo_side_dims(mol, spin_mo_counts(scf), dfbs.nbasis(), config.frozen_core)?;
     let width = crate::rimp2::check_u_mo_side_alloc(
         "U-MP2 amplitudes",
         naux,
@@ -867,8 +898,25 @@ pub fn compute_u_mp2_amplitudes(
             .saturating_mul(nv2)
             .saturating_mul(8)
     };
-    let inter_a = compute_rpa_intermediates_spin(mol, obs, dfbs, op, scf, config, true)?;
-    let inter_b = compute_rpa_intermediates_spin(mol, obs, dfbs, op, scf, config, false)?;
+    let spaces = scf.orbital_spaces(mol, config.frozen_core)?;
+    let inter_a = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        scf,
+        &spaces,
+        config.memory_budget_bytes,
+        true,
+    )?;
+    let inter_b = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        scf,
+        &spaces,
+        config.memory_budget_bytes,
+        false,
+    )?;
 
     // Taken AFTER the two builds, for the reason spelled out in `u_ri_mp2`:
     // a b_ov reservation held ACROSS `compute_rpa_intermediates_spin` is
@@ -1986,6 +2034,7 @@ pub(crate) fn u_mp2_energy_fixed_eps(
     use crate::rimp2::cholesky_inverse_sqrt;
     use ferric_integrals::threeindex;
 
+    let (c_a, c_b) = (retained_mos(c_a)?, retained_mos(c_b)?);
     let nmo_a = c_a.ncols();
     let nmo_b = c_b.ncols();
     let nvir_a = nmo_a - nocc_a;
@@ -2105,7 +2154,7 @@ mod tests {
             .with_density_conv(1e-8);
         let uhf = solve_uhf(&ctx, &mol, &obs, &bounds, &uhf_cfg).unwrap();
         let cfg = RiMp2Config::default();
-        let dims = u_mo_side_dims(&mol, obs.nbasis(), dfbs.nbasis(), 0).unwrap();
+        let dims = u_mo_side_dims(&mol, [obs.nbasis(); 2], dfbs.nbasis(), 0).unwrap();
         let bits = |e: (f64, f64, f64)| [e.0.to_bits(), e.1.to_bits(), e.2.to_bits()];
         let aux_major = u_energy_aux_major(&mol, &obs, &dfbs, op, &uhf, &cfg, dims).unwrap();
         let mem = with_policy(StoragePolicy::Memory, || {
@@ -2707,26 +2756,11 @@ mod tests {
             .with_density_conv(1e-8);
         let uhf = solve_uhf(&ctx, &mol, &obs, &bounds, &uhf_cfg).unwrap();
 
-        let inter_a = compute_rpa_intermediates_spin(
-            &mol,
-            &obs,
-            &dfbs,
-            op,
-            &uhf,
-            &RiMp2Config::default(),
-            true,
-        )
-        .unwrap();
-        let inter_b = compute_rpa_intermediates_spin(
-            &mol,
-            &obs,
-            &dfbs,
-            op,
-            &uhf,
-            &RiMp2Config::default(),
-            false,
-        )
-        .unwrap();
+        let spaces = uhf.orbital_spaces(&mol, 0).unwrap();
+        let inter_a =
+            compute_rpa_intermediates_spin(&obs, &dfbs, op, &uhf, &spaces, None, true).unwrap();
+        let inter_b =
+            compute_rpa_intermediates_spin(&obs, &dfbs, op, &uhf, &spaces, None, false).unwrap();
         let eps_a: &[f64] = &uhf.eps_alpha;
         let eps_b: &[f64] = uhf.eps_beta.as_deref().unwrap_or(&uhf.eps_alpha);
 

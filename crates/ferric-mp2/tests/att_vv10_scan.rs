@@ -7,13 +7,12 @@
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
+use ferric_core::units::BOHR_PER_ANG;
 use ferric_dft::grid::AtomicGridConfig;
 use ferric_dft::vv10::Vv10Damping;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::att_vv10::{
-    att_mp2_vv10, att_mp2_vv10_scan, AttVv10Config, AttVv10ScanArm, BOHR_PER_ANG,
-};
+use ferric_mp2::att_vv10::{att_mp2_vv10, att_mp2_vv10_scan, AttVv10Config, AttVv10ScanArm};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 

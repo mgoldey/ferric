@@ -138,18 +138,7 @@ pub(crate) fn scf_exit_summary(r: &ScfResult) -> String {
 /// span of either spin. `None` without a convergence record.
 pub(crate) fn scf_stationarity_tol(r: &ScfResult) -> Option<f64> {
     let c = r.convergence?;
-    let span = |eps: &[f64]| {
-        if eps.is_empty() {
-            0.0
-        } else {
-            let (lo, hi) = eps
-                .iter()
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &e| {
-                    (l.min(e), h.max(e))
-                });
-            hi - lo
-        }
-    };
+    let span = ferric_scf::result::eps_span;
     let span = span(&r.eps_alpha).max(r.eps_beta.as_deref().map_or(0.0, span));
     Some(ferric_scf::result::stationarity_tol(
         c.energy_conv,
@@ -157,6 +146,12 @@ pub(crate) fn scf_stationarity_tol(r: &ScfResult) -> Option<f64> {
         r.mos_alpha.nrows(),
         span,
     ))
+}
+
+/// Orbitals kept and basis functions dropped by the SCF that returned `c`.
+pub(crate) fn retained_and_dropped(c: &Array2<f64>) -> PyResult<(usize, usize)> {
+    let kept = ferric_core::orbitals::retained_mo_count(c).map_err(make_err)?;
+    Ok((kept, c.nrows() - kept))
 }
 
 /// Result of a closed-shell RHF (or `run_ksdft` KS-DFT) calculation.
@@ -301,6 +296,20 @@ pub(crate) fn df_guess_dict(
 
 #[pymethods]
 impl PyRhfResult {
+    /// Molecular orbitals the SCF kept. Below the number of basis functions
+    /// when the basis is nearly linearly dependent; the MO columns after
+    /// these are zero and carry the placeholder energy 1e6.
+    #[getter]
+    fn n_retained(&self) -> PyResult<usize> {
+        retained_and_dropped(&self.scf_data.mos_alpha).map(|(kept, _)| kept)
+    }
+    /// Basis functions the SCF dropped as linearly dependent: 0 for a
+    /// well-conditioned basis. When it is not 0 the certificate's `lindep`
+    /// entry gives the cutoff and the smallest overlap eigenvalue kept.
+    #[getter]
+    fn n_dropped(&self) -> PyResult<usize> {
+        retained_and_dropped(&self.scf_data.mos_alpha).map(|(_, dropped)| dropped)
+    }
     /// The DF-guess pre-stage (`df_guess=`): `{"ran", "reason", "aux",
     /// "df_iterations", "df_converged", "df_energy", "fallback"}`. `ran`
     /// says whether the exact SCF started from the density-fitted
@@ -341,12 +350,14 @@ impl PyRhfResult {
     fn density<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.scf_data.density_total)
     }
-    /// Molecular orbital energies (Hartree) as a 1D numpy array, ascending order.
+    /// Molecular orbital energies (Hartree) as a 1D numpy array: occupied, then
+    /// virtual, each block ascending (the whole list too, unless maximum
+    /// overlap held a non-aufbau state).
     fn orbital_energies<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_vec(py, self.scf_data.eps_alpha.clone())
     }
-    /// MO coefficient matrix C (n_bf × n_mo), column k = MO k in ascending
-    /// energy order — the same matrix the Rust post-HF drivers consume.
+    /// MO coefficient matrix C (n_bf × n_mo), column k = MO k in the order of
+    /// `orbital_energies()` — the same matrix the Rust post-HF drivers consume.
     fn mo_coefficients<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.scf_data.mos_alpha)
     }
@@ -1700,6 +1711,20 @@ stored_method_result!(PyUhfResult, total_energy: energy, certificate: certificat
 
 #[pymethods]
 impl PyUhfResult {
+    /// Molecular orbitals the SCF kept. Below the number of basis functions
+    /// when the basis is nearly linearly dependent; the MO columns after
+    /// these are zero and carry the placeholder energy 1e6.
+    #[getter]
+    fn n_retained(&self) -> PyResult<usize> {
+        retained_and_dropped(&self.mos_alpha_data).map(|(kept, _)| kept)
+    }
+    /// Basis functions the SCF dropped as linearly dependent: 0 for a
+    /// well-conditioned basis. When it is not 0 the certificate's `lindep`
+    /// entry gives the cutoff and the smallest overlap eigenvalue kept.
+    #[getter]
+    fn n_dropped(&self) -> PyResult<usize> {
+        retained_and_dropped(&self.mos_alpha_data).map(|(_, dropped)| dropped)
+    }
     #[doc = alias_doc!(energy)]
     #[getter]
     fn total_energy(&self) -> f64 {
@@ -1763,7 +1788,8 @@ impl PyUhfResult {
     fn orbital_energies_beta<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_vec(py, self.eps_beta_data.clone())
     }
-    /// α MO coefficients (n_bf x n_mo), column k = α MO k, ascending energy.
+    /// α MO coefficients (n_bf x n_mo), column k = α MO k: occupied, then
+    /// virtual, each block in ascending energy.
     fn mo_coefficients_alpha<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.mos_alpha_data)
     }

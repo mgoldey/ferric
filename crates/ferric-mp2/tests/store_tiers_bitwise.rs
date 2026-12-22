@@ -4,8 +4,9 @@
 //!
 //! Covered here: RI-MP2 (Coulomb, erfc, terfc), SCS-MP2 and SCS-MP2(2terfc)
 //! energies on RHF, UHF and ROHF references and their gradients on RHF and
-//! UHF, and OO-RI-MP2 (energy and gradient). The direct LMP2 is covered in
-//! `src/lmp2_direct.rs`, LCCD in `ferric-cc/tests/store_tiers_bitwise.rs`.
+//! UHF, the static relaxed density, OO-RI-MP2 (energy and gradient), Laplace
+//! MP2 and omega-RI-CDD-MP2. The direct LMP2 is covered in `src/lmp2_direct.rs`,
+//! LCCD in `ferric-cc/tests/store_tiers_bitwise.rs`.
 //!
 //! A tensor that fits in memory is read in one panel on every tier, so the
 //! `*_in_several_panels` tests shrink the budget below the in-memory floor and
@@ -20,12 +21,16 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::three_index_source::AO_SPILL_LABEL;
 use ferric_mp2::att_rimp2_gradient::{
     att_rimp2_gradient_analytical, terfc_rimp2_gradient_analytical,
     u_att_rimp2_gradient_analytical, u_terfc_rimp2_gradient_analytical,
 };
 use ferric_mp2::attenuated::AttenuatedMp2Config;
+use ferric_mp2::cpks_polar::static_relaxed_density_ao;
 use ferric_mp2::gradient::{rimp2_gradient_analytical, scs_mp2_gradient_analytical};
+use ferric_mp2::laplace::laplace_ri_mp2;
+use ferric_mp2::omega_ri_cdd::{omega_ri_cdd_mp2, OmegaRiCddConfig};
 use ferric_mp2::oo_rimp2::{oo_ri_mp2, OoRiMp2Config, B_FULL_LABEL};
 use ferric_mp2::oo_rimp2_gradient::oo_ri_mp2_gradient;
 use ferric_mp2::rimp2::RiMp2Config;
@@ -48,16 +53,28 @@ use ndarray::Array2;
 const WATER: &str = "3\nwater\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n";
 const NH2: &str = "3\nNH2\nN 0 0 0.150\nH 0 0.800 -0.450\nH 0 -0.800 -0.450\n";
 
+/// The AO `(P|mn)` integrals every factor is streamed from: on scratch disk
+/// under both `disk` and `recompute`.
+const AO: Moves<'static> = (AO_SPILL_LABEL, Tier::Disk);
 /// The dressed occupied-virtual factor of the energies.
-const B_OV: &[Moves<'static>] = &[("RI-MP2 B(P|ia) occupied panels", Tier::Recompute)];
-const U_B_OV: &[Moves<'static>] = &[("U-RI-MP2 B(P|ia) occupied panels", Tier::Recompute)];
+const B_OV: &[Moves<'static>] = &[("RI-MP2 B(P|ia) occupied panels", Tier::Recompute), AO];
+const U_B_OV: &[Moves<'static>] = &[("U-RI-MP2 B(P|ia) occupied panels", Tier::Recompute), AO];
+/// The factor of the Laplace pair loop.
+const LAPLACE: &[Moves<'static>] = &[("Laplace-MP2", Tier::Recompute), AO];
+/// The dressed factor and its pseudo-MO transform at each point.
+const CDD: &[Moves<'static>] = &[
+    ("omega-RI-CDD B(P|ia)", Tier::Recompute),
+    ("omega-RI-CDD B(t)", Tier::Recompute),
+    AO,
+];
 /// The amplitudes and the all-orbital factor of the closed-shell Lagrangian.
 const T2_AND_B_FULL: &[Moves<'static>] = &[
     ("MP2 t2 occupied slabs", Tier::Recompute),
     (B_FULL_LABEL, Tier::Recompute),
+    AO,
 ];
 /// The open-shell gradient keeps `t_aa`, `t_bb`, `t_ab` in memory.
-const B_FULL: &[Moves<'static>] = &[(B_FULL_LABEL, Tier::Recompute)];
+const B_FULL: &[Moves<'static>] = &[(B_FULL_LABEL, Tier::Recompute), AO];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ref {
@@ -195,6 +212,38 @@ fn mp2_energies_in_several_panels() {
     }
 }
 
+/// Laplace MP2 and omega-RI-CDD-MP2 (screened and truncated, so that the kept
+/// sets are part of the comparison), whole and below the in-memory floor.
+#[test]
+fn laplace_energies() {
+    let s = system(Ref::Rhf, "cc-pvdz");
+    let (no, nx, op) = (5, s.dfbs.nbasis(), Operator::coulomb());
+    let nv = s.obs.nbasis() - no;
+    let laplace = |budget| {
+        let r = laplace_ri_mp2(&s.mol, &s.obs, &s.dfbs, op, &s.scf, 5, 0, budget).unwrap();
+        vec![r.mp2_corr, r.e_os, r.e_ss]
+    };
+    let cdd = |budget| {
+        let cfg = OmegaRiCddConfig {
+            n_quad: 5,
+            schwarz_thresh: 1e-8,
+            pair_thresh: 1e-10,
+            memory_budget_bytes: budget,
+            ..Default::default()
+        };
+        let r = omega_ri_cdd_mp2(&s.mol, &s.obs, &s.dfbs, op, &s.scf, &cfg).unwrap();
+        vec![r.e_coulomb, r.e_exchange.unwrap(), r.exchange_range_work]
+    };
+    assert_tiers_agree("Laplace-MP2", LAPLACE, || laplace(None));
+    assert_tiers_agree("omega-RI-CDD-MP2", CDD, || cdd(None));
+    // Four fifths of what the tensors need, beside one worker.
+    let tensor = 4 * nx * no * nv / no;
+    let tight = Some(8 * (tensor + no * nv * nv + 8 * nv));
+    assert_off_memory_tiers_agree("Laplace-MP2, tight", LAPLACE, || laplace(tight));
+    let tight = Some(8 * (2 * tensor + nv * nv.max(2 * no) + 2 * nx * nx));
+    assert_off_memory_tiers_agree("omega-RI-CDD-MP2, tight", CDD, || cdd(tight));
+}
+
 #[test]
 fn rhf_gradients() {
     let s = system(Ref::Rhf, "6-31g");
@@ -244,6 +293,20 @@ fn uhf_gradients() {
         let g =
             u_scs_mp2_2terfc_gradient_analytical(mol, obs, dfbs, bounds, uhf, &scs_2terfc(), None);
         flat(g.unwrap())
+    });
+}
+
+/// The relaxed density behind the static polarizability: the gradients'
+/// amplitudes and all-orbital factor.
+#[test]
+fn static_relaxed_density() {
+    let s = system(Ref::Rhf, "6-31g");
+    let ctx = ParallelContext::default();
+    let (op, cfg) = (Operator::coulomb(), RiMp2Config::default());
+    assert_tiers_agree("static relaxed density", T2_AND_B_FULL, || {
+        let d =
+            static_relaxed_density_ao(&ctx, &s.mol, &s.obs, &s.dfbs, op, &s.bounds, &s.scf, &cfg);
+        flat(d.unwrap())
     });
 }
 

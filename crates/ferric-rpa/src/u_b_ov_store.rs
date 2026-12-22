@@ -189,24 +189,25 @@ pub struct UStoreShape {
 }
 
 /// The [`UStoreShape`] of an open-shell molecule with `frozen_core` frozen
-/// orbitals per spin and `n_freq` frequencies.
+/// orbitals per spin and `n_freq` frequencies. `nmo` is `[α, β]`: the orbitals
+/// the reference retained, or before the SCF the basis size, their upper bound.
 pub fn u_store_shape(
     (mol, obs, dfbs): (&ferric_core::mol::Molecule, &PreparedBasis, &PreparedBasis),
+    nmo: [usize; 2],
     frozen_core: usize,
     n_freq: usize,
 ) -> Result<UStoreShape, FerricError> {
     let two_s = mol.multiplicity as i64 - 1;
     let nelec = mol.nelec() as i64;
-    let nao = obs.nbasis();
-    let spin = |n: i64| -> Result<(usize, usize), FerricError> {
+    let spin = |n: i64, nmo: usize| -> Result<(usize, usize), FerricError> {
         let total = (n / 2) as usize;
         let act = ferric_mp2::rimp2::active_occ(total, frozen_core)?;
-        Ok((act, nao.saturating_sub(total)))
+        Ok((act, nmo.saturating_sub(total)))
     };
     Ok(UStoreShape {
         naux: dfbs.nbasis(),
-        nao,
-        spins: [spin(nelec + two_s)?, spin(nelec - two_s)?],
+        nao: obs.nbasis(),
+        spins: [spin(nelec + two_s, nmo[0])?, spin(nelec - two_s, nmo[1])?],
         n_freq,
     })
 }
@@ -570,8 +571,10 @@ impl<'a> UStore<'a> {
         (load, n_freq): (UStoreLoad, usize),
         budget: usize,
     ) -> Result<Self, FerricError> {
-        let spins = ferric_mp2::u_rimp2::both_spin_ov_blocks(mol, obs, uhf, frozen_core)?;
-        let shape = u_store_shape((mol, obs, dfbs), frozen_core, n_freq)?;
+        let spaces = uhf.orbital_spaces(mol, frozen_core)?;
+        let spins = ferric_mp2::u_rimp2::both_spin_ov_blocks(uhf, &spaces)?;
+        let nmo = spaces.alpha_beta()?.map(|s| s.nmo());
+        let shape = u_store_shape((mol, obs, dfbs), nmo, frozen_core, n_freq)?;
         let plan = UStorePlan::decide(&label, shape, load, budget)?;
         let _factors = reserve_global(&format!("{label} [B(P|ia)]"), plan.resident_bytes)?;
         Ok(Self {

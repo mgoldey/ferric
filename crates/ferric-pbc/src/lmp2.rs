@@ -967,6 +967,11 @@ struct Vvhv {
 /// deviations): projected minimal basis minus the occupied span,
 /// Berghold-localised; hard virtuals by `1/Ω`-weighted pivoted Cholesky over
 /// the projected AOs, Löwdin, per-atom pseudo-canonicalisation.
+///
+/// `[c_occ_all, c_can]` are the retained occupied and canonical virtual MOs.
+/// When they are fewer than the basis functions (the SCF dropped a linearly
+/// dependent one) the projector `C Cᵀ` onto them replaces `S⁻¹`, which is
+/// then (nearly) singular and reaches outside the space the virtuals span.
 #[allow(clippy::too_many_arguments)]
 fn periodic_vvhv(
     cell: &Cell,
@@ -974,23 +979,29 @@ fn periodic_vvhv(
     ints: &GammaLmp2Inputs<'_>,
     s: &Array2<f64>,
     fock: &Array2<f64>,
-    c_occ_all: &Array2<f64>,
-    nvir_can: usize,
+    [c_occ_all, c_can]: [&Array2<f64>; 2],
     op: &RestaOperator,
     loc_cfg: &LocalizationConfig,
 ) -> Result<Vvhv, FerricError> {
     let nao = s.nrows();
-    let nocc = c_occ_all.ncols();
+    let (nocc, nvir_can) = (c_occ_all.ncols(), c_can.ncols());
+    let retained_projector =
+        (nocc + nvir_can < nao).then(|| c_occ_all.dot(&c_occ_all.t()) + c_can.dot(&c_can.t()));
     let s_x = lattice_cross_overlap_with_minimal(cell, obs, ints.obs_bs, ints.minimal_bs)?;
     let nmin = s_x.ncols();
-    // T = S⁻¹ S_x (column by column; S is SPD)
-    let mut t = Array2::<f64>::zeros((nao, nmin));
-    for col in 0..nmin {
-        let x = s
-            .solve(&s_x.column(col).to_owned())
-            .map_err(|e| FerricError::Lapack(format!("gamma_lmp2 S solve: {e}")))?;
-        t.column_mut(col).assign(&x);
-    }
+    let t = if let Some(p) = &retained_projector {
+        p.dot(&s_x)
+    } else {
+        // T = S⁻¹ S_x (column by column; S is SPD)
+        let mut t = Array2::<f64>::zeros((nao, nmin));
+        for col in 0..nmin {
+            let x = s
+                .solve(&s_x.column(col).to_owned())
+                .map_err(|e| FerricError::Lapack(format!("gamma_lmp2 S solve: {e}")))?;
+            t.column_mut(col).assign(&x);
+        }
+        t
+    };
     let q_occ = c_occ_all.dot(&c_occ_all.t().dot(s));
     let tv = &t - &q_occ.dot(&t);
     let n_l = nmin.checked_sub(nocc).ok_or_else(|| {
@@ -1019,7 +1030,10 @@ fn periodic_vvhv(
         let mut c_e = Array2::<f64>::zeros((nao, nocc + n_l));
         c_e.slice_mut(s![.., ..nocc]).assign(c_occ_all);
         c_e.slice_mut(s![.., nocc..]).assign(&c_l);
-        let mut x = Array2::<f64>::eye(nao);
+        let mut x = match &retained_projector {
+            Some(p) => p.dot(s),
+            None => Array2::<f64>::eye(nao),
+        };
         x -= &c_e.dot(&c_e.t().dot(s));
         let sx = s.dot(&x);
         let a2a = obs.ao_to_atom();
@@ -1199,6 +1213,7 @@ pub fn gamma_localized_spaces(
     cfg.validate()?;
     let nocc_total = check_reference(cell, rhf)?;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
+    let rhf = &*rhf.retained()?;
     let c = rhf.mos_r();
     let (nao, nmo) = c.dim();
     let s = ints.gdf.overlap();
@@ -1232,18 +1247,17 @@ pub fn gamma_localized_spaces(
         &cfg.localization,
     )?;
     let c_occ_all = c.slice(s![.., ..nocc_total]).to_owned();
+    let c_can = c.slice(s![.., nocc_total..]).to_owned();
     let vv = periodic_vvhv(
         cell,
         ints.obs,
         ints,
         s,
         fock,
-        &c_occ_all,
-        nmo - nocc_total,
+        [&c_occ_all, &c_can],
         &op,
         &cfg.localization,
     )?;
-    let c_can = c.slice(s![.., nocc_total..]).to_owned();
     let (dev_orth, dev_span) = check_virtuals(s, &vv.c, &c_can);
     if dev_orth > 1e-8 || dev_span > 1e-8 {
         return Err(FerricError::General(format!(

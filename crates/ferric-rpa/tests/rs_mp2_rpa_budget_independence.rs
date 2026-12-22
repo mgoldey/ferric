@@ -30,7 +30,7 @@ use ferric_rpa::rs_mp2_rpa::{
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 
-const ANG_INV: f64 = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+const ANG_INV: f64 = ferric_core::units::BOHR_INV_PER_ANG_INV;
 const AMPLE: usize = 1 << 40;
 const BAR: f64 = 1e-10;
 

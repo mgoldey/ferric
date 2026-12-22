@@ -207,6 +207,7 @@ pub(crate) fn spin_counts(
             last_energy: scf.energy,
         });
     }
+    ferric_scf::occupations::require_occupied_first(mol, scf, "coupled cluster")?;
     let nelec = i64::from(mol.nelec());
     let two_s = mol.multiplicity as i64 - 1;
     if nelec < two_s || (nelec + two_s) % 2 != 0 {
@@ -223,8 +224,7 @@ pub(crate) fn spin_counts(
     let mut nmo = [0usize; 2];
     for s in 0..2 {
         let c = mos[s];
-        let is_zero = |p: usize| c.column(p).iter().all(|&x| x == 0.0);
-        nmo[s] = (0..c.ncols()).take_while(|&p| !is_zero(p)).count();
+        nmo[s] = ferric_core::orbitals::retained_mo_count(c)?;
         if nocc[s] > nmo[s] {
             return Err(FerricError::General(format!(
                 "{} occupied orbitals of spin {s} but only {} retained MOs",
@@ -1241,6 +1241,7 @@ pub fn u_ccsd(
     scf: &ScfResult,
     cfg: &CcConfig,
 ) -> Result<UCcsdResult, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, scf, cfg.frozen_core, "UCCSD")?;
     check_ladder_setting(cfg.ladder)?;
     let (nocc, nmo) = uhf_counts(mol, scf)?;
     let no = [

@@ -60,7 +60,7 @@ use crate::rimp2::{active_occ, cholesky_inverse_sqrt, Mp2Intermediates};
 use crate::zvector::{build_imat_ri_panels, build_x_ov, x_ov_worker_bytes};
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::OrbitalSpace;
+use ferric_core::orbitals::{retained_mos, OrbitalSpace};
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -121,13 +121,15 @@ pub fn oo_ri_mp2_gradient(
     frozen_core: usize,
     ext: Option<&ExternalPotential>,
 ) -> Result<Array2<f64>, FerricError> {
-    let nbas = obs.nbasis();
+    // The retained MOs: a zero column has F_mo = 0, and re-diagonalising the
+    // virtual block with it would put a false virtual at 0 Ha in t2.
+    let mos = &*retained_mos(&result.mos)?;
     let nocc_total = (mol.nelec() / 2) as usize;
     let nocc = active_occ(nocc_total, frozen_core)?;
     let first_occ = frozen_core;
-    let nvir = nbas - nocc_total;
     let naux = dfbs.nbasis();
-    let nmo = nbas;
+    let nmo = mos.ncols();
+    let nvir = nmo - nocc_total;
     let mut acc = PhaseAccumulator::new().report_on_drop("OO-RI-MP2 gradient");
 
     let ctx = ferric_core::parallel::ParallelContext::default();
@@ -141,7 +143,7 @@ pub fn oo_ri_mp2_gradient(
             &jk,
             mol,
             obs,
-            &result.mos,
+            mos,
             &result.hf_jk,
             nocc_total,
             first_occ,

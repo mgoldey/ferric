@@ -13,7 +13,7 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::threeindex;
 use ferric_mp2::mo_transform::transform_3center_ov;
 use ferric_mp2::rimp2::{
-    compute_rpa_intermediates, metric_inverse_sqrt, spin_components_from_b_ov, RiMp2Config,
+    compute_rpa_intermediates, metric_inverse_sqrt, spin_components_from_b_ov,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -45,7 +45,6 @@ fn main() {
         .unwrap();
 
         let op = Operator::erfc(0.222);
-        let cfg = RiMp2Config::default();
         let nocc = mol.nelec() as usize / 2;
         let nvir = obs.nbasis() - nocc;
         let naux = dfbs.nbasis();
@@ -61,7 +60,15 @@ fn main() {
         let dense = v_is.dot(&eri3_ov.into_shape_with_order((naux, nocc * nvir)).unwrap());
 
         // Screened (production) b_ov via compute_rpa_intermediates.
-        let inter = compute_rpa_intermediates(&mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
+        let inter = compute_rpa_intermediates(
+            &obs,
+            &dfbs,
+            op,
+            &rhf,
+            &rhf.orbital_spaces(&mol, 0).unwrap(),
+            None,
+        )
+        .unwrap();
 
         let bmax = dense
             .iter()

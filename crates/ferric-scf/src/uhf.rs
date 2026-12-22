@@ -670,7 +670,7 @@ pub(crate) fn spin_natural_orbitals(
     }
     let xs = x.t().dot(s);
     let (_, u) = descending_eigh(&xs.dot(d).dot(&xs.t()))?;
-    Ok(padded(&x.dot(&u), n))
+    Ok(ferric_core::orbitals::pad_mo_columns(x.dot(&u), n))
 }
 
 /// Eigenpairs of a symmetric matrix, largest eigenvalue first.
@@ -684,13 +684,6 @@ pub(crate) fn descending_eigh(m: &Array2<f64>) -> Result<(Vec<f64>, Array2<f64>)
         order.iter().map(|&i| w[i]).collect(),
         u.select(ndarray::Axis(1), &order),
     ))
-}
-
-/// `c` with zero columns appended up to `n`.
-pub(crate) fn padded(c: &Array2<f64>, n: usize) -> Array2<f64> {
-    let mut out = Array2::<f64>::zeros((c.nrows(), n));
-    out.slice_mut(ndarray::s![.., ..c.ncols()]).assign(c);
-    out
 }
 
 /// The blocked solve of [`crate::symmetric_open::solve_uhf_symmetric`]: `mol`,
@@ -1648,13 +1641,13 @@ impl UhfState {
         }
         // Returned MOs must reproduce the returned density: after a
         // degenerate swap the aufbau eigenvectors of F hold the OTHER
-        // member of the pair. Only then (see `occupied_by_density`): a MOM
-        // state is non-aufbau by design and keeps main's C and eps. Per
-        // spin, and only for an integer density (`reorder_exit_mos`).
-        // A plain ΔP exit can also settle on an integer D that is not the
-        // aufbau state of F[D]; then the spin gets D's semicanonical
-        // orbitals instead (`exit_mos_building_density`; not under MOM or
-        // symmetry blocking, see `exit_eigenpairs`).
+        // member of the pair (`occupied_by_density`). Per spin, and only for
+        // an integer density (`reorder_exit_mos`).
+        // A MOM state, or a plain ΔP exit, can also settle on an integer D
+        // that is not the aufbau state of F[D]; then the spin gets D's
+        // semicanonical orbitals, occupied ones first
+        // (`exit_mos_building_density`; not under symmetry blocking, see
+        // `exit_eigenpairs`).
         // A pinned state is non-aufbau by construction (its flip was
         // MEASURED not to lower E, see `FlipPin`): the one-step model drop
         // is its inverted gap, not a stationarity defect. Its
@@ -1679,7 +1672,6 @@ impl UhfState {
                 }
             }
         }
-        let mom = config.mom_enabled();
         let (eps_a, c_a_f) = exit_eigenpairs(
             diag_a,
             ExitSpin {
@@ -1691,7 +1683,6 @@ impl UhfState {
             },
             nocc_a,
             swapped,
-            mom,
         )?;
         let (eps_b, c_b_f) = exit_eigenpairs(
             diag_b,
@@ -1704,7 +1695,6 @@ impl UhfState {
             },
             nocc_b,
             swapped,
-            mom,
         )?;
         // ⟨S²⟩ diagnostic
         let s2 = expectation_s_squared(&c_a_f, &c_b_f, s, nocc_a, nocc_b);
@@ -2855,14 +2845,9 @@ fn degenerate_swap_converged(
 /// only when that spin's density is integer. `d_occ` is the occupied-block
 /// cache that built the exit density, `Some` exactly when `D = C_occ·C_occᵀ`
 /// (see `spin_density_and_occ`); a fractional ensemble density has no integer
-/// occupied set to identify, so it keeps the aufbau eigenpairs. Never under
-/// MOM (`mom`): a MOM state is non-aufbau by design and keeps main's C and
-/// eps (`occupied_by_density`), even when its exit IS a swap acceptance —
-/// MEASURED: OH UKS-LDA/STO-3G with MOM from iteration 3 and the guess hole
-/// off the grid's mirror planes drifts along the flat hole mode and exits on
-/// a ΔP = 0.66 swap at iteration 11 (`uhf_degenerate_swap.rs`).
-fn reorder_exit_mos(swapped: bool, mom: bool, d_occ: Option<&Array2<f64>>) -> bool {
-    swapped && !mom && d_occ.is_some()
+/// occupied set to identify, so it keeps the aufbau eigenpairs.
+fn reorder_exit_mos(swapped: bool, d_occ: Option<&Array2<f64>>) -> bool {
+    swapped && d_occ.is_some()
 }
 
 /// Order one spin's eigenpairs so the first `nocc` columns are the
@@ -2873,9 +2858,7 @@ fn reorder_exit_mos(swapped: bool, mom: bool, d_occ: Option<&Array2<f64>>) -> bo
 /// ([`degenerate_swap_converged`]): there `d` occupies the other member of
 /// the degenerate pair, and returning the aufbau `C` would hand downstream
 /// code (gradients, post-HF) occupied orbitals that do not build the returned
-/// density. Every other exit returns the aufbau eigenpairs unchanged — in
-/// particular a MOM state, which is non-aufbau BY DESIGN and whose consumers
-/// (and the Hessian's non-aufbau refusal) rely on main's C and eps. Not
+/// density. Every other exit is left to `exit_mos_building_density`. Not
 /// `mom::mom_reorder`, which scrambles the occupied order. The reordered
 /// result has an occupied eigenvalue above a virtual one, which is how
 /// `hessian::uhf_state_refusal` recognises it.
@@ -2912,7 +2895,7 @@ fn occupied_by_density(
 /// One spin's returned eigenpairs at a converged exit: F[D] diagonalised,
 /// reordered after a degenerate swap (`occupied_by_density`), then replaced
 /// by D's semicanonical orbitals when D is not the aufbau state of F[D]
-/// (`exit_mos_building_density`). `mom` is whether MOM is configured.
+/// (`exit_mos_building_density`).
 ///
 /// A symmetry-blocked run (`FockDiag` with a `BlockedDiag`) is never
 /// replaced: the blocked diagonaliser records each column's irrep on the
@@ -2920,25 +2903,25 @@ fn occupied_by_density(
 /// `alpha_irreps`/`beta_irreps`), so new columns would carry stale labels, and
 /// its per-irrep `U_h X_h` bases are not the global X the construction
 /// projects in. The blocked solver fixes occupations per irrep, which keeps
-/// the two π of a linear radical in different irreps in the first place.
+/// the two π of a linear radical in different irreps in the first place. MOM
+/// is refused with it, so no held state takes this exit.
 fn exit_eigenpairs(
     diag: &crate::symmetric::FockDiag<'_>,
     spin: ExitSpin<'_>,
     nocc: usize,
     swapped: bool,
-    mom: bool,
 ) -> Result<(Vec<f64>, Array2<f64>), FerricError> {
     let eig = occupied_by_density(
         diag.run(spin.f)?,
         spin.s,
         spin.d,
         nocc,
-        reorder_exit_mos(swapped, mom, spin.d_occ),
+        reorder_exit_mos(swapped, spin.d_occ),
     );
     if diag.is_blocked() {
         return Ok(eig);
     }
-    exit_mos_building_density(eig, spin, mom)
+    exit_mos_building_density(eig, spin)
 }
 
 /// Largest `max|C_occ C_occᵀ − D|` an exit's eigenpairs may show before the
@@ -2958,20 +2941,22 @@ const EXIT_MO_DENSITY_GATE: f64 = 1e-3;
 /// the AO overlap, the canonical orthogonaliser X (n × m), the exit density,
 /// and its occupied-block cache (`Some` exactly when `D = C_occ C_occᵀ`, see
 /// `spin_density_and_occ`).
-struct ExitSpin<'a> {
-    f: &'a Array2<f64>,
-    s: &'a Array2<f64>,
-    x: &'a Array2<f64>,
-    d: &'a Array2<f64>,
-    d_occ: Option<&'a Array2<f64>>,
+pub(crate) struct ExitSpin<'a> {
+    pub(crate) f: &'a Array2<f64>,
+    pub(crate) s: &'a Array2<f64>,
+    pub(crate) x: &'a Array2<f64>,
+    pub(crate) d: &'a Array2<f64>,
+    pub(crate) d_occ: Option<&'a Array2<f64>>,
 }
 
 /// Make one spin's returned MOs build its returned integer density when D is
-/// not the aufbau state of F[D].
+/// not the aufbau state of F[D]. UHF/UKS calls it per spin, RHF/RKS on the
+/// spatial orbitals.
 ///
 /// `eig` are the exit eigenpairs (aufbau, or swap-reordered by
-/// `occupied_by_density`). A plain ΔP/ΔE exit can settle on a state whose D
-/// is the integer density of the previous iteration's MOs but whose occupied
+/// `occupied_by_density`). A MOM state fills orbitals that are not the lowest
+/// of its own Fock matrix (a core hole). A plain ΔP/ΔE exit can also settle on
+/// a state whose D is the integer density of the previous iteration's MOs but whose occupied
 /// space is not the aufbau space of F[D] (UKS-LDA SH/HCl+: no integer β state
 /// is aufbau, DIIS stagnates under the gradient-veto floor). The aufbau
 /// eigenvectors then occupy a DIFFERENT orbital (the other π) and hand
@@ -2989,37 +2974,24 @@ struct ExitSpin<'a> {
 /// second, independent backstop).
 ///
 /// Unchanged: a fractional (ensemble) density, which has no integer occupied
-/// space (`d_occ` is `None`); and every run with MOM configured (`mom`),
-/// including one that exits before MOM engages (iter ≤ `mom_after_iter`),
-/// which keeps F's eigenpairs. A MOM state is non-aufbau by design and its
-/// consumers and Hessian refusal rely on the aufbau eigenpairs of F
-/// (`uhf_degenerate_swap.rs`,
-/// `mom_state_keeps_aufbau_eigenpairs_and_the_hessian_refuses_it`).
-fn exit_mos_building_density(
+/// space (`d_occ` is `None`).
+pub(crate) fn exit_mos_building_density(
     eig: (Vec<f64>, Array2<f64>),
     spin: ExitSpin<'_>,
-    mom: bool,
 ) -> Result<(Vec<f64>, Array2<f64>), FerricError> {
     let Some(c_occ) = spin.d_occ else {
         return Ok(eig);
     };
     let nocc = c_occ.ncols();
-    if mom || nocc == 0 || nocc >= spin.x.ncols() {
+    if nocc == 0 || nocc >= spin.x.ncols() {
         return Ok(eig);
     }
-    let occ = eig.1.slice(ndarray::s![.., ..nocc]);
-    let miss = (occ.dot(&occ.t()) - spin.d)
-        .iter()
-        .fold(0.0f64, |m, v| m.max(v.abs()));
+    let miss = crate::occupations::occupied_density_deviation(&eig.1, spin.d, nocc);
     if miss <= EXIT_MO_DENSITY_GATE {
         return Ok(eig);
     }
     let (eps, c) = semicanonical_orbitals(spin.f, spin.s, spin.x, c_occ)?;
-    let homo = eps[..nocc]
-        .iter()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max);
-    let lumo = eps[nocc..].iter().copied().fold(f64::INFINITY, f64::min);
+    let (homo, lumo) = crate::occupations::frontier(&eps[..nocc], &eps[nocc..]);
     Ok(if homo > lumo { (eps, c) } else { eig })
 }
 
@@ -3071,7 +3043,7 @@ fn semicanonical_orbitals(
         .assign(&c_occ.dot(&u_o));
     c.slice_mut(ndarray::s![.., nocc..m]).assign(&xq.dot(&u_v));
     let mut eps: Vec<f64> = e_o.iter().chain(e_v.iter()).copied().collect();
-    eps.resize(n, 1e6);
+    eps.resize(n, ferric_core::orbitals::PADDED_ORBITAL_ENERGY);
     Ok((eps, c))
 }
 
@@ -3790,7 +3762,7 @@ mod tests {
             &x,
             &d,
             1,
-            reorder_exit_mos(swapped, false, d_occ.as_ref()),
+            reorder_exit_mos(swapped, d_occ.as_ref()),
         );
         let occ = c_int.slice(ndarray::s![.., ..1]);
         assert_eq!(
@@ -3799,12 +3771,11 @@ mod tests {
             "integer-density exit MOs do not build D"
         );
         // A fractional spin (no cache) keeps the aufbau eigenpairs.
-        assert!(!reorder_exit_mos(swapped, false, None));
+        assert!(!reorder_exit_mos(swapped, None));
         let (eps_f, c_f) = occupied_by_density((eps.clone(), c.clone()), &x, &d, 1, false);
         assert_eq!((eps_f, c_f), (eps, c));
-        // No swap (a plain exit), or a swap under MOM: never reordered.
-        assert!(!reorder_exit_mos(false, false, d_occ.as_ref()));
-        assert!(!reorder_exit_mos(swapped, true, d_occ.as_ref()));
+        // No swap (a plain exit): not reordered here.
+        assert!(!reorder_exit_mos(false, d_occ.as_ref()));
     }
 
     /// `exit_mos_building_density`: the gate and the construction, on a
@@ -3812,7 +3783,7 @@ mod tests {
     /// (a dropped near-singular mode, padded like `diagonalize_rect`).
     ///
     /// - eigenpairs missing D by less than the prefilter come back
-    ///   bit-identical, as do MOM and fractional (no cache) exits;
+    ///   bit-identical, as do fractional (no cache) exits;
     /// - above it, a D that is not the aufbau state of F[D] is replaced: the
     ///   occupied block rebuilds D to rounding, C stays S-orthonormal (the
     ///   blocks never mix), F is diagonal inside each block, each block
@@ -3863,18 +3834,13 @@ mod tests {
                 d_occ,
             };
 
-            // MOM and fractional exits are never touched.
+            // A fractional exit is never touched.
             assert_eq!(
-                exit_mos_building_density(eig.clone(), spin(Some(&c_occ)), true).unwrap(),
-                eig
-            );
-            assert_eq!(
-                exit_mos_building_density(eig.clone(), spin(None), false).unwrap(),
+                exit_mos_building_density(eig.clone(), spin(None)).unwrap(),
                 eig
             );
 
-            let (eps, c) =
-                exit_mos_building_density(eig.clone(), spin(Some(&c_occ)), false).unwrap();
+            let (eps, c) = exit_mos_building_density(eig.clone(), spin(Some(&c_occ))).unwrap();
             let occ = c.slice(ndarray::s![.., ..2]);
             assert!(
                 max_abs(&(occ.dot(&occ.t()) - &d)) < 1e-14,
@@ -3919,10 +3885,7 @@ mod tests {
                 d: &d_small,
                 d_occ: Some(&c_occ),
             };
-            assert_eq!(
-                exit_mos_building_density(eig.clone(), small, false).unwrap(),
-                eig
-            );
+            assert_eq!(exit_mos_building_density(eig.clone(), small).unwrap(), eig);
             // The decision: occupied space = {φ0, cos θ φ1 + sin θ φ2}. Its
             // semicanonical eigenvalues cross iff θ > π/4. A moderate
             // rotation of the aufbau space (θ = 0.3, a loosely converged
@@ -3940,7 +3903,7 @@ mod tests {
                     d: &d_rot,
                     d_occ: Some(&rot),
                 };
-                let out = exit_mos_building_density(eig.clone(), spin_rot, false).unwrap();
+                let out = exit_mos_building_density(eig.clone(), spin_rot).unwrap();
                 assert_eq!(out != eig, replaced, "decision wrong at theta {theta}");
                 if replaced {
                     let occ = out.1.slice(ndarray::s![.., ..2]);

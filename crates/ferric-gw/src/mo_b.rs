@@ -14,6 +14,7 @@
 
 use crate::GwSystem;
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::{ActiveOccupied, AllOccupied, OrbitalSpace};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
@@ -325,19 +326,14 @@ fn build_restricted_b(
             "build_full_b: closed-shell only — use build_full_b_spin for U/RO/UKS".into(),
         ));
     }
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    build_full_b_with_mos(
-        obs,
-        dfbs,
-        op,
-        rhf.mos_r(),
-        rhf.eps_r(),
-        nocc_total,
-        frozen_core,
-        memory_budget_bytes,
-        qp_mos,
-    )
+    let rhf = &*rhf.retained()?;
+    let spaces = rhf.orbital_spaces(mol, frozen_core)?;
+    let spin = SpinOrbitals {
+        c: rhf.mos_r(),
+        eps_full: rhf.eps_r(),
+        space: *spaces.closed_shell()?,
+    };
+    build_one_b((obs, dfbs, op), spin, memory_budget_bytes, qp_mos)
 }
 
 /// Build per-spin B̃^P_{mn} for an open-shell reference (UHF, ROHF, UKS).
@@ -347,8 +343,7 @@ fn build_restricted_b(
 /// (`ferric_scf::semicanonical::unrestricted_reference`), as `run_u_pdep_rpa`
 /// and `run_u_gw` do, so each spin uses its own `F_σ` orbitals and energies.
 ///
-/// `nocc_σ` is read from the molecule's nelec + 2S:
-///   nocc_α = (nelec + 2S) / 2, nocc_β = (nelec − 2S) / 2.
+/// The occupied count of each spin is that of [`ScfResult::orbital_spaces`].
 #[allow(clippy::too_many_arguments)]
 pub fn build_full_b_spin(
     mol: &Molecule,
@@ -366,53 +361,42 @@ pub fn build_full_b_spin(
         ));
     }
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &scf_view;
-    let nelec = mol.nelec();
-    let two_s = (mol.multiplicity as i32) - 1;
-    let nocc_a = ((nelec + two_s) / 2) as usize;
-    let nocc_b = ((nelec - two_s) / 2) as usize;
-    // `scf` is UHF-shaped here (a ROHF input was semi-canonicalized above).
-    let (mos, eps_slice, nocc) = if is_alpha {
-        (scf.mos_a(), scf.eps_a(), nocc_a)
-    } else {
-        (scf.mos_b(), scf.eps_b(), nocc_b)
-    };
-    build_full_b_with_mos(
-        obs,
-        dfbs,
-        op,
-        mos,
-        eps_slice,
-        nocc,
-        frozen_core,
-        memory_budget_bytes,
-        None,
-    )
+    let scf = &*scf_view.retained()?;
+    let [alpha, beta] = both_spins(mol, scf, frozen_core)?;
+    let spin = if is_alpha { alpha } else { beta };
+    build_one_b((obs, dfbs, op), spin, memory_budget_bytes, None)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_full_b_with_mos(
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
-    c: &Array2<f64>,
-    eps_full: &[f64],
-    nocc_total: usize,
+/// The two spin channels of a UHF-shaped `scf` (a ROHF one semi-canonicalized
+/// by the caller) without padded columns.
+fn both_spins<'a>(
+    mol: &Molecule,
+    scf: &'a ScfResult,
     frozen_core: usize,
+) -> Result<[SpinOrbitals<'a>; 2], FerricError> {
+    let spaces = scf.orbital_spaces(mol, frozen_core)?;
+    let [alpha, beta] = spaces.alpha_beta()?;
+    Ok([
+        SpinOrbitals {
+            c: scf.mos_a(),
+            eps_full: scf.eps_a(),
+            space: *alpha,
+        },
+        SpinOrbitals {
+            c: scf.mos_b(),
+            eps_full: scf.eps_b(),
+            space: *beta,
+        },
+    ])
+}
+
+fn build_one_b(
+    bases: (&PreparedBasis, &PreparedBasis, Operator),
+    spin: SpinOrbitals<'_>,
     memory_budget_bytes: Option<usize>,
     qp_mos: Option<std::ops::Range<usize>>,
 ) -> Result<MoB, FerricError> {
-    let mut built = build_mo_bs(
-        (obs, dfbs, op),
-        &[SpinOrbitals {
-            c,
-            eps_full,
-            nocc_total,
-        }],
-        frozen_core,
-        memory_budget_bytes,
-        qp_mos,
-    )?;
+    let mut built = build_mo_bs(bases, &[spin], memory_budget_bytes, qp_mos)?;
     Ok(built.pop().expect("one spin in, one MoB out"))
 }
 
@@ -432,18 +416,11 @@ fn build_full_b_with_mos(
 fn build_mo_bs(
     (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
     spins: &[SpinOrbitals<'_>],
-    frozen_core: usize,
     memory_budget_bytes: Option<usize>,
     qp_mos: Option<std::ops::Range<usize>>,
 ) -> Result<Vec<MoB>, FerricError> {
     let (naux, nbas) = (dfbs.nbasis(), obs.nbasis());
-    let adm = admit_b_fulls(
-        (naux, nbas),
-        spins,
-        frozen_core,
-        memory_budget_bytes,
-        qp_mos,
-    )?;
+    let adm = admit_b_fulls(naux, spins, memory_budget_bytes, qp_mos)?;
 
     let t = crate::timing::Stage::start("gw:mo_b:metric(V^-1/2)");
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
@@ -461,7 +438,7 @@ fn build_mo_bs(
     let budget = ferric_rpa::b_ov_store::ao_source_budget(budget, naux, nbas)?;
     let mut ao_src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
     t.end();
-    build_mo_bs_from_source(&mut ao_src, &v_inv_sqrt, spins, frozen_core, adm)
+    build_mo_bs_from_source(&mut ao_src, &v_inv_sqrt, spins, adm)
 }
 
 /// The `b_full`s of one build, admitted against the budget and charged to the
@@ -513,7 +490,7 @@ impl AdmittedB {
     }
 }
 
-/// Validate the row window and every spin's occupied count, then guard and
+/// Validate the row window against the spins' common active MOs, then guard and
 /// charge each spin's `b_full`, before anything is allocated. A row window
 /// (`qp_mos`) marks a build for a Σ driver: with a frozen core it also admits
 /// the core's exchange panels.
@@ -525,14 +502,14 @@ impl AdmittedB {
 /// every caller except the CLI. Then the shared ledger is debited (see
 /// `charge_b_full` for why it is hard).
 fn admit_b_fulls(
-    (naux, nmo): (usize, usize),
+    naux: usize,
     spins: &[SpinOrbitals<'_>],
-    frozen_core: usize,
     memory_budget_bytes: Option<usize>,
     qp_mos: Option<std::ops::Range<usize>>,
 ) -> Result<AdmittedB, FerricError> {
-    let n_act = nmo.saturating_sub(frozen_core);
-    let with_core = frozen_core > 0 && qp_mos.is_some();
+    let ActiveMos { range, core } = active_mos(spins)?;
+    let (frozen_core, nmo, n_act) = (range.start, range.end, range.len());
+    let with_core = !core.is_empty() && qp_mos.is_some();
     // The kept rows, as active-MO indices (`None`: all of them).
     let rows = match qp_mos {
         None => 0..n_act,
@@ -552,12 +529,7 @@ fn admit_b_fulls(
         }
     };
     let mut charges = Vec::with_capacity(spins.len());
-    for sp in spins {
-        if frozen_core > sp.nocc_total {
-            return Err(FerricError::General(
-                "build_full_b: frozen_core exceeds occupied count".into(),
-            ));
-        }
+    for _ in spins {
         guard_b_full_rows(naux, rows.len(), n_act, "build_full_b", memory_budget_bytes)?;
         charges.push(charge_b_full(naux, rows.len(), n_act)?);
     }
@@ -567,7 +539,7 @@ fn admit_b_fulls(
             budget,
             naux,
             (rows.len(), n_act),
-            (frozen_core, spins.len()),
+            (core.len(), spins.len()),
         )?)
     } else {
         None
@@ -599,12 +571,50 @@ fn admit_core(
 }
 
 /// One spin channel's orbitals: every MO coefficient column `c`, every
-/// orbital energy `eps_full`, and the number of occupied MOs `nocc_total`.
+/// orbital energy `eps_full`, and which of them are occupied, frozen and
+/// virtual.
 #[derive(Clone, Copy)]
 struct SpinOrbitals<'a> {
     c: &'a Array2<f64>,
     eps_full: &'a [f64],
-    nocc_total: usize,
+    space: OrbitalSpace,
+}
+
+/// The MO ranges every spin channel of one build shares.
+struct ActiveMos {
+    /// Correlated MOs, occupied and virtual: both orbital axes of `b_full`.
+    range: std::ops::Range<usize>,
+    /// [`exchange_outside`] the tensor.
+    core: std::ops::Range<usize>,
+}
+
+/// The occupied orbitals that Σ_x sums and a tensor over the `held` orbitals
+/// does not have: the frozen core.
+fn exchange_outside(summed: AllOccupied, held: ActiveOccupied) -> std::ops::Range<usize> {
+    summed.range().start..held.range().start
+}
+
+/// The common ranges of `spins`; an error when they differ (both spins share
+/// one overlap, so the retained count is one) or do not fit the MO columns.
+fn active_mos(spins: &[SpinOrbitals<'_>]) -> Result<ActiveMos, FerricError> {
+    let of = |s: &OrbitalSpace| s.active_occupied().range().start..s.virtuals().range().end;
+    let Some(first) = spins.first().map(|sp| sp.space) else {
+        return Err(FerricError::General(
+            "build_full_b: no spin channel to build".into(),
+        ));
+    };
+    for sp in spins {
+        sp.space.check_columns(sp.c)?;
+        if of(&sp.space) != of(&first) {
+            return Err(FerricError::General(
+                "build_full_b: the two spins retain different numbers of MOs".into(),
+            ));
+        }
+    }
+    Ok(ActiveMos {
+        range: of(&first),
+        core: exchange_outside(first.all_occupied(), first.active_occupied()),
+    })
 }
 
 /// Build one MoB per spin channel of `spins` from an aux-blocked AO source
@@ -627,10 +637,8 @@ fn build_mo_bs_from_source(
     ao_src: &mut ThreeIndexSource,
     v_inv_sqrt: &Array2<f64>,
     spins: &[SpinOrbitals<'_>],
-    frozen_core: usize,
     admitted: AdmittedB,
 ) -> Result<Vec<MoB>, FerricError> {
-    let nmo = ao_src.nao();
     let naux = v_inv_sqrt.nrows();
     if ao_src.naux() != naux {
         return Err(FerricError::General(format!(
@@ -645,16 +653,20 @@ fn build_mo_bs_from_source(
         core,
     } = admitted;
     let n_rows = rows.len();
+    let ActiveMos {
+        range,
+        core: core_mos,
+    } = active_mos(spins)?;
     let mut c_acts = Vec::with_capacity(spins.len());
     for sp in spins {
-        let c_act = sp.c.slice(s![.., frozen_core..nmo]).to_owned();
+        let c_act = sp.c.slice(s![.., range.clone()]).to_owned();
         // Left-hand orbitals: the kept rows only. Each kept element is the
         // same contraction as in the full square (`c_left` narrower).
         let c_rows = c_act.slice(s![.., rows.clone()]).to_owned();
         c_acts.push((c_rows, c_act));
     }
     // Frozen orbitals to sum, and how many at a time (none without a core).
-    let core_panels = core.as_ref().map_or((0, 1), |c| (frozen_core, c.width));
+    let core_panels = core.as_ref().map_or((0..0, 1), |c| (core_mos, c.width));
     let t = crate::timing::Stage::start("gw:mo_b:transform+dress");
     let (b_flats, core_sx) = dress_b_and_core(ao_src, v_inv_sqrt, spins, &c_acts, core_panels)?;
     t.end();
@@ -676,9 +688,9 @@ fn build_mo_bs_from_source(
                 v_inv_sqrt: v_inv_sqrt.clone(),
                 naux,
                 n_act,
-                first_act: frozen_core,
-                n_occ_act: sp.nocc_total - frozen_core,
-                eps_act: sp.eps_full[frozen_core..nmo].to_vec(),
+                first_act: range.start,
+                n_occ_act: sp.space.active_occupied().len(),
+                eps_act: sp.eps_full[range.clone()].to_vec(),
                 core_sigma_x: with_core.then_some(sx),
                 _charge: charge,
             })
@@ -687,15 +699,15 @@ fn build_mo_bs_from_source(
 }
 
 /// Each spin's dressed `(naux, n_rows·n_act)` block for its `(c_rows, c_act)`
-/// of `c_acts`, and the exchange of its rows with its first `n_core` orbitals,
-/// `width` of them at a time (zeros when `n_core` is 0). The first panel rides
+/// of `c_acts`, and the exchange of its rows with its orbitals `core`,
+/// `width` of them at a time (zeros when `core` is empty). The first panel rides
 /// in the pass that makes the blocks; each further one takes its own.
 fn dress_b_and_core(
     ao_src: &mut ThreeIndexSource,
     v_inv_sqrt: &Array2<f64>,
     spins: &[SpinOrbitals<'_>],
     c_acts: &[(Array2<f64>, Array2<f64>)],
-    (n_core, width): (usize, usize),
+    (core, width): (std::ops::Range<usize>, usize),
 ) -> Result<(Vec<Array2<f64>>, Vec<Array1<f64>>), FerricError> {
     let mut dressed = |pairs: &[MoPair<'_>]| {
         with_blas_threads(opt_in_blas_threads(), || {
@@ -708,14 +720,18 @@ fn dress_b_and_core(
             )
         })
     };
-    // Orbitals `o0..o0 + width` of the core, one matrix per spin.
+    // The core orbitals `o0..o0 + width`, one matrix per spin.
     let panel = |o0: usize| -> Vec<Array2<f64>> {
-        let cols = o0..(o0 + width).min(n_core);
+        let cols = o0..(o0 + width).min(core.end);
         let of = |sp: &SpinOrbitals<'_>| sp.c.slice(s![.., cols.clone()]).to_owned();
         spins.iter().map(of).collect()
     };
 
-    let first = if n_core > 0 { panel(0) } else { Vec::new() };
+    let first = if core.is_empty() {
+        Vec::new()
+    } else {
+        panel(core.start)
+    };
     // A spin's two pairs are neighbours, so one half-transform is live at a time.
     let mut pairs = Vec::with_capacity(c_acts.len() + first.len());
     for (k, (l, r)) in c_acts.iter().enumerate() {
@@ -726,14 +742,14 @@ fn dress_b_and_core(
     let (mut b_flats, mut core_blocks) = (Vec::new(), Vec::new());
     for _ in c_acts {
         b_flats.extend(blocks.next());
-        if n_core > 0 {
+        if !core.is_empty() {
             core_blocks.extend(blocks.next());
         }
     }
     let rows = || c_acts.iter().map(|(l, _)| l);
     let mut core_sx: Vec<_> = rows().map(|l| Array1::zeros(l.ncols())).collect();
-    for o0 in (0..n_core).step_by(width) {
-        if o0 > 0 {
+    for o0 in core.clone().step_by(width) {
+        if o0 > core.start {
             let c_core = panel(o0);
             let pairs: Vec<_> = rows()
                 .zip(&c_core)
@@ -810,36 +826,16 @@ fn build_b_both_spins(
     }
     // ROHF/ROKS -> semi-canonical per-spin orbitals and energies; UHF borrowed.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &scf_view;
-    let nelec = mol.nelec();
-    let two_s = (mol.multiplicity as i32) - 1;
-    let nocc_a = ((nelec + two_s) / 2) as usize;
-    let nocc_b = ((nelec - two_s) / 2) as usize;
+    let scf = &*scf_view.retained()?;
 
     // One aux-blocked AO source and ONE pass over it for both spins. α and β
     // MoBs co-reside (the caller holds both); no separate MO intermediate is
     // co-resident.
-    let spins = [
-        SpinOrbitals {
-            c: scf.mos_a(),
-            eps_full: scf.eps_a(),
-            nocc_total: nocc_a,
-        },
-        SpinOrbitals {
-            c: scf.mos_b(),
-            eps_full: scf.eps_b(),
-            nocc_total: nocc_b,
-        },
-    ];
-    let [mo_b_a, mo_b_b]: [MoB; 2] = build_mo_bs(
-        (obs, dfbs, op),
-        &spins,
-        frozen_core,
-        memory_budget_bytes,
-        qp_mos,
-    )?
-    .try_into()
-    .map_err(|_| FerricError::General("build_b_both_spins: two spins in".into()))?;
+    let spins = both_spins(mol, scf, frozen_core)?;
+    let [mo_b_a, mo_b_b]: [MoB; 2] =
+        build_mo_bs((obs, dfbs, op), &spins, memory_budget_bytes, qp_mos)?
+            .try_into()
+            .map_err(|_| FerricError::General("build_b_both_spins: two spins in".into()))?;
     Ok((mo_b_a, mo_b_b))
 }
 
@@ -890,13 +886,12 @@ mod tests {
         let spin = |c| SpinOrbitals {
             c,
             eps_full: &eps,
-            nocc_total: 5,
+            // A frozen core exercises the active-block slicing too.
+            space: OrbitalSpace::checked(5, nbas, 1).unwrap(),
         };
-        let frozen_core = 1; // exercise the active-block slicing too
         let build = |src: &mut ThreeIndexSource, spins: &[SpinOrbitals<'_>]| {
-            let shape = (src.naux(), src.nao());
-            let adm = admit_b_fulls(shape, spins, frozen_core, None, Some(2..9)).unwrap();
-            build_mo_bs_from_source(src, &v_inv_sqrt, spins, frozen_core, adm).unwrap()
+            let adm = admit_b_fulls(src.naux(), spins, None, Some(2..9)).unwrap();
+            build_mo_bs_from_source(src, &v_inv_sqrt, spins, adm).unwrap()
         };
 
         // In-core: single aux block.
@@ -955,17 +950,20 @@ mod tests {
             *x += 0.01 * ((i + 2 * j) % 7) as f64;
         }
         let eps = vec![0.0; nbas];
-        let spins = [SpinOrbitals {
-            c: &c,
-            eps_full: &eps,
-            nocc_total: 5,
-        }];
+        let spins = |fc: usize| {
+            [SpinOrbitals {
+                c: &c,
+                eps_full: &eps,
+                space: OrbitalSpace::checked(5, nbas, fc).unwrap(),
+            }]
+        };
         let fc = 3;
         let mut src = ThreeIndexSource::build(op, &obs, &dfbs, usize::MAX).unwrap();
         let mut build = |fc: usize, budget: Option<usize>, rows: Option<_>| {
-            let adm = admit_b_fulls((naux, nbas), &spins, fc, budget, rows).unwrap();
+            let spins = spins(fc);
+            let adm = admit_b_fulls(naux, &spins, budget, rows).unwrap();
             let width = adm.core_width();
-            let b = build_mo_bs_from_source(&mut src, &v_inv_sqrt, &spins, fc, adm).unwrap();
+            let b = build_mo_bs_from_source(&mut src, &v_inv_sqrt, &spins, adm).unwrap();
             (width, b.into_iter().next().unwrap())
         };
         let (n_rows, n_act) = (nbas - fc, nbas - fc);
@@ -1005,14 +1003,36 @@ mod tests {
             }
             assert!(sx.iter().any(|x| x.abs() > 1e-3), "vacuous core exchange");
         }
-        let short = admit_b_fulls(
-            (naux, nbas),
-            &spins,
-            fc,
-            Some(b_full + orbital - 1),
-            Some(fc..nbas),
-        );
+        let short = admit_b_fulls(naux, &spins(fc), Some(b_full + orbital - 1), Some(fc..nbas));
         assert!(short.is_err(), "one byte short of one core orbital");
+    }
+
+    /// Σ_x sums the occupied orbitals the tensor leaves out and no others:
+    /// none without a frozen core, the frozen ones with it.
+    #[test]
+    fn exchange_outside_the_tensor_is_the_frozen_core() {
+        for fc in [0, 1, 3] {
+            let s = OrbitalSpace::checked(5, 24, fc).unwrap();
+            let core = exchange_outside(s.all_occupied(), s.active_occupied());
+            assert_eq!(core, 0..fc);
+            assert_eq!(core.len() + s.active_occupied().len(), 5);
+        }
+    }
+
+    /// Two spins over different numbers of MOs share no tensor shape.
+    #[test]
+    fn spins_with_different_mo_counts_are_refused() {
+        let (c, eps) = (Array2::<f64>::eye(6), [0.0; 6]);
+        let spin = |nmo| SpinOrbitals {
+            c: &c,
+            eps_full: &eps,
+            space: OrbitalSpace::checked(2, nmo, 1).unwrap(),
+        };
+        let m = active_mos(&[spin(6), spin(6)]).unwrap();
+        assert_eq!((m.range, m.core), (1..6, 0..1));
+        assert!(active_mos(&[spin(6), spin(5)]).is_err());
+        assert!(active_mos(&[spin(7)]).is_err(), "7 MOs in 6 columns");
+        assert!(active_mos(&[]).is_err());
     }
 
     /// The budget guard must reject a b_full that exceeds the byte budget and

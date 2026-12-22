@@ -211,22 +211,19 @@ pub fn pdep_polarizability_static(
     if !matches!(rhf.spin, Spin::Restricted) {
         return pdep_polarizability_static_unrestricted(mol, obs, dfbs, rhf, op, cfg);
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "pdep_polarizability_static")?;
 
     // Build B̃^P_ia = V^{-1/2} (P|ia) and orbital-energy slices via the same
     // path `run_pdep_rpa` uses.  No frozen-core for α (response on all
     // occupied is physical).
-    let mp2_cfg = ferric_mp2::rimp2::RiMp2Config {
-        frozen_core: 0,
-        // Propagate the caller's explicit budget. This was hardcoded
-        // `None`, which silently discarded a user's `[memory] budget_gb`
-        // and let `resolve_budget` substitute an env/auto-detected value
-        // (~0.8x available RAM) instead -- so a run pinned to 4 GB could
-        // take ~14 GB on a 23 GB box. See
-        // tests/mwe_explicit_budget_reaches_mp2.rs.
-        memory_budget_bytes: cfg.memory_budget_bytes,
-        ..Default::default()
-    };
-    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
+    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &rhf.orbital_spaces(mol, 0)?,
+        cfg.memory_budget_bytes,
+    )?;
     let b_ov = &inter.b_ov; // shape (naux, nov)
     let nocc = inter.nocc;
     let nvir = inter.nvir;
@@ -424,24 +421,21 @@ pub fn dielectric_spectrum_static(
 ) -> Result<DielectricSpectrum, FerricError> {
     use ndarray_linalg::{Eigh, UPLO};
 
+    ferric_scf::occupations::require_gap(mol, rhf, "dielectric_spectrum_static")?;
     if !matches!(rhf.spin, Spin::Restricted) {
         return Err(FerricError::General(
             "dielectric_spectrum_static: closed-shell (Restricted) only".into(),
         ));
     }
 
-    let mp2_cfg = ferric_mp2::rimp2::RiMp2Config {
-        frozen_core: 0,
-        // Propagate the caller's explicit budget. This was hardcoded
-        // `None`, which silently discarded a user's `[memory] budget_gb`
-        // and let `resolve_budget` substitute an env/auto-detected value
-        // (~0.8x available RAM) instead -- so a run pinned to 4 GB could
-        // take ~14 GB on a 23 GB box. See
-        // tests/mwe_explicit_budget_reaches_mp2.rs.
+    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &rhf.orbital_spaces(mol, 0)?,
         memory_budget_bytes,
-        ..Default::default()
-    };
-    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
+    )?;
     let b_ov = &inter.b_ov;
     let nocc = inter.nocc;
     let nvir = inter.nvir;
@@ -531,27 +525,26 @@ pub fn pdep_polarizability_static_unrestricted(
     op: Operator,
     cfg: &PdepRpaConfig,
 ) -> Result<PolarizabilityResult, FerricError> {
-    use ferric_mp2::rimp2::{compute_rpa_intermediates_spin, RiMp2Config};
+    use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
+    ferric_scf::occupations::require_gap(mol, rhf, "pdep_polarizability_static_unrestricted")?;
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies (the same view
     // run_u_pdep_rpa uses); UHF borrowed.
     let rhf_view = ferric_scf::semicanonical::unrestricted_reference(mol, rhf)?;
     let rhf: &ScfResult = &rhf_view;
 
-    let mp2_cfg = RiMp2Config {
-        frozen_core: 0,
-        // Propagate the caller's explicit budget. This was hardcoded
-        // `None`, which silently discarded a user's `[memory] budget_gb`
-        // and let `resolve_budget` substitute an env/auto-detected value
-        // (~0.8x available RAM) instead -- so a run pinned to 4 GB could
-        // take ~14 GB on a 23 GB box. See
-        // tests/mwe_explicit_budget_reaches_mp2.rs.
-        memory_budget_bytes: cfg.memory_budget_bytes,
-        ..Default::default()
-    };
-
     // Per-spin intermediates.
-    let inter_a = compute_rpa_intermediates_spin(mol, obs, dfbs, op, rhf, &mp2_cfg, true)?;
-    let inter_b = compute_rpa_intermediates_spin(mol, obs, dfbs, op, rhf, &mp2_cfg, false)?;
+    let spaces = rhf.orbital_spaces(mol, 0)?;
+    let inter_a =
+        compute_rpa_intermediates_spin(obs, dfbs, op, rhf, &spaces, cfg.memory_budget_bytes, true)?;
+    let inter_b = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &spaces,
+        cfg.memory_budget_bytes,
+        false,
+    )?;
     let naux = inter_a.naux;
     debug_assert_eq!(inter_a.naux, inter_b.naux);
 
@@ -1385,6 +1378,7 @@ pub fn molecular_dynamic_polarizability(
     cfg: &PdepRpaConfig,
     freqs: &[f64],
 ) -> Result<Vec<[[f64; 3]; 3]>, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "molecular_dynamic_polarizability")?;
     // Open-shell: spin-summed dielectric ε̃ = I + 2 B̃_α diag(g_α) B̃_αᵀ
     // + 2 B̃_β diag(g_β) B̃_βᵀ, lab-frame molecular dipole per spin. Mirrors the
     // (U) branch of pdep_polarizability_becke_dynamic exactly; the only
@@ -1397,19 +1391,25 @@ pub fn molecular_dynamic_polarizability(
         // run_u_pdep_rpa uses); UHF borrowed.
         let rhf_view = ferric_scf::semicanonical::unrestricted_reference(mol, rhf)?;
         let rhf: &ScfResult = &rhf_view;
-        let mp2_cfg = ferric_mp2::rimp2::RiMp2Config {
-            frozen_core: 0,
-            // Propagate the caller's explicit budget. This was hardcoded
-            // `None`, which silently discarded a user's `[memory] budget_gb`
-            // and let `resolve_budget` substitute an env/auto-detected value
-            // (~0.8x available RAM) instead -- so a run pinned to 4 GB could
-            // take ~14 GB on a 23 GB box. See
-            // tests/mwe_explicit_budget_reaches_mp2.rs.
-            memory_budget_bytes: cfg.memory_budget_bytes,
-            ..Default::default()
-        };
-        let inter_a = compute_rpa_intermediates_spin(mol, obs, dfbs, op, rhf, &mp2_cfg, true)?;
-        let inter_b = compute_rpa_intermediates_spin(mol, obs, dfbs, op, rhf, &mp2_cfg, false)?;
+        let spaces = rhf.orbital_spaces(mol, 0)?;
+        let inter_a = compute_rpa_intermediates_spin(
+            obs,
+            dfbs,
+            op,
+            rhf,
+            &spaces,
+            cfg.memory_budget_bytes,
+            true,
+        )?;
+        let inter_b = compute_rpa_intermediates_spin(
+            obs,
+            dfbs,
+            op,
+            rhf,
+            &spaces,
+            cfg.memory_budget_bytes,
+            false,
+        )?;
         let naux = inter_a.naux;
 
         // Pre-flight before any per-frequency scratch exists. Resident: both
@@ -1576,18 +1576,14 @@ pub fn molecular_dynamic_polarizability(
         return Ok(out);
     }
 
-    let mp2_cfg = ferric_mp2::rimp2::RiMp2Config {
-        frozen_core: 0,
-        // Propagate the caller's explicit budget. This was hardcoded
-        // `None`, which silently discarded a user's `[memory] budget_gb`
-        // and let `resolve_budget` substitute an env/auto-detected value
-        // (~0.8x available RAM) instead -- so a run pinned to 4 GB could
-        // take ~14 GB on a 23 GB box. See
-        // tests/mwe_explicit_budget_reaches_mp2.rs.
-        memory_budget_bytes: cfg.memory_budget_bytes,
-        ..Default::default()
-    };
-    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
+    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &rhf.orbital_spaces(mol, 0)?,
+        cfg.memory_budget_bytes,
+    )?;
     let b_ov = &inter.b_ov;
     let nocc = inter.nocc;
     let nvir = inter.nvir;
@@ -1728,6 +1724,7 @@ pub fn molecular_dynamic_polarizability_pdep(
     use ferric_integrals::blas_threads::with_blas_threads;
     use rayon::prelude::*;
 
+    ferric_scf::occupations::require_gap(mol, rhf, "molecular_dynamic_polarizability_pdep")?;
     if !matches!(rhf.spin, Spin::Restricted) {
         return Err(FerricError::General(
             "molecular_dynamic_polarizability_pdep: closed-shell (RHF) only".into(),
@@ -1741,18 +1738,14 @@ pub fn molecular_dynamic_polarizability_pdep(
         )
     })?;
 
-    let mp2_cfg = ferric_mp2::rimp2::RiMp2Config {
-        frozen_core: 0,
-        // Propagate the caller's explicit budget. This was hardcoded
-        // `None`, which silently discarded a user's `[memory] budget_gb`
-        // and let `resolve_budget` substitute an env/auto-detected value
-        // (~0.8x available RAM) instead -- so a run pinned to 4 GB could
-        // take ~14 GB on a 23 GB box. See
-        // tests/mwe_explicit_budget_reaches_mp2.rs.
+    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &rhf.orbital_spaces(mol, 0)?,
         memory_budget_bytes,
-        ..Default::default()
-    };
-    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
+    )?;
     let b_ov = &inter.b_ov; // V^{-1/2}-dressed occ-vir RI-MO tensor (naux × nov)
     let nocc = inter.nocc;
     let nvir = inter.nvir;

@@ -1042,6 +1042,24 @@ pub(crate) fn reserve_dense_response(plan: &mut MemoryPlan, method: TddftMethod,
     }
 }
 
+/// The dense solver's `(dim, dim)` matrices go to a LAPACK eigensolver whole,
+/// so an explicit `[memory] storage` of `disk` or `recompute` moves only the RI
+/// tensors behind them: says so, and names the solver that forms no such
+/// matrix.
+pub(crate) fn dense_storage_notice(
+    label: &str,
+    solver: TddftSolver,
+    dim: usize,
+) -> Result<(), FerricError> {
+    if solver != TddftSolver::Dense {
+        return Ok(());
+    }
+    ferric_tensors::store::memory_only_notice(
+        &format!("{label}: each matrix of the dense eigensolver (solver = \"davidson\" has none)"),
+        dim.saturating_mul(dim).saturating_mul(8),
+    )
+}
+
 /// Declare the f_xc block's scratch (KS reference only).
 ///
 /// [`add_fxc_block`] holds the raw and the symmetrized `K` (`2·dim²`) while
@@ -1409,7 +1427,9 @@ fn closed_shell_nocc(mol: &Molecule, scf: &ScfResult) -> Result<usize, FerricErr
             "run_tddft: closed-shell references only; {nelec} electrons is odd"
         )));
     }
-    Ok(nelec / 2)
+    // The response takes the first `nocc` orbitals as occupied and every
+    // `e_a - e_i` as an excitation.
+    Ok(ferric_scf::occupations::require_gap(mol, scf, "run_tddft")?.0)
 }
 
 /// The f_xc kernel for a KS reference (`None` for HF), on `grid` — which must
@@ -1698,8 +1718,6 @@ impl OvSpace {
 
     /// The space of `nocc` occupied and `nmo − nocc` virtual columns of `c`.
     pub(crate) fn from_mos(c: &Array2<f64>, nmo: usize, nocc: usize) -> Result<Self, FerricError> {
-        // nmo, not nbasis: the SCF may have dropped near-linearly-dependent
-        // combinations, and the virtual space is what the MOs span.
         let nvir = nmo.saturating_sub(nocc);
         if nocc * nvir == 0 {
             return Err(FerricError::General(
@@ -2189,6 +2207,8 @@ pub fn run_tddft(
     if let Some(p) = config.pcm.as_ref() {
         check_reference_solvent(scf, p)?;
     }
+    // The (ia) space is what the retained MOs span.
+    let scf = &*scf.retained()?;
     match scf.spin {
         ferric_scf::Spin::Unrestricted => {
             if ferric_scf::semicanonical::is_semicanonicalized(scf) {
@@ -2220,6 +2240,7 @@ pub fn run_tddft(
             .map(|_| kernel_points(mol, &config.grid))
             .transpose()
     })?;
+    dense_storage_notice("TDDFT", solver, space.dim())?;
     let mut plan = plan_response_memory(
         config,
         solver,

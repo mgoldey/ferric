@@ -1716,6 +1716,20 @@ class RhfResult:
     """Result of a closed-shell RHF (or run_ksdft KS-DFT) calculation."""
 
     @property
+    def n_retained(self) -> int:
+        """Molecular orbitals the SCF kept. Below the number of basis functions
+        when the basis is nearly linearly dependent; the MO columns after these
+        are zero and carry the placeholder energy 1e6."""
+        ...
+
+    @property
+    def n_dropped(self) -> int:
+        """Basis functions the SCF dropped as linearly dependent (0 for a
+        well-conditioned basis). When it is not 0 the certificate's ``lindep``
+        entry gives the cutoff and the smallest overlap eigenvalue kept."""
+        ...
+
+    @property
     def ri_j_precision(self) -> str | None:
         """Storage precision of the RI-J tensor the SCF actually used:
         ``"f32"`` (f64 accumulation; the default with RI-J alone) or
@@ -1849,7 +1863,7 @@ class RhfResult:
         ...
 
     def orbital_energies(self) -> NDArray[np.float64]:
-        """Molecular orbital energies (Hartree), ascending order."""
+        """Molecular orbital energies (Hartree): occupied, then virtual, each block ascending."""
         ...
 
     def mo_coefficients(self) -> NDArray[np.float64]:
@@ -1902,6 +1916,20 @@ class UhfResult:
     ROHF has one MO set: the beta coefficients and energies are the alpha
     ones (energies of the Roothaan effective Fock), and only the occupations
     differ. AOs are in ferric's shell order (see ``AoIntegrals``)."""
+
+    @property
+    def n_retained(self) -> int:
+        """Molecular orbitals the SCF kept. Below the number of basis functions
+        when the basis is nearly linearly dependent; the MO columns after these
+        are zero and carry the placeholder energy 1e6."""
+        ...
+
+    @property
+    def n_dropped(self) -> int:
+        """Basis functions the SCF dropped as linearly dependent (0 for a
+        well-conditioned basis). When it is not 0 the certificate's ``lindep``
+        entry gives the cutoff and the smallest overlap eigenvalue kept."""
+        ...
 
     @property
     def precision(self) -> dict[str, Any]:
@@ -3229,6 +3257,20 @@ class RsMp2RpaResult:
 
 class DftResult:
     """Result of a KS-DFT calculation."""
+
+    @property
+    def n_retained(self) -> int:
+        """Molecular orbitals the SCF kept. Below the number of basis functions
+        when the basis is nearly linearly dependent; the MO columns after these
+        are zero and carry the placeholder energy 1e6."""
+        ...
+
+    @property
+    def n_dropped(self) -> int:
+        """Basis functions the SCF dropped as linearly dependent (0 for a
+        well-conditioned basis). When it is not 0 the certificate's ``lindep``
+        entry gives the cutoff and the smallest overlap eigenvalue kept."""
+        ...
 
     @property
     def ri_j_precision(self) -> str | None:
@@ -9455,6 +9497,22 @@ def certificate_from_blocks(
     ``scf ``), then ``approximations``; ``warnings`` adds to those raised
     (records from different builds raise one). ValueError on no records or
     a malformed record or reference."""
+    ...
+
+def orbital_spaces(
+    mol: Molecule,
+    mo_coeff: NDArray[np.float64],
+    mo_coeff_beta: NDArray[np.float64] | None = None,
+    frozen_core: int = 0,
+) -> list[dict[str, tuple[int, int]]]:
+    """The orbital windows every correlated method starts from, one dict per
+    spin (a single one for a closed shell; give ``mo_coeff_beta`` for an open
+    one). Each maps ``"frozen"``, ``"active_occupied"`` (the correlated
+    orbitals), ``"all_occupied"`` (exchange, v_xc and other density-like
+    quantities) and ``"virtuals"`` to ``(start, stop)`` MO indices. The
+    virtuals stop at the orbitals the SCF retained, not at the number of basis
+    functions. ValueError when the electron count does not fit the reference or
+    ``frozen_core`` leaves nothing to correlate."""
     ...
 
 def mp2_t2_densities(

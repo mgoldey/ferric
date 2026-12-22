@@ -186,7 +186,7 @@ fn build_blocks(
     let nocc_total = (mol.nelec() as usize) / 2;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
     let first = cfg.frozen_core;
-    let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+    let nv = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
 
     let c_occ = rhf.mos_r().slice(s![.., first..nocc_total]).to_owned();
     let c_vir = rhf
@@ -556,6 +556,12 @@ pub fn lccd(
     rhf: &ScfResult,
     cfg: &LccdConfig,
 ) -> Result<LccdResult, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(
+        mol,
+        rhf,
+        cfg.frozen_core,
+        "LCCD/CEPA(0)",
+    )?;
     // Fail-fast size guard. This module had NO memory accounting at all — no
     // `check_alloc`, no `resolve_budget_bytes`, nothing — which matters most
     // for the GMRES Krylov basis: `gmres` holds a `VecHistory` of
@@ -577,7 +583,7 @@ pub fn lccd(
     let (krylov_tier, ao, _charge) = {
         let nocc_total = (mol.nelec() as usize) / 2;
         let no = active_occ(nocc_total, cfg.frozen_core)?;
-        let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+        let nv = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
         let amp = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
         let mut plan = MemoryPlan::resolve(
             cfg.memory_budget_bytes,

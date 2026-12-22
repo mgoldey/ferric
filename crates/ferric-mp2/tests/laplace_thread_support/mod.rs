@@ -7,7 +7,7 @@ pub use ferric_core::basis;
 pub use ferric_core::mol::Molecule;
 pub use ferric_integrals::basis_bridge::PreparedBasis;
 pub use ferric_integrals::operator::Operator;
-pub use ferric_mp2::laplace::laplace_ri_mp2;
+pub use ferric_mp2::laplace::LaplaceMp2;
 pub use ferric_scf::result::ScfResult;
 pub use ferric_scf::rhf::{solve_rhf, RhfConfig};
 pub use ferric_scf::screening::SchwarzBounds;
@@ -70,17 +70,13 @@ pub fn energy_with(f: &Fixture, n_quad: usize, threads: usize, budget: Option<us
         .build()
         .unwrap()
         .install(|| {
-            laplace_ri_mp2(
-                &f.mol,
-                &f.obs,
-                &f.dfbs,
-                Operator::coulomb(),
-                &f.rhf,
-                n_quad,
-                0,
-                budget,
-            )
-            .unwrap()
-            .mp2_corr
+            // The AO form: its panel widths are what these tests are about.
+            let mut laplace = LaplaceMp2::new(n_quad);
+            laplace.memory_budget_bytes = budget;
+            let op = Operator::coulomb();
+            laplace
+                .compute_ao(&f.mol, &f.obs, &f.dfbs, op, &f.rhf, 0, None)
+                .unwrap()
+                .0
         })
 }

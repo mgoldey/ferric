@@ -36,6 +36,7 @@
 
 use crate::result::{ScfResult, Spin};
 use crate::screening::SchwarzBounds;
+use ferric_core::orbitals::{pad_mo_columns, pad_orbital_energies, retained_mos};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -140,11 +141,12 @@ fn diagonalize_block(
 
 /// One spin's semi-canonical orbitals and what is left of its Fock matrix.
 pub(crate) struct SpinSemicanonical {
-    /// Rotated MO coefficients (nbasis, nmo), occupied block first.
+    /// Rotated MO coefficients (nbasis, nmo), occupied block first, zero
+    /// columns for dropped functions last.
     pub(crate) c: Array2<f64>,
     /// Diagonal of `F` in that basis.
     pub(crate) eps: Vec<f64>,
-    /// The surviving occ–virt block `(nocc, nvir)`.
+    /// The surviving occ–virt block `(nocc, nvir)`, retained virtuals only.
     pub(crate) f_ov: Array2<f64>,
 }
 
@@ -161,6 +163,11 @@ pub(crate) fn semicanonicalize_spin(
     f_ao: &Array2<f64>,
     nocc: usize,
 ) -> Result<SpinSemicanonical, FerricError> {
+    // The padded columns of a linearly dependent basis are not orbitals: their
+    // Fock eigenvalue is 0, below every real virtual, so diagonalizing with
+    // them would put them in FRONT of the virtual block as false LUMOs.
+    let padded_to = c.ncols();
+    let c = &*retained_mos(c)?;
     let nmo = c.ncols();
     let f_mo = c.t().dot(f_ao).dot(c);
 
@@ -193,8 +200,8 @@ pub(crate) fn semicanonicalize_spin(
         .dot(&c_new.slice(ndarray::s![.., nocc..]));
 
     Ok(SpinSemicanonical {
-        c: c_new,
-        eps,
+        c: pad_mo_columns(c_new, padded_to),
+        eps: pad_orbital_energies(eps, padded_to),
         f_ov,
     })
 }
@@ -503,10 +510,17 @@ pub fn semicanonicalize_from_spin_focks(
 /// The non-zero `f_ia` of each spin (ROHF is not a UHF stationary point) are not in
 /// the orbital energies. Second-order and RPA energies add them through
 /// [`crate::singles::rohf_singles_energy`]; GW and any Kohn-Sham reference do not.
+///
+/// # Errors
+///
+/// A reference whose spin densities are not made of its first `n_σ` orbitals
+/// ([`crate::occupations::require_occupied_first`]): fractional occupations, or
+/// orbitals of another state.
 pub fn unrestricted_reference<'a>(
     mol: &ferric_core::mol::Molecule,
     scf: &'a ScfResult,
 ) -> Result<std::borrow::Cow<'a, ScfResult>, FerricError> {
+    crate::occupations::require_occupied_first(mol, scf, "a correlated method")?;
     if !matches!(scf.spin, Spin::RestrictedOpen) {
         return Ok(std::borrow::Cow::Borrowed(scf));
     }

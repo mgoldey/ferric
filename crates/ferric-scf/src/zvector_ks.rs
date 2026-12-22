@@ -179,6 +179,7 @@ use crate::result::{ScfResult, Spin};
 use crate::rhf::RhfConfig;
 use crate::screening::SchwarzBounds;
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::retained_mos;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -870,7 +871,7 @@ pub fn relaxation_gradient_closed(
                 .into(),
         ));
     }
-    let c = result.mos_r();
+    let c = &*retained_mos(result.mos_r())?;
     let n = c.nrows();
     let nmo = c.ncols();
     if v_ao.dim() != (n, n) {
@@ -1110,6 +1111,9 @@ impl SpinBlock {
         d_scf: &Array2<f64>,
         nocc: usize,
     ) -> Result<Self, FerricError> {
+        // Without the padded orbitals: `CᵀFC` gives them the energy 0, hence
+        // a false gap `-F_ii` that is negative for a positive HOMO energy.
+        let c = &*retained_mos(c)?;
         let nmo = c.ncols();
         if nocc >= nmo {
             return Err(FerricError::General(format!(
@@ -1571,7 +1575,7 @@ pub fn relaxation_gradient_roks(
         FerricError::General("Z-vector relaxation: the ROKS result has no beta density".into())
     })?;
     let d_a = &result.density_alpha;
-    let c = &result.mos_alpha;
+    let c = &*retained_mos(&result.mos_alpha)?;
     let n = c.nrows();
     let nmo = c.ncols();
     if v_ao.dim() != (n, n) {

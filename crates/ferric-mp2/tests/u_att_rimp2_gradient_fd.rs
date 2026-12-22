@@ -44,10 +44,11 @@
 
 use ferric_core::basis::{self, BasisSet};
 use ferric_core::mol::Molecule;
+use ferric_core::units::BOHR_INV_PER_ANG_INV;
 use ferric_mp2::att_rimp2_gradient::{
     total_u_att_rimp2_energy_with, total_u_att_rimp2_gradient_with,
 };
-use ferric_mp2::attenuated::{AttenuatedMp2Config, BOHR_INV_PER_ANG_INV};
+use ferric_mp2::attenuated::AttenuatedMp2Config;
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::scf_jk::ScfJk;
 use ferric_scf::warm_start::ScfWarmStart;

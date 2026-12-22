@@ -975,18 +975,11 @@ fn name_qp_state(e: FerricError, mo_abs: usize, eps_mf: f64) -> FerricError {
 
 /// Say so when a state's Σc is exactly zero at every sampled node: it has no
 /// screened coupling at all, so its quasiparticle energy is the mean-field one
-/// by construction. The SCF pads the functions it drops for linear dependence
-/// back as zero columns at the sentinel energy 1e6 Ha; those are the usual
-/// case, and the line says so.
+/// by construction.
 fn note_zero_sigma_c(mo_abs: usize, eps_mf: f64, (sc_final, z_renorm): (f64, f64)) {
     if sc_final == 0.0 && z_renorm == 1.0 {
-        let why = if eps_mf >= 1.0e5 {
-            " (a placeholder for a basis function removed as linearly dependent)"
-        } else {
-            ""
-        };
         eprintln!(
-            "ferric-gw: MO {mo_abs} (eps_mf = {eps_mf:.6} Ha){why} has an identically zero \
+            "ferric-gw: MO {mo_abs} (eps_mf = {eps_mf:.6} Ha) has an identically zero \
              correlation self-energy; its quasiparticle energy is the mean-field one"
         );
     }
