@@ -36,6 +36,8 @@ pub mod local_opmp3;
 /// Ring-CCD family: rCCD, drCCD amplitude solvers.
 pub mod rccd_family;
 
+/// The exact AO integrals `(mn|ls)` as a tensor in memory, on disk or recomputed.
+pub mod ao_eri;
 /// Analytic nuclear gradient of attenuated (erfc) RI-MP2 on a Coulomb RHF.
 pub mod att_rimp2_gradient;
 /// Attenuated MP2 + VV10 nonlocal correlation combination.
