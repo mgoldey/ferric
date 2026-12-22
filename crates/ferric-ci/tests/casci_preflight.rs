@@ -1,6 +1,5 @@
 //! The CAS-CI memory pre-flight runs before the determinant strings are
-//! enumerated, and charges only the RDM block buffers that can be live at
-//! once.
+//! enumerated, and neither its verdict nor the result reads the thread count.
 
 use ferric_ci::integrals::ActiveSpaceIntegrals;
 use ferric_ci::{run_cas_ci_on_integrals, CasCiConfig};
@@ -89,39 +88,43 @@ fn casci_refuses_an_oversized_space_before_enumerating_strings() {
 }
 
 /// CAS(8,8), (4,4): 70 α and 70 β strings, `chunk_rows(70) = 4096 / 70 = 58`
-/// α rows per RDM block, so ceil(70 / 58) = 2 blocks and at most two
-/// `D` buffers of `64 × 58 × 70 × 8 B = 2.08 MB` are live, whatever the pool
-/// size. On a 32-thread pool, charging 32 buffers would need 66.5 MB for
-/// them alone.
-///
-/// The other reservations total about 4.6 MB (Davidson bases
-/// `2 × 50 × 4900 × 8 B = 3.92 MB`, the work, sigma and excitation vectors
-/// about 0.5 MB, RDM results and accumulators 0.13 MB), so the run needs
-/// about 8.8 MB with two buffers. A 16 MB budget sits between that and the
-/// 32-buffer total of about 71 MB.
+/// α rows per RDM block, so ceil(70 / 58) = 2 blocks of `D`, each
+/// `64 × 58 × 70 × 8 B = 2.08 MB`. The verdict, the energy and the RDMs must be
+/// the same at 1 and 8 threads at every budget, from one that refuses the run to
+/// one that holds both blocks and all 50 Davidson vectors (about 8.8 MB).
+/// Catches: one block charged per thread, which refused at 8 threads a budget
+/// that ran at 1, and shrank the Davidson subspace on the way there.
 #[test]
-fn casci_rdm_scratch_is_charged_per_concurrent_block() {
-    assert_eq!(ferric_ci::rdm::rdm_concurrent_blocks(70, 70, 32), 2);
-    assert_eq!(ferric_ci::rdm::rdm_concurrent_blocks(70, 70, 1), 1);
-    // C(16,8) = 12870 β strings: one α row per block, so the batch size
-    // (64) caps the count on a wide pool.
-    assert_eq!(ferric_ci::rdm::rdm_concurrent_blocks(12870, 12870, 32), 32);
-    assert_eq!(ferric_ci::rdm::rdm_concurrent_blocks(12870, 12870, 128), 64);
-
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(32)
-        .build()
-        .unwrap();
-    let cfg = CasCiConfig {
-        n_active: 8,
-        n_elec_active: (4, 4),
-        compute_rdms: true,
-        memory_budget_bytes: Some(16 << 20),
-        ..Default::default()
+fn casci_with_rdms_does_not_read_the_thread_count_at_any_budget() {
+    assert_eq!(70usize.div_ceil(ferric_ci::rdm::chunk_rows(70)), 2);
+    let at = |threads: usize, budget: usize| {
+        let cfg = CasCiConfig {
+            n_active: 8,
+            n_elec_active: (4, 4),
+            compute_rdms: true,
+            memory_budget_bytes: Some(budget),
+            ..Default::default()
+        };
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| run_cas_ci_on_integrals(toy_integrals(8), &cfg))
+            .ok()
+            .map(|r| {
+                let rdms = r.rdms.expect("RDMs were asked for");
+                (r.e_total.to_bits(), r.iterations, rdms.dm1, rdms.dm2)
+            })
     };
-    let res = pool.install(|| run_cas_ci_on_integrals(toy_integrals(8), &cfg));
-    match res {
-        Ok(r) => assert!(r.rdms.is_some()),
-        Err(e) => panic!("CAS(8,8) RDMs refused under a 16 MB budget: {e}"),
+    let (mut refused, mut ran) = (0, 0);
+    for half_mb in 4..=20 {
+        let budget = half_mb * 500_000;
+        let one = at(1, budget);
+        assert_eq!(at(8, budget), one, "{budget} bytes");
+        match one {
+            Some(_) => ran += 1,
+            None => refused += 1,
+        }
     }
+    assert!(refused > 0 && ran > 0, "{refused} refused, {ran} ran");
 }
