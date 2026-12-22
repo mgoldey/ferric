@@ -102,6 +102,7 @@ use ferric_tensors::contract::panels::{
     aux_panels_tgemm_acc, form_rows, gemm_acc, row_panels_gemm_acc, with_pair_slab,
     write_pair_column,
 };
+use ferric_tensors::einsum::GEMM_K_BLOCK;
 use ferric_tensors::store::{
     decide_tier_dependent, move_notice, placed, scratch_dir, storage_policy, PanelStore, Panels,
     Residency, StoragePolicy, StoreWant, Tier,
@@ -135,17 +136,20 @@ impl CsOpmp3Shape {
 }
 
 /// The widths of a run, functions of (shape, budget) only
-/// ([`cs_opmp3_widths`]). `vv_rows` and `t1_rows` k-block sums; `pp_rows`,
-/// `r_occ` and `k_batch` cut GEMMs by rows or columns, so all five may move
-/// the last bits. `ao_rows` and `build_rows` never do.
+/// ([`cs_opmp3_widths`]). The sums over the rows of `B_vv` and `T1` are cut in
+/// fixed blocks of [`GEMM_K_BLOCK`], and `vv_rows` and `t1_rows` are multiples
+/// of it, or all the rows, wherever the budget holds a block: they then move
+/// no bits, and a narrower panel cuts the blocks. `pp_rows`, `r_occ` and
+/// `k_batch` cut GEMMs by rows or columns, which may round the last bit
+/// differently. `ao_rows` and `build_rows` never move one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CsOpmp3Widths {
     /// Packed pairs `(a, b ≥ a)` per `W` panel of the pp ladder.
     pub pp_rows: usize,
-    /// Aux rows per `B_vv` panel: the k-block of the pp-ladder `W` and the
-    /// ring `J_k` sums over `P`.
+    /// Aux rows per `B_vv` panel: the rows of the pp-ladder `W` and the ring
+    /// `J_k` sums over `P` held at once.
     pub vv_rows: usize,
-    /// `(k,l)` rows per `T1` panel: the k-block of the hh ladder.
+    /// `(k,l)` rows per `T1` panel: those of the hh-ladder sum held at once.
     pub t1_rows: usize,
     /// Ring `k` per `B_vv` pass: `J_k` of this many `k` is one GEMM
     /// (`M = k_batch·no`) per `B_vv` panel, so `B_vv` is read `⌈no /
@@ -159,6 +163,16 @@ pub struct CsOpmp3Widths {
     pub ao_rows: usize,
     /// `B_vv` aux rows dressed per pass over the AO rows (a stored `B_vv`).
     pub build_rows: usize,
+}
+
+/// `rows` of `full` as whole summation blocks: all of them, a multiple of
+/// [`GEMM_K_BLOCK`], or (fewer than one block) `rows` themselves.
+fn whole_blocks(rows: usize, full: usize) -> usize {
+    match rows {
+        r if r >= full => full.max(1),
+        r if r >= GEMM_K_BLOCK => r - r % GEMM_K_BLOCK,
+        r => r.max(1),
+    }
 }
 
 impl CsOpmp3Widths {
@@ -182,8 +196,8 @@ impl CsOpmp3Widths {
     fn panels(shape: CsOpmp3Shape, (vv, t1): (usize, usize), r_occ: usize) -> Self {
         let full = Self::full(shape);
         CsOpmp3Widths {
-            vv_rows: vv.clamp(1, full.vv_rows),
-            t1_rows: t1.clamp(1, full.t1_rows),
+            vv_rows: whole_blocks(vv, full.vv_rows),
+            t1_rows: whole_blocks(t1, full.t1_rows),
             r_occ: r_occ.clamp(1, full.r_occ),
             ..full
         }
@@ -234,6 +248,12 @@ const DISK_PANEL_ROWS_MAX: usize = 256;
 /// saved buys fewer passes over `B_vv`. What the pp block leaves over widens
 /// them again.
 const DISK_PANEL_ROWS_FIRST: usize = 64;
+
+/// The pp block (packed pairs) that must be left for `B_vv` and `T1` panels of
+/// a whole summation block: those cost at most `2 (64 + 64)` rows of the pp
+/// block's size over panels of [`DISK_PANEL_ROWS_FIRST`], so at most a quarter
+/// more passes over `B_vv`.
+const PP_ROWS_FOR_WHOLE_BLOCKS: usize = 1024;
 
 /// The narrowest pp block (packed pairs; `nv` when that is fewer). Each block
 /// costs a pass over `B_vv`.
@@ -539,6 +559,62 @@ fn decided_noted(
     Ok((plan, Stores::at(widths, r?)))
 }
 
+/// The widths of the numeric budget, with their stores placed in `live`
+/// bytes. Where they fit on no tier, first the panels of `B_vv` and `T1`
+/// shrink to a block or two, which moves no bits (a store whose one panel is
+/// all of it gains nothing from disk); only then the widths are those of
+/// `live`. Recorded either way ([`ferric_core::memory::choices`]).
+fn placed_widths(
+    shape: CsOpmp3Shape,
+    numeric: ferric_core::memory::BudgetResolution,
+    live: usize,
+) -> Result<(CsOpmp3Widths, MemoryPlan, Stores), FerricError> {
+    use ferric_core::memory::choices;
+    const SITE: &str = "opmp3-widths";
+    let widths = cs_opmp3_widths(shape, numeric.bytes);
+    let block = |full: usize| full.min(GEMM_K_BLOCK);
+    let whole = widths.vv_rows >= block(shape.naux) && widths.t1_rows >= block(shape.no * shape.no);
+    let text = |w: CsOpmp3Widths| {
+        let panels = if whole && w.vv_rows >= block(shape.naux) {
+            format!("sums in blocks of {GEMM_K_BLOCK}")
+        } else {
+            format!("B_vv panels of {}, T1 panels of {}", w.vv_rows, w.t1_rows)
+        };
+        format!(
+            "{panels}, pp blocks of {} pairs, R panels of {}, ring batches of {}",
+            w.pp_rows, w.r_occ, w.k_batch
+        )
+    };
+    let shrunk = |blocks: usize| {
+        let rows = |r: usize| r.min(blocks * GEMM_K_BLOCK);
+        CsOpmp3Widths {
+            vv_rows: rows(widths.vv_rows),
+            t1_rows: rows(widths.t1_rows),
+            build_rows: rows(widths.vv_rows),
+            ..widths
+        }
+        .with_ao_rows(shape, 1)
+    };
+    for w in [widths, shrunk(2), shrunk(1)] {
+        let Ok((plan, stores)) = decided_noted(shape, w, live) else {
+            continue;
+        };
+        if whole {
+            choices::record(SITE, text(w), numeric);
+        } else {
+            let why = format!("panels of a whole {GEMM_K_BLOCK}-row summation block do not fit");
+            choices::record_narrowed(SITE, text(w), numeric, why);
+        }
+        return Ok((w, plan, stores));
+    }
+    let narrow = cs_opmp3_widths(shape, live);
+    let (plan, stores) = decided_noted(shape, narrow, live)?;
+    let free = live as f64 / 1e9;
+    let why = format!("{free:.3} GB free do not hold {}", text(widths));
+    choices::record_changed(SITE, text(narrow), numeric, why);
+    Ok((narrow, plan, stores))
+}
+
 /// Disk traffic (f64 read and written) of a run at `widths` with every store
 /// on disk: what the widths trade against each other when they do not all fit.
 fn disk_traffic(shape: CsOpmp3Shape, widths: CsOpmp3Widths) -> usize {
@@ -600,10 +676,10 @@ impl Room {
             // What the pp block could not use widens the disk panels.
             let full = CsOpmp3Widths::full(shape);
             let at = |r: usize| {
-                let vv_rows = w.vv_rows.max(r.min(full.vv_rows));
+                let vv_rows = w.vv_rows.max(whole_blocks(r, full.vv_rows));
                 CsOpmp3Widths {
                     vv_rows,
-                    t1_rows: w.t1_rows.max(r.min(full.t1_rows)),
+                    t1_rows: w.t1_rows.max(whole_blocks(r, full.t1_rows)),
                     build_rows: vv_rows,
                     ..w
                 }
@@ -676,6 +752,10 @@ impl Room {
 ///    `DISK_PANEL_ROWS_FIRST` before anything else grows): `R` whole or in
 ///    panels, whichever reads less from disk (`disk_traffic`).
 ///
+/// 2 to 4 are first tried with panels of at least one summation block
+/// ([`GEMM_K_BLOCK`]), whose bits do not follow the budget; 4 only while that
+/// leaves pp blocks of [`PP_ROWS_FOR_WHOLE_BLOCKS`] pairs.
+///
 /// Then the widths that one stage alone holds take what is left (`Room::grow`).
 /// Below all of them, the narrowest plan of 4 ([`ferric_tensors::store::decide_all`]
 /// may still fit it by recomputing `B_vv` in one panel).
@@ -691,27 +771,41 @@ pub fn cs_opmp3_widths(shape: CsOpmp3Shape, budget_bytes: usize) -> CsOpmp3Width
     if memory.fits(full) {
         return memory.grow(full);
     }
+    let oo = shape.no * shape.no;
     let t1_out = room(StoragePolicy::Auto, true);
-    let t1_max = (shape.no * shape.no).min(DISK_PANEL_ROWS_MAX);
-    for r_occ in [shape.no, 1] {
-        let at = |r| CsOpmp3Widths::panels(shape, (shape.naux, r), r_occ);
-        if t1_out.fits(at(1)) {
-            return t1_out.grow(at(widest_fitting(t1_max, |r| t1_out.fits(at(r)))));
-        }
-    }
     let disk = room(StoragePolicy::Disk, false);
-    let first = shape
-        .naux
-        .max(shape.no * shape.no)
-        .min(DISK_PANEL_ROWS_FIRST);
-    [shape.no, 1]
-        .into_iter()
-        .filter_map(|r_occ| {
-            let at = |r| CsOpmp3Widths::panels(shape, (r, r), r_occ);
-            disk.fits(at(1))
-                .then(|| disk.grow(at(widest_fitting(first, |r| disk.fits(at(r))))))
+    // `B_vv` in memory and `T1` in disk panels of at least `least` rows.
+    let b_vv_held = |least: usize| {
+        [shape.no, 1].into_iter().find_map(|r_occ| {
+            let at = |r| CsOpmp3Widths::panels(shape, (shape.naux, r), r_occ);
+            let t1 = || widest_fitting(oo.min(DISK_PANEL_ROWS_MAX), |r| t1_out.fits(at(r)));
+            t1_out.fits(at(least)).then(|| t1_out.grow(at(t1())))
         })
-        .min_by_key(|&w| disk_traffic(shape, w))
+    };
+    // Both in disk panels of at least `least` rows, the pp block no narrower
+    // than `pp`.
+    let on_disk = |least: usize, pp: usize| {
+        let first = shape.naux.max(oo).min(DISK_PANEL_ROWS_FIRST.max(least));
+        [shape.no, 1]
+            .into_iter()
+            .filter_map(|r_occ| {
+                let at = |r| CsOpmp3Widths::panels(shape, (r, r), r_occ);
+                disk.fits(at(least))
+                    .then(|| disk.grow(at(widest_fitting(first, |r| disk.fits(at(r))))))
+            })
+            .filter(|w| w.pp_rows >= pp)
+            .min_by_key(|&w| disk_traffic(shape, w))
+    };
+    let block = GEMM_K_BLOCK;
+    let whole = || {
+        let pp = PP_ROWS_FOR_WHOLE_BLOCKS.min(npair(shape.nv));
+        b_vv_held(block).or_else(|| on_disk(block, pp))
+    };
+    (shape.naux > block && oo > block)
+        .then(whole)
+        .flatten()
+        .or_else(|| b_vv_held(1))
+        .or_else(|| on_disk(1, 1))
         .unwrap_or_else(|| CsOpmp3Widths::panels(shape, (1, 1), 1))
 }
 
@@ -1306,12 +1400,17 @@ impl<'a> CsRun<'a> {
 /// (one spin's semicanonical orbitals `spin`, used for both), from RI
 /// factors of `aux`.
 ///
-/// Pre-flighted against the resolved budget (and the global pool, if one is
-/// installed) and the room in the scratch directory, before the first large
-/// allocation ([`cs_opmp3_widths`], [`decide_tier_dependent`]): `T1`, the
+/// The widths come from the numeric budget
+/// ([`ferric_core::memory::numeric_budget`]). Where the stores live, and
+/// whether the run is admitted, is decided against the resolved budget (and
+/// the global pool, if one is installed) and the room in the scratch
+/// directory, before the first large allocation ([`cs_opmp3_widths`],
+/// [`decide_tier_dependent`]): `T1`, the
 /// residual and its packed pp ladder, and last `B_vv` go to scratch disk
 /// (`B_vv` recomputed when the disk has no room) when the in-memory plan does
-/// not fit, and only a budget below the narrowest such plan is refused.
+/// not fit, and only a budget below the narrowest such plan is refused. Free
+/// memory that holds the numeric budget's widths on no tier narrows them, and
+/// says so ([`ferric_core::memory::choices`]).
 pub fn cs_opmp3_w(
     obs: &PreparedBasis,
     aux: &PreparedBasis,
@@ -1322,11 +1421,11 @@ pub fn cs_opmp3_w(
 ) -> Result<CsOpmp3Amplitudes, FerricError> {
     let run = CsRun::new(obs, aux, op, spin, frozen_core)?;
     let shape = run.shape;
-    let budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
-    let budget =
-        ferric_core::memory::pool::global().map_or(budget, |p| budget.min(p.available_bytes()));
-    let widths = cs_opmp3_widths(shape, budget);
-    let (plan, stores) = decided_noted(shape, widths, budget)?;
+    let live = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
+    let live = ferric_core::memory::pool::global().map_or(live, |p| live.min(p.available_bytes()));
+    let numeric = ferric_core::memory::resolve_numeric_budget(memory_budget_bytes);
+    let budget = numeric.bytes;
+    let (widths, plan, stores) = placed_widths(shape, numeric, live)?;
     let peak = plan.peak_bytes();
     let _charge = crate::rimp2::charge_mo_side(plan.label(), peak)?;
     let full = CsOpmp3Widths::full(shape);
@@ -1346,16 +1445,6 @@ pub fn cs_opmp3_w(
             full.r_occ,
             budget,
             "each panel re-reads T1, the packed pp ladder and B_vv",
-        );
-    }
-    if (widths.vv_rows, widths.t1_rows) != (full.vv_rows, full.t1_rows) {
-        ferric_core::memory::warn_width_collapsed(
-            "closed-shell RI OP-MP3 B_vv / T1 panel rows",
-            widths.vv_rows.min(widths.t1_rows),
-            full.vv_rows.max(full.t1_rows),
-            budget,
-            "the P and (kl) sums are k-blocked by the panels: the last digits follow the \
-             budget, never the storage tier",
         );
     }
     run.run(widths, stores, peak)
@@ -1441,6 +1530,53 @@ mod tests {
         assert!(w.pp_rows > SHAPE.nv && w.pp_rows < full.pp_rows, "{w:?}");
         assert_eq!(l.tiers, Some(CsOpmp3Tiers::MEMORY));
         assert!(l.plan.check().is_ok());
+    }
+
+    /// The panels of `B_vv` and `T1` are whole summation blocks at every budget
+    /// that holds one, so those sums do not follow the budget; two budgets here
+    /// give different panels, and the widths of the wider one still run (on
+    /// another tier) in less memory than they were chosen for.
+    #[test]
+    fn panel_rows_are_whole_blocks_and_outlive_the_memory_they_were_chosen_in() {
+        assert_eq!(whole_blocks(300, 1000), 256);
+        assert_eq!((whole_blocks(100, 1000), whole_blocks(0, 1000)), (100, 1));
+        assert_eq!((whole_blocks(1000, 1000), whole_blocks(9, 5)), (1000, 5));
+        let whole = |r: usize, full: usize| r == full || (r > 0 && r % GEMM_K_BLOCK == 0);
+        let (naux, oo) = (S22_7.naux, S22_7.no * S22_7.no);
+        let mut seen = std::collections::BTreeSet::new();
+        for gb in [5usize, 6, 8, 12, 24, 200] {
+            let w = cs_opmp3_widths(S22_7, gb * 1_000_000_000);
+            assert!(
+                whole(w.vv_rows, naux) && whole(w.t1_rows, oo),
+                "{gb}: {w:?}"
+            );
+            seen.insert((w.vv_rows, w.t1_rows));
+        }
+        assert!(seen.len() > 1, "vacuous: one panel height at every budget");
+        // Below that budget a block does not fit, and the run says so.
+        let tight = cs_opmp3_widths(S22_7, 4_000_000_000);
+        assert!(!whole(tight.vv_rows, naux), "{tight:?}");
+        // Chosen at 24 GB, placed in 24 and in 18: the smaller one moves the
+        // stores to disk and keeps every cut that could move a bit.
+        let numeric = ferric_core::memory::BudgetResolution {
+            bytes: 24_000_000_000,
+            source: ferric_core::memory::BudgetSource::Nominal,
+        };
+        let chosen = cs_opmp3_widths(S22_7, numeric.bytes);
+        let full = CsOpmp3Tiers::MEMORY;
+        let held = |w, b| decided(S22_7, w, b, StoragePolicy::Auto, None, &mut |_, _| {}).1;
+        assert_eq!(held(chosen, numeric.bytes).expect("fits"), full);
+        assert!(held(chosen, 18_000_000_000).is_err(), "vacuous: both fit");
+        let (w, plan, stores) = placed_widths(S22_7, numeric, 18_000_000_000).expect("runs");
+        assert!(plan.peak_bytes() <= 18_000_000_000);
+        assert_ne!(stores.t1.tier, Tier::Memory);
+        assert!(whole(w.vv_rows, naux) && whole(w.t1_rows, oo), "{w:?}");
+        assert_eq!(
+            (w.pp_rows, w.r_occ, w.k_batch),
+            (chosen.pp_rows, chosen.r_occ, chosen.k_batch)
+        );
+        // The live widths there are other ones: reading them would show.
+        assert_ne!(cs_opmp3_widths(S22_7, 18_000_000_000).pp_rows, w.pp_rows);
     }
 
     /// The RI setup charges what is alive in it: `L^-1`, the AO rows and a
