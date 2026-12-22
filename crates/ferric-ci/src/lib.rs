@@ -748,7 +748,8 @@ mod tests {
         );
         assert_eq!(tight, ample);
         assert!(!tight.2);
-        let two_vectors_fewer = SET - 4 * 70 * 70 * F64_BYTES;
+        // Two vectors as the plan charges them, padding included.
+        let two_vectors_fewer = SET - 2 * basis_pair_elems(strings.0 * strings.1) * F64_BYTES;
         let less = at(two_vectors_fewer);
         assert_eq!((less.0, less.2), (tight.0 - 2, true));
     }
