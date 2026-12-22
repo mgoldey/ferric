@@ -847,8 +847,23 @@ fn select(
     v
 }
 
+/// Groups of selected determinants whose contributions to `Σ_i H_ai c_i` are
+/// summed apart, and hash shards of the PT2 determinants `a`. Both fixed: they
+/// set the order of the sums, which must not follow the thread count.
+const PT2_GROUPS: usize = 64;
+const PT2_SHARDS: usize = 64;
+
+/// A hash of `t` for the PT2 passes and shards, unrelated to [`DetHasher`] (a
+/// shard would otherwise fill only a part of its own map's buckets).
+fn pt2_hash(t: &Det) -> u64 {
+    (t.alpha.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ t.beta.wrapping_mul(0xc2b2_ae3d_27d4_eb4f)) >> 20
+}
+
 /// Deterministic Epstein–Nesbet PT2 of the space (`dets`, `c`, `e_var`).
 /// Returns `(E_PT2, number of PT2 determinants, small-denominator count)`.
+///
+/// The bits do not depend on the thread count: each numerator adds its groups
+/// in ascending order, and the energy its shards.
 fn pt2(
     kernel: &HciKernel<'_>,
     dets: &[Det],
@@ -858,50 +873,63 @@ fn pt2(
     eps2: f64,
     batches: usize,
 ) -> (f64, usize, usize) {
-    let mut e = 0.0;
-    let mut n_det = 0usize;
-    let mut n_small = 0usize;
-    for batch in 0..batches {
-        let acc: DetMap<f64> = (0..dets.len())
-            .into_par_iter()
-            .fold(DetMap::<f64>::default, |mut m, k| {
-                let ck = c[k];
-                if ck != 0.0 {
-                    kernel.connections(dets[k], eps2 / ck.abs(), &mut |t, h| {
-                        if batches > 1 {
-                            let hh = (t.alpha.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                                ^ t.beta.wrapping_mul(0xc2b2_ae3d_27d4_eb4f))
-                                >> 20;
-                            if (hh % batches as u64) as usize != batch {
-                                return;
-                            }
-                        }
-                        if !index.contains_key(&t) {
-                            *m.entry(t).or_insert(0.0) += h * ck;
-                        }
-                    });
+    let group = dets.len().div_ceil(PT2_GROUPS).max(1);
+    // `Σ_i H_ai c_i` over one group's `i`, by shard of `a`.
+    let numerators = |g: usize, batch: usize| -> Vec<DetMap<f64>> {
+        let mut shards = vec![DetMap::<f64>::default(); PT2_SHARDS];
+        for k in g * group..((g + 1) * group).min(dets.len()) {
+            let ck = c[k];
+            if ck == 0.0 {
+                continue;
+            }
+            kernel.connections(dets[k], eps2 / ck.abs(), &mut |t, h| {
+                let hash = pt2_hash(&t);
+                if (hash % batches as u64) as usize == batch && !index.contains_key(&t) {
+                    let shard = (hash >> 32) as usize % PT2_SHARDS;
+                    *shards[shard].entry(t).or_insert(0.0) += h * ck;
                 }
-                m
-            })
-            .reduce(DetMap::<f64>::default, |mut a, mut b| {
-                if a.len() < b.len() {
-                    std::mem::swap(&mut a, &mut b);
-                }
-                for (k, v) in b {
-                    *a.entry(k).or_insert(0.0) += v;
-                }
-                a
             });
-        n_det += acc.len();
-        let (s, small) = acc
-            .par_iter()
-            .map(|(t, &num)| {
-                let den = e_var - kernel.diagonal(*t);
-                (num * num / den, usize::from(den > -1e-6))
-            })
-            .reduce(|| (0.0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-        e += s;
-        n_small += small;
+        }
+        shards
+    };
+    // One shard: its groups added in order, then its part of the energy. The
+    // map's iteration order follows from its insertions, which are fixed.
+    let shard_energy = |groups: Vec<DetMap<f64>>| -> (f64, usize, usize) {
+        let mut groups = groups.into_iter();
+        let mut acc = groups.next().unwrap_or_default();
+        for g in groups {
+            for (t, v) in g {
+                *acc.entry(t).or_insert(0.0) += v;
+            }
+        }
+        let (mut e, mut small) = (0.0, 0);
+        for (t, num) in &acc {
+            let den = e_var - kernel.diagonal(*t);
+            e += num * num / den;
+            small += usize::from(den > -1e-6);
+        }
+        (e, acc.len(), small)
+    };
+    let (mut e, mut n_det, mut n_small) = (0.0, 0, 0);
+    for batch in 0..batches {
+        let by_group: Vec<Vec<DetMap<f64>>> = (0..dets.len().div_ceil(group))
+            .into_par_iter()
+            .map(|g| numerators(g, batch))
+            .collect();
+        let mut by_shard: Vec<Vec<DetMap<f64>>> = (0..PT2_SHARDS)
+            .map(|_| Vec::with_capacity(by_group.len()))
+            .collect();
+        for shards in by_group {
+            for (to, m) in by_shard.iter_mut().zip(shards) {
+                to.push(m);
+            }
+        }
+        let parts: Vec<(f64, usize, usize)> = by_shard.into_par_iter().map(shard_energy).collect();
+        for (de, n, small) in parts {
+            e += de;
+            n_det += n;
+            n_small += small;
+        }
     }
     (e, n_det, n_small)
 }

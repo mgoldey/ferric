@@ -218,6 +218,11 @@
     }
   },
   "reductions": {
+    "crates/ferric-ci/src/hci.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "union of determinant sets, sorted afterwards"
+    },
     "crates/ferric-dft/src/grid.rs": {
       "count": 1,
       "class": "A",

@@ -648,6 +648,31 @@ fn run_is_deterministic() {
     assert!((a.e_pt2.unwrap() - b.e_pt2.unwrap()).abs() < 1e-11);
 }
 
+/// Catches: PT2 numerators or energies added in the order rayon splits the
+/// work, whose last bits follow the thread count.
+#[test]
+fn the_energies_have_the_same_bits_at_any_thread_count() {
+    let ints = h2o_ints();
+    let mut cfg = HciConfig::new(4, 4, 1e-3);
+    cfg.pt2_batches = 2;
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+        let r = pool.build().unwrap().install(|| run_hci(&ints, &cfg));
+        let r = r.unwrap();
+        (r.e_var.to_bits(), r.e_pt2.unwrap().to_bits(), r.n_pt2_det)
+    };
+    let one = run(1);
+    let (e_var, e_pt2) = (f64::from_bits(one.0), f64::from_bits(one.1));
+    eprintln!(
+        "E_var {e_var:.17e} E_PT2 {e_pt2:.17e} ({} PT2 determinants)",
+        one.2
+    );
+    assert!(one.2 > 500, "vacuous: {} PT2 determinants", one.2);
+    for threads in [2, 5, 12] {
+        assert_eq!(run(threads), one, "{threads} threads");
+    }
+}
+
 #[test]
 fn bad_inputs_are_refused() {
     let ints = random_integrals(5, 1, 0.1);
