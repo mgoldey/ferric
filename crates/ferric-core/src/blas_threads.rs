@@ -555,11 +555,16 @@ mod tests {
     // every test that touches them.
     static GLOBAL_THREAD_STATE: Mutex<()> = Mutex::new(());
 
+    /// Hold this while a test changes or reads process-wide thread settings.
+    fn lock_thread_state() -> std::sync::MutexGuard<'static, ()> {
+        GLOBAL_THREAD_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn sets_and_restores() {
-        let _g = GLOBAL_THREAD_STATE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _g = lock_thread_state();
         let outer = unsafe { openblas_get_num_threads() };
         let inside = with_blas_threads(1, || unsafe { openblas_get_num_threads() });
         assert_eq!(inside, 1, "guard should set BLAS threads to 1 inside");
@@ -569,9 +574,7 @@ mod tests {
 
     #[test]
     fn init_threading_pins_to_one_by_default() {
-        let _g = GLOBAL_THREAD_STATE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _g = lock_thread_state();
         // No explicit override → baseline pinned to 1.
         std::env::remove_var("OPENBLAS_NUM_THREADS");
         init_threading();
@@ -583,9 +586,7 @@ mod tests {
 
     #[test]
     fn init_threading_respects_explicit_override() {
-        let _g = GLOBAL_THREAD_STATE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _g = lock_thread_state();
         // Explicit OPENBLAS_NUM_THREADS is honored, not clobbered to 1.
         std::env::set_var("OPENBLAS_NUM_THREADS", "3");
         init_threading();
@@ -613,9 +614,7 @@ mod tests {
         // The live resolver, off any rayon worker, with nothing set, follows
         // the global pool. (EXPLICIT_SERIAL is only written by
         // `explicit_setting_wins_over_env`, which holds the lock.)
-        let _g = GLOBAL_THREAD_STATE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _g = lock_thread_state();
         // (clamped to the OpenBLAS build's MAX_THREADS on a bigger host).
         assert_eq!(
             opt_in_blas_threads_with(|_| None),
@@ -662,9 +661,7 @@ mod tests {
     /// the second assertion.
     #[test]
     fn reported_serial_threads_equal_what_openblas_runs() {
-        let _g = GLOBAL_THREAD_STATE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _g = lock_thread_state();
         let huge = 100_000;
         set_serial_blas_threads(Some(huge));
         let reported = opt_in_blas_threads_with(|_| None);
@@ -698,9 +695,7 @@ mod tests {
     fn explicit_setting_wins_over_env() {
         assert_eq!(resolve_serial_blas_threads(Some(2), env("5"), 6), 2);
         assert_eq!(resolve_serial_blas_threads(Some(1), env("5"), 6), 1);
-        let _g = GLOBAL_THREAD_STATE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _g = lock_thread_state();
         set_serial_blas_threads(Some(1));
         let got = opt_in_blas_threads_with(env("5"));
         set_serial_blas_threads(None);
@@ -711,9 +706,7 @@ mod tests {
     #[test]
     fn opt_in_blas_threads_forces_one_inside_rayon_worker() {
         // `explicit_setting_wins_over_env` writes the setting read here.
-        let _g = GLOBAL_THREAD_STATE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _g = lock_thread_state();
         // Outside rayon: honors the (injected) env var.
         assert_eq!(opt_in_blas_threads_with(env("4")), 4);
         // Inside a rayon worker: 1, whatever is set — a parallel region runs
@@ -732,9 +725,7 @@ mod tests {
 
     #[test]
     fn nested_compose() {
-        let _g = GLOBAL_THREAD_STATE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _g = lock_thread_state();
         with_blas_threads(4, || {
             let n4 = unsafe { openblas_get_num_threads() };
             assert_eq!(n4, 4);
@@ -753,9 +744,7 @@ mod tests {
     #[test]
     fn interleaved_scopes_on_two_threads_leave_the_baseline() {
         use std::sync::mpsc::channel;
-        let _g = GLOBAL_THREAD_STATE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _g = lock_thread_state();
         let base = unsafe { openblas_get_num_threads() };
         let (a_in_tx, a_in_rx) = channel::<()>();
         let (b_in_tx, b_in_rx) = channel::<()>();
