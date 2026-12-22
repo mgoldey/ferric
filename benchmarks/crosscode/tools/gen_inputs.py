@@ -156,7 +156,12 @@ print(f"INTERNAL_SECONDS {{time.perf_counter() - t0:.3f}}")
 
 def psi4(case, n, atoms, d):
     if case == "pbe0-exact":
-        opts = f"scf_type pk\n  dft_radial_points {GRID_R}\n  dft_spherical_points {GRID_A}"
+        # PK is Psi4's fastest exact route while the integrals fit in memory
+        # (n <= 8). Past that it goes out of core: 22 GB on disk at n = 16
+        # (513 s in the 2026-12-19 table) and about 350 GB at n = 32, so the
+        # larger inputs use the integral-direct route.
+        jk = "pk" if n <= 8 else "direct"
+        opts = f"scf_type {jk}\n  dft_radial_points {GRID_R}\n  dft_spherical_points {GRID_A}"
         call = "energy('pbe0')"
     elif case == "pbe0-df":
         opts = f"scf_type df\n  df_basis_scf def2-svp-jkfit\n  dft_radial_points {GRID_R}\n  dft_spherical_points {GRID_A}"
