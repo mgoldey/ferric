@@ -731,10 +731,10 @@ pub(crate) fn run_double_hybrid(
     diis_size=None, integral_thresh=None, eri=None, guess=None,
     smeared_charges=None, solvent=None, pcm_lebedev_order=None,
     stability_descent=None, aurora=None, trah_trigger=None,
-    gc_rotation=None, gc_kernel=None, ri_k_local=None, df_guess=None,
+    gc_rotation=None, gc_kernel=None, df_guess=None,
     rsh_sr_exchange=None, screening=None,
     rsh_lr_exchange=None, rsh_lr_anchor=None, rsh_lr_anchor_threshold=None,
-    rsh_sr_ace=None, grid_partition=None,
+    rsh_sr_ace=None, grid_partition=None, ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_dft(
@@ -785,7 +785,6 @@ pub(crate) fn run_dft(
     trah_trigger: Option<f64>,
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
-    ri_k_local: Option<f64>,
     df_guess: Option<bool>,
     rsh_sr_exchange: Option<&str>,
     screening: Option<&str>,
@@ -794,6 +793,7 @@ pub(crate) fn run_dft(
     rsh_lr_anchor_threshold: Option<f64>,
     rsh_sr_ace: Option<usize>,
     grid_partition: Option<&str>,
+    ri_k_local: Option<f64>,
 ) -> PyResult<PyObject> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_dft", dm0.is_some(), guess, guess_basis)?;
@@ -1420,7 +1420,7 @@ pub(crate) fn run_ksdft(
         relativistic,
         None,
         // run_ksdft is the frozen pre-6b surface: none of run_dft's later
-        // keywords but `ri_k_local` (and `grid_partition`, last).
+        // keywords but `grid_partition` and `ri_k_local` (last).
         None,
         None,
         None,
@@ -1433,7 +1433,6 @@ pub(crate) fn run_ksdft(
         None,
         None,
         None,
-        ri_k_local,
         None,
         None,
         None,
@@ -1442,6 +1441,7 @@ pub(crate) fn run_ksdft(
         None,
         None,
         grid_partition,
+        ri_k_local,
     )
 }
 
@@ -1744,7 +1744,7 @@ fn run_open_ks(
     cosx_grid=None, cosx_final_pass=None, cosx_final_grid=None, cosx_overlap_fit=None,
     trah_trigger=None, guess_basis=None, guess_projection=None, mom_reference=None,
     fock_hook=None, fock_hook_grad=None,
-    gc_rotation=None, gc_kernel=None, ri_k_local=None, grid_partition=None,
+    gc_rotation=None, gc_kernel=None, grid_partition=None, ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_uks<'py>(
@@ -1793,8 +1793,8 @@ pub(crate) fn run_uks<'py>(
     fock_hook_grad: Option<&Bound<'py, PyAny>>,
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
-    ri_k_local: Option<f64>,
     grid_partition: Option<&str>,
+    ri_k_local: Option<f64>,
 ) -> PyResult<PyUhfResult> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kw = OpenKsKwargs {
@@ -1871,7 +1871,7 @@ pub(crate) fn run_uks<'py>(
     smeared_charges=None, solvent=None, pcm_lebedev_order=None,
     cosx_grid=None, cosx_final_pass=None, cosx_final_grid=None, cosx_overlap_fit=None,
     guess_basis=None, guess_projection=None, fock_hook=None, fock_hook_grad=None,
-    gc_rotation=None, gc_kernel=None, ri_k_local=None, grid_partition=None,
+    gc_rotation=None, gc_kernel=None, grid_partition=None, ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_roks<'py>(
@@ -1917,8 +1917,8 @@ pub(crate) fn run_roks<'py>(
     fock_hook_grad: Option<&Bound<'py, PyAny>>,
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
-    ri_k_local: Option<f64>,
     grid_partition: Option<&str>,
+    ri_k_local: Option<f64>,
 ) -> PyResult<PyUhfResult> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let kw = OpenKsKwargs {
