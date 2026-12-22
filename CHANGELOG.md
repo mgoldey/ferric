@@ -435,6 +435,19 @@ the files only.
   `frozen_core + p`. Compared with an independent numpy BSE for water /
   cc-pVDZ with the O 1s frozen, TDA and full, on HF and PBE orbitals. In Rust
   a `PdepRpaConfig::frozen_core` that differs from the BSE's is refused.
+- **Local correlation on π systems: Boys localization no longer stops at 200
+  sweeps.** Local MP2, OP-MP3, dRPA and LinLCCD failed with "Boys
+  localization did not converge in 200 sweeps" when a soft direction made the
+  Jacobi sweeps creep (valence virtuals of the pyrazine dimer, aug-cc-pVDZ).
+  Runs that miss the sweep limit are now finished by the second-order solver
+  the λ-Boys occupieds use, and the result is checked to be a maximum. Runs
+  whose sweeps converge are unchanged bit for bit. The Boys-screened RPA
+  intermediates use the same solver, and Python has it as
+  `boys_localize_with`.
+- **Local correlation runs on ECP basis sets.** Local MP2, OP-MP3, LinLCCD
+  and dRPA refused atoms with an effective core potential; the minimal basis
+  behind their valence virtuals now leaves out the core the potential
+  replaces (elements up to Xe).
 - **Open-shell SCF that stalls under DIIS now turns on a level shift.** A
   default UHF/UKS run whose DIIS error stops falling (the running minimum of
   `err_max` over five iterations not below 0.9x that of the five before)

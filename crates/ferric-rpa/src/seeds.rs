@@ -19,6 +19,14 @@
 //! space as any localized virtual transformation, so no separate localization
 //! step is required for seed-construction purposes. Importance ranking and the
 //! Boys mixing on the occupied side give the seed its locality.
+//!
+//! The localization is not required to converge here. A seed is only the
+//! starting subspace of an eigensolver that iterates to its own residual
+//! tolerance, and orbitals from unfinished Jacobi sweeps are still an exact
+//! orthogonal rotation of the occupieds. For the occupied-only seed the span
+//! is the same for every such rotation; for the products it changes which
+//! columns are tried first. So the plain `boys_localize` is used and its
+//! `converged` flag is not read.
 
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -137,6 +145,7 @@ fn boys_seed_one_spin(
 
     let c_occ_active = c_full.slice(s![.., first_occ..first_occ + nocc]).to_owned();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
+    // starting guess: convergence not needed (module docs)
     let boys = boys_localize(&c_occ_active, &dip, 200);
     let s_mat = overlap(obs);
     let sc_loc = s_mat.dot(&boys.c_loc);
@@ -295,6 +304,7 @@ pub fn build_boys_seed(
     // the localization rotation.
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
 
+    // starting guess: convergence not needed (module docs)
     let boys = boys_localize(&c_occ_active, &dip, 200);
     // c_loc unused beyond the rotation U: the seed only cares about how Boys
     // mixes the active-occupied indices. Recover U from C_loc = C_can · U via

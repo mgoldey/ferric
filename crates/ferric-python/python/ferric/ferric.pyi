@@ -4254,6 +4254,11 @@ class BoysResult:
     def converged(self) -> bool: ...
     @property
     def iterations(self) -> int: ...
+    @property
+    def newton_iters(self) -> int:
+        """Newton iterations after the sweeps (always 0 from ``boys_localize``)."""
+        ...
+
     def c_loc(self) -> NDArray[np.float64]:
         """Localized MO coefficients (n_bf, n_orb)."""
         ...
@@ -6871,8 +6876,8 @@ def run_rimp2(
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
-    `local="amplitude-threshold"` refuses an ECP basis set: its localized virtual space
-    cannot count valence virtuals on ECP atoms.
+    `local="amplitude-threshold"` leaves the core an ECP replaces out of the minimal
+    basis that defines its valence virtuals.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
     Pass `"auto"` for the standard small-core count of this molecule (what
@@ -7028,7 +7033,7 @@ def run_opmp3(
     and their defaults are those of ``run_rimp2(local=...)``
     (``fock_screen``, ``lambda_boys``, ``virtual_space`` and its
     thresholds); ``compute_reference=True`` also runs the canonical OP-MP3
-    into ``result.local["canonical"]``. The local run refuses an ECP basis set.
+    into ``result.local["canonical"]``.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` / `run_rohf` (`run_dft` / `run_roks` for a functional reference)
@@ -9258,8 +9263,9 @@ def run_drpa(
     dict (capability "drpa"; schema of ``RhfResult.certificate``; a finite eps
     or an unconverged fixed point is not graded).
 
-    An ECP basis set is refused: the amplitude solver's localized virtual space cannot
-    count valence virtuals on ECP atoms.
+    With an ECP basis set the ECP is applied to the molecule; the amplitude solver
+    leaves the core it replaces out of the minimal basis that defines its valence
+    virtuals.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
     Pass `"auto"` for the standard small-core count of this molecule (what
@@ -9290,8 +9296,9 @@ def run_drpa_scan(
     SCF and one localized assembly. Each dict carries "local" and the
     "certificate" `run_drpa(local=..., eps=...)` returns at that point.
 
-    An ECP basis set is refused: the amplitude solver's localized virtual space cannot
-    count valence virtuals on ECP atoms.
+    With an ECP basis set the ECP is applied to the molecule; the amplitude solver
+    leaves the core it replaces out of the minimal basis that defines its valence
+    virtuals.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
     Pass `"auto"` for the standard small-core count of this molecule (what
@@ -9368,8 +9375,8 @@ def run_linlccd(
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
-    `local="amplitude-threshold"` refuses an ECP basis set: its localized virtual space
-    cannot count valence virtuals on ECP atoms.
+    `local="amplitude-threshold"` leaves the core an ECP replaces out of the minimal
+    basis that defines its valence virtuals.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
     Pass `"auto"` for the standard small-core count of this molecule (what
@@ -10150,6 +10157,27 @@ def boys_localize(
     max_iter: int = 200,
 ) -> BoysResult:
     """Boys (Foster-Boys) localization of given orbitals."""
+    ...
+
+def boys_localize_with(
+    mol: Molecule,
+    basis_set: BasisSet,
+    c_orbs: NDArray[np.float64],
+    max_iter: int = 200,
+    grad_tol: float | None = None,
+    step_tol: float | None = None,
+    newton_iters: int | None = None,
+) -> BoysResult:
+    """`boys_localize` that finishes stalled sweeps and never returns
+    unconverged orbitals: at most `max_iter` Jacobi sweeps, whose result is
+    returned unchanged when they converge, else Newton iterations from the last
+    sweep to a point checked to be a maximum of the Boys functional. The
+    localization of the local correlation methods.
+
+    `grad_tol` (Bohr^2, largest pair gradient), `step_tol` (radians, largest
+    entry of the Newton step) and `newton_iters` (iteration cap) control the
+    Newton stage; None = the values the methods use (1e-8, 1e-8, 30). Raises if
+    neither stage converges."""
     ...
 
 def shell_info(
