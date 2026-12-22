@@ -108,6 +108,7 @@ use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_scf::ScfResult;
+use ferric_tensors::store::VecHistory;
 
 /// Configuration for a CAS-CI calculation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -138,8 +139,8 @@ pub struct CasCiConfig {
     /// `0.8 x` detected available RAM, then to a 2 GiB floor.
     ///
     /// This bounds the Davidson subspace, which is the production peak:
-    /// `2 * max_subspace * N_det * 8` bytes (two bases, `v_basis` and
-    /// `hv_basis`). N_det grows combinatorially with the active space, so the
+    /// `2 * max_subspace * N_det * 8` bytes (two bases, `V` and
+    /// `H V`). N_det grows combinatorially with the active space, so the
     /// peak crosses this box between CAS(12,14) (7.2 GB) and CAS(14,16)
     /// (105 GB). See `tests/mwe_casci_has_no_guard.rs`.
     pub memory_budget_bytes: Option<usize>,
@@ -336,7 +337,7 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
     let ndet = na_str.saturating_mul(nb_str);
 
     // ---- Memory pre-flight --------------------------------------------
-    // Davidson holds TWO bases (v_basis + hv_basis), each up to max_subspace
+    // Davidson holds TWO bases (V and H V), each up to max_subspace
     // vectors of ndet doubles, plus five ndet work vectors (counted below).
     // ndet grows combinatorially with the active space, so at the default
     // max_subspace = 50 this crosses a 23 GB box between CAS(12,14) (7.2 GB)
@@ -365,12 +366,12 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
         Lifetime::Resident,
         1,
     );
-    // Live alongside the bases in `davidson_lowest`: diag, x, hx, t (the
-    // residual, then the correction) and best_vec. At a collapse x and hx
-    // move into the emptied bases. `guess` is moved into v_basis, so it is
-    // already counted there.
+    // Live alongside the bases in `davidson_lowest`: diag, the Ritz vector,
+    // its residual (then the correction), and either the projection of the
+    // correction on the basis or, at a collapse, the vector being moved; one
+    // spare.
     plan.reserve(
-        "Davidson diag/x/hx/t/best_vec work vectors",
+        "Davidson diagonal, Ritz vector, correction and projection",
         ndet.saturating_mul(5),
         Lifetime::Resident,
     );
@@ -418,10 +419,12 @@ pub(crate) fn run_cas_ci_on_integrals_timed(
     let requested = config.max_subspace.max(2).min(ndet);
     let floor = MIN_DAVIDSON_SUBSPACE.min(requested);
     let room = plan.remaining();
-    let max_sub = requested.min(plan.fit_width(ndet.saturating_mul(2), 1).max(floor));
+    // Both bases are `VecHistory`s, whose vectors are padded to whole chunks.
+    let per_vector = VecHistory::capacity_elems(1, ndet).saturating_mul(2);
+    let max_sub = requested.min(plan.fit_width(per_vector, 1).max(floor));
     plan.reserve(
-        &format!("Davidson v_basis + hv_basis ({max_sub} vectors each)"),
-        ndet.saturating_mul(max_sub).saturating_mul(2),
+        &format!("Davidson V and H V ({max_sub} vectors each)"),
+        per_vector.saturating_mul(max_sub),
         Lifetime::Resident,
     );
     // Not charged: per-rayon-worker scratch of `O(n_str)` doubles (σ1/σ2
