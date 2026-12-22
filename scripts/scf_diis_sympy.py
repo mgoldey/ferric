@@ -2,7 +2,7 @@
 """The DIIS error vector F D S - S D F, its stationarity, and the DIIS system.
 
 Derivation: `book/src/08-convergence/01-diis.md#diis-error-vector-extrapolation`
-and `#diis-variants` (energy-DIIS interpolant). Code: crates/ferric-scf/src/diis.rs (Diis), called from the
+and `#diis-variants` (energy-DIIS interpolant). Code: crates/ferric-solve/src/diis.rs (Diis), called from the
 SCF loops of rhf.rs, uhf.rs and rohf.rs.
 
 Conventions: closed shell D = 2 C_o C_o^T, F = h + J[D] - K[D]/2,
@@ -99,7 +99,7 @@ def error_vector(f, d, s):
 
 
 def diis_solve(bmat):
-    """diis.rs solve_diis_coeffs: [[B~, 1], [1^T, 0]] [c; lam] = [0; 1] with
+    """ferric-solve diis.rs coefficients: [[B~, 1], [1^T, 0]] [c; lam] = [0; 1] with
     B~ = B / max|B| (only the Gram block is scaled)."""
     m = bmat.shape[0]
     a = np.zeros((m + 1, m + 1))

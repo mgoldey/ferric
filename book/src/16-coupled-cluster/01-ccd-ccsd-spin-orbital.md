@@ -325,7 +325,7 @@ shape.
 | 2 | spatial chemist blocks, then antisymmetrized spin-orbital blocks $\langle pq\|rs\rangle$ | $N_{\rm aux}n_v^4$ for VVVV | `asym_oovv`, `asym_same`, `asym_ovvo` (CCD); `asym_phys`, 11 blocks (CCSD) |
 | 3 | MP2 guess $t_2 = \langle ij\|ab\rangle/(-\Delta)$, $t_1 = 0$ | | |
 | 4 | residual $r$ by `einsum!` GEMMs; the pp ladder dominates | $(2n_o)^2(2n_v)^4$ per iteration | |
-| 5 | $t \leftarrow r/(-\Delta)$; DIIS on $t_2$, error = increment | | `ferric_scf::diis::Diis` |
+| 5 | $t \leftarrow r/(-\Delta)$; DIIS on $t_2$, error = increment | | `ferric_solve::diis::Diis` |
 | 6 | stop when the energy changes by less than $10^{-10}$ (CCD) or $\min(\texttt{energy\_conv}, 10^{-9})$ (CCSD) | | |
 
 Each residual term is one or two `einsum!` contractions, and the
