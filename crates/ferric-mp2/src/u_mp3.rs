@@ -448,7 +448,7 @@ pub(crate) fn build_source<'a>(
 ) -> Result<EriSource<'a>, FerricError> {
     match eri {
         UMp3Eri::Exact => Ok(EriSource::Exact {
-            ao: crate::canonical::dense_ao_eri(obs, op)?,
+            ao: ferric_integrals::dense_eri::dense_ao_eri(obs, op)?,
             nbas: obs.nbasis(),
             orbs,
         }),

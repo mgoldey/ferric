@@ -8,7 +8,7 @@
 //! - **RI**: `(pq|rs) = Σ_P B^P_pq B^P_rs` with `B = V^{-1/2} (P|pq)` in the
 //!   Coulomb metric, the same build [`crate::mp3::mp3_energy`] uses
 //!   ([`crate::rimp2::cholesky_inverse_sqrt`], [`crate::mo_factors`]).
-//! - **Exact**: the dense AO tensor of [`crate::canonical::dense_ao_eri`],
+//! - **Exact**: the dense AO tensor of [`ferric_integrals::dense_eri::dense_ao_eri`],
 //!   transformed one index at a time ([`exact_mo_block`](crate::u_mp3_eri::exact_mo_block)).
 //!
 //! The particle-particle ladder never asks for a whole VVVV block from the RI
@@ -72,7 +72,7 @@ fn rotate_transform(x: ArrayView2<f64>, c: &Array2<f64>) -> Array2<f64> {
 }
 
 /// Exact `(pq|rs) = Σ C_μp C_νq C_λr C_σs (μν|λσ)` from a dense chemist AO
-/// tensor (`ao[((μ·n+ν)·n+λ)·n+σ]`, as [`crate::canonical::dense_ao_eri`]).
+/// tensor (`ao[((μ·n+ν)·n+λ)·n+σ]`, as [`ferric_integrals::dense_eri::dense_ao_eri`]).
 ///
 /// Four quarter transforms, each contracting the leading index and appending
 /// the new one: `[μνλσ] → [νλσ p] → [λσ p q] → [σ p q r] → [p q r s]`. The

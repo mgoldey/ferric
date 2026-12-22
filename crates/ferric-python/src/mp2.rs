@@ -1218,10 +1218,8 @@ pub(crate) fn run_rimp2_local(
     let mut certificate_data =
         ferric_mp2::certificate::local_rimp2_certificate(&cert, &reference_cert);
     if op.kind != ferric_integrals::operator::OperatorKind::Coulomb {
-        certificate_data = certificate_data.with_approximation(
-            "operator",
-            ferric_mp2::lmp2_certificate::operator_label(&op),
-        );
+        certificate_data = certificate_data
+            .with_approximation("operator", ferric_scf::certificate::operator_label(&op));
     }
     let d = local_dict(py, eps, r.keep_fraction, model.direct.is_some())?;
     set_lmp2_counters(&d, &r, model.reference)?;
@@ -2897,7 +2895,7 @@ pub(crate) fn run_terfc_rimp2(
     } else {
         ri_mp2_with_op_on(&dfbs, terfc_op, &rhf, &mp2_config).map_err(make_err)?
     };
-    let certificate_data = ferric_mp2::certificate::ri_correlation_certificate(
+    let certificate_data = ferric_scf::certificate::ri_correlation_certificate(
         "att-rimp2",
         &with_read_route(
             reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),

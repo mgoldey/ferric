@@ -3389,10 +3389,8 @@ fn run_rimp2_local(
     println!("  total energy          = {:.10} Ha", r.e_total);
     let mut unified = ferric_mp2::certificate::local_rimp2_certificate(&cert, scf_cert);
     if op.kind != ferric_integrals::operator::OperatorKind::Coulomb {
-        unified = unified.with_approximation(
-            "operator",
-            ferric_mp2::lmp2_certificate::operator_label(&op),
-        );
+        unified =
+            unified.with_approximation("operator", ferric_scf::certificate::operator_label(&op));
     }
     match &maps {
         None => println!(
@@ -4157,7 +4155,7 @@ fn run_att_rimp2_terfc(
     println!("  E_OS       = {:.10} Hartree", sc.e_os);
     println!("  E_SS       = {:.10} Hartree", sc.e_ss);
     println!("  Total      = {:.10} Hartree", total);
-    let cert = print_certificate(&ferric_mp2::certificate::ri_correlation_certificate(
+    let cert = print_certificate(&ferric_scf::certificate::ri_correlation_certificate(
         "att-rimp2",
         scf_cert,
         aux_name,

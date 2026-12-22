@@ -8,7 +8,7 @@
 //! plus an effective one-electron potential folded into `h_pq`.
 //!
 //! The AO ERIs are built densely (`nbas^4`; unique shell quartets under
-//! 8-fold symmetry, in parallel, by [`ferric_mp2::canonical::dense_ao_eri`]),
+//! 8-fold symmetry, in parallel, by [`ferric_integrals::dense_eri::dense_ao_eri`]),
 //! then transformed to MOs `0 .. active_start + n_active` (the inactive block
 //! is needed for the core energy and the effective potential) by four BLAS3
 //! quarter transforms (`transform_eri_quarter_gemm`), O(n_needed·nbas^4)
@@ -74,12 +74,12 @@ pub fn active_space_integral_elems(nbas: usize, n_needed: usize) -> usize {
 /// Dense chemist-notation AO ERIs `(mu nu|la sg)`, flat-indexed
 /// `[((mu*nbas+nu)*nbas+la)*nbas+sg]`.
 ///
-/// Delegates to [`ferric_mp2::canonical::dense_ao_eri`]: unique shell quartets
+/// Delegates to [`ferric_integrals::dense_eri::dense_ao_eri`]: unique shell quartets
 /// only (8-fold permutational symmetry, each scattered to its images),
 /// parallel over shell pairs with per-thread libint engines. No Schwarz
 /// screening. The caller charges the `nbas^4` allocation to a memory plan.
 pub(crate) fn dense_ao_eri(prep: &PreparedBasis) -> Result<Vec<f64>, FerricError> {
-    ferric_mp2::canonical::dense_ao_eri(prep, Operator::coulomb())
+    ferric_integrals::dense_eri::dense_ao_eri(prep, Operator::coulomb())
 }
 
 /// One quarter transform: contract the LAST index of `x` (viewed as an

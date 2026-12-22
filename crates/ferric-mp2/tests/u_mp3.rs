@@ -218,7 +218,7 @@ fn spin_orbital_exact_mp3(sys: &Sys) -> (f64, f64) {
     let co = c.slice(s![.., ..nocc]).to_owned();
     let cv = c.slice(s![.., nocc..]).to_owned();
     let (no, nv) = (co.ncols(), cv.ncols());
-    let ao = ferric_mp2::canonical::dense_ao_eri(&sys.obs, Operator::coulomb()).unwrap();
+    let ao = ferric_integrals::dense_eri::dense_ao_eri(&sys.obs, Operator::coulomb()).unwrap();
     let blk = |c4: [&ndarray::Array2<f64>; 4]| exact_mo_block(&ao, n, c4).into_dyn();
     let oovv = asym_oovv(&blk([&co, &cv, &co, &cv]), no, nv);
     let vvvv = asym_same(&blk([&cv, &cv, &cv, &cv]), nv);

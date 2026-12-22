@@ -13,48 +13,16 @@ use ferric_core::certificate::{
 use ferric_core::gpu::provenance::PrecisionRecord;
 use ferric_core::mol::Molecule;
 use ferric_integrals::operator::{Operator, OperatorKind};
+use ferric_scf::certificate::{
+    operator_label, rhf_all_electron_coulomb, ri_correlation_certificate,
+};
 
 use crate::attenuated::AttenuatedMp2Config;
 use crate::double_hybrid::{DoubleHybridKind, Mp2DoubleHybridConfig};
 use crate::laplace::{SosFormulation, SosMp2Config};
-use crate::lmp2_certificate::{operator_label, Lmp2Certificate};
+use crate::lmp2_certificate::Lmp2Certificate;
 use crate::rimp2::RiMp2Config;
 use crate::scs::{ScsMp2Config, ScsMp2TerfcConfig};
-
-/// The anchor of the RI correlation kinds whose evidence scope is the common
-/// one (RHF, all electrons, Coulomb) and nothing else: `mp3` and `laplace-mp2`
-/// (every `n_quad` the minimax table supports is run; others are an error).
-/// `""` for every other kind.
-fn scope_only_anchor(kind: &str) -> &'static str {
-    match kind {
-        "mp3" => "MP3",
-        "laplace-mp2" => "Laplace RI-MP2",
-        _ => "",
-    }
-}
-
-/// The certificate every RI correlation method shares: `kind` on
-/// `reference`, the auxiliary basis, frozen core, and the correlation
-/// operator when it is not Coulomb. `mp3` and `laplace-mp2` on an RHF
-/// reference with every electron correlated carry their energy anchor.
-pub fn ri_correlation_certificate(
-    kind: &str,
-    reference: &Certificate,
-    aux: &str,
-    frozen_core: usize,
-    op: &Operator,
-) -> Certificate {
-    let c = Certificate::for_post_scf(kind, reference)
-        .with_ri(aux)
-        .with_frozen_core(frozen_core);
-    let in_scope = rhf_all_electron_coulomb(reference, frozen_core, op);
-    let c = with_anchor_in_scope(c, scope_only_anchor(kind), in_scope);
-    if op.kind == OperatorKind::Coulomb {
-        c
-    } else {
-        c.with_approximation("operator", operator_label(op))
-    }
-}
 
 /// The headline energy anchor of canonical RI-MP2 on the SCF reference
 /// that `reference` certifies: `RI-MP2` on RHF, `U-RI-MP2` on UHF, none on
@@ -83,14 +51,6 @@ pub fn with_rimp2_envelope(
         return c;
     };
     with_anchor_envelope(c, a.method, mol, basis, Some(aux))
-}
-
-/// Whether a correlation run is on an RHF `reference` with every electron
-/// correlated and the Coulomb operator: the common part of the scope of the
-/// closed-shell anchors (MP3, CCSD, attenuated, SCS and Laplace MP2), whose
-/// evidence tests run an exact-J/K RHF and no frozen core.
-fn rhf_all_electron_coulomb(reference: &Certificate, frozen_core: usize, op: &Operator) -> bool {
-    reference.capability == "rhf" && frozen_core == 0 && op.kind == OperatorKind::Coulomb
 }
 
 /// Whether a run with `cfg` and `op` is what the anchor's evidence test runs:
