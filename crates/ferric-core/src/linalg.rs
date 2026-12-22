@@ -59,6 +59,7 @@
 use std::os::raw::{c_char, c_int};
 
 use crate::error::FerricError;
+use crate::exec::Exec;
 use ndarray::{Array2, ArrayView2, ArrayViewMut2, Axis};
 
 /// Which triangle of the (symmetric) input holds the data. Mirrors
@@ -302,10 +303,11 @@ pub const PAR_GEMM_COL_BLOCK: usize = 128;
 /// one block's GEMM over a full row of `a` and a column of `b`, so the result
 /// does not depend on the thread count.
 ///
-/// The blocks run at one BLAS thread whatever the caller's count: the fan-out
-/// is wrapped in `with_blas_threads(1, ..)`, so a caller inside a raised
+/// The blocks are [`Exec`](crate::exec::Exec) tiles: they run at one BLAS
+/// thread whatever the caller's count, so a caller inside a raised
 /// serial-section scope (ferric-gw's `mo_b` raises around the RI-MP2 MO
-/// stream) does not multiply rayon workers by BLAS threads.
+/// stream) does not multiply rayon workers by BLAS threads, and inside another
+/// tile they run one after another on its thread, with the same bits.
 pub fn par_gemm(
     alpha: f64,
     a: &ArrayView2<'_, f64>,
@@ -325,21 +327,15 @@ pub fn par_gemm_into(
     beta: f64,
     mut c: ndarray::ArrayViewMut2<'_, f64>,
 ) {
-    use rayon::prelude::*;
     assert_eq!(a.ncols(), b.nrows(), "par_gemm: inner dimensions differ");
     assert_eq!(c.dim(), (a.nrows(), b.ncols()), "par_gemm: output shape");
-    let c_blocks: Vec<_> = c
+    let blocks: Vec<_> = c
         .axis_chunks_iter_mut(Axis(1), PAR_GEMM_COL_BLOCK)
+        .zip(b.axis_chunks_iter(Axis(1), PAR_GEMM_COL_BLOCK))
         .collect();
-    let b_blocks: Vec<_> = b.axis_chunks_iter(Axis(1), PAR_GEMM_COL_BLOCK).collect();
-    crate::blas_threads::with_blas_threads(1, || {
-        c_blocks
-            .into_par_iter()
-            .zip(b_blocks.into_par_iter())
-            .for_each(|(mut cb, bb)| {
-                par_gemm_probe::record();
-                ndarray::linalg::general_mat_mul(alpha, a, &bb, beta, &mut cb)
-            });
+    Exec::until_migrated().tiles_into(blocks, |(mut cb, bb)| {
+        par_gemm_probe::record();
+        ndarray::linalg::general_mat_mul(alpha, a, &bb, beta, &mut cb)
     });
 }
 
@@ -608,7 +604,6 @@ impl CholeskyFactor {
     /// pool at one BLAS thread each (the [`par_gemm`] schedule); the result does
     /// not depend on the thread count. Backward stable like `dpotrs_`.
     pub fn solve_in_place(&self, mut b: ArrayViewMut2<'_, f64>) -> Result<(), FerricError> {
-        use rayon::prelude::*;
         let (n, k) = b.dim();
         if n != self.n {
             return Err(FerricError::Lapack(format!(
@@ -632,32 +627,30 @@ impl CholeskyFactor {
             .collect();
         let (n_i, ld_i) = (n as c_int, ld as c_int);
         let one = 1.0f64;
-        crate::blas_threads::with_blas_threads(1, || {
-            blocks.into_par_iter().for_each(|mut blk| {
-                let m_i = blk.ncols() as c_int;
-                let ptr = blk.as_mut_ptr();
-                for transa in [c"N", c"T"] {
-                    // SAFETY: `ptr` addresses the block's `m` columns of each
-                    // of the `n` rows (column-major m × n, ldb = ld >= m);
-                    // blocks are disjoint, the factor is n × n (lda = n) and
-                    // only read; every dimension fits i32.
-                    unsafe {
-                        crate::blas_ffi::dtrsm_(
-                            c"R".as_ptr().cast::<u8>(),
-                            c"U".as_ptr().cast::<u8>(),
-                            transa.as_ptr().cast::<u8>(),
-                            c"N".as_ptr().cast::<u8>(),
-                            &m_i,
-                            &n_i,
-                            &one,
-                            self.buf.as_ptr(),
-                            &n_i,
-                            ptr,
-                            &ld_i,
-                        );
-                    }
+        Exec::until_migrated().tiles_into(blocks, |mut blk| {
+            let m_i = blk.ncols() as c_int;
+            let ptr = blk.as_mut_ptr();
+            for transa in [c"N", c"T"] {
+                // SAFETY: `ptr` addresses the block's `m` columns of each
+                // of the `n` rows (column-major m × n, ldb = ld >= m);
+                // blocks are disjoint, the factor is n × n (lda = n) and
+                // only read; every dimension fits i32.
+                unsafe {
+                    crate::blas_ffi::dtrsm_(
+                        c"R".as_ptr().cast::<u8>(),
+                        c"U".as_ptr().cast::<u8>(),
+                        transa.as_ptr().cast::<u8>(),
+                        c"N".as_ptr().cast::<u8>(),
+                        &m_i,
+                        &n_i,
+                        &one,
+                        self.buf.as_ptr(),
+                        &n_i,
+                        ptr,
+                        &ld_i,
+                    );
                 }
-            });
+            }
         });
         Ok(())
     }
