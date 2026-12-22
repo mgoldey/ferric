@@ -72,12 +72,16 @@ def test_tolerance_bounds_the_change_and_bad_values_raise(name):
             run(mol, bs, ri_k_local=bad, **extra, **FIT, **TIGHT)
 
 
-@pytest.mark.skipif(not ENV_UNSET, reason="FERRIC_RI_K_LOCAL is set in this environment")
+@pytest.mark.skipif(
+    not ENV_UNSET, reason="FERRIC_RI_K_LOCAL is set in this environment"
+)
 def test_none_is_the_dense_route_bit_for_bit():
     mol = chain(2)
     bs = ferric.BasisSet.bundled("def2-svp")
     a = ferric.run_dft(mol, bs, functional="PBE0", **FIT, **TIGHT).energy
-    b = ferric.run_dft(mol, bs, functional="PBE0", ri_k_local=None, **FIT, **TIGHT).energy
+    b = ferric.run_dft(
+        mol, bs, functional="PBE0", ri_k_local=None, **FIT, **TIGHT
+    ).energy
     assert a == b
 
 
@@ -103,6 +107,10 @@ def test_keyword_matches_the_environment_setting():
     )
     env = dict(os.environ, FERRIC_RI_K_LOCAL="1e-5")
     out = subprocess.run(
-        [sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True
+        [sys.executable, "-c", code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
     )
     assert float(out.stdout.strip().splitlines()[-1]) == kw
