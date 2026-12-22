@@ -7,17 +7,27 @@
 //! a different variant from a converged one, with its residuals and the reason
 //! it stopped.
 //!
-//! So far: the symmetric block Davidson, [`davidson_symmetric`]. Which settings
-//! reproduce which method's former solver is listed on [`SymmetricOptions`].
+//! * [`davidson_symmetric`]: a few eigenpairs of a symmetric operator. Which
+//!   settings reproduce which method's former solver is listed on
+//!   [`SymmetricOptions`].
+//! * [`pcg()`] and [`pcg_block`]: conjugate gradients for a symmetric linear
+//!   system, over any [`VectorSpace`].
+//! * [`gmres()`]: a non-symmetric linear system.
+//! * [`Diis`]: extrapolation of a fixed-point iteration.
 //!
 //! Widths and block sizes come from the caller's shape and budget. Inner
 //! products are [`LaneDot`](ferric_tensors::store::LaneDot)s, so results do not
 //! depend on the thread count or on the storage tier.
 
 pub mod davidson;
+pub mod diis;
+pub mod gmres;
+pub mod linear;
 pub mod operator;
+pub mod pcg;
 pub mod precond;
 pub mod response;
+pub mod space;
 mod subspace;
 mod vecops;
 
@@ -25,5 +35,10 @@ pub use davidson::{
     davidson_symmetric, ConvergedBy, Expand, NullDirection, Outcome, Restart, RitzPairs, Stall,
     SymmetricOptions, Unconverged,
 };
+pub use diis::Diis;
+pub use gmres::{gmres, GmresOptions};
+pub use linear::{CgTrace, Halt, LinearOutcome, Solution};
 pub use operator::{BlockOperator, FnOperator, MatrixOperator, SymmetricOperator};
+pub use pcg::{pcg, pcg_block, positive, Residual, Rules, System};
 pub use precond::{Jacobi, Olsen, Preconditioner};
+pub use space::{Blocks, Dense, VectorSpace};
