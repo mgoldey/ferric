@@ -301,7 +301,7 @@ pub fn solve_bytes_at(rg: &Ragged, max_iter: usize, tier: Tier) -> usize {
 
 /// The blocks of an off-memory PCG vector in panels: consecutive blocks up to
 /// a quarter of the vector, at least one. A function of the pattern alone.
-fn pcg_panels(rg: &Ragged) -> Vec<(usize, usize)> {
+pub(crate) fn pcg_panels(rg: &Ragged) -> Vec<(usize, usize)> {
     let len = |pb: &PairBlock| pb.da.len() * pb.db.len();
     let cap = rg.pairs.iter().map(len).sum::<usize>().div_ceil(4);
     let (mut out, mut p0, mut held) = (Vec::new(), 0, 0);
@@ -354,7 +354,8 @@ pub fn pcg_tier(rg: &Ragged, budget_bytes: usize) -> Tier {
     }
 }
 
-fn block_lens(pairs: &[PairBlock]) -> Vec<usize> {
+/// Elements of each block, in block order.
+pub(crate) fn block_lens(pairs: &[PairBlock]) -> Vec<usize> {
     pairs.iter().map(|pb| pb.da.len() * pb.db.len()).collect()
 }
 
@@ -450,8 +451,8 @@ impl PanelVector {
     }
 }
 
-/// Write block `p` of a stored PCG vector, row-major.
-fn write_block(
+/// Write block `p` of a stored amplitude-shaped vector, row-major.
+pub(crate) fn write_block(
     st: &mut RaggedStore<'static>,
     p: usize,
     b: &Array2<f64>,
@@ -1163,6 +1164,33 @@ pub fn solve_ragged_rhs(
     budgeted_steered_rhs(rg, f_oo, rhs.to_vec(), rtol, max_iter, at, 0.0, |_| None)
         .expect("a solve in memory does no IO")
         .solve
+}
+
+/// [`solve_ragged_rhs`] under an explicit budget, with the PCG vectors at
+/// `tier` (`None`: where [`pcg_tier`] puts them, as
+/// [`solve_ragged_stored_steered`] does). The bits do not depend on the tier.
+///
+/// The solve needs a symmetric positive definite Fock operator (symmetric
+/// `f_oo` and Fvv blocks, a gap between them) and nothing of `rhs`: neither
+/// swap nor pair symmetry, and elements off the pattern are projected out.
+///
+/// # Errors
+///
+/// IO errors of the disk tier.
+pub fn solve_ragged_rhs_stored(
+    rg: &Ragged,
+    f_oo: &Array2<f64>,
+    rhs: Vec<Array2<f64>>,
+    rtol: f64,
+    max_iter: usize,
+    budget_bytes: usize,
+    tier: Option<Tier>,
+) -> Result<BudgetedSolve, FerricError> {
+    let at = (
+        budget_bytes,
+        tier.unwrap_or_else(|| pcg_tier(rg, budget_bytes)),
+    );
+    budgeted_steered_rhs(rg, f_oo, rhs, rtol, max_iter, at, 0.0, |_| None)
 }
 
 /// [`solve_ragged_budgeted_steered`] with an explicit right-hand side,
@@ -2091,7 +2119,8 @@ fn triple_index_sets(
     out
 }
 
-fn pair_index_of(rg: &Ragged) -> HashMap<(usize, usize), usize> {
+/// Position of each ordered pair `(i, j)` in `rg.pairs`.
+pub(crate) fn pair_index_of(rg: &Ragged) -> HashMap<(usize, usize), usize> {
     rg.pairs
         .iter()
         .enumerate()

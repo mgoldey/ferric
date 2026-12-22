@@ -33,6 +33,8 @@ pub mod local_memory;
 pub mod local_operators;
 /// Amplitude-threshold local OP-MP3 (one pattern for both orders).
 pub mod local_opmp3;
+/// Pair patterns, stored pair values and the arbitrary-RHS solve on them.
+pub mod local_pairs;
 /// Ring-CCD family: rCCD, drCCD amplitude solvers.
 pub mod rccd_family;
 

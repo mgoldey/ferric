@@ -9842,6 +9842,229 @@ def gw_screened_elements_rows(
     ``w_tilde`` block."""
     ...
 
+class LocalizedSpaces:
+    """Localized orbitals of the closed-shell reference ``rhf``, solved on the
+    molecule and basis of ``ints``: Boys active occupieds and VV-HV virtuals,
+    with the reference's own Fock matrix in them (the Kohn-Sham one for a KS
+    reference). ``frozen_core`` as in ``run_rimp2``; ``lambda_boys``
+    (Bohr^2/Ha^2) weights the orbital-energy spread in the occupied
+    localization (0: plain Boys). Hartree and Bohr throughout."""
+
+    def __init__(
+        self,
+        ints: AoIntegrals,
+        rhf: RhfResult,
+        frozen_core: int | str | None = None,
+        lambda_boys: float = 0.0,
+    ) -> None: ...
+    @property
+    def n_occ(self) -> int:
+        """Active (not frozen) occupied orbitals."""
+        ...
+    @property
+    def n_vir(self) -> int:
+        """Virtual orbitals."""
+        ...
+    @property
+    def c_occ(self) -> NDArray[np.float64]:
+        """Localized occupied coefficients (nao, n_occ)."""
+        ...
+    @property
+    def c_vir(self) -> NDArray[np.float64]:
+        """Localized virtual coefficients (nao, n_vir), orthonormal."""
+        ...
+    @property
+    def f_oo(self) -> NDArray[np.float64]:
+        """Fock matrix of the localized occupieds."""
+        ...
+    @property
+    def f_vv(self) -> NDArray[np.float64]:
+        """Fock matrix of the localized virtuals."""
+        ...
+    @property
+    def occ_centers(self) -> NDArray[np.float64]:
+        """Occupied centroids (n_occ, 3)."""
+        ...
+    @property
+    def occ_spreads(self) -> NDArray[np.float64]:
+        """Occupied spreads ``sqrt(<r^2> - |<r>|^2)``."""
+        ...
+    @property
+    def vir_centers(self) -> NDArray[np.float64]:
+        """Virtual centroids (n_vir, 3)."""
+        ...
+    @property
+    def u_occ(self) -> NDArray[np.float64]:
+        """``U`` with ``c_occ = C_canonical_active @ U``."""
+        ...
+    @property
+    def u_vir(self) -> NDArray[np.float64]:
+        """``U`` with ``c_vir = C_canonical_virtual @ U``."""
+        ...
+    def factor(
+        self,
+        aux: BasisSet,
+        operator: str = "coulomb",
+        omega: float | None = None,
+        r0: float | None = None,
+        memory_budget_gb: float | None = None,
+    ) -> NDArray[np.float64]:
+        """The dressed RI factor ``B[P, i*n_vir + a]`` of ``operator`` in its
+        own metric, ``(ia|jb) = B.T @ B``. ``omega`` in Bohr^-1, ``r0`` in
+        Bohr. terf has no positive metric and is refused."""
+        ...
+
+class LocalPairs:
+    """A pattern of ordered pairs ``(i, j)``, each with its virtuals and an
+    element mask, and the localized Fock data: what the local MP2 operator
+    ``(A x)_ij = F_vv x_ij + x_ij F_vv - sum_k (F_ik x_kj + x_ik F_kj)`` acts
+    on. ``x_ij[a, b]`` is ``(ia|jb)``.
+
+    ``pairs`` lists the pairs (None: all), ``virtuals[k]`` the strictly
+    increasing virtuals of ``pairs[k]`` for both ``a`` and ``b`` (None: all).
+    The pattern must be closed: ``(j, i)`` listed with the virtuals of ``(i,
+    j)``, or added by ``add_mirrors=True``; ValueError otherwise."""
+
+    def __init__(
+        self,
+        f_oo: NDArray[np.float64],
+        f_vv: NDArray[np.float64],
+        pairs: Sequence[tuple[int, int]] | None = None,
+        virtuals: Sequence[Sequence[int]] | None = None,
+        add_mirrors: bool = False,
+    ) -> None: ...
+    @staticmethod
+    def from_factor(
+        f_oo: NDArray[np.float64],
+        f_vv: NDArray[np.float64],
+        b: NDArray[np.float64],
+        eps: float,
+    ) -> LocalPairs:
+        """The local drivers' pattern at threshold ``eps``: ``(i, j, a, b)`` is
+        kept when ``|(ia|jb)| > eps`` or ``|(ib|ja)| > eps`` for the integrals
+        of the dressed factor ``b`` ``(rows, n_occ*n_vir)``; ``eps=0`` keeps
+        everything."""
+        ...
+    @staticmethod
+    def from_operator(
+        spaces: LocalizedSpaces,
+        aux: BasisSet,
+        eps: float,
+        operator: str = "coulomb",
+        omega: float | None = None,
+        r0: float | None = None,
+    ) -> LocalPairs:
+        """``from_factor`` with the factor of ``operator`` in ``spaces``."""
+        ...
+    def with_threshold(self, x: PairBlocks, eps: float) -> LocalPairs:
+        """The part of this pattern where ``|x_ij[a,b]| > eps`` or
+        ``|x_ij[b,a]| > eps``, for any ``x`` on it with ``x_ji = x_ij.T``."""
+        ...
+    def with_storage(
+        self, tier: str | None = None, memory_budget_gb: float | None = None
+    ) -> LocalPairs:
+        """The same pattern, whose results go to ``tier`` (``"memory"``,
+        ``"disk"``; None: memory while the budget holds them, else disk).
+        Blocks of the two mix freely; the tier changes no bit."""
+        ...
+    @property
+    def n_occ(self) -> int:
+        """Occupied orbitals."""
+        ...
+    @property
+    def n_vir(self) -> int:
+        """Virtual orbitals."""
+        ...
+    @property
+    def pairs(self) -> list[tuple[int, int]]:
+        """The kept ordered pairs, in block order: each ``i <= j`` ascending,
+        followed by its mirror."""
+        ...
+    @property
+    def n_pairs(self) -> int:
+        """Kept ordered pairs."""
+        ...
+    @property
+    def n_kept(self) -> int:
+        """Kept elements ``(i, j, a, b)``."""
+        ...
+    @property
+    def kept_fraction(self) -> float:
+        """``n_kept / (n_occ * n_vir)**2``."""
+        ...
+    def virtuals(self, p: int) -> list[int]:
+        """The virtuals of block ``p``."""
+        ...
+    def mask(self, p: int) -> NDArray[np.bool_]:
+        """The kept elements of block ``p`` over its virtuals."""
+        ...
+    def integrals(
+        self,
+        spaces: LocalizedSpaces,
+        aux: BasisSet,
+        operator: str = "coulomb",
+        omega: float | None = None,
+        r0: float | None = None,
+    ) -> PairBlocks:
+        """``(ia|jb)`` of ``operator`` on the pattern, in the RI of its own
+        metric; terf is the Coulomb blocks minus the terfc blocks. ``omega`` in
+        Bohr^-1, ``r0`` in Bohr; terf and terfc with ``omega=None`` use
+        ``1/(sqrt(2) r0)``. ``spaces`` must be the ones the pattern's Fock
+        blocks came from."""
+        ...
+    def blocks_from_factor(self, b: NDArray[np.float64]) -> PairBlocks:
+        """``sum_P b[P, i*n_vir + a] b[P, j*n_vir + b]`` on the pattern."""
+        ...
+    def blocks_from_dense(self, x: NDArray[np.float64]) -> PairBlocks:
+        """The elements of a dense ``x[i, j, a, b]`` the pattern keeps."""
+        ...
+    def combine(self, terms: Sequence[tuple[float, PairBlocks]]) -> PairBlocks:
+        """``sum_k c_k x_k`` of ``[(c_k, x_k), ...]``, added in that order."""
+        ...
+    def project(self, x: PairBlocks) -> PairBlocks:
+        """The blocks ``x`` of another pattern of the same orbitals on this
+        one: elements both keep are copied, the rest are zero."""
+        ...
+    def matvec(self, x: PairBlocks) -> PairBlocks:
+        """``A x`` on the pattern."""
+        ...
+    def solve(
+        self, rhs: PairBlocks, rtol: float = 1e-10, max_iter: int = 200
+    ) -> tuple[PairBlocks, dict[str, Any]]:
+        """``t`` with ``A t = rhs`` on the pattern (the Galerkin solution; no
+        sign is added), by the local drivers' preconditioned CG to ``|r| < rtol
+        |rhs|``; ``rhs`` may have any symmetry or none. Returns ``(t, info)``:
+        ``converged``, ``iterations``, ``relres``, ``kappa`` (a lower bound on
+        the preconditioned condition number) and ``matvec``. Running out of
+        ``max_iter`` does not raise: check ``info["converged"]``."""
+        ...
+
+class PairBlocks:
+    """One value per kept ``(i, j, a, b)`` of a ``LocalPairs``: integrals or
+    amplitudes, in memory or on scratch disk. ``x + y``, ``x - y`` and ``c * x``
+    are ``LocalPairs.combine``. Not constructible from Python."""
+
+    @property
+    def tier(self) -> str:
+        """``"memory"`` or ``"disk"``."""
+        ...
+    def block(self, p: int) -> NDArray[np.float64]:
+        """Block ``p``, ``x_ij[a, b]`` over the pair's virtuals."""
+        ...
+    def swap(self) -> PairBlocks:
+        """``y_ij[a, b] = x_ij[b, a]``: ``(ib|ja)`` from ``(ia|jb)``."""
+        ...
+    def dot(self, other: PairBlocks) -> float:
+        """``sum x_ij[a,b] y_ij[a,b]`` over the ordered pairs."""
+        ...
+    def to_dense(self) -> NDArray[np.float64]:
+        """The dense ``[i, j, a, b]`` array, zero off the pattern."""
+        ...
+    def __add__(self, other: PairBlocks) -> PairBlocks: ...
+    def __sub__(self, other: PairBlocks) -> PairBlocks: ...
+    def __mul__(self, c: float) -> PairBlocks: ...
+    def __rmul__(self, c: float) -> PairBlocks: ...
+
 class StoreDiis:
     """Pulay DIIS on 2-D float64 arrays, the drivers' own (SCF, CCSD,
     LinLCCD), with its value and error histories in memory or on scratch

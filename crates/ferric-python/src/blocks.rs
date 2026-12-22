@@ -55,6 +55,7 @@ mod jk_general;
 mod ladder;
 mod laplace_os;
 mod layout;
+mod local_pairs;
 mod memory_plan;
 mod mo_factors;
 mod ov_pair;
@@ -4281,6 +4282,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     shell_pairs::register(m)?;
     pair_domains::register(m)?;
     singles::register(m)?;
+    local_pairs::register(m)?;
     m.add_class::<PySortedBasis>()?;
     m.add_function(wrap_pyfunction!(certificate_from_blocks, m)?)?;
     m.add_function(wrap_pyfunction!(ri_ov_pair_blocks, m)?)?;

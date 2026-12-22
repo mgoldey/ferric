@@ -613,6 +613,7 @@ throughout; AOs are in ferric's shell order (`shell_offsets()`).
 | `df_mo_domain(aux, C1, C2, aux_atoms)` | the same fit with only the auxiliary functions on the listed atoms (a local fitting domain) |
 | `ao2mo(C1, C2, C3, C4)` | exact (pq\|rs), integral-direct, never holding the nao⁴ AO tensor |
 | `grad_*`, `hess_*`, `cphf`, `xc_functional` | nuclear-derivative, response and XC pieces |
+| `LocalizedSpaces(ints, rhf)`, `LocalPairs`, `PairBlocks` | pieces of the local pair methods: localized orbitals and Fock blocks, a pair and virtual pattern (from a threshold or listed), `(ia\|jb)` of any operator on it, `swap`, `dot`, `matvec`, and `solve(rhs)` for any right-hand side |
 | `ferric.einsum(spec, a, b, ..., scale=1.0, out=None, beta=0.0)` | the contraction engine of ferric's correlation codes ([grammar](../reference/einsum.md)); `out`/`beta` write `scale * result + beta * out` into your buffer inside the GEMM |
 
 Every two-electron method takes `operator="coulomb" | "erf" | "erfc"` with
