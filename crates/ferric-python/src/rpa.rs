@@ -812,6 +812,15 @@ impl PyPdepRpaResult {
     fn hirshfeld_charges<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
         prop_array!(self, py, hirshfeld, |v| v.clone(), [v.len()])
     }
+    /// Atoms (ascending indices) whose Hirshfeld proatom was the crude
+    /// single-Slater model because their free-atom SCF failed; `[]` when none
+    /// did, `None` when the Hirshfeld charges were not computed.
+    #[getter]
+    fn hirshfeld_fallback_atoms(&self) -> Option<Vec<usize>> {
+        self.props
+            .as_ref()
+            .and_then(|p| p.hirshfeld_fallback_atoms.clone())
+    }
     /// Mulliken charges, shape (N,).
     #[getter]
     fn mulliken_charges<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {

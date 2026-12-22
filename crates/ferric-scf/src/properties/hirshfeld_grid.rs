@@ -1294,13 +1294,40 @@ pub fn hirshfeld_i_charges_report(
 /// The total electronic charge is renormalized so Σ_A (Z_A − q_A) = N_e
 /// exactly (compensates for grid quadrature error in the density integral).
 ///
-/// Returns `Vec<f64>` of length `mol.atoms.len()`, in units of e.
+/// Returns `Vec<f64>` of length `mol.atoms.len()`, in units of e. Which atoms
+/// used the crude fallback is only printed here; [`hirshfeld_charges_report`]
+/// returns them.
 pub fn hirshfeld_charges(
     mol: &Molecule,
     obs_bs: &ferric_core::basis::BasisSet,
     density: &Array2<f64>,
     proatom: Option<&ProatomProvider>,
 ) -> Result<Vec<f64>, FerricError> {
+    Ok(hirshfeld_charges_report(mol, obs_bs, density, proatom)?.charges)
+}
+
+/// Hirshfeld charges and the atoms whose proatom was not the free-atom SCF
+/// density.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HirshfeldCharges {
+    /// Per-atom charges `q_A = Z_A - N_A` (e).
+    pub charges: Vec<f64>,
+    /// Indices (ascending) of the atoms that used the crude single-Slater
+    /// proatom: all of them without a proatom provider, else the atoms the
+    /// provider returned `None` for. Empty when every atom used an SCF
+    /// proatom. A non-empty proper subset means the partition mixes two
+    /// proatom sources.
+    pub fallback_atoms: Vec<usize>,
+}
+
+/// [`hirshfeld_charges`] with the fallback atoms returned (and still
+/// warned about on stderr).
+pub fn hirshfeld_charges_report(
+    mol: &Molecule,
+    obs_bs: &ferric_core::basis::BasisSet,
+    density: &Array2<f64>,
+    proatom: Option<&ProatomProvider>,
+) -> Result<HirshfeldCharges, FerricError> {
     use ferric_dft::ao_grid::eval_basis_on_points;
     use ferric_dft::grid::{build_atomic_grid, AtomicGridConfig};
 
@@ -1441,7 +1468,10 @@ pub fn hirshfeld_charges(
         1.0
     };
 
-    Ok((0..natoms)
-        .map(|a| mol.atoms[a].effective_z() as f64 - scale * n_e_grid[a])
-        .collect())
+    Ok(HirshfeldCharges {
+        charges: (0..natoms)
+            .map(|a| mol.atoms[a].effective_z() as f64 - scale * n_e_grid[a])
+            .collect(),
+        fallback_atoms,
+    })
 }

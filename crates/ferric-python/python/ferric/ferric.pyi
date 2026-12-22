@@ -3674,6 +3674,14 @@ class PdepRpaResult:
         ...
 
     @property
+    def hirshfeld_fallback_atoms(self) -> list[int] | None:
+        """Atoms (ascending indices) whose Hirshfeld proatom was the crude
+        single-Slater model because their free-atom SCF failed; `[]` when none
+        did, None when the Hirshfeld charges were not computed. A non-empty
+        list is also a RuntimeWarning (see property_warnings)."""
+        ...
+
+    @property
     def mulliken_charges(self) -> NDArray[np.float64] | None: ...
     @property
     def chelpg_charges(self) -> NDArray[np.float64] | None: ...
@@ -9946,7 +9954,8 @@ def hirshfeld_charges(
     solved with the same SCF settings as `result` -- the proatom the CLI's
     `[rpa] compute_hirshfeld_charges` uses. proatom="slater": a
     single-exponential Slater proatom (qualitative; warns). Any other value
-    raises ValueError.
+    raises ValueError. With "scf", atoms whose free-atom SCF fails use the
+    Slater proatom and a RuntimeWarning names them.
     """
     ...
 
