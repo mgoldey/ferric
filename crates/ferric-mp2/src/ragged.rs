@@ -2578,6 +2578,155 @@ mod tests {
         assert_eq!(bits(&doubled.t), bits(&scaled));
     }
 
+    /// All nine pairs of three occupieds over twelve virtuals, Eq-8 masks of
+    /// several sizes, coupled through an off-diagonal `f_oo`.
+    fn coupled_system() -> (Ragged, Array2<f64>) {
+        let (no, nv) = (3, 12);
+        let (fo, fv): (Vec<f64>, Vec<f64>) = (
+            vec![-1.2, -0.9, -0.6],
+            (0..nv).map(|a| 0.2 + 0.25 * a as f64).collect(),
+        );
+        let fock = |e: &[f64], c: f64| {
+            Array2::from_shape_fn((e.len(), e.len()), |(p, q)| {
+                if p == q {
+                    e[p]
+                } else {
+                    c / (1.0 + p.abs_diff(q) as f64)
+                }
+            })
+        };
+        let (f_oo, f_vv) = (fock(&fo, 0.12), fock(&fv, 0.1));
+        let cand: Vec<usize> = (0..nv).collect();
+        let (mut pairs, mut by_i, mut by_j) = (Vec::new(), HashMap::new(), HashMap::new());
+        for i in 0..no {
+            for j in 0..no {
+                let g = Array2::from_shape_fn((nv, nv), |(a, b)| {
+                    let x = (1 + a * (i + 1)) as f64 * 0.7 + (1 + b * (j + 1)) as f64 * 0.7;
+                    0.1 * x.sin() * (-0.3 * (a + b) as f64 - 0.8 * i.abs_diff(j) as f64).exp()
+                });
+                let pb = pair_block_from_g_cand(i, j, &g, &cand, nv, &f_vv, &fo, &fv, 1e-3);
+                let k = pairs.len();
+                pairs.push(pb.expect("a retained element"));
+                by_i.entry(i).or_insert_with(Vec::new).push(k);
+                by_j.entry(j).or_insert_with(Vec::new).push(k);
+            }
+        }
+        let rg = Ragged {
+            pairs,
+            by_i,
+            by_j,
+            share: None,
+        };
+        (rg, f_oo)
+    }
+
+    /// The loop [`pcg_steered`] ran before it moved to [`pcg_with`], in memory
+    /// on one rank: `(t, iterations, relres, converged, trace)`.
+    fn former_pcg(
+        rg: &Ragged,
+        f_oo: &Array2<f64>,
+        (rtol, max_iter): (f64, usize),
+        mut steer: impl FnMut(f64) -> Option<f64>,
+    ) -> (Vec<Array2<f64>>, usize, f64, bool, CgTrace) {
+        let mut r = neg_j_rhs(rg);
+        for (b, pb) in r.iter_mut().zip(&rg.pairs) {
+            apply_pattern(b, &pb.pat, pb.db.len());
+        }
+        let bnorm = rg.dot(&r, &r).sqrt();
+        let quotient = |r: &[Array2<f64>]| -> Vec<Array2<f64>> {
+            let z = r.iter().zip(&rg.pairs);
+            z.map(|(r, pb)| pb.denom.divide(r)).collect()
+        };
+        let mut t = rg.owned_zeros();
+        let mut p = quotient(&r);
+        let mut rz = rg.dot(&r, &p);
+        let (mut rz_new, mut trace) = (rz, CgTrace::default());
+        let (mut it, mut relres, mut target) = (0, 1.0, rtol);
+        let converged = loop {
+            let mut reached = false;
+            while it < max_iter {
+                if it > 0 {
+                    let beta = rz_new / rz;
+                    trace.betas.push(beta);
+                    for ((pk, rk), pb) in p.iter_mut().zip(&r).zip(&rg.pairs) {
+                        pb.denom.zip_quotient(pk, rk, |p, z| *p = z + beta * *p);
+                    }
+                    rz = rz_new;
+                }
+                it += 1;
+                let ap = matvec_indexed(rg, f_oo, &p, &mut 0);
+                let alpha = rz / rg.dot(&p, &ap);
+                trace.alphas.push(alpha);
+                for k in 0..t.len() {
+                    t[k].scaled_add(alpha, &p[k]);
+                    r[k].scaled_add(-alpha, &ap[k]);
+                }
+                relres = rg.dot(&r, &r).sqrt() / bnorm;
+                rz_new = rg.dot(&r, &quotient(&r));
+                if relres < target {
+                    reached = true;
+                    break;
+                }
+            }
+            if !reached {
+                break false;
+            }
+            match steer(relres) {
+                Some(tighter) if relres >= tighter => target = tighter,
+                _ => break true,
+            }
+        };
+        (t, it, relres, converged, trace)
+    }
+
+    /// Catches: the shared recurrence taking another step count or other
+    /// iterates than the loop it replaced (a reordered update, a restart where
+    /// the tolerance tightens, an off-by-one at `max_iter`), and vectors on
+    /// scratch disk giving other bits than vectors in memory.
+    #[test]
+    fn the_shared_recurrence_is_the_former_loop_on_both_tiers() {
+        let (rg, f_oo) = coupled_system();
+        let panels = pcg_panels(&rg);
+        assert!(panels.len() >= 3, "vacuous: {} panels", panels.len());
+        assert!(rg.pairs.iter().any(|pb| pb.pat.contains(&false)));
+        let bits =
+            |t: &[Array2<f64>]| -> Vec<u64> { t.iter().flatten().map(|x| x.to_bits()).collect() };
+        let tighten = |_: f64| Some(1e-10);
+        let stay = |_: f64| None;
+        let rules: [(f64, usize, &dyn Fn(f64) -> Option<f64>); 3] = [
+            (1e-10, 200, &stay),
+            (1e-3, 200, &tighten),
+            (1e-10, 4, &stay),
+        ];
+        let mut steps = Vec::new();
+        for (rtol, max_iter, steer) in rules {
+            let (t, it, relres, converged, trace) = former_pcg(&rg, &f_oo, (rtol, max_iter), steer);
+            for tier in [Tier::Memory, Tier::Disk] {
+                let got = pcg_steered(
+                    &rg,
+                    neg_j_rhs(&rg),
+                    rtol,
+                    max_iter,
+                    tier,
+                    |p, first, ap, flops| matvec_indexed_from(&rg, &f_oo, p, first, ap, flops),
+                    steer,
+                )
+                .unwrap();
+                let label = format!("{tier:?}, rtol {rtol:e}, at most {max_iter}");
+                assert_eq!((got.iterations, got.converged), (it, converged), "{label}");
+                assert_eq!(got.relres.to_bits(), relres.to_bits(), "{label}");
+                assert_eq!(got.trace.alphas, trace.alphas, "{label}");
+                assert_eq!(got.trace.betas, trace.betas, "{label}");
+                assert_eq!(bits(&got.t), bits(&t), "{label}");
+            }
+            steps.push((it, converged));
+        }
+        // The tightened solve is the direct one; the capped one stops short.
+        assert!(steps[0].1 && steps[0].0 > 5, "vacuous: {steps:?}");
+        assert_eq!(steps[1], steps[0]);
+        assert_eq!(steps[2], (4, false));
+    }
+
     /// The CG-coefficient κ estimate on an operator with a KNOWN spectrum:
     /// A = diag(1..m) with a unit preconditioner is plain CG, which resolves
     /// all m distinct eigenvalues in m steps, so κ_est must be m; with the
