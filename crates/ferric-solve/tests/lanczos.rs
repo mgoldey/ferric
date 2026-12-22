@@ -2,6 +2,7 @@
 //! against the loops `ferric_rpa::lanczos` had, block for block.
 
 #[path = "former/lanczos.rs"]
+#[allow(dead_code)]
 mod former;
 
 use ferric_core::FerricError;

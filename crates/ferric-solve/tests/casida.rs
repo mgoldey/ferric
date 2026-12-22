@@ -2,6 +2,7 @@
 //! against the solver `ferric_core::davidson` had, iteration for iteration.
 
 #[path = "former/casida.rs"]
+#[allow(dead_code)]
 mod former;
 
 use ferric_core::davidson::{guess_count, resolve_space, DavidsonOutcome, DavidsonSettings};

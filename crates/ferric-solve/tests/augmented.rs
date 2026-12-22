@@ -2,6 +2,7 @@
 //! against the solver `ferric_ci::casscf_newton` had, product for product.
 
 #[path = "former/augmented.rs"]
+#[allow(dead_code)]
 mod former;
 
 use ferric_solve::{augmented_hessian_step, AugmentedStep, FnOperator, StepEnd};
