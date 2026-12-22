@@ -997,6 +997,34 @@ fn refuse_occupation_gradient(config: &crate::rhf::RhfConfig) -> Result<(), Ferr
     )))
 }
 
+/// The reference settings the correlated (RI-MP2-family and RI-dRPA)
+/// gradients do not differentiate, for either shell: those of the closed-shell
+/// SCF gradients (their Z-vectors take the lowest orbitals as occupied), a
+/// functional, a solvent or polarizable environment, constraints, fractional
+/// or symmetry-pinned occupations and COSX exchange.
+pub fn refuse_unsupported_correlated_reference(
+    config: &crate::rhf::RhfConfig,
+) -> Result<(), FerricError> {
+    refuse_unsupported_gradient_config(config, Spin::Restricted)?;
+    let cosx = config.k_builder == Some(crate::options::KBuilderKind::Cosx);
+    let unsupported = [
+        (config.xc.is_some(), "a functional (xc)"),
+        (config.pcm.is_some(), "a PCM solvent"),
+        (config.polarizable.is_some(), "a polarizable environment"),
+        (!config.constraints.is_empty(), "cDFT constraints"),
+        (config.fractional_occ, "fractional occupations"),
+        (config.symmetry, "symmetry-blocked orbitals"),
+        (cosx, "COSX exchange (it has no exchange response here)"),
+    ];
+    match unsupported.iter().find(|(set, _)| *set) {
+        Some((_, what)) => Err(FerricError::General(format!(
+            "the analytic gradient of a correlated energy is not implemented for a reference SCF \
+             with {what}"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Closed-shell RHF/RKS: refuse BEFORE the SCF a COSX setup whose gradient is
 /// not implemented (an invalid grid; overlap fit with a KS functional), so a geometry driver
 /// fails fast instead of after a full SCF. `Ok(())` when exchange is not COSX.

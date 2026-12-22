@@ -150,8 +150,8 @@ pub fn scs_mp2_2terfc_gradient_analytical(
     )
 }
 
-/// The total closed-shell SCS-MP2(2terfc) energy (Coulomb RHF solved here at
-/// `density_conv = 1e-9`) and its analytic gradient at one geometry, the
+/// The total closed-shell SCS-MP2(2terfc) energy (Coulomb RHF solved here with
+/// `scf_jk.reference`) and its analytic gradient at one geometry, the
 /// reference on `scf_jk` (`"exact"` or `"rijk"`) and warm-started through
 /// `warm`.
 pub fn total_scs_mp2_2terfc_gradient_on(
@@ -242,7 +242,7 @@ pub fn u_scs_mp2_2terfc_gradient_analytical(
 }
 
 /// The total open-shell SCS-MP2(2terfc) energy (the Coulomb UHF of the
-/// molecule's charge and multiplicity solved here at `density_conv = 1e-9`)
+/// molecule's charge and multiplicity solved here with `scf_jk.reference`)
 /// and its analytic gradient at one geometry, the reference on `scf_jk`
 /// (`"exact"` or `"rijk"`) and warm-started through `warm`.
 pub fn total_u_scs_mp2_2terfc_gradient_on(
@@ -254,7 +254,7 @@ pub fn total_u_scs_mp2_2terfc_gradient_on(
     scf_jk: &ScfJk,
     warm: &mut ScfWarmStart,
 ) -> Result<(f64, Array2<f64>), FerricError> {
-    let scf_base = RhfConfig::gradient_reference(ext.cloned());
+    let scf_base = scf_jk.reference.config(ext);
     total_u_scs_mp2_2terfc_gradient_with(
         mol, obs_basis, aux_basis, config, ext, scf_jk, warm, scf_base,
     )

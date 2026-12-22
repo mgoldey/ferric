@@ -116,6 +116,58 @@ pub const OO_BUILDS_EXACT_OR_RIJK: &str = "orbital-optimised MP2 rebuilds J/K at
      RI-K on one JK-fitting basis); COSX exchange has no OO route, so an RIJCOSX reference \
      would change only the starting orbitals while the result claimed it";
 
+/// The SCF settings a correlated gradient driver solves its reference with at
+/// every geometry: the caller's config, or by default
+/// [`RhfConfig::gradient_reference`]. Carried by [`ScfJk`] (the RI-MP2-family
+/// gradients) and `ferric_rpa::gradient::RpaGradientRoute`.
+#[derive(Debug, Clone, Default)]
+pub struct ReferenceScf(Option<std::sync::Arc<RhfConfig>>);
+
+/// Equal when both are the default or both are clones of one value.
+impl PartialEq for ReferenceScf {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl ReferenceScf {
+    /// The settings of `config`, used as given except `check_stability` (a
+    /// diagnostic of one final SCF, not of every geometry's; lower them with
+    /// [`ScfOptions::for_gradient_reference`](crate::options::ScfOptions::for_gradient_reference)
+    /// to keep the tight default `density_conv`).
+    ///
+    /// # Errors
+    ///
+    /// A setting whose energy the correlated gradients do not differentiate
+    /// ([`refuse_unsupported_correlated_reference`](crate::gradient::refuse_unsupported_correlated_reference)).
+    pub fn new(config: &RhfConfig) -> Result<Self, ferric_core::error::FerricError> {
+        crate::gradient::refuse_unsupported_correlated_reference(config)?;
+        let mut config = config.clone();
+        config.check_stability = false;
+        Ok(Self(Some(std::sync::Arc::new(config))))
+    }
+
+    /// The reference SCF's config in the external potential `ext`, which
+    /// replaces the one of the caller's config: the driver differentiates
+    /// `ext`.
+    pub fn config(
+        &self,
+        ext: Option<&ferric_core::external_potential::ExternalPotential>,
+    ) -> RhfConfig {
+        match &self.0 {
+            None => RhfConfig::gradient_reference(ext.cloned()),
+            Some(c) => RhfConfig {
+                external_potential: ext.cloned(),
+                ..(**c).clone()
+            },
+        }
+    }
+}
+
 /// A resolved `scf_jk` choice: the mode plus the JK-fitting basis it uses
 /// (`None` exactly when the mode is [`ScfJkMode::Exact`]), and the J/K
 /// digest of the direct four-centre builds.
@@ -127,7 +179,8 @@ pub const OO_BUILDS_EXACT_OR_RIJK: &str = "orbital-optimised MP2 rebuilds J/K at
 /// its Schwarz bounds (which the closed-shell response reuses). Build one with
 /// [`ScfJk::exact`], [`ScfJk::rijk`] or [`ScfJk::resolve`] (each leaves the
 /// digest unset) and [`ScfJk::with_jk_digest`]; the same holds for the
-/// reference's `gc_kernel` ([`ScfJk::with_gc_kernel`]).
+/// reference's `gc_kernel` ([`ScfJk::with_gc_kernel`]). Every other setting of
+/// that SCF is [`ScfJk::reference`] ([`ScfJk::with_reference`]).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ScfJk {
@@ -147,6 +200,9 @@ pub struct ScfJk {
     /// leaves the reference config's own value (unset: `FERRIC_GC_KERNEL`,
     /// then `off`).
     pub gc_kernel: Option<crate::direct_jk::GcKernel>,
+    /// The settings of the reference SCF the gradient drivers solve at each
+    /// geometry (convergence, guess, screening, ...).
+    pub reference: ReferenceScf,
 }
 
 impl ScfJk {
@@ -157,6 +213,7 @@ impl ScfJk {
             aux: None,
             jk_digest: None,
             gc_kernel: None,
+            reference: ReferenceScf::default(),
         }
     }
 
@@ -167,6 +224,7 @@ impl ScfJk {
             aux: Some(aux),
             jk_digest: None,
             gc_kernel: None,
+            reference: ReferenceScf::default(),
         }
     }
 
@@ -182,6 +240,34 @@ impl ScfJk {
     pub fn with_gc_kernel(mut self, kernel: Option<crate::direct_jk::GcKernel>) -> Self {
         self.gc_kernel = kernel;
         self
+    }
+
+    /// This choice with the reference SCF of the gradient drivers solved on
+    /// `config`, its `jk_digest` and `gc_kernel` included. The J/K route
+    /// stays this choice's.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ReferenceScf::new`].
+    pub fn with_reference(
+        mut self,
+        config: &RhfConfig,
+    ) -> Result<Self, ferric_core::error::FerricError> {
+        self.reference = ReferenceScf::new(config)?;
+        self.jk_digest = config.jk_digest;
+        self.gc_kernel = config.gc_kernel;
+        Ok(self)
+    }
+
+    /// `base` as the config of a gradient driver's reference SCF: a geometry
+    /// task ([`RhfConfig::for_geometry_task`]) on this J/K route, with the
+    /// digest and kernel this choice names (unset keeps `base`'s).
+    pub fn on_route(&self, base: &RhfConfig) -> RhfConfig {
+        let mut cfg = base.for_geometry_task();
+        self.apply(&mut cfg);
+        cfg.jk_digest = self.jk_digest.or(cfg.jk_digest);
+        cfg.gc_kernel = self.gc_kernel.or(cfg.gc_kernel);
+        cfg
     }
 
     /// Resolve the user's `scf_jk` / `jk_aux` into one choice, checking the
@@ -231,6 +317,7 @@ impl ScfJk {
             aux,
             jk_digest: None,
             gc_kernel: None,
+            reference: ReferenceScf::default(),
         })
     }
 
@@ -410,6 +497,38 @@ mod tests {
         };
         jk.apply(&mut cfg);
         cfg
+    }
+
+    /// The gradient reference takes the caller's settings, on this choice's
+    /// route, and refuses those its gradient does not differentiate.
+    #[test]
+    fn the_gradient_reference_is_the_callers_config_or_a_refusal() {
+        let base = RhfConfig {
+            max_iter: 7,
+            level_shift: 0.25,
+            check_stability: true,
+            ..RhfConfig::gradient_reference(None)
+        };
+        let jk = ScfJk::exact().with_reference(&base).unwrap();
+        let c = jk.on_route(&jk.reference.config(None));
+        assert_eq!((c.max_iter, c.level_shift), (7, 0.25));
+        assert_eq!(c.ri_j_task, crate::df_j::RiJTask::Geometry);
+        assert!(!c.check_stability, "a diagnostic of the final SCF only");
+        type Set = fn(&mut RhfConfig);
+        let refused: [(&str, Set); 6] = [
+            ("smearing", |c| c.smearing_sigma = Some(0.01)),
+            ("mom_after_iter", |c| c.mom_after_iter = 3),
+            ("xc", |c| c.xc = Some("PBE".into())),
+            ("fractional", |c| c.fractional_occ = true),
+            ("symmetry", |c| c.symmetry = true),
+            ("COSX", |c| c.k_builder = Some(KBuilderKind::Cosx)),
+        ];
+        for (what, set) in refused {
+            let mut c = base.clone();
+            set(&mut c);
+            let e = ScfJk::exact().with_reference(&c).unwrap_err().to_string();
+            assert!(e.contains(what), "{what}: {e}");
+        }
     }
 
     #[test]
