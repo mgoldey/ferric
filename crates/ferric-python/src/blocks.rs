@@ -106,6 +106,7 @@ use provenance::certificate_from_blocks;
 use pyo3::prelude::*;
 use rayon::prelude::*;
 use sorted_basis::PySortedBasis;
+pub(crate) use store::tier_name;
 use t2_slabs::mp2_t2_densities;
 
 /// `AoIntegrals.eri3_block`'s result: the block and its aux / left / right

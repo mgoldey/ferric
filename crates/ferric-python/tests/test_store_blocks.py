@@ -304,3 +304,54 @@ def test_exchange_plan_counts_bytes():
     assert split[0] == 4 and split[1] == sent
     with pytest.raises(Exception, match="wants"):
         ferric.exchange_plan(held[:2] + [(7, 9, 0, 6)], wanted)
+
+
+def _trace_log(b, scale, sign):
+    y = b * scale
+    pi = sign[:, None] * (y @ y.T)
+    s, logdet = np.linalg.slogdet(np.eye(len(b)) + pi)
+    assert s > 0
+    return logdet - np.trace(pi)
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 3, 6])
+@pytest.mark.parametrize("n_pos", [None, 7])
+def test_ring_log_det_summands_match_numpy(ranks, n_pos):
+    # The minus rows are small, so that the signed determinant stays positive.
+    b = 0.1 * _ref(9, 12) / np.arange(1.0, 10.0)[:, None]
+    sign = np.where(np.arange(9) < (9 if n_pos is None else n_pos), 1.0, -1.0)
+    if n_pos is not None:
+        b[n_pos:] *= 0.2
+    scales = np.array([1.0 / (w + np.arange(1.0, 13.0)) for w in (0.1, 1.0, 4.0)]) * 6
+    want = [_trace_log(b, s, sign) for s in scales]
+    assert max(abs(x) for x in want) > 1e-3
+    for widths in (None, (1, 2, 1), (4, 3, 2)):
+        got, sent = ferric.ring_log_det_summands(
+            b, scales, ranks, widths=widths, n_pos=n_pos
+        )
+        # A few hundred roundings of numbers of order one.
+        np.testing.assert_allclose(got, want, rtol=0, atol=1e-13)
+        assert (sum(sent) > 0) == (ranks > 1)
+
+
+def test_ring_log_det_summands_rejects_bad_shapes():
+    with pytest.raises(ValueError, match="scales"):
+        ferric.ring_log_det_summands(np.ones((3, 4)), np.ones((2, 5)), 2)
+    with pytest.raises(ValueError, match="empty"):
+        ferric.ring_log_det_summands(np.ones((3, 4)), np.ones((2, 4)), 0)
+
+
+def test_drpa_ring_plan_peak_falls_with_ranks():
+    naux, nov, last = 3000, 100_000, None
+    for ranks in (1, 2, 3, 6):
+        p = ferric.drpa_ring_plan(naux, nov, 48, ranks, memory_budget_gb=1e5)
+        rows = p["aux_rows"]
+        assert rows[0][0] == 0 and rows[-1][1] == naux
+        assert all(a[1] == b[0] for a, b in zip(rows, rows[1:]))
+        peak = max(p["peak_bytes"]["memory"])
+        assert peak > 8 * nov * max(b - a for a, b in rows)
+        assert last is None or peak < last
+        last = peak
+        assert (min(p["bytes_sent"]) > 0) == (ranks > 1)
+    with pytest.raises(Exception, match="distributed factorization"):
+        ferric.drpa_ring_plan(100_000, nov, 48, 6, memory_budget_gb=1e5)
