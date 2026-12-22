@@ -824,6 +824,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
     config.gc_rotation = s.gc_rotation_resolved().map_err(CliError::msg)?;
     config.jk_digest = s.jk_digest_resolved().map_err(CliError::msg)?;
     config.gc_kernel = s.gc_kernel_resolved().map_err(CliError::msg)?;
+    config.stability_limits = s.stability_limits().map_err(CliError::msg)?;
     Ok(config)
 }
 
@@ -3029,6 +3030,10 @@ fn lmp2_local_json_with_vs(
             ("lambda_boys_max_grad", serde_json::json!(lb.max_grad)),
             ("lambda_boys_newton_step", serde_json::json!(lb.newton_step)),
             ("lambda_boys_t_s", serde_json::json!(lb.t_s)),
+            (
+                "boys_maximum_unconfirmed",
+                serde_json::json!(lb.maximum_unconfirmed),
+            ),
         ] {
             obj.insert(k.to_string(), v);
         }
@@ -11017,6 +11022,10 @@ mod scf_config_lowering_tests {
         c.polarizable = resolve_polarizable(cfg, qmmm_system.as_ref());
         c.verbose = cfg.scf.verbose;
         c.check_stability = cfg.scf.check_stability || cfg.scf.stability_descent;
+        c.stability_limits = ferric_scf::stability::StabilityLimits {
+            max_iter: cfg.scf.stability_max_iter.unwrap_or(100),
+            max_subspace: cfg.scf.stability_max_subspace.unwrap_or(40),
+        };
         c.screening = screening_kind;
         c.irrep_nelec = cfg.scf.irrep_nelec.as_ref().map(|m| {
             m.iter()
@@ -11544,6 +11553,8 @@ mom_reference = \"previous\"
 verbose = true
 check_stability = true
 stability_descent = true
+stability_max_iter = 77
+stability_max_subspace = 31
 symmetry = true
 irrep_nelec = { A1 = 6, B2 = 2 }
 [memory]
@@ -11758,6 +11769,12 @@ solvent = \"water\"
         put(r, &mut keys, "verbose", |r| r.coin().to_string());
         put(r, &mut keys, "check_stability", |r| r.coin().to_string());
         put(r, &mut keys, "stability_descent", |r| r.coin().to_string());
+        put(r, &mut keys, "stability_max_iter", |r| {
+            (1 + r.next() % 300).to_string()
+        });
+        put(r, &mut keys, "stability_max_subspace", |r| {
+            (4 + r.next() % 60).to_string()
+        });
         put(r, &mut keys, "symmetry", |r| r.coin().to_string());
         put(r, &mut keys, "irrep_nelec", |r| {
             format!("{{ A1 = {}, B2 = {} }}", r.next() % 9, r.next() % 3)

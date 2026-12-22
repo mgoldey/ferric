@@ -4222,6 +4222,16 @@ pub struct ScfCfg {
     /// [`Config::validate_cli_wired_keys`]).
     #[serde(default)]
     pub stability_descent: bool,
+    /// Iterations of the stability eigensolve (`check_stability`,
+    /// `stability_descent`, `[cdft] stability_descent`). Default `100`. A
+    /// solve that reaches them without confirming its lowest eigenvalue goes
+    /// on once with twice the iterations and, if the memory budget holds it,
+    /// twice the subspace; only then is the verdict INDETERMINATE. An error
+    /// when no stability check runs. (`max_iter` is the SCF's own cap.)
+    pub stability_max_iter: Option<usize>,
+    /// Vectors that eigensolve holds before it restarts, at least 4. Default
+    /// `40`. Same scope as `stability_max_iter`.
+    pub stability_max_subspace: Option<usize>,
     /// Point-group-blocked closed-shell RHF (issue #294): detect the Abelian
     /// subgroup, symmetrize and reorient the geometry, and block the Fock
     /// diagonalization by irrep. Default `false` (byte-identical to today).
@@ -4328,6 +4338,8 @@ impl Default for ScfCfg {
             df_increments_aux: None,
             check_stability: false,
             stability_descent: false,
+            stability_max_iter: None,
+            stability_max_subspace: None,
             symmetry: false,
             irrep_nelec: None,
             save_reference: None,
@@ -5123,6 +5135,7 @@ impl ScfCfg {
         self.gc_rotation_resolved()?;
         self.jk_digest_resolved()?;
         self.gc_kernel_resolved()?;
+        self.stability_limits()?;
         if let Some(p) = self.eri_precision {
             (ferric_integrals::engine_pool::ERI_PRECISION_VAR.validate)(&p)
                 .map_err(|e| format!("[scf] eri_precision {p:e}: {e}"))?;
@@ -5287,6 +5300,16 @@ impl ScfCfg {
         } else {
             Stability::Off
         }
+    }
+
+    /// `[scf] stability_max_iter` and `stability_max_subspace`, unset ones at
+    /// their defaults.
+    pub fn stability_limits(&self) -> Result<ferric_scf::stability::StabilityLimits, String> {
+        ferric_scf::stability::StabilityLimits::from_keys(
+            self.stability_max_iter,
+            self.stability_max_subspace,
+        )
+        .map_err(|e| format!("[scf] {e}"))
     }
 
     /// Whether this run computes the stability verdict (`check_stability`
@@ -6364,6 +6387,26 @@ impl Config {
         Ok(())
     }
 
+    /// `[scf] stability_max_iter` / `stability_max_subspace` only where a
+    /// stability eigensolve runs: a limit of a solve that never happens is an
+    /// error, not ignored.
+    fn validate_stability_limits(&self) -> Result<(), String> {
+        let s = &self.scf;
+        let key = match (s.stability_max_iter, s.stability_max_subspace) {
+            (Some(_), _) => "stability_max_iter",
+            (None, Some(_)) => "stability_max_subspace",
+            (None, None) => return Ok(()),
+        };
+        let cdft_descends = |c: &crate::cdft::CdftCfg| c.stability_descent != Some(false);
+        if s.runs_stability_check() || self.cdft.as_ref().is_some_and(cdft_descends) {
+            return Ok(());
+        }
+        Err(format!(
+            "[scf] {key} limits the stability eigensolve, which this run does not do; set \
+             check_stability = true or stability_descent = true, or remove it"
+        ))
+    }
+
     /// `[scf] stability_descent`: task = "energy" on a descent-capable SCF only.
     fn validate_stability_descent(&self, kind: &str, task: &str) -> Result<(), String> {
         if self.scf.stability_descent {
@@ -6506,6 +6549,7 @@ impl Config {
         self.validate_symmetry_keys()?;
 
         self.validate_stability_descent(kind, task)?;
+        self.validate_stability_limits()?;
         self.validate_reference_io()?;
 
         if self.mp2.sets_oo_keys() {
@@ -14757,6 +14801,59 @@ kind = "rhf"
         let with_key = format!("{base}[scf]\ncheck_stability = false\n");
         let cfg: Config = toml::from_str(&with_key).unwrap();
         assert!(!cfg.scf.check_stability);
+    }
+
+    /// The stability eigensolve's limits: defaults, values, bounds, the
+    /// refusal where nothing reads them, and near-miss spellings as unknown
+    /// keys.
+    #[test]
+    fn scf_stability_limit_keys_parse_and_are_scoped() {
+        let head = "[molecule]\nxyz = \"water.xyz\"\n[basis]\nname = \"sto-3g\"\n\
+                    [method]\nkind = \"uhf\"\n";
+        let parse = |scf: &str| toml::from_str::<Config>(&format!("{head}[scf]\n{scf}\n"));
+        let limits = |scf: &str| {
+            let l = parse(scf).unwrap().scf.stability_limits()?;
+            Ok::<_, String>((l.max_iter, l.max_subspace))
+        };
+        assert_eq!(limits(""), Ok((100, 40)));
+        assert_eq!(limits("stability_max_iter = 250"), Ok((250, 40)));
+        assert_eq!(limits("stability_max_subspace = 80"), Ok((100, 80)));
+        for (bad, says) in [
+            (
+                "stability_max_iter = 0",
+                "[scf] stability_max_iter must be at least 1",
+            ),
+            (
+                "stability_max_subspace = 3",
+                "[scf] stability_max_subspace must be at least 4",
+            ),
+        ] {
+            let e = limits(bad).unwrap_err();
+            assert!(e.contains(says), "{e}");
+            assert!(parse(bad).unwrap().scf.validate().is_err(), "{bad}");
+        }
+        for on in ["check_stability = true", "stability_descent = true"] {
+            let c = parse(&format!("{on}\nstability_max_iter = 250")).unwrap();
+            c.validate_cli_wired_keys().unwrap();
+        }
+        for key in ["stability_max_iter", "stability_max_subspace"] {
+            let e = parse(&format!("{key} = 50"))
+                .unwrap()
+                .validate_cli_wired_keys()
+                .unwrap_err();
+            assert!(
+                e.contains(key) && e.contains("check_stability = true"),
+                "{e}"
+            );
+        }
+        for unknown in [
+            "stability_max_iters = 9",
+            "stability_iter = 9",
+            "max_subspace = 9",
+        ] {
+            let e = parse(unknown).unwrap_err().to_string();
+            assert!(e.contains("unknown field"), "{unknown}: {e}");
+        }
     }
 
     /// `true` + `df_increments_aux` round-trips. Mirrors

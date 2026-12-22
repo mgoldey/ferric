@@ -688,6 +688,10 @@ pub struct VvHv {
     pub n_valence: usize,
     /// Number of hard virtuals (the trailing columns of `c_vloc`).
     pub n_hard: usize,
+    /// The Boys localization of the valence virtuals converged to a point that
+    /// was not confirmed as a maximum (a warning gave the reason): the
+    /// orbitals span the right space but may be less local than they could be.
+    pub maximum_unconfirmed: bool,
 }
 
 impl VvHv {
@@ -727,6 +731,7 @@ impl VvHv {
             c_vloc: sorted.as_standard_layout().into_owned(),
             n_valence: self.n_valence,
             n_hard: self.n_hard,
+            maximum_unconfirmed: self.maximum_unconfirmed,
         })
     }
 }
@@ -1150,12 +1155,12 @@ fn build_vvhv_traced(
     let cl = valence_virtual_start((mol, obs, obs_bs), &c_occ_all, &s, solve)?;
     let n_l = cl.ncols();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
-    let c_l = if n_l > 0 {
-        boys_localize_checked(&cl, &dip, LMP2_BOYS_MAX_SWEEPS)
-            .map_err(|e| boys_error("valence virtuals", e))?
-            .c_loc
+    let (c_l, maximum_unconfirmed) = if n_l > 0 {
+        let boys = boys_localize_checked(&cl, &dip, LMP2_BOYS_MAX_SWEEPS)
+            .map_err(|e| boys_error("valence virtuals", e))?;
+        (boys.c_loc, boys.maximum_unconfirmed.is_some())
     } else {
-        Array2::<f64>::zeros((nao, 0))
+        (Array2::<f64>::zeros((nao, 0)), false)
     };
 
     // hard virtuals: project occ+valence out of each AO, select by pivoted
@@ -1254,6 +1259,7 @@ fn build_vvhv_traced(
         c_vloc,
         n_valence: n_l,
         n_hard: n_h,
+        maximum_unconfirmed,
     };
     Ok((v, hard_aos))
 }
@@ -1872,7 +1878,7 @@ pub(crate) fn localized_spaces_capped(
     let first_occ = frozen_core;
     let c_occ_can = rhf.mos_r().slice(s![.., first_occ..nocc_total]).to_owned();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
-    let (boys, lambda_report) = crate::boys::lambda_boys_localize_checked(
+    let (boys, mut lambda_report) = crate::boys::lambda_boys_localize_checked(
         &c_occ_can,
         &dip,
         f_ao,
@@ -1881,6 +1887,7 @@ pub(crate) fn localized_spaces_capped(
         &lambda_boys.solver,
     )
     .map_err(|e| boys_error("occupieds", e))?;
+    lambda_report.maximum_unconfirmed |= vvhv.maximum_unconfirmed;
     let c_locc = boys.c_loc;
     let occ_centers = boys.centers;
     // ⟨i|r²|i⟩ and the virtual dipole centroids: one GEMM per operator
@@ -3956,6 +3963,7 @@ H 4.65332561 1.15247121 -2.06186400
             iterations,
             converged,
             newton_iters: 0,
+            maximum_unconfirmed: None,
         }
     }
 
@@ -4074,6 +4082,7 @@ H 4.65332561 1.15247121 -2.06186400
                 c_vloc,
                 n_valence: n_l,
                 n_hard: n_h,
+                maximum_unconfirmed: false,
             },
             hard_aos,
         ))

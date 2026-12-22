@@ -4,8 +4,9 @@
 
 use ferric_core::FerricError;
 use ferric_solve::{
-    davidson_symmetric, ConvergedBy, Expand, FnOperator, Jacobi, MatrixOperator, NullDirection,
-    Olsen, Outcome, Restart, RitzPairs, Stall, SymmetricOptions,
+    davidson_symmetric, davidson_symmetric_extended, ConvergedBy, Expand, Extension, FnOperator,
+    Jacobi, MatrixOperator, NullDirection, Olsen, Outcome, Restart, RitzPairs, Stall,
+    SymmetricOptions,
 };
 use ferric_tensors::store::Tier;
 use ferric_testkit::matrices::{spectrum, with_spectrum};
@@ -260,6 +261,122 @@ fn the_iteration_cap_is_unconverged() {
         let err = Outcome::Unconverged(u).converged("test").unwrap_err();
         assert!(format!("{err}").contains("did not converge"), "{err}");
     }
+}
+
+/// A solve stopped by its iteration cap goes on from where it was: the roots are
+/// the exact ones, `extended` says so, the products of the first part are not
+/// repeated, and the bits do not depend on the tier. A second cap that is
+/// missed too is still unconverged.
+#[test]
+fn an_extension_continues_the_same_solve() {
+    let w = spectrum(N, 6, |k| -0.3 + 0.1 * k as f64, 0.4, 0.03);
+    let a = with_spectrum(&w, 0.03, SEED);
+    let diag = a.diag().to_vec();
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    for restart in [
+        Restart::CollapseThenExpand,
+        Restart::ExpandThenCollapse,
+        Restart::FillThenCollapse,
+    ] {
+        let short = SymmetricOptions {
+            max_iter: 5,
+            max_space: 12,
+            restart,
+            ..options(2)
+        };
+        let run = |opts: &SymmetricOptions, extension: Option<Extension>| {
+            let mut applied = 0;
+            let mut op = MatrixOperator::new(|x: &Array2<f64>| {
+                applied += x.ncols();
+                Ok(a.dot(x))
+            });
+            let p = Jacobi(&diag);
+            let got = match extension {
+                None => davidson_symmetric(&mut op, &p, starts(N, 4), opts),
+                Some(e) => davidson_symmetric_extended(&mut op, &p, starts(N, 4), opts, e),
+            };
+            (got.unwrap(), applied)
+        };
+        // Premise: the first limits are too small.
+        let (first, _) = run(&short, None);
+        let Outcome::Unconverged(first) = first else {
+            panic!("{restart:?}: converged within 5 iterations");
+        };
+        assert!(!first.best.extended);
+
+        let more = Extension {
+            max_iter: 200,
+            max_space: 24,
+        };
+        let (got, applied) = run(&short, Some(more));
+        let Outcome::Converged(got, ConvergedBy::Residual) = got else {
+            panic!("{restart:?}: {got:?}");
+        };
+        assert!(got.extended && got.iterations > 5, "{restart:?}");
+        assert_eq!(got.products, applied, "{restart:?}");
+        check_pairs(&format!("{restart:?}"), &a, &w, &got, short.conv_tol);
+        let on_disk = SymmetricOptions {
+            tier: Tier::Disk,
+            ..short
+        };
+        let (disk, _) = run(&on_disk, Some(more));
+        let disk = disk.converged("disk").unwrap();
+        assert!(
+            bits(&disk.eigenvalues) == bits(&got.eigenvalues),
+            "{restart:?}"
+        );
+        assert!(
+            bits(&disk.vectors[0]) == bits(&got.vectors[0]),
+            "{restart:?}"
+        );
+
+        // Not needed: the plain solve's bits.
+        let enough = SymmetricOptions {
+            max_iter: 200,
+            ..short
+        };
+        let plain = run(&enough, None).0.converged("plain").unwrap();
+        let same = run(&enough, Some(more)).0.converged("plain").unwrap();
+        assert!(!same.extended);
+        assert!(
+            bits(&same.vectors[0]) == bits(&plain.vectors[0]),
+            "{restart:?}"
+        );
+
+        // Missed twice.
+        let little = Extension {
+            max_iter: 6,
+            max_space: 24,
+        };
+        let Outcome::Unconverged(u) = run(&short, Some(little)).0 else {
+            panic!("{restart:?}: converged within 6 iterations");
+        };
+        assert_eq!(u.reason, Stall::MaxIterations);
+        assert_eq!(u.best.iterations, 6);
+        assert!(u.best.extended);
+    }
+}
+
+/// The memory an extended solve is charged: both histories at the larger size,
+/// one at the former size during the copy, and the tracked pairs.
+#[test]
+fn the_extension_charge_is_its_largest_holding() {
+    let opts = SymmetricOptions {
+        max_space: 12,
+        ..options(2)
+    };
+    let held = |cap| ferric_tensors::store::VecHistory::capacity_elems(cap, N);
+    let peak = |max_space| {
+        Extension {
+            max_iter: 1,
+            max_space,
+        }
+        .peak_elems(&opts, N)
+    };
+    assert_eq!(peak(24), 2 * held(24) + held(12) + 5 * N);
+    // No growth, no copy; the dimension is the largest subspace.
+    assert_eq!(peak(12), 2 * held(12) + 5 * N);
+    assert_eq!(peak(10 * N), 2 * held(N) + held(12) + 5 * N);
 }
 
 /// With a tolerance no residual meets, the whole space is accepted when asked

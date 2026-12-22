@@ -582,6 +582,7 @@ fn a_marginal_negative_eigenvalue_is_not_reported_as_stable() {
         converged,
         lowest_confirmed,
         block_residuals: vec![1e-9, if lowest_confirmed { 1e-7 } else { 3e-4 }],
+        extension: None,
         residual: 1e-9,
         iterations: 3,
         noise_floor: 1e-6,
@@ -639,7 +640,12 @@ fn a_marginal_negative_eigenvalue_is_not_reported_as_stable() {
             StabilityVerdict::Indeterminate,
             "lambda {lambda:e}"
         );
-        for part in ["INDETERMINATE", "3.0e-4", "max_iter", "max_subspace"] {
+        for part in [
+            "INDETERMINATE",
+            "3.0e-4",
+            "[scf] stability_max_iter",
+            "[scf] stability_max_subspace",
+        ] {
             assert!(r.summary().contains(part), "{part}: {}", r.summary());
         }
     }

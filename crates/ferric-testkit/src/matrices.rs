@@ -47,6 +47,26 @@ pub fn with_spectrum(spectrum: &[f64], angle: f64, seed: u64) -> Array2<f64> {
     0.5 * (&a + &a.t())
 }
 
+/// Two uncoupled blocks. The first (20 rows, diagonal from 0.5) holds the
+/// smallest diagonal elements, so every unit start vector lies in it. The
+/// second (40 rows, diagonal 8, all off-diagonal elements -q) holds the lowest
+/// root, 8 - 39 q = 0.2975 for q = 7.9/40, and only the dense start vector
+/// reaches it (the start block of the orbital-Hessian Davidson). Returns the matrix and that root.
+pub fn hidden_lowest_root() -> (Array2<f64>, f64) {
+    let (n1, n2, hi) = (20usize, 40usize, 8.0);
+    let q = 7.9 / n2 as f64;
+    let a = Array2::from_shape_fn((n1 + n2, n1 + n2), |(i, j)| {
+        match (i < n1, j < n1, i == j) {
+            (true, true, true) => 0.5 + 0.3 * i as f64,
+            (true, true, false) => 1e-3 / (1.0 + i.abs_diff(j) as f64),
+            (false, false, true) => hi,
+            (false, false, false) => -q,
+            _ => 0.0,
+        }
+    });
+    (a, hi - (n2 - 1) as f64 * q)
+}
+
 /// `n` values with the lowest `n_low` set by `low(k)` and the rest spread from
 /// `rest` upward by `step`.
 pub fn spectrum(

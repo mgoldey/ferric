@@ -120,6 +120,10 @@
 //! value to be the lowest ([`StabilityResult::lowest_confirmed`]), and a point
 //! with no negative eigenvalue is then INDETERMINATE, never STABLE. See
 //! [`StabilityConfig::n_block`] for the measured sweep behind the block.
+//!
+//! Before it reports that, a solve stopped by its iteration cap goes on once
+//! with doubled limits ([`davidson_lowest_confirmed`]). The result and its
+//! summary say when that happened ([`StabilityResult::extension`]).
 
 use crate::engine_pool::EnginePool;
 use crate::rhf_newton::RhfNewtonInputs;
@@ -127,8 +131,8 @@ use crate::uhf_newton::UhfNewtonInputs;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_solve::{
-    davidson_symmetric, ConvergedBy, Expand, FnOperator, Jacobi, NullDirection, Outcome, Restart,
-    SymmetricOptions,
+    davidson_symmetric, davidson_symmetric_extended, ConvergedBy, Expand, Extension, FnOperator,
+    Jacobi, NullDirection, Outcome, Restart, SymmetricOptions,
 };
 use ferric_tensors::store::Tier;
 use ndarray::Array2;
@@ -232,6 +236,9 @@ pub struct StabilityResult {
     pub lowest_confirmed: bool,
     /// Residual norms of the tracked roots, lowest first.
     pub block_residuals: Vec<f64>,
+    /// The larger limits the eigensolve went on with after it reached the
+    /// configured ones unconfirmed; `None` when those were enough.
+    pub extension: Option<LimitExtension>,
     /// Final Davidson residual norm ‖Hv − λv‖ for the returned eigenpair.
     pub residual: f64,
     /// Davidson iterations taken.
@@ -330,8 +337,14 @@ impl StabilityResult {
             self.residual,
             self.iterations
         );
+        if let Some(e) = &self.extension {
+            out.push_str(&e.note());
+        }
         if verdict == StabilityVerdict::Indeterminate && !self.lowest_confirmed {
-            out.push_str(&unconfirmed_lowest_note(&self.block_residuals));
+            out.push_str(&unconfirmed_lowest_note(
+                &self.block_residuals,
+                SCF_LIMIT_KEYS,
+            ));
         }
         out
     }
@@ -343,15 +356,99 @@ pub fn residual_list(residuals: &[f64]) -> String {
     list.join(", ")
 }
 
+/// Where a user raises the limits of the SCF stability checks.
+pub const SCF_LIMIT_KEYS: &str = "[scf] stability_max_iter or [scf] stability_max_subspace \
+                                  (Python stability_max_iter=, stability_max_subspace=)";
+
 /// What the summary of an undetermined stability check adds when the
 /// eigensolve did not confirm its lowest root: the residuals of the tracked
-/// roots and what to raise.
-pub fn unconfirmed_lowest_note(block_residuals: &[f64]) -> String {
+/// roots and the settings `keys` to raise.
+pub fn unconfirmed_lowest_note(block_residuals: &[f64], keys: &str) -> String {
     format!(
         "; not confirmed as the lowest eigenvalue (tracked-root residuals {}): a lower one \
-         is not excluded. Raise StabilityConfig::max_iter or max_subspace",
+         is not excluded. Raise {keys}",
         residual_list(block_residuals)
     )
+}
+
+/// The limits a [`davidson_lowest_confirmed`] solve went on with after it
+/// reached the configured ones without confirming its lowest root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitExtension {
+    /// Davidson iterations allowed in all: twice the configured ones.
+    pub max_iter: usize,
+    /// Vectors the subspace could hold from then on: twice the configured
+    /// ones, at most the dimension, or the configured ones with
+    /// [`held_by_budget`](Self::held_by_budget).
+    pub max_subspace: usize,
+    /// The larger subspace did not fit the memory budget, so the solve kept
+    /// the configured size and restarted more often. The same method either
+    /// way, but a larger budget could have confirmed more.
+    pub held_by_budget: bool,
+}
+
+impl LimitExtension {
+    /// What a summary says about it.
+    pub fn note(&self) -> String {
+        let budget = if self.held_by_budget {
+            " (a doubled subspace does not fit the memory budget, so its size was kept)"
+        } else {
+            ""
+        };
+        format!(
+            "; the eigensolve reached its limits and was extended once, to {} iterations with \
+             a subspace of {}{budget}",
+            self.max_iter, self.max_subspace
+        )
+    }
+}
+
+/// The user's limits of a stability eigensolve (`[scf] stability_max_iter`,
+/// `[scf] stability_max_subspace`; `[cas]` has its own pair).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StabilityLimits {
+    /// [`StabilityConfig::max_iter`].
+    pub max_iter: usize,
+    /// [`StabilityConfig::max_subspace`].
+    pub max_subspace: usize,
+}
+
+impl Default for StabilityLimits {
+    fn default() -> Self {
+        Self {
+            max_iter: 100,
+            max_subspace: 40,
+        }
+    }
+}
+
+impl StabilityLimits {
+    /// The limits a user wrote, unset ones at their defaults: an iteration at
+    /// least, and a subspace of at least 4 vectors, the smallest the
+    /// eigensolve uses. The errors name the keys `stability_max_iter` and
+    /// `stability_max_subspace`; the caller puts its section or prefix first.
+    pub fn from_keys(max_iter: Option<usize>, max_subspace: Option<usize>) -> Result<Self, String> {
+        let d = Self::default();
+        let checked = |key: &str, v: Option<usize>, default: usize, least: usize| match v {
+            Some(n) if n < least => Err(format!("{key} must be at least {least}, got {n}")),
+            v => Ok(v.unwrap_or(default)),
+        };
+        Ok(Self {
+            max_iter: checked("stability_max_iter", max_iter, d.max_iter, 1)?,
+            max_subspace: checked("stability_max_subspace", max_subspace, d.max_subspace, 4)?,
+        })
+    }
+
+    /// The default eigensolve settings with these limits, checking an
+    /// extension against `memory_budget_bytes` (0 is unset).
+    pub fn config(self, memory_budget_bytes: usize) -> StabilityConfig {
+        StabilityConfig {
+            max_iter: self.max_iter,
+            max_subspace: self.max_subspace,
+            memory_budget_bytes: Some(memory_budget_bytes).filter(|&b| b > 0),
+            ..StabilityConfig::default()
+        }
+    }
 }
 
 /// Knobs for the stability eigensolve.
@@ -428,17 +525,22 @@ pub struct StabilityConfig {
     /// `oh_pi_radical_on_a_fitted_route_is_marginal` in
     /// `tests/mixed_route_second_order_wiring.rs`.
     pub noise_floor: f64,
+    /// Budget the larger subspace of an extension must fit
+    /// ([`davidson_lowest_confirmed`]); `None` resolves the process budget.
+    pub memory_budget_bytes: Option<usize>,
 }
 
 impl Default for StabilityConfig {
     fn default() -> Self {
+        let limits = StabilityLimits::default();
         Self {
             conv_thresh: 1e-6,
-            max_subspace: 40,
-            max_iter: 100,
+            max_subspace: limits.max_subspace,
+            max_iter: limits.max_iter,
             n_seed: 8,
             n_block: 6,
             noise_floor: 1e-6,
+            memory_budget_bytes: None,
         }
     }
 }
@@ -524,7 +626,7 @@ pub fn uhf_internal_stability(
             .collect())
     };
 
-    let dav = davidson_lowest_batched(dim, matvecs, &diag, cfg)?;
+    let dav = davidson_lowest_confirmed(Some(ctx), dim, matvecs, &diag, cfg)?;
     let (va, vb) = dav.eigenvector.split_at(dim_a);
     Ok(StabilityResult {
         kind: StabilityKind::UhfInternal,
@@ -539,6 +641,7 @@ pub fn uhf_internal_stability(
         converged: dav.converged,
         lowest_confirmed: dav.lowest_confirmed,
         block_residuals: dav.block_residuals,
+        extension: dav.extension,
         residual: dav.residual,
         iterations: dav.iterations,
         noise_floor: noise_floor_of(cfg, dav.residual),
@@ -613,7 +716,7 @@ pub fn rhf_internal_stability_jk(
     }
 
     let matvecs = |vs: &[&[f64]]| rhf_block_matvec(ctx, inp, jk, &pool, (nv, no), false, vs);
-    let dav = davidson_lowest_batched(dim, matvecs, &diag, cfg)?;
+    let dav = davidson_lowest_confirmed(Some(ctx), dim, matvecs, &diag, cfg)?;
     Ok(StabilityResult {
         kind: StabilityKind::RhfInternal,
         lowest_eigenvalue: dav.eigenvalue,
@@ -624,6 +727,7 @@ pub fn rhf_internal_stability_jk(
         converged: dav.converged,
         lowest_confirmed: dav.lowest_confirmed,
         block_residuals: dav.block_residuals,
+        extension: dav.extension,
         residual: dav.residual,
         iterations: dav.iterations,
         noise_floor: noise_floor_of(cfg, dav.residual),
@@ -727,7 +831,7 @@ pub fn rhf_external_stability_jk(
     }
 
     let matvecs = |vs: &[&[f64]]| rhf_block_matvec(ctx, inp, jk, &pool, (nv, no), true, vs);
-    let dav = davidson_lowest_batched(dim, matvecs, &diag, cfg)?;
+    let dav = davidson_lowest_confirmed(Some(ctx), dim, matvecs, &diag, cfg)?;
     Ok(StabilityResult {
         kind: StabilityKind::RhfExternalTriplet,
         lowest_eigenvalue: dav.eigenvalue,
@@ -741,6 +845,7 @@ pub fn rhf_external_stability_jk(
         converged: dav.converged,
         lowest_confirmed: dav.lowest_confirmed,
         block_residuals: dav.block_residuals,
+        extension: dav.extension,
         residual: dav.residual,
         iterations: dav.iterations,
         noise_floor: noise_floor_of(cfg, dav.residual),
@@ -828,13 +933,18 @@ pub struct LowestEigenpair {
     /// Residual norms of the tracked roots, lowest first; `residual` is the
     /// first of them.
     pub block_residuals: Vec<f64>,
+    /// The larger limits the solve went on with
+    /// ([`davidson_lowest_confirmed`]; always `None` from the others).
+    pub extension: Option<LimitExtension>,
 }
 
 /// A correction shorter than this after Gram–Schmidt adds no direction. An
 /// absolute cut (corrections are not normalized first), so a root whose
 /// residual has come down to about this size stops adding products while the
 /// rest of the block converges. The price is a stall when `conv_thresh` is set
-/// near or below it (`rohf_ah::ah_kappa_or_fallback` handles that case).
+/// near or below it: [`davidson_lowest_confirmed`] lowers the cut with the
+/// tolerance, and `rohf_ah::ah_kappa_or_fallback`, whose steps only need the
+/// lowest pair, handles the stall.
 const NULL_DIRECTION: f64 = 1e-8;
 
 /// Davidson iteration for the algebraically LOWEST eigenvalue of a symmetric
@@ -887,16 +997,79 @@ pub fn davidson_lowest_batched<F>(
 where
     F: Fn(&[&[f64]]) -> Result<Vec<Vec<f64>>, FerricError>,
 {
-    if dim == 0 {
-        return Err(FerricError::General(
-            "Davidson: empty eigenvalue problem".to_string(),
-        ));
-    }
-    assert_eq!(diag.len(), dim, "Davidson: diagonal length must equal dim");
+    let opts = block_options(dim, cfg, NULL_DIRECTION);
+    lowest_pair(dim, matvecs, diag, cfg, &opts, None)
+}
 
+/// [`davidson_lowest_batched`] for a caller that reads "no negative eigenvalue"
+/// out of the result: it works harder before it gives up on
+/// [`lowest_confirmed`](LowestEigenpair::lowest_confirmed).
+///
+/// * A solve that reaches `max_iter` goes on once with twice the iterations and
+///   twice the subspace: the same solve on the same vectors, nothing repeated.
+///   The larger subspace is charged at its largest holding
+///   ([`Extension::peak_elems`]) against
+///   [`memory_budget_bytes`](StabilityConfig::memory_budget_bytes); if it does
+///   not fit, the subspace keeps its size and restarts more often. With `ctx`,
+///   the ranks agree on that choice (one collective per call), as they must
+///   when `matvecs` is collective. [`LowestEigenpair::extension`] records it.
+/// * The cut below which a correction adds no direction is at most 1e-2 of
+///   `conv_thresh`. At the fixed cut of [`davidson_lowest_batched`], a
+///   `conv_thresh` of 1e-8 can stall: a correction is the residual over an
+///   energy gap, so at gaps above 1 Ha it falls under the cut before the
+///   residual meets the tolerance. From 1e-6 up the cut is the same.
+///
+/// A solve that ends within `max_iter` with `conv_thresh >= 1e-6` is
+/// [`davidson_lowest_batched`]'s, bit for bit.
+///
+/// # Errors
+///
+/// As [`davidson_lowest_batched`].
+pub fn davidson_lowest_confirmed<F>(
+    ctx: Option<&ParallelContext>,
+    dim: usize,
+    matvecs: F,
+    diag: &[f64],
+    cfg: &StabilityConfig,
+) -> Result<LowestEigenpair, FerricError>
+where
+    F: Fn(&[&[f64]]) -> Result<Vec<Vec<f64>>, FerricError>,
+{
+    let opts = block_options(dim, cfg, NULL_DIRECTION.min(1e-2 * cfg.conv_thresh));
+    let more = extended_limits(ctx, dim, &opts, cfg.memory_budget_bytes);
+    lowest_pair(dim, matvecs, diag, cfg, &opts, Some(more))
+}
+
+/// Twice the limits of `opts`, the subspace only if its largest holding fits
+/// what `budget` leaves.
+fn extended_limits(
+    ctx: Option<&ParallelContext>,
+    dim: usize,
+    opts: &SymmetricOptions,
+    budget: Option<usize>,
+) -> LimitExtension {
+    let max_iter = opts.max_iter.max(1).saturating_mul(2);
+    let max_space = opts.max_space.saturating_mul(2).min(dim);
+    let doubled = Extension {
+        max_iter,
+        max_space,
+    };
+    let fits = max_space <= opts.max_space
+        || doubled.peak_elems(opts, dim).saturating_mul(8)
+            <= ferric_core::memory::budget_left_now(budget);
+    let fits = ctx.map_or(fits, |c| c.all_true(fits, "stability subspace extension"));
+    LimitExtension {
+        max_iter,
+        max_subspace: if fits { max_space } else { opts.max_space },
+        held_by_budget: !fits,
+    }
+}
+
+/// The block Davidson settings of an orbital Hessian of dimension `dim`.
+fn block_options(dim: usize, cfg: &StabilityConfig, null_direction: f64) -> SymmetricOptions {
     let max_space = cfg.max_subspace.max(4).min(dim);
     let n_block = cfg.n_block.max(1).min(max_space);
-    let opts = SymmetricOptions {
+    SymmetricOptions {
         n_roots: 1,
         // BLOCK of the lowest `n_block` Ritz pairs, not just the lowest one:
         // what makes the LOWEST root trustworthy. The orbital Hessian is block
@@ -919,16 +1092,47 @@ where
         keep: n_block.min(max_space.saturating_sub(n_block).max(1)),
         restart: Restart::FillThenCollapse,
         expand: Expand::Tracked,
-        null_direction: NullDirection::Absolute(NULL_DIRECTION),
+        null_direction: NullDirection::Absolute(null_direction),
         root_floor: None,
         // The Ritz values of the whole space are exact, whatever the residual of
         // a higher block root: small systems (water/STO-3G RHF, dim = 10) end
         // here.
         accept_full_space: true,
         tier: Tier::Memory,
-    };
+    }
+}
+
+/// The solve behind [`davidson_lowest_batched`] and
+/// [`davidson_lowest_confirmed`].
+fn lowest_pair<F>(
+    dim: usize,
+    matvecs: F,
+    diag: &[f64],
+    cfg: &StabilityConfig,
+    opts: &SymmetricOptions,
+    more: Option<LimitExtension>,
+) -> Result<LowestEigenpair, FerricError>
+where
+    F: Fn(&[&[f64]]) -> Result<Vec<Vec<f64>>, FerricError>,
+{
+    if dim == 0 {
+        return Err(FerricError::General(
+            "Davidson: empty eigenvalue problem".to_string(),
+        ));
+    }
+    assert_eq!(diag.len(), dim, "Davidson: diagonal length must equal dim");
     let start = seed_block(diag, cfg.n_seed.max(1));
-    let outcome = davidson_symmetric(&mut FnOperator::new(matvecs), &Jacobi(diag), start, &opts)?;
+    let (mut op, precond) = (FnOperator::new(matvecs), Jacobi(diag));
+    let outcome = match more {
+        None => davidson_symmetric(&mut op, &precond, start, opts)?,
+        Some(m) => {
+            let extension = Extension {
+                max_iter: m.max_iter,
+                max_space: m.max_subspace,
+            };
+            davidson_symmetric_extended(&mut op, &precond, start, opts, extension)?
+        }
+    };
     let (pairs, converged, lowest_confirmed) = match outcome {
         // A block of one root shows only that this root is an eigenpair.
         Outcome::Converged(pairs, by) => {
@@ -952,6 +1156,7 @@ where
         converged,
         lowest_confirmed,
         block_residuals: pairs.residuals,
+        extension: more.filter(|_| pairs.extended),
     })
 }
 
@@ -1196,7 +1401,8 @@ fn unstable_remedy(kind: StabilityKind) -> &'static str {
 ///
 /// An UNSTABLE or INDETERMINATE verdict goes to stderr as a warning naming
 /// λ_min and the remedy; a STABLE or MARGINAL one goes to stderr as a plain
-/// informational line only when `verbose`, so a quiet run stays quiet.
+/// informational line only when `verbose` or when the eigensolve was extended,
+/// so an ordinary quiet run stays quiet.
 /// Branches on [`StabilityResult::verdict`], NOT on
 /// [`StabilityResult::is_stable`] — that field is "not proven unstable" and
 /// reads `true` for a marginal-NEGATIVE λ_min, so branching on it here would
@@ -1228,7 +1434,9 @@ pub fn report_stability(res: &StabilityResult, verbose: bool) {
             }
         ),
         StabilityVerdict::Stable => {
-            if verbose {
+            // An extended solve is printed on a quiet run too: what confirmed
+            // this verdict was not the configured limits.
+            if verbose || res.extension.is_some() {
                 eprintln!("SCF stability: {}", res.summary());
             }
         }

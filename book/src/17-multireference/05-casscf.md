@@ -561,7 +561,7 @@ $\theta$ is the lowest root, and a non-positive curvature is an error. This
 is the Hessian that the finite difference of the analytic CASSCF gradient
 measures (the CI re-solved at each displaced orbital set). The lowest
 eigenpair comes from the block Davidson of
-`ferric_scf::stability::davidson_lowest` (residual $10^{-5}$, noise floor
+`ferric_scf::stability::davidson_lowest_confirmed` (residual $10^{-5}$, noise floor
 $10^{-6}$ Ha), preconditioned by `approx_hessian_diag`.
 
 **Verdicts.** `UNSTABLE` if $\lambda < -10^{-6}$, `MARGINAL` if
@@ -595,6 +595,7 @@ default.
 | `integrals`; `casscf_integrals` | `auto`, `direct`, `dense`, `ri` | `auto` | integral route; `ri` needs `auxbasis` and is a different Hamiltonian |
 | `integral_thresh`; `casscf_integral_thresh` | | $10^{-12}$ | Schwarz threshold of `direct` |
 | `stability`; `casscf_stability` | `follow`, `check`, `off` | `follow` | second-order check; `off` may return a saddle |
+| `stability_max_iter`, `stability_max_subspace`; `casscf_stability_max_iter`, `casscf_stability_max_subspace` | integer | 100, 40 | limits of the check's Davidson, extended once before `INDETERMINATE` |
 | `canonicalize` | bool | false | canonical core and virtual, natural active orbitals |
 | `auxbasis`; `casscf_auxbasis` | bundled auxiliary basis | none | required by `integrals = "ri"` |
 | `[memory] budget_gb`; `memory_budget_gb` | GB | auto | memory plan of the integrals and the CI |

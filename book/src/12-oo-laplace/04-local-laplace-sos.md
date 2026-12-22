@@ -37,8 +37,10 @@ The two orbital spaces come from chapter @sec:local-mp2:
   summed spread $\sum_i\langle i|r^2|i\rangle - \lvert\langle i|\mathbf r|i\rangle\rvert^2$,
   by Jacobi sweeps. Both formulations call plain Boys,
   `boys_localize_checked(.., 200)`, not the λ-Boys of
-  section @sec:amplitude-lmp2-lambda-boys that chapter @sec:local-mp2 uses by default. A localization
-  that has not converged in 200 sweeps is an error.
+  section @sec:amplitude-lmp2-lambda-boys that chapter @sec:local-mp2 uses by default. Sweeps that
+  have not converged after 200 are finished by Newton iterations; if those do
+  not converge either, the run stops. A converged point that is not confirmed
+  as a maximum is used, with a warning.
 - **VV-HV virtuals.** An orthonormal localized basis of the canonical
   virtual space, built from valence virtuals (projected minimal-basis
   functions) and hard virtuals, as listed in section @sec:amplitude-lmp2-algorithm. Only

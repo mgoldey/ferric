@@ -120,7 +120,7 @@ fn the_cap_is_reported() {
 #[test]
 fn negative_curvature_is_reported_with_its_direction() {
     let a = Array2::from_diag(&Array1::from_vec(vec![-2.0, 1.0]));
-    let refused = |o| match o {
+    let refused = |o: LinearOutcome<Vec<f64>>| match o {
         LinearOutcome::Stopped(s, Halt::Curvature { p, pap }) => (s, p, pap),
         other => panic!("{other:?}"),
     };
@@ -173,8 +173,8 @@ fn a_non_finite_product_is_a_breakdown() {
         None,
         Rules {
             max_iter: 10,
-            // An always-true rule must not hide it.
             stop: |r: &Vec<f64>, _| Residual::at_most(max_abs(r), 1e-12),
+            // Accepting every direction must not hide it.
             curvature: |_: &Vec<f64>, _: &Vec<f64>, _| true,
         },
     )

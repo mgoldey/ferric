@@ -231,8 +231,9 @@ pub(crate) fn boys_localize(
 /// `grad_tol` (Bohr^2, largest pair gradient), `step_tol` (radians, largest
 /// entry of the Newton step) and `newton_iters` (iteration cap) control the
 /// Newton stage; None = the values the methods use (1e-8, 1e-8, 30). Raises
-/// if neither stage converges. Returns BoysResult{c_loc(), centers(),
-/// converged, iterations, newton_iters}.
+/// if neither stage converges, or if the Newton end point cannot be confirmed
+/// as a maximum. Returns BoysResult{c_loc(), centers(), converged, iterations,
+/// newton_iters}.
 #[pyfunction]
 #[pyo3(signature = (mol, basis_set, c_orbs, max_iter=200, grad_tol=None, step_tol=None, newton_iters=None))]
 pub(crate) fn boys_localize_with(

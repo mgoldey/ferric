@@ -403,6 +403,8 @@ VALUES = {
     "symmetry": True,
     "irrep_nelec": {"A1": 2},
     "stability_descent": True,
+    "stability_max_iter": 50,
+    "stability_max_subspace": 20,
     "trah_trigger": 0.1,
     "mom_reference": "previous",
     "soscf": True,

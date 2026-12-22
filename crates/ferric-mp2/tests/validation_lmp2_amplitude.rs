@@ -318,6 +318,7 @@ fn drop_one_hard_virtual(su: &Setup) -> VvHv {
         c_vloc: v.c_vloc.slice(s![.., ..nvir - 1]).to_owned(),
         n_valence: v.n_valence,
         n_hard: v.n_hard - 1,
+        maximum_unconfirmed: v.maximum_unconfirmed,
     }
 }
 

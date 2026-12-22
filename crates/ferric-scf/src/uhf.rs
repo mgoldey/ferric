@@ -2488,11 +2488,7 @@ fn stability_uhf<'r>(
         j_response: responses.j(),
         k_response: responses.k(),
     };
-    match crate::stability::uhf_internal_stability(
-        ctx,
-        &inputs,
-        &crate::stability::StabilityConfig::default(),
-    ) {
+    match crate::stability::uhf_internal_stability(ctx, &inputs, &config.stability_config()) {
         Ok(res) => {
             crate::stability::report_stability(&res, config.verbose);
             Some(res)

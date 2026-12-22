@@ -1337,14 +1337,15 @@ fn augmented_instability(
         j_response: None,
         k_response: None,
     };
-    match crate::stability::uhf_internal_stability(
-        ctx,
-        &inputs,
-        &crate::stability::StabilityConfig::default(),
-    ) {
+    match crate::stability::uhf_internal_stability(ctx, &inputs, &config.stability_config()) {
         Ok(res) => {
             let vb = res.eigenvector_beta.clone()?;
             let verdict = res.verdict();
+            if verdict == crate::stability::StabilityVerdict::Indeterminate
+                || res.extension.is_some()
+            {
+                eprintln!("cDFT stability descent: {}", res.summary());
+            }
             Some((
                 res.eigenvector_alpha.clone(),
                 vb,

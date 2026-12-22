@@ -839,6 +839,7 @@ pub(crate) fn build_vvhv_local_with(
     // F (basis choice): screened Boys of the valence virtuals. The MO dipole
     // matrices come from the block-sparse dipole integrals; pairs whose
     // dipole coupling is below boys_tau·|R_i − R_j| are not rotated.
+    let mut maximum_unconfirmed = false;
     let c_l = match cl0_b {
         Some(cl0_b) => {
             let mut d: [Array2<f64>; 3] = Default::default();
@@ -854,9 +855,16 @@ pub(crate) fn build_vvhv_local_with(
             if !converged {
                 // the dense build's Newton stage, from the last sweep
                 let dip: [Array2<f64>; 3] = std::array::from_fn(|x| dip_b[x].to_dense());
-                cl = crate::boys::boys_newton_finish(&cl, &dip, &LAMBDA_BOYS_SOLVER)
-                    .map_err(|e| boys_error("valence virtuals, local build", e))?
-                    .0;
+                let end = crate::boys::boys_newton_finish(
+                    &cl,
+                    &dip,
+                    &LAMBDA_BOYS_SOLVER,
+                    crate::boys::CURVATURE_LIMITS,
+                )
+                .map_err(|e| boys_error("valence virtuals, local build", e))?;
+                crate::boys::warn_unconfirmed_maximum(end.maximum_unconfirmed.as_deref());
+                maximum_unconfirmed = end.maximum_unconfirmed.is_some();
+                cl = end.orbitals;
             }
             stats.boys_sweeps = sweeps;
             stats.boys_pairs_evaluated = ev;
@@ -1037,6 +1045,7 @@ pub(crate) fn build_vvhv_local_with(
             c_vloc,
             n_valence: n_l,
             n_hard: n_h,
+            maximum_unconfirmed,
         },
         hard_aos,
         stats,
