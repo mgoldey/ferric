@@ -21,6 +21,10 @@
 //! terms needs adapting; the ring-retaining closed-shell LCCD/CEPA(0) is
 //! `ferric_mp2::lccd_cepa0`, a different method.
 //!
+//! [`LadderVariant::Hh`] and [`LadderVariant::DriversOnly`] are solved
+//! directly, without iterating ([`crate::linlccd_hh_direct`]). What follows
+//! is [`LadderVariant::Full`], whose pp ladder couples every `(a,b)`.
+//!
 //! # Contractions
 //!
 //! * `(ia|jb)` at `[i,j,a,b]`: one GEMM `Σ_P B_ov B_ov`, `naux·o²v²`, once.
@@ -41,7 +45,8 @@
 //!
 //! # Memory
 //!
-//! Resident: `(ia|jb)`, `D`, `T`, `R` and the DIIS step's three columns
+//! The direct solve's is in [`crate::linlccd_hh_direct`]. For `Full`,
+//! resident: `(ia|jb)`, `D`, `T`, `R` and the DIIS step's three columns
 //! (`7·o²v²`), the DIIS history (`2·n·o²v²`), `W_hh` (`o⁴`) and the pp
 //! operand (`B_vv` or the packed rows). Transients: the setup (`eri3_ao` and
 //! the dressed blocks, charged above what the solve allocates after it), the
@@ -61,6 +66,7 @@ use crate::ccsd_closed_shell::{
     LadderRoute,
 };
 use crate::linlccd::{LadderVariant, LinLccdShape};
+use crate::linlccd_hh_direct::{self as hh_direct, pair_energy};
 use crate::ri_ladder::{
     packed_dense_ladder, packed_ladder_scratch_elems, packed_vacbd, packed_w_elems,
     ri_ladder_contract_bare, ri_panel_elems,
@@ -90,39 +96,34 @@ pub struct CsLinLccdPlan {
     /// The particle–particle ladder route (`Full` only; `None` otherwise).
     pub pp_route: Option<LadderRoute>,
     /// DIIS history depth: `CcConfig::diis_subspace` (at least 1) when it
-    /// fits, less when the budget requires; 0 is plain Jacobi.
+    /// fits, less when the budget requires; 0 is plain Jacobi. Always 0 for
+    /// the variants solved directly (all but `Full`).
     pub diis_subspace: usize,
+    /// Virtuals `a` per panel of the direct solve ([`crate::linlccd_hh_direct`]);
+    /// all of them when they fit, and for `Full`.
+    pub panel_virtuals: usize,
     /// Where the AO 3-index tensor of the setup lives.
     pub ao: AoTier,
     /// The plan; `check()` / `commit()` it before use.
     pub plan: MemoryPlan,
 }
 
-/// The setup stage: the AO tensor and the dressed blocks built from it, before
-/// the seven `o^2v^2` arrays of the solve exist. `B_vv` outlives the setup as
-/// the RI route's ladder operand, a resident of the plan, so only its MO chunk
-/// counts here on that route.
-fn ao_setup(
-    shape: LinLccdShape,
-    variant: LadderVariant,
-    pp_route: Option<LadderRoute>,
-) -> AoSetup<'static> {
+/// The setup stage of `Full`: the AO tensor and the dressed blocks built from
+/// it, before the seven `o^2v^2` arrays of the solve exist. `B_vv` outlives the
+/// setup as the RI route's ladder operand, a resident of the plan, so only its
+/// MO chunk counts here on that route.
+fn ao_setup(shape: LinLccdShape, pp_route: Option<LadderRoute>) -> AoSetup<'static> {
     let LinLccdShape {
         no, nv, nbas, naux, ..
     } = shape;
-    let mut width = no.saturating_mul(nv);
-    if variant.needs_oooo() {
-        width = width.saturating_add(no.saturating_pow(2));
-    }
+    let vv = nv.saturating_pow(2);
+    let width = no.saturating_mul(no.saturating_add(nv)).saturating_add(vv);
     let resident = match pp_route {
-        Some(LadderRoute::Ri { .. }) => naux.saturating_mul(nv.saturating_pow(2)),
+        Some(LadderRoute::Ri { .. }) => naux.saturating_mul(vv),
         _ => 0,
     };
-    if variant.needs_vvvv() {
-        width = width.saturating_add(nv.saturating_pow(2));
-    }
     AoSetup {
-        label: "setup: eri3_ao (P|mn) + dressed B_ov/B_oo(/B_vv) blocks",
+        label: "setup: eri3_ao (P|mn) + dressed B_ov/B_oo/B_vv blocks",
         naux,
         nao: nbas,
         beside: dressed_setup_elems(naux, width).saturating_sub(resident),
@@ -137,7 +138,8 @@ fn solve_elems(no: usize, nv: usize) -> usize {
 }
 
 /// The whole-run memory plan of closed-shell RI LinLCCD for one pp route and
-/// DIIS depth (see the module notes for what each term is).
+/// DIIS depth (see the module notes for what each term is). `Hh` and
+/// `DriversOnly` have neither: theirs is the plan of the direct solve.
 pub fn cs_linlccd_memory_plan(
     shape: LinLccdShape,
     variant: LadderVariant,
@@ -145,6 +147,9 @@ pub fn cs_linlccd_memory_plan(
     diis_subspace: usize,
     budget_bytes: usize,
 ) -> MemoryPlan {
+    if !variant.needs_vvvv() {
+        return hh_direct::memory_plan(shape, variant, budget_bytes).0;
+    }
     let LinLccdShape { no, nv, naux, .. } = shape;
     let route = match pp_route {
         Some(LadderRoute::Dense) => "; dense pp ladder".to_string(),
@@ -161,7 +166,7 @@ pub fn cs_linlccd_memory_plan(
     let oovv = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
     let b_ov = naux.saturating_mul(no).saturating_mul(nv);
     let b_vv = naux.saturating_mul(nv.saturating_pow(2));
-    ao_setup(shape, variant, pp_route).reserve_dense(&mut plan);
+    ao_setup(shape, pp_route).reserve_dense(&mut plan);
     plan.reserve(
         "(ia|jb) GEMM image + B_ov",
         oovv.saturating_add(b_ov),
@@ -172,13 +177,11 @@ pub fn cs_linlccd_memory_plan(
         solve_elems(no, nv),
         Lifetime::Resident,
     );
-    if variant.needs_oooo() {
-        plan.reserve(
-            "hh operand (ik|jl) at [(ij),(kl)]",
-            no.saturating_pow(4),
-            Lifetime::Resident,
-        );
-    }
+    plan.reserve(
+        "hh operand (ik|jl) at [(ij),(kl)]",
+        no.saturating_pow(4),
+        Lifetime::Resident,
+    );
     match pp_route {
         Some(LadderRoute::Dense) => {
             plan.reserve(
@@ -234,43 +237,46 @@ pub fn cs_linlccd_plan(
     cfg: &CcConfig,
     budget_bytes: usize,
 ) -> Result<CsLinLccdPlan, FerricError> {
+    if !variant.needs_vvvv() {
+        let (mut plan, rows) = hh_direct::memory_plan(shape, variant, budget_bytes);
+        let ao = hh_direct::ao_setup(shape, variant, rows).decide(&mut plan)?;
+        return Ok(CsLinLccdPlan {
+            pp_route: None,
+            diis_subspace: 0,
+            panel_virtuals: rows,
+            ao,
+            plan,
+        });
+    }
     let requested = shape.diis_subspace.max(1);
     let policy = ferric_tensors::store::storage_policy()?;
     // The plan with the AO tensor at its least.
     let least = |route: Option<LadderRoute>, n: usize| {
         let mut p = cs_linlccd_memory_plan(shape, variant, route, n, budget_bytes);
         if policy != StoragePolicy::Memory {
-            ao_setup(shape, variant, route).reserve(&mut p, shape.nbas.saturating_pow(2));
+            ao_setup(shape, route).reserve(&mut p, shape.nbas.saturating_pow(2));
         }
         p
     };
     let with_ao = |mut choice: CsLinLccdPlan| -> Result<CsLinLccdPlan, FerricError> {
-        choice.ao = ao_setup(shape, variant, choice.pp_route).decide(&mut choice.plan)?;
+        choice.ao = ao_setup(shape, choice.pp_route).decide(&mut choice.plan)?;
         Ok(choice)
     };
     let mut last = None;
     for n in (0..=requested).rev() {
-        let choice = if variant.needs_vvvv() {
-            let LadderChoice { route, plan } = resolve_ladder(shape.nv, cfg, &|route, label| {
-                let p = least(Some(route), n);
-                match label {
-                    Some(l) => relabel(p, l),
-                    None => p,
-                }
-            })?;
-            CsLinLccdPlan {
-                pp_route: Some(route),
-                diis_subspace: n,
-                ao: AoTier::Dense,
-                plan,
+        let LadderChoice { route, plan } = resolve_ladder(shape.nv, cfg, &|route, label| {
+            let p = least(Some(route), n);
+            match label {
+                Some(l) => relabel(p, l),
+                None => p,
             }
-        } else {
-            CsLinLccdPlan {
-                pp_route: None,
-                diis_subspace: n,
-                ao: AoTier::Dense,
-                plan: least(None, n),
-            }
+        })?;
+        let choice = CsLinLccdPlan {
+            pp_route: Some(route),
+            diis_subspace: n,
+            panel_virtuals: shape.nv,
+            ao: AoTier::Dense,
+            plan,
         };
         if choice.plan.check().is_ok() {
             return with_ao(choice);
@@ -353,6 +359,7 @@ pub(crate) fn cs_linlccd(
     let CsLinLccdPlan {
         pp_route,
         diis_subspace,
+        panel_virtuals,
         ao,
         mut plan,
     } = cs_linlccd_plan(shape, variant, cfg, budget)?;
@@ -386,7 +393,7 @@ pub(crate) fn cs_linlccd(
         )?),
     };
     let _charge = plan.commit()?;
-    if diis_subspace < requested {
+    if variant.needs_vvvv() && diis_subspace < requested {
         ferric_core::memory::warn_width_collapsed(
             "closed-shell LinLCCD DIIS history",
             diis_subspace,
@@ -421,6 +428,23 @@ pub(crate) fn cs_linlccd(
         .needs_vvvv()
         .then(|| b.next().expect("b_vv was requested"));
 
+    let eo: Vec<f64> = (first_occ..nocc_total).map(|i| eps[i]).collect();
+    let ev: Vec<f64> = (nocc_total..nmo).map(|a| eps[a]).collect();
+    if !variant.needs_vvvv() {
+        let (correlation_energy, t2) = hh_direct::solve(
+            b_ov.into_inner(),
+            b_oo.map(|b| b.into_inner()),
+            (&eo, &ev),
+            panel_virtuals,
+        )?;
+        return Ok(CcResult {
+            correlation_energy,
+            t1: None,
+            t2,
+            ladder_route: None,
+        });
+    }
+
     // (ia|jb) at [i,j,a,b]: the GEMM image at [i,a,j,b], then one gather.
     let v = {
         let g: ArrayD<f64> = einsum!("Pia,Pjb->iajb", &b_ov, &b_ov);
@@ -446,11 +470,9 @@ pub(crate) fn cs_linlccd(
         1.1,
     );
 
-    let eo: Vec<f64> = (first_occ..nocc_total).map(|i| eps[i]).collect();
-    let ev: Vec<f64> = (nocc_total..nmo).map(|a| eps[a]).collect();
     let d = denominators(&eo, &ev);
 
-    // MP2 guess T = (ia|jb)/D; for DriversOnly it is already the answer.
+    // MP2 guess T = (ia|jb)/D.
     let mut t = &v / &d;
     let mut e_old = 0.0;
     for iter in 0..cfg.max_iter {
@@ -549,29 +571,13 @@ fn denominators(eo: &[f64], ev: &[f64]) -> ArrayD<f64> {
     d
 }
 
-/// `E = Σ_ijab (ia|jb) (2 T_ij^ab − T_ij^ba)`, summed per `(i,j)` slab in
-/// parallel and over slabs in order (deterministic at any thread count).
+/// `E = Σ_ijab (ia|jb) (2 T_ij^ab − T_ij^ba)` for amplitudes with the pair
+/// symmetry `T_ij^ab = T_ji^ba` (`T_ij^ba` is read as `T_ji^ab`), deterministic
+/// at any thread count.
 pub fn cs_energy(v: &ArrayD<f64>, t: &ArrayD<f64>) -> f64 {
-    let nv = t.shape()[2];
-    if nv == 0 {
-        return 0.0;
-    }
-    let (vs, ts) = (
+    pair_energy(
         v.as_slice().expect("C-contiguous"),
         t.as_slice().expect("C-contiguous"),
-    );
-    let per_pair: Vec<f64> = vs
-        .par_chunks(nv * nv)
-        .zip(ts.par_chunks(nv * nv))
-        .map(|(vp, tp)| {
-            let mut e = 0.0;
-            for a in 0..nv {
-                for b in 0..nv {
-                    e += vp[a * nv + b] * (2.0 * tp[a * nv + b] - tp[b * nv + a]);
-                }
-            }
-            e
-        })
-        .collect();
-    per_pair.iter().sum()
+        t.shape()[0],
+    )
 }
