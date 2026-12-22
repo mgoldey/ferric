@@ -177,7 +177,7 @@ pub(crate) fn optimize_result_certificate(
     scf_relativistic=None, fock_hook=None, fock_hook_grad=None, coordinates=None,
     rpa_gradient=None, n_quad=None, quadrature=None, trunc_thresh=None, omega=None,
     initial_hessian=None, trust_update=None, att_operator=None, r0=None,
-    r0_bonded=None, r0_nonbonded=None, resume=None,
+    r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_optimize(
@@ -228,7 +228,9 @@ pub(crate) fn run_optimize(
     r0_bonded: Option<f64>,
     r0_nonbonded: Option<f64>,
     resume: Option<&str>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyOptimizeResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve_named(frozen_core, &mol.inner, basis_name)?;
@@ -242,6 +244,7 @@ pub(crate) fn run_optimize(
         df_k_aux,
         scf_ri_j_precision,
         scf_ri_k_precision,
+        scf_ri_k_local: scf_ri_k_local.is_some(),
         auxbasis,
         frozen_core,
         scf_jk,
@@ -278,7 +281,9 @@ pub(crate) fn run_optimize(
     }
     .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
     .py()?;
-    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut cfg);
+    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
+        .ri_k_local(scf_ri_k_local)
+        .apply(&mut cfg);
     cfg.xc = xc.map(str::to_string);
     cfg.df_j_aux = crate::geometry_df_aux(xc, k.df_j_aux.clone());
     cfg.df_k_aux = crate::geometry_df_aux(xc, k.df_k_aux.clone());
@@ -359,7 +364,7 @@ pub(crate) fn run_optimize(
 /// `run_uhf` -- there is no `multiplicity` kwarg here, and passing a
 /// closed-shell molecule simply runs UHF on a singlet.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_name, max_steps=None, e_conv=None, point_charges=None, external_field=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, solvent=None, pcm_lebedev_order=None, scf_warm_start=None, coordinates=None, memory_budget_gb=None))]
+#[pyo3(signature = (mol, basis_name, max_steps=None, e_conv=None, point_charges=None, external_field=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, solvent=None, pcm_lebedev_order=None, scf_warm_start=None, coordinates=None, memory_budget_gb=None, scf_ri_k_local=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_optimize_uhf(
     py: Python<'_>,
@@ -377,7 +382,9 @@ pub(crate) fn run_optimize_uhf(
     scf_warm_start: Option<bool>,
     coordinates: Option<&str>,
     memory_budget_gb: Option<f64>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyOptimizeResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     run_optimize(
         py,
         mol,
@@ -426,6 +433,7 @@ pub(crate) fn run_optimize_uhf(
         None,
         None,
         None,
+        scf_ri_k_local,
     )
 }
 
@@ -457,6 +465,7 @@ pub(crate) struct OptimizeKwargs<'a> {
     df_k_aux: Option<crate::AuxArg>,
     scf_ri_j_precision: Option<&'a str>,
     scf_ri_k_precision: Option<&'a str>,
+    scf_ri_k_local: bool,
     auxbasis: Option<&'a str>,
     frozen_core: Option<usize>,
     scf_jk: Option<&'a str>,
@@ -569,6 +578,7 @@ fn refuse_unread_optimize_kwargs(
         ("df_j_aux", k.df_j_aux.is_some()),
         ("df_k_aux", k.df_k_aux.is_some()),
         ("scf_ri_k_precision", k.scf_ri_k_precision.is_some()),
+        ("scf_ri_k_local", k.scf_ri_k_local),
     ];
     let rpa_only = [
         ("rpa_gradient", k.rpa_gradient.is_some()),
@@ -1938,7 +1948,7 @@ impl PyFrequencyResult {
     method="scf", auxbasis=None, frozen_core=None, rpa_gradient=None, n_quad=None,
     quadrature=None, trunc_thresh=None, omega=None, scf_jk=None, jk_auxbasis=None,
     memory_budget_gb=None, oo_max_iter=None, oo_grad_conv=None, c_os=None, c_ss=None,
-    att_operator=None, r0=None, r0_bonded=None, r0_nonbonded=None, resume=None,
+    att_operator=None, r0=None, r0_bonded=None, r0_nonbonded=None, resume=None, scf_ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_frequencies(
@@ -1986,7 +1996,9 @@ pub(crate) fn run_frequencies(
     r0_bonded: Option<f64>,
     r0_nonbonded: Option<f64>,
     resume: Option<&str>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyFrequencyResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve_named(frozen_core, &mol.inner, basis_name)?;
@@ -2078,6 +2090,7 @@ pub(crate) fn run_frequencies(
                         || scf_ri_k_precision.is_some(),
                 ),
                 ("scf_relativistic", scf_relativistic.is_some()),
+                ("scf_ri_k_local", scf_ri_k_local.is_some()),
                 ("rpa_gradient", rpa_gradient.is_some()),
                 ("n_quad", n_quad.is_some()),
                 ("quadrature", quadrature.is_some()),
@@ -2140,6 +2153,7 @@ pub(crate) fn run_frequencies(
                 ),
                 ("scf_eri", scf_eri.is_some()),
                 ("scf_relativistic", scf_relativistic.is_some()),
+                ("scf_ri_k_local", scf_ri_k_local.is_some()),
                 ("rpa_gradient", rpa_gradient.is_some()),
                 ("n_quad", n_quad.is_some()),
                 ("quadrature", quadrature.is_some()),
@@ -2177,6 +2191,7 @@ pub(crate) fn run_frequencies(
                     df_k_aux: None,
                     scf_ri_j_precision: None,
                     scf_ri_k_precision: None,
+                    scf_ri_k_local: false,
                     auxbasis,
                     frozen_core,
                     scf_jk,
@@ -2233,6 +2248,7 @@ pub(crate) fn run_frequencies(
                         || scf_eri.is_some(),
                 ),
                 ("scf_relativistic", scf_relativistic.is_some()),
+                ("scf_ri_k_local", scf_ri_k_local.is_some()),
             ];
             if let Some((name, _)) = unread.iter().chain(att_only.iter()).find(|(_, set)| *set) {
                 return Err(value_error(format!(
@@ -2331,6 +2347,7 @@ pub(crate) fn run_frequencies(
     scf_cfg.df_k_aux = crate::geometry_df_aux(xc, df_k_aux);
     geometry_task_scf(&mut scf_cfg, scf_ri_j_precision)?;
     scf_cfg.ri_k_precision = parse_ri_k_precision(scf_ri_k_precision)?;
+    scf_cfg.ri_k_local = scf_ri_k_local;
     scf_cfg.eri = crate::scf::parse_eri(scf_eri)?;
     // Before any SCF (`harmonic_frequencies` refuses it too).
     refuse_relativistic_kwarg(scf_relativistic, "Hessian or gradient (run_frequencies)")?;
@@ -2572,6 +2589,7 @@ fn run_frequencies_att_rimp2(
         df_k_aux: None,
         scf_ri_j_precision: None,
         scf_ri_k_precision: None,
+        scf_ri_k_local: false,
         auxbasis,
         frozen_core,
         scf_jk,

@@ -379,7 +379,7 @@ pub(crate) fn cdft_hamiltonian_key(emol: &Molecule, config: &RhfConfig) -> Strin
     level_shift=None, mom_after_iter=None,
     point_charges=None, external_field=None, memory_budget_gb=None,
     guess=None, grid_radial=None, grid_angular=None,
-    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, scf_ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_cdft(
@@ -412,7 +412,9 @@ pub(crate) fn run_cdft(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_ri_j_precision: Option<&str>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyCdftResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_dft::cdft::{Constraint, SpinChannel};
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let value_err = |msg: String| crate::errors::input_err(msg);
@@ -597,6 +599,7 @@ pub(crate) fn run_cdft(
     // run_qmmm, left for its own PR (ARCHITECTURE.md, 11a follow-ups).
     .with_level_shift(level_shift.unwrap_or(defaults.level_shift));
     config.constraints = cons;
+    config.ri_k_local = scf_ri_k_local;
     config.cdft_lambda_tol = lambda_tol;
     config.cdft_max_outer = max_outer;
     config.cdft_stability_descent = stability_descent.unwrap_or(defaults.cdft_stability_descent);

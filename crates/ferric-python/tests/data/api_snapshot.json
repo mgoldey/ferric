@@ -8475,6 +8475,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_aimd": [
@@ -8599,6 +8604,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "memory_budget_gb"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_attenuated_rimp2": [
@@ -8688,6 +8698,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_bse_full": [
@@ -8827,6 +8842,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "pcm_full_self_energy"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_bse_tda": [
@@ -8966,6 +8986,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "pcm_full_self_energy"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_casci": [
@@ -9186,6 +9211,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_ccsd": [
@@ -9275,6 +9305,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "reference_file"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_ccsd_t": [
@@ -9364,6 +9399,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "reference_file"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_cdft": [
@@ -9503,6 +9543,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_ri_j_precision"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_dft": [
@@ -9773,6 +9818,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "grid_partition"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
    }
   ],
   "run_double_hybrid": [
@@ -9852,6 +9902,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_drpa": [
@@ -9946,6 +10001,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_drpa_gamma": [
@@ -10187,6 +10247,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_eom_ccsd": [
@@ -10281,6 +10346,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_ffmd": [
@@ -10579,6 +10649,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "resume"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_gw": [
@@ -10722,6 +10797,11 @@
    {
     "default": "None",
     "kind": "KEYWORD_ONLY",
+    "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
     "name": "qp_continuation"
    },
    {
@@ -10822,6 +10902,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "memory_budget_gb"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_ksdft": [
@@ -10967,6 +11052,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "grid_partition"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
    }
   ],
   "run_laplace_mp2": [
@@ -11056,6 +11146,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_laplace_sos_mp2": [
@@ -11160,6 +11255,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_linlccd": [
@@ -11249,6 +11349,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_mp2_gamma": [
@@ -11521,6 +11626,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_mp2_v_scan": [
@@ -11608,6 +11718,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_mp3": [
@@ -11677,6 +11792,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_nevpt2": [
@@ -11883,6 +12003,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_oo_rimp2": [
@@ -11982,6 +12107,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_opmp3": [
@@ -12312,6 +12442,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "resume"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_optimize_qmmm": [
@@ -12392,6 +12527,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "memory_budget_gb"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_optimize_uhf": [
@@ -12462,6 +12602,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "memory_budget_gb"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_pdep_rpa": [
@@ -12726,6 +12871,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_qmmm": [
@@ -13021,6 +13171,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
    }
   ],
   "run_rhf_gamma": [
@@ -13427,6 +13582,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "reference_energy"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_rks_gamma": [
@@ -13822,6 +13982,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "gc_kernel"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
    }
   ],
   "run_rohf_gamma": [
@@ -14208,6 +14373,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "grid_partition"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
    }
   ],
   "run_roks_gamma": [
@@ -14580,6 +14750,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "rings"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_saddle": [
@@ -14665,6 +14840,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "memory_budget_gb"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_scs_mp2": [
@@ -14764,6 +14944,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_scs_mp2_2terfc": [
@@ -14868,6 +15053,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_tddft": [
@@ -15032,6 +15222,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "grid_partition"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_tdhf_static_polarizability": [
@@ -15125,6 +15320,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "scf_df_guess"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_terfc_rimp2": [
@@ -15214,6 +15414,11 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_u_gw": [
@@ -15357,6 +15562,11 @@
    {
     "default": "None",
     "kind": "KEYWORD_ONLY",
+    "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
     "name": "qp_continuation"
    },
    {
@@ -15487,6 +15697,11 @@
     "default": "False",
     "kind": "KEYWORD_ONLY",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_uhf": [
@@ -15682,6 +15897,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "gc_kernel"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
    }
   ],
   "run_uhf_gamma": [
@@ -16083,6 +16303,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "grid_partition"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
    }
   ],
   "run_uks_gamma": [
@@ -16377,6 +16602,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "memory_budget_gb"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "scf_ri_k_local"
    }
   ],
   "run_xtb_energy_gradient": [

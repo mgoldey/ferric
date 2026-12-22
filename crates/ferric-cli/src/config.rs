@@ -3828,6 +3828,17 @@ pub struct ScfCfg {
     /// default (`ferric_scf::df_k::RiKPrecision::DEFAULT`). Ignored without
     /// RI-K.
     pub ri_k_precision: Option<String>,
+    /// Local RI-K: a tolerance in Hartree, in (0, 1e-2]. Omitted (the
+    /// default) leaves the route to `FERRIC_RI_K_LOCAL`, which is off unless
+    /// it holds a tolerance. When set, the pair-major RI-K (closed- and
+    /// open-shell global hybrids and Hartree-Fock) builds K from the
+    /// pivoted Cholesky factor of the density, keeping only nearby factor
+    /// elements and orbital columns, under a per-build bound of `tol` on the
+    /// change in the exchange energy (`ferric_scf::df_pair::local`). A build
+    /// whose bound would exceed `tol`, or that would not be cheaper, runs
+    /// the dense K. A range-separated hybrid's two halves share `tol`. No
+    /// effect without RI-K.
+    pub ri_k_local: Option<f64>,
     /// Exchange builder: "direct" (default), "link", or "cosx" (seminumerical
     /// COSX exchange). Honoured by RHF, UHF and ROHF. Ignored with a warning
     /// when DF-J/DF-K is active, when the functional uses no exact exchange, or
@@ -4254,6 +4265,7 @@ impl Default for ScfCfg {
             jk_storage: None,
             ri_j_precision: None,
             ri_k_precision: None,
+            ri_k_local: None,
             k_builder: None,
             screening: None,
             rsh_lr_exchange: None,
@@ -4489,7 +4501,7 @@ pub const RESOLVING_GRADIENT_KINDS: [&str; 5] = [
 impl Config {
     /// The `[scf]` J/K keys this run sets explicitly that its per-geometry
     /// gradient reference does not carry: on a [`RESOLVING_GRADIENT_KINDS`]
-    /// `optimize` / `frequencies` run, each of `gc_rotation`, `k_builder`,
+    /// `optimize` / `frequencies` run, each of `gc_rotation`, `ri_k_local`, `k_builder`,
     /// `screening`, `eri` (set) and `integral_thresh` (other than the
     /// default; an explicit default value is indistinguishable and harmless).
     /// These runs solve no shared SCF before the gradient loop: the
@@ -4506,6 +4518,7 @@ impl Config {
         let s = &self.scf;
         [
             ("gc_rotation", s.gc_rotation.is_some()),
+            ("ri_k_local", s.ri_k_local.is_some()),
             ("k_builder", s.k_builder.is_some()),
             ("screening", s.screening.is_some()),
             ("eri", s.eri.is_some()),
@@ -4981,6 +4994,7 @@ impl ScfCfg {
     fn check_fit_and_exchange_keys(&self) -> Result<(), String> {
         self.ri_j_precision_resolved()?;
         self.ri_k_precision_resolved()?;
+        self.ri_k_local_resolved()?;
         let exchange = self.rsh_lr_exchange_resolved()?.unwrap_or_default();
         ferric_scf::rsh_lr::check_route(exchange, self.rsh_lr_anchor_resolved()?)
             .map_err(|e| format!("[scf] {e}"))
@@ -5030,6 +5044,14 @@ impl ScfCfg {
         self.ri_k_precision
             .as_deref()
             .map(ferric_scf::df_k::RiKPrecision::parse_config_str)
+            .transpose()
+            .map_err(|e| format!("[scf] {e}"))
+    }
+    /// `[scf] ri_k_local` checked: `None` when omitted, an error naming the
+    /// key for a tolerance outside (0, 1e-2] Hartree.
+    pub fn ri_k_local_resolved(&self) -> Result<Option<f64>, String> {
+        self.ri_k_local
+            .map(ferric_scf::df_pair::local::check_tol)
             .transpose()
             .map_err(|e| format!("[scf] {e}"))
     }
@@ -12770,6 +12792,21 @@ json = [1, 2]
         );
     }
 
+    /// `[scf] ri_k_local` is off when omitted, takes a tolerance in
+    /// (0, 1e-2] Hartree and refuses anything else at load, naming the key.
+    #[test]
+    fn scf_ri_k_local_takes_a_tolerance_and_refuses_the_rest() {
+        assert_eq!(scf_cfg("").ri_k_local_resolved().unwrap(), None);
+        let cfg = scf_cfg("ri_k_local = 1e-6");
+        assert_eq!(cfg.ri_k_local_resolved().unwrap(), Some(1e-6));
+        for bad in ["0.0", "-1e-6", "0.5"] {
+            let err = scf_cfg(&format!("ri_k_local = {bad}"))
+                .validate()
+                .unwrap_err();
+            assert!(err.contains("ri_k_local"), "{bad}: {err}");
+        }
+    }
+
     #[test]
     fn scf_jk_storage_is_strict() {
         assert_eq!(scf_cfg("").jk_storage_policy().unwrap(), None);
@@ -13061,9 +13098,11 @@ json = [1, 2]
             toml::from_str::<Config>(&src).expect("test config must parse")
         };
         let all = "gc_rotation = \"off\"\nk_builder = \"link\"\nscreening = \"csam\"\n\
-                   eri = \"direct\"\nintegral_thresh = 1e-11\njk_digest = \"legacy\"\n";
+                   eri = \"direct\"\nintegral_thresh = 1e-11\njk_digest = \"legacy\"\n\
+                   ri_k_local = 1e-6\n";
         let named = [
             "gc_rotation",
+            "ri_k_local",
             "k_builder",
             "screening",
             "eri",
