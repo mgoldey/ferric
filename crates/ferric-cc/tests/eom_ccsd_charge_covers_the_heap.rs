@@ -38,9 +38,13 @@ use ndarray::{ArrayD, IxDyn};
 
 const SLACK: usize = 1 << 20;
 
-fn on_threads<T: Send>(n: usize, f: impl FnOnce() -> T + Send) -> T {
+/// A pool of `n` threads, all started. Build it before `charged_run`: the pool's
+/// own bookkeeping (about 25 kB for four threads) is not the calculation's.
+fn started_pool(n: usize) -> rayon::ThreadPool {
     let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build();
-    pool.unwrap().install(f)
+    let pool = pool.unwrap();
+    pool.broadcast(|_| ());
+    pool
 }
 
 #[test]
@@ -88,10 +92,9 @@ fn eom_charge_covers_the_heap() {
             ..Default::default()
         };
         let what = format!("EOM-CCSD at {budget} B on {threads}");
+        let pool = started_pool(threads);
         let (r, _) = charged_run(&what, policy, budget, SLACK, || {
-            on_threads(threads, || {
-                eom_ccsd_singlets(&mol, &obs, &aux, op, &rhf, &cc, 1, &cfg)
-            })
+            pool.install(|| eom_ccsd_singlets(&mol, &obs, &aux, op, &rhf, &cc, 1, &cfg))
         });
         let r = r.unwrap();
         assert!(
@@ -136,8 +139,9 @@ fn ladder_holds_one_packing_row_per_worker() {
             budget_bytes: usize::MAX,
         };
         let what = format!("RI ladder on {width} of {threads}");
+        let pool = started_pool(threads);
         let (_, high) = charged_run(&what, StoragePolicy::Memory, 1 << 30, row / 2, || {
-            on_threads(threads, || {
+            pool.install(|| {
                 let rows = workers.live_workers("test ladder", jobs) * row;
                 let _charge = reserve_global("test ladder", bare + rows).unwrap();
                 workers
