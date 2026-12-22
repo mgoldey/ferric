@@ -269,6 +269,12 @@ a reference value for them.
   `crates/ferric-scf/tests/properties_effective_z.rs`, and through the Python
   bindings, which apply the basis's ECP first). Hirshfeld on an ECP atom still
   divides by a proatom built for the full $Z$; that pairing is unchecked.
+- **Hirshfeld-I convergence.** The charge iteration stops at 50 iterations or when
+  no charge changes by more than 1e-4 $e$. `hirshfeld_i_charges_report` returns
+  whether it converged, the iteration count and the last change
+  (`HirshfeldIResult`; the limits are `HirshfeldIConfig`). `hirshfeld_i_charges`
+  prints a warning for an unconverged loop and returns its last iterate.
+  Hirshfeld-I is a Rust function only: neither the CLI nor Python calls it.
 - CHELPG and RESP charges depend on molecular orientation (@sec:electrostatics-and-charges-five-charge-schemes).
 - The surface-ESP point set depends on orientation (@sec:electrostatics-and-charges-potential-arbitrary-points-surface).
 
