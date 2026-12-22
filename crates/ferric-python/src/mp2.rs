@@ -612,6 +612,7 @@ pub(crate) fn run_rimp2(
             ("scf_max_iter", scf_max_iter.is_some()),
             ("scf_energy_conv", scf_energy_conv.is_some()),
             ("scf_density_conv", scf_density_conv.is_some()),
+            ("scf_ri_k_local", scf_ri_k_local.is_some()),
             ("scf_eri", scf_eri.is_some()),
             ("relativistic", relativistic.is_some()),
             ("scf_df_guess", scf_df_guess.is_some()),

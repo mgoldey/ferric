@@ -380,8 +380,8 @@ stability verdict with both the key and `FERRIC_RI_K_LOCAL`
 unset. Analytic SCF gradients (`with_gradient=True`, and the SCF
 `optimize` and `frequencies` runs) differentiate the dense fitted exchange at
 the local SCF's density, so they match the local energy only to the size of
-its error; the bound says nothing about forces. Leave the key unset for a
-tight optimization. A signed density (a guess or projector density split
+its error; the bound says nothing about forces. Leave both the key and
+`FERRIC_RI_K_LOCAL` unset for a tight optimization. A signed density (a guess or projector density split
 into positive and negative parts) takes the dense K, since each part's bound
 would be against that part, not the whole. On several MPI ranks each rank holds its share
 of `tol` by its share of the auxiliary rows.
