@@ -1,0 +1,22 @@
+[package]
+name = "ferric-solve"
+version = "0.1.0"
+license.workspace = true
+edition = "2021"
+
+[lints]
+workspace = true
+
+# Sits directly above ferric-tensors (whose VecHistory holds the subspace) and
+# below ferric-integrals, so every method crate can use it. ferric-core cannot:
+# that would be a cycle.
+[dependencies]
+ferric-core = { path = "../ferric-core" }
+ferric-tensors = { path = "../ferric-tensors" }
+ndarray = { workspace = true }
+rayon = { workspace = true }
+
+[dev-dependencies]
+ferric-testkit = { path = "../ferric-testkit" }
+ndarray-linalg = { workspace = true }
+openblas-src = { workspace = true }

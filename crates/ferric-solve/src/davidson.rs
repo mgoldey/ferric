@@ -1,0 +1,429 @@
+//! Block Davidson for the lowest eigenpairs of a real symmetric operator.
+//!
+//! Rayleigh–Ritz on an orthonormal subspace `V`: `G = Vᵀ A V`, `G y = θ y`,
+//! `x = V y`, `r = A x − θ x`. Each unconverged tracked root contributes one
+//! preconditioned correction, orthogonalized against `V`; a full subspace is
+//! collapsed onto its lowest Ritz vectors, reusing their images, so a restart
+//! costs no product.
+//!
+//! The error of a converged Ritz value is second order in its residual,
+//! `≲ ‖r‖² / gap`. A small residual says the pair is an eigenpair, not that it
+//! is the lowest one: an operator that is block diagonal by symmetry never
+//! leaves the blocks its start vectors touch. Start vectors with a component
+//! everywhere, and tracking more roots than are wanted
+//! ([`SymmetricOptions::n_track`]), are the guards.
+
+use crate::operator::SymmetricOperator;
+use crate::precond::Preconditioner;
+use crate::subspace::{Ritz, Subspace};
+use crate::vecops::zip_apply;
+use ferric_core::davidson::{stalled_error, unconverged_error};
+use ferric_core::FerricError;
+use ferric_tensors::store::Tier;
+use ndarray::Axis;
+
+/// When the subspace is collapsed onto [`SymmetricOptions::keep`] Ritz vectors.
+///
+/// All three are the same method; they differ in what the first correction
+/// after a restart is orthogonal to and in whether the restart takes an
+/// iteration of its own, so each changes the iteration count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restart {
+    /// When the corrections do not all fit: collapse, then orthogonalize them
+    /// against the collapsed subspace (TDA, BSE, ADC(2)).
+    CollapseThenExpand,
+    /// When the corrections do not all fit: they stay orthogonal to the full
+    /// old subspace, which is collapsed around them (CI, one root).
+    ExpandThenCollapse,
+    /// Fill the subspace to its cap with as many corrections as fit; once full,
+    /// collapse it and count that as an iteration (orbital Hessians).
+    FillThenCollapse,
+}
+
+/// Which tracked roots contribute a correction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expand {
+    /// Those above the tolerance.
+    Unconverged,
+    /// All of them while any is above the tolerance.
+    Tracked,
+}
+
+/// When what Gram–Schmidt leaves of a correction counts as already spanned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NullDirection {
+    /// Below this fraction of its length before. Works at any residual: two
+    /// passes leave a spanned vector at about 1e-16 relative.
+    Relative(f64),
+    /// Below this length. A correction is about as long as its residual, so
+    /// this also stops a root from adding directions once its residual is near
+    /// the cut, and a tolerance below the cut can end in a stall.
+    Absolute(f64),
+}
+
+impl NullDirection {
+    pub(crate) fn is_new(self, before: f64, after: f64) -> bool {
+        match self {
+            NullDirection::Relative(f) => after > f * before,
+            NullDirection::Absolute(a) => after > a,
+        }
+    }
+}
+
+/// Settings of [`davidson_symmetric`].
+///
+/// The callers' choices, where they differ:
+///
+/// | | response ([`crate::response`]) | CI | orbital Hessian |
+/// |---|---|---|---|
+/// | start | `max(2n, n+8)` lowest diagonals, each with a dense part | lowest diagonal, or the caller's vector | one dense vector, then `n_seed` lowest diagonals |
+/// | `n_roots` / `n_track` | n / n | 1 / 1 | 1 / `n_block` |
+/// | preconditioner | [`Olsen`](crate::Olsen) | [`Jacobi`](crate::Jacobi) | [`Jacobi`](crate::Jacobi) |
+/// | `restart`, `keep` | [`CollapseThenExpand`](Restart::CollapseThenExpand), the start count | [`ExpandThenCollapse`](Restart::ExpandThenCollapse), 1 | [`FillThenCollapse`](Restart::FillThenCollapse), `n_block` |
+/// | `expand` | unconverged | unconverged | tracked |
+/// | `null_direction` | relative 1e-10 | relative 1e-10 | absolute 1e-8 |
+/// | `root_floor` | 1e-10 (excitation energies) | none | none |
+/// | `accept_full_space` | no | no | yes |
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SymmetricOptions {
+    /// Eigenpairs returned (at most the dimension).
+    pub n_roots: usize,
+    /// Ritz pairs followed and converged together, at least `n_roots`. A root
+    /// missed below the tracked ones keeps one of their residuals large.
+    pub n_track: usize,
+    /// Converged when every tracked residual norm is at or below this.
+    pub conv_tol: f64,
+    /// Rayleigh–Ritz steps at most (0 is read as 1).
+    pub max_iter: usize,
+    /// Vectors the subspace holds at most. Raised to `keep + 1` and capped at
+    /// the dimension. Derive it from shape and budget, never from the thread
+    /// count.
+    pub max_space: usize,
+    /// Lowest Ritz vectors kept by a restart.
+    pub keep: usize,
+    /// When to restart.
+    pub restart: Restart,
+    /// Which roots add corrections.
+    pub expand: Expand,
+    /// When a correction is dropped.
+    pub null_direction: NullDirection,
+    /// Only Ritz values above this are roots. `None`: all are.
+    pub root_floor: Option<f64>,
+    /// Accept the roots when the subspace is the whole space, where the Ritz
+    /// values are the eigenvalues up to rounding and to the operator's own
+    /// asymmetry, whatever the residuals ([`ConvergedBy::FullSpace`]).
+    pub accept_full_space: bool,
+    /// Where the subspace and its images live; the same bits either way.
+    pub tier: Tier,
+}
+
+/// Ritz pairs and how they were reached.
+#[derive(Debug, Clone)]
+pub struct RitzPairs {
+    /// The lowest roots found, ascending: `n_roots` of them, or fewer only in
+    /// an [`Unconverged`] outcome.
+    pub eigenvalues: Vec<f64>,
+    /// The unit vector of each.
+    pub vectors: Vec<Vec<f64>>,
+    /// The residual norm of every tracked root; the first
+    /// `eigenvalues.len()` belong to the pairs above.
+    pub residuals: Vec<f64>,
+    /// Rayleigh–Ritz steps taken.
+    pub iterations: usize,
+    /// Vectors the operator was applied to.
+    pub products: usize,
+    /// Collapses of the subspace.
+    pub restarts: usize,
+}
+
+/// Why a converged solve stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConvergedBy {
+    /// Every tracked residual met the tolerance.
+    Residual,
+    /// The subspace is the whole space
+    /// ([`SymmetricOptions::accept_full_space`]).
+    FullSpace,
+}
+
+/// Why an unconverged solve stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stall {
+    /// The iteration cap.
+    MaxIterations,
+    /// Every correction is already spanned by the subspace.
+    NoNewDirection {
+        /// Vectors in the subspace.
+        space: usize,
+        /// Dimension of the problem.
+        dim: usize,
+    },
+    /// Fewer Ritz values above [`SymmetricOptions::root_floor`] than roots
+    /// wanted, and nothing left to expand with.
+    TooFewRoots {
+        /// Roots found.
+        found: usize,
+        /// Roots asked for.
+        wanted: usize,
+    },
+}
+
+/// The best pairs of a solve that did not converge.
+#[derive(Debug, Clone)]
+pub struct Unconverged {
+    /// Why it stopped.
+    pub reason: Stall,
+    /// The pairs of the last Rayleigh–Ritz step. Each value is still an upper
+    /// bound on the eigenvalue of its rank when no `root_floor` is set.
+    pub best: RitzPairs,
+    /// The tolerance missed.
+    pub conv_tol: f64,
+}
+
+impl Unconverged {
+    /// The error this outcome amounts to, naming the solve as `kind`.
+    pub fn into_error(self, kind: &str) -> FerricError {
+        let (r, tol) = (&self.best.residuals, self.conv_tol);
+        match self.reason {
+            Stall::MaxIterations => unconverged_error(kind, self.best.iterations, r, tol),
+            Stall::NoNewDirection { space, dim } => stalled_error(kind, space, dim, r, tol),
+            Stall::TooFewRoots { found, wanted } => FerricError::General(format!(
+                "{kind} Davidson: only {found} of {wanted} roots lie in the allowed range"
+            )),
+        }
+    }
+}
+
+/// What a solve ended with. The pairs of an unconverged solve can only be
+/// reached through the [`Unconverged`](Outcome::Unconverged) variant.
+#[derive(Debug, Clone)]
+#[must_use = "an unconverged solve is reported here, not as an error"]
+pub enum Outcome {
+    /// Converged pairs, `n_roots` of them.
+    Converged(RitzPairs, ConvergedBy),
+    /// It stopped short.
+    Unconverged(Unconverged),
+}
+
+impl Outcome {
+    /// The converged pairs, or the unconverged solve as an error naming it as
+    /// `kind`.
+    ///
+    /// # Errors
+    ///
+    /// The solve did not converge.
+    pub fn converged(self, kind: &str) -> Result<RitzPairs, FerricError> {
+        match self {
+            Outcome::Converged(pairs, _) => Ok(pairs),
+            Outcome::Unconverged(u) => Err(u.into_error(kind)),
+        }
+    }
+}
+
+/// The tracked Ritz pairs of one step.
+struct Tracked {
+    theta: Vec<f64>,
+    x: Vec<Vec<f64>>,
+    r: Vec<Vec<f64>>,
+    norms: Vec<f64>,
+}
+
+impl Tracked {
+    fn form<O: SymmetricOperator + ?Sized>(
+        op: &O,
+        sub: &Subspace,
+        ritz: &Ritz,
+        n_track: usize,
+        floor: Option<f64>,
+    ) -> Result<Self, FerricError> {
+        let picks: Vec<usize> = (0..ritz.values.len())
+            .filter(|&k| floor.is_none_or(|f| ritz.values[k] > f))
+            .take(n_track)
+            .collect();
+        let theta: Vec<f64> = picks.iter().map(|&k| ritz.values[k]).collect();
+        let (x, mut r) = sub.combine(ritz.vectors.select(Axis(1), &picks).view())?;
+        let mut norms = Vec::with_capacity(theta.len());
+        for ((&t, x), r) in theta.iter().zip(&x).zip(&mut r) {
+            zip_apply(r, x, |ax, x| *ax -= t * x);
+            norms.push(op.residual_norm(t, r));
+        }
+        Ok(Self { theta, x, r, norms })
+    }
+
+    /// The corrections of the roots `expand` selects, made from the residuals.
+    fn corrections<P: Preconditioner + ?Sized>(
+        &mut self,
+        precond: &P,
+        expand: Expand,
+        tol: f64,
+    ) -> Vec<Vec<f64>> {
+        let r = std::mem::take(&mut self.r);
+        let mut out = Vec::with_capacity(r.len());
+        for (k, mut t) in r.into_iter().enumerate() {
+            if expand == Expand::Tracked || !(self.norms[k] <= tol) {
+                precond.correct(self.theta[k], &self.x[k], &mut t);
+                out.push(t);
+            }
+        }
+        out
+    }
+
+    /// The lowest `n_roots` pairs.
+    fn into_pairs(mut self, n_roots: usize, count: Counters) -> RitzPairs {
+        self.theta.truncate(n_roots);
+        self.x.truncate(n_roots);
+        RitzPairs {
+            eigenvalues: self.theta,
+            vectors: self.x,
+            residuals: self.norms,
+            iterations: count.iterations,
+            products: count.products,
+            restarts: count.restarts,
+        }
+    }
+
+    /// The outcome of a solve that stops at these roots.
+    fn stopped(self, reason: Stall, n_roots: usize, count: Counters, conv_tol: f64) -> Outcome {
+        Outcome::Unconverged(Unconverged {
+            reason,
+            best: self.into_pairs(n_roots, count),
+            conv_tol,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Counters {
+    iterations: usize,
+    products: usize,
+    restarts: usize,
+}
+
+/// The common length of the start vectors.
+fn dimension(start: &[Vec<f64>]) -> Result<usize, FerricError> {
+    let dim = start.first().map_or(0, Vec::len);
+    if dim == 0 {
+        return Err(FerricError::General(
+            "Davidson: no start vector, or an empty problem".into(),
+        ));
+    }
+    if start.iter().any(|v| v.len() != dim) {
+        return Err(FerricError::General(
+            "Davidson: the start vectors differ in length".into(),
+        ));
+    }
+    Ok(dim)
+}
+
+/// The lowest eigenpairs of the symmetric operator `op`, from the span of
+/// `start` (any non-zero vectors; they are orthonormalized here, and those that
+/// do not fit the subspace are left out).
+///
+/// The operator is symmetric to rounding, or to the accuracy of its own inner
+/// iteration: only one triangle of the projected matrix is formed. The
+/// convergence test uses the true residual either way.
+///
+/// Memory: `V` and `A V` at `opts.tier`, `max_space` vectors each
+/// ([`VecHistory::capacity_elems`](ferric_tensors::store::VecHistory::capacity_elems)),
+/// plus, in memory, two vectors per tracked root and one for the projection,
+/// or `keep` vectors during a restart in place of the projection.
+///
+/// # Errors
+///
+/// A failed or non-finite product, a refusal by
+/// [`check_ritz`](SymmetricOperator::check_ritz), a failed LAPACK call or
+/// scratch file, and unusable start vectors. Not converging is an
+/// [`Outcome`], not an error.
+pub fn davidson_symmetric<O, P>(
+    op: &mut O,
+    precond: &P,
+    start: Vec<Vec<f64>>,
+    opts: &SymmetricOptions,
+) -> Result<Outcome, FerricError>
+where
+    O: SymmetricOperator + ?Sized,
+    P: Preconditioner + ?Sized,
+{
+    let dim = dimension(&start)?;
+    let n_roots = opts.n_roots.min(dim);
+    let n_track = opts.n_track.clamp(n_roots, dim);
+    let max_space = opts.max_space.max(opts.keep.saturating_add(1)).min(dim);
+    // A restart leaves room for at least one correction.
+    let keep = opts.keep.clamp(1, max_space.saturating_sub(1).max(1));
+
+    let mut sub = Subspace::new(max_space, dim, opts.tier)?;
+    let seed = sub.orthonormalize(start, opts.null_direction, max_space)?;
+    if seed.is_empty() {
+        return Err(FerricError::General(
+            "Davidson: the start vectors are zero or not finite".into(),
+        ));
+    }
+    let mut count = Counters {
+        products: seed.len(),
+        ..Counters::default()
+    };
+    sub.extend(op, seed)?;
+
+    loop {
+        count.iterations += 1;
+        let ritz = sub.ritz()?;
+        op.check_ritz(&ritz.values)?;
+        let mut roots = Tracked::form(op, &sub, &ritz, n_track, opts.root_floor)?;
+        let space = sub.len();
+        let found = roots.theta.len();
+        if found >= n_roots {
+            // Written so that a NaN norm is not converged.
+            let by_residual = roots.norms.iter().all(|&n| n <= opts.conv_tol);
+            let by = if by_residual {
+                Some(ConvergedBy::Residual)
+            } else if opts.accept_full_space && space == dim {
+                Some(ConvergedBy::FullSpace)
+            } else {
+                None
+            };
+            if let Some(by) = by {
+                return Ok(Outcome::Converged(roots.into_pairs(n_roots, count), by));
+            }
+        }
+        if count.iterations >= opts.max_iter {
+            return Ok(roots.stopped(Stall::MaxIterations, n_roots, count, opts.conv_tol));
+        }
+        if opts.restart == Restart::FillThenCollapse && space >= max_space && space < dim {
+            sub.collapse(&ritz, keep)?;
+            count.restarts += 1;
+            continue;
+        }
+
+        let corrections = roots.corrections(precond, opts.expand, opts.conv_tol);
+        let overflow = space + corrections.len() > max_space && space < dim;
+        if opts.restart == Restart::CollapseThenExpand && overflow {
+            sub.collapse(&ritz, keep.min(space))?;
+            count.restarts += 1;
+        }
+        let room = match opts.restart {
+            Restart::ExpandThenCollapse => max_space - keep.min(space),
+            _ => max_space - sub.len(),
+        };
+        let new = sub.orthonormalize(corrections, opts.null_direction, room)?;
+        if new.is_empty() {
+            let reason = if found < n_roots {
+                Stall::TooFewRoots {
+                    found,
+                    wanted: n_roots,
+                }
+            } else {
+                Stall::NoNewDirection {
+                    space: sub.len(),
+                    dim,
+                }
+            };
+            return Ok(roots.stopped(reason, n_roots, count, opts.conv_tol));
+        }
+        if sub.len() + new.len() > max_space {
+            sub.collapse(&ritz, keep.min(space))?;
+            count.restarts += 1;
+        }
+        count.products += new.len();
+        sub.extend(op, new)?;
+    }
+}

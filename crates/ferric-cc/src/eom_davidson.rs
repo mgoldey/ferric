@@ -7,7 +7,7 @@
 //! gives `x = V y` (unit norm) and the residual `r = A x − θ x`. The
 //! correction is Olsen's `t = P r − ε P x`, `P = (θ − D)⁻¹`, `ε = xᵀ P r /
 //! xᵀ P x` (so `xᵀ t = 0`), the same step as the TDDFT solver
-//! (`ferric_tddft::davidson`), with `D` the caller's diagonal.
+//! (`ferric_solve::precond::Olsen`), with `D` the caller's diagonal.
 //!
 //! For a non-symmetric operator the eigenvalue error of a pair with residual
 //! `r` is first order in `‖r‖` (`|Δθ| ≲ ‖r‖ ‖l‖ / |lᵀx|` with `l` the left

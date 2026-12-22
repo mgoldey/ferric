@@ -50,7 +50,7 @@ use crate::character::{x_minus_y, AtomPartitioner};
 pub use crate::character::{
     AtomCharacter, AtomCharacterSet, AtomPartition, Excitation, PairSpin, RootAmplitudes,
 };
-use crate::davidson::{davidson_casida, davidson_tda, DavidsonOutcome, DavidsonSettings};
+use crate::davidson::{davidson_casida, DavidsonOutcome, DavidsonSettings};
 use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
 use crate::pcm::PcmKernel;
@@ -82,6 +82,7 @@ use ferric_mp2::mo_factors::{
 use ferric_mp2::rimp2::{eri3_budget_bytes, mo_stream_scratch_bytes, MO_STREAM_CHUNK};
 use ferric_mp2::worker_width::WorkerWidth;
 use ferric_scf::{PreparedAux, ScfResult};
+use ferric_solve::response::davidson_tda;
 use ferric_tensors::store::decide_tier_dependent;
 use ferric_tensors::store::{storage_policy, Residency, StoragePolicy, StoreWant, Tier};
 use ndarray::{Array1, Array2};
@@ -2942,7 +2943,7 @@ mod tests {
     }
 
     /// Pure-functional Casida through the Hermitian solve
-    /// ([`crate::davidson::davidson_casida_diagonal_amb`]) returns the general
+    /// ([`ferric_solve::response::davidson_casida_diagonal_amb`]) returns the general
     /// solver's roots, water/cc-pVDZ PBE singlet and triplet with the f_xc
     /// operator, within 1e-10 Ha at conv_tol 1e-8 (both converged roots are
     /// within ‖r‖²/gap ≈ 1e-14 of the operator's eigenvalues), with fewer
@@ -2986,7 +2987,7 @@ mod tests {
                 ..DavidsonSettings::default()
             };
             let general = davidson_casida(|x| op.apply_pm(x, &mut acc), &op.diag, 5, &s).unwrap();
-            let herm = crate::davidson::davidson_casida_diagonal_amb(
+            let herm = ferric_solve::response::davidson_casida_diagonal_amb(
                 |x| op.apply_pm(x, &mut acc).map(|(p, _)| p),
                 &op.diag,
                 5,

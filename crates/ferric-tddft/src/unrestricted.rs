@@ -11,7 +11,7 @@
 //! blocks ([`ferric_dft::lr_kernel::UksOvFxc`]).
 
 use crate::character::{x_minus_y, RootAmplitudes};
-use crate::davidson::{davidson_casida, davidson_tda};
+use crate::davidson::davidson_casida;
 use crate::matvec::ResponseOperator;
 use crate::pcm::PcmKernel;
 use crate::tddft::{
@@ -33,6 +33,7 @@ use ferric_dft::xc_batch::{ScreenedFxc, XcBatchConfig, SCREENED_FXC_LABEL};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_scf::ScfResult;
+use ferric_solve::response::davidson_tda;
 use ferric_tensors::store::Residency;
 use ndarray::{s, Array1, Array2, Axis};
 

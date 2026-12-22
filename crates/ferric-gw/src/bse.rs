@@ -56,7 +56,7 @@
 //! `run_rpax_static_polarizability`'s doc for the full caveat.
 
 use crate::bse_pcm::{BsePcm, PcmBlock};
-use ferric_core::davidson::{davidson_casida, davidson_tda, DavidsonSettings};
+use ferric_core::davidson::{davidson_casida, DavidsonSettings};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -66,6 +66,7 @@ use ferric_integrals::operator::Operator;
 use ferric_rpa::PdepRpaConfig;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
+use ferric_solve::response::davidson_tda;
 use ndarray::{Array1, Array2, Array3, Axis};
 use ndarray_linalg::{Eigh, Solve, UPLO};
 
