@@ -2,6 +2,7 @@
 OpenBLAS thread count (Fock diagonalization, DIIS)."""
 
 import os
+import sys
 
 import pytest
 
@@ -15,7 +16,8 @@ def test_explicit_setting_is_honoured_and_none_restores_the_default():
         ferric.set_blas_threads(1)
         assert ferric.blas_threads() == 1
         ferric.set_blas_threads(3)
-        assert ferric.blas_threads() == 3
+        # On Windows ferric keeps OpenBLAS at one thread.
+        assert ferric.blas_threads() == (1 if sys.platform == "win32" else 3)
     finally:
         ferric.set_blas_threads(None)
     assert ferric.blas_threads() == default

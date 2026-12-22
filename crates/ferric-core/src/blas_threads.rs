@@ -59,6 +59,18 @@
 //! run at another thread's count, higher or lower. That changes speed, and
 //! results at the last bit unless the serial-section count is 1.
 //!
+//! # Windows: one BLAS thread
+//!
+//! The rules above are about OpenBLAS's pthread server. On Windows OpenBLAS has
+//! another one, and two calculations at once hung or crashed in it (access
+//! violation) at every thread setting tried except one BLAS thread (CI,
+//! OpenBLAS 0.3.34). It has at least one race of its own: `getrf_parallel` goes
+//! on when its jobs raise a flag, while the worker still has to write to the
+//! job's record on the caller's stack. No order of our calls prevents that, so
+//! ferric runs OpenBLAS at one thread there
+//! ([`ONE_BLAS_THREAD_ONLY`](crate::blas_threads::ONE_BLAS_THREAD_ONLY)) and
+//! rayon does all the threading.
+//!
 //! # Why threaded LAPACK used to crash (resolved 2026-11-08)
 //!
 //! OpenBLAS's threaded LU (`getrf_parallel`, reached by `.inv()`, `.det()`,
@@ -137,11 +149,33 @@ pub fn parse_max_threads(config: &str) -> Option<usize> {
         .filter(|&n| n > 0)
 }
 
+/// Whether ferric keeps OpenBLAS at one thread whatever is asked for: on
+/// Windows, where OpenBLAS's thread server is not safe with several callers
+/// (see the module doc).
+pub const ONE_BLAS_THREAD_ONLY: bool = cfg!(windows);
+
+/// Say once that a user's request for `requested` BLAS threads is not followed
+/// ([`ONE_BLAS_THREAD_ONLY`]). The default, which nobody asked for, is silent.
+fn warn_if_one_thread_only(requested: usize) {
+    static WARNED: Once = Once::new();
+    if ONE_BLAS_THREAD_ONLY && requested > 1 {
+        WARNED.call_once(|| {
+            eprintln!(
+                "[ferric] warning: {requested} BLAS threads requested, using 1: \
+                 OpenBLAS's threads are not safe on Windows"
+            );
+        });
+    }
+}
+
 /// The thread count OpenBLAS will actually run for a request of `requested`:
 /// the request clamped to [`blas_max_threads`] (as given when the cap is
-/// unknown). Prints a one-time warning the first time a request exceeds the
-/// cap.
+/// unknown), or 1 under [`ONE_BLAS_THREAD_ONLY`]. Prints a one-time warning
+/// the first time a request exceeds the cap.
 pub fn effective_blas_threads(requested: usize) -> usize {
+    if ONE_BLAS_THREAD_ONLY {
+        return 1;
+    }
     clamp_to_cap(requested.max(1), blas_max_threads())
 }
 
@@ -244,10 +278,13 @@ pub fn init_threading_with(rayon_threads: Option<usize>) {
         .stack_size(stack)
         .build_global();
 
+    warn_if_one_thread_only(env_serial_blas_threads_with(|k| std::env::var(k).ok()).unwrap_or(1));
+
     // Respect an explicit user override (any value, including >1 for a caller
     // who deliberately wants multi-threaded BLAS inside rayon regions).
     if let Ok(v) = std::env::var("OPENBLAS_NUM_THREADS") {
         if let Ok(n) = v.trim().parse::<usize>() {
+            warn_if_one_thread_only(n);
             let n = effective_blas_threads(n) as c_int;
             set_count(n);
             // What OpenBLAS took (clamped to its MAX_THREADS), not the request.
@@ -290,6 +327,7 @@ pub fn resolve_rayon_threads(env: Option<&str>, requested: Option<usize>) -> Opt
 /// (`None`). The CLI calls this from `[parallel] blas_threads`; Python exposes
 /// it as `ferric.set_blas_threads`.
 pub fn set_serial_blas_threads(n: Option<usize>) {
+    warn_if_one_thread_only(n.unwrap_or(1));
     EXPLICIT_SERIAL.store(n.map_or(0, |n| n.max(1)), Ordering::SeqCst);
 }
 
@@ -590,10 +628,11 @@ mod tests {
         // Explicit OPENBLAS_NUM_THREADS is honored, not clobbered to 1.
         std::env::set_var("OPENBLAS_NUM_THREADS", "3");
         init_threading();
-        assert_eq!(unsafe { openblas_get_num_threads() }, 3);
+        let three = effective_blas_threads(3) as c_int;
+        assert_eq!(unsafe { openblas_get_num_threads() }, three);
         // An outermost scope restores that baseline.
         with_blas_threads(2, || ());
-        assert_eq!(unsafe { openblas_get_num_threads() }, 3);
+        assert_eq!(unsafe { openblas_get_num_threads() }, three);
         // Back to the default baseline for the other tests in this binary.
         std::env::remove_var("OPENBLAS_NUM_THREADS");
         init_threading();
@@ -674,7 +713,9 @@ mod tests {
             scope_reports, runs,
             "with_blas_threads({huge}) recorded {scope_reports}, OpenBLAS runs {runs}"
         );
-        if let Some(cap) = blas_max_threads() {
+        if ONE_BLAS_THREAD_ONLY {
+            assert_eq!(runs, 1);
+        } else if let Some(cap) = blas_max_threads() {
             assert_eq!(runs, cap, "OpenBLAS ran {runs}, its MAX_THREADS is {cap}");
         }
     }
@@ -700,7 +741,10 @@ mod tests {
         let got = opt_in_blas_threads_with(env("5"));
         set_serial_blas_threads(None);
         assert_eq!(got, 1, "set_serial_blas_threads(Some(1)) must win over env");
-        assert_eq!(opt_in_blas_threads_with(env("5")), 5);
+        assert_eq!(
+            opt_in_blas_threads_with(env("5")),
+            effective_blas_threads(5)
+        );
     }
 
     #[test]
@@ -708,7 +752,10 @@ mod tests {
         // `explicit_setting_wins_over_env` writes the setting read here.
         let _g = lock_thread_state();
         // Outside rayon: honors the (injected) env var.
-        assert_eq!(opt_in_blas_threads_with(env("4")), 4);
+        assert_eq!(
+            opt_in_blas_threads_with(env("4")),
+            effective_blas_threads(4)
+        );
         // Inside a rayon worker: 1, whatever is set — a parallel region runs
         // at the baseline (this is how the SAD free-atom SCFs, which run in a
         // one-thread pool, stay single-threaded).
@@ -726,14 +773,15 @@ mod tests {
     #[test]
     fn nested_compose() {
         let _g = lock_thread_state();
+        let four = effective_blas_threads(4) as c_int;
         with_blas_threads(4, || {
             let n4 = unsafe { openblas_get_num_threads() };
-            assert_eq!(n4, 4);
+            assert_eq!(n4, four);
             with_blas_threads(1, || {
                 assert_eq!(unsafe { openblas_get_num_threads() }, 1);
             });
             // restored to 4 after the inner scope
-            assert_eq!(unsafe { openblas_get_num_threads() }, 4);
+            assert_eq!(unsafe { openblas_get_num_threads() }, four);
         });
     }
 
@@ -823,7 +871,7 @@ mod tests {
 
     /// The debug assertion: raising BLAS threads on a rayon worker is a bug at
     /// the call site.
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, not(windows)))]
     #[test]
     #[should_panic(expected = "on a rayon worker")]
     fn raising_on_a_rayon_worker_is_a_debug_assertion() {

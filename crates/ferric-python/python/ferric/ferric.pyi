@@ -165,7 +165,8 @@ def scratch_dir() -> str:
 def blas_threads() -> int:
     """The OpenBLAS thread count serial sections use now: the requested count
     clamped to the OpenBLAS build's ``MAX_THREADS`` (a request above it warns
-    once on stderr)."""
+    once on stderr). Always 1 on Windows, where OpenBLAS's own threads are not
+    safe."""
 
 class GpuDevice(TypedDict):
     ordinal: int

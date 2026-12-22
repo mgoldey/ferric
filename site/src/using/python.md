@@ -844,6 +844,12 @@ calculations in several threads at once is safe at every thread setting; the
 energies agree with a run alone to the last-bit variation above. For throughput
 across many molecules, prefer many single-threaded processes.
 
+On Windows ferric always runs OpenBLAS at one thread, because OpenBLAS's own
+threads can hang or crash there when several calculations run at once. Serial
+sections are slower for it; the rayon-parallel parts are unaffected. A larger
+`OPENBLAS_NUM_THREADS`, `FERRIC_BLAS_THREADS` or `set_blas_threads` value
+warns once and is not followed.
+
 A Python script runs under `mpirun` only when it is written for it: without
 `ferric.parallel` every rank runs the whole script and prints and writes it
 N times. Whole calculations go through the CLI built with MPI (see

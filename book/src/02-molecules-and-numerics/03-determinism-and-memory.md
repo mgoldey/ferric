@@ -80,7 +80,9 @@ effective_blas_threads(resolve_serial_blas_threads(
 ```
 
 `effective_blas_threads` clamps a request to the build's `MAX_THREADS`, with a
-one-time warning, so the printed count is the count that runs.
+one-time warning, so the printed count is the count that runs. On Windows it
+returns 1: OpenBLAS's thread server there hangs or crashes when two
+calculations use it at once, so rayon does all the threading.
 
 ### Restoring the count
 
