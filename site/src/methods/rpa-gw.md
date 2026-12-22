@@ -216,8 +216,12 @@ excitations enter RPAx-II; SO1 is closed shell only. The set is a Rust API.
 RPAx-II alone is the TDHF-kernel (McLachlan–Ball) RPAx energy,
 ½[E_pl(singlet) + 3 E_pl(triplet)] with E_pl = ½(ΣΩ − tr A) per channel, and
 has its own entry points: `ferric_rpa::run_rpax`, the CLI kind `rpax`
-(closed-shell RHF, Coulomb) and Python `run_rpax(mol, basis_set, auxbasis,
-rhf, frozen_core=None, operator=None)`, whose `operator` is `"coulomb"`,
+(Coulomb; RHF, or UHF for `multiplicity > 1`, energy only) and Python
+`run_rpax(mol, basis_set, auxbasis, rhf, frozen_core=None, operator=None)` for
+a closed-shell RHF result and `run_u_rpax(mol, basis_set, auxbasis, ...)` for a
+UHF reference it solves itself (spin-conserving and spin-flip channels; ROHF
+and Kohn-Sham orbitals are refused by name, the memory plan is checked before
+the SCF; `examples/full/rpax-open-shell.toml`). `run_rpax`'s `operator` is `"coulomb"`,
 `("erf"|"erfc", omega)` or `("terf"|"terfc", omega, r0)`. J, J′ and X′ come
 from one factorization: RI in the `[mp2] auxbasis` (the CLI's route and the
 default use), or exact four-centre integrals with Python `auxbasis=None`

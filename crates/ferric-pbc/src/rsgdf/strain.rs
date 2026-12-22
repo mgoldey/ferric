@@ -45,7 +45,7 @@ use super::{
     Stage, ENGINE_PRECISION,
 };
 use crate::budget::{bytes_of, Ledger};
-use crate::hcore::{gvector_list_bytes, half_gvectors, G_CHUNK_BYTES};
+use crate::hcore::{gvector_list_bytes, half_gvectors};
 use crate::lattice::Cell;
 use crate::ordered::window_budget;
 use crate::pair_ft::{pair_ft_strain_chunked, PairFtStrainTerms, DEFAULT_PAIR_FT_THRESH};
@@ -193,7 +193,7 @@ pub(crate) fn fit_strain(
         gvector_list_bytes(cell, gcut)?,
     )?;
     let gv = half_gvectors(cell, gcut)?;
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let mut lr = match plan.as_ref().filter(|p| p.moves_aux()) {
         Some(p) => p.lr_strain(&st, &gv, y, wm, &terms, chunk_budget)?,
         None => lr_strain_unsplit(&st, &gv, y, wm, &terms, chunk_budget)?,

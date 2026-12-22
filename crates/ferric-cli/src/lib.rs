@@ -1242,7 +1242,6 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // Log the resolved value + source once, up front, so runs are auditable.
     let budget_bytes: Option<usize> = cfg.memory.budget_bytes();
     {
-        let resolution = ferric_core::memory::resolve_budget(budget_bytes);
         // Install ONE process-global pool from the SAME resolution that the
         // audit line reports, so the printed ceiling and the enforced ledger
         // can never disagree.
@@ -1264,8 +1263,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         // install one (pinned by
         // ferric-core/tests/mwe_pool_no_budget_is_a_noop.rs and
         // ferric-scf/tests/mwe_ksdft_pool_is_inert_without_a_pool.rs).
-        let pool = ferric_core::memory::pool::MemoryPool::with_capacity_bytes(resolution.bytes);
-        ferric_core::memory::pool::install_global(pool);
+        // The pool also carries `budget_gb` itself, so code that takes no
+        // budget argument still sees it.
+        let (resolution, _) = ferric_core::memory::pool::install_resolved_global(budget_bytes);
         eprintln!("[ferric] {}", resolution.audit_line());
     }
     // Refusals that need the prepared system or the budget, before the SCF.
@@ -3758,6 +3758,11 @@ fn run_mp3(
     budget_bytes: Option<usize>,
     scf_cert: &Certificate,
 ) -> Result<(), CliError> {
+    // An open-shell molecule arrives with a UHF reference (see
+    // `solve_open_shell_reference`) and takes the spin-blocked U-MP3.
+    if result.spin != ferric_scf::result::Spin::Restricted {
+        return run_u_mp3(cfg, sys, bs, result, budget_bytes, scf_cert);
+    }
     let (mol, prep, op) = (sys.mol(), sys.basis(), sys.op());
     let aux_name = cfg
         .mp2
@@ -3806,6 +3811,64 @@ fn run_mp3(
                 "e_mp2": mp3_result.e_mp2,
                 "e_mp3": mp3_result.e_mp3,
                 "e_scf_reference": mp3_result.e_hf,
+                "scf_converged": result.converged,
+                "certificate": cert,
+            }),
+        );
+    }
+    Ok(())
+}
+
+/// `method.kind = "mp3"` on an open-shell molecule: the RI spin-blocked U-MP3
+/// ([`ferric_mp2::u_mp3::u_mp3_on`]) on the UHF reference, the same library
+/// call as Python `run_mp3` at multiplicity > 1. The reference guard
+/// (converged UHF, not ROHF or Kohn-Sham orbitals) is the entry's.
+fn run_u_mp3(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    bs: &BasisSet,
+    result: &ferric_scf::result::ScfResult,
+    budget_bytes: Option<usize>,
+    scf_cert: &Certificate,
+) -> Result<(), CliError> {
+    let (mol, prep, op) = (sys.mol(), sys.basis(), sys.op());
+    let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
+    let fc = cfg.mp2.frozen_core.resolve(mol);
+    let r = ferric_mp2::u_mp3::u_mp3_on(
+        &dfbs,
+        result,
+        &ferric_mp2::u_mp3::UMp3Config {
+            frozen_core: fc,
+            memory_budget_bytes: budget_bytes,
+        },
+    )?;
+    println!(
+        "U-MP3/{} (aux: {}) on {}",
+        bs.name, aux_name, cfg.molecule.xyz
+    );
+    println!("  nbasis     = {}", prep.nbasis());
+    println!("  mult       = {}", mol.multiplicity);
+    println!("  UHF energy = {:.10} Hartree", r.e_ref);
+    println!("  MP2 corr   = {:.10} Hartree", r.e2.total());
+    println!("  MP3 corr   = {:.10} Hartree", r.e3.total());
+    println!("  Total corr = {:.10} Hartree", r.e_corr());
+    println!("  Total      = {:.10} Hartree", r.e_total);
+    let cert = print_certificate(&ferric_mp2::certificate::mp3_certificate(
+        scf_cert, &aux_name, fc, &op,
+    ));
+    if let Some(rl) = ferric_scf::runlog::log() {
+        let channels = |c: &ferric_mp2::u_mp3::UMp3Channels| serde_json::json!({ "aa": c.aa, "bb": c.bb, "ab": c.ab });
+        rl.result(
+            "mp3",
+            r.e_total,
+            serde_json::json!({
+                "reference": "UHF",
+                "e_corr": r.e_corr(),
+                "e_mp2": r.e2.total(),
+                "e_mp3": r.e3.total(),
+                "e2_channels": channels(&r.e2),
+                "e3_channels": channels(&r.e3),
+                "e_scf_reference": r.e_ref,
                 "scf_converged": result.converged,
                 "certificate": cert,
             }),
@@ -5250,15 +5313,11 @@ fn run_linlccd(
     scf_cert: &Certificate,
 ) -> Result<(), CliError> {
     let (mol, prep) = (sys.mol(), sys.basis());
-    // `linlccd` is closed-shell (RHF-reference) only — it calls `eps_r()`/`mos_r()`,
-    // which assert on `Spin::Restricted`. Reject an open-shell reference here with a
-    // clear message instead of letting that assert fire as a panic.
+    // The closed-shell route below calls `eps_r()`/`mos_r()`, which assert on
+    // `Spin::Restricted`: an open-shell molecule (a UHF reference, see
+    // `solve_open_shell_reference`) takes the spin-blocked solver instead.
     if !matches!(result.spin, ferric_scf::result::Spin::Restricted) {
-        return Err(CliError::msg(
-            "method.kind = \"linlccd\" requires a closed-shell (RHF) reference; \
-             open-shell LinLCCD is library-only (ferric_cc::linlccd_u)"
-                .to_string(),
-        ));
+        return run_u_linlccd(cfg, sys, bs, result, budget_bytes, scf_cert);
     }
     let variant = cfg.mp2.linlccd_variant().map_err(CliError::msg)?;
     let integrals = cfg.mp2.linlccd_integrals().map_err(CliError::msg)?;
@@ -5331,6 +5390,67 @@ fn run_linlccd(
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
                 "local": local_json(local.as_ref()),
+                "certificate": cert,
+            }),
+        );
+    }
+    Ok(())
+}
+
+/// `method.kind = "linlccd"` on an open-shell molecule: the spin-blocked RI
+/// solver ([`ferric_cc::linlccd_u::u_linlccd_on`]) on the UHF reference, the
+/// same library call as Python `run_linlccd` at multiplicity > 1. `hh` and
+/// `drivers-only` only, RI integrals only, and no `[local]`
+/// (`Config::validate_local` refuses those before the SCF; the entry refuses
+/// `full` and a reference that is not a converged UHF one).
+fn run_u_linlccd(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    bs: &BasisSet,
+    result: &ferric_scf::result::ScfResult,
+    budget_bytes: Option<usize>,
+    scf_cert: &Certificate,
+) -> Result<(), CliError> {
+    let (mol, prep) = (sys.mol(), sys.basis());
+    let variant = cfg.mp2.linlccd_variant().map_err(CliError::msg)?;
+    let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
+    let cc_config = CcConfig {
+        frozen_core: cfg.mp2.frozen_core.resolve(mol),
+        memory_budget_bytes: budget_bytes,
+        ..Default::default()
+    };
+    let r = ferric_cc::linlccd_u::u_linlccd_on(&dfbs, result, &cc_config, variant)?;
+    let e_corr = r.correlation_energy;
+    println!(
+        "U-LinLCCD({})/{} (aux: {aux_name}) on {}",
+        variant.as_str(),
+        bs.name,
+        cfg.molecule.xyz
+    );
+    println!("  nbasis     = {}", prep.nbasis());
+    println!("  mult       = {}", mol.multiplicity);
+    println!("  UHF energy = {:.10} Hartree", result.energy);
+    println!("  LinLCCD corr = {e_corr:.10} Hartree");
+    println!("  Total      = {:.10} Hartree", result.energy + e_corr);
+    let cert = print_certificate(&ferric_cc::certificate::linlccd_certificate(
+        scf_cert,
+        Some(&aux_name),
+        cc_config.frozen_core,
+        variant,
+        None,
+        true,
+    ));
+    if let Some(rl) = ferric_scf::runlog::log() {
+        rl.result(
+            "linlccd",
+            result.energy + e_corr,
+            serde_json::json!({
+                "reference": "UHF",
+                "variant": variant.as_str(),
+                "integrals": "ri",
+                "e_corr": e_corr,
+                "e_scf_reference": result.energy,
+                "scf_converged": result.converged,
                 "certificate": cert,
             }),
         );
@@ -5969,22 +6089,31 @@ fn run_rpax(
     scf_cert: &Certificate,
 ) -> Result<(), CliError> {
     let (mol, op) = (sys.mol(), sys.op());
-    require_restricted(result, "rpax")?;
     let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
-    dfbs.check_restricted_reference(result)?;
     let fc = cfg.mp2.frozen_core.resolve(mol);
-    let r = ferric_rpa::run_rpax(
-        mol,
-        sys.basis(),
-        ferric_rpa::RingIntegrals::Ri(dfbs.basis()),
-        op,
-        result,
-        fc,
-        budget_bytes,
-    )?;
+    // An open-shell molecule arrives with a UHF reference (see
+    // `solve_open_shell_reference`): the spin-conserving and spin-flip
+    // channels of `rpax_on_uhf`, which refuses anything but a converged UHF
+    // result. A closed shell takes the singlet and triplet channels.
+    let open = result.spin != ferric_scf::result::Spin::Restricted;
+    let r = if open {
+        ferric_rpa::rpax_on_uhf(&dfbs, op, result, fc, budget_bytes)?
+    } else {
+        dfbs.check_restricted_reference(result)?;
+        ferric_rpa::run_rpax(
+            mol,
+            sys.basis(),
+            ferric_rpa::RingIntegrals::Ri(dfbs.basis()),
+            op,
+            result,
+            fc,
+            budget_bytes,
+        )?
+    };
+    let reference = if open { "UHF" } else { "RHF" };
     println!("RPAx (TDHF kernel, RI integrals, dense plasmon formula)");
     println!("  basis / aux           = {} / {aux_name}", bs.name);
-    println!("  RHF energy            = {:.10} Ha", result.energy);
+    println!("  {reference} energy            = {:.10} Ha", result.energy);
     for c in &r.channels {
         let e = c
             .plasmon
@@ -6024,6 +6153,7 @@ fn run_rpax(
             "rpax",
             e_total,
             serde_json::json!({
+                "reference": reference,
                 "e_corr": e_corr,
                 "second_order": r.second_order,
                 "channels": channels,
@@ -6051,11 +6181,31 @@ fn preflight_rpax(
     }
     let mol = sys.mol();
     let (_, dfbs) = correlation_aux(cfg, sys)?;
+    let have = ferric_core::memory::resolve_budget(budget);
+    if mol.multiplicity > 1 {
+        // The open-shell RPAx on a UHF reference (`ferric_rpa::rpax_on_uhf`).
+        return ferric_rpa::rpax_preflight_uhf(
+            mol,
+            sys.basis().nbasis(),
+            dfbs.basis().nbasis(),
+            cfg.mp2.frozen_core.resolve(mol),
+            sys.op(),
+            have.bytes,
+        )
+        .map_err(|e| {
+            CliError::verbatim(format!(
+                "error: method.kind = \"rpax\" (open shell) does not fit the memory budget \
+                 [source: {}]; refused before the SCF.\n{e}\nhint: a smaller basis, more \
+                 frozen core ([mp2] frozen_core) or a larger [memory] budget_gb reduce it; \
+                 there is no lower-memory RPAx route.",
+                have.source.label()
+            ))
+        });
+    }
     let nocc = (mol.nelec() as usize) / 2;
     let no = nocc.saturating_sub(cfg.mp2.frozen_core.resolve(mol));
     let nv = sys.basis().nbasis().saturating_sub(nocc);
     let need = ferric_rpa::rpax_peak_bytes(no, nv, dfbs.basis().nbasis(), sys.op());
-    let have = ferric_core::memory::resolve_budget(budget);
     if need > have.bytes {
         let gib = |b: usize| b as f64 / (1024.0 * 1024.0 * 1024.0);
         return Err(CliError::verbatim(format!(
@@ -6091,8 +6241,35 @@ fn preflight_linlccd(
     let mol = sys.mol();
     let variant = cfg.mp2.linlccd_variant().map_err(CliError::msg)?;
     let integrals = cfg.mp2.linlccd_integrals().map_err(CliError::msg)?;
-    let nocc = (mol.nelec().max(0) as usize) / 2;
     let nbas = sys.basis().nbasis();
+    if mol.multiplicity > 1 {
+        // The open-shell RI solver on a UHF reference (`u_linlccd_on`).
+        let (_, dfbs) = correlation_aux(cfg, sys)?;
+        let cc = CcConfig {
+            frozen_core: cfg.mp2.frozen_core.resolve(mol),
+            memory_budget_bytes: budget,
+            ..Default::default()
+        };
+        let bytes = ferric_core::memory::resolve_budget_bytes(budget);
+        return ferric_cc::linlccd_u::u_linlccd_preflight(
+            mol,
+            nbas,
+            dfbs.basis().nbasis(),
+            &cc,
+            variant,
+            bytes,
+        )
+        .map(drop)
+        .map_err(|e| {
+            CliError::verbatim(format!(
+                "error: method.kind = \"linlccd\" (open shell, variant {}) does not fit the \
+                 memory budget; refused before the SCF.\n{e}\nhint: more frozen core ([mp2] \
+                 frozen_core), a smaller basis, or a larger [memory] budget_gb reduce it.",
+                variant.as_str()
+            ))
+        });
+    }
+    let nocc = (mol.nelec().max(0) as usize) / 2;
     let cc = CcConfig {
         memory_budget_bytes: budget,
         ..Default::default()
@@ -6223,9 +6400,42 @@ pub(crate) fn preflight_correlation(
     preflight_exact_drpa(cfg, sys, budget)?;
     preflight_rpax(cfg, sys, budget)?;
     preflight_linlccd(cfg, sys, budget)?;
+    preflight_u_mp3(cfg, sys, method, budget)?;
     preflight_opmp3(cfg, sys, budget)?;
     preflight_local(cfg, sys, method, budget)?;
     preflight_ri_mp2_mo_side(cfg, sys, method, budget)
+}
+
+/// Refuse, BEFORE the SCF, an open-shell `kind = "mp3"` run whose spin-blocked
+/// U-MP3 peak ([`ferric_mp2::u_mp3::u_mp3_preflight`], the check `u_mp3` makes
+/// after it) does not fit the memory budget. A no-op for every other kind and
+/// for a closed-shell molecule.
+fn preflight_u_mp3(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    method: &str,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    let mol = sys.mol();
+    if method != "mp3" || mol.multiplicity <= 1 {
+        return Ok(());
+    }
+    let (_, dfbs) = correlation_aux(cfg, sys)?;
+    ferric_mp2::u_mp3::u_mp3_preflight(
+        mol,
+        sys.basis().nbasis(),
+        dfbs.basis().nbasis(),
+        cfg.mp2.frozen_core.resolve(mol),
+        false,
+        ferric_core::memory::resolve_budget_bytes(budget),
+    )
+    .map_err(|e| {
+        CliError::verbatim(format!(
+            "error: method.kind = \"mp3\" (open shell) does not fit the memory budget; \
+             refused before the SCF.\n{e}\nhint: more frozen core ([mp2] frozen_core), a \
+             smaller [mp2] auxbasis or basis, or a larger [memory] budget_gb reduce it."
+        ))
+    })
 }
 
 /// Refuse, BEFORE the SCF, a `kind = "opmp3"` run whose canonical amplitude

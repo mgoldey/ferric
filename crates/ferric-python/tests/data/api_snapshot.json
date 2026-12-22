@@ -6579,6 +6579,61 @@
     }
    }
   },
+  "SumBlocks": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "n"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "avail_bytes"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "per_term_bytes"
+    },
+    {
+     "default": "Ellipsis",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "block"
+    }
+   ],
+   "members": {
+    "block": {
+     "kind": "attribute"
+    },
+    "blocks_in": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "p0"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "p1"
+      }
+     ]
+    },
+    "outer": {
+     "kind": "attribute"
+    },
+    "spans": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    }
+   }
+  },
   "SymmetricRhfResult": {
    "constructor": null,
    "members": {
@@ -8822,6 +8877,13 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "result"
+   }
+  ],
+  "numeric_budget": [
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
    }
   ],
   "on_progress": [

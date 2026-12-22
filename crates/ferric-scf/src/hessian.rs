@@ -4171,6 +4171,14 @@ fn cphf_block(
             )?,
         ),
     };
+    if width < full {
+        ferric_core::memory::choices::record_changed(
+            "cphf-block",
+            format!("{width} coordinates per lockstep block"),
+            ferric_core::memory::resolve_numeric_budget(None),
+            format!("the free memory does not hold {full}"),
+        );
+    }
     if width == 1 && full > 1 {
         ferric_core::memory::warn_width_collapsed(
             CPHF_BLOCK_PLANE,

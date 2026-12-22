@@ -14,7 +14,11 @@ excitation space, for atoms and small molecules.
 
 This section covers a closed-shell RHF reference. The spin-orbital form for
 an open-shell reference is the same code path through
-`ferric-rpa/src/exchange_variants.rs::RingProblem` and is not derived here.
+`ferric-rpa/src/exchange_variants.rs::RingProblem` and is not derived here;
+its unrestricted channels (spin-conserving and spin-flip) are checked against a
+dense spin-orbital brute force in the unit test
+`unrestricted_matches_brute_force_spin_orbitals`, and the CLI kind `rpax` and
+Python `run_u_rpax` run it on a UHF reference.
 
 | Symbol | Meaning | Code name |
 |---|---|---|

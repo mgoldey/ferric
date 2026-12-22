@@ -635,7 +635,7 @@ fn oo_rimp2_on_a_doublet_runs_unrestricted_orbital_optimization() {
 /// What stays refused on the open-shell MP2 route, each for a stated
 /// reason: no unrestricted OO-MP2 nuclear gradient (oo-rimp2 optimize),
 /// kappa-MP2 is closed-shell only, and kinds with no open-shell variant
-/// (mp3). Dropping any of these guards makes the corresponding run go
+/// (ccd). Dropping any of these guards makes the corresponding run go
 /// ahead. Open-shell rimp2 optimize is NOT refused: it runs on the
 /// unrestricted RI-MP2 gradient (`open_shell_rimp2_optimize_runs`).
 #[test]
@@ -668,8 +668,8 @@ fn open_shell_mp2_refuses_what_it_cannot_honour() {
     );
     assert_refused(
         &run_toml(
-            "mp3_triplet",
-            &body_at(water, 3, "sto-3g", "mp3", "energy", mp2),
+            "ccd_triplet",
+            &body_at(water, 3, "sto-3g", "ccd", "energy", mp2),
         ),
         &["multiplicity = 3", "closed-shell"],
     );

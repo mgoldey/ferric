@@ -70,6 +70,7 @@ use std::collections::HashMap;
 
 use ndarray::{Array1, Array2, Array3};
 
+use super::choices;
 use super::pool::{MemoryPool, Reservation as PoolReservation};
 use crate::FerricError;
 
@@ -81,7 +82,10 @@ pub const F64_BYTES: usize = 8;
 ///
 /// A width that k-blocks an accumulation changes the last bits, so a width
 /// must be a function of the shape and the bytes it may use, never of the
-/// thread count or the storage tier. Every width helper goes through
+/// thread count or the storage tier. Those bytes must come from
+/// [`numeric_budget`](super::numeric_budget), not from live memory or what a
+/// pool has left; a kernel that can hold a fixed block cuts its sum with
+/// [`SumBlocks`] instead, and the budget then moves no bits at all. Every width helper goes through
 /// [`width_within`](WidthRule::width_within) (or [`widest_fitting`] when its
 /// cost is not linear in the width) so the rule is stated once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +118,169 @@ impl WidthRule {
         let align = self.align.max(1);
         (clamped - clamped % align).max(self.min)
     }
+
+    /// The width at `site` of something that has no other storage tier (a
+    /// Krylov subspace, a block of right-hand sides): the one
+    /// `budget_share` bytes of the numeric budget `budget` hold, recorded, or
+    /// the smaller one `live` bytes hold, recorded as a change
+    /// ([`choices`]). `unit` names what is counted.
+    #[must_use]
+    pub fn for_site(
+        self,
+        site: &'static str,
+        (budget, budget_share): (super::BudgetResolution, usize),
+        live: usize,
+        per_unit_bytes: usize,
+        unit: &str,
+    ) -> usize {
+        let at = |bytes: usize| self.width_within(bytes, per_unit_bytes);
+        let (want, have, full) = (at(budget_share), at(live), at(usize::MAX));
+        if have < want {
+            let why = format!("{:.3} GB free do not hold {want}", live as f64 / 1e9);
+            choices::record_changed(site, format!("{have} {unit}"), budget, why);
+            return have;
+        }
+        let chosen = format!("{want} {unit}");
+        if want < full {
+            choices::record_narrowed(site, chosen, budget, format!("{full} do not fit"));
+        } else {
+            choices::record(site, chosen, budget);
+        }
+        want
+    }
+}
+
+/// Terms per block of a long accumulated sum: a GEMM whose contracted
+/// dimension is this runs near full speed, and a sum of block sums has a
+/// smaller rounding bound than one long sum.
+pub const SUM_BLOCK: usize = 256;
+
+/// [`SUM_BLOCK`] for a sum whose every term adds a whole occupied index to
+/// the contracted dimension (`Σ_P Σ_j`): 32 terms contract over `32·nocc`, and
+/// the intermediates, which carry a virtual pair per term, stay small enough
+/// for ordinary budgets to hold a whole block.
+pub const PAIR_SUM_BLOCK: usize = 32;
+
+/// How a sum over `0..n` is cut: into blocks of `block` terms at multiples of
+/// `block`, added in order, of which `outer` terms' worth are held at a time.
+///
+/// `block` decides the bits and is a constant of the kernel, so every budget
+/// that holds one block gives the same bits; `outer`, a multiple of it (or
+/// `n`), sets only memory and I/O. A budget too small for one block narrows
+/// the block itself: that run differs in the last digits and must say so
+/// ([`SumBlocks::narrowed_from`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SumBlocks {
+    /// Terms per block, at least 1.
+    pub block: usize,
+    /// Terms held at a time: a multiple of `block`, or `n`.
+    pub outer: usize,
+}
+
+impl SumBlocks {
+    /// The cut of `0..n` into blocks of `block` terms (all of `n` when that is
+    /// fewer) whose `outer` terms of `per_term_bytes` each fit `avail_bytes`.
+    #[must_use]
+    pub fn within(n: usize, block: usize, avail_bytes: usize, per_term_bytes: usize) -> Self {
+        let n = n.max(1);
+        let block = block.clamp(1, n);
+        let fit = WidthRule::up_to(n).width_within(avail_bytes, per_term_bytes);
+        if fit < block {
+            return SumBlocks {
+                block: fit,
+                outer: fit,
+            };
+        }
+        SumBlocks {
+            block,
+            outer: if fit == n { n } else { fit - fit % block },
+        }
+    }
+
+    /// [`within`](Self::within) for `site`, from one `share`-th of
+    /// [`numeric_budget`](super::numeric_budget)`(explicit)`, admitted against
+    /// what the process pool has free (the resolved budget without one).
+    ///
+    /// A block the numeric budget does not hold narrows, printed and recorded
+    /// ([`choices::record_narrowed`]). Live memory normally moves `outer` only;
+    /// where not even one block is free the block narrows too, and that is
+    /// recorded as a change ([`choices::record_changed`]).
+    #[must_use]
+    pub fn for_site(
+        site: &'static str,
+        n: usize,
+        block: usize,
+        (explicit, share): (Option<usize>, usize),
+        per_term_bytes: usize,
+    ) -> Self {
+        let budget = super::resolve_numeric_budget(explicit);
+        let mut cut = Self::within(n, block, budget.bytes / share.max(1), per_term_bytes);
+        let text = |b: usize| format!("sum of {n} terms in blocks of {b}");
+        if let Some(nominal) = cut.narrowed_from(n, block) {
+            choices::record_narrowed(
+                site,
+                text(cut.block),
+                budget,
+                format!("a block of {nominal} does not fit"),
+            );
+        } else {
+            choices::record(site, text(cut.block), budget);
+        }
+        let room = super::pool::global_available_bytes()
+            .unwrap_or_else(|| super::resolve_budget_bytes(explicit));
+        let live = Self::within(n, cut.block, room, per_term_bytes);
+        if live.block < cut.block {
+            choices::record_changed(
+                site,
+                text(live.block),
+                budget,
+                format!(
+                    "{:.3} GB free, a block of {} needs {:.3} GB",
+                    room as f64 / 1e9,
+                    cut.block,
+                    cut.block.saturating_mul(per_term_bytes) as f64 / 1e9
+                ),
+            );
+            return live;
+        }
+        cut.outer = cut.outer.min(live.outer);
+        cut
+    }
+
+    /// The nominal block (`block`, or `n` when that is fewer) if the budget
+    /// did not hold it and this cut is narrower.
+    #[must_use]
+    pub fn narrowed_from(&self, n: usize, block: usize) -> Option<usize> {
+        let nominal = block.clamp(1, n.max(1));
+        (self.block < nominal).then_some(nominal)
+    }
+
+    /// The outer spans `[p0, p1)` of `0..n`.
+    pub fn spans(&self, n: usize) -> impl Iterator<Item = (usize, usize)> {
+        let outer = self.outer.max(1);
+        (0..n).step_by(outer).map(move |p| (p, (p + outer).min(n)))
+    }
+
+    /// The blocks inside `[p0, p1)`, cut at multiples of `block` counted from
+    /// zero, so any span of whole blocks gives the same blocks.
+    pub fn blocks_in(&self, p0: usize, p1: usize) -> impl Iterator<Item = (usize, usize)> {
+        sum_blocks(self.block, p0, p1)
+    }
+}
+
+/// `[p0, p1)` cut at the multiples of `block` counted from zero.
+pub fn sum_blocks(block: usize, p0: usize, p1: usize) -> impl Iterator<Item = (usize, usize)> {
+    let block = block.max(1);
+    let mut lo = p0;
+    std::iter::from_fn(move || {
+        if lo >= p1 {
+            return None;
+        }
+        let hi = ((lo / block + 1) * block).min(p1);
+        let out = (lo, hi);
+        lo = hi;
+        Some(out)
+    })
 }
 
 /// The widest `w` in `1..=max` for which `fits(w)` holds, or 1 when even

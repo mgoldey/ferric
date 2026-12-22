@@ -441,6 +441,7 @@ RESULT_SCHEMA: dict[str, ResultSchema] = {
     "SplitRiJ": _s("memory_bytes naux"),
     "StoreDiis": _s(""),
     "StoreWant": _s("cols label movable panel_rows recomputable rows"),
+    "SumBlocks": _s("block outer"),
     "SymmetricRhfResult": _s(
         (
             "converged energy iterations max_symmetrization_shift "

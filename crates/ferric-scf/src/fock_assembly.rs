@@ -71,7 +71,7 @@
 //! are convergence-critical — folding them into one spin-generic driver is a
 //! separate, carefully-validated refactor, not a drive-by extraction.
 
-use crate::df_j::{DfJ, ResolvedRiJPrecision, RiJPrecision};
+use crate::df_j::{DfJ, ResolvedRiJPrecision, RiJPrecision, RiJPrecisionSource};
 use crate::df_k::{DfK, PairRoute};
 use crate::fock::KBuilder;
 use crate::options::{AuxBasis, KBuilderKind};
@@ -274,6 +274,44 @@ impl JkRoute {
     }
 }
 
+/// The two budgets of a density-fitted J/K set-up.
+#[derive(Clone, Copy, Debug)]
+pub struct JkBudget {
+    /// What the tensors may hold (admission and storage tiers).
+    pub live: usize,
+    /// What the route is chosen from
+    /// ([`ferric_core::memory::resolve_numeric_budget`]).
+    pub numeric: ferric_core::memory::BudgetResolution,
+}
+
+impl JkBudget {
+    /// `live` bytes for the tensors, the route from the config's budget
+    /// (`RhfConfig::three_index_budget_bytes`, 0 when unset).
+    pub fn new(live: usize, config_bytes: usize) -> Self {
+        let set = crate::rhf::set_three_index_budget(config_bytes);
+        Self {
+            live,
+            numeric: ferric_core::memory::resolve_numeric_budget(set),
+        }
+    }
+
+    /// One explicit budget for both.
+    pub fn explicit(bytes: usize) -> Self {
+        Self {
+            live: bytes,
+            numeric: ferric_core::memory::BudgetResolution {
+                bytes,
+                source: ferric_core::memory::BudgetSource::Explicit,
+            },
+        }
+    }
+}
+
+/// The record of numerical choices names the fitted J/K route under this.
+pub(crate) const RI_JK_ROUTE: &str = "ri-jk-route";
+/// That record's text for Split-RI-J.
+const SPLIT_J: &str = "J by Split-RI-J";
+
 /// Build the (optional) DF-J and DF-K fitters for one non-RSH (ω = 0) SCF
 /// setup, sharing a single [`PreparedBasis`] when `j_aux == k_aux`.
 ///
@@ -303,7 +341,7 @@ impl JkRoute {
 /// `j_precision` is the RESOLVED [`RiJPrecision`] of the RI-J tensor and why
 /// (`config.resolved_ri_j_precision()`); the builder's own
 /// [`RiJ::precision`](crate::split_rij::RiJ::precision) says what was used
-/// (an f32 request falls back to f64 when the f32 tier declines, and
+/// (f64 for an f32 request under a `disk`/`direct` storage policy, and
 /// Split-RI-J has no tensor).
 /// What an SCF asks of its DF-K beyond the aux basis: the storage
 /// precision (`config.ri_k_precision`, resolved) and the configured
@@ -323,7 +361,7 @@ pub(crate) fn build_df_jk<'a>(
     prep: &PreparedBasis,
     j_aux: Option<&crate::FitBasis>,
     k_aux: Option<&crate::FitBasis>,
-    ooc_budget: usize,
+    budget: JkBudget,
     j_pair_thresh: f64,
     resolved: ResolvedRiJPrecision,
     k_request: DfKRequest,
@@ -336,9 +374,9 @@ pub(crate) fn build_df_jk<'a>(
             op,
             prep,
             (j_aux, k_aux),
-            ooc_budget,
-            (j_pair_thresh, resolved.site),
-            j_precision,
+            budget,
+            j_pair_thresh,
+            resolved,
             k_request,
         )
     })?;
@@ -348,6 +386,14 @@ pub(crate) fn build_df_jk<'a>(
         j.route_device_by(resolved.site);
     }
     note_df_k_built(out.1.is_some());
+    if let Some(j) = out.0.as_ref() {
+        let j = match j {
+            RiJ::Pair(_) => "J and K from the pair-major tensor".to_string(),
+            RiJ::Split(_) => SPLIT_J.to_string(),
+            RiJ::Stored(s) => format!("J from the {} tensor", s.precision()),
+        };
+        ferric_core::memory::choices::record(RI_JK_ROUTE, j, budget.numeric);
+    }
     if let (Some(j), Some(rl)) = (out.0.as_ref(), crate::runlog::log()) {
         rl.note(
             "ri_j_tensor",
@@ -391,12 +437,14 @@ fn build_df_jk_impl<'a>(
     op: Operator,
     prep: &PreparedBasis,
     (j_aux, k_aux): (Option<&crate::FitBasis>, Option<&crate::FitBasis>),
-    ooc_budget: usize,
-    (j_pair_thresh, j_site): (f64, ferric_core::gpu::DeviceSite),
-    j_precision: RiJPrecision,
+    budget: JkBudget,
+    j_pair_thresh: f64,
+    resolved: ResolvedRiJPrecision,
     k_request: DfKRequest,
 ) -> Result<(Option<RiJ<'a>>, Option<DfK<'a>>), FerricError> {
+    let (j_precision, j_site) = (resolved.precision, resolved.site);
     let k_precision = k_request.precision;
+    let ooc_budget = budget.live;
     if j_aux.is_none() && k_aux.is_none() {
         return Ok((None, None));
     }
@@ -425,44 +473,39 @@ fn build_df_jk_impl<'a>(
             // ranks on several, `PairMajor::build_on`): the route, and with it
             // the RI-J precision it implies, must not depend on how many ranks
             // run.
-            let metric = match pair_major_fitters(
-                ctx,
-                op,
-                (prep, &dfbs),
-                ooc_budget,
-                j_pair_thresh,
-                k_request,
-            )? {
-                PairRoute::Taken((df_j, df_k)) if !crate::df_j::dfj_f32_wanted(j_precision) => {
-                    return Ok((Some(df_j), Some(df_k)));
-                }
-                // An f32 RI-J beside the pair tensor's K: the pair tensor's own
-                // J is f64, so J comes from the f32 aux-major tensor the
-                // request asks for, banded over the ranks as on the aux route
-                // (`pair_major_fitters`).
-                PairRoute::Taken((pair_j, df_k)) => {
-                    drop(pair_j);
-                    let left = ooc_budget.saturating_sub(df_k.resident_tensor_bytes());
-                    let df_j = DfJ::new_for_jk(
-                        op,
-                        mol,
-                        prep,
-                        &dfbs,
-                        left,
-                        Some(ctx),
-                        j_pair_thresh,
-                        j_precision,
-                        j_site,
-                    );
-                    // No collective inside, but the SCF's first J/K
-                    // reduction follows: a rank whose RI-J set-up failed
-                    // must not leave the others in it.
-                    let df_j = agree_ok(ctx, df_j, RI_J_SET_UP)?;
-                    return Ok((Some(RiJ::Stored(df_j)), Some(df_k)));
-                }
-                // What the declined attempt computed of DF-K's metric.
-                PairRoute::Declined(metric) => metric,
-            };
+            let metric =
+                match pair_major_fitters(ctx, op, (prep, &dfbs), budget, j_pair_thresh, k_request)?
+                {
+                    PairRoute::Taken((df_j, df_k)) if !crate::df_j::dfj_f32_wanted(j_precision) => {
+                        return Ok((Some(df_j), Some(df_k)));
+                    }
+                    // An f32 RI-J beside the pair tensor's K: the pair tensor's own
+                    // J is f64, so J comes from the f32 aux-major tensor the
+                    // request asks for, banded over the ranks as on the aux route
+                    // (`pair_major_fitters`).
+                    PairRoute::Taken((pair_j, df_k)) => {
+                        drop(pair_j);
+                        let left = ooc_budget.saturating_sub(df_k.resident_tensor_bytes());
+                        let df_j = DfJ::new_for_jk(
+                            op,
+                            mol,
+                            prep,
+                            &dfbs,
+                            left,
+                            Some(ctx),
+                            j_pair_thresh,
+                            j_precision,
+                            j_site,
+                        );
+                        // No collective inside, but the SCF's first J/K
+                        // reduction follows: a rank whose RI-J set-up failed
+                        // must not leave the others in it.
+                        let df_j = agree_ok(ctx, df_j, RI_J_SET_UP)?;
+                        return Ok((Some(RiJ::Stored(df_j)), Some(df_k)));
+                    }
+                    // What the declined attempt computed of DF-K's metric.
+                    PairRoute::Declined(metric) => metric,
+                };
             // The shared aux-major raw tensor is single-rank ONLY. Under MPI
             // the two sides need different extents — DfJ holds just its own
             // band `ctx.aux_band(naux)`, while DfK needs the FULL aux range
@@ -499,14 +542,17 @@ fn build_df_jk_impl<'a>(
                     k_precision,
                     metric,
                 )?);
-                // DF-K has its dressed copy now. A raw tensor that was spilled
-                // or is recomputed becomes RI-J's f32 tensor by one streamed
-                // pass under `auto` when f32 is asked for and fits beside the
-                // dressed band (the values the resident route stores).
-                // Otherwise Split-RI-J for J when asked, or under `auto` when
-                // raw is not resident (J would pay that every pass): the raw
-                // tensor is then freed here instead of kept for J.
-                let raw = if jk_storage() == JkStorage::Auto {
+                // DF-K has its dressed copy now. J is Split-RI-J when asked,
+                // or under `auto` when the numeric budget would not hold J's
+                // tensor beside the dressed band: the raw tensor is then
+                // freed here. Otherwise a raw tensor that live memory spilled
+                // or recomputes becomes RI-J's f32 tensor by one streamed pass
+                // when f32 is asked for and fits beside the dressed band, and
+                // failing that J is Split-RI-J too, not a pass over the
+                // integrals per build (an explicit f32 request keeps its
+                // values and pays for that pass).
+                let mut split = split_j_for_shared_raw(op, (prep, &dfbs), budget, beside, resolved);
+                let raw = if !split && jk_storage() == JkStorage::Auto {
                     match DfJ::from_streamed_source_f32(
                         raw,
                         op,
@@ -526,26 +572,32 @@ fn build_df_jk_impl<'a>(
                 } else {
                     raw
                 };
-                let mut df_j = Some(
-                    if split_j_for_shared_raw(op, prep, &dfbs, raw.is_resident()) {
-                        drop(raw);
-                        RiJ::Split(Box::new(crate::split_rij::SplitRiJ::new(
-                            op,
-                            prep,
-                            &dfbs,
-                            j_pair_thresh,
-                        )?))
-                    } else {
-                        RiJ::Stored(DfJ::from_source_beside(
-                            raw,
-                            op,
-                            &dfbs,
-                            (ooc_budget, rij_f32_beside(df_k.as_ref(), ooc_budget)),
-                            Some(ctx),
-                            j_precision,
-                        )?)
-                    },
-                );
+                if !split
+                    && jk_storage() == JkStorage::Auto
+                    && !raw.is_resident()
+                    && auto_may_split(op, (prep, &dfbs), resolved)
+                {
+                    note_auto_split(SplitReason::FreeMemory, budget, j_precision);
+                    split = true;
+                }
+                let mut df_j = Some(if split {
+                    drop(raw);
+                    RiJ::Split(Box::new(crate::split_rij::SplitRiJ::new(
+                        op,
+                        prep,
+                        &dfbs,
+                        j_pair_thresh,
+                    )?))
+                } else {
+                    RiJ::Stored(DfJ::from_source_beside(
+                        raw,
+                        op,
+                        &dfbs,
+                        (ooc_budget, rij_f32_beside(df_k.as_ref(), ooc_budget)),
+                        Some(ctx),
+                        j_precision,
+                    )?)
+                });
                 yield_device_to_k(&mut df_j, &df_k);
                 return Ok((df_j, df_k));
             }
@@ -606,9 +658,9 @@ fn build_df_jk_impl<'a>(
             mol,
             op,
             (prep, &dfbs),
-            ooc_budget,
-            (j_pair_thresh, j_site),
-            j_precision,
+            budget,
+            j_pair_thresh,
+            resolved,
         )?)
     } else {
         None
@@ -656,7 +708,7 @@ fn pair_major_fitters<'a>(
     ctx: &'a ParallelContext,
     op: Operator,
     (prep, dfbs): (&PreparedBasis, &PreparedBasis),
-    budget: usize,
+    budget: JkBudget,
     pair_thresh: f64,
     k: DfKRequest,
 ) -> Result<PairRoute<(RiJ<'a>, DfK<'a>)>, FerricError> {
@@ -675,11 +727,11 @@ fn pair_major_fitters<'a>(
         )? {
             PairRoute::Taken(tensor) if ctx.reduces() => {
                 let df_j = RiJ::Pair(crate::df_pair::PairJ::new_on(tensor.clone(), ctx));
-                PairRoute::Taken((df_j, DfK::from_pair_major(tensor, budget, Some(ctx))))
+                PairRoute::Taken((df_j, DfK::from_pair_major(tensor, budget.live, Some(ctx))))
             }
             PairRoute::Taken(tensor) => {
                 let df_j = RiJ::Pair(crate::df_pair::PairJ::new(tensor.clone()));
-                PairRoute::Taken((df_j, DfK::from_pair_major(tensor, budget, None)))
+                PairRoute::Taken((df_j, DfK::from_pair_major(tensor, budget.live, None)))
             }
             PairRoute::Declined(metric) => PairRoute::Declined(metric),
         },
@@ -691,12 +743,9 @@ fn pair_major_fitters<'a>(
 /// the layout the request and the inputs determine
 /// ([`DfK::nominal_band_bytes`]: square f64 only when forced, else packed at
 /// the request or packed f64 after an out-of-range fallback), else nothing
-/// without DF-K. The RI-J precision must depend on the budget only, so neither
-/// whether the band stayed in core nor the square fallback the pool can force
-/// is read. When the pool did force the square layout, the band held beside
-/// the conversion exceeds what was counted by at most the square minus the
-/// packed size; like the soft f32 pool charge (`f32_store::charge_f32`), that
-/// overrun is accepted for a deterministic precision.
+/// without DF-K. It decides only whether RI-J holds an f32 tensor or reads the
+/// same values from raw; the pool then charges the f32 tensor beside the band
+/// actually held.
 fn rij_f32_beside(df_k: Option<&DfK<'_>>, budget: usize) -> usize {
     df_k.map_or(0, |k| {
         budget_placed_band_bytes(k.nominal_band_bytes(), budget)
@@ -782,12 +831,27 @@ fn warn_split_bypassed(why: &str) {
     }
 }
 
+/// May `auto` build J by Split-RI-J when memory does not hold the tensor? Not
+/// for an explicit f32 request, which keeps the f32 values from any tier (the
+/// default f32 does not ask for them: Split-RI-J is the same RI-J without the
+/// rounding), nor for an operator or bases Split-RI-J does not support.
+fn auto_may_split(
+    op: Operator,
+    (prep, dfbs): (&PreparedBasis, &PreparedBasis),
+    resolved: ResolvedRiJPrecision,
+) -> bool {
+    let f32_asked_for = resolved.source == RiJPrecisionSource::Explicit
+        && crate::df_j::dfj_f32_wanted(resolved.precision);
+    !f32_asked_for && crate::split_rij::SplitRiJ::supports(op, prep, dfbs)
+}
+
 /// The RI-J builder when J has its own tensor (no DF-K sharing it).
 ///
-/// Split-RI-J for `jk_storage = "split"`, and under `auto` when the stored
-/// tensor would not be held in memory in any tier (`DfJ::stored_fits_in_memory`,
-/// the builders' own fit checks), single rank, for an operator and bases Split-RI-J
-/// supports. Measured on danuglipron PBE/def2-SVP: Split-RI-J 81 s against
+/// Split-RI-J for `jk_storage = "split"`, and under `auto` when no memory tier
+/// holds the tensor ([`DfJ::stored_fits`]), single rank, where
+/// [`auto_may_split`]. The numeric budget decides; free memory only when it
+/// does not hold what the budget does, which is printed and recorded as a
+/// change. Measured on danuglipron PBE/def2-SVP: Split-RI-J 81 s against
 /// 584 s recomputing and 600 s spilling the tensor (46 s held in memory).
 /// Otherwise the stored [`DfJ`], which picks its own tier.
 fn j_only_builder<'a>(
@@ -795,10 +859,11 @@ fn j_only_builder<'a>(
     mol: &Molecule,
     op: Operator,
     (prep, dfbs): (&PreparedBasis, &PreparedBasis),
-    ooc_budget: usize,
-    (j_pair_thresh, j_site): (f64, ferric_core::gpu::DeviceSite),
-    j_precision: RiJPrecision,
+    budget: JkBudget,
+    j_pair_thresh: f64,
+    resolved: ResolvedRiJPrecision,
 ) -> Result<RiJ<'a>, FerricError> {
+    let (j_precision, j_site) = (resolved.precision, resolved.site);
     use crate::split_rij::SplitRiJ;
     use ferric_integrals::three_index_source::{jk_storage, JkStorage};
     let single = ctx.size <= 1;
@@ -815,17 +880,23 @@ fn j_only_builder<'a>(
                 j_pair_thresh,
             )?)));
         }
-        JkStorage::Auto if single && SplitRiJ::supports(op, prep, dfbs) => {
+        JkStorage::Auto if single && auto_may_split(op, (prep, dfbs), resolved) => {
             let v = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-            if !DfJ::stored_fits_in_memory(
+            let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
+            let [by_budget, now] = DfJ::stored_fits(
                 op,
                 (prep, dfbs),
-                ooc_budget,
-                (j_pair_thresh, j_site),
-                &v,
+                [(budget.numeric.bytes, usize::MAX), (budget.live, free)],
+                Some((j_pair_thresh, j_site, &v)),
                 j_precision,
-            ) {
-                note_auto_split();
+            );
+            if !(by_budget && now) {
+                let why = if by_budget {
+                    SplitReason::FreeMemory
+                } else {
+                    SplitReason::Budget
+                };
+                note_auto_split(why, budget, j_precision);
                 return Ok(RiJ::Split(Box::new(SplitRiJ::with_metric(
                     op,
                     prep,
@@ -842,7 +913,7 @@ fn j_only_builder<'a>(
         mol,
         prep,
         dfbs,
-        ooc_budget,
+        budget.live,
         Some(ctx),
         j_pair_thresh,
         j_precision,
@@ -853,26 +924,39 @@ fn j_only_builder<'a>(
 }
 
 /// Shared J/K raw tensor (single rank): J by Split-RI-J for `"split"`, or
-/// under `auto` when the raw tensor is not resident (spilled or recomputed)
-/// and Split-RI-J supports the operator and bases.
+/// under `auto` when the numeric budget would not hold J's tensor beside
+/// DF-K's dressed band of `dressed` bytes (a band it does not hold is spilled
+/// and counts nothing) and [`auto_may_split`].
 fn split_j_for_shared_raw(
     op: Operator,
-    prep: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    raw_resident: bool,
+    bases: (&PreparedBasis, &PreparedBasis),
+    budget: JkBudget,
+    dressed: usize,
+    resolved: ResolvedRiJPrecision,
 ) -> bool {
-    use ferric_integrals::three_index_source::{jk_storage, JkStorage};
     match jk_storage() {
         JkStorage::Split => true,
-        JkStorage::Auto => {
-            let split = !raw_resident && crate::split_rij::SplitRiJ::supports(op, prep, dfbs);
-            if split {
-                note_auto_split();
+        JkStorage::Auto if auto_may_split(op, bases, resolved) => {
+            let numeric = budget.numeric.bytes;
+            let left = budget_beside(numeric, budget_placed_band_bytes(dressed, numeric));
+            let rooms = [(left, usize::MAX)];
+            let [fits] = DfJ::stored_fits(op, bases, rooms, None, resolved.precision);
+            if !fits {
+                note_auto_split(SplitReason::Budget, budget, resolved.precision);
             }
-            split
+            !fits
         }
         _ => false,
     }
+}
+
+/// What does not hold the RI-J tensor `auto` replaces by Split-RI-J.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SplitReason {
+    /// The numeric budget: the same choice on every machine.
+    Budget,
+    /// The memory free now, under a budget that would hold it.
+    FreeMemory,
 }
 
 /// `auto` chose Split-RI-J: say so once per build (stderr and the run log,
@@ -885,13 +969,35 @@ fn split_j_for_shared_raw(
 /// run reports. Since free-atom raw tensors are admitted against the pool's
 /// free bytes (8eb6856e9), a tiny budget spills them and their SCFs take
 /// Split-RI-J instead of failing, so both are logged in one run.
-fn note_auto_split() {
+///
+/// A switch forced by free memory is also recorded as a change of the J/K
+/// route ([`ferric_core::memory::choices`], the certificate). Where the tensor
+/// would have been f32, both say what the energy may differ by.
+fn note_auto_split(why: SplitReason, budget: JkBudget, precision: RiJPrecision) {
     let guess = crate::runlog::in_sub_solve();
+    let reason = match why {
+        SplitReason::Budget => "the RI-J tensor does not fit the memory budget",
+        SplitReason::FreeMemory => "the RI-J tensor does not fit the free memory",
+    };
+    let differs = if crate::df_j::dfj_f32_wanted(precision) {
+        ". The energy can differ by the f32 storage error (up to ~1e-5 Ha) from a run that \
+         held the f32 tensor; ri_j_precision = \"f64\" removes that"
+    } else {
+        ""
+    };
     eprintln!(
-        "[jk_storage] auto{}: the RI-J tensor does not fit the memory budget; \
-         J by Split-RI-J (recomputed in contracted form each build, no stored J tensor)",
+        "[jk_storage] auto{}: {reason}; J by Split-RI-J (f64, recomputed in contracted form \
+         each build, no stored J tensor){differs}",
         if guess { " (free-atom guess SCF)" } else { "" }
     );
+    if why == SplitReason::FreeMemory && !guess {
+        ferric_core::memory::choices::record_changed(
+            RI_JK_ROUTE,
+            SPLIT_J,
+            budget.numeric,
+            format!("{reason}{differs}"),
+        );
+    }
     if let Some(rl) = crate::runlog::log() {
         rl.note(
             if guess {
@@ -899,7 +1005,7 @@ fn note_auto_split() {
             } else {
                 "ri_j_auto_split"
             },
-            serde_json::json!({ "reason": "the RI-J tensor does not fit the memory budget" }),
+            serde_json::json!({ "reason": reason }),
         );
     }
 }
@@ -1775,9 +1881,13 @@ mod tests {
                 op,
                 &prep,
                 (Some(&jk), Some(&jk)),
-                budget,
-                (0.0, ferric_core::gpu::DeviceSite::plain(nao)),
-                RiJPrecision::F32,
+                JkBudget::explicit(budget),
+                0.0,
+                ResolvedRiJPrecision {
+                    precision: RiJPrecision::F32,
+                    source: RiJPrecisionSource::Explicit,
+                    site: ferric_core::gpu::DeviceSite::plain(nao),
+                },
                 DfKRequest {
                     precision: RiKPrecision::F64,
                     gc_rotation: None,
@@ -1829,6 +1939,93 @@ mod tests {
             bits(&run_j(&mut j_new)),
             "J moved"
         );
+    }
+
+    /// Free memory that does not hold the fitted J/K tensors the budget does
+    /// changes the algorithm, recorded as a change, and not the approximation:
+    /// J by Split-RI-J (from a J-only tensor, one shared with RI-K, or the
+    /// pair-major tensor) is the same RI-J, and K the same RI-K, to 1e-9 of
+    /// the f64 tensors'. An explicit f32 request keeps the f32 tensor's values.
+    #[test]
+    fn free_memory_changes_the_fitted_jk_algorithm_and_not_the_matrices() {
+        use crate::fock::{JBuilder, KBuilder};
+        use ferric_core::memory::{choices, pool, resolve_numeric_budget};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        assert_eq!(jk_storage(), JkStorage::Auto, "vacuous under a fixed tier");
+        let mol = ferric_testkit::molecules::water_xyz();
+        let prep =
+            PreparedBasis::new(&mol, &ferric_core::basis::bundled("def2-svp").unwrap()).unwrap();
+        let (ctx, op) = (ParallelContext::default(), Operator::coulomb());
+        let jk = crate::FitBasis::default_jk();
+        let nao = prep.nbasis();
+        let naux = jk.prepare(&mol).unwrap().nbasis();
+        // One byte per packed element: under the f32 tensor's four.
+        let small = nao * (nao + 1) / 2 * naux;
+        const ROOM: usize = 1 << 33;
+        let d = Array2::from_shape_fn((nao, nao), |(i, j)| 1.0 / (1.0 + i.abs_diff(j) as f64));
+        // J's route and stored precision, whether a change was recorded, J, K.
+        let run = |(pair, with_k): (bool, bool), precision, source, capacity: usize| {
+            let _layout = crate::df_pair::override_pair_layout_for_test(pair);
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(capacity));
+            let budget = JkBudget {
+                live: ROOM,
+                numeric: resolve_numeric_budget(Some(ROOM)),
+            };
+            let resolved = ResolvedRiJPrecision {
+                precision,
+                source,
+                site: ferric_core::gpu::DeviceSite::plain(nao),
+            };
+            let k_request = DfKRequest {
+                precision: crate::df_k::RiKPrecision::F64,
+                gc_rotation: None,
+            };
+            let aux = (Some(&jk), with_k.then_some(&jk));
+            let (j, k) =
+                build_df_jk_impl(&ctx, &mol, op, &prep, aux, budget, 0.0, resolved, k_request)
+                    .unwrap();
+            let mut j = j.unwrap();
+            let (mut jm, mut km) = (Array2::zeros((nao, nao)), Array2::zeros((nao, nao)));
+            j.build(&d, &mut jm).unwrap();
+            if let Some(mut k) = k {
+                k.build(&d, &mut km).unwrap();
+            }
+            let route = match j {
+                RiJ::Pair(_) => "pair",
+                RiJ::Split(_) => "split",
+                RiJ::Stored(_) => "stored",
+            };
+            let changed = choices::snapshot()
+                .iter()
+                .any(|c| c.site == RI_JK_ROUTE && c.changed.is_some());
+            pool::clear_global();
+            ((route, j.precision(), changed), jm, km)
+        };
+        let max = |a: &Array2<f64>| a.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        use RiJPrecision::{F32, F64};
+        use RiJPrecisionSource::Explicit;
+        for case in [(false, false), (false, true), (true, true)] {
+            let (got, j64, k64) = run(case, F64, Explicit, ROOM);
+            let held = if case.0 { "pair" } else { "stored" };
+            assert_eq!(got, (held, F64, false), "{case:?}: with room");
+            assert!(max(&j64) > 1.0, "vacuous J");
+            assert_eq!(max(&k64) > 1e-2, case.1, "vacuous K");
+            for (precision, source) in [(F64, Explicit), (F32, RiJPrecisionSource::Default)] {
+                let (got, j, k) = run(case, precision, source, small);
+                assert_eq!(got, ("split", F64, true), "{case:?} {precision}");
+                assert!(max(&(&j - &j64)) < 1e-9, "{case:?} {precision}: J");
+                assert!(max(&(&k - &k64)) < 1e-9, "{case:?} {precision}: K");
+            }
+        }
+        for case in [(false, false), (false, true)] {
+            let (_, j64, _) = run(case, F64, Explicit, ROOM);
+            let (got, j32, _) = run(case, F32, Explicit, ROOM);
+            assert_eq!(got, ("stored", F32, false), "{case:?}");
+            assert!(max(&(&j32 - &j64)) > 1e-9, "vacuous: f32 rounds nothing");
+            let (got, j, _) = run(case, F32, Explicit, small);
+            assert_eq!(got, ("stored", F32, false), "{case:?}: explicit f32");
+            assert!(max(&(&j - &j32)) < 1e-11, "{case:?}: not the f32 values");
+        }
     }
 
     /// The four routes `resolve_k_builder`'s warning can name. The two

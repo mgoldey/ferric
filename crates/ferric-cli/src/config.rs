@@ -5725,10 +5725,10 @@ impl Config {
                 "kind = \"{kind}\" accepts an open-shell molecule (on a UHF reference) for \
                  task = \"energy\" only; there is no unrestricted OO-MP2 nuclear gradient"
             ),
-            "linlccd" => "open-shell LinLCCD is library-only (ferric_cc::linlccd_u::u_linlccd); \
-                 both [mp2] linlccd_integrals routes (the closed-shell RI default and \
-                 \"exact\") need a closed-shell RHF reference"
-                .to_string(),
+            "linlccd" | "mp3" | "rpax" => format!(
+                "kind = \"{kind}\" accepts an open-shell molecule (on a UHF reference) for \
+                 task = \"energy\" only; it has no nuclear gradient"
+            ),
             "ccsd" | "ccsd(t)" => format!(
                 "kind = \"{kind}\" accepts an open-shell molecule (on a UHF reference) for \
                  task = \"energy\" only; there is no UCCSD nuclear gradient"
@@ -5738,9 +5738,6 @@ impl Config {
                  kind = \"ccsd\" or \"ccsd(t)\" (spin-blocked UCCSD on a UHF reference)",
                 if kind == "ccd" { "CCD" } else { "EOM-CCSD" }
             ),
-            "rpax" => "RPAx runs on a closed-shell RHF reference only (library: \
-                       ferric_rpa::run_rpax also takes a UHF reference)"
-                .to_string(),
             "drpa" => "dRPA (exact or local) runs on a single restricted occupied space; \
                        no open-shell variant exists in the CLI (open-shell RPA is \
                        kind = \"pdep-rpa\")"
@@ -6753,6 +6750,21 @@ impl Config {
                     .to_string(),
             );
         }
+        if kind == "linlccd" && self.molecule.multiplicity > 1 {
+            // The open-shell route is `ferric_cc::linlccd_u`: RI integrals, and
+            // the variants with an independent (PySCF + numpy) reference test.
+            if exact {
+                return Err(
+                    "[mp2] linlccd_integrals = \"exact\" is closed-shell only (the open-shell \
+                     LinLCCD, ferric_cc::linlccd_u, runs on RI integrals); the molecule has \
+                     multiplicity > 1"
+                        .to_string(),
+                );
+            }
+            ferric_cc::linlccd_u::check_exposed_variant(self.mp2.linlccd_variant()?).map_err(
+                |e| format!("[mp2] linlccd_variant: {e} (the molecule has multiplicity > 1)"),
+            )?;
+        }
         Ok(exact)
     }
 
@@ -6904,7 +6916,7 @@ mod compat_guard_tests {
 
     /// The kinds with an open-shell route for `task = "energy"`, spelled out
     /// here independently of `OPEN_SHELL_ENERGY_KINDS`.
-    const OPEN_SHELL_ENERGY_EXPECTED: [&str; 20] = [
+    const OPEN_SHELL_ENERGY_EXPECTED: [&str; 23] = [
         "uhf",
         "rohf",
         "ksdft",
@@ -6925,6 +6937,9 @@ mod compat_guard_tests {
         "ccsd",
         "ccsd(t)",
         "opmp3",
+        "mp3",
+        "linlccd",
+        "rpax",
     ];
 
     fn cfg(kind: &str, task: &str, extra: &str) -> Config {
@@ -7350,11 +7365,9 @@ mod compat_guard_tests {
     fn closed_shell_kinds_refuse_an_open_shell_molecule() {
         for kind in [
             "rhf",
-            "mp3",
             "ccd",
             "eom-ccsd",
             "drpa",
-            "linlccd",
             "laplace-mp2",
             "bse-tda",
             "wb97x-l-v",
@@ -7524,6 +7537,45 @@ mod compat_guard_tests {
                 assert!(e.contains(kind) && e.contains("d3bj"), "{spec}: {e}");
             }
         }
+    }
+
+    /// mp3, linlccd and rpax take an open-shell molecule for the energy task
+    /// only (no gradient), and the open-shell LinLCCD refuses what has no
+    /// independent reference: `full`, the exact-integral route and `[local]`.
+    #[test]
+    fn open_shell_mp3_linlccd_rpax_are_energy_only_and_linlccd_refuses_full() {
+        for kind in ["mp3", "linlccd", "rpax"] {
+            assert!(cfg(kind, "energy", "").validate_multiplicity(2).is_ok());
+            for task in ["optimize", "frequencies"] {
+                let e = cfg(kind, task, "").validate_multiplicity(2).unwrap_err();
+                assert!(e.contains("task = \"energy\" only"), "{kind}/{task}: {e}");
+            }
+        }
+        let open = |extra: &str| {
+            let mut c = cfg("linlccd", "energy", extra);
+            c.molecule.multiplicity = 2;
+            c.validate_local()
+        };
+        assert!(open("").is_ok());
+        assert!(open("[mp2]\nlinlccd_variant = \"hh\"\n").is_ok());
+        assert!(open("[mp2]\nlinlccd_variant = \"drivers-only\"\n").is_ok());
+        for (extra, what) in [
+            ("[mp2]\nlinlccd_variant = \"full\"\n", "full"),
+            ("[mp2]\nlinlccd_integrals = \"exact\"\n", "exact"),
+            (
+                "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n",
+                "multiplicity",
+            ),
+        ] {
+            let e = open(extra).unwrap_err();
+            assert!(e.contains(what), "{extra}: {e}");
+        }
+        // Closed-shell keeps both.
+        assert!(
+            cfg("linlccd", "energy", "[mp2]\nlinlccd_variant = \"full\"\n")
+                .validate_local()
+                .is_ok()
+        );
     }
 
     /// rimp2, scs-mp2, att-rimp2 and scs-mp2-2terfc optimize an open shell on

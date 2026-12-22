@@ -1,11 +1,12 @@
-//! `MemoryPlan`, `WidthRule` and `widest_fitting`: the memory plan every
+//! `MemoryPlan`, `WidthRule`, `SumBlocks`, `widest_fitting` and
+//! `numeric_budget`: the memory plan every
 //! method declares its large tensors in (`ferric_core::memory::plan`), so a
 //! Python prototype sizes its panels with the rule the Rust methods use and
 //! hands the plan to `decide_all` (`store.rs`).
 
 use super::make_err;
 use ferric_core::memory::plan::{
-    widest_fitting as core_widest_fitting, Lifetime, MemoryPlan, WidthRule,
+    widest_fitting as core_widest_fitting, Lifetime, MemoryPlan, SumBlocks, WidthRule,
 };
 use pyo3::prelude::*;
 
@@ -205,9 +206,67 @@ pub(super) fn widest_fitting(max: usize, fits: Bound<'_, PyAny>) -> PyResult<usi
     }
 }
 
-/// Register `MemoryPlan`, `WidthRule` and `widest_fitting`.
+/// How a sum over `0..n` is cut (`ferric_core::memory::plan::SumBlocks`):
+/// blocks of `block` terms at multiples of `block`, added in order, `outer`
+/// terms held at a time. `block` decides the bits, `outer` only memory and I/O.
+#[pyclass(frozen, eq)]
+#[pyo3(name = "SumBlocks")]
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct PySumBlocks {
+    inner: SumBlocks,
+    n: usize,
+}
+
+#[pymethods]
+impl PySumBlocks {
+    #[new]
+    #[pyo3(signature = (n, avail_bytes, per_term_bytes, block=ferric_core::memory::plan::SUM_BLOCK))]
+    fn new(n: usize, avail_bytes: usize, per_term_bytes: usize, block: usize) -> Self {
+        Self {
+            inner: SumBlocks::within(n, block, avail_bytes, per_term_bytes),
+            n,
+        }
+    }
+    #[getter]
+    fn block(&self) -> usize {
+        self.inner.block
+    }
+    #[getter]
+    fn outer(&self) -> usize {
+        self.inner.outer
+    }
+    /// The `(p0, p1)` spans of `0..n` held at a time.
+    fn spans(&self) -> Vec<(usize, usize)> {
+        self.inner.spans(self.n).collect()
+    }
+    /// The blocks inside `[p0, p1)`, cut at multiples of `block` from zero.
+    fn blocks_in(&self, p0: usize, p1: usize) -> Vec<(usize, usize)> {
+        self.inner.blocks_in(p0, p1).collect()
+    }
+    fn __repr__(&self) -> String {
+        format!(
+            "SumBlocks(n={}, block={}, outer={})",
+            self.n, self.inner.block, self.inner.outer
+        )
+    }
+}
+
+/// `(bytes, source)` of the budget every numerical choice is made from
+/// (`ferric_core::memory::resolve_numeric_budget`): `budget_bytes`, else the
+/// budget set in the environment, else a fixed nominal figure. Never what is
+/// free, so a prototype that sizes its blocks from it repeats its last digits.
+#[pyfunction]
+#[pyo3(signature = (budget_bytes=None))]
+pub(super) fn numeric_budget(budget_bytes: Option<usize>) -> (usize, &'static str) {
+    let b = ferric_core::memory::resolve_numeric_budget(budget_bytes);
+    (b.bytes, b.source.label())
+}
+
+/// Register this module's classes and functions.
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMemoryPlan>()?;
     m.add_class::<PyWidthRule>()?;
+    m.add_class::<PySumBlocks>()?;
+    m.add_function(wrap_pyfunction!(numeric_budget, m)?)?;
     m.add_function(wrap_pyfunction!(widest_fitting, m)?)
 }

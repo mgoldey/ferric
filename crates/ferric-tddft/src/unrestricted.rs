@@ -219,6 +219,7 @@ fn spin_operator<'a>(
             .map(|(lr, dc)| (lr.tensors(), dc)),
         fxc: None,
         pcm: None,
+        budget: None,
     }
 }
 
@@ -744,7 +745,10 @@ pub(crate) fn run_unrestricted(
         .map(|k| UksOvFxc::screened(k, sp.orbitals()));
     let ur = match solver {
         TddftSolver::Davidson => {
-            let op = u_operator(&sp, scf, &ri, mix, fxc, pcm.as_ref());
+            let mut op = u_operator(&sp, scf, &ri, mix, fxc, pcm.as_ref());
+            for spin in &mut op.spins {
+                spin.budget = config.memory_budget_bytes;
+            }
             solve_davidson_u(config, &op, &mut acc)?
         }
         _ => solve_dense_u(

@@ -215,6 +215,8 @@ The text also has 2162 distinct backticked snake_case names that are not in this
 | `ferric-core/src/memory.rs::check_alloc` | function | [2.3](02-molecules-and-numerics/03-determinism-and-memory.md), [11.4](11-rimp2-algorithms/04-memory-budget.md) |
 | `ferric-core/src/memory.rs::gib_to_bytes` | function | [11.2](11-rimp2-algorithms/02-streaming-transform.md) |
 | `ferric-core/src/memory.rs::resolve_budget_bytes` | function | [2.3](02-molecules-and-numerics/03-determinism-and-memory.md), [11.4](11-rimp2-algorithms/04-memory-budget.md) |
+| `ferric-core/src/memory.rs::resolve_numeric_budget` | function | [2.3](02-molecules-and-numerics/03-determinism-and-memory.md) |
+| `ferric-core/src/memory/plan.rs::SumBlocks` | type | [2.3](02-molecules-and-numerics/03-determinism-and-memory.md) |
 | `ferric-core/src/memory/plan.rs::WidthRule::width_within` | function | [11.2](11-rimp2-algorithms/02-streaming-transform.md) |
 | `ferric-core/src/memory/pool.rs::MemoryPool` | type | [2.3](02-molecules-and-numerics/03-determinism-and-memory.md) |
 | `ferric-core/src/memory/pool.rs::MemoryPool::reserve` | function | [2.3](02-molecules-and-numerics/03-determinism-and-memory.md) |

@@ -496,19 +496,18 @@ fn cached_calibration(
 }
 
 impl ThreeIndexSource {
-    /// Would RI-J's f64 tensor for a band of `rows` aux functions be held in
-    /// memory under `auto`? The checks [`Self::build_pair_screened_for_jk`]
-    /// and [`Self::build_for_jk`] run (pair-screened when `screen` is given,
-    /// else packed or dense), without building anything. `false` means `auto`
-    /// would spill it to disk or recompute it every pass.
-    pub fn ri_j_fits_in_memory(
+    /// Would `budget_bytes`, with `pool_free` bytes left in the shared pool
+    /// (`usize::MAX`: the budget alone decides), hold RI-J's f64 tensor for a
+    /// band of `rows` aux functions in a memory tier (pair-screened when
+    /// `screen` is given, else packed or dense)?
+    pub fn ri_j_fits(
         nao: usize,
         rows: usize,
         screen: Option<&super::PairScreen>,
-        budget_bytes: usize,
+        (budget_bytes, pool_free): (usize, usize),
     ) -> bool {
-        screen.is_some_and(|s| pair_screened_fits(JkStorage::Auto, rows, s, budget_bytes))
-            || memory_tier(nao, rows, budget_bytes).is_some()
+        screen.is_some_and(|s| Self::pair_screened_bytes(rows, s) <= budget_bytes.min(pool_free))
+            || memory_tier_within(nao, rows, budget_bytes, pool_free).is_some()
     }
 
     /// Build the raw tensor for the SCF RI-J/K path under the effective

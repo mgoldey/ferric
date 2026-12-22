@@ -10,11 +10,10 @@
 //! - pass 2: `J_k = Σ_P B_Pk c_P` for all densities, through the ordered column
 //!   fold, so the sum order of every element is fixed by the chunk edges.
 //!
-//! Every f64 tier takes this path: in-core (full `nbf²` columns), packed,
-//! spilled or recomputed (the packed lower triangle, streamed by block) and
-//! pair-screened (the kept pairs). The f32 and device tiers build one density
-//! at a time, as does a single density, so a one-density call is
-//! [`DfJ::build`] exactly.
+//! Every f64 tier takes this path: in core, spilled or recomputed (the packed
+//! lower triangle, streamed by block) and pair-screened (the kept pairs). The
+//! f32 and device tiers build one density at a time, as does a single density,
+//! so a one-density call is [`DfJ::build`] exactly.
 
 use super::{chunk_width, packed_density_weights, pair_density_weights, scatter_pair_cols};
 use super::{unpack_symmetric, DfJ};
@@ -71,18 +70,13 @@ impl DfJ<'_> {
         if cfg!(feature = "gpu") || self.source.is_ri_j_f32() {
             return false;
         }
-        self.source.is_incore()
-            || self.source.pair_screened().is_some()
-            || self.source.supports_packed_stream()
+        self.source.pair_screened().is_some() || self.source.supports_packed_stream()
     }
 
-    /// Stored columns per auxiliary row: all `n²` in core, the kept pairs, or
-    /// the packed `n(n+1)/2`.
+    /// Stored columns per auxiliary row: the kept pairs, or the packed
+    /// `n(n+1)/2`.
     fn stored_cols(&self) -> usize {
         let n = self.source.nao();
-        if self.source.is_incore() {
-            return n * n;
-        }
         match self.source.pair_screened() {
             Some((data, _)) => data.ncols(),
             None => packed_len(n),
@@ -93,11 +87,6 @@ impl DfJ<'_> {
     fn lockstep_weights(&self, ds: &[&Array2<f64>]) -> Array2<f64> {
         let mut w = Array2::<f64>::zeros((self.stored_cols(), ds.len()));
         for (i, d) in ds.iter().enumerate() {
-            if self.source.is_incore() {
-                let flat: ndarray::Array1<f64> = d.iter().copied().collect();
-                w.column_mut(i).assign(&flat);
-                continue;
-            }
             let col = match self.source.pair_screened() {
                 Some((_, screen)) => pair_density_weights(d, screen.cols()),
                 None => packed_density_weights(d, self.source.nao()),
@@ -109,10 +98,6 @@ impl DfJ<'_> {
 
     /// Write one density's accumulator row into its full symmetric `j`.
     fn lockstep_scatter(&self, acc: &[f64], j: &mut Array2<f64>) {
-        if self.source.is_incore() {
-            j.iter_mut().zip(acc).for_each(|(x, a)| *x = *a);
-            return;
-        }
         match self.source.pair_screened() {
             Some((_, screen)) => scatter_pair_cols(acc, screen.cols(), j),
             None => unpack_symmetric(acc, self.source.nao(), j),
@@ -125,9 +110,6 @@ impl DfJ<'_> {
         chunk: usize,
         mut f: impl FnMut(usize, ArrayView2<'_, f64>) -> Result<(), FerricError>,
     ) -> Result<(), FerricError> {
-        if let Some(data) = self.source.incore_flat() {
-            return f(self.source.band().0, data);
-        }
         if let Some((data, _)) = self.source.pair_screened() {
             return f(self.source.band().0, data);
         }
@@ -287,10 +269,9 @@ mod tests {
         &x + &x.t()
     }
 
-    /// `build_many` equals one `build` per density on the in-core and the
-    /// packed (or spilled) tier. The routes differ only in summation order:
-    /// pass 1 (`cols` terms per `d_P`, whose error the metric solve amplifies
-    /// by up to `cond(V)`, the metric's eigenvalue ratio) and pass 2 (`naux`
+    /// `build_many` equals one `build` per density in core and on disk. The
+    /// routes differ only in summation order: pass 1 (`cols` terms per `d_P`,
+    /// whose error the metric solve amplifies by up to `cond(V)`, the metric's eigenvalue ratio) and pass 2 (`naux`
     /// terms per element). Bar: `(cols + naux)·ε·cond(V)·max|J|`.
     #[test]
     fn many_densities_equal_one_build_each() {
@@ -316,12 +297,11 @@ mod tests {
         let cond = eigs[naux - 1] / eigs[0];
         let ds: Vec<Array2<f64>> = (0..5).map(|k| density(n, k)).collect();
         let refs: Vec<&Array2<f64>> = ds.iter().collect();
-        let unpacked = naux * n * n * 8;
         let mut tiers = Vec::new();
-        for budget in [1usize << 30, unpacked - 1] {
+        for budget in [1usize << 30, n * n * 8 * 40] {
             let mut df = DfJ::new(op, &obs, &aux, budget).unwrap();
             assert!(df.lockstep_supported());
-            tiers.push(df.source.is_incore());
+            tiers.push(df.source.is_packed_incore_for_test());
             let cols = df.stored_cols();
             let many = df.build_many(&refs).unwrap();
             for (k, d) in ds.iter().enumerate() {

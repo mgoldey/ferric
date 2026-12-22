@@ -152,7 +152,7 @@ use super::{
 };
 use crate::budget::{bytes_of, Ledger};
 use crate::dense_aft::ExxDiv;
-use crate::hcore::{gvector_list_bytes, half_gvectors, G_CHUNK_BYTES};
+use crate::hcore::{gvector_list_bytes, half_gvectors};
 use crate::kpts::{lattice_coords, unit_root, KPointMesh};
 use crate::kscf::{eigh_herm, KPointJk};
 use crate::lattice::Cell;
@@ -1555,7 +1555,7 @@ impl KRsGdf {
             gvector_list_bytes(cell, gcut + qmax)?.saturating_mul(2),
         )?;
         let resident_bytes = ledger.resident();
-        let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+        let chunk_budget = ledger.g_chunk_budget();
         // The per-k' fit tasks of one q class (J3, its GEMM and the
         // transposed B; one task's worth is in the working set above): as
         // many in flight as the remainder holds, at most N_k. Thread-count

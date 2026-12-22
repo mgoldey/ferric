@@ -169,6 +169,45 @@ fn packed_f64_band_and_k_are_bitwise_the_square_ones() {
     assert!(a == b, "density-path K differs from the square tier");
 }
 
+/// An f32 K request whose band a pool cannot hold still contracts f32 values.
+/// Reference: the resident f32 band's K; the bar is the rounding error of the
+/// contraction and of the one f64 difference the two dressings may have
+/// before rounding (a flipped last f32 bit), and the f64 K must fall outside
+/// it. Catches: a tight pool turning the opt-in f32 K into f64.
+#[test]
+fn an_f32_band_the_pool_cannot_hold_is_rounded_on_reading() {
+    use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
+    let _g = lock();
+    let _h = Hooks;
+    let sys = System::new("water.xyz", "def2-svp");
+    let n = sys.obs.nbasis();
+    let mut held = sys.dfk(RiKPrecision::F32);
+    install_global(MemoryPool::with_capacity_bytes(
+        held.resident_tensor_bytes() / 2,
+    ));
+    let mut read = sys.dfk(RiKPrecision::F32);
+    clear_global();
+    assert!(held.is_packed() && !read.is_packed(), "the pool must bind");
+    assert_eq!(read.precision(), RiKPrecision::F32);
+    let c = factor(n, 5);
+    let d = c.dot(&c.t());
+    let far =
+        |a: &Array2<f64>, b: &Array2<f64>| (a - b).iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let mut f64_k = sys.dfk(RiKPrecision::F64);
+    let (a, b, k64) = (
+        k_occ(&mut held, &c),
+        k_occ(&mut read, &c),
+        k_occ(&mut f64_k, &c),
+    );
+    assert!(100.0 * far(&a, &b) < far(&a, &k64), "occupied path");
+    let (a, b, k64) = (
+        k_density(&mut held, &d),
+        k_density(&mut read, &d),
+        k_density(&mut f64_k, &d),
+    );
+    assert!(100.0 * far(&a, &b) < far(&a, &k64), "density path");
+}
+
 fn rhf(sys: &System, precision: Option<RiKPrecision>) -> ferric_scf::ScfResult {
     // These SCFs compare storage tiers of the aux-major dressed tensor.
     let _aux = ferric_scf::df_pair::override_pair_layout_for_test(false);

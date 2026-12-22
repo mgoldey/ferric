@@ -77,6 +77,10 @@ pub struct MemoryPool {
 struct PoolInner {
     /// The ceiling. Never changes for the life of the pool.
     capacity: usize,
+    /// The budget the caller set for the run this pool serves, if one was.
+    set_budget: Option<usize>,
+    /// The numerical choices of the run ([`super::choices`]).
+    choices: Mutex<Vec<super::choices::Choice>>,
     /// Bytes currently outstanding across all live reservations.
     outstanding: AtomicUsize,
     /// High-water mark of `outstanding`, for the end-of-run report.
@@ -178,9 +182,15 @@ pub struct Reservation {
 impl MemoryPool {
     /// A pool with an explicit capacity in bytes.
     pub fn with_capacity_bytes(capacity: usize) -> Self {
+        Self::new(capacity, None)
+    }
+
+    fn new(capacity: usize, set_budget: Option<usize>) -> Self {
         Self {
             inner: Arc::new(PoolInner {
                 capacity,
+                set_budget,
+                choices: Mutex::new(Vec::new()),
                 outstanding: AtomicUsize::new(0),
                 peak: AtomicUsize::new(0),
                 by_label: Mutex::new(HashMap::new()),
@@ -204,6 +214,24 @@ impl MemoryPool {
     /// The ceiling, in bytes.
     pub fn capacity_bytes(&self) -> usize {
         self.inner.capacity
+    }
+
+    /// The budget the caller set for this run (an input file's or a keyword's),
+    /// `None` when the capacity was auto-detected, came from the environment
+    /// or was given as a bare number. While this pool is the process pool it
+    /// is what [`super::resolve_budget`]`(None)` and
+    /// [`super::numeric_budget`]`(None)` see, so a set budget reaches code
+    /// that carries no configuration.
+    pub fn set_budget_bytes(&self) -> Option<usize> {
+        self.inner.set_budget
+    }
+
+    /// Run `f` on the run's recorded numerical choices.
+    pub(super) fn with_choices<R>(
+        &self,
+        f: impl FnOnce(&mut Vec<super::choices::Choice>) -> R,
+    ) -> R {
+        f(&mut self.inner.choices.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Bytes currently held by live reservations.
@@ -507,6 +535,16 @@ impl Reservation {
         &self.label
     }
 
+    /// Keep `bytes` of the reservation and give the rest back: the plane
+    /// shrank in place. Never grows it.
+    pub fn shrink_to(&mut self, bytes: usize) {
+        if let Some(pool) = &self.pool {
+            let freed = self.bytes.saturating_sub(bytes);
+            pool.release(&self.label, freed);
+            self.bytes -= freed;
+        }
+    }
+
     /// Give the bytes back now rather than at end of scope. Idempotent.
     pub fn release_now(&mut self) {
         if let Some(pool) = self.pool.take() {
@@ -657,12 +695,17 @@ impl MemoryPool {
 /// [`super::resolve_budget`]), install a pool of exactly that capacity as the
 /// process-global pool, and return the resolution (for the audit line).
 ///
-/// This is the CLI's install path (`ferric-cli` resolves, builds the pool
-/// from `resolution.bytes`, installs it) as one function, so the printed
-/// ceiling and the enforced ledger come from the same resolution.
+/// The one install path of a run (the CLI, and the Python bindings through
+/// [`PoolScope`]), so the printed ceiling and the enforced ledger come from
+/// the same resolution. The pool carries a budget the caller set
+/// ([`MemoryPool::set_budget_bytes`]). An auto-detected capacity is the
+/// smaller of the process's kept reading and live memory, so a long session
+/// admits no more than is free now.
 pub fn install_resolved_global(explicit: Option<usize>) -> (super::BudgetResolution, MemoryPool) {
-    let resolution = super::resolve_budget(explicit);
-    let pool = MemoryPool::with_capacity_bytes(resolution.bytes);
+    let mut resolution = super::resolve_budget(explicit);
+    resolution.bytes = resolution.bytes.min(super::live_if_auto(resolution).bytes);
+    let set = (resolution.source == super::BudgetSource::Explicit).then_some(resolution.bytes);
+    let pool = MemoryPool::new(resolution.bytes, set);
     install_global(pool.clone());
     (resolution, pool)
 }
@@ -818,6 +861,18 @@ mod tests {
         // The breakdown names the incumbent, so the report says WHICH plane is
         // dominant.
         assert!(msg.contains("DF 3-index"), "{msg}");
+    }
+
+    #[test]
+    fn a_shrunk_reservation_holds_and_then_releases_what_it_kept() {
+        let pool = MemoryPool::with_capacity_bytes(4 * GB);
+        let mut r = pool.reserve("tensor", 3 * GB).unwrap();
+        r.shrink_to(GB);
+        assert_eq!((r.bytes(), pool.available_bytes()), (GB, 3 * GB));
+        r.shrink_to(2 * GB);
+        assert_eq!(r.bytes(), GB, "never grows");
+        drop(r);
+        assert_eq!(pool.available_bytes(), 4 * GB);
     }
 
     #[test]

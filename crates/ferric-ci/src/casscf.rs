@@ -37,7 +37,7 @@
 //! `(n_alpha, n_beta)` sector. The orbitals stay one restricted set.
 //!
 //! The two-electron integrals come from [`CasScfConfig::integrals`]: the
-//! dense `nbas^4` AO block when it fits in half of the memory budget,
+//! dense `nbas^4` AO block when it fits in half of the numeric budget,
 //! otherwise direct J/K builds and a direct `(pu|vw)` half transform every
 //! iteration with no `nbas^4` array (see [`crate::casscf_ints`]). With
 //! `FERRIC_TIMING=1`, [`crate::casscf::optimize`] prints a phase table.
@@ -361,7 +361,9 @@ impl<'a> CasScfProblem<'a> {
         let npair = nact * nc + (nmo - nc - nact) * (nc + nact);
         let budget =
             MemoryPlan::from_global_pool(config.memory_budget_bytes, String::new()).budget_bytes();
-        let route = config.integrals.resolve(nbas, nmo, nact, budget);
+        let route = config
+            .integrals
+            .resolve(nbas, nmo, nact, (config.memory_budget_bytes, budget));
         let naux = match route.aux() {
             Some(aux) => crate::ri::aux_prepared(mol, aux)?.nbasis(),
             None => 0,

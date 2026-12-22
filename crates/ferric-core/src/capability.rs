@@ -126,6 +126,14 @@ pub const OPEN_SHELL_ENERGY_KINDS: &[&str] = &[
     "ccsd(t)",
     // Runs its own UHF/ROHF/UKS/ROKS reference (`[opmp3] reference`).
     "opmp3",
+    // The doubles-only methods with a PySCF or numpy reference of their
+    // open-shell energy, on a converged UHF reference (the CLI refuses ROHF and
+    // Kohn-Sham orbitals through `ferric_scf::semicanonical::require_converged_uhf`):
+    // U-MP3 (`ferric_mp2::u_mp3`), LinLCCD(hh) and its drivers-only variant
+    // (`ferric_cc::linlccd_u`), and RPAx (`ferric_rpa::run_rpax`).
+    "mp3",
+    "linlccd",
+    "rpax",
 ];
 
 /// Kinds with an open-shell analytic gradient for `task = "optimize"` and
@@ -431,11 +439,13 @@ mod tests {
     #[test]
     fn supported_routes_pass() {
         assert!(check(&Route::energy("ccsd(t)")).is_ok());
-        assert!(check(&Route {
-            open_shell: true,
-            ..Route::energy("opmp3")
-        })
-        .is_ok());
+        for kind in ["opmp3", "mp3", "linlccd", "rpax"] {
+            assert!(check(&Route {
+                open_shell: true,
+                ..Route::energy(kind)
+            })
+            .is_ok());
+        }
         let g = Route {
             task: Task::Gradient,
             open_shell: true,

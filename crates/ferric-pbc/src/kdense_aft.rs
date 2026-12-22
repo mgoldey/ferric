@@ -37,7 +37,7 @@
 use crate::budget::{bytes_of, Ledger};
 use crate::dense_aft::{ExxDiv, DEFAULT_DENSE_AFT_MAX_BYTES, DEFAULT_DENSE_AFT_PRECISION};
 use crate::ewald::madelung_constant;
-use crate::hcore::{gvector_list_bytes, G_CHUNK_BYTES};
+use crate::hcore::gvector_list_bytes;
 use crate::kpts::KPointMesh;
 use crate::kscf::KPointJk;
 use crate::lattice::Cell;
@@ -469,7 +469,7 @@ impl KDenseAftEri {
             moduli,
             gcut,
             thresh,
-            chunk_budget: ledger.remaining().min(G_CHUNK_BYTES),
+            chunk_budget: ledger.g_chunk_budget(),
             // per K: N_k P columns + scaled copy + conjugate transpose.
             extra_per_g: bytes_of(((nk + 2) * n2) as u64, 16),
         };

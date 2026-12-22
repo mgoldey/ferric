@@ -76,10 +76,12 @@
 //! `W` panels of the pp ladder and the ring kernels are never stored.
 //!
 //! Every width ([`CsOpmp3Widths`](crate::opmp3_closed_shell::CsOpmp3Widths)) is a
-//! function of the shape and the budget only, never of the tier or the thread
-//! count, so memory, disk and recompute give the same bits, at any thread
-//! count. On a budget where everything fits in memory the panels are the full
-//! extents (one panel each). Only a budget below the narrowest plan with every
+//! function of the shape and the numeric budget only, never of the tier or the
+//! thread count, so memory, disk and recompute give the same bits, at any
+//! thread count ([`decide_run`] records the runs whose free memory does not
+//! hold those widths). Sums over aux rows run in fixed blocks, so panels of
+//! whole blocks give the same bits at any width. On a budget where everything
+//! fits in memory the panels are the full extents (one panel each). Only a budget below the narrowest plan with every
 //! store out of memory is refused; `τ±` (about half of `R`) dominates that
 //! floor.
 //!
@@ -450,6 +452,12 @@ impl ThirdOrderJob for CsJob {
     fn disk_traffic(&self, w: Widths) -> usize {
         disk_traffic(self, w)
     }
+}
+
+/// The OP-MP3 job of `shape`, for the planner's own tests.
+#[cfg(test)]
+pub(crate) fn w_job(shape: CsOpmp3Shape) -> impl ThirdOrderJob {
+    CsJob::w(shape)
 }
 
 /// The OP-MP3 plan at `widths` with its stores decided under `policy`

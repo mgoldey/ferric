@@ -123,7 +123,7 @@ use crate::grad::{max_nan, GRAD_NUCLEUS_EXPONENT};
 use crate::hcore::kpoint::PeriodicHcoreK;
 use crate::hcore::{
     gvector_list_bytes, hcore_pair_images, lr_gcut, sr_attraction_deriv_visit, PeriodicHcoreConfig,
-    G_CHUNK_BYTES, ONE_E_ENGINE_PRECISION,
+    ONE_E_ENGINE_PRECISION,
 };
 use crate::kdense_aft::KDenseAftEri;
 use crate::kpts::{lattice_coords, KPointMesh};
@@ -1620,7 +1620,7 @@ pub(crate) fn assemble(
         .collect();
     let mut vlr_ao = vec![[0.0_f64; 3]; n];
     let mut g_vlr_nuc = Array2::<f64>::zeros((natoms, 3));
-    let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+    let chunk_budget = ledger.g_chunk_budget();
     let mut n_chunks = pair_ft_deriv_residues_chunked(
         cell,
         prep,
@@ -2338,7 +2338,7 @@ fn dense_two_electron(
         };
         let kof: Vec<usize> = (0..nk).map(|j| mesh.k_minus_q(j, mq_used)).collect();
         let is_q0 = mq == [0, 0, 0];
-        let chunk_budget = ledger.remaining().min(G_CHUNK_BYTES);
+        let chunk_budget = ledger.g_chunk_budget();
         n_chunks += pair_ft_deriv_residues_chunked(
             cell,
             prep,

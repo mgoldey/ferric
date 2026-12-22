@@ -12,8 +12,10 @@
 use crate::panel_contract::AoRows;
 use crate::rimp2::MO_STREAM_CHUNK;
 use ferric_core::memory::plan::{widest_fitting, MemoryPlan};
+use ferric_core::memory::BudgetResolution;
 use ferric_core::FerricError;
 use ferric_tensors::contract::ladder::PP_BLOCK_JOBS;
+use ferric_tensors::einsum::GEMM_K_BLOCK;
 use ferric_tensors::store::{
     decide_tier_dependent, move_notice, scratch_dir, storage_policy, StoragePolicy, StoreWant, Tier,
 };
@@ -45,18 +47,22 @@ pub struct Extents {
 }
 
 /// The widths of a run, functions of (shape, budget) only
-/// ([`third_order_widths`]). `vv_rows` and `t1_rows` k-block sums; `pp_rows`,
-/// `r_occ` and `k_batch` cut GEMMs by rows or columns, so all five may move
-/// the last bits. `ao_rows` and `build_rows` never do.
+/// ([`third_order_widths`]). The sums over the rows of `B_vv` and `T1` are cut in
+/// fixed blocks of [`GEMM_K_BLOCK`], and `vv_rows` and `t1_rows` are multiples
+/// of it, or all the rows, wherever the budget holds a block: they then move
+/// no bits, and a narrower panel cuts the blocks. `pp_rows`, `r_occ` and
+/// `k_batch` cut GEMMs by rows or columns, which may round the last bit
+/// differently. `ao_rows` and `build_rows` never move one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Widths {
     /// Packed virtual pairs per `W` panel of the pp ladder; full is all of
     /// them, or 32 `nv` when that is fewer.
     pub pp_rows: usize,
-    /// Aux rows per `B_vv` panel: the k-block of the pp-ladder `W` and the
-    /// ring `J_k` sums over `P`.
+    /// Aux rows per `B_vv` panel: the rows of the pp-ladder `W` and the ring
+    /// `J_k` sums over `P` held at once.
     pub vv_rows: usize,
-    /// Occupied-pair rows per `T1` panel: the k-block of the hh ladder.
+    /// Occupied-pair rows per `T1` panel: those of the hh-ladder sum held at
+    /// once.
     pub t1_rows: usize,
     /// Ring `k` per `B_vv` pass: `J_k` of this many `k` is one GEMM
     /// (`M = k_batch·no`) per `B_vv` panel, so `B_vv` is read `⌈no /
@@ -70,6 +76,16 @@ pub struct Widths {
     pub ao_rows: usize,
     /// `B_vv` aux rows dressed per pass over the AO rows (a stored `B_vv`).
     pub build_rows: usize,
+}
+
+/// `rows` of `full` as whole summation blocks: all of them, a multiple of
+/// [`GEMM_K_BLOCK`], or (fewer than one block) `rows` themselves.
+fn whole_blocks(rows: usize, full: usize) -> usize {
+    match rows {
+        r if r >= full => full.max(1),
+        r if r >= GEMM_K_BLOCK => r - r % GEMM_K_BLOCK,
+        r => r.max(1),
+    }
 }
 
 impl Widths {
@@ -88,15 +104,15 @@ impl Widths {
         }
     }
 
-    /// `vv_rows` and `t1_rows` rows per panel (clamped to each store's
-    /// extent), the residual in panels of `r_occ`, and every width that only
+    /// `vv_rows` and `t1_rows` rows per panel (whole summation blocks from one
+    /// block up, at most each store's extent), the residual in panels of `r_occ`, and every width that only
     /// one stage holds at its minimum ([`narrowest`](Self::narrowest)).
     pub fn panels(extents: impl Into<Extents>, (vv, t1): (usize, usize), r_occ: usize) -> Self {
         let e = extents.into();
         let full = Self::full(e);
         Widths {
-            vv_rows: vv.clamp(1, full.vv_rows),
-            t1_rows: t1.clamp(1, full.t1_rows),
+            vv_rows: whole_blocks(vv, full.vv_rows),
+            t1_rows: whole_blocks(t1, full.t1_rows),
             r_occ: r_occ.clamp(1, full.r_occ),
             ..full
         }
@@ -149,6 +165,12 @@ const DISK_PANEL_ROWS_MAX: usize = 256;
 /// saved buys fewer passes over `B_vv`. What the pp block leaves over widens
 /// them again.
 pub const DISK_PANEL_ROWS_FIRST: usize = 64;
+
+/// The pp block (packed pairs) that must be left for `B_vv` and `T1` panels of
+/// a whole summation block: those cost at most `2 (64 + 64)` rows of the pp
+/// block's size over panels of [`DISK_PANEL_ROWS_FIRST`], so at most a quarter
+/// more passes over `B_vv`.
+const PP_ROWS_FOR_WHOLE_BLOCKS: usize = 1024;
 
 /// The narrowest pp block (packed pairs; `nv` when that is fewer). Each block
 /// costs a pass over `B_vv`.
@@ -238,10 +260,10 @@ impl<J: ThirdOrderJob> Room<'_, J> {
             // What the pp block could not use widens the disk panels.
             let full = Widths::full(e);
             let at = |r: usize| {
-                let vv_rows = w.vv_rows.max(r.min(full.vv_rows));
+                let vv_rows = w.vv_rows.max(whole_blocks(r, full.vv_rows));
                 Widths {
                     vv_rows,
-                    t1_rows: w.t1_rows.max(r.min(full.t1_rows)),
+                    t1_rows: w.t1_rows.max(whole_blocks(r, full.t1_rows)),
                     build_rows: vv_rows,
                     ..w
                 }
@@ -316,6 +338,10 @@ impl<J: ThirdOrderJob> Room<'_, J> {
 ///    [`DISK_PANEL_ROWS_FIRST`] before anything else grows): `R` whole or in
 ///    panels, whichever reads less from disk.
 ///
+/// 2 to 4 are first tried with panels of at least one summation block
+/// ([`GEMM_K_BLOCK`]), whose bits do not follow the budget; 4 only while that
+/// leaves pp blocks of [`PP_ROWS_FOR_WHOLE_BLOCKS`] pairs.
+///
 /// Then the widths that one stage alone holds take what is left. Below all of
 /// them, the narrowest plan of 4 (the store decision may still fit it by
 /// recomputing `B_vv` in one panel).
@@ -333,23 +359,38 @@ pub fn third_order_widths<J: ThirdOrderJob>(job: &J, budget_bytes: usize) -> Wid
         return memory.grow(full);
     }
     let t1_out = room(StoragePolicy::Auto, true);
-    let t1_max = e.t1_rows.min(DISK_PANEL_ROWS_MAX);
-    for r_occ in [e.occ, 1] {
-        let at = |r| Widths::panels(e, (e.naux, r), r_occ);
-        if t1_out.fits(at(1)) {
-            return t1_out.grow(at(widest_fitting(t1_max, |r| t1_out.fits(at(r)))));
-        }
-    }
     let disk = room(StoragePolicy::Disk, false);
-    let first = e.naux.max(e.t1_rows).min(DISK_PANEL_ROWS_FIRST);
-    [e.occ, 1]
-        .into_iter()
-        .filter_map(|r_occ| {
-            let at = |r| Widths::panels(e, (r, r), r_occ);
-            disk.fits(at(1))
-                .then(|| disk.grow(at(widest_fitting(first, |r| disk.fits(at(r))))))
+    // `B_vv` in memory and `T1` in disk panels of at least `least` rows.
+    let b_vv_held = |least: usize| {
+        [e.occ, 1].into_iter().find_map(|r_occ| {
+            let at = |r| Widths::panels(e, (e.naux, r), r_occ);
+            let t1 = || widest_fitting(e.t1_rows.min(DISK_PANEL_ROWS_MAX), |r| t1_out.fits(at(r)));
+            t1_out.fits(at(least)).then(|| t1_out.grow(at(t1())))
         })
-        .min_by_key(|&w| job.disk_traffic(w))
+    };
+    // Both in disk panels of at least `least` rows, the pp block no narrower
+    // than `pp`.
+    let on_disk = |least: usize, pp: usize| {
+        let first = e.naux.max(e.t1_rows).min(DISK_PANEL_ROWS_FIRST.max(least));
+        [e.occ, 1]
+            .into_iter()
+            .filter_map(|r_occ| {
+                let at = |r| Widths::panels(e, (r, r), r_occ);
+                disk.fits(at(least))
+                    .then(|| disk.grow(at(widest_fitting(first, |r| disk.fits(at(r))))))
+            })
+            .filter(|w| w.pp_rows >= pp)
+            .min_by_key(|&w| job.disk_traffic(w))
+    };
+    let whole = || {
+        let pp = PP_ROWS_FOR_WHOLE_BLOCKS.min(e.pairs);
+        b_vv_held(GEMM_K_BLOCK).or_else(|| on_disk(GEMM_K_BLOCK, pp))
+    };
+    (e.naux > GEMM_K_BLOCK && e.t1_rows > GEMM_K_BLOCK)
+        .then(whole)
+        .flatten()
+        .or_else(|| b_vv_held(1))
+        .or_else(|| on_disk(1, 1))
         .unwrap_or_else(|| Widths::panels(e, (1, 1), 1))
 }
 
@@ -364,24 +405,95 @@ pub struct Decided {
     pub tiers: Vec<Tier>,
 }
 
-/// The run's decision under `memory_budget_bytes` (or the resolved budget, and
-/// what the global pool has left): the policy in force, the room in the
-/// scratch directory, one notice per store that left memory and one warning
-/// per width that fell short. `what` names the method in them.
+/// The widths of the numeric budget, with their stores placed in `live` bytes
+/// under `on` (the policy and the free scratch bytes). Where they fit on no
+/// tier, first the panels of `B_vv` and `T1` shrink to a block or two, which
+/// moves no bits (a store whose one panel is all of it gains nothing from
+/// disk); only then the widths are those of `live`. Recorded either way
+/// ([`ferric_core::memory::choices`]).
+fn placed_widths<J: ThirdOrderJob>(
+    job: &J,
+    what: &str,
+    numeric: BudgetResolution,
+    live: usize,
+    on: (StoragePolicy, Option<u64>),
+) -> Result<Decided, FerricError> {
+    use ferric_core::memory::choices;
+    const SITE: &str = "third-order-widths";
+    let e = job.extents();
+    let widths = third_order_widths(job, numeric.bytes);
+    let block = |full: usize| full.min(GEMM_K_BLOCK);
+    let is_whole = |w: Widths| w.vv_rows >= block(e.naux) && w.t1_rows >= block(e.t1_rows);
+    let whole = is_whole(widths);
+    let text = |w: Widths| {
+        let panels = if is_whole(w) {
+            format!("sums in blocks of {GEMM_K_BLOCK}")
+        } else {
+            format!("B_vv panels of {}, T1 panels of {}", w.vv_rows, w.t1_rows)
+        };
+        format!(
+            "{what}: {panels}, pp blocks of {} pairs, R panels of {}, ring batches of {}",
+            w.pp_rows, w.r_occ, w.k_batch
+        )
+    };
+    let decide = |widths: Widths| -> Result<Decided, FerricError> {
+        let mut notice = |w: &StoreWant, t: Tier| move_notice(what, w, t);
+        let (plan, tiers) = decide_third_order(job, widths, live, on, &mut notice);
+        let tiers = tiers?;
+        Ok(Decided {
+            widths,
+            plan,
+            tiers,
+        })
+    };
+    let shrunk = |blocks: usize| {
+        let rows = |r: usize| r.min(blocks * GEMM_K_BLOCK);
+        Widths {
+            vv_rows: rows(widths.vv_rows),
+            t1_rows: rows(widths.t1_rows),
+            build_rows: rows(widths.vv_rows),
+            ..widths
+        }
+        .with_ao_rows(e, 1)
+    };
+    for w in [widths, shrunk(2), shrunk(1)] {
+        let Ok(run) = decide(w) else {
+            continue;
+        };
+        if whole {
+            choices::record(SITE, text(w), numeric);
+        } else {
+            let why = format!("panels of a whole {GEMM_K_BLOCK}-row summation block do not fit");
+            choices::record_narrowed(SITE, text(w), numeric, why);
+        }
+        return Ok(run);
+    }
+    let run = decide(third_order_widths(job, live))?;
+    let free = live as f64 / 1e9;
+    let why = format!("{free:.3} GB free do not hold {}", text(widths));
+    choices::record_changed(SITE, text(run.widths), numeric, why);
+    Ok(run)
+}
+
+/// The run's decision. The widths come from the numeric budget
+/// ([`ferric_core::memory::numeric_budget`]); where the stores live, and whether
+/// the run is admitted, from `memory_budget_bytes` (or the resolved budget, and
+/// what the global pool has left), the policy in force and the room in the
+/// scratch directory. One notice per store that left memory and one warning per
+/// width that fell short; free memory that holds the numeric budget's widths on
+/// no tier narrows them, and says so. `what` names the method.
 pub fn decide_run<J: ThirdOrderJob>(
     job: &J,
     what: &str,
     memory_budget_bytes: Option<usize>,
 ) -> Result<Decided, FerricError> {
-    let budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
-    let budget =
-        ferric_core::memory::pool::global().map_or(budget, |p| budget.min(p.available_bytes()));
-    let widths = third_order_widths(job, budget);
+    let live = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
+    let live = ferric_core::memory::pool::global().map_or(live, |p| live.min(p.available_bytes()));
+    let numeric = ferric_core::memory::resolve_numeric_budget(memory_budget_bytes);
     let free = ferric_tensors::store::scratch::free_bytes(&scratch_dir());
     let on = (storage_policy()?, free);
-    let (plan, tiers) =
-        decide_third_order(job, widths, budget, on, &mut |w, t| move_notice(what, w, t));
-    let tiers = tiers?;
+    let run = placed_widths(job, what, numeric, live, on)?;
+    let (widths, budget) = (run.widths, numeric.bytes);
     let full = Widths::full(job.extents());
     let warn = |part: &'static str, got: usize, want: usize, cost: &str| {
         if got < want {
@@ -400,20 +512,7 @@ pub fn decide_run<J: ThirdOrderJob>(
         full.r_occ,
         "each panel re-reads T1, B_vv and any stored pp ladder",
     );
-    if (widths.vv_rows, widths.t1_rows) != (full.vv_rows, full.t1_rows) {
-        warn(
-            "third-order B_vv / T1 panel rows",
-            widths.vv_rows.min(widths.t1_rows),
-            full.vv_rows.max(full.t1_rows),
-            "the P and (kl) sums are k-blocked by the panels: the last digits follow the \
-             budget, never the storage tier",
-        );
-    }
-    Ok(Decided {
-        widths,
-        plan,
-        tiers,
-    })
+    Ok(run)
 }
 
 /// AO aux rows held at once: the dense tensor, or one integral-direct block.
@@ -498,4 +597,69 @@ pub(crate) fn recompute_elems(
         .saturating_add(mo_chunk_rows(naux, held).saturating_mul(widest))
         .saturating_add(w.vv_rows.min(naux).saturating_mul(panels))
         .saturating_add(own)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferric_core::memory::BudgetSource;
+
+    /// S22 #7 (adenine-thymine, aug-cc-pVDZ) as the closed-shell OP-MP3 job.
+    const S22_7: crate::opmp3_closed_shell::CsOpmp3Shape =
+        crate::opmp3_closed_shell::CsOpmp3Shape {
+            no: 49,
+            nv: 468,
+            nbas: 536,
+            naux: 1621,
+        };
+
+    /// The panels of `B_vv` and `T1` are whole summation blocks at every budget
+    /// that holds one, so those sums do not follow the budget; two budgets here
+    /// give different panels, and the widths of the wider one still run (on
+    /// another tier) in less memory than they were chosen for.
+    #[test]
+    fn panel_rows_are_whole_blocks_and_outlive_the_memory_they_were_chosen_in() {
+        assert_eq!(whole_blocks(300, 1000), 256);
+        assert_eq!((whole_blocks(100, 1000), whole_blocks(0, 1000)), (100, 1));
+        assert_eq!((whole_blocks(1000, 1000), whole_blocks(9, 5)), (1000, 5));
+        let job = crate::opmp3_closed_shell::w_job(S22_7);
+        let whole = |r: usize, full: usize| r == full || (r > 0 && r % GEMM_K_BLOCK == 0);
+        let (naux, oo) = (S22_7.naux, S22_7.no * S22_7.no);
+        let mut seen = std::collections::BTreeSet::new();
+        for gb in [5usize, 6, 8, 12, 24, 200] {
+            let w = third_order_widths(&job, gb * 1_000_000_000);
+            assert!(
+                whole(w.vv_rows, naux) && whole(w.t1_rows, oo),
+                "{gb}: {w:?}"
+            );
+            seen.insert((w.vv_rows, w.t1_rows));
+        }
+        assert!(seen.len() > 1, "vacuous: one panel height at every budget");
+        // Below that budget a block does not fit, and the run says so.
+        let tight = third_order_widths(&job, 4_000_000_000);
+        assert!(!whole(tight.vv_rows, naux), "{tight:?}");
+        // Chosen at 24 GB, placed in 24 and in 18: the smaller one moves stores
+        // to disk and keeps every cut that could move a bit.
+        let auto = (StoragePolicy::Auto, None);
+        let chosen = third_order_widths(&job, 24_000_000_000);
+        let held = |b| decide_third_order(&job, chosen, b, auto, &mut |_, _| {}).1;
+        let tiers = held(24_000_000_000).expect("fits");
+        assert!(tiers.iter().all(|&t| t == Tier::Memory), "{tiers:?}");
+        assert!(held(18_000_000_000).is_err(), "vacuous: both fit");
+        let numeric = BudgetResolution {
+            bytes: 24_000_000_000,
+            source: BudgetSource::Nominal,
+        };
+        let run = placed_widths(&job, "test", numeric, 18_000_000_000, auto).expect("runs");
+        let w = run.widths;
+        assert!(run.plan.peak_bytes() <= 18_000_000_000);
+        assert!(run.tiers.iter().any(|&t| t != Tier::Memory));
+        assert!(whole(w.vv_rows, naux) && whole(w.t1_rows, oo), "{w:?}");
+        assert_eq!(
+            (w.pp_rows, w.r_occ, w.k_batch),
+            (chosen.pp_rows, chosen.r_occ, chosen.k_batch)
+        );
+        // The live widths there are other ones: reading them would show.
+        assert_ne!(third_order_widths(&job, 18_000_000_000).pp_rows, w.pp_rows);
+    }
 }

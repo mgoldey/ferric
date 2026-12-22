@@ -29,6 +29,27 @@
 //!    warning naming the value and how to set `[memory] budget_gb` /
 //!    `FERRIC_MEM_BUDGET_GB`.
 //!
+//! A budget the run was opened with (the CLI's `[memory] budget_gb`, a Python
+//! call's `memory_budget_gb`) is carried by the process pool
+//! ([`pool::MemoryPool::set_budget_bytes`](crate::memory::pool::MemoryPool::set_budget_bytes)) and ranks just below `explicit`,
+//! so a call that passes `None` sees it too.
+//!
+//! The auto tier is read once per process and kept ([`resolve_budget`]), so a
+//! run is consistent with itself. Admission still reads live memory: the pool
+//! is opened at the smaller of the kept and the live figure, and
+//! [`budget_left_now`] is live.
+//!
+//! # Admission and numerical choices
+//!
+//! What `resolve_budget` returns without a set budget follows free memory, so
+//! it may decide only what cannot change a number: whether a job is admitted,
+//! and which storage tier (memory, disk, recompute) holds a tensor. A route,
+//! a storage precision, a subspace size or a width that cuts a sum is decided
+//! from the shape and [`numeric_budget`]: the set budget, else the fixed
+//! [`NOMINAL_BUDGET_BYTES`]. When live memory cannot take that choice, the
+//! data moves to disk or is recomputed; only where that is impossible does
+//! the choice change, and [`choices`] then records it.
+//!
 //! # Under MPI
 //!
 //! Tiers 1-3 and 5 are per process: each rank of `mpirun -np N` gets the
@@ -52,6 +73,10 @@
 pub mod plan;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The numerical choices a run made from its [`numeric_budget`], and which of
+/// them live memory forced it to change: what the certificate records.
+pub mod choices;
 
 /// `MemoryPool` (`pool::MemoryPool`): the process-global ledger that
 /// reservations DEBIT and release, so two subsystems cannot each be handed the
@@ -133,6 +158,35 @@ pub fn vec_zeros_huge_paged(len: usize) -> Vec<f64> {
 /// Final fallback budget when nothing else resolves: 2 GiB.
 pub const DEFAULT_BUDGET_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
+/// The budget numerical choices are sized from when none is set: 8 GiB.
+///
+/// Fixed, so that a route, a storage precision, a subspace or a width does not
+/// follow free memory ([`numeric_budget`]). It allocates nothing: a choice made
+/// from it is still admitted against live memory. Raising it changes default
+/// numbers in the last digits (and the exchange route of the sizes between).
+///
+/// What it costs: without a set budget the in-core four-centre store
+/// (`[scf] eri = "auto"`, a quarter of the budget) stops near 215 basis
+/// functions, where a large idle machine used to hold about 330, and widths
+/// are those of an 8 GiB run. A set budget (`[memory] budget_gb`,
+/// `memory_budget_gb`, [`ENV_UNIFIED`]) replaces it.
+///
+/// To calibrate it, time RHF/cc-pVDZ alkanes on each side of the store's limit
+/// with the store forced on and off, on an idle machine, three times each:
+///
+/// ```text
+/// for n in 8 10 12; do for eri in incore direct; do
+///   python scripts/time_nominal_budget.py --carbons $n --eri $eri \
+///     --ferric target/release/ferric --repeat 3
+/// done; done
+/// ```
+///
+/// (202, 250 and 298 functions, all under one 40 GB budget; the runs differ
+/// only in `[scf] eri`.) If `incore` wins by more than about 10 % at 250 and 298
+/// functions, the constant should rise to the budget whose quarter holds the
+/// largest winning store (16 GiB for 250, 32 GiB for 298).
+pub const NOMINAL_BUDGET_BYTES: usize = 8 * 1024 * 1024 * 1024;
+
 /// Re-export the trace helpers at the `memory::` level so callers can write
 /// `ferric_core::memory::trace_enabled()` / `ferric_core::memory::current_rss_bytes()`.
 pub use trace::{current_rss_bytes, trace_enabled};
@@ -190,6 +244,9 @@ pub enum BudgetSource {
     AutoDetected,
     /// 2 GiB final fallback (detection failed, nothing set).
     Fallback,
+    /// [`NOMINAL_BUDGET_BYTES`]: nothing set, and the figure sizes a numerical
+    /// choice ([`resolve_numeric_budget`] only).
+    Nominal,
 }
 
 impl BudgetSource {
@@ -202,6 +259,7 @@ impl BudgetSource {
             BudgetSource::LegacyEri3Env => "FERRIC_ERI3_BUDGET_GB (legacy)",
             BudgetSource::AutoDetected => "auto (0.8 × available RAM)",
             BudgetSource::Fallback => "fallback (2 GiB)",
+            BudgetSource::Nominal => "nominal (no budget set)",
         }
     }
 }
@@ -270,7 +328,14 @@ fn env_gib_bytes(var: &str) -> Option<usize> {
 /// per rank as given. Once the ranks agreed on an unset budget
 /// ([`agree_unset_budget`]), the environment and auto-detected tiers are the
 /// agreed ones, the same on every rank.
+///
+/// With `explicit` unset, the budget the run was opened with counts as the
+/// explicit one ([`run_or`]). The auto-detected tier is the first reading of
+/// this process, kept: it does not fall as the process allocates or as other
+/// jobs come and go. It may decide admission and storage tiers only; size
+/// anything that can change a number from [`numeric_budget`].
 pub fn resolve_budget(explicit: Option<usize>) -> BudgetResolution {
+    let explicit = run_or(explicit);
     let warn = |msg: &str| {
         warn_once(&FALLBACK_WARNED, msg, |m| eprintln!("{m}"));
     };
@@ -278,7 +343,7 @@ pub fn resolve_budget(explicit: Option<usize>) -> BudgetResolution {
         // The agreed figures are already this rank's share.
         return resolve_tiers(explicit, a.env, || a.detected(), warn);
     }
-    let r = resolve_budget_with(explicit, detect_available_bytes, warn);
+    let r = resolve_budget_with(explicit, || kept_reading().available(), warn);
     let sharers = node_sharers();
     if sharers > 1 {
         if let Some(msg) = node_oversubscription_warning(r, sharers, sys::total_ram_bytes()) {
@@ -287,6 +352,40 @@ pub fn resolve_budget(explicit: Option<usize>) -> BudgetResolution {
         }
     }
     share_among_ranks(r, sharers)
+}
+
+/// `explicit`, or the budget the run in progress was opened with
+/// ([`pool::MemoryPool::set_budget_bytes`] of the process pool).
+fn run_or(explicit: Option<usize>) -> Option<usize> {
+    explicit
+        .filter(|&b| b > 0)
+        .or_else(|| pool::global().and_then(|p| p.set_budget_bytes()))
+}
+
+/// The budget numerical choices are made from, with its source: the set
+/// budget (`explicit`, the run's, or the environment's, in that order), else
+/// [`NOMINAL_BUDGET_BYTES`]. Never live memory, what a pool has left, the
+/// thread count or the rank count.
+///
+/// Every route, storage precision, subspace size and summation width goes
+/// through this or [`numeric_budget`]; admission and storage tiers go through
+/// [`resolve_budget`] and the pool.
+#[must_use]
+pub fn resolve_numeric_budget(explicit: Option<usize>) -> BudgetResolution {
+    let env = match AGREED_BUDGET.get() {
+        Some(a) => a.env,
+        None => env_budget(),
+    };
+    set_tiers(run_or(explicit), env).unwrap_or(BudgetResolution {
+        bytes: NOMINAL_BUDGET_BYTES,
+        source: BudgetSource::Nominal,
+    })
+}
+
+/// The bytes of [`resolve_numeric_budget`].
+#[must_use]
+pub fn numeric_budget(explicit: Option<usize>) -> usize {
+    resolve_numeric_budget(explicit).bytes
 }
 
 /// The warning for a set (explicit or environment) per-rank budget that, times
@@ -407,6 +506,49 @@ pub fn agreed_budget() -> Option<AgreedBudget> {
 #[doc(hidden)]
 pub fn override_available_ram_for_test(bytes: Option<usize>) {
     AVAILABLE_RAM_OVERRIDE.store(bytes.unwrap_or(0), Ordering::Relaxed);
+    forget_kept_reading_for_test();
+}
+
+/// One reading of this node's room.
+#[derive(Debug, Clone, Copy)]
+struct RamReading {
+    cgroup: Option<usize>,
+    meminfo: Option<usize>,
+}
+
+impl RamReading {
+    fn live() -> Self {
+        RamReading {
+            cgroup: detect_cgroup_limit_bytes(),
+            meminfo: available_ram_bytes(),
+        }
+    }
+
+    /// The tighter of the two figures.
+    fn available(&self) -> Option<usize> {
+        match (self.cgroup, self.meminfo) {
+            (Some(c), Some(m)) => Some(c.min(m)),
+            (c, m) => c.or(m),
+        }
+    }
+}
+
+/// The reading the auto-detected budget keeps ([`kept_reading`]).
+static KEPT_READING: std::sync::Mutex<Option<RamReading>> = std::sync::Mutex::new(None);
+
+/// The first [`RamReading`] of this process, taken on first use. The free heap
+/// is still handed back on every call, as when each call read live memory.
+fn kept_reading() -> RamReading {
+    release_free_heap_for_gate();
+    let mut kept = KEPT_READING.lock().unwrap_or_else(|e| e.into_inner());
+    *kept.get_or_insert_with(RamReading::live)
+}
+
+/// Test hook: forget the kept auto-detected reading, so the next resolution
+/// reads memory again. [`override_available_ram_for_test`] does this too.
+#[doc(hidden)]
+pub fn forget_kept_reading_for_test() {
+    *KEPT_READING.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// [`override_available_ram_for_test`]'s figure; 0 is none.
@@ -620,6 +762,18 @@ fn env_budget() -> Option<BudgetResolution> {
     Some(BudgetResolution { bytes, source })
 }
 
+/// The set tiers of the chain: `explicit` (0 is treated as "unset", a real
+/// budget is > 0), else `env`.
+fn set_tiers(explicit: Option<usize>, env: Option<BudgetResolution>) -> Option<BudgetResolution> {
+    explicit
+        .filter(|&b| b > 0)
+        .map(|bytes| BudgetResolution {
+            bytes,
+            source: BudgetSource::Explicit,
+        })
+        .or(env)
+}
+
 /// The precedence chain with the environment tier `env` given:
 /// [`resolve_budget_with`]'s, and the agreed one's ([`agree_unset_budget`]).
 fn resolve_tiers(
@@ -628,17 +782,8 @@ fn resolve_tiers(
     detect: impl FnOnce() -> Option<usize>,
     on_fallback: impl FnOnce(&str),
 ) -> BudgetResolution {
-    // 1. Explicit config / kwarg (0 is treated as "unset" — a real budget is >0).
-    if let Some(b) = explicit {
-        if b > 0 {
-            return BudgetResolution {
-                bytes: b,
-                source: BudgetSource::Explicit,
-            };
-        }
-    }
-    // 2-3. The environment.
-    if let Some(r) = env {
+    // 1-3. A set budget.
+    if let Some(r) = set_tiers(explicit, env) {
         return r;
     }
     // 4. Auto: 0.8 × detected available RAM, never below
@@ -840,9 +985,30 @@ pub fn available_budget_now(budget_bytes: usize) -> usize {
 /// excludes what this process holds, so only the cgroup term has the RSS
 /// taken off. Subtracting it from the whole figure counted resident memory
 /// twice whenever `MemAvailable` was the tighter term.
+///
+/// Live: for admission and storage tiers only. The kept auto figure would not
+/// show what this process or another has taken since.
 pub fn budget_left_now(explicit: Option<usize>) -> usize {
-    let res = resolve_budget(explicit);
-    budget_left_beside(res, rss_for_gate(), auto_cgroup_ceiling_bytes())
+    let res = live_if_auto(resolve_budget(explicit));
+    let ceiling = match AGREED_BUDGET.get() {
+        Some(_) => auto_cgroup_ceiling_bytes(),
+        None => cgroup_ceiling(detect_cgroup_limit_bytes()),
+    };
+    budget_left_beside(res, rss_for_gate(), ceiling)
+}
+
+/// `res`, with an auto-detected figure read from live memory instead of the
+/// kept reading (unchanged once the ranks agreed on one, or when nothing can
+/// be read).
+fn live_if_auto(res: BudgetResolution) -> BudgetResolution {
+    if res.source != BudgetSource::AutoDetected || AGREED_BUDGET.get().is_some() {
+        return res;
+    }
+    let live = resolve_tiers(None, None, detect_available_bytes, |_| {});
+    if live.source != BudgetSource::AutoDetected {
+        return res;
+    }
+    share_among_ranks(live, node_sharers())
 }
 
 /// The arithmetic of [`budget_left_now`]: `res` the resolved budget,
@@ -1010,13 +1176,8 @@ pub fn resolve_budget_after(explicit: Option<usize>, planned_bytes: usize) -> Bu
             None => res,
         };
     }
-    let meminfo = available_ram_bytes();
-    match rank_budget_after(
-        detect_cgroup_limit_bytes(),
-        meminfo,
-        planned_bytes,
-        node_sharers(),
-    ) {
+    let kept = kept_reading();
+    match rank_budget_after(kept.cgroup, kept.meminfo, planned_bytes, node_sharers()) {
         Some(bytes) => BudgetResolution { bytes, ..res },
         None => res,
     }
@@ -1070,8 +1231,12 @@ pub fn auto_cgroup_ceiling_bytes() -> Option<usize> {
             .cgroup_share
             .map(|c| ((c as f64 * AUTO_FRACTION) as usize).max(1));
     }
-    detect_cgroup_limit_bytes()
-        .map(|c| ((c as f64 * AUTO_FRACTION) as usize / node_sharers().max(1)).max(1))
+    cgroup_ceiling(kept_reading().cgroup)
+}
+
+/// This rank's share of the auto budget a cgroup limit allows.
+fn cgroup_ceiling(limit: Option<usize>) -> Option<usize> {
+    limit.map(|c| ((c as f64 * AUTO_FRACTION) as usize / node_sharers().max(1)).max(1))
 }
 
 /// The arithmetic of [`resolve_budget_after`].
@@ -1102,14 +1267,7 @@ pub fn auto_budget_after(
 /// - Linux `/proc/meminfo` `MemAvailable:` (kB); macOS `host_statistics64`;
 ///   Windows `GlobalMemoryStatusEx`.
 pub fn detect_available_bytes() -> Option<usize> {
-    let cgroup = detect_cgroup_limit_bytes();
-    let meminfo = available_ram_bytes();
-    match (cgroup, meminfo) {
-        (Some(c), Some(m)) => Some(c.min(m)),
-        (Some(c), None) => Some(c),
-        (None, Some(m)) => Some(m),
-        (None, None) => None,
-    }
+    RamReading::live().available()
 }
 
 /// Read the memory limit of **this process's own cgroup**, v2 preferred then

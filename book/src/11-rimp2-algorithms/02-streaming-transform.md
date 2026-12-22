@@ -183,10 +183,9 @@ and with them the rounding. The MO-transform rows write disjoint outputs and
 accumulate nothing, so only the dressing constrains $k$. Three rules follow
 from the width; a fourth comes from the metric factor.
 
-- The width reads the resolved budget and the problem shape. It never reads
-  the thread count, the free memory at call time or the shared pool's
-  ledger. The driver passes the budget resolved at the start of the run,
-  not `pool.available_bytes()`.
+- The width reads the numeric budget (section @sec:determinism-and-memory-memory-budget)
+  and the problem shape. It never reads the thread count, the free memory or
+  the shared pool's ledger.
 - Two runs at the same `[memory] budget_gb` give the same $B$ bit for bit,
   under the fourth rule.
 - Two runs at different budgets can differ in the last digits, through $k$
