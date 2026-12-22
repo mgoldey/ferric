@@ -44,7 +44,10 @@
 //! Resident: `(ia|jb)`, `D`, `T`, `R` and the DIIS step's three columns
 //! (`7·o²v²`), the DIIS history (`2·n·o²v²`), `W_hh` (`o⁴`) and the pp
 //! operand (`B_vv` or the packed rows). Transients: the setup (`eri3_ao` and
-//! the dressed blocks), the `(ia|jb)` GEMM image, the ladder scratch. The
+//! the dressed blocks, charged above what the solve allocates after it), the
+//! `(ia|jb)` GEMM image, the ladder scratch. `eri3_ao` is on the tensor store:
+//! read back from scratch disk or rebuilt from the integrals, in its one pass,
+//! when the setup does not fit or `[memory] storage` says so. The
 //! spin-orbital solver held every `o²v²` tensor at `(2o)²(2v)²`, 16 times the
 //! size, plus `(2v)⁴` for Full.
 //!
@@ -68,7 +71,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi};
 use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::ri_bs;
 use ferric_scf::ScfResult;
@@ -89,8 +92,48 @@ pub struct CsLinLccdPlan {
     /// DIIS history depth: `CcConfig::diis_subspace` (at least 1) when it
     /// fits, less when the budget requires; 0 is plain Jacobi.
     pub diis_subspace: usize,
+    /// Where the AO 3-index tensor of the setup lives.
+    pub ao: AoTier,
     /// The plan; `check()` / `commit()` it before use.
     pub plan: MemoryPlan,
+}
+
+/// The setup stage: the AO tensor and the dressed blocks built from it, before
+/// the seven `o^2v^2` arrays of the solve exist. `B_vv` outlives the setup as
+/// the RI route's ladder operand, a resident of the plan, so only its MO chunk
+/// counts here on that route.
+fn ao_setup(
+    shape: LinLccdShape,
+    variant: LadderVariant,
+    pp_route: Option<LadderRoute>,
+) -> AoSetup<'static> {
+    let LinLccdShape {
+        no, nv, nbas, naux, ..
+    } = shape;
+    let mut width = no.saturating_mul(nv);
+    if variant.needs_oooo() {
+        width = width.saturating_add(no.saturating_pow(2));
+    }
+    let resident = match pp_route {
+        Some(LadderRoute::Ri { .. }) => naux.saturating_mul(nv.saturating_pow(2)),
+        _ => 0,
+    };
+    if variant.needs_vvvv() {
+        width = width.saturating_add(nv.saturating_pow(2));
+    }
+    AoSetup {
+        label: "setup: eri3_ao (P|mn) + dressed B_ov/B_oo(/B_vv) blocks",
+        naux,
+        nao: nbas,
+        beside: dressed_setup_elems(naux, width).saturating_sub(resident),
+        later: solve_elems(no, nv),
+    }
+}
+
+/// f64 of the solve's `(ia|jb)`, `D`, `T`, `R` and DIIS columns.
+fn solve_elems(no: usize, nv: usize) -> usize {
+    let oovv = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
+    oovv.saturating_mul(7)
 }
 
 /// The whole-run memory plan of closed-shell RI LinLCCD for one pp route and
@@ -102,9 +145,7 @@ pub fn cs_linlccd_memory_plan(
     diis_subspace: usize,
     budget_bytes: usize,
 ) -> MemoryPlan {
-    let LinLccdShape {
-        no, nv, nbas, naux, ..
-    } = shape;
+    let LinLccdShape { no, nv, naux, .. } = shape;
     let route = match pp_route {
         Some(LadderRoute::Dense) => "; dense pp ladder".to_string(),
         Some(LadderRoute::Ri { block }) => format!("; RI pp ladder, block {block}"),
@@ -119,25 +160,8 @@ pub fn cs_linlccd_memory_plan(
     );
     let oovv = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
     let b_ov = naux.saturating_mul(no).saturating_mul(nv);
-    let b_oo = if variant.needs_oooo() {
-        naux.saturating_mul(no.saturating_pow(2))
-    } else {
-        0
-    };
     let b_vv = naux.saturating_mul(nv.saturating_pow(2));
-    // B_vv outlives the setup only as the RI route's ladder operand.
-    let b_vv_setup = match pp_route {
-        Some(LadderRoute::Dense) => b_vv,
-        _ => 0,
-    };
-    plan.reserve(
-        "setup: eri3_ao (P|mn) + dressed B_ov/B_oo(/B_vv) blocks",
-        naux.saturating_mul(nbas.saturating_pow(2))
-            .saturating_add(b_ov)
-            .saturating_add(b_oo)
-            .saturating_add(b_vv_setup),
-        Lifetime::Transient,
-    );
+    ao_setup(shape, variant, pp_route).reserve_dense(&mut plan);
     plan.reserve(
         "(ia|jb) GEMM image + B_ov",
         oovv.saturating_add(b_ov),
@@ -145,7 +169,7 @@ pub fn cs_linlccd_memory_plan(
     );
     plan.reserve(
         "(ia|jb), D, T, R + DIIS value/error/extrapolant (7 x o^2v^2)",
-        oovv.saturating_mul(7),
+        solve_elems(no, nv),
         Lifetime::Resident,
     );
     if variant.needs_oooo() {
@@ -161,6 +185,11 @@ pub fn cs_linlccd_memory_plan(
                 "packed (ac|bd) ladder rows (C+|C-, pairs a<=b)",
                 packed_w_elems(nv),
                 Lifetime::Resident,
+            );
+            plan.reserve(
+                "B_vv while the packed ladder rows are formed (before D, T, R, DIIS)",
+                b_vv.saturating_sub(oovv.saturating_mul(6)),
+                Lifetime::Transient,
             );
             plan.reserve(
                 "dense pp ladder scratch (packed tau+-/Z+-, Z)",
@@ -194,9 +223,11 @@ pub fn cs_linlccd_memory_plan(
 /// it) and the DIIS depth for `shape` under `budget_bytes`, deepest history
 /// first: the requested depth with the best route that fits it, then one
 /// less, down to 0 (plain Jacobi). Returns the first that passes `check()`
-/// or fits with its DIIS history on scratch disk (unless the storage policy
-/// is `memory`), or the depth-0 plan, whose `check()` then refuses naming
-/// the terms.
+/// or fits with its DIIS history on scratch disk, or the depth-0 plan, whose
+/// `check()` then refuses naming the terms. Unless the storage policy is
+/// `memory`, the AO tensor of the setup may leave memory too: the route and
+/// the depth are chosen with one row of it, and it then takes what they leave
+/// the setup ([`AoSetup::decide`]).
 pub fn cs_linlccd_plan(
     shape: LinLccdShape,
     variant: LadderVariant,
@@ -204,11 +235,24 @@ pub fn cs_linlccd_plan(
     budget_bytes: usize,
 ) -> Result<CsLinLccdPlan, FerricError> {
     let requested = shape.diis_subspace.max(1);
+    let policy = ferric_tensors::store::storage_policy()?;
+    // The plan with the AO tensor at its least.
+    let least = |route: Option<LadderRoute>, n: usize| {
+        let mut p = cs_linlccd_memory_plan(shape, variant, route, n, budget_bytes);
+        if policy != StoragePolicy::Memory {
+            ao_setup(shape, variant, route).reserve(&mut p, shape.nbas.saturating_pow(2));
+        }
+        p
+    };
+    let with_ao = |mut choice: CsLinLccdPlan| -> Result<CsLinLccdPlan, FerricError> {
+        choice.ao = ao_setup(shape, variant, choice.pp_route).decide(&mut choice.plan)?;
+        Ok(choice)
+    };
     let mut last = None;
     for n in (0..=requested).rev() {
         let choice = if variant.needs_vvvv() {
             let LadderChoice { route, plan } = resolve_ladder(shape.nv, cfg, &|route, label| {
-                let p = cs_linlccd_memory_plan(shape, variant, Some(route), n, budget_bytes);
+                let p = least(Some(route), n);
                 match label {
                     Some(l) => relabel(p, l),
                     None => p,
@@ -217,19 +261,21 @@ pub fn cs_linlccd_plan(
             CsLinLccdPlan {
                 pp_route: Some(route),
                 diis_subspace: n,
+                ao: AoTier::Dense,
                 plan,
             }
         } else {
             CsLinLccdPlan {
                 pp_route: None,
                 diis_subspace: n,
-                plan: cs_linlccd_memory_plan(shape, variant, None, n, budget_bytes),
+                ao: AoTier::Dense,
+                plan: least(None, n),
             }
         };
         if choice.plan.check().is_ok() {
-            return Ok(choice);
+            return with_ao(choice);
         }
-        if n > 0 && ferric_tensors::store::storage_policy()? != StoragePolicy::Memory {
+        if n > 0 && policy != StoragePolicy::Memory {
             // Before shrinking the history, try this depth with it on scratch
             // disk (same bits; `crate::plan_diis` makes the same decision on
             // the returned plan).
@@ -247,7 +293,7 @@ pub fn cs_linlccd_plan(
             )
             .is_ok()
             {
-                return Ok(CsLinLccdPlan {
+                return with_ao(CsLinLccdPlan {
                     plan: trial,
                     ..choice
                 });
@@ -255,7 +301,7 @@ pub fn cs_linlccd_plan(
         }
         last = Some(choice);
     }
-    Ok(last.expect("the depth loop runs at least once"))
+    with_ao(last.expect("the depth loop runs at least once"))
 }
 
 /// `plan` with every reservation kept under a new label.
@@ -307,6 +353,7 @@ pub(crate) fn cs_linlccd(
     let CsLinLccdPlan {
         pp_route,
         diis_subspace,
+        ao,
         mut plan,
     } = cs_linlccd_plan(shape, variant, cfg, budget)?;
     if let Some(route) = pp_route {
@@ -356,7 +403,7 @@ pub(crate) fn cs_linlccd(
 
     // --- dressed RI blocks, then the loop-invariant operands -------------
     // Every block the variant reads, in one pass over the AO tensor.
-    let ri = DressedRi::new(op, obs, dfbs)?;
+    let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
     let mut specs = vec![(&c_occ, &c_vir, Axis::O, Axis::V)];
     if variant.needs_oooo() {
         specs.push((&c_occ, &c_occ, Axis::O, Axis::O));

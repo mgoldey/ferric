@@ -94,9 +94,9 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, DressedRi, AO_TENSOR_LABEL};
 use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains, PairIndex};
-use ferric_mp2::spinorbital::{asym_oovv, asym_same, ri_b};
+use ferric_mp2::spinorbital::{asym_oovv, asym_same, ri_bs};
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, Axis};
 use ndarray::{Array2, Array4, ArrayD};
@@ -491,7 +491,10 @@ pub fn dlpno_linlccd_hh(
     // that blew up rather than a bare total. Lifetimes are read off the code, not
     // guessed:
     //
-    //   * `eri3_ao` is Transient — explicitly `drop`ped once `oooo` is built.
+    //   * `eri3_ao` is Transient — `drop`ped once its two dressed blocks exist,
+    //     before any `oovv` tensor, so only what the setup holds above those is
+    //     charged. When it does not fit (or `[memory] storage` says so) it is read
+    //     back from scratch disk or rebuilt from the integrals.
     //   * `g_iajb` / `g_ijkl` are Transient — scoped to the block that folds them
     //     into `v_oovv` / `oooo`.
     //   * `v_oovv` AND `v4` are BOTH Resident: `v4` is a `.clone()` of `v_oovv`
@@ -515,11 +518,8 @@ pub fn dlpno_linlccd_hh(
     );
     {
         use ferric_core::memory::plan::Lifetime::{Resident, Transient};
-        plan.reserve(
-            "eri3_ao (P|mu nu)",
-            naux.saturating_mul(nbas).saturating_mul(nbas),
-            Transient,
-        );
+        // B(P|ij) is live beside these two; the tensors formed after it
+        // (v4, t_guess, the DIIS ring) are larger and already counted.
         plan.reserve("g_iajb (ia|jb)", (no * nv).saturating_pow(2), Transient);
         plan.reserve("g_ijkl (ij|kl)", no.saturating_pow(4), Transient);
         plan.reserve(
@@ -532,6 +532,21 @@ pub fn dlpno_linlccd_hh(
         plan.reserve("oooo <ij||kl>", no2_sq.saturating_mul(no2_sq), Resident);
         plan.reserve("t_guess t2[i,j,a,b]", oovv_elems, Resident);
     }
+    // The AO tensor and the two dressed blocks built from it in one pass,
+    // before any `oovv`-shaped tensor exists. On the tensor store.
+    let diis_elems = crate::diis_history_elems(oovv_elems, cfg.diis_subspace);
+    let b_ov_elems = naux.saturating_mul(no).saturating_mul(nv);
+    let ao_setup = AoSetup {
+        label: AO_TENSOR_LABEL,
+        naux,
+        nao: nbas,
+        beside: dressed_setup_elems(naux, no.saturating_mul(no.saturating_add(nv)))
+            .saturating_sub(b_ov_elems),
+        later: oovv_elems
+            .saturating_mul(3)
+            .saturating_add(no2_sq.saturating_mul(no2_sq))
+            .saturating_add(diis_elems),
+    };
     // The DIIS ring, which no plan charged.
     //
     // `Diis::step` clones BOTH arguments into SEPARATE histories every call
@@ -545,7 +560,7 @@ pub fn dlpno_linlccd_hh(
     // charging it too late to refuse anything.
     plan.reserve(
         "DIIS amplitude + error history (2 x diis_subspace)",
-        crate::diis_history_elems(oovv_elems, cfg.diis_subspace),
+        diis_elems,
         ferric_core::memory::plan::Lifetime::Resident,
     );
     // COMMIT against the process-global pool rather than merely CHECK against
@@ -558,6 +573,7 @@ pub fn dlpno_linlccd_hh(
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
+    let ao = ao_setup.decide(&mut plan)?;
     let _charge = plan.commit()?;
 
     let eps = rhf.eps_r();
@@ -567,19 +583,28 @@ pub fn dlpno_linlccd_hh(
         .to_owned();
     let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
 
-    let ri = DressedRi::new(op, obs, dfbs)?;
-
-    let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
+    // Both dressed blocks in one pass over the AO tensor.
+    let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
+    let mut b = ri_bs(
+        &ri,
+        &[
+            (&c_occ, &c_vir, Axis::O, Axis::V),
+            (&c_occ, &c_occ, Axis::O, Axis::O),
+        ],
+    )?
+    .into_iter();
+    drop(ri);
+    let mut next = || b.next().expect("two specs in, two blocks out");
+    let (b_ov, b_oo) = (next(), next());
     let v_oovv = {
         let g_iajb: ArrayD<f64> = einsum!("Pia,Pjb->iajb", &b_ov, &b_ov);
         asym_oovv(&g_iajb, no, nv)
     };
     let oooo = {
-        let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
         let g_ijkl: ArrayD<f64> = einsum!("Pij,Pkl->ijkl", &b_oo, &b_oo);
         asym_same(&g_ijkl, no)
     };
-    drop(ri);
+    drop(b_oo);
 
     // Spin-orbital energies: even = alpha, odd = beta (linlccd's convention).
     let mut eo = vec![0.0f64; no2];
@@ -938,6 +963,7 @@ mod tests {
     use super::*;
     use ferric_core::basis;
     use ferric_core::parallel::ParallelContext;
+    use ferric_mp2::spinorbital::ri_b;
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
 

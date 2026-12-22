@@ -35,7 +35,9 @@
 use crate::rimp2::{DressRows, MO_STREAM_CHUNK};
 use ferric_core::error::FerricError;
 use ferric_core::memory::plan::MemoryPlan;
-use ferric_tensors::store::{decide_all, Panels, Residency, StoreWant, Tier};
+use ferric_tensors::store::{
+    decide_all, storage_policy, Panels, Residency, StoragePolicy, StoreWant, Tier,
+};
 use ndarray::{Array2, Array3, ArrayView2, Axis, CowArray, Ix2};
 use rayon::prelude::*;
 
@@ -235,35 +237,110 @@ pub fn plan_ao_tensor(
     naux: usize,
     nao: usize,
 ) -> Result<AoTier, FerricError> {
-    use ferric_core::memory::plan::{Lifetime, WidthRule};
-    let row = nao.saturating_mul(nao);
-    let mut stage = MemoryPlan::with_budget_bytes(
-        plan.budget_bytes(),
-        format!("{} [setup: AO 3-index tensor]", plan.label()),
-    );
-    for r in plan.reservations() {
-        if r.label != AO_TENSOR_LABEL && r.lifetime != Lifetime::Transient {
-            stage.reserve_sized(&r.label, r.elems, r.elem_bytes, r.lifetime, r.workers);
-        }
+    let setup = AoSetup {
+        label: AO_TENSOR_LABEL,
+        naux,
+        nao,
+        beside: 0,
+        later: 0,
+    };
+    setup.decide(plan)
+}
+
+/// The setup stage of a method that builds its dressed blocks from the AO
+/// tensor of a [`DressedRi`]: what it holds then, for a plan whose residents
+/// are those of the solve that follows.
+#[derive(Clone, Copy, Debug)]
+pub struct AoSetup<'a> {
+    /// The plan's `Transient` for this stage.
+    pub label: &'a str,
+    /// Auxiliary functions.
+    pub naux: usize,
+    /// AO functions.
+    pub nao: usize,
+    /// f64 held beside the AO tensor that no resident of the plan covers: the
+    /// blocks being built and their scratch ([`dressed_setup_elems`]).
+    pub beside: usize,
+    /// f64 of the plan's residents that are allocated only after the setup.
+    pub later: usize,
+}
+
+impl AoSetup<'_> {
+    /// Declare the stage with `ao` f64 of the AO tensor in memory: what it
+    /// holds above the residents the solve allocates later.
+    pub fn reserve(&self, plan: &mut MemoryPlan, ao: usize) {
+        plan.reserve(
+            self.label,
+            ao.saturating_add(self.beside).saturating_sub(self.later),
+            ferric_core::memory::plan::Lifetime::Transient,
+        );
     }
-    // Two panels (current + read-ahead) per row of width.
-    let panel = stage.fit_width_aligned(row.saturating_mul(2), WidthRule::up_to(naux));
-    let want = StoreWant::new(AO_TENSOR_LABEL, naux, row, panel).recomputable();
-    let Ok(decided) = decide_all(&mut stage, std::slice::from_ref(&want)) else {
-        return Ok(AoTier::Dense);
-    };
-    let r = decided[0];
-    let panels = match r.tier {
-        Tier::Memory => return Ok(AoTier::Dense),
-        Tier::Disk => 2,
-        Tier::Recompute => 1,
-    };
-    plan.reserve(
-        AO_TENSOR_LABEL,
-        row.saturating_mul(r.panel_rows).saturating_mul(panels),
-        Lifetime::Transient,
-    );
-    Ok(AoTier::Panels(r))
+
+    /// [`reserve`](Self::reserve) with the whole AO tensor.
+    pub fn reserve_dense(&self, plan: &mut MemoryPlan) {
+        self.reserve(plan, self.naux.saturating_mul(self.row()));
+    }
+
+    /// [`reserve`](Self::reserve) at the least the storage policy allows: one
+    /// recomputed row, or the whole tensor under `storage = "memory"`. For the
+    /// decisions a method makes about the solve's tensors before the AO tensor
+    /// takes what they leave ([`decide`](Self::decide)).
+    pub fn reserve_least(&self, plan: &mut MemoryPlan) -> Result<(), FerricError> {
+        match storage_policy()? {
+            StoragePolicy::Memory => self.reserve_dense(plan),
+            _ => self.reserve(plan, self.row()),
+        }
+        Ok(())
+    }
+
+    fn row(&self) -> usize {
+        self.nao.saturating_mul(self.nao)
+    }
+
+    /// Put the AO tensor in memory, on disk or recomputed (see
+    /// [`plan_ao_tensor`]) and declare the stage in `plan` accordingly.
+    pub fn decide(&self, plan: &mut MemoryPlan) -> Result<AoTier, FerricError> {
+        use ferric_core::memory::plan::{Lifetime, WidthRule, F64_BYTES};
+        self.reserve_dense(plan);
+        let mut stage = MemoryPlan::with_budget_bytes(
+            plan.budget_bytes(),
+            format!("{} [setup: AO 3-index tensor]", plan.label()),
+        );
+        let held: usize = plan
+            .reservations()
+            .iter()
+            .filter(|r| r.label != self.label && r.lifetime != Lifetime::Transient)
+            .fold(0, |n, r| n.saturating_add(r.bytes()));
+        stage.reserve(
+            "setup: beside the AO tensor",
+            (held / F64_BYTES)
+                .saturating_add(self.beside)
+                .saturating_sub(self.later),
+            Lifetime::Resident,
+        );
+        // Two panels (current + read-ahead) per row of width.
+        let panel =
+            stage.fit_width_aligned(self.row().saturating_mul(2), WidthRule::up_to(self.naux));
+        let want = StoreWant::new(AO_TENSOR_LABEL, self.naux, self.row(), panel).recomputable();
+        let Ok(decided) = decide_all(&mut stage, std::slice::from_ref(&want)) else {
+            return Ok(AoTier::Dense);
+        };
+        let r = decided[0];
+        if r.tier == Tier::Memory {
+            return Ok(AoTier::Dense);
+        }
+        self.reserve(plan, want.charged_elems(r.tier));
+        Ok(AoTier::Panels(r))
+    }
+}
+
+/// f64 a [`DressedRi`] holds beside its AO tensor while it builds, in one
+/// pass, dressed blocks of `width` MO pairs in total: the blocks, one MO chunk
+/// of them, and the metric's dressing factor.
+pub fn dressed_setup_elems(naux: usize, width: usize) -> usize {
+    naux.saturating_add(MO_STREAM_CHUNK.min(naux))
+        .saturating_mul(width)
+        .saturating_add(naux.saturating_mul(naux))
 }
 
 /// The AO tensor behind a [`DressedRi`].
