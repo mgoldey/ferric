@@ -721,13 +721,15 @@ else
 fi
 echo
 
-# ---- 3a. too_many_arguments ratchet, testkit dev-only check -----------
-# Two separate checks, both plain python3 with no other tool. They soft-skip
+# ---- 3a. ratchets (too_many_arguments, thread count), testkit dev-only --
+# Three separate checks, all plain python3 with no other tool. They soft-skip
 # (with a message, like the complexity step) only when python3 itself is
 # missing. See scripts/too_many_arguments_ratchet.py: the number of item-level
 # `#[allow(clippy::too_many_arguments)]` per crate may only go down; here it
 # runs --strict, so a lowered count must also be recorded in the baseline.
-# Skip both with CI_GATE_SKIP_RATCHET=1.
+# scripts/thread_count_ratchet.py does the same for reads of the thread count
+# and unordered parallel reductions, listed in thread_count_allowlist.json.
+# Skip all three with CI_GATE_SKIP_RATCHET=1.
 if [[ "${CI_GATE_SKIP_RATCHET:-0}" != "1" ]]; then
     if command -v python3 >/dev/null 2>&1; then
         echo "-- too_many_arguments ratchet (scripts/too_many_arguments_ratchet.py --strict) --"
@@ -735,6 +737,14 @@ if [[ "${CI_GATE_SKIP_RATCHET:-0}" != "1" ]]; then
             echo "-- too_many_arguments ratchet: PASS --"
         else
             echo "-- too_many_arguments ratchet: FAIL --"
+            FAILED=1
+            STEP_CHECK_FAILED=1
+        fi
+        echo "-- thread-count ratchet (scripts/thread_count_ratchet.py --strict) --"
+        if python3 "$REPO_ROOT/scripts/thread_count_ratchet.py" --strict; then
+            echo "-- thread-count ratchet: PASS --"
+        else
+            echo "-- thread-count ratchet: FAIL --"
             FAILED=1
             STEP_CHECK_FAILED=1
         fi
@@ -747,10 +757,10 @@ if [[ "${CI_GATE_SKIP_RATCHET:-0}" != "1" ]]; then
             STEP_CHECK_FAILED=1
         fi
     else
-        echo "-- too_many_arguments ratchet, testkit dev-only: SKIPPED (python3 not installed) --"
+        echo "-- too_many_arguments and thread-count ratchets, testkit dev-only: SKIPPED (python3 not installed) --"
     fi
 else
-    echo "-- too_many_arguments ratchet, testkit dev-only: SKIPPED (CI_GATE_SKIP_RATCHET=1) --"
+    echo "-- too_many_arguments and thread-count ratchets, testkit dev-only: SKIPPED (CI_GATE_SKIP_RATCHET=1) --"
 fi
 echo
 

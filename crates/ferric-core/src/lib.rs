@@ -83,6 +83,9 @@ pub mod symmetry;
 pub mod timing;
 /// Length units: the one Ångström ↔ Bohr conversion ([`units::ANGSTROM_TO_BOHR`]).
 pub mod units;
+/// Admission and worker width for fan-outs with per-worker scratch, and the
+/// ordered waves they run in.
+pub mod worker_width;
 
 pub use error::{ErrorCategory, FerricError};
 pub use orbitals::OrbitalSpace;

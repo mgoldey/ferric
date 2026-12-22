@@ -296,6 +296,13 @@ jobs:
       - name: too_many_arguments ratchet
         run: python3 scripts/too_many_arguments_ratchet.py
 
+      # No reported number and no memory refusal may depend on the core
+      # count: a new read of the thread count, or a rayon sum/fold/reduce
+      # (grouping follows the scheduler), needs a reasoned row in
+      # scripts/thread_count_allowlist.json. Counts only fall.
+      - name: thread-count ratchet
+        run: python3 scripts/thread_count_ratchet.py
+
       # ferric-testkit may only be a dev-dependency (never shipped, and a
       # normal dependency could close a cycle through ferric-core).
       - name: ferric-testkit is dev-only

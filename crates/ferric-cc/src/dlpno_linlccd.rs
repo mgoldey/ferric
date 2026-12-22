@@ -47,8 +47,9 @@ use crate::dlpno_ccsd_kernel::PairOverlaps;
 use crate::dlpno_ccsd_virtual::{PairPno, PairPnoBasis};
 use crate::linlccd::LadderVariant;
 use crate::{CcConfig, CcResult};
-use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::mol::Molecule;
+use ferric_core::worker_width::{tile_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -59,7 +60,6 @@ use ferric_mp2::pair_domains::{complete_pair_domains, PairDomains, PairIndex};
 use ferric_scf::ScfResult;
 use ferric_tensors::store::{Tier, VecHistory};
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
-use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 // =====================================================================
@@ -103,6 +103,18 @@ pub fn pno_hh_ladder(
     overlaps: &PairOverlaps,
     out: &mut [f64],
 ) -> Result<(), FerricError> {
+    pno_hh_ladder_at_width(t, woo, basis, overlaps, out, WorkerWidth::UNBOUNDED)
+}
+
+/// [`pno_hh_ladder`] with at most `width` pairs' amplitude scratch live.
+fn pno_hh_ladder_at_width(
+    t: &[f64],
+    woo: &Array2<f64>,
+    basis: &PairPnoBasis,
+    overlaps: &PairOverlaps,
+    out: &mut [f64],
+    width: WorkerWidth,
+) -> Result<(), FerricError> {
     let off = pair_offsets(basis);
     let dim = off[off.len() - 1];
     if t.len() != dim || out.len() != dim || overlaps.n_pairs() != basis.pairs.len() {
@@ -140,7 +152,8 @@ pub fn pno_hh_ladder(
             jobs.push((q, yq, zq));
             (y, z) = (yr, zr);
         }
-        jobs.into_par_iter().for_each(|(q, yq, zq)| {
+        let wave = width.wave_len("DLPNO hh ladder pairs", jobs.len());
+        let fill = |_: &mut (), (q, yq, zq): (usize, &mut [f64], &mut [f64])| {
             let n = npno[q];
             let (k, l) = basis.pairs[q].ij;
             let direct = woo[(i * nocc + k, j * nocc + l)];
@@ -160,7 +173,9 @@ pub fn pno_hh_ladder(
             ArrayViewMut2::from_shape((n, m), zq)
                 .expect("block shape")
                 .assign(&sq.t());
-        });
+            Ok::<(), FerricError>(())
+        };
+        tile_waves(jobs, wave, || (), fill)?;
         let y = ArrayView2::from_shape((total, m), &yt[..total * m]).expect("operand shape");
         let z = ArrayView2::from_shape((total, m), &zt[..total * m]).expect("operand shape");
         let mut x = ArrayViewMut2::from_shape((m, m), &mut out[off[p_ij]..off[p_ij + 1]])
@@ -398,11 +413,8 @@ pub fn dlpno_linlccd_hh(
         (2 * total).saturating_mul(widest),
         Lifetime::Resident,
     );
-    plan.reserve_per_worker(
-        "hh ladder pair amplitudes",
-        widest * widest,
-        rayon::current_num_threads().min(npno.len().max(1)),
-    );
+    // One worker is the floor; the ladder widens into what the budget leaves.
+    plan.reserve_per_worker("hh ladder pair amplitudes", widest * widest, 1);
     let subspace = cfg.diis_subspace.max(1);
     let tiers = decide_local_stores(
         &mut plan,
@@ -418,6 +430,7 @@ pub fn dlpno_linlccd_hh(
             Lifetime::Resident,
         );
     }
+    let width = WorkerWidth::of_plan(&plan, widest * widest * F64_BYTES)?;
     let _charge = plan.commit()?;
     let overlaps = PairOverlaps::build_in(&basis, tiers[0].tier)?;
     let mut diis = ferric_scf::diis::Diis::with_tier(subspace, tiers[1].tier);
@@ -449,7 +462,7 @@ pub fn dlpno_linlccd_hh(
             break;
         }
         e_old = e_corr;
-        pno_hh_ladder(flat(&mut t), &woo, &basis, &overlaps, flat(&mut new))?;
+        pno_hh_ladder_at_width(flat(&mut t), &woo, &basis, &overlaps, flat(&mut new), width)?;
         for (x, &vx) in flat(&mut new).iter_mut().zip(&v) {
             *x += vx;
         }
@@ -819,6 +832,38 @@ mod tests {
             assert!(max_dev(&swapped, &d.t) > 1e-4, "{name}: t is symmetric");
             let worst = max_dev(&ladder_through_pnos(&d, &basis), &want);
             assert!(worst < 1e-12, "{name}: max deviation {worst:.3e}");
+        }
+    }
+
+    /// Catches: pair tasks that write another pair's block when a tight budget
+    /// runs them in waves. Same bits at every admitted width.
+    #[test]
+    fn stage1_hh_ladder_has_the_same_bits_at_any_width() {
+        let d = dense(&water("6-31g"));
+        let basis = build_basis(&d, 0.0);
+        assert!(basis.pairs.len() > 8, "vacuous: eight threads, few pairs");
+        let t: Vec<f64> = t2_to_pno(&d.t, &basis)
+            .unwrap()
+            .iter()
+            .flat_map(|b| b.iter().copied().collect::<Vec<_>>())
+            .collect();
+        let overlaps = PairOverlaps::build(&basis);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(8)
+            .build()
+            .unwrap();
+        let ladder = |width: WorkerWidth| {
+            let mut x = vec![0.0; t.len()];
+            pool.install(|| {
+                pno_hh_ladder_at_width(&t, &d.woo, &basis, &overlaps, &mut x, width).unwrap()
+            });
+            x
+        };
+        let want = ladder(WorkerWidth::UNBOUNDED);
+        assert!(want.iter().any(|x| x.abs() > 1e-4), "vacuous ladder");
+        for workers in [1, 3] {
+            let width = WorkerWidth::admit("t", 0, 8, 8 * workers).unwrap();
+            assert_eq!(ladder(width), want, "{workers} workers");
         }
     }
 

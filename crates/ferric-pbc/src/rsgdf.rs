@@ -202,6 +202,7 @@ use crate::pair_ft::residues::residue_index;
 use crate::pair_ft::{pair_ft_chunked_serial_oracle, pair_ft_chunked_timed};
 use crate::sr_rotation::{ColumnRotation, ColumnRotationMutant, RotatedBasis, SrColumnRotation};
 use crate::timing::{CallClock, PbcTimings, StageClock};
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
@@ -881,6 +882,9 @@ struct Stage<'a> {
     walker: LatticeWalker,
 }
 
+/// What [`WorkerWidth::run_width`] reports a collapse of, for the SR walks.
+const SR_WALKS: &str = "RS-GDF short-range walks";
+
 /// Sum per-pair counts in pair order; the first error (in pair order, so
 /// deterministic) is returned instead.
 fn sum_counts_in_pair_order(counts: Vec<Result<usize, FerricError>>) -> Result<usize, FerricError> {
@@ -1154,25 +1158,23 @@ impl Stage<'_> {
         bytes_of(j3.max(j2), 8)
     }
 
-    /// CHECK (not reserve) the transient per-thread scratch of the parallel
-    /// SR walks: one task's scratch per possible concurrent task (threads +
-    /// the spare slot). Call it after every numerical width (LR chunk
-    /// budget) is fixed, so no width ever depends on the thread count.
-    fn check_sr_scratch(
+    /// CHECK (not reserve) ONE task's scratch of the parallel SR walks and
+    /// return how many such tasks the ledger has room for; the caller runs the
+    /// walks through [`WorkerWidth::install`] at that width. Call it after
+    /// every numerical width (LR chunk budget) is fixed, so no width ever
+    /// depends on the thread count.
+    fn admit_sr_scratch(
         &self,
         ledger: &Ledger,
         who: &str,
         bins: SrBinning,
-    ) -> Result<(), FerricError> {
-        let threads = rayon::current_num_threads();
+    ) -> Result<WorkerWidth, FerricError> {
+        let one = self.sr_scratch_bytes_per_task(bins);
         ledger.check(
-            &format!(
-                "{who} SR per-thread scratch ({threads} threads, R_T = {})",
-                bins.n_t()
-            ),
-            self.sr_scratch_bytes_per_task(bins)
-                .saturating_mul(threads.saturating_add(1)),
-        )
+            &format!("{who} SR scratch of one task (R_T = {})", bins.n_t()),
+            one,
+        )?;
+        WorkerWidth::admit(SR_WALKS, 0, one, ledger.remaining())
     }
 
     /// Every SR metric block `(P_0 | Q_T)_erfc` the screen keeps, in a fixed
@@ -1359,7 +1361,7 @@ impl Stage<'_> {
     ///   returned in task order.
     ///
     /// Per-task scratch is `R_T nfun_max² naux` reals
-    /// ([`Stage::check_sr_scratch`], checked by the caller), independent of
+    /// ([`Stage::admit_sr_scratch`], checked by the caller), independent of
     /// the thread count. Load balance: `nsh² R_L` tasks of uneven cost; a
     /// finer `(pair, P)` split would not change any element's order either.
     fn sr_three_index_binned(
@@ -2810,23 +2812,26 @@ impl RsGdf {
         timings.stop("rsgdf setup (shells, pair images, G list)", &clock);
 
         // --- SR (real space), LR (G ≠ 0), then the G = 0 term.
-        // Transient per-task scratch of the parallel SR walks: one block per
-        // possible concurrent task (threads + the spare slot). CHECKED, not
+        // Transient per-task scratch of the parallel SR walks: one task is
+        // the floor, and as many run as the ledger has room for. CHECKED, not
         // reserved, and only after `chunk_budget` is fixed, so no numerical
         // width ever depends on the thread count.
-        st.check_sr_scratch(&ledger, "RsGdf", SrBinning::GAMMA)?;
+        let width = st.admit_sr_scratch(&ledger, "RsGdf", SrBinning::GAMMA)?;
         let clock = StageClock::start();
-        let (mut j2, n_sr2) = split::sr_metric(&st, plan.as_ref())?;
+        let (mut j2, n_sr2) =
+            width.install(SR_WALKS, || split::sr_metric(&st, plan.as_ref()))??;
         timings.stop("rsgdf SR metric (2-centre)", &clock);
         let clock = StageClock::start();
-        let (mut j3, n_sr3, n_sr3_ordered) = gamma_sr_three_index(
-            pair_sym,
-            &st,
-            plan.as_ref(),
-            rotation.as_ref(),
-            cfg.range_split,
-            &images,
-        )?;
+        let (mut j3, n_sr3, n_sr3_ordered) = width.install(SR_WALKS, || {
+            gamma_sr_three_index(
+                pair_sym,
+                &st,
+                plan.as_ref(),
+                rotation.as_ref(),
+                cfg.range_split,
+                &images,
+            )
+        })??;
         timings.stop("rsgdf SR 3-centre", &clock);
         let clock = StageClock::start();
         let mut lr_sub = PbcTimings::default();

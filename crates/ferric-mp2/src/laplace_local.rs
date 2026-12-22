@@ -82,6 +82,7 @@ use ndarray::{s, Array2};
 use rayon::prelude::*;
 
 use crate::lmp2_amplitude::{checked_vvhv, column_expectations};
+use ferric_core::worker_width::{ordered_waves, WorkerWidth};
 
 /// Thresholds of the truncations; see the module doc.
 #[derive(Debug, Clone, Copy)]
@@ -514,25 +515,16 @@ pub fn sos_local_energy(
     st.boys_converged = boys.converged;
     st.t_spaces = t0.elapsed().as_secs_f64();
 
-    // Resident estimate: X, then H and Ĥ during whitening, then one W and one
-    // Z per concurrently running point, plus the metric and its factor.
-    let concurrent = points.len().min(rayon::current_num_threads()).max(1);
+    // Resident: X, then H and Ĥ during whitening, plus the metric and its
+    // factor. Each running point holds one W and one Z.
     let nx = *dom.x_off.last().unwrap();
-    let est = 8
-        * (naux * nx.max(2 * st.t_size)
-            + concurrent * (naux * st.t_size + naux * naux)
-            + 2 * naux * naux);
-    let budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
-    if est > budget {
-        return Err(FerricError::General(format!(
-            "laplace-SOS-MP2 local needs ~{:.2} GB (naux={naux}, |T|={}, {concurrent} \
-             concurrent points) but the budget is {:.2} GB. Raise [memory] budget_gb or \
-             reduce domain_cutoff_bohr.",
-            est as f64 / 1e9,
-            st.t_size,
-            budget as f64 / 1e9
-        )));
-    }
+    let width = WorkerWidth::admit(
+        &format!("laplace-SOS-MP2 local (naux={naux}, |T|={})", st.t_size),
+        8 * (naux * nx.max(2 * st.t_size) + 2 * naux * naux),
+        8 * (naux * st.t_size + naux * naux),
+        ferric_core::memory::resolve_budget_bytes(memory_budget_bytes),
+    )
+    .map_err(|e| FerricError::General(format!("{e}, or reduce domain_cutoff_bohr")))?;
 
     let t1 = Instant::now();
     let x = occ_half_transform(op, obs, dfbs, &boys.c_loc, &dom)?;
@@ -567,15 +559,150 @@ pub fn sos_local_energy(
     };
 
     let t3 = Instant::now();
-    let e_os: f64 = points
-        .par_iter()
-        .zip(weights.par_iter())
-        .map(|(&t, &w)| {
-            let e = rotated_exp(&u, &eps_o, t);
-            let q = rotated_exp(&r, &eps_v, -t);
-            -w * point_energy(&h_hat, &dom, &e, &q)
-        })
-        .sum();
+    let mut e_os = 0.0;
+    ordered_waves(
+        points.len(),
+        width.wave_len("local Laplace points", points.len()),
+        |k| {
+            let e = rotated_exp(&u, &eps_o, points[k]);
+            let q = rotated_exp(&r, &eps_v, -points[k]);
+            -weights[k] * point_energy(&h_hat, &dom, &e, &q)
+        },
+        // Ascending point order, so the energy's bits do not depend on how
+        // rayon splits the points.
+        |_, e_k| e_os += e_k,
+    );
     st.t_points = t3.elapsed().as_secs_f64();
     Ok((e_os, st))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferric_core::basis;
+    use ferric_scf::rhf::{solve_rhf, RhfConfig};
+    use ferric_scf::screening::SchwarzBounds;
+
+    struct Fixture {
+        mol: Molecule,
+        bs: BasisSet,
+        obs: PreparedBasis,
+        dfbs: PreparedBasis,
+        rhf: ScfResult,
+    }
+
+    fn water() -> Fixture {
+        let mol = ferric_testkit::molecules::water_xyz();
+        let bs = basis::bundled("6-31g").unwrap();
+        let obs = PreparedBasis::new(&mol, &bs).unwrap();
+        let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &RhfConfig::default()).unwrap();
+        Fixture {
+            mol,
+            bs,
+            obs,
+            dfbs,
+            rhf,
+        }
+    }
+
+    fn energy(f: &Fixture, points: &[f64], weights: &[f64], budget: Option<usize>) -> f64 {
+        sos_local_energy(
+            &f.mol,
+            &f.obs,
+            &f.bs,
+            &f.dfbs,
+            Operator::coulomb(),
+            &f.rhf,
+            0,
+            LocalRadii::from_cutoff(1e6),
+            points,
+            weights,
+            budget,
+        )
+        .unwrap()
+        .0
+    }
+
+    /// Catches: one point's scratch charged per thread, which refused at eight
+    /// threads a budget that ran at one.
+    #[test]
+    fn the_budget_verdict_does_not_read_the_thread_count() {
+        let f = water();
+        let points: Vec<f64> = (0..8).map(|k| 0.02 * 2f64.powi(k)).collect();
+        let weights: Vec<f64> = points.iter().map(|t| 0.4 * t).collect();
+        // At an infinite cutoff every block is full: 5 occupied and 8 virtual
+        // orbitals over 13 functions.
+        let (naux, nao, no, nv) = (f.dfbs.nbasis(), f.obs.nbasis(), 5, 8);
+        assert_eq!(nao, no + nv);
+        let one = 8 * (naux * no * nv + naux * naux);
+        let resident = 8 * (naux * (no * nao).max(2 * no * nv) + 2 * naux * naux);
+        let refused = |threads: usize, budget: usize| {
+            in_pool(threads, || {
+                sos_local_energy(
+                    &f.mol,
+                    &f.obs,
+                    &f.bs,
+                    &f.dfbs,
+                    Operator::coulomb(),
+                    &f.rhf,
+                    0,
+                    LocalRadii::from_cutoff(1e6),
+                    &points,
+                    &weights,
+                    Some(budget),
+                )
+                .is_err()
+            })
+        };
+        let ample = energy(&f, &points, &weights, None);
+        for threads in [1, 8] {
+            assert!(refused(threads, resident + one - 1), "{threads} threads");
+            // Room for one or three of the eight points.
+            for budget in [resident + one, resident + 3 * one] {
+                let e = in_pool(threads, || energy(&f, &points, &weights, Some(budget)));
+                assert_eq!(e.to_bits(), ample.to_bits(), "{threads} threads, {budget}");
+            }
+        }
+    }
+
+    fn in_pool<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(f)
+    }
+
+    /// Catches: the quadrature points summed by a rayon reduction, whose
+    /// grouping follows the pool size and the timing. Reference: the energies
+    /// of the points one at a time, added in point order.
+    #[test]
+    fn the_energy_is_the_point_order_sum_at_every_pool_size() {
+        let f = water();
+        let points: Vec<f64> = (0..11).map(|k| 0.013 * 1.9f64.powi(k)).collect();
+        let weights: Vec<f64> = points.iter().map(|t| 0.37 * t).collect();
+        let terms: Vec<f64> = (0..points.len())
+            .map(|k| energy(&f, &points[k..=k], &weights[k..=k], None))
+            .collect();
+        let serial = |r: &[f64]| r.iter().fold(0.0, |a, b| a + b);
+        let want = serial(&terms);
+        assert!(want < -1e-3, "vacuous energy {want:e}");
+        // Not vacuous: some two-way split of these terms has other bits.
+        assert!(
+            (1..terms.len()).any(|k| {
+                (serial(&terms[..k]) + serial(&terms[k..])).to_bits() != want.to_bits()
+            }),
+            "these terms cannot tell one grouping from another"
+        );
+        for threads in [1, 2, 3, 8] {
+            for _ in 0..5 {
+                let got = in_pool(threads, || energy(&f, &points, &weights, None));
+                assert_eq!(got.to_bits(), want.to_bits(), "{threads} threads");
+            }
+        }
+    }
 }

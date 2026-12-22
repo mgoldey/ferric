@@ -129,6 +129,7 @@ use std::time::Instant;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::timing::{PhaseAccumulator, PhaseToken};
+use ferric_core::worker_width::{tile_waves, try_ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_dft::grid::{build_atomic_grid_pruned, AtomicGridConfig};
 use ferric_integrals::ao_grid::AoEvalPlan;
@@ -1101,6 +1102,8 @@ pub struct CosxK<'a> {
     /// Grid blocks whose kernel sub-batches share one parallel region
     /// ([`block_group_len`]). Scheduling only: `K` does not depend on it.
     block_group: usize,
+    /// Kernel tasks whose buffers the budget holds at once (`check_budget`).
+    width: WorkerWidth,
     /// `FERRIC_TIMING` phase table over every build of this builder, printed
     /// on drop (inert when timing is off). A `Mutex` only because the kernel
     /// closures borrow `self` across threads; it is locked at phase
@@ -1203,7 +1206,7 @@ impl<'a> CosxK<'a> {
         } else {
             0
         };
-        let block_group = check_budget(
+        let (block_group, width) = check_budget(
             prep.nbasis(),
             cfg.backend,
             cfg.half_transform,
@@ -1298,6 +1301,7 @@ impl<'a> CosxK<'a> {
             last: CosxTimings::default(),
             xcache: Mutex::new(XCache::default()),
             block_group,
+            width,
             phases: Mutex::new(phases),
             sub_stats: Mutex::new(SubBatchStats::default()),
             class_stats: Mutex::new([ClassStat::default(); MAX_LTOT + 1]),
@@ -1417,8 +1421,13 @@ impl<'a> CosxK<'a> {
         let rows = gt
             .as_slice_mut()
             .expect("freshly allocated standard layout");
-        rows.par_chunks_mut(nbf).enumerate().try_for_each(
-            |(g, row)| -> Result<(), FerricError> {
+        let rows: Vec<(usize, &mut [f64])> = rows.chunks_mut(nbf).enumerate().collect();
+        let wave = self.width.wave_len(COSX_WIDTH, rows.len());
+        tile_waves(
+            rows,
+            wave,
+            || (),
+            |_, (g, row)| -> Result<(), FerricError> {
                 let t0 = Instant::now();
                 let pt = engines.with(|eng| {
                     a_matrix_at_point_with(eng, prep, &pts[g], None, CosxScreen::none())
@@ -1496,15 +1505,20 @@ impl<'a> CosxK<'a> {
                 (0..pts.len().div_ceil(COSX_SUB_BATCH_POINTS)).map(move |c| (b, c))
             })
             .collect();
-        let ys: Vec<SubBatchOut> = tasks
-            .par_iter()
-            .map(|&(b, c)| {
+        let mut ys: Vec<SubBatchOut> = Vec::with_capacity(tasks.len());
+        try_ordered_waves(
+            tasks.len(),
+            self.width.wave_len(COSX_WIDTH, tasks.len()),
+            || (),
+            |_, i| {
+                let (b, c) = tasks[i];
                 let pts = items[b].0;
                 let c0 = c * COSX_SUB_BATCH_POINTS;
                 let sub = &pts[c0..(c0 + COSX_SUB_BATCH_POINTS).min(pts.len())];
                 self.sub_batch(kern, scratch, sub, &f_std[b].view(), c0, acc)
-            })
-            .collect::<Result<_, _>>()?;
+            },
+            |_, y| ys.push(y),
+        )?;
         self.tstop(tok);
         if ferric_core::timing::enabled() {
             let mut st = self.sub_stats.lock().expect("sub-batch stats lock");
@@ -2926,8 +2940,14 @@ fn shell_fmax_range(kern: &Md3c1e, f: &[f64], n: usize, g0: usize, g1: usize) ->
         .collect()
 }
 
-/// Fail fast if one block's scratch does not fit the budget. The per-thread
-/// footprint is one dense `A^g` (nbf^2) for cosx_a, or `Y` + `F` sub-batch
+/// What [`WorkerWidth::run_width`] reports a collapse of, for the kernel tasks.
+const COSX_WIDTH: &str = "COSX kernel tasks";
+
+/// The grid blocks per kernel region and the kernel tasks that may run at
+/// once, or an error when one block with ONE task does not fit the budget (the
+/// verdict does not read the thread count).
+///
+/// The per-task footprint is one dense `A^g` (nbf^2) for cosx_a, or `Y` + `F` sub-batch
 /// planes (2 nbf x `COSX_SUB_BATCH_POINTS`) for md3c1e. The sparse half
 /// transform adds, at its dense worst case, two more planes (`X[A]`, `G[B]`)
 /// and two squares (`D[Λ,A]`, `D_occ`); its gathered products are bounded by
@@ -2938,13 +2958,12 @@ fn check_budget(
     half: CosxHalfTransform,
     bounds_bytes: usize,
     mem_budget: usize,
-) -> Result<usize, FerricError> {
+) -> Result<(usize, WorkerWidth), FerricError> {
     let budget = if mem_budget == 0 {
         ferric_core::memory::resolve_budget_bytes(None)
     } else {
         mem_budget
     };
-    let threads = rayon::current_num_threads().max(1) + 1;
     let (n_planes, n_squares) = match half {
         CosxHalfTransform::Dense => (3usize, 5usize),
         CosxHalfTransform::Sparse { .. } => (5, 7),
@@ -2953,7 +2972,7 @@ fn check_budget(
         .saturating_mul(COSX_BLOCK_POINTS)
         .saturating_mul(nbf)
         .saturating_mul(8);
-    let per_thread = match backend {
+    let per_task = match backend {
         CosxBackend::CosxA => nbf.saturating_mul(nbf).saturating_mul(8),
         CosxBackend::Md3c1e => 2usize
             .saturating_mul(nbf)
@@ -2965,20 +2984,19 @@ fn check_budget(
         .saturating_mul(nbf)
         .saturating_mul(nbf)
         .saturating_mul(8);
-    let needed = planes
-        .saturating_add(squares)
-        .saturating_add(bounds_bytes)
-        .saturating_add(threads.saturating_mul(per_thread));
-    if needed > budget {
-        return Err(FerricError::General(format!(
-            "CosxK: one grid block needs {:.2} GB (nbf={nbf}, {COSX_BLOCK_POINTS} pts x {n_planes} planes + {threads} per-thread {} buffers + {:.2} GB pair bounds) \
-             but the memory budget is {:.2} GB — raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB or use fewer threads",
-            needed as f64 / 1e9,
+    let resident = planes.saturating_add(squares).saturating_add(bounds_bytes);
+    let width = WorkerWidth::admit(COSX_WIDTH, resident, per_task, budget).map_err(|_| {
+        FerricError::General(format!(
+            "CosxK: one grid block needs {:.2} GB (nbf={nbf}, {COSX_BLOCK_POINTS} pts x {n_planes} planes + one {} task buffer + {:.2} GB pair bounds) \
+             but the memory budget is {:.2} GB — raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB",
+            resident.saturating_add(per_task) as f64 / 1e9,
             backend.as_str(),
             bounds_bytes as f64 / 1e9,
             budget as f64 / 1e9
-        )));
-    }
+        ))
+    })?;
+    let threads = rayon::current_num_threads().max(1);
+    let needed = width.bytes_at(width.width.min(threads));
     // Each further block in a group holds its planes plus two nbf^2 products
     // (`S_num`'s term and `X G^T`) until the serial fold.
     let per_block = planes.saturating_add(
@@ -2988,7 +3006,7 @@ fn check_budget(
             .saturating_mul(8),
     );
     let fit = 1 + (budget - needed) / per_block.max(1);
-    let full = block_group_len(rayon::current_num_threads());
+    let full = block_group_len(threads);
     if fit == 1 && full > 1 {
         ferric_core::memory::warn_width_collapsed(
             "COSX grid-block group",
@@ -2998,7 +3016,7 @@ fn check_budget(
             "one grid block per kernel region, so at most four cores busy",
         );
     }
-    Ok(full.min(fit))
+    Ok((full.min(fit), width))
 }
 
 /// Kernel tasks wanted per rayon thread in one region: enough that the
@@ -3560,6 +3578,33 @@ mod tests {
         }
     }
 
+    /// Catches: a buffer charged per thread, which refused at eight threads a
+    /// budget that ran at one. The width is a function of the budget.
+    #[test]
+    fn the_verdict_and_the_width_do_not_read_the_thread_count() {
+        let h = CosxHalfTransform::Dense;
+        for (b, one) in [
+            (CosxBackend::CosxA, 100 * 100 * 8),
+            (CosxBackend::Md3c1e, 2 * 100 * COSX_SUB_BATCH_POINTS * 8),
+        ] {
+            // Three planes and five squares.
+            let resident = (3 * COSX_BLOCK_POINTS * 100 + 5 * 100 * 100) * 8;
+            for threads in [1, 8] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap();
+                pool.install(|| {
+                    assert!(check_budget(100, b, h, 0, resident + one - 1).is_err());
+                    for tasks in [1, 3] {
+                        let (_, w) = check_budget(100, b, h, 0, resident + tasks * one).unwrap();
+                        assert_eq!(w.width, tasks, "{threads} threads");
+                    }
+                });
+            }
+        }
+    }
+
     /// The smallest budget that admits one grid block leaves no room for a
     /// second, so the group collapses to one block and says so.
     #[test]
@@ -3579,7 +3624,8 @@ mod tests {
                         lo = mid + 1;
                     }
                 }
-                assert_eq!(check_budget(100, b, h, 0, lo).ok(), Some(1));
+                let got = check_budget(100, b, h, 0, lo).expect("the least admitted budget");
+                assert_eq!((got.0, got.1.width), (1, 1));
             });
         assert!(ferric_core::memory::width_collapse_was_reported(
             "COSX grid-block group"

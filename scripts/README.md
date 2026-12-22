@@ -199,6 +199,15 @@ reports per-function regressions against the tree at REF, so a branch sees its
 own regressions and not the functions main grew. Neither mode writes a
 baseline.
 
+`thread_count_ratchet.py` fails on a new read of the thread count
+(`current_num_threads` and the like) or a new rayon chain that ends in a
+`sum`, `product`, `fold` or `reduce`, because no reported number and no memory
+refusal may depend on the core count. Size a fan-out with
+`ferric_core::worker_width` instead, and add collected terms in index order. A
+harmless site gets a row in `thread_count_allowlist.json` with its count, class
+and reason; `--update` lowers counts and never raises them; `--list` prints
+every site.
+
 ## Mutation ledger runner (`check_anchor_mutations.py`)
 
 `testdata/mutations/ledger.json` has one production-code patch per

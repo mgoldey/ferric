@@ -51,12 +51,12 @@ use crate::CcConfig;
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
+use ferric_core::worker_width::{ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::{AoSetup, AoTier, DressedRi};
 use ferric_mp2::rimp2::{active_occ, MO_STREAM_CHUNK};
-use ferric_mp2::worker_width::{ordered_waves, WorkerWidth};
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{s, Array2, Array3};
 

@@ -842,7 +842,7 @@ fn ks_stress(
             ks.ao_threshold,
             StressDensity::Polarized(&da, &db),
             cfg.mutation,
-            &mut ledger,
+            &ledger,
         )?;
         let v_b = xs.v_b.take().ok_or_else(|| {
             FerricError::General(format!("{who}: the polarized XC pass returned no V_beta"))
@@ -875,7 +875,7 @@ fn ks_stress(
             ks.ao_threshold,
             StressDensity::Closed(&d),
             cfg.mutation,
-            &mut ledger,
+            &ledger,
         )?;
         let mut jm = Array2::<f64>::zeros((n, n));
         jk.build_j(&d, &mut jm)?;
@@ -1524,8 +1524,12 @@ fn xc_stress(
     ao_threshold: f64,
     dens_in: StressDensity<'_>,
     mutation: Option<StressMutation>,
-    ledger: &mut Ledger,
+    ledger: &Ledger,
 ) -> Result<XcStress, FerricError> {
+    // A copy: the grid and the chunks are gone when this returns, and what the
+    // chunks reserve follows the thread count, so it must not narrow the
+    // caller's later G-vector chunks.
+    let ledger = &mut ledger.clone();
     let (xc_def, _) = resolve_periodic_functional(functional)?;
     let xc_pol = match dens_in {
         StressDensity::Closed(_) => None,

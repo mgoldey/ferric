@@ -221,6 +221,14 @@ fn krsgdf_sr_bins_bitwise_canary() {
     krsgdf_sr_bins_case(&pyscf_sto3g_h(), &et_sp_aux(), &CANARY_THREADS);
 }
 
+/// The SR walks' scratch is admitted at one task, so a tight budget gives one
+/// verdict and one set of bins on any pool (H2 STO-3G, a = 4, 1×1×3).
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn krsgdf_sr_admission_ignores_the_thread_count() {
+    krsgdf_sr_admission_ignores_the_thread_count_body();
+}
+
 /// Canary of `krsgdf_blocks_and_krhf_energy_are_bitwise_across_threads`:
 /// H2 STO-3G (a = 4), ET s+p aux, 1×1×3 only (complex q phases), 1/2
 /// threads, no pin (the Gamma pin is `rsgdf_rhf_energy_…` above).
@@ -241,6 +249,13 @@ fn krsgdf_blocks_and_krhf_energy_bitwise_canary() {
 fn gamma_rhf_rsgdf_force_bitwise_canary() {
     let sys = gdf_sys(cell_of(&H2_OFF_AXIS, cubic(4.0), 1), &pyscf_sto3g_h());
     gamma_rhf_rsgdf_force_case(&sys, &CANARY_THREADS);
+}
+
+/// H2 STO-3G, PBE: the XC pass must leave nothing behind on the ledger.
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_uks_force_ignores_the_thread_count_at_a_tight_budget() {
+    gamma_uks_force_ignores_the_thread_count_at_a_tight_budget_body();
 }
 
 /// Canary of `gamma_rhf_rsgdf_stress_is_bitwise_across_threads_and_vs_serial_walks`:

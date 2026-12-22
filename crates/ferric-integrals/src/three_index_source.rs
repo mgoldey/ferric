@@ -652,9 +652,9 @@ fn leading_zero_rows(m: &ndarray::ArrayView2<'_, f64>) -> usize {
 /// Split a packed accumulator `(rows, pair)` into disjoint column tiles of
 /// [`DRESS_COL_BLOCK`] packed columns over all its rows, each with its first
 /// column.
-fn packed_tiles(
-    acc: ndarray::ArrayViewMut2<'_, f64>,
-) -> Vec<(usize, ndarray::ArrayViewMut2<'_, f64>)> {
+fn packed_tiles<T>(
+    acc: ndarray::ArrayViewMut2<'_, T>,
+) -> Vec<(usize, ndarray::ArrayViewMut2<'_, T>)> {
     let mut tiles = Vec::new();
     let (mut col_rest, mut c0) = (acc, 0usize);
     while col_rest.ncols() > 0 && col_rest.nrows() > 0 {
@@ -711,15 +711,15 @@ fn packed_column_runs(c0: usize, c1: usize, nao: usize) -> Vec<(usize, usize, us
 /// accumulator `acc` `(band, pair)` resident, so each tile sweeps all Q in
 /// ascending [`DRESS_K_BLOCK`] blocks with its Q panel held once: from a packed
 /// `raw` a view, from a dense one gathered into a per-worker buffer. Tiles are
-/// independent, so this runs over the rayon pool; every element sees the same
-/// GEMMs as on the streamed routes ([`dress_packed_q_block`]).
+/// independent, so this runs over the rayon pool, at most `wave` tiles at once;
+/// every element sees the same GEMMs as on the streamed routes ([`dress_packed_q_block`]).
 fn dress_resident_into_packed(
     raw: &ThreeIndexSource,
     m: &Array2<f64>,
     band_p0: usize,
     acc: ndarray::ArrayViewMut2<'_, f64>,
+    wave: usize,
 ) -> Result<(), FerricError> {
-    use rayon::prelude::*;
     let (naux, nao) = (raw.band_naux(), raw.nao());
     let dense = raw.incore_flat();
     let packed = raw.packed_flat();
@@ -728,9 +728,11 @@ fn dress_resident_into_packed(
             "dress: the fast path needs a dense or packed in-core raw".into(),
         ));
     }
-    packed_tiles(acc)
-        .into_par_iter()
-        .for_each_init(Vec::<f64>::new, |buf, (c0, mut t)| {
+    ferric_core::worker_width::tile_waves(
+        packed_tiles(acc),
+        wave,
+        Vec::<f64>::new,
+        |buf: &mut Vec<f64>, (c0, mut t): (usize, ndarray::ArrayViewMut2<'_, f64>)| {
             let (h, w) = t.dim();
             let panel = match (&packed, &dense) {
                 (Some(p), _) => p.slice(ndarray::s![.., c0..c0 + w]),
@@ -758,8 +760,9 @@ fn dress_resident_into_packed(
                     &mut t,
                 );
             }
-        });
-    Ok(())
+            Ok(())
+        },
+    )
 }
 
 /// Copy the lower μν triangle of each `nao × nao` row of `rows` onto its upper
@@ -910,7 +913,7 @@ fn dress_band_in_core(
             .map_err(|e| FerricError::General(format!("dress accumulator: {e}")))?;
         let t_st = ferric_core::timing::Stage::start("dfk:dress-gemm");
         if raw.incore_flat().is_some() || raw.packed_flat().is_some() {
-            dress_resident_into_packed(raw, m, band_p0, acc)?;
+            dress_resident_into_packed(raw, m, band_p0, acc, usize::MAX)?;
         } else {
             raw.for_each_dress_k_block_packed(|q0, rblk| {
                 dress_packed_q_block(m, (band_p0, q0), &rblk, acc.view_mut());

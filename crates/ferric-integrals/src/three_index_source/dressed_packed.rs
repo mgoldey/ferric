@@ -51,16 +51,18 @@
 //! would need the f64 band beside it). A band that does not fit the budget and
 //! the pool declines too, and the caller keeps the existing dressing paths
 //! (square in core or packed on disk). Memory: the band is hard-charged at its
-//! stored size; the f32 tier's per-worker f64 column tile (and, for a dense raw,
-//! gathered Q panel) is soft-charged, as is a streamed raw's block.
+//! stored size beside one worker's scratch, the f32 tier's f64 column tile (and,
+//! for a dense raw, the gathered Q panel), so the tier does not depend on the
+//! thread count; more tiles run at once when the budget holds their scratch,
+//! which is soft-charged, as is a streamed raw's block.
 use super::{
     charge_three_index_soft, dress_packed_q_block, dress_resident_into_packed, dress_tile,
-    packed_column_runs, packed_len, Backend, F32Rounding, ThreeIndexSource, DRESS_COL_BLOCK,
-    DRESS_K_BLOCK,
+    packed_column_runs, packed_len, packed_tiles, Backend, F32Rounding, ThreeIndexSource,
+    DRESS_COL_BLOCK, DRESS_K_BLOCK,
 };
+use ferric_core::worker_width::{tile_waves, WorkerWidth};
 use ferric_core::FerricError;
-use ndarray::{Array2, ArrayView2};
-use rayon::prelude::*;
+use ndarray::{Array2, ArrayView2, ArrayViewMut2};
 
 /// How a [`ThreeIndexSource`] holds DF-K's dressed band in core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,7 +181,7 @@ fn dress_tile_f64(
         (None, None) => unreachable!("checked by the caller"),
     };
     tile.fill(0.0);
-    let mut t = ndarray::ArrayViewMut2::from_shape((band, w), tile).expect("tile sized band x w");
+    let mut t = ArrayViewMut2::from_shape((band, w), tile).expect("tile sized band x w");
     let m_rows = m.slice(ndarray::s![band_p0..band_p0 + band, ..]);
     for qa in (0..naux).step_by(DRESS_K_BLOCK) {
         let qb = (qa + DRESS_K_BLOCK).min(naux);
@@ -253,7 +255,6 @@ impl ThreeIndexSource {
         }
         let needed = Self::dressed_band_bytes(band, nao, layout);
         let n_tiles = pair.div_ceil(DRESS_COL_BLOCK).max(1);
-        let workers = rayon::current_num_threads().max(1).min(n_tiles);
         // Per worker: the f64 column tile (f32 tier) and the gathered Q panel
         // of a dense raw (both tiers; the f64 route gathers it too).
         let tile_w = DRESS_COL_BLOCK.min(pair.max(1));
@@ -267,25 +268,33 @@ impl ThreeIndexSource {
         } else {
             0
         };
-        let scratch = workers * (panel + tile);
+        let per_worker = panel + tile;
         // A streamed raw's block is charged by the stream itself.
         let stream = if streamed {
             raw.dress_stream_bytes()
         } else {
             0
         };
-        if needed.saturating_add(scratch).saturating_add(stream) > budget_bytes {
-            return Ok(PackedDressOutcome::NotTaken);
-        }
         let label = match layout {
             DressedLayout::PackedF32 => "DF 3-index dressed B[P,mn] packed f32",
             _ => "DF 3-index dressed B[P,mn] packed",
+        };
+        let resident = needed.saturating_add(stream);
+        let Ok(width) = WorkerWidth::admit(label, resident, per_worker, budget_bytes) else {
+            return Ok(PackedDressOutcome::NotTaken);
         };
         // Admit against what the pool has FREE (raw stays resident beside it).
         let Some(charge) = ferric_core::memory::pool::try_reserve_global(label, needed) else {
             return Ok(PackedDressOutcome::NotTaken);
         };
-        let _scratch_charge = charge_three_index_soft("DF packed dressing scratch", scratch);
+        let free = ferric_core::memory::pool::global_available_bytes().unwrap_or(usize::MAX);
+        let width = width.within(free);
+        const WHAT: &str = "DF packed dressing tiles";
+        let wave = width.wave_len(WHAT, n_tiles);
+        let _scratch_charge = charge_three_index_soft(
+            "DF packed dressing scratch",
+            width.live_workers(WHAT, n_tiles) * per_worker,
+        );
         if super::ooc_trace() {
             eprintln!(
                 "[OOC dress] naux={naux} band=[{band_p0},{band_p1}) nao={nao} needed={:.2}GB \
@@ -305,7 +314,7 @@ impl ThreeIndexSource {
                         Ok(())
                     })?;
                 } else {
-                    dress_resident_into_packed(raw, m, band_p0, out.view_mut())?;
+                    dress_resident_into_packed(raw, m, band_p0, out.view_mut(), wave)?;
                 }
                 t_st.end();
                 Backend::InCorePacked {
@@ -319,45 +328,37 @@ impl ThreeIndexSource {
                 // Column tiles of the f32 band: each task owns `w` columns of
                 // every row (disjoint views), computes them in an f64 tile and
                 // rounds them in place.
-                let mut tiles = Vec::new();
-                let (mut rest, mut c0) = (out.view_mut(), 0usize);
-                while rest.ncols() > 0 {
-                    let w = DRESS_COL_BLOCK.min(rest.ncols());
-                    let (t, r) = rest.split_at(ndarray::Axis(1), w);
-                    tiles.push((c0, t));
-                    rest = r;
-                    c0 += w;
-                }
+                let tiles = packed_tiles(out.view_mut());
                 let t_st = ferric_core::timing::Stage::start("dfk:dress-gemm");
-                let rounded: Result<(), F32BlockError> = tiles
-                    .into_par_iter()
-                    .map_init(
-                        || (Vec::<f64>::new(), Vec::<f64>::new()),
-                        |(panel_buf, tile), (c0, mut dst)| {
-                            let w = dst.ncols();
-                            tile.resize(band * w, 0.0);
-                            dress_tile_f64(
-                                (dense, packed),
-                                m,
-                                (band_p0, band),
-                                (c0, w, nao),
-                                (panel_buf, &mut tile[..band * w]),
-                            );
-                            for (i, (d, &x)) in dst.iter_mut().zip(tile.iter()).enumerate() {
-                                let r = rounding.round(x);
-                                if x.is_finite() && !r.is_finite() {
-                                    return Err(F32BlockError::OutOfRange {
-                                        row: band_p0 + i / w,
-                                        col: c0 + i % w,
-                                        value: x,
-                                    });
-                                }
-                                *d = r;
+                let rounded: Result<(), F32BlockError> = tile_waves(
+                    tiles,
+                    wave,
+                    || (Vec::<f64>::new(), Vec::<f64>::new()),
+                    |(panel_buf, tile): &mut (Vec<f64>, Vec<f64>),
+                     (c0, mut dst): (usize, ArrayViewMut2<'_, f32>)| {
+                        let w = dst.ncols();
+                        tile.resize(band * w, 0.0);
+                        dress_tile_f64(
+                            (dense, packed),
+                            m,
+                            (band_p0, band),
+                            (c0, w, nao),
+                            (panel_buf, &mut tile[..band * w]),
+                        );
+                        for (i, (d, &x)) in dst.iter_mut().zip(tile.iter()).enumerate() {
+                            let r = rounding.round(x);
+                            if x.is_finite() && !r.is_finite() {
+                                return Err(F32BlockError::OutOfRange {
+                                    row: band_p0 + i / w,
+                                    col: c0 + i % w,
+                                    value: x,
+                                });
                             }
-                            Ok(())
-                        },
-                    )
-                    .collect();
+                            *d = r;
+                        }
+                        Ok(())
+                    },
+                );
                 t_st.end();
                 match rounded {
                     Ok(()) => {}

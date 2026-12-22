@@ -137,6 +137,61 @@ fn streamed_raw_dresses_the_packed_band_bitwise() {
     }
 }
 
+/// Catches: the f32 band admitted beside one 512-column tile per THREAD, so
+/// that the same budget kept f32 at one thread and fell back to the f64 square
+/// at eight, moving the SCF energy at the f32 storage level.
+#[test]
+fn the_f32_band_is_kept_at_the_same_budget_on_any_pool() {
+    let _s = slot();
+    let mol = mol("alkane_3.xyz");
+    let obs = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
+    let aux = PreparedBasis::new(&mol, &basis::bundled(AUX).unwrap()).unwrap();
+    let (naux, nao) = (aux.nbasis(), obs.nbasis());
+    let m = metric(naux);
+    let mut raw = ThreeIndexSource::build(Operator::coulomb(), &obs, &aux, usize::MAX / 4).unwrap();
+    assert!(raw.is_incore());
+    let band = ThreeIndexSource::dressed_band_bytes(naux, nao, DressedLayout::PackedF32);
+    // One worker: the f64 tile and the gathered Q panel of a dense raw, 512
+    // packed columns each.
+    let one = 2 * naux * 512 * 8;
+    let tiles = (nao * (nao + 1) / 2).div_ceil(512);
+    assert!(
+        tiles > 3,
+        "vacuous: {tiles} tiles never need more than three workers"
+    );
+    let mut at = |threads: usize, budget: usize| -> Option<Vec<u32>> {
+        let out = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                ThreeIndexSource::build_dressed_band_packed(
+                    &mut raw,
+                    &m,
+                    budget,
+                    (0, naux),
+                    DressedLayout::PackedF32,
+                    F32Rounding::Nearest,
+                )
+            })
+            .unwrap();
+        match out {
+            PackedDressOutcome::Built(src) => match src.dressed_packed() {
+                Some(DressedRows::F32(rows)) => Some(rows.iter().map(|x| x.to_bits()).collect()),
+                _ => panic!("not a packed f32 band"),
+            },
+            _ => None,
+        }
+    };
+    for threads in [1, 8] {
+        assert!(at(threads, band + one - 1).is_none(), "{threads} threads");
+    }
+    let reference = at(1, band + one).expect("one worker fits");
+    for budget in [band + one, band + 3 * one, usize::MAX / 4] {
+        assert!(at(8, budget).as_ref() == Some(&reference), "{budget} bytes");
+    }
+}
+
 /// End to end in the route's budget band, against the ample-budget run.
 #[test]
 fn dress_first_scf_is_bitwise_the_resident_run() {

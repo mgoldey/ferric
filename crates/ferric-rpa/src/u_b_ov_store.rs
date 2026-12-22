@@ -44,12 +44,12 @@ use crate::sternheimer::{
 };
 use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan, WidthRule};
 use ferric_core::memory::pool::{reserve_global, try_reserve_global, Reservation};
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::rimp2::{mo_stream_scratch_bytes, u_mo_side_worker_bytes, SpinOv};
 use ferric_mp2::u_rimp2::{u_ov_panels, u_pair_energies_from_panels, SpinPanels, URiMp2Components};
-use ferric_mp2::worker_width::WorkerWidth;
 use ferric_tensors::store::{Panels, Residency, StoragePolicy, StoreWant, Tier};
 use ndarray::{s, Array1, Array2, ArrayView2};
 

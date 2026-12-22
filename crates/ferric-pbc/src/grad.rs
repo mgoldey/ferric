@@ -1008,7 +1008,7 @@ fn rks_gradient(
         XcDensity::Closed(&d),
         &aoat,
         cfg.mutation,
-        &mut ledger,
+        &ledger,
     )?;
     let n = prep.nbasis();
     let mut jm = Array2::<f64>::zeros((n, n));
@@ -1148,7 +1148,7 @@ fn uks_gradient(
         XcDensity::Polarized(&da, &db),
         &aoat,
         cfg.mutation,
-        &mut ledger,
+        &ledger,
     )?;
     let v_b = xg.v_b.take().ok_or_else(|| {
         FerricError::General(format!("{who}: the polarized XC pass returned no V_beta"))
@@ -1581,7 +1581,7 @@ fn ro_gradient(
                 XcDensity::Polarized(&da, &db),
                 &aoat,
                 cfg.mutation,
-                &mut ledger,
+                &ledger,
             )?;
             let v_b = xg.v_b.take().ok_or_else(|| {
                 FerricError::General(format!("{who}: the polarized XC pass returned no V_beta"))
@@ -1597,7 +1597,7 @@ fn ro_gradient(
                     XcDensity::Closed(&dt),
                     &aoat,
                     cfg.mutation,
-                    &mut ledger,
+                    &ledger,
                 )?;
                 xg.ao = xr.ao;
                 xg.point = xr.point;
@@ -2539,8 +2539,12 @@ fn xc_gradient(
     dens_in: XcDensity<'_>,
     aoat: &[usize],
     mutation: Option<GradMutation>,
-    ledger: &mut Ledger,
+    ledger: &Ledger,
 ) -> Result<XcGradient, FerricError> {
+    // A copy: the grid and the chunks are gone when this returns, and what the
+    // chunks reserve follows the thread count, so it must not narrow the
+    // caller's later G-vector chunks.
+    let ledger = &mut ledger.clone();
     let (xc_def, _) = resolve_periodic_functional(functional)?;
     let xc_pol = match dens_in {
         XcDensity::Closed(_) => None,

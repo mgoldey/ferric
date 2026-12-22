@@ -430,10 +430,32 @@ pub(crate) struct RpaPoolCharge {
     _drpa: Vec<ferric_core::memory::pool::Reservation>,
     label: String,
     charge: budget::ScanCharge,
+    /// `charge.drpa_soft` at [`energy::NOMINAL_PANEL_WORKERS`]: the scratch
+    /// the panel width is sized for, whatever the pool.
+    nominal_scratch: usize,
     allowance: energy::PanelAllowance,
 }
 
 impl RpaPoolCharge {
+    fn new(
+        _persistent: ferric_core::memory::pool::Reservation,
+        label: String,
+        n_workers: usize,
+        (charge, allowance): (budget::ScanCharge, energy::PanelAllowance),
+    ) -> Self {
+        // `drpa_soft` is one worker's scratch times the workers that hold it.
+        let nominal_scratch = (charge.drpa_soft / energy::frequency_scratch_workers(n_workers))
+            .saturating_mul(energy::NOMINAL_PANEL_WORKERS);
+        Self {
+            _persistent,
+            _drpa: Vec::new(),
+            label,
+            charge,
+            nominal_scratch,
+            allowance,
+        }
+    }
+
     /// The budget the AO tier is chosen at: what the run's budget leaves
     /// after the persistent planes and the stream chunk. Hand it to
     /// `ThreeIndexSource::build` through `RiMp2Config::memory_budget_bytes`
@@ -451,8 +473,19 @@ impl RpaPoolCharge {
     ///
     /// The static eigensolve planes (hard) are reserved; the per-worker
     /// frequency scratch (soft) is taken when the pool has it, and the loop
-    /// otherwise runs panelled to what the pool has left.
+    /// otherwise runs panelled to what the pool has left. Whether it does is
+    /// decided at the nominal worker count, since the panel width moves the
+    /// last bits of the dielectric; only the live workers' scratch is charged.
     pub(crate) fn reserve_drpa_phase(&mut self) -> Result<energy::PanelAllowance, FerricError> {
+        self.reserve_drpa_phase_in(ferric_core::memory::pool::global())
+    }
+
+    /// [`Self::reserve_drpa_phase`] with the soft scratch taken from `scratch`
+    /// (the process pool in production).
+    fn reserve_drpa_phase_in(
+        &mut self,
+        scratch: Option<ferric_core::memory::pool::MemoryPool>,
+    ) -> Result<energy::PanelAllowance, FerricError> {
         use ferric_core::memory::pool;
         if self.charge.drpa_hard > 0 {
             self._drpa.push(pool::reserve_global(
@@ -461,10 +494,13 @@ impl RpaPoolCharge {
             )?);
         }
         let soft_label = format!("{} [freq scratch]", self.label);
-        match pool::global() {
+        match scratch {
             // Unbudgeted: the pool is inert, the loop sizes itself.
             None => Ok(self.allowance),
-            Some(p) => match p.try_reserve(&soft_label, self.charge.drpa_soft) {
+            Some(p) => match (p.available_bytes() >= self.nominal_scratch)
+                .then(|| p.try_reserve(&soft_label, self.charge.drpa_soft))
+                .flatten()
+            {
                 Some(r) => {
                     self._drpa.push(r);
                     Ok(self.allowance)
@@ -670,13 +706,12 @@ pub(crate) fn preflight_check_closed_shell(
         &format!("{label} [in-core]"),
         charge.persistent,
     )?;
-    Ok(RpaPoolCharge {
+    Ok(RpaPoolCharge::new(
         _persistent,
-        _drpa: Vec::new(),
         label,
-        charge,
-        allowance,
-    })
+        shape.n_workers,
+        (charge, allowance),
+    ))
 }
 
 /// Default Davidson subspace cap, derived from the memory budget.
@@ -2443,4 +2478,54 @@ fn u_pdep_rpa_core(
         eigensolver_converged: davidson_result.converged,
         route: RpaEnergyRoute::StaticEigenbasis,
     })
+}
+
+#[cfg(test)]
+mod drpa_phase_tests {
+    use super::*;
+    use ferric_core::memory::pool::{MemoryPool, Reservation};
+
+    /// Catches: the panel tier decided by the scratch of the live workers, so
+    /// that a pool with room for two workers' scratch but not eight ran full
+    /// width at two threads and panelled at eight (other last bits of ε̃).
+    #[test]
+    fn the_panel_tier_does_not_read_the_thread_count() {
+        let (naux, nocc, nvir) = (40, 5, 30);
+        let nov = nocc * nvir;
+        let charge = |n_workers: usize| {
+            let shape = budget::PeakEstimateShape {
+                naux,
+                nocc,
+                nvir,
+                n_quad: 16,
+                n_workers,
+                n_keep: naux,
+                grid: None,
+                nao: 0,
+                need_inv_dielectric: false,
+            };
+            let c = closed_shell_charge_of(
+                shape,
+                budget::EnergyRoutePlanes::AuxBasisLogDet,
+                true,
+                (1 << 30, None),
+            );
+            RpaPoolCharge::new(Reservation::inert("planes"), "t".into(), n_workers, c)
+        };
+        let (two, eight) = (charge(2).charge.drpa_soft, charge(8).charge.drpa_soft);
+        assert_eq!(eight, 4 * two);
+        let allowance = |n_workers: usize, room: usize| {
+            // Its own pool: other tests of this binary read the process one.
+            let pool = MemoryPool::with_capacity_bytes(room);
+            charge(n_workers).reserve_drpa_phase_in(Some(pool)).unwrap()
+        };
+        let room = 2 * two;
+        assert!(two < room && room < eight, "vacuous budget");
+        let tight = allowance(2, room);
+        assert_eq!(tight, allowance(8, room));
+        let width = energy::panel_width(naux, nov, energy::panel_sizing_workers(), tight);
+        assert!(width < nov, "vacuous: width {width} of {nov}");
+        assert_eq!(allowance(2, eight), energy::PanelAllowance::Unbudgeted);
+        assert_eq!(allowance(8, eight), energy::PanelAllowance::Unbudgeted);
+    }
 }

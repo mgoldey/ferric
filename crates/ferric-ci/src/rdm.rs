@@ -47,6 +47,7 @@
 use crate::granularity::{self, Region};
 use crate::integrals::ActiveSpaceIntegrals;
 use crate::sigma::DirectSigma;
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ndarray::{Array1, Array2, Array4, ArrayView1};
 use rayon::prelude::*;
@@ -87,16 +88,6 @@ pub fn chunk_rows(n_beta_str: usize) -> usize {
     (CHUNK_DETS / n_beta_str.max(1)).max(1)
 }
 
-/// Number of RDM blocks that can be built at once for the given string
-/// counts on `threads` rayon workers: the blocks of one batch run in
-/// parallel, so at most `min(threads, BATCH_CHUNKS, n_chunks)` per-worker
-/// `D` buffers are live. At least 1.
-pub fn rdm_concurrent_blocks(n_alpha_str: usize, n_beta_str: usize, threads: usize) -> usize {
-    let rows = chunk_rows(n_beta_str);
-    let n_chunks = n_alpha_str.div_ceil(rows);
-    threads.min(BATCH_CHUNKS).min(n_chunks).max(1)
-}
-
 /// Element counts `(per_worker, transient, resident)` of the RDM build for
 /// `n_active` orbitals and the given string counts, in `f64` units.
 ///
@@ -127,8 +118,18 @@ pub fn rdm_memory_elems(
 /// the layout of [`crate::CasCiResult::ci_vector`]) over the strings of
 /// `direct`. `c` is used as given: pass a normalized vector.
 pub fn spin_summed_rdms(direct: &DirectSigma<'_>, c: &[f64]) -> Result<CasCiRdms, FerricError> {
+    spin_summed_rdms_at_width(direct, c, WorkerWidth::UNBOUNDED)
+}
+
+/// [`spin_summed_rdms`] with at most `width` blocks of `D` live at once (the
+/// same bits at any width).
+pub fn spin_summed_rdms_at_width(
+    direct: &DirectSigma<'_>,
+    c: &[f64],
+    width: WorkerWidth,
+) -> Result<CasCiRdms, FerricError> {
     check_len(direct, c)?;
-    Ok(accumulate(direct, |a0, a1| {
+    Ok(accumulate(direct, width, |a0, a1| {
         block_contribution(direct, c, a0, a1)
     }))
 }
@@ -151,7 +152,7 @@ pub fn spin_summed_transition_rdms(
 ) -> Result<CasCiRdms, FerricError> {
     check_len(direct, c)?;
     check_len(direct, z)?;
-    Ok(accumulate(direct, |a0, a1| {
+    Ok(accumulate(direct, WorkerWidth::UNBOUNDED, |a0, a1| {
         transition_block_contribution(direct, c, z, a0, a1)
     }))
 }
@@ -169,7 +170,7 @@ fn check_len(direct: &DirectSigma<'_>, c: &[f64]) -> Result<(), FerricError> {
 
 /// Sum the per-block `(G, d1)` of `block` in block order and assemble
 /// `dm1`, `dm2` from them.
-fn accumulate<F>(direct: &DirectSigma<'_>, block: F) -> CasCiRdms
+fn accumulate<F>(direct: &DirectSigma<'_>, width: WorkerWidth, block: F) -> CasCiRdms
 where
     F: Fn(usize, usize) -> (Array2<f64>, Array1<f64>) + Sync,
 {
@@ -182,7 +183,10 @@ where
     let mut g = Array2::<f64>::zeros((n2, n2));
     let mut d1 = Array1::<f64>::zeros(n2);
     let chunk_ids: Vec<usize> = (0..n_chunks).collect();
-    for batch in chunk_ids.chunks(BATCH_CHUNKS) {
+    let wave = width
+        .wave_len("CAS-CI RDM blocks", n_chunks.min(BATCH_CHUNKS))
+        .min(BATCH_CHUNKS);
+    for batch in chunk_ids.chunks(wave) {
         // D Dᵀ per block: `rows · nb · n⁴` multiply-adds.
         let work = (batch.len() * rows)
             .min(na)

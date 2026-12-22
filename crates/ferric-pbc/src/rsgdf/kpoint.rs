@@ -148,7 +148,7 @@ use super::split::{check_metric_guard, SplitPlan};
 use super::{
     aux_ft_shells, check_obs_on_cell, dot3, exchange_aux_groups, exchange_group_scratch_bytes,
     gshells, pair_image_radius, sr3_rotation, subtract_g0, unordered_pairs, G0Handling, GShell,
-    LatticeWalker, RsGdfConfig, Sr3Ctx, Sr3Rotation, SrBinning, Stage,
+    LatticeWalker, RsGdfConfig, Sr3Ctx, Sr3Rotation, SrBinning, Stage, SR_WALKS,
 };
 use crate::budget::{bytes_of, Ledger};
 use crate::dense_aft::ExxDiv;
@@ -532,8 +532,8 @@ fn sat_prod(xs: &[usize]) -> u64 {
 /// SR metric binned by the residue of `T` modulo `moduli`: `bins[r]` =
 /// `Σ_{T ≡ r} (P_0|Q_T)_erfc` (reals), and the pair count. PARALLEL
 /// ([`Stage::sr_metric_binned`]), bit-identical to
-/// [`sr_metric_binned_serial_oracle`]. The per-thread scratch is checked on
-/// `ledger` first.
+/// [`sr_metric_binned_serial_oracle`]. As many tasks run at once as `ledger`
+/// has room for.
 fn sr_metric_binned(
     st: &Stage<'_>,
     moduli: [usize; 3],
@@ -544,8 +544,8 @@ fn sr_metric_binned(
         mod_l: [1; 3],
         mod_t: moduli,
     };
-    st.check_sr_scratch(ledger, who, bins)?;
-    st.sr_metric_binned(moduli)
+    st.admit_sr_scratch(ledger, who, bins)?
+        .install(SR_WALKS, || st.sr_metric_binned(moduli))?
 }
 
 /// The residue map of the transposed half (module doc "Orbital-pair
@@ -805,7 +805,7 @@ pub type KSr3Parts = (Vec<Array2<f64>>, usize, usize);
 
 /// The SR 3-index bins of a build under `walk`: unsplit or the range split's
 /// kept calls, s2 (production) or the FROZEN ordered walk (whose two counts
-/// are both the ordered count). The caller checks the per-thread scratch.
+/// are both the ordered count). The caller admits the per-task scratch.
 fn sr3_bins(
     st: &Stage<'_>,
     plan: Option<&SplitPlan>,
@@ -830,7 +830,7 @@ fn sr3_bins(
 /// The SR residue bins of a build (`((J2 bins, J3 bins, metric pairs,
 /// triplets computed), ordered-equivalent triplets)`): the unsplit walks, or
 /// the range split's kept calls / compact pairs on the same bins; the J3
-/// walk per `walk`. The per-thread scratch is checked on `ledger`.
+/// walk per `walk`. As many tasks run at once as `ledger` has room for.
 #[allow(clippy::too_many_arguments)]
 fn sr_bins_of(
     st: &Stage<'_>,
@@ -843,14 +843,16 @@ fn sr_bins_of(
     rotated: Option<(&Stage<'_>, Option<&SplitPlan>)>,
 ) -> Result<(SrBinsParts, usize), FerricError> {
     let bins = SrBinning { mod_l, mod_t };
-    st.check_sr_scratch(ledger, who, bins)?;
-    let (j2, n2) = match plan {
-        None => st.sr_metric_binned(mod_t)?,
-        Some(p) => p.sr_metric_binned(st, mod_t)?,
-    };
-    let (j3_st, j3_plan) = rotated.unwrap_or((st, plan));
-    let (j3, n3, n3_ordered) = sr3_bins(j3_st, j3_plan, images, bins, walk)?;
-    Ok(((j2, j3, n2, n3), n3_ordered))
+    let width = st.admit_sr_scratch(ledger, who, bins)?;
+    width.install(SR_WALKS, || -> Result<_, FerricError> {
+        let (j2, n2) = match plan {
+            None => st.sr_metric_binned(mod_t)?,
+            Some(p) => p.sr_metric_binned(st, mod_t)?,
+        };
+        let (j3_st, j3_plan) = rotated.unwrap_or((st, plan));
+        let (j3, n3, n3_ordered) = sr3_bins(j3_st, j3_plan, images, bins, walk)?;
+        Ok(((j2, j3, n2, n3), n3_ordered))
+    })?
 }
 
 /// Every aux function's charge `q_P = X_P(0)`.
@@ -1042,8 +1044,11 @@ pub fn sr_bins_parallel_and_serial(
     let ledger = Ledger::new(crate::budget::resolve(cfg.budget_bytes));
     let (j2p, n2p) = sr_metric_binned(&st, mod_t, &ledger, "KRsGdf diagnostic")?;
     let bins = SrBinning { mod_l, mod_t };
-    st.check_sr_scratch(&ledger, "KRsGdf diagnostic", bins)?;
-    let (j3p, n3p, _) = sr_three_index_binned_s2(&st, &images, bins, None)?;
+    let (j3p, n3p, _) = st
+        .admit_sr_scratch(&ledger, "KRsGdf diagnostic", bins)?
+        .install(SR_WALKS, || {
+            sr_three_index_binned_s2(&st, &images, bins, None)
+        })??;
     let (j2s, n2s) = sr_metric_binned_serial_oracle(&st, mod_t)?;
     let (j3s, n3s) = sr_three_index_binned_serial_oracle(&st, &images, mod_l, mod_t)?;
     Ok([(j2p, j3p, n2p, n3p), (j2s, j3s, n2s, n3s)])
@@ -1073,21 +1078,25 @@ pub fn sr3_kbins_rotated_and_parent(
     };
     let mut ledger = Ledger::new(crate::budget::resolve(cfg.budget_bytes));
     let plan = SplitPlan::for_kpoint(&st, cfg, &images, (bins.n_l(), mesh.nk()), &mut ledger)?;
-    st.check_sr_scratch(&ledger, "KRsGdf diagnostic", bins)?;
-    let parent = sr3_bins(&st, plan.as_ref(), &images, bins, KPairWalk::S2(None))?;
+    let width = st.admit_sr_scratch(&ledger, "KRsGdf diagnostic", bins)?;
+    let parent = width.install(SR_WALKS, || {
+        sr3_bins(&st, plan.as_ref(), &images, bins, KPairWalk::S2(None))
+    })??;
     let rotation = kpoint_rotation(&st, cfg, KPairWalk::S2(None))?;
     let Some(r) = rotation else {
         return Ok(([parent.clone(), parent], 0));
     };
     let st_rot = st.with_bases(&r.obs.prep, r.aux_prep(aux))?;
     let plan_rot = plan.as_ref().map(|p| p.sr3_plan_on(&st_rot)).transpose()?;
-    let (mut b, c, o) = sr3_bins(
-        &st_rot,
-        plan_rot.as_ref(),
-        &images,
-        bins,
-        KPairWalk::S2(None),
-    )?;
+    let (mut b, c, o) = width.install(SR_WALKS, || {
+        sr3_bins(
+            &st_rot,
+            plan_rot.as_ref(),
+            &images,
+            bins,
+            KPairWalk::S2(None),
+        )
+    })??;
     back_transform_bins(&r, &mut b)?;
     let nrot = r.obs.n_rotated_columns;
     Ok(([(b, c, o), parent], nrot))
@@ -1118,11 +1127,13 @@ pub fn sr3_kbins_s2_and_s1(
     };
     let mut ledger = Ledger::new(crate::budget::resolve(cfg.budget_bytes));
     let plan = SplitPlan::for_kpoint(&st, cfg, &images, (bins.n_l(), mesh.nk()), &mut ledger)?;
-    st.check_sr_scratch(&ledger, "KRsGdf diagnostic", bins)?;
-    Ok([
-        sr3_bins(&st, plan.as_ref(), &images, bins, KPairWalk::S2(mutant))?,
-        sr3_bins(&st, plan.as_ref(), &images, bins, KPairWalk::S1Oracle)?,
-    ])
+    let width = st.admit_sr_scratch(&ledger, "KRsGdf diagnostic", bins)?;
+    width.install(SR_WALKS, || -> Result<_, FerricError> {
+        Ok([
+            sr3_bins(&st, plan.as_ref(), &images, bins, KPairWalk::S2(mutant))?,
+            sr3_bins(&st, plan.as_ref(), &images, bins, KPairWalk::S1Oracle)?,
+        ])
+    })?
 }
 
 /// `M(bin)` of the k-point s2 walk for pair-image moduli `mod_l` and

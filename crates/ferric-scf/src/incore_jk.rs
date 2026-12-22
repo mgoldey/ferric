@@ -82,9 +82,10 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::memory::pool::Reservation;
 use ferric_core::parallel::ParallelContext;
+use ferric_core::worker_width::{ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -254,6 +255,8 @@ pub struct IncoreEri {
     quartets: usize,
     build_seconds: f64,
     _charge: Reservation,
+    /// How many K slab blocks the budget holds beside the store.
+    k_width: WorkerWidth,
     /// The contraction rotation the integrals were computed in
     /// ([`crate::direct_jk::gc_rotation`]): the store holds the ERIs of the
     /// rotated shells, and every J/K is `T X'[Tᵀ D T] Tᵀ`. `None`: the
@@ -330,7 +333,8 @@ fn pair_weighted_densities(ds: &[&Array2<f64>], n: usize, np: usize) -> Array2<f
 impl IncoreEri {
     /// The memory plan of a store for `prep` against `budget_bytes` (and the
     /// process pool when one is installed): the store itself, resident, and
-    /// one K slab block per worker.
+    /// one worker's K slab block ([`IncoreEri::exchange`] runs as many as the
+    /// budget leaves room for).
     pub fn plan(prep: &PreparedBasis, budget_bytes: usize) -> Result<MemoryPlan, FerricError> {
         let n = prep.nbasis();
         let elems = store_elems(n).ok_or_else(|| {
@@ -338,11 +342,7 @@ impl IncoreEri {
         })?;
         let mut plan = MemoryPlan::from_global_pool(Some(budget_bytes), "in-core ERI store");
         plan.reserve("in-core ERI (pq|rs)", elems, Lifetime::Resident);
-        plan.reserve_per_worker(
-            "in-core K slab block",
-            k_l_block(n) * n * n,
-            rayon::current_num_threads().max(1),
-        );
+        plan.reserve_per_worker("in-core K slab block", k_l_block(n) * n * n, 1);
         Ok(plan)
     }
 
@@ -374,6 +374,7 @@ impl IncoreEri {
         let prep = rot.as_ref().map_or(parent, |r| &r.basis.prep);
         let n = prep.nbasis();
         let npair = packed_len(n);
+        let k_width = WorkerWidth::of_plan(plan, k_l_block(n) * n * n * F64_BYTES)?;
         let mut eri = plan.alloc_vec("in-core ERI (pq|rs)", row_start(npair))?;
         let pool = crate::engine_pool::EnginePool::new(
             op,
@@ -455,6 +456,7 @@ impl IncoreEri {
             quartets: quartets.load(Ordering::SeqCst),
             build_seconds: t0.elapsed().as_secs_f64(),
             _charge: charge,
+            k_width,
             rot,
         })
     }
@@ -516,6 +518,7 @@ impl IncoreEri {
             quartets: self.quartets,
             build_seconds: 0.0,
             _charge: Reservation::inert("in-core ERI abs copy"),
+            k_width: self.k_width,
             rot: None,
         })
     }
@@ -666,27 +669,28 @@ impl IncoreEri {
             .assign(&vectorised_densities(ds, n, false));
         dmat.slice_mut(s![.., m..])
             .assign(&vectorised_densities(ds, n, true));
-        let parts: Vec<Array2<f64>> = (0..n)
-            .into_par_iter()
-            .map_init(
-                || vec![0.0f64; klb * n2],
-                |slab, t| {
-                    let mut kr = Array2::<f64>::zeros((n, 2 * m));
-                    let mut l0 = 0;
-                    while l0 < n {
-                        let nl = klb.min(n - l0);
-                        gather_prefix_slab(self, t, l0, nl, slab);
-                        let v = ArrayView2::from_shape((nl * n, n), &slab[..nl * n2])
-                            .expect("slab block is (nl n) x n");
-                        let dblk = dmat.slice(s![l0 * n..(l0 + nl) * n, ..]);
-                        ndarray::linalg::general_mat_mul(1.0, &v.t(), &dblk, 1.0, &mut kr);
-                        l0 += nl;
-                    }
-                    self.remove_diagonal_pair_terms(t, ds, &mut kr);
-                    kr
-                },
-            )
-            .collect();
+        let mut parts: Vec<Array2<f64>> = Vec::with_capacity(n);
+        ordered_waves(
+            n,
+            self.k_width.wave_len("in-core K slab blocks", n),
+            |t| {
+                let mut slab = vec![0.0f64; klb * n2];
+                let mut kr = Array2::<f64>::zeros((n, 2 * m));
+                let mut l0 = 0;
+                while l0 < n {
+                    let nl = klb.min(n - l0);
+                    gather_prefix_slab(self, t, l0, nl, &mut slab);
+                    let v = ArrayView2::from_shape((nl * n, n), &slab[..nl * n2])
+                        .expect("slab block is (nl n) x n");
+                    let dblk = dmat.slice(s![l0 * n..(l0 + nl) * n, ..]);
+                    ndarray::linalg::general_mat_mul(1.0, &v.t(), &dblk, 1.0, &mut kr);
+                    l0 += nl;
+                }
+                self.remove_diagonal_pair_terms(t, ds, &mut kr);
+                kr
+            },
+            |_, kr| parts.push(kr),
+        );
         let mut out = vec![Array2::<f64>::zeros((n, n)); m];
         for (t, kr) in parts.iter().enumerate() {
             for (i, k) in out.iter_mut().enumerate() {
@@ -1248,6 +1252,46 @@ fn dot(x: &[f64], y: &[f64]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Catches: a K slab charged per thread, which refused `eri = "incore"` at
+    /// eight threads under a budget that ran at one. K has the same bits at
+    /// every width.
+    #[test]
+    fn the_store_is_admitted_with_one_k_slab_at_any_thread_count() {
+        let mol = ferric_testkit::molecules::water_xyz();
+        let bs = ferric_core::basis::bundled("6-31g").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let n = prep.nbasis();
+        assert!(n > 8 && n < PACKED_K_MIN_N, "vacuous: the slab route");
+        let one = k_l_block(n) * n * n * 8;
+        let least = store_elems(n).unwrap() * 8 + one;
+        let d = Array2::from_shape_fn((n, n), |(i, j)| 1.0 / (1.0 + (i + 2 * j) as f64));
+        let exchange = |threads: usize, budget: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                // Its own budget, not the process pool.
+                let mut plan = MemoryPlan::with_budget_bytes(budget, "in-core ERI store");
+                for r in IncoreEri::plan(&prep, usize::MAX)?.reservations() {
+                    plan.reserve_sized(&r.label, r.elems, F64_BYTES, r.lifetime, r.workers);
+                }
+                let ctx = ParallelContext::default();
+                let op = Operator::coulomb();
+                let store = IncoreEri::build(&ctx, &prep, op, &plan, Reservation::inert("t"))?;
+                store.exchange(&[&d])
+            })
+        };
+        let ample: Vec<Array2<f64>> = exchange(1, usize::MAX).unwrap();
+        assert!(ample[0].iter().any(|x| x.abs() > 1e-3), "vacuous K");
+        for threads in [1, 8] {
+            assert!(exchange(threads, least - 1).is_err());
+            for budget in [least, least + 2 * one] {
+                assert_eq!(exchange(threads, budget).unwrap(), ample, "{threads}");
+            }
+        }
+    }
 
     /// The K block: the whole of `l` up to n = 16 (the old fixed 16, so those
     /// sizes keep their bits), an L1-sized slab above, one `l` from n = 64.

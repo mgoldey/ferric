@@ -11,7 +11,8 @@ workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-ndarray = { workspace = true }
+# `rayon`: `worker_width::slab_waves` iterates tensor slabs in parallel.
+ndarray = { workspace = true, features = ["rayon"] }
 rayon = { workspace = true }
 lapack-sys = { workspace = true }
 # Inflates the packed bundled basis sets (see build.rs). Pure Rust, and
