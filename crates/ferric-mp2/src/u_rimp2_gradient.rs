@@ -129,8 +129,9 @@ impl UCorrelation {
 }
 
 /// Refuse a reference the unrestricted RI-MP2 gradient does not
-/// differentiate: anything but a converged, aufbau UHF with at least one
-/// electron of each spin, an X2C reference, a non-Coulomb reference, or a
+/// differentiate: anything but a converged, aufbau UHF (no ROHF orbitals, raw
+/// or semicanonicalized, and no Kohn-Sham result: its Z-vector and Lagrangian
+/// are the Hartree-Fock ones) with at least one electron of each spin, an X2C reference, a non-Coulomb reference, or a
 /// correlation operator other than Coulomb, erfc or terfc.
 fn check_reference(
     mol: &Molecule,
@@ -151,6 +152,7 @@ fn check_reference(
             ))
         }
     }
+    ferric_scf::semicanonical::require_hf_stationary(uhf, "U-RI-MP2 analytic gradient")?;
     if !uhf.converged {
         return Err(FerricError::ScfConvergence {
             iterations: uhf.iterations,
@@ -530,7 +532,8 @@ fn solve_u_zvector(
 ///
 /// # Errors
 ///
-/// A ROHF/ROKS reference ([`ROHF_REFUSAL`]); a restricted, unconverged,
+/// A ROHF/ROKS reference ([`ROHF_REFUSAL`]), semicanonicalized or not; a
+/// Kohn-Sham reference; a restricted, unconverged,
 /// non-aufbau or X2C reference; a non-Coulomb operator; no beta electron;
 /// a COSX or otherwise unsupported J/K route; a Z-vector that misses
 /// `max |r| < 1e-8` in 50 iterations; any integral error.
@@ -1292,5 +1295,31 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{err}").contains("needs a UHF reference"), "{err}");
+
+        // The same orbitals as an unrestricted-form result, and a UHF result
+        // carrying a functional, are refused too; the UHF result is not.
+        let gradient = |r: &ScfResult| {
+            u_rimp2_gradient_analytical(
+                &mol,
+                &obs,
+                &dfbs,
+                op,
+                &bounds,
+                r,
+                &RiMp2Config::default(),
+                None,
+            )
+        };
+        let semi = ferric_scf::semicanonical::unrestricted_reference(&mol, &rohf).unwrap();
+        assert_eq!(semi.spin, Spin::Unrestricted);
+        let err = gradient(&semi).unwrap_err().to_string();
+        assert!(err.contains("semicanonicalized"), "{err}");
+        let uhf =
+            ferric_scf::uhf::solve_uhf(&ctx, &mol, &obs, &bounds, &RhfConfig::default()).unwrap();
+        assert!(gradient(&uhf).is_ok());
+        let mut ks = uhf.clone();
+        ks.xc = Some("PBE".into());
+        let err = gradient(&ks).unwrap_err().to_string();
+        assert!(err.contains("Kohn-Sham"), "{err}");
     }
 }

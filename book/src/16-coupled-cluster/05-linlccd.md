@@ -340,6 +340,16 @@ aug-cc-pvdz-ri, fc 6: $n_o = 18$, $n_v = 150$, $N_{\rm aux} = 524$, DIIS 6;
 | `hh` | 17.88 GB | 1.25 GB |
 | `full` | 147.45 GB | 3.38 GB (dense pp rows), 1.35 GB (RI pp route, block 1) |
 
+**Open shell.** `u_linlccd` solves the same equations in spin blocks. The
+same-spin amplitudes are stored over pairs $i<j$, $a<b$ and the mixed block
+$t_{iJ}^{aB}$ whole, about a tenth of the spin-orbital tensor. The hh
+operands are resident. The pp operands, $(ac|bd)-(ad|bc)$ over
+$a<b$, $c<d$ per spin and $(ac|BD)$, are held when they fit and otherwise
+rebuilt from $B^P_{vv}$ a panel of rows at a time
+(`ferric-cc/src/linlccd_u.rs::u_linlccd_plan`). Singles are omitted: for a
+semicanonicalized ROHF reference $f_{ia}\ne 0$ and their first-order energy is
+not included.
+
 ## Sources {#linlccd-sources}
 
 | Source | What it gives |

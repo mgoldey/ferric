@@ -6121,11 +6121,13 @@ impl Config {
             .to_config(memory_budget_bytes)
     }
 
-    /// `[cc]` is read by the closed-shell CCSD kinds only.
+    /// `[cc]` is read by the closed-shell CCSD kinds only. An open shell
+    /// admits the section when it says no more than `ladder = "auto"`, the
+    /// default.
     fn validate_cc_section(&self, kind: &str, mult: usize) -> Result<(), String> {
-        if self.cc.is_none() {
+        let Some(cc) = &self.cc else {
             return Ok(());
-        }
+        };
         if !matches!(kind, "ccsd" | "ccsd(t)" | "eom-ccsd") {
             return Err(format!(
                 "[cc] is read by method.kind = \"ccsd\", \"ccsd(t)\" and \"eom-ccsd\" only; \
@@ -6140,7 +6142,10 @@ impl Config {
                     .into(),
             );
         }
-        if mult > 1 {
+        let default_only = cc.ladder.as_deref().is_none_or(|l| l == "auto")
+            && cc.fno_threshold.is_none()
+            && cc.fno_retained.is_none();
+        if mult > 1 && !default_only {
             return Err(format!(
                 "[cc] applies to closed-shell CCSD only; multiplicity = {mult} would take an \
                  open-shell route with no ladder choice"

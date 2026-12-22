@@ -1971,6 +1971,9 @@ pub fn run_tddft(
     }
     match scf.spin {
         ferric_scf::Spin::Unrestricted => {
+            if ferric_scf::semicanonical::is_semicanonicalized(scf) {
+                return Err(roks_refusal());
+            }
             if config.kernel == ResponseKernel::Hartree {
                 return Err(FerricError::General(
                     "run_tddft: the Hartree (direct RPA) kernel is closed-shell only; got an \
