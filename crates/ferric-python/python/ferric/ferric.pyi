@@ -9562,6 +9562,24 @@ def linlccd_hh_solve(
     ValueError on mismatched shapes."""
     ...
 
+def linlccd_hh_spin_block(
+    b_ov: tuple[NDArray[np.float64], NDArray[np.float64]],
+    w: NDArray[np.float64] | None,
+    eps_occ: tuple[NDArray[np.float64], NDArray[np.float64]],
+    eps_vir: tuple[NDArray[np.float64], NDArray[np.float64]],
+    same_spin: bool,
+    panel: int | None = None,
+) -> tuple[float, NDArray[np.float64]]:
+    """One spin block of LinLCCD(hh) (``w=None``: drivers-only) by one
+    eigendecomposition: ``(E, T[pair, pair])``, rows ``(i,j)`` and columns
+    ``(a,b)`` over all pairs, or over ``i<j``, ``a<b`` with
+    ``(ia|jb) - (ib|ja)`` for ``same_spin``. ``b_ov`` ``(naux, o, v)``,
+    ``eps_occ`` and ``eps_vir`` hold one entry per spin of the block (the same
+    twice for ``same_spin``); ``w[(i,j),(k,l)]`` is ``(ik|jl)``,
+    antisymmetrized for ``same_spin``. ``panel`` virtuals ``a`` at a time
+    (``None``: all). ConvergenceError without a gap."""
+    ...
+
 def u_ccsd_plan(
     shape: tuple[tuple[int, int], tuple[int, int], int, int],
     budget_bytes: int,
@@ -9595,7 +9613,8 @@ def u_linlccd_plan(
     """The plan of open-shell LinLCCD, ``shape`` as in :func:`u_ccsd_plan`,
     ``variant`` ``"full"``, ``"hh"`` or ``"drivers-only"``: the tiers ``ao``
     and ``diis``, the ``Residency`` list ``vvvv`` (aa, bb, ab; None without the
-    pp ladder) and the ``MemoryPlan`` ``plan``. MemoryError when it does not
+    pp ladder), ``panels`` (virtuals per panel of the direct solution, by
+    block; None for ``"full"``) and the ``MemoryPlan`` ``plan``. MemoryError when it does not
     fit."""
     ...
 

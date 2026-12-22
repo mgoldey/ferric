@@ -19,6 +19,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_mp2::mo_transform::AoTier;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::uhf::solve_uhf;
@@ -119,19 +120,10 @@ fn uccsd_and_linlccd() {
         out.extend(a.t2aa.iter().chain(&a.t2ab).chain(&a.t2bb));
         out
     };
-    let linlccd = |budget| {
-        let r = u_linlccd_blocks(
-            &mol,
-            &obs,
-            &aux,
-            op,
-            &uhf,
-            &cfg(budget),
-            LadderVariant::Full,
-        )
-        .unwrap();
-        vec![r.correlation_energy]
+    let blocks = |budget, variant| {
+        u_linlccd_blocks(&mol, &obs, &aux, op, &uhf, &cfg(budget), variant).unwrap()
     };
+    let linlccd = |budget| vec![blocks(budget, LadderVariant::Full).correlation_energy];
     let ample = same_bits_on_every_tier("UCCSD(T)", || solve(AMPLE));
     let ample_lin = same_bits_on_every_tier("U-LinLCCD", || linlccd(AMPLE));
 
@@ -147,6 +139,40 @@ fn uccsd_and_linlccd() {
     let out_of_memory = |r: &ferric_tensors::store::Residency| r.tier == Tier::Recompute;
     assert!(l.vvvv.unwrap().iter().any(out_of_memory), "{l:?}");
     assert!((linlccd(TIGHT)[0] - ample_lin[0]).abs() < 1e-10);
+
+    // The directly solved variants: the AO tensor moves, and under the least
+    // budget that runs, the opposite-spin block is solved in several panels.
+    for variant in [LadderVariant::Hh, LadderVariant::DriversOnly] {
+        let direct = |budget| {
+            let r = blocks(budget, variant);
+            let [aa, bb] = &r.t2_same;
+            let mut out = vec![r.correlation_energy];
+            out.extend(aa.iter().chain(bb).chain(&r.t2_ab));
+            out
+        };
+        let (mut low, mut least) = (0, AMPLE);
+        while least - low > 1000 {
+            let mid = (low + least) / 2;
+            match u_linlccd_plan(lin, variant, mid) {
+                Ok(_) => least = mid,
+                Err(_) => low = mid,
+            }
+        }
+        let at = u_linlccd_plan(lin, variant, least).unwrap();
+        assert!(at.panel_virtuals.unwrap()[2] < shape.nv[0], "{at:?}");
+        assert!(at.ao != AoTier::Dense, "{at:?}");
+        let ample = same_bits_on_every_tier("direct U-LinLCCD", || direct(AMPLE));
+        let tight = under(StoragePolicy::Disk, || direct(least));
+        let again = under(StoragePolicy::Recompute, || direct(least));
+        assert!(
+            tight == again,
+            "{variant:?}: the two tiers off memory differ"
+        );
+        assert_eq!(tight.len(), ample.len());
+        for (x, y) in tight.iter().zip(&ample) {
+            assert!((x - y).abs() < 1e-13, "{variant:?}: tight {x}, ample {y}");
+        }
+    }
 }
 
 /// Water/cc-pVDZ.

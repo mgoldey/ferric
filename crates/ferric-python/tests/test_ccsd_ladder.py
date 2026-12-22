@@ -172,3 +172,42 @@ def test_linlccd_hh_solve_is_the_dense_linear_solution():
         ferric.linlccd_hh_solve(b_ov, b_oo, eo[:2], ev)
     with pytest.raises(ValueError, match="panel"):
         ferric.linlccd_hh_solve(b_ov, b_oo, eo, ev, 0)
+
+
+def test_linlccd_hh_spin_blocks_are_the_dense_linear_solutions():
+    """The same-spin block over i<j, a<b and the opposite-spin block, against
+    `numpy.linalg.solve` for every virtual pair, at three panel heights."""
+    rng = np.random.default_rng(11)
+    naux = 9
+    b_ov = [0.1 * rng.normal(size=(naux, o, v)) for o, v in ((3, 5), (2, 4))]
+    b_oo = [0.1 * rng.normal(size=(naux, o, o)) for o in (3, 2)]
+    b_oo = [b + b.transpose(0, 2, 1) for b in b_oo]
+    eo = [np.array([-2.0, -1.1, -0.6]), np.array([-1.2, -0.7])]
+    ev = [np.array([0.3, 0.5, 0.9, 1.4, 2.2]), np.array([0.2, 0.6, 1.0, 1.9])]
+    for spins in ((0, 0), (1, 1), (0, 1)):
+        same = spins[0] == spins[1]
+        (x, y), (p, q) = ([b[s] for s in spins] for b in (b_ov, b_oo))
+        (eox, eoy), (evx, evy) = ([e[s] for s in spins] for e in (eo, ev))
+        g = np.einsum("Pia,Pjb->ijab", x, y)
+        w = np.einsum("Pik,Pjl->ijkl", p, q)
+        rows = [(i, j) for i in range(len(eox)) for j in range(i + 1 if same else 0, len(eoy))]
+        cols = [(a, b) for a in range(len(evx)) for b in range(a + 1 if same else 0, len(evy))]
+        if same:
+            g = g - g.transpose(0, 1, 3, 2)
+            w = w - w.transpose(0, 1, 3, 2)
+        v = np.array([[g[i, j, a, b] for a, b in cols] for i, j in rows])
+        ww = np.array([[w[i, j, k, m] for k, m in rows] for i, j in rows])
+        e_rows = np.array([eox[i] + eoy[j] for i, j in rows])
+        for ladder in (ww, None):
+            want = np.empty_like(v)
+            for c, (a, b) in enumerate(cols):
+                m = np.diag(e_rows - evx[a] - evy[b]) - (ww if ladder is not None else 0.0)
+                want[:, c] = np.linalg.solve(m, v[:, c])
+            for panel in (None, 2, 1):
+                e, t = ferric.linlccd_hh_spin_block(
+                    (x, y), ladder, (eox, eoy), (evx, evy), same, panel
+                )
+                np.testing.assert_allclose(t, want, rtol=0, atol=1e-14)
+                assert e == pytest.approx(np.sum(v * want), abs=1e-14)
+    with pytest.raises(ferric.ConvergenceError):
+        ferric.linlccd_hh_spin_block((x, y), None, (eox + 3.0, eoy), (evx, evy), False)

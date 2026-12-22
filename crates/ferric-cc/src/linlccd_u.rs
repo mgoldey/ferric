@@ -19,9 +19,15 @@
 //! summed: nothing mixes the three blocks. The hh term belongs to `Hh` and
 //! `Full`, the pp term to `Full`.
 //!
+//! Without the pp term each block couples only its occupied pairs, so `Hh` and
+//! `DriversOnly` are solved directly, one block at a time, by the kernel of the
+//! closed-shell solver ([`crate::linlccd_hh_direct`]); `Full` iterates.
+//!
 //! # Memory
 //!
-//! The DIIS history goes to scratch disk, and the pp ladder's `(ac|bd)` blocks
+//! The direct solution holds the amplitudes, `B_ov`, the occupied-pair
+//! matrices and the buffers of one panel of virtuals, whose height the budget
+//! sets. For `Full` the DIIS history goes to scratch disk, and the pp ladder's `(ac|bd)` blocks
 //! are rebuilt from `B_vv` in panels, when [`u_linlccd_plan`] finds no room for
 //! them. The energy has the same bits either way.
 //!
@@ -50,14 +56,15 @@ use crate::ccsd_closed_shell::{
 };
 use crate::helpers::{commit_expansion, expansion_plan};
 use crate::linlccd::LadderVariant;
+use crate::linlccd_hh_direct::{buffer_elems, panel_rows, solve_spin_block, PairKind};
 use crate::u_ccsd::{chem, spin_counts, take_stores, tr, RiBlock, SpinSpace};
 use crate::{u_ladder, CcConfig, CcResult};
-use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{AoTier, DressedRi, AO_TENSOR_LABEL};
+use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi, AO_TENSOR_LABEL};
 use ferric_scf::result::Spin;
 use ferric_scf::ScfResult;
 use ferric_tensors::contract::ladder::npair_strict;
@@ -107,15 +114,111 @@ pub struct ULinLccdPlan {
     pub plan: MemoryPlan,
     /// Where the AO 3-index tensor of the setup lives.
     pub ao: AoTier,
-    /// Where the DIIS history lives.
+    /// Where the DIIS history lives (`Memory` for the variants without one).
     pub diis: Tier,
+    /// Virtuals `a` per panel of the direct solve, by block (aa, bb, ab); None
+    /// for `Full`.
+    pub panel_virtuals: Option<[usize; 3]>,
     /// Where each pp-ladder block lives (aa, bb, ab); `Full` only.
     pub vvvv: Option<[Residency; 3]>,
 }
 
+/// The spins of the two electrons of each block: aa, bb, ab.
+const BLOCK_SPINS: [[usize; 2]; 3] = [[0, 0], [1, 1], [0, 1]];
+
+fn block_kind(x: usize) -> PairKind {
+    if x == 2 {
+        PairKind::All
+    } else {
+        PairKind::Strict
+    }
+}
+
+/// The plan of `Hh` and `DriversOnly`: the direct solution, one block at a
+/// time, with the setup's AO tensor where it fits.
+fn direct_plan(
+    shape: ULinLccdShape,
+    variant: LadderVariant,
+    budget_bytes: usize,
+) -> Result<ULinLccdPlan, FerricError> {
+    let ULinLccdShape {
+        no, nv, nbas, naux, ..
+    } = shape;
+    let both = |f: &dyn Fn(usize) -> usize| f(0).saturating_add(f(1));
+    let t = shape.amp_elems();
+    let ov = both(&|s| no[s].saturating_mul(nv[s]));
+    let b_ov = naux.saturating_mul(ov);
+    let (oo, w, widest) = if variant.needs_oooo() {
+        let squares = shape.blocks().map(|(r, _)| r.saturating_mul(r));
+        (
+            both(&|s| no[s].saturating_mul(no[s])),
+            squares.iter().fold(0usize, |n, &x| n.saturating_add(x)),
+            // Forming one block, or diagonalizing it. `no⁴` also covers what
+            // the antisymmetrized rows are formed through.
+            no[0].max(no[1]).saturating_pow(4).saturating_mul(2),
+        )
+    } else {
+        (0, 0, 0)
+    };
+    let held = t.saturating_add(b_ov).saturating_add(w);
+    let spare = (budget_bytes / F64_BYTES).saturating_sub(held);
+    let of = |n: [usize; 2], x: usize| BLOCK_SPINS[x].map(|s| n[s]);
+    let rows = [0, 1, 2].map(|x| panel_rows(block_kind(x), of(no, x), of(nv, x), spare));
+    let buffers = (0..3)
+        .map(|x| buffer_elems(block_kind(x), of(no, x), of(nv, x), rows[x]))
+        .max()
+        .unwrap_or(0);
+
+    let mut plan = MemoryPlan::with_budget_bytes(
+        budget_bytes,
+        format!(
+            "U-LinLCCD {} (no_a={}, no_b={}, nv_a={}, nv_b={}; direct solve)",
+            variant.as_str(),
+            no[0],
+            no[1],
+            nv[0],
+            nv[1]
+        ),
+    );
+    plan.reserve("t_aa, t_bb, t_ab (the result)", t, Lifetime::Resident);
+    plan.reserve("per-spin B_ov", b_ov, Lifetime::Resident);
+    plan.reserve(
+        &format!("[ij|ab] panel buffers ({rows:?} virtuals; the largest block)"),
+        buffers,
+        Lifetime::Resident,
+    );
+    if w > 0 {
+        plan.reserve("hh operands [ij|kl]", w, Lifetime::Resident);
+        plan.reserve(
+            "forming the hh operands (B_oo, one block's copies), before t",
+            naux.saturating_mul(oo)
+                .saturating_add(widest)
+                .saturating_sub(t.saturating_add(buffers)),
+            Lifetime::Transient,
+        );
+    }
+    let ao = AoSetup {
+        label: "setup: eri3_ao (P|mn) + dressed B_ov/B_oo blocks",
+        naux,
+        nao: nbas,
+        beside: dressed_setup_elems(naux, ov.saturating_add(oo)).saturating_sub(b_ov),
+        later: t.saturating_add(buffers).saturating_add(w),
+    }
+    .decide(&mut plan)?;
+    plan.check()?;
+    Ok(ULinLccdPlan {
+        plan,
+        ao,
+        diis: Tier::Memory,
+        panel_virtuals: Some(rows),
+        vvvv: None,
+    })
+}
+
 /// Decide where the tensors of a run live: all in memory when they fit, else
 /// the DIIS history and then the pp-ladder blocks out, the blocks first in
-/// panels a share of the budget wide, then in the narrowest.
+/// panels a share of the budget wide, then in the narrowest. `Hh` and
+/// `DriversOnly` have neither: theirs is the plan of the direct solution.
 ///
 /// # Errors
 ///
@@ -125,49 +228,42 @@ pub fn u_linlccd_plan(
     variant: LadderVariant,
     budget_bytes: usize,
 ) -> Result<ULinLccdPlan, FerricError> {
+    if !variant.needs_vvvv() {
+        return direct_plan(shape, variant, budget_bytes);
+    }
     let policy = storage_policy()?;
     let attempt = |rows: [usize; 3]| {
-        let mut plan = base_plan(&shape, variant, rows, budget_bytes);
+        let mut plan = base_plan(&shape, rows, budget_bytes);
         let mut wants = vec![VecHistory::want(
             crate::DIIS_LABEL,
             shape.diis_subspace.max(1),
             shape.amp_elems(),
             2,
         )];
-        let blocks = if variant.needs_vvvv() {
-            u_ladder::wants(shape.nv, rows, policy)
-        } else {
-            Vec::new()
-        };
+        let blocks = u_ladder::wants(shape.nv, rows, policy);
         wants.extend(blocks.iter().map(|(_, w)| w.clone()));
         let (at, ao) = decide_loop_then_ao(&mut plan, &wants, shape.naux, shape.nbas)?;
+        let mut vvvv = [Residency::memory(1); 3];
+        for ((x, _), r) in blocks.iter().zip(&at[1..]) {
+            vvvv[*x] = *r;
+        }
         Ok(ULinLccdPlan {
             plan,
             ao,
             diis: at[0].tier,
-            vvvv: variant.needs_vvvv().then(|| {
-                let mut slots = [Residency::memory(1); 3];
-                for ((x, _), r) in blocks.iter().zip(&at[1..]) {
-                    slots[*x] = *r;
-                }
-                slots
-            }),
+            panel_virtuals: None,
+            vvvv: Some(vvvv),
         })
     };
     let wide = attempt(u_ladder::panel_rows(shape.nv, budget_bytes));
-    if wide.is_ok() || !variant.needs_vvvv() {
+    if wide.is_ok() {
         return wide;
     }
     attempt(u_ladder::panel_rows(shape.nv, 0))
 }
 
-/// The part that stays in memory, with the AO tensor whole.
-fn base_plan(
-    shape: &ULinLccdShape,
-    variant: LadderVariant,
-    rows: [usize; 3],
-    budget_bytes: usize,
-) -> MemoryPlan {
+/// The part of `Full` that stays in memory, with the AO tensor whole.
+fn base_plan(shape: &ULinLccdShape, rows: [usize; 3], budget_bytes: usize) -> MemoryPlan {
     let ULinLccdShape {
         no, nv, nbas, naux, ..
     } = *shape;
@@ -176,31 +272,28 @@ fn base_plan(
     let mut plan = MemoryPlan::with_budget_bytes(
         budget_bytes,
         format!(
-            "U-LinLCCD {variant:?} (no_a={}, no_b={}, nv_a={}, nv_b={})",
+            "U-LinLCCD full (no_a={}, no_b={}, nv_a={}, nv_b={})",
             no[0], no[1], nv[0], nv[1]
         ),
     );
     plan.reserve(AO_TENSOR_LABEL, m(&[naux, nbas, nbas]), Lifetime::Transient);
-    let mut ri = both(&|s| m(&[naux, no[s], nv[s]]));
-    if variant.needs_oooo() {
-        ri = ri.saturating_add(both(&|s| m(&[naux, no[s], no[s]])));
-        plan.reserve(
-            "hh operands [ij|kl]",
-            shape
-                .blocks()
-                .iter()
-                .fold(0, |n, &(r, _)| n.saturating_add(m(&[r, r]))),
-            Lifetime::Resident,
-        );
-    }
-    if variant.needs_vvvv() {
-        ri = ri.saturating_add(both(&|s| m(&[naux, nv[s], nv[s]])));
-        plan.reserve(
-            "pp ladder scratch (packed t, Z, one panel's (ac|bd))",
-            u_ladder::scratch_elems(no, nv, rows),
-            Lifetime::Transient,
-        );
-    }
+    let ri = both(&|s| {
+        let pairs = no[s].saturating_mul(no[s].saturating_add(nv[s]));
+        naux.saturating_mul(pairs.saturating_add(m(&[nv[s], nv[s]])))
+    });
+    plan.reserve(
+        "hh operands [ij|kl]",
+        shape
+            .blocks()
+            .iter()
+            .fold(0, |n, &(r, _)| n.saturating_add(m(&[r, r]))),
+        Lifetime::Resident,
+    );
+    plan.reserve(
+        "pp ladder scratch (packed t, Z, one panel's (ac|bd))",
+        u_ladder::scratch_elems(no, nv, rows),
+        Lifetime::Transient,
+    );
     plan.reserve("per-spin RI blocks", ri, Lifetime::Resident);
     plan.reserve(
         "[ij|ab], D, T, R + DIIS value/error/extrapolant (7 amplitude sets)",
@@ -387,19 +480,19 @@ pub fn u_linlccd_blocks(
     let ri = DressedRi::with_tier(op, obs, dfbs, p.ao)?;
     let mut blocks = space.ri_blocks(ri, &kinds)?.into_iter();
     let mut next = || blocks.next().expect("one block per kind");
-    let v = drivers(next())?;
-    let hh = variant
-        .needs_oooo()
-        .then(|| hh_operands(next(), space.no))
-        .transpose()?;
-    let b_vv = variant
-        .needs_vvvv()
-        .then(|| take_stores(&mut next()))
-        .transpose()?;
-    let mut pp = match (&b_vv, &p.vvvv) {
-        (Some(b), Some(at)) => Some(u_ladder::build(b, space.nv, at)?),
-        _ => None,
+    let b_ov = next();
+    let Some(vvvv) = &p.vvvv else {
+        let hh = variant
+            .needs_oooo()
+            .then(|| hh_operands(next(), space.no))
+            .transpose()?;
+        let rows = p.panel_virtuals.expect("the direct plan sets it");
+        return solve_directly(&space, &b_ov, hh, rows);
     };
+    let v = drivers(b_ov)?;
+    let hh = hh_operands(next(), space.no)?;
+    let b_vv = take_stores(&mut next())?;
+    let mut pp = u_ladder::build(&b_vv, space.nv, vvvv)?;
     let d = denominators(&space);
     ferric_core::memory::warn_if_rss_over("U-LinLCCD MO blocks built", p.plan.budget_bytes(), 1.1);
 
@@ -424,12 +517,8 @@ pub fn u_linlccd_blocks(
 
         let mut r = v.clone();
         for x in 0..3 {
-            if let Some(w) = &hh {
-                add_product("xk,ky->xy", &mut r[x], w[x].view(), view2(&t[x]))?;
-            }
-            if let Some(c) = &mut pp {
-                add_pp(&mut r[x], &mut c[x], &t[x], x, space.nv)?;
-            }
+            add_product("xk,ky->xy", &mut r[x], hh[x].view(), view2(&t[x]))?;
+            add_pp(&mut r[x], &mut pp[x], &t[x], x, space.nv)?;
         }
         let parts: [_; 3] = std::array::from_fn(|x| (&r[x], &d[x], &t[x]));
         let next = diis_jacobi_step(&mut diis, &parts)?;
@@ -440,6 +529,35 @@ pub fn u_linlccd_blocks(
         "U-LinLCCD {variant:?} did not converge in {} iterations",
         cfg.max_iter
     )))
+}
+
+/// `Hh` and `DriversOnly` (`hh = None`) without iterating.
+fn solve_directly(
+    space: &SpinSpace,
+    b_ov: &[Array3<f64>; 2],
+    hh: Option<[Array2<f64>; 3]>,
+    rows: [usize; 3],
+) -> Result<ULinLccdResult, FerricError> {
+    let mut w = hh.map_or([None, None, None], |w| w.map(Some));
+    let mut solve = |x: usize| {
+        let s = BLOCK_SPINS[x];
+        solve_spin_block(
+            block_kind(x),
+            s.map(|s| b_ov[s].view()),
+            w[x].take(),
+            s.map(|s| space.eo[s].as_slice()),
+            s.map(|s| space.ev[s].as_slice()),
+            rows[x],
+        )
+    };
+    let ((ea, aa), (eb, bb), (eab, ab)) = (solve(0)?, solve(1)?, solve(2)?);
+    let ([oa, ob], [va, vb]) = (space.no, space.nv);
+    let ab = ab.into_shape_with_order((oa, ob, va, vb));
+    Ok(ULinLccdResult {
+        correlation_energy: ea + eb + eab,
+        t2_same: [aa, bb],
+        t2_ab: ab.map_err(|e| FerricError::General(format!("U-LinLCCD t_ab: {e}")))?,
+    })
 }
 
 fn dot(x: &ArrayD<f64>, y: &ArrayD<f64>) -> f64 {

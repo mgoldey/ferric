@@ -392,10 +392,52 @@ aug-cc-pvdz-ri, fc 6: $n_o = 18$, $n_v = 150$, $N_{\rm aux} = 524$, DIIS 6;
 | `hh` | 17.88 GB | 0.19 GB |
 | `full` | 147.45 GB | 3.38 GB (dense pp rows), 1.35 GB (RI pp route, block 1) |
 
-**Open shell.** `u_linlccd` solves the same equations in spin blocks. The
-same-spin amplitudes are stored over pairs $i<j$, $a<b$ and the mixed block
-$t_{iJ}^{aB}$ whole, about a tenth of the spin-orbital tensor. The hh
-operands are resident. The pp operands, $(ac|bd)-(ad|bc)$ over
+## Open shell {#linlccd-hh-direct-open-shell}
+
+`u_linlccd` solves the same equations in spin blocks, which the ladders do not
+mix. The same-spin amplitudes are stored over pairs $i<j$, $a<b$ and the mixed
+block $t_{iJ}^{aB}$ whole, about a tenth of the spin-orbital tensor.
+
+For `hh` and `drivers-only` each block has the form of
+section @sec:linlccd-hh-direct. For equal spins the integrals and amplitudes are
+antisymmetric in each pair, so
+$\tfrac12\sum_{kl}\langle ij\|kl\rangle t_{kl}^{ab} = \sum_{k<l}\langle ij\|kl\rangle t_{kl}^{ab}$
+and
+
+$$\sum_{\kappa}\bigl[(\varepsilon_{ij}-\varepsilon_{ab})\,\delta_{ij,\kappa} - W_{ij,\kappa}\bigr]\,t_\kappa^{ab} = V_{ij}^{ab},
+\qquad \varepsilon_{pq} = \varepsilon_p+\varepsilon_q,$$
+
+| Block | Pairs | $W_{ij,kl}$ | $V_{ij}^{ab}$ |
+|---|---|---|---|
+| $\alpha\alpha$, $\beta\beta$ | $i<j$, $a<b$ | $(ik|jl)-(il|jk)$ | $(ia|jb)-(ib|ja)$ |
+| $\alpha\beta$ | all | $(ik|JL)$ | $(ia|JB)$ |
+
+and $E_c=\sum V\,t$ over the stored pairs. One kernel serves both, and the
+closed shell (`ferric-cc/src/linlccd_hh_direct.rs::solve_spin_block`): one
+eigendecomposition per block, then $V$ formed, solved and dropped a panel of
+$a$ at a time. The exchange part needs no other panel, since
+$(ib|ja) = (ja|ib)$ has the same $a$. It holds the amplitudes, $B_{ov}$ and one
+block's panel buffers; at $n_o=30$, $n_v=350$ in each spin and
+$N_{\rm aux}=1500$, 1.6 GB and the buffers. A block whose highest $\lambda$
+reaches the lowest $\varepsilon_a+\varepsilon_b$ is refused.
+
+> **Verified equation {#eq:cc-linlccd-hh-direct-open}** · the three directly solved blocks are the spin-orbital LinLCCD(hh)
+>
+> On random RI integrals with different orbitals and occupations per spin, the
+> transcribed block solutions give the energy and amplitudes of a dense
+> spin-orbital solve at every panel height.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py`, claim 11 |
+> | Negative control | the same-spin $W$ without its exchange; the runner's mutation of the sign of $(ib\|ja)$ |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-cc/src/linlccd_hh_direct.rs::solve_spin_block` |
+> | Code test | `uhf_doublet_solves_the_spin_orbital_equations` in `ferric-cc/src/linlccd_u.rs` |
+>
+> <!-- verified: id=cc.linlccd.hh-direct-open; script=scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py; claim=11; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/linlccd_hh_direct.rs::solve_spin_block; rust_test=ferric-cc/src/linlccd_u.rs::uhf_doublet_solves_the_spin_orbital_equations; registry=linlccd -->
+
+`full` iterates with DIIS. Its hh operands are resident. The pp operands, $(ac|bd)-(ad|bc)$ over
 $a<b$, $c<d$ per spin and $(ac|BD)$, are held when they fit and otherwise
 rebuilt from $B^P_{vv}$ a panel of rows at a time
 (`ferric-cc/src/linlccd_u.rs::u_linlccd_plan`). Singles are omitted: for a
@@ -407,7 +449,7 @@ not included.
 | Source | What it gives |
 |---|---|
 | Carter-Fenk, JPCA 129, 7251 (2025), eqs. 7 and 14 | the method and the hh truncation |
-| `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py` | claims 6, 8 and 9 |
+| `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py` | claims 6, 8, 9 and 11 |
 
 **Known limits (2026-12-17).** The CLI and Python run closed shell only; the
 open-shell solver `u_linlccd` is library-only and the closed-shell RI solver

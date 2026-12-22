@@ -78,13 +78,22 @@ Claims
      back-rotated amplitudes are those of claim 6 for hh. Negative control:
      t~^kl in place of its transpose for the (l, k) orientation must FAIL.
 
+  11 The open-shell direct solution (linlccd_hh_direct.rs solve_spin_block,
+     linlccd_u.rs): with different orbitals and occupations per spin, the
+     spin-orbital hh equations split into
+       same spin, i<j, a<b:  W = (ik|jl) - (il|jk), V = (ia|jb) - (ib|ja),
+       opposite spin, all:   W = (ik|JL),           V = (ia|JB),
+     each solved as in claim 9, V formed for a panel of a from that panel
+     alone ((ib|ja) = (ja|ib)), and E = sum V T over the three blocks.
+     Negative control: the same-spin W without its exchange must FAIL.
+
 Independent routes: claims 4 and 4b compare with the dense spin-orbital (T)
 built from the antisymmetrized integrals; claim 6 solves the spin-orbital
-LinLCCD system densely and compares energy and amplitudes.
+LinLCCD system densely and compares energy and amplitudes; claim 11 does so
+for an open shell.
 
-Scope: closed shell only. The open-shell (T) of u_ccsd_t.rs is checked by
-scripts/cc_uccsd_spin_blocks_sympy.py. The unrestricted spin-orbital LinLCCD
-(linlccd_u.rs) is not checked here.
+Scope: closed shell only, but for claim 11. The open-shell (T) of u_ccsd_t.rs
+is checked by scripts/cc_uccsd_spin_blocks_sympy.py.
 
 Mutations (each turns the script red):
   - the spin-orbital band divisor 6 replaced by 36 (marker "[FAIL] claim 4");
@@ -97,7 +106,9 @@ Mutations (each turns the script red):
   - + instead of - in the packed C- row of claim 8 (marker
     "[FAIL] claim 8");
   - the off-diagonal pair weight 2 dropped from the energy of claim 10
-    (marker "[FAIL] claim 10").
+    (marker "[FAIL] claim 10");
+  - (ib|ja) added instead of subtracted in the same-spin V of claim 11
+    (marker "[FAIL] claim 11").
 
 Run: python3 scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py
 """
@@ -756,6 +767,106 @@ control(
     "pair-basis ladder without the transpose of the (l, k) orientation",
     pair_basis_linlccd(mirror=lambda t: t)[0],
     e_so_l,
+    1e-6,
+)
+
+
+# --------------------------------------------------------------- claim 11
+def open_shell_system():
+    """RI factors and energies per spin: 3 alpha and 2 beta electrons in 6
+    orbitals, different orbitals for the two spins."""
+    b = 0.12 * rng.normal(size=(2, 11, 6, 6))
+    b = b + b.transpose(0, 1, 3, 2)
+    e = np.array(
+        [[-2.0, -1.2, -0.7, 0.4, 0.9, 1.6], [-1.9, -0.9, 0.2, 0.6, 1.1, 1.8]]
+    )
+    return b, e, (3, 2)
+
+
+def spin_orbital_hh(b, e, nocc):
+    """D t = <ij||ab> + 1/2 sum_kl <ij||kl> t_klab over all spin orbitals:
+    `E` and `t`, with the (spin, orbital) lists of its indices."""
+    occ = [(s, i) for s in (0, 1) for i in range(nocc[s])]
+    vir = [(s, a) for s in (0, 1) for a in range(nocc[s], e.shape[1])]
+
+    def chemist(p, q, r, s):
+        same = p[0] == q[0] and r[0] == s[0]
+        return b[p[0], :, p[1], q[1]] @ b[r[0], :, r[1], s[1]] if same else 0.0
+
+    def antisym(left, right):
+        n, m = len(left), len(right)
+        out = np.zeros((n, n, m, m))
+        for (i, p), (j, q) in itertools.product(enumerate(left), repeat=2):
+            for (k, r), (l, s) in itertools.product(enumerate(right), repeat=2):
+                out[i, j, k, l] = chemist(p, r, q, s) - chemist(p, s, q, r)
+        return out
+
+    v, w = antisym(occ, vir), antisym(occ, occ)
+    eo_s = np.array([e[x] for x in occ])
+    ev_s = np.array([e[x] for x in vir])
+    n2 = len(occ) ** 2
+    m = np.diag((eo_s[:, None] + eo_s).ravel()) - 0.5 * w.reshape(n2, n2)
+    t = np.empty_like(v)
+    for a, c in itertools.product(range(len(vir)), repeat=2):
+        shift = (ev_s[a] + ev_s[c]) * np.eye(n2)
+        t[:, :, a, c] = np.linalg.solve(m - shift, v[:, :, a, c].ravel()).reshape(
+            len(occ), len(occ)
+        )
+    return 0.25 * float(np.sum(v * t)), t, occ, vir
+
+
+def direct_spin_block(b, e, nocc, spins, rows, exchange=1.0):
+    """linlccd_hh_direct.rs solve_spin_block: `E` and `{(i, j, a, b): t}`."""
+    (s, r), same = spins, spins[0] == spins[1]
+    (oi, oj), n = (nocc[s], nocc[r]), e.shape[1]
+    ij = [(i, j) for i in range(oi) for j in range(i + 1 if same else 0, oj)]
+    w = np.einsum("Pik,Pjl->ijkl", b[s][:, :oi, :oi], b[r][:, :oj, :oj])
+    if same:
+        w = w - exchange * w.transpose(0, 1, 3, 2)
+    m = np.array([[-w[i, j, k, l] for k, l in ij] for i, j in ij])
+    lam, u = np.linalg.eigh(m + np.diag([e[s][i] + e[r][j] for i, j in ij]))
+    energy, t = 0.0, {}
+    for a0 in range(oi, n, rows):
+        panel = range(a0, min(a0 + rows, n))
+        g = np.einsum("Pia,Pjb->iajb", b[s][:, :oi, panel], b[r][:, :oj, :])
+        ab = [(a, c) for a in panel for c in range(a + 1 if same else oj, n)]
+        if not ab:
+            continue
+        v = np.array([[g[i, a - a0, j, c] for a, c in ab] for i, j in ij])
+        if same:
+            v = v - np.array([[g[j, a - a0, i, c] for a, c in ab] for i, j in ij])
+        gap = np.array([e[s][a] + e[r][c] for a, c in ab])
+        x = u @ ((u.T @ v) / (lam[:, None] - gap))
+        energy += float(np.sum(v * x))
+        t.update({p + q: x[k, c] for k, p in enumerate(ij) for c, q in enumerate(ab)})
+    return energy, t
+
+
+SYSTEM = open_shell_system()
+e_ref, t_ref, OCC, VIR = spin_orbital_hh(*SYSTEM)
+BLOCKS = ((0, 0), (1, 1), (0, 1))
+for rows in (6, 2, 1):
+    e_blocks, dev = 0.0, 0.0
+    for spins in BLOCKS:
+        e_x, t_x = direct_spin_block(*SYSTEM, spins, rows)
+        e_blocks += e_x
+        for (i, j, a, c), x in t_x.items():
+            want = t_ref[
+                OCC.index((spins[0], i)),
+                OCC.index((spins[1], j)),
+                VIR.index((spins[0], a)),
+                VIR.index((spins[1], c)),
+            ]
+            dev = max(dev, abs(x - want))
+    check(
+        f"claim 11: open-shell direct hh, {rows} a per panel == spin-orbital",
+        abs(e_blocks - e_ref) < 1e-12 * abs(e_ref) and dev < 1e-12,
+        f"({e_blocks:.15e} vs {e_ref:.15e}, max dev {dev:.1e})",
+    )
+control(
+    "same-spin hh matrix without its exchange",
+    sum(direct_spin_block(*SYSTEM, spins, 6, exchange=0.0)[0] for spins in BLOCKS),
+    e_ref,
     1e-6,
 )
 

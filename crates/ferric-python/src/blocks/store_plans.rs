@@ -15,6 +15,8 @@
 //!   (`ferric_mp2::mo_transform::AoSetup`).
 //! * `linlccd_hh_solve(b_ov, b_oo, eps_occ, eps_vir, panel=None)`: LinLCCD(hh)
 //!   amplitudes by one eigendecomposition (`ferric_cc::linlccd_hh_direct`).
+//! * `linlccd_hh_spin_block(b_ov, w, eps_occ, eps_vir, same_spin, panel=None)`:
+//!   one spin block of the open-shell solution.
 //! * `u_ccsd_plan`, `u_ccsd_t_plan`, `u_linlccd_plan` and `adc2_plan`: the
 //!   same for the open-shell solvers and ADC(2).
 
@@ -28,7 +30,7 @@ use ferric_cc::u_ccsd::UCcsdShape;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier};
 use ferric_tensors::store::{Residency, StoragePolicy, StoreWant, Tier};
-use numpy::{PyArray4, PyReadonlyArray1, PyReadonlyArray3};
+use numpy::{PyArray2, PyArray4, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::cell::RefCell;
@@ -244,7 +246,8 @@ fn u_ccsd_t_plan(
 /// (`ferric_cc::linlccd_u::u_linlccd_plan`), `shape` as in `u_ccsd_plan`,
 /// `variant` `"full"`, `"hh"` or `"drivers-only"`: a dict of the tiers `ao`
 /// and `diis`, the `Residency` list `vvvv` (aa, bb, ab; None without the pp
-/// ladder) and the `MemoryPlan` `plan`. MemoryError when it does not fit.
+/// ladder), `panels` (virtuals per panel of the direct solution, by block;
+/// None for `"full"`) and the `MemoryPlan` `plan`. MemoryError when it does not fit.
 #[pyfunction]
 #[pyo3(signature = (shape, budget_bytes, variant="full", diis_subspace=6))]
 fn u_linlccd_plan<'py>(
@@ -267,6 +270,7 @@ fn u_linlccd_plan<'py>(
         .map_err(|e| from_core(&e))?;
     let d = plan_dict(py, p.plan, p.ao)?;
     d.set_item("diis", tier_name(p.diis))?;
+    d.set_item("panels", p.panel_virtuals)?;
     let vvvv = p.vvvv.map(|v| residencies(py, v)).transpose()?;
     d.set_item("vvvv", vvvv)?;
     Ok(d)
@@ -405,12 +409,62 @@ fn linlccd_hh_solve<'py>(
     Ok((e, PyArray4::from_owned_array(py, t)))
 }
 
+/// One spin block of LinLCCD(hh) (`w=None`: drivers-only), solved directly
+/// (`ferric_cc::linlccd_hh_direct::solve_spin_block`): `(E, T[pair, pair])`
+/// with rows `(i,j)` and columns `(a,b)` over all pairs, or over `i<j`, `a<b`
+/// with `(ia|jb) - (ib|ja)` for `same_spin`. `b_ov`, `eps_occ` and `eps_vir`
+/// are pairs, one entry per spin of the block (the same twice for
+/// `same_spin`); `w[(i,j),(k,l)]` is `(ik|jl)`, antisymmetrized for
+/// `same_spin`. `panel` virtuals `a` at a time (`None`: all).
+/// ConvergenceError without a gap.
+#[pyfunction]
+#[pyo3(signature = (b_ov, w, eps_occ, eps_vir, same_spin, panel=None))]
+#[allow(clippy::type_complexity)]
+fn linlccd_hh_spin_block<'py>(
+    py: Python<'py>,
+    b_ov: [PyReadonlyArray3<'py, f64>; 2],
+    w: Option<PyReadonlyArray2<'py, f64>>,
+    eps_occ: [PyReadonlyArray1<'py, f64>; 2],
+    eps_vir: [PyReadonlyArray1<'py, f64>; 2],
+    same_spin: bool,
+    panel: Option<usize>,
+) -> PyResult<(f64, Bound<'py, PyArray2<f64>>)> {
+    use ferric_cc::linlccd_hh_direct::{solve_spin_block, PairKind};
+    if panel == Some(0) {
+        return Err(input_err("panel must be at least 1"));
+    }
+    let kind = if same_spin {
+        PairKind::Strict
+    } else {
+        PairKind::All
+    };
+    let b = [&b_ov[0], &b_ov[1]].map(|b| b.as_array().as_standard_layout().into_owned());
+    let w = w.map(|w| w.as_array().as_standard_layout().into_owned());
+    let eo = eps_occ.map(|e| e.as_array().to_vec());
+    let ev = eps_vir.map(|e| e.as_array().to_vec());
+    let rows = panel.unwrap_or(usize::MAX);
+    let (e, t) = py
+        .allow_threads(|| {
+            solve_spin_block(
+                kind,
+                [b[0].view(), b[1].view()],
+                w,
+                [&eo[0], &eo[1]],
+                [&ev[0], &ev[1]],
+                rows,
+            )
+        })
+        .map_err(|e| from_core(&e))?;
+    Ok((e, PyArray2::from_owned_array(py, t)))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(decide_tier_dependent, m)?)?;
     m.add_function(wrap_pyfunction!(cs_ccsd_plan, m)?)?;
     m.add_function(wrap_pyfunction!(cs_t_plan, m)?)?;
     m.add_function(wrap_pyfunction!(plan_ao_setup, m)?)?;
     m.add_function(wrap_pyfunction!(linlccd_hh_solve, m)?)?;
+    m.add_function(wrap_pyfunction!(linlccd_hh_spin_block, m)?)?;
     m.add_function(wrap_pyfunction!(u_ccsd_plan, m)?)?;
     m.add_function(wrap_pyfunction!(u_ccsd_t_plan, m)?)?;
     m.add_function(wrap_pyfunction!(u_linlccd_plan, m)?)?;

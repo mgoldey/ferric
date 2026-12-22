@@ -8556,6 +8556,33 @@
     "name": "panel"
    }
   ],
+  "linlccd_hh_spin_block": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_ov"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "w"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "eps_occ"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "eps_vir"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "same_spin"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "panel"
+   }
+  ],
   "lowdin_charges": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",

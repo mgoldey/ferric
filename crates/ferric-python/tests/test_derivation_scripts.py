@@ -1845,6 +1845,11 @@ CASES = [
                 "weight = 1.0",
                 "[FAIL] claim 10",
             ),
+            (
+                "v = v - np.array([[g[j, a - a0, i, c]",
+                "v = v + np.array([[g[j, a - a0, i, c]",
+                "[FAIL] claim 11",
+            ),
         ],
     ),
     (

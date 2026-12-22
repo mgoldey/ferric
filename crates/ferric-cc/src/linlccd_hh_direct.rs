@@ -18,6 +18,16 @@
 //! at two `o⁴v²` GEMMs, one iteration's hh ladder being one of them. Without
 //! the ladder `M` is diagonal and `T = V / D`.
 //!
+//! # Spin blocks
+//!
+//! Open shells have the same equation three times
+//! (`#linlccd-hh-direct-open-shell` there): the opposite-spin block, with
+//! `V = (ia|JB)` and `W = (ik|JL)` over all pairs, and per spin the
+//! antisymmetrized block over `i<j`, `a<b`, with `V = (ia|jb) − (ib|ja)` and
+//! `W = (ik|jl) − (il|jk)`. [`solve_spin_block`] does each; the closed-shell
+//! [`solve`] is the all-pairs block with both factors equal and its own energy
+//! formula.
+//!
 //! # Memory
 //!
 //! `(a,b)` are independent, so `V` is formed from `B_ov`, solved and dropped a
@@ -30,7 +40,7 @@
 //! setup is on the tensor store.
 
 use crate::linlccd::{LadderVariant, LinLccdShape};
-use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule, F64_BYTES};
+use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan, F64_BYTES};
 use ferric_core::FerricError;
 use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup};
 use ferric_tensors::einsum_dyn_into;
@@ -38,14 +48,62 @@ use ndarray::{s, Array2, Array4, ArrayD, ArrayView3, ArrayViewD, ArrayViewMutD, 
 use ndarray_linalg::{Eigh, UPLO};
 use rayon::prelude::*;
 
-/// f64 of the panel buffers at `rows` virtuals per panel.
-fn buffer_elems(no: usize, nv: usize, rows: usize) -> usize {
-    let row = no.saturating_mul(no).saturating_mul(nv);
-    if rows >= nv {
-        row.saturating_mul(nv).saturating_mul(2)
-    } else {
-        row.saturating_mul(rows).saturating_mul(3)
+/// The orbital pairs a block's rows `(i,j)` and columns `(a,b)` run over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairKind {
+    /// Every pair, the first index slowest: opposite spin, or closed shell.
+    All,
+    /// `i<j` and `a<b`: same spin, antisymmetrized.
+    Strict,
+}
+
+impl PairKind {
+    /// Pairs `(p,q)` with `p` below `p1`, `q` over `n` orbitals.
+    fn below(self, p1: usize, n: usize) -> usize {
+        match self {
+            Self::All => p1.saturating_mul(n),
+            Self::Strict => (0..p1.min(n)).map(|p| n - 1 - p).sum(),
+        }
     }
+
+    /// The pairs `(p,q)` with `p` in `p0..p1`, in storage order.
+    fn pairs(self, p0: usize, p1: usize, n: usize) -> impl Iterator<Item = (usize, usize)> {
+        (p0..p1).flat_map(move |p| (self.partners(p)..n).map(move |q| (p, q)))
+    }
+
+    /// The first partner of `p`.
+    fn partners(self, p: usize) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Strict => p + 1,
+        }
+    }
+}
+
+/// f64 of the panel buffers at `rows` virtuals `a` per panel, for `no` and
+/// `nv` orbitals of the first and second index: the GEMM image, `V` and, in
+/// several panels, `T` of one panel.
+pub(crate) fn buffer_elems(kind: PairKind, no: [usize; 2], nv: [usize; 2], rows: usize) -> usize {
+    let image = no[0]
+        .saturating_mul(no[1])
+        .saturating_mul(nv[1])
+        .saturating_mul(rows.min(nv[0]));
+    let packed = kind
+        .below(no[0], no[1])
+        .saturating_mul(kind.below(rows.min(nv[0]), nv[1]));
+    let copies = if rows >= nv[0] { 1 } else { 2 };
+    image.saturating_add(packed.saturating_mul(copies))
+}
+
+/// Virtuals `a` per panel: all of them when their buffers fit in `spare` f64,
+/// else the most that do, at least one.
+pub(crate) fn panel_rows(kind: PairKind, no: [usize; 2], nv: [usize; 2], spare: usize) -> usize {
+    let fits = |rows| buffer_elems(kind, no, nv, rows) <= spare;
+    // The whole block needs one buffer less than its widest split.
+    if fits(nv[0]) {
+        return nv[0];
+    }
+    widest_fitting(nv[0].saturating_sub(1), fits)
 }
 
 /// The memory plan of the direct solve, the AO tensor of its setup in memory,
@@ -67,11 +125,8 @@ pub(crate) fn memory_plan(
     };
     let held = oovv.saturating_add(b_ov).saturating_add(hh);
     let spare = (budget_bytes / F64_BYTES).saturating_sub(held);
-    let rows = if buffer_elems(no, nv, nv) <= spare {
-        nv
-    } else {
-        WidthRule::up_to(nv.max(1)).width_within(spare, buffer_elems(no, nv, 1).max(1))
-    };
+    let rows = panel_rows(PairKind::All, [no; 2], [nv; 2], spare);
+    let buffers = buffer_elems(PairKind::All, [no; 2], [nv; 2], rows);
 
     let mut plan = MemoryPlan::with_budget_bytes(
         budget_bytes,
@@ -84,7 +139,7 @@ pub(crate) fn memory_plan(
     plan.reserve("dressed B_ov", b_ov, Lifetime::Resident);
     plan.reserve(
         &format!("(ia|jb) panel buffers ({rows} of {nv} virtuals)"),
-        buffer_elems(no, nv, rows),
+        buffers,
         Lifetime::Resident,
     );
     if hh > 0 {
@@ -93,7 +148,7 @@ pub(crate) fn memory_plan(
             "forming the hh operand (dressed B_oo, matrix), before T",
             naux.saturating_mul(o2)
                 .saturating_add(hh)
-                .saturating_sub(oovv.saturating_add(buffer_elems(no, nv, rows))),
+                .saturating_sub(oovv.saturating_add(buffers)),
             Lifetime::Transient,
         );
     }
@@ -122,53 +177,59 @@ pub(crate) fn ao_setup(
         later: o2
             .saturating_mul(nv)
             .saturating_mul(nv)
-            .saturating_add(buffer_elems(no, nv, rows))
+            .saturating_add(buffer_elems(PairKind::All, [no; 2], [nv; 2], rows))
             .saturating_add(oo.saturating_mul(oo)),
     }
 }
 
-/// `M = U λ Uᵀ` of the module notes.
-struct HhModes {
-    lambda: Vec<f64>,
-    u: Array2<f64>,
+/// `M = U λ Uᵀ` of the module notes; without a ladder `M` is diagonal and has
+/// no `U`.
+struct PairModes {
+    level: Vec<f64>,
+    u: Option<Array2<f64>>,
 }
 
-impl HhModes {
-    /// From `B_oo` `(naux, o, o)` (consumed) and the occupied energies.
-    fn new(b_oo: ArrayD<f64>, eo: &[f64]) -> Result<Self, FerricError> {
-        let no = eo.len();
-        let o2 = no * no;
-        let m = {
-            // (ik|jl) at [i,k,j,l].
-            let mut g = Array2::<f64>::zeros((o2, o2));
-            einsum_dyn_into(
-                "Pik,Pjl->ikjl",
-                b_oo.view(),
-                b_oo.view(),
-                g.view_mut()
-                    .into_shape_with_order(IxDyn(&[no, no, no, no]))
-                    .map_err(shape_error)?,
-                -1.0,
-                0.0,
-            )
-            .map_err(gemm_error)?;
-            let mut m = Array2::from_shape_fn((o2, o2), |(ij, kl)| {
-                g[[(ij / no) * no + kl / no, (ij % no) * no + kl % no]]
-            });
-            for ij in 0..o2 {
-                m[[ij, ij]] += eo[ij / no] + eo[ij % no];
-            }
-            m
+impl PairModes {
+    /// Of `diag(e) − w`, from the pair energies `e` and the ladder matrix `w`.
+    fn new(w: Option<Array2<f64>>, e: Vec<f64>) -> Result<Self, FerricError> {
+        let Some(mut m) = w else {
+            return Ok(Self { level: e, u: None });
         };
-        drop(b_oo);
-        let (lambda, u) = m
-            .eigh(UPLO::Lower)
-            .map_err(|e| FerricError::General(format!("LinLCCD hh eigenproblem: {e}")))?;
+        m.mapv_inplace(|x| -x);
+        for (x, e) in m.diag_mut().iter_mut().zip(&e) {
+            *x += e;
+        }
+        let r = m.eigh(UPLO::Lower);
+        drop(m);
+        let (level, u) =
+            r.map_err(|e| FerricError::General(format!("LinLCCD hh eigenproblem: {e}")))?;
         Ok(Self {
-            lambda: lambda.to_vec(),
-            u: u.as_standard_layout().into_owned(),
+            level: level.to_vec(),
+            u: Some(u.as_standard_layout().into_owned()),
         })
     }
+}
+
+/// `W[(i,j),(k,l)] = (ik|jl)` from `B_oo` `(naux, o, o)`.
+fn ladder_matrix(b_oo: ArrayView3<'_, f64>) -> Result<Array2<f64>, FerricError> {
+    let no = b_oo.dim().1;
+    let o2 = no * no;
+    // (ik|jl) at [i,k,j,l].
+    let mut g = Array2::<f64>::zeros((o2, o2));
+    einsum_dyn_into(
+        "Pik,Pjl->ikjl",
+        b_oo.into_dyn(),
+        b_oo.into_dyn(),
+        g.view_mut()
+            .into_shape_with_order(IxDyn(&[no, no, no, no]))
+            .map_err(shape_error)?,
+        1.0,
+        0.0,
+    )
+    .map_err(gemm_error)?;
+    Ok(Array2::from_shape_fn((o2, o2), |(ij, kl)| {
+        g[[(ij / no) * no + kl / no, (ij % no) * no + kl % no]]
+    }))
 }
 
 fn shape_error(e: ndarray::ShapeError) -> FerricError {
@@ -179,9 +240,9 @@ fn gemm_error(e: ferric_tensors::TensorError) -> FerricError {
     FerricError::General(format!("LinLCCD direct solve GEMM: {e}"))
 }
 
-/// `(E, T[i,j,a,b])` of drivers-only (`b_oo = None`) or LinLCCD(hh), from the
-/// dressed blocks `B_ov` `(naux, o, v)` and `B_oo` `(naux, o, o)`, in panels of
-/// `rows` virtuals `a`.
+/// `(E, T[i,j,a,b])` of closed-shell drivers-only (`b_oo = None`) or
+/// LinLCCD(hh), from the dressed blocks `B_ov` `(naux, o, v)` and `B_oo`
+/// `(naux, o, o)`, in panels of `rows` virtuals `a`.
 ///
 /// Refuses a system whose `λ_max` reaches `2 ε_LUMO`: some `(a,b)` then has a
 /// zero or negative gap, where the equation has no ground-state solution (the
@@ -193,92 +254,228 @@ pub fn solve(
     rows: usize,
 ) -> Result<(f64, Array4<f64>), FerricError> {
     let (no, nv) = (eo.len(), ev.len());
-    let o2 = no * no;
-    if o2 * nv == 0 {
-        return Ok((0.0, Array4::zeros((no, no, nv, nv))));
-    }
     let b_ov = b_ov.into_dimensionality::<Ix3>().map_err(shape_error)?;
-    let hh = b_oo.map(|b| HhModes::new(b, eo)).transpose()?;
-    let max = |x: &[f64]| x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let top = hh.as_ref().map_or(2.0 * max(eo), |h| max(&h.lambda));
-    let lumo = ev.iter().copied().fold(f64::INFINITY, f64::min);
-    if top.partial_cmp(&(2.0 * lumo)) != Some(std::cmp::Ordering::Less) {
-        return Err(FerricError::Convergence(format!(
-            "closed-shell LinLCCD: no gap between the occupied pairs (highest {top:.6} Eh) and \
-             twice the lowest virtual energy ({:.6} Eh); the amplitude equation is singular \
-             or has no ground-state solution",
-            2.0 * lumo
-        )));
-    }
-
-    let rows = rows.clamp(1, nv);
-    let panel = o2 * rows * nv;
-    let (mut g, mut v) = (vec![0.0; panel], vec![0.0; panel]);
-    let mut part = vec![0.0; if rows < nv { panel } else { 0 }];
-    let mut t = Array4::<f64>::zeros((no, no, nv, nv));
-    let mut e = 0.0;
-    for a0 in (0..nv).step_by(rows) {
-        let a1 = (a0 + rows).min(nv);
-        let m = (a1 - a0) * nv;
-        let (g, v) = (&mut g[..o2 * m], &mut v[..o2 * m]);
-        driver_panel(b_ov.view(), (a0, a1), g, v)?;
-        let out = if rows < nv {
-            &mut part[..o2 * m]
-        } else {
-            t.as_slice_mut().expect("fresh")
-        };
-        match &hh {
-            Some(h) => {
-                rotate("qp,qr->pr", &h.u, v, g)?;
-                divide(g, m, |k| h.lambda[k], (a0, ev));
-                rotate("pq,qr->pr", &h.u, g, out)?;
-            }
-            None => {
-                out.copy_from_slice(v);
-                divide(out, m, |ij| eo[ij / no] + eo[ij % no], (a0, ev));
-            }
+    let w = match b_oo {
+        Some(b) if no > 0 => {
+            let b = b.into_dimensionality::<Ix3>().map_err(shape_error)?;
+            Some(ladder_matrix(b.view())?)
         }
-        e += pair_energy(v, out, no);
-        if rows < nv {
-            t.as_slice_mut()
-                .expect("fresh")
-                .par_chunks_mut(nv * nv)
-                .zip(part.par_chunks(m))
-                .for_each(|(slab, x)| slab[a0 * nv..a1 * nv].copy_from_slice(x));
-        }
-    }
-    Ok((e, t))
+        _ => None,
+    };
+    let block = SpinBlock {
+        kind: PairKind::All,
+        b_ov: [b_ov.view(); 2],
+        eo: [eo; 2],
+        ev: [ev; 2],
+    };
+    let (e, t) = block.solve(w, rows, |v, t| pair_energy(v, t, no))?;
+    let t = t.into_shape_with_order((no, no, nv, nv));
+    Ok((e, t.map_err(shape_error)?))
 }
 
-/// `v[i,j,a,b] = (ia|jb)` for the virtuals `a` of one panel, through the GEMM
-/// image `g[i,a,j,b]`.
-fn driver_panel(
-    b_ov: ArrayView3<'_, f64>,
-    (a0, a1): (usize, usize),
-    g: &mut [f64],
-    v: &mut [f64],
-) -> Result<(), FerricError> {
-    let (_, no, nv) = b_ov.dim();
-    let na = a1 - a0;
-    let dims = IxDyn(&[no, na, no, nv]);
-    einsum_dyn_into(
-        "Pia,Pjb->iajb",
-        b_ov.slice(s![.., .., a0..a1]).into_dyn(),
-        b_ov.into_dyn(),
-        ArrayViewMutD::from_shape(dims, g).map_err(shape_error)?,
-        1.0,
-        0.0,
-    )
-    .map_err(gemm_error)?;
-    let g = &*g;
-    v.par_chunks_mut(na * nv).enumerate().for_each(|(ij, out)| {
-        let (i, j) = (ij / no, ij % no);
-        for (a, row) in out.chunks_exact_mut(nv).enumerate() {
-            let from = ((i * na + a) * no + j) * nv;
-            row.copy_from_slice(&g[from..from + nv]);
+/// One spin block of drivers-only (`w = None`) or LinLCCD(hh): its energy
+/// `Σ V T` and `T[pair][pair]`, rows `(i,j)` and columns `(a,b)` over the
+/// pairs of [`PairKind`]. The first index has the spin of `b_ov[0]`
+/// `(naux, o, v)`, `eo[0]` and `ev[0]`, the second that of the others; give
+/// the same twice for [`PairKind::Strict`]. `w[(i,j),(k,l)]` is `(ik|jl)`,
+/// antisymmetrized for `Strict`, and symmetric.
+///
+/// # Errors
+///
+/// As [`solve`], and shapes that do not match.
+pub fn solve_spin_block(
+    kind: PairKind,
+    b_ov: [ArrayView3<'_, f64>; 2],
+    w: Option<Array2<f64>>,
+    eo: [&[f64]; 2],
+    ev: [&[f64]; 2],
+    rows: usize,
+) -> Result<(f64, Array2<f64>), FerricError> {
+    SpinBlock { kind, b_ov, eo, ev }.solve(w, rows, paired_dot)
+}
+
+struct SpinBlock<'a> {
+    kind: PairKind,
+    b_ov: [ArrayView3<'a, f64>; 2],
+    eo: [&'a [f64]; 2],
+    ev: [&'a [f64]; 2],
+}
+
+impl SpinBlock<'_> {
+    /// `energy(V, T)` is called on the columns of each panel.
+    fn solve(
+        &self,
+        w: Option<Array2<f64>>,
+        rows: usize,
+        energy: impl Fn(&[f64], &[f64]) -> f64,
+    ) -> Result<(f64, Array2<f64>), FerricError> {
+        let kind = self.kind;
+        let (no, nv) = (self.eo.map(<[f64]>::len), self.ev.map(<[f64]>::len));
+        let naux = self.b_ov[0].dim().0;
+        let shapes = [0, 1].map(|s| (naux, no[s], nv[s]));
+        let pairs: Vec<(usize, usize)> = kind.pairs(0, no[0], no[1]).collect();
+        let (n, cols) = (pairs.len(), kind.below(nv[0], nv[1]));
+        if self.b_ov.map(|b| b.dim()) != shapes
+            || (kind == PairKind::Strict && shapes[0] != shapes[1])
+            || w.as_ref().is_some_and(|w| w.dim() != (n, n))
+        {
+            return Err(FerricError::General(format!(
+                "LinLCCD direct solve: the blocks do not match {no:?} occupied and {nv:?} \
+                 virtual orbitals"
+            )));
         }
-    });
-    Ok(())
+        let mut t = Array2::<f64>::zeros((n, cols));
+        if n * cols == 0 {
+            return Ok((0.0, t));
+        }
+        let e_pair = pairs.iter().map(|&(i, j)| self.eo[0][i] + self.eo[1][j]);
+        let modes = PairModes::new(w, e_pair.collect())?;
+        self.check_gap(&modes)?;
+
+        let rows = rows.clamp(1, nv[0]);
+        let mut g = vec![0.0; no[0] * no[1] * rows * nv[1]];
+        let panel = n * kind.below(rows, nv[1]);
+        let mut v = vec![0.0; panel];
+        let mut part = vec![0.0; if rows < nv[0] { panel } else { 0 }];
+        let mut e = 0.0;
+        for a0 in (0..nv[0]).step_by(rows) {
+            let a1 = (a0 + rows).min(nv[0]);
+            let c0 = kind.below(a0, nv[1]);
+            let m = kind.below(a1, nv[1]) - c0;
+            if m == 0 {
+                continue;
+            }
+            let v = &mut v[..n * m];
+            self.drivers(&pairs, (a0, a1), &mut g, v)?;
+            let out = if rows < nv[0] {
+                &mut part[..n * m]
+            } else {
+                t.as_slice_mut().expect("fresh")
+            };
+            match &modes.u {
+                Some(u) => {
+                    let g = &mut g[..n * m];
+                    rotate("qp,qr->pr", u, v, g)?;
+                    self.divide(g, &modes.level, (a0, a1));
+                    rotate("pq,qr->pr", u, g, out)?;
+                }
+                None => {
+                    out.copy_from_slice(v);
+                    self.divide(out, &modes.level, (a0, a1));
+                }
+            }
+            e += energy(v, out);
+            if rows < nv[0] {
+                t.as_slice_mut()
+                    .expect("fresh")
+                    .par_chunks_mut(cols)
+                    .zip(part.par_chunks(m))
+                    .for_each(|(row, x)| row[c0..c0 + m].copy_from_slice(x));
+            }
+        }
+        Ok((e, t))
+    }
+
+    /// Every `λ − ε_a − ε_b` must be negative.
+    fn check_gap(&self, modes: &PairModes) -> Result<(), FerricError> {
+        let top = modes
+            .level
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let nv = self.ev.map(<[f64]>::len);
+        let low = self
+            .kind
+            .pairs(0, nv[0], nv[1])
+            .map(|(a, b)| self.ev[0][a] + self.ev[1][b])
+            .fold(f64::INFINITY, f64::min);
+        if top.partial_cmp(&low) == Some(std::cmp::Ordering::Less) {
+            return Ok(());
+        }
+        Err(FerricError::Convergence(format!(
+            "LinLCCD: no gap between the occupied pairs (highest {top:.6} Eh) and the virtual \
+             pairs (lowest {low:.6} Eh); the amplitude equation is singular or has no \
+             ground-state solution"
+        )))
+    }
+
+    /// `v[(i,j)][(a,b)] = (ia|jb)`, less `(ib|ja)` for `Strict`, for the
+    /// virtuals `a` of one panel, through the GEMM image `g[i,a,j,b]`.
+    fn drivers(
+        &self,
+        pairs: &[(usize, usize)],
+        (a0, a1): (usize, usize),
+        g: &mut [f64],
+        v: &mut [f64],
+    ) -> Result<(), FerricError> {
+        let [bl, br] = &self.b_ov;
+        let ((_, nol, _), (_, nor, nv)) = (bl.dim(), br.dim());
+        let na = a1 - a0;
+        let g = &mut g[..nol * na * nor * nv];
+        einsum_dyn_into(
+            "Pia,Pjb->iajb",
+            bl.slice(s![.., .., a0..a1]).into_dyn(),
+            br.view().into_dyn(),
+            ArrayViewMutD::from_shape(IxDyn(&[nol, na, nor, nv]), g).map_err(shape_error)?,
+            1.0,
+            0.0,
+        )
+        .map_err(gemm_error)?;
+        let g = &*g;
+        let row = |i: usize, a: usize, j: usize| {
+            let at = ((i * na + a - a0) * nor + j) * nv;
+            &g[at..at + nv]
+        };
+        let m = v.len() / pairs.len();
+        v.par_chunks_mut(m)
+            .zip(pairs)
+            .for_each(|(mut out, &(i, j))| {
+                for a in a0..a1 {
+                    let b0 = self.kind.partners(a);
+                    let (head, rest) = std::mem::take(&mut out).split_at_mut(nv - b0);
+                    head.copy_from_slice(&row(i, a, j)[b0..]);
+                    if self.kind == PairKind::Strict {
+                        // (ib|ja) = (ja|ib), in the same panel.
+                        for (x, y) in head.iter_mut().zip(&row(j, a, i)[b0..]) {
+                            *x -= y;
+                        }
+                    }
+                    out = rest;
+                }
+            });
+        Ok(())
+    }
+
+    /// `x[k][(a,b)] /= level[k] − ε_a − ε_b` over the columns of one panel.
+    fn divide(&self, x: &mut [f64], level: &[f64], (a0, a1): (usize, usize)) {
+        let [el, er] = self.ev;
+        let m = x.len() / level.len();
+        x.par_chunks_mut(m)
+            .zip(level)
+            .for_each(|(mut slab, level)| {
+                for a in a0..a1 {
+                    let eb = &er[self.kind.partners(a)..];
+                    let (row, rest) = std::mem::take(&mut slab).split_at_mut(eb.len());
+                    let left = level - el[a];
+                    for (y, eb) in row.iter_mut().zip(eb) {
+                        *y /= left - eb;
+                    }
+                    slab = rest;
+                }
+            });
+    }
+}
+
+/// `Σ_p Σ_x v_p[x] t_p[x]` in fixed chunks, summed in order: the same bits at
+/// any thread count.
+fn paired_dot(v: &[f64], t: &[f64]) -> f64 {
+    const CHUNK: usize = 1 << 16;
+    let parts: Vec<f64> = v
+        .par_chunks(CHUNK)
+        .zip(t.par_chunks(CHUNK))
+        .map(|(v, t)| v.iter().zip(t).map(|(x, y)| x * y).sum())
+        .collect();
+    parts.iter().sum()
 }
 
 /// `y = Uᵀ x` or `U x` (`spec`) on `(o², columns)`.
@@ -293,18 +490,6 @@ fn rotate(spec: &str, u: &Array2<f64>, x: &[f64], y: &mut [f64]) -> Result<(), F
         0.0,
     )
     .map_err(gemm_error)
-}
-
-/// `x[k,(a,b)] /= level(k) − ε_a − ε_b` over rows of `m` = (panel virtuals)·v.
-fn divide(x: &mut [f64], m: usize, level: impl Fn(usize) -> f64 + Sync, (a0, ev): (usize, &[f64])) {
-    x.par_chunks_mut(m).enumerate().for_each(|(k, slab)| {
-        for (a, row) in slab.chunks_exact_mut(ev.len()).enumerate() {
-            let left = level(k) - ev[a0 + a];
-            for (y, eb) in row.iter_mut().zip(ev) {
-                *y /= left - eb;
-            }
-        }
-    });
 }
 
 /// `Σ_ij Σ_x v_ij[x] (2 t_ij[x] − t_ji[x])` over the `(a,b)` columns `x` of a
@@ -395,6 +580,70 @@ mod tests {
                 assert!((&t - &*t1).iter().all(|d| d.abs() < 1e-15));
             }
         }
+    }
+
+    /// The antisymmetrized and the opposite-spin block against their defining
+    /// equations, with plain loops, at one panel and at ragged ones.
+    #[test]
+    fn spin_blocks_solve_their_equations_at_any_panel_height() {
+        // The second spin has one occupied and two virtual orbitals fewer.
+        let (no_b, nv_b) = (NO - 1, NV - 2);
+        let three = |x: ArrayD<f64>| x.into_dimensionality::<Ix3>().unwrap();
+        let (ov, oo) = (three(block(NO, NV, 1)), three(b_oo()));
+        let ov_b = three(block(NO, NV, 77));
+        let ov_b = ov_b.slice(s![.., ..no_b, ..nv_b]);
+        let oo_b = oo.slice(s![.., 1.., 1..]).to_owned() * 0.9;
+        let (eo_b, ev_b) = (&EO[1..], &EV[2..]);
+        let dot = |x: &ArrayView3<f64>, y: &ArrayView3<f64>, p: [usize; 4]| -> f64 {
+            (0..NAUX)
+                .map(|q| x[[q, p[0], p[1]]] * y[[q, p[2], p[3]]])
+                .sum()
+        };
+        let (ov, oo) = (ov.view(), oo.view());
+        for kind in [PairKind::Strict, PairKind::All] {
+            let strict = kind == PairKind::Strict;
+            let (b_ov, b_oo, eo, ev) = if strict {
+                ([ov; 2], [oo; 2], [&EO[..]; 2], [&EV[..]; 2])
+            } else {
+                let b = [ov, ov_b];
+                (b, [oo, oo_b.view()], [&EO[..], eo_b], [&EV[..], ev_b])
+            };
+            let of = |b: &[ArrayView3<f64>; 2], p: [usize; 4]| {
+                let x = dot(&b[0], &b[1], p);
+                if strict {
+                    x - dot(&b[0], &b[1], [p[0], p[3], p[2], p[1]])
+                } else {
+                    x
+                }
+            };
+            let rows: Vec<_> = kind.pairs(0, eo[0].len(), eo[1].len()).collect();
+            let cols: Vec<_> = kind.pairs(0, ev[0].len(), ev[1].len()).collect();
+            assert_eq!(cols.len(), kind.below(ev[0].len(), ev[1].len()));
+            let w = Array2::from_shape_fn((rows.len(), rows.len()), |(r, c)| {
+                let ((i, j), (k, l)) = (rows[r], rows[c]);
+                of(&b_oo, [i, k, j, l])
+            });
+            for height in [NV, 3, 1] {
+                let (e, t) = solve_spin_block(kind, b_ov, Some(w.clone()), eo, ev, height).unwrap();
+                let wt = w.dot(&t);
+                let (mut worst, mut want) = (0.0f64, 0.0);
+                for ((r, c), x) in t.indexed_iter() {
+                    let ((i, j), (a, b)) = (rows[r], cols[c]);
+                    let v = of(&b_ov, [i, a, j, b]);
+                    let d = eo[0][i] + eo[1][j] - ev[0][a] - ev[1][b];
+                    worst = worst.max((v + wt[[r, c]] - d * x).abs());
+                    want += v * x;
+                }
+                assert!(worst < 1e-14, "{kind:?}, {height}: residual {worst:.2e}");
+                assert!(wt.iter().any(|x| x.abs() > 1e-5), "the ladder must matter");
+                assert!((e - want).abs() < 1e-14 && e < -1e-5, "{e} vs {want}");
+            }
+        }
+        // One orbital has no same-spin pair.
+        let one = [ov.slice_move(s![.., ..1, ..]); 2];
+        let (e, t) =
+            solve_spin_block(PairKind::Strict, one, None, [&EO[..1]; 2], [&EV; 2], NV).unwrap();
+        assert!(e == 0.0 && t.is_empty());
     }
 
     #[test]
