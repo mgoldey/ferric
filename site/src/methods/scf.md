@@ -324,17 +324,36 @@ scratch, not the whole process.
 ### Local RI-K (`ri_k_local`)
 
 Off by default. `[scf] ri_k_local = <tol>` (a tolerance in Hartree, in
-`(0, 1e-2]`; Python `ri_k_local=` on `run_rhf`, `run_uhf`, `run_rohf`,
-`run_dft`, `run_uks` and `run_roks`; library `RhfConfig::with_ri_k_local`; the
-environment variable `FERRIC_RI_K_LOCAL=<tol>` where no input or keyword
-reaches the set-up) turns it on for the pair-major RI-K route: Hartree–Fock and global
-hybrids, closed and open shell, Coulomb operator. Range-separated hybrids,
-the f32 and device tiers and the density-path K are not covered and keep
-their routes unchanged. With both the key and `FERRIC_RI_K_LOCAL` unset, K is
-the dense route's bit for bit. On RI-MP2-family `optimize` and `frequencies`
-runs the key reaches only the reference SCF the certificate solves, not the
-SCFs the gradient re-solves at each geometry (a warning names it), as for the
-other `[scf]` J/K keys those gradients do not carry.
+`(0, 1e-2]`; library `RhfConfig::with_ri_k_local`; the environment variable
+`FERRIC_RI_K_LOCAL=<tol>` where no input or keyword reaches the set-up)
+turns it on for the pair-major RI-K route: Hartree–Fock and global hybrids,
+closed and open shell, Coulomb operator. Range-separated hybrids, the f32
+and device tiers and the density-path K are not covered and keep their
+routes unchanged. With both the key and `FERRIC_RI_K_LOCAL` unset, K is the
+dense route's bit for bit.
+
+In Python the same value is `ri_k_local=` on `run_rhf`, `run_uhf`,
+`run_rohf`, `run_dft`, `run_uks`, `run_roks` and `run_ksdft`, and
+`scf_ri_k_local=` on the drivers that solve an SCF reference first: the
+coupled-cluster, ADC(2), MP2, MP3, LinLCCD, RPA, GW, BSE, TDDFT, double-hybrid,
+CDFT and ω-RI drivers, `run_optimize`, `run_optimize_uhf`,
+`run_frequencies`, `run_saddle`, `run_irc`, `run_aimd` and
+`run_optimize_qmmm`. A bad value raises `ValueError` before any integral.
+`run_casci`, `run_casscf`, `run_nevpt2` and `run_opmp3` do not take it: their
+references always use exact J/K.
+
+When the key is set but an SCF does not build its exchange on the
+pair-major route (exact or COSX K, a range-separated hybrid, a pure
+functional, a set-up that declined the pair-major layout), the run prints
+one warning per process that the setting had no effect there. Most
+correlated drivers' references default to exact J/K, so they warn; pass
+`scf_jk="rijk"` where the driver takes it to fit the reference. A DF
+pre-SCF guess ahead of an exact reference does use the local route.
+`FERRIC_RI_K_LOCAL` alone never warns. On RI-MP2-family `optimize` and
+`frequencies` runs the key reaches only the reference SCF the certificate
+solves, not the SCFs the gradient re-solves at each geometry: the CLI warns
+and Python refuses `scf_ri_k_local` there, as for the other `[scf]` J/K keys
+those gradients do not carry.
 
 **What it does.** The occupied factor in `K = Σ_P (B_P C)(B_P C)ᵀ` is
 replaced by the pivoted Cholesky factor `L` of the density, `C Cᵀ = L Lᵀ`
@@ -379,9 +398,20 @@ so compare within a row):
 - **Extensivity.** At a fixed truncation step the error per water is
   constant: 2.2-2.5e-11 Ha per water from 48 to 144 atoms (the `1e-4`
   column).
-- **Size consistency.** Two 16-water chains 60 Å apart, `tol = 1e-4`: local
-  minus dense 7.83e-10 Ha against 7.96e-10 for twice one chain (1.3e-11
-  apart); at `tol = 1e-6` both are below 1e-13.
+- **Size consistency.** Cholesky vectors are grouped only within one
+  connected piece of the Schwarz pair graph, so no group spans fragments
+  too far apart to share a pair. Two 15-water chains (75 occupied orbitals
+  each, not a multiple of the 16-vector group) 500 Å apart, `tol = 1e-3`,
+  tight SCF convergence: local minus dense 2.866e-8 Ha against 2.867e-8 for
+  twice one chain (1e-11 apart). At 60 Å they are 1.1e-9 apart (8.1e-9
+  before the grouping change): the chains' own interaction shifts the
+  density, and elements near the truncation thresholds move. The cost gate
+  is the remaining exception, because it is decided for the whole molecule:
+  a 7-water chain alone keeps the dense K (the local build would cost
+  about 0.9 of it), while two of them go local, so the pair's error is
+  5.0e-9 Ha against 0 for one chain at `tol = 1e-3` (2.6e-11 at `1e-4`, and
+  under 1e-12 at `1e-6`). Every difference stays far inside `tol`; the
+  route is size consistent to within its tolerance, not exactly.
 - **Open shell.** The 16-water chain cation (UKS PBE0, doublet) at
   `tol = 1e-6`: −8.1e-9 Ha.
 - **Range-separated hybrids.** ωB97X with `tol = 1e-6`: the same energy bit

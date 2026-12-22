@@ -41,7 +41,8 @@ the files only.
 - **Local RI-K, opt-in, with a stated error bound (`[scf] ri_k_local`).**
   Set to a tolerance in Hartree (`(0, 1e-2]`; library
   `RhfConfig::with_ri_k_local`; Python `ri_k_local=` on `run_rhf`, `run_uhf`,
-  `run_rohf`, `run_dft`, `run_uks` and `run_roks`; or
+  `run_rohf`, `run_dft`, `run_uks`, `run_roks` and `run_ksdft`, and
+  `scf_ri_k_local=` on the drivers that solve an SCF reference first; or
   `FERRIC_RI_K_LOCAL=<tol>`), the pair-major
   RI-K route (HF and global hybrids, closed and open shell) builds K from the
   pivoted Cholesky factor of the density, whose columns are local, so each
@@ -54,9 +55,16 @@ the files only.
   the dense route's. PBE0 /
   def2-SVP / def2-universal-jkfit water chains, 4 threads, `tol = 1e-6`:
   144 atoms 210 s -> 64 s, energy within 1.8e-12 Ha of the dense route;
-  error per water constant with chain length, two separated chains within
-  1.3e-11 Ha of twice one (at `1e-4`). Range-separated hybrids keep the
-  aux-major RI-K, unchanged. See *SCF: Local RI-K* for the bound, the
+  error per water constant with chain length. Size consistent to within
+  `tol`, not exactly: Cholesky vectors are grouped within one fragment, so
+  two 15-water chains 500 Å apart match twice one to 1e-11 Ha at `1e-3`, but
+  the cost gate is decided for the whole molecule (a 7-water chain alone
+  keeps the dense K, two of them go local: 5.0e-9 Ha apart at `1e-3`). An
+  explicit setting that an SCF cannot use (exact or COSX K, a
+  range-separated hybrid, a pure functional) prints one warning per process;
+  Python refuses `scf_ri_k_local` on correlated `optimize` and
+  `frequencies` runs, whose per-geometry SCFs do not carry it.
+  Range-separated hybrids keep the aux-major RI-K, unchanged. See *SCF: Local RI-K* for the bound, the
   measured errors per tolerance and the related methods.
 
 - **Route capability table and up-front refusals.** The method-kind route

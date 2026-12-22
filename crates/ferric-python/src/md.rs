@@ -293,8 +293,7 @@ fn parse_aimd_reference(reference: Option<&str>, mol: &Molecule) -> PyResult<fer
     remove_com_motion=true, stride=1, reference=None, xc=None, dispersion=None,
     df_j_aux=None, df_k_aux=None, scf_max_iter=None, scf_energy_conv=None,
     scf_density_conv=None, scf_warm_start=None, masses_amu=None,
-    trajectory_path=None, energies_path=None, memory_budget_gb=None,
-))]
+    trajectory_path=None, energies_path=None, memory_budget_gb=None, scf_ri_k_local=None,))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_aimd(
     py: Python<'_>,
@@ -323,12 +322,16 @@ pub(crate) fn run_aimd(
     trajectory_path: Option<&str>,
     energies_path: Option<&str>,
     memory_budget_gb: Option<f64>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyMdResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     let spin = parse_aimd_reference(reference, &mol.inner)?;
     let mut cfg = RhfConfig::default();
     cfg.three_index_budget_bytes = crate::budget_bytes_from_gb(memory_budget_gb).unwrap_or(0);
-    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut cfg);
+    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
+        .ri_k_local(scf_ri_k_local)
+        .apply(&mut cfg);
     cfg.xc = xc.map(str::to_string);
     cfg.df_j_aux = crate::geometry_df_aux(xc, df_j_aux);
     cfg.df_k_aux = crate::geometry_df_aux(xc, df_k_aux);

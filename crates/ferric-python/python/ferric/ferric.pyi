@@ -655,6 +655,7 @@ def run_optimize_qmmm(
     initial_hessian: str | None = None,
     trust_update: str | None = None,
     memory_budget_gb: float | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> QmmmOptimizeResult:
     """Optimize a QmmmSystem's geometry. Real QM atoms always move; MM atoms move per move_mm.
 
@@ -6029,6 +6030,7 @@ def run_cdft(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> CdftResult:
     """Constrained UHF/UKS (Wu-Van Voorhis cDFT) with Becke fragment populations.
 
@@ -6098,6 +6100,7 @@ def run_optimize(
     r0_bonded: float | None = None,
     r0_nonbonded: float | None = None,
     resume: str | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> OptimizeResult:
     """Geometry optimization on any surface with an analytic or finite-difference gradient.
 
@@ -6234,6 +6237,7 @@ def run_optimize_uhf(
     scf_warm_start: bool | None = None,
     coordinates: Literal["cartesian", "internal"] | None = None,
     memory_budget_gb: float | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> OptimizeResult:
     """Geometry optimization (UHF): `run_optimize(..., reference="uhf")`.
 
@@ -6320,6 +6324,7 @@ def run_aimd(
     trajectory_path: str | None = None,
     energies_path: str | None = None,
     memory_budget_gb: float | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> MdResult:
     """Born-Oppenheimer molecular dynamics on the SCF surface (HF, or KS with `xc`).
 
@@ -6412,6 +6417,7 @@ def run_frequencies(
     r0_bonded: float | None = None,
     r0_nonbonded: float | None = None,
     resume: str | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> FrequencyResult:
     """Harmonic vibrational frequencies.
 
@@ -6630,6 +6636,7 @@ def run_saddle(
     scf_warm_start: bool | None = None,
     scf_ri_j_precision: str | None = None,
     memory_budget_gb: float | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> SaddleResult:
     """Partitioned rational function optimization to a first-order saddle.
 
@@ -6670,6 +6677,7 @@ def run_irc(
     scf_warm_start: bool | None = None,
     scf_ri_j_precision: str | None = None,
     memory_budget_gb: float | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> IrcResult:
     """Follow the intrinsic reaction coordinate both ways from a saddle.
 
@@ -6735,6 +6743,7 @@ def run_rimp2(
     reference_file: str | None = None,
     orbitals: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
     reference_energy: float | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     with_gradient=True adds the analytic gradient of total_energy
@@ -6902,6 +6911,7 @@ def run_oo_rimp2(
     with_gradient: bool = False,
     scf_eri: Literal["auto", "direct", "incore"] | None = None,
     scf_df_guess: bool | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> OoRiMp2Result:
     """Orbital-optimized RI-MP2. with_gradient=True adds the analytic
     gradient of total_energy (result.gradient(), natoms x 3, Hartree/Bohr):
@@ -6947,6 +6957,7 @@ def run_mp3(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> Mp3Result:
     """Spin-orbital MP3 via einsum.
 
@@ -7035,6 +7046,7 @@ def run_omega_ri(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> OmegaRiResult:
     """Correlation energy with the omega-RI fitting metric.
 
@@ -7081,6 +7093,7 @@ def run_laplace_mp2(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> LaplaceMp2Result:
     """Laplace-transform RI-MP2.
 
@@ -7123,6 +7136,7 @@ def run_laplace_sos_mp2(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> SosMp2Result:
     """Laplace-transform SOS-MP2: E = c_os * E_OS.
 
@@ -7162,6 +7176,7 @@ def run_attenuated_rimp2(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> AttenuatedMp2Result:
     """Attenuated RI-MP2 (erfc(omega*r)/r). omega in Angstrom^-1.
 
@@ -7205,6 +7220,7 @@ def run_terfc_rimp2(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> RiMp2Result:
     """MP2(terfc): RI-MP2 with exact tempered-erfc operator. r0 in Angstrom.
 
@@ -7253,6 +7269,7 @@ def run_scs_mp2(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> ScsMp2Result:
     """Spin-component-scaled MP2.
 
@@ -7304,6 +7321,7 @@ def run_scs_mp2_2terfc(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> ScsMp2Result:
     """SCS-MP2(2terfc): dual-attenuated SCS-MP2 with exact terfc. r0 in Angstrom.
 
@@ -7354,6 +7372,7 @@ def run_mp2_v(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> Mp2VResult:
     """MP2-V: attenuated MP2 + Eq-11-damped VV10. r0 in Angstrom, omega in Angstrom^-1.
 
@@ -7393,6 +7412,7 @@ def run_mp2_v_scan(
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
     scf_df_guess: bool | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> dict[str, Any]:
     """EXPERIMENTAL (research harness). MP2-V scan on ONE converged RHF reference:
     the attenuated-MP2 half for every `(r0, omega)` arm (Angstrom, Angstrom^-1;
@@ -7430,6 +7450,7 @@ def run_vv10_variants(
     scf_ri_j_precision: str | None = None,
     scf_df_guess: bool | None = None,
     memory_budget_gb: float | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> list[float]:
     """EXPERIMENTAL (research harness). Post-HF VV10 E_nl (Ha) for alternative
     short-range weights: each spec is `(kind, r0_angstrom, r0_times_omega_or_None,
@@ -7467,6 +7488,7 @@ def run_rs_mp2_rpa(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     rings: str | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> RsMp2RpaResult | list[RsMp2RpaResult]:
     """SR-MP2 + LR-dRPA. omega/terf_omega in Angstrom^-1, r0 in Angstrom.
 
@@ -7959,6 +7981,7 @@ def run_ksdft(
     dm0: NDArray[np.float64] | None = None,
     relativistic: Literal["x2c1e"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    ri_k_local: float | None = None,
 ) -> DftResult:
     """Kohn-Sham DFT (closed-shell). Alias of run_dft (same grid_* kwargs,
     grid_weight_cut included).
@@ -8011,6 +8034,7 @@ def run_ksdft(
     dm0: None = None,
     relativistic: Literal["x2c1e"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    ri_k_local: float | None = None,
 ) -> SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...
@@ -8046,6 +8070,7 @@ def run_ksdft(
     dm0: NDArray[np.float64] | None = None,
     relativistic: Literal["x2c1e"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    ri_k_local: float | None = None,
 ) -> DftResult | SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...
@@ -8140,6 +8165,7 @@ def run_ccd(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> CcResult:
     """Coupled-cluster doubles (CCD).
 
@@ -8174,6 +8200,7 @@ def run_ccsd(
     fno_threshold: float | None = None,
     fno_retained: float | None = None,
     reference_file: str | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> CcResult:
     """Coupled-cluster singles and doubles (CCSD).
 
@@ -8257,6 +8284,7 @@ def run_adc2(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> Adc2Result:
     """Strict ADC(2) singlet excitation energies on an RHF reference.
 
@@ -8302,6 +8330,7 @@ def run_eom_ccsd(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> EomCcsdResult:
     """EE-EOM-CCSD singlet excitation energies on an RHF reference.
 
@@ -8350,6 +8379,7 @@ def run_ccsd_t(
     fno_threshold: float | None = None,
     fno_retained: float | None = None,
     reference_file: str | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> CcResult:
     """CCSD(T): CCSD plus perturbative triples correction.
 
@@ -8469,6 +8499,7 @@ def run_pdep_rpa(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> PdepRpaResult:
     """PDEP-RPA (dielectric eigendecomposition RPA).
 
@@ -8563,6 +8594,7 @@ def run_u_pdep_rpa(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> PdepRpaResult:
     """Open-shell PDEP-RPA (U-PDEP-RPA): the RPA correlation energy from the
     spin-summed dielectric eps = I + Pi_alpha + Pi_beta, on a UHF reference
@@ -8636,6 +8668,7 @@ def run_gw(
     contour_max_w_evals: int | None = None,
     df_j_aux: str | BasisSet | None = None,
     df_k_aux: str | BasisSet | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> GwResult:
     """Closed-shell G0W0/COHSEX/evGW0/evGW on an RHF or RKS reference.
 
@@ -8721,6 +8754,7 @@ def run_u_gw(
     contour_max_w_evals: int | None = None,
     df_j_aux: str | BasisSet | None = None,
     df_k_aux: str | BasisSet | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> UGwResult:
     """Open-shell U-G0W0/U-COHSEX/U-evGW0/U-evGW on a UHF/ROHF (UKS/ROKS with
     ``xc``) reference.
@@ -8794,6 +8828,7 @@ def run_bse_tda(
     pcm_lebedev_order: int | None = None,
     pcm_state_specific: bool = False,
     pcm_full_self_energy: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> BseResult:
     """BSE-TDA singlet excitation energies on a closed-shell RHF reference.
 
@@ -8879,6 +8914,7 @@ def run_bse_full(
     pcm_lebedev_order: int | None = None,
     pcm_state_specific: bool = False,
     pcm_full_self_energy: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> BseResult:
     """Full (non-Tamm-Dancoff) BSE singlet excitation energies on a closed-shell
     RHF reference: ``run_bse_tda``'s G0W0@HF quasiparticles, static W and window,
@@ -8948,6 +8984,7 @@ def run_tdhf_static_polarizability(
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
     scf_df_guess: bool | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> TdhfStaticPolarizabilityResult:
     """RPAx@KS static polarizability (omega=0). xc is REQUIRED.
 
@@ -9001,6 +9038,7 @@ def run_tddft(
     read_reference_other_build: bool = False,
     kernel: str = "full",
     grid_partition: Literal["ssf", "becke"] | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> TddftResult:
     """Linear response on an RHF/RKS or UHF/UKS reference. functional=None runs on an RHF
     reference (CIS for method="tda"/"cis", TDHF for "casida"/"rpa"/"tddft"/
@@ -9140,6 +9178,7 @@ def run_double_hybrid(
     lambda_: float | None = None,
     omega: float | None = None,
     scf_df_guess: bool | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> DoubleHybridResult:
     """Double hybrid. MP2-based: kind="b2plyp" (Grimme 2006) or "dsd-pbep86"
     (Kozuch and Martin 2013, no dispersion: 0.72 HF, 0.28 PBE, 0.44 P86,
@@ -9198,6 +9237,7 @@ def run_drpa(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> dict[str, object]:
     """Direct RPA (dRPA@HF) by the drCCD Riccati solve, closed-shell.
 
@@ -9242,6 +9282,7 @@ def run_drpa_scan(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_df_guess: bool | None = None,
+    scf_ri_k_local: float | None = None,
 ) -> list[dict[str, object]]:
     """The LOCAL (amplitude-threshold) dRPA over a list of eps values, one
     SCF and one localized assembly. Each dict carries "local" and the
@@ -9310,6 +9351,7 @@ def run_linlccd(
     read_reference: str | None = None,
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
+    scf_ri_k_local: float | None = None,
 ) -> dict[str, object]:
     """Linearized ladder CCD, closed-shell. variant: "hh" (default),
 
