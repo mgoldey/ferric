@@ -2307,6 +2307,12 @@ fn require_aufbau_uhf_occupation(
                  {spin} density is not its first nocc orbitals; the Z-vector assumes it is)"
             )));
         }
+        // A held (MOM) state builds D from its first nocc orbitals but is not
+        // aufbau: some Z-vector denominators change sign.
+        let (occ, vir) = eps.split_at(nocc);
+        if !occ.is_empty() && !vir.is_empty() {
+            crate::occupations::refuse_ungapped(occ, vir, spin, what)?;
+        }
     }
     Ok(())
 }

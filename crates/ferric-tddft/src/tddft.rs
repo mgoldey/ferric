@@ -1409,7 +1409,9 @@ fn closed_shell_nocc(mol: &Molecule, scf: &ScfResult) -> Result<usize, FerricErr
             "run_tddft: closed-shell references only; {nelec} electrons is odd"
         )));
     }
-    Ok(nelec / 2)
+    // The response takes the first `nocc` orbitals as occupied and every
+    // `e_a - e_i` as an excitation.
+    Ok(ferric_scf::occupations::require_gap(mol, scf, "run_tddft")?.0)
 }
 
 /// The f_xc kernel for a KS reference (`None` for HF), on `grid` — which must

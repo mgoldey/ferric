@@ -503,10 +503,17 @@ pub fn semicanonicalize_from_spin_focks(
 /// The non-zero `f_ia` of each spin (ROHF is not a UHF stationary point) are not in
 /// the orbital energies. Second-order and RPA energies add them through
 /// [`crate::singles::rohf_singles_energy`]; GW and any Kohn-Sham reference do not.
+///
+/// # Errors
+///
+/// A reference whose spin densities are not made of its first `n_σ` orbitals
+/// ([`crate::occupations::require_occupied_first`]): fractional occupations, or
+/// orbitals of another state.
 pub fn unrestricted_reference<'a>(
     mol: &ferric_core::mol::Molecule,
     scf: &'a ScfResult,
 ) -> Result<std::borrow::Cow<'a, ScfResult>, FerricError> {
+    crate::occupations::require_occupied_first(mol, scf, "a correlated method")?;
     if !matches!(scf.spin, Spin::RestrictedOpen) {
         return Ok(std::borrow::Cow::Borrowed(scf));
     }
