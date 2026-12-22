@@ -326,6 +326,19 @@ pub fn ao_source_budget(budget: usize, naux: usize, nao: usize) -> Result<usize,
     })
 }
 
+/// The raw AO `(P|μν)` source of `op` under `budget` bytes and the storage
+/// policy ([`ao_source_budget`]): in core, or spilled to scratch disk when the
+/// budget does not hold it or `[memory] storage` keeps it off memory.
+pub fn ao_source(
+    op: ferric_integrals::operator::Operator,
+    obs: &ferric_integrals::basis_bridge::PreparedBasis,
+    dfbs: &ferric_integrals::basis_bridge::PreparedBasis,
+    budget: usize,
+) -> Result<ThreeIndexSource, FerricError> {
+    let budget = ao_source_budget(budget, dfbs.nbasis(), obs.nbasis())?;
+    ThreeIndexSource::build(op, obs, dfbs, budget)
+}
+
 /// What a tensor streamed out of an AO source holds, in bytes, for
 /// [`split_ao_source`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1015,6 +1028,34 @@ fn stored_panel<'a>(
     buf.resize(n * cols, 0.0);
     st.read_rows(r0, &mut buf[..n * cols])?;
     Ok(&buf[..n * cols])
+}
+
+/// `f(k, l, panel k, panel l)` for every pair of panels `k <= l` of `p`, `k`
+/// ascending and `l` within it: borrowed in memory, else panel `k` is read or
+/// regenerated once and held while the `l` pass by (two panels live).
+pub(crate) fn for_each_panel_pair(
+    p: &mut Panels<'_>,
+    mut f: impl FnMut(usize, usize, &[f64], &[f64]),
+) -> Result<(), FerricError> {
+    let (mut kbuf, mut lbuf) = (Vec::new(), Vec::new());
+    for k in 0..p.npanels() {
+        let in_memory = p.store().and_then(PanelStore::as_memory).is_some();
+        if !in_memory {
+            panel_data(p, k, &mut kbuf)?;
+        }
+        for l in k..p.npanels() {
+            if in_memory {
+                let st = p.store().expect("in memory");
+                let left = stored_panel(st, k, &mut kbuf)?;
+                f(k, l, left, stored_panel(st, l, &mut lbuf)?);
+            } else if k == l {
+                f(k, l, &kbuf, &kbuf);
+            } else {
+                f(k, l, &kbuf, panel_data(p, l, &mut lbuf)?);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Undressed MO blocks `c_leftᵀ (Q|μν) c_right` (no metric), fed AO rows in

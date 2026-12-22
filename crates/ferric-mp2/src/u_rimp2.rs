@@ -476,12 +476,7 @@ pub fn u_ov_panels<'p>(
     use crate::mo_factors::{dressed_mo_blocks_into, ov_panels_by, MoPair};
     let (src_op, m) =
         crate::omega_ri::fit_dressing(&crate::rimp2::RiFit::Coulomb, op, dfbs, metric_budget)?;
-    let src = ferric_integrals::three_index_source::ThreeIndexSource::build(
-        src_op,
-        obs,
-        dfbs,
-        source_budget,
-    )?;
+    let src = crate::mo_factors::ao_source(src_op, obs, dfbs, source_budget)?;
     let naux = m.nrows();
     let held = std::rc::Rc::new((std::cell::RefCell::new(src), m));
     let both = ov_panels_by(

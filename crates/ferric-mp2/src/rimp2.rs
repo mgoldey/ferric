@@ -1131,11 +1131,11 @@ pub fn ri_mp2_robust_attenuated_metric(
     // build them once and call
     // [`ri_mp2_robust_attenuated_metric_with`] instead of paying for them per
     // point (8x redundant on the gate's omega_m grid).
-    let mut src_c = ThreeIndexSource::build(op, obs, dfbs, budget_bytes)?;
+    let mut src_c = crate::mo_factors::ao_source(op, obs, dfbs, budget_bytes)?;
     let j_ov = stream_dressed_mo_band(&mut src_c, &identity, &c_occ, &c_vir, None)?;
     let v_c = threeindex::coulomb_metric_2c(op, dfbs)?;
 
-    let mut src_a = ThreeIndexSource::build(metric_op, obs, dfbs, budget_bytes)?;
+    let mut src_a = crate::mo_factors::ao_source(metric_op, obs, dfbs, budget_bytes)?;
     let a_ov = stream_dressed_mo_band(&mut src_a, &identity, &c_occ, &c_vir, None)?;
 
     // Fit coefficients c = V_w^{-1} A.
@@ -1231,7 +1231,7 @@ pub fn ri_mp2_robust_attenuated_metric_with(
     let identity = Array2::<f64>::eye(naux);
     let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
 
-    let mut src_a = ThreeIndexSource::build(metric_op, obs, dfbs, budget_bytes)?;
+    let mut src_a = crate::mo_factors::ao_source(metric_op, obs, dfbs, budget_bytes)?;
     let a_ov = stream_dressed_mo_band(&mut src_a, &identity, c_occ, c_vir, None)?;
 
     let v_w = threeindex::coulomb_metric_2c(metric_op, dfbs)?;
@@ -1260,7 +1260,7 @@ pub fn robust_fit_coulomb_parts(
     let naux = dfbs.nbasis();
     let identity = Array2::<f64>::eye(naux);
     let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
-    let mut src_c = ThreeIndexSource::build(op, obs, dfbs, budget_bytes)?;
+    let mut src_c = crate::mo_factors::ao_source(op, obs, dfbs, budget_bytes)?;
     let j_ov = stream_dressed_mo_band(&mut src_c, &identity, c_occ, c_vir, None)?;
     let v_c = threeindex::coulomb_metric_2c(op, dfbs)?;
     Ok((j_ov, v_c))
@@ -1927,7 +1927,7 @@ impl<A> RiMp2Prep<A> {
             src_op,
             obs,
             dfbs,
-            source_budget,
+            crate::mo_factors::ao_source_budget(source_budget, naux, obs.nbasis())?,
             0,
             naux,
             screen,
@@ -2523,12 +2523,12 @@ pub struct Mp2Intermediates {
     pub b_ov: Array2<f64>,
     /// B^P_{ij}, shape (naux, nocc*nocc), occ-occ block. `None` when built via
     /// [`compute_mp2_intermediates_ov_only`] — the gradient/zvector pipeline
-    /// never reads it; only the CPKS polarizability path does.
+    /// never reads it.
     pub b_oo: Option<Array2<f64>>,
     /// B^P_{ab}, shape (naux, nvir*nvir), vir-vir block. `None` when built via
     /// [`compute_mp2_intermediates_ov_only`]: at nvir≈860/naux≈2200 this block
     /// alone is ~13 GB, and holding it across the gradient/zvector pipeline was
-    /// the M4-audit peak. Consumers (cpks_polar) must unwrap with a clear error.
+    /// the M4-audit peak.
     pub b_vv: Option<Array2<f64>>,
     /// V^{-1/2} matrix, shape (naux, naux)
     pub v_inv_sqrt: Array2<f64>,
@@ -2882,8 +2882,9 @@ impl T2Slabs {
         }
     }
 
-    /// The flat `nov²` array (a copy; for the dense consumers, CPKS).
-    pub fn to_vec(&self, b_ov: &Array2<f64>) -> Result<Vec<f64>, FerricError> {
+    /// The flat `nov²` array (a copy, for the scalar oracles).
+    #[cfg(test)]
+    pub(crate) fn to_vec(&self, b_ov: &Array2<f64>) -> Result<Vec<f64>, FerricError> {
         let mut p = self.panels(b_ov)?;
         let mut out = Vec::with_capacity(p.rows() * p.cols());
         p.for_each_panel(|_, v| {
@@ -3191,7 +3192,7 @@ pub fn compute_rpa_intermediates_spin_fitted(
     // ri_mp2_spin_components's identical migration. Exactness: same
     // contraction, reordered per aux-block, not approximated — see
     // stream_dressed_mo_band's doc.
-    let mut src = ThreeIndexSource::build(src_op, obs, dfbs, budget_bytes)?;
+    let mut src = crate::mo_factors::ao_source(src_op, obs, dfbs, budget_bytes)?;
     let b_ov = stream_dressed_mo_band(&mut src, &v_inv_sqrt, &c_occ, &c_vir, None)?;
 
     Ok(RpaIntermediates {
@@ -3278,7 +3279,7 @@ pub fn compute_rpa_intermediates_fitted(
 
     // Stream + dress on the fly (see compute_rpa_intermediates_spin's doc for
     // why this replaces eri3_mo_ov_blocked + a separate dressing GEMM).
-    let mut src = ThreeIndexSource::build(src_op, obs, dfbs, budget_bytes)?;
+    let mut src = crate::mo_factors::ao_source(src_op, obs, dfbs, budget_bytes)?;
     let b_ov = stream_dressed_mo_band(&mut src, &v_inv_sqrt, &c_occ, &c_vir, None)?;
 
     Ok(RpaIntermediates {
@@ -3313,7 +3314,7 @@ pub fn compute_mp2_intermediates(
 /// contractions) reads only `t2`, `b_ov`, `v_inv_sqrt`, `p_oo`, `p_vv`, so the
 /// (naux, nvir²) vir-vir block — the single largest resident of the old
 /// intermediates (13 GB at nvir≈860/naux≈2200) — need never exist there.
-/// Use the full builder only on paths that consume `b_oo`/`b_vv` (CPKS α).
+/// Use the full builder only on paths that consume `b_oo`/`b_vv`.
 pub fn compute_mp2_intermediates_ov_only(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -3365,7 +3366,7 @@ fn compute_mp2_intermediates_impl(
         .to_owned();
     let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
 
-    // B^P_{ia} = V^{-1/2} (P|ia); optionally B^P_{ij} and B^P_{ab} (CPKS only —
+    // B^P_{ia} = V^{-1/2} (P|ia); optionally B^P_{ij} and B^P_{ab} (on request —
     // the gradient pipeline never reads them, and b_vv is the 13 GB hog).
     // Gate the MO-side blocks BEFORE building them.
     //
@@ -3409,7 +3410,7 @@ fn compute_mp2_intermediates_impl(
     } else {
         nocc * nvir
     };
-    let mut src = ThreeIndexSource::build(
+    let mut src = crate::mo_factors::ao_source(
         op,
         obs,
         dfbs,
@@ -5178,15 +5179,15 @@ pub(crate) mod store_tests {
     }
 
     /// `b_full` as MO-row panels: one panel in memory is the whole tensor
-    /// ([`crate::oo_rimp2::compute_b_full_mo`]) bit for bit, and Imat and the
-    /// Lagrangian from it are the whole-tensor builds' bits. At any panel
+    /// ([`crate::oo_rimp2::compute_b_full_mo`]) bit for bit, and
+    /// Imat from it is the whole-tensor build's bits. At any panel
     /// height the tier changes no bit; the same values in narrower panels
     /// give the one-panel bits (the consumers never re-associate a sum); the
     /// narrower transforms agree with the whole one to rounding.
     #[test]
-    fn b_full_panels_imat_and_lagrangian_bits_follow_the_panel_height_only() {
+    fn b_full_panels_and_imat_bits_follow_the_panel_height_only() {
         use crate::oo_rimp2::{compute_b_full_mo, BFullSource};
-        use crate::zvector::{build_imat_ri, build_imat_ri_panels, build_lagrangian};
+        use crate::zvector::{build_imat_ri, build_imat_ri_panels};
         use ferric_tensors::store::PanelStore;
         let (_mol, obs, dfbs, rhf) = water();
         let op = Operator::coulomb();
@@ -5204,16 +5205,8 @@ pub(crate) mod store_tests {
             ((seed >> 11) as f64) / ((1u64 << 53) as f64) - 0.5
         };
         let x_ov = Array2::from_shape_fn((naux, nov), |_| r());
-        let t2: Vec<f64> = (0..nov * nov).map(|_| r()).collect();
-        let p_oo = Array2::from_shape_fn((nocc, nocc), |_| r());
-        let p_vv = Array2::from_shape_fn((nvir, nvir), |_| r());
-        let f_mo = Array2::from_shape_fn((nmo, nmo), |_| r());
         let bits = |a: &Array2<f64>| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        let consume = |b: &mut Panels<'_>| {
-            let imat = build_imat_ri_panels(&x_ov, b, &orb).unwrap();
-            let l = build_lagrangian(&f_mo, &t2, &p_oo, &p_vv, &orb, b).unwrap();
-            (imat, l)
-        };
+        let consume = |b: &mut Panels<'_>| build_imat_ri_panels(&x_ov, b, &orb).unwrap();
 
         // The whole tensor, and the same values as memory panels of 8 rows.
         let whole = compute_b_full_mo(&obs, &dfbs, op, c).unwrap();
@@ -5236,25 +5229,20 @@ pub(crate) mod store_tests {
             })
             .unwrap()
         };
-        let (i8_, l8) = consume(&mut copied(8));
+        let i8_ = consume(&mut copied(8));
         assert_eq!(
             bits(&i8_),
             bits(&want_imat),
             "Imat: same values, 8-row panels"
         );
-        let (i1, l1) = consume(&mut Panels::stored(
+        let i1 = consume(&mut Panels::stored(
             PanelStore::from_vec(nmo, naux * nmo, nmo, "test b_full", flat.clone()).unwrap(),
         ));
         assert_eq!(bits(&i1), bits(&want_imat), "Imat: one panel");
-        assert_eq!(
-            bits(&l8),
-            bits(&l1),
-            "Lagrangian: same values, 8-row panels"
-        );
 
         let source = BFullSource::build(&obs, &dfbs, op, None, usize::MAX).unwrap();
         for h in [nmo, 8, 16] {
-            let mut first: Option<(Vec<u64>, Vec<u64>)> = None;
+            let mut first: Option<Vec<u64>> = None;
             for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
                 let res = Residency {
                     tier,
@@ -5274,55 +5262,17 @@ pub(crate) mod store_tests {
                         "{tier:?}: one panel is compute_b_full_mo"
                     );
                 }
-                let (imat, l) = consume(&mut b);
+                let imat = consume(&mut b);
                 if h == nmo {
                     assert_eq!(bits(&imat), bits(&want_imat), "{tier:?}: one-panel Imat");
-                    assert_eq!(bits(&l), bits(&l1), "{tier:?}: one-panel Lagrangian");
                 }
-                for (x, y) in imat
-                    .iter()
-                    .zip(want_imat.iter())
-                    .chain(l.iter().zip(l1.iter()))
-                {
+                for (x, y) in imat.iter().zip(want_imat.iter()) {
                     assert!((x - y).abs() <= 1e-11 * y.abs().max(1.0), "{h}: {x} vs {y}");
                 }
-                let got = (bits(&imat), bits(&l));
+                let got = bits(&imat);
                 let first = first.get_or_insert_with(|| got.clone());
                 assert_eq!(&got, first, "{tier:?} panel {h}");
             }
         }
-    }
-
-    /// The static relaxed RI-MP2 density (CPKS polarizability; its
-    /// Lagrangian reads `b_full` panels) under every storage policy: the
-    /// same bits.
-    #[test]
-    fn static_relaxed_density_memory_equals_disk_equals_recompute() {
-        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
-        let (mol, obs, dfbs, rhf) = water();
-        let op = Operator::coulomb();
-        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
-        let cfg = RiMp2Config::default();
-        let run = |p| {
-            with_policy(p, || {
-                crate::cpks_polar::static_relaxed_density_ao(
-                    &ferric_core::parallel::ParallelContext::default(),
-                    &mol,
-                    &obs,
-                    &dfbs,
-                    op,
-                    &bounds,
-                    &rhf,
-                    &cfg,
-                )
-                .unwrap()
-                .iter()
-                .map(|x| x.to_bits())
-                .collect::<Vec<_>>()
-            })
-        };
-        let mem = run(StoragePolicy::Memory);
-        assert_eq!(run(StoragePolicy::Disk), mem, "disk vs memory");
-        assert_eq!(run(StoragePolicy::Recompute), mem, "recompute vs memory");
     }
 }

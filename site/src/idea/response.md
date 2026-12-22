@@ -64,8 +64,8 @@ what comes out of that sum.
   That fit excludes the VV-HV virtual-space build, a dense O(N³) step.
   Local MP2 without `integral_direct` still builds the global 3-index tensor
   and makes no scaling claim.
-- **RI-Laplace MP2** is dense; it is the correctness reference for the AO
-  formulation, not a reduced-scaling path.
+- **RI-Laplace MP2** is dense; it is the correctness reference for the Laplace
+  formulations, not a reduced-scaling path.
 
 The locality premise is therefore partly supported and not yet cashed in as
 cost. Measured limits are kept on

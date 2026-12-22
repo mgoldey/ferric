@@ -320,9 +320,10 @@ fn plan_over_owned_blocks_is_bitwise_on_those_blocks() {
     let mut shared = c.rg.clone();
     for (pb, &own) in shared.pairs.iter_mut().zip(&owned) {
         if !own {
-            for a in [&mut pb.fvv_aa, &mut pb.fvv_bb, &mut pb.j_blk, &mut pb.denom] {
-                *a = ndarray::Array2::zeros((0, 0));
-            }
+            pb.fvv_aa = std::sync::Arc::new(ndarray::Array2::zeros((0, 0)));
+            pb.fvv_bb = pb.fvv_aa.clone();
+            pb.j_blk = ndarray::Array2::zeros((0, 0));
+            pb.denom = Default::default();
         }
     }
     shared.share = Some(RaggedShare {

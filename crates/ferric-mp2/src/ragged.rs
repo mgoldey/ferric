@@ -11,6 +11,7 @@ use ndarray::Array2;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 static SPREAD_CALLS: AtomicU64 = AtomicU64::new(0);
 static SPREAD_ELEMS: AtomicU64 = AtomicU64::new(0);
@@ -29,6 +30,39 @@ pub fn spread_totals() -> (u64, u64, f64) {
     )
 }
 
+/// The orbital-energy denominators `ε_a + ε_b − ε_i − ε_j` of one pair block,
+/// kept as the energies they are made of and evaluated where they are read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Denominators {
+    /// `ε_a` of each row.
+    pub row: Vec<f64>,
+    /// `ε_b` of each column.
+    pub col: Vec<f64>,
+    /// `ε_i`, `ε_j`.
+    pub occ: [f64; 2],
+}
+
+impl Denominators {
+    /// `f(out[a, b], r[a, b] / (ε_a + ε_b − ε_i − ε_j))` for every element.
+    pub fn zip_quotient(&self, out: &mut Array2<f64>, r: &Array2<f64>, f: impl Fn(&mut f64, f64)) {
+        let col = ndarray::ArrayView1::from(&self.col);
+        let [ei, ej] = self.occ;
+        for ((o, r), &ea) in out.rows_mut().into_iter().zip(r.rows()).zip(&self.row) {
+            ndarray::Zip::from(o)
+                .and(r)
+                .and(&col)
+                .for_each(|o, &r, &eb| f(o, r / (ea + eb - ei - ej)));
+        }
+    }
+
+    /// `r / D`.
+    pub fn divide(&self, r: &Array2<f64>) -> Array2<f64> {
+        let mut z = r.clone();
+        self.zip_quotient(&mut z, r, |z, q| *z = q);
+        z
+    }
+}
+
 /// One pair's ragged domain block: indices, sparsity pattern, and local integrals.
 #[derive(Debug, Clone)]
 pub struct PairBlock {
@@ -43,13 +77,16 @@ pub struct PairBlock {
     /// row-major (da.len() × db.len()) pattern
     pub pat: Vec<bool>,
     /// Virtual-virtual Fock block for domain A (da × da).
-    pub fvv_aa: Array2<f64>,
-    /// Virtual-virtual Fock block for domain B (db × db).
-    pub fvv_bb: Array2<f64>,
+    pub fvv_aa: Arc<Array2<f64>>,
+    /// Virtual-virtual Fock block for domain B (db × db): the allocation of
+    /// `fvv_aa` when the domains are equal, as the Eq-8 mask makes them.
+    pub fvv_bb: Arc<Array2<f64>>,
+    /// The Fock blocks are those of the mirror pair (j, i), which holds them.
+    pub fvv_of_mirror: bool,
     /// Domain-local exchange integrals (da × db).
     pub j_blk: Array2<f64>,
     /// Orbital-energy denominators (da × db).
-    pub denom: Array2<f64>,
+    pub denom: Denominators,
     /// Positions of da entries within the full virtual space.
     pub pos_da: Vec<usize>,
     /// Positions of db entries within the full virtual space.
@@ -89,6 +126,18 @@ pub struct RaggedShare {
 }
 
 impl PairBlock {
+    /// f64 values this block holds: its integrals, the energies of its
+    /// denominators, and its Fock blocks, once each and not those of the
+    /// mirror pair.
+    pub fn held_elems(&self) -> usize {
+        let fock = match (self.fvv_of_mirror, Arc::ptr_eq(&self.fvv_aa, &self.fvv_bb)) {
+            (true, _) => 0,
+            (false, true) => self.fvv_aa.len(),
+            (false, false) => self.fvv_aa.len() + self.fvv_bb.len(),
+        };
+        self.j_blk.len() + fock + self.denom.row.len() + self.denom.col.len()
+    }
+
     /// Heap bytes this block holds (Vec capacities, array lengths); the
     /// struct itself is counted by its owner's `Vec<PairBlock>`.
     pub fn heap_bytes(&self) -> usize {
@@ -99,7 +148,7 @@ impl PairBlock {
             + self.pos_da.capacity()
             + self.pos_db.capacity())
             + self.pat.capacity()
-            + f * (self.fvv_aa.len() + self.fvv_bb.len() + self.j_blk.len() + self.denom.len())
+            + f * self.held_elems()
     }
 }
 
@@ -527,13 +576,26 @@ pub fn pair_block_from_g_cand_gated(
     fv: &[f64],
     eps: f64,
 ) -> Option<PairBlock> {
+    let _ = nv_full;
+    masked_pair_block((i, j), (g, gate), cand, (f_vv, fo, fv), eps, None)
+}
+
+/// The block of [`pair_block_from_g_cand_gated`]; its Fock blocks are those
+/// of `mirror` (the block of the pair (j, i)) when the domains are the same.
+fn masked_pair_block(
+    (i, j): (usize, usize),
+    (g, gate): (&Array2<f64>, &Array2<f64>),
+    cand: &[usize],
+    (f_vv, fo, fv): (&Array2<f64>, &[f64], &[f64]),
+    eps: f64,
+    mirror: Option<&PairBlock>,
+) -> Option<PairBlock> {
     assert_eq!(
         g.dim(),
         gate.dim(),
         "pair_block_from_g_cand_gated: gate shape differs from g"
     );
     let nv = cand.len();
-    let _ = nv_full;
     let mut any_a = vec![false; nv];
     let mut any_b = vec![false; nv];
     let mut any = false;
@@ -559,7 +621,6 @@ pub fn pair_block_from_g_cand_gated(
     let (na, nb) = (da.len(), db.len());
     let mut pat = vec![false; na * nb];
     let mut j_blk = Array2::<f64>::zeros((na, nb));
-    let mut denom = Array2::<f64>::zeros((na, nb));
     for (r, &al) in da_loc.iter().enumerate() {
         for (c, &bl) in db_loc.iter().enumerate() {
             let jd = g[(al, bl)];
@@ -568,21 +629,31 @@ pub fn pair_block_from_g_cand_gated(
                 pat[r * nb + c] = true;
                 j_blk[(r, c)] = jd;
             }
-            denom[(r, c)] = fv[da[r]] + fv[db[c]] - fo[i] - fo[j];
         }
     }
-    let mut fvv_aa = Array2::<f64>::zeros((na, na));
-    for (r, &a) in da.iter().enumerate() {
-        for (c, &a2) in da.iter().enumerate() {
-            fvv_aa[(r, c)] = f_vv[(a, a2)];
+    let denom = Denominators {
+        row: da.iter().map(|&a| fv[a]).collect(),
+        col: db.iter().map(|&b| fv[b]).collect(),
+        occ: [fo[i], fo[j]],
+    };
+    let fock_block = |dom: &[usize]| {
+        Arc::new(Array2::from_shape_fn((dom.len(), dom.len()), |(r, c)| {
+            f_vv[(dom[r], dom[c])]
+        }))
+    };
+    let mirror = mirror.filter(|m| m.da == db && m.db == da);
+    let (fvv_aa, fvv_bb) = match mirror {
+        Some(m) => (Arc::clone(&m.fvv_bb), Arc::clone(&m.fvv_aa)),
+        None => {
+            let aa = fock_block(&da);
+            let bb = if da == db {
+                Arc::clone(&aa)
+            } else {
+                fock_block(&db)
+            };
+            (aa, bb)
         }
-    }
-    let mut fvv_bb = Array2::<f64>::zeros((nb, nb));
-    for (r, &b) in db.iter().enumerate() {
-        for (c, &b2) in db.iter().enumerate() {
-            fvv_bb[(r, c)] = f_vv[(b, b2)];
-        }
-    }
+    };
     let nv_glob = fv.len();
     let position = |dom: &[usize]| position_map(dom, nv_glob).expect("domain within the virtuals");
     let (pos_da, pos_db) = (position(&da), position(&db));
@@ -594,6 +665,7 @@ pub fn pair_block_from_g_cand_gated(
         pat,
         fvv_aa,
         fvv_bb,
+        fvv_of_mirror: mirror.is_some(),
         j_blk,
         denom,
         pos_da,
@@ -865,11 +937,9 @@ pub fn pair_blocks_with_gate(
         let gt = g.t().to_owned();
         let gate_t = gate.map(|x| x.t().to_owned());
         let gate_ji = gate_t.as_ref().unwrap_or(&gt);
-        if let Some(pb) =
-            pair_block_from_g_cand_gated(j, i, &gt, gate_ji, cand, nv_full, f_vv, fo, fv, eps)
-        {
-            out.push(pb);
-        }
+        let fock = (f_vv, fo, fv);
+        let pb = masked_pair_block((j, i), (&gt, gate_ji), cand, fock, eps, out.first());
+        out.extend(pb);
     }
     out
 }
@@ -1422,7 +1492,6 @@ where
     F: FnMut(&[Array2<f64>], usize, &mut [Array2<f64>], &mut u64),
     S: FnMut(f64) -> Option<f64>,
 {
-    use ndarray::Zip;
     let n = rg.pairs.len();
     assert_eq!(rhs.len(), n, "ragged PCG: one rhs block per pair");
     let mut r = rhs;
@@ -1468,12 +1537,7 @@ where
                 .par_iter_mut()
                 .zip(rb.par_iter())
                 .zip(rg.pairs[pan.0..pan.1].par_iter())
-                .for_each(|((pk, rk), pb)| {
-                    Zip::from(pk)
-                        .and(rk)
-                        .and(&pb.denom)
-                        .for_each(|pv, &rv, &dv| *pv = rv / dv);
-                });
+                .for_each(|((pk, rk), pb)| pb.denom.zip_quotient(pk, rk, |p, z| *p = z));
             dots.extend(owned_blocks(rg, pan, |k| (&rb[k - pan.0] * &p[k]).sum()));
         })?;
     }
@@ -1500,10 +1564,7 @@ where
                             .enumerate()
                             .filter(|(k, _)| rg.owns(pan.0 + *k))
                             .for_each(|(_, ((pk, rk), pb))| {
-                                Zip::from(pk)
-                                    .and(rk)
-                                    .and(&pb.denom)
-                                    .for_each(|pv, &rv, &dv| *pv = rv / dv + beta * *pv);
+                                pb.denom.zip_quotient(pk, rk, |p, z| *p = z + beta * *p);
                             });
                     })?;
                 }
@@ -1539,7 +1600,7 @@ where
                             .for_each(|(_, (rk, apk))| rk.scaled_add(-alpha, apk));
                         for (x, y) in owned_blocks(rg, pan, |k| {
                             let rk = &rb[k - pan.0];
-                            let z = rk / &rg.pairs[k].denom;
+                            let z = rg.pairs[k].denom.divide(rk);
                             ((rk * rk).sum(), (rk * &z).sum())
                         }) {
                             rr.push(x);
@@ -1637,7 +1698,7 @@ pub fn matvec_indexed_from(
             let (na, nb) = (pb.da.len(), pb.db.len());
             let mut fl = (na * na * nb + na * nb * nb) as u64;
             let mut r = pb.fvv_aa.dot(&t[p_idx]);
-            r += &t[p_idx].dot(&pb.fvv_bb);
+            r += &t[p_idx].dot(&*pb.fvv_bb);
             for &q in &rg.by_j[&pb.j] {
                 let qb = &rg.pairs[q];
                 let f = f_oo[(pb.i, qb.i)];
@@ -1879,7 +1940,7 @@ fn matvec_planned_from(
             let (mut r, mut fl) = match &plan.fvv_sparse[p_idx] {
                 None => {
                     let mut r = pb.fvv_aa.dot(&t[p_idx]);
-                    r += &t[p_idx].dot(&pb.fvv_bb);
+                    r += &t[p_idx].dot(&*pb.fvv_bb);
                     (r, (na * na * nb + na * nb * nb) as u64)
                 }
                 Some(nz) => (
@@ -2281,10 +2342,15 @@ mod tests {
             da: vec![0],
             db: (0..m).collect(),
             pat: vec![true; m],
-            fvv_aa: Array2::zeros((1, 1)),
-            fvv_bb: Array2::zeros((m, m)),
+            fvv_aa: Arc::new(Array2::zeros((1, 1))),
+            fvv_bb: Arc::new(Array2::zeros((m, m))),
+            fvv_of_mirror: false,
             j_blk,
-            denom: Array2::from_shape_vec((1, m), denom.to_vec()).unwrap(),
+            denom: Denominators {
+                row: vec![0.0],
+                col: denom.to_vec(),
+                occ: [0.0; 2],
+            },
             pos_da: vec![0],
             pos_db: (0..m).collect(),
         };
@@ -2306,10 +2372,15 @@ mod tests {
             i: 0,
             j: 0,
             pat: vec![true; na * nb],
-            fvv_aa: Array2::zeros((na, na)),
-            fvv_bb: Array2::zeros((nb, nb)),
+            fvv_aa: Arc::new(Array2::zeros((na, na))),
+            fvv_bb: Arc::new(Array2::zeros((nb, nb))),
+            fvv_of_mirror: false,
             j_blk: Array2::zeros((na, nb)),
-            denom: Array2::ones((na, nb)),
+            denom: Denominators {
+                row: vec![0.0; na],
+                col: vec![1.0; nb],
+                occ: [0.0; 2],
+            },
             da,
             db,
             pos_da,
@@ -2440,17 +2511,14 @@ mod tests {
         let m = 5;
         let mut rg = diag_block(&[1.5, 1.8, 2.1, 2.6, 3.0]);
         let pb = &mut rg.pairs[0];
-        pb.fvv_aa = Array2::from_elem((1, 1), 0.5);
-        pb.fvv_bb = Array2::from_shape_fn(
-            (m, m),
-            |(a, b)| {
-                if a == b {
-                    1.0 + 0.3 * a as f64
-                } else {
-                    0.05
-                }
-            },
-        );
+        pb.fvv_aa = Arc::new(Array2::from_elem((1, 1), 0.5));
+        pb.fvv_bb = Arc::new(Array2::from_shape_fn((m, m), |(a, b)| {
+            if a == b {
+                1.0 + 0.3 * a as f64
+            } else {
+                0.05
+            }
+        }));
         let f_oo = Array2::from_elem((1, 1), -0.4);
         let base = solve_ragged_traced(&rg, &f_oo, 1e-12, 100);
         assert!(base.converged);
@@ -2560,11 +2628,11 @@ mod tests {
                         (b.i, b.j, &b.da, &b.db, &b.pat)
                     );
                     assert_eq!((&a.pos_da, &a.pos_db), (&b.pos_da, &b.pos_db));
+                    assert_eq!(a.denom, b.denom);
                     for (x, y) in [
                         (&a.j_blk, &b.j_blk),
-                        (&a.denom, &b.denom),
-                        (&a.fvv_aa, &b.fvv_aa),
-                        (&a.fvv_bb, &b.fvv_bb),
+                        (&*a.fvv_aa, &*b.fvv_aa),
+                        (&*a.fvv_bb, &*b.fvv_bb),
                     ] {
                         assert!(x
                             .iter()
@@ -2838,6 +2906,25 @@ mod tests {
                 .iter()
                 .zip(y.j_blk.iter())
                 .all(|(p, q)| p.to_bits() == q.to_bits()));
+        }
+        // The pair and its mirror hold one Fock block between them, with the
+        // values of F, and their denominators as energies.
+        let n = none[0].da.len();
+        assert!(none
+            .iter()
+            .flat_map(|x| [&x.fvv_aa, &x.fvv_bb])
+            .all(|f| Arc::ptr_eq(f, &none[0].fvv_aa)));
+        let held: usize = none.iter().map(PairBlock::held_elems).sum();
+        assert_eq!(held, 2 * (n * n + 2 * n) + n * n);
+        for x in &none {
+            let q = x.denom.divide(&x.j_blk);
+            for (r, &a) in x.da.iter().enumerate() {
+                for (c, &b) in x.db.iter().enumerate() {
+                    assert_eq!(x.fvv_aa[(r, c)], f_vv[(a, b)]);
+                    let d = fv[a] + fv[b] - fo[x.i] - fo[x.j];
+                    assert_eq!(q[(r, c)], x.j_blk[(r, c)] / d);
+                }
+            }
         }
         let some = pair_blocks_screened(i, j, &g, &cand, nv, &f_vv, &fo, &fv, eps, Some(1.0));
         let count = |pb: &PairBlock| pb.pat.iter().filter(|&&k| k).count();

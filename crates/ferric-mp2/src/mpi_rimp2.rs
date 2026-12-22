@@ -955,8 +955,9 @@ fn distributed(
             return Ok(mo_band);
         }
         let tok = acc.begin("3c AO (P|mn)");
+        let source_budget = crate::mo_factors::ao_source_budget(band_budget, rows, obs_r.nbasis())?;
         let mut src =
-            ThreeIndexSource::build_band(op, obs_r, dfbs, band_budget, aux_rows.0, aux_rows.1)?;
+            ThreeIndexSource::build_band(op, obs_r, dfbs, source_budget, aux_rows.0, aux_rows.1)?;
         acc.stop(tok);
         let tok = acc.begin("MO transform (own aux rows)");
         src.for_each_block(|blk| {

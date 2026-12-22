@@ -391,10 +391,9 @@ reduced-cost method yet. Derivation:
 ## Laplace formulations
 
 **RI-Laplace MP2** (`laplace-mp2`, `examples/water-laplace-rimp2.toml`,
-`run_laplace_mp2`): MP2 through a Laplace transform of the energy denominator,
-using pseudo-density matrices in the AO basis. The implementation is dense.
-It is the correctness reference for that formulation; no reduced scaling has
-been measured.
+`run_laplace_mp2`): RI-MP2 with the energy denominator replaced by its Laplace
+quadrature, in the MO basis. It costs what RI-MP2 costs and is the correctness
+reference for the Laplace formulations.
 
 **Laplace SOS-MP2** (`laplace-sos-mp2`, `examples/water-laplace-sos-mp2.toml`,
 `run_laplace_sos_mp2`): opposite-spin-only MP2 (Jung et al. 2004,
