@@ -65,7 +65,8 @@
 //! history at all is refused.
 
 use crate::ccsd_closed_shell::{
-    ladder_budget_bytes, note_auto_fallback, staged_ladder, LadderRoute,
+    describe_route, ladder_budget_bytes, note_auto_fallback, pinned_to, plan_numeric_choice,
+    staged_ladder, LadderRoute,
 };
 use crate::linlccd::{LadderVariant, LinLccdShape};
 use crate::linlccd_hh_direct::{self as hh_direct, pair_energies};
@@ -412,6 +413,37 @@ pub fn cs_linlccd_plan(
     Ok(refused.expect("the depth loop runs at least once"))
 }
 
+/// [`cs_linlccd_plan`] with the ladder route, block and DIIS depth of the
+/// numeric budget, placed in `live` bytes. The hole-hole variant has no such
+/// choice: its budget moves output rows only.
+fn cs_linlccd_run_plan(
+    shape: LinLccdShape,
+    variant: LadderVariant,
+    cfg: &CcConfig,
+    live: usize,
+) -> Result<CsLinLccdPlan, FerricError> {
+    if !variant.needs_vvvv() {
+        return cs_linlccd_plan(shape, variant, cfg, live);
+    }
+    plan_numeric_choice(
+        "linlccd-ladder",
+        cfg.memory_budget_bytes,
+        live,
+        &|pin: Option<&CsLinLccdPlan>, bytes| {
+            let Some((p, route)) = pin.and_then(|p| Some((p, p.pp_route?))) else {
+                return cs_linlccd_plan(shape, variant, cfg, bytes);
+            };
+            let mut shape = shape;
+            shape.diis_subspace = p.diis_subspace;
+            cs_linlccd_plan(shape, variant, &pinned_to(cfg, route), bytes)
+        },
+        &|p| {
+            let route = p.pp_route.map_or_else(String::new, describe_route);
+            format!("{route}, {} DIIS vectors", p.diis_subspace)
+        },
+    )
+}
+
 /// `plan` with every reservation kept under a new label.
 fn relabel(plan: MemoryPlan, label: String) -> MemoryPlan {
     let mut p = MemoryPlan::with_budget_bytes(plan.budget_bytes(), label);
@@ -468,7 +500,7 @@ pub(crate) fn cs_linlccd(
         b_vv: b_vv_at,
         dense_peak,
         mut plan,
-    } = cs_linlccd_plan(shape, variant, cfg, budget)?;
+    } = cs_linlccd_run_plan(shape, variant, cfg, budget)?;
     if let Some(route) = pp_route {
         note_auto_fallback(
             "closed-shell LinLCCD",

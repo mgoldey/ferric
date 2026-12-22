@@ -118,6 +118,36 @@ impl WidthRule {
         let align = self.align.max(1);
         (clamped - clamped % align).max(self.min)
     }
+
+    /// The width at `site` of something that has no other storage tier (a
+    /// Krylov subspace, a block of right-hand sides): the one
+    /// `budget_share` bytes of the numeric budget `budget` hold, recorded, or
+    /// the smaller one `live` bytes hold, recorded as a change
+    /// ([`choices`]). `unit` names what is counted.
+    #[must_use]
+    pub fn for_site(
+        self,
+        site: &'static str,
+        (budget, budget_share): (super::BudgetResolution, usize),
+        live: usize,
+        per_unit_bytes: usize,
+        unit: &str,
+    ) -> usize {
+        let at = |bytes: usize| self.width_within(bytes, per_unit_bytes);
+        let (want, have, full) = (at(budget_share), at(live), at(usize::MAX));
+        if have < want {
+            let why = format!("{:.3} GB free do not hold {want}", live as f64 / 1e9);
+            choices::record_changed(site, format!("{have} {unit}"), budget, why);
+            return have;
+        }
+        let chosen = format!("{want} {unit}");
+        if want < full {
+            choices::record_narrowed(site, chosen, budget, format!("{full} do not fit"));
+        } else {
+            choices::record(site, chosen, budget);
+        }
+        want
+    }
 }
 
 /// Terms per block of a long accumulated sum: a GEMM whose contracted

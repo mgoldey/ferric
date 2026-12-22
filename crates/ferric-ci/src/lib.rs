@@ -100,7 +100,7 @@ pub use nevpt2::{
 pub use rdm::CasCiRdms;
 pub use rdm3::{hole_rdms, nevpt_rdms, HoleRdms, NevptRdms};
 
-use ferric_core::memory::plan::{Lifetime, MemoryPlan, F64_BYTES};
+use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule, F64_BYTES};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::worker_width::WorkerWidth;
@@ -542,14 +542,27 @@ fn solve_plan(config: &CasCiConfig, (na_str, nb_str): (usize, usize)) -> SolvePl
         plan.reserve("RDM accumulators and dm1/dm2", resident, Lifetime::Resident);
     }
     // The subspace takes what the reservations above leave, capped by the
-    // requested `max_subspace` (so an ample budget runs exactly as asked) and
+    // requested `max_subspace` (so an ample budget runs exactly as asked), at
+    // the numeric budget where live memory holds that many, and
     // never below `MIN_DAVIDSON_SUBSPACE`: a budget that cannot hold the
     // floor fails the commit below. Reserved last so `fit_width` sees
     // everything else.
     let requested = config.max_subspace.max(2).min(ndet);
     let floor = MIN_DAVIDSON_SUBSPACE.min(requested);
     let room = plan.remaining();
-    let max_sub = requested.min(plan.fit_width(ndet.saturating_mul(2), 1).max(floor));
+    let budget = ferric_core::memory::resolve_numeric_budget(config.memory_budget_bytes);
+    let rule = WidthRule {
+        min: floor,
+        max: requested,
+        align: 1,
+    };
+    let max_sub = rule.for_site(
+        "cas-ci-davidson",
+        (budget, budget.bytes.saturating_sub(plan.peak_bytes())),
+        room,
+        ndet.saturating_mul(2 * F64_BYTES),
+        "Davidson vectors",
+    );
     plan.reserve(
         &format!("Davidson v_basis + hv_basis ({max_sub} vectors each)"),
         ndet.saturating_mul(max_sub).saturating_mul(2),

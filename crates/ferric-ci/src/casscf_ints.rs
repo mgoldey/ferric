@@ -231,19 +231,42 @@ impl CasScfIntegrals {
 
     /// The concrete route: `Auto` becomes `Dense` when the dense route's
     /// resident and transient arrays (`plan_elems`) take at most half of
-    /// `budget_bytes`, else `Direct` at the default threshold.
-    pub(crate) fn resolve(self, nbas: usize, nmo: usize, nact: usize, budget_bytes: usize) -> Self {
+    /// the numeric budget of `explicit`, else `Direct` at the default
+    /// threshold. `live_bytes`, half of which must hold them too (the CI solve
+    /// needs the rest), can only turn that choice to `Direct`, and is then
+    /// recorded as having done so.
+    pub(crate) fn resolve(
+        self,
+        nbas: usize,
+        nmo: usize,
+        nact: usize,
+        (explicit, live_bytes): (Option<usize>, usize),
+    ) -> Self {
+        use ferric_core::memory::choices;
+        const SITE: &str = "casscf-integrals";
         match self {
             CasScfIntegrals::Auto => {
                 let (r, t) = CasScfIntegrals::Dense.plan_elems(nbas, nmo, nact, 0, 0);
                 let bytes = r
                     .saturating_add(t)
                     .saturating_mul(std::mem::size_of::<f64>());
-                if bytes <= budget_bytes / 2 {
-                    CasScfIntegrals::Dense
-                } else {
-                    CasScfIntegrals::default_direct()
+                let budget = ferric_core::memory::resolve_numeric_budget(explicit);
+                let direct = CasScfIntegrals::default_direct();
+                if bytes > budget.bytes / 2 {
+                    choices::record(SITE, direct.as_str(), budget);
+                    return direct;
                 }
+                if bytes > live_bytes / 2 {
+                    let why = format!(
+                        "the dense integrals need {:.3} GB, more than half of the {:.3} GB free",
+                        bytes as f64 / 1e9,
+                        live_bytes as f64 / 1e9
+                    );
+                    choices::record_changed(SITE, direct.as_str(), budget, why);
+                    return direct;
+                }
+                choices::record(SITE, CasScfIntegrals::Dense.as_str(), budget);
+                CasScfIntegrals::Dense
             }
             other => other,
         }

@@ -623,6 +623,84 @@ pub(crate) fn note_auto_fallback(
     }
 }
 
+/// Plan a solver whose ladder route (and block, and DIIS depth) moves its last
+/// digits: choose them from the numeric budget, then place that choice in the
+/// `live` bytes.
+///
+/// `plan_at(None, bytes)` is the solver's own planner, `plan_at(Some(p), bytes)`
+/// the same with the choices of `p` pinned; `describe` names those choices.
+/// Where `live` does not hold the numeric choice, or the numeric budget holds
+/// none, the choice is made from `live` and recorded as a change
+/// ([`ferric_core::memory::choices`]), so no run is refused that `live` admits.
+/// A set budget too small for every route refuses as before, since `live` is
+/// never more.
+pub(crate) fn plan_numeric_choice<P>(
+    site: &'static str,
+    explicit: Option<usize>,
+    live: usize,
+    plan_at: &dyn Fn(Option<&P>, usize) -> Result<P, FerricError>,
+    describe: &dyn Fn(&P) -> String,
+) -> Result<P, FerricError> {
+    use ferric_core::memory::choices;
+    let budget = ferric_core::memory::resolve_numeric_budget(explicit);
+    let nominal = plan_at(None, budget.bytes).ok();
+    let placed = nominal.as_ref().and_then(|p| plan_at(Some(p), live).ok());
+    let p = match placed {
+        Some(p) => p,
+        None => plan_at(None, live)?,
+    };
+    let (chosen, wanted) = (describe(&p), nominal.as_ref().map(describe));
+    if wanted.as_ref() == Some(&chosen) {
+        choices::record(site, chosen, budget);
+    } else {
+        let wanted = wanted.unwrap_or_else(|| "no route".into());
+        let free = live as f64 / 1e9;
+        let why = format!("the numeric budget holds {wanted}, the {free:.3} GB free do not match");
+        choices::record_changed(site, chosen, budget, why);
+    }
+    Ok(p)
+}
+
+/// A ladder route in the record of numerical choices.
+pub(crate) fn describe_route(route: LadderRoute) -> String {
+    match route {
+        LadderRoute::Dense => "the dense ladder".into(),
+        LadderRoute::Ri { block } => format!("the RI ladder in blocks of {block}"),
+    }
+}
+
+/// `cfg` with the ladder pinned to `route`.
+pub(crate) fn pinned_to(cfg: &CcConfig, route: LadderRoute) -> CcConfig {
+    let (ladder, ri_ladder_block) = match route {
+        LadderRoute::Dense => (CcsdLadder::Dense, None),
+        LadderRoute::Ri { block } => (CcsdLadder::Ri, Some(block)),
+    };
+    CcConfig {
+        ladder,
+        ri_ladder_block,
+        ..cfg.clone()
+    }
+}
+
+/// [`cs_ccsd_plan`] with the route and block of the numeric budget, placed in
+/// `live` bytes ([`plan_numeric_choice`]).
+fn cs_ccsd_run_plan(
+    shape: CsCcsdShape,
+    cfg: &CcConfig,
+    live: usize,
+) -> Result<CsCcsdPlan, FerricError> {
+    plan_numeric_choice(
+        "ccsd-ladder",
+        cfg.memory_budget_bytes,
+        live,
+        &|pin: Option<&CsCcsdPlan>, bytes| match pin {
+            Some(p) => cs_ccsd_plan(shape, &pinned_to(cfg, p.route), bytes),
+            None => cs_ccsd_plan(shape, cfg, bytes),
+        },
+        &|p| describe_route(p.route),
+    )
+}
+
 /// The ceiling `plan_ladder` sizes against: the resolved budget, narrowed to
 /// what the global pool has left when one is installed (the same `min` that
 /// `MemoryPlan::with_pool` applies, so sizing and committing agree).
@@ -669,14 +747,14 @@ pub fn closed_shell_ladder_route(
     let shape = cs_shape(mol, obs, dfbs, rhf, cfg)?;
     let pool = ferric_core::memory::pool::global();
     let budget = ladder_budget_bytes(cfg.memory_budget_bytes, pool.as_ref());
-    Ok(plan_ladder(shape, cfg, budget)?.route)
+    Ok(cs_ccsd_run_plan(shape, cfg, budget)?.route)
 }
 
 /// The plan label of closed-shell CCSD's DIIS history.
 const CS_CCSD_DIIS_LABEL: &str =
     "DIIS packed (t1,t2) amplitude + error history (2 x diis_subspace)";
 
-/// [`cs_ccsd_plan`] COMMITTED against the process-global pool (`check()` plus
+/// [`cs_ccsd_run_plan`] COMMITTED against the process-global pool (`check()` plus
 /// a debit plus an RAII guard; see `MemoryPlan::commit`).
 ///
 /// HARD, because what [`cs_ccsd_plan`] leaves in memory are dense tensors with
@@ -689,7 +767,7 @@ fn commit_ladder_plan(
 ) -> Result<(CsCcsdPlan, ferric_core::memory::pool::Reservation), FerricError> {
     let pool = ferric_core::memory::pool::global();
     let budget = ladder_budget_bytes(cfg.memory_budget_bytes, pool.as_ref());
-    let mut p = cs_ccsd_plan(shape, cfg, budget)?;
+    let mut p = cs_ccsd_run_plan(shape, cfg, budget)?;
     if let Some(pool) = pool {
         p.plan = p.plan.with_pool(&pool);
     }
@@ -1862,7 +1940,7 @@ mod tests {
     fn floor(shape: CsCcsdShape, ladder: CcsdLadder, policy: StoragePolicy) -> usize {
         let cfg = ladder_cfg(ladder);
         let ok = |b: usize| {
-            let s = staged_ladder(shape, &cfg, b, policy).unwrap();
+            let s = staged_ccsd_ladder(shape, &cfg, b, policy).unwrap();
             s.choice.plan.check().is_ok()
         };
         let (mut lo, mut hi) = (0usize, 1usize << 50);
@@ -1915,7 +1993,7 @@ mod tests {
             diis_subspace: 6,
         };
         let auto = ladder_cfg(CcsdLadder::Auto);
-        let at = |b, policy| staged_ladder(shape, &auto, b, policy).unwrap().choice;
+        let at = |b, policy| staged_ccsd_ladder(shape, &auto, b, policy).unwrap().choice;
         let held = floor(shape, CcsdLadder::Dense, StoragePolicy::Memory);
         let free = floor(shape, CcsdLadder::Dense, StoragePolicy::Auto);
         assert!(free < held);

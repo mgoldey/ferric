@@ -70,7 +70,7 @@ where
 /// It is left uncharged because it is already BOUNDED by construction and by a
 /// budget-derived cap that composes with the pool today:
 ///
-/// * `max_vecs` comes from `lib.rs::davidson_default_max_vecs`, which divides a
+/// * `max_vecs` comes from `lib.rs::davidson_max_vecs`, which divides a
 ///   quarter of the resolved budget by `4 * naux * 8` and then caps at the
 ///   historical `3 * naux`. So the subspace can never exceed `3 * naux^2 * 8`
 ///   bytes, and on a tight budget it is smaller than that.

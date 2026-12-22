@@ -480,10 +480,24 @@ impl RpaPoolCharge {
                     Ok(self.allowance)
                 }
                 // Declined: the loop still runs, panelled to what is left.
-                None => Ok(match p.available_bytes() {
-                    0 => energy::PanelAllowance::NoRoom,
-                    rest => energy::PanelAllowance::Scratch(rest),
-                }),
+                None => {
+                    let rest = p.available_bytes();
+                    ferric_core::memory::choices::record_changed(
+                        "rpa-frequency-panel",
+                        "narrower occupied-virtual panels",
+                        ferric_core::memory::resolve_numeric_budget(None),
+                        format!(
+                            "the panels of the numeric budget need {:.3} GB of scratch, {:.3} GB \
+                             free",
+                            self.nominal_scratch as f64 / 1e9,
+                            rest as f64 / 1e9
+                        ),
+                    );
+                    Ok(match rest {
+                        0 => energy::PanelAllowance::NoRoom,
+                        rest => energy::PanelAllowance::Scratch(rest),
+                    })
+                }
             },
         }
     }
@@ -688,14 +702,14 @@ pub(crate) fn preflight_check_closed_shell(
     ))
 }
 
-/// Default Davidson subspace cap, derived from the memory budget.
+/// The Davidson subspace cap: the user's `eigensolver_max_vecs`, else derived
+/// from the numeric budget.
 ///
 /// The basis is `naux × max_vecs` doubles, and the expansion/Ritz/QR buffers
 /// bring roughly 4 co-resident copies, so a quarter of the budget is allotted
 /// and divided by `4 · naux · 8`.
 ///
-/// Capped at the historical `3 · naux`, so an ample budget reproduces the
-/// previous behavior exactly and only memory-constrained runs shrink the
+/// Capped at `3 · naux`, so only memory-constrained runs shrink the
 /// subspace. Floored at a small multiple so Davidson always has room to build a
 /// meaningful subspace — a cap of 1 or 2 would converge nothing.
 ///
@@ -704,16 +718,32 @@ pub(crate) fn preflight_check_closed_shell(
 /// when the basis fills, so the iterates, not the convergence criterion,
 /// depend on the cap); mostly it changes the iteration count. That is the
 /// difference from the MO-stream chunk, which k-blocks an accumulation.
-/// Pure: the Davidson arms report a cap at its floor
+/// A live memory that holds fewer vectors than the numeric budget is recorded
+/// as a change. The Davidson arms report a cap at its floor
 /// ([`warn_if_davidson_collapsed`]).
-fn davidson_default_max_vecs(naux: usize, budget_bytes: usize) -> usize {
-    let per_vec_bytes = naux.max(1).saturating_mul(8).saturating_mul(4);
-    let share = budget_bytes / 4;
-    let derived = (share / per_vec_bytes.max(1)).max(DAVIDSON_MIN_VECS);
-    derived.min(3 * naux.max(1))
+fn davidson_max_vecs(config: &PdepRpaConfig, naux: usize) -> usize {
+    use ferric_core::memory;
+    if config.eigensolver_max_vecs != 0 {
+        return config.eigensolver_max_vecs;
+    }
+    let per_vec = naux.max(1).saturating_mul(8).saturating_mul(4);
+    let max = 3 * naux.max(1);
+    let rule = memory::plan::WidthRule {
+        min: DAVIDSON_MIN_VECS.min(max),
+        max,
+        align: 1,
+    };
+    let budget = memory::resolve_numeric_budget(config.memory_budget_bytes);
+    if config.eigensolver != Eigensolver::Davidson {
+        // Not read by a solver: no choice to record.
+        return rule.width_within(budget.bytes / 4, per_vec);
+    }
+    let live = memory::resolve_budget_bytes(config.memory_budget_bytes) / 4;
+    let share = (budget, budget.bytes / 4);
+    rule.for_site("pdep-davidson", share, live, per_vec, "Davidson vectors")
 }
 
-/// The floor of [`davidson_default_max_vecs`].
+/// The floor of [`davidson_max_vecs`].
 const DAVIDSON_MIN_VECS: usize = 8;
 
 /// Called by a Davidson eigensolve that runs with the budget-derived cap
@@ -917,14 +947,7 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     // An explicit `eigensolver_max_vecs` still wins outright — a user who names
     // a subspace size gets it. Only the DEFAULT is budget-derived, and it is
     // capped at the historical 3·naux so an ample budget is unchanged.
-    let max_vecs = if config.eigensolver_max_vecs == 0 {
-        davidson_default_max_vecs(
-            naux,
-            ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-        )
-    } else {
-        config.eigensolver_max_vecs
-    };
+    let max_vecs = davidson_max_vecs(config, naux);
 
     // NOTE: these are references, not `b_ov.clone()` /
     // `eps_occ.clone()` / `eps_vir.clone()` owned copies moved into the
@@ -2174,16 +2197,7 @@ fn u_pdep_rpa_core(
         ));
     }
 
-    let max_vecs = if config.eigensolver_max_vecs == 0 {
-        // Budget-derived default, capped at the historical 3·naux (see the
-        // closed-shell path above).
-        davidson_default_max_vecs(
-            naux,
-            ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-        )
-    } else {
-        config.eigensolver_max_vecs
-    };
+    let max_vecs = davidson_max_vecs(config, naux);
 
     // Build per-spin Laplace quadratures if the Laplace χ₀ backend is
     // selected. Each spin has its own gap range so we keep two quadratures.
