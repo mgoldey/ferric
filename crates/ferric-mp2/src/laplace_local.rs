@@ -82,6 +82,7 @@ use ndarray::{s, Array2};
 use rayon::prelude::*;
 
 use crate::lmp2_amplitude::{checked_vvhv, column_expectations};
+use crate::worker_width::ordered_waves;
 
 /// Thresholds of the truncations; see the module doc.
 #[derive(Debug, Clone, Copy)]
@@ -567,15 +568,108 @@ pub fn sos_local_energy(
     };
 
     let t3 = Instant::now();
-    let e_os: f64 = points
-        .par_iter()
-        .zip(weights.par_iter())
-        .map(|(&t, &w)| {
-            let e = rotated_exp(&u, &eps_o, t);
-            let q = rotated_exp(&r, &eps_v, -t);
-            -w * point_energy(&h_hat, &dom, &e, &q)
-        })
-        .sum();
+    let mut e_os = 0.0;
+    ordered_waves(
+        points.len(),
+        points.len(),
+        |k| {
+            let e = rotated_exp(&u, &eps_o, points[k]);
+            let q = rotated_exp(&r, &eps_v, -points[k]);
+            -weights[k] * point_energy(&h_hat, &dom, &e, &q)
+        },
+        // Ascending point order, so the energy's bits do not depend on how
+        // rayon splits the points.
+        |_, e_k| e_os += e_k,
+    );
     st.t_points = t3.elapsed().as_secs_f64();
     Ok((e_os, st))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferric_core::basis;
+    use ferric_scf::rhf::{solve_rhf, RhfConfig};
+    use ferric_scf::screening::SchwarzBounds;
+
+    struct Fixture {
+        mol: Molecule,
+        bs: BasisSet,
+        obs: PreparedBasis,
+        dfbs: PreparedBasis,
+        rhf: ScfResult,
+    }
+
+    fn water() -> Fixture {
+        let mol = ferric_testkit::molecules::water_xyz();
+        let bs = basis::bundled("6-31g").unwrap();
+        let obs = PreparedBasis::new(&mol, &bs).unwrap();
+        let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &RhfConfig::default()).unwrap();
+        Fixture {
+            mol,
+            bs,
+            obs,
+            dfbs,
+            rhf,
+        }
+    }
+
+    fn energy(f: &Fixture, points: &[f64], weights: &[f64], budget: Option<usize>) -> f64 {
+        sos_local_energy(
+            &f.mol,
+            &f.obs,
+            &f.bs,
+            &f.dfbs,
+            Operator::coulomb(),
+            &f.rhf,
+            0,
+            LocalRadii::from_cutoff(1e6),
+            points,
+            weights,
+            budget,
+        )
+        .unwrap()
+        .0
+    }
+
+    fn in_pool<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(f)
+    }
+
+    /// Catches: the quadrature points summed by a rayon reduction, whose
+    /// grouping follows the pool size and the timing. Reference: the energies
+    /// of the points one at a time, added in point order.
+    #[test]
+    fn the_energy_is_the_point_order_sum_at_every_pool_size() {
+        let f = water();
+        let points: Vec<f64> = (0..11).map(|k| 0.013 * 1.9f64.powi(k)).collect();
+        let weights: Vec<f64> = points.iter().map(|t| 0.37 * t).collect();
+        let terms: Vec<f64> = (0..points.len())
+            .map(|k| energy(&f, &points[k..=k], &weights[k..=k], None))
+            .collect();
+        let serial = |r: &[f64]| r.iter().fold(0.0, |a, b| a + b);
+        let want = serial(&terms);
+        assert!(want < -1e-3, "vacuous energy {want:e}");
+        // Not vacuous: some two-way split of these terms has other bits.
+        assert!(
+            (1..terms.len()).any(|k| {
+                (serial(&terms[..k]) + serial(&terms[k..])).to_bits() != want.to_bits()
+            }),
+            "these terms cannot tell one grouping from another"
+        );
+        for threads in [1, 2, 3, 8] {
+            for _ in 0..5 {
+                let got = in_pool(threads, || energy(&f, &points, &weights, None));
+                assert_eq!(got.to_bits(), want.to_bits(), "{threads} threads");
+            }
+        }
+    }
 }

@@ -53,9 +53,9 @@ use ferric_core::memory::pool::{self, Reservation};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_mp2::worker_width::ordered_waves;
 use ferric_pcm::{tessera_mo_potential_blocks, PcmConfig, PcmContext};
 use ndarray::{s, Array1, Array2, ArrayView2};
-use rayon::prelude::*;
 
 /// `(n_tess)^2` matrices alive at once while the response matrix is built
 /// (`ferric_tddft::pcm::PCM_SETUP_MATRICES`).
@@ -235,6 +235,37 @@ fn state_specific_words(nt: usize, nocc: usize, nvir: usize, full: bool) -> usiz
         .saturating_add(front)
 }
 
+/// Most partial sums a direct term keeps. The tesserae are split into at most
+/// this many equal blocks, a function of their count only, so the grouping of
+/// the sum (and its bits) does not depend on the thread count.
+const TESSERA_BLOCKS: usize = 64;
+
+/// `-Σ_k term(k)` over `k < nt`, flattened row-major: each block of tesserae
+/// is summed by one task and the blocks are added in ascending order. Holds
+/// at most [`TESSERA_BLOCKS`] arrays of `dim`, small beside `L_vv`.
+fn tessera_sum(
+    nt: usize,
+    dim: (usize, usize),
+    term: impl Fn(usize) -> Array2<f64> + Sync + Send,
+) -> Array1<f64> {
+    let block = nt.div_ceil(TESSERA_BLOCKS).max(1);
+    let n_blocks = nt.div_ceil(block);
+    let mut sum = Array2::<f64>::zeros(dim);
+    ordered_waves(
+        n_blocks,
+        n_blocks,
+        |b| {
+            let mut acc = Array2::<f64>::zeros(dim);
+            for k in b * block..((b + 1) * block).min(nt) {
+                acc -= &term(k);
+            }
+            acc
+        },
+        |_, part| sum += &part,
+    );
+    Array1::from_iter(sum)
+}
+
 impl PcmBlock {
     /// Build the cavity, `Q_sym` at the response dielectric and `L` for the
     /// `(ia)` window `mos[:, first_act..nocc_total]` x `mos[:, nocc_total..+nvir]`.
@@ -412,28 +443,19 @@ impl PcmBlock {
             .view()
             .into_shape_with_order((no, nv))
             .expect("(nocc, nvir)");
-        let nt = ss.g_oo.nrows();
-        let y = (0..nt)
-            .into_par_iter()
-            .fold(
-                || Array2::<f64>::zeros((no, nv)),
-                |mut acc, k| {
-                    let g = ss
-                        .g_oo
-                        .row(k)
-                        .into_shape_with_order((no, no))
-                        .expect("(nocc, nocc)");
-                    let v = ss
-                        .l_vv
-                        .row(k)
-                        .into_shape_with_order((nv, nv))
-                        .expect("(nvir, nvir)");
-                    acc -= &g.dot(&xm).dot(&v);
-                    acc
-                },
-            )
-            .reduce(|| Array2::<f64>::zeros((no, nv)), |a, b| a + b);
-        Array1::from_iter(y.iter().copied())
+        tessera_sum(ss.g_oo.nrows(), (no, nv), |k| {
+            let g = ss
+                .g_oo
+                .row(k)
+                .into_shape_with_order((no, no))
+                .expect("(nocc, nocc)");
+            let v = ss
+                .l_vv
+                .row(k)
+                .into_shape_with_order((nv, nv))
+                .expect("(nvir, nvir)");
+            g.dot(&xm).dot(&v)
+        })
     }
 
     /// The direct term of B on one `(ia)` vector: `-Σ_k (L_ov^k Xᵀ) H_k`, with
@@ -453,27 +475,18 @@ impl PcmBlock {
             .expect("(nocc, nvir)")
             .t()
             .to_owned();
-        let nt = self.l.nrows();
-        let y = (0..nt)
-            .into_par_iter()
-            .fold(
-                || Array2::<f64>::zeros((no, nv)),
-                |mut acc, k| {
-                    let l = self
-                        .l
-                        .row(k)
-                        .into_shape_with_order((no, nv))
-                        .expect("(nocc, nvir)");
-                    let hk = h
-                        .row(k)
-                        .into_shape_with_order((no, nv))
-                        .expect("(nocc, nvir)");
-                    acc -= &l.dot(&xt).dot(&hk);
-                    acc
-                },
-            )
-            .reduce(|| Array2::<f64>::zeros((no, nv)), |a, b| a + b);
-        Array1::from_iter(y.iter().copied())
+        tessera_sum(self.l.nrows(), (no, nv), |k| {
+            let l = self
+                .l
+                .row(k)
+                .into_shape_with_order((no, nv))
+                .expect("(nocc, nvir)");
+            let hk = h
+                .row(k)
+                .into_shape_with_order((no, nv))
+                .expect("(nocc, nvir)");
+            l.dot(&xt).dot(&hk)
+        })
     }
 
     /// The diagonal of the direct term of A: `-L_aa^T Q L_ii` at `(ia, ia)`.
@@ -1112,6 +1125,47 @@ mod tests {
         );
         // Not a vacuous pass: the terms are there.
         assert!(a.iter().any(|v| v.abs() > 1e-4) && b.iter().any(|v| v.abs() > 1e-4));
+    }
+
+    /// Catches: the direct terms summed over the tesserae by a rayon
+    /// reduction, whose grouping follows the pool size and the timing.
+    #[test]
+    fn direct_terms_have_the_same_bits_at_every_pool_size() {
+        let pcm = PcmConfig::for_solvent("water")
+            .unwrap()
+            .with_lebedev_order(110)
+            .unwrap();
+        let w = water_scf(&pcm);
+        let cfg = BsePcm::new(pcm, 1.776).unwrap().with_state_specific(true);
+        let blk = block(&w, &cfg, true);
+        let x = pseudo_vec(w.nocc * w.nvir, 0.4);
+        let bits = |v: Array1<f64>| -> Vec<u64> { v.iter().map(|e| e.to_bits()).collect() };
+        // Not vacuous: one running sum over the tesserae has other bits than
+        // the blocks, so this input tells one grouping from another.
+        let ss = blk.ss.as_ref().unwrap();
+        let (no, nv) = (w.nocc, w.nvir);
+        let xm = x.view().into_shape_with_order((no, nv)).unwrap();
+        let mut running = Array2::<f64>::zeros((no, nv));
+        for k in 0..blk.l.nrows() {
+            let g = ss.g_oo.row(k).into_shape_with_order((no, no)).unwrap();
+            let v = ss.l_vv.row(k).into_shape_with_order((nv, nv)).unwrap();
+            running -= &g.dot(&xm).dot(&v);
+        }
+        let want_a = bits(blk.direct_a_apply(&x));
+        let want_b = bits(blk.direct_b_apply(&x));
+        assert!(blk.l.nrows() > TESSERA_BLOCKS, "one tessera per block");
+        assert_ne!(bits(Array1::from_iter(running)), want_a, "same grouping");
+        for threads in [1, 2, 3, 8] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            for _ in 0..10 {
+                let (a, b) = pool.install(|| (blk.direct_a_apply(&x), blk.direct_b_apply(&x)));
+                assert_eq!(bits(a), want_a, "A at {threads} threads");
+                assert_eq!(bits(b), want_b, "B at {threads} threads");
+            }
+        }
     }
 
     /// Catches a wrong sign or factor in `Sigma_pol` or in the direct diagonal:
