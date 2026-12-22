@@ -2516,7 +2516,11 @@ fn incore_candidates(
 /// [`metric_inverse_sqrt`] picks for `op`: for the Cholesky operators by one
 /// triangular solve ([`crate::rimp2::cholesky_whiten`], no explicit `L⁻¹`
 /// and half the flops of the GEMM), else the symmetric eigh factor (erf).
-fn whiten_b(v2c: &Array2<f64>, b: &Array2<f64>, op: Operator) -> Result<Array2<f64>, FerricError> {
+pub(crate) fn whiten_b(
+    v2c: &Array2<f64>,
+    b: &Array2<f64>,
+    op: Operator,
+) -> Result<Array2<f64>, FerricError> {
     use ferric_integrals::operator::OperatorKind;
     match op.kind {
         OperatorKind::ErfCoulomb | OperatorKind::Terf => Ok(metric_inverse_sqrt(v2c, op)?.dot(b)),
@@ -2537,12 +2541,26 @@ struct PairMaskCtx<'a> {
 }
 
 /// Where one pair's integrals come from.
-enum PairGram<'a> {
+pub(crate) enum PairGram<'a> {
     /// The scaled square `scale·(B̃_iᵀB̃_j)[a, b]` over every virtual.
     Square(ArrayView2<'a, f64>),
     /// The unscaled whitened factor columns `B̃_i`, `B̃_j` (rows = the aux
     /// functions used); the products are formed on the candidate subset.
     Factors(ArrayView2<'a, f64>, ArrayView2<'a, f64>),
+}
+
+impl PairGram<'_> {
+    /// The scaled block on `cand × cand`.
+    pub(crate) fn on_candidates(&self, cand: &[usize], scale: f64) -> Array2<f64> {
+        match self {
+            PairGram::Square(g) => g.select(Axis(0), cand).select(Axis(1), cand),
+            PairGram::Factors(bi, bj) => scaled_tdot(
+                bi.select(Axis(1), cand).view(),
+                bj.select(Axis(1), cand).view(),
+                scale,
+            ),
+        }
+    }
 }
 
 /// `scale · aᵀ b`.
@@ -2601,14 +2619,7 @@ fn pair_blocks_of(
             c.eps,
         );
     }
-    let g = match gram {
-        PairGram::Square(g) => g.select(Axis(0), cand).select(Axis(1), cand),
-        PairGram::Factors(bi, bj) => scaled_tdot(
-            bi.select(Axis(1), cand).view(),
-            bj.select(Axis(1), cand).view(),
-            sc,
-        ),
-    };
+    let g = gram.on_candidates(cand, sc);
     pair_blocks_screened(i, j, &g, cand, nv, c.f_vv, c.fo, c.fv, c.eps, c.fock_screen)
 }
 
@@ -2619,6 +2630,64 @@ fn pair_blocks_of(
 fn gram_partner_block(nv: usize) -> usize {
     const WIDE_GRAM_BYTES: usize = 32 << 20;
     (WIDE_GRAM_BYTES / (8 * nv * nv).max(1)).clamp(1, 32)
+}
+
+/// The tasks of [`with_pair_grams`]: `unique` (sorted by `i`) cut into runs of
+/// one occupied `i` and at most [`gram_partner_block`] partners. A function of
+/// the problem only.
+pub(crate) fn gram_tasks(unique: &[(usize, usize)], nv: usize) -> Vec<&[(usize, usize)]> {
+    let mut tasks = Vec::new();
+    let mut start = 0;
+    while start < unique.len() {
+        let i = unique[start].0;
+        let len = unique[start..].iter().take_while(|p| p.0 == i).count();
+        tasks.extend(unique[start..start + len].chunks(gram_partner_block(nv)));
+        start += len;
+    }
+    tasks
+}
+
+/// `f((i, j), candidates, gram)` for every pair of one [`gram_tasks`] task, in
+/// order, with the integrals of the dressed factor `bt` `(naux, no·nv)`.
+///
+/// The square blocks of the task's occupied `i` are formed by ONE wide
+/// product `B̃_iᵀ [B̃_j …]` over its partners and sliced per pair, instead of a
+/// gathered GEMM per pair. A partner whose candidate set is under half the
+/// virtuals keeps its own narrow products, which are cheaper than its square.
+pub(crate) fn with_pair_grams<C: AsRef<[usize]>, T>(
+    bt: ArrayView2<'_, f64>,
+    blk: &[(usize, usize)],
+    cands: &[C],
+    nv: usize,
+    scale: f64,
+    mut f: impl FnMut((usize, usize), &[usize], PairGram<'_>) -> T,
+) -> Vec<T> {
+    let cols = |k: usize| s![.., k * nv..(k + 1) * nv];
+    let b_i = bt.slice(cols(blk[0].0));
+    let square = |c: &C| 2 * c.as_ref().len() >= nv;
+    let n_sq = cands.iter().filter(|c| square(c)).count();
+    let mut rhs = Array2::<f64>::zeros((bt.nrows(), n_sq * nv));
+    let mut w = 0;
+    for (&(_, j), c) in blk.iter().zip(cands) {
+        if square(c) {
+            rhs.slice_mut(cols(w)).assign(&bt.slice(cols(j)));
+            w += 1;
+        }
+    }
+    let g_sq = scaled_tdot(b_i, rhs.view(), scale);
+    let mut w = 0;
+    blk.iter()
+        .zip(cands)
+        .map(|(&(i, j), c)| {
+            let gram = if square(c) {
+                w += 1;
+                PairGram::Square(g_sq.slice(cols(w - 1)))
+            } else {
+                PairGram::Factors(b_i, bt.slice(cols(j)))
+            };
+            f((i, j), c.as_ref(), gram)
+        })
+        .collect()
 }
 
 /// The aux rows of pair (i, j) under the ε-linked tail bound: the smallest
@@ -2662,7 +2731,7 @@ pub fn assemble_ragged_direct_aux(
     aux_tail_frac: Option<f64>,
     fock_screen: Option<f64>,
 ) -> Result<(Ragged, usize, f64, usize), FerricError> {
-    let (no, nv) = (lb.no, lb.nv);
+    let no = lb.no;
     let (f_oo, f_vv) = (&lb.f_oo, &lb.f_vv);
     let mut n_pairs_gated = 0usize;
     let keep_pair: Option<Vec<bool>> = pair_gate_cal.map(|cal| {
@@ -2671,8 +2740,6 @@ pub fn assemble_ragged_direct_aux(
         keep
     });
 
-    let fo: Vec<f64> = (0..no).map(|i| f_oo[(i, i)]).collect();
-    let fv: Vec<f64> = (0..nv).map(|a| f_vv[(a, a)]).collect();
     let (btilde, domain_fit) = match fit_radius_bohr {
         None => {
             let t = ferric_core::timing::Stage::start("lmp2:whiten B");
@@ -2682,6 +2749,52 @@ pub fn assemble_ragged_direct_aux(
         }
         Some(r) => (None, Some(DomainFit::new(lb, mol, dfbs, r))),
     };
+    let (rg, aux_dom_mean, aux_dom_max) = assemble_pairs(
+        (btilde.as_ref().map(|b| b.view()), domain_fit.as_ref()),
+        (f_oo, f_vv),
+        keep_pair.as_deref(),
+        (eps, scale),
+        aux_tail_frac,
+        fock_screen,
+    )?;
+    Ok((rg, n_pairs_gated, aux_dom_mean, aux_dom_max))
+}
+
+/// The Eq-8 ragged system of a caller-supplied dressed factor `b`
+/// `(rows, no·nv)`, `(ia|jb) = Σ_P b[P, i·nv+a] b[P, j·nv+b]`, with the
+/// localized Fock blocks `(f_oo, f_vv)`: [`assemble_ragged_direct`] after its
+/// whitening, with every pair a candidate.
+pub fn assemble_ragged_on_factor(
+    b: ArrayView2<'_, f64>,
+    (f_oo, f_vv): (&Array2<f64>, &Array2<f64>),
+    eps: f64,
+) -> Result<Ragged, FerricError> {
+    let ov = f_oo.nrows() * f_vv.nrows();
+    if b.ncols() != ov {
+        return Err(FerricError::General(format!(
+            "the dressed factor has {} columns, expected no*nv = {ov}",
+            b.ncols()
+        )));
+    }
+    assemble_pairs((Some(b), None), (f_oo, f_vv), None, (eps, 1.0), None, None).map(|r| r.0)
+}
+
+/// The pair stage of [`assemble_ragged_direct_aux`], from the whitened factor
+/// or the per-pair domain fits (exactly one of `source` is `Some`), over the
+/// pairs `keep_pair` (`no × no`; `None`: all) keeps. Returns `(ragged, mean and
+/// largest number of aux functions used per pair)`.
+fn assemble_pairs(
+    source: (Option<ArrayView2<'_, f64>>, Option<&DomainFit<'_>>),
+    (f_oo, f_vv): (&Array2<f64>, &Array2<f64>),
+    keep_pair: Option<&[bool]>,
+    (eps, scale): (f64, f64),
+    aux_tail_frac: Option<f64>,
+    fock_screen: Option<f64>,
+) -> Result<(Ragged, f64, usize), FerricError> {
+    let (btilde, domain_fit) = source;
+    let (no, nv) = (f_oo.nrows(), f_vv.nrows());
+    let fo: Vec<f64> = (0..no).map(|i| f_oo[(i, i)]).collect();
+    let fv: Vec<f64> = (0..nv).map(|a| f_vv[(a, a)]).collect();
     // Schwarz on the SCALED integrals: |scale·J| <= (√s·q)_ia (√s·q)_jb
     let sq = scale.sqrt();
     let q: Option<(Vec<f64>, Vec<f64>)> = btilde.as_ref().map(|bt| {
@@ -2728,7 +2841,7 @@ pub fn assemble_ragged_direct_aux(
     let tail_budget = aux_tail_frac.map(|f| f * eps);
     let unique: Vec<(usize, usize)> = (0..no)
         .flat_map(|i| (i..no).map(move |j| (i, j)))
-        .filter(|&(i, j)| keep_pair.as_ref().map_or(true, |kp| kp[i * no + j]))
+        .filter(|&(i, j)| keep_pair.map_or(true, |kp| kp[i * no + j]))
         .collect();
     let ctx = PairMaskCtx {
         f_vv,
@@ -2747,57 +2860,19 @@ pub fn assemble_ragged_direct_aux(
     type PairOut = (Vec<PairBlock>, usize);
     let t_pairs = ferric_core::timing::Stage::start("lmp2:pair blocks");
     let per_pair: Vec<PairOut> = match (&btilde, &n_block, tail_budget) {
-        // Every pair reads all of B̃: the square blocks of one occupied i are
-        // formed by ONE wide product `B̃_iᵀ [B̃_j …]` over a fixed block of its
-        // partners and sliced per pair, instead of a gathered GEMM per pair.
-        // A partner whose candidate set is under half the virtuals keeps its
-        // two rectangular products, which are cheaper than its square. The
-        // tasks (i, partner block) are a function of the problem only, and
-        // are collected in `unique` order.
+        // Every pair reads all of B̃, through the wide products of
+        // `with_pair_grams`; collected in `unique` order.
         (Some(bt), None, _) => {
-            let naux = bt.nrows();
-            let mut tasks: Vec<&[(usize, usize)]> = Vec::new();
-            let mut start = 0;
-            while start < unique.len() {
-                let i = unique[start].0;
-                let len = unique[start..].iter().take_while(|p| p.0 == i).count();
-                tasks.extend(unique[start..start + len].chunks(gram_partner_block(nv)));
-                start += len;
-            }
-            let per_task: Vec<Vec<PairOut>> = tasks
+            let per_task: Vec<Vec<PairOut>> = gram_tasks(&unique, nv)
                 .par_iter()
                 .map(|blk| {
-                    let i = blk[0].0;
-                    let cols = |k: usize| s![.., k * nv..(k + 1) * nv];
-                    let b_i = bt.slice(cols(i));
-                    let cands: Vec<Vec<usize>> = blk.iter().map(|&(_, j)| cands_of(i, j)).collect();
-                    let square = |c: &Vec<usize>| 2 * c.len() >= nv;
-                    let n_sq = cands.iter().filter(|c| square(c)).count();
-                    let mut rhs = Array2::<f64>::zeros((naux, n_sq * nv));
-                    let mut w = 0;
-                    for (&(_, j), c) in blk.iter().zip(&cands) {
-                        if square(c) {
-                            rhs.slice_mut(cols(w)).assign(&bt.slice(cols(j)));
-                            w += 1;
+                    let cands: Vec<Vec<usize>> = blk.iter().map(|&(i, j)| cands_of(i, j)).collect();
+                    with_pair_grams(bt.view(), blk, &cands, nv, scale, |(i, j), cand, gram| {
+                        if cand.is_empty() {
+                            return (Vec::new(), 0);
                         }
-                    }
-                    let g_sq = scaled_tdot(b_i, rhs.view(), scale);
-                    let mut w = 0;
-                    blk.iter()
-                        .zip(&cands)
-                        .map(|(&(_, j), cand)| {
-                            if cand.is_empty() {
-                                return (Vec::new(), 0);
-                            }
-                            let gram = if square(cand) {
-                                w += 1;
-                                PairGram::Square(g_sq.slice(cols(w - 1)))
-                            } else {
-                                PairGram::Factors(b_i, bt.slice(cols(j)))
-                            };
-                            (pair_blocks_of(i, j, cand, gram, &ctx), naux)
-                        })
-                        .collect()
+                        (pair_blocks_of(i, j, cand, gram, &ctx), bt.nrows())
+                    })
                 })
                 .collect();
             per_task.into_iter().flatten().collect()
@@ -2859,12 +2934,7 @@ pub fn assemble_ragged_direct_aux(
         aux_sizes.iter().sum::<usize>() as f64 / aux_sizes.len() as f64
     };
     let aux_dom_max = aux_sizes.iter().copied().max().unwrap_or(0);
-    Ok((
-        Ragged::from_pairs(pairs),
-        n_pairs_gated,
-        aux_dom_mean,
-        aux_dom_max,
-    ))
+    Ok((Ragged::from_pairs(pairs), aux_dom_mean, aux_dom_max))
 }
 
 /// Same as [`amplitude_lmp2`], with a caller-supplied virtual space — the
