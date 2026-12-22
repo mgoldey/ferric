@@ -11279,6 +11279,68 @@ def numeric_budget(budget_bytes: int | None = None) -> tuple[int, str]:
     Never what is free."""
     ...
 
+def plan_contraction(
+    spec: str,
+    shapes: Sequence[Sequence[int]],
+    budget_bytes: int,
+    placements: Sequence[str | int | tuple[str, int, str]] | None = None,
+    output: str | tuple[str, int, str] | None = None,
+) -> dict[str, Any]:
+    """How a contraction would run within ``budget_bytes``: which one index to
+    split, how wide, what is read and what is held. Runs nothing.
+
+    ``spec`` is an ``einsum`` spec of two or more operands, evaluated left to
+    right; unlike ``einsum``, a step's output may list the right term's free
+    indices first. ``placements`` (default: all in memory) has one entry per
+    operand: ``"memory"``; an int, the earlier operand it is the same tensor
+    as; or ``(index, rows, tier)``, panels of ``rows`` along ``index`` with
+    ``tier`` ``"memory"``, ``"disk"`` or ``"recompute"``. ``output`` is
+    ``"memory"`` (the default) or panels over its first index in memory or on
+    disk.
+
+    Keys: the arguments (``spec``, ``shapes``, ``budget_bytes``,
+    ``placements``, ``output``), ``split`` (None, or ``index``, ``class``, ``extent``, ``width``,
+    ``slices``), ``steps`` (each ``spec``, ``swapped``, ``classes``,
+    ``per_slice``, ``stream``, ``flops``, ``transient_elems``), ``resident``
+    (``(label, f64)`` pairs), ``flops``, ``bytes_read``, ``bytes_recomputed``,
+    ``bytes_written``, ``peak_bytes``, ``fits`` (False: this is the smallest
+    plan and it exceeds the budget), ``memory_plan`` and ``text``. The plan
+    never depends on the thread count. ValueError on a bad spec, shape or
+    placement."""
+    ...
+
+def execute_contraction(
+    plan: dict[str, Any],
+    operands: Sequence[
+        NDArray[np.float64]
+        | PanelStore
+        | Panels
+        | Callable[[int, NDArray[np.float64]], NDArray[np.float64] | None]
+        | int
+    ],
+    out: NDArray[np.float64] | PanelStore | None = None,
+    scale: float = 1.0,
+    beta: float = 0.0,
+) -> tuple[Any, dict[str, int]]:
+    """Run a plan of ``plan_contraction``: ``out = scale * contraction + beta *
+    out``, sliced and streamed as the plan lists it.
+
+    One entry of ``operands`` per operand, placed as planned: an array for
+    ``"memory"`` (copied first unless C-contiguous); an int for the same tensor
+    as an earlier operand; and for ``(index, rows, tier)`` a ``PanelStore`` or
+    ``Panels`` in any tier, with ``rows`` rows per panel, whose rows run along
+    ``index`` and whose columns are the other indices in the term's order, or a
+    producer ``f(r0, panel)`` that fills (or returns) those rows each time they
+    are needed. The same plan gives the same bits in every tier; a new plan for
+    another tier may cut elsewhere and round differently.
+
+    ``out`` is a writable C-contiguous array (default: a new one) or, for an
+    output planned as panels, a ``PanelStore`` over its first index; one on disk
+    needs ``beta=0``. Returns ``(out, moved)`` with ``bytes_read``,
+    ``bytes_recomputed`` and ``bytes_written``. ValueError when an operand is not
+    as planned or the plan was edited; an exception of a producer propagates."""
+    ...
+
 def widest_fitting(max: int, fits: Callable[[int], bool]) -> int:
     """Widest ``w`` in ``1..=max`` with ``fits(w)`` (monotone; bisection), or 1."""
     ...
