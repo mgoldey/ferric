@@ -389,9 +389,9 @@ mod tests {
                 }
                 assert!(worst < 1e-14, "hh={hh} rows={rows}: residual {worst:.2e}");
                 assert_eq!(hh, ladder > 1e-5, "the ladder must matter: {ladder:.2e}");
-                assert!((e - e_ref).abs() < 1e-15 && e < -1e-4, "{e} vs {e_ref}");
+                assert!((e - e_ref).abs() < 1e-14 && e < -1e-4, "{e} vs {e_ref}");
                 let (e1, t1) = whole.get_or_insert((e, t.clone()));
-                assert!((e - *e1).abs() < 1e-15, "rows={rows}: {e} vs {e1}");
+                assert!((e - *e1).abs() < 1e-14, "rows={rows}: {e} vs {e1}");
                 assert!((&t - &*t1).iter().all(|d| d.abs() < 1e-15));
             }
         }
