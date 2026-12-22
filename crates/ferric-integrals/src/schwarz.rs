@@ -876,19 +876,6 @@ mod tests {
         }
     }
 
-    fn ensure_tables() -> bool {
-        static INIT: std::sync::Once = std::sync::Once::new();
-        INIT.call_once(|| {
-            if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-                let d = concat!(env!("CARGO_MANIFEST_DIR"), "/../../terf-tables");
-                if std::path::Path::new(d).is_dir() {
-                    std::env::set_var("FERRIC_TERF_TABLE_DIR", d);
-                }
-            }
-        });
-        std::env::var("FERRIC_TERF_TABLE_DIR").is_ok()
-    }
-
     /// Hydrogen STO-3G plus one extra shell of angular momentum `l`.
     fn h2_with_shell(l: i32) -> PreparedBasis {
         let mol = Molecule::load_xyz("../../testdata/molecules/h2.xyz").unwrap();
@@ -961,10 +948,7 @@ mod tests {
     /// pair). l = 6 reaches the engine's table depth on the (ii|ii) diagonal.
     #[test]
     fn terfc_engine_refusal_is_an_error_not_a_floor() {
-        if !ensure_tables() {
-            eprintln!("SKIP: terf tables absent");
-            return;
-        }
+        ferric_testkit::paths::use_terf_tables();
         let prep = h2_with_shell(6);
         let op = Operator::terfc(2.0);
         let shell = (0..prep.nshells())

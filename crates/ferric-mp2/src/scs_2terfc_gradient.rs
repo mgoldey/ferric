@@ -343,7 +343,7 @@ mod tests {
     use ferric_scf::rhf::solve_rhf;
     use ferric_scf::Spin;
     use ferric_testkit::compare::{max_abs, max_abs_diff};
-    use std::path::Path;
+    use ferric_testkit::paths::use_terf_tables;
 
     const WATER: &str = "3\nwater, off C2v\nO 0.02 -0.01 0.117790\nH 0.0 0.785453 -0.451161\nH 0.03 -0.735453 -0.491161\n";
     const OH: &str = "2\nOH\nO 0 0 0\nH 0 0 0.97\n";
@@ -360,25 +360,6 @@ mod tests {
     /// `≲ 8e-11`. Operation-order rounding of the summed `Imat`, `P` and RI
     /// response is `≈ 1e-14` relative to `max |g| ≲ 0.1`. So `1e-10`.
     const ANCHOR_BAR: f64 = 1e-10;
-
-    static TABLES: std::sync::Once = std::sync::Once::new();
-
-    /// The terfc table engine reads `FERRIC_TERF_TABLE_DIR`; point it at the
-    /// committed tables when unset, and fail (never skip) when absent.
-    fn ensure_tables() {
-        TABLES.call_once(|| {
-            if std::env::var("FERRIC_TERF_TABLE_DIR").is_ok() {
-                return;
-            }
-            let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../terf-tables");
-            assert!(
-                repo.join("16_4_2.bin").is_file(),
-                "terfc tables not found at {}",
-                repo.display()
-            );
-            std::env::set_var("FERRIC_TERF_TABLE_DIR", &repo);
-        });
-    }
 
     fn scf_cfg(fit: bool) -> RhfConfig {
         let mut cfg = RhfConfig::default()
@@ -409,7 +390,7 @@ mod tests {
     }
 
     fn closed(xyz: &str, fit: bool) -> Closed {
-        ensure_tables();
+        use_terf_tables();
         let mol = Molecule::parse_xyz(xyz, 0, 1).unwrap();
         let obs = PreparedBasis::new(&mol, &basis::bundled("6-31g").unwrap()).unwrap();
         let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
@@ -637,7 +618,7 @@ mod tests {
     /// single-term gradients minus the reference gradient.
     #[test]
     fn open_shell_scs_2terfc_one_zvector_is_the_sum_of_its_terms() {
-        ensure_tables();
+        use_terf_tables();
         let mol = Molecule::parse_xyz(OH, 0, 2).unwrap();
         let obs = PreparedBasis::new(&mol, &basis::bundled("6-31g").unwrap()).unwrap();
         let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
@@ -689,7 +670,7 @@ mod tests {
     /// reference and the configurations the energy refuses.
     #[test]
     fn scs_2terfc_gradient_refuses_what_it_does_not_differentiate() {
-        ensure_tables();
+        use_terf_tables();
         let mol = Molecule::parse_xyz(OH, 0, 2).unwrap();
         let obs = PreparedBasis::new(&mol, &basis::bundled("sto-3g").unwrap()).unwrap();
         let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();

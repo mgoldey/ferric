@@ -29,6 +29,7 @@ use ferric_core::{basis, mol::Molecule};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::{Engine, TerfLibint2Braket};
 use ferric_integrals::operator::Operator;
+use ferric_testkit::paths::use_terf_tables;
 use std::sync::Barrier;
 use std::time::Instant;
 
@@ -40,8 +41,7 @@ fn env_or<T: std::str::FromStr>(k: &str, d: T) -> T {
 }
 
 fn table_dir() -> String {
-    std::env::var("FERRIC_TERF_TABLE_DIR")
-        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../terf-tables").into())
+    use_terf_tables().display().to_string()
 }
 
 #[derive(Clone, Copy, Debug)]
