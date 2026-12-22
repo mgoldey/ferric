@@ -101,7 +101,7 @@ fn skipped_pairs_are_the_engines_nulls_and_the_fill_is_unchanged() {
     };
     let (loose, tight, off) = (at(1e-14), at(1e-20), at(0.0));
     assert!(off.is_empty(), "precision 0 screens no primitive");
-    assert!(0 < tight.len() && tight.len() < loose.len());
+    assert!(!tight.is_empty() && tight.len() < loose.len());
     for (a, b) in Triangle::Lower.pairs(nsh) {
         assert!(loose.contains(a, b) || !tight.contains(a, b));
     }
