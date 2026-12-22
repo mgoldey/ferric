@@ -52,6 +52,8 @@ pub mod energy;
 /// over the ov panels of `B(P|ia)` from any source (memory, disk, recomputed).
 pub mod panel_freq;
 
+/// The closed-shell dRPA energy over MPI ranks with `B(P|ia)` distributed.
+pub mod dist_rpa;
 pub mod energy_route;
 /// RPA variants with exchange (SOSEX, RPAx-I/II, RPAX2, Szabo-Ostlund), dense reference route.
 pub mod exchange_variants;
@@ -61,10 +63,6 @@ pub mod gradient;
 pub mod gradient_analytic;
 /// Laplace-separable chi0 kernel for the PDEP dielectric matvec.
 pub mod laplace_chi0;
-/// The closed-shell dRPA energy over MPI ranks with `B(P|ia)` distributed.
-pub mod dist_rpa;
-/// The distributed auxiliary response matrix and its log-determinant.
-pub mod ring_response;
 /// MPI-distributed PDEP-RPA frequency quadrature.
 #[cfg(feature = "mpi")]
 pub mod mpi_rpa;
@@ -81,6 +79,8 @@ pub mod property_bundle;
 pub mod quadrature;
 /// Dielectric response eigenmodes as real-space aux-basis densities.
 pub mod response_modes;
+/// The distributed auxiliary response matrix and its log-determinant.
+pub mod ring_response;
 /// Short-range MP2 + long-range RPA composite method.
 pub mod rs_mp2_rpa;
 pub mod rs_mp2_rpa_local;
