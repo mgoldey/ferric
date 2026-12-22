@@ -81,7 +81,10 @@ pub const F64_BYTES: usize = 8;
 ///
 /// A width that k-blocks an accumulation changes the last bits, so a width
 /// must be a function of the shape and the bytes it may use, never of the
-/// thread count or the storage tier. Every width helper goes through
+/// thread count or the storage tier. Those bytes must come from
+/// [`numeric_budget`](super::numeric_budget), not from live memory or what a
+/// pool has left; a kernel that can hold a fixed block cuts its sum with
+/// [`SumBlocks`] instead, and the budget then moves no bits at all. Every width helper goes through
 /// [`width_within`](WidthRule::width_within) (or [`widest_fitting`] when its
 /// cost is not linear in the width) so the rule is stated once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +117,83 @@ impl WidthRule {
         let align = self.align.max(1);
         (clamped - clamped % align).max(self.min)
     }
+}
+
+/// Terms per block of a long accumulated sum: a GEMM whose contracted
+/// dimension is this runs near full speed, and a sum of block sums has a
+/// smaller rounding bound than one long sum.
+pub const SUM_BLOCK: usize = 256;
+
+/// How a sum over `0..n` is cut: into blocks of `block` terms at multiples of
+/// `block`, added in order, of which `outer` terms' worth are held at a time.
+///
+/// `block` decides the bits and is a constant of the kernel, so every budget
+/// that holds one block gives the same bits; `outer`, a multiple of it (or
+/// `n`), sets only memory and I/O. A budget too small for one block narrows
+/// the block itself: that run differs in the last digits and must say so
+/// ([`SumBlocks::narrowed_from`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SumBlocks {
+    /// Terms per block, at least 1.
+    pub block: usize,
+    /// Terms held at a time: a multiple of `block`, or `n`.
+    pub outer: usize,
+}
+
+impl SumBlocks {
+    /// The cut of `0..n` into blocks of `block` terms (all of `n` when that is
+    /// fewer) whose `outer` terms of `per_term_bytes` each fit `avail_bytes`.
+    #[must_use]
+    pub fn within(n: usize, block: usize, avail_bytes: usize, per_term_bytes: usize) -> Self {
+        let n = n.max(1);
+        let block = block.clamp(1, n);
+        let fit = WidthRule::up_to(n).width_within(avail_bytes, per_term_bytes);
+        if fit < block {
+            return SumBlocks {
+                block: fit,
+                outer: fit,
+            };
+        }
+        SumBlocks {
+            block,
+            outer: if fit == n { n } else { fit - fit % block },
+        }
+    }
+
+    /// The nominal block (`block`, or `n` when that is fewer) if the budget
+    /// did not hold it and this cut is narrower.
+    #[must_use]
+    pub fn narrowed_from(&self, n: usize, block: usize) -> Option<usize> {
+        let nominal = block.clamp(1, n.max(1));
+        (self.block < nominal).then_some(nominal)
+    }
+
+    /// The outer spans `[p0, p1)` of `0..n`.
+    pub fn spans(&self, n: usize) -> impl Iterator<Item = (usize, usize)> {
+        let outer = self.outer.max(1);
+        (0..n).step_by(outer).map(move |p| (p, (p + outer).min(n)))
+    }
+
+    /// The blocks inside `[p0, p1)`, cut at multiples of `block` counted from
+    /// zero, so any span of whole blocks gives the same blocks.
+    pub fn blocks_in(&self, p0: usize, p1: usize) -> impl Iterator<Item = (usize, usize)> {
+        sum_blocks(self.block, p0, p1)
+    }
+}
+
+/// `[p0, p1)` cut at the multiples of `block` counted from zero.
+pub fn sum_blocks(block: usize, p0: usize, p1: usize) -> impl Iterator<Item = (usize, usize)> {
+    let block = block.max(1);
+    let mut lo = p0;
+    std::iter::from_fn(move || {
+        if lo >= p1 {
+            return None;
+        }
+        let hi = ((lo / block + 1) * block).min(p1);
+        let out = (lo, hi);
+        lo = hi;
+        Some(out)
+    })
 }
 
 /// The widest `w` in `1..=max` for which `fits(w)` holds, or 1 when even
