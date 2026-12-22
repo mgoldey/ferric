@@ -29,8 +29,7 @@ struct Fixture {
 
 /// One dressing site: the path's name, its energy, and the `par_gemm` block
 /// count it must produce (`ceil(columns / PAR_GEMM_COL_BLOCK)` for its one
-/// dressing GEMM; no other `par_gemm` call is reached on these paths). The
-/// pair loop of `compute_mo` has none.
+/// dressing GEMM; no other `par_gemm` call is reached on these paths).
 struct Slot {
     name: &'static str,
     run: fn(&Fixture) -> f64,
@@ -54,8 +53,7 @@ const SLOTS: [Slot; 4] = [
                 .compute_mo(&f.mol, &f.obs, &f.dfbs, f.op, &f.rhf, 0)
                 .unwrap()
         },
-        // Dressed inside the shared AO→MO pass, not by a `par_gemm`.
-        dressed_columns: |_| 0,
+        dressed_columns: nov,
     },
     Slot {
         name: "compute_ao",
