@@ -21,6 +21,7 @@
 
 use crate::ao_grid::AoGridKind;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::NOMINAL_BUDGET_BYTES;
 use ferric_core::mol::Molecule;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ndarray::{Array2, Array3, ArrayView1, ArrayView2, Axis, Zip};
@@ -634,10 +635,11 @@ fn grad_batch_point_elems(nbf: usize, kind: AoGridKind, is_uks: bool) -> usize {
 /// `available_bytes()`, which is capacity minus what THIS job has reserved, a
 /// deterministic function of which planes are held, capped by a SET budget
 /// (explicit or environment). An auto-detected budget is a live
-/// `MemAvailable` reading, so it never sizes the width: with no pool and no
-/// set budget the ceiling is the fixed [`UNBUDGETED_GRAD_CEILING_BYTES`].
-/// Reading `0.8 x MemAvailable` there made the width, and so the gradient's
-/// last bits, follow ambient memory.
+/// `MemAvailable` reading, and so is the capacity of the pool installed from
+/// it: with no set budget the ceiling is [`NOMINAL_BUDGET_BYTES`] in a pool,
+/// and the fixed [`UNBUDGETED_GRAD_CEILING_BYTES`] without one. A pool with
+/// less than its ceiling left still narrows the batch, and the run says so
+/// ([`running_grad_batch_size`]).
 fn grad_working_budget() -> usize {
     grad_working_budget_from(
         ferric_core::memory::resolve_budget(None),
@@ -661,7 +663,7 @@ fn grad_working_budget_from(
 ) -> usize {
     match (pool_available, res.explicit_bytes()) {
         (Some(free), Some(set)) => free.min(set),
-        (Some(free), None) => free,
+        (Some(free), None) => free.min(NOMINAL_BUDGET_BYTES),
         (None, Some(set)) => set,
         (None, None) => UNBUDGETED_GRAD_CEILING_BYTES,
     }
@@ -705,19 +707,32 @@ fn resolve_grad_batch_size(
 
 /// [`resolve_grad_batch_size`] for a whole-grid gradient about to run at the
 /// width (Hessian-level AO planes, grid response on) against
-/// [`grad_working_budget`]; a width collapsed to one point is reported
+/// [`grad_working_budget`]. A width that the pool made narrower than the
+/// numeric budget's is recorded as a change
+/// ([`ferric_core::memory::choices`]); one collapsed to one point is reported
 /// ([`ferric_core::memory::warn_width_collapsed`]).
 fn running_grad_batch_size(nbf: usize, npts: usize, natoms: usize, is_uks: bool) -> usize {
+    use ferric_core::memory::{choices, pool, resolve_numeric_budget};
     let budget = grad_working_budget();
-    let width = resolve_grad_batch_size(
-        nbf,
-        npts,
-        natoms,
-        AoGridKind::ValueGradHess,
-        is_uks,
-        true,
-        budget,
-    );
+    let at = |bytes: usize| {
+        let kind = AoGridKind::ValueGradHess;
+        resolve_grad_batch_size(nbf, npts, natoms, kind, is_uks, true, bytes)
+    };
+    let width = at(budget);
+    if let Some(free) = pool::global_available_bytes() {
+        const SITE: &str = "xc-gradient-batch";
+        let numeric = resolve_numeric_budget(None);
+        let want = at(numeric.bytes);
+        let chosen = format!("{width} of {npts} grid points per batch");
+        if width < want {
+            let why = format!("{:.3} GB free do not hold {want}", free as f64 / 1e9);
+            choices::record_changed(SITE, chosen, numeric, why);
+        } else if width < npts {
+            choices::record_narrowed(SITE, chosen, numeric, "the whole grid does not fit");
+        } else {
+            choices::record(SITE, chosen, numeric);
+        }
+    }
     if width == 1 && npts > 1 {
         ferric_core::memory::warn_width_collapsed(
             "KS-DFT XC-gradient grid batch",
@@ -2509,7 +2524,8 @@ mod budget_tests {
     }
 
     /// An auto-detected budget (a live `MemAvailable` reading) never sizes
-    /// the width: two very different readings give the same fixed ceiling. A
+    /// the width: two very different readings, with or without a pool, give the
+    /// same fixed ceiling. A
     /// set budget and the pool's ledger still do.
     #[test]
     fn an_unset_budget_never_sizes_the_gradient_width_from_live_memory() {
@@ -2519,10 +2535,10 @@ mod budget_tests {
         for source in [BudgetSource::AutoDetected, BudgetSource::Fallback] {
             assert_eq!(grad_working_budget_from(r(1 << 20, source), None), fixed);
             assert_eq!(grad_working_budget_from(r(1 << 40, source), None), fixed);
-            assert_eq!(
-                grad_working_budget_from(r(1 << 20, source), Some(5000)),
-                5000
-            );
+            let in_pool = |free| grad_working_budget_from(r(1 << 20, source), Some(free));
+            assert_eq!(in_pool(5000), 5000);
+            assert_eq!(in_pool(1 << 40), NOMINAL_BUDGET_BYTES);
+            assert_eq!(in_pool(1 << 41), NOMINAL_BUDGET_BYTES);
         }
         assert_eq!(
             grad_working_budget_from(r(123, BudgetSource::Explicit), None),
