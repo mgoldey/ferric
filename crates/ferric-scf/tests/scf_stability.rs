@@ -968,6 +968,12 @@ fn davidson_single_root_converges_inside_a_symmetry_block() {
          missed root, and why the whole BLOCK must converge",
         bad.residual
     );
+    assert!(
+        !bad.lowest_confirmed
+            && bad.verdict() == ferric_scf::stability::StabilityVerdict::Indeterminate,
+        "a block of one root confirms nothing about lower ones: {}",
+        bad.summary()
+    );
 
     // The defended default must get it right.
     let good = uhf_internal_stability(&ctx, &inp, &StabilityConfig::default()).unwrap();
@@ -981,6 +987,7 @@ fn davidson_single_root_converges_inside_a_symmetry_block() {
         "the DEFAULT config must find the true lowest root {dense_lo:+e}, got {:+e}",
         good.lowest_eigenvalue
     );
+    assert!(good.lowest_confirmed, "{}", good.summary());
     assert!(
         StabilityConfig::default().n_block >= 2,
         "the n_block default must stay >= 2: n_block = 1 silently returns the \

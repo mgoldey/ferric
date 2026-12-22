@@ -38,7 +38,7 @@ TDHF.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-tddft/src/tddft.rs::{run_tddft,build_a_matrix,build_b_matrix,solve_tda,solve_casida}`, `ferric-core/src/davidson.rs::{davidson_tda,davidson_casida}` |
+| Rust | `ferric-tddft/src/tddft.rs::{run_tddft,build_a_matrix,build_b_matrix,solve_tda,solve_casida}`, `ferric-solve/src/response.rs::davidson_tda`, `ferric-core/src/davidson.rs::davidson_casida` |
 | CLI | `method.kind = "tda"` or `"tddft"`, `[tddft]` section |
 | Python | `run_tddft(method="tda" \| "casida")` |
 
@@ -381,8 +381,8 @@ and $M$, all $d\times d$ with $d = n_on_v$. Memory grows as $N^4$ and each
 counts the co-resident $d^2$ matrices and the RI tensors, and a run over
 budget is an error.
 
-The Davidson solvers in `ferric-core/src/davidson.rs` hold only a
-subspace. They need products by $\mathbf A$ (TDA) or by
+The Davidson solvers (`ferric-solve/src/response.rs` for TDA,
+`ferric-core/src/davidson.rs` for Casida) hold only a subspace. They need products by $\mathbf A$ (TDA) or by
 $\mathbf A\pm\mathbf B$ (Casida), which `matvec.rs` supplies for a closed
 shell and the unrestricted operator for an open shell (section @sec:unrestricted). The
 preconditioner is the diagonal $D_{ia} = \Delta_i^a$.
@@ -407,20 +407,22 @@ Why not the plain $Pr$? Where $\mathbf A$ is close to diagonal on the
 support of $x$, $\mathbf Ax \approx Dx$, so $r \approx (D - \theta)x$ and
 $Pr = (\theta - D)^{-1}r \approx -x$. The new direction is then almost the
 Ritz vector the subspace already holds, and the solver stalls. Removing the
-$x$ part first keeps the step in the complement. `ferric-core/src/davidson.rs::diagonal_correction` is the
+$x$ part first keeps the step in the complement. `ferric-solve/src/precond.rs::olsen_correction` is the
 equation:
 
-<!-- excerpt: ferric-core/src/davidson.rs::diagonal_correction -->
+<!-- excerpt: ferric-solve/src/precond.rs::olsen_correction -->
 ```rust
-let p = inverse_shifted_diag(theta, diag);
-let pr = &p * r;
-let px = &p * x;
-let den = x.dot(&px);
-if den.is_finite() && den != 0.0 {
-    let eps = x.dot(&pr) / den;
+let mut px = x.to_vec();
+zip_apply(r, diag, |t, d| *t /= floored(theta - d));
+zip_apply(&mut px, diag, |t, d| *t /= floored(theta - d));
+let den = LaneDot::dot(x, &px);
+let eps = LaneDot::dot(x, r) / den;
+if den.is_finite() && den != 0.0 && eps.is_finite() {
+    zip_apply(r, &px, |t, p| *t -= eps * p);
 ```
 
-`inverse_shifted_diag` floors $|\theta - D|$ at `PRECOND_FLOOR`, and
+`r` holds $r$ on entry, $Pr$ after the second line and $t$ at the end.
+`floored` keeps $|\theta - D|$ at least `PRECOND_FLOOR`, and
 $\epsilon$ is skipped when $x^{\mathsf T}Px$ is not finite or vanishes.
 
 > **Verified equation {#eq:td-davidson-olsen}** · Olsen's correction is orthogonal to the Ritz vector
@@ -432,10 +434,10 @@ $\epsilon$ is skipped when $x^{\mathsf T}Px$ is not finite or vanishes.
 > | Proof | `scripts/tddft_response_sympy.py`, claim olsen |
 > | Negative control | the plain $Pr$ has a component along $x$ |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-core/src/davidson.rs::diagonal_correction` |
-> | Code test | `tda_matches_dense_eigh` in `crates/ferric-core/src/davidson.rs` |
+> | Code | `ferric-solve/src/precond.rs::olsen_correction` |
+> | Code test | `tda_matches_dense_eigh` in `crates/ferric-solve/tests/response.rs` |
 >
-> <!-- verified: id=td.davidson.olsen; script=scripts/tddft_response_sympy.py; claim=olsen; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-core/src/davidson.rs::diagonal_correction; rust_test=ferric-core/src/davidson.rs::tda_matches_dense_eigh; registry=tddft -->
+> <!-- verified: id=td.davidson.olsen; script=scripts/tddft_response_sympy.py; claim=olsen; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-solve/src/precond.rs::olsen_correction; rust_test=ferric-solve/tests/response.rs::tda_matches_dense_eigh; registry=tddft -->
 
 ### Casida {#response-davidson-casida}
 
@@ -513,11 +515,13 @@ above $10^{-10}$ Ha, the dense path's cut.
 
 The two boxes above prove the algebra of the correction and of the
 subspace solution. Whether the solvers converge to the right roots is
-tested against the dense solve: `tda_matches_dense_eigh`,
+tested against the dense solve: `tda_matches_dense_eigh` and
+`root_in_a_block_no_start_vector_touches_is_found` in
+`crates/ferric-solve/tests/response.rs` for TDA, and
 `casida_matches_dense_solve`, `root_in_a_block_no_guess_touches_is_found`,
 `unconverged_root_is_an_error` and
 `non_positive_a_minus_b_is_an_rpa_instability` in
-`crates/ferric-core/src/davidson.rs`. The range-separated, triplet and
+`crates/ferric-core/src/davidson.rs` for Casida. The range-separated, triplet and
 open-shell validation tests run both solvers against PySCF.
 
 ## Fixed external charges {#response-external-charges}

@@ -1108,6 +1108,8 @@ where
         max_subspace: cfg.davidson_max_vecs,
         ..StabilityConfig::default()
     };
+    // Read as a step only: the trust-region ratio judges it, so whether the
+    // block confirmed the root as the lowest does not matter here.
     let pair = davidson_lowest(n_aug, aug_matvec, &aug_diag, &dav_cfg)?;
 
     // The AH ansatz needs the eigenvector's leading component to be meaningful:

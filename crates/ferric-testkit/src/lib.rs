@@ -22,6 +22,7 @@
 //!
 //! * [`pool`]: the process-global memory-pool test slot (`CleanSlot`).
 //! * [`compare`]: max-abs norms and differences of `Array2<f64>`.
+//! * [`matrices`]: seeded symmetric matrices of a known spectrum.
 //! * [`mod@reference`]: typed accessors for the JSON reference files under
 //!   `testdata/reference`.
 //! * [`paths`]: the workspace root and `testdata` locations.
@@ -30,6 +31,7 @@
 //!   scratch disk and recomputed, and the stores really moved.
 
 pub mod compare;
+pub mod matrices;
 pub mod molecules;
 pub mod paths;
 pub mod pool;

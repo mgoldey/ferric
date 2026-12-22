@@ -46,9 +46,6 @@ pub(crate) enum Region {
     SigmaAlphaBeta,
     /// Transposes and the σ1 fold-back.
     SigmaTranspose,
-    /// Davidson long-vector kernels in fixed 4096-element chunks; work =
-    /// vector length.
-    DavidsonVector,
     /// 1-/2-RDM block batches; work = block flops `ndet_block · n⁴`.
     Rdm,
     /// NEVPT 3-RDM intermediates `X`, `R` (rows of replacements); work =
@@ -74,9 +71,10 @@ impl Region {
     /// `scripts/queue/out/perf-2026-12-05/fix-cigran/REGIONS.md`.
     const fn min_parallel_work(self) -> usize {
         match self {
-            // The sigma regions and the Davidson vectors take one threshold
-            // on the determinant count. Per region, at the region's own work
-            // (rows · replacements · length, elements for the rest), par/ser
+            // The sigma regions take one threshold on the determinant count,
+            // the length at which the Davidson vectors (ferric-solve, the
+            // tensor store's `VecHistory`) also go parallel. Per region, at
+            // the region's own work (rows · replacements · length, elements for the rest), par/ser
             // was: same-spin 2.1 at 2^12, 0.47 at 2^16; σ3 contraction 1.13
             // at 2^14, 0.83 at 2^15; gather 5.2-38 up to 2^11, 1.33 at 2^14,
             // 0.35 at 2^17; transposes 3.0 at 2^12, 0.79 at 2^15; Davidson
@@ -93,8 +91,7 @@ impl Region {
             Region::SigmaSameSpin
             | Region::SigmaGather
             | Region::SigmaAlphaBeta
-            | Region::SigmaTranspose
-            | Region::DavidsonVector => 1 << 15,
+            | Region::SigmaTranspose => 1 << 15,
             // Batches of one block at every size measured (0.99 at 2^24, no
             // win seen); larger ones keep the parallel batch.
             Region::Rdm => 1 << 25,
@@ -113,12 +110,11 @@ impl Region {
         }
     }
 
-    const ALL: [Region; 11] = [
+    const ALL: [Region; 10] = [
         Region::SigmaSameSpin,
         Region::SigmaGather,
         Region::SigmaAlphaBeta,
         Region::SigmaTranspose,
-        Region::DavidsonVector,
         Region::Rdm,
         Region::Rdm3Fill,
         Region::Rdm3Block,
@@ -133,7 +129,6 @@ impl Region {
             Region::SigmaGather => "sigma_gather",
             Region::SigmaAlphaBeta => "sigma_alpha_beta",
             Region::SigmaTranspose => "sigma_transpose",
-            Region::DavidsonVector => "davidson_vector",
             Region::Rdm => "rdm",
             Region::Rdm3Fill => "rdm3_fill",
             Region::Rdm3Block => "rdm3_block",

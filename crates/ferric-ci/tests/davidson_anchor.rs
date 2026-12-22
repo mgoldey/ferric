@@ -35,7 +35,9 @@
 //! refactor bars (1e-12 and the exact iteration count): the check to run on
 //! the machine that recorded the anchors.
 //!
-//! Mutations in `davidson.rs`, seen to fail at the default bars on the
+//! Mutations in the solver ferric-ci had before `ferric_solve` (its
+//! `push_column` and `dot` are now `Subspace::project_image` and
+//! `VecHistory::dots_with`), seen to fail at the default bars on the
 //! phase-fixed anchors (2026-12-06): skipping the first row of each new
 //! projected-matrix column in `push_column` (`.enumerate().skip(1)`; the
 //! sto-3g and 6-31g anchors fail), leaving `G[0][0]` stale at a collapse (the

@@ -78,7 +78,7 @@
 use crate::fock::{JBuilder, KBuilder};
 use crate::result::{ScfExit, ScfResult, Spin};
 use crate::rhf::{PeriodicInjection, RhfConfig, XcBuilder};
-use crate::stability::{davidson_lowest, StabilityConfig};
+use crate::stability::{davidson_lowest_confirmed, StabilityConfig};
 use crate::trah::{solve_trust_region, TrahConfig};
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -184,7 +184,9 @@ pub struct RohfSecondOrderInfo {
     /// Trust radius at exit.
     pub final_radius: f64,
     /// Lowest exact orbital-Hessian eigenvalue (TRUE scale) at the returned
-    /// point, when `check_minimum` was set and the Davidson converged.
+    /// point, when `check_minimum` was set and the Davidson converged. `None`
+    /// also when a value that is not negative was not confirmed as the lowest
+    /// ([`LowestEigenpair::lowest_confirmed`](crate::stability::LowestEigenpair::lowest_confirmed)).
     pub lowest_hessian_eigenvalue: Option<f64>,
 }
 
@@ -711,16 +713,25 @@ pub fn rohf_second_order(
         let diag = rohf_hessian_diagonal(&pt.f_a_mo, &pt.f_b_mo, nd, no);
         let dcfg = StabilityConfig {
             conv_thresh: 1e-8,
+            memory_budget_bytes: cfg.budget_bytes,
             ..StabilityConfig::default()
         };
-        let pair = davidson_lowest(
+        let pair = davidson_lowest_confirmed(
+            Some(ctx),
             np,
-            |v: &[f64]| cache.borrow_mut().apply(v, &raw),
+            |vs: &[&[f64]]| {
+                vs.iter()
+                    .map(|v| cache.borrow_mut().apply(v, &raw))
+                    .collect()
+            },
             &diag,
             &dcfg,
         )?;
         info.hessian_products += cache.borrow().misses;
-        if pair.converged {
+        // A certificate, so a value that is not negative needs the block to
+        // have confirmed it; a negative one is a saddle either way.
+        let proven = pair.lowest_confirmed || pair.eigenvalue < -pair.residual;
+        if pair.converged && proven {
             info.lowest_hessian_eigenvalue = Some(pair.eigenvalue);
         }
     }

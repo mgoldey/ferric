@@ -5507,6 +5507,8 @@ def run_rhf(
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
     df_guess: bool | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> RhfResult:
     """Closed-shell Restricted Hartree-Fock.
 
@@ -5641,6 +5643,13 @@ def run_rhf(
     saddle of the orbital Hessian, follow the downhill eigenvector and
     re-converge, keeping the lowest state. Default False.
 
+    stability_max_iter / stability_max_subspace: iterations (default 100) and
+    vectors held (default 40, at least 4) of that check's eigensolve. One that
+    reaches them without confirming its lowest eigenvalue goes on once with
+    twice the iterations and, if the memory budget holds it, twice the subspace;
+    only then is the check INDETERMINATE. ValueError without
+    stability_descent=True.
+
     df_j_aux / df_k_aux: an aux basis name selects RI-J / RI-K; "" / "exact" /
     "none" / "off" / "conventional" select conventional four-centre integrals
     (the same spellings run_dft accepts, also for run_uhf / run_rohf).
@@ -5742,6 +5751,8 @@ def run_rhf(
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
     df_guess: Literal[False] | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> SymmetricRhfResult:
     """Closed-shell RHF on the symmetrized geometry (symmetry=True)."""
     ...
@@ -5786,6 +5797,8 @@ def run_uhf(
     pcm_lebedev_order: int | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> UhfResult:
     """Unrestricted Hartree-Fock (open-shell). with_gradient=True: the
     analytic gradient in result.gradient() under run_rhf's rules (a
@@ -5829,7 +5842,8 @@ def run_uhf(
     ``guess`` is ``"minao"`` (default; ``"sad"`` is an alias) or ``"hcore"``. ``stability_descent=True``
     checks internal stability and follows a downhill orbital-Hessian mode off a
     saddle (e.g. O2 triplet/STO-3G, whose default-guess solution is a saddle
-    1.33 mHa above the UHF minimum).
+    1.33 mHa above the UHF minimum). stability_max_iter and
+    stability_max_subspace limit its eigensolve, as in run_rhf.
 
     soscf, smeared_charges, solvent, pcm_lebedev_order: as for run_rhf
     (solve_uhf honours them; with_gradient=True includes the smeared-charge
@@ -5946,6 +5960,8 @@ def run_uks(
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> UhfResult:
     """Unrestricted Kohn-Sham (open-shell DFT): solve_uhf with RhfConfig.xc set,
     the route the CLI takes for kind="ksdft" on an open-shell molecule.
@@ -5971,7 +5987,7 @@ def run_uks(
     soscf (range-separated hybrids stay on DIIS), smeared_charges, solvent /
     pcm_lebedev_order (IEF-PCM, with its gradient), stability_descent (the UKS
     stability analysis; a functional it cannot analyse is skipped with a
-    printed reason), the cosx_* knobs (with k_builder="cosx"), trah_trigger
+    printed reason) with stability_max_iter / stability_max_subspace, the cosx_* knobs (with k_builder="cosx"), trah_trigger
     (not for meta-GGAs or range-separated hybrids), guess_basis /
     guess_projection, mom_reference and fock_hook / fock_hook_grad. Not
     offered: diis, smearing_sigma, aurora (closed-shell solver only), symmetry
@@ -6066,6 +6082,8 @@ def run_cdft(
     scf_energy_conv: float | None = None,
     scf_density_conv: float | None = None,
     scf_ri_j_precision: str | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> CdftResult:
     """Constrained UHF/UKS (Wu-Van Voorhis cDFT) with Becke fragment populations.
 
@@ -6074,6 +6092,8 @@ def run_cdft(
     outer lambda-Newton loop; exceeding ``max_outer`` raises ``RuntimeError``.
     ``stability_descent`` defaults to True (unlike ``run_uhf``): a constrained saddle is
     descended from and the lower constraint-satisfying state kept (skipped for UKS).
+    ``stability_max_iter`` / ``stability_max_subspace`` limit its eigensolve, as in
+    ``run_rhf`` (``ValueError`` with ``stability_descent=False``).
     The weight grid defaults to 99 x 302. Unset SCF knobs take the Rust ``RhfConfig``
     defaults (``max_iter`` 200); ``df_*_aux`` unset = exact J/K.
     """
@@ -6859,6 +6879,10 @@ def run_rimp2(
     sweeps), `["lambda_boys_newton_iters"]`, `["lambda_boys_max_grad"]`,
     `["lambda_boys_newton_step"]` (last Newton step, the predicted distance
     to the maximum in radians) and `["lambda_boys_t_s"]` record it.
+    `["boys_maximum_unconfirmed"]` is True when a plain Boys localization
+    behind the run (occupieds or valence virtuals) converged to a point that
+    could not be confirmed as a maximum: a warning on stderr says why, and the
+    orbitals may be less local than they could be.
 
     Local runs only: `cg_energy_target` (the CLI's `[local]
     cg_energy_target`) is the stopping rule of the amplitude PCG. Omitted
@@ -7624,6 +7648,8 @@ def run_dft(
     rsh_lr_anchor_threshold: float | None = None,
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> DftResult:
     """Kohn-Sham DFT (closed-shell).
 
@@ -7678,7 +7704,8 @@ def run_dft(
     non-convergence RuntimeWarning are RHF-only today (this result has exit_reason and iterations).
 
     diis_size, integral_thresh, eri, guess, smeared_charges, solvent /
-    pcm_lebedev_order, stability_descent, aurora, trah_trigger: as for run_rhf
+    pcm_lebedev_order, stability_descent (with stability_max_iter /
+    stability_max_subspace), aurora, trah_trigger: as for run_rhf
     (solve_rhf honours them with a functional too, on every ladder rung).
     aurora takes effect only for a hybrid with at least the validated
     exact-exchange fraction (the solver keeps other functionals on DIIS);
@@ -7858,6 +7885,8 @@ def run_dft(
     rsh_lr_anchor_threshold: float | None = None,
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> SymmetricRhfResult:
     """Point-group-blocked closed-shell RKS (see the ``symmetry=True``
     paragraph of the DftResult overload). Same density-fitting defaults:
@@ -7956,6 +7985,8 @@ def run_dft(
     rsh_lr_anchor_threshold: float | None = None,
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    stability_max_iter: int | None = None,
+    stability_max_subspace: int | None = None,
 ) -> DftResult | SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...
@@ -10094,6 +10125,25 @@ class StoreDiis:
         """Forget every stored entry."""
         ...
 
+def davidson_symmetric(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    diag: NDArray[np.float64],
+    n_roots: int,
+    conv_tol: float = 1e-6,
+    max_iter: int = 100,
+    max_space: int | None = None,
+    storage: str = "memory",
+) -> tuple[list[float], NDArray[np.float64], list[float], int]:
+    """The lowest ``n_roots`` eigenpairs of a real symmetric operator, by the
+    block Davidson of TDA-TDDFT, BSE and ADC(2): ``matvec`` maps an
+    ``(n, k)`` block of columns to its ``(n, k)`` products, ``diag`` picks
+    the start vectors and is the preconditioner diagonal. Negative
+    eigenvalues count. The subspace and its products live in memory or on
+    scratch disk (``storage``; the same bits either way). Returns
+    ``(eigenvalues, vectors (n, n_roots), residuals, iterations)``;
+    RuntimeError when it does not converge."""
+    ...
+
 def davidson_nonsymmetric(
     matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
     diag: NDArray[np.float64],
@@ -10469,7 +10519,8 @@ def boys_localize_with(
     `grad_tol` (Bohr^2, largest pair gradient), `step_tol` (radians, largest
     entry of the Newton step) and `newton_iters` (iteration cap) control the
     Newton stage; None = the values the methods use (1e-8, 1e-8, 30). Raises if
-    neither stage converges."""
+    neither stage converges, or if the Newton end point cannot be confirmed as a
+    maximum."""
     ...
 
 def shell_info(
@@ -10728,7 +10779,8 @@ class CasScfResult:
     stability_verdict: str | None
     """``"STABLE"``, ``"UNSTABLE"`` (a saddle), ``"MARGINAL"`` (``|lambda|``
     at the 1e-6 Ha noise floor) or ``"INDETERMINATE (eigensolver not
-    converged)"``; None without a check."""
+    converged)"`` (also when the eigenvalue found is not negative but was not
+    confirmed as the lowest); None without a check."""
     stability_follow_steps: int
     """Steps taken along negative modes with ``casscf_stability="follow"``."""
     @property
@@ -10789,6 +10841,8 @@ def run_casscf(
     casscf_optimizer: str = "ah",
     casscf_auxbasis: str | None = None,
     casscf_stability: str = "follow",
+    casscf_stability_max_iter: int | None = None,
+    casscf_stability_max_subspace: int | None = None,
 ) -> CasScfResult:
     """Two-step CASSCF from the canonical exact-J/K RHF orbitals:
     ``n_active`` active orbitals above ``n_core`` doubly occupied ones,
@@ -10823,7 +10877,13 @@ def run_casscf(
     unstable after 5 steps is returned with ``converged=False``.
     ``"check"`` computes the eigenvalue only: a saddle is returned, emits a
     ``RuntimeWarning`` and caps the certificate to ``"ungraded"``. ``"off"``
-    skips the check, so the result may be a saddle."""
+    skips the check, so the result may be a saddle.
+    ``casscf_stability_max_iter`` (default 100) and
+    ``casscf_stability_max_subspace`` (default 40, at least 4) limit that
+    check's eigensolve. One that reaches them without confirming its lowest
+    eigenvalue goes on once with twice the iterations and, if the memory budget
+    holds it, twice the subspace; only then is the check INDETERMINATE.
+    ``ValueError`` with ``casscf_stability="off"``."""
     ...
 
 class Nevpt2Result:
@@ -10900,12 +10960,14 @@ def run_nevpt2(
     casscf_optimizer: str = "ah",
     casscf_auxbasis: str | None = None,
     casscf_stability: str = "follow",
+    casscf_stability_max_iter: int | None = None,
+    casscf_stability_max_subspace: int | None = None,
 ) -> Nevpt2Result:
     """Strongly contracted NEVPT2 (Angeli et al., JCP 117, 9138 (2002)) on
     a CASSCF (``reference="casscf"``, the ``run_casscf`` settings) or CAS-CI
     (``reference="casci"``, on the canonical RHF orbitals) reference from
     the exact-J/K RHF; ``casscf_optimizer``, ``casscf_integrals``,
-    ``casscf_auxbasis`` and ``casscf_stability`` as in ``run_casscf`` (``"ri"`` also density-fits the
+    ``casscf_auxbasis``, ``casscf_stability`` and its limits as in ``run_casscf`` (``"ri"`` also density-fits the
     SC-NEVPT2 integrals, and is refused with ``reference="casci"``). Dyall
     zeroth-order Hamiltonian; core and virtual
     orbitals canonical in ``F^I + F^A``, as PySCF ``mrpt.NEVPT``. Raises

@@ -941,7 +941,7 @@ fn stability_report(evals: &[OmegaEval], best: &OmegaEval) -> Result<Option<Stri
                     lambda_min.abs()
                 )),
                 StabilityVerdict::Indeterminate => msgs.push(format!(
-                    "ω={:.6}: cation stability INDETERMINATE (eigensolve unconverged, λ_min bound {lambda_min:.3e})",
+                    "ω={:.6}: cation stability INDETERMINATE (eigensolve did not confirm a lowest eigenvalue, λ_min bound {lambda_min:.3e})",
                     e.omega
                 )),
             },

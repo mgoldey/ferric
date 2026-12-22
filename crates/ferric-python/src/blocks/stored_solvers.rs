@@ -6,9 +6,12 @@
 //!   at a chosen storage tier;
 //! * `davidson_nonsymmetric` -- [`ferric_cc::eom_davidson`]'s block Davidson
 //!   for the lowest right eigenpairs of a real non-symmetric operator (the
-//!   EOM-CCSD solver), with its subspace and products at a chosen tier.
+//!   EOM-CCSD solver), with its subspace and products at a chosen tier;
+//! * `davidson_symmetric` -- [`ferric_solve`]'s block Davidson for the lowest
+//!   eigenpairs of a real symmetric operator (the TDA, BSE and ADC(2) solver),
+//!   likewise.
 //!
-//! Both give the same bits in memory and on disk. The numpy equivalents in
+//! All give the same bits in memory and on disk. The numpy equivalents in
 //! `ferric.solvers` stay the place to prototype a loop; these are the Rust
 //! loops the drivers run, for checking a prototype against them or running
 //! one whose history does not fit in memory.
@@ -16,6 +19,8 @@
 use super::make_err;
 use crate::IntoPyResult;
 use ferric_cc::eom_davidson::{davidson_nonsymmetric as dav, NonsymDavidsonSettings};
+use ferric_core::davidson::DavidsonSettings;
+use ferric_solve::{response::lowest_from_diagonal, MatrixOperator};
 use ferric_tensors::store::Tier;
 use ndarray::{Array1, Array2};
 use numpy::{PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
@@ -90,6 +95,43 @@ impl PyStoreDiis {
     }
 }
 
+/// `n_roots` within `1..=n`, or an input error.
+fn check_n_roots(n_roots: usize, n: usize) -> PyResult<()> {
+    if n_roots == 0 || n_roots > n {
+        return Err(crate::errors::input_err(format!(
+            "n_roots must be in 1..={n}, got {n_roots}"
+        )));
+    }
+    Ok(())
+}
+
+/// One call of a Python `matvec` on a block of columns. A Python exception is
+/// left in `raised`, for the caller to re-raise once the solver has returned.
+fn call_matvec(
+    matvec: &Bound<'_, PyAny>,
+    x: &Array2<f64>,
+    raised: &mut Option<PyErr>,
+) -> Result<Array2<f64>, ferric_core::FerricError> {
+    let call = || -> PyResult<Array2<f64>> {
+        let out = matvec.call1((PyArray2::from_array(matvec.py(), x),))?;
+        let arr = out.downcast::<PyArray2<f64>>()?.readonly();
+        let a = arr.as_array();
+        if a.dim() != x.dim() {
+            return Err(crate::errors::input_err(format!(
+                "matvec returned shape {:?} for input {:?}",
+                a.dim(),
+                x.dim()
+            )));
+        }
+        Ok(a.to_owned())
+    };
+    call().map_err(|e| {
+        let msg = e.to_string();
+        *raised = Some(e);
+        ferric_core::FerricError::General(format!("matvec raised: {msg}"))
+    })
+}
+
 /// The lowest `n_roots` right eigenpairs (by real part, above 1e-10) of the
 /// real non-symmetric operator `matvec` (an `(n, k)` block of columns to the
 /// `(n, k)` block of products), preconditioned by its diagonal `diag`.
@@ -109,41 +151,17 @@ pub(super) fn davidson_nonsymmetric<'py>(
 ) -> PyResult<(Vec<f64>, Bound<'py, PyArray2<f64>>, Vec<f64>, usize)> {
     let diag: Array1<f64> = diag.as_array().to_owned();
     let n = diag.len();
-    if n_roots == 0 || n_roots > n {
-        return Err(crate::errors::input_err(format!(
-            "n_roots must be in 1..={n}, got {n_roots}"
-        )));
-    }
+    check_n_roots(n_roots, n)?;
     let settings = NonsymDavidsonSettings {
         conv_tol,
         max_iter,
         max_space,
         tier: history_tier(storage)?,
     };
-    // A Python exception from `matvec` is carried out of the solver here.
-    let mut py_err: Option<PyErr> = None;
-    let apply = |x: &Array2<f64>| -> Result<Array2<f64>, ferric_core::FerricError> {
-        let call = || -> PyResult<Array2<f64>> {
-            let out = matvec.call1((PyArray2::from_array(py, x),))?;
-            let arr = out.downcast::<PyArray2<f64>>()?.readonly();
-            let a = arr.as_array();
-            if a.dim() != x.dim() {
-                return Err(crate::errors::input_err(format!(
-                    "matvec returned shape {:?} for input {:?}",
-                    a.dim(),
-                    x.dim()
-                )));
-            }
-            Ok(a.to_owned())
-        };
-        call().map_err(|e| {
-            let msg = e.to_string();
-            py_err = Some(e);
-            ferric_core::FerricError::General(format!("matvec raised: {msg}"))
-        })
-    };
+    let mut raised: Option<PyErr> = None;
+    let apply = |x: &Array2<f64>| call_matvec(&matvec, x, &mut raised);
     let out = dav(apply, &diag, n_roots, &settings);
-    if let Some(e) = py_err {
+    if let Some(e) = raised {
         return Err(e);
     }
     let out = out.map_err(make_err)?;
@@ -155,7 +173,53 @@ pub(super) fn davidson_nonsymmetric<'py>(
     ))
 }
 
+/// The lowest `n_roots` eigenpairs of the real symmetric operator `matvec` (an
+/// `(n, k)` block of columns to the `(n, k)` block of products), started from
+/// the lowest elements of its diagonal `diag` and preconditioned by it.
+/// Returns `(eigenvalues, vectors (n, n_roots), residuals, iterations)`.
+#[pyfunction]
+#[pyo3(signature = (matvec, diag, n_roots, conv_tol=1e-6, max_iter=100, max_space=None, storage="memory"))]
+pub(super) fn davidson_symmetric<'py>(
+    matvec: Bound<'py, PyAny>,
+    diag: PyReadonlyArray1<'py, f64>,
+    n_roots: usize,
+    conv_tol: f64,
+    max_iter: usize,
+    max_space: Option<usize>,
+    storage: &str,
+) -> PyResult<(Vec<f64>, Bound<'py, PyArray2<f64>>, Vec<f64>, usize)> {
+    let py = matvec.py();
+    let diag: Array1<f64> = diag.as_array().to_owned();
+    let n = diag.len();
+    check_n_roots(n_roots, n)?;
+    let settings = DavidsonSettings {
+        conv_tol,
+        max_iter,
+        max_space,
+    };
+    let tier = history_tier(storage)?;
+    let mut raised: Option<PyErr> = None;
+    let out = {
+        let mut op = MatrixOperator::new(|x: &Array2<f64>| call_matvec(&matvec, x, &mut raised));
+        lowest_from_diagonal(&mut op, &diag, n_roots, &settings, None, tier)
+    };
+    if let Some(e) = raised {
+        return Err(e);
+    }
+    let p = out
+        .and_then(|o| o.converged("symmetric"))
+        .map_err(make_err)?;
+    let vectors = Array2::from_shape_fn((n, p.vectors.len()), |(i, k)| p.vectors[k][i]);
+    Ok((
+        p.eigenvalues,
+        PyArray2::from_owned_array(py, vectors),
+        p.residuals,
+        p.iterations,
+    ))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyStoreDiis>()?;
+    m.add_function(wrap_pyfunction!(davidson_symmetric, m)?)?;
     m.add_function(wrap_pyfunction!(davidson_nonsymmetric, m)?)
 }

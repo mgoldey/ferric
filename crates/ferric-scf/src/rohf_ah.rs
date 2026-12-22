@@ -371,6 +371,8 @@ const AH_MIN_LEADING_ENTRY: f64 = 1e-10;
 /// the PCG Newton step is taken. A full-bound step along a flat mode would
 /// gain only ½|λ||κ|² while its higher-order terms go unchecked.
 fn ah_kappa_or_fallback(r: &crate::stability::LowestEigenpair) -> AhKappa {
+    // The pair is used as a step, which certifies nothing, so
+    // `lowest_confirmed` is not required.
     if !r.converged {
         return AhKappa::Fallback(AhFallback::Unconverged {
             endgame: r.residual < AH_ENDGAME_RESIDUAL,
@@ -463,6 +465,9 @@ mod tests {
             residual,
             iterations: 5,
             converged,
+            lowest_confirmed: converged,
+            block_residuals: vec![residual],
+            extension: None,
         }
     }
 

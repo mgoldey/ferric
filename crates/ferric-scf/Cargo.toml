@@ -17,6 +17,7 @@ ferric-tensors = { path = "../ferric-tensors" }
 ferric-mm = { path = "../ferric-mm" }
 ferric-pcm = { path = "../ferric-pcm" }
 ferric-quadrature = { path = "../ferric-quadrature" }
+ferric-solve = { path = "../ferric-solve" }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 # npz only: checkpoints are Stored-only (checkpoint/format.rs), so the default

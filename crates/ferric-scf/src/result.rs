@@ -105,7 +105,7 @@ pub struct ScfResult {
     /// reference was skipped as un-analysable (ROHF/ROKS, range-separated,
     /// meta-GGA — each printed with its reason); or the eigensolve itself
     /// errored (also printed). A verdict of "stable" is only ever
-    /// `Some(r)` with `r.converged && r.is_stable && !r.is_marginal()`, and
+    /// `Some(r)` with `r.verdict() == StabilityVerdict::Stable`, and
     /// even then it means "stable against the rotations
     /// `r.kind` covers" — see [`crate::stability`].
     ///

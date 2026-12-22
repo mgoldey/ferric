@@ -114,18 +114,28 @@
 //! optimization.** The orbital Hessian is block diagonal in the molecule's
 //! irreps; a single tracked root can converge exactly inside one symmetry
 //! block, report `converged = true` with residual 6e-11, and return an
-//! eigenvalue that is not the lowest. Convergence is therefore declared only
-//! when the WHOLE tracked block has converged — a root below the block leaves
-//! at least one block residual large. See [`StabilityConfig::n_block`] for the
-//! measured sweep that established this.
+//! eigenvalue that is not the lowest. The iteration therefore runs until the
+//! WHOLE tracked block has converged — a root below the block leaves at least
+//! one block residual large. A solve that stops before that has not shown its
+//! value to be the lowest ([`StabilityResult::lowest_confirmed`]), and a point
+//! with no negative eigenvalue is then INDETERMINATE, never STABLE. See
+//! [`StabilityConfig::n_block`] for the measured sweep behind the block.
+//!
+//! Before it reports that, a solve stopped by its iteration cap goes on once
+//! with doubled limits ([`davidson_lowest_confirmed`]). The result and its
+//! summary say when that happened ([`StabilityResult::extension`]).
 
 use crate::engine_pool::EnginePool;
 use crate::rhf_newton::RhfNewtonInputs;
 use crate::uhf_newton::UhfNewtonInputs;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
-use ndarray::{Array1, Array2};
-use ndarray_linalg::{Eigh, UPLO};
+use ferric_solve::{
+    davidson_symmetric, davidson_symmetric_extended, ConvergedBy, Expand, Extension, FnOperator,
+    Jacobi, NullDirection, Outcome, Restart, SymmetricOptions,
+};
+use ferric_tensors::store::Tier;
+use ndarray::Array2;
 
 /// Which rotation space the stability verdict refers to.
 ///
@@ -165,8 +175,9 @@ impl StabilityKind {
 /// `GwResult::outer_converged`): the verdict and the evidence for trusting it
 /// travel together, and the caller decides what to do about them. In
 /// particular [`is_stable`](Self::is_stable) must NOT be read without checking
-/// [`converged`](Self::converged) — an unconverged eigensolve has not proved
-/// anything in either direction.
+/// [`converged`](Self::converged) and
+/// [`lowest_confirmed`](Self::lowest_confirmed); [`verdict`](Self::verdict)
+/// checks both.
 #[derive(Debug, Clone)]
 #[must_use = "a stability verdict that is not inspected is the same as not running one"]
 pub struct StabilityResult {
@@ -193,8 +204,8 @@ pub struct StabilityResult {
     ///
     /// **Do not branch on this field alone.** Use [`verdict`](Self::verdict),
     /// which is total over the four distinguishable outcomes and cannot be
-    /// misread, or replicate [`summary`](Self::summary)'s discipline of
-    /// checking [`converged`](Self::converged) and
+    /// misread, or check [`converged`](Self::converged),
+    /// [`lowest_confirmed`](Self::lowest_confirmed) and
     /// [`is_marginal`](Self::is_marginal) FIRST. The field is retained because
     /// it is what the analysis primitively computes and the existing tests
     /// pin it.
@@ -210,12 +221,24 @@ pub struct StabilityResult {
     /// The β occ→virt rotation block. `None` for [`StabilityKind::RhfInternal`],
     /// where there is only one MO set.
     pub eigenvector_beta: Option<Array2<f64>>,
-    /// Whether the Davidson eigensolve met `conv_thresh`. **If this is `false`
-    /// the verdict is not evidence** — `lowest_eigenvalue` is an upper bound
-    /// on the true λ_min (Rayleigh–Ritz is variational), so an unconverged
-    /// NEGATIVE value still proves an instability, but an unconverged
-    /// POSITIVE value proves nothing.
+    /// Whether the returned pair met `conv_thresh`: it is an eigenpair, not
+    /// necessarily the lowest one. **If this is `false` the verdict is not
+    /// evidence** — `lowest_eigenvalue` is an upper bound on the true λ_min
+    /// (Rayleigh–Ritz is variational), so an unconverged NEGATIVE value still
+    /// proves an instability, but an unconverged POSITIVE value proves
+    /// nothing.
     pub converged: bool,
+    /// Whether the eigensolve confirmed that the pair is the LOWEST one
+    /// ([`LowestEigenpair::lowest_confirmed`]). Without it a negative
+    /// `lowest_eigenvalue` still proves an instability, but any other value
+    /// leaves room for a lower root, and the verdict is
+    /// [`Indeterminate`](StabilityVerdict::Indeterminate).
+    pub lowest_confirmed: bool,
+    /// Residual norms of the tracked roots, lowest first.
+    pub block_residuals: Vec<f64>,
+    /// The larger limits the eigensolve went on with after it reached the
+    /// configured ones unconfirmed; `None` when those were enough.
+    pub extension: Option<LimitExtension>,
     /// Final Davidson residual norm ‖Hv − λv‖ for the returned eigenpair.
     pub residual: f64,
     /// Davidson iterations taken.
@@ -248,11 +271,12 @@ pub enum StabilityVerdict {
     /// `|λ_min|` is at or below the noise floor. Neither a proven minimum nor a
     /// proven saddle — the calculation cannot tell.
     Marginal,
-    /// The eigensolve did not converge, so nothing is proven in either
-    /// direction. (Rayleigh–Ritz is variational, so a negative
-    /// `lowest_eigenvalue` here still proves an instability; it is a POSITIVE
-    /// one that proves nothing. That asymmetry is why this is a separate arm
-    /// and not folded into `Marginal`.)
+    /// Not determined: the eigensolve stopped before the returned pair
+    /// converged, or before the tracked block confirmed that a pair which is
+    /// not negative is the lowest one. (Rayleigh–Ritz is variational, so a
+    /// negative `lowest_eigenvalue` here still proves an instability; it is a
+    /// POSITIVE one that proves nothing. That asymmetry is why this is a
+    /// separate arm and not folded into `Marginal`.)
     Indeterminate,
 }
 
@@ -280,34 +304,150 @@ impl StabilityResult {
     /// easily-misread [`is_stable`](Self::is_stable) bool. **This is what
     /// callers should branch on.**
     ///
-    /// Deliberately derived from `converged`, `noise_floor` and the SIGN of
-    /// `lowest_eigenvalue` — NOT from `is_stable`, so that a caller reading
-    /// this can never inherit that field's marginal-band ambiguity.
+    /// Deliberately derived from `converged`, `lowest_confirmed`,
+    /// `noise_floor` and the SIGN of `lowest_eigenvalue` — NOT from
+    /// `is_stable`, so that a caller reading this can never inherit that
+    /// field's marginal-band ambiguity. A converged negative eigenvalue is an
+    /// instability whether or not a lower one exists, so it is read before
+    /// `lowest_confirmed`.
     pub fn verdict(&self) -> StabilityVerdict {
         if !self.converged {
             StabilityVerdict::Indeterminate
+        } else if self.lowest_eigenvalue < -self.noise_floor {
+            StabilityVerdict::Unstable
+        } else if !self.lowest_confirmed {
+            StabilityVerdict::Indeterminate
         } else if self.is_marginal() {
             StabilityVerdict::Marginal
-        } else if self.lowest_eigenvalue > 0.0 {
-            StabilityVerdict::Stable
         } else {
-            StabilityVerdict::Unstable
+            StabilityVerdict::Stable
         }
     }
 
     /// One-line human summary for logs.
     pub fn summary(&self) -> String {
-        let verdict = self.verdict().label();
-        format!(
+        let verdict = self.verdict();
+        let mut out = format!(
             "{}: {} — lambda_min = {:+.6e} Ha (noise floor {:.1e}), \
              Davidson residual {:.2e} in {} iters",
             self.kind.label(),
-            verdict,
+            verdict.label(),
             self.lowest_eigenvalue,
             self.noise_floor,
             self.residual,
             self.iterations
+        );
+        if let Some(e) = &self.extension {
+            out.push_str(&e.note());
+        }
+        if verdict == StabilityVerdict::Indeterminate && !self.lowest_confirmed {
+            out.push_str(&unconfirmed_lowest_note(
+                &self.block_residuals,
+                SCF_LIMIT_KEYS,
+            ));
+        }
+        out
+    }
+}
+
+/// `residuals` as one comma-separated list for a message.
+pub fn residual_list(residuals: &[f64]) -> String {
+    let list: Vec<String> = residuals.iter().map(|r| format!("{r:.1e}")).collect();
+    list.join(", ")
+}
+
+/// Where a user raises the limits of the SCF stability checks.
+pub const SCF_LIMIT_KEYS: &str = "[scf] stability_max_iter or [scf] stability_max_subspace \
+                                  (Python stability_max_iter=, stability_max_subspace=)";
+
+/// What the summary of an undetermined stability check adds when the
+/// eigensolve did not confirm its lowest root: the residuals of the tracked
+/// roots and the settings `keys` to raise.
+pub fn unconfirmed_lowest_note(block_residuals: &[f64], keys: &str) -> String {
+    format!(
+        "; not confirmed as the lowest eigenvalue (tracked-root residuals {}): a lower one \
+         is not excluded. Raise {keys}",
+        residual_list(block_residuals)
+    )
+}
+
+/// The limits a [`davidson_lowest_confirmed`] solve went on with after it
+/// reached the configured ones without confirming its lowest root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitExtension {
+    /// Davidson iterations allowed in all: twice the configured ones.
+    pub max_iter: usize,
+    /// Vectors the subspace could hold from then on: twice the configured
+    /// ones, at most the dimension, or the configured ones with
+    /// [`held_by_budget`](Self::held_by_budget).
+    pub max_subspace: usize,
+    /// The larger subspace did not fit the memory budget, so the solve kept
+    /// the configured size and restarted more often. The same method either
+    /// way, but a larger budget could have confirmed more.
+    pub held_by_budget: bool,
+}
+
+impl LimitExtension {
+    /// What a summary says about it.
+    pub fn note(&self) -> String {
+        let budget = if self.held_by_budget {
+            " (a doubled subspace does not fit the memory budget, so its size was kept)"
+        } else {
+            ""
+        };
+        format!(
+            "; the eigensolve reached its limits and was extended once, to {} iterations with \
+             a subspace of {}{budget}",
+            self.max_iter, self.max_subspace
         )
+    }
+}
+
+/// The user's limits of a stability eigensolve (`[scf] stability_max_iter`,
+/// `[scf] stability_max_subspace`; `[cas]` has its own pair).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StabilityLimits {
+    /// [`StabilityConfig::max_iter`].
+    pub max_iter: usize,
+    /// [`StabilityConfig::max_subspace`].
+    pub max_subspace: usize,
+}
+
+impl Default for StabilityLimits {
+    fn default() -> Self {
+        Self {
+            max_iter: 100,
+            max_subspace: 40,
+        }
+    }
+}
+
+impl StabilityLimits {
+    /// The limits a user wrote, unset ones at their defaults: an iteration at
+    /// least, and a subspace of at least 4 vectors, the smallest the
+    /// eigensolve uses. The errors name the keys `stability_max_iter` and
+    /// `stability_max_subspace`; the caller puts its section or prefix first.
+    pub fn from_keys(max_iter: Option<usize>, max_subspace: Option<usize>) -> Result<Self, String> {
+        let d = Self::default();
+        let checked = |key: &str, v: Option<usize>, default: usize, least: usize| match v {
+            Some(n) if n < least => Err(format!("{key} must be at least {least}, got {n}")),
+            v => Ok(v.unwrap_or(default)),
+        };
+        Ok(Self {
+            max_iter: checked("stability_max_iter", max_iter, d.max_iter, 1)?,
+            max_subspace: checked("stability_max_subspace", max_subspace, d.max_subspace, 4)?,
+        })
+    }
+
+    /// The default eigensolve settings with these limits, checking an
+    /// extension against `memory_budget_bytes` (0 is unset).
+    pub fn config(self, memory_budget_bytes: usize) -> StabilityConfig {
+        StabilityConfig {
+            max_iter: self.max_iter,
+            max_subspace: self.max_subspace,
+            memory_budget_bytes: Some(memory_budget_bytes).filter(|&b| b > 0),
+            ..StabilityConfig::default()
+        }
     }
 }
 
@@ -385,17 +525,22 @@ pub struct StabilityConfig {
     /// `oh_pi_radical_on_a_fitted_route_is_marginal` in
     /// `tests/mixed_route_second_order_wiring.rs`.
     pub noise_floor: f64,
+    /// Budget the larger subspace of an extension must fit
+    /// ([`davidson_lowest_confirmed`]); `None` resolves the process budget.
+    pub memory_budget_bytes: Option<usize>,
 }
 
 impl Default for StabilityConfig {
     fn default() -> Self {
+        let limits = StabilityLimits::default();
         Self {
             conv_thresh: 1e-6,
-            max_subspace: 40,
-            max_iter: 100,
+            max_subspace: limits.max_subspace,
+            max_iter: limits.max_iter,
             n_seed: 8,
             n_block: 6,
             noise_floor: 1e-6,
+            memory_budget_bytes: None,
         }
     }
 }
@@ -481,7 +626,7 @@ pub fn uhf_internal_stability(
             .collect())
     };
 
-    let dav = davidson_lowest_batched(dim, matvecs, &diag, cfg)?;
+    let dav = davidson_lowest_confirmed(Some(ctx), dim, matvecs, &diag, cfg)?;
     let (va, vb) = dav.eigenvector.split_at(dim_a);
     Ok(StabilityResult {
         kind: StabilityKind::UhfInternal,
@@ -494,6 +639,9 @@ pub fn uhf_internal_stability(
                 .expect("beta eigenvector block shape is (nvirt_b, nocc_b) by construction"),
         ),
         converged: dav.converged,
+        lowest_confirmed: dav.lowest_confirmed,
+        block_residuals: dav.block_residuals,
+        extension: dav.extension,
         residual: dav.residual,
         iterations: dav.iterations,
         noise_floor: noise_floor_of(cfg, dav.residual),
@@ -568,7 +716,7 @@ pub fn rhf_internal_stability_jk(
     }
 
     let matvecs = |vs: &[&[f64]]| rhf_block_matvec(ctx, inp, jk, &pool, (nv, no), false, vs);
-    let dav = davidson_lowest_batched(dim, matvecs, &diag, cfg)?;
+    let dav = davidson_lowest_confirmed(Some(ctx), dim, matvecs, &diag, cfg)?;
     Ok(StabilityResult {
         kind: StabilityKind::RhfInternal,
         lowest_eigenvalue: dav.eigenvalue,
@@ -577,6 +725,9 @@ pub fn rhf_internal_stability_jk(
             .expect("eigenvector block shape is (nvirt, nocc) by construction"),
         eigenvector_beta: None,
         converged: dav.converged,
+        lowest_confirmed: dav.lowest_confirmed,
+        block_residuals: dav.block_residuals,
+        extension: dav.extension,
         residual: dav.residual,
         iterations: dav.iterations,
         noise_floor: noise_floor_of(cfg, dav.residual),
@@ -680,7 +831,7 @@ pub fn rhf_external_stability_jk(
     }
 
     let matvecs = |vs: &[&[f64]]| rhf_block_matvec(ctx, inp, jk, &pool, (nv, no), true, vs);
-    let dav = davidson_lowest_batched(dim, matvecs, &diag, cfg)?;
+    let dav = davidson_lowest_confirmed(Some(ctx), dim, matvecs, &diag, cfg)?;
     Ok(StabilityResult {
         kind: StabilityKind::RhfExternalTriplet,
         lowest_eigenvalue: dav.eigenvalue,
@@ -692,6 +843,9 @@ pub fn rhf_external_stability_jk(
             .expect("eigenvector block shape is (nvirt, nocc) by construction"),
         eigenvector_beta: None,
         converged: dav.converged,
+        lowest_confirmed: dav.lowest_confirmed,
+        block_residuals: dav.block_residuals,
+        extension: dav.extension,
         residual: dav.residual,
         iterations: dav.iterations,
         noise_floor: noise_floor_of(cfg, dav.residual),
@@ -753,7 +907,9 @@ fn noise_floor_of(cfg: &StabilityConfig, residual: f64) -> f64 {
 /// Lowest eigenpair from a fallible matvec, with residual reporting.
 #[derive(Debug, Clone)]
 pub struct LowestEigenpair {
-    /// Lowest Ritz value found.
+    /// Lowest Ritz value found. An upper bound on the lowest eigenvalue; the
+    /// lowest eigenvalue itself only with
+    /// [`lowest_confirmed`](Self::lowest_confirmed).
     pub eigenvalue: f64,
     /// The corresponding Ritz vector, length `dim`.
     pub eigenvector: Vec<f64>,
@@ -761,23 +917,41 @@ pub struct LowestEigenpair {
     pub residual: f64,
     /// Davidson iterations run (0 for the exact `dim == 1` case).
     pub iterations: usize,
-    /// Whether the iteration met the convergence test (see
-    /// [`davidson_lowest`]).
+    /// Whether this pair is an eigenpair: `residual` met
+    /// [`StabilityConfig::conv_thresh`], or the subspace was the whole space.
+    /// It says nothing about lower roots. Enough for a caller that uses the
+    /// vector as a step or a negative value as a proof.
     pub converged: bool,
+    /// Whether the solve confirmed that this pair is the LOWEST one: every
+    /// tracked root converged with at least two tracked, or the subspace was
+    /// the whole space. A root missed below the tracked ones leaves one of
+    /// their residuals large, so `converged` without this means a lower
+    /// eigenvalue is not excluded. Needed before a value that is not negative
+    /// is read as "no negative eigenvalue exists". `true` implies
+    /// [`converged`](Self::converged).
+    pub lowest_confirmed: bool,
+    /// Residual norms of the tracked roots, lowest first; `residual` is the
+    /// first of them.
+    pub block_residuals: Vec<f64>,
+    /// The larger limits the solve went on with
+    /// ([`davidson_lowest_confirmed`]; always `None` from the others).
+    pub extension: Option<LimitExtension>,
 }
 
+/// A correction shorter than this after Gram–Schmidt adds no direction. An
+/// absolute cut (corrections are not normalized first), so a root whose
+/// residual has come down to about this size stops adding products while the
+/// rest of the block converges. The price is a stall when `conv_thresh` is set
+/// near or below it: [`davidson_lowest_confirmed`] lowers the cut with the
+/// tolerance, and `rohf_ah::ah_kappa_or_fallback`, whose steps only need the
+/// lowest pair, handles the stall.
+const NULL_DIRECTION: f64 = 1e-8;
+
 /// Davidson iteration for the algebraically LOWEST eigenvalue of a symmetric
-/// operator supplied as `matvec: v ↦ Hv`.
-///
-/// `ferric_rpa::davidson` cannot be imported here (ferric-rpa depends on
-/// ferric-scf) and takes a *projected-matrix* closure shaped for the
-/// dielectric operator rather than a plain `Hv`; `ferric_ci::davidson` lives
-/// in a crate that depends on this one. (ferric-scf's own projected-matrix
-/// copy, a `davidson_local`, would not do: its residual is formed inside the
-/// subspace and is identically zero, so an ROHF AH step using it never moves;
-/// the AH step calls this function.) The matvec is **fallible**: a J/K build
-/// inside the orbital Hessian can fail, and that must propagate as an `Err`,
-/// never be unwrapped inside the iteration.
+/// operator supplied as `matvec: v ↦ Hv`: the workspace's block Davidson
+/// ([`ferric_solve::davidson_symmetric`]) with [`StabilityConfig`]'s block.
+/// The matvec is **fallible**: a J/K build inside the orbital Hessian can fail,
+/// and that propagates as an `Err`.
 ///
 /// The returned pair is variational (Rayleigh–Ritz over the built subspace),
 /// so `eigenvalue` is an upper bound on the true λ_min even when `converged`
@@ -786,8 +960,7 @@ pub struct LowestEigenpair {
 ///
 /// # Errors
 ///
-/// Propagates any error from `matvec`, and errors if the subspace cannot be
-/// extended (which would otherwise silently return a stale eigenpair).
+/// Propagates any error from `matvec`; an empty problem.
 pub fn davidson_lowest<F>(
     dim: usize,
     matvec: F,
@@ -810,8 +983,7 @@ where
 /// iteration hands it all the basis vectors it added (the seed block, then
 /// up to `n_block` expansion vectors), so an operator whose cost is
 /// dominated by a shared pass (the four-centre integrals of a direct J/K
-/// build) pays it once per iteration instead of once per vector. The
-/// iteration is otherwise [`davidson_lowest`]'s, step for step.
+/// build) pays it once per iteration instead of once per vector.
 ///
 /// # Errors
 ///
@@ -825,319 +997,209 @@ pub fn davidson_lowest_batched<F>(
 where
     F: Fn(&[&[f64]]) -> Result<Vec<Vec<f64>>, FerricError>,
 {
-    let matvec_block = |vs: &[&[f64]]| -> Result<Vec<Vec<f64>>, FerricError> {
-        let hv = matvecs(vs)?;
-        if hv.len() != vs.len() {
-            return Err(FerricError::General(format!(
-                "Davidson: the block operator returned {} images for {} vectors",
-                hv.len(),
-                vs.len()
-            )));
-        }
-        Ok(hv)
+    let opts = block_options(dim, cfg, NULL_DIRECTION);
+    lowest_pair(dim, matvecs, diag, cfg, &opts, None)
+}
+
+/// [`davidson_lowest_batched`] for a caller that reads "no negative eigenvalue"
+/// out of the result: it works harder before it gives up on
+/// [`lowest_confirmed`](LowestEigenpair::lowest_confirmed).
+///
+/// * A solve that reaches `max_iter` goes on once with twice the iterations and
+///   twice the subspace: the same solve on the same vectors, nothing repeated.
+///   The larger subspace is charged at its largest holding
+///   ([`Extension::peak_elems`]) against
+///   [`memory_budget_bytes`](StabilityConfig::memory_budget_bytes); if it does
+///   not fit, the subspace keeps its size and restarts more often. With `ctx`,
+///   the ranks agree on that choice (one collective per call), as they must
+///   when `matvecs` is collective. [`LowestEigenpair::extension`] records it.
+/// * The cut below which a correction adds no direction is at most 1e-2 of
+///   `conv_thresh`. At the fixed cut of [`davidson_lowest_batched`], a
+///   `conv_thresh` of 1e-8 can stall: a correction is the residual over an
+///   energy gap, so at gaps above 1 Ha it falls under the cut before the
+///   residual meets the tolerance. From 1e-6 up the cut is the same.
+///
+/// A solve that ends within `max_iter` with `conv_thresh >= 1e-6` is
+/// [`davidson_lowest_batched`]'s, bit for bit.
+///
+/// # Errors
+///
+/// As [`davidson_lowest_batched`].
+pub fn davidson_lowest_confirmed<F>(
+    ctx: Option<&ParallelContext>,
+    dim: usize,
+    matvecs: F,
+    diag: &[f64],
+    cfg: &StabilityConfig,
+) -> Result<LowestEigenpair, FerricError>
+where
+    F: Fn(&[&[f64]]) -> Result<Vec<Vec<f64>>, FerricError>,
+{
+    let opts = block_options(dim, cfg, NULL_DIRECTION.min(1e-2 * cfg.conv_thresh));
+    let more = extended_limits(ctx, dim, &opts, cfg.memory_budget_bytes);
+    lowest_pair(dim, matvecs, diag, cfg, &opts, Some(more))
+}
+
+/// Twice the limits of `opts`, the subspace only if its largest holding fits
+/// what `budget` leaves.
+fn extended_limits(
+    ctx: Option<&ParallelContext>,
+    dim: usize,
+    opts: &SymmetricOptions,
+    budget: Option<usize>,
+) -> LimitExtension {
+    let max_iter = opts.max_iter.max(1).saturating_mul(2);
+    let max_space = opts.max_space.saturating_mul(2).min(dim);
+    let doubled = Extension {
+        max_iter,
+        max_space,
     };
+    let fits = max_space <= opts.max_space
+        || doubled.peak_elems(opts, dim).saturating_mul(8)
+            <= ferric_core::memory::budget_left_now(budget);
+    let fits = ctx.map_or(fits, |c| c.all_true(fits, "stability subspace extension"));
+    LimitExtension {
+        max_iter,
+        max_subspace: if fits { max_space } else { opts.max_space },
+        held_by_budget: !fits,
+    }
+}
+
+/// The block Davidson settings of an orbital Hessian of dimension `dim`.
+fn block_options(dim: usize, cfg: &StabilityConfig, null_direction: f64) -> SymmetricOptions {
+    let max_space = cfg.max_subspace.max(4).min(dim);
+    let n_block = cfg.n_block.max(1).min(max_space);
+    SymmetricOptions {
+        n_roots: 1,
+        // BLOCK of the lowest `n_block` Ritz pairs, not just the lowest one:
+        // what makes the LOWEST root trustworthy. The orbital Hessian is block
+        // diagonal in the molecule's irreps, and a Ritz vector can lie ENTIRELY
+        // inside one small block (`H·e_4` on water/STO-3G has support only on
+        // {4, 14}). Single-root Davidson then converges to residual 6.1e-11 on
+        // +3.6887e-1 while the true λ_min is +3.6256e-1 in a different block: a
+        // genuinely converged eigenpair, just not the lowest one, so no
+        // residual check on that root alone can detect the miss. A missed root
+        // below the block leaves one of the block's residuals large.
+        n_track: n_block,
+        conv_tol: cfg.conv_thresh,
+        max_iter: cfg.max_iter,
+        max_space,
+        // Several Ritz vectors, so a restart does not discard the partially
+        // converged neighbours of the target root, but few enough to leave room
+        // for a block of corrections: with `keep = 8` on the 10-dimensional
+        // water/STO-3G RHF problem the subspace once stayed at 8 for all 100
+        // iterations.
+        keep: n_block.min(max_space.saturating_sub(n_block).max(1)),
+        restart: Restart::FillThenCollapse,
+        expand: Expand::Tracked,
+        null_direction: NullDirection::Absolute(null_direction),
+        root_floor: None,
+        // The Ritz values of the whole space are exact, whatever the residual of
+        // a higher block root: small systems (water/STO-3G RHF, dim = 10) end
+        // here.
+        accept_full_space: true,
+        tier: Tier::Memory,
+    }
+}
+
+/// The solve behind [`davidson_lowest_batched`] and
+/// [`davidson_lowest_confirmed`].
+fn lowest_pair<F>(
+    dim: usize,
+    matvecs: F,
+    diag: &[f64],
+    cfg: &StabilityConfig,
+    opts: &SymmetricOptions,
+    more: Option<LimitExtension>,
+) -> Result<LowestEigenpair, FerricError>
+where
+    F: Fn(&[&[f64]]) -> Result<Vec<Vec<f64>>, FerricError>,
+{
     if dim == 0 {
         return Err(FerricError::General(
             "Davidson: empty eigenvalue problem".to_string(),
         ));
     }
     assert_eq!(diag.len(), dim, "Davidson: diagonal length must equal dim");
+    let start = seed_block(diag, cfg.n_seed.max(1));
+    let (mut op, precond) = (FnOperator::new(matvecs), Jacobi(diag));
+    let outcome = match more {
+        None => davidson_symmetric(&mut op, &precond, start, opts)?,
+        Some(m) => {
+            let extension = Extension {
+                max_iter: m.max_iter,
+                max_space: m.max_subspace,
+            };
+            davidson_symmetric_extended(&mut op, &precond, start, opts, extension)?
+        }
+    };
+    let (pairs, converged, lowest_confirmed) = match outcome {
+        // A block of one root shows only that this root is an eigenpair.
+        Outcome::Converged(pairs, by) => {
+            let confirmed = pairs.residuals.len() >= 2 || dim == 1 || by == ConvergedBy::FullSpace;
+            (pairs, true, confirmed)
+        }
+        // The lowest pair can have converged while a higher tracked root has
+        // not: a good pair, but not shown to be the lowest.
+        Outcome::Unconverged(u) => {
+            let met = u.best.residuals[0] < cfg.conv_thresh;
+            (u.best, met, false)
+        }
+    };
+    let mut vectors = pairs.vectors;
+    Ok(LowestEigenpair {
+        eigenvalue: pairs.eigenvalues[0],
+        eigenvector: vectors.swap_remove(0),
+        residual: pairs.residuals[0],
+        // The whole of a 1x1 problem is one product.
+        iterations: if dim == 1 { 0 } else { pairs.iterations },
+        converged,
+        lowest_confirmed,
+        block_residuals: pairs.residuals,
+        extension: more.filter(|_| pairs.extended),
+    })
+}
 
-    // Exact 1x1 case: the matvec IS the eigenvalue.
-    if dim == 1 {
-        let hv = matvec_block(&[&[1.0]])?.remove(0);
-        return Ok(LowestEigenpair {
-            eigenvalue: hv[0],
-            eigenvector: vec![1.0],
-            residual: 0.0,
-            iterations: 0,
-            converged: true,
-        });
-    }
-
-    let max_sub = cfg.max_subspace.max(4).min(dim);
-
-    // BLOCK seed on the `n_seed` smallest diagonal elements, not a single unit
-    // vector.
-    //
-    // A single-vector seed is NOT sufficient here, and this was caught by the
-    // water/STO-3G anchor before any HeNe⁺ number was believed: seeded on one
-    // unit vector, Davidson converged to residual 6.6e-11 on λ = +3.6887e-1
-    // while the true lowest eigenvalue was +3.6256e-1 — a confidently
-    // converged WRONG eigenpair. The cause is that the lowest mode of a
-    // closed-shell system run through the UHF path is α/β-ANTISYMMETRIC
-    // (κ_β = −κ_α, the triplet-like direction), and the crude
-    // orbital-gap preconditioner `F_aa − F_ii` is a poor enough approximation
-    // to the true Hessian diagonal (20.85/1.87/1.22 vs 20.08/1.36/0.72 on
-    // that system) that a single seed plus one-vector restarts can lock onto
-    // the second root instead. A block seed spanning the several smallest gaps
-    // in BOTH spin blocks makes the correct root reachable from the start.
-    let n_seed = cfg.n_seed.max(1).min(max_sub).min(dim);
+/// The start vectors of [`davidson_lowest_batched`]: one dense vector, then
+/// unit vectors on the `n_seed` smallest diagonal elements.
+///
+/// SYMMETRY-BREAKING SEED, first and deliberately. The orbital Hessian of a
+/// symmetric molecule is BLOCK DIAGONAL in the irreps of the point group, and a
+/// unit vector lies inside exactly ONE block. A dense pseudo-random vector
+/// overlaps every block, so it is what makes every root reachable at all. It
+/// comes from a fixed xorshift64 seed, so the analysis is reproducible.
+///
+/// The unit vectors carry the physics guess (the smallest orbital-energy gaps
+/// are where an instability usually lives) and accelerate convergence. A single
+/// unit seed is not sufficient: the lowest mode of a closed-shell system run
+/// through the UHF path is α/β-ANTISYMMETRIC, and one seed plus one-vector
+/// restarts locked onto the second root of water/STO-3G. With `n_block = 1` the
+/// unit seeds are actively harmful (see [`StabilityConfig::n_block`] and
+/// `davidson_single_root_converges_inside_a_symmetry_block`).
+fn seed_block(diag: &[f64], n_seed: usize) -> Vec<Vec<f64>> {
+    let dim = diag.len();
+    let mut rng: u64 = 0x2545_F491_4F6C_DD1D;
+    let dense = (0..dim)
+        .map(|_| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            ((rng >> 11) as f64) / ((1u64 << 53) as f64) * 2.0 - 1.0
+        })
+        .collect();
     let mut order: Vec<usize> = (0..dim).collect();
     order.sort_by(|&a, &b| {
         diag[a]
             .partial_cmp(&diag[b])
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    let mut v_basis: Vec<Array1<f64>> = Vec::with_capacity(max_sub);
-
-    // SYMMETRY-BREAKING SEED, first and deliberately.
-    //
-    // The orbital Hessian of a symmetric molecule is BLOCK DIAGONAL in the
-    // irreps of the point group, and a unit-vector seed lies inside exactly
-    // ONE block. A dense pseudo-random vector has nonzero overlap with every
-    // block, so it is the vector that makes every root reachable at all. It is
-    // generated from a fixed xorshift64 seed so the analysis stays
-    // deterministic and reproducible — an eigensolver whose verdict depended
-    // on a clock would not be evidence.
-    //
-    // NOTE (measured, not assumed): the dense seed ALONE is not sufficient.
-    // With `n_block = 1`, adding the smallest-diagonal unit vectors below puts
-    // a block-local eigenvector into the starting subspace, and the iteration
-    // converges onto it in ONE step with residual 6e-11 and `converged = true`
-    // — on the wrong root. See the `n_block` doc and the regression test
-    // `davidson_single_root_converges_inside_a_symmetry_block`, which carries
-    // the full n_block × n_seed sweep. Correctness comes from `n_block >= 2`;
-    // this dense vector and the unit vectors below are convergence aids.
-    let mut rng: u64 = 0x2545_F491_4F6C_DD1D;
-    let mut dense = Array1::<f64>::zeros(dim);
-    for i in 0..dim {
-        rng ^= rng << 13;
-        rng ^= rng >> 7;
-        rng ^= rng << 17;
-        dense[i] = ((rng >> 11) as f64) / ((1u64 << 53) as f64) * 2.0 - 1.0;
+    let mut start = vec![dense];
+    for &i in order.iter().take(n_seed) {
+        let mut e = vec![0.0; dim];
+        e[i] = 1.0;
+        start.push(e);
     }
-    let dn = dense.dot(&dense).sqrt();
-    v_basis.push(&dense / dn);
-
-    // Then the smallest-diagonal unit vectors, orthogonalized against it.
-    // These carry the physics guess (the smallest orbital-energy gaps are
-    // where an instability usually lives) and accelerate convergence; the
-    // dense vector above is what makes correctness independent of them.
-    for &idx in order.iter().take(n_seed) {
-        if v_basis.len() >= max_sub {
-            break;
-        }
-        let mut e = Array1::<f64>::zeros(dim);
-        e[idx] = 1.0;
-        for v in &v_basis {
-            let ov = v.dot(&e);
-            e.scaled_add(-ov, v);
-        }
-        let en = e.dot(&e).sqrt();
-        if en > 1e-8 {
-            v_basis.push(&e / en);
-        }
-    }
-    let mut hv_basis: Vec<Array1<f64>> = Vec::new();
-
-    let mut theta = diag[order[0]];
-    let mut best_vec = v_basis[0].to_vec();
-    let mut resid_norm = f64::INFINITY;
-    let mut iters = 0usize;
-
-    for it in 0..cfg.max_iter {
-        iters = it + 1;
-
-        // H-images for every newly added basis vector, as one block.
-        if hv_basis.len() < v_basis.len() {
-            let fresh: Vec<&[f64]> = v_basis[hv_basis.len()..]
-                .iter()
-                .map(|v| v.as_slice().expect("a fresh Array1 is contiguous"))
-                .collect();
-            for hv in matvec_block(&fresh)? {
-                hv_basis.push(Array1::from(hv));
-            }
-        }
-
-        let m = v_basis.len();
-
-        // Projected (symmetric) subspace matrix. Symmetrized explicitly so
-        // round-off asymmetry cannot make `eigh` complain or drift.
-        let mut sub = Array2::<f64>::zeros((m, m));
-        for i in 0..m {
-            for j in 0..m {
-                sub[(i, j)] = v_basis[i].dot(&hv_basis[j]);
-            }
-        }
-        let sub_sym = 0.5 * (&sub + &sub.t());
-
-        let (evals, evecs) = sub_sym
-            .eigh(UPLO::Lower)
-            .map_err(|e| FerricError::Lapack(format!("Davidson subspace eigh: {e}")))?;
-
-        // Ritz roots in ascending order.
-        let mut ord: Vec<usize> = (0..m).collect();
-        ord.sort_by(|&a, &b| {
-            evals[a]
-                .partial_cmp(&evals[b])
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-
-        // BLOCK of the lowest `n_block` Ritz pairs, not just the lowest one.
-        //
-        // Tracking a block is what makes the LOWEST root trustworthy, and this
-        // is the second failure the water/STO-3G anchor caught. The orbital
-        // Hessian is block diagonal in the molecule's irreps, and a Ritz vector
-        // can lie ENTIRELY inside one small block — `H·e_4` on that system has
-        // support only on {4, 14}, a closed 2×2 block. Single-root Davidson
-        // then converges to residual 6.1e-11 with `converged = true` on
-        // +3.6887e-1 while the true λ_min is +3.6256e-1 in a different block:
-        // it is a genuinely converged eigenpair, just not the lowest one, so
-        // no residual check on that root alone can detect the miss. Expanding
-        // a block keeps several roots alive simultaneously, and convergence is
-        // declared only when EVERY root in the block has converged — at which
-        // point the lowest of them really is the lowest, because a missed root
-        // below them would leave one of the block residuals large.
-        let n_block = cfg.n_block.max(1).min(m);
-        theta = evals[ord[0]];
-
-        let mut residuals: Vec<Array1<f64>> = Vec::with_capacity(n_block);
-        let mut worst_resid = 0.0f64;
-        for (bi, &root) in ord.iter().take(n_block).enumerate() {
-            let mut x = Array1::<f64>::zeros(dim);
-            let mut hx = Array1::<f64>::zeros(dim);
-            for i in 0..m {
-                let c = evecs[(i, root)];
-                x.scaled_add(c, &v_basis[i]);
-                hx.scaled_add(c, &hv_basis[i]);
-            }
-            let r = &hx - &(evals[root] * &x);
-            let rn = r.dot(&r).sqrt();
-            if bi == 0 {
-                best_vec = x.to_vec();
-                resid_norm = rn;
-            }
-            worst_resid = worst_resid.max(rn);
-            residuals.push(r);
-        }
-
-        // Converged only when the WHOLE block has converged (see above), OR
-        // when the subspace spans the entire space, in which case the
-        // Rayleigh-Ritz values ARE the exact eigenvalues and the lowest one is
-        // exact regardless of any higher root's residual.
-        //
-        // `worst_resid` is deliberately the block-wide worst, not the lowest
-        // root's own residual: a symmetry-trapped root converges tightly while
-        // the true λ_min is still undiscovered, so the lowest root's residual
-        // alone is not evidence. Requiring the block means an undiscovered root
-        // below the block keeps at least one block residual large.
-        if worst_resid < cfg.conv_thresh || m >= dim {
-            return Ok(LowestEigenpair {
-                eigenvalue: theta,
-                eigenvector: best_vec,
-                residual: resid_norm,
-                iterations: iters,
-                converged: true,
-            });
-        }
-
-        // Subspace full: collapse onto the LOWEST FEW Ritz vectors and restart.
-        // Retaining several (not just the best one) keeps the restarted basis
-        // from discarding the partially converged neighbours of the target
-        // root, which is how a one-vector collapse can strand the iteration on
-        // a higher root.
-        // Collapse only when the basis is genuinely at the cap AND cannot be
-        // the whole space (if m == dim the Ritz values are already exact and
-        // the block-convergence branch below handles it). `keep` must leave
-        // room for at least one new expansion vector, otherwise the iteration
-        // collapses and regrows the same subspace forever: on water/STO-3G RHF
-        // the rotation space is only 2×5 = 10 dimensional, and a collapse rule
-        // of `m + n_block > max_sub` with `keep = max(n_block, n_seed) = 8`
-        // pinned m at 8 for all 100 iterations while the lowest root sat
-        // converged at 5e-16 and a higher block root stalled at 5.3e-2.
-        if m >= max_sub && m < dim {
-            let keep = n_block.min(m).min(max_sub.saturating_sub(n_block).max(1));
-            let idx = &ord;
-            let mut new_basis: Vec<Array1<f64>> = Vec::with_capacity(keep);
-            for &r in idx.iter().take(keep) {
-                let mut y = Array1::<f64>::zeros(dim);
-                for i in 0..m {
-                    y.scaled_add(evecs[(i, r)], &v_basis[i]);
-                }
-                // Re-orthonormalize against what is already retained.
-                for v in &new_basis {
-                    let ov = v.dot(&y);
-                    y.scaled_add(-ov, v);
-                }
-                let ny = y.dot(&y).sqrt();
-                if ny > 1e-10 {
-                    new_basis.push(&y / ny);
-                }
-            }
-            v_basis = new_basis;
-            hv_basis.clear();
-            continue;
-        }
-
-        // Preconditioned expansion vector per block root:
-        // t_k = r_k / (diag − θ_k), guarded against a near-zero denominator.
-        let mut added = 0usize;
-        for (bi, &root) in ord.iter().take(n_block).enumerate() {
-            if v_basis.len() >= max_sub {
-                break;
-            }
-            let th = evals[root];
-            let r = &residuals[bi];
-            let mut t = Array1::<f64>::zeros(dim);
-            for i in 0..dim {
-                let d = diag[i] - th;
-                t[i] = if d.abs() < 1e-8 {
-                    r[i] / 1e-8
-                } else {
-                    r[i] / d
-                };
-            }
-            // Modified Gram-Schmidt against the current basis (twice, for
-            // numerical orthogonality on an ill-conditioned subspace).
-            for _ in 0..2 {
-                for v in &v_basis {
-                    let ov = v.dot(&t);
-                    t.scaled_add(-ov, v);
-                }
-            }
-            let tn = t.dot(&t).sqrt();
-            if tn > 1e-8 {
-                v_basis.push(&t / tn);
-                added += 1;
-            }
-        }
-        if added == 0 {
-            // No linearly independent expansion direction remains. Two very
-            // different situations land here and they must NOT be conflated:
-            //
-            //  * the subspace already spans the whole space (m == dim) — then
-            //    the Rayleigh-Ritz values ARE the exact eigenvalues and the
-            //    lowest one is exact, however large some higher block root's
-            //    residual happens to look;
-            //  * the block has stagnated in a proper subspace — then the
-            //    lowest root is NOT proven lowest, and `converged` must stay
-            //    false so the caller cannot read the verdict as evidence.
-            //
-            // Without this distinction a small system (water/STO-3G RHF,
-            // dim = 35) burns every iteration re-deriving the same stalled
-            // block and then reports `converged = false` on an eigenvalue that
-            // is in fact exact.
-            if m >= dim {
-                return Ok(LowestEigenpair {
-                    eigenvalue: theta,
-                    eigenvector: best_vec,
-                    residual: resid_norm,
-                    iterations: iters,
-                    converged: true,
-                });
-            }
-            break;
-        }
-    }
-
-    Ok(LowestEigenpair {
-        eigenvalue: theta,
-        eigenvector: best_vec,
-        residual: resid_norm,
-        iterations: iters,
-        converged: resid_norm < cfg.conv_thresh,
-    })
+    start
 }
 
 // ---------------------------------------------------------------------------
@@ -1339,7 +1401,8 @@ fn unstable_remedy(kind: StabilityKind) -> &'static str {
 ///
 /// An UNSTABLE or INDETERMINATE verdict goes to stderr as a warning naming
 /// λ_min and the remedy; a STABLE or MARGINAL one goes to stderr as a plain
-/// informational line only when `verbose`, so a quiet run stays quiet.
+/// informational line only when `verbose` or when the eigensolve was extended,
+/// so an ordinary quiet run stays quiet.
 /// Branches on [`StabilityResult::verdict`], NOT on
 /// [`StabilityResult::is_stable`] — that field is "not proven unstable" and
 /// reads `true` for a marginal-NEGATIVE λ_min, so branching on it here would
@@ -1349,10 +1412,10 @@ fn unstable_remedy(kind: StabilityKind) -> &'static str {
 pub fn report_stability(res: &StabilityResult, verbose: bool) {
     match res.verdict() {
         StabilityVerdict::Indeterminate => eprintln!(
-            "SCF stability WARNING: {}\n  The eigensolve did NOT converge, so this verdict is not \
-             evidence of stability. Because Rayleigh-Ritz is variational, lambda_min is an UPPER \
-             bound on the true value: a negative value here still proves an instability, a \
-             positive one proves nothing. Raise StabilityConfig::max_iter or max_subspace.",
+            "SCF stability WARNING: {}\n  The eigensolve did NOT converge on a lowest eigenvalue, \
+             so this verdict is not evidence of stability. Because Rayleigh-Ritz is variational, \
+             lambda_min is an UPPER bound on the true value: a negative value here still \
+             proves an instability, a positive one proves nothing.",
             res.summary()
         ),
         StabilityVerdict::Marginal => eprintln!(
@@ -1371,7 +1434,9 @@ pub fn report_stability(res: &StabilityResult, verbose: bool) {
             }
         ),
         StabilityVerdict::Stable => {
-            if verbose {
+            // An extended solve is printed on a quiet run too: what confirmed
+            // this verdict was not the configured limits.
+            if verbose || res.extension.is_some() {
                 eprintln!("SCF stability: {}", res.summary());
             }
         }

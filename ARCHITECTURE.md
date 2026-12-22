@@ -11,10 +11,11 @@ follow-up refactors that remove what is already there.
 
 ```
 ferric-core
-  -> ferric-integrals, ferric-dft, ferric-quadrature, ...
-    -> ferric-scf
-      -> correlated methods (ferric-mp2, ferric-cc, ferric-rpa, ferric-gw, ferric-tddft, ...)
-        -> frontends (ferric-cli, ferric-python)
+  -> ferric-tensors, ferric-solve (iterative solvers), ferric-quadrature
+    -> ferric-integrals, ferric-dft, ...
+      -> ferric-scf
+        -> correlated methods (ferric-mp2, ferric-cc, ferric-rpa, ferric-gw, ferric-tddft, ...)
+          -> frontends (ferric-cli, ferric-python)
 ```
 
 - **Method crates own policy.** Every default (convergence thresholds, auxiliary

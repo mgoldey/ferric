@@ -452,6 +452,7 @@ fn augmented_stability(
     let dense_verdict = ferric_scf::stability::StabilityResult {
         lowest_eigenvalue: dense_min,
         converged: true,
+        lowest_confirmed: true,
         residual: 0.0,
         ..st.clone()
     };

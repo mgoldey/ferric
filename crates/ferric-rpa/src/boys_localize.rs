@@ -1,6 +1,6 @@
 //! Boys-localized occupied orbital wrapper for PDEP-RPA screening.
 //!
-//! Thin convenience layer on top of `ferric_mp2::boys::boys_localize_with`:
+//! Thin convenience layer on top of `ferric_mp2::boys::boys_localize_checked`:
 //! computes Foster-Boys localized occupied MOs and Boys centroids for the
 //! active-occupied block of an RHF result.
 //!
@@ -10,7 +10,7 @@ use ferric_core::layout::rows_as_points;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::dipole;
-use ferric_mp2::boys::{boys_localize_with, LAMBDA_BOYS_SOLVER};
+use ferric_mp2::boys::boys_localize_checked;
 use ferric_scf::ScfResult;
 use ndarray::{s, Array2};
 
@@ -29,6 +29,10 @@ pub struct BoysOccupied {
     pub iterations: usize,
     /// Always `true`: a localization that does not converge is an error.
     pub converged: bool,
+    /// Why the converged orbitals could not be confirmed as a maximum of the
+    /// Boys functional (`BoysResult::maximum_unconfirmed`), `None` when that
+    /// did not come up. They span the right space, but may be less local.
+    pub maximum_unconfirmed: Option<String>,
 }
 
 /// Boys-localize the active occupied orbital block of an RHF result.
@@ -37,8 +41,9 @@ pub struct BoysOccupied {
 /// block runs `[first_occ, first_occ + nocc_active)` along the MO axis.
 ///
 /// Sweeps that stall are finished by the Newton stage of
-/// [`boys_localize_with`]; a localization that still does not converge is an
+/// [`boys_localize_checked`]; a localization that still does not converge is an
 /// error, because the screen drops integrals by these orbitals and centroids.
+/// Converged orbitals not confirmed as a maximum are used, with a warning.
 pub fn boys_localize_occupied(
     rhf: &ScfResult,
     obs: &PreparedBasis,
@@ -55,7 +60,7 @@ pub fn boys_localize_occupied(
     // used in the Foster-Boys 2×2 functional).
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
 
-    let boys = boys_localize_with(&c_occ_active, &dip, 200, &LAMBDA_BOYS_SOLVER)?;
+    let boys = boys_localize_checked(&c_occ_active, &dip, 200)?;
 
     let centroids = rows_as_points(boys.centers.view());
 
@@ -85,5 +90,6 @@ pub fn boys_localize_occupied(
         spreads,
         iterations: boys.iterations,
         converged: boys.converged,
+        maximum_unconfirmed: boys.maximum_unconfirmed,
     })
 }

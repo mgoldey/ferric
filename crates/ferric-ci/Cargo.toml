@@ -14,6 +14,8 @@ ferric-integrals = { path = "../ferric-integrals" }
 # AO ERI fill). No cycle: ferric-mp2 does not depend on ferric-ci.
 ferric-mp2 = { path = "../ferric-mp2" }
 ferric-scf = { path = "../ferric-scf" }
+ferric-solve = { path = "../ferric-solve" }
+ferric-tensors = { path = "../ferric-tensors" }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }
 rayon = { workspace = true }

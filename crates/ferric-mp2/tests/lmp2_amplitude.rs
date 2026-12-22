@@ -105,6 +105,7 @@ fn mutated_virtual_space_fails_the_anchor() {
         c_vloc: vvhv.c_vloc.slice(s![.., ..nvir - 1]).to_owned(),
         n_valence: vvhv.n_valence,
         n_hard: vvhv.n_hard - 1,
+        maximum_unconfirmed: vvhv.maximum_unconfirmed,
     };
     let cfg = AmplitudeLmp2Config {
         compute_reference: true,

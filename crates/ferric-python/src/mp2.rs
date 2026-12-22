@@ -1298,6 +1298,10 @@ pub(crate) fn run_rimp2_local(
     d.set_item("lambda_boys_newton_iters", r.lambda_boys.newton_iters)?;
     d.set_item("lambda_boys_newton_step", r.lambda_boys.newton_step)?;
     d.set_item("lambda_boys_t_s", r.lambda_boys.t_s)?;
+    d.set_item(
+        "boys_maximum_unconfirmed",
+        r.lambda_boys.maximum_unconfirmed,
+    )?;
     if let Some(st) = st {
         d.set_item("n_pairs_gated", r.n_pairs_gated)?;
         set_direct_stats(&d, &st)?;

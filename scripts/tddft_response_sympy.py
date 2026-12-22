@@ -69,7 +69,7 @@ Checked:
       D4  casida_x = the X block of the eigenvector of [[A, B], [-B, -A]]
           normalized to X.X - Y.Y = 1 (claim casidax).
   E   Davidson solvers and the triplet kernel coefficients:
-      E1  davidson.rs::diagonal_correction (`book/src/19-tddft/01-response.md`,
+      E1  precond.rs::olsen_correction (`book/src/19-tddft/01-response.md`,
           eq:response-4): Olsen's t = P r - eps P x with
           eps = x^T P r / x^T P x has x^T t = 0 (symbolic, and on the port
           for Ritz pairs of a random 40x40 A); the plain P r does not
@@ -105,7 +105,7 @@ Mutations (the runner substitutes the code line once; each exits 1):
   SpinOverlap::reference drops the occupied-occupied overlap term -> D1 fails
   casida_x uses (X+Y) - (A+B)(X+Y)/W (the Y block) -> D4 fails
   the singlet kernel normalization 2 d2e -> 1 d2e -> A2 fails
-  diagonal_correction returns the plain P r -> E1 fails
+  olsen_correction returns the plain P r -> E1 fails
   casida_ritz scales u by 1/Omega instead of Omega^-1/2 -> E2 fails
   spin_coefficients(triplet) uses 2 v_saa + v_sab for grad drho_a -> E3 fails
 
@@ -260,8 +260,8 @@ def inverse_shifted_diag(theta, diag):
     )
 
 
-def diagonal_correction(r, x, theta, diag):
-    """davidson.rs::diagonal_correction: Olsen's t = P r - eps P x."""
+def olsen_correction(r, x, theta, diag):
+    """precond.rs::olsen_correction: Olsen's t = P r - eps P x."""
     p = inverse_shifted_diag(theta, diag)
     pr = p * r
     px = p * x
@@ -1157,11 +1157,11 @@ def part_e():
     for k in range(3):
         x = v @ y[:, k]
         r = a @ x - th[k] * x
-        t = diagonal_correction(r, x, th[k], diag)
+        t = olsen_correction(r, x, th[k], diag)
         worst = max(worst, abs(x @ t) / np.linalg.norm(t))
         plain = max(plain, abs(x @ (inverse_shifted_diag(th[k], diag) * r)))
     check(
-        "E1 diagonal_correction port: |x^T t| / |t| < 1e-13 (claim olsen)",
+        "E1 olsen_correction port: |x^T t| / |t| < 1e-13 (claim olsen)",
         worst < 1e-13,
         f"{worst:.1e}",
     )
