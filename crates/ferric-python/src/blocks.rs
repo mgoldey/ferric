@@ -49,6 +49,7 @@
 mod b_full_panels;
 mod cosx_builder;
 mod df_batches;
+mod dist;
 mod gemm_batches;
 mod grid_lr;
 mod jk_general;
@@ -4271,6 +4272,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     stored_solvers::register(m)?;
     gemm_batches::register_gemm_batches(m)?;
     store_plans::register(m)?;
+    dist::register(m)?;
     m.add_class::<PyDfMoBatches>()?;
     ragged_store::register(m)?;
     tile_map::register(m)?;

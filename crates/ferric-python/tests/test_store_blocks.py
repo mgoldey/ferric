@@ -272,3 +272,35 @@ def test_vec_history_matches_numpy_and_is_the_same_on_disk():
     assert out["memory"][0] == out["disk"][0]
     np.testing.assert_array_equal(out["memory"][1], out["disk"][1])
     assert ferric.VecHistory.capacity_elems(3, dim) >= 3 * dim
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 3, 6])
+def test_distribute_by_cost_covers_the_panels_and_balances(ranks):
+    costs = [5.0, 1.0, 1.0, 1.0, 4.0]
+    runs = ferric.distribute_by_cost(costs, ranks)
+    assert len(runs) == ranks
+    assert [p for lo, hi in runs for p in range(lo, hi)] == list(range(len(costs)))
+    share = sum(costs) / ranks
+    assert all(abs(sum(costs[lo:hi]) - share) <= max(costs) for lo, hi in runs)
+
+
+def test_distribute_by_cost_refuses_bad_input():
+    with pytest.raises(ValueError):
+        ferric.distribute_by_cost([1.0], 0)
+    with pytest.raises(ValueError):
+        ferric.distribute_by_cost([float("nan")], 2)
+
+
+def test_exchange_plan_counts_bytes():
+    # Rows 4 + 3 + 3 of a 10 x 6 matrix to two columns each: a rank keeps 2 of
+    # its 6 columns and sends 4.
+    held = [(0, 4, 0, 6), (4, 7, 0, 6), (7, 10, 0, 6)]
+    wanted = [(0, 10, 0, 2), (0, 10, 2, 4), (0, 10, 4, 6)]
+    rounds, sent, buffers = ferric.exchange_plan(held, wanted)
+    assert (rounds, sent) == (1, [128, 96, 96])
+    # One round holds all it sends (6 columns) and receives (10 x 2).
+    assert buffers == [8 * (24 + 20), 8 * (18 + 20), 8 * (18 + 20)]
+    split = ferric.exchange_plan(held, wanted, max_elems=12)
+    assert split[0] == 4 and split[1] == sent
+    with pytest.raises(Exception, match="wants"):
+        ferric.exchange_plan(held[:2] + [(7, 9, 0, 6)], wanted)

@@ -9787,6 +9787,26 @@ def linlccd_hh_solve(
     ValueError on mismatched shapes."""
     ...
 
+def distribute_by_cost(costs: list[float], ranks: int) -> list[tuple[int, int]]:
+    """Which panels each of ``ranks`` MPI ranks owns: one contiguous half-open
+    run per rank, near-equal in summed cost (within one panel), possibly empty.
+    ValueError for ``ranks < 1`` or a cost that is negative or not finite."""
+    ...
+
+def exchange_plan(
+    held: list[tuple[int, int, int, int]],
+    wanted: list[tuple[int, int, int, int]],
+    max_elems: int | None = None,
+) -> tuple[int, list[int], list[int]]:
+    """What moving a matrix between two cuts over MPI ranks costs. ``held`` and
+    ``wanted`` give one section ``(row0, row1, col0, col1)`` per rank; the held
+    ones must be disjoint. Returns ``(rounds, bytes_sent, buffer_bytes)``: the
+    number of all-to-all exchanges with at most ``max_elems`` f64 sent and
+    received per rank in each (default: MPI's count limit), the bytes each rank
+    sends to the others, and each rank's largest send plus receive buffer.
+    An error when the ranks do not hold exactly the wanted elements."""
+    ...
+
 def ri_store_pack_elems(nv: int, blk: int) -> int:
     """f64 elements of the per-job ``nv**2`` packing rows the store pp ladder
     may hold at once at ``a``-block width ``blk``: at most 16 shape-fixed GEMM
