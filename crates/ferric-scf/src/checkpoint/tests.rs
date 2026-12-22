@@ -2626,6 +2626,9 @@ fn child(test: &str, envs: &[(&str, &str)]) -> Vec<String> {
     cmd.env_remove("FERRIC_GC_ROTATE");
     cmd.env_remove("FERRIC_JK_DIGEST");
     cmd.env_remove("FERRIC_GC_KERNEL");
+    cmd.env_remove("FERRIC_RI_K_LOCAL");
+    cmd.env_remove("FERRIC_RI_K_LOCAL_THRESH");
+    cmd.env_remove("FERRIC_RI_K_LOCAL_SCREEN");
     for (k, v) in envs {
         cmd.env(k, v);
     }

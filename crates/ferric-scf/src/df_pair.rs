@@ -26,7 +26,7 @@
 //!   `μ` against the gathered rows `C[sig(μ)]`, then reduces `K = T Tᵀ` over
 //!   the `(n, naux·nocc)` intermediate, one `DSYRK` per fixed chunk of its
 //!   `(P, i)` index, the partials folded in chunk order. On extended
-//!   molecules the local route ([`local`]) replaces `C` by the pivoted
+//!   molecules the local route ([`local`](crate::df_pair::local)) replaces `C` by the pivoted
 //!   Cholesky factor of `C Cᵀ` and works group by group on the functions
 //!   near each group's vectors.
 //!
@@ -1525,7 +1525,7 @@ impl PairMajor {
         let nocc = c.ncols();
         // The local route (`local`): the pivoted Cholesky factor of C Cᵀ in
         // place of C, when the cost gate takes it.
-        if self.build_k_occ_local(c, k)?.is_some() {
+        if self.build_k_occ_local(c, k, band_bytes)?.is_some() {
             return Ok(());
         }
         k.fill(0.0);

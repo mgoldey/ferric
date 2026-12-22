@@ -434,38 +434,70 @@ impl PairMajor {
     /// current settings. Test hook.
     #[doc(hidden)]
     pub fn local_route_taken_for_test(&self, c: &Array2<f64>) -> Result<bool, FerricError> {
-        Ok(self
-            .local_plan(c, local_mode()?, local_thresh()?, local_screen()?)
-            .is_some())
+        Ok(self.local_plan_from_settings(c)?.is_some())
+    }
+
+    /// [`Self::local_plan`] under the current settings. The thresholds are
+    /// read only when the mode is not off, so a malformed threshold cannot
+    /// fail a run that has turned the route off.
+    fn local_plan_from_settings(
+        &self,
+        c: &Array2<f64>,
+    ) -> Result<Option<(Array2<f64>, f64, Vec<Group>)>, FerricError> {
+        let mode = local_mode()?;
+        if mode == LocalMode::Off {
+            return Ok(None);
+        }
+        Ok(self.local_plan(c, mode, local_thresh()?, local_screen()?))
     }
 
     /// `K = Σ_P (B_P C)(B_P C)ᵀ` by the local route, or `None` when the
     /// mode is off or the cost gate keeps the dense path. `k` is written
     /// (overwritten, exactly symmetric) only when `Some` is returned.
+    ///
+    /// The groups' partials are computed in parallel batches whose partials
+    /// together stay within `band_bytes` (the reduction budget the dense path
+    /// is held to; at least one group per batch), and folded in group order,
+    /// so K does not depend on the batching.
     pub(crate) fn build_k_occ_local(
         &self,
         c: &Array2<f64>,
         k: &mut Array2<f64>,
+        band_bytes: usize,
     ) -> Result<Option<()>, FerricError> {
-        let Some((l, cut, groups)) =
-            self.local_plan(c, local_mode()?, local_thresh()?, local_screen()?)
-        else {
+        let Some((l, cut, groups)) = self.local_plan_from_settings(c)? else {
             return Ok(None);
         };
         let n = self.layout.nao;
-        let partials: Vec<Array2<f64>> = groups
-            .par_iter()
-            .map(|g| self.local_group_k(g, &l, cut))
-            .collect::<Result<_, _>>()?;
         k.fill(0.0);
-        for (g, kg) in groups.iter().zip(partials.iter()) {
-            for (a, &(mu, _, _)) in g.cols.iter().enumerate() {
-                for (b, &(nu, _, _)) in g.cols.iter().enumerate().take(a + 1) {
-                    // DSYRK 'U' on column-major storage: element (b, a), b ≤ a,
-                    // at `a·na + b`, which the row-major Array2 reads as (a, b).
-                    k[(mu, nu)] += kg[(a, b)];
+        let mut g0 = 0usize;
+        while g0 < groups.len() {
+            let mut g1 = g0 + 1;
+            let mut bytes = groups[g0].cols.len().pow(2) * 8;
+            while g1 < groups.len() {
+                let more = groups[g1].cols.len().pow(2) * 8;
+                if bytes + more > band_bytes {
+                    break;
+                }
+                bytes += more;
+                g1 += 1;
+            }
+            let batch = &groups[g0..g1];
+            let partials: Vec<Array2<f64>> = batch
+                .par_iter()
+                .map(|g| self.local_group_k(g, &l, cut))
+                .collect::<Result<_, _>>()?;
+            for (g, kg) in batch.iter().zip(partials.iter()) {
+                for (a, &(mu, _, _)) in g.cols.iter().enumerate() {
+                    for (b, &(nu, _, _)) in g.cols.iter().enumerate().take(a + 1) {
+                        // DSYRK 'U' on column-major storage: element (b, a),
+                        // b ≤ a, at `a·na + b`, which the row-major Array2
+                        // reads as (a, b).
+                        k[(mu, nu)] += kg[(a, b)];
+                    }
                 }
             }
+            g0 = g1;
         }
         for mu in 0..n {
             for nu in 0..mu {

@@ -174,12 +174,66 @@ fn the_local_k_is_bit_identical_across_thread_counts() {
     );
 }
 
+/// The groups' partials are batched under the reduction budget and folded in
+/// group order, so a budget that holds one group at a time gives the same K
+/// bit for bit as an ample one.
+#[test]
+fn the_local_k_does_not_depend_on_the_reduction_budget() {
+    let (t, n) = tensor(&chain(4), "def2-svp", false);
+    let c = banded_factor(n, 40, 6.0);
+    let _m = override_local_k_for_test(LocalMode::On);
+    let run = |band| {
+        let mut k = Array2::<f64>::zeros((n, n));
+        t.build_k_occ_banded(&c, &mut k, band).unwrap();
+        k
+    };
+    let _t = override_local_thresh_for_test(ferric_scf::df_pair::local::LOCAL_THRESH);
+    let _s = override_local_screen_for_test(ferric_scf::df_pair::local::LOCAL_SCREEN);
+    let (ample, tight) = (run(usize::MAX / 4), run(1));
+    assert!(
+        ample
+            .iter()
+            .zip(tight.iter())
+            .all(|(x, y)| x.to_bits() == y.to_bits()),
+        "local K moved with the reduction budget"
+    );
+}
+
+/// With the route off, its thresholds are never read: a malformed one must
+/// not fail a dense K build.
+#[test]
+fn a_malformed_threshold_does_not_fail_a_run_with_the_route_off() {
+    let (t, n) = tensor(&chain(1), "def2-svp", false);
+    let c = banded_factor(n, 5, 3.0);
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("FERRIC_RI_K_LOCAL_THRESH", "not-a-number");
+    std::env::set_var("FERRIC_RI_K_LOCAL_SCREEN", "-1");
+    let r = {
+        let _m = override_local_k_for_test(LocalMode::Off);
+        let mut k = Array2::<f64>::zeros((n, n));
+        t.build_k_occ(&c, &mut k)
+    };
+    let on = {
+        let _m = override_local_k_for_test(LocalMode::On);
+        let mut k = Array2::<f64>::zeros((n, n));
+        t.build_k_occ(&c, &mut k)
+    };
+    std::env::remove_var("FERRIC_RI_K_LOCAL_THRESH");
+    std::env::remove_var("FERRIC_RI_K_LOCAL_SCREEN");
+    assert!(r.is_ok(), "off: {r:?}");
+    assert!(on.is_err(), "on must report the malformed threshold");
+}
+
 /// The cost gate: one water's supports cover the molecule, so auto keeps
 /// the dense path; a twelve-water chain's (factor decaying over 3
 /// functions) do not.
 #[test]
 fn the_auto_gate_keeps_dense_for_one_water_and_goes_local_on_a_chain() {
     let _m = override_local_k_for_test(LocalMode::Auto);
+    // The default thresholds as overrides, so a sibling test's environment
+    // is never read.
+    let _t = override_local_thresh_for_test(ferric_scf::df_pair::local::LOCAL_THRESH);
+    let _s = override_local_screen_for_test(ferric_scf::df_pair::local::LOCAL_SCREEN);
     let (t, n) = tensor(&chain(1), "def2-svp", false);
     assert!(!t
         .local_route_taken_for_test(&banded_factor(n, 5, 3.0))
