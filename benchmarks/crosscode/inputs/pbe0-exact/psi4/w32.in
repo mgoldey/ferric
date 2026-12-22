@@ -104,7 +104,7 @@ no_com
 }
 set {
   basis def2-svp
-  scf_type pk
+  scf_type direct
   dft_radial_points 75
   dft_spherical_points 302
   e_convergence 1e-8
