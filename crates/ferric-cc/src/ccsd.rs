@@ -157,6 +157,7 @@ pub fn ccsd(
     cfg: &CcConfig,
 ) -> Result<CcResult, FerricError> {
     let nbas = obs.nbasis();
+    crate::helpers::require_converged_reference(rhf)?;
     let (nocc_total, nmo) = closed_shell_counts(mol, rhf)?;
     let first_occ = cfg.frozen_core;
     let no = active_occ(nocc_total, first_occ)?;

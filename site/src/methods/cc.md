@@ -44,6 +44,12 @@ There is no open-shell CCD or EOM-CCSD, and no ROHF-reference CCSD: ROHF
 orbitals are refused. The
 open-shell LinLCCD(hh) is library-only (`ferric_cc::linlccd_u::u_linlccd`).
 
+CCSD, CCD, CCSD(T) and EOM-CCSD leave out the occupied-virtual Fock terms, so
+every one of them, closed shell and open shell, refuses an SCF that stopped at
+its iteration limit (an `SCF did not converge` error and a non-zero exit, not an
+energy) and a Kohn-Sham reference. Closed-shell LinLCCD takes a Kohn-Sham
+reference on purpose (`wb97x-l-v`).
+
 **Run it.**
 
 - CCSD: `method.kind = "ccsd"` (`examples/water-ccsd.toml`, water/cc-pVDZ); Python

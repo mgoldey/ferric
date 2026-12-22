@@ -15,6 +15,23 @@ the files only.
 
 ### Changed
 
+- **Closed-shell CCSD, CCD, CCSD(T) and EOM-CCSD refuse an unconverged or
+  Kohn-Sham reference.** They drop the `f_ia` terms, so an SCF that stopped at
+  `max_iter` gave a correlation energy on non-stationary orbitals and the CLI
+  exited successfully; UCCSD already refused it. They now return the
+  `ScfConvergence` error (the CLI prints `SCF did not converge` and exits
+  non-zero), and a Kohn-Sham result passed from the Rust API is an error as
+  for UCCSD. Closed-shell LinLCCD is unchanged and still takes a Kohn-Sham
+  reference.
+- **`run_rs_mp2_rpa` refuses a scalar for the other attenuator.** `omega` with
+  `attenuator="terf"`, and `r0` or `terf_omega` with `"erf"`, are a
+  `ValueError` as the list forms already were; they used to be ignored and
+  returned the energy of the default split.
+- **MPI: a failing rank no longer strands the others.** An error while one
+  rank builds the f32 RI-J tensor (`DfJ::new_with_precision_on`) and a stack
+  charge or projection refused on one rank in `run_g0w0_mpi` now go through
+  the agreement the other ranks enter, so every rank returns an error.
+
 - **MP2 on a ROHF reference includes the singles energy.** `u_ri_mp2`,
   `attenuated_ri_mp2`, `scs_mp2`, `scs_mp2_2terfc` and `u_att_mp2_vv10` on a
   ROHF result add `Σ f_ia² / (ε_i − ε_a)` to `total_energy` and report it as
