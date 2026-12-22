@@ -56,6 +56,7 @@ mod ladder;
 mod layout;
 mod memory_plan;
 mod mo_factors;
+mod orbital_spaces;
 mod ov_pair;
 mod pair_domains;
 mod pair_rows;
@@ -4289,6 +4290,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCphf>()?;
     m.add_class::<PyUcphf>()?;
     layout::register(m)?;
+    orbital_spaces::register(m)?;
     shell_pairs::register(m)?;
     pair_domains::register(m)?;
     m.add_class::<PySortedBasis>()?;

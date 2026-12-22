@@ -60,7 +60,7 @@ let nvir = active_vir(c, nocc_total)?;                   // n_v, starting at noc
 ```
 
 The count of active occupied orbitals comes from
-`ferric-mp2/src/rimp2.rs::active_occ`, which returns an error when the freeze
+`ferric-core/src/orbitals.rs::active_occ`, which returns an error when the freeze
 covers every occupied orbital. The count of virtual orbitals comes from
 `ferric-core/src/orbitals.rs::active_vir`: it is the number of molecular orbitals
 the reference retains, minus `nocc_total`. When the SCF drops linearly

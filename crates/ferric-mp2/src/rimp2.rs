@@ -10,6 +10,7 @@
 use crate::mo_factors::MoPair;
 pub use crate::omega_ri::RiFit;
 use ferric_core::mol::Molecule;
+pub use ferric_core::orbitals::active_occ;
 use ferric_core::orbitals::{active_vir, OrbitalSpace};
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::worker_width::WorkerWidth;
@@ -130,20 +131,6 @@ impl RiMp2Config {
         self.kappa = Some(kappa);
         self
     }
-}
-
-/// Number of active (correlated) occupied orbitals after freezing
-/// `frozen_core`. Errors instead of underflowing when the freeze covers the
-/// whole occupied space — `frozen_core` comes straight from user config.
-/// (`frozen_core == 0` with zero occupied orbitals is allowed: an empty spin
-/// channel, e.g. β of a hydrogen atom, is legitimate.)
-pub fn active_occ(nocc_total: usize, frozen_core: usize) -> Result<usize, FerricError> {
-    if frozen_core != 0 && frozen_core >= nocc_total {
-        return Err(FerricError::General(format!(
-            "frozen_core = {frozen_core} freezes all {nocc_total} occupied orbitals — nothing left to correlate"
-        )));
-    }
-    Ok(nocc_total - frozen_core)
 }
 
 /// Results from an RI-MP2 calculation.

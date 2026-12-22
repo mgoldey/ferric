@@ -49,3 +49,33 @@ def test_retained_and_dropped_counts(kind, doubled):
     assert (dup.n_retained, dup.n_dropped) == (24, 6)
     (detail,) = _lindep(dup)
     assert detail.startswith("6 of 30 basis functions dropped")
+
+
+def test_orbital_spaces_split_the_retained_orbitals(doubled):
+    plain, dup = (
+        _run("run_rhf", b) for b in (ferric.BasisSet.bundled("cc-pvdz"), doubled)
+    )
+    mol = ferric.Molecule.from_xyz_string(f"3\n\nO 0 0 0.117790\n{HYDROGENS}", 0, 1)
+    want = {
+        "frozen": (0, 1),
+        "active_occupied": (1, 5),
+        "all_occupied": (0, 5),
+        "virtuals": (5, 24),
+    }
+    for scf in (plain, dup):
+        assert ferric.orbital_spaces(mol, scf.mo_coefficients(), frozen_core=1) == [
+            want
+        ]
+    with pytest.raises(ValueError, match="freezes all 5"):
+        ferric.orbital_spaces(mol, dup.mo_coefficients(), frozen_core=5)
+
+
+def test_orbital_spaces_of_two_spins(doubled):
+    mol = ferric.Molecule.from_xyz_string(f"3\n\nN 0 0 0.117790\n{HYDROGENS}", 0, 2)
+    scf = _run("run_uhf", doubled)
+    c = (scf.mo_coefficients_alpha(), scf.mo_coefficients_beta())
+    alpha, beta = ferric.orbital_spaces(mol, *c, frozen_core=1)
+    assert (alpha["active_occupied"], alpha["virtuals"]) == ((1, 5), (5, 24))
+    assert (beta["active_occupied"], beta["virtuals"]) == ((1, 4), (4, 24))
+    with pytest.raises(ValueError, match="even"):
+        ferric.orbital_spaces(mol, c[0])

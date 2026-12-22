@@ -9435,6 +9435,22 @@ def certificate_from_blocks(
     a malformed record or reference."""
     ...
 
+def orbital_spaces(
+    mol: Molecule,
+    mo_coeff: NDArray[np.float64],
+    mo_coeff_beta: NDArray[np.float64] | None = None,
+    frozen_core: int = 0,
+) -> list[dict[str, tuple[int, int]]]:
+    """The orbital windows every correlated method starts from, one dict per
+    spin (a single one for a closed shell; give ``mo_coeff_beta`` for an open
+    one). Each maps ``"frozen"``, ``"active_occupied"`` (the correlated
+    orbitals), ``"all_occupied"`` (exchange, v_xc and other density-like
+    quantities) and ``"virtuals"`` to ``(start, stop)`` MO indices. The
+    virtuals stop at the orbitals the SCF retained, not at the number of basis
+    functions. ValueError when the electron count does not fit the reference or
+    ``frozen_core`` leaves nothing to correlate."""
+    ...
+
 def mp2_t2_densities(
     b_ov: NDArray[np.float64],
     eps: NDArray[np.float64],
