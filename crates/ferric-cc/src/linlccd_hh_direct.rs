@@ -496,15 +496,21 @@ fn rotate(spec: &str, u: &Array2<f64>, x: &[f64], y: &mut [f64]) -> Result<(), F
 /// `[(i,j), x]` array: the closed-shell doubles energy, with `T_ij^ba` read as
 /// `T_ji^ab`, its equal by the pair symmetry of `T`. Summed per pair in
 /// parallel and over pairs in order, the same bits at any thread count.
-pub(crate) fn pair_energy(v: &[f64], t: &[f64], no: usize) -> f64 {
-    let m = v.len() / (no * no).max(1);
+fn pair_energy(v: &[f64], t: &[f64], no: usize) -> f64 {
+    pair_energies(v, 0, t, no).iter().sum()
+}
+
+/// The terms of [`pair_energy`] for the pairs `(i, j)` from `ij0` on that `v`
+/// holds; `t` is whole.
+pub(crate) fn pair_energies(v: &[f64], ij0: usize, t: &[f64], no: usize) -> Vec<f64> {
+    let m = t.len() / (no * no).max(1);
     if m == 0 {
-        return 0.0;
+        return Vec::new();
     }
-    let per_pair: Vec<f64> = v
-        .par_chunks(m)
+    v.par_chunks(m)
         .enumerate()
-        .map(|(ij, vp)| {
+        .map(|(k, vp)| {
+            let ij = ij0 + k;
             let ji = (ij % no) * no + ij / no;
             let (tp, tq) = (&t[ij * m..(ij + 1) * m], &t[ji * m..(ji + 1) * m]);
             vp.iter()
@@ -512,8 +518,7 @@ pub(crate) fn pair_energy(v: &[f64], t: &[f64], no: usize) -> f64 {
                 .map(|(v, (t, x))| v * (2.0 * t - x))
                 .sum()
         })
-        .collect();
-    per_pair.iter().sum()
+        .collect()
 }
 
 #[cfg(test)]

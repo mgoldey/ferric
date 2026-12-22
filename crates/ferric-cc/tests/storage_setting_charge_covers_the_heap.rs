@@ -98,6 +98,12 @@ fn charges_cover_the_heap_on_every_tier() {
             r.unwrap().correlation_energy
         });
     }
+    // In memory the ladder panel takes what 60 MB leave; at 24 MB, little more
+    // than the dressed blocks need, it is narrow and the stores are on disk.
+    check("LinLCCD Full", 24_000_000, ao, |b| {
+        let r = linlccd(mol, obs, aux, OP(), rhf, &cfg(b), LadderVariant::Full);
+        r.unwrap().correlation_energy
+    });
     check("FNO", 5_000_000, ao / 3, |b| {
         let keep = FnoConfig {
             criterion: FnoCriterion::Retained(0.99),

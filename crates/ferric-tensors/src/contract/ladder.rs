@@ -497,15 +497,34 @@ pub fn packed_dense_ladder(
     tau: &ArrayD<f64>,
     x1: Option<&ArrayD<f64>>,
 ) -> Result<ArrayD<f64>, FerricError> {
+    let mut out = zero_ladder(tau.shape()[0], tau.shape()[2]);
+    packed_dense_ladder_into(c, tau, x1, &mut out)?;
+    Ok(out)
+}
+
+/// [`packed_dense_ladder`] ADDED into `out` (`(no, no, nv, nv)`, standard
+/// layout), so a residual takes it without a second `no²·nv²` tensor.
+pub fn packed_dense_ladder_into(
+    c: &Array2<f64>,
+    tau: &ArrayD<f64>,
+    x1: Option<&ArrayD<f64>>,
+    out: &mut ArrayD<f64>,
+) -> Result<(), FerricError> {
+    if out.shape() != tau.shape() || !out.is_standard_layout() {
+        return Err(FerricError::General(format!(
+            "dense ladder: out {:?} is not a standard-layout {:?}",
+            out.shape(),
+            tau.shape()
+        )));
+    }
     let (no, nv) = (tau.shape()[0], tau.shape()[2]);
     let (tp, tm) = pack_tau(tau, no, nv);
     let mut zp = Array2::<f64>::zeros((npair(nv), npair(no)));
     let mut zm = Array2::<f64>::zeros((npair(nv), npair_strict(no)));
     packed_ladder_gemms(&c.view(), &tp, &tm, zp.view_mut(), zm.view_mut())?;
     drop((tp, tm));
-    let mut out = zero_ladder(no, nv);
-    unpack_ladder_into(&zp, &zm, x1, &mut out);
-    Ok(out)
+    unpack_ladder_into(&zp, &zm, x1, out);
+    Ok(())
 }
 
 /// The bare RI particle-particle ladder `Z_ijab = Σ_cd (ac|bd) τ_ijcd`,
@@ -969,14 +988,10 @@ pub fn ri_store_pack_elems(nv: usize, blk: usize) -> usize {
 }
 
 /// Elements [`ri_ladder_undressed_into`] holds at `a`-block width `blk`: the
-/// packed `tau+-`, and beside them the larger of the `tau` copy they are packed
-/// from (freed before the first block) and one block's `W` panel, `Z+-` rows
-/// and packing rows.
+/// packed `tau+-` and one block's `W` panel, `Z+-` rows and packing rows.
 pub fn ri_ladder_undressed_scratch_elems(no: usize, nv: usize, blk: usize) -> usize {
-    let tau = no.saturating_mul(no).saturating_mul(nv.saturating_mul(nv));
     let rows = ri_panel_elems(nv, blk) / nv.saturating_mul(nv).max(1);
-    let block = ladder_block_elems((no, nv), rows);
-    packed_tau_elems(no, nv).saturating_add(tau.max(block))
+    packed_tau_elems(no, nv).saturating_add(ladder_block_elems((no, nv), rows))
 }
 
 /// The undressed RI ladder `Sum_cd (ac|bd) tau_ijcd` ADDED into `out`
@@ -993,12 +1008,10 @@ pub fn ri_ladder_undressed_into(
     out: &mut ArrayD<f64>,
 ) -> Result<(), FerricError> {
     let (no, nv) = (tau.shape()[0], tau.shape()[2]);
-    let contiguous = |what: &str| FerricError::General(format!("RI ladder: {what} not contiguous"));
-    let flat = tau.as_slice().ok_or_else(|| contiguous("tau"))?.to_vec();
-    let store = PanelStore::from_vec(no * no, nv * nv, no * no, "tau (pp ladder)", flat)?;
-    let (tp, tm) = pack_tau_store(&store, no, nv)?;
-    drop(store);
-    let out = out.as_slice_mut().ok_or_else(|| contiguous("output"))?;
+    let (tp, tm) = pack_tau(tau, no, nv);
+    let out = out
+        .as_slice_mut()
+        .ok_or_else(|| FerricError::General("RI ladder: output not contiguous".into()))?;
     ri_ladder_bare_store_into(&mut Panels::view(b_vv), (no, nv), (&tp, &tm), blk, out)
 }
 
