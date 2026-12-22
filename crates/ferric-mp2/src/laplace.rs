@@ -25,6 +25,7 @@
 //! Häser & Almlöf, J. Chem. Phys. 96, 489 (1992).
 //! Takatsuka, Ten-no, Hackbusch, J. Chem. Phys. 129, 044112 (2008).
 
+use ferric_core::memory::plan::{sum_blocks, SumBlocks, PAIR_SUM_BLOCK};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -75,40 +76,16 @@ use crate::rimp2::active_occ;
 /// actionable fix (raise the budget), matching how the floored-band warnings in
 /// `ferric-cc`'s (T) drivers read.
 ///
-/// **3. The ENERGY depended on `RAYON_NUM_THREADS`.** This is the reason the
-/// divisor is now a constant. The division used to be by
-/// `rayon::current_num_threads()`, and this function's return value sizes two
-/// panel widths that each k-block a floating-point accumulation:
+/// **3. The energy depended on `RAYON_NUM_THREADS`, then on the budget.** The
+/// divisor was the live worker count, and the share sized the two blocks of
+/// the floating-point sums over μ ([`laplace_ao_coulomb_energy`]) and `P`
+/// ([`laplace_exchange_energy`]). The divisor is now a constant and the blocks
+/// are fixed ([`coulomb_block`], [`exchange_block`]): the share decides only
+/// whether one block fits, so every budget that holds one gives the same bits.
 ///
-/// * `block_mu` (`compute_ao`, `compute_sos_ao`) blocks
-///   `j_mat += &m_panel.dot(&n_panel.t())` in [`laplace_ao_coulomb_energy`] —
-///   a partial-sum accumulation over the μ axis, so the number of partial sums
-///   is `nbas / block_mu`.
-/// * `block_p` blocks `(0..naux).step_by(block_p).map(..).sum()` in
-///   [`laplace_exchange_energy`] — the number of partial sums IS
-///   `naux / block_p`.
-///
-/// k-blocking a reduction is a float reassociation — a coarse pairwise
-/// summation whose grouping changes the rounding, measured at ~7e-15 per
-/// odd-vs-even split by `three_index_source.rs`'s `DRESS_ROW_BLOCK`. So the same
-/// molecule, basis and `budget_gb` returned different last digits under
-/// `RAYON_NUM_THREADS=1` (share = total) and `=12` (share = total/12): a 12x
-/// swing in both widths, from ambient machine state that is not part of the
-/// configuration.
-///
-/// `rimp2::mo_stream_chunk_for` states the rule this now follows, and
-/// `mwe_mo_stream_chunk_budget.rs` CONTRACT 5 pins it for that path: a width
-/// that k-blocks a reduction may derive from the BUDGET — same config, same
-/// answer — but never from the ambient thread count, free memory, or wall
-/// clock. `mwe_laplace_width_is_thread_independent.rs` pins it here.
-///
-/// The cost of the constant divisor is honest and bounded: on a box with more
-/// than [`NOMINAL_TASK_WORKERS`] active workers the aggregate peak can exceed
-/// the budget by `n_workers / NOMINAL_TASK_WORKERS`, so an over-subscribed run
-/// warns (below). The alternative — keeping the ambient divisor — buys budget
-/// precision by making the reported energy unreproducible, which is the worse
-/// trade: a memory bound that is 8x loose is a performance problem, an energy
-/// that moves with the thread count is a correctness one.
+/// With more than [`NOMINAL_TASK_WORKERS`] active workers the aggregate can
+/// exceed the share this ceiling assumes, so an over-subscribed run warns
+/// (below).
 /// Smallest per-task ceiling that still lets the blocked panels make
 /// meaningful progress.
 const MIN_PER_TASK: usize = 64 * 1024 * 1024;
@@ -116,9 +93,9 @@ const MIN_PER_TASK: usize = 64 * 1024 * 1024;
 /// The worker count the per-task share is computed against.
 ///
 /// A FIXED constant, not `rayon::current_num_threads()`. See defect 3 in
-/// [`per_task_budget_bytes`]'s doc: this divisor sizes two k-blocking widths, so
-/// an ambient divisor made the reported energy a function of
-/// `RAYON_NUM_THREADS`. 8 is the nominal shared-box worker count on the
+/// [`per_task_budget_bytes`]'s doc: this divisor decides whether a whole
+/// summation block fits, so an ambient one could make the reported energy a
+/// function of `RAYON_NUM_THREADS`. 8 is the nominal shared-box worker count on the
 /// machines ferric is developed and benchmarked on; a run with more active
 /// workers than this warns via [`warn_if_task_workers_exceed_nominal`] rather
 /// than silently re-sizing the panels.
@@ -156,11 +133,10 @@ fn warn_if_task_workers_exceed_nominal(explicit: Option<usize>, stage: &str) {
         "ferric WARNING [Laplace-MP2 {stage}]: {workers} rayon workers are active but the \
          per-task panel ceiling is sized for {NOMINAL_TASK_WORKERS} ({:.2} GiB each, from a \
          {:.2} GiB budget), so the aggregate per-point peak may reach {:.2} GiB — ABOVE the \
-         budget. The ceiling is deliberately NOT divided by the live worker count: it sizes a \
-         k-blocking width, and an ambient divisor would make the reported energy depend on \
+         budget. The ceiling is not divided by the live worker count: it decides whether a \
+         whole summation block fits, and the reported energy must not depend on \
          RAYON_NUM_THREADS. To bring the peak back under the budget, lower RAYON_NUM_THREADS \
-         to {NOMINAL_TASK_WORKERS} or raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB \
-         (either leaves the energy unchanged only if you keep the budget fixed).",
+         to {NOMINAL_TASK_WORKERS} or raise [memory] budget_gb / FERRIC_MEM_BUDGET_GB.",
         gib(share),
         gib(total),
         gib(share.saturating_mul(workers)),
@@ -181,25 +157,29 @@ pub fn per_task_budget_bytes_for_test(explicit: Option<usize>) -> usize {
     per_task_budget_bytes(explicit)
 }
 
-/// The two panel widths [`per_task_budget_bytes`] sizes, for tests.
-///
-/// Returns `(block_mu, block_p)` for the given shape, computed with the SAME
-/// expressions as `compute_ao` and [`laplace_exchange_energy`].
-///
-/// # Why a test needs these and not just the byte ceiling
-///
-/// Both widths end in a `clamp(1, ..)` at full width. A budget large enough to
-/// reach that clamp yields full width at EVERY worker count, so a thread-
-/// invariance test run at such a budget passes whether or not the divisor is
-/// ambient — it measures the clamp, not the mechanism. Measured on
-/// water/cc-pVDZ (nbas=24, naux=84): full width needs only a 0.7 MiB share, far
-/// below the 64 MiB [`MIN_PER_TASK`] floor, so on water these widths can never
-/// bind and the defect is unreachable at that scale.
-///
-/// A test must therefore assert its own regime is one where the widths actually
-/// vary. Benzene/cc-pVDZ at a 0.5 GiB budget is the smallest such point:
-/// `block_p` was 362/181/120/45 at 1/2/3/12 workers under the ambient divisor,
-/// and is a constant 45 now.
+/// AO rows per block of the Coulomb Gram sum in [`laplace_ao_coulomb_energy`]:
+/// [`PAIR_SUM_BLOCK`] whatever the budget, narrower (and recorded) only where a
+/// worker's share of the numeric budget does not hold one block's two
+/// `(naux, block · nbas)` panels.
+fn coulomb_block(explicit: Option<usize>, naux: usize, nbas: usize) -> usize {
+    let row = naux.saturating_mul(nbas).saturating_mul(2 * 8);
+    let budget = (explicit, NOMINAL_TASK_WORKERS);
+    SumBlocks::for_site("laplace-coulomb", nbas, PAIR_SUM_BLOCK, budget, row).block
+}
+
+/// Aux functions per block of the exchange sum in [`laplace_exchange_energy`]:
+/// [`PAIR_SUM_BLOCK`], under the same rule as [`coulomb_block`], for one
+/// `(block · nocc, naux · nocc)` image.
+fn exchange_block(explicit: Option<usize>, naux: usize, nocc: usize) -> usize {
+    let row = naux
+        .saturating_mul(nocc.saturating_mul(nocc))
+        .saturating_mul(8);
+    let budget = (explicit, NOMINAL_TASK_WORKERS);
+    SumBlocks::for_site("laplace-exchange", naux, PAIR_SUM_BLOCK, budget, row).block
+}
+
+/// `(coulomb_block, exchange_block)` of a shape, for tests. A test that the
+/// blocks do not move must first show that they are below the full extent.
 #[doc(hidden)]
 pub fn laplace_panel_widths_for_test(
     explicit: Option<usize>,
@@ -207,15 +187,10 @@ pub fn laplace_panel_widths_for_test(
     nbas: usize,
     nocc: usize,
 ) -> (usize, usize) {
-    let task_budget = per_task_budget_bytes(explicit);
-    let mu_row_bytes = naux.max(1) * nbas.max(1) * 8 * 2;
-    let block_mu = (task_budget / mu_row_bytes.max(1)).clamp(1, nbas.max(1));
-    // Mirrors laplace_exchange_energy: rows = naux*nocc, one P contributes
-    // nocc rows x (naux*nocc) cols x 8 bytes to y_blk.
-    let rows = naux.max(1) * nocc.max(1);
-    let row_bytes = rows.max(1) * nocc.max(1) * 8;
-    let block_p = (task_budget / row_bytes.max(1)).clamp(1, naux.max(1));
-    (block_mu, block_p)
+    (
+        coulomb_block(explicit, naux, nbas),
+        exchange_block(explicit, naux, nocc),
+    )
 }
 
 /// Per-nonzero storage cost of a [`SparseBSlice`] entry: a `u16` column index
@@ -487,29 +462,18 @@ pub(crate) fn laplace_exchange_energy(
     naux: usize,
     nocc: usize,
     nvir: usize,
-    budget_bytes: usize,
+    block_p: usize,
 ) -> f64 {
     // X[(P,i), a]: same buffer as b_t, reinterpreted (naux*nocc) × nvir.
     let x = b_t
         .view()
         .into_shape_with_order((naux * nocc, nvir))
         .expect("b_t is contiguous (naux, nocc*nvir)");
-    let rows = naux * nocc;
 
-    // The intermediate `y_blk = x_blk.dot(&x.t())` has shape
-    // (block_p*nocc) × (naux*nocc), so its true footprint is
-    //   block_p * nocc * (naux*nocc) * 8  =  block_rows × (naux·nocc) × 8.
-    // Choose block_p (whole P's — the occupied-swap contraction needs the full
-    // (P,Q) nocc×nocc sub-block inside one Y_blk) so that footprint fits the
-    // per-task budget, clamped to [1, naux].
-    // Bytes contributed to y_blk by one P of the block = nocc rows × ncol cols × 8.
-    let row_bytes = rows.max(1) * nocc.max(1) * 8;
-    let block_p = (budget_bytes / row_bytes.max(1)).clamp(1, naux.max(1));
-
-    (0..naux)
-        .step_by(block_p)
-        .map(|p0| {
-            let p_end = (p0 + block_p).min(naux);
+    // Whole P's per block (`exchange_block`): the occupied swap needs the full
+    // (P,Q) nocc×nocc sub-block inside one Y_blk.
+    sum_blocks(block_p, 0, naux)
+        .map(|(p0, p_end)| {
             let x_blk = x.slice(ndarray::s![p0 * nocc..p_end * nocc, ..]);
             // Y_blk[(P,i),(Q,j)] = G_PQ[i,j], shape (block*nocc) × (naux*nocc):
             // one wide GEMM with inner dimension nvir.
@@ -565,8 +529,8 @@ pub(crate) fn laplace_exchange_energy(
 /// which is `J_PQ` for the τ-weighted amplitudes. No MO transform is needed,
 /// which is the whole point of the AO path.
 ///
-/// The μ axis is blocked to `block_mu` rows so the two panel buffers stay within
-/// the per-task budget; the P and Q (aux) axes stay full so the Gram
+/// The μ axis is summed in blocks of `block_mu` rows ([`coulomb_block`]), which
+/// bounds the two panel buffers; the P and Q (aux) axes stay full so the Gram
 /// accumulates exactly across panels.
 ///
 /// Extracted verbatim from `compute_ao`'s per-point closure so the SOS AO path
@@ -900,7 +864,7 @@ impl LaplaceMp2 {
         );
 
         warn_if_task_workers_exceed_nominal(self.memory_budget_bytes, "MO quadrature");
-        let k_budget = per_task_budget_bytes(self.memory_budget_bytes);
+        let block_p = exchange_block(self.memory_budget_bytes, naux, nocc);
 
         // 2. Parallel quadrature over points. The per-point terms are
         // collected (in point order) and summed serially: a rayon `.sum()`
@@ -922,7 +886,7 @@ impl LaplaceMp2 {
                 let e_coul = sos_j_square_trace(&b_t);
 
                 // Exchange: single blocked wide GEMM instead of the dense (naux·nocc)² Gram.
-                let e_exch = laplace_exchange_energy(&b_t, naux, nocc, nvir, k_budget);
+                let e_exch = laplace_exchange_energy(&b_t, naux, nocc, nvir, block_p);
 
                 -w * (2.0 * e_coul - e_exch)
             })
@@ -938,7 +902,7 @@ impl LaplaceMp2 {
     ///   Boys-localizes the occupied MOs and restricts P(t) to spatial domains,
     ///   enabling linear-scaling pseudo-densities for large molecules.
     /// - K term: MO basis, blocked wide-GEMM Gram contraction — O(naux² × nocc² × nvir)
-    ///   FLOPs but executed as (naux·nocc)×nvir GEMM blocks with a ~64 MiB intermediate cap,
+    ///   FLOPs but executed as (naux·nocc)×nvir GEMM blocks of a fixed number of aux functions,
     ///   with the un-weighted (P|ia) amplitudes hoisted out of the quadrature loop.
     // Distinct inputs (system, two bases, operator, reference, and two locality
     // knobs); nothing to bundle beyond what `self` already holds.
@@ -1100,15 +1064,20 @@ impl LaplaceMp2 {
         let occ_scale: Vec<f64> = (0..nocc).map(|i| eps[frozen_core + i]).collect();
         let vir_scale: Vec<f64> = (0..nvir).map(|a| eps[nocc_total + a]).collect();
 
-        // Per-task memory ceiling. Both the J-term panels and the K-term Gram
-        // are allocated INSIDE the per-point par_iter, so every buffer is
-        // multiplied by the active rayon thread count — the budget is already
-        // divided by that count in per_task_budget_bytes().
+        // Both the J-term panels and the K-term image are allocated inside the
+        // per-point par_iter, so every worker holds a set.
+        // Fixed summation blocks, so the budget moves no bits: AO rows of the
+        // J-term panels, aux functions of the K-term image. Blocking over μ
+        // keeps the P and Q (aux) axes full. Decided before the charge below,
+        // which counts the live workers.
+        let block_mu = coulomb_block(self.memory_budget_bytes, naux, nbas);
+        let block_p = exchange_block(self.memory_budget_bytes, naux, nocc);
         warn_if_task_workers_exceed_nominal(self.memory_budget_bytes, "AO quadrature");
         let task_budget = per_task_budget_bytes(self.memory_budget_bytes);
         // DEBIT the shared pool for the AGGREGATE per-worker panel set, i.e.
         // the thing `warn_if_task_workers_exceed_nominal` warns about but
-        // cannot act on.
+        // cannot act on. An upper bound: a worker holds one fixed summation
+        // block of either term, which fits its share.
         //
         // SOFT, for the reason that function's doc gives: the aggregate is
         // `task_budget x live worker count`, and the live worker count is not
@@ -1121,24 +1090,11 @@ impl LaplaceMp2 {
         //
         // The None branch genuinely streams: nothing below reads this guard,
         // and the quadrature loop already makes progress at whatever
-        // concurrency rayon supplies. Critically, `task_budget` itself is
-        // computed from `per_task_budget_bytes` -- the configured budget over
-        // a COMPILE-TIME `NOMINAL_TASK_WORKERS`, never from the ledger -- so
-        // charging here cannot feed back into `block_mu` or `block_p` and move
-        // an energy.
+        // concurrency rayon supplies.
         let _panel_charge = crate::rimp2::charge_mo_side_soft(
             "Laplace-MP2 AO per-worker quadrature panels",
             task_budget.saturating_mul(rayon::current_num_threads().max(1)),
         );
-        // J-term panel width over the μ (leading AO) axis. Each open μ-row of the
-        // M and N panels is (naux · nbas · 8) bytes; hold two panels (M, N), so
-        //   block_mu · naux · nbas · 8 · 2 ≤ task_budget.
-        // Blocking over μ keeps the P and Q (aux) axes full so the Gram
-        //   J[P,Q] = Σ_μν M^P_μν N^Q_μν = Σ_{μ-panel} Σ_ν M_panel N_panel^T
-        // accumulates exactly across panels. Clamp to [1, nbas].
-        let mu_row_bytes = naux.max(1) * nbas.max(1) * 8 * 2;
-        let block_mu = (task_budget / mu_row_bytes.max(1)).clamp(1, nbas.max(1));
-
         // Parallel over quadrature points — each point is independent. The
         // J-term panel fill (mat_mul_flat_rows/mat_mul_t_rows) is hand-rolled
         // sparse-times-dense, not BLAS. The two GEMMs that do run per point
@@ -1185,7 +1141,7 @@ impl LaplaceMp2 {
                 // (Y = X Xᵀ, X = b_t viewed as (naux·nocc)×nvir) instead of the
                 // naux² tiny nocc×nocc GEMMs the previous loop used.
                 let b_t = weighted_b_mo(&b_mo_flat, &occ_scale, &vir_scale, nocc, nvir, t);
-                let e_exch_k = laplace_exchange_energy(&b_t, naux, nocc, nvir, task_budget);
+                let e_exch_k = laplace_exchange_energy(&b_t, naux, nocc, nvir, block_p);
 
                 let e_ss_k = e_os_k - e_exch_k;
                 Ok((-w * e_os_k, -w * e_ss_k))
@@ -1465,9 +1421,7 @@ impl LaplaceMp2 {
         drop(b_ao);
 
         warn_if_task_workers_exceed_nominal(self.memory_budget_bytes, "SOS AO quadrature");
-        let task_budget = per_task_budget_bytes(self.memory_budget_bytes);
-        let mu_row_bytes = naux.max(1) * nbas.max(1) * 8 * 2;
-        let block_mu = (task_budget / mu_row_bytes.max(1)).clamp(1, nbas.max(1));
+        let block_mu = coulomb_block(self.memory_budget_bytes, naux, nbas);
 
         // Parallel over quadrature points. Same nested-BLAS-under-rayon caveat
         // as compute_ao: run with OPENBLAS_NUM_THREADS=1.
@@ -3152,7 +3106,7 @@ mod tests {
         let b_flat = dress_with_metric(&v_inv_sqrt, &eri3_mo_flat.view());
         let occ_scale: Vec<f64> = (0..nocc).map(|i| eps[i]).collect();
         let vir_scale: Vec<f64> = (0..nvir).map(|a| eps[nocc + a]).collect();
-        let k_budget = per_task_budget_bytes(None);
+        let block_p = exchange_block(None, naux, nocc);
 
         let mut e_oracle = 0.0;
         let mut bar = 0.0;
@@ -3160,7 +3114,7 @@ mod tests {
         for (&t, &w) in laplace.points.iter().zip(laplace.weights.iter()) {
             let b_t = weighted_b_mo(&b_flat, &occ_scale, &vir_scale, nocc, nvir, t);
             let s_old = sos_j_square_trace_full_gemm(&b_t);
-            let e_exch = laplace_exchange_energy(&b_t, naux, nocc, nvir, k_budget);
+            let e_exch = laplace_exchange_energy(&b_t, naux, nocc, nvir, block_p);
             e_oracle += -w * (2.0 * s_old - e_exch);
             bar += 2.0 * w.abs() * sos_j_trace_bound(&b_t);
             abs_terms += (w * (2.0 * s_old - e_exch)).abs();

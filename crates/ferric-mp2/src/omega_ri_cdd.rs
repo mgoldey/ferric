@@ -770,7 +770,7 @@ mod tests {
         let (naux, no, nv) = (11, 4, 5);
         let b = rand_mat(naux, no * nv, 9);
         let x = screened_exchange(&b, no, nv, 0.0, 0.0);
-        let want = crate::laplace::laplace_exchange_energy(&b, naux, no, nv, 1 << 20);
+        let want = crate::laplace::laplace_exchange_energy(&b, naux, no, nv, naux);
         assert!(
             (x.k - want).abs() < 1e-12 * want.abs().max(1.0),
             "{} vs {want}",
