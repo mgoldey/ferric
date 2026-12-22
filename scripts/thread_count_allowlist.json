@@ -62,9 +62,9 @@
       "reason": "tasks in flight; each output has one independent GEMM"
     },
     "crates/ferric-mp2/src/mpi_rimp2.rs": {
-      "count": 2,
-      "class": "A",
-      "reason": "sizes the rank pool"
+      "count": 3,
+      "class": "AT",
+      "reason": "sizes the rank pool; its test builds a wider one"
     },
     "crates/ferric-mp2/src/orbital_gradient_gemm.rs": {
       "count": 1,

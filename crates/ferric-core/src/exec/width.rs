@@ -273,7 +273,7 @@ impl WorkerWidth {
             .map_err(|e| {
                 FerricError::General(format!("{what}: a pool of {run} threads failed: {e}"))
             })?;
-        Ok(pool.install(f))
+        Ok(super::in_pool(&pool, f))
     }
 
     /// The bytes held at `workers` concurrent workers (resident + scratch).
@@ -423,18 +423,19 @@ mod tests {
         }
     }
 
-    /// `install` narrows the pool `f` sees to the admitted width, and leaves
-    /// the caller's pool alone when the budget holds it.
+    /// `install` narrows the pool `f` sees to the admitted width, with `f` as
+    /// its driver, and leaves the caller's pool alone when the budget holds it.
     #[test]
     fn install_runs_in_a_pool_of_the_admitted_width() {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(8)
             .build()
             .unwrap();
+        let here = || (rayon::current_num_threads(), super::super::on_driver());
         for (budget, threads) in [(10, 1), (30, 3), (80, 8), (1000, 8)] {
             let w = WorkerWidth::admit("t", 0, 10, budget).unwrap();
-            let seen = pool.install(|| w.install("t", rayon::current_num_threads).unwrap());
-            assert_eq!(seen, threads, "budget {budget}");
+            let seen = super::super::in_pool(&pool, || w.install("t", here).unwrap());
+            assert_eq!(seen, (threads, true), "budget {budget}");
         }
     }
 

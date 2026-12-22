@@ -1070,7 +1070,7 @@ where
     R: Send,
 {
     match rayon::ThreadPoolBuilder::new().num_threads(1).build() {
-        Ok(pool) => pool.install(f),
+        Ok(pool) => ferric_core::exec::in_pool(&pool, f),
         Err(_) => f(),
     }
 }
@@ -1130,6 +1130,13 @@ pub(crate) fn four_centre_guess_jk(
 
 #[cfg(test)]
 mod tests {
+
+    /// The free-atom pool is entered as its driver, so code inside may open
+    /// regions. FAILS with a plain `install`.
+    #[test]
+    fn the_free_atom_pool_is_entered_as_its_driver() {
+        assert!(super::run_serial_pool(ferric_core::exec::on_driver));
+    }
 
     /// Anchor for the one-build open-shell guess (`uhf_guess_mos`,
     /// `rohf_guess_mos`): K at a scaled guess density equals the scaled K,

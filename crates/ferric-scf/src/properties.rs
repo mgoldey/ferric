@@ -1147,7 +1147,7 @@ pub fn scf_proatom_provider<'a>(
         // S atom at aug-cc-pVDZ took 179 s with RAYON_NUM_THREADS=8 vs 9.6 s
         // with 1.
         let adens = match rayon::ThreadPoolBuilder::new().num_threads(1).build() {
-            Ok(pool) => pool.install(solve),
+            Ok(pool) => ferric_core::exec::in_pool(&pool, solve),
             Err(_) => solve(),
         }?;
         spherically_averaged_proatom(z, bs, &adens, &radii).ok()

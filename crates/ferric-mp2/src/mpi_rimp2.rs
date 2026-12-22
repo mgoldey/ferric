@@ -338,7 +338,7 @@ where
             .map_err(|e| FerricError::Libint(format!("rank-aware rayon pool build failed: {e}")))
     };
     Ok(match agree(ctx, "the rank pool", pool)? {
-        Some(pool) => pool.install(f),
+        Some(pool) => ferric_core::exec::in_pool(&pool, f),
         None => f(),
     })
 }
@@ -1232,6 +1232,21 @@ mod partition_tests {
                 serial as f64 / 1e6
             );
         }
+    }
+
+    /// The stage is the driver of its rank pool, so the einsum GEMMs in it may
+    /// use that pool. FAILS with a plain `install`: they then run on one thread.
+    #[test]
+    fn the_rank_pool_is_entered_as_its_driver() {
+        let ctx = ferric_core::parallel::ParallelContext::default();
+        // Wider than the rank's share, so the stage builds its own pool.
+        let wider = rayon::ThreadPoolBuilder::new()
+            .num_threads(ctx.rayon_threads() + 1)
+            .build()
+            .unwrap();
+        let on_driver = ferric_core::exec::on_driver;
+        assert!(!wider.install(on_driver));
+        assert!(wider.install(|| super::on_rank_pool(&ctx, on_driver).unwrap()));
     }
 
     /// Catches: the tail route decided by the worker count (the peaks charged
