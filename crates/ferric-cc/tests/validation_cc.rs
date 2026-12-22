@@ -82,7 +82,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ferric_cc::ccd::ccd;
+use ferric_cc::ccd::{ccd, ccd_spinorbital};
 use ferric_cc::ccsd::ccsd;
 use ferric_cc::ccsd_closed_shell::ccsd_closed_shell;
 use ferric_cc::ccsd_t::ccsd_t;
@@ -436,6 +436,23 @@ fn ccd_matches_df_reference() {
         .unwrap_or_else(|e| panic!("{ctx}: CCD failed: {e:?}"));
         assert!(res.t1.is_none(), "{ctx}: CCD returned T1 amplitudes");
         ck.close(ctx, "E_CCD", res.correlation_energy, e_ref, TOL_CC);
+        // The spin-orbital solver `ccd` no longer runs, on the same bar.
+        let so = ccd_spinorbital(
+            &c.mol,
+            &c.obs,
+            &c.dfbs,
+            Operator::coulomb(),
+            &c.rhf,
+            &cc_cfg(0),
+        )
+        .unwrap_or_else(|e| panic!("{ctx}: spin-orbital CCD failed: {e:?}"));
+        ck.close(
+            ctx,
+            "E_CCD spin-orbital",
+            so.correlation_energy,
+            e_ref,
+            TOL_CC,
+        );
         ck.miss(
             ctx,
             "CCD vs CCSD ref",

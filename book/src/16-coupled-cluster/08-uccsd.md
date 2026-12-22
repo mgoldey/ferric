@@ -65,9 +65,10 @@ bra and each ket pair shares a spin, and
 
 $$\langle pq\|rs\rangle = (pr|qs)\,\delta_{\sigma_p\sigma_r}\delta_{\sigma_q\sigma_s} - (ps|qr)\,\delta_{\sigma_p\sigma_s}\delta_{\sigma_q\sigma_r} .$$
 
-`UEris` holds the chemist blocks of PySCF's `_ChemistsERIs` for UCCSD, all
-three `vvvv` blocks dense. The Fock matrix is taken as diagonal (canonical
-UHF orbital energies), as on the restricted route.
+`UEris` holds the blocks of PySCF's `_ChemistsERIs` for UCCSD with at most two
+virtual indices. The four $(kd|ac)$ blocks and the three pp-ladder blocks go
+through the tensor store (@sec:uccsd-algorithm). The Fock matrix is taken as
+diagonal with $f_{ia} = 0$, which holds at a UHF stationary point only.
 
 **Amplitude equations.** The residuals are the spin-orbital CCSD residuals
 of section @sec:ccd-ccsd-spin-orbital with every index restricted to the spin-allowed blocks.
@@ -294,16 +295,24 @@ comparison.
 
 | Step | Quantity | Cost | Function |
 |---|---|---|---|
-| 1 | UHF with exact J/K; refuse a restricted reference | | `solve_uhf`, `uhf_counts` |
+| 1 | UHF with exact J/K; refuse a restricted, ROHF or Kohn-Sham reference | | `solve_uhf`, `uhf_counts` |
 | 2 | dressed $B^P_{pq,\sigma}$ over active occupied and all virtual orbitals of each spin | $N_{\rm aux}n^2$ per spin | `URiBlocks::build` |
-| 3 | chemist blocks of PySCF `_ChemistsERIs`, the three `vvvv` blocks dense | $N_{\rm aux}n_v^4$ | `UEris` |
+| 3 | chemist blocks of PySCF `_ChemistsERIs`; $(kd\|ac)$ and the pp-ladder rows on the store | $N_{\rm aux}n_v^4$, per iteration when recomputed | `UEris` |
 | 4 | residuals in the factorization of PySCF `uccsd.update_amps`, $f_{ia} = 0$ | $n_o^2n_v^4$ | `update_amps` |
 | 5 | $t \leftarrow r/(-\Delta)$, DIIS on all five blocks jointly | | `solve` |
 | 6 | $E_{\alpha\alpha}$, $E_{\alpha\beta}$, $E_{\beta\beta}$ | $n_o^2n_v^2$ | `energy` |
 | 7 | (T): canonical occupied triples of the four classes in parallel, folded serially in a fixed order | $n_o^3n_v^4$ | `u_ccsd_t` |
 
-The memory pre-flight (`u_ccsd_memory_plan`) sizes the dense `vvvv`
-blocks; there is no integral-direct ladder on this route.
+**Memory.** The pp ladder runs over packed pairs: for the antisymmetric
+same-spin $\tau$ the sum over $c<d$ of $(ac|bd)-(ad|bc)$ is the full sum of
+$(ac|bd)$, so a same-spin block has $(n_v(n_v-1)/2)^2$ elements and the mixed
+one $(n_v^\alpha n_v^\beta)^2$. `u_ccsd_plan` keeps every tensor in memory when
+that fits. Otherwise the DIIS history goes to disk, then the $(kd|ac)$ blocks
+to disk or to a rebuild from the RI factors, then the ladder blocks to a
+rebuild (the RI ladder), in panels whose width follows from the shape and the
+budget. Each iteration reads a block once. The three tiers give the same bits.
+(T) plans its $(te|up)$ integrals the same way (`u_ccsd_t_plan`) and visits
+the occupied triples in tiles when they are out of memory.
 
 ## Numerical anchors {#uccsd-numerical-anchors}
 
@@ -312,6 +321,7 @@ blocks; there is no integral-direct ladder on this route.
 | E_UHF vs stability-followed PySCF UHF | OH, NH2, O2 triplet / cc-pVDZ | $\le 5.4\times10^{-13}$ Ha | $3\times10^{-11}$ Ha | `crates/ferric-cc/tests/validation_uccsd.rs` |
 | E_CCSD and each αα / αβ / ββ block vs PySCF DF-UCCSD (aux cc-pVDZ-RI), frozen core 0 and 1 | same | $\le 3.4\times10^{-11}$ Ha | $2\times10^{-10}$ Ha | `crates/ferric-cc/tests/validation_uccsd.rs` |
 | E_(T) and each class vs PySCF `uccsd_t` | same | $\le 2.2\times10^{-12}$ Ha | $2\times10^{-11}$ Ha | `crates/ferric-cc/tests/validation_uccsd.rs` |
+| memory, disk and recompute tiers of CCSD(T) | OH / cc-pVTZ, frozen core 1 | not recorded | same bits | `crates/ferric-cc/tests/open_shell_stores.rs` |
 | spin-blocked vs spin-orbital: energy | OH (frozen core 0, 1), NH2, CH3 / 6-31G | $\le 1.1\times10^{-11}$ Ha | $10^{-10}$ Ha | `crates/ferric-cc/tests/uccsd_anchors.rs` |
 | spin-blocked vs spin-orbital: each (T) class | same | $\le 2.3\times10^{-13}$ Ha | $10^{-10}$ Ha | `crates/ferric-cc/tests/uccsd_anchors.rs` |
 | spin-blocked vs spin-orbital: each amplitude block | same | $\le 2.3\times10^{-10}$ | $10^{-6}$ | `crates/ferric-cc/tests/uccsd_anchors.rs` |
@@ -341,10 +351,12 @@ cannot see this fault.
 | `scripts/cc_uccsd_spin_blocks_sympy.py` | claims 1–5 |
 | `scripts/validation/gen_uccsd.py` | the PySCF DF-UCCSD and UCCSD(T) references |
 
-**Known limits (2026-11-16).** UHF reference only: no ROHF-based CC. Energy
+**Known limits (2026-12-21).** UHF reference only. ROHF orbitals, raw or
+semicanonicalized, and Kohn-Sham orbitals are refused, because their
+$f_{ia}\ne 0$ terms are not implemented. Energy
 only: there is no UCCSD nuclear gradient, so `optimize` and `frequencies`
-refuse an open-shell `ccsd` or `ccsd(t)`. The three `vvvv` blocks are held
-dense and the `[cc] ladder` choice of section @sec:closed-shell-ccsd does not apply (the CLI
-warns; Python refuses a ladder other than `"auto"`). `ccd` and `eom-ccsd`
+refuse an open-shell `ccsd` or `ccsd(t)`. The `[cc] ladder` choice of
+section @sec:closed-shell-ccsd does not apply: the plan picks the route, and
+the CLI and Python refuse a ladder other than `"auto"`. `ccd` and `eom-ccsd`
 have no open-shell route. The PySCF comparison is an ignored test and runs
 only on request.

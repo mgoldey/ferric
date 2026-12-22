@@ -1,3 +1,6 @@
+use crate::CcConfig;
+use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::pool::{self, Reservation};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_scf::ScfResult;
@@ -38,6 +41,43 @@ pub fn closed_shell_counts(mol: &Molecule, rhf: &ScfResult) -> Result<(usize, us
         )));
     }
     Ok((nocc, nmo))
+}
+
+/// The plan of expanding converged spin-block doubles of `blocks` f64 to
+/// `t2[i,j,a,b]` over `no2` and `nv2` spin orbitals. Checked before the solve,
+/// so a run that could not return its amplitudes stops before it starts;
+/// [`commit_expansion`] charges it once the solver's own tensors are gone.
+///
+/// # Errors
+///
+/// The expansion is over the budget of `cfg`.
+pub(crate) fn expansion_plan(
+    what: &str,
+    blocks: usize,
+    (no2, nv2): (usize, usize),
+    cfg: &CcConfig,
+) -> Result<MemoryPlan, FerricError> {
+    let pool = pool::global();
+    let budget =
+        crate::ccsd_closed_shell::ladder_budget_bytes(cfg.memory_budget_bytes, pool.as_ref());
+    let mut plan =
+        MemoryPlan::with_budget_bytes(budget, format!("{what}: amplitudes as spin orbitals"));
+    plan.reserve("t2 as solved", blocks, Lifetime::Resident);
+    plan.reserve(
+        "t2 over spin orbitals",
+        no2.saturating_pow(2).saturating_mul(nv2.saturating_pow(2)),
+        Lifetime::Resident,
+    );
+    plan.check()?;
+    Ok(plan)
+}
+
+/// Charge an [`expansion_plan`] to the process pool, when there is one.
+pub(crate) fn commit_expansion(plan: MemoryPlan) -> Result<Reservation, FerricError> {
+    match pool::global() {
+        Some(pool) => plan.with_pool(&pool).commit(),
+        None => plan.commit(),
+    }
 }
 
 // --- Permutation antisymmetrizers on the i,j,a,b axes of X[i,j,a,b] ---

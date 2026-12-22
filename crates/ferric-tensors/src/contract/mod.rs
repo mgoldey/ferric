@@ -5,6 +5,8 @@
 //! integral or an orbital coefficient belongs to the crate that has them.
 
 pub mod ladder;
+pub mod pair_ladder;
+pub mod pair_rows;
 pub mod panels;
 pub mod rings;
 pub mod spin_ladder;

@@ -1217,6 +1217,10 @@ pub fn relaxation_gradient_unrestricted(
                 .into(),
         ));
     }
+    crate::semicanonical::require_stationary_orbitals(
+        result,
+        "Z-vector relaxation (a ROKS reference takes relaxation_gradient_roks on its own result)",
+    )?;
     if !result.converged {
         return Err(FerricError::General(
             "Z-vector relaxation: the SCF is not converged, so F_ai != 0 and the Z-vector \
@@ -2328,6 +2332,29 @@ mod degenerate_somo_investigation {
         .expect_err("a non-axisymmetric property must be refused");
         println!("{err}");
         assert!(format!("{err}").contains("not orthogonal"), "{err}");
+    }
+
+    /// A semicanonicalized ROKS result has the unrestricted form but nonzero
+    /// `F_ai` per spin: refused before any response work. (`rohf_spin_focks`
+    /// marks it; the UKS result's own Focks stand in for the ROKS ones.)
+    #[test]
+    fn semicanonicalized_roks_result_is_refused() {
+        let (mol, bs, prep, bounds, cfg, mut r) = oh_uks_pbe0(None);
+        r.rohf_spin_focks = Some((r.fock_alpha.clone(), r.fock_beta.clone().unwrap()));
+        let v = generic_symmetric(prep.nbasis());
+        let err = relaxation_gradient_unrestricted(
+            &ParallelContext::default(),
+            &mol,
+            &prep,
+            &bs,
+            Operator::coulomb(),
+            &bounds,
+            &cfg,
+            &r,
+            &v,
+        )
+        .expect_err("a semicanonicalized ROKS result must be refused");
+        assert!(err.to_string().contains("semicanonicalized"), "{err}");
     }
 
     /// NOT PROJECTED when the symmetry is broken from outside: a point charge

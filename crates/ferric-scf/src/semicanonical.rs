@@ -508,6 +508,78 @@ pub fn unrestricted_reference<'a>(
     Ok(std::borrow::Cow::Owned(u))
 }
 
+/// Whether `scf` is an unrestricted-form result made from a ROHF/ROKS one
+/// ([`unrestricted_reference`], [`SemicanonicalOrbitals::to_unrestricted_result`]):
+/// `Spin::Unrestricted` that kept the ROHF spin Focks.
+pub fn is_semicanonicalized(scf: &ScfResult) -> bool {
+    scf.spin == Spin::Unrestricted && scf.rohf_spin_focks.is_some()
+}
+
+/// Whether the orbitals of `scf` are ROHF/ROKS orbitals, semicanonicalized or
+/// not: the occupied-virtual blocks of each spin's own Fock matrix do not
+/// vanish.
+fn has_rohf_orbitals(scf: &ScfResult) -> bool {
+    scf.spin == Spin::RestrictedOpen || is_semicanonicalized(scf)
+}
+
+/// Why `scf` is not a stationary point of the (restricted or unrestricted)
+/// Hartree-Fock energy, so that `f_ia = 0` does not hold for its orbitals:
+/// ROHF/ROKS orbitals, semicanonicalized or not, or a Kohn-Sham result (every
+/// SCF driver stamps [`ScfResult::xc`]). `None` when nothing on the result
+/// says so; convergence is not judged here.
+///
+/// A route whose equations drop the `f_ia` terms calls
+/// [`require_hf_stationary`]; one that needs stationarity but takes a
+/// Kohn-Sham reference calls [`require_stationary_orbitals`].
+pub fn not_hf_stationary(scf: &ScfResult) -> Option<String> {
+    if has_rohf_orbitals(scf) {
+        return Some(ROHF_ORBITALS.into());
+    }
+    scf.xc.as_ref().map(|xc| {
+        format!(
+            "a Kohn-Sham result (xc = {xc}), whose orbitals diagonalize the Kohn-Sham matrix, \
+             not the Hartree-Fock one"
+        )
+    })
+}
+
+const ROHF_ORBITALS: &str = "a ROHF/ROKS result, raw or semicanonicalized: it is stationary under \
+     closed/open/virtual rotations only, so the occupied-virtual blocks of its alpha and beta Fock \
+     matrices do not vanish";
+
+/// Refuse ROHF/ROKS orbitals, raw or semicanonicalized, for `who`, a route
+/// that assumes each spin's orbitals make its energy stationary. A Kohn-Sham
+/// (RKS/UKS) result passes.
+///
+/// # Errors
+///
+/// `scf` has ROHF/ROKS orbitals.
+pub fn require_stationary_orbitals(scf: &ScfResult, who: &str) -> Result<(), FerricError> {
+    if has_rohf_orbitals(scf) {
+        return Err(FerricError::General(format!(
+            "{who}: the reference is {ROHF_ORBITALS}, and this method assumes they do; use a \
+             UHF/UKS reference"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuse a reference that is not a Hartree-Fock stationary point
+/// ([`not_hf_stationary`]) for `who`, a route that drops the `f_ia` terms.
+///
+/// # Errors
+///
+/// `scf` has ROHF/ROKS orbitals or converged with a functional.
+pub fn require_hf_stationary(scf: &ScfResult, who: &str) -> Result<(), FerricError> {
+    match not_hf_stationary(scf) {
+        None => Ok(()),
+        Some(what) => Err(FerricError::General(format!(
+            "{who}: needs a converged Hartree-Fock (RHF or UHF) reference, for which the \
+             occupied-virtual Fock blocks vanish; this is {what}"
+        ))),
+    }
+}
+
 /// Derive (nocc_α, nocc_β) from the molecule's electron count and multiplicity.
 ///
 /// Same derivation `solve_uhf` uses (`uhf.rs:161-168`), taken from the `Molecule` rather
@@ -567,6 +639,44 @@ mod tests {
             matches!(view, std::borrow::Cow::Borrowed(p) if std::ptr::eq(p, &uhf)),
             "a UHF reference must be returned as-is"
         );
+    }
+
+    /// The stationarity checks: a UHF result passes both, raw and
+    /// semicanonicalized ROHF fail both, and a Kohn-Sham tag fails only the
+    /// Hartree-Fock one. The refused ROHF result really has `f_ov != 0`.
+    #[test]
+    fn stationarity_checks_accept_uhf_and_refuse_rohf_and_ks() {
+        let mol = oh();
+        let (prep, bounds, ctx) = setup(&mol);
+        let uhf = crate::uhf::solve_uhf(&ctx, &mol, &prep, &bounds, &cfg()).unwrap();
+        assert!(uhf.converged && not_hf_stationary(&uhf).is_none());
+        require_hf_stationary(&uhf, "t").unwrap();
+        require_stationary_orbitals(&uhf, "t").unwrap();
+
+        let rohf = crate::rohf::solve_rohf(&ctx, &mol, &prep, Operator::coulomb(), &bounds, &cfg())
+            .unwrap();
+        let sc = semicanonicalize_from_spin_focks(&mol, &rohf).unwrap();
+        assert!(sc.max_ov_alpha.max(sc.max_ov_beta) > 1e-3);
+        let semi = unrestricted_reference(&mol, &rohf).unwrap();
+        assert!(is_semicanonicalized(&semi) && !is_semicanonicalized(&rohf));
+        for r in [&rohf, &*semi] {
+            for e in [
+                require_hf_stationary(r, "route").unwrap_err(),
+                require_stationary_orbitals(r, "route").unwrap_err(),
+            ] {
+                let e = e.to_string();
+                assert!(
+                    e.contains("route") && e.contains("semicanonicalized"),
+                    "{e}"
+                );
+            }
+        }
+
+        let mut ks = uhf.clone();
+        ks.xc = Some("PBE".into());
+        require_stationary_orbitals(&ks, "t").unwrap();
+        let e = require_hf_stationary(&ks, "t").unwrap_err().to_string();
+        assert!(e.contains("Kohn-Sham") && e.contains("PBE"), "{e}");
     }
 
     /// With an ECP, the rebuild path's hcore must carry V_ECP as the SCF's does:

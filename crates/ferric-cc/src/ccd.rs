@@ -1,4 +1,5 @@
 use super::{CcConfig, CcResult};
+use crate::ccsd_closed_shell::{self, expand_amplitudes_to_spin_orbital, LadderKernel, Singles};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -14,7 +15,7 @@ use ndarray::{ArrayD, IxDyn};
 
 // Permutation antisymmetrizers P(ij)/P(ab)/P(ij)P(ab) on the i,j,a,b axes are
 // shared with the CCSD residual builder — see `helpers.rs`.
-use super::helpers::{p_ab, p_ij, p_ij_ab};
+use super::helpers::{closed_shell_counts, commit_expansion, expansion_plan, p_ab, p_ij, p_ij_ab};
 
 /// [`ccd`] on the system `aux` was prepared on (see [`PreparedAux`]):
 /// `rhf` is checked against that system first
@@ -31,12 +32,18 @@ pub fn ccd_on(
     ccd(sys.mol(), sys.basis(), aux.basis(), sys.op(), rhf, cfg)
 }
 
-/// Compute the CCD correlation energy.
+/// The RI-CCD correlation energy of a closed-shell reference.
 ///
-/// Delegates to [`ccd_spinorbital`], the complete spin-orbital CCD (all residual
-/// terms, `einsum!` + DIIS). The previous closed-shell implementation was
-/// incomplete (pp+hh ladders only) and converged only for H2; this is the
-/// validated full residual that converges on real molecules.
+/// Runs the spin-adapted solver of [`crate::ccsd_closed_shell`] with its
+/// singles held at zero, which leaves the CCD equations: every other term of
+/// its doubles residual carries a `t1`. So the pp ladder, the stores and the
+/// memory plan are that solver's, `cfg.ladder` included. `t2` comes back over
+/// interleaved spin orbitals, as [`ccd_spinorbital`] returns it.
+///
+/// # Errors
+///
+/// An open-shell molecule, a plan over budget (before any integral is built),
+/// or `FerricError::Convergence`.
 pub fn ccd(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -45,10 +52,29 @@ pub fn ccd(
     rhf: &ScfResult,
     cfg: &CcConfig,
 ) -> Result<CcResult, FerricError> {
-    ccd_spinorbital(mol, obs, dfbs, op, rhf, cfg)
+    let (nocc, nmo) = closed_shell_counts(mol, rhf)?;
+    let (no, nv) = (active_occ(nocc, cfg.frozen_core)?, nmo - nocc);
+    let plan = expansion_plan("CCD", (no * nv).pow(2), (2 * no, 2 * nv), cfg)?;
+    let (r, _) = ccsd_closed_shell::solve(
+        (mol, obs, dfbs, op),
+        rhf,
+        cfg,
+        LadderKernel::Production,
+        Singles::Zero,
+    )?;
+    let _charge = commit_expansion(plan)?;
+    let (_, t2) =
+        expand_amplitudes_to_spin_orbital(&ArrayD::zeros(IxDyn(&[no, nv])), &r.t2.into_dyn());
+    Ok(CcResult {
+        t1: None,
+        t2: t2.into_dimensionality().expect("rank 4"),
+        ..r
+    })
 }
 
-/// Complete spin-orbital CCD (all residual terms) via `einsum!` + DIIS.
+/// Complete spin-orbital CCD (all residual terms) via `einsum!` + DIIS: the
+/// independent reference [`ccd`] is tested against, at 16 times the memory of
+/// the spin-adapted tensors. No driver calls it.
 ///
 /// Amplitudes `t[i,j,a,b]` (spin-orbital, antisymmetric in ij and ab).
 /// Residual (all integrals antisymmetrized `<pq||rs>`):

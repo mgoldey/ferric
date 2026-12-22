@@ -10,8 +10,9 @@ distant parts of a molecule. Coupled cluster does both: it writes the
 wavefunction as $e^{\hat T}|\Phi_0\rangle$, whose powers of $\hat T$ supply
 the simultaneous excitations, and fixes the amplitudes by projection. The
 spin-orbital solvers of this section transcribe the textbook equations with
-antisymmetrized integrals; `ccd` is the production CCD, and the spin-orbital
-`ccsd` is the cross-check of the closed-shell CCSD of section @sec:closed-shell-ccsd.
+antisymmetrized integrals. They are cross-checks: the production CCD and CCSD
+run the spin-adapted solver of section @sec:closed-shell-ccsd, `ccd` with
+$t_1$ held at zero.
 
 The plan: @sec:ccd-ccsd-spin-orbital-equations motivates the exponential, derives the projected
 equations, reads the CCD residual term by term and checks three limits (MP2,
@@ -27,7 +28,7 @@ them.
 | Entry point | Location |
 |---|---|
 | Rust | `ferric-cc/src/ccd.rs::{ccd,ccd_spinorbital}`, `ferric-cc/src/ccsd.rs::ccsd` |
-| CLI | `method.kind = "ccd"` (`examples/water-ccd.toml`); the spin-orbital CCSD has no CLI kind |
+| CLI | `method.kind = "ccd"` (`examples/water-ccd.toml`) runs `ccd`; the spin-orbital solvers have no CLI kind |
 | Python | `run_ccd` |
 
 ## The equations {#ccd-ccsd-spin-orbital-equations}
@@ -89,7 +90,7 @@ $t \leftarrow r/(-\Delta)$.
 with $t$ antisymmetric in $ij$ and in $ab$. The doubles projection
 $\langle\Phi_{ij}^{ab}| e^{-\hat T_2}\hat H e^{\hat T_2} |\Phi_0\rangle = 0$ is
 $R_{ij}^{ab} = \Delta_{ij}^{ab} t_{ij}^{ab} + r_{ij}^{ab}$
-(`ferric-cc/src/ccd.rs::ccd_spinorbital`; `ccd` delegates to it), with
+(`ferric-cc/src/ccd.rs::ccd_spinorbital`), with
 
 $$
 \begin{aligned}
@@ -260,7 +261,8 @@ For H2 in cc-pVDZ, CCSD equals a CAS-CI over all ten orbitals, which is full
 CI, and (T) vanishes because there is no third electron to excite. The H2
 CCSD uses a large RI basis (def2-QZVPP-RIFIT) and the CAS-CI exact
 integrals, so the $10^{-6}$ Ha left over is fitting error. The first three
-output lines are the solvers' own log:
+output lines are the solvers' own log, recorded when `run_ccd` still ran the
+spin-orbital solver (the first line has not been re-recorded since):
 
 ```python
 # Water/cc-pVDZ: RI-MP2 (the energy of the first CCD iterate), CCD and CCSD
@@ -314,7 +316,8 @@ claim of the script.
 
 ## The algorithm {#ccd-ccsd-spin-orbital-algorithm}
 
-Both solvers share one setup and one loop shape.
+`ccd_spinorbital` and the spin-orbital `ccsd` share one setup and one loop
+shape.
 
 | Step | Quantity | Cost | Function |
 |---|---|---|---|
@@ -357,14 +360,17 @@ r = r + p_ij_ab(&x);
 counterpart, and the $(2n_v)^4$ VVVV block is held in core (CCSD holds it
 twice: the block and the per-iteration $W_{abef}$). Both drivers commit a
 `MemoryPlan` before the first allocation and refuse a job that cannot fit,
-naming the dominant term. This factor of 16 is why the production CCSD is
-the spin-adapted one of section @sec:closed-shell-ccsd.
+naming the dominant term. This factor of 16 is why the production CCD and
+CCSD are the spin-adapted ones of section @sec:closed-shell-ccsd. `ccd` still
+returns spin-orbital amplitudes, $(2n_o)^2(2n_v)^2$, expanded after the
+solve.
 
 ## Options {#ccd-ccsd-spin-orbital-options}
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
 | `[mp2] frozen_core`, `frozen_core=` | integer | 0 | frozen occupied spatial orbitals |
+| `[cc] ladder` | `auto`, `dense`, `ri` | `auto` | pp ladder of `ccd` and the closed-shell CCSD (section @sec:closed-shell-ccsd) |
 | `CcConfig::max_iter` | integer | 50 | iteration cap; non-convergence is an error (library field; the CLI uses the default) |
 | `CcConfig::diis_subspace` | integer | 6 | DIIS history length (library field) |
 | `[memory] budget_gb` | GB | auto | preflight of the plan |
@@ -376,6 +382,7 @@ From `site/src/reference/validation.md` and the tests it names.
 | Quantity | Systems | Error | Test |
 |---|---|---|---|
 | RI-CCD vs PySCF `CCD` on the same DF integrals | H2O, NH3 / cc-pVDZ, def2-SVP | $\le 1.9\times10^{-11}$ Ha | `crates/ferric-cc/tests/validation_cc.rs` |
+| spin-adapted `ccd` vs `ccd_spinorbital`: energy and amplitudes | H2O / cc-pVDZ, frozen core 1 | not recorded; bars $10^{-10}$ Ha, $10^{-6}$ | `crates/ferric-cc/tests/open_shell_stores.rs` |
 | RI-CCSD, spin-orbital and spin-adapted, vs PySCF `CCSD` | H2O, NH3, CH4, HF / cc-pVDZ, def2-SVP and others | $\le 4.7\times10^{-11}$ Ha | `crates/ferric-cc/tests/validation_cc.rs` |
 
 ## Sources {#ccd-ccsd-spin-orbital-sources}
@@ -389,5 +396,5 @@ From `site/src/reference/validation.md` and the tests it names.
 orbitals only (`mos_r` and `eps_r` assert a restricted result); an
 unrestricted reference goes to the spin-blocked solver of section @sec:uccsd or its
 cross-check `ccsd_uhf_spin_orbital`. Canonical HF orbitals are assumed
-($f_{ia} = 0$, diagonal $f_{oo}$ and $f_{vv}$). The spin-orbital CCSD is a
-library cross-check with no CLI kind.
+($f_{ia} = 0$, diagonal $f_{oo}$ and $f_{vv}$). The spin-orbital CCD and CCSD
+are library cross-checks with no CLI kind.

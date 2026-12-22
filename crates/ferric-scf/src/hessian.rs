@@ -1464,7 +1464,7 @@ fn state_refusal(reference: Reference, mol: &Molecule, uhf: &ScfResult) -> Optio
 /// PySCF's FD Hessian on NH2/cc-pVDZ). `hessian::rohf_hessian` is the Hessian for these results
 /// (it maps them back to ROHF orbitals).
 fn semicanonical_refusal(uhf: &ScfResult) -> Option<&'static str> {
-    uhf.rohf_spin_focks.is_some().then_some(
+    crate::semicanonical::is_semicanonicalized(uhf).then_some(
         "a semicanonicalized ROHF/ROKS result (UHF-form orbitals that are not a UHF \
          stationary point: the per-spin occupied-virtual Fock blocks do not vanish; use \
          rohf_hessian, which maps it back)",

@@ -34,11 +34,14 @@ implementations:
   t2aa, t2ab, t2bb, and prints E_CCSD split into αα, αβ and ββ. Its (T)
   streams over canonical occupied triples in four spin classes (aaa, aab,
   abb, bbb) and prints each class. `[mp2] frozen_core` (Python
-  `frozen_core`) drops the lowest orbitals of each spin. The three VVVV
-  blocks are held dense; `[cc] ladder` does not apply. Equations:
+  `frozen_core`) drops the lowest orbitals of each spin. When the
+  memory budget does not hold its VVVV and OVVV blocks, the solver moves them
+  to scratch disk or rebuilds them from the RI factors each iteration; an
+  explicit `[cc] ladder` is an error. Equations:
   `book/src/16-coupled-cluster/08-uccsd.md#uccsd-equations`.
 
-There is no open-shell CCD or EOM-CCSD, and no ROHF-reference CCSD. The
+There is no open-shell CCD or EOM-CCSD, and no ROHF-reference CCSD: ROHF
+orbitals are refused. The
 open-shell LinLCCD(hh) is library-only (`ferric_cc::linlccd_u::u_linlccd`).
 
 **Run it.**
@@ -48,6 +51,8 @@ open-shell LinLCCD(hh) is library-only (`ferric_cc::linlccd_u::u_linlccd`).
 - CCSD(T): `method.kind = "ccsd(t)"` (`examples/water-ccsd-t.toml`); Python
   `ferric.run_ccsd_t(mol, bs, aux)`.
 - CCD: `method.kind = "ccd"` (`examples/water-ccd.toml`); Python `ferric.run_ccd(mol, bs, aux)`.
+  It runs the spin-adapted CCSD solver with no singles, so the ladder choice
+  below applies to it.
 - `ccsd` and `ccsd(t)` with `multiplicity > 1` run UCCSD / UCCSD(T) on a
   UHF reference (energy only; Python: an open-shell `Molecule`). `ccd`
   refuses `multiplicity > 1`.

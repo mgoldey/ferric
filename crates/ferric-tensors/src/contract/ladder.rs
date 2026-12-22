@@ -333,7 +333,7 @@ fn pack_w_rows(nv: usize, out: &mut [f64], tmp: &mut [f64], diag_first: bool) {
 
 /// `row[(c<d)] = w[d·nv + c] − w[c·nv + d]`: the `C⁻` row of one pair `(a, b)`
 /// from its `[d][c]` block `W_ab··`.
-fn antisymmetric_row(nv: usize, w: &[f64], row: &mut [f64]) {
+pub(crate) fn antisymmetric_row(nv: usize, w: &[f64], row: &mut [f64]) {
     let mut r = 0;
     for c in 0..nv {
         for d in c + 1..nv {
@@ -715,6 +715,9 @@ fn unpack_rows_into(
     });
 }
 
+/// A row range `(a, b0, b1)`: the pairs `(a, b0..b1)`.
+pub(crate) type RowJob = (usize, usize, usize);
+
 /// The rows of a pair-indexed `W` block: which pairs `(a, b)` there are and
 /// their packed order (`a` the outer index).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -849,16 +852,35 @@ impl VvSource<'_, '_> {
     }
 }
 
-/// The bare `W[(a,b),(c,d)] = (ac|bd)` in blocks of `rows` consecutive pairs
-/// (the last one shorter): `sink(p0, jobs, slots)` gets each block once, in
-/// order, cut into the row ranges `(a, b0, b1)` of `block_jobs`, each slot
-/// holding `[(b,d), c]`. A factor source is read once per block.
+/// The bare `W[(a,b),(c,d)] = (ac|bd)` of the `n` consecutive pairs from `p0`,
+/// formed in `buf` (`n·nd·nc`): the row ranges `(a, b0, b1)` of `block_jobs`
+/// and their slots, each holding `[(b,d), c]`. A factor source is read once.
 ///
-/// A block is `rows` pairs wherever that cuts the pairs of one `a`, so the
-/// panel is full in every block. Its rows are accumulated over the aux panels
-/// (`beta = 0` on the first). Inside a block the rows are cut into
-/// [`PP_BLOCK_JOBS`] large GEMM jobs, so a narrow block still runs in
+/// The rows are accumulated over the aux panels (`beta = 0` on the first), in
+/// about [`PP_BLOCK_JOBS`] large GEMM jobs, so a narrow block still runs in
 /// parallel, with bits independent of the thread count and of the tier.
+pub(crate) fn w_block<'b>(
+    src: &mut VvSource<'_, '_>,
+    pairs: PairRows,
+    (nd, nc): (usize, usize),
+    (p0, n): (usize, usize),
+    buf: &'b mut [f64],
+) -> Result<(Vec<RowJob>, Vec<&'b mut [f64]>), FerricError> {
+    if src.cols() != (nd * nd, nc * nc) {
+        return Err(FerricError::General(format!(
+            "RI ladder: vv factors with {:?} columns are not (nv²) for nv = {nd}, {nc}",
+            src.cols()
+        )));
+    }
+    let jobs = block_jobs(p0, n, pairs);
+    let mut slots = split_job_rows(buf, &jobs, nd * nc);
+    src.fill(&jobs, (nd, nc), &mut slots)?;
+    Ok((jobs, slots))
+}
+
+/// Every [`w_block`] of `rows` pairs (the last one shorter): `sink(p0, jobs,
+/// slots)` gets each once, in order. A block is `rows` pairs wherever that
+/// cuts the pairs of one `a`, so the panel is full in every block.
 pub(crate) fn for_w_blocks(
     mut src: VvSource<'_, '_>,
     pairs: PairRows,
@@ -866,12 +888,6 @@ pub(crate) fn for_w_blocks(
     rows: usize,
     mut sink: impl FnMut(usize, &[(usize, usize, usize)], Vec<&mut [f64]>) -> Result<(), FerricError>,
 ) -> Result<(), FerricError> {
-    if src.cols() != (nd * nd, nc * nc) {
-        return Err(FerricError::General(format!(
-            "RI ladder: vv factors with {:?} columns are not (nv²) for nv = {nd}, {nc}",
-            src.cols()
-        )));
-    }
     if rows == 0 {
         return Err(FerricError::General("RI ladder: block width 0".into()));
     }
@@ -882,9 +898,8 @@ pub(crate) fn for_w_blocks(
     let mut p0 = 0usize;
     while p0 < total {
         let n = cap.min(total - p0);
-        let jobs = block_jobs(p0, n, pairs);
-        let mut slots = split_job_rows(&mut g_panel, &jobs, width);
-        src.fill(&jobs, (nd, nc), &mut slots)?;
+        let buf = &mut g_panel[..n * width];
+        let (jobs, slots) = w_block(&mut src, pairs, (nd, nc), (p0, n), buf)?;
         sink(p0, &jobs, slots)?;
         p0 += n;
     }
@@ -1186,6 +1201,92 @@ fn block_pack_elems(nv: usize, rows: usize) -> usize {
 /// once at `a`-block width `blk`.
 pub fn ri_store_pack_elems(nv: usize, blk: usize) -> usize {
     block_pack_elems(nv, z_block_rows(nv, blk.max(1)))
+}
+
+/// Elements [`ri_ladder_undressed_into`] holds at `a`-block width `blk`: the
+/// packed `tau+-`, and beside them the larger of the `tau` copy they are packed
+/// from (freed before the first block) and one block's `W` panel, `Z+-` rows
+/// and packing rows.
+pub fn ri_ladder_undressed_scratch_elems(no: usize, nv: usize, blk: usize) -> usize {
+    let tau = no.saturating_mul(no).saturating_mul(nv.saturating_mul(nv));
+    let rows = ri_panel_elems(nv, blk) / nv.saturating_mul(nv).max(1);
+    let block = ladder_block_elems((no, nv), rows);
+    packed_tau_elems(no, nv).saturating_add(tau.max(block))
+}
+
+/// The undressed RI ladder `Sum_cd (ac|bd) tau_ijcd` ADDED into `out`
+/// (`(no, no, nv, nv)`, C-contiguous), the packed `(ac|bd)` rows rebuilt from
+/// `B_vv` (`naux x nv^2`) in `a` blocks of width `blk` and never held whole.
+///
+/// `tau` must have the pair symmetry `tau_ijcd = tau_jidc` (only `i <= j` is
+/// read). Its bits do not depend on the thread count
+/// ([`ri_ladder_bare_store_into`]).
+pub fn ri_ladder_undressed_into(
+    b_vv: &PanelStore,
+    tau: &ArrayD<f64>,
+    blk: usize,
+    out: &mut ArrayD<f64>,
+) -> Result<(), FerricError> {
+    let (no, nv) = (tau.shape()[0], tau.shape()[2]);
+    let contiguous = |what: &str| FerricError::General(format!("RI ladder: {what} not contiguous"));
+    let flat = tau.as_slice().ok_or_else(|| contiguous("tau"))?.to_vec();
+    let store = PanelStore::from_vec(no * no, nv * nv, no * no, "tau (pp ladder)", flat)?;
+    let (tp, tm) = pack_tau_store(&store, no, nv)?;
+    drop(store);
+    let out = out.as_slice_mut().ok_or_else(|| contiguous("output"))?;
+    ri_ladder_bare_store_into(&mut Panels::view(b_vv), (no, nv), (&tp, &tm), blk, out)
+}
+
+/// `Bx[P,b,d] = − Σ_k B_ov[P,k,d] · t1[k,b]`, shape `(naux, nv, nv)`.
+///
+/// Split out so a test can pin it against the defining sum independently of the
+/// ladder that consumes it.
+pub fn build_bx(
+    b_ov: &ArrayD<f64>,
+    t1: &ArrayD<f64>,
+    naux: usize,
+    no: usize,
+    nv: usize,
+) -> Result<ArrayD<f64>, FerricError> {
+    let b_ov_std = b_ov.as_standard_layout();
+    let b_ov_flat: ArrayView2<f64> = b_ov_std
+        .view()
+        .into_shape_with_order((naux, no * nv))
+        .map_err(|e| FerricError::General(format!("RI ladder: b_ov reshape: {e}")))?;
+    // t1n[b,k] = −t1[k,b]
+    let mut t1n = Array2::<f64>::zeros((nv, no));
+    for k in 0..no {
+        for b in 0..nv {
+            t1n[[b, k]] = -t1[[k, b]];
+        }
+    }
+    let mut bx = ArrayD::<f64>::zeros(IxDyn(&[naux, nv, nv]));
+    if nv == 0 {
+        return Ok(bx);
+    }
+    // One (nv,no)·(no,nv) product per P, each writing its own contiguous
+    // `[b, d]` slab: parallel over P with no reduction, so the bits do not
+    // depend on the thread count.
+    with_blas_threads(1, || {
+        bx.as_slice_mut()
+            .expect("fresh")
+            .par_chunks_mut(nv * nv)
+            .enumerate()
+            .try_for_each(|(p, slab)| -> Result<(), FerricError> {
+                let bp = b_ov_flat
+                    .slice(ndarray::s![p, ..])
+                    .into_shape_with_order((no, nv))
+                    .map_err(|e| {
+                        FerricError::General(format!("RI ladder: b_ov[P] reshape: {e}"))
+                    })?;
+                let prod = t1n.dot(&bp); // (nv, nv) = (nv,no)·(no,nv)
+                for ((b, d), v) in prod.indexed_iter() {
+                    slab[b * nv + d] = *v;
+                }
+                Ok(())
+            })
+    })?;
+    Ok(bx)
 }
 
 #[cfg(test)]
