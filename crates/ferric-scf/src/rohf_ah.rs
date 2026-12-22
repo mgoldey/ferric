@@ -467,6 +467,7 @@ mod tests {
             converged,
             lowest_confirmed: converged,
             block_residuals: vec![residual],
+            extension: None,
         }
     }
 

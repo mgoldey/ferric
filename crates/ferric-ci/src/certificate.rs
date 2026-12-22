@@ -240,6 +240,7 @@ mod tests {
             converged: true,
             lowest_confirmed: true,
             block_residuals: vec![1e-7, 1e-6],
+            extension: None,
             ci_response_residual: 1e-11,
             noise_floor: crate::casscf_stability::STABILITY_NOISE_FLOOR,
             follow_steps: 0,
@@ -292,7 +293,12 @@ mod tests {
             &cas(),
         );
         assert_eq!(c.warnings.len(), 1);
-        for part in ["INDETERMINATE", "3.0e-4", "max_iter"] {
+        for part in [
+            "INDETERMINATE",
+            "3.0e-4",
+            "[cas] stability_max_iter",
+            "casscf_stability_max_subspace",
+        ] {
             assert!(c.warnings[0].contains(part), "{part}: {:?}", c.warnings);
         }
         assert_eq!(

@@ -284,6 +284,8 @@ const FOUR_CENTRE: &str = "only on a four-centre exchange route; this run fits K
 /// The direct J/K digest is read by a four-centre J build too (`DirectJ`
 /// next to a fitted K); every run this note is printed for fits both.
 const FOUR_CENTRE_JK: &str = "only on a four-centre J or K route; this run fits both";
+const STABILITY_100: &str = "only with check_stability or stability_descent (default 100)";
+const STABILITY_40: &str = "only with check_stability or stability_descent (default 40)";
 const NO_GRID: &str = "only on a run with a Kohn-Sham grid";
 const NPZ: &str = "only with export_npz";
 
@@ -376,6 +378,8 @@ fn keys() -> Vec<Key> {
         key!("scf", "df_increments_aux", "aux basis of df_increments", |_| Off("only with df_increments = true (default def2-universal-jkfit)")),
         key!("scf", "check_stability", "diagnostic orbital-Hessian check of the converged SCF", |c| if c.double_hybrid() { Off("the double hybrid's own SCF") } else { n("false") }),
         key!("scf", "stability_descent", "follow a downhill mode at a saddle and re-converge", |c| if c.is(&["rhf", "uhf", "ksdft"]) && c.energy() { n("false") } else { Off("rhf, uhf and ksdft energies only") }),
+        key!("scf", "stability_max_iter", "iterations of the stability eigensolve, extended once before it gives up", |_| Off(STABILITY_100)),
+        key!("scf", "stability_max_subspace", "vectors of the stability eigensolve before a restart", |_| Off(STABILITY_40)),
         key!("scf", "symmetry", "point-group-blocked closed-shell RHF/RKS", |c| if c.is(&["rhf", "ksdft"]) && c.energy() && c.mult == 1 { n("false") } else { Off("closed-shell rhf/ksdft energies only") }),
         key!("scf", "irrep_nelec", "electrons per irrep", |_| Off("only with symmetry = true")),
         key!("scf", "save_reference", "write the converged reference SCF to this file", |c| if c.reference_io() { Unset("no file is written") } else { Off("correlated kinds with task = \"energy\" only") }),
@@ -576,6 +580,8 @@ fn keys() -> Vec<Key> {
         key!("cas", "integral_thresh", "", |_| Off("only with integrals = \"direct\" (default 1e-12)")),
         key!("cas", "auxbasis", "", |_| Off("only with integrals = \"ri\", where it is required")),
         key!("cas", "stability", "follow | check | off", |_| s("follow")),
+        key!("cas", "stability_max_iter", "iterations of the stability eigensolve, extended once before it gives up", |_| n("100")),
+        key!("cas", "stability_max_subspace", "vectors of the stability eigensolve before a restart", |_| n("40")),
         key!("cas", "ci", "the [cas.ci] table below", |_| Off("written as [cas.ci]")),
         key!("cas.ci", "conv_thresh", "CI residual threshold", |_| n("1e-10")),
         key!("cas.ci", "max_subspace", "Davidson subspace before a restart", |_| n("50")),

@@ -239,7 +239,7 @@ pub fn rsh_uks_lowest_hessian_eigenvalue(
     config: &crate::rhf::RhfConfig,
     plain_coulomb_control: bool,
 ) -> Result<(f64, f64, bool, f64), FerricError> {
-    use crate::stability::{uhf_internal_stability, StabilityConfig};
+    use crate::stability::uhf_internal_stability;
     use crate::uhf::solve_uhf;
 
     let xc = config.xc.as_deref().ok_or_else(|| {
@@ -340,7 +340,7 @@ pub fn rsh_uks_lowest_hessian_eigenvalue(
         j_response: None,
         k_response: None,
     };
-    let st = uhf_internal_stability(ctx, &inputs, &StabilityConfig::default())?;
+    let st = uhf_internal_stability(ctx, &inputs, &config.stability_config())?;
     Ok((
         st.lowest_eigenvalue,
         st.residual,

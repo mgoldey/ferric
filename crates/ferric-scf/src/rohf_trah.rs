@@ -78,7 +78,7 @@
 use crate::fock::{JBuilder, KBuilder};
 use crate::result::{ScfExit, ScfResult, Spin};
 use crate::rhf::{PeriodicInjection, RhfConfig, XcBuilder};
-use crate::stability::{davidson_lowest, StabilityConfig};
+use crate::stability::{davidson_lowest_confirmed, StabilityConfig};
 use crate::trah::{solve_trust_region, TrahConfig};
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -701,11 +701,17 @@ pub fn rohf_second_order(
         let diag = rohf_hessian_diagonal(&pt.f_a_mo, &pt.f_b_mo, nd, no);
         let dcfg = StabilityConfig {
             conv_thresh: 1e-8,
+            memory_budget_bytes: cfg.budget_bytes,
             ..StabilityConfig::default()
         };
-        let pair = davidson_lowest(
+        let pair = davidson_lowest_confirmed(
+            Some(ctx),
             np,
-            |v: &[f64]| cache.borrow_mut().apply(v, &raw),
+            |vs: &[&[f64]]| {
+                vs.iter()
+                    .map(|v| cache.borrow_mut().apply(v, &raw))
+                    .collect()
+            },
             &diag,
             &dcfg,
         )?;

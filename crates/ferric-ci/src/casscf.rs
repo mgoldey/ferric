@@ -111,6 +111,11 @@ pub struct CasScfConfig {
     /// down, never returned as converged; see
     /// [`crate::casscf_stability`]).
     pub stability: CasScfStabilityMode,
+    /// Iteration and subspace limits of that check's eigensolve; one that
+    /// reaches them is extended once
+    /// ([`ferric_scf::stability::davidson_lowest_confirmed`]) before its
+    /// verdict is INDETERMINATE.
+    pub stability_limits: ferric_scf::stability::StabilityLimits,
     /// Contraction rotation of the [`CasScfIntegrals::Direct`] J/K builds
     /// (`ferric_scf::direct_jk::gc_rotation`), with the meaning of
     /// `RhfConfig::gc_rotation`: `None` = `FERRIC_GC_ROTATE`, then `auto`.
@@ -207,6 +212,7 @@ impl Default for CasScfConfig {
             optimizer: CasScfOptimizer::default(),
             ah_forcing: AhForcing::default(),
             stability: CasScfStabilityMode::default(),
+            stability_limits: Default::default(),
             gc_rotation: None,
             jk_digest: None,
             gc_kernel: None,
@@ -271,7 +277,7 @@ pub struct CasScfProblem<'a> {
     pub(crate) ci_config: CasCiConfig,
     /// The settings the problem was built from (`optimize` checks that its
     /// own config agrees on the partition and the CI settings).
-    config: CasScfConfig,
+    pub(crate) config: CasScfConfig,
     pub(crate) pairs: Vec<(usize, usize)>,
     classes: Vec<RotationClass>,
     _mem: Reservation,
@@ -1077,7 +1083,7 @@ pub fn optimize(
         let mut follow_steps = 0usize;
         loop {
             let mut st = acc.time("stability (CI-relaxed Hessian)", || {
-                problem.stability(&c, &pt)
+                problem.stability_within(&c, &pt, true, config.stability_limits)
             })?;
             st.follow_steps = follow_steps;
             st.energy_before_follow = (follow_steps > 0).then_some(e_first);

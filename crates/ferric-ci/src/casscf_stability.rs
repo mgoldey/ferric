@@ -39,7 +39,7 @@
 //! the finite difference of the CI-relaxed analytic gradient measures
 //! (`tests/casscf_vs_pyscf.rs`); the fixed-RDM `H_oo` lacks the CI response
 //! and is stiffer (`H_rel <= H_oo`). Its lowest eigenpair comes from the
-//! block Davidson of [`ferric_scf::stability::davidson_lowest`] on the
+//! block Davidson of [`ferric_scf::stability::davidson_lowest_confirmed`] on the
 //! approximate diagonal of
 //! [`CasScfProblem::approx_hessian_diag`](crate::casscf::CasScfProblem::approx_hessian_diag).
 //!
@@ -57,10 +57,12 @@ use crate::integrals::ActiveSpaceIntegrals;
 use crate::rdm::spin_summed_transition_rdms;
 use crate::sigma::DirectSigma;
 use crate::strings::enumerate_strings;
+use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_scf::stability::{
-    davidson_lowest, unconfirmed_lowest_note, StabilityConfig, StabilityVerdict,
+    davidson_lowest_confirmed, unconfirmed_lowest_note, LimitExtension, StabilityConfig,
+    StabilityLimits, StabilityVerdict,
 };
 use ndarray::{s, Array2, ArrayView2};
 use std::cell::Cell;
@@ -76,6 +78,10 @@ pub const MAX_FOLLOW: usize = 5;
 pub const STABILITY_NOISE_FLOOR: f64 = 1e-6;
 /// Davidson residual of the lowest CI-relaxed eigenpair.
 pub const STABILITY_CONV_THRESH: f64 = 1e-5;
+/// Where a user raises the limits of the check's eigensolve.
+pub const STABILITY_LIMIT_KEYS: &str =
+    "[cas] stability_max_iter or [cas] stability_max_subspace (Python \
+     casscf_stability_max_iter=, casscf_stability_max_subspace=)";
 /// Relative residual `‖(H − θ) z + P dH c‖ / ‖P dH c‖` of each CI linear
 /// solve.
 pub const CI_RESPONSE_RTOL: f64 = 1e-10;
@@ -155,6 +161,9 @@ pub struct CasScfStability {
     pub lowest_confirmed: bool,
     /// Residual norms of the tracked roots, lowest first.
     pub block_residuals: Vec<f64>,
+    /// The larger limits the Davidson went on with after it reached the
+    /// configured ones unconfirmed; `None` when those were enough.
+    pub extension: Option<LimitExtension>,
     /// Worst relative residual of the CI linear solves.
     pub ci_response_residual: f64,
     /// `max(STABILITY_NOISE_FLOOR, residual)`: `|λ|` at or below it is not
@@ -200,8 +209,12 @@ impl CasScfStability {
             self.residual,
             self.products
         );
+        if let Some(e) = &self.extension {
+            out.push_str(&e.note());
+        }
         if self.verdict() == StabilityVerdict::Indeterminate && !self.lowest_confirmed {
-            out.push_str(&unconfirmed_lowest_note(&self.block_residuals));
+            let keys = STABILITY_LIMIT_KEYS;
+            out.push_str(&unconfirmed_lowest_note(&self.block_residuals, keys));
         }
         if let Some(e0) = self.energy_before_follow {
             out.push_str(&format!(
@@ -418,6 +431,17 @@ impl CasScfProblem<'_> {
         pt: &CasScfPoint,
         with_ci: bool,
     ) -> Result<CasScfStability, FerricError> {
+        self.stability_within(c, pt, with_ci, self.config.stability_limits)
+    }
+
+    /// [`Self::stability_with`] with the eigensolve's `limits`.
+    pub(crate) fn stability_within(
+        &self,
+        c: &Array2<f64>,
+        pt: &CasScfPoint,
+        with_ci: bool,
+        limits: StabilityLimits,
+    ) -> Result<CasScfStability, FerricError> {
         if self.pairs.is_empty() {
             return Err(FerricError::General(
                 "CASSCF stability: no nonredundant orbital rotations".to_string(),
@@ -430,16 +454,18 @@ impl CasScfProblem<'_> {
         let cfg = StabilityConfig {
             conv_thresh: STABILITY_CONV_THRESH,
             noise_floor: STABILITY_NOISE_FLOOR,
-            ..StabilityConfig::default()
+            ..limits.config(self.config.memory_budget_bytes.unwrap_or(0))
         };
-        let r = davidson_lowest(
+        let product = |x: &[f64]| -> Result<Vec<f64>, FerricError> {
+            products.set(products.get() + 1);
+            let (v, rel) = self.ci_relaxed_hessian_vector_with(&h, x, with_ci)?;
+            worst.set(worst.get().max(rel));
+            Ok(v)
+        };
+        let r = davidson_lowest_confirmed(
+            Some(&ParallelContext::default()),
             self.pairs.len(),
-            |x| {
-                products.set(products.get() + 1);
-                let (v, rel) = self.ci_relaxed_hessian_vector_with(&h, x, with_ci)?;
-                worst.set(worst.get().max(rel));
-                Ok(v)
-            },
+            |xs: &[&[f64]]| xs.iter().map(|x| product(x)).collect(),
             &diag,
             &cfg,
         )?;
@@ -453,6 +479,7 @@ impl CasScfProblem<'_> {
             converged: r.converged,
             lowest_confirmed: r.lowest_confirmed,
             block_residuals: r.block_residuals,
+            extension: r.extension,
             ci_response_residual: worst.get(),
             noise_floor: STABILITY_NOISE_FLOOR.max(r.residual),
             follow_steps: 0,

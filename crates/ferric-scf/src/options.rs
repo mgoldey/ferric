@@ -1881,6 +1881,7 @@ mod tests {
             polarizable: _,               // default (QM/MM)
             verbose: _,                   // lowered
             check_stability: _,           // lowered (stability_descent)
+            stability_limits: _,          // default (not an entry-point knob)
             symmetry: _,                  // lowered
             irrep_nelec: _,               // lowered
             screening: _,                 // lowered

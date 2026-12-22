@@ -5,7 +5,7 @@
 
 use ferric_core::FerricError;
 use ferric_scf::stability::{davidson_lowest_batched, LowestEigenpair, StabilityConfig};
-use ferric_testkit::matrices::{spectrum, with_spectrum};
+use ferric_testkit::matrices::{hidden_lowest_root, spectrum, with_spectrum};
 use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, UPLO};
 use std::cell::Cell;
@@ -49,6 +49,7 @@ where
             converged: true,
             lowest_confirmed: false,
             block_residuals: Vec::new(),
+            extension: None,
         });
     }
 
@@ -162,6 +163,7 @@ where
                 converged: true,
                 lowest_confirmed: false,
                 block_residuals: Vec::new(),
+                extension: None,
             });
         }
 
@@ -226,6 +228,7 @@ where
                     converged: true,
                     lowest_confirmed: false,
                     block_residuals: Vec::new(),
+                    extension: None,
                 });
             }
             break;
@@ -240,6 +243,7 @@ where
         converged: resid_norm < cfg.conv_thresh,
         lowest_confirmed: false,
         block_residuals: Vec::new(),
+        extension: None,
     })
 }
 
@@ -333,26 +337,6 @@ fn an_iteration_cap_is_unconverged_as_before() {
     assert!(!new.converged && !old.converged);
     assert_eq!((new.iterations, old.iterations), (3, 3));
     assert!(new.eigenvalue >= w[0] - 1e-12, "not an upper bound");
-}
-
-/// Two uncoupled blocks. The first (20 rows, diagonal from 0.5) holds the
-/// smallest diagonal elements, so every unit start vector lies in it. The
-/// second (40 rows, diagonal 8, all off-diagonal elements -q) holds the lowest
-/// root, 8 - 39 q = 0.2975 for q = 7.9/40, and only the dense start vector
-/// reaches it. Returns the matrix and that root.
-fn hidden_lowest_root() -> (Array2<f64>, f64) {
-    let (n1, n2, hi) = (20usize, 40usize, 8.0);
-    let q = 7.9 / n2 as f64;
-    let a = Array2::from_shape_fn((n1 + n2, n1 + n2), |(i, j)| {
-        match (i < n1, j < n1, i == j) {
-            (true, true, true) => 0.5 + 0.3 * i as f64,
-            (true, true, false) => 1e-3 / (1.0 + i.abs_diff(j) as f64),
-            (false, false, true) => hi,
-            (false, false, false) => -q,
-            _ => 0.0,
-        }
-    });
-    (a, hi - (n2 - 1) as f64 * q)
 }
 
 /// Stopped after two iterations, the lowest pair of the first block has met

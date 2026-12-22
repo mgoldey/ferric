@@ -18,6 +18,10 @@
 //! | `functional` | `[dft] functional` |
 //! | `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`, ... | `[scf] max_iter`, `energy_conv`, `density_conv`, ... |
 //!
+//! The stability eigensolve of `stability_descent` has the limits `[scf]
+//! stability_max_iter` and `stability_max_subspace` (Python keywords of the same
+//! names); `[cdft]` has no keys for them.
+//!
 //! The lambda loop has its own iteration cap (`[cdft] max_outer`); `[scf]
 //! max_iter` is the cap of each inner SCF. The grid of the weight operator
 //! (and of the XC functional, when there is one) is set in `[cdft]`, so the
@@ -57,6 +61,8 @@ pub struct CdftCfg {
     /// Hessian and descend if the constrained solution is a saddle (UHF only;
     /// skipped on a KS reference). Default `true`, unlike `[scf]
     /// stability_descent` (the unconstrained descent), which is refused here.
+    /// Its eigensolve has the limits `[scf] stability_max_iter` and
+    /// `stability_max_subspace`: there are no `[cdft]` keys for them.
     pub stability_descent: Option<bool>,
     /// Radial points of the Becke/Lebedev grid of the weight operator, and of
     /// the XC functional when one is set. With both grid keys unset the
@@ -114,6 +120,8 @@ const READ_SCF_KEYS: &[&str] = &[
     "guess",
     "guess_basis",
     "guess_projection",
+    "stability_max_iter",
+    "stability_max_subspace",
     "verbose",
     "eri_precision",
     "jk_storage",
@@ -592,9 +600,31 @@ mod tests {
         check_sections(&c, &text)
     }
 
+    /// `[cdft]` has no limit keys of its own, and without its descent the
+    /// `[scf]` ones would do nothing.
+    #[test]
+    fn stability_limits_are_the_scf_ones() {
+        let run = |descent: &str| {
+            uhf(&format!(
+                "[scf]\nstability_max_iter = 250\n[cdft]\n{descent}\
+                 [[cdft.constraint]]\natoms = [0]\ntarget = 3.0\n"
+            ))
+        };
+        run("").validate_cli_wired_keys().unwrap();
+        let e = run("stability_descent = false\n")
+            .validate_cli_wired_keys()
+            .unwrap_err();
+        assert!(e.contains("[scf] stability_max_iter"), "{e}");
+        let own = format!("{HEAD}[method]\nkind = \"uhf\"\n[cdft]\nstability_max_iter = 9\n");
+        let e = toml::from_str::<Config>(&own).unwrap_err().to_string();
+        assert!(e.contains("unknown field"), "{e}");
+    }
+
     #[test]
     fn unread_sections_and_scf_keys_are_refused_at_load() {
         assert!(sections("").is_ok());
+        // The descent's eigensolve has the [scf] limits.
+        assert!(sections("[scf]\nstability_max_iter = 9\nstability_max_subspace = 8\n").is_ok());
         assert!(sections("[scf]\nmax_iter = 99\nlevel_shift = 0.2\nguess = \"hcore\"\n").is_ok());
         let e = sections("[gpu]\nmode = \"off\"\n").unwrap_err();
         assert!(e.contains("[gpu] is not read"), "{e}");
