@@ -128,9 +128,13 @@ fn concurrent_scopes_and_unscoped_calls_neither_hang_nor_change_results() {
                     }
                 }
                 let _done = Done(running);
-                while Instant::now() < end {
+                // At least once, however late this thread starts.
+                loop {
                     job();
                     count.fetch_add(1, Ordering::SeqCst);
+                    if Instant::now() >= end {
+                        break;
+                    }
                 }
             });
         }

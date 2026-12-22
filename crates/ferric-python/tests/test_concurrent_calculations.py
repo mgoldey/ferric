@@ -32,8 +32,7 @@ def energy(_):
 alone = energy(0)
 with ThreadPoolExecutor(2) as pool:
     together = list(pool.map(energy, range(6)))
-worst = max(abs(e - alone) for e in together)
-assert worst < 1e-9, (alone, together)
+assert all(abs(e - alone) < 1e-9 for e in together), (alone, together)
 print("finished", len(together))
 """
 
