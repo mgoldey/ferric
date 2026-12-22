@@ -67,6 +67,7 @@ use ferric_core::blas_ffi::{dgemm_, dsyrk_, dtrmm_};
 use ferric_core::linalg::cholesky_inverse_lower;
 use ferric_core::memory::pool::Reservation;
 use ferric_core::timing::Stage;
+use ferric_core::units::BOHR_TO_ANGSTROM;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
@@ -76,8 +77,6 @@ use ndarray::{Array2, ArrayView2};
 use rayon::prelude::*;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
-
-const BOHR: f64 = 0.529_177_210_903;
 
 /// Density vectors per group.
 pub const GROUP: usize = 5;
@@ -441,7 +440,13 @@ impl NearbyK {
             xyz: obs
                 .atoms()
                 .iter()
-                .map(|a| [a.x * BOHR, a.y * BOHR, a.z * BOHR])
+                .map(|a| {
+                    [
+                        a.x * BOHR_TO_ANGSTROM,
+                        a.y * BOHR_TO_ANGSTROM,
+                        a.z * BOHR_TO_ANGSTROM,
+                    ]
+                })
                 .collect(),
             ao: obs.atom_ao_ranges(),
             ao_atom: obs.ao_to_atom(),
@@ -1456,7 +1461,7 @@ impl NearbyK {
             .for_each_init(Vec::new, |tmp, (zs, (mus, rows))| {
                 for ((zcol, &mu), &r) in zs.chunks_mut(ld).zip(mus).zip(rows) {
                     let reads = &g.reads[r as usize];
-                    self.half_transform((mu, reads), ni, nd, &support, &row_of, tmp, zcol);
+                    self.half_transform((mu, reads), (ni, nd), &support, &row_of, tmp, zcol);
                 }
                 dress(linv, nd, zs);
             });
@@ -1494,13 +1499,12 @@ impl NearbyK {
         Ok((kg, energies))
     }
 
-    /// `zcol[P + nd·i] = Σ_ν (P|μν) L_νi` over the domain's rows.
-    #[allow(clippy::too_many_arguments)]
+    /// `zcol[P + nd·i] = Σ_ν (P|μν) L_νi` over the domain's `nd` rows, for
+    /// `ni` vectors.
     fn half_transform(
         &self,
         (mu, reads): (usize, &[(u32, u32)]),
-        ni: usize,
-        nd: usize,
+        (ni, nd): (usize, usize),
         support: &[Option<&[f64]>],
         row_of: &[usize],
         tmp: &mut Vec<f64>,
