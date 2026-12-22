@@ -561,6 +561,7 @@ dependencies = [
  "ferric-core",
  "ferric-dft",
  "ferric-integrals",
+ "ferric-rpa",
  "ferric-scf",
  "ndarray",
  "ndarray-npy",
@@ -738,7 +739,6 @@ version = "0.1.0"
 dependencies = [
  "ferric-core",
  "ferric-dft",
- "ferric-export",
  "ferric-integrals",
  "ferric-mp2",
  "ferric-pcm",

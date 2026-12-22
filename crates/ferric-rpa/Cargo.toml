@@ -16,7 +16,6 @@ ferric-solve = { path = "../ferric-solve" }
 ferric-tensors = { path = "../ferric-tensors" }
 ferric-quadrature = { path = "../ferric-quadrature" }
 ferric-dft = { path = "../ferric-dft" }
-ferric-export = { path = "../ferric-export" }
 serde = { workspace = true }
 ndarray = { workspace = true }
 ndarray-linalg = { workspace = true }

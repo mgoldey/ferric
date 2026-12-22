@@ -11,6 +11,10 @@ workspace = true
 ferric-core = { path = "../ferric-core" }
 ferric-dft = { path = "../ferric-dft" }
 ferric-integrals = { path = "../ferric-integrals" }
+# The PDEP property-bundle writer (`pdep_bundle`) turns `ferric-rpa` data into
+# files; the method crate does not depend on this writer.
+ferric-rpa = { path = "../ferric-rpa" }
+ferric-scf = { path = "../ferric-scf" }
 ndarray = { workspace = true }
 # Writes Stored npz only (NpzWriter::new); no deflate/zopfli in the wheel.
 # default-features = false also drops the other default, num-complex-0_4
@@ -18,6 +22,3 @@ ndarray = { workspace = true }
 ndarray-npy = { version = "0.9", default-features = false, features = ["npz"] }
 thiserror = { workspace = true }
 rayon = { workspace = true }
-
-[dev-dependencies]
-ferric-scf = { path = "../ferric-scf" }
