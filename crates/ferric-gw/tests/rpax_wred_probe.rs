@@ -33,7 +33,7 @@ fn pdep_cfg() -> PdepRpaConfig {
         frozen_core: 0,
         chi0_backend: Chi0Backend::Dense,
         chi0_sparsity: Chi0Sparsity::Dense,
-        eigensolver: Eigensolver::Davidson,
+        eigensolver: Eigensolver::Projected,
         sternheimer: SternheimerConfig::default(),
         memory_budget_bytes: None,
         need_inv_dielectric_freq: false,

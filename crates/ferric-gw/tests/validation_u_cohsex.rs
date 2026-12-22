@@ -421,9 +421,9 @@ fn uhf(sys: &Sys) -> ScfResult {
 fn pdep_cfg(n_quad: usize) -> PdepRpaConfig {
     PdepRpaConfig {
         frozen_core: 0,
-        // Full rank: the dense Lanczos path keeps every dielectric mode.
+        // Full rank: the dense eigensolver keeps every dielectric mode.
         trunc_thresh: 0.0,
-        eigensolver: Eigensolver::Lanczos,
+        eigensolver: Eigensolver::Dense,
         quadrature: QuadratureConfig {
             scheme: QuadratureScheme::GaussLegendre,
             n_points: n_quad,

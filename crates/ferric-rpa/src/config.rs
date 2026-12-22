@@ -211,16 +211,16 @@ impl Chi0Sparsity {
 }
 
 /// How the static dielectric matrix is diagonalized ([`crate::static_eigs`]).
-/// Neither backend iterates: every PDEP-RPA path asks for all `naux` pairs, and
-/// the names are kept from the solvers they once selected.
+/// Neither backend iterates: every PDEP-RPA path asks for all `naux` pairs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Eigensolver {
     /// One dense `eigh` of the assembled matrix. Default.
     #[default]
-    Lanczos,
-    /// Rayleigh-Ritz on a subspace of `eigensolver_max_vecs` vectors, which is
+    Dense,
+    /// Rayleigh-Ritz on a seeded subspace of `eigensolver_max_vecs` vectors:
+    /// the matrix is seen only through its projection there. That is
     /// exact when it holds all `naux` and reported as unconverged otherwise.
-    Davidson,
+    Projected,
 }
 
 /// Top-level PDEP-RPA configuration.
@@ -232,9 +232,9 @@ pub struct PdepRpaConfig {
     /// below) means full rank: every mode is kept, an exact λ = 1 included
     /// (see [`PdepRpaConfig::n_kept_modes`]).
     pub trunc_thresh: f64,
-    /// Size of the subspace of [`Eigensolver::Davidson`]; `0` is the whole
+    /// Size of the subspace of [`Eigensolver::Projected`]; `0` is the whole
     /// space. A smaller one gives a result marked unconverged. The default
-    /// [`Eigensolver::Lanczos`] always solves the whole matrix and does not
+    /// [`Eigensolver::Dense`] always solves the whole matrix and does not
     /// read it.
     pub eigensolver_max_vecs: usize,
     /// Imaginary-frequency quadrature for the ω-integral. Default
@@ -251,7 +251,7 @@ pub struct PdepRpaConfig {
     /// χ₀ sparsity strategy. Default `Dense` preserves legacy behavior.
     pub chi0_sparsity: Chi0Sparsity,
     /// Optional resident-bytes ceiling for the RI 3-index transform and the
-    /// Lanczos matvec panel. `None` → resolved via
+    /// static eigensolve's assembly panel. `None` → resolved via
     /// [`ferric_core::memory::resolve_budget_bytes`] (env override > auto
     /// 0.8×RAM > 2 GiB). Threaded into the `RiMp2Config` this driver builds.
     pub memory_budget_bytes: Option<usize>,
@@ -297,7 +297,7 @@ impl Default for PdepRpaConfig {
             quadrature: QuadratureConfig::default(),
             sternheimer: SternheimerConfig::default(),
             run_diagnostics: false,
-            eigensolver: Eigensolver::Lanczos,
+            eigensolver: Eigensolver::Dense,
             chi0_backend: Chi0Backend::Dense,
             chi0_sparsity: Chi0Sparsity::Dense,
             memory_budget_bytes: None,
@@ -344,7 +344,7 @@ impl PdepRpaConfig {
         self.trunc_thresh = thresh;
         self
     }
-    /// Set the eigensolver backend (Davidson or Lanczos).
+    /// Set the eigensolver backend (dense or projected).
     pub fn with_eigensolver(mut self, solver: Eigensolver) -> Self {
         self.eigensolver = solver;
         self

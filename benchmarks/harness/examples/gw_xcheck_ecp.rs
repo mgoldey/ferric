@@ -158,14 +158,11 @@ fn main() {
         frozen_core: 0,
         chi0_backend: Chi0Backend::Dense,
         chi0_sparsity: Chi0Sparsity::Dense,
-        // Davidson by default (preserves the validated aDZ cross-check path
-        // bit-for-bit). Set XCHECK_EIGENSOLVER=lanczos to switch — needed for the
-        // harder aug-cc-pVTZ-PP dielectric eigenproblems (Ag2, whose dense d/f
-        // manifold makes Davidson stall at its subspace cap; Lanczos ≡ Davidson
-        // in result but converges it — see rpa-solver-and-pdep-tradeoffs).
+        // Projected on the whole space by default (the validated aDZ
+        // cross-check path); XCHECK_EIGENSOLVER=dense takes ferric's default.
         eigensolver: match std::env::var("XCHECK_EIGENSOLVER").as_deref() {
-            Ok("lanczos") => Eigensolver::Lanczos,
-            _ => Eigensolver::Davidson,
+            Ok("dense") => Eigensolver::Dense,
+            _ => Eigensolver::Projected,
         },
         sternheimer: SternheimerConfig::default(),
         memory_budget_bytes: None,

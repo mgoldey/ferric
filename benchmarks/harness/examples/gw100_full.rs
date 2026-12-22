@@ -498,7 +498,7 @@ fn run_case(case: &Case, obs_name: &str, dfbs_name: &str) -> Option<(Ips, Cation
         frozen_core: 0,
         chi0_backend: Chi0Backend::Dense,
         chi0_sparsity: Chi0Sparsity::Dense,
-        eigensolver: Eigensolver::Davidson,
+        eigensolver: Eigensolver::Projected,
         sternheimer: SternheimerConfig::default(),
         // M1 merge skew: field added to PdepRpaConfig after this example was
         // written; None = auto-resolve (env override > 0.8×RAM > 2 GiB).

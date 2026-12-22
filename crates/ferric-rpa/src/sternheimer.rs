@@ -673,7 +673,7 @@ pub fn dielectric_matrix_unrestricted_from_projections_into(
 
 /// Apply the dielectric matrix to a block of trial vectors: returns ε̃ · V.
 ///
-/// Used by the block-Lanczos eigensolver, which needs A·V rather than V^T·A·V.
+/// For what needs A·V rather than V^T·A·V: [`crate::operator_static_eigs`], an iteration.
 pub fn dielectric_apply(
     v_mat: &Array2<f64>,
     b_ov: &Array2<f64>,

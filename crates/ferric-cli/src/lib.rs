@@ -7134,8 +7134,8 @@ fn run_pdep_rpa_arm(
     };
     if !rpa_result.eigensolver_converged {
         eprintln!(
-            "warning: PDEP-RPA eigensolver did not fully converge (best-effort Ritz pairs; \
-                 eigenvalues_static/eigenpotentials below are not verified to residual tolerance)"
+            "warning: PDEP-RPA eigensolver was confined to part of the auxiliary space \
+                 (eigenvalues_static/eigenpotentials below are Ritz pairs of unknown error)"
         );
     }
     if let Ok(f) = cfg.ri_fit() {

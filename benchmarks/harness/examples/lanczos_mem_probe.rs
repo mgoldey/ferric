@@ -11,7 +11,7 @@
 //!   cargo run --release -p ferric-benchmarks --example lanczos_mem_probe -- new   [naux] [nov]
 //!
 //! `old` = the matrix assembled from one identity block of naux columns.
-//! `new` = assembled in panels of 256 columns (`FERRIC_LANCZOS_PANEL` overrides).
+//! `new` = assembled in panels of 256 columns (`FERRIC_PDEP_PANEL` overrides).
 //! Defaults: naux=1824, nov=13680 (benzene-dimer / aug-cc-pVTZ-RI class).
 
 use ferric_rpa::operator_static_eigs;
@@ -68,7 +68,7 @@ fn main() {
 
     let panel = match mode {
         "old" => naux,
-        "new" => std::env::var("FERRIC_LANCZOS_PANEL")
+        "new" => std::env::var("FERRIC_PDEP_PANEL")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(256),

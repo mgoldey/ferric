@@ -307,7 +307,7 @@ fn rpa_cfg() -> PdepRpaConfig {
     PdepRpaConfig {
         frozen_core: 0,
         trunc_thresh: 0.0,
-        eigensolver: Eigensolver::Lanczos,
+        eigensolver: Eigensolver::Dense,
         quadrature: QuadratureConfig {
             scheme: QuadratureScheme::GaussLegendre,
             n_points: N_QUAD,

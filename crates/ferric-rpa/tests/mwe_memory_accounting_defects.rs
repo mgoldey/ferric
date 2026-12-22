@@ -435,7 +435,7 @@ fn untruncated_estimate_is_unchanged_for_the_production_shape() {
     let nov = nocc * nvir;
     let expect = /* metric */ naux * naux * 3 * 8
         + /* b_ov */ naux * nov * 8
-        + /* lanczos */ naux * naux * 2 * 8
+        + /* static eigensolve */ naux * naux * 2 * 8
         + /* per-worker */ (naux * nov + naux * naux) * 8 * n_workers
         + /* y projection */ naux * nov * 8
         + /* outputs */ naux * naux * 2 * 8;

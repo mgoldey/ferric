@@ -366,7 +366,7 @@ fn pdep_cfg(trunc_thresh: f64) -> PdepRpaConfig {
     PdepRpaConfig {
         frozen_core: 0,
         trunc_thresh,
-        eigensolver: Eigensolver::Lanczos,
+        eigensolver: Eigensolver::Dense,
         quadrature: QuadratureConfig {
             scheme: QuadratureScheme::GaussLegendre,
             n_points: N_QUAD,

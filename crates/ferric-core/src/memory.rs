@@ -2,7 +2,7 @@
 //!
 //! ferric's only budget mechanism is the `ThreeIndexSource` disk-spill: a
 //! resident-bytes ceiling on the raw/dressed 3-index `(P|μν)` tensor and the
-//! MO transforms / RPA Lanczos panels built from it. Historically that ceiling
+//! MO transforms / RPA eigensolve panels built from it. Historically that ceiling
 //! was driven by TWO independent, mutually-unaware knobs — `FERRIC_OOC_BUDGET_GB`
 //! (SCF DF-JK, default 2 GiB) and `FERRIC_ERI3_BUDGET_GB` (RI-MP2 / RPA, default
 //! *unlimited*) — and the TOML `[memory]` section reached only the reference-SCF

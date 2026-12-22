@@ -323,11 +323,11 @@ fn benzene_cc_pvdz_timing() {
     );
 }
 
-/// Lanczos-vs-Davidson agreement under PDEP truncation: both eigensolvers
+/// The dense and the projected eigensolver agree under PDEP truncation: both
 /// do a full-rank eigensolve then post-filter by |λ−1| > thresh. The
 /// energies must agree at every truncation threshold.
 #[test]
-fn lanczos_matches_davidson_under_truncation() {
+fn dense_matches_projected_under_truncation() {
     use ferric_rpa::config::Eigensolver;
 
     let (mol, obs, dfbs, op, rhf) = setup(
@@ -339,36 +339,36 @@ fn lanczos_matches_davidson_under_truncation() {
     // Full-rank reference at τ=0 for the vacuousness check.
     let mut cfg_full = pyscf_compat_config(40);
     cfg_full.trunc_thresh = 0.0;
-    cfg_full.eigensolver = Eigensolver::Davidson;
+    cfg_full.eigensolver = Eigensolver::Projected;
     let r_full = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg_full).unwrap();
 
     for &thresh in &[1e-2, 1e-3, 1e-4] {
-        // Davidson reference: full eigensolve + post-filter.
+        // Projected reference: whole space + post-filter.
         let mut cfg_ref = pyscf_compat_config(40);
         cfg_ref.trunc_thresh = thresh;
-        cfg_ref.eigensolver = Eigensolver::Davidson;
+        cfg_ref.eigensolver = Eigensolver::Projected;
         let r_ref = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg_ref).unwrap();
 
-        // Targeted Lanczos (test subject).
-        let mut cfg_targeted = pyscf_compat_config(40);
-        cfg_targeted.trunc_thresh = thresh;
-        cfg_targeted.eigensolver = Eigensolver::Lanczos;
-        let r_targeted = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg_targeted).unwrap();
+        // The default (test subject).
+        let mut cfg_dense = pyscf_compat_config(40);
+        cfg_dense.trunc_thresh = thresh;
+        cfg_dense.eigensolver = Eigensolver::Dense;
+        let r_dense = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg_dense).unwrap();
 
-        let d = (r_targeted.e_rpa - r_ref.e_rpa).abs();
+        let d = (r_dense.e_rpa - r_ref.e_rpa).abs();
         eprintln!(
-            "thresh={thresh:.0e}: Lanczos M={} E={:.10} vs Davidson M={} E={:.10} d={d:.2e}",
-            r_targeted.n_eigenpotentials, r_targeted.e_rpa, r_ref.n_eigenpotentials, r_ref.e_rpa,
+            "thresh={thresh:.0e}: dense M={} E={:.10} vs projected M={} E={:.10} d={d:.2e}",
+            r_dense.n_eigenpotentials, r_dense.e_rpa, r_ref.n_eigenpotentials, r_ref.e_rpa,
         );
         assert_eq!(
-            r_targeted.n_eigenpotentials, r_ref.n_eigenpotentials,
-            "Lanczos kept a different number of modes than Davidson \
+            r_dense.n_eigenpotentials, r_ref.n_eigenpotentials,
+            "Dense kept a different number of modes than Projected \
              at thresh={thresh:.0e}: {} vs {}",
-            r_targeted.n_eigenpotentials, r_ref.n_eigenpotentials,
+            r_dense.n_eigenpotentials, r_ref.n_eigenpotentials,
         );
         assert!(
             d < 1e-7,
-            "Lanczos energy disagrees with Davidson at \
+            "Dense energy disagrees with Projected at \
              thresh={thresh:.0e}: {d:.2e} (> 1e-7)",
         );
     }
@@ -376,7 +376,7 @@ fn lanczos_matches_davidson_under_truncation() {
     // Sanity: truncation must actually discard modes.
     let mut cfg_trunc = pyscf_compat_config(40);
     cfg_trunc.trunc_thresh = 1e-2;
-    cfg_trunc.eigensolver = Eigensolver::Lanczos;
+    cfg_trunc.eigensolver = Eigensolver::Dense;
     let r_trunc = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg_trunc).unwrap();
     assert!(
         r_trunc.n_eigenpotentials < r_full.n_eigenpotentials,

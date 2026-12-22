@@ -10,7 +10,7 @@
 //! |---|---|
 //! | [`full_rank_static_eigs`] | one SYRK per χ₀ channel (the default) |
 //! | [`operator_static_eigs`] | products with panels of the identity (Boys-screened χ₀) |
-//! | [`projected_static_eigs`] | its projection on a subspace ([`Eigensolver::Davidson`](crate::Eigensolver::Davidson)) |
+//! | [`projected_static_eigs`] | its projection on a subspace ([`Eigensolver::Projected`](crate::Eigensolver::Projected)) |
 //!
 //! Pairs are ordered by `|λ − 1|`, largest first: an eigenvalue 1 contributes
 //! nothing to the correlation energy.
@@ -67,10 +67,15 @@ fn all(naux: usize) -> Wanted {
     }
 }
 
+/// Columns the static eigensolve assembles at a time.
+pub(crate) const ENV_PANEL: &str = "FERRIC_PDEP_PANEL";
+/// The former name of [`ENV_PANEL`], read when that is not set.
+pub(crate) const ENV_LEGACY_PANEL: &str = "FERRIC_LANCZOS_PANEL";
+
 /// Identity columns an operator route takes at a time.
 ///
-/// `FERRIC_LANCZOS_PANEL=N` wins, clamped to `[1, naux]`. Otherwise half the
-/// budget over the `(nov + naux)` doubles one column costs, when a budget was
+/// `FERRIC_PDEP_PANEL=N` (or its former name `FERRIC_LANCZOS_PANEL`) wins,
+/// clamped to `[1, naux]`. Otherwise half the budget over the `(nov + naux)` doubles one column costs, when a budget was
 /// set (`memory_budget_bytes` or a budget environment variable); a fixed 256
 /// when it was not, because a detected or fallback budget guards the large
 /// tensors and is no reason to widen this panel.
@@ -78,17 +83,23 @@ fn panel_width(naux: usize, nov: usize, memory_budget_bytes: Option<usize>) -> u
     // Read through ConfigVar for its parsing and messages; the clamp needs naux,
     // so it is applied here.
     static PANEL: ferric_core::config::ConfigVar<usize> = ferric_core::config::ConfigVar {
-        env_name: "FERRIC_LANCZOS_PANEL",
+        env_name: ENV_PANEL,
         default: 0,
         parse: |s| s.trim().parse::<usize>().map_err(|e| e.to_string()),
         validate: ferric_core::config::accept_any,
     };
-    match PANEL.get() {
+    let get = |k: &str| {
+        use ferric_core::config::env_lookup;
+        env_lookup(k).or_else(|| env_lookup(ENV_LEGACY_PANEL))
+    };
+    match PANEL.resolve(None, get) {
         Ok(r) if r.source == ferric_core::config::ConfigSource::Env => {
             return r.value.max(1).min(naux.max(1));
         }
         Ok(_) => {}
-        Err(e) => eprintln!("[config] FERRIC_LANCZOS_PANEL: {e}; using budget-derived width"),
+        Err(e) => eprintln!(
+            "[config] {ENV_PANEL} (or {ENV_LEGACY_PANEL}): {e}; using budget-derived width"
+        ),
     }
     let budget = ferric_core::memory::resolve_budget(memory_budget_bytes);
     if budget.explicit_bytes().is_none() {
@@ -292,7 +303,7 @@ mod tests {
         assert_eq!(
             solver_blas_threads_with(get),
             2,
-            "Lanczos-specific var must win over umbrella"
+            "the eigensolve's own var must win over the umbrella"
         );
     }
 
@@ -314,7 +325,7 @@ mod tests {
     /// ANCHOR (R1): the SYRK assembly of the dense static dielectric gives
     /// the eigenpairs of the identity-panel operator route
     /// ([`operator_static_eigs`] over `sternheimer::dielectric_apply(.., 0)`),
-    /// at full width and panelled (`FERRIC_LANCZOS_PANEL` narrows both
+    /// at full width and panelled (`FERRIC_PDEP_PANEL` narrows both
     /// routes' scratch). Eigenvalues to 1e-12 absolute in the same
     /// `|λ − 1|` order, eigenvectors to 1e-9 up to sign (gaps here are
     /// O(1e-2), so a rounding-level change in `A` moves them ~1e-13).
@@ -363,15 +374,15 @@ mod tests {
         })
     }
 
-    /// `f()` with `FERRIC_LANCZOS_PANEL` set to `panel` (unset for `None`),
+    /// `f()` with `FERRIC_PDEP_PANEL` set to `panel` (unset for `None`),
     /// which narrows both the operator route's panel and the SYRK route's
     /// scratch.
     fn with_panel<T>(panel: Option<usize>, f: impl FnOnce() -> T) -> T {
         if let Some(p) = panel {
-            std::env::set_var("FERRIC_LANCZOS_PANEL", p.to_string());
+            std::env::set_var(ENV_PANEL, p.to_string());
         }
         let out = f();
-        std::env::remove_var("FERRIC_LANCZOS_PANEL");
+        std::env::remove_var(ENV_PANEL);
         out
     }
 
@@ -603,7 +614,7 @@ mod tests {
     fn panel_width_honors_explicit_budget_argument() {
         // This test's "no explicit-or-env budget" branch asserts the
         // default 256-column panel, which requires NO budget-family env var
-        // (FERRIC_MEM_BUDGET_GB / FERRIC_LANCZOS_PANEL / legacy vars) set
+        // (FERRIC_MEM_BUDGET_GB / FERRIC_PDEP_PANEL / legacy vars) set
         // anywhere in the process. Other tests in this crate (ao_rpa,
         // rs_mp2_rpa) mutate those
         // process-global vars; without this lock this test intermittently
@@ -659,7 +670,23 @@ mod tests {
         );
     }
 
-    /// `Eigensolver::Davidson` gives the eigenpairs only on the whole space, and
+    /// The panel variable's former name still works, and the present one wins.
+    #[test]
+    fn panel_width_reads_both_names_of_its_variable() {
+        let _env_guard = crate::TEST_BUDGET_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _restore = crate::BudgetEnvCleared::new();
+        std::env::set_var(ENV_LEGACY_PANEL, "7");
+        assert_eq!(panel_width(100, 1000, None), 7);
+        std::env::set_var(ENV_PANEL, "9");
+        assert_eq!(panel_width(100, 1000, None), 9);
+        std::env::remove_var(ENV_LEGACY_PANEL);
+        std::env::remove_var(ENV_PANEL);
+        assert_eq!(panel_width(100, 1000, None), 100);
+    }
+
+    /// `Eigensolver::Projected` gives the eigenpairs only on the whole space, and
     /// says so. On a smaller one every residual inside the subspace is zero, so a
     /// residual test passes there whatever the error.
     ///

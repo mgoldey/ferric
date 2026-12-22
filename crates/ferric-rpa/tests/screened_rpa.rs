@@ -71,9 +71,7 @@ fn h2o_cc_pvdz_screened_equivalence_thresh_zero() {
         "H2O/cc-pVDZ thresh=0  dense={:.10}  screened={:.10}  diff={:.2e}",
         r_dense.e_rpa, r_scr.e_rpa, diff
     );
-    // Algebraically equivalent at thresh=0. The ~1e-8 "ordering drift" once
-    // tolerated here was the full-request defect: 84 % 5 != 0 left the
-    // screened Lanczos 4 eigenvectors short. Since that fix it is ~5e-16.
+    // Algebraically equivalent at thresh=0 (measured ~5e-16).
     assert!(
         diff < 1e-10,
         "screened-vs-dense diff at thresh=0 = {:.2e}; expected <1e-10",
@@ -82,17 +80,16 @@ fn h2o_cc_pvdz_screened_equivalence_thresh_zero() {
 }
 
 /// Same equivalence check as `h2o_cc_pvdz_screened_equivalence_thresh_zero`,
-/// but forcing `Eigensolver::Davidson` so the parallelized
+/// but forcing `Eigensolver::Projected` so the parallelized
 /// `sternheimer_sparse::dielectric_matrix_screened` (the projected-dielectric
-/// / Davidson matvec form) is exercised directly — the default eigensolver is
-/// Lanczos, which only exercises the sibling `dielectric_apply_screened`
-/// (block-Lanczos matvec form). Both functions were parallelized over `i_loc`
+/// form) is exercised directly — the default eigensolver only exercises the
+/// sibling `dielectric_apply_screened` (operator form). Both functions were parallelized over `i_loc`
 /// via a rayon + `ferric_scf::reduce::grouped_deterministic_sum` region
 /// (sternheimer-sparse-parallelize); this test is the correctness gap-closer
-/// for the Davidson-specific accumulate path (`out += rhs_i @ rhs_i.T`),
+/// for the projection's accumulate path (`out += rhs_i @ rhs_i.T`),
 /// which the existing suite never independently covered.
 #[test]
-fn h2o_cc_pvdz_screened_davidson_equivalence_thresh_zero() {
+fn h2o_cc_pvdz_screened_projected_equivalence_thresh_zero() {
     let (mol, obs, dfbs, op, rhf) = setup(
         "../../testdata/molecules/water.xyz",
         "cc-pvdz",
@@ -100,11 +97,11 @@ fn h2o_cc_pvdz_screened_davidson_equivalence_thresh_zero() {
     );
 
     let mut cfg_dense = base_cfg();
-    cfg_dense.eigensolver = Eigensolver::Davidson;
+    cfg_dense.eigensolver = Eigensolver::Projected;
     let r_dense = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg_dense).unwrap();
 
     let mut cfg_screen = base_cfg();
-    cfg_screen.eigensolver = Eigensolver::Davidson;
+    cfg_screen.eigensolver = Eigensolver::Projected;
     cfg_screen.chi0_sparsity = Chi0Sparsity::BoysScreened {
         thresh: 0.0,
         dist_cutoff: f64::INFINITY,
@@ -113,100 +110,35 @@ fn h2o_cc_pvdz_screened_davidson_equivalence_thresh_zero() {
 
     let diff = (r_scr.e_rpa - r_dense.e_rpa).abs();
     println!(
-        "H2O/cc-pVDZ Davidson thresh=0  dense={:.10}  screened={:.10}  diff={:.2e}",
+        "H2O/cc-pVDZ projected thresh=0  dense={:.10}  screened={:.10}  diff={:.2e}",
         r_dense.e_rpa, r_scr.e_rpa, diff
     );
-    // Same rationale/tolerance as the Lanczos-path sibling test: algebraically
+    // Algebraically
     // equivalent at thresh=0, but different seed/accumulation order versus
     // dense means the two are not bit-identical, only close to the ~1e-8
     // finite-precision floor.
     assert!(
         diff < 5e-8,
-        "Davidson screened-vs-dense diff at thresh=0 = {:.2e}; expected <5e-8",
+        "projected screened-vs-dense diff at thresh=0 = {:.2e}; expected <5e-8",
         diff
     );
 }
 
 /// Production-threshold screening must not move the RPA energy.
 ///
-/// ## Why this runs on Davidson, not the default Lanczos
+/// Runs on `Eigensolver::Projected`, whose seed comes from the screened tiles;
+/// `h2o_cc_pvdz_screened_projected_equivalence_thresh_zero` is the same solver
+/// at `thresh = 0`, this one is where rows are dropped (391 of 420 kept).
 ///
-/// This test differences two PDEP-RPA energies. That is only a measurement of
-/// SCREENING if both sides solve their eigenproblem to better than the effect
-/// being measured. The default `Eigensolver::Lanczos` does not: at
-/// `max_iter = 50` it stops with a worst Ritz residual around 2e-7 and warns
-/// that the returned pairs "are the best available, not verified eigenpairs".
+/// What it measures: the frequency stage projects the DENSE `b_ov` onto the
+/// static eigenvectors, so at `trunc_thresh = 0` the energy of a full orthogonal
+/// basis is invariant under any rotation of it, and Boys screening cannot move
+/// it. The test therefore confirms that the screened solve returns a COMPLETE
+/// basis, not that screening is lossless: a solve that returned 80 of the 84
+/// pairs moved the energy by 1e-7 to 1e-6 Ha.
 ///
-/// Differencing two best-effort answers made this assertion measure solver
-/// noise. The tell is unmissable once you sweep the threshold on Lanczos:
-///
-/// ```text
-/// thresh   retained   |dE|      <- Lanczos, max_iter 50
-/// 1e-8     420/420    1.405e-7  <- NOTHING screened, yet dE != 0
-/// 1e-7     420/420    1.405e-7
-/// 1e-6     391/420    7.585e-7
-/// 1e-5     386/420    6.243e-7  <- error FALLS as screening gets coarser
-/// 1e-4     386/420    6.009e-7
-/// ```
-///
-/// A screen that discards nothing (420/420) is the identity, so its `dE` must
-/// be zero; 1.405e-7 is therefore a pure noise floor, and the old `1e-7` bar
-/// sat BELOW it — the assertion could only ever pass by luck. The
-/// non-monotonicity in the threshold is the same story: real approximation
-/// error grows when you screen harder, it does not shrink.
-///
-/// On Davidson (converged) the same sweep is machine epsilon throughout,
-/// which is what the screening actually deserves to be held to:
-///
-/// ```text
-/// thresh   retained   |dE|      <- Davidson
-/// 1e-8     420/420    1.388e-16
-/// 1e-7     420/420    1.388e-16
-/// 1e-6     391/420    4.163e-16
-/// 1e-5     386/420    8.327e-17
-/// 1e-4     386/420    4.996e-16
-/// ```
-///
-/// So the bar below is 1e-9, not 1e-7. The sibling
-/// `h2o_cc_pvdz_screened_davidson_equivalence_thresh_zero` pins the same
-/// solver at `thresh = 0`; this one pins it where rows are actually dropped.
-///
-/// Discovered 2026-09-17 when `a268fc3c` (spherical MINAO atomic blocks)
-/// perturbed the reference density and moved the Lanczos noise from 2.31e-8
-/// to 7.59e-7, tripping a bar that had never been measuring screening.
-///
-/// # Why 1e-9 and not 1e-12
-///
-/// The first version of this fix asserted `< 1e-12`, calibrated against the
-/// 4.16e-16 measured on one developer box -- which repeated, on the very same
-/// day, the mistake this test exists to document: pinning a tolerance to one
-/// machine's arithmetic. CI's Davidson converges the same case to 6.96e-11,
-/// five orders better than the Lanczos noise it replaced but four orders
-/// looser than that box.
-///
-/// Davidson stops on a residual, and where it stops is machine-dependent even
-/// though the screening is not. 1e-9 clears BOTH measurements (4.16e-16 here,
-/// 6.96e-11 on CI) with well over an order of margin, and still fails the
-/// mutation below by six orders -- so it remains a live measurement of
-/// screening rather than of the eigensolver.
-///
-/// # Addendum 2026-10-27: the Lanczos "noise" was a solver defect
-///
-/// The Lanczos floor above was not residual noise. The screened solve asks
-/// for all 84 pairs from a 5-wide Boys seed; 84 % 5 != 0 capped the Krylov
-/// space at 80, so 4 eigenvectors were always missing from the basis the
-/// frequency stage projects onto. With such requests now solved densely, the
-/// same Lanczos sweep (Prescott, this box) reads 5.6e-17 / 5.6e-17 / 3.3e-16 /
-/// 4.2e-16 at 1e-8..1e-5 (was 4.7e-7 / 4.7e-7 / 8.6e-7 / 5.5e-7, 80 of 84
-/// pairs). At 1e-4 it reads 9.6e-10 with 83 pairs: one screened mode lands at
-/// λ = 1 and the `λ − 1 > 0` truncation drops it (Davidson keeps 84).
-///
-/// What the post-fix sweep measures: the frequency stage projects the DENSE
-/// `b_ov` onto the static eigenvectors, so at `trunc_thresh = 0` with a full,
-/// orthogonal basis the energy is invariant under any rotation of it -- Boys
-/// screening cannot move E_RPA at all there. The ~1e-16 readings therefore
-/// confirm BASIS COMPLETENESS, not that screening is lossless; the "live
-/// measurement of screening" wording above predates that observation.
+/// The bar, 1e-9 Ha, is above the largest value measured on any machine
+/// (6.96e-11 on CI, 4.16e-16 on a developer box) and well below that.
 #[test]
 fn h2o_cc_pvdz_screened_production_thresh() {
     let (mol, obs, dfbs, op, rhf) = setup(
@@ -216,7 +148,7 @@ fn h2o_cc_pvdz_screened_production_thresh() {
     );
 
     let converged_cfg = || PdepRpaConfig {
-        eigensolver: Eigensolver::Davidson,
+        eigensolver: Eigensolver::Projected,
         ..base_cfg()
     };
 
@@ -248,10 +180,9 @@ fn h2o_cc_pvdz_screened_production_thresh() {
     assert!(
         diff < 1e-9,
         "screened-vs-dense diff at thresh={:.0e} = {:.2e}; expected <1e-9 \
-         (measured 4.16e-16 locally and 6.96e-11 on CI, both on a CONVERGED \
-         Davidson eigensolve -- a value in the 1e-7 range means the \
-         eigensolver stopped early, NOT that screening is lossy; see this \
-         test's doc comment)",
+         (measured 4.16e-16 locally and 6.96e-11 on CI -- a value in the 1e-7 \
+         range means the eigensolver returned an incomplete basis, NOT that \
+         screening is lossy; see this test's doc comment)",
         thresh,
         diff
     );
@@ -269,14 +200,9 @@ fn h2o_cc_pvdz_screened_production_thresh() {
 /// cannot fire, `screen.rs`'s output is byte-identical to the pre-G6 path.
 ///
 /// We assert on `ScreenedBov` (screen.rs's actual product), NOT on the
-/// downstream RPA energy: the energy is built by an *iterative* block-Lanczos
-/// eigensolve whose "best-effort" Ritz pairs are not run-to-run deterministic at
-/// the 1e-13 level when it does not fully converge (see the solver-honesty
-/// reliability convention — an unconverged Lanczos warns and returns best-effort
-/// pairs). Byte-identical tiles feeding a nondeterministic-at-1e-9 downstream
-/// solver is exactly the invariant the brief's "algebraically equivalent to
-/// today's screen.rs output" demands; the downstream energy noise is not part of
-/// screen.rs and must not be smuggled into this test's tolerance.
+/// downstream RPA energy: at `trunc_thresh = 0` the energy does not
+/// depend on the screened tiles at all (see
+/// `h2o_cc_pvdz_screened_production_thresh`), so it could not see a difference.
 #[test]
 fn h2o_cc_pvdz_dist_cutoff_large_radius_equivalence() {
     let (mol, obs, dfbs, op, rhf) = setup(
@@ -705,7 +631,7 @@ fn screened_eps_loc_are_genuine_eigenvalues_not_a_diagonal() {
 /// `n_occ_loc`. Since #578 every full request is one dense `eigh` of the
 /// screened operator, whatever the block, so this compares two dense solves
 /// of DIFFERENT operators (screened vs dense matvec) and pins the screened
-/// representation, not the Lanczos iteration. Before #573 a block that did not
+/// representation. Before #573 a block that did not
 /// divide `naux` returned 80 of 84 pairs, `converged = false`.
 fn boys_screened_vs_dense(frozen_core: usize) -> (usize, usize, f64, f64) {
     let (mol, obs, dfbs, op, rhf) = setup(

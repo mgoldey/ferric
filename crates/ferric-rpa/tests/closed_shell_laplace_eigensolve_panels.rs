@@ -1,4 +1,4 @@
-//! Narrow-panel Lanczos assembly with the Laplace backend (own binary: it sets
+//! Narrow-panel assembly of ε̃(0) with the Laplace backend (own binary: it sets
 //! a process-global env var).
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -66,10 +66,11 @@ fn max_abs_diff(a: &[f64], b: &[f64]) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// Forcing narrow panels (`FERRIC_LANCZOS_PANEL`) must not change the Laplace result (the matvec must be the operator ε̃·V, not a
-/// projected matrix that only equals it for the full identity).
+/// Forcing narrow panels (`FERRIC_PDEP_PANEL`) must not change the Laplace
+/// result (the assembly must give the operator, not a projected matrix that only
+/// equals it for the full identity).
 #[test]
-fn closed_shell_laplace_lanczos_is_panel_width_independent() {
+fn closed_shell_laplace_is_panel_width_independent() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let s = h2o();
     let rhf = solve_rhf(
@@ -81,22 +82,22 @@ fn closed_shell_laplace_lanczos_is_panel_width_independent() {
         &RhfConfig::default(),
     )
     .unwrap();
-    let c = cfg(Eigensolver::Lanczos, Some(3), 1e-3);
+    let c = cfg(Eigensolver::Dense, Some(3), 1e-3);
     let wide = run(&s, &rhf, &c);
     // Own test binary, so the process-global env var cannot leak into others.
-    std::env::set_var("FERRIC_LANCZOS_PANEL", "7");
+    std::env::set_var("FERRIC_PDEP_PANEL", "7");
     let narrow = run(&s, &rhf, &c);
-    std::env::remove_var("FERRIC_LANCZOS_PANEL");
+    std::env::remove_var("FERRIC_PDEP_PANEL");
     let d = max_abs_diff(&wide.eigenvalues_static, &narrow.eigenvalues_static);
     assert!(d < 1e-10, "panel-width dependence: {d:.3e}");
     assert!((wide.e_rpa - narrow.e_rpa).abs() < 1e-10);
 }
 
-/// Same for the open-shell Lanczos arm (UHF = RHF on a closed-shell molecule):
+/// Same for the open-shell path (UHF = RHF on a closed-shell molecule):
 /// narrow panels must reproduce the wide-panel energy and agree with the
 /// closed-shell run at matched quadrature.
 #[test]
-fn open_shell_laplace_lanczos_is_panel_width_independent() {
+fn open_shell_laplace_is_panel_width_independent() {
     use ferric_scf::uhf::{solve_uhf, UhfConfig};
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let s = h2o();
@@ -109,12 +110,12 @@ fn open_shell_laplace_lanczos_is_panel_width_independent() {
         &UhfConfig::default().with_max_iter(200),
     )
     .unwrap();
-    let c = cfg(Eigensolver::Lanczos, Some(3), 1e-3);
+    let c = cfg(Eigensolver::Dense, Some(3), 1e-3);
     let go = || ferric_rpa::run_u_pdep_rpa(&s.mol, &s.obs, &s.dfbs, s.op, &uhf, &c).unwrap();
     let wide = go();
-    std::env::set_var("FERRIC_LANCZOS_PANEL", "7");
+    std::env::set_var("FERRIC_PDEP_PANEL", "7");
     let narrow = go();
-    std::env::remove_var("FERRIC_LANCZOS_PANEL");
+    std::env::remove_var("FERRIC_PDEP_PANEL");
     let d = max_abs_diff(&wide.eigenvalues_static, &narrow.eigenvalues_static);
     assert!(d < 1e-10, "panel-width dependence: {d:.3e}");
     assert!((wide.e_rpa - narrow.e_rpa).abs() < 1e-10);

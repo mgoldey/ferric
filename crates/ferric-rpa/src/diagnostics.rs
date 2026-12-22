@@ -148,7 +148,7 @@ pub fn ri_drpa_eigenvalues(
 /// Unrestricted RI-dRPA correlation energy via full-basis dielectric.
 ///
 /// Builds ε̃ = I + Π_α + Π_β at each ω_k, evaluates trace-log without
-/// any Davidson/PDEP machinery. Used to localize bugs in the U-RPA stack
+/// any PDEP eigensolve. Used to localize bugs in the U-RPA stack
 /// — if the eigensolver path disagrees with this diagnostic, the bug is
 /// in eigensolving, not the spin-summed dielectric formula.
 ///

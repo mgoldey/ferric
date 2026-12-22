@@ -93,7 +93,7 @@ on an imaginary-frequency quadrature.
   reference, which it semi-canonicalizes first: each spin uses the orbitals and
   energies of its own Fock matrix, diagonalized in its occupied and virtual
   blocks (see the [anchors](../reference/validation.md#anchors)).
-  It runs the Lanczos (default) and Davidson eigensolvers, PDEP truncation
+  It runs the `Dense` (default) and `Projected` eigensolvers, PDEP truncation
   (`trunc_thresh`), the Dense and Laplace χ₀ backends and `run_diagnostics`
   (full-basis U-RI-dRPA check). It refuses `chi0_sparsity = "boys"`, and
   `"auto"` when that resolves to Boys for the molecule: the Boys-screened χ₀
@@ -102,8 +102,8 @@ on an imaginary-frequency quadrature.
 - **RS-MP2 + LR-RPA**: short-range MP2 plus long-range dRPA, on the
   [MP2 page](./mp2.md#rs-mp2--lr-rpa).
 
-The static eigensolve defaults to **Lanczos**, with a dense path for small
-problems. Geometry optimization with `pdep-rpa` is supported
+The static dielectric matrix is diagonalized once, in full, by a dense
+eigensolver; `trunc_thresh` drops modes after that. Geometry optimization with `pdep-rpa` is supported
 (`task = "optimize"`) on a closed-shell RHF reference.
 The nuclear gradient comes from `[rpa] gradient`: `"analytic"` is
 the RI-dRPA gradient with Z-vector relaxed densities, the exact derivative of

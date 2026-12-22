@@ -3535,7 +3535,8 @@ class PdepRpaResult:
 
     @property
     def eigensolver_converged(self) -> bool:
-        """Whether the static-dielectric eigensolve met its convergence tolerance."""
+        """Whether the static-dielectric eigensolve gave eigenpairs (always, for the
+        one dense diagonalization these runs do)."""
         ...
 
     @property

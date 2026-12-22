@@ -1311,8 +1311,8 @@ fn u_parts_entries_reproduce_the_molecular_drivers_bitwise() {
     c.trunc_thresh = 1e-4;
     refuse(&ia, &ib, e4, &c, "trunc_thresh > 0");
     let mut c = cfg.clone();
-    c.eigensolver = Eigensolver::Davidson;
-    refuse(&ia, &ib, e4, &c, "Davidson");
+    c.eigensolver = Eigensolver::Projected;
+    refuse(&ia, &ib, e4, &c, "projected eigensolver");
     let mut c = cfg.clone();
     c.chi0_sparsity = Chi0Sparsity::BoysScreened {
         thresh: 1e-6,

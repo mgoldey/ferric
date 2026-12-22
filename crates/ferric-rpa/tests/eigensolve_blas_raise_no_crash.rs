@@ -1,6 +1,6 @@
 //! Regression: raising `FERRIC_LANCZOS_BLAS_THREADS` must not abort.
 //!
-//! `78bc70b` (2026-07-07) defaulted the Lanczos BLAS raise to 1 because
+//! `78bc70b` (2026-07-07) defaulted the eigensolve's BLAS threads to 1 because
 //! `available_parallelism()` as the DEFAULT made the aug-cc-pV{D,T}Z PDEP-RPA
 //! tests abort with `stack overflow` — the crash mode documented in
 //! `static_eigs.rs::solver_blas_threads`.
@@ -58,7 +58,7 @@ fn h2o_atz_rpa(blas_threads: &str) -> f64 {
 /// this test at all is the assertion — a stack overflow aborts the process, it
 /// does not return an `Err`.
 #[test]
-fn lanczos_blas_raise_does_not_abort_on_aug_cc_pvtz() {
+fn eigensolve_blas_raise_does_not_abort_on_aug_cc_pvtz() {
     let e_serial = h2o_atz_rpa("1");
     let e_raised = h2o_atz_rpa("12");
 

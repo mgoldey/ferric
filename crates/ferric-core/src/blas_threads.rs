@@ -539,7 +539,7 @@ fn park_if_idle(baseline: c_int) {
 /// Never larger than the pool: a pool OpenBLAS loaded small
 /// (`OPENBLAS_NUM_THREADS=1` before start-up) keeps growing on demand, to the
 /// width of the scopes that ask for more (`goto_set_num_threads`), exactly as
-/// without this; a scope wider than `width` (a Lanczos override, a test)
+/// without this; a scope wider than `width` (the PDEP eigensolve's own variable, a test)
 /// grows it for itself and the next park cuts it back. No result changes:
 /// every call splits its work by the requested count, not the pool size.
 ///

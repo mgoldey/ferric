@@ -11,7 +11,7 @@ WHAT FERRIC COMPUTES (read from crates/ferric-gw/src/{sigma,cohsex,u_sigma}.rs,
 not from a doc) AND HOW THIS SCRIPT MATCHES IT
 ------------------------------------------------------------------------------
 ferric builds W from a PDEP eigenbasis of the static dielectric. At
-`trunc_thresh = 0` with the default Lanczos eigensolver that basis is the FULL
+`trunc_thresh = 0` with the default dense eigensolver that basis is the FULL
 naux-dimensional RI space (one dense eigh of I + Pi(0)), and Sigma_c contracts
 the FULL per-frequency inverse-dielectric matrix in it, so W is the ordinary
 RI screened interaction and is basis-rotation invariant. PySCF `gw_ac` builds

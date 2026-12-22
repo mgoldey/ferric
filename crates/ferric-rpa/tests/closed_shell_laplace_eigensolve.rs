@@ -1,14 +1,14 @@
-//! Closed-shell PDEP-RPA: the Lanczos static eigensolve honours
-//! `Chi0Backend::Laplace`, like the Davidson arm and the open-shell Lanczos arm.
+//! Closed-shell PDEP-RPA: the default static eigensolve honours
+//! `Chi0Backend::Laplace`, like the projected one and the open-shell path.
 //!
-//! Before this, `(Eigensolver::Lanczos, None)` always diagonalized the DENSE
-//! ε̃(0) and ignored the backend, so `eigenvalues_static` / the eigenbasis of a
-//! Laplace run came from a different operator than the one the energy integrates.
+//! A default eigensolve that ignored the backend would diagonalize the dense-χ₀
+//! ε̃(0), so `eigenvalues_static` / the eigenbasis of a
+//! Laplace run would come from a different operator than the one the energy integrates.
 //!
 //! Bars. n_quad = 3 is the coarse table (relative error ~1e-3 per kernel
 //! element), so the Laplace and dense ε̃(0) spectra differ by ~1e-4 or more:
-//! orders of magnitude above the Davidson convergence threshold (1e-9) that
-//! sets the agreement bar between two solvers on the SAME operator.
+//! orders of magnitude above the rounding between two solvers on the SAME
+//! operator.
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -74,10 +74,10 @@ fn max_abs_diff(a: &[f64], b: &[f64]) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// The static spectrum of a Laplace/Lanczos run is the Laplace operator's
-/// (equal to Laplace/Davidson), not the dense one's.
+/// The static spectrum of a Laplace run by the default eigensolver is the
+/// Laplace operator's (equal to the projected one's), not the dense χ₀'s.
 #[test]
-fn lanczos_static_spectrum_follows_the_laplace_backend() {
+fn default_static_spectrum_follows_the_laplace_backend() {
     let s = h2o();
     let rhf = solve_rhf(
         &ParallelContext::default(),
@@ -91,15 +91,15 @@ fn lanczos_static_spectrum_follows_the_laplace_backend() {
     let n_top = 8;
     let top = |r: &PdepRpaResult| r.eigenvalues_static[..n_top].to_vec();
 
-    let lz_lap = run(&s, &rhf, &cfg(Eigensolver::Lanczos, Some(3), 1e-3));
-    let dav_lap = run(&s, &rhf, &cfg(Eigensolver::Davidson, Some(3), 1e-3));
-    let lz_dense = run(&s, &rhf, &cfg(Eigensolver::Lanczos, None, 1e-3));
+    let den_lap = run(&s, &rhf, &cfg(Eigensolver::Dense, Some(3), 1e-3));
+    let proj_lap = run(&s, &rhf, &cfg(Eigensolver::Projected, Some(3), 1e-3));
+    let den_dense = run(&s, &rhf, &cfg(Eigensolver::Dense, None, 1e-3));
 
-    let same_operator = max_abs_diff(&top(&lz_lap), &top(&dav_lap));
-    let other_operator = max_abs_diff(&top(&lz_lap), &top(&lz_dense));
+    let same_operator = max_abs_diff(&top(&den_lap), &top(&proj_lap));
+    let other_operator = max_abs_diff(&top(&den_lap), &top(&den_dense));
     assert!(
         same_operator < 1e-7,
-        "Lanczos+Laplace must diagonalize the Laplace ε̃(0) (Davidson+Laplace agrees): {same_operator:.3e}"
+        "the default eigensolver must diagonalize the Laplace ε̃(0), as the projected one does: {same_operator:.3e}"
     );
     assert!(
         other_operator > 100.0 * same_operator.max(1e-9),
@@ -109,18 +109,21 @@ fn lanczos_static_spectrum_follows_the_laplace_backend() {
 }
 
 /// Energy anchor at matched quadrature: full basis, so the eigenbasis is
-/// irrelevant and the Laplace energy must agree across (a) Lanczos vs Davidson
+/// irrelevant and the Laplace energy must agree across (a) Dense vs Projected
 /// closed-shell and (b) the open-shell path on a closed-shell molecule
-/// (UHF = RHF). Bar 1e-7 Ha: Davidson/SCF convergence, not quadrature (the
+/// (UHF = RHF). Bar 1e-7 Ha: SCF convergence, not quadrature (the
 /// quadrature is identical on every side).
 #[test]
-fn closed_shell_laplace_lanczos_energy_matches_davidson_and_open_shell() {
+fn closed_shell_laplace_energy_matches_projected_and_open_shell() {
     let s = h2o();
     let ctx = ParallelContext::default();
     let rhf = solve_rhf(&ctx, &s.mol, &s.obs, s.op, &s.bounds, &RhfConfig::default()).unwrap();
-    let e_lz = run(&s, &rhf, &cfg(Eigensolver::Lanczos, Some(3), 0.0)).e_rpa;
-    let e_dav = run(&s, &rhf, &cfg(Eigensolver::Davidson, Some(3), 0.0)).e_rpa;
-    assert!((e_lz - e_dav).abs() < 1e-7, "lz={e_lz} dav={e_dav}");
+    let e_den = run(&s, &rhf, &cfg(Eigensolver::Dense, Some(3), 0.0)).e_rpa;
+    let e_proj = run(&s, &rhf, &cfg(Eigensolver::Projected, Some(3), 0.0)).e_rpa;
+    assert!(
+        (e_den - e_proj).abs() < 1e-7,
+        "dense={e_den} projected={e_proj}"
+    );
 
     let uhf = solve_uhf(
         &ctx,
@@ -136,9 +139,12 @@ fn closed_shell_laplace_lanczos_energy_matches_davidson_and_open_shell() {
         &s.dfbs,
         s.op,
         &uhf,
-        &cfg(Eigensolver::Lanczos, Some(3), 0.0),
+        &cfg(Eigensolver::Dense, Some(3), 0.0),
     )
     .unwrap()
     .e_rpa;
-    assert!((e_lz - e_u).abs() < 1e-7, "closed={e_lz} open-shell={e_u}");
+    assert!(
+        (e_den - e_u).abs() < 1e-7,
+        "closed={e_den} open-shell={e_u}"
+    );
 }

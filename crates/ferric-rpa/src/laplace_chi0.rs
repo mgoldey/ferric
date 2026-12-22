@@ -379,8 +379,8 @@ pub fn dielectric_matrix_laplace_unrestricted(
 }
 
 /// Apply the Laplace-separable closed-shell dielectric to a block of trial
-/// vectors: returns `ε̃ · V` (shape `(naux, m)`), the operator form the
-/// block-Lanczos eigensolver needs. [`dielectric_matrix_laplace`] returns the
+/// vectors: returns `ε̃ · V` (shape `(naux, m)`), the operator form an
+/// eigensolver that assembles or iterates needs. [`dielectric_matrix_laplace`] returns the
 /// `(m, m)` projected matrix `I + Vᵀ Π V` instead, which equals `ε̃` only when
 /// `V` is the full `naux × naux` identity.
 ///
@@ -419,7 +419,7 @@ pub fn dielectric_apply_laplace(
 }
 
 /// Unrestricted counterpart of [`dielectric_apply_laplace`]: `ε̃_U · V` with
-/// `ε̃_U = I + Π_α + Π_β` (naux × m), the operator form block-Lanczos needs.
+/// `ε̃_U = I + Π_α + Π_β` (naux × m), in operator form.
 /// Same `ω · t_max` dense fallback as
 /// [`dielectric_matrix_laplace_unrestricted_into`].
 pub fn dielectric_apply_laplace_unrestricted(

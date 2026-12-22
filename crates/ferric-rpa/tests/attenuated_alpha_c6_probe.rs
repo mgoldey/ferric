@@ -683,7 +683,7 @@ fn erf_rpa_c6_and_structure() {
 /// unit — the CLI/Python Å⁻¹→Bohr⁻¹ conversion happens only at that
 /// boundary).
 ///
-/// `PdepRpaConfig::default()` (Lanczos eigensolver, no diagnostics) is the
+/// `PdepRpaConfig::default()` (dense eigensolver, no diagnostics) is the
 /// same cheap config the non-`#[ignore]`d `h2o_cc_pvdz_pdep_rpa_matches_pyscf`
 /// test in `pdep_rpa.rs` uses at cc-pVDZ — so this is cheap enough to run
 /// un-ignored in plain `cargo test -p ferric-rpa`.

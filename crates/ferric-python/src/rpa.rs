@@ -583,10 +583,9 @@ pub(crate) struct PyPdepRpaResult {
     pub(crate) n_eigenpotentials: usize,
     #[pyo3(get)]
     pub(crate) e_rpa_dft_diag: Option<f64>,
-    /// Whether the static-dielectric eigensolve (Davidson or Lanczos) met its
-    /// residual-norm convergence tolerance. `false` means `eigenvalues_static`
-    /// / `eigenpotentials` are the eigensolver's best-effort Ritz pairs after
-    /// exhausting its iteration budget, not verified eigenpairs.
+    /// Whether the static-dielectric eigensolve gave eigenpairs. Always true
+    /// here: these runs diagonalize the whole matrix once. `false` would mean
+    /// Ritz pairs of a projection on part of the auxiliary space.
     #[pyo3(get)]
     pub(crate) eigensolver_converged: bool,
     pub(crate) eigenvalues_static: Vec<f64>,
@@ -1210,8 +1209,8 @@ pub(crate) fn run_pdep_rpa(
     let r = run_pdep_rpa_on(&dfbs, &rhf, &cfg).map_err(make_err)?;
     if !r.eigensolver_converged {
         eprintln!(
-            "warning: PDEP-RPA eigensolver did not fully converge (best-effort Ritz pairs; \
-             eigenvalues_static/eigenpotentials are not verified to residual tolerance)"
+            "warning: PDEP-RPA eigensolver was confined to part of the auxiliary space \
+             (eigenvalues_static/eigenpotentials are Ritz pairs of unknown error)"
         );
     }
     let gradient_data = if with_gradient {
@@ -1450,8 +1449,8 @@ pub(crate) fn run_u_pdep_rpa(
         .map_err(make_err)?;
     if !r.eigensolver_converged {
         eprintln!(
-            "warning: U-PDEP-RPA eigensolver did not fully converge (best-effort Ritz pairs; \
-             eigenvalues_static/eigenpotentials are not verified to residual tolerance)"
+            "warning: U-PDEP-RPA eigensolver was confined to part of the auxiliary space \
+             (eigenvalues_static/eigenpotentials are Ritz pairs of unknown error)"
         );
     }
     let emol = sys.mol();

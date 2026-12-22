@@ -498,7 +498,7 @@ pub fn pdep_dynamic_polarizability(
 /// ```
 ///
 /// In the PDEP-truncated path U = `rpa.dressed_eigenvectors` (naux × M, the
-/// Davidson/Lanczos eigenvectors of ε̃(0) in the same dressed basis as B̃) and
+/// eigenvectors of ε̃(0) in the same dressed basis as B̃) and
 /// every ω uses the M × M projection:
 /// ```text
 ///   ε̃_M(ω) = I_M + Uᵀ B̃ diag(4g(ω)) B̃ᵀ U

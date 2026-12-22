@@ -32,7 +32,7 @@
 //!    FUSION" comment), the retained `sc_full`/`sc_sr`/`sc_lr` spin-component
 //!    scalars are tiny, so only ONE `RpaIntermediates`' `b_ov` is resident at a
 //!    time from the MP2 side. The dRPA solve started from an intermediate,
-//!    though, keeps that intermediate's `b_ov` alive for the ENTIRE Lanczos +
+//!    though, keeps that intermediate's `b_ov` alive for the ENTIRE eigensolve +
 //!    frequency-quadrature stage (it's borrowed, not dropped) — so the b_ov
 //!    co-resides with whatever the eigensolve/quadrature stage below needs.
 //! 3. The full-rank static eigensolve (`static_eigs::full_rank_static_eigs`):
@@ -48,7 +48,7 @@
 //!    more concurrent scratch ⇒ budget-blind).
 //!
 //! This is a pre-flight ESTIMATE, not an exact accounting — it deliberately
-//! rounds up (e.g. counts the full un-panelled Lanczos `a` matrix even though
+//! rounds up (e.g. counts the full un-panelled `a` matrix even though
 //! the matvec that builds it is panelled) so a job that *would* have fit is
 //! never wrongly rejected only in degenerate corners; the primary goal is
 //! catching the "1.7× over budget, thrash and get OOM-killed" failure mode,
@@ -78,7 +78,7 @@ pub struct PeakEstimateShape {
     pub n_workers: usize,
     /// Number of PDEP eigenpotentials retained after truncation (`M` in the
     /// docs above). Bounds the per-worker `(m, nov)`/`(m, m)` quadrature
-    /// scratch AND the Lanczos full-rank `naux×naux` accumulator's *useful*
+    /// scratch AND the eigensolve's full-rank `naux×naux` accumulator's *useful*
     /// output width. When unknown ahead of time (the common pre-flight case:
     /// truncation count isn't known until the eigensolve runs), pass `naux`
     /// (the untruncated upper bound — `trunc_thresh=0.0` production runs, per
@@ -298,7 +298,7 @@ pub fn estimate_grid_bytes(g: GridEstimateShape) -> usize {
 ///
 /// Everything else is materialized in one shot with no narrower variant:
 /// the `eigh`-branch metric buffers, the full `b_ov`, the resident
-/// `(naux, nao, nao)` AO tensor, the assembled `naux x naux` Lanczos matrix
+/// `(naux, nao, nao)` AO tensor, the assembled `naux x naux` dielectric matrix
 /// and its eigenvectors, the frequency-independent `y = V^T B_ov` projection,
 /// the retained inverse-dielectric stack, and the grid planes. Those are HARD:
 /// if they do not fit, failing fast with an occupancy breakdown is strictly
@@ -923,7 +923,7 @@ pub fn with_signed_lr(
 ///
 /// Sums the terms live at the frequency loop: the RI intermediates (three
 /// `naux²` metric buffers, the `naux·nocc·nvir` `b_ov`, and the
-/// `naux·nao²` AO three-index tensor), the full-rank Lanczos eigensolve
+/// `naux·nao²` AO three-index tensor), the full-rank dense eigensolve
 /// (`2·naux²`), the per-worker quadrature scratch
 /// ([`quad_scratch_bytes`]), the `y` projection, the eigenvector outputs,
 /// the retained inverse-dielectric stack and its per-worker clones when
@@ -983,7 +983,7 @@ pub fn estimate_peak_bytes(shape: PeakEstimateShape) -> usize {
     // (2) The static eigensolve and what it leaves resident for the loop
     // ([`static_eigensolve_bytes`]): the assembled ε̃(0) and its eigenvectors,
     // the projection y = Vᵀ·B_ov, and the eigenvector outputs.
-    let lanczos_peak = static_eigensolve_bytes(shape);
+    let eigensolve_peak = static_eigensolve_bytes(shape);
 
     // (3) Frequency-quadrature loop: per-worker (m, nov) + (m, m) scratch via
     // map_init, times n_workers (this is the term that scales with rayon
@@ -1020,7 +1020,7 @@ pub fn estimate_peak_bytes(shape: PeakEstimateShape) -> usize {
 
     // The b_ov held by the intermediate the eigensolve/quadrature stages
     // borrow from is already counted in eri3_and_bov_bytes above (it's the
-    // SAME buffer, not a separate one) — intermediates_peak, lanczos_peak,
+    // SAME buffer, not a separate one) — intermediates_peak, eigensolve_peak,
     // and quad_scratch_peak are additive because they represent genuinely
     // distinct, simultaneously-live allocations at the point the frequency
     // loop runs (b_ov + eigensolve output + per-worker scratch), but we must
@@ -1100,7 +1100,7 @@ pub fn estimate_peak_bytes(shape: PeakEstimateShape) -> usize {
     let grid_peak = grid.map_or(0, estimate_grid_bytes);
 
     intermediates_peak
-        .saturating_add(lanczos_peak)
+        .saturating_add(eigensolve_peak)
         .saturating_add(quad_scratch_peak)
         .saturating_add(grid_peak)
         .saturating_add(inv_dielectric_bytes)

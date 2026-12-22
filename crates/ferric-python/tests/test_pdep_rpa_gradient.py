@@ -26,7 +26,7 @@ the eigensolver tolerance (none for the full-rank solve); the stencil amplifies 
 (8 + 8 + 1 + 1) / (12 h) = 0.75 / h = 375, so eps_E = 1e-9 gives 4e-7. The
 analytic side adds the Z-vector residual (|r| < 1e-8). The estimate is
 conservative: measured |analytic - FD| is 8e-9..1.3e-8 on the three
-coordinates (the full-rank Lanczos energy has no eigensolver tolerance), so
+coordinates (the full-rank RPA energy has no eigensolver tolerance), so
 the bar is 2e-7, 15x the measured maximum.
 
 Mutations, each applied alone to `crates/ferric-python/src/rpa.rs`, rebuilt,

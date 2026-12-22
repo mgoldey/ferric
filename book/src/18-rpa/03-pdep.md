@@ -203,8 +203,8 @@ The same script covers the static-summand bound of section
 | 6 | per node: scale the columns of $\mathbf Y$ by $\sqrt{G_{ia}(u_k)}$, symmetric rank-$n_on_v$ product, add $\mathbf 1$ | $N_{\mathrm{pdep}}^2n_on_v$ | `dielectric_matrix_from_projection_into` |
 | 7 | per node: eigenvalues of $\tilde{\boldsymbol\varepsilon}_U$ and (@eq:rpa-pdep-projection), or LU and the log-det | $N_{\mathrm{pdep}}^3$ | `eval_eigenvalues_at_frequencies_budgeted`, `eval_trace_log_summands_budgeted` |
 
-**Step 2 is not iterative.** The default eigensolver is called `Lanczos`
-for the solver it once selected. With the dense $\chi_0$ it forms
+**Step 2 is not iterative.** With the dense $\chi_0$ the default
+eigensolver (`Dense`) forms
 $\tilde{\boldsymbol\varepsilon}(0)$ by a symmetric product of the scaled
 $\mathbf B$ with itself, in panels whose memory follows the budget, and
 diagonalizes it once. The comment beside that arm in
@@ -217,7 +217,7 @@ savings of truncation are in steps 5 to 7, not in step 2.
 
 The other static solvers are library options (the choice
 `PdepRpaConfig::eigensolver` is not exposed in the CLI or Python); `run_pdep_rpa_eigensolve` dispatches
-between them. `Davidson` sees the matrix only through
+between them. `Projected` sees the matrix only through
 $\mathbf V^{\mathsf T}\tilde{\boldsymbol\varepsilon}(0)\mathbf V$, which gives no
 residual: the residual inside the subspace is zero for every subspace. It is
 exact when `eigensolver_max_vecs` is 0 (the default, the whole space) or at

@@ -19,7 +19,7 @@
 //!
 //! # Apply form (ε̃ · V)
 //!
-//! Used by block-Lanczos. For each i_loc:
+//! Used by [`crate::operator_static_eigs`]. For each i_loc:
 //!   1. Gather rows as above.
 //!   2. `y_i = v_gather.T @ tile_i` shape (msub, nvir).
 //!   3. Scale columns by `s_ia^2`.
@@ -111,7 +111,7 @@ fn build_scale_for_iloc(eps_loc_i: f64, eps_vir: &[f64], omega: f64) -> Array1<f
 /// nest OpenBLAS threads under rayon workers (stack-overflow/oversubscription
 /// hazard — see `openblas-rayon-dgetrf-crash` and
 /// `ferric_integrals::blas_threads` doc comments). This is a no-op for the
-/// default Davidson/Lanczos BLAS-threads=1 scope and only matters if a caller
+/// eigensolve's default BLAS-threads=1 scope and only matters if a caller
 /// opts into `FERRIC_BLAS_THREADS`/`FERRIC_LANCZOS_BLAS_THREADS` > 1 upstream.
 pub fn dielectric_matrix_screened(
     v_mat: &Array2<f64>,
@@ -203,7 +203,7 @@ fn dielectric_matrix_partial(
 
 /// Apply form: returns `ε̃(iω) · V` in the naux × msub space.
 ///
-/// Used by block-Lanczos which needs A·V rather than V^T·A·V.
+/// Used by [`crate::operator_static_eigs`], which needs A·V rather than V^T·A·V.
 ///
 /// # Parallelism
 ///

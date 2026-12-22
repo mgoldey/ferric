@@ -27,9 +27,9 @@ fn toy_dielectric(v_mat: &Array2<f64>) -> Array2<f64> {
     v_mat.t().dot(&fixed.dot(v_mat))
 }
 
-/// FERRIC_BLAS_THREADS=2 (umbrella var; Lanczos-specific var unset) must
-/// reproduce the exact same Davidson eigenpairs as the default (1 thread) —
-/// this exercises the B4 wrapped site (projected_static_eigs'
+/// FERRIC_BLAS_THREADS=2 (umbrella var; the eigensolve's own var unset) must
+/// reproduce the exact same eigenpairs as the default (1 thread) —
+/// this exercises the B4 wrapped site (operator_static_eigs'
 /// with_blas_threads scope) end-to-end through the real env resolver.
 /// Bit-identical is expected HERE because the 2×2 problem is far below
 /// OpenBLAS's threading threshold (it stays single-threaded regardless of
