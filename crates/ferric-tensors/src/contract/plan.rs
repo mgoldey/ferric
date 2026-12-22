@@ -56,9 +56,9 @@
 //! The thread count, the rank count and the free memory are never read. The
 //! placements do enter, because they change what is held: a caller that wants
 //! the same bits from memory, disk and recompute must make one plan and run it
-//! in all three. Splits of the output do not give the unsplit bits in general:
-//! OpenBLAS rounds the rows and columns at an odd block edge differently (see
-//! `is_valid_band_width` in `einsum.rs`).
+//! in all three. A split of the output sums nothing, yet need not give the
+//! unsplit bits: OpenBLAS rounds a GEMM cut at an odd row differently (see
+//! `is_valid_band_width` in `einsum.rs`), and columns were never measured.
 //!
 //! # What is counted
 //!

@@ -47,6 +47,7 @@
 //! Fock matrix is `hcore() + J - 0.5 * K`.
 
 mod b_full_panels;
+mod contract_plan;
 mod cosx_builder;
 mod df_batches;
 mod gemm_batches;
@@ -4299,5 +4300,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     laplace_os::register(m)?;
     rpa_panels::register(m)?;
     subspace_union::register(m)?;
+    contract_plan::register(m)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)
 }

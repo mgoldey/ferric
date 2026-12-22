@@ -52,6 +52,8 @@ The output lists indices in three groups: batch indices, then free indices of th
 
 `ferric.einsum` and `einsum_chain_dyn` accept three or more operands. The spec is evaluated as a fixed left-to-right chain of binary contractions, `((A B) C) D`, in the order written. There is no contraction-order search, so the result is a deterministic function of the spec.
 
+`ferric.plan_contraction(spec, shapes, budget_bytes, placements=None, output=None)` says how such a chain would fit a memory budget: which one index to split, how wide, what is read from disk or recomputed, and how much is held. It runs nothing. The Rust form is `ferric_tensors::contract::plan::plan`.
+
 Each step is a binary contraction under the rules above. An index shared by the running result and the next operand is summed at that step unless a later operand or the output still carries it; then it is a batch index of that step. An index held by only one side of a step must be carried by a later operand or the output, or the step is an implicit single-operand sum and the call is an error that names the step. The intermediate's axes are ordered batch, left-free, right-free, each in term order. The output must follow the group order for the last step, with the running result as the left side. `scale` multiplies the last step only.
 
 ## Examples
