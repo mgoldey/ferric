@@ -186,7 +186,7 @@ fn gemm_error(e: ferric_tensors::TensorError) -> FerricError {
 /// Refuses a system whose `λ_max` reaches `2 ε_LUMO`: some `(a,b)` then has a
 /// zero or negative gap, where the equation has no ground-state solution (the
 /// iteration diverged there).
-pub(crate) fn solve(
+pub fn solve(
     b_ov: ArrayD<f64>,
     b_oo: Option<ArrayD<f64>>,
     (eo, ev): (&[f64], &[f64]),

@@ -9528,6 +9528,40 @@ def cs_ccsd_plan(
     MemoryBudgetError when nothing the storage policy allows fits."""
     ...
 
+def cs_t_plan(
+    shape: tuple[int, int, int, int], budget_bytes: int
+) -> dict[str, Any]:
+    """The plan the closed-shell (T) triples would run under ``budget_bytes``,
+    from the shape ``(no, nv, nbas, naux)`` alone: the ``Residency`` ``ovvv``
+    of the ``(kd|ac)`` integrals, ``ovvv_panel_reads`` (panels one run reads,
+    1 in memory), the tier ``ao`` of the setup's AO 3-index tensor,
+    ``setup_bytes`` and the ``MemoryPlan`` ``plan`` of the triples loop.
+    MemoryBudgetError when nothing the storage policy allows fits."""
+    ...
+
+def plan_ao_setup(
+    shape: tuple[int, int], width: int, budget_bytes: int, held: int = 0
+) -> tuple[str, int, MemoryPlan]:
+    """Where a method keeps the AO 3-index tensor ``(naux, nao**2)`` while it
+    builds dressed blocks of ``width`` MO pairs from it, beside ``held`` f64 of
+    its own: ``(tier, rows, plan)`` with the rows in memory at once. When
+    nothing fits it stays in memory and ``plan`` does not fit."""
+    ...
+
+def linlccd_hh_solve(
+    b_ov: NDArray[np.float64],
+    b_oo: NDArray[np.float64] | None,
+    eps_occ: NDArray[np.float64],
+    eps_vir: NDArray[np.float64],
+    panel: int | None = None,
+) -> tuple[float, NDArray[np.float64]]:
+    """LinLCCD(hh) from the dressed blocks ``b_ov`` ``(naux, o, v)`` and
+    ``b_oo`` ``(naux, o, o)`` (``None``: drivers-only, the MP2 amplitudes):
+    ``(E, T[i, j, a, b])`` by one ``o**2`` eigendecomposition, ``panel``
+    virtuals at a time (``None``: all). ConvergenceError without a gap,
+    ValueError on mismatched shapes."""
+    ...
+
 def ri_store_pack_elems(nv: int, blk: int) -> int:
     """f64 elements of the per-job ``nv**2`` packing rows the store pp ladder
     may hold at once at ``a``-block width ``blk``: at most 16 shape-fixed GEMM

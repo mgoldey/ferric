@@ -1835,6 +1835,11 @@ CASES = [
                 "[[w[a, b, c, d] + w[a, b, d, c] for (c, d) in v_lt]",
                 "[FAIL] claim 8",
             ),
+            (
+                "2.0 * x - x.transpose(1, 0, 2, 3)",
+                "2.0 * x - x",
+                "[FAIL] claim 9",
+            ),
         ],
     ),
     (

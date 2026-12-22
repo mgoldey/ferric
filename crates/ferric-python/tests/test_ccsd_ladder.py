@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 ferric = pytest.importorskip("ferric")
@@ -100,3 +101,74 @@ def test_cs_ccsd_plan_moves_the_stores_before_the_ladder():
         ferric.cs_ccsd_plan(shape, 14_000_000, ladder="dense")
     with pytest.raises(ferric.InputError):
         ferric.cs_ccsd_plan(shape, 10**9, ladder="no-such-ladder")
+
+
+def test_cs_t_plan_reads_ovvv_in_panels_when_it_does_not_fit():
+    shape = (4, 53, 58, 141)
+    no, nv = shape[:2]
+    ovvv = no * nv**3 * 8
+    ample = ferric.cs_t_plan(shape, 10**9)
+    assert ample["ovvv"].tier == ample["ao"] == "memory"
+    assert ample["ovvv_panel_reads"] == 1
+    assert ample["plan"].peak_bytes > ovvv
+    tight = ferric.cs_t_plan(shape, 6_000_000)
+    assert tight["ovvv"].tier != "memory" and tight["ao"] != "memory"
+    p = -(-nv // tight["ovvv"].panel_rows)
+    assert p > 1
+    # Over the panel triples A <= B <= C: a read for A, for B unless it is A,
+    # and for C unless it is B.
+    pairs = [(a, b) for a in range(p) for b in range(a, p)]
+    reads = p + sum(a != b for a, b in pairs) + sum(p - 1 - b for _, b in pairs)
+    assert tight["ovvv_panel_reads"] == reads
+    assert tight["plan"].fits() and tight["plan"].peak_bytes <= 6_000_000
+    with pytest.raises(ferric.MemoryBudgetError):
+        ferric.cs_t_plan(shape, 100_000)
+
+
+def test_plan_ao_setup_moves_the_ao_tensor_when_it_does_not_fit():
+    naux, nao, width = 100, 60, 500
+    ao = naux * nao**2 * 8
+    beside = ((naux + naux) * width + naux**2) * 8  # blocks, MO chunk, metric
+    tier, rows, plan = ferric.plan_ao_setup((naux, nao), width, ao + beside)
+    assert (tier, rows, plan.peak_bytes) == ("memory", naux, ao + beside)
+    tier, rows, plan = ferric.plan_ao_setup((naux, nao), width, ao + beside - 1)
+    assert tier != "memory" and 1 <= rows < naux
+    assert plan.fits() and plan.peak_bytes >= beside + rows * nao**2 * 8
+    # Room taken by the caller leaves fewer rows.
+    held = ao // 16
+    tier, fewer, plan = ferric.plan_ao_setup((naux, nao), width, ao + beside - 1, held)
+    assert tier != "memory" and fewer < rows and plan.fits()
+    tier, _, plan = ferric.plan_ao_setup((naux, nao), width, beside)
+    assert tier == "memory" and not plan.fits()
+
+
+def test_linlccd_hh_solve_is_the_dense_linear_solution():
+    """Against `numpy.linalg.solve` for each (a, b), at three panel heights."""
+    rng = np.random.default_rng(7)
+    naux, o, v = 9, 3, 5
+    b_ov = 0.1 * rng.normal(size=(naux, o, v))
+    b_oo = 0.1 * rng.normal(size=(naux, o, o))
+    b_oo = b_oo + b_oo.transpose(0, 2, 1)
+    eo, ev = np.array([-2.0, -1.1, -0.6]), np.array([0.3, 0.5, 0.9, 1.4, 2.2])
+    g = np.einsum("Pia,Pjb->ijab", b_ov, b_ov)
+    w = np.einsum("Pik,Pjl->ijkl", b_oo, b_oo).reshape(o * o, o * o)
+    for hh in (True, False):
+        want = np.empty_like(g)
+        for a in range(v):
+            for b in range(v):
+                d = np.add.outer(eo, eo).ravel() - ev[a] - ev[b]
+                m = np.diag(d) - (w if hh else 0.0)
+                want[:, :, a, b] = np.linalg.solve(m, g[:, :, a, b].ravel()).reshape(
+                    o, o
+                )
+        e_want = np.sum(g * (2.0 * want - want.transpose(0, 1, 3, 2)))
+        for panel in (None, 2, 1):
+            e, t = ferric.linlccd_hh_solve(b_ov, b_oo if hh else None, eo, ev, panel)
+            np.testing.assert_allclose(t, want, rtol=0, atol=1e-14)
+            assert e == pytest.approx(e_want, abs=1e-14)
+    with pytest.raises(ferric.ConvergenceError):
+        ferric.linlccd_hh_solve(b_ov, b_oo, eo + 3.0, ev)
+    with pytest.raises(ValueError, match="do not match"):
+        ferric.linlccd_hh_solve(b_ov, b_oo, eo[:2], ev)
+    with pytest.raises(ValueError, match="panel"):
+        ferric.linlccd_hh_solve(b_ov, b_oo, eo, ev, 0)

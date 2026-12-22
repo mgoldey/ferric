@@ -8,14 +8,22 @@
 //!   (`ferric_mp2::packed_ladder::ri_store_pack_elems`).
 //! * `cs_ccsd_plan(shape, budget_bytes, ...)`: the ladder route and the tiers
 //!   closed-shell CCSD would take (`ferric_cc::ccsd_closed_shell::cs_ccsd_plan`).
+//! * `cs_t_plan(shape, budget_bytes)`: the same for the closed-shell (T)
+//!   triples (`ferric_cc::ccsd_t_closed_shell::cs_t_plan`).
+//! * `plan_ao_setup(shape, width, budget_bytes, held=0)`: where a method keeps
+//!   the AO 3-index tensor while it builds dressed blocks from it
+//!   (`ferric_mp2::mo_transform::AoSetup`).
+//! * `linlccd_hh_solve(b_ov, b_oo, eps_occ, eps_vir, panel=None)`: LinLCCD(hh)
+//!   amplitudes by one eigendecomposition (`ferric_cc::linlccd_hh_direct`).
 
 use super::memory_plan::PyMemoryPlan;
 use super::store::{tier_name, PyResidency};
 use crate::errors::{from_core, input_err};
 use ferric_cc::ccsd_closed_shell::{self as cs, LadderRoute};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
-use ferric_mp2::mo_transform::AoTier;
+use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier};
 use ferric_tensors::store::{StoragePolicy, StoreWant, Tier};
+use numpy::{PyArray4, PyReadonlyArray1, PyReadonlyArray3};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::cell::RefCell;
@@ -143,22 +151,128 @@ fn cs_ccsd_plan<'py>(
         LadderRoute::Dense => ("dense", None),
         LadderRoute::Ri { block } => ("ri", Some(block)),
     };
-    let ao = match p.ao {
-        AoTier::Dense => Tier::Memory,
-        AoTier::Panels(r) => r.tier,
-    };
     let d = PyDict::new(py);
     d.set_item("ladder_route", route)?;
     d.set_item("ladder_block", block)?;
-    d.set_item("ao", tier_name(ao))?;
+    d.set_item("ao", ao_tier_name(p.ao))?;
     d.set_item("diis", tier_name(p.diis))?;
     d.set_item("ovvv", Py::new(py, PyResidency { inner: p.ovvv })?)?;
     d.set_item("plan", Py::new(py, PyMemoryPlan { inner: p.plan })?)?;
     Ok(d)
 }
 
+fn ao_tier_name(ao: AoTier) -> &'static str {
+    tier_name(match ao {
+        AoTier::Dense => Tier::Memory,
+        AoTier::Panels(r) => r.tier,
+    })
+}
+
+/// The plan the closed-shell (T) triples would run under `budget_bytes`, from
+/// the shape `(no, nv, nbas, naux)` alone
+/// (`ferric_cc::ccsd_t_closed_shell::cs_t_plan`): a dict of the `Residency` of
+/// the `(kd|ac)` integrals `ovvv`, the tier `ao` of the setup's AO 3-index
+/// tensor, the `MemoryPlan` `plan` of the triples loop, the peak `setup_bytes`
+/// of the setup, and `ovvv_panel_reads`, the panels one run reads (1 in
+/// memory). MemoryBudgetError when nothing the storage policy allows fits.
+#[pyfunction]
+fn cs_t_plan(
+    py: Python<'_>,
+    shape: (usize, usize, usize, usize),
+    budget_bytes: usize,
+) -> PyResult<Bound<'_, PyDict>> {
+    use ferric_cc::ccsd_t_closed_shell as t;
+    let (no, nv, nbas, naux) = shape;
+    let shape = t::CsTShape { no, nv, nbas, naux };
+    let p = t::cs_t_plan(shape, budget_bytes).map_err(|e| from_core(&e))?;
+    let panels = nv.div_ceil(p.ovvv.panel_rows.max(1));
+    let d = PyDict::new(py);
+    d.set_item("ovvv", Py::new(py, PyResidency { inner: p.ovvv })?)?;
+    d.set_item("ovvv_panel_reads", t::t_ovvv_panel_reads(panels))?;
+    d.set_item("ao", ao_tier_name(p.ao))?;
+    d.set_item("setup_bytes", p.setup_bytes)?;
+    d.set_item("plan", Py::new(py, PyMemoryPlan { inner: p.plan })?)?;
+    Ok(d)
+}
+
+/// Where a method keeps the AO 3-index tensor `(naux, nao**2)` while it builds
+/// dressed blocks of `width` MO pairs in total from it, beside `held` f64 of
+/// its own (`ferric_mp2::mo_transform::AoSetup`): `(tier, rows, plan)`, the
+/// rows in memory at once and the `MemoryPlan` of the setup. The tensor goes to
+/// disk, or is recomputed, when it does not fit or the storage policy
+/// (`set_storage`) says so. When nothing fits it stays in memory and
+/// `plan.check()` refuses.
+#[pyfunction]
+#[pyo3(signature = (shape, width, budget_bytes, held=0))]
+fn plan_ao_setup(
+    shape: (usize, usize),
+    width: usize,
+    budget_bytes: usize,
+    held: usize,
+) -> PyResult<(&'static str, usize, PyMemoryPlan)> {
+    let (naux, nao) = shape;
+    let mut plan = MemoryPlan::with_budget_bytes(budget_bytes, "AO setup");
+    plan.reserve("held", held, Lifetime::Resident);
+    let ao = AoSetup {
+        label: "setup: eri3_ao (P|mn) + dressed blocks",
+        naux,
+        nao,
+        beside: dressed_setup_elems(naux, width),
+        later: 0,
+    }
+    .decide(&mut plan)
+    .map_err(|e| from_core(&e))?;
+    let rows = match ao {
+        AoTier::Dense => naux,
+        AoTier::Panels(r) => r.panel_rows,
+    };
+    Ok((ao_tier_name(ao), rows, PyMemoryPlan { inner: plan }))
+}
+
+/// LinLCCD(hh) from the dressed blocks `b_ov` `(naux, o, v)` and `b_oo`
+/// `(naux, o, o)`, or drivers-only (MP2 amplitudes) with `b_oo=None`:
+/// `(E, T[i,j,a,b])`, the exact solution of the amplitude equation by one
+/// `o**2` eigendecomposition, `panel` virtuals at a time (`None`: all).
+/// ConvergenceError when the occupied pairs have no gap to the virtuals.
+#[pyfunction]
+#[pyo3(signature = (b_ov, b_oo, eps_occ, eps_vir, panel=None))]
+fn linlccd_hh_solve<'py>(
+    py: Python<'py>,
+    b_ov: PyReadonlyArray3<'py, f64>,
+    b_oo: Option<PyReadonlyArray3<'py, f64>>,
+    eps_occ: PyReadonlyArray1<'py, f64>,
+    eps_vir: PyReadonlyArray1<'py, f64>,
+    panel: Option<usize>,
+) -> PyResult<(f64, Bound<'py, PyArray4<f64>>)> {
+    let (eo, ev) = (eps_occ.as_array().to_vec(), eps_vir.as_array().to_vec());
+    let bov = b_ov.as_array().as_standard_layout().into_owned();
+    let boo = b_oo.map(|b| b.as_array().as_standard_layout().into_owned());
+    let (naux, no, nv) = (bov.dim().0, eo.len(), ev.len());
+    let oo = boo.as_ref().map_or((naux, no, no), |b| b.dim());
+    if bov.dim() != (naux, no, nv) || oo != (naux, no, no) {
+        return Err(input_err(format!(
+            "b_ov {:?} and b_oo {oo:?} do not match {no} occupied and {nv} virtual energies",
+            bov.dim()
+        )));
+    }
+    if panel == Some(0) {
+        return Err(input_err("panel must be at least 1"));
+    }
+    let rows = panel.unwrap_or(nv);
+    let (e, t) = py
+        .allow_threads(|| {
+            let boo = boo.map(|b| b.into_dyn());
+            ferric_cc::linlccd_hh_direct::solve(bov.into_dyn(), boo, (&eo, &ev), rows)
+        })
+        .map_err(|e| from_core(&e))?;
+    Ok((e, PyArray4::from_owned_array(py, t)))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(decide_tier_dependent, m)?)?;
     m.add_function(wrap_pyfunction!(cs_ccsd_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(cs_t_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(plan_ao_setup, m)?)?;
+    m.add_function(wrap_pyfunction!(linlccd_hh_solve, m)?)?;
     m.add_function(wrap_pyfunction!(ri_store_pack_elems, m)?)
 }

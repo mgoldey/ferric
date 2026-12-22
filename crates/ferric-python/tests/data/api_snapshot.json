@@ -7948,6 +7948,16 @@
     "name": "diis_subspace"
    }
   ],
+  "cs_t_plan": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shape"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   }
+  ],
   "d3bj_energy": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -8468,6 +8478,29 @@
     "name": "rows"
    }
   ],
+  "linlccd_hh_solve": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_ov"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_oo"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "eps_occ"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "eps_vir"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "panel"
+   }
+  ],
   "lowdin_charges": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -8619,6 +8652,25 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "max_points"
+   }
+  ],
+  "plan_ao_setup": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shape"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "width"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "held"
    }
   ],
   "resp_charges": [
