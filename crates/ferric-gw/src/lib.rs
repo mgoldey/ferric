@@ -466,7 +466,7 @@ pub fn run_u_gw(
         scf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
-        sigma_rows(&qp_range, n_alpha, gw_cfg, pdep_cfg),
+        sigma_rows(&qp_range, n_alpha, gw_cfg),
     );
     t.end();
     let (mo_b_a, mo_b_b) = mo_b_pair?;
@@ -668,7 +668,7 @@ pub(crate) fn run_gw_keep_b(
         rhf,
         gw_cfg.frozen_core,
         gw_cfg_beside.memory_budget_bytes,
-        sigma_rows(&qp_range, (mol.nelec() as usize) / 2, gw_cfg, pdep_cfg),
+        sigma_rows(&qp_range, (mol.nelec() as usize) / 2, gw_cfg),
     );
     t.end();
     let mo_b = mo_b?;
@@ -741,22 +741,17 @@ pub(crate) fn run_gw_keep_b(
 /// builds: the quasiparticle window `qp_range`, and when the continuation
 /// may use contour deformation (G0W0, evGW₀, evGW) also every active occupied
 /// row from the frozen core up to `n_occ`, which the real-frequency W reads
-/// (`contour::ScreeningChannel::of`). COHSEX reads the window only. Under
-/// `Hybrid` with the Chebyshev–tan W quadrature contour is unavailable and every
-/// state keeps Padé (`ContourScreen::for_config`), so the window stays narrow.
+/// (`contour::ScreeningChannel::of`). COHSEX reads the window only.
 fn sigma_rows(
     qp_range: &std::ops::Range<usize>,
     n_occ: usize,
     gw_cfg: &GwConfig,
-    pdep_cfg: &PdepRpaConfig,
 ) -> std::ops::Range<usize> {
     let sigma = matches!(
         gw_cfg.method,
         GwMethod::G0W0 | GwMethod::EvGw0 | GwMethod::EvGw
     );
-    let hybrid_without_contour = gw_cfg.qp_continuation == QpContinuation::Hybrid
-        && pdep_cfg.quadrature.scheme == ferric_rpa::config::QuadratureScheme::ChebyshevTan;
-    if sigma && gw_cfg.qp_continuation.may_use_contour() && !hybrid_without_contour {
+    if sigma && gw_cfg.qp_continuation.may_use_contour() {
         gw_cfg.frozen_core.min(qp_range.start)..qp_range.end.max(n_occ)
     } else {
         qp_range.clone()
@@ -829,42 +824,25 @@ fn default_qp_range(mol: &Molecule, rhf: &ScfResult) -> std::ops::Range<usize> {
 #[cfg(test)]
 mod sigma_rows_tests {
     use super::*;
-    use ferric_rpa::config::QuadratureScheme;
 
-    fn rows(cont: QpContinuation, scheme: QuadratureScheme) -> std::ops::Range<usize> {
+    fn rows(cont: QpContinuation) -> std::ops::Range<usize> {
         let gw = GwConfig {
             method: GwMethod::G0W0,
             qp_continuation: cont,
             ..GwConfig::default()
         };
-        let mut pdep = PdepRpaConfig::default();
-        pdep.quadrature.scheme = scheme;
         // 100 occupied, QP window 97..103
-        sigma_rows(&(97..103), 100, &gw, &pdep)
+        sigma_rows(&(97..103), 100, &gw)
     }
 
     #[test]
-    fn contour_reads_every_occupied_row() {
-        assert_eq!(
-            rows(QpContinuation::Contour, QuadratureScheme::GaussLegendre).start,
-            0
-        );
-        assert_eq!(
-            rows(QpContinuation::Hybrid, QuadratureScheme::GaussLegendre).start,
-            0
-        );
+    fn contour_and_hybrid_read_every_occupied_row() {
+        assert_eq!(rows(QpContinuation::Contour).start, 0);
+        assert_eq!(rows(QpContinuation::Hybrid).start, 0);
     }
 
     #[test]
-    fn pade_and_hybrid_without_contour_keep_the_window() {
-        assert_eq!(
-            rows(QpContinuation::Pade, QuadratureScheme::GaussLegendre),
-            97..103
-        );
-        // Hybrid on the Chebyshev-tan W grid solves every state by Pade.
-        assert_eq!(
-            rows(QpContinuation::Hybrid, QuadratureScheme::ChebyshevTan),
-            97..103
-        );
+    fn pade_keeps_the_window() {
+        assert_eq!(rows(QpContinuation::Pade), 97..103);
     }
 }
