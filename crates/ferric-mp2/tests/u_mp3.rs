@@ -3,10 +3,10 @@
 //! # What is compared
 //!
 //! 1. EXACTNESS FIRST, closed shell: an RHF reference through the U path
-//!    equals the spin-orbital `mp3.rs` contraction, RI (`mp3_energy` itself)
-//!    and exact (`mp3_energy_from_spin_orbital_blocks` fed exact spatial
-//!    blocks). Same integrals, different contraction code, so the bar is the
-//!    floating-point floor: [`TOL_SAME_INTEGRALS`].
+//!    equals the closed-shell `mp3_energy` (RI) and the dense spin-orbital MP3
+//!    of `common/spin_orbital_mp3.rs` (RI and exact). Same integrals,
+//!    different contraction code, so the bar is the floating-point floor:
+//!    [`TOL_SAME_INTEGRALS`].
 //! 2. Spin adaptation of the amplitudes on that RHF input:
 //!    `c^αα_ijab = c^αβ_ijab − c^αβ_ijba` for BOTH c^(1) and c^(2), and
 //!    `c^ββ = c^αα`. This sees a wrong αα/ββ residual term that an energy
@@ -18,8 +18,9 @@
 //!    (UMP2 + ADC(3) ground state; `scripts/gen_pyscf_ump3_refs.py` →
 //!    `testdata/reference/ump3/`), exact and RI, for H2O RHF, OH ²Π and
 //!    CH2 ³B1 with UHF and semicanonicalized-ROHF references.
-//! 5. The memory pre-flight: a budget one byte under the stated peak is
-//!    refused with an actionable message, the peak itself admits.
+//! 5. The memory pre-flight: a budget one byte under the narrowest plan is
+//!    refused with an actionable message, the narrowest plan itself runs and
+//!    gives the same energy.
 //!
 //! # Artifact hypothesis vs physics hypothesis
 //!
@@ -47,22 +48,17 @@
 //! * vs PySCF, E_SCF: stationary, so δE ∝ δκ²; the floor is the two energy
 //!   criteria, bar = 10·(1e-12 + 1e-12) = 2e-11 Ha.
 //!
-//! # MUTATIONS (run 2026-11-14; each failed on an assertion unless noted)
+//! # Mutations to run
 //!
-//! `crates/ferric-mp2/src/u_mp3_residual.rs` `mp3_residual`: swap the αβ and
-//! ββ amplitude blocks in the particle-particle ladder,
-//! `particle_ladder(src, ALPHA, BETA, &t.ab, ..)` → `&t.bb` and
-//! `particle_ladder(src, BETA, BETA, &t.bb, ..)` → `&t.ab`. Shapes agree only
-//! for a closed shell, so the closed-shell energy anchor is the one that must
-//! fail on an assertion (an open-shell row panics on the shape mismatch,
-//! which does not count). Outcome: RI E3 −0.031018 vs mp3.rs −0.006894
-//! (|d| 2.4e-2), and the H2O-vs-PySCF E3 row by 2.4e-2; OH UHF panicked in
-//! the GEMM shape check, as predicted.
-//!
-//! Also run: swapping the αα and ββ labels in the channel energies fails the
-//! `u_ri_mp2` channel test and the PySCF channel rows (|d| 1.3e-2) while the
-//! closed-shell anchor passes (αα = ββ there); and halving the pre-flighted
-//! peak fails the pre-flight test (one byte under the peak is admitted).
+//! In `crates/ferric-mp2/src/u_mp3.rs`:
+//! * `ring_sweep`: drop the `J` product (`add_mixed(panels, (t, j), (s, -1.0),
+//!   v, jx)`): every E3 row must miss.
+//! * `BLOCKS`: swap the first two entries: the `u_ri_mp2` channel test and the
+//!   PySCF channel rows must miss, while the closed-shell anchor passes
+//!   (αα = ββ there).
+
+#[path = "common/spin_orbital_mp3.rs"]
+mod spin_orbital_mp3;
 
 use std::path::{Path, PathBuf};
 
@@ -71,18 +67,21 @@ use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mp3::{mp3_energy, mp3_energy_from_spin_orbital_blocks};
+use ferric_mp2::mp3::mp3_energy;
 use ferric_mp2::rimp2::RiMp2Config;
-use ferric_mp2::spinorbital::{asym_oovv, asym_ovvo, asym_same};
-use ferric_mp2::u_mp3::{u_mp3, u_mp3_peak_bytes, UMp3Config, UMp3Eri, UMp3Result};
-use ferric_mp2::u_mp3_eri::exact_mo_block;
+use ferric_mp2::third_order::Output;
+use ferric_mp2::u_mp3::{
+    u_mp3, u_mp3_doubles, u_mp3_plan, UMp3Config, UMp3Doubles, UMp3Eri, UMp3Result,
+    UMp3SpinReference,
+};
 use ferric_mp2::u_rimp2::u_ri_mp2;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::rohf::solve_rohf;
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::uhf::solve_uhf;
 use ferric_scf::ScfResult;
-use ndarray::{s, Array4};
+use ferric_tensors::store::StoragePolicy;
+use ndarray::Array4;
 use serde_json::Value;
 
 const BASIS: &str = "cc-pvdz";
@@ -190,18 +189,34 @@ fn run(sys: &Sys, exact: bool) -> UMp3Result {
     run_fc(sys, exact, 0)
 }
 
-fn run_fc(sys: &Sys, exact: bool, frozen_core: usize) -> UMp3Result {
-    let eri = if exact {
+fn eri(sys: &Sys, exact: bool) -> UMp3Eri<'_> {
+    if exact {
         UMp3Eri::Exact
     } else {
         UMp3Eri::Ri { aux: &sys.aux }
-    };
+    }
+}
+
+/// The dense integrals and amplitudes of the run.
+fn doubles(sys: &Sys, exact: bool) -> UMp3Doubles {
+    u_mp3_doubles(
+        &sys.mol,
+        &sys.obs,
+        Operator::coulomb(),
+        &sys.scf,
+        eri(sys, exact),
+        &UMp3Config::default(),
+    )
+    .expect("u_mp3_doubles")
+}
+
+fn run_fc(sys: &Sys, exact: bool, frozen_core: usize) -> UMp3Result {
     u_mp3(
         &sys.mol,
         &sys.obs,
         Operator::coulomb(),
         &sys.scf,
-        eri,
+        eri(sys, exact),
         &UMp3Config {
             frozen_core,
             ..Default::default()
@@ -210,29 +225,20 @@ fn run_fc(sys: &Sys, exact: bool, frozen_core: usize) -> UMp3Result {
     .expect("u_mp3")
 }
 
-/// Spin-orbital `mp3.rs` contraction on EXACT spatial blocks of an RHF.
-fn spin_orbital_exact_mp3(sys: &Sys) -> (f64, f64) {
-    let n = sys.obs.nbasis();
-    let nocc = sys.mol.nelec() as usize / 2;
-    let c = sys.scf.mos_r();
-    let co = c.slice(s![.., ..nocc]).to_owned();
-    let cv = c.slice(s![.., nocc..]).to_owned();
-    let (no, nv) = (co.ncols(), cv.ncols());
-    let ao = ferric_mp2::canonical::dense_ao_eri(&sys.obs, Operator::coulomb()).unwrap();
-    let blk = |c4: [&ndarray::Array2<f64>; 4]| exact_mo_block(&ao, n, c4).into_dyn();
-    let oovv = asym_oovv(&blk([&co, &cv, &co, &cv]), no, nv);
-    let vvvv = asym_same(&blk([&cv, &cv, &cv, &cv]), nv);
-    let oooo = asym_same(&blk([&co, &co, &co, &co]), no);
-    let ovvo = asym_ovvo(
-        &blk([&co, &cv, &cv, &co]),
-        &blk([&co, &co, &cv, &cv]),
-        no,
-        nv,
-    );
-    let eps = sys.scf.eps_r();
-    let eo: Vec<f64> = (0..2 * no).map(|p| eps[p / 2]).collect();
-    let ev: Vec<f64> = (0..2 * nv).map(|p| eps[nocc + p / 2]).collect();
-    mp3_energy_from_spin_orbital_blocks(oovv, vvvv, oooo, ovvo, &eo, &ev)
+/// The dense spin-orbital MP3 of an RHF, RI or exact.
+fn dense_reference(sys: &Sys, exact: bool) -> (f64, f64) {
+    let op = Operator::coulomb();
+    let ao = if exact {
+        ferric_mp2::canonical::dense_ao_eri(&sys.obs, op).unwrap()
+    } else {
+        spin_orbital_mp3::ri_ao_eri(&sys.obs, &sys.aux, op)
+    };
+    let spin = UMp3SpinReference {
+        mos: sys.scf.mos_r(),
+        eps: sys.scf.eps_r(),
+        nocc: sys.mol.nelec() as usize / 2,
+    };
+    spin_orbital_mp3::spin_orbital_mp3(&ao, sys.obs.nbasis(), [spin, spin], 0)
 }
 
 /// max |c_aa[i,j,a,b] − (c_ab[i,j,a,b] − c_ab[i,j,b,a])| and max |c_bb − c_aa|.
@@ -269,13 +275,18 @@ fn closed_shell_u_path_equals_mp3_rs_and_is_spin_adapted() {
     check(ctx, "RI E2", r_ri.e2.total(), m.e_mp2, TOL_SAME_INTEGRALS);
     check(ctx, "RI E3", r_ri.e3.total(), m.e_mp3, TOL_SAME_INTEGRALS);
 
+    let (e2, e3) = dense_reference(&sys, false);
+    check(ctx, "RI E2 so", r_ri.e2.total(), e2, TOL_SAME_INTEGRALS);
+    check(ctx, "RI E3 so", r_ri.e3.total(), e3, TOL_SAME_INTEGRALS);
+
     let r_ex = run(&sys, true);
-    let (e2, e3) = spin_orbital_exact_mp3(&sys);
+    let (e2, e3) = dense_reference(&sys, true);
     check(ctx, "exact E2", r_ex.e2.total(), e2, TOL_SAME_INTEGRALS);
     check(ctx, "exact E3", r_ex.e3.total(), e3, TOL_SAME_INTEGRALS);
 
     // Amplitude scale ~|c| ≤ 0.1; the identity holds to the same summation floor.
-    for (label, r) in [("RI", &r_ri), ("exact", &r_ex)] {
+    for (label, exact) in [("RI", false), ("exact", true)] {
+        let r = doubles(&sys, exact);
         for (order, c) in [("c1", &r.c1), ("c2", &r.c2)] {
             let (d_adapt, d_ab) = spin_adaptation_residual(&c.aa, &c.bb, &c.ab);
             eprintln!(
@@ -392,35 +403,36 @@ fn ch2_rohf_matches_pyscf() {
 }
 
 #[test]
-fn preflight_refuses_one_byte_under_the_peak_and_admits_the_peak() {
+fn preflight_refuses_one_byte_under_the_narrowest_plan_and_runs_at_it() {
     let sys = system("oh", "uhf");
-    for (exact, eri) in [
-        (false, UMp3Eri::Ri { aux: &sys.aux }),
-        (true, UMp3Eri::Exact),
-    ] {
+    for exact in [false, true] {
         let r = run(&sys, exact);
-        assert_eq!(r.peak_bytes, u_mp3_peak_bytes(&r.dims, exact));
+        let on = (StoragePolicy::Auto, None);
+        let (_, plan) = u_mp3_plan(r.dims, r.eri, Output::Energies, 0, on);
+        let floor = plan.peak_bytes();
+        assert!(floor < r.peak_bytes, "{floor} against {}", r.peak_bytes);
         let go = |budget: usize| {
             u_mp3(
                 &sys.mol,
                 &sys.obs,
                 Operator::coulomb(),
                 &sys.scf,
-                eri,
+                eri(&sys, exact),
                 &UMp3Config {
                     memory_budget_bytes: Some(budget),
                     ..Default::default()
                 },
             )
         };
-        let refused = go(r.peak_bytes - 1);
-        assert!(refused.is_err(), "one byte under the peak was admitted");
+        let refused = go(floor - 1);
+        assert!(refused.is_err(), "one byte under the floor was admitted");
         let msg = refused.err().map(|e| e.to_string()).unwrap_or_default();
         assert!(
             msg.contains("U-MP3") && msg.contains("budget is"),
             "unexpected refusal text: {msg}"
         );
-        let ok = go(r.peak_bytes).expect("the peak itself must admit");
-        assert_eq!(ok.e3.total().to_bits(), r.e3.total().to_bits());
+        let ok = go(floor).expect("the narrowest plan itself must run");
+        assert!(ok.peak_bytes <= floor);
+        check("oh floor", "E3", ok.e3.total(), r.e3.total(), 1e-12);
     }
 }

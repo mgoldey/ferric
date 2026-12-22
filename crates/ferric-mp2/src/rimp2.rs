@@ -870,7 +870,7 @@ impl DressRows {
         (band_p0, band_p1): (usize, usize),
         (q0, q1): (usize, usize),
         mo: &ndarray::ArrayView2<'_, f64>,
-        b: &mut Array2<f64>,
+        mut b: ndarray::ArrayViewMut2<'_, f64>,
     ) {
         let row0 = self.first[q0..q1]
             .iter()
@@ -969,7 +969,20 @@ pub(crate) fn mo_transform_rows(
     c_left: &Array2<f64>,
     c_right: &Array2<f64>,
 ) -> Array2<f64> {
-    mo_transform_rows_with(rows.shape()[0], c_left.ncols(), c_right, |q| {
+    let mut mo = Array2::zeros((rows.shape()[0], c_left.ncols() * c_right.ncols()));
+    mo_transform_rows_into(rows, c_left, c_right, mo.view_mut());
+    mo
+}
+
+/// [`mo_transform_rows`] written over `out` `(qc, nleft·nright)`: no second
+/// copy of the rows beside the caller's.
+pub(crate) fn mo_transform_rows_into(
+    rows: ndarray::ArrayView3<'_, f64>,
+    c_left: &Array2<f64>,
+    c_right: &Array2<f64>,
+    out: ndarray::ArrayViewMut2<'_, f64>,
+) {
+    mo_transform_rows_with(c_left.ncols(), c_right, out, |q| {
         // Contract the SMALLER MO index (c_left, typically nocc) first:
         // half = c_left^T (Q|μν) is (nleft, nao), costing nao^2*nleft;
         // then half·c_right is (nleft, nright), costing nao*nleft*nright.
@@ -990,7 +1003,7 @@ pub(crate) fn mo_transform_rows(
 
 /// The first half of [`mo_transform_rows`] alone: `half[q] = c_leftᵀ (Q|μν)`
 /// `(qc, nleft, nao)`, for several pairs that share `c_left`
-/// ([`mo_transform_rows_from_half`] finishes each with the same bits).
+/// ([`mo_transform_rows_from_half_into`] finishes each with the same bits).
 pub(crate) fn mo_half_rows(
     rows: ndarray::ArrayView3<'_, f64>,
     c_left: &Array2<f64>,
@@ -1016,13 +1029,14 @@ pub(crate) fn mo_half_rows(
     half
 }
 
-/// [`mo_transform_rows`] from its first half ([`mo_half_rows`]): the same
+/// [`mo_transform_rows_into`] from its first half ([`mo_half_rows`]): the same
 /// second GEMM per row, so the same bits.
-pub(crate) fn mo_transform_rows_from_half(
+pub(crate) fn mo_transform_rows_from_half_into(
     half: ndarray::ArrayView3<'_, f64>,
     c_right: &Array2<f64>,
-) -> Array2<f64> {
-    mo_transform_rows_with(half.shape()[0], half.shape()[1], c_right, |q| {
+    out: ndarray::ArrayViewMut2<'_, f64>,
+) {
+    mo_transform_rows_with(half.shape()[1], c_right, out, |q| {
         CowArray::from(half.slice(ndarray::s![q, .., ..]))
     })
 }
@@ -1033,13 +1047,14 @@ pub(crate) fn mo_transform_rows_from_half(
 /// bits do not depend on the fan-out; BLAS stays at its ambient (serial,
 /// OPENBLAS_NUM_THREADS=1) count inside each closure, never raised under rayon.
 fn mo_transform_rows_with<'h>(
-    qc: usize,
     nleft: usize,
     c_right: &Array2<f64>,
+    mut mo_blk: ndarray::ArrayViewMut2<'_, f64>,
     half: impl Fn(usize) -> CowArray<'h, f64, ndarray::Ix2> + Sync,
-) -> Array2<f64> {
+) {
     let width = nleft * c_right.ncols();
-    let mut mo_blk = Array2::<f64>::zeros((qc, width));
+    let qc = mo_blk.nrows();
+    assert_eq!(mo_blk.ncols(), width, "MO rows of another width");
     let mo_transform_row = |q: usize, mut row: ndarray::ArrayViewMut1<f64>| {
         let bq_mo = half(q).dot(c_right); // (nleft, nright)
         row.assign(&bq_mo.into_shape_with_order(width).unwrap());
@@ -1058,7 +1073,6 @@ fn mo_transform_rows_with<'h>(
                 .for_each(|(q, row)| mo_transform_row(q, row));
         });
     }
-    mo_blk
 }
 
 /// Compute RI-MP2 with spin-component resolution.
@@ -1575,7 +1589,7 @@ pub fn ri_mp2_energy_fitted(
 }
 
 /// Whether a GPU energy kernel may run (it reads the aux-major `B(P|ia)`).
-pub(crate) fn device_in_play() -> bool {
+pub fn device_in_play() -> bool {
     #[cfg(feature = "gpu")]
     {
         ferric_core::gpu::settings().mode != ferric_core::gpu::GpuMode::Off
@@ -3074,17 +3088,52 @@ pub fn compute_rpa_intermediates_spin(
 /// unrestricted (or ROHF) reference, as [`compute_rpa_intermediates_spin`]
 /// builds them: `nocc_σ = (N ± 2S)/2`, every virtual column (`nbas −
 /// nocc_total_σ`, lindep padding included).
-pub(crate) struct SpinOv {
+pub struct SpinOv {
+    /// `(nao, nocc)` active occupied coefficients.
     pub c_occ: Array2<f64>,
+    /// `(nao, nvir)` virtual coefficients.
     pub c_vir: Array2<f64>,
+    /// Active occupied orbitals.
     pub nocc: usize,
+    /// Virtual orbitals.
     pub nvir: usize,
+    /// Occupied orbitals, frozen core included.
     pub nocc_total: usize,
+    /// First active occupied orbital (the frozen core).
     pub first_occ: usize,
 }
 
+impl SpinOv {
+    /// This spin's [`crate::u_rimp2::SpinChannel`] over the spin's full
+    /// orbital energies `eps` and a dense factor `b` (empty where only the
+    /// shape and the energies are read).
+    pub fn channel<'a>(
+        &self,
+        b: &'a Array2<f64>,
+        eps: &'a [f64],
+    ) -> crate::u_rimp2::SpinChannel<'a> {
+        crate::u_rimp2::SpinChannel {
+            b,
+            eps,
+            nocc: self.nocc,
+            nvir: self.nvir,
+            first_occ: self.first_occ,
+            nocc_total: self.nocc_total,
+        }
+    }
+
+    /// The active occupied and the virtual orbital energies of `eps`, the
+    /// spin's full list.
+    pub fn energies<'a>(&self, eps: &'a [f64]) -> (&'a [f64], &'a [f64]) {
+        (
+            &eps[self.first_occ..self.first_occ + self.nocc],
+            &eps[self.nocc_total..self.nocc_total + self.nvir],
+        )
+    }
+}
+
 /// [`SpinOv`] of spin `is_alpha`; an error for a restricted reference.
-pub(crate) fn spin_ov_blocks(
+pub fn spin_ov_blocks(
     mol: &Molecule,
     obs: &PreparedBasis,
     rhf: &ScfResult,
@@ -3792,7 +3841,7 @@ mod tests {
                 let mut full = skip.clone();
                 for (q0, q1) in [(0, 64), (64, 91), (91, 256), (256, n)] {
                     let mo = mo_all.slice(ndarray::s![q0..q1, ..]).to_owned();
-                    dress.chunk(m, band, (q0, q1), &mo.view(), &mut skip);
+                    dress.chunk(m, band, (q0, q1), &mo.view(), skip.view_mut());
                     let msub = m.slice(ndarray::s![band.0..band.1, q0..q1]);
                     ferric_core::linalg::par_gemm(1.0, &msub, &mo.view(), 1.0, &mut full);
                 }

@@ -2573,10 +2573,11 @@ mod tests {
                 plan_response_memory(&config, TddftSolver::Davidson, shape, Some((&def, npts)));
             let dense =
                 plan_response_memory(&config, TddftSolver::Dense, shape, Some((&def, npts)));
+            let (_, again) = resolve_response_xc(Some(xc), None).unwrap();
             let k = build_kernel_on(
                 &c.mol,
                 &c.obs,
-                Some((def, points)),
+                Some((again.expect("the same functional"), points)),
                 &c.scf,
                 AoCharge::Caller,
             )

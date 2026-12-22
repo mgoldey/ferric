@@ -607,6 +607,9 @@ fn final_pass_on_the_scf_grid_is_bit_identical() {
     assert!(r0.cosx_final.is_none());
     let mut same = base.clone();
     same.cosx.final_grid = Some(same.cosx.grid.clone());
+    // The exact-J half would move a RI-J run (base fits J); this anchor is
+    // about the grid half.
+    same.cosx.final_exact_j = false;
     let r1 = solve_r(&mol, "sto-3g", &same);
     let rec = r1.cosx_final.expect("final pass ran");
     println!(
@@ -622,6 +625,7 @@ fn final_pass_on_the_scf_grid_is_bit_identical() {
     let u0 = solve_u(&ho2, "sto-3g", &base_u);
     let mut same_u = base_u.clone();
     same_u.cosx.final_grid = Some(same_u.cosx.grid.clone());
+    same_u.cosx.final_exact_j = false;
     let u1 = solve_u(&ho2, "sto-3g", &same_u);
     assert!(u1.cosx_final.is_some());
     assert_eq!(u1.energy.to_bits(), u0.energy.to_bits());
@@ -656,6 +660,59 @@ fn final_pass_on_a_larger_grid_moves_towards_exact_exchange() {
         e_fin.abs() < 0.1 * e_scf.abs(),
         "final pass did not improve: {e_scf:e} -> {e_fin:e}"
     );
+}
+
+/// RIJCOSX EXACT-J HALF (`CosxConfig::final_exact_j`): with RI-J on, the
+/// final pass replaces the fitted Coulomb energy by the four-centre one on the
+/// converged density, so the reported energy lands on the exact-J COSX energy
+/// up to the (second-order) density relaxation; RHF and UHF. Without RI-J the
+/// term is absent. Negative control: with the term off the RI-J fit error is
+/// still there, at least 10x larger than what remains.
+///
+/// Measured (2026-12-19; water / def2-SVP RHF, HO2 / def2-SVP UHF, default
+/// grids, f64 RI-J): RIJCOSX minus exact-J COSX -2.94e-5 / -6.24e-5 Ha
+/// without the term, +5.0e-9 / +1.9e-8 Ha with it. Bar 1e-7.
+#[test]
+fn final_pass_exact_j_removes_the_ri_j_error() {
+    let basis = "def2-svp";
+    let cosx = CosxConfig::default();
+    for (mol, open) in [(mol_of(WATER, 1), false), (mol_of(HO2, 2), true)] {
+        let solve = |c: &RhfConfig| {
+            if open {
+                solve_u(&mol, basis, c)
+            } else {
+                solve_r(&mol, basis, c)
+            }
+        };
+        let exact_j = solve(&cfg(None, false, Some(cosx.clone())));
+        assert!(
+            exact_j.cosx_final.expect("final pass").delta_j.is_none(),
+            "exact J: no exact-J term"
+        );
+        let rij = solve(&cfg(None, true, Some(cosx.clone())));
+        let rec = rij.cosx_final.expect("final pass");
+        let dj = rec.delta_j.expect("RI-J: exact-J term");
+        assert_eq!(rij.energy, rec.e_final);
+        assert_eq!(rec.e_final, rec.e_scf_grid + rec.delta_k + dj);
+        let mut off_c = cfg(None, true, Some(cosx.clone()));
+        off_c.cosx.final_exact_j = false;
+        let off = solve(&off_c);
+        assert!(off.cosx_final.expect("final pass").delta_j.is_none());
+        let err_on = rij.energy - exact_j.energy;
+        let err_off = off.energy - exact_j.energy;
+        println!(
+            "open={open}: RIJCOSX - exact-J COSX: {err_off:+.3e} Ha without the term, \
+             {err_on:+.3e} Ha with it (dE_J = {dj:+.3e})"
+        );
+        assert!(
+            err_off.abs() > 1e-6,
+            "NEGATIVE CONTROL: RI-J error invisible ({err_off:e})"
+        );
+        assert!(
+            err_on.abs() < 0.1 * err_off.abs() && err_on.abs() < 1e-7,
+            "exact-J term left {err_on:e} (was {err_off:e})"
+        );
+    }
 }
 
 /// The geometry drivers run without the final pass (it is energy-only).

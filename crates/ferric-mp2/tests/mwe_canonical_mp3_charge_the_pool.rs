@@ -1,29 +1,28 @@
-//! Canonical MP2 and spin-orbital MP3 charge ONE true peak to both the budget
+//! Canonical MP2 and closed-shell MP3 charge ONE true peak to both the budget
 //! ceiling and the shared pool.
 //!
 //! # The defect
 //!
-//! Both functions carried two different peaks. `canonical_mp2`'s ceiling
-//! summed `ao + t1 + mo` (but `mo` never coexists with `ao`), while its pool
-//! charge took a max that missed `t1` being alive while `t2` is zeroed.
-//! `mp3_energy`'s ceiling was 2·(2nv)⁴ (the spatial `g_abcd` counted at
-//! spin-orbital size), its pool charge was max(2·(2nv)⁴, 5·(2no)²(2nv)²), and
-//! neither counted the RI tensors held for the whole call, the VVVV phase's
-//! co-resident OOOO/OVVO/amplitude blocks, or the two interleaved-axis copies
-//! `einsum!` makes in the particle-hole term (6 OOVV-sized blocks, not 5).
-//! Following #537, each now computes one peak (`canonical_mp2_peak_bytes`,
-//! `mp3_peak_bytes`) that feeds both `check_alloc` and the pool.
+//! Both functions carried two different peaks, one for the ceiling and one for
+//! the pool. `canonical_mp2`'s ceiling summed `ao + t1 + mo` (but `mo` never
+//! coexists with `ao`), while its pool charge took a max that missed `t1`
+//! being alive while `t2` is zeroed. Following #537, each computes one peak
+//! that feeds both `check_alloc` and the pool.
 //!
 //! # Artifact hypothesis (stated before measuring)
 //!
 //! If the charge is the stated peak, the pool high-water after a call is
-//! EXACTLY the formula re-derived below (nothing else on these paths charges
-//! the pool), room of `peak` admits and `peak - 1` refuses. A token, inert or
-//! stale charge moves the high-water off the formula and moves the boundary.
-//! The formulas here are written as the DOMINANT stage for each fixture, so a
-//! `max` in the crate that drops that stage fails too. Two MP3 fixtures put
-//! the peak in different stages (amplitudes for water/STO-3G, the VVVV build
-//! for H2/cc-pVDZ).
+//! EXACTLY that peak (nothing else on these paths charges the pool). For
+//! canonical MP2 the formula is re-derived below, room of `peak` admits and
+//! `peak - 1` refuses. MP3 plans its run from the budget: the high-water under
+//! an ample pool is the ample plan's peak (`cs_mp3_plan`), room of the
+//! narrowest plan's peak admits, and one byte under it refuses. A token, inert
+//! or stale charge moves the high-water off the plan and moves the boundary.
+//! That the plan is what the run holds is
+//! `mwe_canonical_mp3_peak_matches_the_heap.rs`'s to show.
+
+#[path = "common/in_core_mp3_peaks.rs"]
+mod in_core_mp3_peaks;
 
 use std::sync::MutexGuard;
 
@@ -35,8 +34,10 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::canonical::canonical_mp2;
 use ferric_mp2::mp3::mp3_energy;
+use ferric_mp2::opmp3_closed_shell::{cs_mp3_plan, CsOpmp3Shape};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_tensors::store::StoragePolicy;
 use ferric_testkit::pool::pool_lock;
 
 const AMPLE: usize = 64_000_000_000;
@@ -117,10 +118,7 @@ fn water() -> Fixture {
     fixture(Some("../../testdata/molecules/water.xyz"), "sto-3g")
 }
 
-/// methane/STO-3G (+ cc-pVDZ-RI, naux 112): nbas 9, nocc 5, nvir 4. The MP3
-/// amplitude stage dominates here; at water/STO-3G the 3A² metric stage
-/// overtook it once the AO tensor stopped being charged under the 4-index
-/// stages.
+/// methane/STO-3G (+ cc-pVDZ-RI, naux 112): nbas 9, nocc 5, nvir 4.
 fn methane() -> Fixture {
     fixture(Some("../../testdata/molecules/methane.xyz"), "sto-3g")
 }
@@ -153,23 +151,16 @@ impl Fixture {
         canonical_mp2(&self.mol, &self.obs, Operator::coulomb(), &self.rhf, 0)
     }
 
-    /// Everything MP3 holds for the whole 4-index phase: coefficients and
-    /// the four dressed RI blocks (the AO 3-index tensor and the metric
-    /// factor are dropped before the first 4-index block).
-    fn mp3_held(&self) -> usize {
-        let (a, n, o, v) = (self.naux(), self.nbas(), self.nocc(), self.nvir());
-        n * (o + v) + a * (2 * o * v + o * o + v * v)
-    }
-    /// MP3 with the amplitude stage dominant: V⁴ + O⁴ + 4·O²V² spin-orbital.
-    fn mp3_amplitude_peak(&self) -> usize {
-        let (o2, v2) = (2 * self.nocc(), 2 * self.nvir());
-        (self.mp3_held() + v2.pow(4) + o2.pow(4) + 4 * o2 * o2 * v2 * v2) * 8
-    }
-    /// MP3 with the VVVV build dominant: OOVV + spatial g_abcd + V⁴.
-    fn mp3_vvvv_peak(&self) -> usize {
-        let (o, v) = (self.nocc(), self.nvir());
-        let (o2, v2) = (2 * o, 2 * v);
-        (self.mp3_held() + o2 * o2 * v2 * v2 + v.pow(4) + v2.pow(4)) * 8
+    /// The peak MP3 plans under `budget` bytes.
+    fn mp3_peak(&self, budget: usize) -> usize {
+        let shape = CsOpmp3Shape {
+            no: self.nocc(),
+            nv: self.nvir(),
+            nbas: self.nbas(),
+            naux: self.naux(),
+        };
+        let (_, plan) = cs_mp3_plan(shape, budget, StoragePolicy::Auto, None);
+        plan.peak_bytes()
     }
     fn run_mp3(&self, budget: Option<usize>) -> Result<f64, FerricError> {
         mp3_energy(
@@ -282,59 +273,44 @@ fn mp3_ample_pool_does_not_move_the_energy_one_bit() {
     );
 }
 
-/// methane/STO-3G: the amplitude stage (V⁴ + O⁴ + 4·O²V²) is the peak. The old
-/// pool charge (5·O²V²) and ceiling (2·V⁴) both sat far below it.
+/// The high-water is the ample plan's peak, below what the in-core
+/// spin-orbital route held; H2/cc-pVDZ has nv much larger than no, methane
+/// /STO-3G the reverse.
 #[test]
-fn mp3_high_water_is_exactly_the_amplitude_stage_peak() {
+fn mp3_high_water_is_exactly_the_planned_peak() {
     let _s = CleanSlot::acquire();
-    let f = methane();
-    let (out, outstanding, peak) = high_water(|| f.run_mp3(None));
-    out.expect("ample pool");
-    assert_eq!(outstanding, 0, "a reservation outlived the call");
-    assert_eq!(
-        peak,
-        f.mp3_amplitude_peak(),
-        "pool high-water != held RI + V⁴ + O⁴ + 4·O²V²"
-    );
-}
-
-/// H2/cc-pVDZ: nv ≫ no puts the peak in the VVVV build instead.
-#[test]
-fn mp3_high_water_is_exactly_the_vvvv_stage_peak() {
-    let _s = CleanSlot::acquire();
-    let f = h2();
-    let (out, outstanding, peak) = high_water(|| f.run_mp3(None));
-    out.expect("ample pool");
-    assert_eq!(outstanding, 0, "a reservation outlived the call");
-    assert_eq!(
-        peak,
-        f.mp3_vvvv_peak(),
-        "pool high-water != held RI + O²V² + nv⁴ + V⁴"
-    );
+    for f in [methane(), h2()] {
+        let (out, outstanding, peak) = high_water(|| f.run_mp3(None));
+        out.expect("ample pool");
+        assert_eq!(outstanding, 0, "a reservation outlived the call");
+        assert_eq!(peak, f.mp3_peak(AMPLE), "pool high-water != the plan");
+        let in_core = in_core_mp3_peaks::mp3_peak_bytes(f.naux(), f.nbas(), f.nocc(), f.nvir());
+        assert!(peak < in_core, "{peak} against {in_core} in core");
+    }
 }
 
 #[test]
-fn mp3_pool_admits_at_its_peak_and_refuses_one_byte_under() {
+fn mp3_pool_admits_at_its_floor_and_refuses_one_byte_under() {
     let _s = CleanSlot::acquire();
     let f = methane();
-    let peak = f.mp3_amplitude_peak();
-    with_room(peak, || f.run_mp3(None)).expect("room for exactly the peak must admit");
-    let err = match with_room(peak - 1, || f.run_mp3(None)) {
-        Ok(e) => panic!("{} B free admitted MP3: {e}", peak - 1),
+    let floor = f.mp3_peak(0);
+    with_room(floor, || f.run_mp3(None)).expect("room for exactly the floor must admit");
+    let err = match with_room(floor - 1, || f.run_mp3(None)) {
+        Ok(e) => panic!("{} B free admitted MP3: {e}", floor - 1),
         Err(e) => e.to_string(),
     };
     assert!(err.contains("MP3"), "{err}");
 }
 
 #[test]
-fn mp3_ceiling_admits_at_its_peak_and_refuses_one_byte_under() {
+fn mp3_ceiling_admits_at_its_floor_and_refuses_one_byte_under() {
     let _s = CleanSlot::acquire();
     let f = methane();
-    let peak = f.mp3_amplitude_peak();
-    f.run_mp3(Some(peak))
-        .expect("a ceiling of exactly the peak must admit");
-    let err = match f.run_mp3(Some(peak - 1)) {
-        Ok(e) => panic!("ceiling {} B admitted MP3: {e}", peak - 1),
+    let floor = f.mp3_peak(0);
+    f.run_mp3(Some(floor))
+        .expect("a ceiling of exactly the floor must admit");
+    let err = match f.run_mp3(Some(floor - 1)) {
+        Ok(e) => panic!("ceiling {} B admitted MP3: {e}", floor - 1),
         Err(e) => e.to_string(),
     };
     assert!(err.contains("MP3") && err.contains("budget is"), "{err}");

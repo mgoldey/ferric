@@ -3,7 +3,8 @@
 use super::*;
 use crate::frozen_core::FrozenCoreArg;
 use crate::reference_file::{
-    solve_reference, solve_rhf_reference, with_read_route, DriverError, ReferenceFile,
+    solve_open_shell_reference, solve_reference, solve_rhf_reference, with_read_route, DriverError,
+    ReferenceFile,
 };
 
 // ── RI-MP2 ──
@@ -20,11 +21,16 @@ pub(crate) struct PyRiMp2Result {
     /// The name is kept for compatibility.
     #[pyo3(get)]
     pub(crate) rhf_energy: f64,
-    /// MP2 correlation energy alone (always negative), Hartree.
+    /// MP2 correlation energy alone (always negative), Hartree: the doubles.
     #[pyo3(get)]
     pub(crate) mp2_corr: f64,
+    /// Singles energy of a ROHF reference (Hartree, part of `total_energy`);
+    /// `None` for an RHF or UHF one.
+    #[pyo3(get)]
+    pub(crate) e_singles: Option<f64>,
     /// The SCF reference the correlation was built on: "RHF" (closed-shell
-    /// RI-MP2) or "UHF" (unrestricted RI-MP2 for multiplicity > 1).
+    /// RI-MP2), "UHF" (unrestricted RI-MP2 for multiplicity > 1) or "ROHF"
+    /// (`run_rimp2(reference="rohf")`).
     #[pyo3(get)]
     pub(crate) reference: String,
     /// The local model: `None` for the exact RI-MP2, else a dict with
@@ -105,7 +111,7 @@ impl PyRiMp2Result {
     }
     fn __str__(&self) -> String {
         format!(
-            "RI-MP2 {} Total Energy: {:.10} Ha ({}: {:.10}, corr: {:.10}, SCF J/K: {})",
+            "RI-MP2 {} Total Energy: {:.10} Ha ({}: {:.10}, corr: {:.10}{}, SCF J/K: {})",
             if self.local.is_some() {
                 "(local)"
             } else {
@@ -115,6 +121,8 @@ impl PyRiMp2Result {
             self.reference,
             self.rhf_energy,
             self.mp2_corr,
+            self.e_singles
+                .map_or(String::new(), |e| format!(", singles: {e:.10}")),
             self.jk_label,
         )
     }
@@ -288,8 +296,8 @@ pub(crate) fn set_certificate(
 /// `run_rimp2`'s compute: `(reference SCF energy, MP2 correlation, total)`.
 ///
 /// multiplicity > 1: UHF + unrestricted RI-MP2 (`solve_rhf` refuses the
-/// molecule; see `ferric_scf::rhf::require_closed_shell`). A non-converged
-/// SCF is an error on both routes.
+/// molecule; see `ferric_scf::rhf::require_closed_shell`), or ROHF with
+/// `reference = (.., true)`. A non-converged SCF is an error on every route.
 pub(crate) fn rimp2_energies(
     mol: Molecule,
     basis_set: &basis::BasisSet,
@@ -297,7 +305,7 @@ pub(crate) fn rimp2_energies(
     (rhf_config, df_guess): (&RhfConfig, &ferric_scf::ladder::DfGuessPlan),
     mp2_config: &RiMp2Config,
     with_gradient: bool,
-    reference_file: Option<&ReferenceFile>,
+    (reference_file, rohf): (Option<&ReferenceFile>, bool),
 ) -> Result<Rimp2Energies, DriverError> {
     // `FERRIC_TIMING` table of the whole call: with a read reference, the
     // `reference` row is the file read and its Tr[D h] check, not an SCF.
@@ -310,15 +318,26 @@ pub(crate) fn rimp2_energies(
     acc.stop(tok);
     let (mol, op) = (sys.mol(), sys.op());
     let tok = acc.begin("reference (solve or read)");
-    let (scf, read_from) = solve_reference(reference_file, &sys, rhf_config, df_guess)?;
+    let (scf, read_from) = if rohf {
+        solve_open_shell_reference(
+            reference_file,
+            &sys,
+            rhf_config,
+            ferric_scf::Spin::RestrictedOpen,
+        )?
+    } else {
+        solve_reference(reference_file, &sys, rhf_config, df_guess)?
+    };
     acc.stop(tok);
     let tok = acc.begin("RI-MP2 energy (ri_mp2_on)");
-    let (mp2_corr, total_energy, precision) = if scf.spin == ferric_scf::Spin::Unrestricted {
-        let u = ferric_mp2::u_rimp2::u_ri_mp2_on(&dfbs, &scf, mp2_config)?;
-        (u.mp2_corr, u.total_energy, u.precision)
-    } else {
+    let (mp2_corr, e_singles, total_energy, precision) = if scf.spin == ferric_scf::Spin::Restricted
+    {
         let mp2 = ferric_mp2::rimp2::ri_mp2_on(&dfbs, &scf, mp2_config)?;
-        (mp2.mp2_corr, mp2.total_energy, mp2.precision)
+        (mp2.mp2_corr, None, mp2.total_energy, mp2.precision)
+    } else {
+        let u = ferric_mp2::u_rimp2::u_ri_mp2_on(&dfbs, &scf, mp2_config)?;
+        let e_s = u.e_singles.map(|s| s.total());
+        (u.mp2_corr, e_s, u.total_energy, u.precision)
     };
     acc.stop(tok);
     let tok = acc.begin("gradient + certificate");
@@ -356,6 +375,8 @@ pub(crate) fn rimp2_energies(
         gradient,
         scf_energy: scf.energy,
         mp2_corr,
+        e_singles,
+        reference: reference_name(&scf),
         total_energy,
         precision,
         scf_precision: scf.precision,
@@ -366,6 +387,9 @@ pub(crate) fn rimp2_energies(
 pub(crate) struct Rimp2Energies {
     pub(crate) scf_energy: f64,
     pub(crate) mp2_corr: f64,
+    pub(crate) e_singles: Option<f64>,
+    /// "RHF", "UHF" or "ROHF".
+    pub(crate) reference: String,
     pub(crate) total_energy: f64,
     pub(crate) precision: ferric_core::gpu::provenance::PrecisionRecord,
     pub(crate) scf_precision: ferric_core::gpu::provenance::PrecisionRecord,
@@ -492,6 +516,10 @@ pub(crate) fn local_correlation_operator(
 /// The reference follows the molecule's multiplicity: RHF + closed-shell
 /// RI-MP2 for a singlet, UHF + unrestricted RI-MP2 (UMP2, as PySCF's
 /// `mp.MP2(uhf)`) for multiplicity > 1. `result.reference` says which.
+/// `reference="rohf"` (open shell, exact energy only; "uhf" is the default)
+/// takes a ROHF reference: the doubles run on each spin's semicanonical
+/// orbitals and the singles energy sum |f_ia|^2/(e_i - e_a), which does not
+/// vanish there, is `result.e_singles` and part of `total_energy`.
 /// `kappa` (kappa-regularized MP2) exists for the closed-shell kernel only
 /// and raises ValueError on an open-shell molecule rather than being
 /// silently dropped.
@@ -524,8 +552,8 @@ pub(crate) fn local_correlation_operator(
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
-/// `local="amplitude-threshold"` refuses an ECP basis set: its localized virtual space cannot count
-/// valence virtuals on ECP atoms.
+/// `local="amplitude-threshold"` leaves the core an ECP replaces out of the minimal basis that
+/// defines its valence virtuals.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
@@ -542,7 +570,7 @@ pub(crate) fn local_correlation_operator(
 /// `[scf] relativistic` for this kind). Energies only (`with_gradient=True`
 /// raises); an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, reference_file=None, orbitals=None, reference_energy=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, reference_file=None, orbitals=None, reference_energy=None, reference=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rimp2(
     py: Python<'_>,
@@ -597,6 +625,7 @@ pub(crate) fn run_rimp2(
         numpy::PyReadonlyArray1<'_, f64>,
     )>,
     reference_energy: Option<f64>,
+    reference: Option<&str>,
 ) -> PyResult<PyRiMp2Result> {
     let supplied = supplied_orbitals_from_kwargs(
         orbitals,
@@ -692,6 +721,11 @@ pub(crate) fn run_rimp2(
              only, not with local= or with_gradient=True",
         ));
     }
+    let rohf = rimp2_reference_is_rohf(
+        reference,
+        mol.inner.multiplicity,
+        model.is_some() || with_gradient,
+    )?;
     let df_guess = crate::scf::reference_plan("run_rimp2", scf_df_guess, &rhf_config, &mol.inner)?;
     if let Some(model) = model {
         return run_rimp2_local(
@@ -722,9 +756,36 @@ pub(crate) fn run_rimp2(
         kappa,
         (rhf_config, jk),
         with_gradient,
-        reference_file,
+        (reference_file, rohf),
         df_guess,
     )
+}
+
+/// `run_rimp2(reference=)`, the CLI's `[mp2] reference`: whether the exact
+/// open-shell energy runs on ROHF. Set where it would not be read (a singlet,
+/// `local=`, `with_gradient=True`) it is a `ValueError`.
+fn rimp2_reference_is_rohf(
+    reference: Option<&str>,
+    multiplicity: usize,
+    local_or_gradient: bool,
+) -> PyResult<bool> {
+    if reference.is_none() {
+        return Ok(false);
+    }
+    let spin = crate::gw::parse_open_shell_reference(reference, "a singlet run_rimp2")?;
+    if multiplicity <= 1 {
+        return Err(crate::errors::input_err(
+            "run_rimp2: reference= applies to an open-shell molecule (multiplicity > 1); a \
+             singlet runs on RHF",
+        ));
+    }
+    if local_or_gradient {
+        return Err(crate::errors::input_err(
+            "run_rimp2: reference= is read by the exact energy only, not with local= or \
+             with_gradient=True",
+        ));
+    }
+    Ok(spin == ferric_scf::Spin::RestrictedOpen)
 }
 
 /// `run_rimp2(with_gradient=True)` covers what the analytic RI-MP2 gradient
@@ -747,8 +808,9 @@ pub(crate) fn refuse_rimp2_gradient(
     };
     if mol.multiplicity > 1 {
         return refuse(format!(
-            "is closed-shell only (there is no unrestricted RI-MP2 gradient), but the \
-             molecule has multiplicity {}",
+            "is closed-shell only, but the molecule has multiplicity {}; the unrestricted \
+             RI-MP2 gradient runs through run_optimize(method=\"rimp2\") and \
+             run_frequencies(method=\"rimp2\")",
             mol.multiplicity
         ));
     }
@@ -777,7 +839,7 @@ pub(crate) fn refuse_rimp2_gradient(
 }
 
 /// `run_rimp2`'s exact (canonical RI-MP2) path: RHF + RI-MP2 for a singlet,
-/// UHF + unrestricted RI-MP2 for multiplicity > 1.
+/// UHF (or ROHF, `reference.1`) + unrestricted RI-MP2 for multiplicity > 1.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rimp2_exact(
     py: Python<'_>,
@@ -789,7 +851,7 @@ pub(crate) fn run_rimp2_exact(
     kappa: Option<f64>,
     (rhf_config, jk): (RhfConfig, ferric_scf::scf_jk::ScfJk),
     with_gradient: bool,
-    reference_file: Option<ReferenceFile>,
+    (reference_file, rohf): (Option<ReferenceFile>, bool),
     df_guess: ferric_scf::ladder::DfGuessPlan,
 ) -> PyResult<PyRiMp2Result> {
     let raw_mol = mol.inner.clone();
@@ -830,7 +892,7 @@ pub(crate) fn run_rimp2_exact(
                 (&rhf_config, &df_guess),
                 &mp2_config,
                 with_gradient,
-                reference_file.as_ref(),
+                (reference_file.as_ref(), rohf),
             )
         })
         .map_err(PyErr::from)?;
@@ -838,7 +900,8 @@ pub(crate) fn run_rimp2_exact(
         total_energy: r.total_energy,
         rhf_energy: r.scf_energy,
         mp2_corr: r.mp2_corr,
-        reference: if open_shell { "UHF" } else { "RHF" }.to_string(),
+        e_singles: r.e_singles,
+        reference: r.reference,
         local: None,
         scf_jk: jk.mode.as_str().to_string(),
         jk_label: jk.label(rhf_config.k_builder),
@@ -1243,6 +1306,7 @@ pub(crate) fn run_rimp2_local(
         total_energy: r.e_total,
         rhf_energy: rhf.energy,
         mp2_corr: r.e_corr,
+        e_singles: None,
         reference: if supplied_ref { "supplied" } else { "RHF" }.to_string(),
         local: Some(d.unbind()),
         scf_jk: jk.mode.as_str().to_string(),
@@ -1356,8 +1420,8 @@ pub(crate) fn drpa_result_to_dict(
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
 ///
-/// An ECP basis set is refused: the amplitude solver's localized virtual space cannot count valence
-/// virtuals on ECP atoms.
+/// With an ECP basis set the ECP is applied to the molecule; the amplitude solver leaves the core
+/// it replaces out of the minimal basis that defines its valence virtuals.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
@@ -1504,8 +1568,8 @@ pub(crate) fn run_drpa(
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
 ///
-/// An ECP basis set is refused: the amplitude solver's localized virtual space cannot count valence
-/// virtuals on ECP atoms.
+/// With an ECP basis set the ECP is applied to the molecule; the amplitude solver leaves the core
+/// it replaces out of the minimal basis that defines its valence virtuals.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
@@ -1625,8 +1689,8 @@ pub(crate) fn run_drpa_scan(
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves.
-/// `local="amplitude-threshold"` refuses an ECP basis set: its localized virtual space cannot count
-/// valence virtuals on ECP atoms.
+/// `local="amplitude-threshold"` leaves the core an ECP replaces out of the minimal basis that
+/// defines its valence virtuals.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
@@ -2453,6 +2517,10 @@ pub(crate) fn run_laplace_mp2(
 pub(crate) struct PySosMp2Result {
     #[pyo3(get)]
     pub(crate) total_energy: f64,
+    /// The reference SCF: "RHF" for a singlet, "UHF" for multiplicity > 1
+    /// (then `rhf_energy` is the UHF energy and `e_os` pairs the two spins).
+    #[pyo3(get)]
+    pub(crate) reference: String,
     #[pyo3(get)]
     pub(crate) rhf_energy: f64,
     /// The SCALED correlation energy, `c_os * e_os`.
@@ -2501,14 +2569,18 @@ impl PySosMp2Result {
     }
     fn __str__(&self) -> String {
         format!(
-            "SOS-MP2 Total Energy: {:.10} Ha (RHF: {:.10}, SOS corr: {:.10}, c_os={}, n_quad={}, formulation={}) [SCF J/K: {}]",
-            self.total_energy, self.rhf_energy, self.sos_corr, self.c_os, self.n_quad, self.formulation,
+            "SOS-MP2 Total Energy: {:.10} Ha ({}: {:.10}, SOS corr: {:.10}, c_os={}, n_quad={}, formulation={}) [SCF J/K: {}]",
+            self.total_energy, self.reference, self.rhf_energy, self.sos_corr, self.c_os, self.n_quad, self.formulation,
             self.jk_label,
         )
     }
 }
 
 /// Laplace-transform SOS-MP2: `E = c_os * E_OS`.
+///
+/// A molecule with multiplicity > 1 runs on a UHF reference (`result.reference`),
+/// in the `"mo"` formulation only: `E_OS` then pairs an alpha with a beta
+/// excitation and equals the `e_os` of `run_scs_mp2` to the quadrature error.
 ///
 /// `formulation` selects the algebra:
 ///   - `"mo"` (default) — τ-weighted `(P|ia)` amplitudes.
@@ -2530,14 +2602,14 @@ impl PySosMp2Result {
 /// the bare opposite-spin MP2 energy (the tests' hard internal reference).
 ///
 /// `memory_budget_gb` caps the resident 3-index tensors, same meaning as
-/// elsewhere in this module; the AO path fails fast with a clear error rather
-/// than overshooting it.
+/// elsewhere in this module. `"mo"` moves them to disk under a tight budget;
+/// the AO path fails fast with a clear error rather than overshooting it.
 ///
 /// `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 /// with the names and meaning of `run_rhf` (defaults unchanged when omitted).
 ///
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
-/// `run_rhf` solves.
+/// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
 /// Pass `"auto"` for the standard small-core count of this molecule (what
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
@@ -2596,13 +2668,7 @@ pub(crate) fn run_laplace_sos_mp2(
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let df_guess =
         crate::scf::reference_plan("run_laplace_sos_mp2", scf_df_guess, &rhf_config, sys.mol())?;
-    let (rhf, read_from) = solve_rhf_reference(
-        reference_file.as_ref(),
-        "run_laplace_sos_mp2",
-        &sys,
-        &rhf_config,
-        &df_guess,
-    )?;
+    let (rhf, read_from) = solve_reference(reference_file.as_ref(), &sys, &rhf_config, &df_guess)?;
     let mol = sys.mol();
     let form =
         SosFormulation::parse_config_str(formulation, domain_cutoff_bohr).map_err(make_err)?;
@@ -2632,6 +2698,7 @@ pub(crate) fn run_laplace_sos_mp2(
     );
     Ok(PySosMp2Result {
         total_energy: r.total_energy,
+        reference: reference_name(&rhf),
         rhf_energy: rhf.energy,
         sos_corr: r.sos_corr,
         e_os: r.e_os,
@@ -2912,6 +2979,8 @@ pub(crate) fn run_terfc_rimp2(
         total_energy: mp2.total_energy,
         rhf_energy: rhf.energy,
         mp2_corr: mp2.mp2_corr,
+        // The reference above is RHF or UHF.
+        e_singles: None,
         reference: reference_name(&rhf),
         local: None,
         scf_jk: jk.mode.as_str().to_string(),

@@ -138,15 +138,29 @@ fn diagonalize_block(
     Ok((evecs, evals))
 }
 
+/// One spin's semi-canonical orbitals and what is left of its Fock matrix.
+pub(crate) struct SpinSemicanonical {
+    /// Rotated MO coefficients (nbasis, nmo), occupied block first.
+    pub(crate) c: Array2<f64>,
+    /// Diagonal of `F` in that basis.
+    pub(crate) eps: Vec<f64>,
+    /// The surviving occ–virt block `(nocc, nvir)`.
+    pub(crate) f_ov: Array2<f64>,
+}
+
+impl SpinSemicanonical {
+    /// Largest `|f_ia|`.
+    fn max_ov(&self) -> f64 {
+        self.f_ov.iter().fold(0.0f64, |m, x| m.max(x.abs()))
+    }
+}
+
 /// Rotate one spin's MOs into its semi-canonical basis.
-///
-/// Returns the rotated coefficients, the new orbital energies (block-diagonal entries of
-/// `F` in that basis), and the largest surviving occ–virt element.
-fn semicanonicalize_spin(
+pub(crate) fn semicanonicalize_spin(
     c: &Array2<f64>,
     f_ao: &Array2<f64>,
     nocc: usize,
-) -> Result<(Array2<f64>, Vec<f64>, f64), FerricError> {
+) -> Result<SpinSemicanonical, FerricError> {
     let nmo = c.ncols();
     let f_mo = c.t().dot(f_ao).dot(c);
 
@@ -171,16 +185,18 @@ fn semicanonicalize_spin(
     eps.extend(e_occ.iter().copied());
     eps.extend(e_vir.iter().copied());
 
-    // The occ-virt block in the NEW basis: non-zero, and worth reporting.
-    let f_new = c_new.t().dot(f_ao).dot(&c_new);
-    let mut max_ov = 0.0f64;
-    for i in 0..nocc {
-        for a in nocc..nmo {
-            max_ov = max_ov.max(f_new[[i, a]].abs());
-        }
-    }
+    // The occ-virt block in the NEW basis: non-zero for ROHF orbitals.
+    let f_ov = c_new
+        .slice(ndarray::s![.., ..nocc])
+        .t()
+        .dot(f_ao)
+        .dot(&c_new.slice(ndarray::s![.., nocc..]));
 
-    Ok((c_new, eps, max_ov))
+    Ok(SpinSemicanonical {
+        c: c_new,
+        eps,
+        f_ov,
+    })
 }
 
 /// Build `F_α`/`F_β` from a converged ROHF density and semi-canonicalize its orbitals.
@@ -344,24 +360,28 @@ pub fn semicanonicalize(
 
     // ROHF stores one spatial MO set in mos_alpha; both spins start from it.
     let c = &rohf.mos_alpha;
-    let (nocc_a, nocc_b) = rohf_occupations(mol)?;
+    let (nocc_a, nocc_b) = occupations(mol)?;
 
-    let (c_a, eps_a, max_ov_a) = semicanonicalize_spin(c, &f_a, nocc_a)?;
-    let (c_b, eps_b, max_ov_b) = semicanonicalize_spin(c, &f_b, nocc_b)?;
+    let a = semicanonicalize_spin(c, &f_a, nocc_a)?;
+    let b = semicanonicalize_spin(c, &f_b, nocc_b)?;
 
-    Ok(SemicanonicalOrbitals {
-        mos_alpha: c_a,
-        mos_beta: c_b,
-        eps_alpha: eps_a,
-        eps_beta: eps_b,
-        nocc_alpha: nocc_a,
-        nocc_beta: nocc_b,
-        max_ov_alpha: max_ov_a,
-        max_ov_beta: max_ov_b,
-    })
+    Ok(SemicanonicalOrbitals::from_spins(a, b))
 }
 
 impl SemicanonicalOrbitals {
+    fn from_spins(a: SpinSemicanonical, b: SpinSemicanonical) -> Self {
+        Self {
+            max_ov_alpha: a.max_ov(),
+            max_ov_beta: b.max_ov(),
+            nocc_alpha: a.f_ov.nrows(),
+            nocc_beta: b.f_ov.nrows(),
+            mos_alpha: a.c,
+            mos_beta: b.c,
+            eps_alpha: a.eps,
+            eps_beta: b.eps,
+        }
+    }
+
     /// Repackage as an unrestricted [`ScfResult`], suitable for any consumer that
     /// expects UHF-shaped input.
     ///
@@ -461,19 +481,10 @@ pub fn semicanonicalize_from_spin_focks(
         )
     })?;
     let c = &rohf.mos_alpha;
-    let (nocc_a, nocc_b) = rohf_occupations(mol)?;
-    let (c_a, eps_a, max_ov_a) = semicanonicalize_spin(c, f_a, nocc_a)?;
-    let (c_b, eps_b, max_ov_b) = semicanonicalize_spin(c, f_b, nocc_b)?;
-    Ok(SemicanonicalOrbitals {
-        mos_alpha: c_a,
-        mos_beta: c_b,
-        eps_alpha: eps_a,
-        eps_beta: eps_b,
-        nocc_alpha: nocc_a,
-        nocc_beta: nocc_b,
-        max_ov_alpha: max_ov_a,
-        max_ov_beta: max_ov_b,
-    })
+    let (nocc_a, nocc_b) = occupations(mol)?;
+    let a = semicanonicalize_spin(c, f_a, nocc_a)?;
+    let b = semicanonicalize_spin(c, f_b, nocc_b)?;
+    Ok(SemicanonicalOrbitals::from_spins(a, b))
 }
 
 /// The reference an unrestricted correlated method (U-RI-MP2, U-PDEP-RPA, U-GW, the
@@ -489,9 +500,9 @@ pub fn semicanonicalize_from_spin_focks(
 ///   mEh. The occupied span of each spin is unchanged, so the reference determinant,
 ///   density and energy are the ROHF ones.
 ///
-/// Methods with single excitations must still add the non-zero `f_ia` of each spin
-/// (ROHF is not a UHF stationary point); the doubles-only methods that call this
-/// (U-RI-MP2, RPA, GW) do not include singles.
+/// The non-zero `f_ia` of each spin (ROHF is not a UHF stationary point) are not in
+/// the orbital energies. Second-order and RPA energies add them through
+/// [`crate::singles::rohf_singles_energy`]; GW and any Kohn-Sham reference do not.
 pub fn unrestricted_reference<'a>(
     mol: &ferric_core::mol::Molecule,
     scf: &'a ScfResult,
@@ -518,7 +529,7 @@ pub fn is_semicanonicalized(scf: &ScfResult) -> bool {
 /// Whether the orbitals of `scf` are ROHF/ROKS orbitals, semicanonicalized or
 /// not: the occupied-virtual blocks of each spin's own Fock matrix do not
 /// vanish.
-fn has_rohf_orbitals(scf: &ScfResult) -> bool {
+pub(crate) fn has_rohf_orbitals(scf: &ScfResult) -> bool {
     scf.spin == Spin::RestrictedOpen || is_semicanonicalized(scf)
 }
 
@@ -586,7 +597,7 @@ pub fn require_hf_stationary(scf: &ScfResult, who: &str) -> Result<(), FerricErr
 /// than inferred from the density: `ScfResult` does not record occupations, and
 /// reconstructing them from `tr(D_σ S)` would need the overlap matrix that
 /// `ScfResult` also does not carry.
-fn rohf_occupations(mol: &ferric_core::mol::Molecule) -> Result<(usize, usize), FerricError> {
+pub(crate) fn occupations(mol: &ferric_core::mol::Molecule) -> Result<(usize, usize), FerricError> {
     let nelec = mol.nelec() as i64;
     let two_s = mol.multiplicity as i64 - 1;
     if two_s < 0 || (nelec - two_s) < 0 || (nelec + two_s) % 2 != 0 {
@@ -730,7 +741,7 @@ mod tests {
         let view = unrestricted_reference(&mol, &rohf).unwrap();
         let u: &ScfResult = &view;
         assert_eq!(u.spin, Spin::Unrestricted);
-        let (nocc_a, nocc_b) = rohf_occupations(&mol).unwrap();
+        let (nocc_a, nocc_b) = occupations(&mol).unwrap();
         let (f_a, f_b) = rohf.rohf_spin_focks.as_ref().unwrap();
 
         for (c, f, eps, nocc, d_ref, d_view) in [

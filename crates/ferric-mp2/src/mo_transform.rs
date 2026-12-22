@@ -177,7 +177,7 @@ fn dress_rows<'a>(
     while q0 < naux {
         let q1 = (q0 + MO_STREAM_CHUNK).min(naux);
         let x = chunk_of(q0, q1);
-        rows.chunk(m, (0, nout), (q0, q1), &x.view(), &mut b);
+        rows.chunk(m, (0, nout), (q0, q1), &x.view(), b.view_mut());
         q0 = q1;
     }
     b
@@ -421,18 +421,13 @@ impl<'a> DressedRi<'a> {
                 let (naux, nao) = (dfbs.nbasis(), obs.nbasis());
                 let panels =
                     Panels::build(naux, nao * nao, AO_TENSOR_LABEL, &r, move |p0, mut out| {
-                        let blk = ferric_integrals::threeindex::eri3_block(
-                            op,
-                            obs,
-                            dfbs,
+                        let out = out.as_slice_mut().expect("a whole panel is contiguous");
+                        ferric_integrals::threeindex::eri3_block_into(
+                            (op, obs, dfbs),
                             p0,
-                            p0 + out.nrows(),
-                        )?;
-                        let flat = blk
-                            .into_shape_with_order((out.nrows(), nao * nao))
-                            .map_err(|e| FerricError::General(format!("AO panel shape: {e}")))?;
-                        out.assign(&flat);
-                        Ok(())
+                            None,
+                            out,
+                        )
                     })?;
                 Self {
                     naux,

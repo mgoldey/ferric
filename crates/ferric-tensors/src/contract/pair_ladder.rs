@@ -10,25 +10,21 @@
 //! [`Panels`]. Its rows are formed by [`antisym_rows_into`] or
 //! [`mixed_rows_into`], so the same ladder holds it in memory, keeps it on
 //! disk, or rebuilds it from the three-index factors on every pass, with the
-//! same bits: a panel is formed by the same GEMMs on every tier, and its bits
-//! depend on the panel width and the factors' aux panel width only.
+//! same bits: a panel is one `W` block of [`super::ladder`], formed by the same
+//! GEMMs on every tier, and its bits depend on the panel width and the factors'
+//! aux panel width only. [`super::spin_ladder`] is the ladder that forms those
+//! blocks on the fly and never keeps them.
 //!
 //! For amplitudes antisymmetric in each pair the same-set form is complete: the
 //! `c<d` sum of the antisymmetrized factor equals the full sum of `(ac|bd)`.
 //! It holds `(n(n-1)/2)²` elements where the unpacked factor has `n⁴`.
 
-use super::ladder::{npair_strict, split_job_rows};
+use super::ladder::{antisymmetric_row, npair_strict, tri_strict, w_block, PairRows, VvSource};
 use crate::store::{PanelStore, Panels};
 use crate::{einsum_dyn_into, permute_to_owned};
-use ferric_core::blas_threads::with_blas_threads;
 use ferric_core::FerricError;
-use ndarray::linalg::general_mat_mul;
-use ndarray::{s, Array2, ArrayD, ArrayView2, ArrayViewMut2, Axis, IxDyn, Slice};
+use ndarray::{Array2, ArrayD, ArrayView2, ArrayViewMut2, Axis, IxDyn, Slice};
 use rayon::prelude::*;
-
-/// Rows one GEMM job forms: `16 n` rows by `n` columns over the aux panel.
-/// Fixed, so the GEMM shapes (and the bits) do not follow the thread count.
-const JOB_ROWS: usize = 16;
 
 fn shape_err(e: ndarray::ShapeError) -> FerricError {
     FerricError::General(format!("pair ladder: {e}"))
@@ -41,70 +37,6 @@ fn bad(what: String) -> FerricError {
 /// Elements [`antisym_rows_into`] holds beside its output of `rows` rows.
 pub fn antisym_scratch_elems(n: usize, rows: usize) -> usize {
     rows.saturating_mul(n).saturating_mul(n)
-}
-
-/// The jobs `(a, b0, b1)` covering rows `r0..r0+rows` of a pair list in which
-/// `a` has the partners `first(a)..n2`.
-fn jobs(
-    n1: usize,
-    n2: usize,
-    first: impl Fn(usize) -> usize,
-    r0: usize,
-    rows: usize,
-) -> Vec<(usize, usize, usize)> {
-    let (mut out, mut start) = (Vec::new(), 0);
-    for a in 0..n1 {
-        let f = first(a).min(n2);
-        let len = n2 - f;
-        let lo = r0.max(start);
-        let hi = (r0 + rows).min(start + len);
-        let mut r = lo;
-        while r < hi {
-            let e = (r + JOB_ROWS).min(hi);
-            out.push((a, f + r - start, f + e - start));
-            r = e;
-        }
-        start += len;
-    }
-    out
-}
-
-/// `W[(b,d)][c] = Σ_P x[P,(a,c)] y[P,(b,d)]` at the jobs' consecutive
-/// row groups of `out`.
-fn form_w(
-    x: &PanelStore,
-    nx: usize,
-    y: &PanelStore,
-    ny: usize,
-    jobs: &[(usize, usize, usize)],
-    out: &mut [f64],
-) -> Result<(), FerricError> {
-    let naux = x.rows();
-    let mut slots = split_job_rows(out, jobs, nx * ny);
-    let step = x.panel_rows().min(y.panel_rows());
-    let (mut xbuf, mut ybuf) = (Vec::new(), Vec::new());
-    for p0 in (0..naux).step_by(step.max(1)) {
-        let np = step.min(naux - p0);
-        let beta = if p0 == 0 { 0.0 } else { 1.0 };
-        x.with_rows(p0, np, &mut xbuf, |xp| {
-            y.with_rows(p0, np, &mut ybuf, |yp| {
-                with_blas_threads(1, || {
-                    slots
-                        .par_iter_mut()
-                        .zip(jobs)
-                        .try_for_each(|(w, &(a, b0, b1))| {
-                            let r = xp.slice(s![.., a * nx..(a + 1) * nx]);
-                            let l = yp.slice(s![.., b0 * ny..b1 * ny]);
-                            let mut w = ArrayViewMut2::from_shape(((b1 - b0) * ny, nx), &mut **w)
-                                .map_err(shape_err)?;
-                            general_mat_mul(1.0, &l.t(), &r, beta, &mut w);
-                            Ok::<(), FerricError>(())
-                        })
-                })
-            })
-        })???;
-    }
-    Ok(())
 }
 
 /// Rows `r0..` of `C[a<b][c<d] = (ac|bd) - (ad|bc)`, `(pq|rs) = Σ_P b[P,(p,q)]
@@ -128,21 +60,14 @@ pub fn antisym_rows_into(
         return Ok(());
     }
     let mut w = vec![0.0; antisym_scratch_elems(n, rows)];
-    let jobs = jobs(n, n, |a| a + 1, r0, rows);
-    form_w(b, n, b, n, &jobs, &mut w)?;
+    let mut vv = Panels::view(b);
+    let src = &mut VvSource::Same(&mut vv);
+    w_block(src, PairRows::Strict(n), (n, n), (r0, rows), &mut w)?;
     out.as_slice_mut()
         .ok_or_else(|| bad("output rows not contiguous".into()))?
         .par_chunks_mut(ncd)
         .zip(w.par_chunks(n * n))
-        .for_each(|(o, w)| {
-            let mut k = 0;
-            for c in 0..n {
-                for d in c + 1..n {
-                    o[k] = w[d * n + c] - w[c * n + d];
-                    k += 1;
-                }
-            }
-        });
+        .for_each(|(o, w)| antisymmetric_row(n, w, o));
     Ok(())
 }
 
@@ -171,14 +96,23 @@ pub fn mixed_rows_into(
             y.cols()
         )));
     }
-    let jobs = jobs(nx, ny, |_| 0, r0, rows);
     if x.rows() == 0 {
         out.fill(0.0);
     }
     let out = out
         .as_slice_mut()
         .ok_or_else(|| bad("output rows not contiguous".into()))?;
-    form_w(x, nx, y, ny, &jobs, out)
+    let (mut outer, mut inner) = (Panels::view(x), Panels::view(y));
+    let src = &mut VvSource::Mixed {
+        outer: &mut outer,
+        inner: &mut inner,
+    };
+    let pairs = PairRows::Rect {
+        outer: nx,
+        inner: ny,
+    };
+    w_block(src, pairs, (ny, nx), (r0, rows), out)?;
+    Ok(())
 }
 
 /// `Z[row][n] = Σ_x C[row][x] amps[n][x]`, one GEMM per panel of `c`.
@@ -272,7 +206,6 @@ pub fn add_antisym(z: &ArrayD<f64>, out: &mut ArrayD<f64>) -> Result<(), FerricE
     let z = z
         .as_slice()
         .ok_or_else(|| bad("pairs not contiguous".into()))?;
-    let start = |i: usize| i * (2 * no - i - 1) / 2;
     out.as_slice_mut()
         .ok_or_else(|| bad("output not contiguous".into()))?
         .par_chunks_mut(nv * nv)
@@ -283,7 +216,7 @@ pub fn add_antisym(z: &ArrayD<f64>, out: &mut ArrayD<f64>) -> Result<(), FerricE
                 return;
             }
             let (sign, lo, hi) = if i < j { (1.0, i, j) } else { (-1.0, j, i) };
-            let mut k = start(lo) + hi - lo - 1;
+            let mut k = tri_strict(lo, hi, no);
             for a in 0..nv {
                 for b in a + 1..nv {
                     let v = sign * z[k];

@@ -28,6 +28,8 @@
 //!   references pass no v_mf at all.
 //! * Must-miss control: PySCF's own double-counted QP energies
 //!   (`exact/eps_qp_hybrid_double_counted`) are MISSED by ≥ 10× the bar.
+//! * PBE0 with the O 1s frozen (`g0w0_pbe0_fc1`): Σx runs over every occupied
+//!   orbital; the root with the core left out of it is MISSED.
 //!
 //! The QP comparison runs `qp_continuation = "pade"`: the reference is a
 //! Thiele continuation of the exact Σc. What the default `"contour"` changes
@@ -51,6 +53,8 @@ use ferric_integrals::operator::Operator;
 use ferric_rpa::config::{Eigensolver, PdepRpaConfig, QuadratureConfig, QuadratureScheme};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_scf::ScfResult;
+use ndarray::Array1;
 use serde_json::Value;
 
 const REF: &str = "testdata/reference/validation/gw_hybrid/h2o_cc-pvdz.json";
@@ -179,21 +183,94 @@ struct Bars {
     qp: f64,
 }
 
-fn hybrid_case(block: &str, exact_k: bool, bars: Bars) {
-    let r = reference();
-    let sys = h2o(&r);
-    let xc = r[block]["xc"].as_str().unwrap().to_string();
-    let ctx = format!("h2o/cc-pvdz @{xc}");
+fn rks(sys: &H2o, xc: &str, exact_k: bool) -> ScfResult {
     let scf = solve_rhf(
         &ParallelContext::default(),
         &sys.mol,
         &sys.obs,
         Operator::coulomb(),
         &sys.bounds,
-        &ks_config(&xc, exact_k),
+        &ks_config(xc, exact_k),
     )
     .unwrap();
-    assert!(scf.converged, "{ctx}: RKS did not converge");
+    assert!(scf.converged, "h2o/cc-pvdz @{xc}: RKS did not converge");
+    scf
+}
+
+/// The v_mf diagonal of every orbital, one spin (both are equal).
+fn v_mf(sys: &H2o, xc: &str, scf: &ScfResult) -> Array1<f64> {
+    let (vmf, vmf_b) = vxc_diagonal_mo_on_grids(
+        &sys.mol,
+        &sys.obs_bs,
+        xc,
+        scf,
+        &AtomicGridConfig::default(),
+        &AtomicGridConfig::default_nlc(),
+        JkRoute::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        vmf, vmf_b,
+        "h2o/cc-pvdz @{xc}: restricted reference must give equal spins"
+    );
+    vmf
+}
+
+fn ref_orbs(r: &Value, block: &str) -> Vec<usize> {
+    r[block]["orbs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_u64().unwrap() as usize)
+        .collect()
+}
+
+/// G0W0 at the reference's settings over the window `orbs`.
+fn g0w0(
+    sys: &H2o,
+    scf: &ScfResult,
+    vmf: &Array1<f64>,
+    orbs: &[usize],
+    cont: QpContinuation,
+    frozen_core: usize,
+) -> GwResult {
+    run_gw(
+        &sys.mol,
+        &sys.obs,
+        &sys.dfbs,
+        Operator::coulomb(),
+        scf,
+        &PdepRpaConfig {
+            frozen_core,
+            trunc_thresh: 0.0,
+            eigensolver: Eigensolver::Lanczos,
+            quadrature: QuadratureConfig {
+                scheme: QuadratureScheme::GaussLegendre,
+                n_points: N_QUAD,
+                u0: 0.5,
+            },
+            need_inv_dielectric_freq: true,
+            need_eigenvalues_freq: true,
+            ..Default::default()
+        },
+        &GwConfig {
+            method: GwMethod::G0W0,
+            qp_mos: Some(orbs[0]..orbs[orbs.len() - 1] + 1),
+            frozen_core,
+            ..Default::default()
+        }
+        .with_qp_continuation(cont),
+        Some(vmf),
+    )
+    .unwrap()
+}
+
+fn hybrid_case(block: &str, exact_k: bool, bars: Bars) {
+    let r = reference();
+    let sys = h2o(&r);
+    let xc = r[block]["xc"].as_str().unwrap().to_string();
+    let ctx = format!("h2o/cc-pvdz @{xc}");
+    let scf = rks(&sys, &xc, exact_k);
     let e_ref = r[block]["rks_energy"].as_f64().unwrap();
     eprintln!(
         "{ctx}: E_RKS ferric {:.12} ref {e_ref:.12} |d| {:.2e}",
@@ -206,26 +283,8 @@ fn hybrid_case(block: &str, exact_k: bool, bars: Bars) {
     let d_eps = worst(&ctx, "eps_mf", &all, scf.eps_r(), &mo_ref);
     assert!(d_eps < bars.eps_mf, "{ctx}: ε_mf {d_eps:.2e}");
 
-    let orbs: Vec<usize> = r[block]["orbs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|x| x.as_u64().unwrap() as usize)
-        .collect();
-    let (vmf, vmf_b) = vxc_diagonal_mo_on_grids(
-        &sys.mol,
-        &sys.obs_bs,
-        &xc,
-        &scf,
-        &AtomicGridConfig::default(),
-        &AtomicGridConfig::default_nlc(),
-        JkRoute::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        vmf, vmf_b,
-        "{ctx}: restricted reference must give equal spins"
-    );
+    let orbs = ref_orbs(&r, block);
+    let vmf = v_mf(&sys, &xc, &scf);
     let got: Vec<f64> = orbs.iter().map(|&p| vmf[p]).collect();
     // The static anchor: v_mf == PySCF get_veff − get_j (semilocal + K term).
     let d_vmf = worst(
@@ -254,37 +313,7 @@ fn hybrid_case(block: &str, exact_k: bool, bars: Bars) {
         "{ctx}: K term is negligible here?"
     );
 
-    let qp = orbs[0]..orbs[orbs.len() - 1] + 1;
-    let run = |cont: QpContinuation| -> GwResult {
-        run_gw(
-            &sys.mol,
-            &sys.obs,
-            &sys.dfbs,
-            Operator::coulomb(),
-            &scf,
-            &PdepRpaConfig {
-                frozen_core: 0,
-                trunc_thresh: 0.0,
-                eigensolver: Eigensolver::Lanczos,
-                quadrature: QuadratureConfig {
-                    scheme: QuadratureScheme::GaussLegendre,
-                    n_points: N_QUAD,
-                    u0: 0.5,
-                },
-                need_inv_dielectric_freq: true,
-                need_eigenvalues_freq: true,
-                ..Default::default()
-            },
-            &GwConfig {
-                method: GwMethod::G0W0,
-                qp_mos: Some(qp.clone()),
-                ..Default::default()
-            }
-            .with_qp_continuation(cont),
-            Some(&vmf),
-        )
-        .unwrap()
-    };
+    let run = |cont| g0w0(&sys, &scf, &vmf, &orbs, cont, 0);
     let res = run(QpContinuation::Pade);
     // MEASURE: the default (contour) continuation on the same reference.
     let hyb = run(QpContinuation::default());
@@ -359,6 +388,45 @@ fn g0w0_pbe0_h2o_vs_pyscf() {
             qp: TOL_QP,
         },
     );
+}
+
+/// The O 1s frozen in χ₀, W and Σc, and kept in Σx, whose partner v_mf is that
+/// of the whole density. The SCF and v_mf are those of `g0w0_pbe0`, checked by
+/// `g0w0_pbe0_h2o_vs_pyscf`; the bars are the same, since freezing the core
+/// only removes terms from the sums on both sides.
+#[test]
+fn g0w0_pbe0_frozen_core_h2o_vs_pole_sum() {
+    let r = reference();
+    let sys = h2o(&r);
+    let ctx = "h2o/cc-pvdz @pbe0, frozen core 1";
+    let scf = rks(&sys, "pbe0", true);
+    let vmf = v_mf(&sys, "pbe0", &scf);
+    let orbs = ref_orbs(&r, "g0w0_pbe0_fc1");
+    let res = g0w0(&sys, &scf, &vmf, &orbs, QpContinuation::Pade, 1);
+    assert_eq!(res.mo_indices, orbs);
+    assert!(res.qp_converged.iter().all(|&c| c), "{ctx}: QP Newton");
+    let miss = |what: &str, got: &Array1<f64>, field: &str| {
+        let want = vec_f64(&r, field);
+        assert_eq!(want.len(), orbs.len(), "{ctx}: {field}");
+        worst(ctx, what, &orbs, got.as_slice().unwrap(), &want)
+    };
+    let d_sx = miss("sigma_x(DF)", &res.sigma_x, "/g0w0_pbe0_fc1/sigma_x_df");
+    assert!(d_sx < TOL_EPS_MF, "{ctx}: Σx(DF) {d_sx:.2e}");
+    let d_qp = miss("eps_qp", &res.eps_qp, "/g0w0_pbe0_fc1/exact/eps_qp");
+    assert!(d_qp < TOL_QP, "{ctx}: eps_qp {d_qp:.2e} Ha");
+    for (what, field) in [
+        (
+            "core left out of Σx",
+            "/g0w0_pbe0_fc1/exact/eps_qp_active_only_exchange",
+        ),
+        ("all-electron", "/g0w0_pbe0/exact/eps_qp"),
+    ] {
+        let d = miss(what, &res.eps_qp, field);
+        assert!(
+            d > MUST_MISS_FACTOR * TOL_QP,
+            "{ctx}: '{what}' is not missed ({d:.2e} Ha)"
+        );
+    }
 }
 
 #[test]

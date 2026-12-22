@@ -106,6 +106,7 @@ sos_formulation = "mo"   # mo | ao | ao-sparse | local
 # linlccd_integrals: ri | exact; not read here: linlccd only
 # rings: needed | all; not read here: rs-mp2-rpa only
 # kappa: kappa-regularized MP2, Hartree^-1; not read here: exact rimp2 energies only
+# reference: uhf | rohf; not read here: open-shell rimp2 energies only
 # c_ss: same-spin scale; not read here: scs-mp2 and scs-mp2-2terfc only
 # domain_cutoff_bohr: ao-sparse/local radius, Bohr; not read here: only with sos_formulation = "ao-sparse" or "local"
 # formulation: delta-lr | coupled-rings; not read here: rs-mp2-rpa only

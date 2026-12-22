@@ -1,6 +1,6 @@
 //! Boys-localized occupied orbital wrapper for PDEP-RPA screening.
 //!
-//! Thin convenience layer on top of `ferric_mp2::boys::boys_localize`:
+//! Thin convenience layer on top of `ferric_mp2::boys::boys_localize_with`:
 //! computes Foster-Boys localized occupied MOs and Boys centroids for the
 //! active-occupied block of an RHF result.
 //!
@@ -10,7 +10,7 @@ use ferric_core::layout::rows_as_points;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::dipole;
-use ferric_mp2::boys::boys_localize;
+use ferric_mp2::boys::{boys_localize_with, LAMBDA_BOYS_SOLVER};
 use ferric_scf::ScfResult;
 use ndarray::{s, Array2};
 
@@ -27,7 +27,7 @@ pub struct BoysOccupied {
     pub spreads: Vec<f64>,
     /// Number of Foster-Boys Jacobi sweeps performed.
     pub iterations: usize,
-    /// Whether Foster-Boys converged.
+    /// Always `true`: a localization that does not converge is an error.
     pub converged: bool,
 }
 
@@ -35,6 +35,10 @@ pub struct BoysOccupied {
 ///
 /// `first_occ` is the number of frozen-core orbitals to skip. Active occupied
 /// block runs `[first_occ, first_occ + nocc_active)` along the MO axis.
+///
+/// Sweeps that stall are finished by the Newton stage of
+/// [`boys_localize_with`]; a localization that still does not converge is an
+/// error, because the screen drops integrals by these orbitals and centroids.
 pub fn boys_localize_occupied(
     rhf: &ScfResult,
     obs: &PreparedBasis,
@@ -51,7 +55,7 @@ pub fn boys_localize_occupied(
     // used in the Foster-Boys 2×2 functional).
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
 
-    let boys = boys_localize(&c_occ_active, &dip, 200);
+    let boys = boys_localize_with(&c_occ_active, &dip, 200, &LAMBDA_BOYS_SOLVER)?;
 
     let centroids = rows_as_points(boys.centers.view());
 

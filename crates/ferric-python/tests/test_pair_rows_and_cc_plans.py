@@ -129,7 +129,7 @@ def test_open_shell_plans(plan):
     tight = plan(SHAPE, budget)
     assert {r.tier for r in tight[key]} != {"memory"}
     assert tight["plan"].peak_bytes <= budget < ample["plan"].peak_bytes
-    with pytest.raises(MemoryError):
+    with pytest.raises(ferric.MemoryBudgetError):
         plan(SHAPE, 10**8)
 
 

@@ -39,6 +39,7 @@ use crate::boys::{
     boys_localize_checked, build_domains, build_pseudo_density_occ_sparse,
     build_pseudo_density_vir_sparse,
 };
+use crate::laplace_os::{opposite_spin_range, sos_j_square_trace};
 use crate::rimp2::active_occ;
 
 /// Effective per-task memory budget for the quadrature-point closures.
@@ -376,7 +377,8 @@ impl std::fmt::Display for LaplaceMp2Result {
 pub struct SosMp2Config {
     /// Opposite-spin scaling coefficient. Jung/Head-Gordon (JCP 121, 9793
     /// (2004)) fitted c_os = 1.3 for SOS-MP2; c_os = 1.0 recovers the bare
-    /// opposite-spin MP2 energy `ri_mp2_spin_components(..).e_os` (up to the
+    /// opposite-spin MP2 energy `ri_mp2_spin_components(..).e_os`, or the
+    /// `e_ab` of `u_ri_mp2` for an open shell (up to the
     /// Laplace quadrature error) and is what the validation tests use.
     pub c_os: f64,
     /// Number of frozen core orbitals.
@@ -666,47 +668,6 @@ fn dress_with_metric(v_inv_sqrt: &Array2<f64>, x: &ndarray::ArrayView2<'_, f64>)
     out
 }
 
-/// Column-block width of the SOS-MP2 `J` lower triangle. Fixed (not derived
-/// from the thread count) so the blocking, and hence every bit of the trace,
-/// is the same on any pool.
-const SOS_J_COL_BLOCK: usize = 128;
-
-/// `Σ_PQ J_PQ²` for the symmetric `J = b bᵀ`, from its lower triangle.
-///
-/// `J` is built in fixed `SOS_J_COL_BLOCK`-wide column blocks: block `[q0, q1)`
-/// is the GEMM `b[q0.., :] · b[q0..q1, :]ᵀ`, rows `P ≥ q0` only, so the work is
-/// about half of the full `naux² · nov` product. Each block's squares are summed
-/// serially (diagonal once, strictly-lower twice, the upper part of the diagonal
-/// tile skipped) and the block sums are folded in block order, so the result
-/// does not depend on the pool size. The blocks are a nested rayon fan-out: the
-/// caller's quadrature points are fewer than the pool's threads.
-pub(crate) fn sos_j_square_trace(b: &Array2<f64>) -> f64 {
-    let naux = b.nrows();
-    let starts: Vec<usize> = (0..naux).step_by(SOS_J_COL_BLOCK).collect();
-    let block_sums: Vec<f64> = starts
-        .par_iter()
-        .map(|&q0| {
-            let q1 = (q0 + SOS_J_COL_BLOCK).min(naux);
-            let rows = b.slice(ndarray::s![q0.., ..]);
-            let cols = b.slice(ndarray::s![q0..q1, ..]);
-            let mut tile = Array2::<f64>::zeros((naux - q0, q1 - q0));
-            ndarray::linalg::general_mat_mul(1.0, &rows, &cols.t(), 0.0, &mut tile);
-            let mut s = 0.0;
-            for (r, row) in tile.rows().into_iter().enumerate() {
-                for (c, &x) in row.iter().enumerate() {
-                    if r > c {
-                        s += 2.0 * (x * x);
-                    } else if r == c {
-                        s += x * x;
-                    }
-                }
-            }
-            s
-        })
-        .collect();
-    block_sums.iter().sum()
-}
-
 /// Test oracle for [`sos_j_square_trace`]: the full `J = b bᵀ` GEMM and the
 /// sum of all `naux²` squares in row-major order.
 #[cfg(test)]
@@ -776,7 +737,8 @@ impl LaplaceMp2 {
     /// Create a Laplace-MP2 builder from orbital energies.
     ///
     /// Selects minimax quadrature points for the range [ymin, ymax] where
-    /// ymin = 2*(LUMO - HOMO) and ymax = 2*(eps_max - eps_min).
+    /// ymin = 2*(LUMO - HOMO) and ymax = 2*(eps_max - eps_min) (for two spins,
+    /// the sum of each spin's own values).
     /// Points are from Takatsuka, Ten-no, Hackbusch (JCP 129, 044112, 2008)
     /// via the Helmich-Paris laplace-minimax library.
     pub fn new(n_quad: usize) -> Self {
@@ -789,13 +751,13 @@ impl LaplaceMp2 {
         }
     }
 
-    /// Initialize quadrature for orbital energy range [ymin, ymax].
-    ///
-    /// ymin = 2*(LUMO - HOMO), ymax = 2*(eps_max_vir - eps_min_occ).
-    /// The exponents (t) and weights (w) approximate 1/x on [ymin, ymax] as
-    /// 1/x ≈ Σ_k w_k exp(-t_k x). Points are scaled: t_actual = t_table / ymin,
-    /// w_actual = w_table / ymin.
-    fn init_quadrature(&mut self, ymin: f64, ymax: f64) -> Result<(), FerricError> {
+    /// Fits the quadrature to the denominators of the closed-shell reference
+    /// `rhf` ([`crate::laplace_os::opposite_spin_range`]) over its retained
+    /// orbitals: `t_k` and `w_k` of `1/x ≈ Σ_k w_k exp(-t_k x)` on that range.
+    fn fit_closed_shell(&mut self, rhf: &ScfResult, nocc_total: usize) -> Result<(), FerricError> {
+        let eps = rhf.eps_r();
+        let nmo = nocc_total + crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+        let (ymin, ymax) = opposite_spin_range(&[(&eps[..nocc_total], &eps[nocc_total..nmo])])?;
         let q = LaplaceQuadrature::new(self.n_quad, ymin, ymax)?;
         self.points = q.points;
         self.weights = q.weights;
@@ -823,10 +785,7 @@ impl LaplaceMp2 {
         let naux = dfbs.nbasis();
 
         let eps = rhf.eps_r();
-        let nmo = eps.len();
-        let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
-        let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
-        self.init_quadrature(ymin, ymax)?;
+        self.fit_closed_shell(rhf, nocc_total)?;
 
         let c = rhf.mos_r();
         let c_occ = c.slice(ndarray::s![.., frozen_core..nocc_total]).to_owned();
@@ -924,10 +883,7 @@ impl LaplaceMp2 {
         let naux = dfbs.nbasis();
 
         let eps = rhf.eps_r();
-        let nmo = eps.len();
-        let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
-        let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
-        self.init_quadrature(ymin, ymax)?;
+        self.fit_closed_shell(rhf, nocc_total)?;
 
         // Build RI-fitted 3-center integrals: b_ao[P, μ, ν] = Σ_Q V^{-1/2}_{PQ} (Q|μν)
         //
@@ -1222,10 +1178,32 @@ impl LaplaceMp2 {
     /// factorization of the denominator removes that coupling. Dropping SS is
     /// what leaves a product of independent contractions.
     ///
-    /// Cost, in tensor dimensions rather than time: the τ-weighting is
-    /// `naux·nocc·nvir` elements, `J = B(t)B(t)ᵀ` is formed on its lower
-    /// triangle only (about half of the `naux² · nocc·nvir` product, see
-    /// `sos_j_square_trace`), and the energy is a sum over those entries. No
+    /// # Open shells
+    ///
+    /// With `(i, a)` of spin alpha and `(j, b)` of spin beta the same steps give
+    /// `E_OS ≈ -Σ_k w_k Σ_PQ J^α_PQ(t_k) J^β_PQ(t_k)`, one matrix per spin; the
+    /// closed shell is `J^α = J^β`. The quadrature is fitted to the denominators
+    /// `ε_a + ε_b - ε_i - ε_j` of that mixed-spin pair, whose range is the sum of
+    /// the two spins' own ranges
+    /// ([`crate::laplace_os::opposite_spin_range`]).
+    ///
+    /// `scf` may be restricted, unrestricted, or restricted open-shell; the last
+    /// is used through its semi-canonical orbitals
+    /// ([`ferric_scf::semicanonical::unrestricted_reference`]) and **the result
+    /// is the doubles term only**. An ROHF reference also has a non-zero singles
+    /// term `Σ_σ Σ_ia |f^σ_ia|² / (ε_i - ε_a)`, which is not added here and
+    /// which `c_os` does not scale. For Kohn-Sham orbitals see the notes of the
+    /// RI-MP2 entry points: the numbers are those of the given orbitals and
+    /// orbital energies.
+    ///
+    /// # Cost and memory
+    ///
+    /// `J_σ = B_σ(t) B_σ(t)ᵀ` is formed on its lower triangle only (about half
+    /// of the `naux² · nocc·nvir` product), and the energy is a sum over those
+    /// entries. The factors `B_σ(P|ia)` are occupied panels in memory, on disk or
+    /// recomputed, as [`Self::memory_budget_bytes`] allows; beside them each
+    /// quadrature point holds one `naux²` matrix per spin and a weighted copy
+    /// of a few orbitals. No
     /// `nocc²nvir²` object and no `naux²nocc²` Gram is ever formed — those
     /// belong to the same-spin term this method omits.
     pub fn compute_sos_mo(
@@ -1234,61 +1212,13 @@ impl LaplaceMp2 {
         obs: &PreparedBasis,
         dfbs: &PreparedBasis,
         op: Operator,
-        rhf: &ScfResult,
+        scf: &ScfResult,
         frozen_core: usize,
     ) -> Result<f64, FerricError> {
-        let nbas = obs.nbasis();
-        let nocc_total = mol.nelec() as usize / 2;
-        let nocc = active_occ(nocc_total, frozen_core)?;
-        let nvir = nbas - nocc_total;
-        let naux = dfbs.nbasis();
-
-        let eps = rhf.eps_r();
-        let nmo = eps.len();
-        let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
-        let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
-        self.init_quadrature(ymin, ymax)?;
-
-        let c = rhf.mos_r();
-        let c_occ = c.slice(ndarray::s![.., frozen_core..nocc_total]).to_owned();
-        let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
-
-        // (P|ia) RI amplitudes, dressed with V^{-1/2} — identical construction
-        // to `compute_mo` (the AO tensor held within the eri3 budget).
-        let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-        let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
-        let eri3_mo = crate::rimp2::eri3_mo_ov_blocked(
-            op,
-            obs,
-            dfbs,
-            &c_occ,
-            &c_vir,
-            crate::rimp2::eri3_budget_bytes(self.memory_budget_bytes),
-        )?;
-        let eri3_mo_flat = eri3_mo.into_shape_with_order((naux, nocc * nvir)).unwrap();
-        let b_flat = dress_with_metric(&v_inv_sqrt, &eri3_mo_flat.view());
-        drop(eri3_mo_flat);
-
-        let occ_scale: Vec<f64> = (0..nocc).map(|i| eps[frozen_core + i]).collect();
-        let vir_scale: Vec<f64> = (0..nvir).map(|a| eps[nocc_total + a]).collect();
-
-        // Parallel over quadrature points. Only the J (Coulomb) trace survives —
-        // the `laplace_exchange_energy` call that `compute_mo` makes here is the
-        // same-spin piece and is deliberately absent. The per-point terms are
-        // collected and summed in point order: a rayon `.sum()` splits the
-        // reduction by thread count and moves the last bits.
-        let per_point: Vec<f64> = self
-            .points
-            .par_iter()
-            .zip(self.weights.par_iter())
-            .map(|(&t, &w)| {
-                let b_t = weighted_b_mo(&b_flat, &occ_scale, &vir_scale, nocc, nvir, t);
-                -w * sos_j_square_trace(&b_t)
-            })
-            .collect();
-        let e_os: f64 = per_point.iter().sum();
-
-        Ok(e_os)
+        let (energy, quad) =
+            crate::laplace_os::reference_energy(mol, obs, dfbs, op, scf, frozen_core, self)?;
+        (self.points, self.weights) = quad.map_or_else(Default::default, |q| (q.points, q.weights));
+        Ok(energy)
     }
 
     /// Laplace SOS-MP2, AO formulation via pseudo-densities. Returns the
@@ -1340,10 +1270,7 @@ impl LaplaceMp2 {
         let naux = dfbs.nbasis();
 
         let eps = rhf.eps_r();
-        let nmo = eps.len();
-        let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
-        let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
-        self.init_quadrature(ymin, ymax)?;
+        self.fit_closed_shell(rhf, nocc_total)?;
 
         // Same resident-tensor pre-flight as compute_ao: charge the larger of
         // the dressing stage (eri3_flat + b_flat_ao + metric) and the
@@ -1359,7 +1286,8 @@ impl LaplaceMp2 {
                      two co-resident naux*nbas^2 tensors during the metric dressing, or \
                      b_ao co-resident with a worst-case-dense b_sparse during sparsification, \
                      plus the naux^2 metric) but the budget is {:.2} GB. Raise \
-                     [memory] budget_gb / FERRIC_MEM_BUDGET_GB, or use compute_sos_mo.",
+                     [memory] budget_gb / FERRIC_MEM_BUDGET_GB, or use the \"mo\" formulation \
+                     (compute_sos_mo), which moves its tensors to disk.",
                     peak_bytes as f64 / 1e9,
                     budget as f64 / 1e9,
                 )));
@@ -1469,10 +1397,7 @@ impl LaplaceMp2 {
     ) -> Result<(f64, crate::laplace_local::LocalStats), FerricError> {
         let nocc_total = mol.nelec() as usize / 2;
         active_occ(nocc_total, frozen_core)?;
-        let eps = rhf.eps_r();
-        let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
-        let ymax = 2.0 * (eps[eps.len() - 1] - eps[0]);
-        self.init_quadrature(ymin, ymax)?;
+        self.fit_closed_shell(rhf, nocc_total)?;
         crate::laplace_local::sos_local_energy(
             mol,
             obs,
@@ -1581,6 +1506,8 @@ impl SosFormulation {
 /// Laplace SOS-MP2: `E = c_os · E_OS`, with `E_OS` from the Laplace-transformed
 /// opposite-spin MP2 expression.
 ///
+/// [`SosFormulation::Mo`] also takes UHF and ROHF references (see
+/// [`LaplaceMp2::compute_sos_mo`]; ROHF is the doubles term only).
 /// `formulation` selects the MO or AO algebra; both compute the same quantity
 /// and agree to quadrature/RI round-off (this is asserted in the module tests).
 /// With `c_os = 1.0` the returned `e_os` reproduces
@@ -1602,28 +1529,34 @@ pub fn laplace_sos_mp2(
 }
 
 /// [`laplace_sos_mp2_with_basis`] on the system `aux` was prepared on (see [`PreparedAux`]):
-/// `rhf` is checked against that system first
+/// `scf` is checked against that system first
 /// ([`PreparedAux::check_reference`]).
-/// The reference must be a closed-shell restricted (RHF / RKS) result
-/// ([`PreparedAux::check_restricted_reference`]).
+/// [`SosFormulation::Mo`] takes a restricted, unrestricted or restricted
+/// open-shell reference (the last without the singles term, see
+/// [`LaplaceMp2::compute_sos_mo`]); the other formulations need a closed-shell
+/// restricted (RHF / RKS) result.
 /// A system with no virtual orbitals is refused
 /// ([`PreparedAux::check_virtual_orbitals`]).
 pub fn laplace_sos_mp2_on(
     aux: &PreparedAux<'_>,
-    rhf: &ScfResult,
+    scf: &ScfResult,
     config: &SosMp2Config,
     formulation: SosFormulation,
 ) -> Result<SosMp2Result, FerricError> {
     let sys = aux.system();
-    aux.check_restricted_reference(rhf)?;
-    aux.check_virtual_orbitals("laplace_sos_mp2_on", rhf)?;
+    if formulation == SosFormulation::Mo {
+        aux.check_reference(scf)?;
+    } else {
+        aux.check_restricted_reference(scf)?;
+    }
+    aux.check_virtual_orbitals("laplace_sos_mp2_on", scf)?;
     laplace_sos_mp2_with_basis(
         sys.mol(),
         sys.basis(),
         sys.basis_set(),
         aux.basis(),
         sys.op(),
-        rhf,
+        scf,
         config,
         formulation,
     )
@@ -1660,6 +1593,13 @@ fn sos_mp2_dispatch(
         return Err(FerricError::General(format!(
             "laplace_sos_mp2: c_os must be finite (got {})",
             config.c_os
+        )));
+    }
+    if formulation != SosFormulation::Mo && rhf.spin != ferric_scf::Spin::Restricted {
+        return Err(FerricError::General(format!(
+            "laplace_sos_mp2: the {formulation:?} formulation needs a closed-shell restricted \
+             reference, not {:?}; the \"mo\" formulation takes open shells",
+            rhf.spin
         )));
     }
     let mut laplace = LaplaceMp2::new(config.n_quad);

@@ -292,17 +292,9 @@ an auxiliary basis is given.
 $E_{\mathrm{NBS}}$ is second-order perturbation theory for the single
 excitations: $\langle\Phi_i^a|H|0\rangle = F^\sigma_{ia}$ in the
 semicanonical basis, squared and divided by the orbital-energy gap, which
-is negative. Frozen-core orbitals are left out. The loop of
-`SemicanonicalSpin::singles_energy` starts at the first active orbital:
-
-<!-- excerpt: ferric-mp2/src/opmp3_reference.rs::singles_energy -->
-```rust
-for i in first..self.nocc {
-    for (a, &f) in self.f_ov.row(i).iter().enumerate() {
-        e += f * f / (self.eps[i] - self.eps[self.nocc + a]);
-    }
-}
-```
+is negative. Frozen-core orbitals are left out. The sum is the one ROHF-MP2
+uses, `ferric-scf/src/singles.rs::spin_singles_energy`, derived in section
+@sec:unrestricted-ri-mp2-singles; its loop starts at the first active orbital.
 
 > **Verified equation @eq:opmp3-5** · reference energy and non-Brillouin singles
 >
@@ -325,7 +317,7 @@ for i in first..self.nocc {
 >
 > <!-- verified: id=opmp3.reference; script=scripts/opmp3_identities_sympy.py; claim=e2; runner=crates/ferric-python/tests/test_opmp3_identities_sympy.py; code=ferric-mp2/src/opmp3_reference.rs::{opmp3_reference,singles_energy}; rust_test=ferric-mp2/tests/opmp3.rs::reference_path_rebuilds_e_hf_and_e_nbs_and_matches_pyscf_rohf; registry=opmp3 -->
 
-The model has no frozen core; the loop above skips frozen orbitals by its
+The model has no frozen core; the loop skips frozen orbitals by its
 start index. The same quantities are also checked against independent
 codes: PySCF's ROHF $E_2$ and $E_3$ channels on OH, and the Q-Chem 6.4
 values of the paper's own tests for $E_{\mathrm{HF}}[\rho]$, $E_{\mathrm{NBS}}$,
@@ -394,24 +386,25 @@ $v^4$ block is formed:
   symmetrized $R$ nor $T^{(2)}$ is stored. Three $v\times v\times ov$ GEMMs
   per $(i,k)$, $6o^3v^3$ flops.
 
-The body of the ring loop, for one $k$ and a panel `i0..i1` of the first index of
+The body of the ring loop, for one $k$ and a panel `r` of first indices of
 $R$, `ferric-mp2/src/opmp3_closed_shell.rs::ring_k_terms`:
 
 <!-- excerpt: ferric-mp2/src/opmp3_closed_shell.rs::ring_k_terms -->
 ```rust
-if (i0..i1).contains(&i) {
+if r.columns_of(Fixed::First(i)).is_some() {
     with_pair_slab(t1, (no, nv), (i, k), buf, |tik| {
         let mut x = Array2::zeros((nv, no * nv));
         gemm_acc(1.0, tik, kern.m.view(), &mut x.view_mut());
         gemm_acc(-1.0, tik.t(), kern.g.view(), &mut x.view_mut());
-        scatter(r.data, no, nv, i - i0, true, 2.0, &x);
+        r.add(Fixed::First(i), false, 2.0, x.view());
     })?;
 }
+let (l0, l1) = r.range;
 with_pair_slab(t1, (no, nv), (k, i), buf, |tki| {
-    let mut c = Array2::zeros((nv, (i1 - i0) * nv));
-    let j = kern.j.slice(s![.., i0 * nv..i1 * nv]);
+    let mut c = Array2::zeros((nv, (l1 - l0) * nv));
+    let j = kern.j.slice(s![.., l0 * nv..l1 * nv]);
     gemm_acc(1.0, tki, j, &mut c.view_mut());
-    scatter(r.data, no, nv, i, false, -2.0, &c);
+    r.add(Fixed::Second(i), false, -2.0, c.view());
 })?;
 ```
 
@@ -419,7 +412,11 @@ with_pair_slab(t1, (no, nv), (k, i), buf, |tki| {
 |---|---|
 | $T_{ik}$, $T_{ki}$ ($v\times v$ slabs $[a,c]$) | `tik`, `tki` from `with_pair_slab(t1, (no, nv), (i, k), ..)`, `(k, i)` |
 | $g_k$, $J_k$, $M_k$ | `g`, `j`, `m` of `RingKernels` |
-| $2X$ into $R_{i\,\cdot}$, $-2C$ into $R_{\cdot\, i}$ | `scatter(.., true, 2.0, ..)`, `scatter(.., false, -2.0, ..)` |
+| $2X$ into $R_{i\,\cdot}$, $-2C$ into $R_{\cdot\, i}$ | `SlabPanel::add` at `Fixed::First(i)` with 2, at `Fixed::Second(i)` with −2 |
+
+MP3 is this route stopped early:
+`ferric-mp2/src/opmp3_closed_shell.rs::cs_mp3_energies` takes
+$E^{(3)} = \sum R\,T^{(1)}$ panel by panel, so it stores no $R$ and forms no $W$.
 
 Two $o^2v^2$ tensors exist, $T^{(1)}$ and $R$, next to $B_{oo}$, $B_{ov}$ and
 $B_{vv}$; the plan `cs_opmp3_memory_plan` charges each stage's co-resident set.
@@ -430,9 +427,9 @@ recomputed from the integrals when the disk has no room either. The panel
 widths follow from the molecule and the budget alone, so the energy has the
 same bits wherever the tensors live. For the uracil dimer of S22 in
 aug-cc-pVDZ (16 frozen core, aug-cc-pVDZ-RIFIT: $o = 42$, $v = 382$, 440 basis
-and 1336 auxiliary functions) the spin-blocked route plans 36.45 GB; the
-closed-shell route needs 7.09 GB to keep everything in memory and 1.42 GB
-at its minimum. For the adenine-thymine pairs ($o = 49$, $v = 468$) the
+and 1336 auxiliary functions) the closed-shell route needs 7.09 GB to keep
+everything in memory and 1.42 GB at its minimum; the spin-blocked route needs
+9.97 GB and 0.81 GB. For the adenine-thymine pairs ($o = 49$, $v = 468$) the
 minimum is 2.74 GB, set by the packed $\tau^\pm$. A closed-shell reference
 with RI integrals takes this route by default; open shells and exact
 integrals take the spin-blocked one, which is also its test oracle. The CLI

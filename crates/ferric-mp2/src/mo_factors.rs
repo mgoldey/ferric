@@ -18,11 +18,13 @@
 //! and a dense tensor gives the bits [`crate::mo_transform::DressedRi`]
 //! always gave (chunks of `MO_STREAM_CHUNK` from row 0).
 
-use crate::rimp2::{mo_transform_rows, DressRows};
+use crate::rimp2::{mo_transform_rows_into, DressRows};
 use ferric_core::FerricError;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_tensors::store::{PanelStore, Panels, Residency, Tier};
-use ndarray::{s, Array2, ArrayView2, ArrayView3, CowArray, Ix2};
+use ndarray::{
+    s, Array2, ArrayBase, ArrayView2, ArrayView3, ArrayViewMut2, CowArray, DataMut, Ix2, OwnedRepr,
+};
 
 /// One requested dressed block: `c_leftᵀ (Q|μν) c_right`, flattened to
 /// `nleft·nright` columns.
@@ -83,22 +85,31 @@ impl<'p, 'v> PairRows<'p, 'v> {
 
     /// Pair `k`'s MO rows `(r.len(), width)` for the local AO rows `r`.
     fn rows(&self, k: usize, r: std::ops::Range<usize>) -> Array2<f64> {
+        let mut mo = Array2::zeros((r.len(), self.pairs[k].width()));
+        self.rows_into(k, r, mo.view_mut());
+        mo
+    }
+
+    /// [`rows`](Self::rows) written over `out`.
+    fn rows_into(&self, k: usize, r: std::ops::Range<usize>, out: ArrayViewMut2<'_, f64>) {
         let p = self.pairs[k];
         let rows = self.ao.slice(s![r.clone(), .., ..]);
         let Some(l) = self.lead[k] else {
-            return mo_transform_rows(rows, p.left, p.right);
+            return mo_transform_rows_into(rows, p.left, p.right, out);
         };
         let mut c = self.cache.borrow_mut();
         if !matches!(&*c, Some((s0, lk, _)) if *s0 == r.start && *lk == l) {
             *c = Some((r.start, l, crate::rimp2::mo_half_rows(rows, p.left)));
         }
         let half = &c.as_ref().expect("just filled").2;
-        crate::rimp2::mo_transform_rows_from_half(half.view(), p.right)
+        crate::rimp2::mo_transform_rows_from_half_into(half.view(), p.right, out)
     }
 }
 
-/// Dressed blocks accumulated from AO rows fed in increasing aux order.
-pub(crate) struct DressStream<'a> {
+/// Dressed blocks accumulated from AO rows fed in increasing aux order, into
+/// arrays of its own ([`new`](Self::new)) or the caller's
+/// ([`over`](Self::over)).
+pub(crate) struct DressStream<'a, S: DataMut<Elem = f64> = OwnedRepr<f64>> {
     m: &'a Array2<f64>,
     dress: DressRows,
     /// The pairs [`feed`](Self::feed) transforms AO rows with (empty for a
@@ -108,7 +119,7 @@ pub(crate) struct DressStream<'a> {
     widths: Vec<usize>,
     band: (usize, usize),
     chunk: usize,
-    out: Vec<Array2<f64>>,
+    out: Vec<ArrayBase<S, Ix2>>,
     /// MO rows of a chunk that straddles two fed blocks, one per pair
     /// (allocated on first use: a dense tensor fed whole never needs them,
     /// its short last chunk included).
@@ -142,16 +153,31 @@ impl<'a> DressStream<'a> {
         band: (usize, usize),
         chunk: usize,
     ) -> Self {
-        let rows = band.1 - band.0;
+        let out = widths.iter().map(|&w| zeroed(band.1 - band.0, w)).collect();
+        Self::over(m, out, band, chunk)
+    }
+}
+
+/// A zeroed output block.
+fn zeroed(rows: usize, width: usize) -> Array2<f64> {
+    ferric_core::memory::zeros_huge_paged((rows, width))
+}
+
+impl<'a, S: DataMut<Elem = f64>> DressStream<'a, S> {
+    /// A stream that adds the dressed rows `band` to the blocks `out`, which
+    /// must arrive zeroed; set `pairs` to [`feed`](Self::feed) it AO rows.
+    fn over(
+        m: &'a Array2<f64>,
+        out: Vec<ArrayBase<S, Ix2>>,
+        band: (usize, usize),
+        chunk: usize,
+    ) -> Self {
         DressStream {
             m,
             dress: DressRows::of(m),
             pairs: &[],
-            out: widths
-                .iter()
-                .map(|&w| ferric_core::memory::zeros_huge_paged((rows, w)))
-                .collect(),
-            widths,
+            widths: out.iter().map(ArrayBase::ncols).collect(),
+            out,
             band,
             chunk: chunk.max(1),
             pend: Vec::new(),
@@ -163,7 +189,7 @@ impl<'a> DressStream<'a> {
     fn dress_into(&mut self, q0: usize, k: usize, mo: ArrayView2<'_, f64>) {
         let q1 = q0 + mo.nrows();
         self.dress
-            .chunk(self.m, self.band, (q0, q1), &mo, &mut self.out[k]);
+            .chunk(self.m, self.band, (q0, q1), &mo, self.out[k].view_mut());
     }
 
     fn flush(&mut self) {
@@ -185,7 +211,10 @@ impl<'a> DressStream<'a> {
     /// [`PairRows`] (pairs sharing `c_left` share the half-transform).
     pub(crate) fn feed(&mut self, q0: usize, ao: ArrayView3<'_, f64>) -> Result<(), FerricError> {
         let rows = PairRows::new(self.pairs, ao);
-        self.feed_with(q0, ao.shape()[0], |k, r| CowArray::from(rows.rows(k, r)))
+        let whole = |k, r| CowArray::from(rows.rows(k, r));
+        self.feed_with(q0, ao.shape()[0], whole, |k, r, out| {
+            rows.rows_into(k, r, out)
+        })
     }
 
     /// Feed MO rows already transformed, one `(n, width_k)` block per output
@@ -204,17 +233,24 @@ impl<'a> DressStream<'a> {
             )));
         }
         let n = mo.first().map_or(0, |b| b.nrows());
-        self.feed_with(q0, n, |k, r| CowArray::from(mo[k].slice(s![r, ..])))
+        self.feed_with(
+            q0,
+            n,
+            |k, r| CowArray::from(mo[k].slice(s![r, ..])),
+            |k, r, mut out| out.assign(&mo[k].slice(s![r, ..])),
+        )
     }
 
     /// The chunking shared by [`feed`](Self::feed) and
     /// [`feed_mo`](Self::feed_mo): `mo_of(k, rows)` gives output `k`'s MO rows
-    /// for the local rows `rows` of the `n` fed.
+    /// for the local rows `rows` of the `n` fed, and `mo_into(k, rows, out)`
+    /// writes them over the part `out` of a chunk that straddles two blocks.
     fn feed_with<'m>(
         &mut self,
         q0: usize,
         n: usize,
         mo_of: impl Fn(usize, std::ops::Range<usize>) -> CowArray<'m, f64, Ix2>,
+        mo_into: impl Fn(usize, std::ops::Range<usize>, ArrayViewMut2<'_, f64>),
     ) -> Result<(), FerricError> {
         let pos = *self.pos.get_or_insert(q0);
         if q0 != pos {
@@ -245,11 +281,9 @@ impl<'a> DressStream<'a> {
                         .map(|&w| Array2::zeros((rows, w)))
                         .collect();
                 }
-                for k in 0..self.widths.len() {
-                    let mo = mo_of(k, r..r + take);
-                    self.pend[k]
-                        .slice_mut(s![self.pend_len..self.pend_len + take, ..])
-                        .assign(&mo);
+                let at = self.pend_len..self.pend_len + take;
+                for (k, pend) in self.pend.iter_mut().enumerate() {
+                    mo_into(k, r..r + take, pend.slice_mut(s![at.clone(), ..]));
                 }
                 self.pend_len += take;
             }
@@ -263,7 +297,7 @@ impl<'a> DressStream<'a> {
     }
 
     /// The dressed blocks `(band rows, width)`, one per pair, in pair order.
-    pub(crate) fn finish(mut self) -> Vec<Array2<f64>> {
+    pub(crate) fn finish(mut self) -> Vec<ArrayBase<S, Ix2>> {
         self.flush();
         self.out
     }
@@ -418,6 +452,30 @@ pub fn dressed_mo_blocks(
     let mut stream = DressStream::new(m, pairs, band, chunk);
     src.for_each_block(|blk| stream.feed(blk.p0, blk.data))?;
     Ok(stream.finish())
+}
+
+/// [`dressed_mo_blocks`] (all output rows) written over `out`, one block
+/// `(m rows, width)` per pair: no second copy beside the caller's.
+pub fn dressed_mo_blocks_into(
+    src: &mut ThreeIndexSource,
+    m: &Array2<f64>,
+    pairs: &[MoPair<'_>],
+    chunk: usize,
+    mut out: Vec<ArrayViewMut2<'_, f64>>,
+) -> Result<(), FerricError> {
+    let shapes = pairs.iter().map(|p| (m.nrows(), p.width()));
+    if !shapes.eq(out.iter().map(|b| b.dim())) {
+        return Err(FerricError::General(format!(
+            "dressed MO blocks: the outputs are not one ({}, width) block per pair",
+            m.nrows()
+        )));
+    }
+    out.iter_mut().for_each(|b| b.fill(0.0));
+    let mut stream = DressStream::over(m, out, (0, m.nrows()), chunk);
+    stream.pairs = pairs;
+    src.for_each_block(|blk| stream.feed(blk.p0, blk.data))?;
+    stream.finish();
+    Ok(())
 }
 
 /// [`dressed_mo_blocks`] from a dense AO tensor `(naux, nao, nao)` held in core.
@@ -620,7 +678,31 @@ pub fn ov_panels<'p>(
     residencies: &[Residency],
     what: &str,
 ) -> Result<Vec<Panels<'p>>, FerricError> {
-    let naux = m.nrows();
+    ov_panels_by(
+        move |jp: &[MoPair<'_>], out: Vec<ArrayViewMut2<'_, f64>>| {
+            let mut guard = src.borrow_mut();
+            let ao = guard.as_mut().ok_or_else(released)?;
+            dressed_mo_blocks_into(ao, m, jp, chunk, out)
+        },
+        m.nrows(),
+        pairs,
+        residencies,
+        what,
+    )
+}
+
+/// [`ov_panels`] with the dressed blocks of a list of pairs written by
+/// `blocks(pairs, out)` over `out`, `(naux, width)` each (one pass over
+/// whatever source it reads): a panel is dressed in place. A recomputed
+/// factor keeps a clone of `blocks`; a stored one does not, so a closure that
+/// owns its source (an `Rc`) frees it once every factor is filled.
+pub fn ov_panels_by<'p>(
+    blocks: impl Fn(&[MoPair<'_>], Vec<ArrayViewMut2<'_, f64>>) -> Result<(), FerricError> + Clone + 'p,
+    naux: usize,
+    pairs: &[MoPair<'p>],
+    residencies: &[Residency],
+    what: &str,
+) -> Result<Vec<Panels<'p>>, FerricError> {
     let whole = |k: usize| {
         residencies[k].tier != Tier::Recompute && residencies[k].panel_rows >= pairs[k].left.ncols()
     };
@@ -628,12 +710,9 @@ pub fn ov_panels<'p>(
     let mut out: Vec<Option<Panels<'p>>> = (0..pairs.len()).map(|_| None).collect();
     if !joint.is_empty() {
         let jp: Vec<MoPair<'_>> = joint.iter().map(|&k| pairs[k]).collect();
-        let blocks = {
-            let mut guard = src.borrow_mut();
-            let ao = guard.as_mut().ok_or_else(released)?;
-            dressed_mo_blocks(ao, m, &jp, None, chunk)?
-        };
-        for (&k, b) in joint.iter().zip(blocks) {
+        let mut whole: Vec<_> = jp.iter().map(|p| zeroed(naux, p.width())).collect();
+        blocks(&jp, whole.iter_mut().map(|b| b.view_mut()).collect())?;
+        for (&k, b) in joint.iter().zip(whole) {
             let (rows, cols) = (pairs[k].left.ncols(), naux * pairs[k].right.ncols());
             let r = &residencies[k];
             let store = match r.tier {
@@ -664,6 +743,7 @@ pub fn ov_panels<'p>(
         if slot.is_none() {
             let pair = pairs[k];
             let (nl, nr) = (pair.left.ncols(), pair.right.ncols());
+            let blocks = blocks.clone();
             *slot = Some(Panels::build(
                 nl,
                 naux * nr,
@@ -672,16 +752,10 @@ pub fn ov_panels<'p>(
                 move |l0, mut view| {
                     let n = view.nrows();
                     let left = pair.left.slice(s![.., l0..l0 + n]).to_owned();
-                    let mut guard = src.borrow_mut();
-                    let ao = guard.as_mut().ok_or_else(released)?;
-                    let b =
-                        dressed_mo_blocks(ao, m, &[MoPair::new(&left, pair.right)], None, chunk)?
-                            .pop()
-                            .expect("one pair in, one block out");
-                    view.as_slice_mut()
-                        .expect("a whole panel is contiguous")
-                        .copy_from_slice(b.as_slice().expect("a standard-layout block"));
-                    Ok(())
+                    let panel = view.as_slice_mut().expect("a whole panel is contiguous");
+                    let b = ArrayViewMut2::from_shape((naux, n * nr), panel)
+                        .map_err(|e| FerricError::General(format!("dressed panel: {e}")))?;
+                    blocks(&[MoPair::new(&left, pair.right)], vec![b])
                 },
             )?);
         }
@@ -730,7 +804,41 @@ fn panel_data<'a>(
 /// so the tier changes no bit.
 pub fn ov_pair_loop<'p, T: Send>(
     left: &mut Panels<'p>,
-    mut right: Option<&mut Panels<'p>>,
+    right: Option<&mut Panels<'p>>,
+    (nvl, nvr): (usize, usize),
+    triangular: bool,
+    wave: usize,
+    task: impl Fn(usize, ArrayView2<'_, f64>) -> T + Sync + Send,
+    consume: impl FnMut(usize, T),
+) -> Result<(), FerricError> {
+    ov_pair_loop_signed(
+        PairFactors { left, right },
+        None,
+        (nvl, nvr),
+        triangular,
+        wave,
+        task,
+        consume,
+    )
+}
+
+/// The left and right occupied-panel factors of a pair loop (`right: None`:
+/// `left` itself).
+pub struct PairFactors<'b, 'p> {
+    /// `B_i(P|ia)`.
+    pub left: &'b mut Panels<'p>,
+    /// `B_j(P|jb)`.
+    pub right: Option<&'b mut Panels<'p>>,
+}
+
+/// [`ov_pair_loop`] over a signed interaction,
+/// `g_i = B₊ᵢᵀ B₊ − B₋ᵢᵀ B₋` ([`crate::rimp2::SignedBOv`]); `neg: None` is the
+/// one-factor loop. `pos` and `neg` must have the same occupied orbitals and
+/// panel heights; their aux dimensions may differ. Two GEMMs per block where
+/// one factor needs one, in the order of [`crate::rimp2::signed_pair_block`].
+pub fn ov_pair_loop_signed<'p, T: Send>(
+    pos: PairFactors<'_, 'p>,
+    neg: Option<PairFactors<'_, 'p>>,
     (nvl, nvr): (usize, usize),
     triangular: bool,
     wave: usize,
@@ -738,78 +846,36 @@ pub fn ov_pair_loop<'p, T: Send>(
     mut consume: impl FnMut(usize, T),
 ) -> Result<(), FerricError> {
     use rayon::prelude::*;
-    let nl = left.rows();
-    let (nr, rcols, pr) = match right.as_deref() {
-        Some(r) => (r.rows(), r.cols(), r.panel_rows()),
-        None => (nl, left.cols(), left.panel_rows()),
+    let nl = pos.left.rows();
+    let nr = pos.right.as_deref().map_or(nl, |r| r.rows());
+    let pl = pos.left.panel_rows().max(1);
+    let shape = PairShape {
+        nl,
+        nr,
+        nvl,
+        nvr,
+        pl,
+        triangular,
     };
-    let naux = left.cols().checked_div(nvl).unwrap_or(0);
-    if left.cols() != naux * nvl || rcols != naux * nvr {
-        return Err(FerricError::General(format!(
-            "RI pair loop: rows of {} and {rcols} f64 are not naux x {nvl} and naux x {nvr}",
-            left.cols(),
-        )));
-    }
-    let j_lo = |i: usize| if triangular { i.min(nr) } else { 0 };
-    let (pl, pr) = (left.panel_rows().max(1), pr.max(1));
+    let mut pos = HeldPair::new(pos, shape)?;
+    let mut neg = neg.map(|f| HeldPair::new(f, shape)).transpose()?;
     let wave = wave.max(1);
-    let (mut lbuf, mut rbuf, mut nobuf) = (Vec::new(), Vec::new(), Vec::new());
-    for kl in 0..left.npanels() {
+    for kl in 0..nl.div_ceil(pl) {
         let i0 = kl * pl;
         let i1 = (i0 + pl).min(nl);
-        // The left panel is held through its waves: borrowed in memory, else
-        // read or regenerated once into `lbuf`. When the right factor is the
-        // left one, its panel `kl` is that same data.
-        let lmem = left.store().and_then(PanelStore::as_memory).is_some();
-        if !lmem {
-            panel_data(left, kl, &mut lbuf)?;
+        pos.hold(kl)?;
+        if let Some(n) = neg.as_mut() {
+            n.hold(kl)?;
         }
         let mut w0 = i0;
         while w0 < i1 {
             let w1 = (w0 + wave).min(i1);
             let mut gs: Vec<Array2<f64>> = (w0..w1)
-                .map(|i| Array2::zeros((nvl, (nr - j_lo(i)) * nvr)))
+                .map(|i| Array2::zeros((nvl, (nr - shape.j_lo(i)) * nvr)))
                 .collect();
-            for kj in j_lo(w0) / pr..nr.div_ceil(pr) {
-                let j0 = kj * pr;
-                let j1 = (j0 + pr).min(nr);
-                let (ld, rd): (&[f64], &[f64]) = if lmem {
-                    let st = left.store().expect("in memory");
-                    let ld = stored_panel(st, kl, &mut nobuf)?;
-                    let rd = match right.as_deref_mut() {
-                        Some(r) => panel_data(r, kj, &mut rbuf)?,
-                        None => stored_panel(st, kj, &mut rbuf)?,
-                    };
-                    (ld, rd)
-                } else {
-                    let rd = match right.as_deref_mut() {
-                        Some(r) => panel_data(r, kj, &mut rbuf)?,
-                        None if kj == kl => &lbuf[..],
-                        None => panel_data(left, kj, &mut rbuf)?,
-                    };
-                    (&lbuf[..], rd)
-                };
-                let bl =
-                    ArrayView2::from_shape((naux, (i1 - i0) * nvl), ld).expect("left panel shape");
-                let br =
-                    ArrayView2::from_shape((naux, (j1 - j0) * nvr), rd).expect("right panel shape");
-                gs.par_iter_mut().enumerate().for_each(|(k, g)| {
-                    let i = w0 + k;
-                    let lo = j_lo(i);
-                    let from = lo.max(j0);
-                    if from >= j1 {
-                        return;
-                    }
-                    let b_i = bl.slice(s![.., (i - i0) * nvl..(i - i0 + 1) * nvl]);
-                    let b_r = br.slice(s![.., (from - j0) * nvr..]);
-                    ndarray::linalg::general_mat_mul(
-                        1.0,
-                        &b_i.t(),
-                        &b_r,
-                        0.0,
-                        &mut g.slice_mut(s![.., (from - lo) * nvr..(j1 - lo) * nvr]),
-                    );
-                });
+            pos.add_blocks(kl, w0, (1.0, 0.0), &mut gs)?;
+            if let Some(n) = neg.as_mut() {
+                n.add_blocks(kl, w0, (-1.0, 1.0), &mut gs)?;
             }
             let parts: Vec<T> = gs
                 .into_par_iter()
@@ -823,6 +889,149 @@ pub fn ov_pair_loop<'p, T: Send>(
         }
     }
     Ok(())
+}
+
+/// The index space of one pair loop: `nl`/`nr` left/right occupied orbitals,
+/// `nvl`/`nvr` virtuals, the left panel height `pl`.
+#[derive(Clone, Copy)]
+struct PairShape {
+    nl: usize,
+    nr: usize,
+    nvl: usize,
+    nvr: usize,
+    pl: usize,
+    triangular: bool,
+}
+
+impl PairShape {
+    /// First `j` of occupied `i`'s block.
+    fn j_lo(&self, i: usize) -> usize {
+        if self.triangular {
+            i.min(self.nr)
+        } else {
+            0
+        }
+    }
+}
+
+/// One factor (pair) of [`ov_pair_loop_signed`] with the read buffers of its
+/// left and right panels.
+struct HeldPair<'b, 'p> {
+    f: PairFactors<'b, 'p>,
+    shape: PairShape,
+    naux: usize,
+    pr: usize,
+    /// Whether the left factor is in memory (its panel is then borrowed).
+    lmem: bool,
+    lbuf: Vec<f64>,
+    rbuf: Vec<f64>,
+}
+
+impl<'b, 'p> HeldPair<'b, 'p> {
+    fn new(f: PairFactors<'b, 'p>, shape: PairShape) -> Result<Self, FerricError> {
+        let PairShape { nvl, nvr, .. } = shape;
+        let (rows, cols, pr) = match f.right.as_deref() {
+            Some(r) => (r.rows(), r.cols(), r.panel_rows()),
+            None => (f.left.rows(), f.left.cols(), f.left.panel_rows()),
+        };
+        let naux = f.left.cols().checked_div(nvl).unwrap_or(0);
+        if f.left.cols() != naux * nvl || cols != naux * nvr {
+            return Err(FerricError::General(format!(
+                "RI pair loop: rows of {} and {cols} f64 are not naux x {nvl} and naux x {nvr}",
+                f.left.cols(),
+            )));
+        }
+        if (f.left.rows(), rows, f.left.panel_rows().max(1)) != (shape.nl, shape.nr, shape.pl) {
+            return Err(FerricError::General(format!(
+                "RI pair loop: the two signed factors differ: {} x {rows} occupied orbitals in \
+                 left panels of {}, expected {} x {} in panels of {}",
+                f.left.rows(),
+                f.left.panel_rows(),
+                shape.nl,
+                shape.nr,
+                shape.pl
+            )));
+        }
+        let lmem = f.left.store().and_then(PanelStore::as_memory).is_some();
+        Ok(Self {
+            f,
+            shape,
+            naux,
+            pr: pr.max(1),
+            lmem,
+            lbuf: Vec::new(),
+            rbuf: Vec::new(),
+        })
+    }
+
+    /// Hold left panel `kl` through its waves: borrowed in memory, else read
+    /// or regenerated once into `lbuf`. When the right factor is the left
+    /// one, its panel `kl` is that same data.
+    fn hold(&mut self, kl: usize) -> Result<(), FerricError> {
+        if !self.lmem {
+            panel_data(self.f.left, kl, &mut self.lbuf)?;
+        }
+        Ok(())
+    }
+
+    /// `gs[k] = beta gs[k] + alpha B_iᵀ B_j` for the wave `i = w0 + k` of the
+    /// held left panel `kl`, one GEMM per right panel.
+    fn add_blocks(
+        &mut self,
+        kl: usize,
+        w0: usize,
+        (alpha, beta): (f64, f64),
+        gs: &mut [Array2<f64>],
+    ) -> Result<(), FerricError> {
+        use rayon::prelude::*;
+        let (shape, naux, pr) = (self.shape, self.naux, self.pr);
+        let PairShape { nr, nvl, nvr, .. } = shape;
+        let i0 = kl * shape.pl;
+        let i1 = (i0 + shape.pl).min(shape.nl);
+        let mut nobuf = Vec::new();
+        for kj in shape.j_lo(w0) / pr..nr.div_ceil(pr) {
+            let j0 = kj * pr;
+            let j1 = (j0 + pr).min(nr);
+            let (left, rbuf) = (&mut *self.f.left, &mut self.rbuf);
+            let (ld, rd): (&[f64], &[f64]) = if self.lmem {
+                let st = left.store().expect("in memory");
+                let ld = stored_panel(st, kl, &mut nobuf)?;
+                let rd = match self.f.right.as_deref_mut() {
+                    Some(r) => panel_data(r, kj, rbuf)?,
+                    None => stored_panel(st, kj, rbuf)?,
+                };
+                (ld, rd)
+            } else {
+                let rd = match self.f.right.as_deref_mut() {
+                    Some(r) => panel_data(r, kj, rbuf)?,
+                    None if kj == kl => &self.lbuf[..],
+                    None => panel_data(left, kj, rbuf)?,
+                };
+                (&self.lbuf[..], rd)
+            };
+            let bl = ArrayView2::from_shape((naux, (i1 - i0) * nvl), ld).expect("left panel shape");
+            let br =
+                ArrayView2::from_shape((naux, (j1 - j0) * nvr), rd).expect("right panel shape");
+            gs.par_iter_mut().enumerate().for_each(|(k, g)| {
+                let i = w0 + k;
+                let lo = shape.j_lo(i);
+                let from = lo.max(j0);
+                if from >= j1 {
+                    return;
+                }
+                let b_i = bl.slice(s![.., (i - i0) * nvl..(i - i0 + 1) * nvl]);
+                let b_r = br.slice(s![.., (from - j0) * nvr..]);
+                ndarray::linalg::general_mat_mul(
+                    alpha,
+                    &b_i.t(),
+                    &b_r,
+                    beta,
+                    &mut g.slice_mut(s![.., (from - lo) * nvr..(j1 - lo) * nvr]),
+                );
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Panel `k` of a store: borrowed in memory, read into `buf` on disk.
@@ -1093,7 +1302,7 @@ mod tests {
         let want = dressed_mo_blocks_dense(eri.view(), &m, &pair, chunk)
             .pop()
             .unwrap();
-        let mo = mo_transform_rows(eri.view(), &cl, &cr);
+        let mo = crate::rimp2::mo_transform_rows(eri.view(), &cl, &cr);
         let got = dress_mo_rows(&m, mo.view(), chunk);
         assert!(got
             .iter()

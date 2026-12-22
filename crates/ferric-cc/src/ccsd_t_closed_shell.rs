@@ -192,11 +192,11 @@ use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
+use ferric_tensors::einsum;
 use ferric_tensors::store::decide_tier_dependent;
 use ferric_tensors::store::{storage_policy, PanelStore, Panels, Residency, StoragePolicy, Tier};
-use ferric_tensors::Tensor;
 use ndarray::linalg::general_mat_mul;
-use ndarray::{s, Array2, Array3, Array4, ArrayView2, ArrayView3, ShapeBuilder};
+use ndarray::{s, Array2, Array3, Array4, ArrayView2, ArrayView3, ArrayViewD, IxDyn, ShapeBuilder};
 
 #[cfg(test)]
 thread_local! {
@@ -590,7 +590,7 @@ fn for_each_panel_triple(
                     for kc in kb..n {
                         let held = (kc == kb).then(|| (b0, b.view()));
                         with_ovvv_panel(pc, kc, held, &mut bc, |c0, c| {
-                            f([(a0, a.view()), (b0, b.view()), (c0, c)])
+                            f([(a0, a.view()), (b0, b.view()), (c0, c.view())])
                         })?;
                     }
                     Ok(())
@@ -1070,11 +1070,13 @@ pub fn ccsd_t_closed_shell_on(
     ccsd_t_closed_shell(sys.mol(), sys.basis(), aux.basis(), sys.op(), rhf, cc, cfg)
 }
 
-/// A dressed block `[Aux, p, q]` as `(naux, p q)`.
-fn flat(b: &Tensor<3>) -> Result<ArrayView2<'_, f64>, FerricError> {
-    let v = b.view();
-    let (naux, pq) = (v.shape()[0], v.shape()[1] * v.shape()[2]);
-    v.into_shape_with_order((naux, pq))
+/// The factor `b`, `(naux, p q)` in memory ([`aux_store`]), as `[Aux, p, q]`.
+fn factor_view(b: &PanelStore, p: usize, q: usize) -> Result<ArrayViewD<'_, f64>, FerricError> {
+    let flat = b
+        .as_memory()
+        .ok_or_else(|| FerricError::General("closed-shell (T): factor not in memory".into()))?;
+    let shape = IxDyn(&[flat.nrows(), p, q]);
+    flat.into_shape_with_order(shape)
         .map_err(|e| FerricError::General(format!("closed-shell (T): dressed block: {e}")))
 }
 
@@ -1186,21 +1188,21 @@ pub fn ccsd_t_closed_shell(
     // Chemist blocks (pq|rs) = Σ_P B^P_pq B^P_rs, and the GEMM-ready
     // re-layouts of ovoo and t2.
     let tok = phases.begin("setup: chemist blocks + re-layouts");
-    let (b_ov, b_vv) = (aux_store(b_ov.into_inner())?, aux_store(b_vv.into_inner())?);
+    let b_ov = aux_store(b_ov.into_inner())?;
+    let b_vv = aux_store(b_vv.into_inner())?;
     let ovvv: Option<PanelStore> =
         crate::ovvv_store::build(&b_ov, &b_vv, (no, nv), &ovvv_at)?.into_store();
     // Each B block goes after its last contraction: the triples loop reads
     // the chemist blocks only, unless it rebuilds `ovvv` from B_ov and B_vv.
     let b_vv = ovvv.is_none().then_some(b_vv);
-    let shaped = |g: Array2<f64>, d| {
-        g.into_shape_with_order(d)
-            .map_err(|e| FerricError::General(format!("closed-shell (T): chemist block: {e}")))
-    };
-    let ov = b_ov.as_memory().expect("built in memory");
-    // (ia|lj) and (ia|jb).
-    let ovoo: Array4<f64> = shaped(ov.t().dot(&flat(&b_oo)?), (no, nv, no, no))?;
+    let ov = factor_view(&b_ov, no, nv)?;
+    let ovoo: Array4<f64> = einsum!("Pia,Plj->ialj", &ov, &b_oo)
+        .into_dimensionality()
+        .expect("ovoo 4D");
     drop(b_oo);
-    let ovov: Array4<f64> = shaped(ov.t().dot(&ov), (no, nv, no, nv))?;
+    let ovov: Array4<f64> = einsum!("Pia,Pjb->iajb", &ov, &ov)
+        .into_dimensionality()
+        .expect("ovov 4D");
     let b_ov = ovvv.is_none().then_some(b_ov);
     let vooo = Array4::from_shape_fn((nv, no, no, no), |(a, i, j, l)| ovoo[[i, a, l, j]]);
     drop(ovoo);
@@ -1329,7 +1331,11 @@ pub fn ccsd_t_closed_shell(
         let [ra, rb, rc] = [&panels[0], &panels[1], &panels[2]].map(range);
         let kin = KernelInputs {
             ints: &ints,
-            ovvv: OvvvRows { panels, no, nv },
+            ovvv: OvvvRows {
+                panels: panels.each_ref().map(|(r0, p)| (*r0, p.view())),
+                no,
+                nv,
+            },
             eijk: &eijk,
             ev: &ev,
             no,

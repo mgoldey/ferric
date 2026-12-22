@@ -22,6 +22,9 @@ pub struct BoysResult {
     pub iterations: usize,
     /// Whether the localization converged.
     pub converged: bool,
+    /// Newton iterations after the sweeps ([`boys_localize_with`]; 0 when the
+    /// sweeps converged, and always 0 from [`boys_localize`] itself).
+    pub newton_iters: usize,
 }
 
 /// Boys localization of occupied orbitals.
@@ -158,30 +161,205 @@ pub fn boys_localize(c_occ: &Array2<f64>, dip: &[Array2<f64>; 3], max_iter: usiz
         centers,
         iterations,
         converged,
+        newton_iters: 0,
     }
 }
 
-/// [`boys_localize`] that refuses an unconverged localization.
-///
-/// The sparse Laplace formulations mask the pseudo-densities by the localized
-/// orbitals' domains; orbitals from a localization that stopped short of its
-/// tolerance still span the occupied space but give domains that were not
-/// meant to be used, so the run errors instead of continuing.
+/// [`boys_localize_with`] with the production Newton stage
+/// ([`LAMBDA_BOYS_SOLVER`]): converged Boys orbitals or an error.
 pub fn boys_localize_checked(
     c_occ: &Array2<f64>,
     dip: &[Array2<f64>; 3],
     max_iter: usize,
 ) -> Result<BoysResult, ferric_core::FerricError> {
+    boys_localize_with(c_occ, dip, max_iter, &LAMBDA_BOYS_SOLVER)
+}
+
+/// [`boys_localize`], finished by the Newton stage when the sweeps run out,
+/// that refuses an unconverged localization.
+///
+/// When the sweeps converge, their orbitals are returned bit for bit and
+/// nothing else runs. The sweeps are a coordinate ascent: along a direction
+/// that couples many pairs, of curvature `h` against pair curvatures up to
+/// `h_max`, the error falls by only a fixed factor per sweep, which tends to
+/// 1 as `h/h_max` falls. π systems have such directions, in the valence
+/// virtuals as in the occupieds, and can need more than `max_iter` sweeps.
+/// [`boys_newton_finish`] then goes on from the last sweep. `newton` gives its
+/// targets and iteration cap; `newton.jacobi_sweeps` is not used here.
+///
+/// The refusal: the local methods mask by the localized orbitals' domains;
+/// orbitals from a localization that stopped short of its tolerance still
+/// span the right space but give domains that were not meant to be used, so
+/// the run errors instead of continuing.
+pub fn boys_localize_with(
+    c_occ: &Array2<f64>,
+    dip: &[Array2<f64>; 3],
+    max_iter: usize,
+    newton: &LambdaBoysSolver,
+) -> Result<BoysResult, ferric_core::FerricError> {
     let res = boys_localize(c_occ, dip, max_iter);
     if res.converged {
-        Ok(res)
-    } else {
-        Err(ferric_core::FerricError::Convergence(format!(
-            "Boys localization did not converge in {} sweeps (max {max_iter}); the \
-             domain-truncated Laplace formulation needs converged localized orbitals",
-            res.iterations
-        )))
+        return Ok(res);
     }
+    let (c_loc, newton_iters) = boys_newton_finish(&res.c_loc, dip, newton).map_err(|e| {
+        ferric_core::FerricError::Convergence(format!(
+            "Boys localization did not converge in {} sweeps (max {max_iter}), nor in the \
+             Newton stage after them: {e}. The local truncation needs converged localized \
+             orbitals",
+            res.iterations
+        ))
+    })?;
+    Ok(BoysResult {
+        centers: ferric_integrals::oneelectron::orbital_centroids(dip, &c_loc),
+        c_loc,
+        iterations: res.iterations,
+        converged: true,
+        newton_iters,
+    })
+}
+
+/// Take orbitals `c` that Jacobi sweeps left short of the Boys maximum to it:
+/// [`lambda_boys_newton`] at λ = 0, then a check that the stationary point is
+/// a maximum. Returns the orbitals and the Newton iterations.
+///
+/// The Newton stage follows the gradient, so by itself it could stop on a
+/// saddle whose uphill direction the gradient does not touch (a symmetric
+/// arrangement). The lowest curvature of `−H` decides: negative beyond its
+/// resolution is a saddle, and the orbitals are moved uphill along that
+/// direction and the Newton stage repeated. A zero curvature is a symmetry of
+/// the functional, every point of which is a maximum, and is left alone. One
+/// thread drives a fixed order of operations with no random start.
+pub(crate) fn boys_newton_finish(
+    c: &Array2<f64>,
+    dip: &[Array2<f64>; 3],
+    solver: &LambdaBoysSolver,
+) -> Result<(Array2<f64>, usize), ferric_core::FerricError> {
+    let x: [Array2<f64>; 3] = std::array::from_fn(|k| c.t().dot(&dip[k].dot(c)));
+    let (u, iters) = boys_newton_maximum(&x, solver)?;
+    Ok((c.dot(&u).as_standard_layout().into_owned(), iters))
+}
+
+/// Most saddle points [`boys_newton_maximum`] leaves before it gives up.
+const BOYS_MAX_SADDLES: usize = 8;
+
+/// The rotation part of [`boys_newton_finish`], for dipole matrices `x` in the
+/// basis of the orbitals.
+fn boys_newton_maximum(
+    x: &[Array2<f64>; 3],
+    solver: &LambdaBoysSolver,
+) -> Result<(Array2<f64>, usize), ferric_core::FerricError> {
+    let n = x[0].nrows();
+    let f = Array2::<f64>::zeros((n, n)); // no Fock term: weight λ = 0
+    let mut u = Array2::<f64>::eye(n);
+    let mut iters = 0;
+    for _ in 0..=BOYS_MAX_SADDLES {
+        let nt = lambda_boys_newton(x, &f, LAMBDA_BOYS_PLAIN, &u, solver)?;
+        iters += nt.iters;
+        if !nt.converged {
+            return Err(ferric_core::FerricError::Convergence(format!(
+                "{iters} Newton iterations left max |gradient| {:.2e} (target {:.0e}) and a \
+                 Newton step of {:.2e} rad (target {:.0e})",
+                nt.max_grad, solver.grad_tol, nt.step, solver.step_tol
+            )));
+        }
+        match boys_uphill_from_saddle(x, &f, &nt.u)? {
+            None => return Ok((nt.u, iters)),
+            Some(uphill) => u = uphill,
+        }
+    }
+    Err(ferric_core::FerricError::Convergence(format!(
+        "the Newton stage met more than {BOYS_MAX_SADDLES} saddle points"
+    )))
+}
+
+/// `None` when the stationary rotation `u` is a maximum of the Boys
+/// functional, else a rotation with a higher functional, along the direction
+/// of most negative curvature of `−H`.
+fn boys_uphill_from_saddle(
+    x0: &[Array2<f64>; 3],
+    f0: &Array2<f64>,
+    u: &Array2<f64>,
+) -> Result<Option<Array2<f64>>, ferric_core::FerricError> {
+    use ferric_scf::stability::{davidson_lowest, StabilityConfig};
+    let n = f0.nrows();
+    if n < 2 {
+        return Ok(None);
+    }
+    let (x, f) = rotate_all(x0, f0, u);
+    let system = NewtonSystem::new(&x, &f, LAMBDA_BOYS_PLAIN);
+    // the independent entries κ_pq, p < q, as a vector
+    let pairs: Vec<(usize, usize)> = (0..n)
+        .flat_map(|p| (p + 1..n).map(move |q| (p, q)))
+        .collect();
+    let unpack = |v: &[f64]| {
+        let mut k = Array2::<f64>::zeros((n, n));
+        for (&(p, q), &a) in pairs.iter().zip(v) {
+            k[(p, q)] = a;
+            k[(q, p)] = -a;
+        }
+        k
+    };
+    let diag: Vec<f64> = pairs.iter().map(|&pq| system.prec[pq]).collect();
+    let low = davidson_lowest(
+        pairs.len(),
+        |v: &[f64]| {
+            let h = system.apply(&unpack(v));
+            Ok(pairs.iter().map(|&pq| h[pq]).collect())
+        },
+        &diag,
+        &StabilityConfig {
+            max_iter: 500,
+            ..Default::default()
+        },
+    )?;
+    // The eigenvalue is a Rayleigh quotient, so a negative one is a saddle
+    // whether or not the solve converged; a positive one needs convergence.
+    if low.eigenvalue >= -system.h_flat.max(low.residual) {
+        return if low.converged {
+            Ok(None)
+        } else {
+            Err(ferric_core::FerricError::Convergence(format!(
+                "the lowest curvature at the stationary point did not converge ({:.2e}, \
+                 residual {:.2e}), so it is not known to be a maximum",
+                low.eigenvalue, low.residual
+            )))
+        };
+    }
+    let mut kap = unpack(&low.eigenvector);
+    // Both ways along the direction go up. An eigenvector's sign is arbitrary:
+    // fix it by its largest entry, and take the other way only if it is higher
+    // beyond rounding.
+    let big = pairs.iter().fold(
+        0.0f64,
+        |m, &pq| if kap[pq].abs() > m.abs() { kap[pq] } else { m },
+    );
+    kap *= NEWTON_MAX_STEP / big;
+    let obj = lambda_boys_objective(&x, &f, LAMBDA_BOYS_PLAIN);
+    let round = 64.0 * f64::EPSILON * obj.abs().max(1.0);
+    let moved = |k: &Array2<f64>| -> Result<(Array2<f64>, f64), ferric_core::FerricError> {
+        let u_try = u.dot(&crate::orbital_rotation::cayley_rotation(k)?);
+        let (x_t, f_t) = rotate_all(x0, f0, &u_try);
+        let g = lambda_boys_objective(&x_t, &f_t, LAMBDA_BOYS_PLAIN);
+        Ok((u_try, g))
+    };
+    for _ in 0..=30 {
+        let (plus, g_plus) = moved(&kap)?;
+        let (minus, g_minus) = moved(&-&kap)?;
+        let (best, g) = if g_minus > g_plus + round {
+            (minus, g_minus)
+        } else {
+            (plus, g_plus)
+        };
+        if g > obj + round {
+            return Ok(Some(best));
+        }
+        kap *= 0.5;
+    }
+    Err(ferric_core::FerricError::Convergence(format!(
+        "no step along the uphill direction of a saddle point (curvature {:.2e}) raises the \
+         functional",
+        low.eigenvalue
+    )))
 }
 
 // ---------------------------------------------------------------------------
@@ -808,10 +986,14 @@ pub fn lambda_boys_newton(
                 kap *= 0.5;
             }
             if !accepted {
+                let hint = if lambda > 0.0 {
+                    "; lambda_boys = 0 (plain Boys) avoids this optimiser"
+                } else {
+                    ""
+                };
                 return Err(ferric_core::FerricError::Convergence(format!(
                     "lambda-Boys Newton iteration {iters} found no step that raises the \
-                 objective (max |gradient| {g_max:.2e}); lambda_boys = 0 (plain Boys) \
-                 avoids this optimiser"
+                 objective (max |gradient| {g_max:.2e}){hint}"
                 )));
             }
         };
@@ -862,8 +1044,9 @@ pub fn check_lambda_boys(lambda: f64) -> Result<(), ferric_core::FerricError> {
 }
 
 /// λ-Boys localization of occupied orbitals: converged Boys first
-/// ([`boys_localize_checked`]), then [`lambda_boys_rotation`] from the Boys
-/// orbitals with `f_ao` the AO Fock matrix.
+/// ([`boys_localize_with`], its Newton stage under `solver`'s targets), then
+/// [`lambda_boys_rotation`] from the Boys orbitals with `f_ao` the AO Fock
+/// matrix.
 ///
 /// `lambda = 0` returns the Boys result unchanged, bit for bit (the
 /// optimiser is not run). Otherwise the optimiser is [`lambda_boys_solve`]
@@ -879,7 +1062,7 @@ pub fn lambda_boys_localize_checked(
     solver: &LambdaBoysSolver,
 ) -> Result<(BoysResult, LambdaBoysReport), ferric_core::FerricError> {
     check_lambda_boys(lambda)?;
-    let boys = boys_localize_checked(c_occ, dip, boys_max_sweeps)?;
+    let boys = boys_localize_with(c_occ, dip, boys_max_sweeps, solver)?;
     if lambda == 0.0 {
         return Ok((
             boys,
@@ -926,6 +1109,7 @@ pub fn lambda_boys_localize_checked(
             centers,
             iterations: boys.iterations,
             converged: true,
+            newton_iters: boys.newton_iters,
         },
         report,
     ))
@@ -1377,10 +1561,78 @@ mod tests {
         let nocc = mol.nelec() as usize / 2;
         let c_occ = rhf.mos_r().slice(s![.., ..nocc]).to_owned();
         let dip = dipole(&prep, [0.0, 0.0, 0.0]).unwrap();
-        // One sweep cannot reach the 1e-8 rotation-angle tolerance.
+        // One sweep cannot reach the 1e-8 rotation-angle tolerance, and with
+        // no Newton iterations nothing finishes it.
+        let no_newton = LambdaBoysSolver {
+            newton_iters: 0,
+            ..LAMBDA_BOYS_SOLVER
+        };
         assert!(!boys_localize(&c_occ, &dip, 1).converged);
-        assert!(boys_localize_checked(&c_occ, &dip, 1).is_err());
-        assert!(boys_localize_checked(&c_occ, &dip, 200).is_ok());
+        assert!(boys_localize_with(&c_occ, &dip, 1, &no_newton).is_err());
+        assert!(boys_localize_with(&c_occ, &dip, 200, &no_newton).is_ok());
+        // With the Newton stage the same one sweep ends at a maximum.
+        let r = boys_localize_checked(&c_occ, &dip, 1).unwrap();
+        assert!(r.converged && r.iterations == 1 && r.newton_iters > 0);
+        let x: [Array2<f64>; 3] = std::array::from_fn(|k| r.c_loc.t().dot(&dip[k].dot(&r.c_loc)));
+        let zero = Array2::<f64>::zeros((nocc, nocc));
+        assert!(lambda_boys_max_grad(&x, &zero, 0.0) < 1e-7);
+        assert!(
+            boys_uphill_from_saddle(&x, &zero, &Array2::eye(nocc))
+                .unwrap()
+                .is_none(),
+            "the result is not a maximum"
+        );
+    }
+
+    /// Sweeps that converge are returned bit for bit: the Newton stage does
+    /// not run, on the orbitals, the centers or the sweep count.
+    #[test]
+    fn converged_sweeps_are_returned_bit_for_bit() {
+        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        let bs = basis::bundled("6-31g").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &prep).unwrap();
+        let ctx = ParallelContext::default();
+        let rhf = solve_rhf(&ctx, &mol, &prep, op, &bounds, &RhfConfig::default()).unwrap();
+        let nocc = mol.nelec() as usize / 2;
+        let dip = dipole(&prep, [0.0; 3]).unwrap();
+        let c = rhf.mos_r();
+        let c_occ = c.slice(s![.., ..nocc]).to_owned();
+        let plain = boys_localize(&c_occ, &dip, 200);
+        assert!(plain.converged && plain.iterations > 1);
+        let checked = boys_localize_checked(&c_occ, &dip, 200).unwrap();
+        assert_eq!(checked.newton_iters, 0);
+        assert_eq!(checked.iterations, plain.iterations);
+        let same = |a: &Array2<f64>, b: &Array2<f64>| {
+            a.iter().zip(b).all(|(p, q)| p.to_bits() == q.to_bits())
+        };
+        assert!(same(&checked.c_loc, &plain.c_loc));
+        assert!(same(&checked.centers, &plain.centers));
+    }
+
+    /// A stationary point that is not a maximum is left. Orbitals 0 and 1
+    /// share a centroid and are coupled along z (`z_01 = 1`), so their pair
+    /// gradient `(z_00 − z_11) z_01` vanishes while their pair curvature is
+    /// negative; orbital 2 sits 5 Bohr away. The Newton stage alone sees a
+    /// zero gradient and stays. The maximum is the ±1 combination, `Σ z_ii² =
+    /// 1 + 1 + 25`.
+    #[test]
+    fn boys_newton_maximum_leaves_a_saddle_with_zero_gradient() {
+        let mut z = Array2::<f64>::zeros((3, 3));
+        z[(0, 1)] = 1.0;
+        z[(1, 0)] = 1.0;
+        z[(2, 2)] = 5.0;
+        let x = [Array2::zeros((3, 3)), Array2::zeros((3, 3)), z];
+        let f = Array2::<f64>::zeros((3, 3));
+        let stay = lambda_boys_newton(&x, &f, 0.0, &Array2::eye(3), &LAMBDA_BOYS_SOLVER).unwrap();
+        assert!(stay.converged && stay.iters == 0, "{stay:?}");
+        assert_eq!(lambda_boys_objective(&x, &f, 0.0), 25.0);
+        let (u, iters) = boys_newton_maximum(&x, &LAMBDA_BOYS_SOLVER).unwrap();
+        assert!(iters > 0);
+        let (xr, fr) = rotate_all(&x, &f, &u);
+        let g = lambda_boys_objective(&xr, &fr, 0.0);
+        assert!((g - 27.0).abs() < 1e-12, "functional {g}");
     }
 
     #[test]

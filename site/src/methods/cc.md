@@ -37,7 +37,7 @@ implementations:
   `frozen_core`) drops the lowest orbitals of each spin. When the
   memory budget does not hold its VVVV and OVVV blocks, the solver moves them
   to scratch disk or rebuilds them from the RI factors each iteration; an
-  explicit `[cc] ladder` is an error. Equations:
+  explicit `[cc] ladder` other than `"auto"` is an error. Equations:
   `book/src/16-coupled-cluster/08-uccsd.md#uccsd-equations`.
 
 There is no open-shell CCD or EOM-CCSD, and no ROHF-reference CCSD: ROHF

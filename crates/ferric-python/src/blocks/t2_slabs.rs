@@ -9,7 +9,7 @@
 use super::make_err;
 use ferric_core::orbitals::OrbitalSpace;
 use ferric_mp2::rimp2::SpinScaling;
-use ferric_tensors::store::{Residency, Tier};
+use ferric_tensors::store::Residency;
 use numpy::{PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
@@ -46,16 +46,7 @@ pub(super) fn mp2_t2_densities<'py>(
     c_os: f64,
     c_ss: f64,
 ) -> PyResult<Densities<'py>> {
-    let tier = match storage {
-        "memory" => Tier::Memory,
-        "disk" => Tier::Disk,
-        "recompute" => Tier::Recompute,
-        other => {
-            return Err(crate::errors::input_err(format!(
-                "storage must be \"memory\", \"disk\" or \"recompute\", not {other:?}"
-            )))
-        }
-    };
+    let tier = super::store::parse_tier(storage)?;
     let b = b_ov.as_array().to_owned();
     let eps = eps.as_array().to_vec();
     let (naux, nov) = b.dim();

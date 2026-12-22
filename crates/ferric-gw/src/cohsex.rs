@@ -92,20 +92,30 @@ fn guard_m_proj(
     Err(FerricError::General(format!("project_b_into_pdep: {msg}")))
 }
 
-/// Σ_x(m) = −Σ_i Σ_P B̃^P_{mi}²  (closed-shell RHF exchange diagonal, MO basis),
-/// for every row `mo_b` holds: entry `r` is active MO `mo_b.rows.start + r`
-/// (look an MO up with [`MoB::row_of`]; for a full build, entry = active index).
+/// Σ_x(m) = −Σ_i Σ_P B̃^P_{mi}² over EVERY occupied orbital of the channel (the
+/// diagonal of the exact exchange in the MO basis), for every row `mo_b` holds:
+/// entry `r` is active MO `mo_b.rows.start + r` (look an MO up with
+/// [`MoB::row_of`]; for a full build, entry = active index).
+///
+/// The active orbitals' part is summed here from `b_full`; a frozen core's was
+/// summed by the build (`MoB::core_sigma_x`), and a tensor built without it is
+/// refused. Freezing the core leaves W and Σ_c without it, but the static shift
+/// Σ_x − v_xc of a Kohn–Sham reference subtracts the v_xc of the whole density.
 ///
 /// Elements are independent (each `sx[m]` is written exactly once by a
 /// single `m`) — parallelize over `m`, order-preserving `par_iter` +
 /// `collect` into the same-shape output (no reduction, bit-identical by
 /// construction). No BLAS inside (scalar accumulation), so no
 /// with_blas_threads guard. Serial below PAR_ROWS_THRESHOLD.
-pub fn sigma_x_diag(mo_b: &MoB) -> Array1<f64> {
+pub fn sigma_x_diag(mo_b: &MoB) -> Result<Array1<f64>, FerricError> {
+    let core = mo_b.core_sigma_x()?;
     let t = crate::timing::Stage::start("gw:sigma_x");
-    let sx = sigma_x_diag_untimed(mo_b);
+    let mut sx = sigma_x_diag_untimed(mo_b);
+    if let Some(core) = core {
+        sx += core;
+    }
     t.end();
-    sx
+    Ok(sx)
 }
 
 fn sigma_x_diag_untimed(mo_b: &MoB) -> Array1<f64> {
@@ -423,7 +433,7 @@ pub fn run_cohsex(
     let m_modes = v_dressed.ncols();
 
     // Σ_x for all active MOs (cheap), then we select qp_range at the end.
-    let sigma_x_all = sigma_x_diag(mo_b);
+    let sigma_x_all = sigma_x_diag(mo_b)?;
 
     // Static reduced weights w_α = 1/λ_α(0) − 1.
     let w_static = w_pdep::static_weights(&pdep.eigenvalues_static);
@@ -535,7 +545,7 @@ mod tests {
                 .num_threads(n)
                 .build()
                 .unwrap();
-            pool.install(|| sigma_x_diag(&mo_b))
+            pool.install(|| sigma_x_diag(&mo_b).unwrap())
         };
         let r1 = run_with_threads(1);
         let r4 = run_with_threads(4);
@@ -564,6 +574,7 @@ mod tests {
         let mol = Molecule::parse_xyz("2\nH2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
         let rhf_stub_pdep = || PdepRpaResult {
             e_rpa: 0.0,
+            e_singles: None,
             n_eigenpotentials: naux,
             eigenvalues_static: eigenvalues_static.clone(),
             eigenpotentials: Array2::<f64>::eye(naux),

@@ -703,6 +703,7 @@ From `site/src/reference/validation.md` (`gw` row and G0W0 anchors), at
 | G0W0@PBE | grid-free dRPA pole sum | $\le 1.8\times10^{-8}$ Ha | `g0w0_pbe_{h2o,n2}_vs_pyscf_gw_ac` |
 | G0W0@HF with ECPs | PySCF `gw_ac` | $\le 2.5\times10^{-6}$ Ha | the site's `gw` row |
 | G0W0@HF with a frozen core, H2O | PySCF `gw_ac` frozen-core reference | bar $10^{-6}$ Ha (`TOL_QP`) | `g0w0_hf_frozen_core_h2o_vs_pyscf_gw_ac` |
+| G0W0@PBE with a frozen core, H2O | grid-free dRPA pole sum over the active orbitals, $\Sigma^x$ over every occupied one | bar $10^{-6}$ Ha (`TOL_QP_PBE`) | `gw_pbe_frozen_core_h2o_vs_pole_sum_and_numpy` |
 | Newton solve on model self-energies, and the unconverged flag | closed form | unit tests | `sigma::tests::{qp_newton_converges_for_a_mild_self_energy,qp_newton_flags_nonconvergence_when_iteration_budget_exhausted}` |
 | G0W0@HF by contour deformation, every MO (H2O RHF; OH UHF, both spins) | the pole sum of the same projected $W$, real-axis roots of $Z > 1/2$ | $\le 2.7\times10^{-13}$ Ha (bar $10^{-10}$) | `contour_qp_roots_are_the_pole_sum_roots_{closed,open}_shell` in `crates/ferric-gw/tests/contour_deformation.rs` |
 | G0W0@PBE water smoke test | | | `crates/ferric-gw/tests/g0w0_pbe_h2o.rs` |

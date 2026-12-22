@@ -59,7 +59,7 @@
 //! With `t_cut_pairs = 0` every pair is retained and the energy equals the
 //! canonical RI-MP2 energy (the energy is invariant to the occupied rotation).
 
-use crate::boys::boys_localize;
+use crate::boys::boys_localize_checked;
 use crate::pair_domains::PairIndex;
 use crate::pair_energy_screen::build_pair_domains_by_energy;
 use crate::rimp2::SpinComponents;
@@ -230,13 +230,8 @@ pub fn localize_occupied_boys_blocks(
     let mut centers = Array2::<f64>::zeros((nocc, 3));
     for r in blocks {
         let cb = c_occ.slice(s![.., r.clone()]).to_owned();
-        let res = boys_localize(&cb, dip, 400);
-        if !res.converged {
-            return Err(FerricError::General(format!(
-                "Boys localization of block {r:?} did not converge in {} sweeps",
-                res.iterations
-            )));
-        }
+        let res = boys_localize_checked(&cb, dip, 400)
+            .map_err(|e| FerricError::General(format!("block {r:?}: {e}")))?;
         let ub = cb.t().dot(s_ao).dot(&res.c_loc);
         u.slice_mut(s![r.clone(), r.clone()]).assign(&ub);
         centers.slice_mut(s![r.clone(), ..]).assign(&res.centers);

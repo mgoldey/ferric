@@ -204,6 +204,19 @@ impl Residency {
     }
 }
 
+/// A plan keeps one entry per label, so two stores under one label would be
+/// charged as one.
+fn check_labels(wants: &[StoreWant]) -> Result<(), FerricError> {
+    let mut seen = std::collections::HashSet::new();
+    match wants.iter().find(|w| !seen.insert(w.label.as_str())) {
+        Some(w) => Err(FerricError::General(format!(
+            "two stores of one plan are both labelled {:?}",
+            w.label
+        ))),
+        None => Ok(()),
+    }
+}
+
 fn declare(plan: &mut MemoryPlan, w: &StoreWant, tier: Tier) {
     plan.reserve(&w.label, w.charged_elems(tier), Lifetime::Resident);
 }
@@ -254,6 +267,7 @@ pub fn decide_all_with(
     disk_free: Option<u64>,
     notice: &mut dyn FnMut(&StoreWant, Tier),
 ) -> Result<Vec<Residency>, FerricError> {
+    check_labels(wants)?;
     let mut disk_used = 0u64;
     let mut disk_room = |w: &StoreWant| -> bool {
         let need = disk_used.saturating_add(w.bytes());
@@ -426,7 +440,10 @@ pub fn decide_tier_dependent(
     disk_free: Option<u64>,
     notice: &mut dyn FnMut(&StoreWant, Tier),
 ) -> (MemoryPlan, Result<Vec<Residency>, FerricError>) {
-    let wants0 = plan_for(&[]).1;
+    let (plan0, wants0) = plan_for(&[]);
+    if let Err(e) = check_labels(&wants0) {
+        return (plan0, Err(e));
+    }
     let mut assumed = vec![Tier::Memory; wants0.len()];
     let (plan, r) = loop {
         let (mut plan, wants) = plan_for(&assumed);
@@ -643,5 +660,20 @@ mod tests {
         );
         assert_eq!(r.expect("fits")[0].tier, Tier::Disk);
         assert_eq!(plan.peak_bytes(), (400 + 200) * 8);
+    }
+
+    /// Two stores under one label would be charged as one, so both deciders
+    /// refuse them.
+    #[test]
+    fn two_stores_under_one_label_are_refused() {
+        let wants = || vec![StoreWant::new("B", 4, 4, 1), StoreWant::new("B", 8, 8, 1)];
+        let mut plan = MemoryPlan::with_budget_bytes(1 << 20, "toy");
+        let auto = StoragePolicy::Auto;
+        let e = decide_all_with(&mut plan, &wants(), auto, None, &mut |_, _| {}).unwrap_err();
+        assert!(e.to_string().contains("both labelled \"B\""), "{e}");
+        let plan_for = |_: &[Tier]| (MemoryPlan::with_budget_bytes(1 << 20, "toy"), wants());
+        assert!(decide_tier_dependent(plan_for, auto, None, &mut |_, _| {})
+            .1
+            .is_err());
     }
 }

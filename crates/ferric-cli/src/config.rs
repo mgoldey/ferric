@@ -2358,6 +2358,13 @@ pub struct Mp2Cfg {
     /// Omitted = plain MP2, byte-identical code path. Validated finite/>0
     /// at the library boundary.
     pub kappa: Option<f64>,
+    /// Open-shell reference of the exact `kind = "rimp2"` energy: `"uhf"`
+    /// (default) or `"rohf"` (any case). ROHF-MP2 runs on the per-spin
+    /// semicanonical orbitals and adds the singles energy
+    /// `Σ_σ Σ_ia |f_ia|²/(ε_i − ε_a)`, printed apart from the doubles. An
+    /// error on a closed-shell molecule, another kind or another task. Same
+    /// as the Python `run_rimp2(reference=)`.
+    pub reference: Option<String>,
     /// SCS opposite-spin scaling coefficient.
     pub c_os: Option<f64>,
     /// SCS same-spin scaling coefficient.
@@ -2414,7 +2421,7 @@ pub struct Mp2Cfg {
     ///
     ///   "erf"  (default) — LR=erf(ωr)/r, SR=erfc(ωr)/r, parameterized by `omega` (Å⁻¹).
     ///   "both"           — `omega_scan` (erf) and `r0_sweep` (terf) in one run: one
-    ///                      SCF and one Coulomb stage for both scans (closed shell).
+    ///                      SCF and one Coulomb stage for both scans.
     ///   "terf"           — tempered Dutoi/Goldey split: LR=terf(r,r0)/r, SR=terfc(r,r0)/r
     ///                      with terf+terfc=Coulomb exactly; parameterized by `r0` (Å).
     ///                      When "terf", `omega` is IGNORED (ω=1/(r0·√2) is derived).
@@ -2909,10 +2916,7 @@ impl Mp2Cfg {
     /// `nan`/`inf` instead of mapping it to null). `frozen_core` is never
     /// listed: every correlated kind reads it.
     pub fn set_keys(&self) -> Vec<String> {
-        match toml::Value::try_from(self) {
-            Ok(toml::Value::Table(m)) => m.into_iter().map(|(k, _)| k).collect(),
-            _ => Vec::new(),
-        }
+        section_keys_set(self)
     }
 
     /// Build the MP2-V (`method.kind = "mp2-v"`) library config from the
@@ -3047,14 +3051,27 @@ impl Mp2Cfg {
     }
 }
 
-#[derive(Deserialize, Default)]
+/// The keys of a section that serialize at all, so the ones its file set
+/// (see [`Mp2Cfg::set_keys`]).
+fn section_keys_set<T: Serialize>(section: &T) -> Vec<String> {
+    match toml::Value::try_from(section) {
+        Ok(toml::Value::Table(m)) => m.into_iter().map(|(k, _)| k).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The `[rpa]` keys `method.kind = "rs-mp2-rpa"` reads, on every route but
+/// `[local]` (whose rings come from a Riccati solve with no frequency grid).
+pub(crate) const RS_MP2_RPA_RPA_KEYS: [&str; 4] = ["n_quad", "quadrature", "trunc_thresh", "u0"];
+
+#[derive(Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RpaCfg {
     pub auxbasis: Option<String>,
     /// Core orbitals excluded from the RPA correlation treatment: an explicit
     /// count, or `"auto"` for the standard small-core count of this molecule.
     /// Default 0 (all-electron). See [`FrozenCore`].
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub frozen_core: FrozenCore,
     /// Number of imaginary-frequency quadrature points.
     ///
@@ -3107,7 +3124,7 @@ pub struct RpaCfg {
     /// pin "dense" explicitly rather than "auto".
     pub chi0_sparsity: Option<String>,
     pub u0: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub run_diagnostics: bool,
     /// If set, write PDEP eigenpotentials to `<prefix>_eigpot_NNN.cube`: each
     /// cube holds the charge density Σ_P c_P χ_P(r) whose Coulomb potential is
@@ -3268,6 +3285,60 @@ pub struct RpaCfg {
 }
 
 impl RpaCfg {
+    /// The `[rpa]` keys this file set (a `frozen_core` of 0 and
+    /// `run_diagnostics = false`, their defaults, are not listed).
+    pub fn set_keys(&self) -> Vec<String> {
+        let mut keys = section_keys_set(self);
+        if self.frozen_core != FrozenCore::default() {
+            keys.push("frozen_core".to_string());
+        }
+        keys
+    }
+
+    /// `method.kind = "rs-mp2-rpa"`: refuse every `[rpa]` key the run would
+    /// ignore.
+    fn validate_rs_mp2_rpa_keys(&self, local: bool) -> Result<(), String> {
+        let reads: &[&str] = if local { &[] } else { &RS_MP2_RPA_RPA_KEYS };
+        let stray: Vec<String> = self
+            .set_keys()
+            .into_iter()
+            .filter(|k| !reads.contains(&k.as_str()))
+            .collect();
+        if stray.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "[rpa] {} not read by method.kind = \"rs-mp2-rpa\"{}; the run would silently ignore \
+             it. Its basis and frozen core are [mp2] auxbasis and [mp2] frozen_core",
+            stray.join(", "),
+            if local {
+                " under [local], which has no frequency grid and no PDEP truncation".to_string()
+            } else {
+                format!(", which reads only [rpa] {}", reads.join(", "))
+            }
+        ))
+    }
+
+    /// The dRPA configuration of every rs-mp2-rpa route: the library's
+    /// defaults (20 Gauss-Legendre points, full rank) with the keys of
+    /// [`RS_MP2_RPA_RPA_KEYS`] applied.
+    pub fn rs_mp2_rpa_drpa(
+        &self,
+        memory_budget_bytes: Option<usize>,
+    ) -> Result<ferric_rpa::PdepRpaConfig, String> {
+        let d = ferric_rpa::RsMp2RpaConfig::default().drpa;
+        Ok(ferric_rpa::PdepRpaConfig {
+            trunc_thresh: self.trunc_thresh.unwrap_or(d.trunc_thresh),
+            quadrature: ferric_rpa::config::QuadratureConfig {
+                scheme: self.parse_quadrature()?,
+                n_points: self.n_quad.unwrap_or(d.quadrature.n_points),
+                u0: self.u0.unwrap_or(d.quadrature.u0),
+            },
+            memory_budget_bytes,
+            ..d
+        })
+    }
+
     /// Parse the `chi0_sparsity` TOML string into a [`ferric_rpa::config::Chi0Sparsity`].
     ///
     /// Accepted forms (case-insensitive, whitespace-trimmed); an optional
@@ -3415,30 +3486,39 @@ pub struct GwCfg {
     pub reference: Option<String>,
 }
 
-/// `[gw] reference`, strictly parsed.
+/// `[gw] reference` and `[mp2] reference`, strictly parsed.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum GwReference {
+pub enum OpenShellReference {
     /// `solve_uhf` (UKS with `[rpa] xc`).
     Uhf,
     /// `solve_rohf` (ROKS with `[rpa] xc`).
     Rohf,
 }
 
-impl GwCfg {
-    /// Parse `[gw] reference`; unset is UHF.
-    pub fn parse_reference(&self) -> Result<GwReference, String> {
-        match self
-            .reference
-            .as_deref()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            None | Some("uhf") => Ok(GwReference::Uhf),
-            Some("rohf") => Ok(GwReference::Rohf),
+impl OpenShellReference {
+    /// The value of `key` (`"uhf"` or `"rohf"`, any case); unset is UHF.
+    fn parse(key: &str, value: Option<&str>) -> Result<Self, String> {
+        match value.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("uhf") => Ok(Self::Uhf),
+            Some("rohf") => Ok(Self::Rohf),
             Some(other) => Err(format!(
-                "[gw] reference: unknown value \"{other}\"; expected \"uhf\" or \"rohf\""
+                "{key}: unknown value \"{other}\"; expected \"uhf\" or \"rohf\""
             )),
         }
+    }
+}
+
+impl Mp2Cfg {
+    /// Parse `[mp2] reference`; unset is UHF.
+    pub fn parse_reference(&self) -> Result<OpenShellReference, String> {
+        OpenShellReference::parse("[mp2] reference", self.reference.as_deref())
+    }
+}
+
+impl GwCfg {
+    /// Parse `[gw] reference`; unset is UHF.
+    pub fn parse_reference(&self) -> Result<OpenShellReference, String> {
+        OpenShellReference::parse("[gw] reference", self.reference.as_deref())
     }
 
     /// Parse the `[gw] method` TOML string into a [`ferric_gw::GwMethod`].
@@ -5300,15 +5380,16 @@ impl ScfCfg {
 /// terfc), `scs-mp2` and `scs-mp2-2terfc` take the open-shell spin split of
 /// `ferric_mp2::u_rimp2::ri_mp2_spin_components_any` (`E_OS = E_αβ`,
 /// `E_SS = E_αα + E_ββ`) and `rs-mp2-rpa` the spin-summed U-dRPA, all on a UHF
-/// reference (energy only, except that `att-rimp2` (erfc and terfc) and
-/// `scs-mp2-2terfc` also have the unrestricted gradient; their local paths
-/// stay closed-shell).
+/// reference (energy only for `rs-mp2-rpa`; the others also have the
+/// unrestricted gradient; their local paths stay closed-shell).
+/// `laplace-sos-mp2` takes it in its `mo` formulation. `opmp3` runs its
+/// own ROHF/ROKS reference, energy only.
 /// `tda`/`tddft` run the
 /// spin-conserving unrestricted response on a UHF/UKS reference (ROHF/ROKS is
 /// refused by `ferric_tddft::run_tddft`). `ksdft` on an open-shell
 /// molecule runs UKS (see [`Config::dispatch_kind`]). The gradient paths
-/// (`optimize`, `frequencies`) of `rimp2`, `att-rimp2` and `scs-mp2-2terfc`
-/// run the unrestricted RI-MP2 gradient on a UHF reference; every other correlated
+/// (`optimize`, `frequencies`) of `rimp2`, `scs-mp2`, `att-rimp2` and
+/// `scs-mp2-2terfc` run the unrestricted RI-MP2 gradient on a UHF reference; every other correlated
 /// gradient path builds an RHF reference.
 fn open_shell_kinds(task: &str) -> &'static [&'static str] {
     match task {
@@ -5384,7 +5465,7 @@ impl Config {
     /// ([`ScfCfg::scf_jk_choice`]): RI-JK for `rs-mp2-rpa` (on the shared
     /// default JK-fit set); four-centre for an open shell (no fitted
     /// default has been measured there) except the open-shell `rimp2`,
-    /// `att-rimp2` and `scs-mp2-2terfc` gradient tasks, which take the matched
+    /// `scs-mp2`, `att-rimp2` and `scs-mp2-2terfc` gradient tasks, which take the matched
     /// RI-JK set like the closed shell, and for an input that sets a key
     /// only the four-centre route reads; otherwise RI-JK on the JK-fit set
     /// matched to the orbital basis (`ferric_scf::scf_jk::matched_jk_aux`),
@@ -5403,12 +5484,12 @@ impl Config {
                 why: "the rs-mp2-rpa default".into(),
             };
         }
-        // The open-shell rimp2, att-rimp2 and scs-mp2-2terfc gradient tasks
+        // The open-shell rimp2, scs-mp2, att-rimp2 and scs-mp2-2terfc gradient tasks
         // are the open-shell runs with a fitted default: their UHF, Z-vector
         // and two-electron derivative all share the RI-JK route, as the
         // closed-shell MP2 optimizations do.
-        let open_rimp2_opt = matches!(kind, "rimp2" | "att-rimp2" | "scs-mp2-2terfc")
-            && is_gradient_task(&self.method.task);
+        let open_rimp2_opt =
+            MP2_GRADIENT_OPTIMIZE_KINDS.contains(&kind) && is_gradient_task(&self.method.task);
         if self.molecule.multiplicity > 1 && !open_rimp2_opt {
             return OmittedJk::exact("open-shell reference".into());
         }
@@ -5581,7 +5662,7 @@ impl Config {
         }
         if (self.dft.lambda.is_some() || self.dft.omega.is_some()) && kind != "wb97x-l-v" {
             return Err(format!(
-                "[dft] lambda / omega are the HSE06-L-V double-hybrid parameters and are only \
+                "[dft] lambda / omega are the wB97X-L-V double-hybrid parameters and are only \
                  read by method.kind = \"wb97x-l-v\"; got kind = \"{kind}\", which would \
                  silently ignore them"
             ));
@@ -5687,6 +5768,15 @@ impl Config {
     pub fn validate_multiplicity(&self, multiplicity: usize) -> Result<(), String> {
         let kind = self.method.kind.as_str();
         let task = self.method.task.as_str();
+        if let ("laplace-sos-mp2", true, Some(form @ ("ao" | "ao-sparse" | "local"))) =
+            (kind, multiplicity > 1, self.mp2.sos_formulation.as_deref())
+        {
+            return Err(format!(
+                "[mp2] sos_formulation = \"{form}\" requires a closed-shell (restricted) \
+                 reference, but the molecule has multiplicity = {multiplicity}; use \
+                 sos_formulation = \"mo\" (the default) for an open-shell molecule"
+            ));
+        }
         if multiplicity <= 1 || open_shell_kinds(task).contains(&kind) {
             return Ok(());
         }
@@ -5694,9 +5784,13 @@ impl Config {
             "rhf" => "use kind = \"uhf\" or \"rohf\" for an open-shell Hartree-Fock reference \
                       (with [dft] functional for UKS/ROKS)"
                 .to_string(),
-            "pdep-rpa" | "gw" | "mp2-v" => format!(
+            "pdep-rpa" => format!(
                 "kind = \"{kind}\" accepts an open-shell molecule for task = \"energy\" only; \
                  its task = \"{task}\" path builds an RHF reference"
+            ),
+            "gw" | "mp2-v" | "opmp3" => format!(
+                "kind = \"{kind}\" accepts an open-shell molecule, but for task = \"energy\" \
+                 only: it has no nuclear gradient, for a closed shell either"
             ),
             "rimp2" => format!(
                 "kind = \"rimp2\" accepts an open-shell molecule (on a UHF reference) for \
@@ -5727,7 +5821,7 @@ impl Config {
                        no open-shell variant exists in the CLI (open-shell RPA is \
                        kind = \"pdep-rpa\")"
                 .to_string(),
-            "wb97x-l-v" => "open-shell HSE06-L-V is library-only \
+            "wb97x-l-v" => "open-shell wB97X-L-V is library-only \
                             (ferric_cc::double_hybrid::u_solve_wb97x_l_v)"
                 .to_string(),
             _ => format!("no open-shell variant of kind = \"{kind}\" is available from the CLI"),
@@ -6121,11 +6215,13 @@ impl Config {
             .to_config(memory_budget_bytes)
     }
 
-    /// `[cc]` is read by the closed-shell CCSD kinds only.
+    /// `[cc]` is read by the closed-shell CCSD kinds only. An open shell
+    /// admits the section when it says no more than `ladder = "auto"`, the
+    /// default.
     fn validate_cc_section(&self, kind: &str, mult: usize) -> Result<(), String> {
-        if self.cc.is_none() {
+        let Some(cc) = &self.cc else {
             return Ok(());
-        }
+        };
         if !matches!(kind, "ccsd" | "ccsd(t)" | "eom-ccsd") {
             return Err(format!(
                 "[cc] is read by method.kind = \"ccsd\", \"ccsd(t)\" and \"eom-ccsd\" only; \
@@ -6140,7 +6236,10 @@ impl Config {
                     .into(),
             );
         }
-        if mult > 1 {
+        let default_only = cc.ladder.as_deref().is_none_or(|l| l == "auto")
+            && cc.fno_threshold.is_none()
+            && cc.fno_retained.is_none();
+        if mult > 1 && !default_only {
             return Err(format!(
                 "[cc] applies to closed-shell CCSD only; multiplicity = {mult} would take an \
                  open-shell route with no ladder choice"
@@ -6420,6 +6519,10 @@ impl Config {
             self.mp2.validate_oo_keys()?;
         }
 
+        if kind == "rs-mp2-rpa" {
+            self.rpa
+                .validate_rs_mp2_rpa_keys(self.local_model()?.is_some())?;
+        }
         self.mp2.validate_rs_scan_keys(kind)?;
         self.mp2.validate_rs_rings(kind)?;
 
@@ -6460,6 +6563,26 @@ impl Config {
         self.validate_ri(kind, mult)?;
         self.validate_cc_section(kind, mult)?;
         self.validate_eom_section(kind)?;
+
+        if self.mp2.reference.is_some() {
+            self.mp2.parse_reference()?;
+            if kind != "rimp2" || self.method.task != "energy" {
+                return Err(format!(
+                    "[mp2] reference is read by method.kind = \"rimp2\" with task = \"energy\" \
+                     only; kind = \"{kind}\" with task = \"{}\" runs its open shells on a UHF \
+                     reference and would silently ignore it",
+                    self.method.task
+                ));
+            }
+            if mult <= 1 {
+                return Err(
+                    "[mp2] reference applies to an open-shell molecule (multiplicity > 1); a \
+                     closed-shell rimp2 runs on an RHF reference, so the key would be silently \
+                     ignored"
+                        .to_string(),
+                );
+            }
+        }
 
         if self.gw.reference.is_some() {
             self.gw.parse_reference()?;
@@ -6898,7 +7021,7 @@ mod compat_guard_tests {
 
     /// The kinds with an open-shell route for `task = "energy"`, spelled out
     /// here independently of `OPEN_SHELL_ENERGY_KINDS`.
-    const OPEN_SHELL_ENERGY_EXPECTED: [&str; 18] = [
+    const OPEN_SHELL_ENERGY_EXPECTED: [&str; 20] = [
         "uhf",
         "rohf",
         "ksdft",
@@ -6907,6 +7030,7 @@ mod compat_guard_tests {
         "att-rimp2",
         "scs-mp2",
         "scs-mp2-2terfc",
+        "laplace-sos-mp2",
         "rs-mp2-rpa",
         "pdep-rpa",
         "gw",
@@ -6917,6 +7041,7 @@ mod compat_guard_tests {
         "dsd-pbep86",
         "ccsd",
         "ccsd(t)",
+        "opmp3",
     ];
 
     fn cfg(kind: &str, task: &str, extra: &str) -> Config {
@@ -7342,7 +7467,7 @@ mod compat_guard_tests {
             "eom-ccsd",
             "drpa",
             "linlccd",
-            "laplace-sos-mp2",
+            "laplace-mp2",
             "bse-tda",
             "wb97x-l-v",
         ] {
@@ -7421,6 +7546,21 @@ mod compat_guard_tests {
         }
     }
 
+    /// Laplace SOS-MP2 has an open shell in its `mo` formulation only.
+    #[test]
+    fn laplace_sos_mp2_takes_an_open_shell_in_the_mo_formulation_only() {
+        let sos = |form: &str, mult| {
+            let extra = format!("[mp2]\nsos_formulation = \"{form}\"\n");
+            cfg("laplace-sos-mp2", "energy", &extra).validate_multiplicity(mult)
+        };
+        assert!(sos("mo", 2).is_ok());
+        for form in ["ao", "ao-sparse", "local"] {
+            assert!(sos(form, 1).is_ok(), "{form}");
+            let e = sos(form, 2).expect_err(form);
+            assert!(e.contains("closed-shell") && e.contains(form), "{e}");
+        }
+    }
+
     #[test]
     fn open_shell_capable_kinds_and_all_singlets_pass() {
         for kind in ["rhf", "ksdft", "rimp2", "ccsd"] {
@@ -7466,9 +7606,15 @@ mod compat_guard_tests {
                 assert!(e.contains("multiplicity = 2"), "{kind}/{task}: {e}");
             }
         }
-        assert!(cfg("wb97x-l-v", "energy", "")
+        let e = cfg("wb97x-l-v", "energy", "")
             .validate_multiplicity(2)
-            .is_err());
+            .unwrap_err();
+        assert!(e.contains("open-shell wB97X-L-V"), "{e}");
+        // Kinds without any gradient say so rather than name an RHF path.
+        let e = cfg("mp2-v", "optimize", "")
+            .validate_multiplicity(2)
+            .unwrap_err();
+        assert!(e.contains("no nuclear gradient"), "{e}");
     }
 
     /// `[dft] dispersion` on a double hybrid selects the kind's own D3(BJ)
@@ -7492,10 +7638,10 @@ mod compat_guard_tests {
         }
     }
 
-    /// rimp2, att-rimp2 and scs-mp2-2terfc optimize an open shell on the
-    /// U-RI-MP2 gradient (Coulomb, erfc/terfc, two-cutoff SCS terfc) and take
-    /// frequencies by finite differences of it; oo-rimp2's optimize stays
-    /// closed-shell only. Dropping `rimp2`, `att-rimp2` or `scs-mp2-2terfc`
+    /// rimp2, scs-mp2, att-rimp2 and scs-mp2-2terfc optimize an open shell on
+    /// the U-RI-MP2 gradient (Coulomb, spin-scaled, erfc/terfc, two-cutoff SCS
+    /// terfc) and take frequencies by finite differences of it; oo-rimp2's
+    /// optimize stays closed-shell only. Dropping any of the four
     /// from `OPEN_SHELL_OPTIMIZE_KINDS` fails its assert.
     #[test]
     fn open_shell_rimp2_optimize_is_admitted_and_nothing_else_new() {
@@ -7506,6 +7652,7 @@ mod compat_guard_tests {
             .validate_multiplicity(2)
             .is_ok());
         for task in ["optimize", "frequencies"] {
+            assert!(cfg("scs-mp2", task, "").validate_multiplicity(2).is_ok());
             assert!(cfg("att-rimp2", task, "").validate_multiplicity(2).is_ok());
             assert!(cfg("scs-mp2-2terfc", task, "")
                 .validate_multiplicity(2)
@@ -7514,10 +7661,12 @@ mod compat_guard_tests {
         assert!(cfg("oo-rimp2", "optimize", "")
             .validate_multiplicity(2)
             .is_err());
-        // scs-mp2's optimizer is the closed-shell SCS gradient: its open-shell
-        // energy route must not leak into the gradient tasks.
+        // rs-mp2-rpa has an open-shell energy and no gradient: the energy
+        // route must not leak into the gradient tasks.
         for task in ["optimize", "frequencies"] {
-            assert!(cfg("scs-mp2", task, "").validate_multiplicity(2).is_err());
+            assert!(cfg("rs-mp2-rpa", task, "")
+                .validate_multiplicity(2)
+                .is_err());
         }
     }
 
@@ -7586,24 +7735,30 @@ mod compat_guard_tests {
             Ok(true)
         );
         assert_eq!(choice("pdep-rpa", "frequencies", ""), Ok(None));
-        // Open shell: the rimp2 optimization and frequencies take the fitted
+        // Open shell: the optimization and frequencies take the fitted
         // default, the energy stays four-centre.
-        let open = |task: &str| {
-            let mut c = cfg("rimp2", task, "[scf]\n");
+        let open = |kind: &str, task: &str| {
+            let mut c = cfg(kind, task, "[scf]\n");
             c.molecule.multiplicity = 2;
             c.scf_jk_choice(task)
         };
-        for task in ["optimize", "frequencies"] {
-            let opt = open(task).unwrap().unwrap();
-            assert_eq!(opt.mode, ScfJkMode::RiJk, "{task}");
+        for kind in ["rimp2", "scs-mp2"] {
+            for task in ["optimize", "frequencies"] {
+                let opt = open(kind, task).unwrap().unwrap();
+                assert_eq!(opt.mode, ScfJkMode::RiJk, "{kind} {task}");
+                assert_eq!(
+                    opt.aux.as_ref().map(ferric_scf::FitBasis::label),
+                    Some("def2-universal-jkfit"),
+                    "{kind} {task}"
+                );
+            }
+            let energy = open(kind, "energy").unwrap().unwrap();
             assert_eq!(
-                opt.aux.as_ref().map(ferric_scf::FitBasis::label),
-                Some("def2-universal-jkfit"),
-                "{task}"
+                (energy.mode, energy.aux),
+                (ScfJkMode::Exact, None),
+                "{kind}"
             );
         }
-        let energy = open("energy").unwrap().unwrap();
-        assert_eq!((energy.mode, energy.aux), (ScfJkMode::Exact, None));
         // `jk_digest`, `gc_rotation` and `gc_kernel` do not move an omitted jk: the
         // MP2 kinds resolve the same fitted route with or without them.
         for (kind, task) in [
@@ -13292,7 +13447,7 @@ json = [1, 2]
             ))
             .unwrap()
         };
-        // Defaults: pruned sgx (35,194) plus the sgx (50,302) final pass, fit
+        // Defaults: pruned sgx (35,194) plus the sgx (50,434) final pass, fit
         // on, density-driven screen at the library default.
         let c = parse("k_builder = \"cosx\"\n")
             .scf
@@ -15847,6 +16002,41 @@ mod cli_wired_keys_tests {
         assert!(e.contains(needle), "error must mention {needle:?}: {e}");
     }
 
+    /// `[rpa]` under rs-mp2-rpa: the four keys it reads reach the dRPA
+    /// configuration (unset keeps the library's 20 points at full rank), every
+    /// other key is refused, and `[local]` reads none.
+    #[test]
+    fn rs_mp2_rpa_reads_its_rpa_keys_and_refuses_the_rest() {
+        let c = |extra: &str| cfg("rs-mp2-rpa", "energy", 1, extra);
+        let d = c("").rpa.rs_mp2_rpa_drpa(None).unwrap();
+        assert_eq!((d.quadrature.n_points, d.trunc_thresh), (20, 0.0));
+        let set = c("[rpa]\nn_quad = 12\nu0 = 0.7\nquadrature = \"ct\"\ntrunc_thresh = 1e-5\n");
+        set.validate_cli_wired_keys().unwrap();
+        let d = set.rpa.rs_mp2_rpa_drpa(Some(7)).unwrap();
+        assert_eq!((d.quadrature.n_points, d.quadrature.u0), (12, 0.7));
+        assert_eq!(
+            d.quadrature.scheme,
+            ferric_rpa::config::QuadratureScheme::ChebyshevTan
+        );
+        assert_eq!((d.trunc_thresh, d.memory_budget_bytes), (1e-5, Some(7)));
+        for line in [
+            "auxbasis = \"cc-pvdz-ri\"",
+            "frozen_core = 1",
+            "eigensolver_conv_thresh = 1e-6",
+            "chi0_sparsity = \"boys\"",
+            "run_diagnostics = true",
+            "export_npz = \"x.npz\"",
+            "xc = \"PBE\"",
+        ] {
+            let key = line.split(' ').next().unwrap();
+            refused(&c(&format!("[rpa]\n{line}\n")), key);
+        }
+        refused(
+            &c("[rpa]\nn_quad = 12\n[local]\nscheme = \"amplitude-threshold\"\neps = 1e-6\n"),
+            "[rpa] n_quad",
+        );
+    }
+
     // ---- [scf] save_reference / read_reference ----
 
     fn reference(c: &Config) -> Result<(), String> {
@@ -16963,16 +17153,43 @@ mod cli_wired_keys_tests {
         .unwrap();
     }
 
+    // ---- [mp2] reference ----
+
+    #[test]
+    fn mp2_reference_is_strict_and_open_shell_rimp2_energy_only() {
+        let rohf = "[mp2]\nreference = \"ROHF\"\n";
+        let c = cfg("rimp2", "energy", 2, rohf);
+        c.validate_cli_wired_keys().unwrap();
+        assert_eq!(c.mp2.parse_reference().unwrap(), OpenShellReference::Rohf);
+        assert_eq!(
+            cfg("rimp2", "energy", 2, "").mp2.parse_reference().unwrap(),
+            OpenShellReference::Uhf
+        );
+        refused(
+            &cfg("rimp2", "energy", 2, "[mp2]\nreference = \"rks\"\n"),
+            "[mp2] reference: unknown value",
+        );
+        refused(&cfg("rimp2", "energy", 1, rohf), "open-shell molecule");
+        for (kind, task) in [
+            ("rimp2", "optimize"),
+            ("rimp2", "frequencies"),
+            ("scs-mp2", "energy"),
+            ("oo-rimp2", "energy"),
+        ] {
+            refused(&cfg(kind, task, 2, rohf), "[mp2] reference is read by");
+        }
+    }
+
     // ---- [gw] reference ----
 
     #[test]
     fn gw_reference_is_strict_open_shell_and_gw_only() {
         let c = cfg("gw", "energy", 2, "[gw]\nreference = \"ROHF\"\n");
         c.validate_cli_wired_keys().unwrap();
-        assert_eq!(c.gw.parse_reference().unwrap(), GwReference::Rohf);
+        assert_eq!(c.gw.parse_reference().unwrap(), OpenShellReference::Rohf);
         assert_eq!(
             cfg("gw", "energy", 2, "").gw.parse_reference().unwrap(),
-            GwReference::Uhf
+            OpenShellReference::Uhf
         );
         refused(
             &cfg("gw", "energy", 2, "[gw]\nreference = \"rks\"\n"),

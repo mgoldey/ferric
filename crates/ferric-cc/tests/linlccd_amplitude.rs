@@ -25,11 +25,16 @@ struct Setup {
 }
 
 fn setup(xyz: &str) -> Setup {
-    let mol = Molecule::load_xyz(&format!(
-        "{}/../../testdata/molecules/{xyz}",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap();
+    setup_mol(
+        Molecule::load_xyz(&format!(
+            "{}/../../testdata/molecules/{xyz}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap(),
+    )
+}
+
+fn setup_mol(mol: Molecule) -> Setup {
     let obs_bs = basis::bundled("6-31g").unwrap();
     let obs = PreparedBasis::new(&mol, &obs_bs).unwrap();
     let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
@@ -111,6 +116,68 @@ fn eps_zero_matches_canonical_spin_orbital_all_variants() {
             de.abs() < 5e-9,
             "{variant:?} eps=0 anchor FAILED: dE={de:+.3e}"
         );
+    }
+}
+
+/// ε=0 on a pi system whose valence virtuals went through the Boys Newton
+/// stage: LinLCCD(hh) of pyrazine/6-31G equals the canonical spin-orbital
+/// solver, with the production virtuals and with valence virtuals relocalized
+/// by one Jacobi sweep plus Newton from a mixed start.
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn eps_zero_matches_canonical_on_pyrazine_with_newton_localized_virtuals() {
+    // the second monomer of the S22x5 pyrazine dimer at 1.2 r_eq (Å)
+    let xyz = "10
+pyrazine
+C 4.44236747 0.64313200 1.13004500
+C 3.90662250 -0.64268943 1.13063100
+N 3.63360143 -1.30673885 0.00000000
+C 3.90662250 -0.64268943 -1.13063100
+C 4.44236747 0.64313200 -1.13004500
+N 4.71985240 1.30597985 0.00000000
+H 4.65332561 1.15247121 2.06186400
+H 3.68688698 -1.14774434 2.06239900
+H 3.68688698 -1.14774434 -2.06239900
+H 4.65332561 1.15247121 -2.06186400
+";
+    let su = setup_mol(Molecule::parse_xyz(xyz, 0, 1).unwrap());
+    let production = build_vvhv(&su.mol, &su.obs, &su.obs_bs, &su.rhf).unwrap();
+    // mix neighbouring valence virtuals, then relocalize them
+    let nl = production.n_valence;
+    let mut mixed = production.c_vloc.slice(s![.., ..nl]).to_owned();
+    let (sn, cs) = 0.6f64.sin_cos();
+    for j in 0..nl - 1 {
+        let (a, b) = (mixed.column(j).to_owned(), mixed.column(j + 1).to_owned());
+        mixed.column_mut(j).assign(&(&a * cs + &b * sn));
+        mixed.column_mut(j + 1).assign(&(&b * cs - &a * sn));
+    }
+    let dip = ferric_integrals::oneelectron::dipole(&su.obs, [0.0; 3]).unwrap();
+    let boys = ferric_mp2::boys::boys_localize_checked(&mixed, &dip, 1).unwrap();
+    assert!(boys.newton_iters > 0, "the Newton stage did not run");
+    let mut newton = production.clone();
+    newton.c_vloc.slice_mut(s![.., ..nl]).assign(&boys.c_loc);
+    let cfg = AmplitudeLinLccdConfig {
+        eps: 0.0,
+        frozen_core: 6,
+        ..Default::default()
+    };
+    let e_can = canonical(&su, LadderVariant::Hh, 6);
+    for (what, vvhv) in [("production", &production), ("Newton", &newton)] {
+        let r = amplitude_linlccd_with_virtuals(
+            &su.mol,
+            &su.obs,
+            &su.dfbs,
+            Operator::coulomb(),
+            &su.rhf,
+            &cfg,
+            LadderVariant::Hh,
+            vvhv,
+        )
+        .unwrap();
+        let de = r.e_corr - e_can;
+        eprintln!("ANCHOR pyrazine Hh, {what} virtuals: canonical={e_can:.10} dE={de:+.3e}");
+        assert!(r.cg_converged);
+        assert!(de.abs() < 1e-8, "{what}: dE={de:+.3e}");
     }
 }
 

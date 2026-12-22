@@ -82,6 +82,7 @@ The Claim column is the one claim of the script that the box binds and the check
 | `df.quadratic-error` | 10.1 | `scripts/mp2_variant_identities.py` | 8 | ri-mp2 |
 | `mp2.cs.spin-adaptation` | 10.1 | `scripts/mp2_variant_identities.py` | 1 | ri-mp2 |
 | `mp2.cs.unique-pairs` | 10.1 | `scripts/mp2_variant_identities.py` | 1 | ri-mp2 |
+| `mp2.rohf-singles` | 10.2 | `scripts/rohf_singles_sympy.py` | S2 | u-ri-mp2 |
 | `mp2.u.spin-blocks` | 10.2 | `scripts/mp2_variant_identities.py` | 2 | u-ri-mp2 |
 | `mp2.kappa.factor` | 10.3 | `scripts/mp2_family_sympy.py` | G | kappa-mp2 |
 | `mp2.att.open-shell-blocks` | 10.4 | `scripts/u_attenuated_sympy.py` | u-mp2-vs-spin-orbital | u-attenuated-mp2 |
@@ -108,6 +109,8 @@ The Claim column is the one claim of the script that the box binds and the check
 | `laplace.ao-trace` | 12.3 | `scripts/mp2_variant_identities.py` | 3 | - |
 | `laplace.factorization` | 12.3 | `scripts/mp2_variant_identities.py` | 3 | - |
 | `laplace.identity` | 12.3 | `scripts/mp2_family_sympy.py` | F | - |
+| `laplace.open-shell` | 12.3 | `scripts/laplace_open_shell_sos_sympy.py` | mixed-spin-factorization | - |
+| `laplace.open-shell.range` | 12.3 | `scripts/laplace_open_shell_sos_sympy.py` | range-enumerated | - |
 | `laplace.local.ao-sparse` | 12.4 | `scripts/laplace_local_sympy.py` | ao-sparse-retained-elements-exact | - |
 | `laplace.local.rotated` | 12.4 | `scripts/laplace_local_sympy.py` | rotated-equals-canonical | - |
 | `laplace.local.truncations` | 12.4 | `scripts/laplace_local_sympy.py` | t3-is-an-extra-truncation | - |
@@ -411,6 +414,7 @@ The Claim column is the one claim of the script that the box binds and the check
 | `scripts/ks_fixed_grid_hessian_sympy.py` | 2 | 14.5 |
 | `scripts/ks_zvector_sympy.py` | 3 | 15.4 |
 | `scripts/laplace_local_sympy.py` | 3 | 12.4 |
+| `scripts/laplace_open_shell_sos_sympy.py` | 2 | 12.3 |
 | `scripts/lindh_hessian_sympy.py` | 1 | 14.8 |
 | `scripts/lmp2_attenuated_pair_skip_sympy.py` | 1 | 13.2 |
 | `scripts/lmp2_combined_sympy.py` | 4 | 13.5 |
@@ -441,6 +445,7 @@ The Claim column is the one claim of the script that the box binds and the check
 | `scripts/pvp_ss_sympy.py` | 2 | 3.6 |
 | `scripts/qmmm_boundary_sympy.py` | 3 | 23.2 |
 | `scripts/robust_fit_sympy.py` | 5 | 6.3 |
+| `scripts/rohf_singles_sympy.py` | 1 | 10.2 |
 | `scripts/rpa_c6_polarizability_sympy.py` | 8 | 21.1, 21.2, 25.2, 27.3 |
 | `scripts/rpa_drpa_pdep_sympy.py` | 5 | 6.1, 18.1, 18.3, 18.4 |
 | `scripts/rpa_gradient_sympy.py` | 1 | 15.5 |
@@ -517,7 +522,7 @@ The Claim column is the one claim of the script that the box binds and the check
 | ks-vv10 | 9.5 | `scripts/dft_vv10_potential_sympy.py` |
 | ks-zvector | 9.7, 15.4 | `scripts/ks_zvector_sympy.py` |
 | laplace-mp2 | ch. 12, 12.3 | `scripts/mp2_variant_identities.py`, `scripts/mp2_family_sympy.py` |
-| laplace-sos-mp2 | ch. 12, 12.3 | `scripts/mp2_family_sympy.py`, `scripts/mp2_variant_identities.py` |
+| laplace-sos-mp2 | ch. 12, 12.3 | `scripts/laplace_open_shell_sos_sympy.py`, `scripts/mp2_family_sympy.py`, `scripts/mp2_variant_identities.py` |
 | laplace-sos-mp2-local | ch. 12 | `scripts/laplace_local_sympy.py` |
 | linlccd | 16.5, 16.7 | `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py` |
 | local-mp2 | 13.1, 13.2, 13.3, 13.5 | `scripts/lmp2_combined_sympy.py`, `scripts/lmp2_direct_maps_sympy.py`, `scripts/lmp2_attenuated_pair_skip_sympy.py`, `scripts/lmp2_lambda_boys_sympy.py`, `scripts/lmp2_fock_screen_sympy.py`, `scripts/lmp2_hylleraas_vs_wshg23_sympy.py`, `scripts/local_mp2_fit_pno_sympy.py`, `scripts/mp2_variant_identities.py` |
@@ -568,7 +573,7 @@ The Claim column is the one claim of the script that the box binds and the check
 | u-gw | 20.1, 20.7 | `scripts/gw_ucohsex_sympy.py`, `scripts/gw_hybrid_vmf_sympy.py` |
 | u-oo-rimp2 | ch. 12, 12.2 | `scripts/u_oo_rimp2_response_sympy.py`, `scripts/mp2_gradient_sympy.py` |
 | u-pdep-rpa | 18.4 | `scripts/rpa_drpa_pdep_sympy.py`, `scripts/rpa_quadrature_sympy.py`, `scripts/rpa_laplace_chi0_sympy.py` |
-| u-ri-mp2 | 10.2 | `scripts/mp2_variant_identities.py`, `scripts/mp2_family_sympy.py` |
+| u-ri-mp2 | 10.2 | `scripts/mp2_variant_identities.py`, `scripts/mp2_family_sympy.py`, `scripts/rohf_singles_sympy.py` |
 | u-ri-mp2-gradient | 15.7, 27.6 | `scripts/u_rimp2_gradient_sympy.py`, `scripts/zvector_factored_k_sympy.py` |
 | u-rs-mp2-rpa | 6.1, 26.4 | `scripts/u_attenuated_sympy.py`, `scripts/rpa_terf_signed_fit_sympy.py`, `scripts/terf_kernel_sign_sympy.py` |
 | uhf | 7.1, 7.3, 7.4, 7.5, 8.1, 8.2, 8.3, 8.4, 8.5 | `scripts/hf_energy_sympy.py`, `scripts/scf_jk_builders_sympy.py`, `scripts/scf_diis_sympy.py`, `scripts/scf_orbital_hessian_sympy.py` |
