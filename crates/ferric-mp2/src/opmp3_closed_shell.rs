@@ -1543,7 +1543,7 @@ mod tests {
         assert_eq!(whole_blocks(300, 1000), 256);
         assert_eq!((whole_blocks(100, 1000), whole_blocks(0, 1000)), (100, 1));
         assert_eq!((whole_blocks(1000, 1000), whole_blocks(9, 5)), (1000, 5));
-        let whole = |r: usize, full: usize| r == full || (r > 0 && r % GEMM_K_BLOCK == 0);
+        let whole = |r: usize, full: usize| r == full || (r > 0 && r.is_multiple_of(GEMM_K_BLOCK));
         let (naux, oo) = (S22_7.naux, S22_7.no * S22_7.no);
         let mut seen = std::collections::BTreeSet::new();
         for gb in [5usize, 6, 8, 12, 24, 200] {
