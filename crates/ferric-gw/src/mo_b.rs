@@ -653,54 +653,10 @@ fn build_mo_bs_from_source(
         let c_rows = c_act.slice(s![.., rows.clone()]).to_owned();
         c_acts.push((c_rows, c_act));
     }
-    let mut dressed = |pairs: &[MoPair<'_>]| {
-        with_blas_threads(opt_in_blas_threads(), || {
-            dressed_mo_blocks(
-                ao_src,
-                v_inv_sqrt,
-                pairs,
-                None,
-                ferric_mp2::rimp2::MO_STREAM_CHUNK,
-            )
-        })
-    };
-    // Each spin's frozen orbitals, `core.width` at a time (none without a core).
-    let core_width = core.as_ref().map_or(1, |c| c.width);
-    let n_core = if core.is_some() { frozen_core } else { 0 };
-    let mut panels = (0..n_core).step_by(core_width).map(|o0| {
-        let o1 = (o0 + core_width).min(n_core);
-        spins
-            .iter()
-            .map(|sp| sp.c.slice(s![.., o0..o1]).to_owned())
-            .collect::<Vec<_>>()
-    });
-
+    // Frozen orbitals to sum, and how many at a time (none without a core).
+    let core_panels = core.as_ref().map_or((0, 1), |c| (frozen_core, c.width));
     let t = crate::timing::Stage::start("gw:mo_b:transform+dress");
-    let first = panels.next().unwrap_or_default();
-    let mut pairs = Vec::with_capacity(2 * spins.len());
-    for (k, (l, r)) in c_acts.iter().enumerate() {
-        pairs.push(MoPair::new(l, r));
-        pairs.extend(first.get(k).map(|c| MoPair::new(l, c)));
-    }
-    let mut blocks = dressed(&pairs)?.into_iter();
-    let mut b_flats = Vec::with_capacity(spins.len());
-    let mut core_sx = vec![Array1::<f64>::zeros(n_rows); spins.len()];
-    for sx in core_sx.iter_mut() {
-        b_flats.push(blocks.next().expect("one block per pair"));
-        if n_core > 0 {
-            add_exchange(sx, &blocks.next().expect("one block per pair"));
-        }
-    }
-    for c_core in panels {
-        let pairs: Vec<MoPair<'_>> = c_acts
-            .iter()
-            .zip(&c_core)
-            .map(|((l, _), c)| MoPair::new(l, c))
-            .collect();
-        for (sx, block) in core_sx.iter_mut().zip(dressed(&pairs)?) {
-            add_exchange(sx, &block);
-        }
-    }
+    let (b_flats, core_sx) = dress_b_and_core(ao_src, v_inv_sqrt, spins, &c_acts, core_panels)?;
     t.end();
     let with_core = core.is_some();
     drop(core);
@@ -728,6 +684,68 @@ fn build_mo_bs_from_source(
             })
         })
         .collect()
+}
+
+/// Each spin's dressed `(naux, n_rows·n_act)` block for its `(c_rows, c_act)`
+/// of `c_acts`, and the exchange of its rows with its first `n_core` orbitals,
+/// `width` of them at a time (zeros when `n_core` is 0). The first panel rides
+/// in the pass that makes the blocks; each further one takes its own.
+fn dress_b_and_core(
+    ao_src: &mut ThreeIndexSource,
+    v_inv_sqrt: &Array2<f64>,
+    spins: &[SpinOrbitals<'_>],
+    c_acts: &[(Array2<f64>, Array2<f64>)],
+    (n_core, width): (usize, usize),
+) -> Result<(Vec<Array2<f64>>, Vec<Array1<f64>>), FerricError> {
+    let mut dressed = |pairs: &[MoPair<'_>]| {
+        with_blas_threads(opt_in_blas_threads(), || {
+            dressed_mo_blocks(
+                ao_src,
+                v_inv_sqrt,
+                pairs,
+                None,
+                ferric_mp2::rimp2::MO_STREAM_CHUNK,
+            )
+        })
+    };
+    // Orbitals `o0..o0 + width` of the core, one matrix per spin.
+    let panel = |o0: usize| -> Vec<Array2<f64>> {
+        let cols = o0..(o0 + width).min(n_core);
+        let of = |sp: &SpinOrbitals<'_>| sp.c.slice(s![.., cols.clone()]).to_owned();
+        spins.iter().map(of).collect()
+    };
+
+    let first = if n_core > 0 { panel(0) } else { Vec::new() };
+    // A spin's two pairs are neighbours, so one half-transform is live at a time.
+    let mut pairs = Vec::with_capacity(c_acts.len() + first.len());
+    for (k, (l, r)) in c_acts.iter().enumerate() {
+        pairs.push(MoPair::new(l, r));
+        pairs.extend(first.get(k).map(|c| MoPair::new(l, c)));
+    }
+    let mut blocks = dressed(&pairs)?.into_iter();
+    let (mut b_flats, mut core_blocks) = (Vec::new(), Vec::new());
+    for _ in c_acts {
+        b_flats.extend(blocks.next());
+        if n_core > 0 {
+            core_blocks.extend(blocks.next());
+        }
+    }
+    let rows = || c_acts.iter().map(|(l, _)| l);
+    let mut core_sx: Vec<_> = rows().map(|l| Array1::zeros(l.ncols())).collect();
+    for o0 in (0..n_core).step_by(width) {
+        if o0 > 0 {
+            let c_core = panel(o0);
+            let pairs: Vec<_> = rows()
+                .zip(&c_core)
+                .map(|(l, c)| MoPair::new(l, c))
+                .collect();
+            core_blocks = dressed(&pairs)?;
+        }
+        for (sx, block) in core_sx.iter_mut().zip(core_blocks.drain(..)) {
+            add_exchange(sx, &block);
+        }
+    }
+    Ok((b_flats, core_sx))
 }
 
 /// `sx[r] −= Σ_P Σ_c block[P, r·n_c + c]²`: the exchange of row `r` with the

@@ -309,7 +309,8 @@ pub struct UGwResult {
     pub eps_mf_a: Array1<f64>,
     /// α QP energies (final), Ha.
     pub eps_qp_a: Array1<f64>,
-    /// α exchange self-energy Σ_x (diagonal MO), Ha.
+    /// α exchange self-energy Σ_x (diagonal MO), Ha, over every occupied α
+    /// orbital, frozen ones included.
     pub sigma_x_a: Array1<f64>,
     /// α correlation self-energy Σ_c, Ha: at the final QP energy for the
     /// Newton-solved methods, the static ΔΣ_SEX + Σ_COH for COHSEX.
@@ -321,7 +322,8 @@ pub struct UGwResult {
     pub eps_mf_b: Array1<f64>,
     /// β QP energies (final), Ha.
     pub eps_qp_b: Array1<f64>,
-    /// β exchange self-energy Σ_x (diagonal MO), Ha.
+    /// β exchange self-energy Σ_x (diagonal MO), Ha, over every occupied β
+    /// orbital, frozen ones included.
     pub sigma_x_b: Array1<f64>,
     /// β correlation self-energy Σ_c, Ha (same convention as `sigma_c_a`).
     pub sigma_c_b: Array1<f64>,
