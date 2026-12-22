@@ -18,9 +18,9 @@
 //! not a UHF stationary point) is NOT included.
 
 use crate::rimp2::{compute_rpa_intermediates_spin, RiMp2Config, RpaIntermediates};
-use crate::worker_width::{ordered_waves, slab_waves, WorkerWidth};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
+use ferric_core::worker_width::{ordered_waves, slab_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -179,7 +179,7 @@ pub fn u_ri_mp2_preflight(
     naux: usize,
     frozen_core: usize,
     budget_bytes: usize,
-) -> Result<crate::worker_width::WorkerWidth, FerricError> {
+) -> Result<ferric_core::worker_width::WorkerWidth, FerricError> {
     let (naux, no_a, nv_a, no_b, nv_b) = u_mo_side_dims(mol, nbas, naux, frozen_core)?;
     crate::rimp2::check_u_mo_side_alloc("U-RI-MP2", naux, no_a, nv_a, no_b, nv_b, 0, budget_bytes)
 }

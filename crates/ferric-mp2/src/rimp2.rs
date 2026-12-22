@@ -9,10 +9,10 @@
 
 use crate::mo_factors::MoPair;
 pub use crate::omega_ri::RiFit;
-use crate::worker_width::WorkerWidth;
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::timing::PhaseAccumulator;
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
@@ -347,7 +347,7 @@ pub(crate) fn charge_mo_side_soft(
 }
 
 /// Admit the closed-shell RI-MP2 MO side and return the worker width of its
-/// energy loop (see [`crate::worker_width`]).
+/// energy loop (see [`ferric_core::worker_width`]).
 ///
 /// The hard minimum is the resident blocks ([`mo_side_alloc_bytes`]) plus ONE
 /// worker's `g_i` transient ([`mo_side_worker_bytes`]); the width is what the
@@ -365,8 +365,8 @@ pub fn check_mo_side_alloc(
     nvir: usize,
     include_b_vv: bool,
     budget_bytes: usize,
-) -> Result<crate::worker_width::WorkerWidth, FerricError> {
-    crate::worker_width::WorkerWidth::admit(
+) -> Result<ferric_core::worker_width::WorkerWidth, FerricError> {
+    ferric_core::worker_width::WorkerWidth::admit(
         &mo_side_label(label, naux, nocc, nvir),
         mo_side_alloc_bytes(naux, nocc, nvir, include_b_vv),
         mo_side_worker_bytes(nocc, nvir),
@@ -408,7 +408,7 @@ pub(crate) fn check_mo_side_need(
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
     ferric_core::memory::check_alloc(
-        &crate::worker_width::floor_label(&mo_side_label(label, naux, nocc, nvir)),
+        &ferric_core::worker_width::floor_label(&mo_side_label(label, naux, nocc, nvir)),
         bytes,
         budget_bytes,
     )
@@ -438,7 +438,7 @@ pub fn ri_mp2_preflight(
     naux: usize,
     frozen_core: usize,
     budget_bytes: usize,
-) -> Result<crate::worker_width::WorkerWidth, FerricError> {
+) -> Result<ferric_core::worker_width::WorkerWidth, FerricError> {
     let nocc_total = closed_shell_nocc(mol)?;
     let nocc = active_occ(nocc_total, frozen_core)?;
     let nmo = nmo.unwrap_or(nbas).min(nbas);
@@ -504,7 +504,7 @@ pub fn check_u_mo_side_alloc(
     nvir_b: usize,
     n_amplitude_sets: usize,
     budget_bytes: usize,
-) -> Result<crate::worker_width::WorkerWidth, FerricError> {
+) -> Result<ferric_core::worker_width::WorkerWidth, FerricError> {
     // Both spins' b_ov are resident at the same time.
     let b_ov = |no: usize, nv: usize| naux.saturating_mul(no).saturating_mul(nv).saturating_mul(8);
     let b_both = b_ov(nocc_a, nvir_a).saturating_add(b_ov(nocc_b, nvir_b));
@@ -520,7 +520,7 @@ pub fn check_u_mo_side_alloc(
         .saturating_mul(8);
     let t_total = t_set.saturating_mul(n_amplitude_sets);
 
-    crate::worker_width::WorkerWidth::admit(
+    ferric_core::worker_width::WorkerWidth::admit(
         &format!(
             "{label} MO-side blocks (naux={naux}, alpha {nocc_a}o/{nvir_a}v, \
              beta {nocc_b}o/{nvir_b}v, {n_amplitude_sets} amplitude sets)"
@@ -2242,7 +2242,7 @@ where
 {
     let n = dims.0;
     let mut partials = Vec::with_capacity(n);
-    crate::worker_width::ordered_waves(
+    ferric_core::worker_width::ordered_waves(
         n,
         width.wave_len(G_I_WIDTH, n),
         |i| pair_partial(&pair_block, eps, dims, kappa, i),

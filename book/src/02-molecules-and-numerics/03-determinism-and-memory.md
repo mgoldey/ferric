@@ -167,7 +167,7 @@ ascending $i$, and one thread adds them in order.
 <!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_from_blocks -->
 ```rust
 let mut partials = Vec::with_capacity(n);
-crate::worker_width::ordered_waves(
+ferric_core::worker_width::ordered_waves(
     n,
     width.wave_len(G_I_WIDTH, n),        // tasks per wave
     |i| pair_partial(&pair_block, eps, dims, kappa, i),   // (e_os_i, e_ss_i)
@@ -176,11 +176,11 @@ crate::worker_width::ordered_waves(
 sum_pair_partials(&partials)
 ```
 
-The parallel half is `ferric-mp2/src/worker_width.rs::ordered_waves`. It runs
+The parallel half is `ferric-core/src/worker_width.rs::ordered_waves`. It runs
 the tasks in waves of at most `wave` at once, each wave a rayon fan-out, and
 hands each wave's results to `consume` in index order:
 
-<!-- excerpt: ferric-mp2/src/worker_width.rs::ordered_waves -->
+<!-- excerpt: ferric-core/src/worker_width.rs::ordered_waves -->
 ```rust
 while i0 < n {
     let i1 = i0.saturating_add(wave).min(n);
@@ -195,7 +195,7 @@ while i0 < n {
 The wave length bounds how many per-$i$ blocks are alive at once. When the
 memory budget holds a block for every worker of the pool, one wave covers all
 $i$ and rayon balances the tasks. When it does not, the wave is the number of
-blocks the budget holds (`ferric-mp2/src/worker_width.rs::WorkerWidth`). The
+blocks the budget holds (`ferric-core/src/worker_width.rs::WorkerWidth`). The
 budget-derived width is computed from the problem size and the budget only,
 never from the thread count, and the order in which the partials reach the sum
 is the same at every wave length, so the energy has the same bits at any width

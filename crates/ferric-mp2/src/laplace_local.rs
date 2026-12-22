@@ -82,7 +82,7 @@ use ndarray::{s, Array2};
 use rayon::prelude::*;
 
 use crate::lmp2_amplitude::{checked_vvhv, column_expectations};
-use crate::worker_width::ordered_waves;
+use ferric_core::worker_width::ordered_waves;
 
 /// Thresholds of the truncations; see the module doc.
 #[derive(Debug, Clone, Copy)]

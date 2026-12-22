@@ -244,6 +244,8 @@ The text also has 2154 distinct backticked snake_case names that are not in this
 | `ferric-core/src/units.rs::BOHR_RADIUS_ANGSTROM` | constant | [Notation](00-notation.md), [2.1](02-molecules-and-numerics/01-molecule.md) |
 | `ferric-core/src/units.rs::BOHR_TO_ANGSTROM` | constant | [Notation](00-notation.md), [2.1](02-molecules-and-numerics/01-molecule.md) |
 | `ferric-core/src/units.rs::HARTREE_JOULE` | constant | [Notation](00-notation.md) |
+| `ferric-core/src/worker_width.rs::WorkerWidth` | type | [2.3](02-molecules-and-numerics/03-determinism-and-memory.md) |
+| `ferric-core/src/worker_width.rs::ordered_waves` | function | [2.3](02-molecules-and-numerics/03-determinism-and-memory.md), [10.1](10-mp2/01-closed-shell-ri-mp2.md) |
 
 ## ferric-d3 {#appendix-b-ferric-d3}
 
@@ -950,8 +952,6 @@ The text also has 2154 distinct backticked snake_case names that are not in this
 | `ferric-mp2/src/vvhv_local.rs::LocalVvhvConfig` | type | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
 | `ferric-mp2/src/vvhv_local.rs::VirtualSpace` | type | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
 | `ferric-mp2/src/vvhv_local_anchor.rs::local_vvhv_trivial_limit_reproduces_build_vvhv_columns_and_energies` | test | [13.1](13-local-mp2/01-amplitude-lmp2.md) |
-| `ferric-mp2/src/worker_width.rs::WorkerWidth` | type | [2.3](02-molecules-and-numerics/03-determinism-and-memory.md) |
-| `ferric-mp2/src/worker_width.rs::ordered_waves` | function | [2.3](02-molecules-and-numerics/03-determinism-and-memory.md), [10.1](10-mp2/01-closed-shell-ri-mp2.md) |
 | `ferric-mp2/src/zvector.rs::az_product_with_jk` | function | [15.1](15-correlated-gradients/01-lagrangian-zvector.md) |
 | `ferric-mp2/src/zvector.rs::build_imat_ri` | function | [15.2](15-correlated-gradients/02-rimp2-gradient.md), [15.5](15-correlated-gradients/05-rpa-gradient.md) |
 | `ferric-mp2/src/zvector.rs::build_relaxed_density_ao` | function | [15.1](15-correlated-gradients/01-lagrangian-zvector.md), [15.6](15-correlated-gradients/06-mp2-polarizability.md) |

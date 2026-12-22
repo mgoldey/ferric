@@ -323,7 +323,7 @@ Three points about this loop:
   virtual index would give many narrow products instead.
 - **The occupied index is also the parallel index.** Each $i$ is one task,
   and BLAS runs single-threaded inside it. The tasks run in waves
-  (`ferric-mp2/src/worker_width.rs::ordered_waves`) whose length is the number
+  (`ferric-core/src/worker_width.rs::ordered_waves`) whose length is the number
   of $G^{(i)}$ blocks the memory budget holds, capped at the pool size.
 - **Only pairs $j \ge i$ are visited.** `b_tail` starts at column $i n_v$,
   so the block for $j < i$ is never computed. The off-diagonal pairs carry

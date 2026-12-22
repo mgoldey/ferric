@@ -51,9 +51,9 @@
 
 use ferric_core::memory::pool::{self, Reservation};
 use ferric_core::mol::Molecule;
+use ferric_core::worker_width::ordered_waves;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
-use ferric_mp2::worker_width::ordered_waves;
 use ferric_pcm::{tessera_mo_potential_blocks, PcmConfig, PcmContext};
 use ndarray::{s, Array1, Array2, ArrayView2};
 

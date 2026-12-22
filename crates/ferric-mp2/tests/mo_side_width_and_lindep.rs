@@ -30,6 +30,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::Mutex;
 
+use ferric_core::worker_width::WorkerWidth;
 use ferric_mp2::rimp2::{
     active_vir, check_mo_side_alloc, check_u_mo_side_alloc, mo_side_alloc_bytes,
     mo_side_worker_bytes, retained_mo_count, ri_mp2_preflight, spin_components_cpu_at_width,
@@ -38,7 +39,6 @@ use ferric_mp2::rimp2::{
 use ferric_mp2::u_rimp2::{
     opposite_spin_pair_kernel_at_width, same_spin_pair_kernel_at_width, SpinChannel,
 };
-use ferric_mp2::worker_width::WorkerWidth;
 use ndarray::Array2;
 
 struct Counting;

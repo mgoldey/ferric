@@ -15,7 +15,7 @@
 //! consumed in ascending index order, so the answer has the same bits at any
 //! width and any pool size.
 
-use ferric_core::FerricError;
+use crate::FerricError;
 use rayon::prelude::*;
 
 /// The admitted width of a fan-out of workers that each hold
@@ -43,7 +43,7 @@ impl WorkerWidth {
         budget_bytes: usize,
     ) -> Result<Self, FerricError> {
         let floor_bytes = resident_bytes.saturating_add(per_worker_bytes);
-        ferric_core::memory::check_alloc(&floor_label(label), floor_bytes, budget_bytes)?;
+        crate::memory::check_alloc(&floor_label(label), floor_bytes, budget_bytes)?;
         let width = (budget_bytes - floor_bytes)
             .checked_div(per_worker_bytes)
             .map_or(usize::MAX, |extra| extra.saturating_add(1));
@@ -66,14 +66,14 @@ impl WorkerWidth {
     };
 
     /// The workers that run at once: `min(width, pool size)`. Reports through
-    /// [`ferric_core::memory::warn_width_collapsed`] when the budget leaves
+    /// [`crate::memory::warn_width_collapsed`] when the budget leaves
     /// room for only one worker of a wider pool. Call it from the code that
     /// runs at the width, never from a pre-flight.
     pub fn run_width(&self, what: &'static str) -> usize {
         let pool = rayon::current_num_threads().max(1);
         let run = self.width.min(pool);
         if run == 1 && pool > 1 && self.width == 1 {
-            ferric_core::memory::warn_width_collapsed(
+            crate::memory::warn_width_collapsed(
                 what,
                 1,
                 pool,

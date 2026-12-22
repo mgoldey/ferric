@@ -59,6 +59,7 @@ use crate::vv_store::{RebuiltVv, VvFactor};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_dft::fxc::{
     dense_kernel_ao_elems, dense_kernel_density_scratch_planes, kernel_grid, AoCharge,
@@ -80,7 +81,6 @@ use ferric_mp2::mo_factors::{
     ao_source_budget, ao_source_budget_beside, dressed_mo_blocks, usable_source_budget, MoPair,
 };
 use ferric_mp2::rimp2::{eri3_budget_bytes, mo_stream_scratch_bytes, MO_STREAM_CHUNK};
-use ferric_mp2::worker_width::WorkerWidth;
 use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::store::decide_tier_dependent;
 use ferric_tensors::store::{storage_policy, Residency, StoragePolicy, StoreWant, Tier};
