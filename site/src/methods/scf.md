@@ -353,7 +353,10 @@ exchange-energy error at its density is at most `tol`. When no step meets
 `tol`, or the local build would cost more than 0.6 of the dense one, that
 build runs the dense K. The bound covers the K of each build; the converged
 SCF energy moves by the same amount to first order, which is an empirical
-statement, not a proven one. On several MPI ranks each rank holds its share
+statement, not a proven one. Newton steps and orbital stability analysis
+that reuse the SCF's exchange builder see the same local K; the bound is on
+the exchange energy, not on their Hessian eigenvalues, so check a marginal
+stability verdict with the key unset. On several MPI ranks each rank holds its share
 of `tol` by its share of the auxiliary rows.
 
 The bound is loose: the measured errors below sit four to six orders of
