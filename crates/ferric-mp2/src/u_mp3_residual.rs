@@ -35,8 +35,9 @@
 //! satisfy the spin-adaptation identity `t^αα_ijab = t^αβ_ijab − t^αβ_ijba`.
 
 use crate::u_mp3::SpinBlockedDoubles;
-use crate::u_mp3_eri::{gemm_acc, EriSource, Space, SpinIdx, ALPHA, BETA};
+use crate::u_mp3_eri::{EriSource, Space, SpinIdx, ALPHA, BETA};
 use ferric_core::FerricError;
+use ferric_tensors::contract::panels::gemm_acc;
 use ndarray::{s, Array2, Array4, ArrayView2, ArrayViewMut2};
 
 const O: Space = Space::Occ;

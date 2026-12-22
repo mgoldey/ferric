@@ -119,7 +119,7 @@ fn m11_is_the_symmetrized_eom_singles_block_at_mp1_amplitudes() {
     let c = case(WATER, "6-31g", "cc-pvdz-ri");
     let opr = operator(&c);
     let (no, nv) = opr.sizes();
-    let t2: Array4<f64> = opr.mp1_amplitudes();
+    let t2: Array4<f64> = opr.mp1_amplitudes().unwrap();
     let t1 = Array2::<f64>::zeros((no, nv));
     let eom = EomCcsdOperator::new(
         &c.mol,

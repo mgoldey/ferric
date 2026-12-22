@@ -2,10 +2,10 @@
 //!
 //! * `decide_tier_dependent(plan_for, policy="auto", disk_free=None)`: the
 //!   store decision for a plan whose own terms depend on where its stores
-//!   land (`ferric_mp2::panel_contract::decide_tier_dependent`).
+//!   land (`ferric_tensors::store::decide_tier_dependent`).
 //! * `ri_store_pack_elems(nv, blk)`: the per-job packing rows the store pp
 //!   ladder may hold at once at `a`-block width `blk`
-//!   (`ferric_mp2::packed_ladder::ri_store_pack_elems`).
+//!   (`ferric_tensors::contract::ladder::ri_store_pack_elems`).
 //! * `cs_ccsd_plan(shape, budget_bytes, ...)`: the ladder route and the tiers
 //!   closed-shell CCSD would take (`ferric_cc::ccsd_closed_shell::cs_ccsd_plan`).
 //! * `cs_t_plan(shape, budget_bytes)`: the same for the closed-shell (T)
@@ -15,14 +15,19 @@
 //!   (`ferric_mp2::mo_transform::AoSetup`).
 //! * `linlccd_hh_solve(b_ov, b_oo, eps_occ, eps_vir, panel=None)`: LinLCCD(hh)
 //!   amplitudes by one eigendecomposition (`ferric_cc::linlccd_hh_direct`).
+//! * `u_ccsd_plan`, `u_ccsd_t_plan`, `u_linlccd_plan` and `adc2_plan`: the
+//!   same for the open-shell solvers and ADC(2).
 
 use super::memory_plan::PyMemoryPlan;
 use super::store::{tier_name, PyResidency};
 use crate::errors::{from_core, input_err};
 use ferric_cc::ccsd_closed_shell::{self as cs, LadderRoute};
+use ferric_cc::linlccd::LadderVariant;
+use ferric_cc::linlccd_u::ULinLccdShape;
+use ferric_cc::u_ccsd::UCcsdShape;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier};
-use ferric_tensors::store::{StoragePolicy, StoreWant, Tier};
+use ferric_tensors::store::{Residency, StoragePolicy, StoreWant, Tier};
 use numpy::{PyArray4, PyReadonlyArray1, PyReadonlyArray3};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -79,7 +84,7 @@ fn decide_tier_dependent(
             .collect();
         Ok((plan, wants))
     };
-    let (plan, r) = ferric_mp2::panel_contract::decide_tier_dependent(
+    let (plan, r) = ferric_tensors::store::decide_tier_dependent(
         |tiers| match build(tiers) {
             Ok(p) => p,
             Err(e) => {
@@ -112,7 +117,7 @@ fn decide_tier_dependent(
 /// them. Part of `ladder_block_elems`.
 #[pyfunction]
 fn ri_store_pack_elems(nv: usize, blk: usize) -> usize {
-    ferric_mp2::packed_ladder::ri_store_pack_elems(nv, blk)
+    ferric_tensors::contract::ladder::ri_store_pack_elems(nv, blk)
 }
 
 /// The plan closed-shell CCSD would run under `budget_bytes`, from the shape
@@ -151,13 +156,147 @@ fn cs_ccsd_plan<'py>(
         LadderRoute::Dense => ("dense", None),
         LadderRoute::Ri { block } => ("ri", Some(block)),
     };
-    let d = PyDict::new(py);
+    let d = plan_dict(py, p.plan, p.ao)?;
     d.set_item("ladder_route", route)?;
     d.set_item("ladder_block", block)?;
-    d.set_item("ao", ao_tier_name(p.ao))?;
     d.set_item("diis", tier_name(p.diis))?;
-    d.set_item("ovvv", Py::new(py, PyResidency { inner: p.ovvv })?)?;
-    d.set_item("plan", Py::new(py, PyMemoryPlan { inner: p.plan })?)?;
+    d.set_item("ovvv", residencies(py, [p.ovvv])?.remove(0))?;
+    Ok(d)
+}
+
+/// The dict every solver plan starts from: `plan` and the tier `ao` of the
+/// setup's AO 3-index tensor.
+fn plan_dict(py: Python<'_>, plan: MemoryPlan, ao: AoTier) -> PyResult<Bound<'_, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("ao", ao_tier_name(ao))?;
+    d.set_item("plan", Py::new(py, PyMemoryPlan { inner: plan })?)?;
+    Ok(d)
+}
+
+fn residencies(
+    py: Python<'_>,
+    at: impl IntoIterator<Item = Residency>,
+) -> PyResult<Vec<Py<PyResidency>>> {
+    at.into_iter()
+        .map(|inner| Py::new(py, PyResidency { inner }))
+        .collect()
+}
+
+/// `((no_a, no_b), (nv_a, nv_b), nbas, naux)`.
+type SpinShape = ((usize, usize), (usize, usize), usize, usize);
+
+fn u_ccsd_shape((no, nv, nbas, naux): SpinShape, diis_subspace: usize) -> UCcsdShape {
+    UCcsdShape {
+        no: no.into(),
+        nv: nv.into(),
+        nbas,
+        naux,
+        diis_subspace,
+    }
+}
+
+/// The plan UCCSD would run under `budget_bytes`, from the shape
+/// `((no_a, no_b), (nv_a, nv_b), nbas, naux)` alone
+/// (`ferric_cc::u_ccsd::u_ccsd_plan`): a dict of the tiers `ao` and `diis`,
+/// the `Residency` lists `ovvv` (the `(kd|ac)` blocks, by the spins of
+/// `(a,c)` and `(k,d)`: aa, bb, ba, ab) and `vvvv` (the ladder blocks aa, bb,
+/// ab; `"recompute"` is the RI ladder), and the `MemoryPlan` `plan`.
+/// MemoryError when nothing the storage policy allows fits.
+#[pyfunction]
+#[pyo3(signature = (shape, budget_bytes, diis_subspace=6))]
+fn u_ccsd_plan(
+    py: Python<'_>,
+    shape: SpinShape,
+    budget_bytes: usize,
+    diis_subspace: usize,
+) -> PyResult<Bound<'_, PyDict>> {
+    let p = ferric_cc::u_ccsd::u_ccsd_plan(u_ccsd_shape(shape, diis_subspace), budget_bytes)
+        .map_err(|e| from_core(&e))?;
+    let d = plan_dict(py, p.plan, p.ao)?;
+    d.set_item("diis", tier_name(p.diis))?;
+    d.set_item("ovvv", residencies(py, p.ovvv)?)?;
+    d.set_item("vvvv", residencies(py, p.vvvv)?)?;
+    Ok(d)
+}
+
+/// The plan UCCSD(T)'s triples would run under `budget_bytes`
+/// (`ferric_cc::u_ccsd_t::u_ccsd_t_plan`), `shape` as in `u_ccsd_plan`: a dict
+/// of the tier `ao`, the `Residency` list `teup` (the `(te|up)` blocks, by the
+/// spins of `(t,e)` and `(u,p)`: aa, ab, ba, bb), `tile` (occupied orbitals
+/// per tile, None when every block is in memory), `band` (triples formed at
+/// once) and the `MemoryPlan` `plan`. MemoryError when it does not fit.
+#[pyfunction]
+fn u_ccsd_t_plan(
+    py: Python<'_>,
+    shape: SpinShape,
+    budget_bytes: usize,
+) -> PyResult<Bound<'_, PyDict>> {
+    let p = ferric_cc::u_ccsd_t::u_ccsd_t_plan(u_ccsd_shape(shape, 1), budget_bytes)
+        .map_err(|e| from_core(&e))?;
+    let d = plan_dict(py, p.plan, p.ao)?;
+    d.set_item("teup", residencies(py, p.g1.into_iter().flatten())?)?;
+    d.set_item("tile", p.tile)?;
+    d.set_item("band", p.band)?;
+    Ok(d)
+}
+
+/// The plan open-shell LinLCCD would run under `budget_bytes`
+/// (`ferric_cc::linlccd_u::u_linlccd_plan`), `shape` as in `u_ccsd_plan`,
+/// `variant` `"full"`, `"hh"` or `"drivers-only"`: a dict of the tiers `ao`
+/// and `diis`, the `Residency` list `vvvv` (aa, bb, ab; None without the pp
+/// ladder) and the `MemoryPlan` `plan`. MemoryError when it does not fit.
+#[pyfunction]
+#[pyo3(signature = (shape, budget_bytes, variant="full", diis_subspace=6))]
+fn u_linlccd_plan<'py>(
+    py: Python<'py>,
+    shape: SpinShape,
+    budget_bytes: usize,
+    variant: &str,
+    diis_subspace: usize,
+) -> PyResult<Bound<'py, PyDict>> {
+    let variant = LadderVariant::parse_config_str(variant).map_err(input_err)?;
+    let (no, nv, nbas, naux) = shape;
+    let shape = ULinLccdShape {
+        no: no.into(),
+        nv: nv.into(),
+        nbas,
+        naux,
+        diis_subspace,
+    };
+    let p = ferric_cc::linlccd_u::u_linlccd_plan(shape, variant, budget_bytes)
+        .map_err(|e| from_core(&e))?;
+    let d = plan_dict(py, p.plan, p.ao)?;
+    d.set_item("diis", tier_name(p.diis))?;
+    let vvvv = p.vvvv.map(|v| residencies(py, v)).transpose()?;
+    d.set_item("vvvv", vvvv)?;
+    Ok(d)
+}
+
+/// The plan ADC(2) would run under `budget_bytes`, from the shape
+/// `(no, nv, nbas, naux)` and the Davidson space `max_space`
+/// (`ferric_cc::adc2::adc2_plan`): a dict of the tiers `ao` and `theta`,
+/// `band` (occupied orbitals per band of a product) and the `MemoryPlan`
+/// `plan`. MemoryError when it does not fit.
+#[pyfunction]
+#[pyo3(signature = (shape, budget_bytes, max_space=50))]
+fn adc2_plan(
+    py: Python<'_>,
+    shape: (usize, usize, usize, usize),
+    budget_bytes: usize,
+    max_space: usize,
+) -> PyResult<Bound<'_, PyDict>> {
+    let (no, nv, nbas, naux) = shape;
+    let shape = ferric_cc::adc2::Adc2Shape {
+        no,
+        nv,
+        nbas,
+        naux,
+        max_space,
+    };
+    let p = ferric_cc::adc2::adc2_plan(shape, budget_bytes).map_err(|e| from_core(&e))?;
+    let d = plan_dict(py, p.plan, p.ao)?;
+    d.set_item("theta", tier_name(p.theta))?;
+    d.set_item("band", p.band)?;
     Ok(d)
 }
 
@@ -186,12 +325,10 @@ fn cs_t_plan(
     let shape = t::CsTShape { no, nv, nbas, naux };
     let p = t::cs_t_plan(shape, budget_bytes).map_err(|e| from_core(&e))?;
     let panels = nv.div_ceil(p.ovvv.panel_rows.max(1));
-    let d = PyDict::new(py);
+    let d = plan_dict(py, p.plan, p.ao)?;
     d.set_item("ovvv", Py::new(py, PyResidency { inner: p.ovvv })?)?;
     d.set_item("ovvv_panel_reads", t::t_ovvv_panel_reads(panels))?;
-    d.set_item("ao", ao_tier_name(p.ao))?;
     d.set_item("setup_bytes", p.setup_bytes)?;
-    d.set_item("plan", Py::new(py, PyMemoryPlan { inner: p.plan })?)?;
     Ok(d)
 }
 
@@ -274,5 +411,9 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(cs_t_plan, m)?)?;
     m.add_function(wrap_pyfunction!(plan_ao_setup, m)?)?;
     m.add_function(wrap_pyfunction!(linlccd_hh_solve, m)?)?;
+    m.add_function(wrap_pyfunction!(u_ccsd_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(u_ccsd_t_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(u_linlccd_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(adc2_plan, m)?)?;
     m.add_function(wrap_pyfunction!(ri_store_pack_elems, m)?)
 }

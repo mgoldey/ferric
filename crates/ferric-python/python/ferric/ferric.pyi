@@ -9562,6 +9562,100 @@ def linlccd_hh_solve(
     ValueError on mismatched shapes."""
     ...
 
+def u_ccsd_plan(
+    shape: tuple[tuple[int, int], tuple[int, int], int, int],
+    budget_bytes: int,
+    diis_subspace: int = 6,
+) -> dict[str, Any]:
+    """The plan UCCSD would run under ``budget_bytes``, from the shape
+    ``((no_a, no_b), (nv_a, nv_b), nbas, naux)`` alone: the tiers ``ao`` and
+    ``diis``, the ``Residency`` lists ``ovvv`` (``(kd|ac)`` by the spins of
+    ``(a,c)`` and ``(k,d)``: aa, bb, ba, ab) and ``vvvv`` (the ladder blocks
+    aa, bb, ab; ``"recompute"`` is the RI ladder) and the ``MemoryPlan``
+    ``plan``. MemoryError when nothing the storage policy allows fits."""
+    ...
+
+def u_ccsd_t_plan(
+    shape: tuple[tuple[int, int], tuple[int, int], int, int],
+    budget_bytes: int,
+) -> dict[str, Any]:
+    """The plan of UCCSD(T)'s triples, ``shape`` as in :func:`u_ccsd_plan`: the
+    tier ``ao``, the ``Residency`` list ``teup`` (``(te|up)`` by the spins of
+    ``(t,e)`` and ``(u,p)``: aa, ab, ba, bb), ``tile`` (occupied orbitals per
+    tile, None when every block is in memory), ``band`` (triples formed at
+    once) and the ``MemoryPlan`` ``plan``. MemoryError when it does not fit."""
+    ...
+
+def u_linlccd_plan(
+    shape: tuple[tuple[int, int], tuple[int, int], int, int],
+    budget_bytes: int,
+    variant: str = "full",
+    diis_subspace: int = 6,
+) -> dict[str, Any]:
+    """The plan of open-shell LinLCCD, ``shape`` as in :func:`u_ccsd_plan`,
+    ``variant`` ``"full"``, ``"hh"`` or ``"drivers-only"``: the tiers ``ao``
+    and ``diis``, the ``Residency`` list ``vvvv`` (aa, bb, ab; None without the
+    pp ladder) and the ``MemoryPlan`` ``plan``. MemoryError when it does not
+    fit."""
+    ...
+
+def adc2_plan(
+    shape: tuple[int, int, int, int],
+    budget_bytes: int,
+    max_space: int = 50,
+) -> dict[str, Any]:
+    """The plan of ADC(2) from the shape ``(no, nv, nbas, naux)``: the tiers
+    ``ao`` and ``theta``, ``band`` (occupied orbitals per band of a product)
+    and the ``MemoryPlan`` ``plan``. MemoryError when it does not fit."""
+    ...
+
+def antisym_pair_rows(
+    b: PanelStore, n: int, r0: int, rows: int
+) -> NDArray[np.float64]:
+    """Rows ``r0 .. r0 + rows`` of ``C[a<b][c<d] = (ac|bd) - (ad|bc)``,
+    ``(pq|rs) = sum_P b[P, p*n + q] b[P, r*n + s]``, from ``b``
+    ``(naux, n*n)``: a producer for :class:`Panels`. The bits of a row depend
+    on the run it is formed in and on ``b.panel_rows``, not on ``b.tier``."""
+    ...
+
+def mixed_pair_rows(
+    x: PanelStore, nx: int, y: PanelStore, ny: int, r0: int, rows: int
+) -> NDArray[np.float64]:
+    """Rows ``r0 .. r0 + rows`` of ``C[(a,b)][(d,c)] = sum_P x[P, a*nx + c]
+    y[P, b*ny + d]``, from ``x`` ``(naux, nx*nx)`` and ``y`` ``(naux, ny*ny)``."""
+    ...
+
+def pair_rows_ladder(
+    c: Panels, tau: NDArray[np.float64], same_set: bool
+) -> NDArray[np.float64]:
+    """``Z[i,j,a,b] = sum_cd (ac|bd) tau[i,j,c,d]`` from pair rows: those of
+    :func:`antisym_pair_rows` when ``same_set`` (``tau`` antisymmetric in each
+    pair; only ``i<j``, ``c<d`` is read), else of :func:`mixed_pair_rows`.
+    One GEMM per panel."""
+    ...
+
+def factor_pair_rows(
+    whole: PanelStore, split: PanelStore, ext: int, r0: int, rows: int
+) -> NDArray[np.float64]:
+    """Rows ``r0 .. r0 + rows`` of ``T[r][m][x] = sum_P whole[P, m]
+    split[P, r*ext + x]`` as ``(rows, m*ext)``. A row has the same bits in any
+    run."""
+    ...
+
+def pair_row_sweep(
+    s: Panels,
+    dims: tuple[int, int, int],
+    last: NDArray[np.float64],
+    third: NDArray[np.float64],
+    pairs: NDArray[np.float64],
+    triples: NDArray[np.float64],
+) -> list[NDArray[np.float64]]:
+    """One pass over ``s``, whose rows ``a`` are ``S[a][k][d][c]`` with
+    ``dims = (nk, nd, nc)``, for ``sum_c S last[i,c]`` ``[a,k,d,i]``,
+    ``sum_d S third[i,d]`` ``[a,k,c,i]``, ``sum_dc S pairs[p,q,d,c]``
+    ``[a,k,p,q]`` and ``sum_kdc S triples[i,k,d,c]`` ``[a,i]``."""
+    ...
+
 def ri_store_pack_elems(nv: int, blk: int) -> int:
     """f64 elements of the per-job ``nv**2`` packing rows the store pp ladder
     may hold at once at ``a``-block width ``blk``: at most 16 shape-fixed GEMM

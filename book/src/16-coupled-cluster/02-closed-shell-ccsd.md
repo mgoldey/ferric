@@ -18,7 +18,7 @@ what `ccsd`, `ccsd(t)` and `eom-ccsd` run.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-cc/src/ccsd_closed_shell.rs::{ccsd_closed_shell,expand_amplitudes_to_spin_orbital,plan_ladder}`, `ferric-cc/src/ri_ladder.rs::ri_ladder_undressed_into` |
+| Rust | `ferric-cc/src/ccsd_closed_shell.rs::{ccsd_closed_shell,expand_amplitudes_to_spin_orbital,plan_ladder}`, `ferric-tensors/src/contract/ladder.rs::ri_ladder_undressed_into` |
 | CLI | `method.kind = "ccsd"` (`examples/water-ccsd.toml`), `[cc] ladder` |
 | Python | `run_ccsd(ladder=)` |
 
@@ -233,7 +233,7 @@ integral block in memory, the ladder is
     // Σ_k t1_kb Y_kaij at [a,i,j,b].
     let x1: ArrayD<f64> = einsum!("kaij,kb->aijb", &y, t1);
     drop(y);
-    crate::ri_ladder::packed_dense_ladder(c, tau, Some(&x1))
+    packed_dense_ladder(c, tau, Some(&x1))
 ```
 
 - The $t_1$ terms are reassociated. $\sum_{cd}(kd|ac)\tau_{ij}^{cd}$ is

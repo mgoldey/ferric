@@ -67,10 +67,6 @@ use crate::ccsd_closed_shell::{
 };
 use crate::linlccd::{LadderVariant, LinLccdShape};
 use crate::linlccd_hh_direct::{self as hh_direct, pair_energy};
-use crate::ri_ladder::{
-    packed_dense_ladder, packed_ladder_scratch_elems, packed_vacbd, packed_w_elems,
-    ri_ladder_contract_bare, ri_panel_elems,
-};
 use crate::{CcConfig, CcResult};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
@@ -81,6 +77,10 @@ use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi};
 use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::ri_bs;
 use ferric_scf::ScfResult;
+use ferric_tensors::contract::ladder::{
+    packed_dense_ladder, packed_ladder_scratch_elems, packed_vacbd, packed_w_elems,
+    ri_ladder_contract_bare, ri_panel_elems,
+};
 use ferric_tensors::store::{decide_all_with, StoragePolicy, VecHistory};
 use ferric_tensors::{einsum, einsum_dyn_into, permute_to_owned, Axis};
 use ndarray::{ArrayD, IxDyn};

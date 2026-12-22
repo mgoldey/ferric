@@ -2,7 +2,7 @@
 //!
 //! # What the solver runs
 //!
-//! [`ri_ladder_undressed_into`](crate::ri_ladder::ri_ladder_undressed_into): the packed `(ac|bd)` rows of the dense route,
+//! [`ri_ladder_undressed_into`](ferric_tensors::contract::ladder::ri_ladder_undressed_into): the packed `(ac|bd)` rows of the dense route,
 //! rebuilt from `B_vv` in `a` blocks and contracted with `tau`. The two t1
 //! terms of `W_abcd` come from the `Y` tensor of the `ovvv` sweep, as on the
 //! dense route. Compared with the t1-dressed form below this halves the GEMMs
@@ -70,7 +70,7 @@
 //!
 //! # Blocking
 //!
-//! The contraction is pair-packed (see the notes above `packed_vacbd`):
+//! The contraction is pair-packed (see `ferric_tensors::contract::ladder`):
 //! `Z` splits into a part symmetric and a part antisymmetric under the pair
 //! swaps, each a GEMM over packed pairs, about a quarter of the unpacked
 //! `no²·nv⁴`. Because `W_abcd = W_badc`, only the rows of pairs `(a, b ≥ a)` of
@@ -148,55 +148,12 @@
 //! per panel, when the plan does not fit with it in memory.
 
 use ferric_core::FerricError;
-use ferric_integrals::blas_threads::with_blas_threads;
-use ferric_mp2::packed_ladder::{
-    flat_vv, ladder_block_elems, pack_tau_store, ri_ladder_bare_store_into, ri_ladder_panels,
-};
-use ferric_tensors::store::{PanelStore, Panels};
-use ndarray::{Array2, ArrayD, ArrayView2, IxDyn};
-use rayon::prelude::*;
+use ferric_tensors::contract::ladder::{build_bx, flat_vv, ri_ladder_panels};
+use ndarray::{Array2, ArrayD};
 
 // The pair-packed ladder itself (packing, panels, the dense route) lives in
-// `ferric_mp2::packed_ladder`, shared with the closed-shell RI OP-MP3; the
-// t1 dressing below is CCSD's own.
-pub use ferric_mp2::packed_ladder::{
-    packed_dense_ladder, packed_ladder_scratch_elems, packed_tau_elems, packed_vacbd,
-    packed_w_elems, ri_ladder_contract_bare, ri_panel_elems,
-};
-
-/// Elements [`ri_ladder_undressed_into`] holds at `a`-block width `blk`: the
-/// packed `tau+-`, and beside them the larger of the `tau` copy they are packed
-/// from (freed before the first block) and one block's `W` panel, `Z+-` rows
-/// and packing rows.
-pub fn ri_ladder_undressed_scratch_elems(no: usize, nv: usize, blk: usize) -> usize {
-    let tau = no.saturating_mul(no).saturating_mul(nv.saturating_mul(nv));
-    let rows = ri_panel_elems(nv, blk) / nv.saturating_mul(nv).max(1);
-    let block = ladder_block_elems((no, nv), rows);
-    packed_tau_elems(no, nv).saturating_add(tau.max(block))
-}
-
-/// The undressed RI ladder `Sum_cd (ac|bd) tau_ijcd` ADDED into `out`
-/// (`(no, no, nv, nv)`, C-contiguous), the packed `(ac|bd)` rows rebuilt from
-/// `B_vv` (`naux x nv^2`) in `a` blocks of width `blk` and never held whole.
-///
-/// `tau` must have the pair symmetry `tau_ijcd = tau_jidc` (only `i <= j` is
-/// read). Its bits do not depend on the thread count
-/// ([`ri_ladder_bare_store_into`]).
-pub fn ri_ladder_undressed_into(
-    b_vv: &PanelStore,
-    tau: &ArrayD<f64>,
-    blk: usize,
-    out: &mut ArrayD<f64>,
-) -> Result<(), FerricError> {
-    let (no, nv) = (tau.shape()[0], tau.shape()[2]);
-    let contiguous = |what: &str| FerricError::General(format!("RI ladder: {what} not contiguous"));
-    let flat = tau.as_slice().ok_or_else(|| contiguous("tau"))?.to_vec();
-    let store = PanelStore::from_vec(no * no, nv * nv, no * no, "tau (pp ladder)", flat)?;
-    let (tp, tm) = pack_tau_store(&store, no, nv)?;
-    drop(store);
-    let out = out.as_slice_mut().ok_or_else(|| contiguous("output"))?;
-    ri_ladder_bare_store_into(&mut Panels::view(b_vv), (no, nv), (&tp, &tm), blk, out)
-}
+// `ferric_tensors::contract::ladder`, shared by every amplitude method, and so
+// do the undressed form the solver runs and `build_bx`.
 
 /// One RI particle-particle ladder contraction, integral-direct.
 ///
@@ -209,7 +166,8 @@ pub fn ri_ladder_undressed_into(
 /// * `b_ov` — dressed `B^P_ia`, shape `(naux, no, nv)`.
 /// * `t1`   — `(no, nv)`.
 /// * `tau`  — `t2 + t1⊗t1`, shape `(no, no, nv, nv)`, with the pair symmetry
-///   `tau_ijcd = tau_jidc` (only the `i ≤ j` half is read; see [`packed_vacbd`]).
+///   `tau_ijcd = tau_jidc` (only the `i ≤ j` half is read; see
+///   [`ferric_tensors::contract::ladder`]).
 /// * `blk`  — `a`-block width, chosen by `ccsd_closed_shell::plan_ladder`.
 ///
 /// Returns `Z` with shape `(no, no, nv, nv)`.
@@ -266,61 +224,10 @@ pub fn ri_ladder_contract(
     ri_ladder_panels(&b_vv_flat, &l_flat.view(), Some(&bx_flat), tau, blk)
 }
 
-/// `Bx[P,b,d] = − Σ_k B_ov[P,k,d] · t1[k,b]`, shape `(naux, nv, nv)`.
-///
-/// Split out so a test can pin it against the defining sum independently of the
-/// ladder that consumes it.
-pub fn build_bx(
-    b_ov: &ArrayD<f64>,
-    t1: &ArrayD<f64>,
-    naux: usize,
-    no: usize,
-    nv: usize,
-) -> Result<ArrayD<f64>, FerricError> {
-    let b_ov_std = b_ov.as_standard_layout();
-    let b_ov_flat: ArrayView2<f64> = b_ov_std
-        .view()
-        .into_shape_with_order((naux, no * nv))
-        .map_err(|e| FerricError::General(format!("RI-CCSD ladder: b_ov reshape: {e}")))?;
-    // t1n[b,k] = −t1[k,b]
-    let mut t1n = Array2::<f64>::zeros((nv, no));
-    for k in 0..no {
-        for b in 0..nv {
-            t1n[[b, k]] = -t1[[k, b]];
-        }
-    }
-    let mut bx = ArrayD::<f64>::zeros(IxDyn(&[naux, nv, nv]));
-    if nv == 0 {
-        return Ok(bx);
-    }
-    // One (nv,no)·(no,nv) product per P, each writing its own contiguous
-    // `[b, d]` slab: parallel over P with no reduction, so the bits do not
-    // depend on the thread count.
-    with_blas_threads(1, || {
-        bx.as_slice_mut()
-            .expect("fresh")
-            .par_chunks_mut(nv * nv)
-            .enumerate()
-            .try_for_each(|(p, slab)| -> Result<(), FerricError> {
-                let bp = b_ov_flat
-                    .slice(ndarray::s![p, ..])
-                    .into_shape_with_order((no, nv))
-                    .map_err(|e| {
-                        FerricError::General(format!("RI-CCSD ladder: b_ov[P] reshape: {e}"))
-                    })?;
-                let prod = t1n.dot(&bp); // (nv, nv) = (nv,no)·(no,nv)
-                for ((b, d), v) in prod.indexed_iter() {
-                    slab[b * nv + d] = *v;
-                }
-                Ok(())
-            })
-    })?;
-    Ok(bx)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ndarray::IxDyn;
 
     /// Deterministic pseudo-random filler (no rand dependency).
     fn filler(seed: u64) -> impl FnMut() -> f64 {

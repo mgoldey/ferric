@@ -79,10 +79,10 @@ use ferric_mp2::metric_factor::MetricFactor;
 use ferric_mp2::mo_factors::{
     ao_source_budget, ao_source_budget_beside, dressed_mo_blocks, usable_source_budget, MoPair,
 };
-use ferric_mp2::panel_contract::decide_tier_dependent;
 use ferric_mp2::rimp2::{eri3_budget_bytes, mo_stream_scratch_bytes, MO_STREAM_CHUNK};
 use ferric_mp2::worker_width::WorkerWidth;
 use ferric_scf::{PreparedAux, ScfResult};
+use ferric_tensors::store::decide_tier_dependent;
 use ferric_tensors::store::{storage_policy, Residency, StoragePolicy, StoreWant, Tier};
 use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, UPLO};
@@ -2189,6 +2189,9 @@ pub fn run_tddft(
     }
     match scf.spin {
         ferric_scf::Spin::Unrestricted => {
+            if ferric_scf::semicanonical::is_semicanonicalized(scf) {
+                return Err(roks_refusal());
+            }
             if config.kernel == ResponseKernel::Hartree {
                 return Err(FerricError::General(
                     "run_tddft: the Hartree (direct RPA) kernel is closed-shell only; got an \

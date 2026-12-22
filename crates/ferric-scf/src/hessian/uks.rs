@@ -54,7 +54,7 @@ fn uks_refusal(uks: &ScfResult, config: &RhfConfig) -> Result<(), FerricError> {
         .map_err(|e| FerricError::General(format!("UKS Hessian: libxc: {e:?}")))?;
     functional_refusal(name, &xc)?;
     match uks.spin {
-        Spin::Unrestricted if uks.rohf_spin_focks.is_some() => {
+        Spin::Unrestricted if crate::semicanonical::is_semicanonicalized(uks) => {
             return Err(unsupported(
                 "a semicanonicalized ROKS result",
                 "the ROKS analytic Hessian (Roothaan-coupled response)",

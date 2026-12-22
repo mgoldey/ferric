@@ -69,13 +69,14 @@ pub(crate) fn plan_diis(
 
 /// Strict ADC(2) singlet excitation energies (closed-shell RHF, RI).
 pub mod adc2;
-/// Spin-orbital coupled-cluster doubles (CCD).
+/// Coupled-cluster doubles (CCD): spin-adapted, and the spin-orbital reference.
 pub mod ccd;
-/// Spin-orbital CCSD (coupled-cluster singles and doubles).
+/// Spin-orbital CCSD: the reference the spin-adapted and unrestricted solvers
+/// are tested against.
 pub mod ccsd;
 /// Spin-adapted closed-shell CCSD (spatial orbitals, ~8-10x faster).
 pub mod ccsd_closed_shell;
-/// Spin-orbital CCSD(T) perturbative triples (streaming per-triple-block).
+/// Spin-orbital (T): the reference of the closed-shell and unrestricted (T).
 pub mod ccsd_t;
 /// Spin-adapted closed-shell CCSD(T) (spatial orbitals, ~10-40x faster).
 pub mod ccsd_t_closed_shell;
@@ -125,6 +126,8 @@ pub mod ri_ladder;
 pub mod u_ccsd;
 /// Spin-blocked (T) correction for unrestricted CCSD.
 pub mod u_ccsd_t;
+/// The pp ladder blocks of an unrestricted reference on the tensor store.
+mod u_ladder;
 
 pub use ferric_mp2::local_pno as pno;
 /// Local-correlation machinery, re-exported from `ferric-mp2`.
@@ -184,8 +187,10 @@ pub struct CcConfig {
     pub memory_budget_bytes: Option<usize>,
     /// How closed-shell CCSD ([`ccsd_closed_shell`]) evaluates the
     /// particle-particle ladder. See [`CcsdLadder`]; the default is
-    /// [`CcsdLadder::Auto`]. Read by `ccsd_closed_shell` and by the `Full`
-    /// pp ladder of closed-shell `linlccd`; the spin-orbital solvers have no RI ladder.
+    /// [`CcsdLadder::Auto`]. Read by `ccsd_closed_shell`, `ccd` and the `Full`
+    /// pp ladder of closed-shell `linlccd`. UCCSD places its ladder by the
+    /// memory plan alone and refuses another value; the spin-orbital solvers
+    /// have no RI ladder.
     pub ladder: CcsdLadder,
     /// Explicit `a`-block width for the RI particle-particle ladder.
     ///

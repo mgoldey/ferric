@@ -24,7 +24,7 @@
 use ferric_cc::ccsd_closed_shell::{
     ccsd_closed_shell_with_kernel, dense_ladder, dense_ladder_reference, vacbd_block, LadderKernel,
 };
-use ferric_cc::ri_ladder::{packed_vacbd, ri_ladder_contract};
+use ferric_cc::ri_ladder::ri_ladder_contract;
 use ferric_cc::{CcConfig, CcsdLadder};
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -33,6 +33,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_tensors::contract::ladder::packed_vacbd;
 use ferric_tensors::{einsum, permute_to_owned};
 use ndarray::{ArrayD, IxDyn};
 

@@ -5439,7 +5439,7 @@ fn require_restricted(result: &ferric_scf::result::ScfResult, kind: &str) -> Res
     Ok(())
 }
 
-/// `method.kind = "ccd"`. RI-CCD (`ferric_cc::ccd::ccd`, spin-orbital) on
+/// `method.kind = "ccd"`. RI-CCD (`ferric_cc::ccd::ccd`, spin-adapted) on
 /// the converged closed-shell reference; aux and frozen core from `[mp2]`
 /// like `ccsd`. Same library call as Python `run_ccd`.
 fn run_ccd(
@@ -5617,12 +5617,8 @@ fn run_u_ccsd(
 ) -> Result<(), CliError> {
     let (mol, prep) = (sys.mol(), sys.basis());
     let kind = if triples { "ccsd(t)" } else { "ccsd" };
-    if cfg.cc.as_ref().is_some_and(|c| c.ladder.is_some()) {
-        eprintln!(
-            "warning: [cc] ladder is read by closed-shell CCSD only; the UHF route \
-             builds its VVVV blocks densely and ignores it"
-        );
-    }
+    ferric_cc::u_ccsd::check_ladder_setting(cfg.cc_ladder().map_err(CliError::msg)?)
+        .map_err(|e| CliError::msg(format!("[cc] {e}")))?;
     let (aux_name, dfbs) = correlation_aux(cfg, sys)?;
     let cc_config = closed_shell_cc_config(cfg, mol, budget_bytes)?;
     let cc = ferric_cc::u_ccsd::u_ccsd_on(&dfbs, result, &cc_config).map_err(CliError::msg)?;

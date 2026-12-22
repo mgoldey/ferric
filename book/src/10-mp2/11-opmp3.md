@@ -377,7 +377,7 @@ $v^4$ block is formed:
 - $T^{(1)}$ and the $(ja|kb)$ of (@eq:opmp3-cs-w) are rebuilt one $k$ at a time,
   $K_k = B_{ov}^{\mathsf T}B_{ov}[:,k,:]$ ($o v \times v$).
 - The pp ladder is the pair-packed RI panel contraction of
-  `ferric-mp2/src/packed_ladder.rs`, the one closed-shell CCSD and LinLCCD
+  `ferric-tensors/src/contract/ladder.rs`, the one closed-shell CCSD and LinLCCD
   use (section @sec:linlccd-closed-shell-ri), in blocks of a fixed number of packed
   pairs $a \le b$, each block one pass over $B_{vv}$. The block size is the
   first memory knob: the largest the budget admits.

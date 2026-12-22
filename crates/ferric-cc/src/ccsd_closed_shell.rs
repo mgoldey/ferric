@@ -93,6 +93,9 @@ use ferric_mp2::mo_transform::{plan_ao_tensor, AoTier, DressedRi, AO_TENSOR_LABE
 use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::{ri_ov_oo_vv, transpose_b};
 use ferric_scf::{PreparedAux, ScfResult};
+use ferric_tensors::contract::ladder::{
+    packed_dense_ladder, packed_ladder_scratch_elems, packed_vacbd, packed_w_elems,
+};
 use ferric_tensors::store::{
     decide_all, storage_policy, PanelStore, Residency, StoragePolicy, StoreWant, Tier, VecHistory,
 };
@@ -181,7 +184,7 @@ pub struct LadderChoice {
 ///   (`Y`, `x1`, the packed `τ±`/`Z±` and the `no²·nv²` result) is one
 ///   transient.
 /// * RI: no `nv⁴` block. The ladder call's scratch is one transient: `Y` and
-///   what [`crate::ri_ladder::ri_ladder_undressed_scratch_elems`] counts (its
+///   what [`ferric_tensors::contract::ladder::ri_ladder_undressed_scratch_elems`] counts (its
 ///   result is accumulated straight into the residual).
 pub fn cs_ccsd_memory_plan(
     shape: CsCcsdShape,
@@ -274,25 +277,25 @@ fn labelled_plan(
     );
     match route {
         LadderRoute::Dense => {
-            // Built one `a` at a time from `b_vv` (`ri_ladder::packed_vacbd`):
+            // Built one `a` at a time from `b_vv` (`packed_vacbd`):
             // no `nv⁴` chemist block is ever formed.
             plan.reserve(
                 "packed (ac|bd) ladder block (C+|C-, pairs a<=b)",
-                crate::ri_ladder::packed_w_elems(nv),
+                packed_w_elems(nv),
                 Lifetime::Resident,
             );
             plan.reserve(
                 "dense ladder scratch (Y, x1, packed tau+-/Z+-, Z)",
                 pair.saturating_mul(2)
                     .saturating_add(y)
-                    .saturating_add(crate::ri_ladder::packed_ladder_scratch_elems(no, nv)),
+                    .saturating_add(packed_ladder_scratch_elems(no, nv)),
                 Lifetime::Transient,
             );
         }
         LadderRoute::Ri { block } => {
             plan.reserve(
                 "RI ladder scratch (Y, packed tau+-, a-block panel, Z+- rows)",
-                crate::ri_ladder::ri_ladder_undressed_scratch_elems(no, nv, block)
+                ferric_tensors::contract::ladder::ri_ladder_undressed_scratch_elems(no, nv, block)
                     .saturating_add(y),
                 Lifetime::Transient,
             );
@@ -472,30 +475,11 @@ pub fn cs_ccsd_plan(
     let route = choice.route;
     let label = choice.plan.label().to_string();
     let mut plan = labelled_plan(shape, route, budget_bytes, label);
-    // The AO tensor is dropped before the loop, so the loop's stores are
-    // decided without it and it then takes what they leave the setup.
-    if policy != StoragePolicy::Memory {
-        plan.reserve(
-            AO_TENSOR_LABEL,
-            shape.nbas.saturating_mul(shape.nbas),
-            Lifetime::Transient,
-        );
-    }
     let wants = [
         diis_want(shape),
         crate::ovvv_store::want(shape.no, shape.nv, ovvv_rows),
     ];
-    let tiers = decide_all(&mut plan, &wants)?;
-    plan.reserve(
-        AO_TENSOR_LABEL,
-        shape
-            .naux
-            .saturating_mul(shape.nbas)
-            .saturating_mul(shape.nbas),
-        Lifetime::Transient,
-    );
-    let ao = plan_ao_tensor(&mut plan, shape.naux, shape.nbas)?;
-    plan.check()?;
+    let (tiers, ao) = decide_loop_then_ao(&mut plan, &wants, shape.naux, shape.nbas)?;
     note_auto_fallback(
         "closed-shell CCSD",
         cfg.ladder,
@@ -510,6 +494,32 @@ pub fn cs_ccsd_plan(
         diis: tiers[0].tier,
         ovvv: tiers[1],
     })
+}
+
+/// Decide the stores of an amplitude loop, then the AO 3-index tensor of the
+/// setup before it. The AO tensor is dropped before the loop, so it is charged
+/// at one recomputed row while the loop's stores are decided (unless nothing
+/// may leave memory) and then takes what they leave the setup. On success
+/// `plan` fits. Shared by the closed-shell and the unrestricted CCSD.
+pub(crate) fn decide_loop_then_ao(
+    plan: &mut MemoryPlan,
+    wants: &[StoreWant],
+    naux: usize,
+    nbas: usize,
+) -> Result<(Vec<Residency>, AoTier), FerricError> {
+    let row = nbas.saturating_mul(nbas);
+    if storage_policy()? != StoragePolicy::Memory {
+        plan.reserve(AO_TENSOR_LABEL, row, Lifetime::Transient);
+    }
+    let tiers = decide_all(plan, wants)?;
+    plan.reserve(
+        AO_TENSOR_LABEL,
+        naux.saturating_mul(row),
+        Lifetime::Transient,
+    );
+    let ao = plan_ao_tensor(plan, naux, nbas)?;
+    plan.check()?;
+    Ok((tiers, ao))
 }
 
 /// [`plan_ladder`] for any closed-shell solver with a particle-particle ladder
@@ -827,7 +837,7 @@ impl<'a> IntLayouts<'a> {
 /// `τ_ijcd = τ_jidc` (rename `c↔d`), so ONE `Y` GEMM serves both, and the
 /// t1 term is `x1[a,i,j,b] + x1[b,j,i,a]` with `x1 = Σ_k Y_kaij t1_kb`.
 ///
-/// `c` is the loop-invariant packed `(ac|bd)` block ([`crate::ri_ladder::packed_vacbd`]),
+/// `c` is the loop-invariant packed `(ac|bd)` block ([`packed_vacbd`]),
 /// built once before the iterations; the `(ac|bd)·τ` term is the pair-packed
 /// contraction. The t1 terms cost `no³·nv³` against the `no·nv⁴` of forming
 /// `W`, and `no²·nv²` memory. The value equals the unpacked `W`-then-contract
@@ -847,7 +857,7 @@ pub fn dense_ladder(
     // Σ_k t1_kb Y_kaij at [a,i,j,b].
     let x1: ArrayD<f64> = einsum!("kaij,kb->aijb", &y, t1);
     drop(y);
-    crate::ri_ladder::packed_dense_ladder(c, tau, Some(&x1))
+    packed_dense_ladder(c, tau, Some(&x1))
 }
 
 /// The unpacked dense ladder the solver ran before the pair packing
@@ -910,7 +920,7 @@ pub enum LadderKernel {
 
 /// What a solve contracts `τ` with in the particle-particle ladder.
 enum LadderOperand {
-    /// The resident packed `(ac|bd)` rows ([`crate::ri_ladder::packed_vacbd`]).
+    /// The resident packed `(ac|bd)` rows ([`packed_vacbd`]).
     Packed(Array2<f64>),
     /// The same rows rebuilt from `B_vv`, this many `a` at a time.
     Rebuilt { block: usize },
@@ -940,7 +950,7 @@ fn add_ladder(
 ) -> Result<(), FerricError> {
     let z = match op {
         LadderOperand::Rebuilt { block } => {
-            crate::ri_ladder::ri_ladder_undressed_into(b_vv, tau, *block, r2)?;
+            ferric_tensors::contract::ladder::ri_ladder_undressed_into(b_vv, tau, *block, r2)?;
             let x1 = ladder_x1(y, t1);
             const X: [usize; 4] = [1, 2, 0, 3];
             combine4_into(
@@ -950,9 +960,7 @@ fn add_ladder(
             );
             return Ok(());
         }
-        LadderOperand::Packed(c) => {
-            crate::ri_ladder::packed_dense_ladder(c, tau, Some(&ladder_x1(y, t1)))?
-        }
+        LadderOperand::Packed(c) => packed_dense_ladder(c, tau, Some(&ladder_x1(y, t1)))?,
         LadderOperand::Reference { vacbd, ovvv_0213 } => {
             dense_ladder_reference(vacbd, ovvv_0213, t1, tau)
         }
@@ -990,6 +998,37 @@ pub fn ccsd_closed_shell_with_kernel(
     rhf: &ScfResult,
     cfg: &CcConfig,
     kernel: LadderKernel,
+) -> Result<(CcResult, usize), FerricError> {
+    let sys = (mol, obs, dfbs, op);
+    solve(sys, rhf, cfg, kernel, Singles::Solved)
+}
+
+/// Whether the singles amplitudes are solved for or held at zero.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Singles {
+    /// CCSD.
+    Solved,
+    /// CCD: the doubles equations at `t1 = 0`.
+    Zero,
+}
+
+impl Singles {
+    fn method(self) -> &'static str {
+        match self {
+            Self::Solved => "CCSD",
+            Self::Zero => "CCD",
+        }
+    }
+}
+
+/// The solver of [`ccsd_closed_shell`] and of [`crate::ccd::ccd`]; also
+/// returns the iteration count.
+pub(crate) fn solve(
+    (mol, obs, dfbs, op): (&Molecule, &PreparedBasis, &PreparedBasis, Operator),
+    rhf: &ScfResult,
+    cfg: &CcConfig,
+    kernel: LadderKernel,
+    singles: Singles,
 ) -> Result<(CcResult, usize), FerricError> {
     let shape = cs_shape(mol, obs, dfbs, rhf, cfg)?;
     let (no, nv) = (shape.no, shape.nv); // spatial active occ / virtual
@@ -1055,7 +1094,7 @@ pub fn ccsd_closed_shell_with_kernel(
     let ladder = match (route, kernel) {
         (LadderRoute::Ri { block }, _) => LadderOperand::Rebuilt { block },
         (LadderRoute::Dense, LadderKernel::Production) => {
-            LadderOperand::Packed(crate::ri_ladder::packed_vacbd(&b_vv)?)
+            LadderOperand::Packed(packed_vacbd(&b_vv)?)
         }
         (LadderRoute::Dense, LadderKernel::Reference) => {
             let kdac: ArrayD<f64> = einsum!("Pkd,Pac->kdac", &b_ov, &b_vv);
@@ -1070,14 +1109,8 @@ pub fn ccsd_closed_shell_with_kernel(
     // (kd|ac) at [a][k][d][c], in memory, on disk or rebuilt per panel.
     let tok = phases.begin("setup: ovvv");
     let b_vv = aux_store(b_vv.into_inner())?;
-    let b_vv_flat = b_vv
-        .as_memory()
-        .ok_or_else(|| FerricError::General("closed-shell CCSD: B_vv is not in memory".into()))?;
-    let b_ov_flat = b_ov
-        .view()
-        .into_shape_with_order((shape.naux, no * nv))
-        .map_err(|e| FerricError::General(format!("closed-shell CCSD: b_ov reshape: {e}")))?;
-    let mut ovvv = crate::ovvv_store::build(b_ov_flat, b_vv_flat, (no, nv), &ovvv_at)?;
+    let b_ov = aux_store(b_ov.into_inner())?;
+    let mut ovvv = crate::ovvv_store::build(&b_ov, &b_vv, (no, nv), &ovvv_at)?;
     phases.stop(tok);
 
     // Every GEMM operand the iteration reads from a loop-invariant integral
@@ -1519,6 +1552,9 @@ pub fn ccsd_closed_shell_with_kernel(
         // The DIIS error is the increment t_new - t (t is last pass's
         // extrapolated amplitude, which is what the history holds).
         let tok = phases.begin("iter: update + DIIS");
+        if singles == Singles::Zero {
+            r1.fill(0.0);
+        }
         (t1, t2) = diis_step_two(&mut diis, &r1, &dia, &t1, &r2, &dijab, &t2)?;
         drop(r2);
         phases.stop(tok);
@@ -1539,8 +1575,10 @@ pub fn ccsd_closed_shell_with_kernel(
             let t2_out = t2.into_dimensionality::<ndarray::Ix4>().unwrap();
             let t1_out = t1.into_dimensionality::<ndarray::Ix2>().unwrap();
             println!(
-                "closed-shell CCSD converged in {} iterations. E_corr = {:.10}",
-                iter, e_corr
+                "closed-shell {} converged in {} iterations. E_corr = {:.10}",
+                singles.method(),
+                iter,
+                e_corr
             );
             return Ok((
                 CcResult {
@@ -1555,9 +1593,10 @@ pub fn ccsd_closed_shell_with_kernel(
         e_old = e_corr;
     }
 
-    Err(FerricError::Convergence(
-        "closed-shell CCSD did not converge".into(),
-    ))
+    Err(FerricError::Convergence(format!(
+        "closed-shell {} did not converge",
+        singles.method()
+    )))
 }
 
 /// [`ccsd_closed_shell`] on the system `aux` was prepared on; see [`PreparedAux`] for
@@ -1573,11 +1612,11 @@ pub fn ccsd_closed_shell_on(
 }
 
 /// `B[P,p,q]` as an in-memory store of `naux` rows, moved rather than copied.
-fn aux_store(b: ArrayD<f64>) -> Result<PanelStore, FerricError> {
+pub(crate) fn aux_store(b: ArrayD<f64>) -> Result<PanelStore, FerricError> {
     let naux = b.shape()[0];
     let cols = b.shape()[1] * b.shape()[2];
     let (data, _) = b.into_raw_vec_and_offset();
-    PanelStore::from_vec(naux, cols, naux, "B(P|ab)", data)
+    PanelStore::from_vec(naux, cols, naux, "B(P|pq)", data)
 }
 
 /// Build the outer-product `tau1[p,q,r,s] = t1[p,r] * t1[q,s]` in the axis order
@@ -2863,7 +2902,7 @@ mod tests {
 
         // Shared inputs, built exactly as the driver builds them.
         let vvvv: ArrayD<f64> = einsum!("Pab,Pcd->abcd", &b_vv, &b_vv);
-        let c = crate::ri_ladder::packed_vacbd(&b_vv).unwrap();
+        let c = packed_vacbd(&b_vv).unwrap();
         let ovvv: ArrayD<f64> = einsum!("Pia,Pbc->iabc", &b_ov, &b_vv);
         let ovvv_0213 = perm(&ovvv, &[0, 2, 1, 3]);
 

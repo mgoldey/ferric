@@ -58,6 +58,7 @@ mod memory_plan;
 mod mo_factors;
 mod ov_pair;
 mod pair_domains;
+mod pair_rows;
 mod provenance;
 mod ragged_store;
 mod rpa_panels;
@@ -4298,6 +4299,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     store::register(m)?;
     mo_factors::register(m)?;
     ladder::register(m)?;
+    pair_rows::register(m)?;
     rpa_panels::register(m)?;
     subspace_union::register(m)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)

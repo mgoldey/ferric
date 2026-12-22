@@ -36,8 +36,8 @@
 //!
 //! LinLCCD(hh) is size-consistent, size-extensive, and orbital-invariant.
 //!
-//! Relative to [`crate::ccd`], this module builds strictly fewer integral blocks: the
-//! `(2n_v)⁴` VVVV tensor that dominates CCD's memory is never formed for
+//! Relative to [`crate::ccd::ccd_spinorbital`], this module builds strictly fewer
+//! integral blocks: the `(2n_v)⁴` VVVV tensor that dominates its memory is never formed for
 //! [`crate::linlccd::LadderVariant::Hh`], nor is OVVO.
 //! `book/src/16-coupled-cluster/05-linlccd.md#linlccd-equations` derives the
 //! working equations and the integral blocks each variant builds.
