@@ -155,6 +155,9 @@ pub mod omega_tuning;
 pub mod pairs;
 /// QQR distance-dependent screening adapter for the SCF layer.
 pub mod qqr;
+/// Which orbitals of an SCF result are occupied: the checks a correlated method
+/// makes on its reference.
+pub mod occupations;
 /// Integral screening bounds: the [`screening::Bound`] trait and the Schwarz,
 /// CSAM and CSB estimators.
 pub mod screening;

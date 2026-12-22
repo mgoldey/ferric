@@ -4038,6 +4038,24 @@ impl RhfState {
             }
         }
         let density_alpha = 0.5 * &d;
+        // A state that does not fill the lowest orbitals of its own F (MOM)
+        // returns its occupied orbitals first, as UHF does. A
+        // symmetry-blocked run keeps its eigenpairs (their irrep labels are
+        // recorded by column; MOM is refused there).
+        let (orb_e, c) = if inp.diag.is_blocked() {
+            (orb_e, c)
+        } else {
+            crate::uhf::exit_mos_building_density(
+                (orb_e, c),
+                crate::uhf::ExitSpin {
+                    f: &f,
+                    s: &inp.env.s,
+                    x: inp.x,
+                    d: &density_alpha,
+                    d_occ: self.d_occ.as_ref(),
+                },
+            )?
+        };
         crate::driver::warn_if_rss_over_at_stage(
             "RHF",
             "converged",
