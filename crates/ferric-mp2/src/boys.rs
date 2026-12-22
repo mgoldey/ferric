@@ -280,7 +280,7 @@ fn boys_uphill_from_saddle(
     f0: &Array2<f64>,
     u: &Array2<f64>,
 ) -> Result<Option<Array2<f64>>, ferric_core::FerricError> {
-    use ferric_scf::stability::{davidson_lowest, StabilityConfig};
+    use ferric_scf::stability::{davidson_lowest, residual_list, StabilityConfig};
     let n = f0.nrows();
     if n < 2 {
         return Ok(None);
@@ -313,15 +313,17 @@ fn boys_uphill_from_saddle(
         },
     )?;
     // The eigenvalue is a Rayleigh quotient, so a negative one is a saddle
-    // whether or not the solve converged; a positive one needs convergence.
+    // whether or not the solve converged; a positive one needs the whole block
+    // converged, since a lower root may otherwise have been missed.
     if low.eigenvalue >= -system.h_flat.max(low.residual) {
-        return if low.converged {
+        return if low.lowest_confirmed {
             Ok(None)
         } else {
             Err(ferric_core::FerricError::Convergence(format!(
                 "the lowest curvature at the stationary point did not converge ({:.2e}, \
-                 residual {:.2e}), so it is not known to be a maximum",
-                low.eigenvalue, low.residual
+                 residuals of the tracked roots {}), so it is not known to be a maximum",
+                low.eigenvalue,
+                residual_list(&low.block_residuals)
             )))
         };
     }
