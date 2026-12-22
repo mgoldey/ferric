@@ -8908,6 +8908,30 @@
     "name": "held"
    }
   ],
+  "plan_contraction": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "spec"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shapes"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "placements"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "output"
+   }
+  ],
   "resp_charges": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
