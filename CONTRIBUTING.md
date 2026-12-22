@@ -415,12 +415,12 @@ decisions, including optimizations that were tried and rejected.
 
 ### What CI runs on a pull request
 
-- `ci.yml` runs every job unless **every** changed file is on the list in
-  `scripts/ci_changes.py`. The list holds files that no build or test job reads,
+- `ci.yml` runs all its heavy jobs (lint, build, tests, MPI) unless **every**
+  changed file is on the list in `scripts/ci_changes.py`. The list holds files that no build or test job reads,
   such as the wheel workflows and `benchmarks/crosscode/`. The `changes` job
   prints the decision.
-- Pushes to `main`, the nightly and weekly schedules and manual runs always run
-  every job.
+- Pushes to `main`, schedules and manual runs always run all heavy jobs. The
+  `slow-tests` job runs on the nightly schedule and `validation` weekly, as before.
 - `ci-complete` is the one check that says the run passed. It accepts a skipped
   job only when `changes` asked for the skip.
 - To add a path to the list, show that no crate, test, script or action used by

@@ -15,6 +15,7 @@
 # DOWNLOAD is ever killed: unpacking runs once, from the cache, with no limit.
 #
 # Env: CI_APT_LIMITS_S  seconds allowed per attempt (default "120 120 900").
+#      CI_APT_ETC       apt configuration directory (default /etc/apt; the tests set it).
 set -euo pipefail
 
 PACKAGES=(
@@ -32,16 +33,28 @@ read -r -a LIMITS <<<"${CI_APT_LIMITS_S:-120 120 900}"
 # their times were measured on.
 bash "$(dirname "${BASH_SOURCE[0]}")/ci-cpu-model.sh"
 
+ETC="${CI_APT_ETC:-/etc/apt}"
+SOURCES=()
+for p in "$ETC/sources.list" "$ETC/sources.list.d"; do
+  if [ -e "$p" ]; then SOURCES+=("$p"); fi
+done
+
+# The files under the given paths that contain a string. None is not an error
+# (grep's status 1, which would end the script under pipefail); an unreadable
+# file still is.
+files_with() {
+  local rc=0
+  sudo grep -rlF -- "$@" || rc=$?
+  [ "$rc" -le 1 ]
+}
+
 # The runner image ships third-party apt sources that ferric does not need.
 # When one serves a stale index, `apt-get update` exits 100 (runs 34384861042,
 # 34385792258: dl.google.com/linux/chrome-stable, Hash Sum mismatch). Match on
 # CONTENT, not filename: the image defines that repo in more than one file.
-sudo grep -rlE 'dl\.google\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null \
-  | xargs -r sudo rm -fv
-# Anything that still lists it gets commented out.
-sudo sed -i -E 's|^([^#].*dl\.google\.com.*)$|# \1|' /etc/apt/sources.list 2>/dev/null || true
+files_with 'dl.google.com' "${SOURCES[@]}" | xargs -r sudo rm -fv
 echo "--- remaining apt sources ---"
-grep -rhE '^[^#]' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null || true
+grep -rhE '^[^#]' "${SOURCES[@]}" 2>/dev/null || true
 
 APT=(apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
 
@@ -59,7 +72,7 @@ for i in "${!LIMITS[@]}"; do
     break
   fi
   echo "::warning::apt attempt $((i + 1)) of ${#LIMITS[@]} failed or passed its ${LIMITS[$i]} s limit"
-  sudo grep -rlF 'azure.archive.ubuntu.com' /etc/apt/ 2>/dev/null \
+  files_with 'azure.archive.ubuntu.com' "$ETC" \
     | xargs -r sudo sed -i 's|azure\.archive\.ubuntu\.com|archive.ubuntu.com|g'
 done
 if [ "$fetched" -ne 1 ]; then

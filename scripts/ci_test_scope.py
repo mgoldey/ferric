@@ -40,7 +40,8 @@ its literals, with leading ./ and ../ removed:
   - IS one of P's ancestor directories ("examples", "site/src/", .join("site"));
   - formats a name inside an ancestor ("testdata/reference/{mol}_{basis}.json",
     "scripts/*.sh").
-A path no package reads selects nothing. Residual risk: a test that walks a
+A path no package reads selects nothing. The tests that scan every crate's Rust
+files (SOURCE_GUARDS in scripts/ci-gate.sh) always run there. Residual risk: a test that walks a
 directory it reaches without naming it (e.g. the repo root, recursively) is
 not seen; the nightly all() run is the backstop for that.
 

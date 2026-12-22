@@ -43,6 +43,14 @@ COPIED = (
 )
 
 
+# What the gate adds when the scope lacks the crate of a repository-wide scan.
+CORE_GUARD = "test -j 1 -p ferric-core --test units_literal_guard"
+CLI_GUARD = (
+    "test -j 1 -p ferric-cli --test ci_validation_tier_guard "
+    "--test proof_links_are_live"
+)
+
+
 def _git(repo, *args):
     who = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
     who += ["-c", "commit.gpgsign=false"]
@@ -149,7 +157,7 @@ def _edit(repo, *paths):
 def test_a_changed_crate_brings_its_dependents(repo):
     _edit(repo, "crates/ferric-scf/src/lib.rs")
     r, calls = _gate(repo)
-    assert calls == ["test -p ferric-cli -p ferric-scf -j 1"]
+    assert calls == ["test -p ferric-cli -p ferric-scf -j 1", CORE_GUARD]
     assert "tests scope: packages: ferric-cli ferric-scf (changed: ferric-scf)" in (
         r.stdout
     )
@@ -165,12 +173,12 @@ def test_dependents_are_transitive_and_include_dev_dependencies(repo):
 
 def test_an_uncommitted_edit_counts(repo):
     _write(repo, "crates/lonely/src/lib.rs", "// edited\n")
-    assert _gate(repo)[1] == ["test -p lonely -j 1"]
+    assert _gate(repo)[1] == ["test -p lonely -j 1", CORE_GUARD, CLI_GUARD]
 
 
 def test_a_data_file_selects_the_crate_that_reads_it(repo):
     _edit(repo, "testdata/data.json")
-    assert _gate(repo)[1] == ["test -p lonely -j 1"]
+    assert _gate(repo)[1] == ["test -p lonely -j 1", CORE_GUARD, CLI_GUARD]
 
 
 def test_a_file_no_test_reads_runs_no_tests_and_says_so(repo):
@@ -185,6 +193,7 @@ def test_the_fast_tier_defers_only_the_slow_binaries(repo):
     assert _gate(repo, CI_GATE_FAST="1")[1] == [
         "test -p ferric-cli -j 1",
         "test -j 1 -p ferric-scf --lib --test quick",
+        CORE_GUARD,
     ]
 
 
@@ -195,7 +204,9 @@ def test_the_fast_tier_with_only_a_slow_crate(repo):
     metadata.write_text(json.dumps(data))
     _edit(repo, "crates/ferric-scf/src/lib.rs")
     assert _gate(repo, CI_GATE_FAST="1")[1] == [
-        "test -j 1 -p ferric-scf --lib --test quick"
+        "test -j 1 -p ferric-scf --lib --test quick",
+        CORE_GUARD,
+        CLI_GUARD,
     ]
 
 
@@ -205,6 +216,24 @@ def test_the_switches_test_the_whole_workspace(repo, switch):
     r, calls = _gate(repo, **dict([switch.split("=")]))
     assert calls == ["test --workspace -j 1"]
     assert f"tests scope: workspace ({switch})" in r.stdout
+
+
+def test_the_full_tier_defers_nothing_even_with_fast_exported(repo):
+    calls = _gate(repo, CI_GATE_FAST="1", CI_GATE_TIER="full")[1]
+    assert calls == ["test --workspace -j 1"]
+
+
+def test_the_source_guards_exist():
+    gate = (SCRIPTS / "ci-gate.sh").read_text()
+    block = gate.split("SOURCE_GUARDS=(\n", 1)[1].split("\n)", 1)[0]
+    found = 0
+    for line in block.splitlines():
+        crate, *args = line.strip().strip('"').split()
+        for name in args[1::2]:
+            path = SCRIPTS.parent / "crates" / crate / "tests" / f"{name}.rs"
+            assert "read_dir" in path.read_text(encoding="utf-8")
+            found += 1
+    assert found == 3
 
 
 def test_the_fast_workspace_run_is_unchanged(repo):

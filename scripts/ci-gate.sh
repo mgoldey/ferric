@@ -154,6 +154,7 @@ if (( ${#CI_GATE_SLOW_TESTS[@]} == 0 )); then
     exit 1
 fi
 CI_GATE_FAST="${CI_GATE_FAST:-0}"
+[[ "${CI_GATE_TIER:-}" == "full" ]] && CI_GATE_FAST=0  # full defers nothing
 
 # Fast-tier target selection is DERIVED, not hand-listed: for each crate that
 # owns a deferred binary, run --lib plus every tests/*.rs target EXCEPT the
@@ -450,6 +451,13 @@ select_test_scope() {
     TEST_MODE=workspace TEST_PKGS="" TEST_REASON="scope selector failed"
 }
 
+# Tests that scan the Rust files of EVERY crate, so a change anywhere can break
+# them: run on their own when their crate is not in the scope.
+SOURCE_GUARDS=(
+    "ferric-core --test units_literal_guard"
+    "ferric-cli --test ci_validation_tier_guard --test proof_links_are_live"
+)
+
 # The cargo commands for the scope. In the fast tier a crate that owns a
 # deferred binary is tested by explicit target instead (see below).
 build_test_cmd() {
@@ -472,6 +480,11 @@ build_test_cmd() {
     for c in "${by_target[@]}"; do
         cmds+=("cargo test -j $JOBS $(ci_gate_fast_targets "$c")")
     done
+    if [[ "$TEST_MODE" == "packages" ]]; then
+        for c in "${SOURCE_GUARDS[@]}"; do
+            [[ " $TEST_PKGS " == *" ${c%% *} "* ]] || cmds+=("cargo test -j $JOBS -p $c")
+        done
+    fi
     TEST_CMD="${cmds[0]}"
     for c in "${cmds[@]:1}"; do TEST_CMD="$TEST_CMD && $c"; done
 }

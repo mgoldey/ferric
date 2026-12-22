@@ -129,6 +129,35 @@ def test_a_file_that_left_no_result_fails_the_shard(tmp_path):
     assert gone.returncode != 0
 
 
+def test_only_a_file_of_validation_tests_may_leave_no_result():
+    def f(name):
+        return f"{shards.TESTS}/{name}.py"
+
+    mixed = [f("test_hirshfeld_proatom"), f("test_pbc_heavy_anchors")]
+    only = [f("test_cas_cli"), f("test_validation_npz_export")]
+    assert shards.missing_results(mixed + only, {}) == mixed
+
+
+@pytest.mark.parametrize(
+    "source, only",
+    [
+        ("@pytest.mark.validation\ndef test_a(): ...", True),
+        ("pytestmark = [pytest.mark.validation]\ndef test_a(): ...", True),
+        ("@pytest.mark.validation\nclass TestA:\n def test_a(self): ...", True),
+        ("@pytest.mark.validation\ndef test_a(): ...\ndef test_b(): ...", False),
+        (
+            "class TestA:\n @pytest.mark.validation\n def test_a(self): ...\n"
+            " def test_b(self): ...",
+            False,
+        ),
+        ("# pytest.mark.validation\ndef test_a(): ...", False),
+        ("def test_a(): ...", False),
+    ],
+)
+def test_validation_only_reads_the_marks(source, only):
+    assert shards.validation_only(source) is only
+
+
 def test_a_module_skipped_as_a_whole_counts_as_seen(tmp_path):
     report = tmp_path / "junit.xml"
     report.write_text(

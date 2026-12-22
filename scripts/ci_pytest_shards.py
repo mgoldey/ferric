@@ -15,8 +15,8 @@ parallel workers inside one job would mix.
     ci_pytest_shards.py verify JUNIT_XML --shard K --of N
         After the run: fails if a file of the shard left no result in the
         report. pytest exits 5 when NOTHING is collected, but says nothing
-        about one file of many. A file whose tests are in the weekly validation
-        tier has none, and is allowed.
+        about one file of many. A file whose tests are ALL in the weekly
+        validation tier has none, and is allowed.
     ci_pytest_shards.py durations JUNIT_XML... > scripts/ci-pytest-durations.tsv
         Regenerate the durations from the junit reports of green runs, several
         shards and runs together. A report's directory names its run: reports
@@ -28,6 +28,7 @@ assigned; `files` warns when over 10 % have none. Standard library only.
 """
 
 import argparse
+import ast
 import sys
 import xml.etree.ElementTree as ET
 from collections import defaultdict
@@ -120,13 +121,41 @@ def report_times(path):
     return times
 
 
+def validation_only(source):
+    """Whether every test of a file is marked `validation`: by the module's
+    `pytestmark`, by its class or by its own decorator. A mark set in any other
+    way does not count, so a doubtful file must leave a result."""
+
+    def marked(nodes):
+        return any("pytest.mark.validation" in ast.unparse(n) for n in nodes)
+
+    def ordinary(body):
+        for node in body:
+            if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+                if not marked(node.decorator_list) and ordinary(node.body):
+                    return True
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.name.startswith("test") and not marked(node.decorator_list):
+                    return True
+        return False
+
+    body = ast.parse(source).body
+    module_marks = [
+        n.value
+        for n in body
+        if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "pytestmark"
+    ]
+    has_validation = "pytest.mark.validation" in source
+    return has_validation and (marked(module_marks) or not ordinary(body))
+
+
 def missing_results(files, times, root=ROOT):
-    """The files with no result that are not in the validation tier."""
+    """The files with no result that hold a test outside the validation tier."""
     return [
         f
         for f in files
         if f not in times
-        and "pytest.mark.validation" not in (root / f).read_text(encoding="utf-8")
+        and not validation_only((root / f).read_text(encoding="utf-8"))
     ]
 
 
