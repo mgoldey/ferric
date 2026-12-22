@@ -153,12 +153,13 @@ fn uccsd_and_linlccd() {
         let (mut low, mut least) = (0, AMPLE);
         while least - low > 1000 {
             let mid = (low + least) / 2;
-            match u_linlccd_plan(lin, variant, mid) {
+            // The AO tensor on disk needs more than recomputed rows do.
+            match under(StoragePolicy::Disk, || u_linlccd_plan(lin, variant, mid)) {
                 Ok(_) => least = mid,
                 Err(_) => low = mid,
             }
         }
-        let at = u_linlccd_plan(lin, variant, least).unwrap();
+        let at = under(StoragePolicy::Disk, || u_linlccd_plan(lin, variant, least)).unwrap();
         assert!(at.panel_virtuals.unwrap()[2] < shape.nv[0], "{at:?}");
         assert!(at.ao != AoTier::Dense, "{at:?}");
         let ample = same_bits_on_every_tier("direct U-LinLCCD", || direct(AMPLE));
