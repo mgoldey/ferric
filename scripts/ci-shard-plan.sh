@@ -7,7 +7,9 @@
 #
 #   scripts/ci-shard-plan.sh slow-names
 #       The binaries deferred from the fast tier to the nightly slow-tests
-#       job, one per line. The ONE copy of the list.
+#       job, one per line. The ONE copy of the list: CI's jobs and the
+#       local push gate's fast tier (scripts/ci-gate.sh, CI_GATE_FAST=1)
+#       both read it from here.
 #   scripts/ci-shard-plan.sh slow-filter
 #       The same list as a nextest filterset: `binary(a) + binary(b) + ...`.
 #       Callers run `-E "not ($SLOW)"`.

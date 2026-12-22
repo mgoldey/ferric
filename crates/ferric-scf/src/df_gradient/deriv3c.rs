@@ -84,13 +84,23 @@ pub(super) fn three_center_deriv_pass(
     let check = reference::capturing();
 
     // Surface an engine-construction error serially before the fan-out.
-    Engine::new_3center_deriv(op, obs, dfbs, 1e-14)?;
+    Engine::new_3center_deriv(
+        op,
+        obs,
+        dfbs,
+        ferric_integrals::engine_pool::DF_ERI_PRECISION,
+    )?;
     let partials: Vec<ShellOut> = (0..nsh_df)
         .into_par_iter()
         .map_init(
             || {
-                Engine::new_3center_deriv(op, obs, dfbs, 1e-14)
-                    .expect("3-center deriv engine (pre-validated)")
+                Engine::new_3center_deriv(
+                    op,
+                    obs,
+                    dfbs,
+                    ferric_integrals::engine_pool::DF_ERI_PRECISION,
+                )
+                .expect("3-center deriv engine (pre-validated)")
             },
             |eng, sp| {
                 let slab = weight_slab(dfbs, sp, n, w);
@@ -567,8 +577,12 @@ mod tests {
         let cfg = RhfConfig {
             ri_j_precision: Some(crate::df_j::RiJPrecision::F64),
             xc: case.xc.map(Into::into),
-            df_j_aux: case.jk_aux.map(Into::into),
-            df_k_aux: case.jk_aux.map(Into::into),
+            df_j_aux: case
+                .jk_aux
+                .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
+            df_k_aux: case
+                .jk_aux
+                .map(|a| crate::options::AuxBasis::parse(a).unwrap()),
             energy_conv: 1e-8,
             density_conv: 1e-8,
             max_iter: 300,
@@ -728,7 +742,7 @@ mod tests {
             jk_aux: Some(JKFIT),
         });
         let (aux, omega) = res.df_jk.unwrap().rsh_k.expect("RSH route");
-        let dfbs = crate::df_gradient::aux_basis(&mol(WATER, 0, 1), &aux).unwrap();
+        let dfbs = aux.prepare(&mol(WATER, 0, 1)).unwrap();
         let v =
             ferric_integrals::threeindex::coulomb_metric_2c(Operator::erf(omega), &dfbs).unwrap();
         let (lam, _) = ferric_core::linalg::eigh_dc(&v, ferric_core::linalg::Uplo::Upper).unwrap();

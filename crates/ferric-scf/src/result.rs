@@ -18,7 +18,9 @@ pub enum Spin {
 /// Why the SCF loop stopped. Distinguishes the one acceptable exit
 /// (Converged) from failures the ladder should escalate past (Stalled,
 /// Diverged, MaxIter, NotCertified).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// A checkpoint stores it by variant name (`"Converged"`, ...).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScfExit {
     /// Standard convergence: energy + orbital gradient below thresholds.
     Converged,
@@ -182,6 +184,11 @@ pub struct ScfResult {
     /// COSX grid schedule (`CosxConfig::schedule`): the grid each iteration's
     /// K was built on and the switch iteration. `None` when no schedule ran.
     pub cosx_schedule: Option<crate::cosx_schedule::CosxScheduleRecord>,
+    /// The long-range exchange route of a closed-shell range-separated
+    /// hybrid with `rsh_lr_exchange = "cosx"` or `rsh_lr_anchor` set: the
+    /// builder, and the exact and cheap build counts ([`crate::rsh_lr`]).
+    /// `None` on the default route and for every other run.
+    pub rsh_lr: Option<crate::rsh_lr::RshLrRecord>,
     /// The convergence signals the gate judged at the FINAL SCF iteration and the thresholds
     /// they were judged against, so a failed (or barely passed) run is
     /// diagnosable without re-running under `FERRIC_SCF_TRACE`. Set by
@@ -207,12 +214,21 @@ pub struct ScfResult {
     /// response and the post-SCF paths that rebuild `h`, which refuse a
     /// relativistic reference ([`crate::x2c::refuse_relativistic`]).
     pub relativistic: Option<crate::x2c::Relativistic>,
+    /// The implicit-solvent model this SCF was converged in
+    /// (`RhfConfig::pcm`), `None` for a vacuum SCF.
+    ///
+    /// Linear-response TDDFT reads it to refuse a solvent response built on a
+    /// reference converged in a different (or no) cavity: the orbitals and
+    /// orbital energies would be inconsistent with the response kernel and the
+    /// roots silently wrong. Every constructor of `ScfResult` that does not
+    /// run a PCM SCF sets `None`.
+    pub pcm: Option<ferric_pcm::PcmConfig>,
 }
 
 /// The convergence signals the gate judged at the final iteration, plus the thresholds in force
 /// (see [`ScfResult::convergence`]). Magnitudes, as gated by
-/// `rhf::scf_converged`: `dp_rms < density_conv`, `dp_max < 10*density_conv`,
-/// `de < energy_conv`. `err_max` (the DIIS commutator) is a diagnostic, never
+/// `rhf::scf_converged`: `dp_rms < density_conv`, `dp_max < density_max_conv`
+/// when that is set, `de < energy_conv`. `err_max` (the DIIS commutator) is a diagnostic, never
 /// a gate, EXCEPT under ADIIS/EDIIS: there a density-settled exit is refused
 /// while `err_max` is above the energy-to-Pulay crossover and the run restarts
 /// on plain Pulay DIIS (see [`DiisFallback`] and `rhf::veto_stalled_energy_diis`).
@@ -233,6 +249,8 @@ pub struct ConvergenceReport {
     pub energy_conv: f64,
     /// `RhfConfig::density_conv` in force.
     pub density_conv: f64,
+    /// `RhfConfig::density_max_conv` in force (`None`: `dp_max` not gated).
+    pub density_max_conv: Option<f64>,
     /// Estimated noise floor of `de` for this system
     /// ([`crate::noise_floor::de_noise_floor`]), or `None` when it is not
     /// estimable: functionals, the LinK / COSX exchange builders, PCM / COSMO,
@@ -384,7 +402,7 @@ impl ConvergenceReport {
         if !(self.dp_rms < self.density_conv) {
             u.push("dp_rms");
         }
-        if !(self.dp_max < 10.0 * self.density_conv) {
+        if self.density_max_conv.is_some_and(|m| !(self.dp_max < m)) {
             u.push("dp_max");
         }
         if !(self.de < self.energy_conv) {
@@ -444,14 +462,18 @@ impl ConvergenceReport {
             }
             _ => String::new(),
         };
+        let dp_max_need = match self.density_max_conv {
+            Some(m) => format!("need < {m:.1e}"),
+            None => "not gated".to_string(),
+        };
         format!(
-            "iteration {}: dp_rms={:.3e} (need < {:.1e}), dp_max={:.3e} (need < {:.1e}), \
+            "iteration {}: dp_rms={:.3e} (need < {:.1e}), dp_max={:.3e} ({}), \
              dE={:.3e} (need < {:.1e}), DIIS err_max={:.3e}; {}{}{}{}",
             self.iteration,
             self.dp_rms,
             self.density_conv,
             self.dp_max,
-            10.0 * self.density_conv,
+            dp_max_need,
             self.de,
             self.energy_conv,
             self.err_max,
@@ -472,13 +494,13 @@ impl ConvergenceReport {
 pub struct DfJkRoute {
     /// Auxiliary basis of the RI-J fit (`DfJ`, Cholesky-solved Coulomb-metric
     /// fit), or `None` for exact four-centre Coulomb.
-    pub j_aux: Option<String>,
+    pub j_aux: Option<crate::FitBasis>,
     /// Auxiliary basis of the ω = 0 RI-K fit (`DfK`, HF / global-hybrid
     /// exchange), or `None` when that exchange was exact or not consumed.
-    pub k_aux: Option<String>,
+    pub k_aux: Option<crate::FitBasis>,
     /// Range-separated exchange: the aux basis and ω of the SR (erfc) / LR
     /// (erf) `DfK` fitter pair. `None` for ω = 0 functionals.
-    pub rsh_k: Option<(String, f64)>,
+    pub rsh_k: Option<(crate::FitBasis, f64)>,
     /// Operator of the RI-J and ω = 0 RI-K fits (the SCF's Coulomb operator).
     pub op: Operator,
     /// Resolved three-index memory budget of the SCF, reused to bound the
@@ -500,38 +522,46 @@ pub struct DfJkRoute {
     /// gradient of the f64 functional at the f32 SCF's density (the bound is in
     /// `crate::df_k`'s module docs).
     pub ri_k_precision: crate::df_k::RiKPrecision,
+    /// Range-separated exchange with `rsh_sr_exchange = "link"`: the
+    /// short-range (erfc) half was built EXACTLY and only the long-range
+    /// (erf) half was fitted on `rsh_k`'s aux basis.
+    pub rsh_sr_exact: bool,
 }
 
 impl DfJkRoute {
-    /// Record the effective builders. Empty names are the "do not fit"
-    /// sentinel and are dropped; returns `None` when nothing was fitted, so an
+    /// Record the effective builders; returns `None` when nothing was fitted, so an
     /// all-exact SCF carries no route at all and its gradient takes the
     /// unchanged exact path.
     pub fn from_scf(
-        j_aux: Option<&str>,
-        k_aux: Option<&str>,
-        rsh_k: Option<(&str, f64)>,
+        j_aux: Option<&crate::FitBasis>,
+        k_aux: Option<&crate::FitBasis>,
+        rsh_k: Option<(&crate::FitBasis, f64)>,
         op: Operator,
         budget_bytes: usize,
         ri_j_precision: crate::df_j::RiJPrecision,
     ) -> Option<Self> {
-        let clean = |s: Option<&str>| s.filter(|s| !s.is_empty()).map(str::to_string);
         let route = DfJkRoute {
-            j_aux: clean(j_aux),
-            k_aux: clean(k_aux),
-            rsh_k: rsh_k
-                .filter(|(s, _)| !s.is_empty())
-                .map(|(s, w)| (s.to_string(), w)),
+            j_aux: j_aux.cloned(),
+            k_aux: k_aux.cloned(),
+            rsh_k: rsh_k.map(|(s, w)| (s.clone(), w)),
             op,
             budget_bytes,
-            ri_j_precision: if j_aux.is_some_and(|s| !s.is_empty()) {
+            ri_j_precision: if j_aux.is_some() {
                 ri_j_precision
             } else {
                 crate::df_j::RiJPrecision::F64
             },
             ri_k_precision: crate::df_k::RiKPrecision::F64,
+            rsh_sr_exact: false,
         };
         route.is_active().then_some(route)
+    }
+
+    /// This route with the short-range half of a range-separated exchange
+    /// marked exact ([`Self::rsh_sr_exact`]).
+    pub fn with_rsh_sr_exact(mut self, exact: bool) -> Self {
+        self.rsh_sr_exact = exact && self.rsh_k.is_some();
+        self
     }
 
     /// This route with the RI-K storage precision the SCF actually used.
@@ -674,6 +704,7 @@ mod convergence_report_tests {
             err_max: 1e-5,
             energy_conv: 1e-10,
             density_conv: 1e-8,
+            density_max_conv: Some(1e-7),
             de_noise_floor: None,
             diis_fallback: None,
             gradient_vetoes: None,
@@ -682,7 +713,8 @@ mod convergence_report_tests {
     }
 
     /// The criteria mirror `rhf::scf_converged` exactly: dp_rms < dc,
-    /// dp_max < 10 dc, dE < ec, each strict, reported in gate order.
+    /// dp_max < density_max_conv when set, dE < ec, each strict, reported in
+    /// gate order.
     #[test]
     fn unmet_mirrors_the_gate_strictly_and_in_order() {
         assert!(rep(1e-11, 1e-9, 1e-8).unmet().is_empty());
@@ -700,8 +732,29 @@ mod convergence_report_tests {
             dp_rms: r.dp_rms,
             dp_max: r.dp_max,
         };
-        assert!(crate::rhf::scf_converged(sig, r.energy_conv, r.density_conv).is_none());
+        assert!(
+            crate::rhf::scf_converged(sig, r.energy_conv, r.density_conv, r.density_max_conv)
+                .is_none()
+        );
         assert_eq!(r.unmet(), vec!["dp_rms", "dp_max"]);
+    }
+
+    /// Off (the default): dp_max is reported but never unmet, in the report
+    /// and in the gate alike.
+    #[test]
+    fn an_unset_density_max_conv_leaves_dp_max_ungated() {
+        let off = ConvergenceReport {
+            density_max_conv: None,
+            ..rep(1e-11, 1e-9, 1e-1)
+        };
+        assert!(off.unmet().is_empty());
+        let sig = crate::rhf::ConvergenceSignals {
+            de: off.de,
+            dp_rms: off.dp_rms,
+            dp_max: off.dp_max,
+        };
+        assert!(crate::rhf::scf_converged(sig, off.energy_conv, off.density_conv, None).is_some());
+        assert!(off.describe().contains("not gated"), "{}", off.describe());
     }
 
     #[test]

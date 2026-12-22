@@ -14,6 +14,8 @@
 //! need to be recomputed, and the rest of the cache is reused verbatim.
 //! `remove(0)` array shifting is replaced by index arithmetic.
 
+use ferric_core::error::FerricError;
+use ferric_tensors::store::{LaneDot, Tier, VecHistory};
 use ndarray::Array2;
 
 /// Fixed-capacity ring buffer of history vectors, addressed by physical slot.
@@ -80,9 +82,113 @@ impl<T> RingHistory<T> {
         self.slots[slot].as_ref().expect("slot must be occupied")
     }
 
+    /// The newest entry (the tests' serial reference DIIS).
+    #[cfg(test)]
     fn last(&self) -> &T {
         let last_slot = (self.next_slot + self.capacity - 1) % self.capacity;
         self.get(last_slot)
+    }
+}
+
+/// A DIIS history of equal-shape matrices, held as a [`VecHistory`] in memory
+/// or on scratch disk (the tier the caller's memory plan chose).
+///
+/// The [`VecHistory`] is created at the first push, when the length is known.
+/// Its inner products are [`LaneDot`]s (the bits of [`unrolled_dot`]) and its
+/// linear combination accumulates `0 + c_0 v_0 + c_1 v_1 + …` in slot order,
+/// so the extrapolation is the same bits on either tier and as the in-memory
+/// ring of owned matrices this replaced.
+struct MatHistory {
+    capacity: usize,
+    tier: Tier,
+    what: &'static str,
+    shape: (usize, usize),
+    hist: Option<VecHistory>,
+}
+
+impl MatHistory {
+    fn new(capacity: usize, tier: Tier, what: &'static str) -> Self {
+        MatHistory {
+            capacity,
+            tier,
+            what,
+            shape: (0, 0),
+            hist: None,
+        }
+    }
+
+    fn clear(&mut self) {
+        if let Some(h) = &mut self.hist {
+            h.clear();
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.hist.as_ref().map_or(0, VecHistory::len)
+    }
+
+    fn logical_order(&self) -> Vec<usize> {
+        self.hist
+            .as_ref()
+            .map_or_else(Vec::new, VecHistory::logical_order)
+    }
+
+    fn live(&self) -> &VecHistory {
+        self.hist.as_ref().expect("a pushed DIIS history")
+    }
+
+    /// Store a copy of `m`. Returns its slot. A shape other than the one the
+    /// history holds is an error (reset first).
+    fn push(&mut self, m: &Array2<f64>) -> Result<usize, FerricError> {
+        if self.hist.is_none() || self.len() == 0 {
+            if self.hist.as_ref().is_none_or(|h| h.dim() != m.len()) {
+                self.hist = Some(VecHistory::new(
+                    self.capacity,
+                    m.len(),
+                    self.what,
+                    self.tier,
+                )?);
+            }
+            self.shape = m.dim();
+        } else if m.dim() != self.shape {
+            return Err(FerricError::General(format!(
+                "{}: a {:?} matrix pushed onto a history of {:?}",
+                self.what,
+                m.dim(),
+                self.shape
+            )));
+        }
+        let h = self.hist.as_mut().expect("created above");
+        match m.as_slice() {
+            Some(s) => h.push(s),
+            None => h.push(m.as_standard_layout().as_slice().expect("standard layout")),
+        }
+    }
+
+    /// `<entry s, m>` for each slot of `slots`.
+    fn dots_with(&self, slots: &[usize], m: &Array2<f64>) -> Result<Vec<f64>, FerricError> {
+        match m.as_slice() {
+            Some(s) => self.live().dots_with(slots, s),
+            None => self
+                .live()
+                .dots_with(slots, m.as_standard_layout().as_slice().expect("standard")),
+        }
+    }
+
+    /// `Σ_i c_i · entry(slots_i)` (only the first `slots.len()` of `c`).
+    fn combine(&self, c: &[f64], slots: &[usize]) -> Result<Array2<f64>, FerricError> {
+        let mut out = Array2::<f64>::zeros(self.shape);
+        let o = out.as_slice_mut().expect("fresh array");
+        self.live().combine(&c[..slots.len()], slots, o)?;
+        Ok(out)
+    }
+
+    /// The newest entry.
+    fn last(&self) -> Result<Array2<f64>, FerricError> {
+        let mut out = Array2::<f64>::zeros(self.shape);
+        let h = self.live();
+        h.read(h.last_slot(), out.as_slice_mut().expect("fresh array"))?;
+        Ok(out)
     }
 }
 
@@ -108,20 +214,10 @@ impl GramCache {
         self.values.iter_mut().for_each(|v| *v = 0.0);
     }
 
-    /// Recompute the row/column for `new_slot` against all currently-live slots
-    /// (including itself), using `vecs` to look up stored vectors by slot.
-    fn update_slot<T>(
-        &mut self,
-        new_slot: usize,
-        live_slots: &[usize],
-        vecs: &RingHistory<T>,
-        dot_fn: impl Fn(&T, &T) -> f64,
-    ) {
+    /// Store the row/column of `new_slot`: `dots[k] = <new, live_slots[k]>`.
+    fn set_slot(&mut self, new_slot: usize, live_slots: &[usize], dots: &[f64]) {
         let cap = self.capacity;
-        let new_vec = vecs.get(new_slot);
-        for &other in live_slots {
-            let other_vec = vecs.get(other);
-            let d = dot_fn(new_vec, other_vec);
+        for (&other, &d) in live_slots.iter().zip(dots) {
             self.values[new_slot * cap + other] = d;
             self.values[other * cap + new_slot] = d;
         }
@@ -133,13 +229,17 @@ impl GramCache {
 }
 
 /// DIIS extrapolator with a fixed-size rolling subspace.
+///
+/// Its value and error histories are [`VecHistory`]s at the tier given to
+/// [`Diis::with_tier`] ([`Diis::new`]: in memory), so a solver whose memory
+/// plan moves the DIIS subspace to scratch disk gets the same bits.
 pub struct Diis {
-    fock_hist: RingHistory<Array2<f64>>,
-    err_hist: RingHistory<Array2<f64>>,
+    fock_hist: MatHistory,
+    err_hist: MatHistory,
     /// Optional β-spin history used by `step_pair` for coupled UHF DIIS.
     /// Kept parallel to `fock_hist`/`err_hist` when in pair mode.
-    fock_hist_b: RingHistory<Array2<f64>>,
-    err_hist_b: RingHistory<Array2<f64>>,
+    fock_hist_b: MatHistory,
+    err_hist_b: MatHistory,
     /// Cached <err_i, err_j> Gram matrix (α-only for `step`; α-contribution
     /// for `step_pair`), addressed by physical slot.
     gram: GramCache,
@@ -230,14 +330,22 @@ impl HistoryReset for DiisDriver {
 }
 
 impl Diis {
-    /// Create a DIIS accelerator with the given maximum subspace size.
+    /// Create a DIIS accelerator with the given maximum subspace size, its
+    /// history in memory.
     pub fn new(max_subspace: usize) -> Self {
+        Self::with_tier(max_subspace, Tier::Memory)
+    }
+
+    /// [`new`](Self::new) with the history at `tier` (from the caller's
+    /// memory plan, via `ferric_tensors::store::decide_all`). Same bits on
+    /// either tier.
+    pub fn with_tier(max_subspace: usize, tier: Tier) -> Self {
         let cap = max_subspace.max(1);
         Diis {
-            fock_hist: RingHistory::new(cap),
-            err_hist: RingHistory::new(cap),
-            fock_hist_b: RingHistory::new(cap),
-            err_hist_b: RingHistory::new(cap),
+            fock_hist: MatHistory::new(cap, tier, "DIIS value history"),
+            err_hist: MatHistory::new(cap, tier, "DIIS error history"),
+            fock_hist_b: MatHistory::new(cap, tier, "DIIS beta value history"),
+            err_hist_b: MatHistory::new(cap, tier, "DIIS beta error history"),
             gram: GramCache::new(cap),
             gram_b: GramCache::new(cap),
         }
@@ -254,24 +362,41 @@ impl Diis {
     }
 
     /// Add a Fock matrix and error vector to the history, return the extrapolated Fock matrix.
+    ///
+    /// The new B-matrix row (one [`LaneDot`] per live entry, in parallel in
+    /// memory) and the extrapolation (element-wise in slot order) have the
+    /// arithmetic of the serial loop element for element: the result is the
+    /// same bits at any thread count, on either tier, and as the serial form
+    /// (`tests::step_is_bitwise_the_serial_reference`).
+    ///
+    /// # Panics
+    ///
+    /// On a scratch-disk IO error of a disk-tier history; such callers use
+    /// [`try_step`](Self::try_step).
     pub fn step(&mut self, f: &Array2<f64>, err: &Array2<f64>) -> Array2<f64> {
-        self.fock_hist.push(f.clone());
-        let new_slot = self.err_hist.push(err.clone());
+        self.try_step(f, err)
+            .unwrap_or_else(|e| panic!("DIIS history: {e}"))
+    }
+
+    /// [`step`](Self::step), returning a history IO error.
+    pub fn try_step(
+        &mut self,
+        f: &Array2<f64>,
+        err: &Array2<f64>,
+    ) -> Result<Array2<f64>, FerricError> {
+        self.fock_hist.push(f)?;
+        let new_slot = self.err_hist.push(err)?;
         let live = self.err_hist.logical_order();
-        self.gram.update_slot(new_slot, &live, &self.err_hist, dot);
+        let dots = self.err_hist.dots_with(&live, err)?;
+        self.gram.set_slot(new_slot, &live, &dots);
 
         if live.len() < 2 {
-            return f.clone();
+            return Ok(f.clone());
         }
         let Some((c, kept)) = solve_diis_coeffs(&live, |si, sj| self.gram.get(si, sj)) else {
-            return self.fock_hist.last().clone();
+            return self.fock_hist.last();
         };
-        let shape = f.dim();
-        let mut out = Array2::zeros(shape);
-        for (i, &si) in kept.iter().enumerate() {
-            out.scaled_add(c[i], self.fock_hist.get(si));
-        }
-        out
+        self.fock_hist.combine(&c, &kept)
     }
 
     /// Coupled UHF DIIS step. Stores (F_α, F_β, err_α, err_β) pairs and
@@ -282,6 +407,10 @@ impl Diis {
     /// On the first call (no history), returns the inputs unchanged. The
     /// inner B-matrix is the sum of per-spin err inner products, equivalent
     /// to block-diagonal err vectors.
+    ///
+    /// # Panics
+    ///
+    /// On a scratch-disk IO error of a disk-tier history.
     pub fn step_pair(
         &mut self,
         f_a: &Array2<f64>,
@@ -289,23 +418,36 @@ impl Diis {
         err_a: &Array2<f64>,
         err_b: &Array2<f64>,
     ) -> (Array2<f64>, Array2<f64>) {
+        self.try_step_pair(f_a, f_b, err_a, err_b)
+            .unwrap_or_else(|e| panic!("DIIS history: {e}"))
+    }
+
+    /// [`step_pair`](Self::step_pair), returning a history IO error.
+    pub fn try_step_pair(
+        &mut self,
+        f_a: &Array2<f64>,
+        f_b: &Array2<f64>,
+        err_a: &Array2<f64>,
+        err_b: &Array2<f64>,
+    ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
         // Reuse fock_hist/err_hist for α; keep β in parallel ring buffers.
-        self.fock_hist.push(f_a.clone());
-        let new_slot = self.err_hist.push(err_a.clone());
-        self.fock_hist_b.push(f_b.clone());
-        let new_slot_b = self.err_hist_b.push(err_b.clone());
+        self.fock_hist.push(f_a)?;
+        let new_slot = self.err_hist.push(err_a)?;
+        self.fock_hist_b.push(f_b)?;
+        let new_slot_b = self.err_hist_b.push(err_b)?;
         debug_assert_eq!(
             new_slot, new_slot_b,
             "α/β ring buffers must stay in lockstep"
         );
 
         let live = self.err_hist.logical_order();
-        self.gram.update_slot(new_slot, &live, &self.err_hist, dot);
-        self.gram_b
-            .update_slot(new_slot_b, &live, &self.err_hist_b, dot);
+        let dots = self.err_hist.dots_with(&live, err_a)?;
+        self.gram.set_slot(new_slot, &live, &dots);
+        let dots_b = self.err_hist_b.dots_with(&live, err_b)?;
+        self.gram_b.set_slot(new_slot_b, &live, &dots_b);
 
         if live.len() < 2 {
-            return (f_a.clone(), f_b.clone());
+            return Ok((f_a.clone(), f_b.clone()));
         }
         // Joint inner product = α-block + β-block (block-diagonal err vector).
         // Same oldest-first shrink-and-retry as `step` — see `solve_diis_coeffs`.
@@ -313,23 +455,215 @@ impl Diis {
             self.gram.get(si, sj) + self.gram_b.get(si, sj)
         });
         let Some((c, kept)) = solved else {
-            return (
-                self.fock_hist.last().clone(),
-                self.fock_hist_b.last().clone(),
-            );
+            return Ok((self.fock_hist.last()?, self.fock_hist_b.last()?));
         };
-        let mut out_a = Array2::zeros(f_a.dim());
-        let mut out_b = Array2::zeros(f_b.dim());
-        for (i, &si) in kept.iter().enumerate() {
-            out_a.scaled_add(c[i], self.fock_hist.get(si));
-            out_b.scaled_add(c[i], self.fock_hist_b.get(si));
-        }
-        (out_a, out_b)
+        Ok((
+            self.fock_hist.combine(&c, &kept)?,
+            self.fock_hist_b.combine(&c, &kept)?,
+        ))
     }
 } // impl Diis
 
+/// `<a, b> = Σ_k a_k b_k`, bit-identical to `(a * b).sum()` and without its
+/// temporary.
+///
+/// For two standard-layout operands the product array is standard layout
+/// too, and ndarray's `sum` folds its memory-order slice with
+/// `numeric_util::unrolled_fold` (eight lane accumulators, combined as
+/// `((((0 + (p0+p4)) + (p1+p5)) + (p2+p6)) + (p3+p7))`, then at most seven
+/// tail elements). [`unrolled_dot`] is that fold over the products formed on
+/// the fly, so every rounding is the same. Any other layout keeps the old
+/// expression. [`Diis`] itself dots through its [`VecHistory`], whose
+/// [`LaneDot`] is the same fold fed chunk by chunk.
 fn dot(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-    (a * b).sum()
+    match (a.as_slice(), b.as_slice()) {
+        (Some(x), Some(y)) if a.dim() == b.dim() => unrolled_dot(x, y),
+        _ => (a * b).sum(),
+    }
+}
+
+/// ndarray 0.16's `numeric_util::unrolled_fold` applied to `x_k * y_k` (see
+/// [`dot`]): [`LaneDot::dot`]. Pinned against `(a * b).sum()` bit for bit by
+/// `tests::dot_is_bitwise_the_product_sum`.
+fn unrolled_dot(x: &[f64], y: &[f64]) -> f64 {
+    LaneDot::dot(x, y)
+}
+
+// ===========================================================================
+// The DIIS error matrix (the commutator), shared by RHF/RKS, UHF/UKS and
+// ROHF/ROKS.
+//
+// RHF/UHF: e = F D S − S D F. F, D and S are symmetric, so S D F = (F D S)ᵀ
+// and e = G − Gᵀ with G = F D S: two n³ products instead of the four the
+// solvers used to form (F·D, (FD)·S, S·D, (SD)·F). When the density is a
+// plain occupied product D = s · C Cᵀ (C the n × k occupied block that made
+// it, s = 2 closed shell, 1 per spin) G factors further,
+//     G = s · (F C)(S C)ᵀ,
+// three n²·k products (k = nocc ≪ n). ROHF's error is S C (g − gᵀ) Cᵀ S
+// with g nonzero only in the occupied columns (`rohf::rohf_gradient_mo`), so
+// G = (S C g[:, occ]) (S C[:, occ])ᵀ, the same G − Gᵀ of an outer product.
+//
+// Every product runs through [`fixed_tile_gemm`]: a fixed partition of the
+// output into tiles, one single-threaded BLAS call per tile on the rayon
+// pool, so the error matrix is the same bits at any thread count.
+// ===========================================================================
+
+/// Output rows per [`fixed_tile_gemm`] task. A compile-time constant (never
+/// derived from the thread count) and EVEN: an odd row split moves OpenBLAS
+/// results in the last bits (2-wide SIMD lanes; see `three_index_source.rs`'s
+/// `DRESS_ROW_BLOCK`).
+const COMMUTATOR_ROW_BAND: usize = 64;
+
+/// `c = a · b`, tiled as fixed row bands of [`COMMUTATOR_ROW_BAND`] × the
+/// fixed column blocks of [`ferric_core::linalg::par_gemm_into`], one
+/// single-threaded BLAS call per tile on the rayon pool. Each element comes
+/// from one tile's GEMM over a full row of `a` and column of `b`, and the
+/// partition depends on the shapes only, so the bits do not depend on the
+/// thread count.
+fn fixed_tile_gemm(
+    a: &ndarray::ArrayView2<'_, f64>,
+    b: &ndarray::ArrayView2<'_, f64>,
+    c: &mut Array2<f64>,
+) {
+    use ndarray::Axis;
+    use rayon::prelude::*;
+    assert_eq!(
+        c.dim(),
+        (a.nrows(), b.ncols()),
+        "fixed_tile_gemm: output shape"
+    );
+    let bands: Vec<_> = c
+        .axis_chunks_iter_mut(Axis(0), COMMUTATOR_ROW_BAND)
+        .zip(a.axis_chunks_iter(Axis(0), COMMUTATOR_ROW_BAND))
+        .collect();
+    ferric_integrals::blas_threads::with_blas_threads(1, || {
+        crate::blas_probe::record(&crate::blas_probe::DIIS_COMMUTATOR);
+        bands.into_par_iter().for_each(|(cb, ab)| {
+            ferric_core::linalg::par_gemm_into(1.0, &ab, b, 0.0, cb);
+        });
+    });
+}
+
+/// Resize `buf` to `dim` (contents unspecified) without reallocating when it
+/// already has that shape.
+fn ensure_shape(buf: &mut Array2<f64>, dim: (usize, usize)) {
+    if buf.dim() != dim {
+        *buf = Array2::zeros(dim);
+    }
+}
+
+/// Reusable buffers for [`fds_commutator`] / [`antisymmetric_outer`], so the
+/// per-iteration commutator allocates nothing once the shapes settle.
+#[derive(Default)]
+pub(crate) struct CommutatorScratch {
+    left: Array2<f64>,
+    right: Array2<f64>,
+    g: Array2<f64>,
+}
+
+/// `err = scale · (A Bᵀ − B Aᵀ)` for `n × k` factors `a`, `b`: one `n²·k`
+/// product `G = A Bᵀ` and an exact transpose-subtract. `scale` should be a
+/// power of two (2 closed shell, 1 per spin) so it adds no rounding.
+pub(crate) fn antisymmetric_outer(
+    a: &ndarray::ArrayView2<'_, f64>,
+    b: &ndarray::ArrayView2<'_, f64>,
+    scale: f64,
+    g: &mut Array2<f64>,
+    err: &mut Array2<f64>,
+) {
+    let n = a.nrows();
+    ensure_shape(g, (n, n));
+    fixed_tile_gemm(a, &b.t(), g);
+    antisymmetrize(g, scale, err);
+}
+
+/// `err = scale · (g − gᵀ)`: exactly antisymmetric (`err[i,j]` and `err[j,i]`
+/// are the same subtraction, negated).
+fn antisymmetrize(g: &Array2<f64>, scale: f64, err: &mut Array2<f64>) {
+    let n = g.nrows();
+    ensure_shape(err, (n, n));
+    for i in 0..n {
+        err[(i, i)] = 0.0;
+        for j in 0..i {
+            let e = scale * (g[(i, j)] - g[(j, i)]);
+            err[(i, j)] = e;
+            err[(j, i)] = -e;
+        }
+    }
+}
+
+/// The DIIS error `err = F D S − S D F` (F, D, S symmetric).
+///
+/// `occ = Some((C, s))` asserts `D = s · C Cᵀ` for the `n × k` block `C` that
+/// formed `D` (the solvers' cached occupied MOs): the error then costs three
+/// `n²·k` products. `None` (a guess density, fractional occupations) takes
+/// `G = (F D) S`, two `n³` products. Both return `G − Gᵀ`, equal to the
+/// four-product form to rounding (`tests::fds_commutator_matches_the_four_product_form`).
+pub(crate) fn fds_commutator(
+    f: &Array2<f64>,
+    s: &Array2<f64>,
+    d: &Array2<f64>,
+    occ: Option<(&Array2<f64>, f64)>,
+    scratch: &mut CommutatorScratch,
+    err: &mut Array2<f64>,
+) {
+    let n = f.nrows();
+    let CommutatorScratch { left, right, g } = scratch;
+    match occ {
+        Some((c, scale)) => {
+            debug_assert!(
+                {
+                    let dc = scale * c.dot(&c.t());
+                    let dev = (&dc - d).iter().fold(0.0f64, |m, v| m.max(v.abs()));
+                    let dmax = d.iter().fold(1.0f64, |m, v| m.max(v.abs()));
+                    dev <= 1e-12 * dmax
+                },
+                "fds_commutator: the occupied factor does not reproduce D"
+            );
+            let k = c.ncols();
+            ensure_shape(left, (n, k));
+            ensure_shape(right, (n, k));
+            fixed_tile_gemm(&f.view(), &c.view(), left);
+            fixed_tile_gemm(&s.view(), &c.view(), right);
+            antisymmetric_outer(&left.view(), &right.view(), scale, g, err);
+        }
+        None => {
+            ensure_shape(left, (n, n));
+            ensure_shape(g, (n, n));
+            fixed_tile_gemm(&f.view(), &d.view(), left);
+            fixed_tile_gemm(&left.view(), &s.view(), g);
+            antisymmetrize(g, 1.0, err);
+        }
+    }
+}
+
+/// The ROHF DIIS error `err = S C (g − gᵀ) Cᵀ S` for an MO-basis gradient
+/// `g` whose only nonzero columns are the first `nocc` (closed and open:
+/// `rohf::rohf_gradient_mo`'s v→c, v→o and o→c blocks). With `P = S C`,
+/// `P g Pᵀ = (P g[:, ..nocc]) (P[:, ..nocc])ᵀ`, so the error is one `n²·m`
+/// product (`P`) and two `n·m·nocc` ones instead of the four `n³` products of
+/// the chain. Equal to the chain to rounding
+/// (`tests::rohf_error_matches_the_chain`).
+pub(crate) fn rohf_error(
+    s: &Array2<f64>,
+    c: &Array2<f64>,
+    g_mo: &Array2<f64>,
+    nocc: usize,
+    scratch: &mut CommutatorScratch,
+    err: &mut Array2<f64>,
+) {
+    use ndarray::s;
+    debug_assert!(
+        g_mo.slice(s![.., nocc..]).iter().all(|v| *v == 0.0),
+        "rohf_error: the gradient has a nonzero virtual column"
+    );
+    let (n, m) = c.dim();
+    let CommutatorScratch { left, right, g } = scratch;
+    ensure_shape(left, (n, m));
+    ensure_shape(right, (n, nocc));
+    fixed_tile_gemm(&s.view(), &c.view(), left);
+    fixed_tile_gemm(&left.view(), &g_mo.slice(s![.., ..nocc]), right);
+    antisymmetric_outer(&right.view(), &left.slice(s![.., ..nocc]), 1.0, g, err);
 }
 
 // ===========================================================================
@@ -1926,5 +2260,341 @@ mod tests {
         let err3 = Array2::zeros((2, 2));
         let out = d.step(&f3, &err3);
         assert_eq!(out, f3);
+    }
+
+    // --- Item: allocation-free, parallel `Diis::step` (bit-identity anchors) ---
+
+    fn in_pool<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(f)
+    }
+
+    fn rect_matrix(seed: &mut u64, rows: usize, cols: usize) -> Array2<f64> {
+        Array2::from_shape_fn((rows, cols), |_| synthetic(seed))
+    }
+
+    /// `dot` is `(a * b).sum()` bit for bit: every length mod 8 (the tail),
+    /// long vectors, and the non-standard-layout fallback.
+    #[test]
+    fn dot_is_bitwise_the_product_sum() {
+        let mut seed = 0x5EED_1234u64;
+        let mut lengths: Vec<usize> = (0..40).collect();
+        lengths.extend([1000, 4097, 70_001]);
+        for len in lengths {
+            let a = rect_matrix(&mut seed, len, 1);
+            let b = rect_matrix(&mut seed, len, 1);
+            assert_eq!(
+                dot(&a, &b).to_bits(),
+                (&a * &b).sum().to_bits(),
+                "len {len}"
+            );
+        }
+        let a = rect_matrix(&mut seed, 13, 7);
+        let b = rect_matrix(&mut seed, 7, 13).reversed_axes();
+        assert_eq!(
+            dot(&a, &b).to_bits(),
+            (&a * &b).sum().to_bits(),
+            "f-order rhs"
+        );
+    }
+
+    /// The pre-change `Diis::step`/`step_pair`, kept verbatim as the bit
+    /// reference: owned clones into the ring, `(a * b).sum()` B row, serial
+    /// zero + `scaled_add` extrapolation.
+    struct SerialDiis {
+        fock: RingHistory<Array2<f64>>,
+        err: RingHistory<Array2<f64>>,
+        fock_b: RingHistory<Array2<f64>>,
+        err_b: RingHistory<Array2<f64>>,
+        gram: GramCache,
+        gram_b: GramCache,
+    }
+
+    impl SerialDiis {
+        fn new(cap: usize) -> Self {
+            SerialDiis {
+                fock: RingHistory::new(cap),
+                err: RingHistory::new(cap),
+                fock_b: RingHistory::new(cap),
+                err_b: RingHistory::new(cap),
+                gram: GramCache::new(cap),
+                gram_b: GramCache::new(cap),
+            }
+        }
+
+        fn row(g: &mut GramCache, slot: usize, live: &[usize], h: &RingHistory<Array2<f64>>) {
+            let cap = g.capacity;
+            for &o in live {
+                let d = (h.get(slot) * h.get(o)).sum();
+                g.values[slot * cap + o] = d;
+                g.values[o * cap + slot] = d;
+            }
+        }
+
+        fn combine(c: &[f64], kept: &[usize], h: &RingHistory<Array2<f64>>) -> Array2<f64> {
+            let mut out = Array2::zeros(h.get(kept[0]).dim());
+            for (i, &si) in kept.iter().enumerate() {
+                out.scaled_add(c[i], h.get(si));
+            }
+            out
+        }
+
+        fn step(&mut self, f: &Array2<f64>, e: &Array2<f64>) -> Array2<f64> {
+            self.fock.push(f.clone());
+            let slot = self.err.push(e.clone());
+            let live = self.err.logical_order();
+            Self::row(&mut self.gram, slot, &live, &self.err);
+            if live.len() < 2 {
+                return f.clone();
+            }
+            let Some((c, kept)) = solve_diis_coeffs(&live, |i, j| self.gram.get(i, j)) else {
+                return self.fock.last().clone();
+            };
+            Self::combine(&c, &kept, &self.fock)
+        }
+
+        fn step_pair(
+            &mut self,
+            fa: &Array2<f64>,
+            fb: &Array2<f64>,
+            ea: &Array2<f64>,
+            eb: &Array2<f64>,
+        ) -> (Array2<f64>, Array2<f64>) {
+            self.fock.push(fa.clone());
+            let slot = self.err.push(ea.clone());
+            self.fock_b.push(fb.clone());
+            self.err_b.push(eb.clone());
+            let live = self.err.logical_order();
+            Self::row(&mut self.gram, slot, &live, &self.err);
+            Self::row(&mut self.gram_b, slot, &live, &self.err_b);
+            if live.len() < 2 {
+                return (fa.clone(), fb.clone());
+            }
+            let solved =
+                solve_diis_coeffs(&live, |i, j| self.gram.get(i, j) + self.gram_b.get(i, j));
+            let Some((c, kept)) = solved else {
+                return (self.fock.last().clone(), self.fock_b.last().clone());
+            };
+            (
+                Self::combine(&c, &kept, &self.fock),
+                Self::combine(&c, &kept, &self.fock_b),
+            )
+        }
+    }
+
+    /// `Diis::step` and `step_pair` return the pre-change bits on 1, 3 and 6
+    /// threads, through several ring evictions, for a CC-like long column
+    /// (longer than the element-wise task chunk, length not a multiple of 8) and a
+    /// small square SCF-like matrix.
+    #[test]
+    fn step_is_bitwise_the_serial_reference() {
+        for (rows, cols) in [(70_001usize, 1usize), (37, 37)] {
+            let mut seed = 0xD115_0001u64 ^ rows as u64;
+            let inputs: Vec<[Array2<f64>; 4]> = (0..11)
+                .map(|_| {
+                    // Shrinking errors, like a converging iteration.
+                    [
+                        rect_matrix(&mut seed, rows, cols),
+                        rect_matrix(&mut seed, rows, cols),
+                        rect_matrix(&mut seed, rows, cols) * 0.1,
+                        rect_matrix(&mut seed, rows, cols) * 0.1,
+                    ]
+                })
+                .collect();
+            let mut reference = SerialDiis::new(4);
+            let want: Vec<(Array2<f64>, Array2<f64>, Array2<f64>)> = {
+                let mut pair_ref = SerialDiis::new(4);
+                inputs
+                    .iter()
+                    .map(|[fa, fb, ea, eb]| {
+                        let single = reference.step(fa, ea);
+                        let (pa, pb) = pair_ref.step_pair(fa, fb, ea, eb);
+                        (single, pa, pb)
+                    })
+                    .collect()
+            };
+            for threads in [1usize, 3, 6] {
+                in_pool(threads, || {
+                    let mut single = Diis::new(4);
+                    let mut pair = Diis::new(4);
+                    for (it, ([fa, fb, ea, eb], (w, wa, wb))) in
+                        inputs.iter().zip(&want).enumerate()
+                    {
+                        let got = single.step(fa, ea);
+                        let (ga, gb) = pair.step_pair(fa, fb, ea, eb);
+                        let same = |x: &Array2<f64>, y: &Array2<f64>| {
+                            x.iter()
+                                .zip(y.iter())
+                                .all(|(p, q)| p.to_bits() == q.to_bits())
+                        };
+                        assert!(
+                            same(&got, w),
+                            "{rows}x{cols} step, {threads} threads, iter {it}"
+                        );
+                        assert!(
+                            same(&ga, wa),
+                            "{rows}x{cols} step_pair a, {threads} threads, iter {it}"
+                        );
+                        assert!(
+                            same(&gb, wb),
+                            "{rows}x{cols} step_pair b, {threads} threads, iter {it}"
+                        );
+                    }
+                });
+            }
+        }
+    }
+
+    // --- Item: the shared DIIS commutator ---
+
+    /// Symmetric test matrix.
+    fn sym(seed: &mut u64, n: usize) -> Array2<f64> {
+        let a = rect_matrix(seed, n, n);
+        &a + &a.t()
+    }
+
+    /// `max|x - y|`.
+    fn max_abs_diff(x: &Array2<f64>, y: &Array2<f64>) -> f64 {
+        x.iter()
+            .zip(y.iter())
+            .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()))
+    }
+
+    fn fro(x: &Array2<f64>) -> f64 {
+        x.iter().map(|v| v * v).sum::<f64>().sqrt()
+    }
+
+    /// The commutator, both forms (dense D: `G = (F D) S`; occupied factor:
+    /// `G = s (F C)(S C)ᵀ`), equals the four-product `F D S − S D F` the
+    /// solvers used to form.
+    ///
+    /// Bound. Each element of a computed product `X Y` of inner dimension m
+    /// carries at most `γ_m |X| |Y|` (entry-wise, `γ_m ≈ m u`), and the
+    /// entry-wise bounds chain through `‖|X||Y|‖ ≤ ‖X‖_F ‖Y‖_F`. The reference
+    /// and the new form each form two triple products, each with two
+    /// roundings of inner dimension ≤ n, so `max|Δ| ≤ 2 · 2 · 2 n u ‖F‖_F
+    /// ‖D‖_F ‖S‖_F` (the factored path's `D` is itself `fl(s C Cᵀ)`, one more
+    /// `k u` term inside the same bound since k < n). The test uses that bound,
+    /// `8 n u ‖F‖‖D‖‖S‖`; the measured error sits orders of magnitude below it.
+    /// Also: the result is exactly antisymmetric, and the factored path is
+    /// not the dense path's bits (it really ran).
+    #[test]
+    fn fds_commutator_matches_the_four_product_form() {
+        let u = f64::EPSILON / 2.0;
+        for &(n, k, scale) in &[
+            (150usize, 37usize, 2.0f64),
+            (70, 9, 1.0),
+            (5, 2, 2.0),
+            (6, 0, 1.0),
+        ] {
+            let mut seed = 0xC0FF_EE00u64 ^ (n * 31 + k) as u64;
+            let f = sym(&mut seed, n);
+            let s = &sym(&mut seed, n) * 0.05 + &Array2::<f64>::eye(n);
+            let c = rect_matrix(&mut seed, n, k);
+            let d = scale * c.dot(&c.t());
+            let reference = &f.dot(&d).dot(&s) - &s.dot(&d).dot(&f);
+            let bound = 8.0 * n as f64 * u * fro(&f) * fro(&d).max(1.0) * fro(&s);
+            let mut scratch = CommutatorScratch::default();
+            let mut dense = Array2::zeros((1, 1));
+            let mut factored = Array2::zeros((1, 1));
+            fds_commutator(&f, &s, &d, None, &mut scratch, &mut dense);
+            fds_commutator(&f, &s, &d, Some((&c, scale)), &mut scratch, &mut factored);
+            for (name, e) in [("dense", &dense), ("factored", &factored)] {
+                let dev = max_abs_diff(e, &reference);
+                assert!(
+                    dev <= bound,
+                    "n={n} k={k} {name}: max|dE| {dev:e} > bound {bound:e}"
+                );
+                let asym = e + &e.t();
+                assert!(
+                    asym.iter().all(|v| *v == 0.0),
+                    "n={n} {name}: not exactly antisymmetric"
+                );
+            }
+            if k > 0 && n > 10 {
+                assert!(
+                    max_abs_diff(&dense, &factored) > 0.0,
+                    "n={n}: factored path did not run"
+                );
+            }
+        }
+    }
+
+    /// The commutator is the same bits on 1..=6 threads, both forms. The
+    /// shapes make a thread-derived split land on odd and uneven blocks.
+    #[test]
+    fn fds_commutator_is_thread_count_invariant() {
+        let (n, k) = (150usize, 37usize);
+        let mut seed = 0xBEEF_0042u64;
+        let f = sym(&mut seed, n);
+        let s = &sym(&mut seed, n) * 0.05 + &Array2::<f64>::eye(n);
+        let c = rect_matrix(&mut seed, n, k);
+        let d = 2.0 * c.dot(&c.t());
+        let run = |threads: usize| {
+            in_pool(threads, || {
+                let mut scratch = CommutatorScratch::default();
+                let (mut a, mut b) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+                fds_commutator(&f, &s, &d, None, &mut scratch, &mut a);
+                fds_commutator(&f, &s, &d, Some((&c, 2.0)), &mut scratch, &mut b);
+                (a, b)
+            })
+        };
+        let (a1, b1) = run(1);
+        for threads in 2..=6 {
+            let (a, b) = run(threads);
+            let same = |x: &Array2<f64>, y: &Array2<f64>| {
+                x.iter()
+                    .zip(y.iter())
+                    .all(|(p, q)| p.to_bits() == q.to_bits())
+            };
+            assert!(same(&a, &a1), "dense form differs at {threads} threads");
+            assert!(same(&b, &b1), "factored form differs at {threads} threads");
+        }
+    }
+
+    /// The ROHF error from the occupied-column factorization equals the
+    /// chain `S C (g − gᵀ) Cᵀ S` the solver formed, within the same
+    /// derivation as `fds_commutator_matches_the_four_product_form` (four
+    /// products of inner dimension ≤ n each side: `16 n u ‖S‖²‖C‖²‖g‖`), is
+    /// exactly antisymmetric, and is the same bits on 1..=6 threads.
+    #[test]
+    fn rohf_error_matches_the_chain() {
+        let u = f64::EPSILON / 2.0;
+        let (n, m, nocc) = (150usize, 150usize, 41usize);
+        let mut seed = 0x0A0B_0C0Du64;
+        let s = &sym(&mut seed, n) * 0.05 + &Array2::<f64>::eye(n);
+        let c = rect_matrix(&mut seed, n, m);
+        let mut g = rect_matrix(&mut seed, m, m);
+        g.slice_mut(ndarray::s![.., nocc..]).fill(0.0);
+        let g_anti = &g - &g.t();
+        let chain = s.dot(&c).dot(&g_anti).dot(&c.t()).dot(&s);
+        let run = |threads: usize| {
+            in_pool(threads, || {
+                let mut scratch = CommutatorScratch::default();
+                let mut err = Array2::zeros((0, 0));
+                rohf_error(&s, &c, &g, nocc, &mut scratch, &mut err);
+                err
+            })
+        };
+        let e1 = run(1);
+        let bound = 16.0 * n as f64 * u * fro(&s).powi(2) * fro(&c).powi(2) * fro(&g);
+        let dev = max_abs_diff(&e1, &chain);
+        assert!(dev <= bound, "max|dE| {dev:e} > bound {bound:e}");
+        assert!(
+            (&e1 + &e1.t()).iter().all(|v| *v == 0.0),
+            "not exactly antisymmetric"
+        );
+        for threads in 2..=6 {
+            let e = run(threads);
+            assert!(
+                e.iter()
+                    .zip(e1.iter())
+                    .all(|(p, q)| p.to_bits() == q.to_bits()),
+                "differs at {threads} threads"
+            );
+        }
     }
 }

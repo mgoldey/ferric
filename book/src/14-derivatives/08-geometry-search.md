@@ -743,11 +743,13 @@ The mode is normalized after mass weighting, not in Cartesians. Otherwise
 the initial displacement would depend on which atoms the mode moves: a mode
 on hydrogens would step much farther in mass-weighted space than one on
 carbons for the same nominal length. The step itself is two lines of
-`ferric-scf/src/irc.rs::walk`:
+`ferric-scf/src/irc.rs::walk`, shown here without the line that records the
+step length for the per-step log:
 
 <!-- excerpt: ferric-scf/src/irc.rs::walk -->
 ```rust
 let len = config.step.min(DAMPING * gn);
+// ...
 for i in 0..n3 {
     q[i] -= len * gq[i] / gn;
 }

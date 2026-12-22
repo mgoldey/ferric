@@ -111,6 +111,17 @@ pub struct AmplitudeDrpaConfig {
     pub eps_rtol_factor: Option<f64>,
 }
 
+impl AmplitudeDrpaConfig {
+    /// The localized-basis assembly configuration of this dRPA run
+    /// ([`AmplitudeLmp2Config::plain_boys`]: plain-Boys occupieds, `eps`,
+    /// `frozen_core` and the 3-index budget from this config, every other
+    /// field at its default). The one derivation every dRPA entry point and
+    /// [`crate::local_operators::LocalOperatorSession`] share.
+    pub fn assembly_config(&self) -> AmplitudeLmp2Config {
+        AmplitudeLmp2Config::plain_boys(self.eps, self.frozen_core, self.eri3_budget_bytes)
+    }
+}
+
 impl Default for AmplitudeDrpaConfig {
     fn default() -> Self {
         Self {
@@ -295,8 +306,36 @@ pub fn amplitude_drpa(
     rhf: &ScfResult,
     cfg: &AmplitudeDrpaConfig,
 ) -> Result<AmplitudeDrpaResult, FerricError> {
+    drpa_memory_check((mol, dfbs, rhf), cfg, cfg.eps)?;
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "drpa_amplitude")?;
     amplitude_drpa_with_virtuals(mol, obs, dfbs, op, rhf, cfg, &vvhv)
+}
+
+/// The early memory check of a local dRPA run whose smallest ε is `eps`
+/// ([`crate::local_memory::local_memory_check`] with [`LocalDrpaMemory`]),
+/// before the VV-HV space, the localization and any integral.
+fn drpa_memory_check(
+    (mol, dfbs, rhf): (&Molecule, &PreparedBasis, &ScfResult),
+    cfg: &AmplitudeDrpaConfig,
+    eps: f64,
+) -> Result<(), FerricError> {
+    use crate::local_memory::{local_memory_check, LocalShapes};
+    let s = LocalShapes::of_reference(mol, rhf, dfbs.nbasis(), cfg.frozen_core)?;
+    let model = LocalDrpaMemory {
+        eps,
+        diis: cfg.diis,
+    };
+    local_memory_check("amplitude dRPA", &model, &s, cfg.eri3_budget_bytes).map(drop)
+}
+
+/// The smallest ε of a scan (its largest pattern); `fallback` for an empty
+/// list.
+fn smallest_eps(eps_list: &[f64], fallback: f64) -> f64 {
+    eps_list
+        .iter()
+        .copied()
+        .reduce(f64::min)
+        .unwrap_or(fallback)
 }
 
 /// Mutation-test / caller-supplied-virtuals entry point — RAGGED path
@@ -310,8 +349,7 @@ pub fn amplitude_drpa_with_virtuals(
     cfg: &AmplitudeDrpaConfig,
     vvhv: &VvHv,
 ) -> Result<AmplitudeDrpaResult, FerricError> {
-    let lcfg = AmplitudeLmp2Config::plain_boys(cfg.eps, cfg.frozen_core, cfg.eri3_budget_bytes);
-    let lb = assemble_basis(mol, obs, dfbs, op, rhf, &lcfg, vvhv)?;
+    let lb = assemble_basis(mol, obs, dfbs, op, rhf, &cfg.assembly_config(), vvhv)?;
     amplitude_drpa_from_basis(mol, obs, dfbs, op, rhf, cfg, &lb)
 }
 
@@ -335,15 +373,18 @@ pub fn amplitude_drpa_scan(
     base_cfg: &AmplitudeDrpaConfig,
     eps_list: &[f64],
 ) -> Result<Vec<AmplitudeDrpaResult>, FerricError> {
+    drpa_memory_check(
+        (mol, dfbs, rhf),
+        base_cfg,
+        smallest_eps(eps_list, base_cfg.eps),
+    )?;
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "drpa_amplitude")?;
     // assemble_basis takes no `eps` — it is exactly the eps-independent
     // prefix (RHF is already solved by the caller; this pays localization +
     // Fock blocks + unwhitened RI B once). Built with eps=0 in the local
     // AmplitudeLmp2Config since that struct's `eps` field is unused by
     // assemble_basis itself (see its body: eps never appears).
-    let lcfg =
-        AmplitudeLmp2Config::plain_boys(0.0, base_cfg.frozen_core, base_cfg.eri3_budget_bytes);
-    let lb = assemble_basis(mol, obs, dfbs, op, rhf, &lcfg, &vvhv)?;
+    let lb = assemble_basis(mol, obs, dfbs, op, rhf, &base_cfg.assembly_config(), &vvhv)?;
     let mut out = Vec::with_capacity(eps_list.len());
     for &eps in eps_list {
         let cfg = AmplitudeDrpaConfig {
@@ -400,11 +441,14 @@ pub fn amplitude_drpa_scan_timed(
     eps_list: &[f64],
 ) -> Result<(Vec<AmplitudeDrpaResult>, f64, Vec<f64>), FerricError> {
     use std::time::Instant;
+    drpa_memory_check(
+        (mol, dfbs, rhf),
+        base_cfg,
+        smallest_eps(eps_list, base_cfg.eps),
+    )?;
     let t_prefix = Instant::now();
     let (vvhv, _) = checked_vvhv(mol, obs, obs_bs, rhf, "drpa_amplitude")?;
-    let lcfg =
-        AmplitudeLmp2Config::plain_boys(0.0, base_cfg.frozen_core, base_cfg.eri3_budget_bytes);
-    let lb = assemble_basis(mol, obs, dfbs, op, rhf, &lcfg, &vvhv)?;
+    let lb = assemble_basis(mol, obs, dfbs, op, rhf, &base_cfg.assembly_config(), &vvhv)?;
     let prefix_wall_s = t_prefix.elapsed().as_secs_f64();
     let mut out = Vec::with_capacity(eps_list.len());
     let mut walls = Vec::with_capacity(eps_list.len());
@@ -424,7 +468,7 @@ pub fn amplitude_drpa_scan_timed(
 /// Eps-dependent stage shared by [`amplitude_drpa_with_virtuals`] and
 /// [`amplitude_drpa_scan`]: ragged assembly of B = 2(ia|jb) at `cfg.eps` +
 /// the (possibly DIIS/eps-rtol-accelerated) Riccati fixed-point solve, from
-/// an already-assembled [`LocalizedBasis`].
+/// an already-assembled [`LocalizedBasis`](crate::lmp2_amplitude::LocalizedBasis).
 fn amplitude_drpa_from_basis(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -434,27 +478,61 @@ fn amplitude_drpa_from_basis(
     cfg: &AmplitudeDrpaConfig,
     lb: &crate::lmp2_amplitude::LocalizedBasis,
 ) -> Result<AmplitudeDrpaResult, FerricError> {
+    amplitude_drpa_on_basis((mol, obs, dfbs), op, rhf, cfg, lb, false).map(|(r, _)| r)
+}
+
+/// [`amplitude_drpa_scan`]'s per-ε stage on a caller-built
+/// [`LocalizedBasis`](crate::lmp2_amplitude::LocalizedBasis) for `op` (see
+/// [`crate::lmp2_amplitude::assemble_basis_on_spaces`]), optionally with the
+/// masked second-order energy of the same ring problem.
+///
+/// With `second_order`, also returns `½ Σ B ∘ T⁽¹⁾` where `T⁽¹⁾` solves the
+/// ring-free equation `F(T) + B = 0` on the SAME ragged `B` and ε pattern as
+/// the Riccati solve: the second-order term of this dRPA under the mask
+/// (`2·E_OS` at ε = 0, where the pattern keeps everything). A method that
+/// subtracts the dRPA's own second-order term (`ΔdRPA = E_dRPA − dMP2`, the
+/// range-separated MP2+RPA) must subtract THIS number, not the canonical one:
+/// only with the same pattern in both does the masked second-order loss
+/// cancel and `Δ` carry just the higher-order rings.
+pub fn amplitude_drpa_on_basis(
+    (mol, obs, dfbs): (&Molecule, &PreparedBasis, &PreparedBasis),
+    op: Operator,
+    rhf: &ScfResult,
+    cfg: &AmplitudeDrpaConfig,
+    lb: &crate::lmp2_amplitude::LocalizedBasis,
+    second_order: bool,
+) -> Result<(AmplitudeDrpaResult, Option<f64>), FerricError> {
+    crate::lmp2_amplitude::check_eps("amplitude dRPA: eps", cfg.eps)
+        .map_err(FerricError::General)?;
     // B = 2 (ia|jb), assembled directly onto ragged blocks (scale = 2.0;
     // the eps mask therefore acts on |B| exactly as the dense V1 did)
     let (rg, _gated) =
         assemble_ragged_direct(mol, dfbs, op, lb, cfg.eps, 2.0, cfg.pair_gate_cal, None)?;
-    let (e_corr, it, relres) = riccati_masked_solve(&rg, &lb.f_oo, cfg)?;
+    let (e_corr, it, relres) = riccati_masked_solve(&rg, &lb.f_oo, cfg, true)?;
+    let e_second = if second_order {
+        Some(riccati_masked_solve(&rg, &lb.f_oo, cfg, false)?.0)
+    } else {
+        None
+    };
     let e_ref = if cfg.compute_reference {
         canonical_plasmon_drpa(mol, obs, dfbs, op, rhf, cfg)?
     } else {
         f64::NAN
     };
     let keep_fraction = kept_fraction(&rg, lb.no, lb.nv);
-    Ok(AmplitudeDrpaResult {
-        e_corr,
-        e_total: rhf.energy + e_corr,
-        e_corr_plasmon_canonical: e_ref,
-        keep_fraction,
-        pair_fraction: rg.pairs.len() as f64 / (lb.no * lb.no) as f64,
-        iterations: it,
-        relres,
-        converged: true,
-    })
+    Ok((
+        AmplitudeDrpaResult {
+            e_corr,
+            e_total: rhf.energy + e_corr,
+            e_corr_plasmon_canonical: e_ref,
+            keep_fraction,
+            pair_fraction: rg.pairs.len() as f64 / (lb.no * lb.no) as f64,
+            iterations: it,
+            relres,
+            converged: true,
+        },
+        e_second,
+    ))
 }
 
 /// Ragged sets of `Σ_p da·db` f64 entries the Riccati solve holds at its
@@ -506,15 +584,22 @@ pub fn riccati_solve_bytes(rg: &Ragged, diis: Option<usize>) -> usize {
 ///
 /// Excludes the 3-index RI tensors of the localized basis, which are
 /// `naux·no·nv` (a factor `no·nv/naux` smaller than one ragged set) and are
-/// charged by their own path. Callers use it to refuse an exact run that
-/// cannot fit BEFORE the SCF, rather than after the assembly.
+/// charged by their own path. The early check of a local run
+/// ([`LocalDrpaMemory`] in [`crate::local_memory::local_memory_check`])
+/// charges its two halves beside those tensors.
 pub fn exact_drpa_peak_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize {
+    crate::local_memory::exact_ragged_bytes(no, nv)
+        .saturating_add(exact_riccati_work_bytes(no, nv, diis))
+}
+
+/// The part of [`exact_drpa_peak_bytes`] the Riccati solve allocates on top
+/// of the assembled ε = 0 pair space
+/// ([`crate::local_memory::exact_ragged_bytes`]): the working sets, the DIIS
+/// history at subspace `diis` and the ring-product plan.
+pub fn exact_riccati_work_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize {
     let pairs = no.saturating_mul(no);
     let nv2 = nv.saturating_mul(nv);
     let idx = std::mem::size_of::<(usize, usize)>();
-    // per pair: j_blk, denom, fvv_aa, fvv_bb (f64) + pat (u8) + da, db,
-    // pos_da, pos_db (usize, each nv long)
-    let ragged = pairs.saturating_mul(nv2.saturating_mul(4 * 8 + 1).saturating_add(4 * 8 * nv));
     let work = pairs
         .saturating_mul(nv2)
         .saturating_mul(8 * (RICCATI_WORK_COPIES + diis_copies(diis)));
@@ -523,7 +608,68 @@ pub fn exact_drpa_peak_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize
     let plan = pairs
         .saturating_mul(no)
         .saturating_mul(nv2.saturating_mul(8).saturating_add(3 * nv * idx));
-    ragged.saturating_add(work).saturating_add(plan)
+    work.saturating_add(plan)
+}
+
+/// The local dRPA's part of the early memory check
+/// ([`crate::local_memory::local_memory_check`]): on the global RI factor; at
+/// ε = 0 the Riccati solve's working sets, DIIS history and ring plan
+/// ([`exact_riccati_work_bytes`]) beside the full pair space the shared
+/// check charges. At ε > 0 they scale with the pattern and are charged by
+/// the solve itself, so the smallest tier adds nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalDrpaMemory {
+    /// The smallest ε of the run.
+    pub eps: f64,
+    /// The DIIS subspace of the Riccati solve.
+    pub diis: Option<usize>,
+}
+
+impl crate::local_memory::LocalMemoryModel for LocalDrpaMemory {
+    fn eps(&self) -> f64 {
+        self.eps
+    }
+
+    fn reserve_minimum(
+        &self,
+        s: &crate::local_memory::LocalShapes,
+        plan: &mut ferric_core::memory::plan::MemoryPlan,
+    ) -> String {
+        if self.eps != 0.0 {
+            return "eps-pattern Riccati solve (charged by the solve)".into();
+        }
+        plan.reserve_sized(
+            "exact Riccati working sets, DIIS history and ring plan",
+            exact_riccati_work_bytes(s.no, s.nv, self.diis),
+            1,
+            ferric_core::memory::plan::Lifetime::Transient,
+            1,
+        );
+        "exact (eps = 0) Riccati solve".into()
+    }
+}
+
+/// The ring operands of the Riccati residual at `t`: `u = B + BT` and
+/// `T·u`, so `BT + TB + TBT = BT + T*(B + BT)` costs two ring products per
+/// iteration instead of three (exact by linearity of the contraction in its
+/// second operand; fp summation order shifts within anchor bars). Without a
+/// plan (the ring-free second-order solve) the operands are `u = B` and no
+/// `T·u`.
+fn ring_operands(
+    rg: &Ragged,
+    plan: &Option<RingPlan>,
+    b_blocks: &[Array2<f64>],
+    t: &[Array2<f64>],
+) -> (Vec<Array2<f64>>, Option<Vec<Array2<f64>>>) {
+    match plan {
+        Some(plan) => {
+            let bt = ring_product_planned(plan, t);
+            let u: Vec<Array2<f64>> = b_blocks.iter().zip(&bt).map(|(b, c)| b + c).collect();
+            let tu = ring_product(rg, t, &u);
+            (u, Some(tu))
+        }
+        None => (b_blocks.to_vec(), None),
+    }
 }
 
 /// Masked Riccati fixed-point solve on an already-assembled ragged
@@ -534,10 +680,16 @@ pub fn exact_drpa_peak_bytes(no: usize, nv: usize, diis: Option<usize>) -> usize
 /// the extrapolated iterate), optional ε-linked rtol, then
 /// E = ½ Σ B ∘ T on the pattern. Returns `(e_corr, iterations, relres)`;
 /// non-convergence is a hard error, so an `Ok` implies convergence.
+///
+/// `ring_terms = false` drops `BT + TB + TBT` from the residual: the solve is
+/// then the linear `F(T) + B = 0` on the same pattern and the energy is the
+/// masked second-order term (`ring_terms = true` is the Riccati solve,
+/// unchanged).
 fn riccati_masked_solve(
     rg: &Ragged,
     f_oo: &Array2<f64>,
     cfg: &AmplitudeDrpaConfig,
+    ring_terms: bool,
 ) -> Result<(f64, usize, f64), FerricError> {
     // HARD charge for everything this solve allocates, before the first of
     // it exists: the working sets, DIIS history and the ring plan were
@@ -564,7 +716,7 @@ fn riccati_masked_solve(
     // and intersection bookkeeping are paid a single time per solve
     // instead of every iteration (see RingPlan's doc for the measured
     // breakdown this amortizes).
-    let b_ring_plan = RingPlan::new(rg, &b_blocks);
+    let b_ring_plan = ring_terms.then(|| RingPlan::new(rg, &b_blocks));
 
     // damped fixed point T <- T - R(T)/D on the pattern, all ragged
     let shapes: Vec<(usize, usize)> = rg
@@ -586,17 +738,14 @@ fn riccati_masked_solve(
     while it < cfg.fp_max_iter && !converged {
         it += 1;
         let f_t = matvec_indexed(rg, f_oo, &t, &mut flops); // pattern-projected
-                                                            // BT + TB + TBT = BT + T*(B + BT): two ring products per iteration
-                                                            // instead of three (exact by linearity of the contraction in its
-                                                            // second operand; fp summation order shifts within anchor bars)
-        let bt = ring_product_planned(&b_ring_plan, &t);
-        let u: Vec<Array2<f64>> = b_blocks.iter().zip(&bt).map(|(b, c)| b + c).collect();
-        let tu = ring_product(rg, &t, &u);
+        let (u, tu) = ring_operands(rg, &b_ring_plan, &b_blocks, &t);
         let mut r2 = 0.0f64;
         let mut new_t = Vec::with_capacity(rg.pairs.len());
         for (p, pb) in rg.pairs.iter().enumerate() {
             let mut r = &f_t[p] + &u[p];
-            r += &tu[p];
+            if let Some(tu) = &tu {
+                r += &tu[p];
+            }
             apply_pattern(&mut r, &pb.pat, pb.db.len());
             r2 += r.iter().map(|x| x * x).sum::<f64>();
             let mut tn = t[p].clone();
@@ -636,13 +785,13 @@ fn riccati_masked_solve(
         // the convergence claim is honest about what's returned, not what
         // was about to be replaced.
         let f_t = matvec_indexed(rg, f_oo, &t, &mut flops);
-        let bt = ring_product_planned(&b_ring_plan, &t);
-        let u: Vec<Array2<f64>> = b_blocks.iter().zip(&bt).map(|(b, c)| b + c).collect();
-        let tu = ring_product(rg, &t, &u);
+        let (u, tu) = ring_operands(rg, &b_ring_plan, &b_blocks, &t);
         let mut r2 = 0.0f64;
         for (p, pb) in rg.pairs.iter().enumerate() {
             let mut r = &f_t[p] + &u[p];
-            r += &tu[p];
+            if let Some(tu) = &tu {
+                r += &tu[p];
+            }
             apply_pattern(&mut r, &pb.pat, pb.db.len());
             r2 += r.iter().map(|x| x * x).sum::<f64>();
         }
@@ -726,7 +875,7 @@ pub fn amplitude_drpa_direct_with_virtuals(
         cfg.pair_gate_cal,
         dcfg,
     )?;
-    let (e_corr, it, relres) = riccati_masked_solve(&rg, &spaces.f_oo, cfg)?;
+    let (e_corr, it, relres) = riccati_masked_solve(&rg, &spaces.f_oo, cfg, true)?;
     let e_ref = if cfg.compute_reference {
         canonical_plasmon_drpa(mol, obs, dfbs, op, rhf, cfg)?
     } else {
@@ -933,12 +1082,14 @@ pub fn canonical_plasmon_drpa(
     let nocc_total = (mol.nelec() as usize) / 2;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
     let first = cfg.frozen_core;
-    let nbas = obs.nbasis();
-    let nvir = nbas - nocc_total;
+    let nvir = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
 
     let f_ao = rhf.fock_r();
     let c_occ = rhf.mos_r().slice(s![.., first..nocc_total]).to_owned();
-    let c_vir = rhf.mos_r().slice(s![.., nocc_total..]).to_owned();
+    let c_vir = rhf
+        .mos_r()
+        .slice(s![.., nocc_total..nocc_total + nvir])
+        .to_owned();
     let semicanon = |c: &Array2<f64>| -> Result<(Array2<f64>, Vec<f64>), FerricError> {
         let f_blk = c.t().dot(&f_ao.dot(c));
         let (w, u) = f_blk

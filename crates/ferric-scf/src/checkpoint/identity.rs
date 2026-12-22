@@ -1,6 +1,6 @@
 //! What a checkpoint must match, and what happens when it does not.
 
-use super::{Checkpoint, CheckpointError, FORMAT_VERSION};
+use super::{Checkpoint, CheckpointError, FinalState, FORMAT_VERSION};
 use crate::basis2::GuessBasis;
 use crate::result::{ScfExit, Spin};
 use crate::rhf::RhfConfig;
@@ -102,6 +102,11 @@ pub struct ScfIdentity {
     pub energy_conv: f64,
     /// `RhfConfig::density_conv`, compared like `energy_conv`.
     pub density_conv: f64,
+    /// `RhfConfig::density_max_conv` of the calculation about to run. Not
+    /// stored: a file's own gate and its achieved `dp_max` are in its
+    /// convergence report, which a skip compares against this.
+    #[serde(skip)]
+    pub density_max_conv: Option<f64>,
     /// Number of AO basis functions for this molecule and basis (spherical
     /// `2l+1` or Cartesian `(l+1)(l+2)/2` per shell); fixes the matrix shapes.
     pub nao: usize,
@@ -323,14 +328,20 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         ri_k_precision,
         integral_thresh,
         screening,
+        rsh_sr_exchange,
+        rsh_lr_exchange,
+        rsh_lr_anchor,
+        rsh_sr_ace,
         eri,
         gc_rotation,
+        ri_k_local,
         jk_digest,
         gc_kernel,
         // Which converged state the iteration lands in: see `StateSelecting`. Only
         // `use_sad_guess` and `trah_trigger` have a measured difference. The rest
         // are here because nothing shows them to be path-only.
         use_sad_guess,
+        uhf_mix_beta_frontier,
         init_guess_density,
         guess_basis,
         trah_trigger,
@@ -347,6 +358,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         // judges where it ended. The rest are resources.
         max_iter: _,
         stall_window: _,
+        density_max_conv: _,
         divergence_tol: _,
         cdft_max_outer: _,
         three_index_budget_bytes: _,
@@ -358,6 +370,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         raw_handoff: _,
         // A record the solver writes of the route it took: moves no number.
         eri_route: _,
+        k_builder_route: _,
     } = config;
     // An empty potential is the same physics as none: every consumer treats it as
     // a no-op, and QM/MM with no MM atoms produces either.
@@ -405,8 +418,8 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
             format!("{:?}", k_builder.map(crate::options::KBuilderKind::as_str)),
         ),
         ("cosx", format!("{cosx:?}")),
-        ("df_j_aux", format!("{df_j_aux:?}")),
-        ("df_k_aux", format!("{df_k_aux:?}")),
+        ("df_j_aux", aux_identity(df_j_aux.as_ref())),
+        ("df_k_aux", aux_identity(df_k_aux.as_ref())),
         ("ri_j_precision", format!("{ri_j_precision:?}")),
         // Picks the default of an unset `ri_j_precision` (f64 for geometry).
         ("ri_j_task", format!("{ri_j_task:?}")),
@@ -415,23 +428,41 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         ("ri_k_precision", format!("{ri_k_precision:?}")),
         ("integral_thresh", format!("{integral_thresh:?}")),
         ("screening", format!("{screening:?}")),
+        ("rsh_sr_exchange", format!("{rsh_sr_exchange:?}")),
+        ("rsh_lr_exchange", format!("{rsh_lr_exchange:?}")),
+        // The anchor changes which density the exact long-range exchange is
+        // built at, and the reported energy is exact rather than fitted.
+        ("rsh_lr_anchor", format!("{rsh_lr_anchor:?}")),
+        // The refresh interval decides which Fock matrices are built with a
+        // frozen short-range operator, so which converged state is reached
+        // (to the gate) and which builds are exact.
+        ("rsh_sr_ace", format!("{rsh_sr_ace:?}")),
         // In-core and direct J/K differ in the last bits (summation order and
         // the screening the direct builder applies).
         ("eri", format!("{eri:?}")),
         // The direct J/K builder's contraction rotation moves cc-pVXZ
         // energies by up to ~1e-11 Ha (screening noise; `tests/gc_rotation.rs`).
         ("gc_rotation", format!("{gc_rotation:?}")),
+        // The pair-major RI-K local route (`df_pair::local`): its tolerance
+        // bounds each K build's exchange-energy error, so another tolerance
+        // is another K. Recorded resolved (config, then `FERRIC_RI_K_LOCAL`,
+        // then `off`), written only when on, so a default file reads in a
+        // build from before the field (which ran the dense route, `off`).
+        ("ri_k_local", ri_k_local_value(*ri_k_local)),
         // The direct J/K digest moves energies by about 1e-12 Ha (summation
         // order; `quartet_scatter::JkDigest`). Recorded resolved (config,
-        // then `FERRIC_JK_DIGEST`, then `pair`), so an unset key and `pair`
-        // are one identity and the variable needs no entry of its own. A
-        // file written before the field existed ran the legacy digest
+        // then `FERRIC_JK_DIGEST`, then `pair`), so the variable needs no
+        // entry of its own, and marked `(unset)` when neither names it: an
+        // unset digest lets a restricted exact solve default to fused LinK
+        // (`rhf::default_exact_k_builder`), a named one keeps the direct
+        // builder, and the two differ by about 1e-10 Ha. A file written
+        // before the field existed ran the legacy digest
         // (`ABSENT_IN_OLDER_FILES`).
         ("jk_digest", jk_digest_value(*jk_digest)),
         // The rotated walk's shared-primitive kernel moves energies by about
         // 1e-12 Ha (other integrals for the low-l classes;
         // `direct_jk::gc_kernel`). Recorded resolved (config, then
-        // `FERRIC_GC_KERNEL`, then `off`); a file written before the field
+        // `FERRIC_GC_KERNEL`, then `auto`); a file written before the field
         // existed ran without it (`ABSENT_IN_OLDER_FILES`).
         (
             "gc_kernel",
@@ -440,6 +471,10 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
     ];
     let state_selecting = [
         ("use_sad_guess", format!("{use_sad_guess:?}")),
+        (
+            "uhf_mix_beta_frontier",
+            format!("{uhf_mix_beta_frontier:?}"),
+        ),
         (
             "init_guess_density",
             format!("{:?}", init_guess_density.as_ref().map(density_value)),
@@ -468,7 +503,7 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
         (FieldClass::Route, &route[..]),
         (FieldClass::StateSelecting, &state_selecting[..]),
     ] {
-        for (name, value) in group {
+        for (name, value) in group.iter().filter(|(n, v)| !omitted_at_default(n, v)) {
             field(out, name, class, value.clone());
         }
     }
@@ -480,23 +515,79 @@ fn config_fields(config: &RhfConfig, out: &mut Vec<IdentityField>) -> (f64, f64)
 /// `FERRIC_JK_DIGEST`, else `pair`), canonically spelled. A malformed
 /// variable keeps its raw text (the SCF itself refuses it).
 fn jk_digest_value(config: Option<crate::quartet_scatter::JkDigest>) -> String {
-    crate::quartet_scatter::JkDigest::resolved_label(config)
+    let label = crate::quartet_scatter::JkDigest::resolved_label(config);
+    let named = config.is_some()
+        || ferric_core::config::env_lookup(crate::quartet_scatter::JK_DIGEST_ENV).is_some();
+    if named {
+        label
+    } else {
+        format!("{label}{JK_DIGEST_UNSET}")
+    }
 }
+
+/// The recorded `ri_k_local`: the tolerance the run's pair-major K uses
+/// (config, else `FERRIC_RI_K_LOCAL`, else `off`). A malformed variable keeps
+/// its raw text (the SCF itself refuses it).
+fn ri_k_local_value(config: Option<f64>) -> String {
+    match crate::df_pair::local::resolve_local_tol(config) {
+        Ok(tol) => crate::df_pair::local::LocalTol(tol).to_string(),
+        Err(_) => std::env::var("FERRIC_RI_K_LOCAL").unwrap_or_default(),
+    }
+}
+
+/// The mark [`jk_digest_value`] puts after a digest neither the config nor
+/// `FERRIC_JK_DIGEST` named.
+const JK_DIGEST_UNSET: &str = " (unset)";
 
 /// Fields a file written before they existed lacks, with the value that file
 /// was computed under: the comparison reads the absent field as that value.
 /// `jk_digest`: every earlier build ran the 8-fold scatter, `legacy`;
-/// `gc_kernel`: every earlier build ran libint throughout, `off`.
-const ABSENT_IN_OLDER_FILES: [(&str, &str); 2] = [("jk_digest", "legacy"), ("gc_kernel", "off")];
+/// `gc_kernel`: every earlier build ran libint throughout, `off`;
+/// `rsh_sr_exchange`: every earlier build fitted both bands, `Fitted`;
+/// `rsh_lr_exchange` / `rsh_lr_anchor`: every earlier build fitted the
+/// long-range band, `Fitted`, with no anchor, `None`;
+/// `rsh_sr_ace`: every earlier build built the short range exactly every
+/// iteration, `None`;
+/// `ri_k_local`: every earlier build ran the dense pair-major K, `off`.
+const ABSENT_IN_OLDER_FILES: [(&str, &str); 7] = [
+    ("ri_k_local", "off"),
+    ("jk_digest", "legacy"),
+    ("gc_kernel", "off"),
+    ("rsh_sr_exchange", "Fitted"),
+    ("rsh_lr_exchange", "Fitted"),
+    ("rsh_lr_anchor", "None"),
+    ("rsh_sr_ace", "None"),
+];
+
+/// Fields written only when they differ from [`ABSENT_IN_OLDER_FILES`]'s
+/// value, so a default-route file is the one a build from before the field
+/// wrote, and that build still reads it (it would see an unknown field as a
+/// mismatch). The comparison reads an absent field as that value on both
+/// sides.
+const OMITTED_AT_DEFAULT: [&str; 4] = [
+    "rsh_lr_exchange",
+    "rsh_lr_anchor",
+    "rsh_sr_ace",
+    "ri_k_local",
+];
+
+fn omitted_at_default(name: &str, value: &str) -> bool {
+    OMITTED_AT_DEFAULT.contains(&name)
+        && ABSENT_IN_OLDER_FILES
+            .iter()
+            .any(|(n, v)| *n == name && *v == value)
+}
 
 /// Environment switches an SCF reads directly, with raw values compared. None has
 /// a measured effect on the answer here, so they are in on suspicion: a false
 /// refusal costs a rerun, and a false accept costs a wrong number. `1` and `on`
 /// count as different.
 ///
-/// Left out on purpose: thread counts and memory budgets (unchecked by design),
-/// trace toggles, MPI band sizes, and `FERRIC_TEST_*`.
-const ENV_SWITCHES: [(&str, FieldClass); 11] = [
+/// Left out on purpose: [`ENV_NOT_IN_IDENTITY`], each with its reason. Every
+/// `FERRIC_*` variable the SCF-path crates read is in exactly one of this list,
+/// [`ENV_RECORDED_AS_FIELD`] and [`ENV_NOT_IN_IDENTITY`]
+/// (`checkpoint::tests::every_scf_path_environment_variable_is_classified`).
+pub(super) const ENV_SWITCHES: [(&str, FieldClass); 13] = [
     ("FERRIC_SCF_INCREMENTAL", FieldClass::Route),
     ("FERRIC_SCF_UHF_INCREMENTAL", FieldClass::Route),
     ("FERRIC_SCF_COMBINED_JK", FieldClass::Route),
@@ -512,9 +603,107 @@ const ENV_SWITCHES: [(&str, FieldClass); 11] = [
     // The k-panel width of the mixed-precision GEMM: it moves the last digits
     // of a mixed result (`ferric_core::gpu::precision`).
     ("FERRIC_GPU_MIXED_K_PANEL", FieldClass::Route),
+    // Pair- vs aux-major RI-JK tensors: `|ΔE| <= 6e-11` Ha, not bitwise
+    // (`df_pair::DF_LAYOUT`). Recorded parsed (`pair`/`aux`, unset = `pair`).
+    // A file written before this entry has no value for it and is refused on
+    // a skip: the unset default was `aux` before 2026-11-27 and `pair` after,
+    // so its absence names neither.
+    ("FERRIC_DF_LAYOUT", FieldClass::Route),
+    // The segmented low-`l` kernel of the direct J/K walk
+    // (`direct_jk::SEG_KERNEL_ENV`): `auto` vs `off` moves J/K at the 1e-14
+    // relative level, not bitwise. A file written before this entry has no
+    // value for it and is refused on a skip.
+    ("FERRIC_SEG_KERNEL", FieldClass::Route),
     // `FERRIC_JK_DIGEST` and `FERRIC_GC_KERNEL` are not here: the config
     // fields `jk_digest` and `gc_kernel` are recorded resolved, the variable
-    // included.
+    // included ([`ENV_RECORDED_AS_FIELD`]).
+];
+
+/// Variables the SCF path reads that the identity compares through another
+/// field, with that field's name: the field records the resolved setting.
+// Read only by the drift test; kept beside ENV_SWITCHES as the record.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) const ENV_RECORDED_AS_FIELD: [(&str, &str); 10] = [
+    ("FERRIC_JK_DIGEST", "jk_digest"),
+    ("FERRIC_RI_K_LOCAL", "ri_k_local"),
+    ("FERRIC_GC_KERNEL", "gc_kernel"),
+    ("FERRIC_ERI_PRECISION", "eri_precision"),
+    ("FERRIC_ECP_BACKEND", "ecp_backend"),
+    ("FERRIC_LINDEP_THRESH", "lindep_thresh"),
+    ("FERRIC_GPU", "gpu_mode"),
+    ("FERRIC_GPU_PRESET", "gpu_mode"),
+    ("FERRIC_GPU_PRECISION", "precision"),
+    ("FERRIC_GPU_MIXED_KERNELS", "precision"),
+];
+
+/// Variables the SCF-path crates read that are deliberately NOT part of the
+/// identity, each with the reason. Adding a variable to the code without
+/// classifying it here, in [`ENV_SWITCHES`] or in [`ENV_RECORDED_AS_FIELD`]
+/// fails `every_scf_path_environment_variable_is_classified`.
+// Read only by the drift test; kept beside ENV_SWITCHES as the record.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 40] = [
+    (
+        "FERRIC_RI_K_LOCAL_DEBUG",
+        "diagnostic print of the local RI-K plan",
+    ),
+    // Threads: unchecked by design (blas_threads=1 is bitwise across counts;
+    // otherwise last-bit drift a rerun would reproduce anyway).
+    ("FERRIC_BLAS_THREADS", "thread count"),
+    ("RAYON_NUM_THREADS", "thread count"),
+    ("OPENBLAS_NUM_THREADS", "thread count"),
+    ("RUST_MIN_STACK", "thread stack size"),
+    // Memory budgets: unchecked by design (blocking only).
+    ("FERRIC_MEM_BUDGET_GB", "memory budget"),
+    ("FERRIC_OOC_BUDGET_GB", "memory budget"),
+    ("FERRIC_ERI3_BUDGET_GB", "memory budget"),
+    // Where spill files go: the memory, disk and recompute tiers are bitwise equal,
+    // so the directory cannot change a result.
+    (
+        "FERRIC_SCRATCH_DIR",
+        "spill directory; tiers are bitwise equal",
+    ),
+    // MPI: the reduction band size and launcher hints.
+    ("FERRIC_REDUCE_BAND_BYTES", "MPI reduction band size"),
+    // Which device and when: the kernels chosen are in `gpu_mode`/`precision`.
+    ("FERRIC_GPU_DEVICE", "GPU device index"),
+    ("FERRIC_GPU_MEM_GB", "GPU memory budget"),
+    ("FERRIC_GPU_MIN_FLOPS", "GPU offload size cutover"),
+    // Bitwise identical either way (its equivalence test, rhf.rs).
+    ("FERRIC_SCF_JXC_OVERLAP", "bitwise-identical J/XC overlap"),
+    // Traces and debug output: print only.
+    ("FERRIC_TIMING", "trace"),
+    ("FERRIC_SCF_TRACE", "trace"),
+    ("FERRIC_ROHF_TRACE", "trace"),
+    ("FERRIC_CDFT_TRACE", "trace"),
+    ("FERRIC_TRAH_RHO_TRACE", "trace"),
+    ("FERRIC_MEM_TRACE", "trace"),
+    ("FERRIC_OOC_TRACE", "trace"),
+    ("FERRIC_GPU_TRACE", "trace"),
+    ("FERRIC_LINK_DEBUG", "trace"),
+    ("FERRIC_HI_DEBUG", "trace"),
+    // Post-SCF properties: they never touch the stored orbitals.
+    ("FERRIC_CHELPG_MARGIN", "post-SCF property grid"),
+    ("FERRIC_CHELPG_OUTER_CUTOFF", "post-SCF property grid"),
+    ("FERRIC_CHELPG_SPACING", "post-SCF property grid"),
+    ("FERRIC_CHELPG_VDW_SCALE", "post-SCF property grid"),
+    ("FERRIC_HIRSHFELD_MARGIN", "post-SCF property grid"),
+    ("FERRIC_HIRSHFELD_SPACING", "post-SCF property grid"),
+    ("FERRIC_RESP_RESTRAINT_B", "post-SCF property fit"),
+    ("FERRIC_RESP_RESTRAINT_WEIGHT", "post-SCF property fit"),
+    // Test and developer harnesses, never set in a production run.
+    ("FERRIC_TEST_FORCE_NO_G12", "test harness"),
+    ("FERRIC_XC_DUMP_XYZ", "developer dump harness"),
+    ("FERRIC_XC_DUMP_OUT", "developer dump harness"),
+    ("FERRIC_ATOMIC_TEST_KILL", "test harness"),
+    (
+        "FERRIC_MULTI_BENCH_M",
+        "ignored timing bench (rhf.rs multi_jk_block_timing)",
+    ),
+    ("FERRIC_FROZEN_SRC", "test harness"),
+    ("FERRIC_FROZEN_REV", "test harness"),
+    // `env!` at build time: the libint version is its own field.
+    ("FERRIC_LIBINT_LINKAGE", "build-time constant"),
 ];
 
 /// The recorded value of one [`ENV_SWITCHES`] entry: the raw text, except
@@ -530,6 +719,12 @@ fn env_switch_value(name: &str) -> Option<String> {
     if name == crate::direct_jk::GC_ROTATE_ENV {
         if let Ok(setting) = crate::direct_jk::GcRotate::env_setting() {
             return Some(setting.as_str().to_string());
+        }
+    }
+    if name == "FERRIC_DF_LAYOUT" {
+        // The thread's test override included: it is the layout the run uses.
+        if let Ok(pair) = crate::df_pair::pair_layout_requested() {
+            return Some(if pair { "pair" } else { "aux" }.to_string());
         }
     }
     std::env::var(name).ok()
@@ -662,6 +857,7 @@ impl ScfIdentity {
             coords_bohr,
             energy_conv,
             density_conv,
+            density_max_conv: config.density_max_conv,
             nao,
             basis_name: basis.name.clone(),
         })
@@ -709,9 +905,32 @@ impl std::fmt::Display for Mismatch {
     }
 }
 
+/// The refusal text. A mismatch on a key whose default changed after older
+/// files were written ([`ABSENT_IN_OLDER_FILES`]) names the setting that
+/// resumes the file, since the user changed nothing.
 pub(super) fn describe(mismatches: &[Mismatch]) -> String {
-    let lines: Vec<String> = mismatches.iter().map(Mismatch::to_string).collect();
+    let lines: Vec<String> = mismatches.iter().map(with_hint).collect();
     lines.join("; ")
+}
+
+/// The mismatch, with the setting that resumes the file on a key of
+/// [`ABSENT_IN_OLDER_FILES`].
+fn with_hint(m: &Mismatch) -> String {
+    let changed_default = ABSENT_IN_OLDER_FILES.iter().any(|(n, _)| *n == m.name);
+    match (&m.file, changed_default && m.current.is_some()) {
+        // A file whose digest nobody named resumes with none named.
+        (Some(file), true) if m.name == "jk_digest" && file.ends_with(JK_DIGEST_UNSET) => {
+            format!(
+                "{m} (leave jk_digest and FERRIC_JK_DIGEST unset to resume this file, \
+                 or rerun the SCF without it)"
+            )
+        }
+        (Some(file), true) => format!(
+            "{m} (set {} = \"{file}\" to resume this file, or rerun the SCF without it)",
+            m.name
+        ),
+        _ => m.to_string(),
+    }
 }
 
 /// What a caller must print and record after an accepted read.
@@ -739,6 +958,25 @@ pub struct ReadVerdict {
     pub format_version: u64,
 }
 
+/// The value [`ABSENT_IN_OLDER_FILES`] gives a field a file lacks.
+fn implied(name: &str) -> Option<String> {
+    ABSENT_IN_OLDER_FILES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, v)| (*v).to_string())
+}
+
+/// The current side's value. It is filled in only for a field written just
+/// off its default ([`OMITTED_AT_DEFAULT`]): any other field absent from it
+/// is a real difference.
+fn current_value(field: Option<&IdentityField>, name: &str) -> Option<String> {
+    match field {
+        Some(f) => Some(f.value.clone()),
+        None if OMITTED_AT_DEFAULT.contains(&name) => implied(name),
+        None => None,
+    }
+}
+
 fn compare_fields(file: &ScfIdentity, current: &ScfIdentity) -> Vec<Mismatch> {
     let file_by_name: BTreeMap<&str, &IdentityField> =
         file.fields.iter().map(|f| (f.name.as_str(), f)).collect();
@@ -758,14 +996,8 @@ fn compare_fields(file: &ScfIdentity, current: &ScfIdentity) -> Vec<Mismatch> {
             let (a, b) = (file_by_name.get(name), current_by_name.get(name));
             let class = b.or(a).map(|f| f.class)?;
             // An older file's missing field reads as the value it ran under.
-            let implied = || {
-                ABSENT_IN_OLDER_FILES
-                    .iter()
-                    .find(|(n, _)| *n == name)
-                    .map(|(_, v)| (*v).to_string())
-            };
-            let file_value = a.map(|f| f.value.clone()).or_else(implied);
-            let current_value = b.map(|f| f.value.clone());
+            let file_value = a.map(|f| f.value.clone()).or_else(|| implied(name));
+            let current_value = current_value(b.copied(), name);
             (file_value != current_value).then(|| Mismatch {
                 name: name.to_string(),
                 class,
@@ -877,6 +1109,7 @@ fn check_skip_gates(
             });
         }
     }
+    check_skip_density_max(state, current.density_max_conv)?;
     let same = ck.build.same_build(current_build);
     if !same && !allow_other_build {
         return Err(CheckpointError::OtherBuild {
@@ -885,6 +1118,28 @@ fn check_skip_gates(
         });
     }
     Ok(!same)
+}
+
+/// A requested `density_max_conv` holds a skip read to the largest density
+/// change the stored state actually reached (its report's `dp_max`), so a file
+/// converged with the gate off, or a looser one, cannot stand in for a run that
+/// asks for it. A state without a report cannot show it and is refused.
+fn check_skip_density_max(
+    state: &FinalState,
+    requested: Option<f64>,
+) -> Result<(), CheckpointError> {
+    let Some(requested) = requested else {
+        return Ok(());
+    };
+    let achieved = state.convergence.map_or(f64::INFINITY, |c| c.dp_max);
+    if achieved < requested {
+        return Ok(());
+    }
+    Err(CheckpointError::Looser {
+        field: "dp_max".to_string(),
+        file: achieved,
+        requested,
+    })
 }
 
 pub(super) fn check(
@@ -933,4 +1188,18 @@ pub(super) fn check(
         file_hash: ck.file_hash,
         format_version: FORMAT_VERSION,
     })
+}
+
+/// The identity spelling of a `df_j_aux` / `df_k_aux` request: what the
+/// field's `Option<String>` Debug form was before the config carried a
+/// basis (`None`, `Some("")` for an opt-out, `Some("<name>")`), so existing
+/// checkpoints keep matching. A set that is not bundled is named by its
+/// label, `<name>#<content fingerprint>`.
+fn aux_identity(aux: Option<&crate::options::AuxBasis>) -> String {
+    use crate::options::AuxBasis;
+    let name = aux.map(|a| match a {
+        AuxBasis::Off => "",
+        AuxBasis::Fit(f) => f.label(),
+    });
+    format!("{name:?}")
 }

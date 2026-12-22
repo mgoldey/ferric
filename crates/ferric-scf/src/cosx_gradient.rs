@@ -186,7 +186,19 @@ pub fn check_gradient_supported(cfg: &CosxConfig) -> Result<(), FerricError> {
     // response of `build_atomic_grid_with_response_pruned` is per point, and
     // per-shell Lebedev orders only change which points exist (FD-validated
     // on the `sgx` grid in `tests/cosx_gradient.rs`).
+    check_coulomb_operator(cfg)?;
     validate_grid(&cfg.grid)
+}
+
+/// Refuse an erf/erfc COSX operator: the gradient differentiates the Coulomb
+/// kernel only.
+fn check_coulomb_operator(cfg: &CosxConfig) -> Result<(), FerricError> {
+    if cfg.operator == ferric_integrals::operator::Operator::coulomb() {
+        return Ok(());
+    }
+    Err(FerricError::General(
+        "COSX gradient: the Coulomb operator only (CosxConfig::operator is erf/erfc)".into(),
+    ))
 }
 
 /// Refuse the overlap-fitted COSX gradient for a Kohn–Sham functional.
@@ -250,7 +262,7 @@ pub fn scf_exchange_is_cosx(
     let need_k = !has_xc || k_mix.sr != 0.0;
     crate::fock_assembly::cosx_replaces_df_k(
         config.k_builder,
-        config.df_k_aux.as_deref(),
+        config.df_k_aux.as_ref(),
         need_k && k_mix.omega == 0.0,
     )
 }
@@ -330,7 +342,7 @@ pub fn cosx_exchange_gradient_bilinear_with_q(
     let (grid, weight1) = build_atomic_grid_with_response_pruned(mol, &cfg.grid)?;
     let shells = collect_shells(mol, prep.basis_set())
         .map_err(|e| FerricError::General(format!("cosx_exchange_gradient AO shells: {e:?}")))?;
-    let ao_atom = ao_to_atom(prep);
+    let ao_atom = prep.ao_to_atom();
 
     // Fit: S, the Cholesky factor of S_num, and M_k = Y_k Q = (S_num^{-1} S Y_k)^T.
     let fitdata = if fit {
@@ -470,19 +482,6 @@ fn check_symmetric(d: &Array2<f64>, nbf: usize) -> Result<(), FerricError> {
         )));
     }
     Ok(())
-}
-
-fn ao_to_atom(prep: &PreparedBasis) -> Vec<usize> {
-    let dims = prep.shell_dims();
-    let offs = prep.shell_offsets();
-    let sh2at = prep.shell_to_atom();
-    let mut ao_atom = vec![0usize; prep.nbasis()];
-    for s in 0..prep.nshells() {
-        for i in 0..dims[s] {
-            ao_atom[offs[s] + i] = sh2at[s];
-        }
-    }
-    ao_atom
 }
 
 /// Cholesky factor of `S_num` with two-triangular-solve application of
@@ -1042,10 +1041,10 @@ pub fn fitted_exchange_response_routed(
         },
         0,
     )?;
-    let j_aux = j_route.and_then(|r| r.j_aux.as_deref().map(|a| (a, r)));
+    let j_aux = j_route.and_then(|r| r.j_aux.as_ref().map(|a| (a, r)));
     let mut jb: Box<dyn JBuilder + '_> = match j_aux {
         Some((aux, route)) => {
-            let dfbs = PreparedBasis::new(mol, &ferric_core::basis::bundled(aux)?)?;
+            let dfbs = aux.prepare(mol)?;
             // The response J reads the integrals at the SCF's RI-J precision.
             if route.ri_j_precision == crate::df_j::RiJPrecision::F32 {
                 Box::new(crate::df_j::DfJ::new_with_precision(

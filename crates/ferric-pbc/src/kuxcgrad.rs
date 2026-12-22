@@ -229,7 +229,6 @@ use crate::dense_aft::ExxDiv;
 use crate::dft::{
     build_response_grid, BlochAoHess, BlochPhase, LatticeAoHess, PeriodicDftError, PeriodicGrid,
 };
-use crate::grad::ao_atoms;
 use crate::grad::RO_ORBITAL_GRADIENT_TOL;
 use crate::hcore::kpoint::PeriodicHcoreK;
 use crate::hcore::PeriodicHcoreConfig;
@@ -917,10 +916,13 @@ impl KUXcResponse for GridXcPol<'_> {
             ),
             per_chunk,
         )?;
-        let par = rayon::current_num_threads()
-            .max(1)
-            .min(self.max_live_chunks.unwrap_or(usize::MAX).max(1))
-            .min((led.remaining() / per_chunk.max(1)).max(1));
+        let par = crate::xc_fold::live_chunk_width(
+            "k-point UKS XC force chunks",
+            led.remaining(),
+            per_chunk,
+            points.len().div_ceil(chunk_points),
+            rayon::current_num_threads().min(self.max_live_chunks.unwrap_or(usize::MAX)),
+        );
         led.reserve(
             &format!("k-point UKS XC force chunks ({par} x {chunk_points} points)"),
             per_chunk.saturating_mul(par),
@@ -1238,7 +1240,7 @@ fn grid_response<'a>(
             gga,
             mgga: is_mgga || force_tau,
             kpts: mesh.kpts().to_vec(),
-            aoat: ao_atoms(prep),
+            aoat: prep.ao_to_atom(),
             grid: &cfg.base.grid,
             ao_threshold: cfg.base.ao_threshold,
             max_live_chunks: cfg.base.max_live_chunks,
@@ -1594,8 +1596,8 @@ fn uks_gradient_with(
         ),
         bytes_of((nk * prep.nbasis() * prep.nbasis()) as u64, 16 * 10),
     )?;
-    let (ja, ka) = jk_build(&jk, vm, &da)?;
-    let (jb, kb) = jk_build(&jk, vm, &db)?;
+    let (ja, ka) = jk_build(&jk, vm, &da, exch != 0.0)?;
+    let (jb, kb) = jk_build(&jk, vm, &db, exch != 0.0)?;
     let smut = cfg.spin_mutation;
     let mutation = cfg.base.mutation;
     let build = |s: usize| -> Vec<Array2<C64>> {

@@ -13,6 +13,7 @@ ferric-core = { path = "../ferric-core" }
 ferric-md = { path = "../ferric-md" }
 ferric-dft = { path = "../ferric-dft" }
 ferric-integrals = { path = "../ferric-integrals" }
+ferric-tensors = { path = "../ferric-tensors" }
 ferric-mm = { path = "../ferric-mm" }
 ferric-pcm = { path = "../ferric-pcm" }
 ferric-quadrature = { path = "../ferric-quadrature" }
@@ -25,17 +26,16 @@ ndarray-linalg = { workspace = true }
 ndarray-npy = { version = "0.9", default-features = false, features = ["npz"] }
 openblas-src = { workspace = true }
 rayon = { workspace = true }
+# Pure-Rust FFTs for grid_lr's isolated (Hockney) convolution. MIT / MIT OR
+# Apache-2.0, pinned exactly.
+realfft = "=3.5.1"
+rustfft = "=6.4.1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 # Same version ndarray-npy uses: checks each member's header before it is read.
 zip = { version = "2", default-features = false }
 mpi = { workspace = true, optional = true }
-
-[target.'cfg(windows)'.dependencies]
-# checkpoint/format.rs `still_named`: file identity (volume serial + file index),
-# the Windows counterpart of unix (dev, ino). Already in Cargo.lock via tempfile.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [features]
 default = []

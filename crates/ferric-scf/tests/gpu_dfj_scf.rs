@@ -51,8 +51,8 @@ fn rhf_ri_j_through_the_solve_path_reaches_the_device() {
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let cfg = RhfConfig::default()
         .with_density_conv(1e-8)
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux(String::new());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
     let run = |host: bool| {
         FORCE_HOST.store(host, Ordering::SeqCst);
         let r = solve_rhf(&ParallelContext::default(), &mol, &prep, op, &bounds, &cfg);

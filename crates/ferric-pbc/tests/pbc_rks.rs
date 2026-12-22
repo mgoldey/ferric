@@ -629,10 +629,11 @@ fn pbe0_box_limit_is_hyb_times_the_hf_madelung_term() {
                 n_angular: 302,
                 prune: None,
                 weight_cut: None,
+                partition: ferric_dft::becke::PartitionScheme::Becke,
             })
             // Exact four-centre J/K (no RI fitting error).
-            .with_df_j_aux(String::new())
-            .with_df_k_aux(String::new())
+            .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+            .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
             .with_density_conv(1e-10)
             .with_max_iter(200);
         let r = solve_rhf(

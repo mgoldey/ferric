@@ -15,6 +15,10 @@ openblas-src = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 log = "0.4"
+# The tensor store's scratch files (moved from ferric-integrals' 3-index spill).
+tempfile = "3"
+bytemuck = "1"
+libc = "0.2"
 ferric-core = { path = "../ferric-core" }
 ferric-tensor-macro = { path = "../ferric-tensor-macro" }
 ferric-einsum-spec = { path = "../ferric-einsum-spec" }

@@ -212,8 +212,8 @@ fn scf_config(df_j: &str, df_k: &str) -> RhfConfig {
         .with_max_iter(500)
         .with_energy_conv(1e-14)
         .with_density_conv(1e-12)
-        .with_df_j_aux(df_j.to_string())
-        .with_df_k_aux(df_k.to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(df_j).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(df_k).unwrap())
 }
 
 fn check_system(system: &str, basis_name: &str, mult: u64) {

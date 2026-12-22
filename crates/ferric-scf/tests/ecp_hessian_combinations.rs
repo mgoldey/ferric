@@ -235,8 +235,8 @@ fn ecp_with_ri_and_environment_is_refused_by_the_probe() {
     let mol = ecp_mol(HOI, 0, 1, &bs);
     let prep = PreparedBasis::new(&mol, &bs).unwrap();
     let cfg = RhfConfig::default()
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_external_potential(point_environment());
     let err =
         ferric_scf::hessian::analytic_hessian_available(&mol, &prep, Operator::coulomb(), &cfg)

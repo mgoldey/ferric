@@ -153,7 +153,7 @@ fn config(restricted: bool) -> RhfConfig {
         .with_energy_conv(1e-11)
         .with_density_conv(1e-9);
     c.df_j_aux = if restricted {
-        Some(String::new())
+        Some(ferric_scf::options::AuxBasis::Off)
     } else {
         None
     };

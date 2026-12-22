@@ -133,8 +133,8 @@ fn config(functional: &str, lo: f64, hi: f64, check: bool) -> OmegaTuneConfig {
         omega_tol: 2e-2,
         max_evals: 4,
         scf: RhfConfig::default()
-            .with_df_j_aux(String::new())
-            .with_df_k_aux(AUX)
+            .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
             .with_max_iter(500)
             .with_energy_conv(1e-10)
             .with_density_conv(1e-7)

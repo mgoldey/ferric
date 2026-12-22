@@ -102,8 +102,8 @@ fn setup_with(mol: Molecule, basis: &str, df: bool, density_conv: f64) -> Setup 
         })
         .with_density_conv(density_conv);
     cfg.integral_thresh = 1e-14;
-    cfg.df_j_aux = df.then(|| aux.to_string());
-    cfg.df_k_aux = df.then(|| aux.to_string());
+    cfg.df_j_aux = df.then(|| ferric_scf::options::AuxBasis::parse(aux).unwrap());
+    cfg.df_k_aux = df.then(|| ferric_scf::options::AuxBasis::parse(aux).unwrap());
     let res = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).expect("rhf");
     assert!(res.converged, "reference RHF did not converge");
     let nocc = (mol.nelec() / 2) as usize;

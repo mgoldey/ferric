@@ -19,6 +19,13 @@ use ndarray::Array2;
 pub trait Bound: Sync + Send {
     /// Upper bound estimate for |(sh1 sh2 | sh3 sh4)|.
     fn estimate(&self, sh1: usize, sh2: usize, sh3: usize, sh4: usize) -> f64;
+
+    /// The Schwarz bounds whose contraction-rotation slot
+    /// ([`crate::direct_jk::gc_rotation`]) a builder screening on this bound
+    /// follows; `None` (the default): the builder runs unrotated.
+    fn gc_bounds(&self) -> Option<&SchwarzBounds> {
+        None
+    }
 }
 
 /// Precomputed Schwarz screening bounds for shell-pair integrals.
@@ -98,7 +105,7 @@ pub struct SchwarzBounds {
     /// The shared-primitive kernel setting a config recorded for the
     /// rotated direct builds on these bounds
     /// ([`crate::direct_jk::gc_kernel::GcKernelSlot`]; unrecorded:
-    /// `FERRIC_GC_KERNEL`, then `off`). Clones share it, and so do the
+    /// `FERRIC_GC_KERNEL`, then `auto`). Clones share it, and so do the
     /// rotated bounds of the contraction rotation.
     pub gc_kernel: crate::direct_jk::gc_kernel::GcKernelSlot,
 }
@@ -133,16 +140,9 @@ impl SchwarzBounds {
     /// Always leaves BOTH `csb_m` and `csam_x` as `None`, i.e. plain Schwarz.
     /// Use [`Self::compute_for_screening`] to opt into CSB or CSAM.
     pub fn compute(op: Operator, prep: &PreparedBasis) -> Result<Self, FerricError> {
-        let q = schwarz::schwarz(op, prep)?;
+        let (q, q_shell) =
+            schwarz::ShellBounds::compute(op, prep, schwarz::BoundFlavor::Schwarz)?.into_parts();
         let nsh = prep.nshells();
-        let mut q_shell = vec![0.0; nsh];
-        for i in 0..nsh {
-            let mut max_val = 0.0f64;
-            for j in 0..nsh {
-                max_val = max_val.max(q[(i, j)]);
-            }
-            q_shell[i] = max_val;
-        }
         Ok(SchwarzBounds {
             q,
             q_shell,
@@ -207,6 +207,10 @@ impl SchwarzBounds {
 impl Bound for SchwarzBounds {
     fn estimate(&self, sh1: usize, sh2: usize, sh3: usize, sh4: usize) -> f64 {
         self.q[(sh1, sh2)] * self.q[(sh3, sh4)]
+    }
+
+    fn gc_bounds(&self) -> Option<&SchwarzBounds> {
+        Some(self)
     }
 }
 
@@ -679,6 +683,14 @@ impl LinkBound<'_> {
 /// rigorous unless the borrowed value carries a `csam_x` table, which only
 /// `compute_for_screening(.., Csam)` can attach.
 impl Bound for LinkBound<'_> {
+    fn gc_bounds(&self) -> Option<&SchwarzBounds> {
+        match self {
+            LinkBound::Schwarz(b) => Some(b),
+            LinkBound::SchwarzRef(b) => Some(b),
+            LinkBound::Csb(_) | LinkBound::Csam(_) => None,
+        }
+    }
+
     #[inline]
     fn estimate(&self, sh1: usize, sh2: usize, sh3: usize, sh4: usize) -> f64 {
         match self {

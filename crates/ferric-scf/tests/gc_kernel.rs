@@ -8,8 +8,9 @@
 //!   an ECP basis). SCF energies (RHF, UHF, ROHF) within 1e-10 Ha.
 //! * The probe (`gc_kernel::kernel_probe`): the kernel serves quartets with
 //!   `auto` and none with `off`.
-//! * Bitwise: `off` (explicit, or unset with the default) is the walk
-//!   without the kernel; a segmented basis (def2-SVP, 6-31G*, STO-3G), the
+//! * Bitwise: an unset setting (with `FERRIC_GC_KERNEL` unset) is `auto`,
+//!   the default, bit for bit; `off` is the walk without the kernel; a
+//!   segmented basis (def2-SVP, 6-31G*, STO-3G), the
 //!   unrotated walk (`gc_rotation = "off"`) and the legacy digest are
 //!   unchanged by `auto`; with `auto` J, K and whole-SCF energies are bitwise
 //!   identical at 1, 2 and 4 threads.
@@ -283,24 +284,24 @@ fn compare_case((label, mol, bs, kind): (String, Molecule, BasisSet, ScreeningKi
     }
 }
 
-/// `off`, explicit or the unset default, is the walk without the kernel bit
-/// for bit; `auto` changes nothing where the kernel does not apply: a
+/// The unset default is `auto` bit for bit (and the kernel serves quartets);
+/// `off` serves none; `auto` changes nothing where the kernel does not apply: a
 /// segmented basis (no rotation), `gc_rotation = "off"` and the legacy
 /// digest.
 #[test]
 fn off_and_inapplicable_cases_are_bitwise() {
     let mol = load("c2h4", 1);
     // Unset record with the default (`FERRIC_GC_KERNEL` unset in tests) and
-    // an explicit `off` are one walk.
+    // an explicit `auto` are one walk, and the kernel runs in it.
     if std::env::var_os("FERRIC_GC_KERNEL").is_none() {
         let prep = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
         let n = prep.nbasis();
         let d = density(n, 0);
         let unset = bounds(&prep, ScreeningKind::Schwarz, None, None);
-        let off = bounds(&prep, ScreeningKind::Schwarz, Some(GcKernel::Off), None);
+        let auto = bounds(&prep, ScreeningKind::Schwarz, Some(GcKernel::Auto), None);
         let (j0, k0, c0) = jk(&prep, &unset, &d, None, GcRotate::Auto);
-        let (j1, k1, _) = jk(&prep, &off, &d, None, GcRotate::Auto);
-        assert_eq!(served(&c0), 0);
+        let (j1, k1, _) = jk(&prep, &auto, &d, None, GcRotate::Auto);
+        assert!(served(&c0) > 0, "the unset default did not run the kernel");
         assert!(bits_equal(&j0, &j1) && bits_equal(&k0, &k1));
     }
     for name in ["def2-svp", "6-31g*", "sto-3g", "cc-pvdz"] {
@@ -457,6 +458,7 @@ fn scf_energies_match_the_libint_walk() {
             e0.to_bits()
         );
         assert!(de <= E_TOL, "{stem}/{name} {kind:?}: |dE| = {de:e}");
+        assert_eq!(it1, it0, "{stem}/{name} {kind:?}: iteration count moved");
     }
 }
 

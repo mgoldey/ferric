@@ -128,7 +128,6 @@
 //! the exact path's first-order Fock matrices and the `G^x` accumulators
 //! (about three more `3N · nbf²` matrices), which are not charged here.
 
-use crate::df_gradient::aux_basis;
 use crate::df_j::RiJPrecision;
 use crate::df_k::metric_lindep_cut;
 use crate::hessian_df_stencil::{
@@ -140,6 +139,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::engine::Engine;
+use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex::coulomb_metric_2c;
@@ -467,10 +467,10 @@ pub fn rij_terms(
     d: &Array2<f64>,
     mutants: &RijMutants,
 ) -> Result<RijTerms, FerricError> {
-    let name = route.j_aux.as_deref().ok_or_else(|| {
+    let name = route.j_aux.as_ref().ok_or_else(|| {
         FerricError::General("analytic RI-J Hessian: the SCF route has no RI-J basis".into())
     })?;
-    let dfbs = aux_basis(mol, name)?;
+    let dfbs = name.prepare(mol)?;
     rij_terms_with_aux_at_precision(
         mol.atoms.len(),
         obs,
@@ -619,15 +619,10 @@ pub fn rij_first(
     c_fixed: Option<&Array1<f64>>,
 ) -> Result<RijFirst, FerricError> {
     let mutants = RijMutants::default();
-    let name = route.j_aux.as_deref().ok_or_else(|| {
+    let name = route.j_aux.as_ref().ok_or_else(|| {
         FerricError::General("analytic RI-J Hessian: the SCF route has no RI-J basis".into())
     })?;
-    let fit = Fit::new(
-        aux_basis(mol, name)?,
-        route.op,
-        route.budget_bytes,
-        &mutants,
-    )?;
+    let fit = Fit::new(name.prepare(mol)?, route.op, route.budget_bytes, &mutants)?;
     let natoms = mol.atoms.len();
     let mut source = ThreeIndexSource::build(fit.op, obs, &fit.dfbs, fit.budget)?;
     let j_f32 = route.ri_j_precision == RiJPrecision::F32;
@@ -713,7 +708,7 @@ fn first_derivative_3c(
     let n3 = 3 * natoms;
     let (nbf, naux) = (obs.nbasis(), fit.dfbs.nbasis());
     let dfbs = &fit.dfbs;
-    Engine::new_3center_deriv(fit.op, obs, dfbs, 1e-14)?;
+    Engine::new_3center_deriv(fit.op, obs, dfbs, DF_ERI_PRECISION)?;
     let mut dx = Array2::<f64>::zeros((n3, naux));
     let mut j1 = Array2::<f64>::zeros((n3, nbf * nbf));
     let shells: Vec<usize> = (0..dfbs.nshells()).collect();
@@ -722,7 +717,7 @@ fn first_derivative_3c(
             .par_iter()
             .map_init(
                 || {
-                    Engine::new_3center_deriv(fit.op, obs, dfbs, 1e-14)
+                    Engine::new_3center_deriv(fit.op, obs, dfbs, DF_ERI_PRECISION)
                         .expect("3-center deriv engine (pre-validated)")
                 },
                 |eng, &sp| shell_partial_3c(eng, obs, dfbs, sp, d, c, n3),
@@ -801,7 +796,7 @@ fn first_derivative_2c(
     let n3 = 3 * natoms;
     let dfbs = &fit.dfbs;
     let naux = dfbs.nbasis();
-    Engine::new_2center_deriv(fit.metric_op, dfbs, 1e-14)?;
+    Engine::new_2center_deriv(fit.metric_op, dfbs, DF_ERI_PRECISION)?;
     let mut vc = Array2::<f64>::zeros((n3, naux));
     let shells: Vec<usize> = (0..dfbs.nshells()).collect();
     for chunk in shells.chunks(MAX_CHUNK) {
@@ -809,7 +804,7 @@ fn first_derivative_2c(
             .par_iter()
             .map_init(
                 || {
-                    Engine::new_2center_deriv(fit.metric_op, dfbs, 1e-14)
+                    Engine::new_2center_deriv(fit.metric_op, dfbs, DF_ERI_PRECISION)
                         .expect("2-center deriv engine (pre-validated)")
                 },
                 |eng, &sp| shell_partial_2c(eng, dfbs, sp, c, n3),

@@ -1,0 +1,83 @@
+name: Cross-code benchmarks
+
+# Nightly and per release: ferric against PySCF, Psi4 and NWChem inside the
+# benchmarks/crosscode Docker image, ferric built from this checkout. Main only,
+# never on pull requests.
+#
+# 1. Energy parity on committed inputs (H2O, (H2O)2, benzene x RHF / PBE0 /
+#    RI-MP2, def2-SVP, matched settings). A failed run, or a |dE| against ferric
+#    over RHF 1, PBE0 15 or RI-MP2 5 uHa, fails the job.
+# 2. Water-chain timings, reported only (a run that fails still fails the job).
+#    Runner wall times are noisy and shared-host; the README timings come from a
+#    fixed machine, not from this job.
+#
+# Both tables go to the job summary. Every input and output is uploaded as an
+# artifact.
+
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Time the full water series (n up to 32; takes hours)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  crosscode:
+    name: ferric vs PySCF, Psi4, NWChem
+    # Schedules always run on main and releases are tagged from it.
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    env:
+      # Read by the Makefile.
+      EXTRA_RUN_FLAGS: -e OPENBLAS_CORETYPE=Haswell
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Build ferric and the benchmark image
+        run: make -C benchmarks/crosscode extract-ferric build
+
+      - name: Energy parity
+        run: make -C benchmarks/crosscode parity THREADS="$(nproc)"
+
+      - name: Water-chain timings
+        if: ${{ !cancelled() }}
+        env:
+          NS: ${{ inputs.full && '1,2,4,8,16,32' || '1,2,4,8' }}
+          TIMEOUT: ${{ inputs.full && '7200' || '1800' }}
+        run: >-
+          make -C benchmarks/crosscode ci-timings
+          THREADS="$(nproc)" NS="$NS" TIMEOUT="$TIMEOUT"
+
+      - name: Publish tables to job summary
+        if: ${{ !cancelled() }}
+        run: |
+          for f in parity.md timings.md; do
+            cat "benchmarks/crosscode/out/$f" 2>/dev/null || echo "no $f (its step failed before writing it)"
+            echo
+          done >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload every input and output
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: crosscode-benchmarks
+          path: |
+            benchmarks/crosscode/inputs
+            benchmarks/crosscode/out
+          retention-days: 90
+          if-no-files-found: error

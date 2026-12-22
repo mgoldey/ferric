@@ -45,6 +45,20 @@ Claims
      T_iajb = t[i alpha, j beta, a alpha, b beta].
   7  Negative controls for 6: hh coefficient 1 instead of 1/2 (spin-orbital)
      and (ij|kl) instead of (ik|jl) (spatial) must each FAIL.
+  8  The closed-shell RI working equations of linlccd_closed_shell.rs, as
+     the code contracts them on T at [i,j,a,b]: (ia|jb) = sum_P B_ia B_jb;
+     hh as one GEMM R[(ij),(ab)] += W[(ij),(kl)] T[(kl),(ab)] with
+     W[i,j,k,l] = sum_P B_ik B_jl; pp by the pair-packed split of
+     ri_ladder.rs (C+ = W_abcd + W_abdc for c<d, W_abcc on the diagonal;
+     C- = W_abcd - W_abdc; tau+- the halves of T under c<->d; Z = C+ tau+^T
+     plus the signed C- tau-^T) with W_abcd = (ac|bd) = sum_P B_ac B_bd,
+     rebuilt from B (never stored as nv^4 in the RI route); Jacobi
+     T <- R / D with D = e_i + e_j - e_a - e_b. Its fixed point gives the
+     spin-orbital energy of claim 6 for drivers-only, hh and full, and its
+     T equals the alpha-beta block. The packed pp ladder also equals the
+     unpacked sum_cd (ac|bd) T_ijcd on a random pair-symmetric T.
+     Negative control: the packed C+ with weight 1 on c<d (W_abcd alone)
+     must FAIL.
 
 Independent routes: claims 4 and 4b compare with the dense spin-orbital (T)
 built from the antisymmetrized integrals; claim 6 solves the spin-orbital
@@ -61,7 +75,9 @@ Mutations (each turns the script red):
   - (jc|kb) instead of (jb|kc) in the first singles term of claim 4b's V
     (marker "[FAIL] claim 4b");
   - drop the 2 on T in the transcribed spatial LinLCCD energy
-    (2 T_iajb - T_ibja) (marker "[FAIL] claim 6").
+    (2 T_iajb - T_ibja) (marker "[FAIL] claim 6");
+  - + instead of - in the packed C- row of claim 8 (marker
+    "[FAIL] claim 8").
 
 Run: python3 scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py
 """
@@ -481,8 +497,9 @@ def spatial_linlccd(variant, hh_exchange_bug=False):
     return e, T
 
 
+SO_LINLCCD = {}  # variant -> (E, t), reused by claim 8
 for variant in ("drivers-only", "hh", "full"):
-    e_so_l, t_so = spinorbital_linlccd(variant)
+    e_so_l, t_so = SO_LINLCCD[variant] = spinorbital_linlccd(variant)
     e_sp_l, T_sp = spatial_linlccd(variant)
     check(
         f"claim 6: LinLCCD {variant} spin-orbital E == spatial E",
@@ -510,6 +527,115 @@ control(
     "spatial hh with (ij|kl) for (ik|jl)",
     spatial_linlccd("hh", hh_exchange_bug=True)[0],
     e_ref,
+    1e-6,
+)
+
+
+# ---------------------------------------------------------------- claim 8
+def packed_pp(bvv, t, cplus_weight=1.0):
+    """ri_ladder.rs pack_tau / fill_packed_w_rows / unpack_ladder at t1 = 0:
+    Z_ijab = sum_cd (ac|bd) T_ijcd through the pair-packed split."""
+    n_o, n_v = t.shape[0], t.shape[2]
+    w = np.einsum("Pac,Pbd->abcd", bvv, bvv)  # W_abcd = (ac|bd)
+    v_le = [(c, d) for c in range(n_v) for d in range(c, n_v)]
+    v_lt = [(c, d) for c in range(n_v) for d in range(c + 1, n_v)]
+    o_le = [(i, j) for i in range(n_o) for j in range(i, n_o)]
+    o_lt = [(i, j) for i in range(n_o) for j in range(i + 1, n_o)]
+    cp = np.array(
+        [
+            [
+                w[a, b, c, c]
+                if c == d
+                else w[a, b, c, d] + cplus_weight * w[a, b, d, c]
+                for (c, d) in v_le
+            ]
+            for (a, b) in v_le
+        ]
+    )
+    cm = np.array(
+        [[w[a, b, c, d] - w[a, b, d, c] for (c, d) in v_lt] for (a, b) in v_le]
+    ).reshape(len(v_le), len(v_lt))
+    tp = np.array(
+        [
+            [
+                t[i, j, c, c] if c == d else 0.5 * (t[i, j, c, d] + t[i, j, d, c])
+                for (c, d) in v_le
+            ]
+            for (i, j) in o_le
+        ]
+    )
+    tm = np.array(
+        [[0.5 * (t[i, j, c, d] - t[i, j, d, c]) for (c, d) in v_lt] for (i, j) in o_lt]
+    ).reshape(len(o_lt), len(v_lt))
+    zp, zm = cp @ tp.T, cm @ tm.T
+    z = np.zeros_like(t)
+    for i, j, a, b in itertools.product(range(n_o), range(n_o), range(n_v), range(n_v)):
+        q = o_le.index((min(i, j), max(i, j)))
+        p = v_le.index((min(a, b), max(a, b)))
+        val = zp[p, q]
+        if i != j and a != b:
+            s_ij = 1.0 if i < j else -1.0
+            s = s_ij if a < b else -s_ij
+            val += s * zm[p, o_lt.index((min(i, j), max(i, j)))]
+        z[i, j, a, b] = val
+    return z
+
+
+def closed_shell_ri_linlccd(variant, cplus_weight=1.0):
+    """linlccd_closed_shell.rs cs_linlccd: integrals from B, Jacobi to the fixed point."""
+    bov, boo, bvv = Bl[:, ol, vl], Bl[:, ol, ol], Bl[:, vl, vl]
+    v = np.einsum("Pia,Pjb->ijab", bov, bov)
+    w_hh = np.einsum("Pik,Pjl->ijkl", boo, boo).reshape(no_l * no_l, no_l * no_l)
+    d = (
+        eo[:, None, None, None]
+        + eo[None, :, None, None]
+        - ev[None, None, :, None]
+        - ev[None, None, None, :]
+    )
+    t = v / d
+    for _ in range(400):
+        r = v.copy()
+        if variant in ("hh", "full"):
+            r += (w_hh @ t.reshape(no_l * no_l, -1)).reshape(t.shape)
+        if variant == "full":
+            r += packed_pp(bvv, t, cplus_weight)
+        t_new = r / d
+        if np.max(np.abs(t_new - t)) < 1e-15:
+            t = t_new
+            break
+        t = t_new
+    e = float(np.sum(v * (2.0 * t - t.transpose(0, 1, 3, 2))))
+    return e, t
+
+
+for variant in ("drivers-only", "hh", "full"):
+    e_so_l, t_so = SO_LINLCCD[variant]
+    e_cs, t_cs = closed_shell_ri_linlccd(variant)
+    check(
+        f"claim 8: closed-shell RI LinLCCD {variant} E == spin-orbital E",
+        abs(e_cs - e_so_l) < 1e-12 * abs(e_so_l),
+        f"({e_cs:.15e} vs {e_so_l:.15e})",
+    )
+    dev = np.max(np.abs(t_cs - t_so[0::2, 1::2, 0::2, 1::2]))
+    check(
+        f"claim 8: closed-shell RI LinLCCD {variant} T_ijab == t(i a, j b, a a, b b)",
+        dev < 1e-12,
+        f"(max dev {dev:.1e})",
+    )
+
+t_rand = rng.normal(size=(no_l, no_l, nv_l, nv_l))
+t_rand = t_rand + t_rand.transpose(1, 0, 3, 2)  # the pair symmetry T_ijab = T_jiba
+z_ref = np.einsum("acbd,ijcd->ijab", g[vl, vl, vl, vl], t_rand)
+dev = np.max(np.abs(packed_pp(Bl[:, vl, vl], t_rand) - z_ref))
+check(
+    "claim 8: packed pp ladder == sum_cd (ac|bd) T_ijcd",
+    dev < 1e-13,
+    f"(max dev {dev:.1e})",
+)
+control(
+    "packed C+ with weight 1 on c<d",
+    closed_shell_ri_linlccd("full", cplus_weight=0.0)[0],
+    SO_LINLCCD["full"][0],
     1e-6,
 )
 

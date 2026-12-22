@@ -107,6 +107,7 @@ fn cosx_exact() -> CosxConfig {
             n_angular: 110,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         },
         final_grid: None,
         ..CosxConfig::flat_reference()
@@ -140,8 +141,8 @@ fn scf_cfg(xc: Option<&str>, cosx: Option<CosxConfig>) -> RhfConfig {
     c.xc = xc.map(str::to_string);
     // Conventional four-centre J (and K when not COSX): the ONLY exchange
     // approximation under test is COSX.
-    c.df_j_aux = xc.map(|_| String::new());
-    c.df_k_aux = xc.map(|_| String::new());
+    c.df_j_aux = xc.map(|_| ferric_scf::options::AuxBasis::Off);
+    c.df_k_aux = xc.map(|_| ferric_scf::options::AuxBasis::Off);
     c
 }
 
@@ -661,15 +662,20 @@ fn open_shell_empty_df_name_keeps_cosx_active() {
     let base = RhfConfig::default()
         .with_k_builder(ferric_scf::options::KBuilderKind::Cosx)
         .with_cosx(cosx_exact());
-    let empty_j = base.clone().with_df_j_aux(String::new());
+    let empty_j = base
+        .clone()
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off);
     let empty_jk = base
         .clone()
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
     assert!(scf_exchange_is_cosx(&empty_j, true).unwrap());
     assert!(scf_exchange_is_cosx(&empty_jk, true).unwrap());
-    let named_j = base.clone().with_df_j_aux("def2-universal-jkfit");
-    let named_k = base.with_df_k_aux("def2-universal-jkfit");
+    let named_j = base
+        .clone()
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+    let named_k =
+        base.with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     // A named RI-J keeps COSX on (RIJCOSX); a named RI-K next to COSX is a
     // conflict, refused rather than silently resolved.
     assert!(scf_exchange_is_cosx(&named_j, true).unwrap());
@@ -692,6 +698,7 @@ fn cosx_fitted() -> CosxConfig {
             n_angular: 110,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         },
         final_grid: None,
         ..CosxConfig::flat_reference()

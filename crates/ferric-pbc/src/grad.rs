@@ -998,7 +998,7 @@ fn rks_gradient(
     let mut ledger = open_ledger(cell, prep, cfg, false)?;
     let d = scf.density_total.clone();
     let vm = madelung_for(cell, dft.exxdiv)?;
-    let aoat = ao_atoms(prep);
+    let aoat = prep.ao_to_atom();
     let xg = xc_gradient(
         cell,
         prep,
@@ -1138,7 +1138,7 @@ fn uks_gradient(
     let mut ledger = open_ledger(cell, prep, cfg, true)?;
     let (da, db) = spin_densities(who, scf)?;
     let vm = madelung_for(cell, dft.exxdiv)?;
-    let aoat = ao_atoms(prep);
+    let aoat = prep.ao_to_atom();
     let mut xg = xc_gradient(
         cell,
         prep,
@@ -1571,7 +1571,7 @@ fn ro_gradient(
     let (xg, v_b) = match kind {
         RoKind::Hf(_) => (None, None),
         RoKind::Ks(dft) => {
-            let aoat = ao_atoms(prep);
+            let aoat = prep.ao_to_atom();
             let mut xg = xc_gradient(
                 cell,
                 prep,
@@ -1909,20 +1909,6 @@ pub(crate) fn unrestricted_focks(
     Ok((fa, fb))
 }
 
-/// AO → cell atom.
-pub(crate) fn ao_atoms(prep: &PreparedBasis) -> Vec<usize> {
-    let sh2at = prep.shell_to_atom();
-    let dims = prep.shell_dims();
-    let offs = prep.shell_offsets();
-    let mut aoat = vec![0usize; prep.nbasis()];
-    for sh in 0..prep.nshells() {
-        for k in 0..dims[sh] {
-            aoat[offs[sh] + k] = sh2at[sh];
-        }
-    }
-    aoat
-}
-
 /// Everything but the XC pass: one-electron, nuclear, two-electron and the
 /// overlap-coupled terms at the given per-spin `(D_σ, F_σ)` (module doc).
 /// `w`: the energy-weighted matrix when it is not `spins`' own
@@ -2031,7 +2017,7 @@ fn assemble(
     let (g_ecp, n_ecp_triples) =
         ecp_gradient_term(cell, prep, hcore_cfg, hc, &d, mutation, ledger)?;
 
-    let aoat = ao_atoms(prep);
+    let aoat = prep.ao_to_atom();
     let pos = cell.positions();
 
     // --- V_LR: pair-FT derivative (basis) and structure factor (nucleus).
@@ -2581,13 +2567,25 @@ fn xc_gradient(
         )));
     }
     let chunks = LatticeAoHess::chunks(&rg.points, XC_GRAD_CHUNK);
-    let par = rayon::current_num_threads().max(1);
     // Per concurrently live chunk: χ, ∇χ, ∇∇χ (13 planes), per spin D·χ and
     // D·∇χ (≤ 8), the V_xc GEMM scratch (1); V_σ (≤ 2 n²); the per-point
-    // per-atom scratch.
+    // per-atom scratch. One chunk must fit; more run concurrently while the
+    // budget allows (the width never reads the budget through the thread
+    // count, `xc_fold::live_chunk_width`).
     let per_chunk = bytes_of((nbf * XC_GRAD_CHUNK) as u64, 22 * 8)
         .saturating_add(bytes_of((nbf * nbf) as u64, 2 * 8))
         .saturating_add(bytes_of((XC_GRAD_CHUNK * natoms * 3) as u64, 8));
+    ledger.check(
+        &format!("periodic XC gradient AO/Hessian chunk ({XC_GRAD_CHUNK} points, nbf = {nbf})"),
+        per_chunk,
+    )?;
+    let par = crate::xc_fold::live_chunk_width(
+        "periodic XC gradient chunks",
+        ledger.remaining(),
+        per_chunk,
+        chunks.len(),
+        rayon::current_num_threads(),
+    );
     ledger.reserve(
         &format!(
             "periodic XC gradient AO/Hessian chunks ({par} x {XC_GRAD_CHUNK} points, nbf = {nbf})"

@@ -43,7 +43,6 @@ use super::{asymmetry, make_err, DENSITY_SYMMETRY_TOL};
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_scf::screening::SchwarzBounds;
 use ndarray::{Array2, Array3, Axis, Ix2, Ix3};
 use numpy::{PyArrayDyn, PyReadonlyArrayDyn};
 use pyo3::prelude::*;
@@ -152,7 +151,8 @@ pub(super) fn checked_densities(
 
 /// `½(D + Dᵀ)`.
 pub(super) fn sym_part(d: &Array2<f64>) -> Array2<f64> {
-    0.5 * (d + &d.t())
+    // Halve before adding: D + Dᵀ overflows near 1e308.
+    0.5 * d + 0.5 * &d.t()
 }
 
 /// `½(D − Dᵀ)`.
@@ -174,12 +174,13 @@ pub(super) fn ao_jk_multi(
     if ds.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let bounds = SchwarzBounds::compute(op, prep).map_err(make_err)?;
     let ctx = ParallelContext::default();
+    // The Schwarz bounds are computed inside the build's first vote, so a
+    // rank where they fail never leaves the others waiting in it.
     let build = |jd: &[Array2<f64>], kd: &[Array2<f64>]| {
         let jr: Vec<&Array2<f64>> = jd.iter().collect();
         let kr: Vec<&Array2<f64>> = kd.iter().collect();
-        ferric_scf::rhf::build_multi_jk(&ctx, prep, &bounds, thresh, &jr, &kr).map_err(make_err)
+        ferric_scf::rhf::build_multi_jk_screened(&ctx, prep, op, thresh, &jr, &kr).map_err(make_err)
     };
     match hermi {
         Hermi::Symmetric => build(ds, ds),

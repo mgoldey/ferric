@@ -513,7 +513,7 @@ def claim7():
     )
 
     # The union as build_cabs builds it: atom-major, each atom's OBS functions
-    # then its aux functions (union_obs_mask), so the two sets interleave.
+    # then its aux functions (PreparedBasis::union), so the two sets interleave.
     # Partition by the mask, build c in [O | a] order, scatter back.
     mask = np.array([True] * 3 + [False] * 2 + [True] * 2 + [False] * 4)
     chi_u = RNG.standard_normal((ngrid, mask.size))

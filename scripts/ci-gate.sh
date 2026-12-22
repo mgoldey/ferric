@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 # G1 correctness CI gate (docs/perf-tasks/G1-correctness-ci-gate.md, triage #27).
 #
-# This repo has no hosted CI (no .github/workflows, no git remote at all as of
-# 2026-07-16) -- this script IS the gate. It is meant to be run:
+# The local push gate. Hosted CI (.github/workflows/ci.yml) runs the full
+# matrix; this script is what a push runs first on the dev box. It is meant to
+# be run:
 #   - by hand before a push: scripts/ci-gate.sh
 #   - automatically via the pre-push hook installed by scripts/install-hooks.sh
 #
 # What it checks:
-#   1. `cargo test --workspace` (default set, i.e. the ~706/800 non-`#[ignore]`
-#      tests -- the 94 `#[ignore]`d tests are deliberately-slow numerical
-#      dispersion/CPKS/BSE benchmarks excluded from routine runs by design;
-#      this gate does not force them).
+#   1. `cargo test --workspace`: the default (non-`#[ignore]`) set only. It
+#      runs NO tiered (`#[ignore = "tier ..."]`) and NO `validation:` test;
+#      CI runs those (ci.yml test-shard tiers, nightly slow-tests, weekly
+#      validation). Unlike CI's nextest (one process per test), cargo test
+#      runs a binary's tests as threads of one process, so tests that install
+#      the process-wide memory pool can race here and not in CI. For the
+#      cross-lane anchors (pool tests serialised, tiered and validation
+#      anchors included) run scripts/integration-tier.sh.
 #   2. `cargo clippy --all-targets` warnings on the CHANGED crates (see CLIPPY
 #      SCOPE below), filtered against the SAME allow-list encoded in root Cargo.toml's [workspace.lints] block
 #      (every member crate opts in via `[lints] workspace = true`). Because
@@ -48,8 +53,8 @@
 #   CI_GATE_SKIP_COMPLEXITY=1  skip the complexity-regression step.
 #   CI_GATE_SKIP_PYTEST=1  skip the (soft) Python-binding pytest step.
 #   CI_GATE_SKIP_DOCS=1    skip the rustdoc step.
-#   CI_GATE_FAST=1         defer the 4 slowest integration test binaries
-#                          (~160s of ~407s). Set by the pre-push hook so a
+#   CI_GATE_FAST=1         defer the slow integration test binaries (the SLOW
+#                          list of scripts/ci-shard-plan.sh). Set by the pre-push hook so a
 #                          push is not blocked on the full suite; running
 #                          scripts/ci-gate.sh by hand still runs EVERYTHING.
 #                          The deferred binaries are listed on every fast run
@@ -121,43 +126,20 @@ LOCK_WAIT_SECS="${CI_GATE_LOCK_WAIT_SECS:-14400}"
 # indistinguishable from a failed build; 75 is EX_TEMPFAIL (cargo fails with 101).
 LOCK_WAIT_EXPIRED_RC=75
 
-# ---- fast tier --------------------------------------------------------
-# The four slowest INTEGRATION binaries, measured on the 2026-08-22 full
-# run: 49.0s + 39.4s + 36.0s + 35.5s = ~160s of a ~407s test step (~40%).
-# These are real, assertion-heavy correctness tests (lmp2_amplitude alone
-# has 38 asserts over 14 tests) -- NOT probes, so they are deliberately not
-# #[ignore]d. Deferring them is a GATE-tier decision, reversed by one env
-# var, and the gate prints exactly what it skipped on every fast run.
+# ---- fast tier ----------------------------------------------------------
+# The deferred binaries are the SLOW list of scripts/ci-shard-plan.sh, the ONE
+# copy CI's build-tests, test-shard and slow-tests jobs read too (they had
+# drifted: 12 here vs 19 there by 2026-12-05). Deferred, not shrunk: these
+# are real assertion-carrying tests (screening is inert on small molecules,
+# so the large sizes are what make the exactness anchors meaningful); CI's
+# nightly slow-tests job runs every one. Per-binary timings that justified
+# each entry are in git history (`git log -S SLOW_BINARIES -- scripts/`).
 # Unit tests are never deferred: they are the broad correctness net.
-# Measured on the full 2026-08-22 gate run (complete log; total test time
-# 1300s). These six are 494s -- 38% of the suite -- and every one is a real
-# assertion-carrying test, NOT a probe, so they are deferred at the GATE tier
-# rather than #[ignore]d. Times are per-binary wall clock.
-CI_GATE_SLOW_TESTS=(
-    dft_wb97xv                # ferric-scf, 211.2s
-    mpi_dfjk_banding          # ferric-scf, 169.2s  (single-proc banding path)
-    dft_pbe                   # ferric-scf,  78.5s
-    pair_screen_criteria      # ferric-cc,   49.0s
-    attenuation_plus_dlpno    # ferric-cc,   39.4s
-    lmp2_amplitude            # ferric-mp2,  36.0s
-    # Added 2026-09-16. Timings are from GitHub run 35050103626 on a 4-vCPU
-    # runner -- NOT local wall time, which does not transfer. That run timed
-    # out at the 100-minute fast-tier cap with 89.3 min of test time and every
-    # test passing. These six were 74% of it.
-    screening_exactness       # ferric-scf, 1428s (23.8 min)
-    csam_screening            # ferric-scf,  834s (13.9 min)
-    link_scf_anchor           # ferric-scf,  570s ( 9.5 min)
-    link_screen_reachability  # ferric-scf,  492s ( 8.2 min)
-    grid_prune_live_scf       # ferric-dft,  366s ( 6.1 min)
-    hirshfeld_symmetry        # ferric-rpa,  300s ( 5.0 min)
-)
-# These are DEFERRED, not shrunk: screening is inert on small molecules, so
-# the large-alkane sizes are what makes the exactness anchors meaningful.
-# Keep this list in sync with SLOW in .github/workflows/ci.yml.
-# NOTE: terfc_vs_exact (35.5s) was formerly listed here; it is now #[ignore]d
-# at source (it has NO assertions -- an earlier audit miscounted the word
-# "assertion" in its doc comment as a real one), so the gate tier no longer
-# needs to defer it.
+mapfile -t CI_GATE_SLOW_TESTS < <("$REPO_ROOT/scripts/ci-shard-plan.sh" slow-names)
+if (( ${#CI_GATE_SLOW_TESTS[@]} == 0 )); then
+    echo "ci-gate: scripts/ci-shard-plan.sh slow-names returned nothing" >&2
+    exit 1
+fi
 CI_GATE_FAST="${CI_GATE_FAST:-0}"
 
 # Fast-tier target selection is DERIVED, not hand-listed: for each crate that

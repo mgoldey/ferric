@@ -51,7 +51,7 @@ fn run_ksdft() -> f64 {
     let ctx = ParallelContext::default();
     let cfg = RhfConfig::default()
         .with_xc("PBE")
-        .with_df_j_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg)
         .expect("KS-DFT must converge")
         .energy

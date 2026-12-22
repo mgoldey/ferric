@@ -34,6 +34,7 @@ fn grid_cfg() -> AtomicGridConfig {
         n_angular: 110,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     }
 }
 
@@ -51,8 +52,8 @@ fn distorted_water(charge: i32, mult: usize) -> (Molecule, PreparedBasis, Schwar
 fn scf_config(xc: &str) -> RhfConfig {
     RhfConfig {
         xc: Some(xc.into()),
-        df_j_aux: Some(AUX.into()),
-        df_k_aux: Some(String::new()),
+        df_j_aux: Some(crate::options::AuxBasis::parse(AUX).unwrap()),
+        df_k_aux: Some(crate::options::AuxBasis::Off),
         ri_j_precision: Some(crate::df_j::RiJPrecision::F64),
         dft_grid: Some(grid_cfg()),
         energy_conv: 1e-12,
@@ -173,6 +174,7 @@ impl RksCase {
             natoms,
             &[],
             &[spec],
+            Fock1Budget::unconfigured(),
         )
         .unwrap();
         let frame = self.frame();
@@ -443,6 +445,7 @@ impl UksCase {
             natoms,
             &[],
             &specs,
+            Fock1Budget::unconfigured(),
         )
         .unwrap();
         let frames = self.frames();

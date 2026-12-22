@@ -55,7 +55,7 @@
 //! gathered Q panel) is soft-charged, as is a streamed raw's block.
 use super::{
     charge_three_index_soft, dress_packed_q_block, dress_resident_into_packed, dress_tile,
-    packed_column_runs, packed_pair_len, Backend, F32Rounding, ThreeIndexSource, DRESS_COL_BLOCK,
+    packed_column_runs, packed_len, Backend, F32Rounding, ThreeIndexSource, DRESS_COL_BLOCK,
     DRESS_K_BLOCK,
 };
 use ferric_core::FerricError;
@@ -213,7 +213,7 @@ impl ThreeIndexSource {
     /// Bytes the packed dressed band of `band` rows holds at `layout`
     /// (`PackedF64` or `PackedF32`; the square size for `Square`).
     pub fn dressed_band_bytes(band: usize, nao: usize, layout: DressedLayout) -> usize {
-        let pair = packed_pair_len(nao);
+        let pair = packed_len(nao);
         match layout {
             DressedLayout::Square => band.saturating_mul(nao * nao).saturating_mul(8),
             DressedLayout::PackedF64 => band.saturating_mul(pair).saturating_mul(8),
@@ -244,7 +244,7 @@ impl ThreeIndexSource {
             "the square layout is not packed"
         );
         let nao = raw.nao();
-        let pair = packed_pair_len(nao);
+        let pair = packed_len(nao);
         let band = band_p1 - band_p0;
         // A spilled or recomputed raw is streamed once into the f64 band.
         let streamed = raw.incore_flat().is_none() && raw.packed_flat().is_none();
@@ -404,7 +404,7 @@ mod tests {
     #[test]
     fn unpacking_a_packed_row_reproduces_the_symmetric_square() {
         let n = 5;
-        let pair = packed_pair_len(n);
+        let pair = packed_len(n);
         let src: Vec<f64> = (0..pair).map(|k| k as f64 + 0.5).collect();
         let mut sq = vec![0.0; n * n];
         unpack_square(&src, &mut sq, n);

@@ -2,7 +2,7 @@
 //! in a directory.
 //!
 //! ```text
-//! ferric-batch [--jobs N] <template.toml> <xyz_dir> <output_dir>
+//! ferric-batch [--jobs N] [--threads-per-job N] [--resume] <template.toml> <xyz_dir> <output_dir>
 //! ```
 //!
 //! For each `<stem>.xyz` the template's `{XYZ_FILE}` placeholder is replaced
@@ -10,9 +10,27 @@
 //! `ferric` process (the sibling binary, else `ferric` on `PATH`) runs it with
 //! stdout and stderr captured to `<stem>.out` and `<stem>.err`. Up to `N`
 //! children (default 1) run at once, each with `OPENBLAS_NUM_THREADS=1` and
-//! `RAYON_NUM_THREADS=1`; the resolved memory budget is divided among the
+//! `RAYON_NUM_THREADS=<threads per child>`: the core budget (the parent's
+//! `RAYON_NUM_THREADS` if set, else the physical core count) divided by the
+//! number of concurrent children, floored at 1, or `--threads-per-job N`
+//! exactly (see [`resolve_thread_layout`]); the resolved memory budget is divided among the
 //! concurrent children through `FERRIC_MEM_BUDGET_GB` and the child TOMLs'
 //! `[memory] budget_gb`. The process exits 1 if any job fails.
+//!
+//! `--resume` makes a re-run of the same batch after a crash or power loss
+//! cheap and safe: an item whose JSON run log (`<stem>.ferric.jsonl`, or the
+//! template's `[output] json` path) holds a converged `run_end` as its last
+//! `run_end` record is skipped and counts as a success, and an item that is
+//! run again first rotates its existing `<stem>.out` and `<stem>.err` to
+//! `<name>.1`, `<name>.2`, ... (one past the highest number in use,
+//! `ferric_scf::runlog::keep_earlier`), so no log of an earlier attempt is
+//! truncated. The run log is not rotated here: every ferric run rotates an
+//! existing run log itself when it opens it (`ferric_scf::runlog::init`),
+//! with the same rule, so it is moved exactly once. With an
+//! `[optimize] resume` or `[frequencies] resume` key in the template, the
+//! re-run item also continues its own optimization or Hessian. Without
+//! `--resume` every item runs and its `.out`/`.err` are truncated (its run
+//! log is still kept, by the rule above).
 
 use std::env;
 use std::fs;
@@ -39,7 +57,7 @@ struct JobResult {
     success: bool,
 }
 
-const USAGE: &str = "Usage: ferric-batch [--jobs N] <template.toml> <xyz_dir> <output_dir>";
+const USAGE: &str = "Usage: ferric-batch [--jobs N] [--threads-per-job N] [--resume] <template.toml> <xyz_dir> <output_dir>";
 
 /// Extract `(file_stem, full_path)` as UTF-8 strings, or `None` if either is
 /// unavailable. `file_stem()` is `None` for a path with no stem (e.g. `.xyz`);
@@ -75,11 +93,16 @@ fn try_main() -> Result<bool, String> {
     let raw_args: Vec<String> = env::args().collect();
 
     let mut jobs_n: usize = 1;
+    let mut threads_per_job: Option<usize> = None;
+    let mut resume = false;
     let mut positional: Vec<String> = Vec::new();
     let mut i = 1;
     while i < raw_args.len() {
         let arg = &raw_args[i];
-        if arg == "--jobs" {
+        if arg == "--resume" {
+            resume = true;
+            i += 1;
+        } else if arg == "--jobs" {
             let val = raw_args
                 .get(i + 1)
                 .ok_or_else(|| format!("Error: --jobs requires a value\n{USAGE}"))?;
@@ -87,6 +110,15 @@ fn try_main() -> Result<bool, String> {
             i += 2;
         } else if let Some(val) = arg.strip_prefix("--jobs=") {
             jobs_n = parse_jobs(val)?;
+            i += 1;
+        } else if arg == "--threads-per-job" {
+            let val = raw_args
+                .get(i + 1)
+                .ok_or_else(|| format!("Error: --threads-per-job requires a value\n{USAGE}"))?;
+            threads_per_job = Some(parse_threads_per_job(val)?);
+            i += 2;
+        } else if let Some(val) = arg.strip_prefix("--threads-per-job=") {
+            threads_per_job = Some(parse_threads_per_job(val)?);
             i += 1;
         } else {
             positional.push(arg.clone());
@@ -135,6 +167,7 @@ fn try_main() -> Result<bool, String> {
     // already done eagerly in the serial version; keeping it serial here
     // avoids concurrent writers and keeps job construction simple).
     let mut jobs: Vec<Job> = Vec::new();
+    let mut skipped = 0usize;
     for entry in entries {
         let entry = match entry {
             Ok(e) => e,
@@ -159,6 +192,19 @@ fn try_main() -> Result<bool, String> {
             let toml_path = out_dir.join(format!("{}.toml", file_stem));
             let out_log_path = out_dir.join(format!("{}.out", file_stem));
             let err_log_path = out_dir.join(format!("{}.err", file_stem));
+
+            if resume {
+                if let Some(log) = child_run_log(&toml_path, &config_content) {
+                    if run_log_finished(&log) {
+                        println!(
+                            "{file_stem}: skipped (finished: {} ends converged)",
+                            log.display()
+                        );
+                        skipped += 1;
+                        continue;
+                    }
+                }
+            }
 
             fs::write(&toml_path, config_content)
                 .map_err(|e| format!("Failed to write {}: {}", toml_path.display(), e))?;
@@ -191,6 +237,21 @@ fn try_main() -> Result<bool, String> {
     let njobs_effective = njobs.min(job_count.max(1));
     let per_child_budget_gb = resolve_per_child_budget_gib(njobs_effective);
 
+    // Threads per child: the core budget split over the concurrent children
+    // (or the explicit --threads-per-job), validated so jobs x threads never
+    // exceeds the budget. Printed once so the layout is visible in the log.
+    let layout = resolve_thread_layout(
+        njobs_effective,
+        threads_per_job,
+        env::var("RAYON_NUM_THREADS").ok().as_deref(),
+        ferric_core::parallel::physical_cores(),
+    )?;
+    println!("{}", layout.describe(njobs_effective));
+    if let Some(w) = layout.warning(njobs_effective) {
+        eprintln!("ferric-batch WARNING: {w}");
+    }
+    let child_threads = layout.threads_per_child;
+
     // The env var alone is NOT sufficient to hold a child to its share: a
     // template carrying `[memory] budget_gb` copies verbatim into every child
     // TOML, and `resolve_budget` ranks explicit config ABOVE
@@ -220,7 +281,16 @@ fn try_main() -> Result<bool, String> {
                     Some(j) => j,
                     None => break,
                 };
-                run_job(&ferric_bin, &job, per_child_budget_gb, &result_tx);
+                if resume {
+                    rotate_job_logs(&job);
+                }
+                run_job(
+                    &ferric_bin,
+                    &job,
+                    per_child_budget_gb,
+                    child_threads,
+                    &result_tx,
+                );
             });
         }
         drop(result_tx);
@@ -244,6 +314,9 @@ fn try_main() -> Result<bool, String> {
         }
 
         println!("\nBatch run complete.");
+        if resume {
+            println!("Skipped (already finished): {}", skipped);
+        }
         println!("Successful: {}", success_count);
         println!("Failed:     {}", fail_count);
 
@@ -252,6 +325,52 @@ fn try_main() -> Result<bool, String> {
         }
         Ok(failures.is_empty())
     })
+}
+
+/// The JSON run log a child writes for the TOML `text` at `toml_path`: its
+/// `[output] json` path, else `<stem>.ferric.jsonl` beside it (the CLI's
+/// default); `None` when the template turns the log off (`json = false`) or
+/// the text does not parse, so the item cannot be judged finished.
+fn child_run_log(toml_path: &Path, text: &str) -> Option<PathBuf> {
+    let raw: toml::Value = toml::from_str(text).ok()?;
+    match raw.get("output").and_then(|o| o.get("json")) {
+        Some(toml::Value::String(p)) => Some(PathBuf::from(p)),
+        Some(toml::Value::Boolean(false)) => None,
+        _ => Some(ferric_scf::runlog::default_path_for_input(toml_path)),
+    }
+}
+
+/// Whether the run log at `path` records a finished run: its last `run_end`
+/// record has `converged = true`. A missing or unreadable log, one with no
+/// `run_end` (the run died), and a last `run_end` that did not converge all
+/// say no. Unparsable lines (a torn last line) are skipped.
+fn run_log_finished(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    text.lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|r| r.get("record").and_then(|v| v.as_str()) == Some("run_end"))
+        .is_some_and(|r| r.get("converged").and_then(|v| v.as_bool()) == Some(true))
+}
+
+/// Move `path` aside to `<path>.<n>` if it exists (`runlog::keep_earlier`).
+fn rotate(path: &Path) {
+    if let Err(e) = ferric_scf::runlog::keep_earlier(path) {
+        eprintln!(
+            "ferric-batch WARNING: could not rotate {}: {e}",
+            path.display()
+        );
+    }
+}
+
+/// `--resume`: keep the logs of an earlier attempt of `job` before it reruns.
+/// The run log is left to the child: `runlog::init` rotates it on open, and
+/// rotating it here too would only shift the numbering.
+fn rotate_job_logs(job: &Job) {
+    rotate(&job.out_log_path);
+    rotate(&job.err_log_path);
 }
 
 /// A `--jobs` value: a positive integer.
@@ -265,6 +384,96 @@ fn parse_jobs(val: &str) -> Result<usize, String> {
     Ok(n)
 }
 
+/// A `--threads-per-job` value: a positive integer.
+fn parse_threads_per_job(val: &str) -> Result<usize, String> {
+    let n = val.parse::<usize>().map_err(|_| {
+        format!("Error: --threads-per-job value must be a positive integer, got '{val}'\n{USAGE}")
+    })?;
+    if n == 0 {
+        return Err("Error: --threads-per-job must be >= 1".to_string());
+    }
+    Ok(n)
+}
+
+/// How many rayon threads each child gets, and the core budget it came from.
+#[derive(Debug, PartialEq, Eq)]
+struct ThreadLayout {
+    threads_per_child: usize,
+    /// Total cores the batch may use.
+    budget: usize,
+    /// True when `--threads-per-job` set the width.
+    explicit: bool,
+}
+
+impl ThreadLayout {
+    fn describe(&self, jobs: usize) -> String {
+        format!(
+            "Thread layout: {jobs} concurrent job(s) x {} thread(s) = {} of {} cores{}; OPENBLAS_NUM_THREADS=1",
+            self.threads_per_child,
+            jobs * self.threads_per_child,
+            self.budget,
+            if self.explicit { " (--threads-per-job)" } else { "" },
+        )
+    }
+
+    /// Default mode with more concurrent jobs than cores: the floor of one
+    /// thread per child oversubscribes (as every earlier version did).
+    fn warning(&self, jobs: usize) -> Option<String> {
+        (jobs * self.threads_per_child > self.budget).then(|| {
+            format!(
+                "{jobs} concurrent jobs exceed the {} core budget; each child runs on 1 thread, \
+                 so the cores are oversubscribed. Lower --jobs.",
+                self.budget
+            )
+        })
+    }
+}
+
+/// The thread layout for `jobs` concurrent children.
+///
+/// The core budget is `env_rayon` (the parent's `RAYON_NUM_THREADS`, a
+/// positive integer, read as the TOTAL to divide; invalid values are ignored
+/// as rayon does) else `physical_cores`. Each child gets
+/// `max(1, budget / jobs)` threads (floor, so `jobs x threads <= budget`
+/// whenever `jobs <= budget`), or exactly `threads_per_job` when given, which
+/// must satisfy `jobs x threads_per_job <= budget` (error otherwise). With
+/// more jobs than cores and no explicit width the floor of 1 applies and
+/// [`ThreadLayout::warning`] reports the oversubscription; that keeps older
+/// `--jobs N` invocations running.
+fn resolve_thread_layout(
+    jobs: usize,
+    threads_per_job: Option<usize>,
+    env_rayon: Option<&str>,
+    physical_cores: usize,
+) -> Result<ThreadLayout, String> {
+    let jobs = jobs.max(1);
+    let budget = ferric_core::blas_threads::resolve_rayon_threads(env_rayon, None)
+        .unwrap_or(physical_cores)
+        .max(1);
+    match threads_per_job {
+        Some(0) => Err("Error: --threads-per-job must be >= 1".to_string()),
+        Some(t) => {
+            if jobs * t > budget {
+                return Err(format!(
+                    "Error: {jobs} concurrent job(s) x --threads-per-job {t} = {} threads exceeds \
+                     the {budget} core budget (set RAYON_NUM_THREADS to change the budget)",
+                    jobs * t
+                ));
+            }
+            Ok(ThreadLayout {
+                threads_per_child: t,
+                budget,
+                explicit: true,
+            })
+        }
+        None => Ok(ThreadLayout {
+            threads_per_child: (budget / jobs).max(1),
+            budget,
+            explicit: false,
+        }),
+    }
+}
+
 /// Run a single child `ferric` job, capturing stdout/stderr to per-job files
 /// (so concurrent children never interleave on the terminal) and reporting
 /// the outcome over `result_tx`.
@@ -272,6 +481,7 @@ fn run_job(
     ferric_bin: &Path,
     job: &Job,
     per_child_budget_gb: Option<f64>,
+    child_threads: usize,
     result_tx: &mpsc::Sender<JobResult>,
 ) {
     println!("Running {}...", job.file_stem);
@@ -302,7 +512,7 @@ fn run_job(
     let mut cmd = Command::new(ferric_bin);
     cmd.arg(&job.toml_path)
         .env("OPENBLAS_NUM_THREADS", "1")
-        .env("RAYON_NUM_THREADS", "1")
+        .env("RAYON_NUM_THREADS", child_threads.to_string())
         .stdout(stdout_file)
         .stderr(stderr_file);
 
@@ -600,6 +810,48 @@ fn split_toml_key_value(trimmed: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_layout_divides_physical_cores_floor_min_one() {
+        for (jobs, want) in [(1, 6), (2, 3), (3, 2), (6, 1), (7, 1), (4, 1)] {
+            let l = resolve_thread_layout(jobs, None, None, 6).unwrap();
+            assert_eq!(l.threads_per_child, want, "jobs={jobs}");
+            if jobs <= 6 {
+                assert!(jobs * l.threads_per_child <= 6);
+                assert!(l.warning(jobs).is_none());
+            }
+        }
+        let l = resolve_thread_layout(7, None, None, 6).unwrap();
+        assert!(l.warning(7).is_some());
+    }
+
+    #[test]
+    fn thread_layout_env_is_the_total_and_bad_env_is_ignored() {
+        let l = resolve_thread_layout(2, None, Some("4"), 6).unwrap();
+        assert_eq!((l.threads_per_child, l.budget), (2, 4));
+        assert_eq!(
+            resolve_thread_layout(2, None, Some("0"), 6).unwrap().budget,
+            6
+        );
+        assert_eq!(
+            resolve_thread_layout(2, None, Some("x"), 6).unwrap().budget,
+            6
+        );
+    }
+
+    #[test]
+    fn thread_layout_explicit_flag_wins_and_rejects_oversubscription() {
+        let l = resolve_thread_layout(2, Some(2), None, 6).unwrap();
+        assert_eq!((l.threads_per_child, l.explicit), (2, true));
+        // flag is per child; env only changes the budget it is checked against
+        assert!(resolve_thread_layout(2, Some(3), Some("6"), 12).is_ok());
+        let e = resolve_thread_layout(3, Some(3), None, 6).unwrap_err();
+        assert!(e.contains("exceeds"), "{e}");
+        assert!(resolve_thread_layout(1, Some(0), None, 6).is_err());
+        assert!(parse_threads_per_job("0").is_err());
+        assert!(parse_threads_per_job("x").is_err());
+        assert_eq!(parse_threads_per_job("3").unwrap(), 3);
+    }
 
     #[test]
     fn utf8_stem_and_path_normal_file() {
@@ -937,5 +1189,94 @@ budget_gb = 32.0
             Some(8.0),
             "4 concurrent children of a 32 GiB budget get 8 GiB each, not 32"
         );
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = env::temp_dir().join(format!("ferric-batch-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn only_a_converged_last_run_end_counts_as_finished() {
+        let d = scratch("finished");
+        let log = d.join("a.ferric.jsonl");
+        assert!(!run_log_finished(&log), "missing log");
+        let start = r#"{"record":"run_start","seq":0}"#;
+        let ok = r#"{"record":"run_end","converged":true,"seq":5}"#;
+        let bad = r#"{"record":"run_end","converged":false,"seq":5}"#;
+        let note = r#"{"record":"precision","seq":6}"#;
+        for (text, want) in [
+            (format!("{start}\n"), false),
+            (format!("{start}\n{ok}\n{note}\n"), true),
+            (format!("{start}\n{bad}\n{note}\n"), false),
+            (format!("{start}\n{ok}\n{{\"record\":\"run_e"), true),
+            (format!("{start}\n{{\"record\":\"run_e"), false),
+        ] {
+            fs::write(&log, &text).unwrap();
+            assert_eq!(run_log_finished(&log), want, "{text}");
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_run_log_path_follows_the_output_key() {
+        let t = Path::new("/out/w.toml");
+        assert_eq!(
+            child_run_log(t, "[method]\nkind = \"rhf\"\n"),
+            Some(PathBuf::from("/out/w.ferric.jsonl"))
+        );
+        assert_eq!(
+            child_run_log(t, "[output]\njson = \"logs/w.jsonl\"\n"),
+            Some(PathBuf::from("logs/w.jsonl"))
+        );
+        assert_eq!(child_run_log(t, "[output]\njson = false\n"), None);
+    }
+
+    #[test]
+    fn rotation_keeps_every_earlier_log() {
+        let d = scratch("rotate");
+        let out = d.join("a.out");
+        for k in 0..3 {
+            fs::write(&out, format!("attempt {k}")).unwrap();
+            rotate(&out);
+            assert!(!out.exists());
+        }
+        for k in 0..3 {
+            let kept = fs::read_to_string(d.join(format!("a.out.{}", k + 1))).unwrap();
+            assert_eq!(kept, format!("attempt {k}"));
+        }
+        rotate(&d.join("absent.out"));
+        assert!(!d.join("absent.out.1").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A resumed item's run log is rotated once, by the child's
+    /// `runlog::init`, never also here (which would leave an empty number gap
+    /// and a second owner of the rotation rule).
+    #[test]
+    fn a_resumed_item_leaves_its_run_log_to_the_child() {
+        let d = scratch("rotate-once");
+        let toml = d.join("w.toml");
+        fs::write(&toml, "[method]\nkind = \"rhf\"\n").unwrap();
+        let log = child_run_log(&toml, "[method]\nkind = \"rhf\"\n").unwrap();
+        fs::write(&log, "earlier attempt\n").unwrap();
+        let job = Job {
+            file_stem: "w".into(),
+            toml_path: toml.clone(),
+            out_log_path: d.join("w.out"),
+            err_log_path: d.join("w.err"),
+        };
+        fs::write(&job.out_log_path, "out").unwrap();
+        rotate_job_logs(&job);
+        assert!(d.join("w.out.1").exists(), "the .out was not kept");
+        assert_eq!(
+            ferric_scf::runlog::run_logs_oldest_first(&log),
+            std::slice::from_ref(&log),
+            "the batch driver rotated the run log itself"
+        );
+        assert_eq!(fs::read_to_string(&log).unwrap(), "earlier attempt\n");
+        let _ = fs::remove_dir_all(&d);
     }
 }

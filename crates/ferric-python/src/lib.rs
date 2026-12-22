@@ -66,12 +66,15 @@ macro_rules! method_certificate_doc {
 }
 
 mod errors;
+mod frozen_core;
 use errors::{_core_error_variants, _raise_core_error};
 #[macro_use]
 mod method_result;
 
 mod blocks;
+mod capability;
 mod cc;
+use capability::{check_route, route_capabilities};
 mod cdft;
 mod ci;
 mod compute_once;
@@ -82,12 +85,14 @@ mod geometry;
 mod gw;
 mod integrals;
 mod md;
+mod memory_scope;
 mod mp2;
 mod omega_ri;
 mod opmp3;
 mod parallel;
 mod pbc;
 mod pdep_properties;
+mod progress;
 mod properties;
 mod qmmm;
 mod reference_file;
@@ -109,6 +114,7 @@ use md::*;
 use mp2::*;
 use omega_ri::*;
 use opmp3::*;
+use progress::*;
 use properties::*;
 use qmmm::*;
 use rpa::*;
@@ -218,6 +224,33 @@ impl PyMolecule {
     /// the accessor that accounts for those).
     fn atomic_numbers(&self) -> Vec<i32> {
         self.inner.atoms.iter().map(|a| a.z).collect()
+    }
+    /// Number of core orbitals the standard small-core convention freezes for
+    /// this molecule — the number `frozen_core="auto"` resolves to.
+    ///
+    /// `basis_set` is what makes the answer match a calculation: an effective
+    /// core potential has already removed core orbitals from the MO space, so
+    /// only the remainder can be frozen. Pass the orbital basis of the run you
+    /// are asking about and an ECP basis is accounted for (iodine under
+    /// def2-ECP: 9, not 23). Omit it and the count is the all-electron one,
+    /// which is the right answer only for an all-electron basis.
+    ///
+    /// Ghost (basis-only) centers contribute 0 either way: they carry no
+    /// electrons, so they have no core to freeze.
+    ///
+    /// ```python
+    /// mol = ferric.Molecule.from_xyz("water.xyz")
+    /// mol.auto_frozen_core()                      # 1 (oxygen's 1s)
+    /// ferric.run_rimp2(mol, bs, aux, frozen_core="auto")   # freezes that 1
+    /// ```
+    #[pyo3(signature = (basis_set=None))]
+    fn auto_frozen_core(&self, basis_set: Option<&PyBasisSet>) -> usize {
+        match basis_set {
+            None => self.inner.auto_frozen_core(),
+            Some(bs) => EcpMolecule::new(self.inner.clone(), &bs.inner)
+                .into_mol()
+                .auto_frozen_core(),
+        }
     }
     /// Per-atom ghost (basis-only center) flags, in atom order.
     ///
@@ -518,6 +551,8 @@ struct ScfConv {
     max_iter: Option<usize>,
     energy_conv: Option<f64>,
     density_conv: Option<f64>,
+    /// `scf_ri_k_local=`, already checked by `crate::scf::parse_ri_k_local`.
+    ri_k_local: Option<f64>,
 }
 
 impl ScfConv {
@@ -526,7 +561,15 @@ impl ScfConv {
             max_iter,
             energy_conv,
             density_conv,
+            ri_k_local: None,
         }
+    }
+
+    /// Carry a checked `scf_ri_k_local=` tolerance (`None` leaves the
+    /// config's, so `FERRIC_RI_K_LOCAL` still applies when unset).
+    fn ri_k_local(mut self, tol: Option<f64>) -> Self {
+        self.ri_k_local = tol;
+        self
     }
 
     /// Overwrite the given fields of `cfg`; unset ones keep `cfg`'s values.
@@ -534,6 +577,7 @@ impl ScfConv {
         cfg.max_iter = self.max_iter.unwrap_or(cfg.max_iter);
         cfg.energy_conv = self.energy_conv.unwrap_or(cfg.energy_conv);
         cfg.density_conv = self.density_conv.unwrap_or(cfg.density_conv);
+        cfg.ri_k_local = self.ri_k_local.or(cfg.ri_k_local);
     }
 }
 
@@ -608,11 +652,59 @@ fn rhf_config_conv(
     Ok(cfg)
 }
 
-/// Resolve a `df_*_aux` kwarg into an `RhfConfig` auxiliary-basis setting.
+/// A `df_j_aux` / `df_k_aux` argument: the name of a bundled fitting basis,
+/// an opt-out spelling (`""`, `"exact"`, `"none"`, `"off"`, ... — exact
+/// four-centre integrals), or a [`BasisSet`](PyBasisSet) object used as the
+/// fitting basis itself (e.g. one built with `BasisSet.from_bse_json`).
 ///
-/// `None` keeps the caller-facing DEFAULT (density fitting on, which is what
-/// every ferric DFT entry point has always done). An explicit `""`, `"none"`
-/// or `"exact"` selects conventional four-centre Coulomb instead.
+/// A name that is not a bundled basis raises `ValueError` when the argument
+/// is read, before any integral is computed. A `BasisSet` whose shells equal
+/// a bundled set's is that bundled set, so passing
+/// `BasisSet.bundled("def2-universal-jkfit")` is the same run as passing the
+/// name.
+#[derive(Clone, Debug)]
+pub(crate) struct AuxArg(pub(crate) ferric_scf::options::AuxBasis);
+
+impl AuxArg {
+    pub(crate) fn into_inner(self) -> ferric_scf::options::AuxBasis {
+        self.0
+    }
+}
+
+impl<'py> FromPyObject<'py> for AuxArg {
+    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
+        use ferric_scf::options::AuxBasis;
+        if let Ok(b) = ob.downcast::<PyBasisSet>() {
+            let set = b.get().inner.clone();
+            return Ok(Self(AuxBasis::Fit(ferric_scf::FitBasis::new(set))));
+        }
+        let Ok(name) = ob.extract::<&str>() else {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "a fitting basis must be a bundled basis name (str) or a BasisSet, not {}",
+                ob.get_type().name()?
+            )));
+        };
+        // A `BasisError` (also a `ValueError`), as when an unknown name
+        // reached the first fit: "basis error: unknown bundled basis: <name>
+        // (...)", with what to pass instead.
+        AuxBasis::parse(name).map(Self).map_err(|e| {
+            crate::errors::input_err_msg(
+                &e,
+                format!(
+                    "basis error: unknown bundled basis: {name} ({name:?} is not a bundled \
+                     auxiliary basis; name one (e.g. \"def2-universal-jkfit\"), pass a \
+                     BasisSet, or pass \"exact\" for four-centre integrals)"
+                ),
+            )
+        })
+    }
+}
+
+/// `requested`, or RI-JK through [`DEFAULT_SCF_JK_AUX`] when the argument
+/// was omitted. An opt-out spelling arrives as
+/// [`AuxBasis::Off`](ferric_scf::options::AuxBasis::Off), which the SCF reads
+/// as "explicitly do not density-fit"; returning `None` here would mean
+/// "unset", which the auto-default then fills back in.
 ///
 /// Why this exists: `run_dft` hardcoded RI-J with no override, so a caller
 /// comparing ferric against an exact-Coulomb reference measured the RI-J
@@ -620,18 +712,50 @@ fn rhf_config_conv(
 /// MEASURED at PBE/STO-3G against conventional J: water 0.28, benzene 1.16,
 /// and a 71-atom drug molecule 9.5 kcal/mol.
 ///
-/// An unrecognised basis NAME is passed through unchanged so the SCF layer
-/// reports it, rather than being silently replaced by the default (which
-/// would turn a typo into a quiet change of method).
-fn resolve_df_aux(requested: Option<&str>, default_aux: &str) -> Option<String> {
-    match requested {
-        None => Some(default_aux.to_string()),
-        // Every opt-out spelling becomes Some(""), the SENTINEL the SCF layer
-        // reads as "explicitly do not density-fit". Returning None here would
-        // mean "unset", which the auto-default then fills back in. The
-        // spelling list is shared with run_rhf/run_uhf/run_rohf and the CLI
-        // (`ferric_scf::rhf::normalize_df_aux`).
-        Some(v) => Some(ferric_scf::rhf::normalize_df_aux(v)),
+/// [`DEFAULT_SCF_JK_AUX`]: ferric_scf::scf_jk::DEFAULT_SCF_JK_AUX
+fn resolve_df_aux(requested: Option<AuxArg>) -> Option<ferric_scf::options::AuxBasis> {
+    Some(requested.map_or_else(
+        ferric_scf::options::AuxBasis::default_jk,
+        AuxArg::into_inner,
+    ))
+}
+
+/// The `df_j_aux` / `df_k_aux` pair of a correlated driver's reference SCF
+/// (`run_pdep_rpa`, `run_u_pdep_rpa`, `run_gw`, `run_u_gw`), checked before
+/// any integral is computed. Each value has `run_rhf`'s spellings
+/// (`ferric_scf::rhf::normalize_df_aux`): an opt-out spelling is the `""`
+/// sentinel (exact four-centre), `None` leaves the driver's own default. A
+/// name that is not a bundled basis raises `ValueError` here, before the SCF,
+/// rather than at the first Fock build.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DfAuxKwargs {
+    pub(crate) j: Option<ferric_scf::options::AuxBasis>,
+    pub(crate) k: Option<ferric_scf::options::AuxBasis>,
+}
+
+impl DfAuxKwargs {
+    pub(crate) fn new(j: Option<AuxArg>, k: Option<AuxArg>) -> Self {
+        Self {
+            j: j.map(AuxArg::into_inner),
+            k: k.map(AuxArg::into_inner),
+        }
+    }
+
+    /// Whether either key was given.
+    pub(crate) fn any(&self) -> bool {
+        self.j.is_some() || self.k.is_some()
+    }
+
+    /// `cfg` with each GIVEN key applied; an unset key keeps `cfg`'s value
+    /// (exact J/K for Hartree-Fock, the RI-JK default of a Kohn-Sham reference).
+    pub(crate) fn apply(&self, mut cfg: RhfConfig) -> RhfConfig {
+        if let Some(j) = &self.j {
+            cfg.df_j_aux = Some(j.clone());
+        }
+        if let Some(k) = &self.k {
+            cfg.df_k_aux = Some(k.clone());
+        }
+        cfg
     }
 }
 
@@ -647,10 +771,13 @@ fn resolve_df_aux(requested: Option<&str>, default_aux: &str) -> Option<String> 
 /// RKS the fitted surface and UKS/ROKS the exact one for the same
 /// `run_optimize` call; the KS energy entry points (`run_dft`, `run_uks`,
 /// `run_roks`) and the CLI fit for every spin case.
-fn geometry_df_aux(xc: Option<&str>, requested: Option<&str>) -> Option<String> {
+fn geometry_df_aux(
+    xc: Option<&str>,
+    requested: Option<AuxArg>,
+) -> Option<ferric_scf::options::AuxBasis> {
     match xc {
-        Some(_) => resolve_df_aux(requested, ferric_scf::scf_jk::DEFAULT_SCF_JK_AUX),
-        None => requested.map(ferric_scf::rhf::normalize_df_aux),
+        Some(_) => resolve_df_aux(requested),
+        None => requested.map(AuxArg::into_inner),
     }
 }
 
@@ -685,6 +812,28 @@ fn resolve_cosx_kwargs(
     cosx_final_grid: Option<&Bound<'_, PyAny>>,
     cosx_overlap_fit: Option<bool>,
 ) -> PyResult<ferric_scf::cosx_k::CosxConfig> {
+    resolve_cosx_kwargs_lr(
+        k_builder,
+        false,
+        cosx_grid,
+        cosx_final_pass,
+        cosx_final_grid,
+        cosx_overlap_fit,
+    )
+}
+
+/// [`resolve_cosx_kwargs`], where `lr_cosx` (`run_dft(rsh_lr_exchange=
+/// "cosx")`) also reads `cosx_grid` / `cosx_overlap_fit`. The long-range
+/// COSX band has no final-grid pass, so `cosx_final_pass` /
+/// `cosx_final_grid` are refused with it, whatever `k_builder` says.
+fn resolve_cosx_kwargs_lr(
+    k_builder: Option<&str>,
+    lr_cosx: bool,
+    cosx_grid: Option<&Bound<'_, PyAny>>,
+    cosx_final_pass: Option<bool>,
+    cosx_final_grid: Option<&Bound<'_, PyAny>>,
+    cosx_overlap_fit: Option<bool>,
+) -> PyResult<ferric_scf::cosx_k::CosxConfig> {
     let any = cosx_grid.is_some()
         || cosx_final_pass.is_some()
         || cosx_final_grid.is_some()
@@ -692,7 +841,18 @@ fn resolve_cosx_kwargs(
     // `k_builder` as passed, quoted in the message; the entry point parses
     // it (`parse_k_builder`) after this check, which came first before.
     let cosx = k_builder.is_some_and(ferric_scf::options::KBuilderKind::spells_cosx);
-    if any && !cosx {
+    let final_kw = cosx_final_pass.is_some() || cosx_final_grid.is_some();
+    // Refused whatever `k_builder` says: a range-separated functional does
+    // not use the pluggable K builder, so a final pass would be accepted and
+    // not run.
+    if lr_cosx && final_kw {
+        return Err(crate::errors::input_err(
+            "cosx_final_pass / cosx_final_grid are not read with rsh_lr_exchange=\"cosx\": a \
+             range-separated functional does not use k_builder, and the long-range COSX band \
+             has no final-grid pass",
+        ));
+    }
+    if any && !cosx && !lr_cosx {
         return Err(crate::errors::input_err(format!(
             "cosx_grid / cosx_final_pass / cosx_final_grid / cosx_overlap_fit are only read with \
              k_builder=\"cosx\" (got k_builder={k_builder:?})"
@@ -847,7 +1007,31 @@ fn cosx_final_dict(
     d.set_item("e_final", f.e_final)?;
     d.set_item("npts_scf_grid", f.npts_scf)?;
     d.set_item("npts_final_grid", f.npts_final)?;
+    d.set_item("delta_k", f.delta_k)?;
+    d.set_item("delta_j", f.delta_j)?;
     d.set_item("gradient_differentiates", "e_scf_grid")?;
+    Ok(Some(d.into()))
+}
+
+/// The long-range exchange record of a range-separated hybrid
+/// (`ScfResult::rsh_lr`) as a dict, or `None` on the default route.
+fn rsh_lr_dict(
+    py: Python<'_>,
+    r: Option<ferric_scf::RshLrRecord>,
+) -> PyResult<Option<Py<pyo3::types::PyDict>>> {
+    let Some(r) = r else {
+        return Ok(None);
+    };
+    let d = pyo3::types::PyDict::new(py);
+    d.set_item("exchange", r.exchange.as_str())?;
+    d.set_item("anchored", r.anchored)?;
+    d.set_item("exact_builds", r.exact_builds)?;
+    d.set_item("cheap_builds", r.cheap_builds)?;
+    d.set_item("anchors", r.anchors)?;
+    d.set_item("failed_verifications", r.failed_verifications)?;
+    d.set_item("sr_ace", r.sr_ace)?;
+    d.set_item("sr_exact_builds", r.sr_exact_builds)?;
+    d.set_item("sr_frozen_builds", r.sr_frozen_builds)?;
     Ok(Some(d.into()))
 }
 
@@ -855,7 +1039,7 @@ fn cosx_final_dict(
 /// `grid_weight_cut` kwargs into the main KS grid config (`RhfConfig::dft_grid`).
 ///
 /// All `None` returns `None`, which every KS path resolves to
-/// `AtomicGridConfig::production()` (75x110, nwchem-radial, 1e-14 weight
+/// `AtomicGridConfig::production()` (75x302, nwchem-radial, 1e-14 weight
 /// cutoff). Any one set materialises an explicit config: unset sizes from that
 /// same grid, and an unset `grid_prune` / `grid_weight_cut` keeps the default
 /// scheme / cutoff (`AtomicGridConfig::production_sized`); `"none"` / `0.0`
@@ -879,6 +1063,7 @@ fn resolve_dft_grid_with_cut(
     grid_angular: Option<usize>,
     grid_prune: Option<&str>,
     grid_weight_cut: Option<f64>,
+    grid_partition: Option<&str>,
 ) -> PyResult<Option<ferric_dft::grid::AtomicGridConfig>> {
     use ferric_dft::prune::{validate_xc_scheme, PruneScheme, SUPPORTED_LEBEDEV_ORDERS};
     let prune = match grid_prune {
@@ -900,10 +1085,18 @@ fn resolve_dft_grid_with_cut(
     // resolves to `AtomicGridConfig::production`). An explicit size keeps the
     // default scheme and cutoff unless grid_prune / grid_weight_cut say
     // otherwise ("none", 0), exactly as the CLI's `[dft]` section does.
+    let partition = match grid_partition {
+        None => None,
+        Some(s) => Some(
+            ferric_dft::becke::PartitionScheme::parse_config_str(s)
+                .map_err(|e| crate::errors::input_err_msg(&e, format!("grid_partition: {e}")))?,
+        ),
+    };
     if grid_radial.is_none()
         && grid_angular.is_none()
         && grid_prune.is_none()
         && grid_weight_cut.is_none()
+        && grid_partition.is_none()
     {
         return Ok(None);
     }
@@ -953,6 +1146,7 @@ fn resolve_dft_grid_with_cut(
         n_angular,
         prune,
         weight_cut,
+        partition: partition.unwrap_or(sized.partition),
     }))
 }
 
@@ -1406,13 +1600,16 @@ fn parse_saddle_hessian(
 /// `scf_ri_j_precision` (`"f32"` or `"f64"`; RI-J runs with `xc`): unset is
 /// `"f64"`, as for every geometry task (the f32 RI-J surface jitters between
 /// nearby geometries); an explicit `"f32"` is honoured.
+///
+/// `memory_budget_gb`: memory budget in GiB for every SCF on the path, as in
+/// `run_optimize` (also the capacity of the call's shared memory pool).
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_name, xc=None, multiplicity=None,
     max_steps=None, trust_radius=None, follow_mode=None, delta=None,
     point_charges=None, external_field=None, hessian="fd",
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
-    scf_warm_start=None, scf_ri_j_precision=None,
+    scf_warm_start=None, scf_ri_j_precision=None, memory_budget_gb=None, scf_ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn run_saddle(
@@ -1432,12 +1629,16 @@ fn run_saddle(
     scf_density_conv: Option<f64>,
     scf_warm_start: Option<bool>,
     scf_ri_j_precision: Option<&str>,
+    memory_budget_gb: Option<f64>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PySaddleResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_scf::frequencies::{harmonic_frequencies, FrequencyConfig, FrequencyReference};
     use ferric_scf::gradient::rhf_gradient;
     use ferric_scf::saddle::{find_saddle, SaddleConfig};
     use ferric_scf::screening::SchwarzBounds;
     use ferric_scf::warm_start::solve_rhf_warm;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     if let Some(t) = trust_radius {
         if !(t.is_finite() && t > 0.0) {
@@ -1489,22 +1690,19 @@ fn run_saddle(
     let mut scf_cfg = ferric_scf::options::ScfOptions {
         xc: xc.map(|s| s.to_string()),
         external_potential: build_external_potential(point_charges, external_field),
+        three_index_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         ..Default::default()
     }
     .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
     .py()?;
-    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
+    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
+        .ri_k_local(scf_ri_k_local)
+        .apply(&mut scf_cfg);
     geometry_task_scf(&mut scf_cfg, scf_ri_j_precision)?;
     let mut cfg = SaddleConfig::default();
-    if let Some(v) = max_steps {
-        cfg.max_steps = v;
-    }
-    if let Some(v) = trust_radius {
-        cfg.trust_radius = v;
-    }
-    if let Some(v) = follow_mode {
-        cfg.follow_mode = v;
-    }
+    cfg.max_steps = max_steps.unwrap_or(cfg.max_steps);
+    cfg.trust_radius = trust_radius.unwrap_or(cfg.trust_radius);
+    cfg.follow_mode = follow_mode.unwrap_or(cfg.follow_mode);
 
     let op = Operator::coulomb();
     let basis = basis_name.to_string();
@@ -1672,13 +1870,16 @@ fn run_saddle(
 /// `scf_ri_j_precision` (`"f32"` or `"f64"`; RI-J runs with `xc`): unset is
 /// `"f64"`, as for every geometry task (the f32 RI-J surface jitters between
 /// nearby geometries); an explicit `"f32"` is honoured.
+///
+/// `memory_budget_gb`: memory budget in GiB for every SCF on the path, as in
+/// `run_optimize` (also the capacity of the call's shared memory pool).
 #[pyfunction]
 #[pyo3(signature = (
     mol, basis_name, mode, xc=None, multiplicity=None,
     step=None, max_steps=None, g_max_thresh=None, initial_displacement=None,
     point_charges=None, external_field=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
-    scf_warm_start=None, scf_ri_j_precision=None,
+    scf_warm_start=None, scf_ri_j_precision=None, memory_budget_gb=None, scf_ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn run_irc(
@@ -1698,11 +1899,15 @@ fn run_irc(
     scf_density_conv: Option<f64>,
     scf_warm_start: Option<bool>,
     scf_ri_j_precision: Option<&str>,
+    memory_budget_gb: Option<f64>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyIrcResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     use ferric_scf::gradient::rhf_gradient;
     use ferric_scf::irc::{follow_irc, IrcConfig};
     use ferric_scf::screening::SchwarzBounds;
     use ferric_scf::warm_start::{solve_rhf_warm, ScfWarmStart};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
 
     let mut m = mol.inner.clone();
     if let Some(mult) = multiplicity {
@@ -1732,11 +1937,14 @@ fn run_irc(
     let mut scf_cfg = ferric_scf::options::ScfOptions {
         xc: xc.map(|s| s.to_string()),
         external_potential: build_external_potential(point_charges, external_field),
+        three_index_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
         ..Default::default()
     }
     .into_rhf_config(ferric_scf::df_j::RiJTask::Energy)
     .py()?;
-    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).apply(&mut scf_cfg);
+    ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
+        .ri_k_local(scf_ri_k_local)
+        .apply(&mut scf_cfg);
     geometry_task_scf(&mut scf_cfg, scf_ri_j_precision)?;
     let mut cfg = IrcConfig::default();
     if let Some(v) = step {
@@ -1868,6 +2076,32 @@ fn register_mp2v_research(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+/// Registers `ferric.on_progress` and its `ProgressScope` context manager
+/// (in-process SCF progress events, `src/progress.rs`), kept out of `ferric()`
+/// so the module initialiser stays under its complexity baseline.
+fn register_progress(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(on_progress, m)?)?;
+    m.add_class::<PyProgressScope>()?;
+    Ok(())
+}
+
+/// The GW / BSE entry points.
+fn add_gw_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(run_gw, m)?)?;
+    m.add_function(wrap_pyfunction!(run_u_gw, m)?)?;
+    m.add_function(wrap_pyfunction!(run_bse_tda, m)?)?;
+    m.add_function(wrap_pyfunction!(run_bse_full, m)?)?;
+    m.add_function(wrap_pyfunction!(run_tdhf_static_polarizability, m)?)?;
+    Ok(())
+}
+
+/// `check_route` / `route_capabilities`: the route capability table.
+fn add_capability_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(check_route, m)?)?;
+    m.add_function(wrap_pyfunction!(route_capabilities, m)?)?;
+    Ok(())
+}
+
 #[pymodule]
 fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Threading model (see ferric_core::blas_threads): thread stacks large
@@ -1909,6 +2143,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDftResult>()?;
     m.add_class::<PyPdepRpaResult>()?;
     m.add_class::<PyRsMp2RpaResult>()?;
+    m.add_class::<PyRangeTerms>()?;
     m.add_class::<PyGwResult>()?;
     m.add_class::<PyUGwResult>()?;
     m.add_class::<PyBseResult>()?;
@@ -1948,6 +2183,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     for hook in ["_raise_core_error", "_core_error_variants"] {
         m.index()?.call_method1("remove", (hook,))?;
     }
+    memory_scope::register(m)?;
     m.add_function(wrap_pyfunction!(run_rhf_gamma, m)?)?;
     m.add_class::<PyGammaRhfResult>()?;
     pbc::register(m)?;
@@ -1981,6 +2217,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lowdin_charges, m)?)?;
     m.add_function(wrap_pyfunction!(run_drpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_drpa_scan, m)?)?;
+    m.add_function(wrap_pyfunction!(run_rpax, m)?)?;
     m.add_function(wrap_pyfunction!(run_linlccd, m)?)?;
     m.add_function(wrap_pyfunction!(tune_omega, m)?)?;
     m.add_function(wrap_pyfunction!(orbital_moments, m)?)?;
@@ -2016,17 +2253,17 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyMbdRsscsResult>()?;
     cc::register(m)?;
     m.add_function(wrap_pyfunction!(run_pdep_rpa, m)?)?;
+    m.add_function(wrap_pyfunction!(run_u_pdep_rpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_rs_mp2_rpa, m)?)?;
-    m.add_function(wrap_pyfunction!(run_gw, m)?)?;
-    m.add_function(wrap_pyfunction!(run_u_gw, m)?)?;
-    m.add_function(wrap_pyfunction!(run_bse_tda, m)?)?;
-    m.add_function(wrap_pyfunction!(run_tdhf_static_polarizability, m)?)?;
+    add_gw_functions(m)?;
+    add_capability_functions(m)?;
     m.add_function(wrap_pyfunction!(run_tddft, m)?)?;
     m.add_function(wrap_pyfunction!(compute_eri3, m)?)?;
     m.add_function(wrap_pyfunction!(compute_eri3_mo, m)?)?;
     m.add_function(wrap_pyfunction!(compute_metric_2c, m)?)?;
     m.add_function(wrap_pyfunction!(boys_localize, m)?)?;
     register_device_and_geometry(m)?;
+    register_progress(m)?;
     // Tail call (no `?`): the module initialiser sits at its complexity baseline.
     register_mp2v_research(m)
 }

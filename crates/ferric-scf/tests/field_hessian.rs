@@ -58,8 +58,8 @@ fn config(ext: Option<&ExternalPotential>) -> RhfConfig {
         .with_max_iter(200)
         .with_energy_conv(1e-13)
         .with_density_conv(1e-11)
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
         .with_external_potential(ext.cloned())
 }
 

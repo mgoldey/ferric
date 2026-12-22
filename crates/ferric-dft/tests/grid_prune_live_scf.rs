@@ -116,7 +116,7 @@ fn run_scf(xyz: &str, basis_name: &str, xc: &str, prune: Option<PruneScheme>) ->
 
     let mut cfg = RhfConfig::default()
         .with_xc(xc)
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-10)
         // dft_lda.rs uses 1e-7 here; PBE/B3LYP use 1e-8. Take the tighter of
         // the two everywhere so the SCF floor cannot be mistaken for a
@@ -131,12 +131,13 @@ fn run_scf(xyz: &str, basis_name: &str, xc: &str, prune: Option<PruneScheme>) ->
             n_angular: 110,
             prune,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         });
     // B3LYP is a hybrid and `dft_b3lyp.rs` fits K as well as J. Matching
     // that matters: an unfitted K would change the energy by far more than
     // pruning does and would swamp the effect under test.
     cfg.df_k_aux = if xc == "B3LYP" {
-        Some("def2-universal-jkfit".into())
+        Some(ferric_scf::options::AuxBasis::default_jk())
     } else {
         None
     };
@@ -354,6 +355,7 @@ fn prune_none_reproduces_the_flat_grid_bit_for_bit() {
         n_angular: 110,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     };
     let flat = build_atomic_grid(&mol, &cfg);
     let none = build_atomic_grid_pruned(&mol, &cfg, None).unwrap();
@@ -392,6 +394,7 @@ fn the_pruned_scf_really_uses_fewer_points() {
             n_angular: 110,
             prune: None,
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         };
         let flat = build_atomic_grid(&mol, &cfg);
         let pruned = build_atomic_grid_pruned(&mol, &cfg, Some(PruneScheme::NwchemLike)).unwrap();
@@ -437,6 +440,7 @@ fn vv10_nlc_grid_survives_a_pruned_main_grid() {
         n_angular: 50,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     };
     assert!(
         build_atomic_grid_pruned(&mol, &nlc_pruned, Some(PruneScheme::NwchemLike)).is_err(),
@@ -468,7 +472,7 @@ fn vv10_nlc_grid_survives_a_pruned_main_grid() {
     let ctx = ParallelContext::default();
     let mut cfg = RhfConfig::default()
         .with_xc("wB97X-V")
-        .with_df_j_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-8)
         .with_density_conv(1e-6)
         .with_dft_grid(AtomicGridConfig {
@@ -476,12 +480,14 @@ fn vv10_nlc_grid_survives_a_pruned_main_grid() {
             n_angular: 110,
             prune: Some(PruneScheme::NwchemLike),
             weight_cut: None,
+            partition: ferric_dft::becke::PartitionScheme::Becke,
         });
     cfg.nlc_grid = Some(AtomicGridConfig {
         n_radial: 50,
         n_angular: 50,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     });
     let ladder = default_ladder_from(&cfg);
     let lr = solve_rhf_ladder(&ctx, &mol, &obs, op, &bounds, &ladder)
@@ -509,6 +515,7 @@ fn gradient_grid_is_the_pruned_energy_grid() {
         n_angular: 110,
         prune: Some(PruneScheme::NwchemLike),
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     };
     let (grid, weight1) = build_atomic_grid_with_response(&mol, &pruned).unwrap();
     let energy_grid = build_atomic_grid_pruned(&mol, &pruned, pruned.prune).unwrap();

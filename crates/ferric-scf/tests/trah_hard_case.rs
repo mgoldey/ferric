@@ -398,8 +398,8 @@ fn uhf_dfk_trah_refreshes_the_occupied_orbital_cache() {
         .with_density_conv(1e-8)
         .with_max_iter(200)
         .with_guess(ferric_scf::options::Guess::Core)
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         // The golden below is an f64 RI-J energy at 1e-8.
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64);
     cfg.trah_trigger = Some(1e-2);
@@ -457,8 +457,10 @@ fn uhf_dfk_newton_refreshes_the_occupied_orbital_cache() {
             .with_density_conv(1e-8)
             .with_max_iter(200);
         cfg.newton_trigger = 1e-1;
-        cfg.df_j_aux = dfk.then(|| "def2-universal-jkfit".into());
-        cfg.df_k_aux = dfk.then(|| "def2-universal-jkfit".into());
+        cfg.df_j_aux =
+            dfk.then(|| ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
+        cfg.df_k_aux =
+            dfk.then(|| ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         ferric_scf::uhf::solve_uhf(&ParallelContext::default(), &mol, &prep, &bounds, &cfg)
     };
     let exact = run(false).expect("exact-J/K Newton UHF converges");

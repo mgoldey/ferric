@@ -88,6 +88,10 @@ naming it. Values are passed to the ferric driver unchanged.
 * ccsd / ccsd(t): ``auxbasis``, ``frozen_core``, ``memory_budget_gb``,
   ``k_builder``, ``ladder``, ``scf_max_iter``, ``scf_energy_conv``,
   ``scf_density_conv``.
+
+``frozen_core`` takes an orbital count, or the string ``"auto"`` for the
+standard small core of this molecule (``Molecule.auto_frozen_core``); it is
+absent by default, which correlates every occupied orbital.
 * hessian driver (hf and dft): ``max_iter``, ``energy_conv``, ``density_conv``,
   ``df_j_aux``, ``df_k_aux``.
 * dft: ``max_iter``, ``energy_conv``, ``density_conv``, ``level_shift``,

@@ -90,6 +90,19 @@ fn rpa_peak() -> usize {
     MEASURED_RPA_HARD + rpa_soft() + MEASURED_RPA_AO_TENSOR
 }
 
+/// Static eigensolve planes of this fixture (`budget::static_eigensolve_bytes`
+/// at naux = 84, nocc = 5, nvir = 19, every mode kept), allocated after the AO
+/// tensor is dropped.
+const MEASURED_RPA_EIGENSOLVE: usize = 289_632;
+/// The planes held for the whole run: [`MEASURED_RPA_HARD`] less the eigensolve.
+const MEASURED_RPA_PERSISTENT: usize = MEASURED_RPA_HARD - MEASURED_RPA_EIGENSOLVE;
+
+/// The pool peak of the phased run: the persistent planes plus the larger of
+/// the AO-tensor phase and the dRPA phase.
+fn rpa_phased_peak() -> usize {
+    MEASURED_RPA_PERSISTENT + MEASURED_RPA_AO_TENSOR.max(MEASURED_RPA_EIGENSOLVE + rpa_soft())
+}
+
 /// The SOFT per-worker frequency scratch at the live worker count.
 fn rpa_soft() -> usize {
     MEASURED_RPA_SOFT_PER_WORKER * rayon::current_num_threads().max(1)
@@ -206,36 +219,36 @@ fn the_rpa_path_charges_the_pool_a_nonzero_measured_amount() {
         "the RPA path must DEBIT the pool -- a peak of 0 means every gate here \
          is decoration and every composition assertion below is vacuous"
     );
-    // EXACT, not a band. The measured peak decomposes exactly:
+    // EXACT, not a band. The run is PHASED (`budget::phased_run_charge`): the
+    // persistent planes are held for the whole run, the AO tensor
+    // (ferric-integrals' own `_charge`) only while `b_ov` streams out of it,
+    // and the static eigensolve planes with the frequency scratch only after
+    // it has been dropped. So the measured peak is
     //
-    //   522_816 (hard in-core, this crate)
-    // + 1_443_456 (soft frequency scratch, this crate)
-    // +   387_072 (AO tensor, ferric-integrals' own `_charge`)
-    // = 2_353_344  == rpa_peak()
+    //   233_184 (persistent: metric 3 naux^2 + b_ov, this crate)
+    // + max( 387_072 (AO tensor, ferric-integrals),
+    //        289_632 (static eigensolve) + 1_443_456 (soft scratch, 12 workers) )
     //
-    // That equality is the load-bearing claim: all three are outstanding AT
-    // THE SAME MOMENT, which is what "the planes compose" means. A band of
-    // +/-4x cannot see it -- and did not: with the hard reservation dropped
-    // immediately after being taken (mutation M1), the run still refuses
-    // under a squeezed pool (the transient debit is enough), every
-    // composition test still passes, and only the PEAK moves. So the peak
-    // decomposition is the assertion that makes the lifetime testable at all.
+    // Before the phases the three planes were all outstanding at once
+    // (`rpa_peak()`: hard + soft + AO), which charged the AO tensor on top of
+    // the dRPA planes and refused s22-15/aTZ at ~25 GiB where the scan needs
+    // ~10-14 GB. A peak at the old sum means the AO tensor is still held
+    // through the dRPA phase; a peak below the max means a guard was released
+    // while its buffer was still live.
     assert_eq!(
         peak,
-        MEASURED_RPA_HARD + rpa_soft() + MEASURED_RPA_AO_TENSOR,
-        "the peak must be the SUM of the three co-resident charges. Got \
-         {peak} B, expected {} (hard) + {} (soft) + {} (integrals AO tensor). \
-         A peak SHORT of the sum means a guard was released while its buffer \
-         was still live -- the charge is decoration. A peak ABOVE it means \
-         something is double-charged.",
-        MEASURED_RPA_HARD,
-        rpa_soft(),
-        MEASURED_RPA_AO_TENSOR
+        rpa_phased_peak(),
+        "the peak must be persistent + max(AO tensor, eigensolve + scratch). \
+         Got {peak} B, expected {} (persistent) + max({} (AO), {} (eigensolve) \
+         + {} (soft)).",
+        MEASURED_RPA_PERSISTENT,
+        MEASURED_RPA_AO_TENSOR,
+        MEASURED_RPA_EIGENSOLVE,
+        rpa_soft()
     );
-    assert_eq!(
-        peak,
-        rpa_peak(),
-        "and the sum must equal the separately recorded whole-run peak"
+    assert!(
+        peak < rpa_peak() || rpa_soft() + MEASURED_RPA_EIGENSOLVE <= MEASURED_RPA_AO_TENSOR,
+        "the phased peak must sit below the all-co-resident sum"
     );
     assert_eq!(
         pool.outstanding_bytes(),

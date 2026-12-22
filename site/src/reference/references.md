@@ -46,6 +46,19 @@ references the source code itself cites.
 - Weigend, *Phys. Chem. Chem. Phys.* **4**, 4285 (2002): RI-JK (fully direct RI-HF) and its auxiliary sets
 - Dunlap, *J. Mol. Struct. (THEOCHEM)* **529**, 37 (2000): robust density fitting
 
+Local RI-K (`[scf] ri_k_local`) and the work it builds on or sits beside:
+
+- Aquilante, Pedersen & Lindh, *J. Chem. Phys.* **126**, 194106 (2007): the LK exchange algorithm (Cholesky-factored density with Cholesky or density-fitted integrals, per-element bounds), the closest prior method
+- Zienau, Clin, Doser & Ochsenfeld, *J. Chem. Phys.* **130**, 204112 (2009): Cholesky-decomposed densities (CDD) and their locality
+- Maurer, Clin & Ochsenfeld, *J. Chem. Phys.* **140**, 224112 (2014): CDD factors inside a density-fitted (RI-CDD-MP2) contraction
+- Luenser, Schurkus & Ochsenfeld, *J. Chem. Theory Comput.* **13**, 1647 (2017): attenuated (erfc) fitting metric for local three-index tensors (not used: see the SCF page)
+- Jung, Sodt, Gill & Head-Gordon, *Proc. Natl. Acad. Sci. USA* **102**, 6692 (2005): the attenuated fitting metric
+- Polly, Werner, Manby & Knowles, *Mol. Phys.* **102**, 2311 (2004): local density fitting for Hartree-Fock exchange
+- Sodt, Subotnik & Head-Gordon, *J. Chem. Phys.* **125**, 194109 (2006): linear-scaling density fitting
+- Köppl & Werner, *J. Chem. Theory Comput.* **12**, 3122 (2016): parallel, low-order-scaling local density fitting HF exchange
+- Manzer, Horn, Mardirossian & Head-Gordon, *J. Chem. Phys.* **143**, 024113 (2015): occ-RI-K
+- Hollman, Schaefer & Valeev, arXiv:1410.4882 (2014): concentric atomic density fitting exchange (CADF-K)
+
 ### DFT, grids and dispersion corrections
 
 - Becke, *J. Chem. Phys.* **88**, 2547 (1988): multicentre integration (Becke partitioning)
@@ -122,6 +135,11 @@ references the source code itself cites.
 
 - Wilson, Gygi & Galli, *Phys. Rev. B* **78**, 113303 (2008): iterative dielectric eigenpotentials (PDEP)
 - Eshuis, Yarkony & Furche, *J. Chem. Phys.* **132**, 234114 (2010): RI-RPA and its frequency quadrature
+- Szabo & Ostlund, *J. Chem. Phys.* **67**, 4351 (1977): RPA correlation energies with exchange (SO1, SO2)
+- Ángyán, Liu, Toulouse & Jansen, *J. Chem. Theory Comput.* **7**, 3116 (2011): RPAx-I, RPAx-II and the ring-CCD connection
+- Toulouse, Zhu, Savin, Jansen & Ángyán, *J. Chem. Phys.* **135**, 084119 (2011): closed-shell singlet/triplet forms of SOSEX, RPAx and SO1/SO2
+- Heßelmann, *Phys. Rev. A* **85**, 012517 (2012): RPAX2
+- Chakravorty, Gwaltney, Davidson, Parpia & Fischer, *Phys. Rev. A* **47**, 3649 (1993): exact atomic correlation energies used in the RPA-variant comparison
 - Kaltak, Klimeš & Kresse, *J. Chem. Theory Comput.* **10**, 2498 (2014): minimax imaginary-frequency grids
 - Hedin, *Phys. Rev.* **139**, A796 (1965): the GW approximation
 - van Setten et al., *J. Chem. Theory Comput.* **11**, 5665 (2015): GW100 benchmark (the MOLGW reference values)

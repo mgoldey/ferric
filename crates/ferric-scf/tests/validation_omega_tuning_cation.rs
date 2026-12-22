@@ -107,7 +107,7 @@ fn h2o_tuning_raises_no_branch_flag() {
     let ctx = ParallelContext::default();
     let c = cfg(
         RhfConfig::default()
-            .with_df_j_aux(String::new())
+            .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
             .with_energy_conv(1e-10)
             .with_density_conv(1e-7)
             .with_max_iter(500),
@@ -140,8 +140,8 @@ fn n2_cation_branch_sweep_measurement() {
     let (mol, prep, bounds) = load("validation/n2.xyz", "def2-svp");
     let ctx = ParallelContext::default();
     let base = RhfConfig::default()
-        .with_df_j_aux(String::new())
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-10)
         .with_density_conv(1e-7)
         .with_max_iter(500);
@@ -209,8 +209,8 @@ fn n2_broken_branch_probe_measurement() {
     let (mol, prep, bounds) = load("validation/n2.xyz", "def2-svp");
     let ctx = ParallelContext::default();
     let scf_base = RhfConfig::default()
-        .with_df_j_aux(String::new())
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-10)
         .with_density_conv(1e-7)
         .with_max_iter(500);
@@ -347,8 +347,10 @@ fn omega_star_before_and_after_continuation() {
                 (1e-10, 1e-7)
             };
             RhfConfig::default()
-                .with_df_j_aux(String::new())
-                .with_df_k_aux("def2-universal-jkfit")
+                .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+                .with_df_k_aux(
+                    ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap(),
+                )
                 .with_max_iter(500)
                 .with_energy_conv(e_conv)
                 .with_density_conv(d_conv)
@@ -491,8 +493,8 @@ fn n2_onset_is_not_visible_without_an_orbital_hessian() {
     let (mol, prep, bounds) = load("validation/n2.xyz", "def2-svp");
     let ctx = ParallelContext::default();
     let scf = RhfConfig::default()
-        .with_df_j_aux(String::new())
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-10)
         .with_density_conv(1e-7)
         .with_max_iter(500);
@@ -633,8 +635,8 @@ fn h2o_continuation_dj_vs_scf_convergence_measurement() {
     let (mol, prep, bounds) = load("validation/h2o.xyz", "def2-svp");
     for (e_conv, d_conv) in [(1e-9, 1e-6), (1e-10, 1e-7), (1e-11, 1e-8), (1e-12, 1e-9)] {
         let scf = RhfConfig::default()
-            .with_df_j_aux(String::new())
-            .with_df_k_aux("def2-universal-jkfit")
+            .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
             .with_max_iter(500)
             .with_energy_conv(e_conv)
             .with_density_conv(d_conv);

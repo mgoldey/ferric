@@ -80,20 +80,24 @@ fn print_ks_bits_table() {
             };
             clear_global();
             install_global(MemoryPool::with_capacity_bytes(p));
-            let mut c = RhfConfig::default().with_xc(xc).with_df_j_aux(AUX);
-            c.df_k_aux = (xc != "PBE").then(|| AUX.into());
+            let mut c = RhfConfig::default()
+                .with_xc(xc)
+                .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap());
+            c.df_k_aux = (xc != "PBE").then(|| ferric_scf::options::AuxBasis::parse(AUX).unwrap());
             c.three_index_budget_bytes = p;
             c.dft_grid = small.then_some(AtomicGridConfig {
                 n_radial: 30,
                 n_angular: 50,
                 prune: None,
                 weight_cut: None,
+                partition: ferric_dft::becke::PartitionScheme::Becke,
             });
             c.nlc_grid = small.then_some(AtomicGridConfig {
                 n_radial: 10,
                 n_angular: 14,
                 prune: None,
                 weight_cut: None,
+                partition: ferric_dft::becke::PartitionScheme::Becke,
             });
             let ctx = ParallelContext::default();
             let pool = rayon::ThreadPoolBuilder::new()

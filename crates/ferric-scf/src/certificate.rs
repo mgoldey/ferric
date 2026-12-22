@@ -145,7 +145,9 @@ pub fn scf_jk_route(result: &ScfResult, config: &RhfConfig) -> Option<crate::JkR
 }
 
 /// An integration grid as certificates write it:
-/// `(n_radial, n_angular), <prune>, <weight cut>`.
+/// `(n_radial, n_angular), <prune>, <weight cut>`, followed by `, ssf
+/// partition` on the SSF partition (the Becke partition, which every grid used
+/// before Dec 2026, is not named).
 pub fn grid_text(g: &ferric_dft::grid::AtomicGridConfig) -> String {
     let prune = g
         .prune
@@ -153,7 +155,11 @@ pub fn grid_text(g: &ferric_dft::grid::AtomicGridConfig) -> String {
     let cut = g
         .weight_cut
         .map_or("no weight cut".to_string(), |w| format!("weight cut {w:e}"));
-    format!("({}, {}), {prune}, {cut}", g.n_radial, g.n_angular)
+    let partition = g.partition.certificate_suffix();
+    format!(
+        "({}, {}), {prune}, {cut}{partition}",
+        g.n_radial, g.n_angular
+    )
 }
 
 /// `(name, detail)` of every approximation in effect, in a fixed order.
@@ -166,7 +172,7 @@ fn approximations(
     // Density fitting: what the solver recorded it ran, not what was asked.
     let route = result.df_jk.as_ref();
     if let Some(r) = route.filter(|r| r.j_aux.is_some()) {
-        let a = r.j_aux.as_deref().unwrap_or_default();
+        let a = r.j_aux.as_ref().map_or("", crate::FitBasis::label);
         // What ran, then what was requested and why (`explicit`, or the
         // default: f64 for geometry/frequency tasks and beside a fitted ω = 0
         // K, the recorded `k_aux`).
@@ -190,18 +196,18 @@ fn approximations(
     let k_storage = route
         .map(|r| format!(", {} tensor storage", r.ri_k_precision))
         .unwrap_or_default();
-    if let Some(a) = route.and_then(|r| r.k_aux.as_deref()) {
+    if let Some(a) = route.and_then(|r| r.k_aux.as_ref()) {
         out.push(("ri-k", format!("aux {a}{k_storage}")));
     }
-    if let Some((a, w)) = route.and_then(|r| r.rsh_k.as_ref()) {
-        out.push((
-            "ri-k",
-            format!("range-separated SR/LR pair, aux {a}, omega {w}{k_storage}"),
-        ));
+    if let Some(r) = route.filter(|r| r.rsh_k.is_some()) {
+        out.push(rsh_exchange_approximation(r, result, config, &k_storage));
     }
     // The pluggable exchange builder the solver ran: the route's decision,
     // so a `k_builder` that density fitting overrode is not certified.
-    let pluggable = scf_jk_route(result, config).and_then(|r| r.pluggable_k(config.k_builder));
+    // With `k_builder` unset, the default a restricted solve recorded.
+    let pluggable = scf_jk_route(result, config)
+        .and_then(|r| r.pluggable_k(config.k_builder))
+        .or_else(|| config.k_builder_route.get());
     match pluggable {
         Some(KBuilderKind::Link) => out.push(("link", "LinK screened exchange".to_string())),
         Some(KBuilderKind::Cosx) => {
@@ -279,6 +285,65 @@ fn approximations(
         out.push(("pcm", format!("IEF-PCM, epsilon {}", p.epsilon)));
     }
     out
+}
+
+/// The certificate line of a range-separated functional's exchange: the
+/// fitted SR/LR pair, or the long-range route of `ScfResult::rsh_lr`, with
+/// the short-range band named as it ran (`rsh_sr_exchange = "link"` makes it
+/// exact erfc LinK, so only the long-range band can be fitted).
+fn rsh_exchange_approximation(
+    r: &crate::result::DfJkRoute,
+    result: &ScfResult,
+    config: &RhfConfig,
+    k_storage: &str,
+) -> (&'static str, String) {
+    let Some((a, w)) = r.rsh_k.as_ref() else {
+        return ("ri-k", "range-separated exchange".to_string());
+    };
+    let sr = if r.rsh_sr_exact {
+        "short range by exact erfc LinK".to_string()
+    } else {
+        format!("short range fitted (aux {a}{k_storage})")
+    };
+    let Some(lr) = result.rsh_lr else {
+        // The default long-range route: both bands from the fitted pair, or
+        // the long-range fitter beside an exact short-range band.
+        let text = if r.rsh_sr_exact {
+            format!("range-separated, omega {w}: long range fitted (aux {a}{k_storage}); {sr}")
+        } else {
+            format!("range-separated SR/LR pair, aux {a}, omega {w}{k_storage}")
+        };
+        return ("ri-k", text);
+    };
+    let builder = match lr.exchange {
+        crate::rsh_lr::RshLrExchange::Fitted => "the erf RI-K fitter".to_string(),
+        crate::rsh_lr::RshLrExchange::Cosx => {
+            format!("COSX on grid {}", grid_text(&config.cosx.grid))
+        }
+        crate::rsh_lr::RshLrExchange::Link => "exact erf LinK".to_string(),
+    };
+    let sr = match lr.sr_ace {
+        Some(k) => format!(
+            "short range by adaptively compressed exchange refreshed every {k} builds ({} exact \
+             erfc LinK, {} frozen; energy exact at each refresh, first order between) (aux {a}{k_storage})",
+            lr.sr_exact_builds, lr.sr_frozen_builds
+        ),
+        None => sr,
+    };
+    let anchored = if lr.anchored {
+        ", anchored to exact erf LinK (energy exact at the anchor and through first order \
+         from it)"
+    } else {
+        ""
+    };
+    (
+        "rsh-lr",
+        format!(
+            "range-separated, omega {w}: long-range exchange by {builder}{anchored}; {} exact \
+             (erf LinK) build(s); {sr}",
+            lr.exact_builds
+        ),
+    )
 }
 
 /// Caps a relativistic SCF at `Ungraded`: no validation row grades one.
@@ -775,8 +840,8 @@ pub fn qmmm_final_point_scf(
     scf.external_potential = sys.to_external_potential();
     if let QmmmMethod::Rks(xc) | QmmmMethod::Uks(xc) = &cfg.method {
         scf.xc = Some(xc.clone());
-        scf.df_j_aux = Some("def2-universal-jkfit".to_string());
-        scf.df_k_aux = Some("def2-universal-jkfit".to_string());
+        scf.df_j_aux = Some(crate::options::AuxBasis::default_jk());
+        scf.df_k_aux = Some(crate::options::AuxBasis::default_jk());
     }
     let r = match cfg.method {
         QmmmMethod::Rhf | QmmmMethod::Rks(_) => solve_rhf(ctx, &mol, &prep, op, &bounds, &scf)?,

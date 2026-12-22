@@ -211,8 +211,17 @@ Fock-propagated screen, λ-Boys occupieds, VV-HV virtuals: the local MP2
 maps and defaults), solves both orders on that one pattern with the ragged
 LMP2 solver, and hands $W^{(2)}$, $W^{(3)}$ to the unchanged OP-MP3 models.
 $E_{\mathrm{NBS}}$ and $E_{\mathrm{HF}}$ come from the reference unchanged.
-RI integrals only, closed shell only. The two solves and the second
-route to $E^{(3)}$:
+RI integrals only, closed shell only. Before the reference, the
+localization and any integral (and, from the CLI, before the SCF), the run
+takes the early memory check of every local method
+(section @sec:amplitude-lmp2-reproducibility-memory); local OP-MP3 builds its
+own RI source, so its planes there are the localized spaces and the
+spin-blocked residual stage (`u_mp3_peak_bytes`, RI), whatever $\varepsilon$
+(`LocalOpmp3Memory`). The exact-J/K reference SCF keeps an in-core ERI
+store whenever one fits the budget. The run releases it after the
+reference's HF Fock build (`ferric-scf/src/incore_jk.rs::release_store`),
+so the store does not hold budget the local stage needs. The two solves and
+the second route to $E^{(3)}$:
 
 <!-- excerpt: ferric-mp2/src/local_opmp3.rs::local_opmp3_on -->
 ```rust

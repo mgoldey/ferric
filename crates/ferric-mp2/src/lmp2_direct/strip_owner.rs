@@ -426,7 +426,7 @@ pub(super) fn owned_aux_major_pass(
     // the tasks run.
     let coeffs: usize = (0..no).map(|i| own_coeffs_bytes(&gctx, i)).sum();
     let coeffs_fit = budget.total.is_none_or(|b| coeffs <= b);
-    if !pctx.all_true(coeffs_fit) {
+    if !pctx.all_true(coeffs_fit, "LMP2 strip owner: the coefficients fit") {
         return Err(FerricError::MemoryExhausted(format!(
             "lmp2_direct: the stage-3 coefficient blocks ({:.3} GB, every occupied on every \
              rank) are over {} memory budget; raise [memory] budget_gb / \
@@ -513,7 +513,7 @@ pub(super) fn owned_aux_major_pass(
     };
     let peak = stage3_peak(live);
     let fits = stage3_admits(live, allowance, budget.total);
-    if !pctx.all_true(fits) {
+    if !pctx.all_true(fits, "LMP2 strip owner: the strips fit") {
         let gb = |b: usize| b as f64 / 1e9;
         return Err(FerricError::MemoryExhausted(match budget.total {
             None if !fits => format!(
@@ -673,7 +673,7 @@ pub(super) fn owned_aux_major_pass(
             *slot = Some(Strip::zeros(rows, my_vir[i].clone(), naux, nv));
         }
     }
-    if !pctx.all_true(bad.is_none()) {
+    if !pctx.all_true(bad.is_none(), "LMP2 strip owner: the received strips") {
         return Err(FerricError::General(bad.unwrap_or_else(|| {
             "lmp2_direct: another rank's strip exchange did not match its plan".to_string()
         })));

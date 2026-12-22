@@ -77,8 +77,8 @@ fn run_case(name: &str, basis_name: &str, charge: i32, mult: usize, xc: Option<&
     let ctx = ParallelContext::default();
     let mut cfg = RhfConfig::default()
         .with_density_conv(1e-9)
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
     if let Some(x) = xc {
         cfg = cfg.with_xc(x);
     }

@@ -1,0 +1,274 @@
+"""Tensor-store prototyping blocks (`blocks/memory_plan.rs`, `blocks/store.rs`):
+`MemoryPlan`, `WidthRule`, `widest_fitting`, `decide_all`, `Panels`,
+`PanelStore` and `VecHistory`, each checked against a numpy (or plain
+Python) reference, on every tier the block supports.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+import ferric
+
+TIERS = ["memory", "disk", "recompute"]
+STORED = ["memory", "disk"]
+
+
+@pytest.fixture(autouse=True)
+def scratch(tmp_path):
+    """Scratch files of the disk tier go to the test's own directory."""
+    ferric.set_storage(None, str(tmp_path))
+    yield tmp_path
+    ferric.set_storage()
+
+
+def _ref(rows, cols):
+    r = np.arange(rows, dtype=float)[:, None]
+    c = np.arange(cols, dtype=float)[None, :]
+    return np.sin(0.37 * r + 1.1 * c) * (1.0 + r)
+
+
+# ── MemoryPlan, WidthRule, widest_fitting ──
+
+
+def test_memory_plan_peak_counts_residents_and_the_largest_transient():
+    plan = ferric.MemoryPlan(10_000 * 8, "t")
+    plan.reserve("a", 6000)
+    plan.reserve("b", 3000, "transient")
+    plan.reserve("c", 2000, "transient")
+    plan.reserve("w", 100, "per_worker", workers=4)
+    assert plan.peak_bytes == (6000 + 3000 + 400) * 8
+    assert plan.fits()
+    assert plan.remaining_bytes == 10_000 * 8 - plan.peak_bytes
+    assert plan.fit_width(50) == plan.remaining_bytes // (50 * 8)
+    assert plan.fit_width(50, workers=3) == plan.remaining_bytes // (50 * 8 * 3)
+    rule = ferric.WidthRule(100, min=2, align=4)
+    assert plan.fit_width_aligned(1, rule) == 100
+    assert plan.fit_width_aligned(10, rule) == (plan.remaining_bytes // 80) // 4 * 4
+    assert ("w", 3200, "per_worker", 4) in plan.reservations()
+    plan.reserve("a", 7000)  # replaces, does not add
+    assert not plan.fits()
+    with pytest.raises(ferric.MemoryBudgetError, match="requires"):
+        plan.check()
+    assert "a" in plan.report()
+
+
+def test_width_rule_and_widest_fitting():
+    r = ferric.WidthRule(64, min=3, align=8)
+    for avail, per in [(10_000, 7), (100, 7), (1, 7), (0, 0), (500, 9)]:
+        raw = avail // per if per else 2**62
+        clamped = min(max(raw, 3), 64)
+        assert r.width_within(avail, per) == max(clamped - clamped % 8, 3)
+    assert ferric.WidthRule.up_to(5).width_within(10**9, 1) == 5
+    assert ferric.widest_fitting(100, lambda w: w * w <= 2000) == 44
+    assert ferric.widest_fitting(100, lambda w: False) == 1
+    assert ferric.widest_fitting(7, lambda w: True) == 7
+
+    def boom(w):
+        raise KeyError("fits failed")
+
+    with pytest.raises(KeyError):
+        ferric.widest_fitting(10, boom)
+
+
+# ── decide_all ──
+
+
+def _plan():
+    p = ferric.MemoryPlan(10_000 * 8, "decide")
+    p.reserve("fixed", 2000)
+    return p
+
+
+def test_decide_all_keeps_what_fits_and_moves_in_order():
+    small = [ferric.StoreWant("A", 100, 50, 4), ferric.StoreWant("B", 40, 50, 2)]
+    rs = ferric.decide_all(_plan(), small, policy="auto", disk_free_bytes=10**15)
+    assert [r.tier for r in rs] == ["memory", "memory"]
+
+    big = [ferric.StoreWant("A", 200, 50, 4), ferric.StoreWant("B", 40, 50, 2)]
+    plan = _plan()
+    rs = ferric.decide_all(plan, big, policy="auto", disk_free_bytes=10**15)
+    assert [(r.tier, r.panel_rows) for r in rs] == [("disk", 4), ("memory", 2)]
+    # A disk tensor charges two panels (in use + read ahead).
+    charged = {lab: b for lab, b, _, _ in plan.reservations()}
+    assert charged["A"] == 2 * 4 * 50 * 8 and charged["B"] == 40 * 50 * 8
+
+    # No disk room: a recomputable want drops to one panel instead.
+    rec = [ferric.StoreWant("A", 200, 50, 4, recomputable=True), big[1]]
+    plan = _plan()
+    rs = ferric.decide_all(plan, rec, policy="auto", disk_free_bytes=0)
+    assert [r.tier for r in rs] == ["recompute", "memory"]
+    assert {lab: b for lab, b, _, _ in plan.reservations()}["A"] == 4 * 50 * 8
+
+    with pytest.raises(ferric.MemoryBudgetError):
+        ferric.decide_all(_plan(), big, policy="auto", disk_free_bytes=0)
+    with pytest.raises(ferric.MemoryBudgetError):
+        ferric.decide_all(_plan(), big, policy="memory")
+    rs = ferric.decide_all(_plan(), small, policy="disk", disk_free_bytes=10**15)
+    assert [r.tier for r in rs] == ["disk", "disk"]
+    w = ferric.StoreWant("C", 3, 4, movable=False)
+    assert not w.movable and not w.recomputable
+    with pytest.raises(ValueError):
+        ferric.decide_all(_plan(), small, policy="sometimes")
+
+
+def test_decide_tier_dependent_matches_decide_all_on_a_fixed_plan():
+    # A plan whose terms do not depend on the tiers decides as decide_all.
+    wants = [("A", 200, 50, 4, False), ("B", 40, 50, 2, False)]
+    seen = []
+
+    def plan_for(tiers):
+        seen.append(list(tiers))
+        return 10_000 * 8, [("fixed", 2000, "resident")], wants
+
+    peak, tiers = ferric.decide_tier_dependent(plan_for, "auto", 10**15)
+    ref = ferric.decide_all(
+        _plan(),
+        [ferric.StoreWant(*w[:4]) for w in wants],
+        disk_free_bytes=10**15,
+    )
+    assert tiers == [r.tier for r in ref] == ["disk", "memory"]
+    assert seen[0] == [] and seen[-1] == tiers
+    plan = _plan()
+    ferric.decide_all(
+        plan, [ferric.StoreWant(*w[:4]) for w in wants], disk_free_bytes=10**15
+    )
+    assert peak == plan.peak_bytes
+
+    # A Python error in plan_for surfaces as itself.
+    def broken(tiers):
+        raise KeyError("plan_for failed")
+
+    with pytest.raises(KeyError, match="plan_for failed"):
+        ferric.decide_tier_dependent(broken)
+    with pytest.raises(ValueError):
+        ferric.decide_tier_dependent(plan_for, "sometimes")
+
+
+# ── Panels ──
+
+
+@pytest.mark.parametrize("tier", TIERS)
+def test_panels_from_a_python_producer(tier):
+    rows, cols = 10, 3
+    ref = _ref(rows, cols)
+    calls = []
+
+    def produce(r0, panel):
+        calls.append(r0)
+        panel[:] = ref[r0 : r0 + panel.shape[0]]
+
+    p = ferric.Panels(rows, cols, produce, ferric.Residency(tier, 4))
+    assert (p.rows, p.cols, p.panel_rows, p.npanels, p.tier) == (10, 3, 4, 3, tier)
+    assert calls == ([] if tier == "recompute" else [0, 4, 8])
+    np.testing.assert_array_equal(p.to_numpy(), ref)
+    seen = [(r0, panel.shape) for r0, panel in p]
+    assert seen == [(0, (4, 3)), (4, (4, 3)), (8, (2, 3))]
+    assert p.with_panel(1, lambda r0, v: (r0, v.sum())) == (4, ref[4:8].sum())
+    _, v = p.panel(2)
+    np.testing.assert_array_equal(v, ref[8:])
+    got = []
+    p.for_each_panel(lambda r0, v: got.append(v.copy()))
+    np.testing.assert_array_equal(np.concatenate(got), ref)
+    # Recomputed panels call the producer on every read.
+    assert len(calls) == (3 + 3 + 1 + 1 + 3 if tier == "recompute" else 3)
+
+
+@pytest.mark.parametrize("tier", TIERS)
+def test_panels_producer_may_return_and_its_errors_propagate(tier):
+    ref = _ref(7, 2)
+    p = ferric.Panels(
+        7, 2, lambda r0, v: ref[r0 : r0 + len(v)] * 2.0, tier, panel_rows=3
+    )
+    np.testing.assert_array_equal(p.to_numpy(), 2.0 * ref)
+    np.testing.assert_array_equal(
+        ferric.Panels.from_array(ref, tier, panel_rows=2).to_numpy(), ref
+    )
+
+    def bad(r0, v):
+        raise ZeroDivisionError("producer failed")
+
+    with pytest.raises(ZeroDivisionError):
+        q = ferric.Panels(7, 2, bad, tier, panel_rows=3)
+        q.to_numpy()
+    with pytest.raises(ValueError, match="shape"):
+        q = ferric.Panels(7, 2, lambda r0, v: np.zeros((1, 1)), tier, panel_rows=3)
+        q.to_numpy()
+    with pytest.raises(OSError):
+        p.for_each_panel(lambda r0, v: (_ for _ in ()).throw(OSError("callback")))
+
+
+# ── PanelStore ──
+
+
+@pytest.mark.parametrize("tier", STORED)
+def test_panel_store_round_trip(tier):
+    rows, cols = 9, 5
+    ref = _ref(rows, cols)
+    s = ferric.PanelStore(rows, cols, tier, panel_rows=4)
+    assert (s.rows, s.cols, s.panel_rows, s.tier) == (9, 5, 4, tier)
+    s.write_rows(0, ref[:4])
+    s.write_rows(4, ref[4:].ravel())
+    s.write_rows(2, np.asfortranarray(ref[2:4]))  # non-contiguous input is copied
+    s.finish_writes()
+    np.testing.assert_array_equal(s.read_rows(3, 4), ref[3:7])
+    np.testing.assert_array_equal(s.to_numpy(), ref)
+    got = []
+    s.for_each_panel(lambda r0, v: got.append((r0, v.copy())))
+    assert [r0 for r0, _ in got] == [0, 4, 8]
+    np.testing.assert_array_equal(np.concatenate([v for _, v in got]), ref)
+
+    def double(v):
+        v *= 2.0
+
+    s.update_rows(1, 3, double)
+    s.update_rows(5, 1, lambda v: v + 1.0)
+    want = ref.copy()
+    want[1:4] *= 2.0
+    want[5] += 1.0
+    np.testing.assert_array_equal(s.to_numpy(), want)
+    with pytest.raises(ferric.FerricError, match="rows 8..10 of 9"):
+        s.write_rows(8, ref[:2])
+    np.testing.assert_array_equal(ferric.PanelStore.from_array(ref, 3).to_numpy(), ref)
+
+
+def test_panel_store_has_no_recompute_tier():
+    with pytest.raises(ferric.FerricError, match="recompute"):
+        ferric.PanelStore(3, 3, "recompute")
+
+
+# ── VecHistory ──
+
+
+def test_vec_history_matches_numpy_and_is_the_same_on_disk():
+    rng = np.random.default_rng(3)
+    dim = 3001
+    vs = [rng.standard_normal(dim) for _ in range(4)]
+    x = rng.standard_normal(dim)
+    out = {}
+    for tier in STORED:
+        h = ferric.VecHistory(3, dim, tier)
+        assert (h.capacity, h.dim, h.tier, len(h)) == (3, dim, tier, 0)
+        slots = [h.push(v) for v in vs]
+        assert slots == [0, 1, 2, 0] and len(h) == 3
+        order = h.logical_order()
+        assert order == [1, 2, 0] and h.last_slot() == 0
+        live = vs[1:]
+        for s, v in zip(order, live):
+            np.testing.assert_array_equal(h.read(s), v)
+        dots = h.dots_with(order, x)
+        np.testing.assert_allclose(dots, [v @ x for v in live], rtol=1e-13)
+        assert h.dot_with(order[0], x) == dots[0]
+        c = [0.5, -1.25, 2.0]
+        comb = h.combine(c, order)
+        np.testing.assert_allclose(
+            comb, sum(ci * v for ci, v in zip(c, live)), rtol=1e-13, atol=1e-13
+        )
+        out[tier] = (dots, comb)
+        h.clear()
+        with pytest.raises(ValueError):
+            h.last_slot()
+    assert out["memory"][0] == out["disk"][0]
+    np.testing.assert_array_equal(out["memory"][1], out["disk"][1])
+    assert ferric.VecHistory.capacity_elems(3, dim) >= 3 * dim

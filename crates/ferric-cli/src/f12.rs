@@ -4,8 +4,11 @@
 use crate::config::Config;
 use crate::error::CliError;
 use ferric_core::basis::{self, BasisSet};
+use ferric_core::certificate::Certificate;
 use ferric_core::mol::Molecule;
-use ferric_mp2::f12_mp2::{default_gamma, mp2_f12_correction, F12Config, F12Result};
+use ferric_mp2::f12_mp2::{
+    certificate_grade, default_gamma, mp2_f12_correction, F12Config, F12Result, Geminal,
+};
 use ferric_scf::result::ScfResult;
 use serde::Deserialize;
 
@@ -149,10 +152,10 @@ pub fn validate(cfg: &Config, kind: &str, mult: usize) -> Result<(), String> {
     let geminal = f
         .geminal
         .as_deref()
-        .map(ferric_mp2::f12_mp2::Geminal::parse)
+        .map(Geminal::parse)
         .transpose()?
         .unwrap_or_default();
-    if geminal == ferric_mp2::f12_mp2::Geminal::Stg6g && f.df_aux.is_some() {
+    if geminal == Geminal::Stg6g && f.df_aux.is_some() {
         return Err(
             "[f12] geminal = \"stg-6g\" has exact four-index integrals only; remove \
                     df_aux"
@@ -177,7 +180,100 @@ pub struct F12Outcome {
     /// The fitting basis of the geminal integrals, `None` for the exact ones.
     pub df_aux: Option<String>,
     /// The correlation factor used.
-    pub geminal: ferric_mp2::f12_mp2::Geminal,
+    pub geminal: Geminal,
+}
+
+impl F12Outcome {
+    /// Print the `[f12]` block of a run whose RI-MP2 correlation and total
+    /// energies are `mp2_corr` and `mp2_total`.
+    pub fn print(&self, mp2_corr: f64, mp2_total: f64) {
+        let r = &self.result;
+        println!(
+            "MP2-F12 correction (3C, SP fixed amplitudes, {} geminal) with CABS {}",
+            match self.geminal {
+                Geminal::Slater => "exact Slater",
+                Geminal::Stg6g => "STG-6G fitted",
+            },
+            self.cabs
+        );
+        println!("  gamma      = {} Bohr^-1", r.gamma);
+        println!(
+            "  geminal integrals = {}",
+            match &self.df_aux {
+                Some(a) => format!("density-fitted, robust fit with {a}"),
+                None => "exact four-index".to_string(),
+            }
+        );
+        println!("  CABS size  = {} functions (RIBS {})", r.ncabs, r.nri);
+        println!("  F12 pair functional = {:.10} Hartree", r.e_f12);
+        println!("  conventional coupling = {:.10} Hartree", r.e_coupling);
+        println!(
+            "  second-order coupling = {:.10} Hartree (-C D^-1 C, included above)",
+            r.e_coupling_second
+        );
+        println!("  F12 corr   = {:.10} Hartree (doubles)", r.doubles());
+        println!("  CABS singles = {:.10} Hartree", r.e_singles);
+        println!("  MP2-F12 corr = {:.10} Hartree", mp2_corr + r.total());
+        println!(
+            "  Total (RI-MP2-F12) = {:.10} Hartree",
+            mp2_total + r.total()
+        );
+    }
+
+    /// The `f12` object of the run log's `components`.
+    pub fn to_json(&self) -> serde_json::Value {
+        let r = &self.result;
+        serde_json::json!({
+            "e_f12": r.e_f12,
+            "e_coupling": r.e_coupling,
+            "e_coupling_second": r.e_coupling_second,
+            "e_doubles": r.doubles(),
+            "e_singles": r.e_singles,
+            "gamma": r.gamma,
+            "cabs": self.cabs,
+            "df_aux": self.df_aux,
+            "ncabs": r.ncabs,
+            "nri": r.nri,
+            "geminal": self.geminal.as_str(),
+            "ansatz": "3C, SP fixed amplitudes",
+        })
+    }
+}
+
+/// `cert` with the correction of `outcome` recorded and the grade capped to
+/// what the F12 configuration has evidence for; unchanged without `[f12]`.
+pub fn certify(cert: Certificate, outcome: Option<&F12Outcome>) -> Certificate {
+    let Some(o) = outcome else {
+        return cert;
+    };
+    let (grade, why) = certificate_grade(o.geminal, o.df_aux.is_some());
+    cert.with_approximation(
+        "f12",
+        format!(
+            "MP2-F12 3C, SP fixed amplitudes, {} geminal, gamma {}, CABS {}, geminal integrals {}",
+            o.geminal.as_str(),
+            o.result.gamma,
+            o.cabs,
+            o.df_aux
+                .as_deref()
+                .map_or("exact".to_string(), |a| format!("robust DF {a}"))
+        ),
+    )
+    .cap_grade(grade, why)
+}
+
+/// [`run`] when the config has an `[f12]` section, else `None`.
+pub fn run_if_requested(
+    cfg: &Config,
+    mol: &Molecule,
+    obs: &BasisSet,
+    result: &ScfResult,
+    frozen_core: usize,
+) -> Result<Option<F12Outcome>, CliError> {
+    if cfg.f12.is_none() {
+        return Ok(None);
+    }
+    run(cfg, mol, obs, result, frozen_core).map(Some)
 }
 
 /// Run the correction for the converged RHF `result`.
@@ -208,7 +304,7 @@ pub fn run(
         geminal: f
             .geminal
             .as_deref()
-            .map(ferric_mp2::f12_mp2::Geminal::parse)
+            .map(Geminal::parse)
             .transpose()
             .map_err(CliError::msg)?
             .unwrap_or_default(),

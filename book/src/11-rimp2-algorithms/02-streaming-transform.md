@@ -136,12 +136,17 @@ Here is `mo_stream_chunk_for` with the source comments:
 <!-- excerpt: ferric-mp2/src/rimp2.rs::mo_stream_chunk_for -->
 ```rust
 let per_row_bytes = width.max(1).saturating_mul(8).saturating_mul(2);
-let share = budget_bytes / 8;
-let raw = (share / per_row_bytes.max(1)).max(MO_STREAM_CHUNK_MIN);
+// ...
+ferric_core::memory::plan::WidthRule {
+    min: MO_STREAM_CHUNK_MIN,
+    max: MO_STREAM_CHUNK,
+    align: 2,
+}
+.width_within(budget_bytes / 8, per_row_bytes)
 ```
 
-and after the ceiling and the rounding, the code returns
-`(capped & !1).max(MO_STREAM_CHUNK_MIN)`. Read it line by line. The
+`ferric-core/src/memory/plan.rs::WidthRule::width_within` divides, clamps to
+`min..=max` and rounds down to a multiple of `align`. Read it line by line. The
 transient may take one eighth of the budget. Each auxiliary row of the
 chunk is charged two rows of $n_o n_v$ doubles: the MO chunk being filled,
 and an allowance (the raw rows are $N^2$ wide and belong to the source's

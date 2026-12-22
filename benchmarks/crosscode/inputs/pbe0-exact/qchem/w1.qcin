@@ -1,0 +1,15 @@
+! Not run: Q-Chem needs a license. Ready to run with `qchem -nt 4 w1.qcin`.
+$molecule
+0 1
+O      0.00000000     0.00000000     0.00000000
+H      0.95720000     0.00000000     0.00000000
+H     -0.23998700     0.92662700     0.00000000
+$end
+
+$rem
+METHOD PBE0
+BASIS def2-SVP
+XC_GRID 000075000302
+SCF_CONVERGENCE 7
+SYM_IGNORE TRUE
+$end

@@ -254,7 +254,7 @@ fn report_ks_gradient_peak_against_the_scf_that_precedes_it() {
     let ctx = ParallelContext::default();
     let cfg = RhfConfig::default()
         .with_xc("PBE")
-        .with_df_j_aux("def2-universal-jkfit");
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
 
     // SCF inside the pool window: its peak is what an optimizer is holding.
     install_global(MemoryPool::with_capacity_bytes(AMPLE));

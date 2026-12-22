@@ -54,8 +54,9 @@
 //! (4.1e-11 against 4.4e-11, 1.5e-11 against 1.4e-11): the PT2 term has no
 //! other source of disagreement at this level.
 //!
-//! The CLI's pruned grid and f32 RI-J storage shift the total by up to 9.9e-7
-//! Ha against the pinned settings (`default_grid_and_ri_j_storage_shift_the_total`).
+//! The CLI's default grid (75 x 302 pruned, SSF partition) and f32 RI-J
+//! storage shift the total by up to 5.9e-5 Ha (CH4; 2026-12-20, 9.9e-7 on the
+//! old 75 x 110 Becke default) against the pinned settings (`default_grid_and_ri_j_storage_shift_the_total`).
 //!
 //! # Artifact hypothesis vs physics hypothesis
 //!
@@ -164,8 +165,8 @@ fn reference(system: &str, basis_name: &str) -> Value {
 fn ks_config(tight: bool) -> RhfConfig {
     RhfConfig::default()
         .with_xc(DoubleHybridKind::B2plyp.xc_name())
-        .with_df_j_aux(JKFIT.to_string())
-        .with_df_k_aux(JKFIT.to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(JKFIT).unwrap())
         .with_ri_j_precision(RiJPrecision::F64)
         .with_energy_conv(if tight { 1e-12 } else { 1e-10 })
         .with_density_conv(if tight { 1e-10 } else { 1e-8 })

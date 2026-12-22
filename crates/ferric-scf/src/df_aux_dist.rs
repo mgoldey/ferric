@@ -182,7 +182,7 @@ pub(crate) fn reserve_agreed(
     bytes: usize,
     reserve: impl FnOnce(&str, usize) -> Option<Reservation>,
 ) -> Option<Reservation> {
-    reserve_agreed_with(reserve(label, bytes), |ok| ctx.all_true(ok))
+    reserve_agreed_with(reserve(label, bytes), |ok| ctx.all_true(ok, label))
 }
 
 /// [`reserve_agreed`] with the reservation made and the vote injected.

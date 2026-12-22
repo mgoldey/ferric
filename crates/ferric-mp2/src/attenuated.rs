@@ -117,19 +117,12 @@
 //! screening speedup on the integral build is a secondary benefit; the primary
 //! advantage is reduced basis-set requirements.
 
-use crate::mo_transform::transform_3center_ov;
-use crate::rimp2::{
-    active_occ, cholesky_inverse_sqrt, spin_components_from_b_ov, spin_components_from_b_ov_kappa,
-    RiMp2Config, SpinComponents,
-};
+use crate::rimp2::{RiMp2Config, SpinComponents};
 use crate::u_rimp2::ri_mp2_spin_components_any;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
-use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
-use ferric_integrals::qqr3::QqrBounds3;
-use ferric_integrals::threeindex;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 
@@ -274,100 +267,28 @@ pub fn attenuated_ri_mp2(
     config: &AttenuatedMp2Config,
 ) -> Result<AttenuatedMp2Result, FerricError> {
     let op = Operator::erfc(config.omega);
-    let sc = if let Some(thresh) = config.screen_thresh {
-        attenuated_spin_components_screened(mol, obs, dfbs, op, rhf, config.frozen_core, thresh)?
-    } else {
-        let ri_config = RiMp2Config {
-            frozen_core: config.frozen_core,
-            memory_budget_bytes: config.memory_budget_bytes,
-            ..Default::default()
-        };
-        ri_mp2_spin_components_any(mol, obs, dfbs, op, rhf, &ri_config)?
-    };
-    let scaled_corr = config.scaling * sc.e_total;
-    Ok(AttenuatedMp2Result {
-        mp2_corr: scaled_corr,
-        total_energy: rhf.energy + scaled_corr,
-        spin_components: sc,
-    })
-}
-
-/// QQR-3 screened spin-component RI-MP2 energy under operator `op`.
-///
-/// Mirrors [`crate::rimp2::ri_mp2_spin_components`] but builds the 3-index AO tensor via
-/// the distance-aware QQR-3 screen (zero-filled dense Array3). Reports the
-/// kept/total shell-triple counts on stderr so callers can see whether the
-/// screening is firing.
-fn attenuated_spin_components_screened(
-    mol: &Molecule,
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
-    rhf: &ScfResult,
-    frozen_core: usize,
-    thresh: f64,
-) -> Result<SpinComponents, FerricError> {
-    if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
+    if config.screen_thresh.is_some() && !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
         return Err(FerricError::General(
             "attenuated_ri_mp2: screen_thresh (the QQR-3 screened 3-index build) is \
              closed-shell only; unset it for a UHF or ROHF reference"
                 .into(),
         ));
     }
-    let nbas = obs.nbasis();
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    let nocc = active_occ(nocc_total, frozen_core)?;
-    let first_occ = frozen_core;
-    let nvir = nbas - nocc_total;
-    let naux = dfbs.nbasis();
-    let eps = rhf.eps_r();
-    let c = rhf.mos_r();
-
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
-
-    // 2-center metric (P|Q) and its inverse-square-root. The metric itself is
-    // still built dense; only the 3-index tensor is screened in this pass.
-    let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v2c_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-
-    // QQR-3 screened 3-index tensor (P|μν).
-    let bounds = QqrBounds3::new(op, mol, obs, dfbs)?;
-    let (eri3_ao, n_kept, n_total) =
-        threeindex::eri3_tensor_screened_qqr(op, obs, dfbs, &bounds, thresh)?;
-    eprintln!(
-        "attenuated_ri_mp2 screening: {n_kept}/{n_total} triples kept ({:.1}%) at thresh={thresh:.0e}",
-        100.0 * n_kept as f64 / n_total as f64
-    );
-
-    let eri3_mo = transform_3center_ov(&eri3_ao, &c_occ, &c_vir);
-    let eri3_flat = eri3_mo.into_shape_with_order((naux, nocc * nvir)).unwrap();
-    // Match the canonical path (rimp2.rs, `b_flat = v_inv_sqrt.dot(&flat)`),
-    // which wraps this exact dressing GEMM. NOTE this is a CONSISTENCY fix,
-    // not a bug fix: `attenuated_ri_mp2` is only ever called from serial
-    // top-level sites (CLI, Python binding), never from inside a rayon
-    // region, and `opt_in_blas_threads()` self-guards to 1 when called ON a
-    // rayon worker anyway. Wrapped so the two sibling paths read the same and
-    // so this stays correct if a caller ever does parallelize over molecules.
-    let b_flat = with_blas_threads(opt_in_blas_threads(), || v2c_inv_sqrt.dot(&eri3_flat));
-
-    // b_flat is exactly the dressed (naux, nocc*nvir) B_ov tensor that
-    // ri_mp2_spin_components hands to spin_components_from_b_ov — same shape,
-    // same B^P_ia = sum_Q V^{-1/2}_PQ (Q|ia) contraction, only the upstream
-    // 3-index build differs (QQR-3 screened vs dense). Reuse the shared,
-    // i-blocked-GEMM + par-i spin-component assembly instead of the hand-rolled
-    // serial (i,j,a,b) O(naux) double-dot loop, which had neither the M4 GEMM
-    // port nor parallelization. Like the dense path, an erfc/terfc energy may
-    // use the mixed device kernel (`rimp2::mixed_energy_operator`).
-    let sc = if crate::rimp2::mixed_energy_operator(op) {
-        spin_components_from_b_ov_kappa(&b_flat, eps, nocc, nvir, first_occ, nocc_total, None)
-    } else {
-        spin_components_from_b_ov(&b_flat, eps, nocc, nvir, first_occ, nocc_total)
+    // The QQR-3 screen is the RI-MP2 lane's own (`RiMp2Config::eri3_screen_thresh`):
+    // one 3-index source, one MO transform, one pair loop.
+    let ri_config = RiMp2Config {
+        frozen_core: config.frozen_core,
+        memory_budget_bytes: config.memory_budget_bytes,
+        eri3_screen_thresh: config.screen_thresh,
+        ..Default::default()
     };
-    Ok(sc)
+    let sc = ri_mp2_spin_components_any(mol, obs, dfbs, op, rhf, &ri_config)?;
+    let scaled_corr = config.scaling * sc.e_total;
+    Ok(AttenuatedMp2Result {
+        mp2_corr: scaled_corr,
+        total_energy: rhf.energy + scaled_corr,
+        spin_components: sc,
+    })
 }
 
 /// Helper for range-separated MP2: returns (E_erfc_sr, E_erf_lr, E_full).

@@ -209,6 +209,7 @@ pub fn run_opmp3(cfg: &Config, gpu_flag: bool) -> Result<(), CliError> {
     );
     eprintln!("[ferric] {}", resolution.audit_line());
     let sys = PreparedSystem::new(mol, &bs).map_err(CliError::msg)?;
+    crate::preflight_correlation(cfg, &sys, "opmp3", config.memory_budget_bytes)?;
     let (mol, prep) = (sys.mol(), sys.basis());
     let aux = plan
         .auxbasis

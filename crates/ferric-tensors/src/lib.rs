@@ -30,8 +30,11 @@ pub mod axis;
 pub use axis::Axis;
 pub mod tensor;
 pub use tensor::{MaybeLabeled, Tensor};
+pub mod combine;
+pub use combine::{combine4, combine4_into, compose, PermSrc};
 pub mod einsum;
 pub mod einsum_chain;
+pub mod store;
 pub use einsum::{
     einsum_binary, einsum_binary_batched, einsum_dyn, einsum_dyn_into, permute_to_owned,
     TensorError,

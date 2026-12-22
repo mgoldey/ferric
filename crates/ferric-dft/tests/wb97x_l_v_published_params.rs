@@ -32,7 +32,9 @@
 //! rather than numerical error. A float tolerance here would only hide the very defect
 //! the test exists to catch.
 
-use ferric_dft::libxc::{WB97X_L_V_EXT_PARAMS, WB97X_L_V_LAMBDA, WB97X_L_V_VV10};
+use ferric_dft::libxc::{
+    xc_def_from_name_nspin_omega, WB97X_L_V_EXT_PARAMS, WB97X_L_V_LAMBDA, WB97X_L_V_VV10,
+};
 use std::path::PathBuf;
 
 fn published() -> serde_json::Value {
@@ -214,5 +216,44 @@ fn the_reference_file_retains_its_negative_signs() {
     for key in ["cx_2", "cx_4", "css_2", "cab_3"] {
         let v = as_f64(fit, key);
         assert!(v > 0.0, "{key} = {v} should be positive");
+    }
+}
+
+/// An ω override (`xc_omega`, optimal tuning) replaces `_omega` and nothing else.
+///
+/// `xc_def_from_name_nspin_omega` rebuilt the parameter vector from libxc's
+/// defaults, so tuning ω on ωB97X-L-V evaluated stock ωB97X-V's seventeen other
+/// parameters while the exact-exchange operators kept ωB97X-L-V's CAM mixing
+/// (`c_sr = 0.6`).
+///
+/// Exact equality: the override copies the applied values, with no arithmetic.
+/// Checked to fail on the defaults-based version (`_cx0`: 0.833 against 0.4).
+#[test]
+fn an_omega_override_keeps_the_fitted_coefficients() {
+    let omega = 0.2;
+    for nspin in [1, 2] {
+        let def = xc_def_from_name_nspin_omega("wB97X-L-V", nspin, omega)
+            .expect("wB97X-L-V takes an omega override");
+        assert_eq!(def.funcs.len(), 1);
+        let f = &def.funcs[0];
+        let names = f.ext_param_names();
+        let applied = f.applied_ext_params().expect("external parameters applied");
+        assert_eq!(applied.len(), WB97X_L_V_EXT_PARAMS.len());
+        for (name, fitted) in WB97X_L_V_EXT_PARAMS {
+            let pos = names
+                .iter()
+                .position(|n| n == name)
+                .unwrap_or_else(|| panic!("libxc exposes no parameter {name}"));
+            let want = if name == "_omega" { omega } else { fitted };
+            assert_eq!(
+                applied[pos].to_bits(),
+                want.to_bits(),
+                "nspin = {nspin}: {name} is {} after the omega override, want {want}",
+                applied[pos]
+            );
+        }
+        let cam = def.cam.expect("CAM coefficients");
+        assert_eq!(cam.omega, omega);
+        assert_eq!((cam.c_sr, cam.c_lr), (1.0 + (-0.4), 1.0));
     }
 }

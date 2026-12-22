@@ -1,11 +1,54 @@
 //! RPA bindings: moved verbatim from `lib.rs`.
 
 use super::*;
+use crate::frozen_core::FrozenCoreArg;
 use crate::pdep_properties::{
     cube_spec, flat3, nd, run_property_bundle, BundleJob, PropertyKwargs,
 };
+use crate::reference_file::{solve_reference, solve_rhf_reference, with_read_route, ReferenceFile};
 
 // ── RS-MP2-RPA (SR-MP2 + LR-dRPA, Δ-form B or coupled-rings T) ──
+
+/// What one operator contributes to an RS-MP2-RPA point: the RI-MP2
+/// correlation energy under it with its opposite-/same-spin parts, the
+/// second-order ring term `dmp2`, and the dRPA energy `ring` when it was
+/// computed (`rings="all"` computes it for Coulomb, long range and short
+/// range). Open shell: `e_os = E_ab`, `e_ss = E_aa + E_bb`, and
+/// `e_ss_split = (E_aa, E_bb)`.
+#[pyclass(frozen, get_all)]
+#[pyo3(name = "RangeTerms")]
+#[derive(Clone)]
+pub(crate) struct PyRangeTerms {
+    pub(crate) e_mp2: f64,
+    pub(crate) e_os: f64,
+    pub(crate) e_ss: f64,
+    pub(crate) e_ss_split: Option<(f64, f64)>,
+    pub(crate) dmp2: f64,
+    pub(crate) ring: Option<f64>,
+}
+
+impl From<ferric_rpa::RangeTerms> for PyRangeTerms {
+    fn from(t: ferric_rpa::RangeTerms) -> Self {
+        Self {
+            e_mp2: t.e_mp2,
+            e_os: t.e_os,
+            e_ss: t.e_ss,
+            e_ss_split: t.e_ss_split,
+            dmp2: t.dmp2,
+            ring: t.ring,
+        }
+    }
+}
+
+#[pymethods]
+impl PyRangeTerms {
+    fn __repr__(&self) -> String {
+        format!(
+            "RangeTerms(e_mp2={:.10}, e_os={:.10}, e_ss={:.10}, dmp2={:.10}, ring={:?})",
+            self.e_mp2, self.e_os, self.e_ss, self.dmp2, self.ring
+        )
+    }
+}
 
 #[pyclass(frozen)]
 #[pyo3(name = "RsMp2RpaResult")]
@@ -42,6 +85,15 @@ pub(crate) struct PyRsMp2RpaResult {
     /// ΔdRPA[erfc] = E_dRPA[erfc] − 2·E_OS[erfc] (CoupledRings only).
     #[pyo3(get)]
     pub(crate) e_delta_drpa_sr: Option<f64>,
+    /// The Coulomb operator's terms (MP2, spin parts, dMP2, dRPA if computed).
+    #[pyo3(get)]
+    pub(crate) full: PyRangeTerms,
+    /// The long-range operator's terms (erf, or terf).
+    #[pyo3(get)]
+    pub(crate) lr: PyRangeTerms,
+    /// The short-range operator's terms (erfc, or terfc).
+    #[pyo3(get)]
+    pub(crate) sr: PyRangeTerms,
     /// How the reference SCF built J/K: "exact", "rijk" or "rijcosx".
     #[pyo3(get)]
     pub(crate) scf_jk: String,
@@ -195,8 +247,11 @@ fn refuse_pdep_rpa_gradient(s: &GradientScope<'_>) -> PyResult<()> {
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` (`run_uhf` for an open-shell molecule) solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, omega=None, frozen_core=None, k_builder=None, formulation=None, attenuator=None, r0=None, terf_omega=None, memory_budget_gb=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, rings=None, scf_ri_k_local=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rs_mp2_rpa(
     py: Python<'_>,
@@ -204,7 +259,7 @@ pub(crate) fn run_rs_mp2_rpa(
     basis_set: &PyBasisSet,
     auxbasis: &PyBasisSet,
     omega: Option<&Bound<'_, PyAny>>,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     k_builder: Option<&str>,
     formulation: Option<&Bound<'_, PyAny>>,
     attenuator: Option<&str>,
@@ -218,7 +273,34 @@ pub(crate) fn run_rs_mp2_rpa(
     scf_energy_conv: Option<f64>,
     scf_density_conv: Option<f64>,
     scf_df_guess: Option<bool>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
+    rings: Option<&str>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyObject> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    let rings = match rings.unwrap_or("needed") {
+        "needed" => ferric_rpa::RingSelection::Needed,
+        "all" => ferric_rpa::RingSelection::All,
+        other => {
+            return Err(crate::errors::input_err(format!(
+                "unknown rings \"{other}\"; expected \"needed\" or \"all\""
+            )))
+        }
+    };
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let reference_file = ReferenceFile::new(
+        "run_rs_mp2_rpa",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     // The default differs from the other MP2 entry points: this one has
     // always used RI-JK on def2-universal-jkfit (same convention as pdep-rpa).
     let (cfg_rhf, jk) = mp2_reference_config(
@@ -228,13 +310,13 @@ pub(crate) fn run_rs_mp2_rpa(
         scf_jk,
         jk_auxbasis,
         ferric_scf::scf_jk::ScfJkMode::RiJk,
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
         scf_ri_j_precision,
     )?;
     let sys = prepare(py, mol, basis_set)?;
     let dfbs = prepare_aux(py, &sys, auxbasis)?;
     let df_guess = crate::scf::reference_plan("run_rs_mp2_rpa", scf_df_guess, &cfg_rhf, sys.mol())?;
-    let rhf = sys.solve_reference(&cfg_rhf, &df_guess).map_err(make_err)?;
+    let (rhf, read_from) = solve_reference(reference_file.as_ref(), &sys, &cfg_rhf, &df_guess)?;
     let mol = sys.mol();
     let (forms, forms_seq) = rs_scan_axis::<String>(formulation, "formulation")?;
     let forms = forms
@@ -306,6 +388,7 @@ pub(crate) fn run_rs_mp2_rpa(
         terf_omega: terf_omegas.as_ref().map(|v| v[0] * to_bohr),
         frozen_core: frozen_core.unwrap_or(0),
         formulation: forms[0],
+        rings,
         ..Default::default()
     };
     cfg.drpa.memory_budget_bytes = budget_bytes_from_gb(memory_budget_gb);
@@ -338,7 +421,10 @@ pub(crate) fn run_rs_mp2_rpa(
         let r = ferric_rpa::rs_mp2_lr_rpa_on(&dfbs, &rhf, &cfg).map_err(crate::make_err)?;
         points.push((cfg.clone(), r));
     }
-    let base_cert = reference_certificate(mol, &rhf, &cfg_rhf, &basis_set.inner);
+    let base_cert = with_read_route(
+        reference_certificate(mol, &rhf, &cfg_rhf, &basis_set.inner),
+        read_from,
+    );
     let mut out = Vec::with_capacity(points.len());
     for (c, r) in points {
         let certificate_data =
@@ -356,9 +442,12 @@ pub(crate) fn run_rs_mp2_rpa(
             e_drpa_lr: r.e_drpa_lr,
             e_delta_drpa_full: r.e_delta_drpa_full,
             e_delta_drpa_sr: r.e_delta_drpa_sr,
+            full: r.full.into(),
+            lr: r.lr.into(),
+            sr: r.sr.into(),
             scf_jk: jk.mode.as_str().to_string(),
             jk_label: jk.label(cfg_rhf.k_builder),
-            jk_auxbasis: jk.aux.clone(),
+            jk_auxbasis: jk.aux.as_ref().map(|a| a.label().to_string()),
             certificate_data,
         });
     }
@@ -829,6 +918,9 @@ impl PyPdepRpaResult {
 /// With an ECP basis set the ECP is applied to the molecule, so the reference SCF is the one
 /// `run_rhf` solves.
 /// `frozen_core` counts orbitals of the valence occupied space, after the ECP has removed its core.
+/// Pass `"auto"` for the standard small-core count of this molecule (what
+/// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
+/// correlate every occupied orbital.
 ///
 /// `with_inv_dielectric_freq=True` also returns the per-frequency
 /// inverse-dielectric matrices (`result.inv_dielectric_freq`, N_quad x M x M
@@ -853,14 +945,14 @@ impl PyPdepRpaResult {
     c6_partition=None, df_j_aux=None, df_k_aux=None,
     export_eigpot_prefix=None, export_eigpot_count=None,
     cube_spacing=None, cube_margin=None, with_gradient=false,
-    with_inv_dielectric_freq=false,scf_df_guess=None))]
+    with_inv_dielectric_freq=false,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false, scf_ri_k_local=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_pdep_rpa(
     py: Python<'_>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     auxbasis: &PyBasisSet,
-    frozen_core: Option<usize>,
+    frozen_core: Option<FrozenCoreArg>,
     n_quad: Option<usize>,
     quadrature: Option<&str>,
     u0: Option<f64>,
@@ -897,8 +989,8 @@ pub(crate) fn run_pdep_rpa(
     compute_c6: Option<bool>,
     c6_source: Option<&str>,
     c6_partition: Option<&str>,
-    df_j_aux: Option<&str>,
-    df_k_aux: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
     export_eigpot_prefix: Option<&str>,
     export_eigpot_count: Option<usize>,
     cube_spacing: Option<f64>,
@@ -906,8 +998,26 @@ pub(crate) fn run_pdep_rpa(
     with_gradient: bool,
     with_inv_dielectric_freq: bool,
     scf_df_guess: Option<bool>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyPdepRpaResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    // `frozen_core="auto"` becomes a number here, against the molecule
+    // this call will run on and with its ECP applied.
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let reference_file = ReferenceFile::new(
+        "run_pdep_rpa",
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
+    let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
     use ferric_rpa::config::{QuadratureConfig, QuadratureScheme, SternheimerConfig};
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let prop_kwargs = PropertyKwargs {
         properties,
         export_npz: export_npz.is_some(),
@@ -944,7 +1054,7 @@ pub(crate) fn run_pdep_rpa(
             trunc_thresh,
             chi0_sparsity,
             k_builder,
-            df_aux: df_j_aux.is_some() || df_k_aux.is_some(),
+            df_aux: df_aux.any(),
             environment: point_charges.is_some() || external_field.is_some() || solvent.is_some(),
             properties: prop_request.is_some() || cubes.is_some(),
             run_diagnostics,
@@ -965,7 +1075,7 @@ pub(crate) fn run_pdep_rpa(
     let mut scf_config = rhf_config_conv(
         k_builder,
         budget_bytes_from_gb(memory_budget_gb),
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
     if with_gradient && scf_density_conv.is_none() {
         // The analytic gradient's reference setting (`rpa_analytic_gradient`,
@@ -975,16 +1085,18 @@ pub(crate) fn run_pdep_rpa(
     }
     // Same opt-out spellings as run_rhf; unset keeps the exact four-centre J/K
     // (the CLI's pdep-rpa reference defaults to RI-JK on def2-universal-jkfit).
-    scf_config.df_j_aux = df_j_aux.map(ferric_scf::rhf::normalize_df_aux);
-    scf_config.df_k_aux = df_k_aux.map(ferric_scf::rhf::normalize_df_aux);
+    let mut scf_config = df_aux.apply(scf_config);
     scf_config.external_potential = build_external_potential(point_charges, external_field);
     scf_config.pcm = pcm;
     let df_guess =
         crate::scf::reference_plan("run_pdep_rpa", scf_df_guess, &scf_config, sys.mol())?;
-    let rhf = sys
-        .solve_rhf_reference(&scf_config, &df_guess)
-        .and_then(ScfResult::into_converged)
-        .map_err(make_err)?;
+    let (rhf, read_from) = solve_rhf_reference(
+        reference_file.as_ref(),
+        "run_pdep_rpa",
+        &sys,
+        &scf_config,
+        &df_guess,
+    )?;
 
     // Canonical parser (shared with the CLI): unknown schemes error rather than
     // silently running Gauss-Legendre.
@@ -1037,7 +1149,10 @@ pub(crate) fn run_pdep_rpa(
     };
     let certificate_data = ferric_mp2::certificate::with_anchor_envelope(
         ferric_rpa::certificate::pdep_rpa_certificate(
-            &reference_certificate(mol, &rhf, &scf_config, &basis_set.inner),
+            &with_read_route(
+                reference_certificate(mol, &rhf, &scf_config, &basis_set.inner),
+                read_from,
+            ),
             &auxbasis.inner.name,
             &cfg,
             &r,
@@ -1092,4 +1207,323 @@ pub(crate) fn run_pdep_rpa(
         quad_weights: r.quad_weights,
         eigenvalues_freq: r.eigenvalues_freq,
     })
+}
+
+/// Open-shell PDEP-RPA (U-PDEP-RPA): the RPA correlation energy from the
+/// spin-summed dielectric `eps = I + Pi_alpha + Pi_beta`
+/// (`ferric_rpa::run_u_pdep_rpa`), on a UHF reference (default) or a ROHF one
+/// (`reference="rohf"`, semi-canonicalized per spin). The quadrature,
+/// truncation and eigensolver keywords and their defaults are `run_pdep_rpa`'s.
+///
+/// The reference is solved here, MOM-pinned after 5 DIIS iterations as the
+/// CLI's open-shell `pdep-rpa` does. To use a reference the caller converged
+/// (another guess, another stationary point), pass its spin densities as
+/// `dm0=(D_alpha, D_beta)` (`run_uhf`'s `dm0`): a converged pair restarts at
+/// that solution. Or save / read it through the reference-file keywords
+/// (`run_u_gw`'s). `dm0` together with a reference-file keyword is refused.
+#[pyfunction]
+#[pyo3(signature = (
+    mol, basis_set, auxbasis, *,
+    reference=None, dm0=None,
+    frozen_core=None, n_quad=None, quadrature=None, u0=None,
+    trunc_thresh=None, eigensolver_conv_thresh=None,
+    k_builder=None, chi0_sparsity=None, df_j_aux=None, df_k_aux=None,
+    memory_budget_gb=None,
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None,
+    save_reference=None, read_reference=None, reference_file=None,
+    read_reference_other_build=false, scf_ri_k_local=None,
+))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_u_pdep_rpa(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    auxbasis: &PyBasisSet,
+    reference: Option<&str>,
+    dm0: Option<&Bound<'_, PyAny>>,
+    frozen_core: Option<FrozenCoreArg>,
+    n_quad: Option<usize>,
+    quadrature: Option<&str>,
+    u0: Option<f64>,
+    trunc_thresh: Option<f64>,
+    eigensolver_conv_thresh: Option<f64>,
+    k_builder: Option<&str>,
+    chi0_sparsity: Option<&str>,
+    df_j_aux: Option<crate::AuxArg>,
+    df_k_aux: Option<crate::AuxArg>,
+    memory_budget_gb: Option<f64>,
+    scf_max_iter: Option<usize>,
+    scf_energy_conv: Option<f64>,
+    scf_density_conv: Option<f64>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
+    scf_ri_k_local: Option<f64>,
+) -> PyResult<PyPdepRpaResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
+    use ferric_rpa::config::{Chi0Sparsity, QuadratureConfig, QuadratureScheme, SternheimerConfig};
+    const WHO: &str = "run_u_pdep_rpa";
+    // Every keyword is checked before the SCF.
+    let spin = crate::gw::parse_open_shell_reference(reference, "run_pdep_rpa")?;
+    let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
+    let reference_file = ReferenceFile::new(
+        WHO,
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
+    if dm0.is_some() && reference_file.is_some() {
+        return Err(crate::errors::input_err(format!(
+            "{WHO}: dm0 names the reference's starting density and a reference-file keyword \
+             names a stored reference; pass one of them"
+        )));
+    }
+    if n_quad == Some(0) {
+        return Err(crate::errors::input_err(format!(
+            "{WHO}: n_quad must be at least 1 (got 0)"
+        )));
+    }
+    let df_aux = crate::DfAuxKwargs::new(df_j_aux, df_k_aux);
+    let scheme = QuadratureScheme::parse_config_str(quadrature)
+        .map_err(|e| crate::errors::input_err(format!("quadrature: {e}")))?;
+    let chi0_sparsity = Chi0Sparsity::parse_config_str(chi0_sparsity).map_err(make_err)?;
+    if let Chi0Sparsity::BoysScreened { .. } = chi0_sparsity.resolve(mol.inner.atoms.len()) {
+        return Err(crate::errors::input_err(format!(
+            "{WHO}: chi0_sparsity {chi0_sparsity:?} resolves to the Boys-screened chi0, which is \
+             closed-shell only; use chi0_sparsity=\"dense\" (or run_pdep_rpa on a closed shell)"
+        )));
+    }
+    if u0.is_some() && !scheme.honours_u0() {
+        eprintln!(
+            "warning: u0 is ignored by quadrature='minimax' (it derives u0 from \
+             n_quad); pass quadrature='gauss-legendre' or 'chebyshev-tan' to use it"
+        );
+    }
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
+    let sys = prepare(py, mol, basis_set)?;
+    let dm0 = match dm0 {
+        Some(d) => {
+            let n_spin = spin_counts(sys.mol(), WHO)?;
+            crate::blocks::checked_dm0_spin(Some(d), sys.basis(), n_spin, WHO)?
+        }
+        None => None,
+    };
+    let dfbs = prepare_aux(py, &sys, auxbasis)?;
+    let mut scf_config = df_aux.apply(rhf_config_conv(
+        k_builder,
+        budget_bytes_from_gb(memory_budget_gb),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
+    )?);
+    // MOM after 5 DIIS iterations, as the CLI's open-shell pdep-rpa and run_u_gw.
+    scf_config.mom_after_iter = 5;
+    let (scf, read_from) = match dm0 {
+        Some(d) => {
+            let kind = match spin {
+                ferric_scf::Spin::RestrictedOpen => crate::blocks::OpenShell::Rohf,
+                _ => crate::blocks::OpenShell::Uhf,
+            };
+            // A supplied density names the starting state: hold its occupied
+            // set from the first iteration, or the delayed MOM's aufbau steps
+            // refill a non-aufbau hole before MOM starts. ROHF has no such
+            // reference (MomReference::Initial is UHF/UKS only), so its
+            // occupation follows aufbau from the density's orbitals.
+            if matches!(kind, crate::blocks::OpenShell::Uhf) {
+                scf_config.mom_reference = ferric_scf::mom::MomReference::Initial;
+                scf_config.mom_after_iter = 0;
+            }
+            let (r, _) =
+                crate::blocks::solve_open_shell(py, kind, &sys, &scf_config, None, Some(&d))?;
+            (r.into_converged().map_err(make_err)?, None)
+        }
+        None => crate::reference_file::solve_open_shell_reference(
+            reference_file.as_ref(),
+            &sys,
+            &scf_config,
+            spin,
+        )?,
+    };
+    let cfg = ferric_rpa::PdepRpaConfig {
+        frozen_core: frozen_core.unwrap_or(0),
+        trunc_thresh: trunc_thresh.unwrap_or(1e-4),
+        eigensolver_max_vecs: 0,
+        eigensolver_conv_thresh: lanczos_conv_thresh_or(eigensolver_conv_thresh, 1e-6),
+        quadrature: QuadratureConfig {
+            scheme,
+            n_points: n_quad.unwrap_or(20),
+            u0: u0.unwrap_or(0.5),
+        },
+        sternheimer: SternheimerConfig::default(),
+        run_diagnostics: false,
+        eigensolver: ferric_rpa::Eigensolver::default(),
+        chi0_backend: ferric_rpa::config::Chi0Backend::default(),
+        chi0_sparsity,
+        memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
+        need_inv_dielectric_freq: false,
+        need_eigenvalues_freq: true,
+        verbose: false,
+    };
+    let r = py
+        .allow_threads(|| {
+            ferric_rpa::run_u_pdep_rpa_fitted_on(
+                &dfbs,
+                &scf,
+                &cfg,
+                &ferric_mp2::omega_ri::RiFit::Coulomb,
+            )
+        })
+        .map_err(make_err)?;
+    if !r.eigensolver_converged {
+        eprintln!(
+            "warning: U-PDEP-RPA eigensolver did not fully converge (best-effort Ritz pairs; \
+             eigenvalues_static/eigenpotentials are not verified to residual tolerance)"
+        );
+    }
+    let emol = sys.mol();
+    let certificate_data = ferric_rpa::certificate::pdep_rpa_certificate(
+        &with_read_route(
+            reference_certificate(emol, &scf, &scf_config, &basis_set.inner),
+            read_from,
+        ),
+        &auxbasis.inner.name,
+        &cfg,
+        &r,
+    );
+    Ok(PyPdepRpaResult {
+        certificate_data,
+        props: None,
+        property_warnings: Vec::new(),
+        written_files: Vec::new(),
+        density_matrix: None,
+        mo_coeffs: None,
+        orbital_energies: None,
+        gradient_data: None,
+        rhf_energy: scf.energy,
+        e_rpa: r.e_rpa,
+        total_energy: scf.energy + r.e_rpa,
+        n_eigenpotentials: r.n_eigenpotentials,
+        e_rpa_dft_diag: r.e_rpa_dft_diag,
+        eigensolver_converged: r.eigensolver_converged,
+        eigenvalues_static: r.eigenvalues_static,
+        eigenpotentials: r.eigenpotentials,
+        dressed_eigenvectors: r.dressed_eigenvectors,
+        inv_dielectric_freq: r.inv_dielectric_freq,
+        route: r.route.as_str(),
+        quad_freqs: r.quad_freqs,
+        quad_weights: r.quad_weights,
+        eigenvalues_freq: r.eigenvalues_freq,
+    })
+}
+
+// ── RPAx (TDHF-kernel) correlation energy ──
+
+/// `operator=` of [`run_rpax`]: a name (`"coulomb"`), `(name, omega)` for
+/// erf/erfc, or `(name, omega, r0)` for terf/terfc, in the raw Bohr units
+/// of [`crate::integrals::resolve_operator`].
+#[derive(FromPyObject)]
+pub(crate) enum OperatorSpec {
+    Name(String),
+    Omega((String, f64)),
+    Full((String, Option<f64>, Option<f64>)),
+}
+
+impl OperatorSpec {
+    fn resolve(&self) -> PyResult<Operator> {
+        let (name, omega, r0) = match self {
+            OperatorSpec::Name(n) => (n.as_str(), None, None),
+            OperatorSpec::Omega((n, w)) => (n.as_str(), Some(*w), None),
+            OperatorSpec::Full((n, w, r)) => (n.as_str(), *w, *r),
+        };
+        crate::integrals::resolve_operator(name, omega, r0)
+    }
+}
+
+/// RPAx (TDHF kernel) correlation energy on a closed-shell RHF result:
+/// `E = ½[E_pl(singlet) + 3 E_pl(triplet)]`, each channel's plasmon energy
+/// `½(ΣΩ − tr A)` from a dense eigensolve of `(A−B)^½(A+B)(A−B)^½`
+/// (`ferric_rpa::run_rpax`). `rhf` must be solved on `mol` / `basis_set`.
+///
+/// `auxbasis` selects the integral route of `J = (ia|jb)`, `J' = (ij|ab)`
+/// and `X' = (ib|ja)`, all from one factorization: a basis set is RI
+/// (`V^{-1/2}(P|pq)` in that fitting basis, the default route); `None` is
+/// exact four-centre integrals (dense `nbas⁴` AO tensor, small molecules,
+/// Coulomb/erf/erfc only).
+///
+/// `operator=` sets the interaction of every block (J, J′ and X′ alike):
+/// `"coulomb"` (default), `("erf", omega)`, `("erfc", omega)`, or
+/// `("terf", omega, r0)` / `("terfc", omega, r0)` (`omega=None` takes the
+/// Dutoi-linked value); omega in Bohr⁻¹, r0 in Bohr. The global memory pool
+/// is the budget; a run that cannot fit raises before the eigensolves.
+///
+/// Returns a dict: `e_corr` (None when a channel is unstable), `total_energy`
+/// (None likewise), `rhf_energy`, `second_order` (`½[E2(S) + 3E2(T)]`, equal
+/// to the MP2 of the same route), `mp2` (that MP2), `route` (`"ri"` or
+/// `"exact"`), `stable`, `channels`
+/// (one dict per channel: `channel`, `weight`, `plasmon` (None when
+/// unstable), `second_order`, `min_omega_sq` (the smallest Ω²; ≤ 0 is the
+/// instability), `min_eig_a_plus_b`, `min_eig_a_minus_b`, `stable`) and
+/// `certificate`. An unstable channel never yields a NaN.
+#[pyfunction]
+#[pyo3(signature = (mol, basis_set, auxbasis, rhf, frozen_core=None, operator=None))]
+pub(crate) fn run_rpax(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    auxbasis: Option<&PyBasisSet>,
+    rhf: PyRef<'_, PyRhfResult>,
+    frozen_core: Option<FrozenCoreArg>,
+    operator: Option<OperatorSpec>,
+) -> PyResult<Py<pyo3::types::PyDict>> {
+    let fc = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);
+    let op = match &operator {
+        Some(spec) => spec.resolve()?,
+        None => Operator::coulomb(),
+    };
+    let sys = prepare(py, mol, basis_set)?;
+    let dfbs = auxbasis.map(|a| prepare_aux(py, &sys, a)).transpose()?;
+    let scf = Arc::clone(&rhf.scf_data);
+    sys.check_restricted_reference(&scf).map_err(make_err)?;
+    let (ints, route, aux_label) = match &dfbs {
+        Some(d) => (
+            ferric_rpa::RingIntegrals::Ri(d.basis()),
+            "ri",
+            auxbasis.map_or(String::new(), |a| a.inner.name.clone()),
+        ),
+        None => (
+            ferric_rpa::RingIntegrals::Exact,
+            "exact",
+            "exact".to_string(),
+        ),
+    };
+    let r = py
+        .allow_threads(|| ferric_rpa::run_rpax(sys.mol(), sys.basis(), ints, op, &scf, fc, None))
+        .map_err(make_err)?;
+    let d = pyo3::types::PyDict::new(py);
+    let e_corr = r.e_corr;
+    d.set_item("e_corr", e_corr)?;
+    d.set_item("total_energy", r.total_energy())?;
+    d.set_item("rhf_energy", r.reference_energy)?;
+    d.set_item("second_order", r.second_order)?;
+    d.set_item("mp2", r.mp2)?;
+    d.set_item("route", route)?;
+    d.set_item("stable", e_corr.is_some())?;
+    let channels = pyo3::types::PyList::empty(py);
+    for c in &r.channels {
+        let cd = pyo3::types::PyDict::new(py);
+        cd.set_item("channel", &c.channel)?;
+        cd.set_item("weight", c.weight)?;
+        cd.set_item("plasmon", c.plasmon)?;
+        cd.set_item("second_order", c.second_order)?;
+        cd.set_item("min_omega_sq", c.stability.min_omega_sq)?;
+        cd.set_item("min_eig_a_plus_b", c.stability.min_eig_a_plus_b)?;
+        cd.set_item("min_eig_a_minus_b", c.stability.min_eig_a_minus_b)?;
+        cd.set_item("stable", c.stability.stable)?;
+        channels.append(cd)?;
+    }
+    d.set_item("channels", channels)?;
+    let certificate =
+        ferric_rpa::certificate::rpax_certificate(&rhf.certificate_data, &aux_label, fc, &op);
+    d.set_item("certificate", certificate_dict(py, &certificate)?)?;
+    Ok(d.unbind())
 }

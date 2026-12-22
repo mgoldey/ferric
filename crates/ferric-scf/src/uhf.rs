@@ -604,9 +604,9 @@ pub fn solve_uhf_with_hook(
 /// (`spin_natural_orbitals`), so the first iteration runs at `D_σ` itself
 /// when `D_σ` is idempotent with `nocc_σ` electrons (a converged SCF
 /// density), and at its `nocc_σ`-orbital aufbau projection otherwise.
-/// `guess_basis` does not apply. As for any start, a closed shell
-/// (`nocc_α = nocc_β`) has its β HOMO and LUMO turned by 0.1 rad when the
-/// overlap retains a virtual orbital.
+/// `guess_basis` does not apply. The β HOMO/LUMO turn of a closed-shell start
+/// (`UhfConfig::uhf_mix_beta_frontier`) is skipped here, so a converged
+/// closed-shell density restarts on its own stationary state.
 pub fn solve_uhf_from_spin_densities(
     ctx: &ParallelContext,
     mol: &Molecule,
@@ -618,6 +618,9 @@ pub fn solve_uhf_from_spin_densities(
 ) -> Result<ScfResult, FerricError> {
     let s = ferric_integrals::oneelectron::overlap(prep);
     let (nocc_a, nocc_b) = nocc_ab(mol)?;
+    let mut config = config.clone();
+    config.uhf_mix_beta_frontier = false;
+    let config = &config;
     let c_a = spin_natural_orbitals(&s, densities.0, nocc_a, "alpha")?;
     let c_b = spin_natural_orbitals(&s, densities.1, nocc_b, "beta")?;
     let Some(hook) = hook else {
@@ -803,6 +806,7 @@ fn solve_uhf_impl(
 ) -> Result<ScfResult, FerricError> {
     crate::mom::check_reference(config, "UHF", true)?;
     crate::incore_jk::begin_scf(bounds);
+    config.k_builder_route.set(None);
     // The response, Newton and stability builds on these bounds follow the
     // SCF's contraction rotation (`direct_jk::gc_rotation::GcSlot`).
     bounds.gc.set_request(config.gc_rotation);
@@ -815,7 +819,7 @@ fn solve_uhf_impl(
     // builders are driven in the iteration loop. All `None` on the molecular
     // path. `inj_xc` is the injected (periodic) spin-polarized XC; its
     // `supports_polarized()` was checked by solve_uhf_injected.
-    let (pre_env, mut inj_jk, inj_xc) = crate::driver::split_injection(inj);
+    let (pre_env, inj_jk, inj_xc) = crate::driver::split_injection(inj);
 
     // Build UKS XC contribution once. None for pure UHF.
     let mut xc_contrib = crate::driver::uks_xc_contribution(mol, prep, config, ctx)?;
@@ -843,6 +847,7 @@ fn solve_uhf_impl(
     // into hcore once, byte-identical to plain hcore for all-electron bases),
     // V_nn(+external), COSMO/PCM contexts, resolved memory budget, RSH
     // fitters. One construction serving all six SCF variants (crate::driver).
+    crate::rsh_lr::refuse_nondefault(config, k_mix.omega, "unrestricted (UHF/UKS) SCF")?;
     let env = crate::driver::prepare_timed(
         &mut phases,
         ctx,
@@ -853,6 +858,7 @@ fn solve_uhf_impl(
         pre_env,
         crate::driver::xc_plan(xc_contrib.as_deref()),
     )?;
+    crate::driver::refuse_exact_sr(&env, "unrestricted (UHF/UKS) SCF")?;
     let rsh_response = crate::driver::rsh_response(&env, k_mix);
     let n = prep.nbasis();
     let (nocc_a, nocc_b) = uhf_nocc(mol)?;
@@ -867,13 +873,6 @@ fn solve_uhf_impl(
     let diag_a = crate::symmetric::FockDiag::new(sym.map(|p| p.0), &env.s, plain)?;
     let diag_b = crate::symmetric::FockDiag::new(sym.map(|p| p.1), &env.s, plain)?;
     phases.stop(orth_t);
-    let guess = uhf_initial_mos(
-        &mut phases,
-        (ctx, mol, prep, bounds, config),
-        (&env, &x, (&diag_a, &diag_b)),
-        (nocc_a, nocc_b),
-        (initial_mos, &mut inj_jk, sym.is_some()),
-    )?;
 
     // UHF extrapolates with `step_pair`, which fills the β histories as well —
     // FOUR n×n matrices per subspace entry, twice RHF's.
@@ -968,6 +967,16 @@ fn solve_uhf_impl(
             omega: k_mix.omega,
         },
     )?;
+    // The guess runs on the SCF's own J/K builders (`OpenShellJk::guess_jk`),
+    // so it comes after them: the in-core store, RI-J and RI-K it uses are
+    // the ones the iterations then reuse.
+    let guess = uhf_initial_mos(
+        &mut phases,
+        (ctx, mol, prep, bounds, config),
+        (&env, &x, (&diag_a, &diag_b)),
+        (nocc_a, nocc_b),
+        (initial_mos, &mut jk, sym.is_some()),
+    )?;
     // Newton and TRAH rebuild an integer density after each step; under
     // fractional occupation they stay off (see second_order_blocked_by_fractional_occ).
     let fractional_blocks_second_order = second_order_blocked_by_fractional_occ(config);
@@ -994,6 +1003,11 @@ fn solve_uhf_impl(
         c_k,
         effective_level_shift: crate::driver::effective_level_shift(config),
         fractional_blocks_second_order,
+        stall_rescue: stall_rescue_eligible(
+            config,
+            fractional_blocks_second_order,
+            fock_mod.is_some() || jk.inj_jk.is_some() || sym.is_some(),
+        ),
         fock_mod,
         pluggable_k_kind,
         df_jk_route,
@@ -1002,16 +1016,25 @@ fn solve_uhf_impl(
     let mut st = UhfState::new(&inp, guess);
 
     for iter in 1..=config.max_iter {
-        ctx.check_interrupted()?;
+        // The interrupt check and the COSX schedule are rank-local steps
+        // before this iteration's first collective (inside the Fock build).
+        // Their outcome is settled in the Fock vote below rather than by an
+        // early return, which would leave the other ranks in that first
+        // collective: the build runs regardless (an interrupt makes the
+        // builders skip their quartet work, and a failed schedule switch
+        // keeps the previous, collective-free COSX builder), then the vote
+        // fails every rank.
         // COSX grid schedule: a pending coarse -> production switch rebuilds
         // the builder and restarts DIIS here, before this iteration's K.
-        crate::cosx_schedule::before_k_build(
-            &mut jk.cosx_sched,
-            iter,
-            &mut jk.pluggable_k,
-            &mut st.diis,
-            &k_args,
-        )?;
+        let head = ctx.check_interrupted().and_then(|()| {
+            crate::cosx_schedule::before_k_build(
+                &mut jk.cosx_sched,
+                iter,
+                &mut jk.pluggable_k,
+                &mut st.diis,
+                &k_args,
+            )
+        });
         let d_total = &st.d_a + &st.d_b;
         let direct_incremental = jk.begin_iteration(iter);
         let fock = jk.build_fock(
@@ -1025,7 +1048,7 @@ fn solve_uhf_impl(
         );
         // As in RHF: the Fock assembly and the energy stage are agreed
         // before the root-state broadcast.
-        let (f_a, f_b) = agree_ok(ctx, fock, stage::SCF_FOCK_BUILD)?;
+        let (f_a, f_b) = agree_ok(ctx, head.and(fock), stage::SCF_FOCK_BUILD)?;
         (st.f_a, st.f_b) = (f_a, f_b);
         let energy = st.energy(&inp, &mut xc, &d_total, hook.as_mut(), &mut phases);
         let energy = agree_ok(ctx, energy, stage::SCF_ENERGY_STAGE)?;
@@ -1137,9 +1160,9 @@ fn uhf_initial_mos(
         ),
     ),
     (nocc_a, nocc_b): (usize, usize),
-    (initial_mos, inj_jk, blocked): (
+    (initial_mos, jk, blocked): (
         Option<(&Array2<f64>, &Array2<f64>)>,
-        &mut Option<(Box<dyn JBuilder + '_>, Box<dyn KBuilder + '_>)>,
+        &mut crate::driver::OpenShellJk<'_>,
         bool,
     ),
 ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
@@ -1155,7 +1178,7 @@ fn uhf_initial_mos(
             )));
         }
         (ca0.clone(), cb0.clone())
-    } else if let Some((ij, ik)) = inj_jk.as_mut() {
+    } else if let Some((ij, ik)) = jk.inj_jk.as_mut() {
         // Injected (periodic) path: never the molecular build_jk / MINAO.
         // An explicit density builds the guess Fock from the INJECTED J/K;
         // otherwise the core guess, identical to the molecular hcore branch.
@@ -1167,9 +1190,9 @@ fn uhf_initial_mos(
                 (c.clone(), c)
             }
         }
-    } else if let Some((ga, gb)) =
-        uhf_guess_mos(ctx, mol, prep, bounds, config, h, (diag_a, diag_b))?
-    {
+    } else if let Some((ga, gb)) = uhf_guess_mos(mol, prep, config, h, (diag_a, diag_b), |d| {
+        jk.guess_jk((ctx, prep, bounds, config.integral_thresh), d)
+    })? {
         (ga, gb)
     } else {
         // hcore guess: get MO coefficients from H' = Xᵀ H X (canonical-orthog).
@@ -1177,7 +1200,13 @@ fn uhf_initial_mos(
         let _ = hcore_guess(s, h, nocc_a.max(1))?; // sanity check it succeeds
         (diag_a.run(h)?.1, diag_b.run(h)?.1)
     };
-    mix_beta_homo_lumo(&mut c_b, nocc_a, nocc_b, x.ncols(), blocked);
+    mix_beta_homo_lumo(
+        &mut c_b,
+        nocc_a,
+        nocc_b,
+        x.ncols(),
+        blocked || !config.uhf_mix_beta_frontier,
+    );
     phases.stop(guess_t);
     Ok((c_a, c_b))
 }
@@ -1219,6 +1248,8 @@ struct UhfInputs<'r, 'e> {
     effective_level_shift: f64,
     /// See `second_order_blocked_by_fractional_occ`.
     fractional_blocks_second_order: bool,
+    /// Whether a stalled DIIS may turn on a level shift ([`StallRescue`]).
+    stall_rescue: bool,
     /// The cDFT (or other external) Fock modifier.
     fock_mod: Option<UhfFockMod<'r>>,
     pluggable_k_kind: Option<KBuilderKind>,
@@ -1259,6 +1290,8 @@ struct UhfState {
     /// This iteration's per-spin AO commutators `F_σ D_σ S − S D_σ F_σ`.
     err_a: Array2<f64>,
     err_b: Array2<f64>,
+    /// Commutator scratch, reused across iterations and spins.
+    comm_scratch: crate::diis::CommutatorScratch,
     /// Coupled α/β DIIS — single subspace, joint error norm. PySCF-style.
     /// Independent per-spin DIIS desyncs α and β on cations (e.g. H2O+ took
     /// 421 iterations to converge with independent DIIS; coupled converges
@@ -1290,6 +1323,8 @@ struct UhfState {
     /// Trust-region augmented-Hessian state; the undo pair is the α/β MOs
     /// the pending step departed from.
     trah: crate::driver::TrahLoop<(Array2<f64>, Array2<f64>)>,
+    /// Turns on a level shift when a default DIIS run stalls.
+    stall: StallRescue,
 }
 
 impl UhfState {
@@ -1333,12 +1368,14 @@ impl UhfState {
             f_b: Array2::zeros((0, 0)),
             err_a: Array2::zeros((0, 0)),
             err_b: Array2::zeros((0, 0)),
+            comm_scratch: Default::default(),
             diis: Diis::new(config.diis_size),
             exit_gate: UhfExitGate::default(),
             mon: crate::driver::ScfMonitor::new(),
             last_report: None,
             last_induced_dipoles: None,
             trah: crate::driver::TrahLoop::new(config),
+            stall: StallRescue::new(inp.stall_rescue),
         }
     }
 
@@ -1441,18 +1478,27 @@ impl UhfState {
     ) -> (crate::rhf::ConvergenceSignals, f64) {
         let config = inp.config;
         let s = &inp.env.s;
-        let (f_a, f_b, d_a, d_b) = (&self.f_a, &self.f_b, &self.d_a, &self.d_b);
-        // DIIS errors per spin: F_σ D_σ S − S D_σ F_σ. Serial section (outside
-        // any rayon region): runs at the serial BLAS thread count.
+        // DIIS errors per spin: F_σ D_σ S − S D_σ F_σ, through the shared
+        // commutator (n²·nocc_σ from the cached C_occ,σ of D_σ = C Cᵀ; the
+        // (F D) S form when the cache is empty: fractional occupations, or no
+        // electrons of that spin). Fixed tiles: the same bits at any thread
+        // count.
         let commutator_t = phases.begin("diis_commutator");
-        (self.err_a, self.err_b) = ferric_integrals::blas_threads::with_blas_threads(
-            ferric_integrals::blas_threads::opt_in_blas_threads(),
-            || {
-                (
-                    f_a.dot(d_a).dot(s) - s.dot(d_a).dot(f_a),
-                    f_b.dot(d_b).dot(s) - s.dot(d_b).dot(f_b),
-                )
-            },
+        crate::diis::fds_commutator(
+            &self.f_a,
+            s,
+            &self.d_a,
+            self.d_occ_a.as_ref().map(|c| (c, 1.0)),
+            &mut self.comm_scratch,
+            &mut self.err_a,
+        );
+        crate::diis::fds_commutator(
+            &self.f_b,
+            s,
+            &self.d_b,
+            self.d_occ_b.as_ref().map(|c| (c, 1.0)),
+            &mut self.comm_scratch,
+            &mut self.err_b,
         );
         phases.stop(commutator_t);
         let mon = &self.mon;
@@ -1469,6 +1515,7 @@ impl UhfState {
             err_max,
             energy_conv: config.energy_conv,
             density_conv: config.density_conv,
+            density_max_conv: config.density_max_conv,
             // The open-shell solvers rebuild J/K from the full density every
             // iteration by default (measured: rounding-level dE). The opt-in
             // incremental path (`FERRIC_SCF_UHF_INCREMENTAL`) is not characterised.
@@ -1691,7 +1738,7 @@ impl UhfState {
                 &d_b,
                 nocc_a,
                 nocc_b,
-                xc.xc_contrib.is_some(),
+                xc.xc_contrib.as_deref(),
                 inp.k_mix,
                 inp.env.ooc_budget,
                 inp.fock_mod.is_some(),
@@ -1708,7 +1755,7 @@ impl UhfState {
                     ctx,
                     inp.mol,
                     inp.prep,
-                    &config.cosx,
+                    &crate::fock_assembly::cosx_config_for_scf(&config.cosx, inp.bounds)?,
                     fg,
                     inp.env.ooc_budget,
                     energy,
@@ -1716,6 +1763,14 @@ impl UhfState {
                         (&d_a, &jk.k_a_buf, -0.5 * inp.c_k),
                         (&d_b, &jk.k_b_buf, -0.5 * inp.c_k),
                     ],
+                    // RIJCOSX: `j_buf` holds the fitted J(D_a + D_b) of the
+                    // same build.
+                    jk.df_j.is_some().then_some(crate::cosx_k::FinalPassJ {
+                        d_total: &density_total,
+                        j_scf: &jk.j_buf,
+                        bounds: inp.bounds,
+                        thresh: config.integral_thresh,
+                    }),
                 )?;
                 (rec.e_final, Some(rec))
             }
@@ -1731,6 +1786,7 @@ impl UhfState {
             &[nocc_a, nocc_b],
         );
         Ok(ScfResult {
+            pcm: inp.config.pcm.clone(),
             guess_basis: None,
             spin: Spin::Unrestricted,
             energy,
@@ -1760,6 +1816,7 @@ impl UhfState {
             xc: None,
             cosx_final,
             cosx_schedule: crate::cosx_schedule::record(&jk.cosx_sched),
+            rsh_lr: None,
             convergence: last_report,
             precision: Default::default(),
             relativistic: None,
@@ -1787,6 +1844,7 @@ impl UhfState {
         };
         let density_total = &self.d_a + &self.d_b;
         ScfResult {
+            pcm: inp.config.pcm.clone(),
             guess_basis: None,
             spin: Spin::Unrestricted,
             energy: self.mon.prev_e,
@@ -1811,6 +1869,7 @@ impl UhfState {
             xc: None,
             cosx_final: None,
             cosx_schedule: crate::cosx_schedule::record(&jk.cosx_sched),
+            rsh_lr: None,
             convergence: self.last_report,
             precision: Default::default(),
             relativistic: None,
@@ -1844,6 +1903,13 @@ impl UhfState {
         jk: &mut crate::driver::OpenShellJk<'_>,
         (iter, energy, err_max): (usize, f64, f64),
     ) -> Result<UhfStep, FerricError> {
+        if self.stall.observe(err_max) && inp.config.verbose {
+            eprintln!(
+                "[uhf] iter {iter}: DIIS error stopped falling (err_max {err_max:.2e}); \
+                 shifting the virtual orbitals by {STALL_LEVEL_SHIFT} Eh (ramped down \
+                 with err_max) for the rest of the solve"
+            );
+        }
         let (step, after_rejection, collapsed) =
             self.trah_step(inp, xc, jk, (iter, energy, err_max))?;
         if let Some(step) = step {
@@ -2173,15 +2239,19 @@ impl UhfState {
         // anchored to the unshifted Fock. Ramped by err_max
         // (`driver::open_shell_level_shift_ramp`) so the converged Fock is the
         // unshifted stationary point.
-        if inp.effective_level_shift > 0.0 && iter > 1 {
+        let level_shift = if self.stall.armed {
+            inp.effective_level_shift.max(STALL_LEVEL_SHIFT)
+        } else {
+            inp.effective_level_shift
+        };
+        if level_shift > 0.0 && iter > 1 {
             let err_max = self
                 .err_a
                 .iter()
                 .chain(self.err_b.iter())
                 .map(|v| v.abs())
                 .fold(0.0_f64, f64::max);
-            let shift_eff =
-                crate::driver::open_shell_level_shift_ramp(inp.effective_level_shift, err_max);
+            let shift_eff = crate::driver::open_shell_level_shift_ramp(level_shift, err_max);
             if shift_eff > 0.0 {
                 let (shift_a, shift_b) =
                     virtual_level_shift_terms(&self.c_a, &self.c_b, nocc_a, nocc_b, s, shift_eff);
@@ -2313,11 +2383,13 @@ fn uks_fxc_response<'s>(
 /// closure. Passing `None` on a KS reference does not fail; it silently
 /// analyses the **HF** orbital Hessian at the **KS** density, producing a
 /// λ_min for an operator nobody asked about, presented with the same
-/// confidence as a correct one. So for `xc.is_some()` this builds the SAME
-/// [`crate::rohf::FxcKernelStore`] the UKS Newton branch a few hundred lines
-/// above builds at the same (d_α, d_β) reference (LDA, GGA, hybrid, RSH and
-/// τ-only meta-GGA); where the reference is not analysable (VV10, a Fock
-/// modifier) it SKIPS with a printed reason.
+/// confidence as a correct one. So for `xc.is_some()` this builds the dense
+/// [`crate::rohf::FxcKernelStore`] at the same (d_α, d_β) reference (LDA,
+/// GGA, hybrid, RSH and τ-only meta-GGA), or, when it does not fit the
+/// memory budget, the SCF's screened f_xc response
+/// ([`crate::rohf::dense_first_polarized_fxc_response`]); where the reference
+/// is not analysable (VV10, a Fock modifier, neither tier fits) it SKIPS with
+/// a printed reason.
 #[allow(clippy::too_many_arguments)]
 fn stability_uhf<'r>(
     ctx: &ParallelContext,
@@ -2333,7 +2405,7 @@ fn stability_uhf<'r>(
     d_b: &Array2<f64>,
     nocc_a: usize,
     nocc_b: usize,
-    has_xc: bool,
+    xc_contrib: Option<&dyn ferric_dft::xc_trait::UksXcContribution>,
     k_mix: ferric_dft::xc_trait::KMix,
     ooc_budget: usize,
     fock_modified: bool,
@@ -2360,15 +2432,27 @@ fn stability_uhf<'r>(
         return None;
     }
 
-    let fxc_store = if has_xc {
-        let grid = config
-            .dft_grid
-            .clone()
-            .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
+    // The dense f_xc store, charged while it lives and gated on the live
+    // headroom (it sits beside the resident KS cache); when it does not fit,
+    // the SCF's screened response (no second AO cache), else a skip.
+    let has_xc = xc_contrib.is_some();
+    let fxc_storage = if has_xc {
         let name = config.xc.as_deref().expect("has_xc implies Some(xc)");
-        match crate::rohf::FxcKernelStore::build(mol, prep, &grid, name, config.xc_omega, d_a, d_b)
-        {
-            Ok(s) => Some(s),
+        match crate::rohf::dense_first_polarized_fxc_response(
+            xc_contrib,
+            (mol, prep, config, name),
+            (d_a, d_b),
+            crate::rohf::dense_fxc_limit(config),
+        ) {
+            Ok((f, tier)) => {
+                if tier == crate::rohf::FxcTier::Screened {
+                    eprintln!(
+                        "SCF stability: the dense f_xc kernel does not fit the memory budget; \
+                         using the SCF's screened f_xc response (its own grid and AO cache)."
+                    );
+                }
+                Some(f)
+            }
             Err(e) => {
                 eprintln!(
                     "SCF stability: check requested but SKIPPED — the f_xc response kernel could \
@@ -2381,7 +2465,6 @@ fn stability_uhf<'r>(
     } else {
         None
     };
-    let fxc_storage = fxc_store.as_ref().map(|s| s.response());
     let fxc_ref: Option<&crate::rohf_newton::FxcResponse<'_>> = fxc_storage.as_deref();
 
     let f_a_mo = c_a.t().dot(f_a).dot(c_a);
@@ -2635,7 +2718,7 @@ impl UhfExitGate {
             .prev_err_max
             .replace(it.err_max)
             .unwrap_or(f64::INFINITY);
-        let plain = crate::rhf::scf_converged(it.sig, econv, dconv);
+        let plain = crate::rhf::scf_converged(it.sig, econv, dconv, config.density_max_conv);
         // A degenerate flip engages the occupation pin instead of being
         // accepted (see `FlipPin`); once held, no flip is left to accept.
         let ks = it.xc_active.contains(&true);
@@ -3148,6 +3231,88 @@ fn density_fractional(c: &Array2<f64>, eps: &[f64], nocc: usize) -> Option<Array
     Some(d)
 }
 
+/// The virtual-block level shift (Eh) a stalled UHF/UKS run turns on, ramped
+/// down with `err_max` like an explicit `level_shift`
+/// ([`crate::driver::open_shell_level_shift_ramp`]), so the converged state is
+/// the unshifted one. 0.5 Eh is NWChem's default open-shell shift.
+pub(crate) const STALL_LEVEL_SHIFT: f64 = 0.5;
+
+/// The stall window over `err_max` ([`crate::rhf::stall_detected`]): the
+/// running minimum of the last five iterations has not dropped below 0.9x
+/// that of the five before.
+const STALL_RESCUE_WINDOW: usize = 5;
+
+/// Whether a default UHF/UKS run may turn on a level shift when DIIS stalls.
+///
+/// Only when the input chose no convergence aid of its own: no `level_shift`
+/// (an explicit 0 included, which is how to switch the rescue off), no
+/// `newton_trigger` or `trah_trigger`, no fractional occupation
+/// or smearing, no MOM, and none of `blocked` (a cDFT Fock modifier, injected
+/// periodic operators, a symmetry-blocked solve).
+fn stall_rescue_eligible(
+    config: &UhfConfig,
+    fractional_blocks_second_order: bool,
+    blocked: bool,
+) -> bool {
+    // `meta_gga_auto_level_shift` is cleared whenever `level_shift` was given,
+    // so an explicit `level_shift = 0` keeps the solve unshifted.
+    config.level_shift <= 0.0
+        && config.meta_gga_auto_level_shift
+        && config.newton_trigger <= 0.0
+        && config.trah_trigger.is_none()
+        && !config.fractional_occ
+        && !fractional_blocks_second_order
+        && !config.smearing_sigma.is_some_and(|s| s > 0.0)
+        && config.mom_after_iter == 0
+        && config.mom_reference != crate::mom::MomReference::Initial
+        && !blocked
+}
+
+/// Turns on a level shift once a default UHF/UKS DIIS run stops reducing its
+/// error.
+///
+/// Open-shell cations of weakly bound clusters, like (H2O)n+, have a hole that
+/// can sit on any of several nearly degenerate fragment orbitals. Coupled
+/// α/β DIIS moves it between them, so the error plateaus: on a chain of 32
+/// waters (PBE0/def2-SVP) it stayed between 5e-2 and 0.2 while the energy
+/// climbed to 0.2 Eh above its best, and the run never converged. With the
+/// shift on from iteration 11 it converges in 128 iterations, 59 mEh below
+/// the lowest energy DIIS reached. A larger DIIS subspace, ADIIS/EDIIS and a
+/// smaller guess basis did not help; MOM converged to higher states;
+/// second-order steps (Newton, TRAH) cut iterations but each cost 20 to 40
+/// DIIS steps of wall time.
+///
+/// A run whose DIIS error keeps falling never trips the window, so its
+/// iterations and its energy stay exactly as before. A run that stalls and
+/// recovers by itself can take a few more iterations: (H2O)16+ trips at
+/// iteration 19 and takes 69 iterations instead of 65, to the same energy.
+#[derive(Debug)]
+struct StallRescue {
+    eligible: bool,
+    history: Vec<f64>,
+    armed: bool,
+}
+
+impl StallRescue {
+    fn new(eligible: bool) -> Self {
+        Self {
+            eligible,
+            history: Vec::new(),
+            armed: false,
+        }
+    }
+
+    /// Record this iteration's `err_max`; `true` on the iteration that arms.
+    fn observe(&mut self, err_max: f64) -> bool {
+        if !self.eligible || self.armed {
+            return false;
+        }
+        self.history.push(err_max);
+        self.armed = crate::rhf::stall_detected(&self.history, STALL_RESCUE_WINDOW, err_max);
+        self.armed
+    }
+}
+
 /// Whether `fractional_occ` keeps the second-order (Newton / TRAH) steps off.
 ///
 /// Both steps rotate the orbitals and rebuild the integer density
@@ -3238,85 +3403,48 @@ fn diagonalize(f: &Array2<f64>, x: &Array2<f64>) -> Result<(Vec<f64>, Array2<f64
 ///
 /// # Why the guess Fock is built with plain Coulomb J/K even under RSH/DFT
 ///
-/// This is a GUESS. `build_jk` uses `bounds.op`, which is the operator the
-/// whole SCF was set up with, and adds no XC. Under a range-separated or DFT
-/// reference the guess Fock is therefore not the converged Fock — which is
-/// fine and is what every SAD-style guess in every code does — but it means
-/// this function must never be mistaken for a converged-Fock builder.
+/// This is a GUESS. `guess_jk` returns `J[D]` and `K[D]` of the operator the
+/// whole SCF was set up with (`bounds.op`) and no XC. Under a
+/// range-separated or DFT reference the guess Fock is therefore not the
+/// converged Fock — which is fine and is what every SAD-style guess in every
+/// code does — but it means this function must never be mistaken for a
+/// converged-Fock builder.
+///
+/// # One J/K build
+///
+/// `guess_jk` is called once, at `D`. K is linear in D, so the per-spin
+/// `K[D/2]` is `K[D]/2` (exact in floating point; see
+/// [`crate::guess::four_centre_guess_jk`] for the one screening caveat).
+/// Until 2026-12-05 this built J/K a second time at `D/2` only for that K.
 fn uhf_guess_mos(
-    ctx: &ParallelContext,
     mol: &Molecule,
     prep: &PreparedBasis,
-    bounds: &SchwarzBounds,
     config: &UhfConfig,
     h: &Array2<f64>,
     diags: (
         &crate::symmetric::FockDiag<'_>,
         &crate::symmetric::FockDiag<'_>,
     ),
+    guess_jk: impl FnOnce(&Array2<f64>) -> Result<(Array2<f64>, Array2<f64>), FerricError>,
 ) -> Result<Option<(Array2<f64>, Array2<f64>)>, FerricError> {
-    let n = prep.nbasis();
-
-    // Which density? An explicit one wins; otherwise the MINAO projection,
-    // which is exactly what `rhf.rs` resolves for the same two config fields.
-    let d_total = if let Some(d0) = config.init_guess_density.as_ref() {
-        if d0.dim() != (n, n) {
-            return Err(FerricError::General(format!(
-                "UHF: init_guess_density shape {:?} != ({n},{n})",
-                d0.dim()
-            )));
-        }
-        d0.clone()
-    } else if config.use_sad_guess {
-        match crate::driver::minao_or_report("UHF", mol, prep) {
-            Some(d) => d,
-            None => return Ok(None),
-        }
-    } else {
+    let Some(d_total) = crate::guess::open_shell_guess_density("UHF", mol, prep, config)? else {
         return Ok(None);
     };
-
-    // Split the spin-summed guess density evenly and build F_α = F_β at it,
-    // with the guess's own builds (`SchwarzBounds::for_guess`): unrotated and
-    // on the legacy digest, whatever the SCF's contraction rotation and
-    // digest.
-    let d_spin = &d_total * 0.5;
-    let bounds = &bounds.for_guess();
-    let mut j = Array2::<f64>::zeros((n, n));
-    let mut k = Array2::<f64>::zeros((n, n));
-    if let Err(e) = crate::rhf::build_jk(
-        ctx,
-        prep,
-        bounds,
-        config.integral_thresh,
-        &d_total,
-        &mut j,
-        &mut k,
-    ) {
-        if crate::rhf::scf_trace() {
-            eprintln!("UHF guess: J build at the guess density failed ({e:?}); using hcore");
+    // Split the spin-summed guess density evenly (D_α = D_β = D/2) and build
+    // F_α = F_β at it.
+    let (j, k) = match guess_jk(&d_total) {
+        Ok(jk) => jk,
+        Err(e) => {
+            if crate::rhf::scf_trace() {
+                eprintln!("UHF guess: J/K build at the guess density failed ({e:?}); using hcore");
+            }
+            return Ok(None);
         }
-        return Ok(None);
-    }
-    let mut k_spin = Array2::<f64>::zeros((n, n));
-    if let Err(e) = crate::rhf::build_jk(
-        ctx,
-        prep,
-        bounds,
-        config.integral_thresh,
-        &d_spin,
-        &mut j.clone(),
-        &mut k_spin,
-    ) {
-        if crate::rhf::scf_trace() {
-            eprintln!("UHF guess: K build at the guess density failed ({e:?}); using hcore");
-        }
-        return Ok(None);
-    }
+    };
 
     // The UHF Fock convention, matching this file's own assembly below:
     //   F_σ = h + J[D_α + D_β] − K[D_σ].
-    let f_guess = h + &j - &k_spin;
+    let f_guess = h + &j - &(&k * 0.5);
     match (diags.0.run(&f_guess), diags.1.run(&f_guess)) {
         (Ok((ea, ca)), Ok((eb, cb))) => {
             let (nocc_a, nocc_b) = nocc_ab(mol)?;
@@ -3890,15 +4018,10 @@ mod tests {
             xc: Some("LDA".into()),
             ..Default::default()
         };
-        let (_, cb) = uhf_guess_mos(
-            &ParallelContext::default(),
-            &mol,
-            &prep,
-            &bounds,
-            &config,
-            &h,
-            (&da, &db),
-        )
+        let ctx = ParallelContext::default();
+        let (_, cb) = uhf_guess_mos(&mol, &prep, &config, &h, (&da, &db), |d| {
+            crate::guess::four_centre_guess_jk(&ctx, &prep, &bounds, config.integral_thresh, d)
+        })
         .unwrap()
         .expect("MINAO guess");
         let (i, a) = (3usize, 4usize); // β: 4 occupied, the π pair is columns 3, 4
@@ -3919,6 +4042,74 @@ mod tests {
             cb[(p, i)],
             cb[(p, a)]
         );
+    }
+
+    /// Anchor for the one-build UHF guess: the guess MOs from ONE J/K pass
+    /// at D with `K[D/2] = K[D]/2` give the same per-spin occupied densities
+    /// as the pre-2026-12-05 two-pass guess (J/K at D, then again at D/2 for
+    /// K), built here independently. CH3 / cc-pVDZ (no degenerate frontier)
+    /// and OH / STO-3G (the β π pair straddles the occupation, so the
+    /// canonicalised hole orientation is compared too). Asserted to 1e-13;
+    /// MEASURED 2026-12-05: bit-identical (0) on both, since `K[D]·½` is
+    /// `K[D/2]` term by term and no quartet sits between the two screens.
+    /// Mutation: dropping the ½ (`F = h + J − K[D]`) fails both systems.
+    #[test]
+    fn one_build_uhf_guess_matches_the_two_build_guess() {
+        let cases = [
+            (
+                "4\nCH3\nC 0 0 0\nH 1.079 0 0\nH -0.5395 0.934441 0\nH -0.5395 -0.934441 0\n",
+                "cc-pvdz",
+            ),
+            ("2\nOH\nO 0 0 0\nH 0 0 0.98\n", "sto-3g"),
+        ];
+        for (xyz, basis_name) in cases {
+            let mol = Molecule::parse_xyz(xyz, 0, 2).unwrap();
+            let bs = basis::bundled(basis_name).unwrap();
+            let prep = PreparedBasis::new(&mol, &bs).unwrap();
+            let bounds =
+                SchwarzBounds::compute(ferric_integrals::operator::Operator::coulomb(), &prep)
+                    .unwrap();
+            let s = oneelectron::overlap(&prep);
+            let h = oneelectron::hcore(&prep);
+            let x = crate::rhf::canonical_orthogonalizer(&s).unwrap();
+            let plain = crate::symmetric::PlainDiag::Rect(&x);
+            let da = crate::symmetric::FockDiag::new(None, &s, plain).unwrap();
+            let db = crate::symmetric::FockDiag::new(None, &s, plain).unwrap();
+            let config = UhfConfig::default();
+            let ctx = ParallelContext::default();
+            let thresh = config.integral_thresh;
+            let (ca, cb) = uhf_guess_mos(&mol, &prep, &config, &h, (&da, &db), |d| {
+                crate::guess::four_centre_guess_jk(&ctx, &prep, &bounds, thresh, d)
+            })
+            .unwrap()
+            .expect("MINAO guess");
+
+            // The two-pass reference, as the guess was built before.
+            let d = crate::guess::minao_projection_guess(&mol, &prep, &bs).unwrap();
+            let n = prep.nbasis();
+            let gb = bounds.for_guess();
+            let (mut j, mut k) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+            crate::rhf::build_jk(&ctx, &prep, &gb, thresh, &d, &mut j, &mut k).unwrap();
+            let (mut j2, mut k_half) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
+            crate::rhf::build_jk(&ctx, &prep, &gb, thresh, &(&d * 0.5), &mut j2, &mut k_half)
+                .unwrap();
+            let f = &h + &j - &k_half;
+            let (nocc_a, nocc_b) = nocc_ab(&mol).unwrap();
+            let (ea, ra) = da.run(&f).unwrap();
+            let (eb, rb) = db.run(&f).unwrap();
+            let ra = guess_frontier_basis(&ea, ra, nocc_a, false);
+            let rb = guess_frontier_basis(&eb, rb, nocc_b, false);
+
+            let max_abs = |a: &Array2<f64>| a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+            let da_diff = max_abs(&(density(&ca, nocc_a) - density(&ra, nocc_a)));
+            let db_diff = max_abs(&(density(&cb, nocc_b) - density(&rb, nocc_b)));
+            eprintln!("{basis_name}: max|ΔD_α| = {da_diff:.3e}, max|ΔD_β| = {db_diff:.3e}");
+            assert!(
+                da_diff <= 1e-13 && db_diff <= 1e-13,
+                "{basis_name}: one-build guess differs from the two-build guess: \
+                 max|ΔD_α| = {da_diff:e}, max|ΔD_β| = {db_diff:e}"
+            );
+        }
     }
 
     /// The degenerate-flip pin engages on the flip signature only (KS, aufbau
@@ -4351,7 +4542,7 @@ mod tests {
         let run = |fractional_occ: bool| {
             let cfg = UhfConfig {
                 max_iter: 100,
-                df_k_aux: Some("def2-universal-jkfit".to_string()),
+                df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
                 fractional_occ,
                 ..Default::default()
             };
@@ -4402,7 +4593,7 @@ mod tests {
                 xc: Some("HYB_GGA_XC_O3LYP".to_string()),
                 fractional_occ: true,
                 max_iter: 200,
-                df_k_aux: df_k_aux.map(str::to_string),
+                df_k_aux: df_k_aux.map(|a| crate::options::AuxBasis::parse(a).unwrap()),
                 ..Default::default()
             };
             solve_uhf(&ctx, &mol, &prep, &bounds, &cfg).unwrap()
@@ -4527,6 +4718,127 @@ mod tests {
         }
     }
 
+    /// The DIIS `err_max` of the PBE0/def2-SVP (H2O)16+ doublet (RI-JK,
+    /// default SAD guess), iterations 1 to 24, before the rescue existed.
+    const WATER16_CATION_ERR: [f64; 24] = [
+        0.0821, 0.261, 0.156, 0.125, 0.0775, 0.0681, 0.0640, 0.0611, 0.0423, 0.114, 0.0582, 0.0868,
+        0.0408, 0.0143, 0.0516, 0.0996, 0.0928, 0.103, 0.0241, 0.0351, 0.0204, 0.0125, 0.0155,
+        0.00769,
+    ];
+
+    #[test]
+    fn stall_rescue_arms_on_the_water_cation_plateau() {
+        let mut r = StallRescue::new(true);
+        let armed_at = WATER16_CATION_ERR
+            .iter()
+            .enumerate()
+            .find_map(|(i, &e)| r.observe(e).then_some(i + 1));
+        // Best 1.43e-2 at iteration 14, nothing below 0.9x that through 19.
+        assert_eq!(armed_at, Some(19));
+        assert!(r.armed);
+        // Once armed it stays armed and reports the arming only once.
+        assert!(!r.observe(0.03));
+        assert!(r.armed);
+    }
+
+    #[test]
+    fn stall_rescue_never_arms_on_a_converging_run() {
+        // Neutral water's trace (DIIS, PBE0/def2-SVP): each window drops by
+        // far more than 10%, then the 1e-4 floor keeps the tail out.
+        let healthy = [
+            0.547, 0.195, 0.0144, 0.00252, 0.00106, 2.19e-4, 3.36e-5, 2.18e-6, 1.57e-7,
+        ];
+        let slow: Vec<f64> = (0..40).map(|i| 0.05 * 0.85f64.powi(i)).collect();
+        for trace in [&healthy[..], &slow[..]] {
+            let mut r = StallRescue::new(true);
+            for (i, &e) in trace.iter().enumerate() {
+                assert!(!r.observe(e), "armed at iteration {}", i + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn stall_rescue_stays_off_when_ineligible() {
+        let mut r = StallRescue::new(false);
+        assert!(WATER16_CATION_ERR.iter().all(|&e| !r.observe(e)));
+    }
+
+    #[test]
+    fn stall_rescue_eligibility_defers_to_explicit_choices() {
+        let base = UhfConfig::default();
+        assert!(stall_rescue_eligible(&base, false, false));
+        let cases: [(&str, UhfConfig); 7] = [
+            (
+                "level_shift",
+                UhfConfig {
+                    level_shift: 0.2,
+                    ..Default::default()
+                },
+            ),
+            (
+                "explicit level_shift = 0",
+                UhfConfig {
+                    meta_gga_auto_level_shift: false,
+                    ..Default::default()
+                },
+            ),
+            (
+                "newton_trigger",
+                UhfConfig {
+                    newton_trigger: 1e-3,
+                    ..Default::default()
+                },
+            ),
+            (
+                "trah_trigger",
+                UhfConfig {
+                    trah_trigger: Some(0.1),
+                    ..Default::default()
+                },
+            ),
+            (
+                "fractional_occ",
+                UhfConfig {
+                    fractional_occ: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "smearing",
+                UhfConfig {
+                    smearing_sigma: Some(0.01),
+                    ..Default::default()
+                },
+            ),
+            (
+                "mom",
+                UhfConfig {
+                    mom_after_iter: 3,
+                    ..Default::default()
+                },
+            ),
+        ];
+        for (name, c) in cases {
+            assert!(!stall_rescue_eligible(&c, false, false), "{name}");
+        }
+        let initial = UhfConfig {
+            mom_reference: crate::mom::MomReference::Initial,
+            ..Default::default()
+        };
+        assert!(
+            !stall_rescue_eligible(&initial, false, false),
+            "mom initial"
+        );
+        assert!(
+            !stall_rescue_eligible(&base, true, false),
+            "fractional blocks"
+        );
+        assert!(
+            !stall_rescue_eligible(&base, false, true),
+            "cdft/injected/symmetry"
+        );
+    }
+
     #[test]
     fn fractional_occ_keeps_newton_and_trah_off() {
         // Newton and TRAH rebuild an integer density after every step, so with
@@ -4546,7 +4858,7 @@ mod tests {
                 xc: Some("HYB_GGA_XC_O3LYP".to_string()),
                 fractional_occ: true,
                 max_iter: 200,
-                df_k_aux: Some("def2-universal-jkfit".to_string()),
+                df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
                 newton_trigger,
                 trah_trigger,
                 ..Default::default()
@@ -4604,8 +4916,8 @@ mod tests {
 
         let cfg_df = UhfConfig {
             max_iter: 100,
-            df_j_aux: Some("def2-universal-jkfit".to_string()),
-            df_k_aux: Some("def2-universal-jkfit".to_string()),
+            df_j_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
+            df_k_aux: Some(crate::options::AuxBasis::parse("def2-universal-jkfit").unwrap()),
             ..Default::default()
         };
         let r_df = solve_uhf(&ctx, &mol, &prep, &bounds, &cfg_df).unwrap();

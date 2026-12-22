@@ -262,15 +262,16 @@ and a basis set and builds that list as a libint2 handle. It
 4. records the shell dimensions and offsets: AO function $\mu$ of shell $s$ is
    `shell_offsets[s] + m`, and `nbasis` is their sum.
 
-Step 3 is these lines of `new`:
+Step 3 is the walk of `ferric-core/src/basis.rs::BasisSet::shells_on`, which
+`new` calls:
 
-<!-- excerpt: ferric-integrals/src/basis_bridge.rs::PreparedBasis::new -->
+<!-- excerpt: ferric-core/src/basis.rs::BasisSet::shells_on -->
 ```rust
 for (ai, atom) in mol.atoms.iter().enumerate() {          // atoms in input order
-    let tmpls = bs
+    let tmpls = self
         .for_element(atom.z)                              // real Z, also for ghosts
-        .ok_or_else(|| bs.missing_element_error(atom.z))?;
-    located.extend(tmpls.iter().map(|sh| (ai, sh)));      // shells as in the basis set
+        .ok_or_else(|| self.missing_element_error(atom.z))?;
+    out.extend(tmpls.iter().map(|sh| (ai, sh)));      // shells as in the basis set
 }
 ```
 

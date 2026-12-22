@@ -29,6 +29,10 @@ const AUX: &str = "def2-universal-jkfit";
 fn an_evicted_metric_is_recomputed_and_the_gradient_is_unchanged() {
     let p = MemoryPool::with_capacity_bytes(8_000_000_000);
     pool::install_global(p.clone());
+    // A certified metric takes Cholesky and offers no `eigh`; this test is
+    // about an offered one (df_gradient_metric_reuse.rs).
+    let _eigh =
+        ferric_scf::df_k::override_dfk_metric_for_test(ferric_scf::df_k::DfkMetricSetting::Eigh);
 
     let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").expect("water.xyz");
     let bs = ferric_core::basis::bundled("def2-svp").unwrap();
@@ -37,8 +41,8 @@ fn an_evicted_metric_is_recomputed_and_the_gradient_is_unchanged() {
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
     let base = RhfConfig::default()
         .with_xc("B3LYP")
-        .with_df_j_aux(AUX)
-        .with_df_k_aux(AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(AUX).unwrap())
         .for_geometry_task();
     let cfg = with_fresh_handoff(&base);
     let ctx = ParallelContext::default();

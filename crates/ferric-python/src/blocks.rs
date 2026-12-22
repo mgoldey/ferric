@@ -46,11 +46,30 @@
 //! (`shell_offsets()`), and `jk()` takes the TOTAL density, so the closed-shell
 //! Fock matrix is `hcore() + J - 0.5 * K`.
 
+mod b_full_panels;
+mod cosx_builder;
 mod df_batches;
+mod gemm_batches;
+mod grid_lr;
 mod jk_general;
+mod ladder;
+mod layout;
+mod memory_plan;
+mod mo_factors;
+mod ov_pair;
 mod provenance;
+mod ragged_store;
+mod rpa_panels;
+mod shell_pairs;
+mod sorted_basis;
+mod store;
+mod store_plans;
+mod stored_solvers;
+mod t2_slabs;
 
 use super::{make_err, PyBasisSet, PyMolecule};
+use b_full_panels::{ri_imat_panels, rows_residency};
+use cosx_builder::PyCosxK;
 use df_batches::PyDfMoBatches;
 use ferric_core::basis::BasisSet;
 use ferric_core::certificate::BlockUse;
@@ -62,19 +81,33 @@ use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::{eri_precision, for_each_with_engine, EnginePool};
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::{ShellPairSet, Triangle};
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex::{coulomb_metric_2c, eri3_tensor};
 use ferric_scf::df_j::{DfJ, RiJPrecision};
 use ferric_scf::df_k::DfK;
 use ferric_scf::fock::{JBuilder, KBuilder};
-use ferric_scf::screening::SchwarzBounds;
+use ferric_scf::screening::{SchwarzBounds, ScreeningKind};
 use ferric_scf::PreparedSystem;
+use grid_lr::PyGridLrCoulomb;
 use jk_general::{ao_jk_multi, checked_densities, shaped, sym_part, Hermi};
 use ndarray::{Array2, Array3, Array4, Axis};
 use numpy::{PyArray2, PyArray3, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
+use ov_pair::ri_ov_pair_blocks;
 use provenance::certificate_from_blocks;
 use pyo3::prelude::*;
 use rayon::prelude::*;
+use sorted_basis::PySortedBasis;
+use t2_slabs::mp2_t2_densities;
+
+/// `AoIntegrals.eri3_block`'s result: the block and its aux / left / right
+/// function indices.
+type Eri3Block<'py> = (
+    Bound<'py, PyArray3<f64>>,
+    Bound<'py, numpy::PyArray1<i64>>,
+    Bound<'py, numpy::PyArray1<i64>>,
+    Bound<'py, numpy::PyArray1<i64>>,
+);
 
 /// Default cap on the dense `eri()` tensor, in GiB.
 const DEFAULT_ERI_MAX_GB: f64 = 2.0;
@@ -83,6 +116,36 @@ const DEFAULT_ERI_MAX_GB: f64 = 2.0;
 /// permutational symmetry of the ERIs, which is only valid for a symmetric
 /// density; an asymmetric one would give a silently wrong K.
 const DENSITY_SYMMETRY_TOL: f64 = 1e-10;
+
+/// The `screening=` of `AoIntegrals.jk`: the `[scf] screening` kind, which
+/// only the single symmetric-density build takes (the multi-density build
+/// screens with Schwarz).
+fn jk_screening(
+    screening: &str,
+    stacked: bool,
+    hermi: Hermi,
+) -> PyResult<ferric_scf::screening::ScreeningKind> {
+    use ferric_scf::screening::ScreeningKind;
+    let kind = ScreeningKind::parse_config_str(screening).map_err(crate::errors::input_err)?;
+    if kind != ScreeningKind::Schwarz && (stacked || hermi != Hermi::Symmetric) {
+        return Err(crate::errors::input_err(format!(
+            "screening={screening:?} is supported only for a single symmetric density \
+             (hermi=1, shape (nao, nao)); the multi-density build screens with Schwarz"
+        )));
+    }
+    Ok(kind)
+}
+
+/// The provenance name of a screening kind ("Schwarz" for the default, as
+/// every `jk` record before the `screening=` keyword said).
+fn screening_label(kind: ferric_scf::screening::ScreeningKind) -> &'static str {
+    use ferric_scf::screening::ScreeningKind;
+    match kind {
+        ScreeningKind::Schwarz => "Schwarz",
+        ScreeningKind::Csb => "CSB",
+        ScreeningKind::Csam => "CSAM",
+    }
+}
 
 /// Parse the `operator=` / `omega=` pair strictly: `"coulomb"` takes no omega,
 /// `"erf"` and `"erfc"` require a positive one (Bohr⁻¹). Anything else is a
@@ -329,9 +392,7 @@ fn half_transformed_pair(
 
 /// Bra shell pairs s1 ≥ s2, in order.
 fn bra_pairs(nsh: usize) -> Vec<(usize, usize)> {
-    (0..nsh)
-        .flat_map(|s1| (0..=s1).map(move |s2| (s1, s2)))
-        .collect()
+    ShellPairSet::all(nsh, Triangle::Lower).to_vec()
 }
 
 /// Σ over bra shell pairs s1 ≥ s2 of n1·n2: the rows the direct path holds.
@@ -475,6 +536,35 @@ fn scatter_bra_pair(
     Ok(())
 }
 
+/// The COSX builder configuration `cosx_k` and `cosx_builder` share, and its
+/// provenance label: no final pass, the SCF's default screens.
+fn cosx_config(
+    grid: Option<&Bound<'_, PyAny>>,
+    overlap_fit: Option<bool>,
+    operator: &str,
+    omega: Option<f64>,
+) -> PyResult<(ferric_scf::cosx_k::CosxConfig, String)> {
+    let op = parse_operator(operator, omega)?;
+    let mut cfg = ferric_scf::cosx_k::CosxConfig::default();
+    cfg.final_grid = None;
+    if let Some(g) = grid {
+        cfg.grid = crate::parse_cosx_grid("grid", g)?;
+    }
+    if let Some(f) = overlap_fit {
+        cfg.overlap_fit = f;
+    }
+    cfg.operator = op;
+    let label = format!(
+        "({}, {}, {:?}), overlap_fit={}, operator={operator}{}",
+        cfg.grid.n_radial,
+        cfg.grid.n_angular,
+        cfg.grid.prune,
+        cfg.overlap_fit,
+        omega.map_or(String::new(), |w| format!(", omega={w}"))
+    );
+    Ok((cfg, label))
+}
+
 /// AO integrals and J/K builds for one molecule in one basis.
 ///
 /// Construct once per geometry; every method reuses the prepared basis. ECPs
@@ -558,6 +648,62 @@ impl PyAoIntegrals {
     }
     fn aux_prep(&self, aux: &PyBasisSet) -> PyResult<PreparedBasis> {
         PreparedBasis::new(&self.mol, &aux.inner).map_err(make_err)
+    }
+    /// The fitted MO tensor of `df_mo` / `df_mo_domain` against the prepared
+    /// aux basis `dfbs`, recording the use `u`.
+    fn df_mo_with<'py>(
+        &self,
+        py: Python<'py>,
+        (c1, c2): (PyReadonlyArray2<'py, f64>, PyReadonlyArray2<'py, f64>),
+        (operator, omega): (&str, Option<f64>),
+        dfbs: PreparedBasis,
+        aux_range: Option<(usize, usize)>,
+        u: BlockUse,
+    ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+        let op = parse_operator(operator, omega)?;
+        let n = self.prep.nbasis();
+        let (c1, c2) = (checked_coeffs(c1, n, "c1")?, checked_coeffs(c2, n, "c2")?);
+        let obs = &self.prep;
+        let band = df_batches::check_aux_range(aux_range, dfbs.nbasis(), "df_mo")?;
+        let b = py
+            .allow_threads(|| -> Result<Array3<f64>, FerricError> {
+                if aux_range.is_some() {
+                    return df_batches::df_mo_band(op, obs, &dfbs, &c1, &c2, band);
+                }
+                let raw = eri3_tensor(op, obs, &dfbs)?;
+                let mo = ferric_mp2::mo_transform::transform_3center_ov(&raw, &c1, &c2);
+                let v = coulomb_metric_2c(op, &dfbs)?;
+                let v_is = ferric_mp2::rimp2::metric_inverse_sqrt(&v, op)?;
+                Ok(ferric_mp2::mo_transform::dress_3index(&mo, &v_is))
+            })
+            .map_err(make_err)?;
+        self.log.note(u);
+        Ok(PyArray3::from_owned_array(py, b))
+    }
+    /// `aux` placed only on the atoms `atoms` (ascending, distinct, in range):
+    /// the fitting basis of a local fitting domain. Centres and order are
+    /// those of the full molecule's aux functions on those atoms.
+    fn aux_prep_on(&self, aux: &PyBasisSet, atoms: &[usize]) -> PyResult<PreparedBasis> {
+        let n = self.mol.atoms.len();
+        if atoms.is_empty() {
+            return Err(make_err("aux_atoms is empty"));
+        }
+        if atoms.windows(2).any(|w| w[0] >= w[1]) {
+            return Err(make_err(
+                "aux_atoms must be strictly increasing (no repeats)",
+            ));
+        }
+        if let Some(&bad) = atoms.iter().find(|&&a| a >= n) {
+            return Err(make_err(format!(
+                "aux_atoms: atom {bad} out of range (molecule has {n})"
+            )));
+        }
+        let sub = Molecule {
+            atoms: atoms.iter().map(|&a| self.mol.atoms[a].clone()).collect(),
+            charge: 0,
+            multiplicity: 1,
+        };
+        PreparedBasis::new(&sub, &aux.inner).map_err(make_err)
     }
     /// Refuse an `XcFunctional` built for another molecule or basis.
     fn same_system(&self, xc: &PyXcFunctional) -> PyResult<()> {
@@ -682,15 +828,154 @@ impl PyAoIntegrals {
     }
     /// Atom index of each AO.
     fn ao_atoms(&self) -> Vec<usize> {
-        let mut out = Vec::with_capacity(self.prep.nbasis());
-        for (&atom, &dim) in self.prep.shell_to_atom().iter().zip(self.prep.shell_dims()) {
-            out.extend(std::iter::repeat_n(atom, dim));
-        }
-        out
+        self.prep.ao_to_atom()
     }
     /// Overlap S (nao × nao).
     fn overlap<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         self.array2(py, "overlap", oneelectron::overlap(&self.prep))
+    }
+    /// Cross overlap ⟨μ | κ⟩ (nao × n_other) between this basis and `other`
+    /// placed on the same molecule, columns in `other`'s AO order (what
+    /// `AoIntegrals(mol, other)` uses). Dual-basis projections, minimal-basis
+    /// projected atomic orbitals and IAOs start from it.
+    fn overlap_with<'py>(
+        &self,
+        py: Python<'py>,
+        other: &PyBasisSet,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        // The merged OBS+other basis would supply a missing element from
+        // `self.bs`, and the provenance mask would then drop its columns
+        // silently: require `other` to cover the molecule on its own, as
+        // `AoIntegrals(mol, other)` does.
+        let n_other = self.aux_prep(other)?.nbasis();
+        let (mol, bs, other_bs) = (&self.mol, &self.bs, &other.inner);
+        let cx = py
+            .allow_threads(|| ferric_integrals::cabs::cross_overlap(mol, bs, other_bs))
+            .map_err(make_err)?;
+        if cx.nobs != self.prep.nbasis() || cx.nri != n_other {
+            return Err(make_err(FerricError::Basis(format!(
+                "overlap_with: cross overlap is {} x {}, expected {} x {}",
+                cx.nobs,
+                cx.nri,
+                self.prep.nbasis(),
+                n_other
+            ))));
+        }
+        // The second basis is not an RI basis, so it is recorded beside the
+        // block rather than as `aux`.
+        let rec = self.log.aux(other_bs);
+        let sources: Vec<String> = rec
+            .elements
+            .iter()
+            .map(|e| format!("Z={}: {}", e.z, e.source))
+            .collect();
+        self.log
+            .note(BlockUse::new("overlap_with").with_approximation(
+                "second_basis",
+                format!("{} ({})", rec.name, sources.join("; ")),
+            ));
+        Ok(PyArray2::from_owned_array(py, cx.s_or))
+    }
+    /// Seminumerical (COSX) exchange `K_μν = Σ_λσ (μλ|g|νσ) D_λσ` of a
+    /// symmetric AO density (nao × nao), the builder `run_rhf(k_builder=
+    /// "cosx")` uses, with no RI-K tensor, so memory stays at the grid
+    /// batches. `operator` / `omega` select the kernel `g` as for `link_k`:
+    /// `"coulomb"` (default, no omega), `"erf"` or `"erfc"` with `omega > 0`
+    /// in Bohr⁻¹ — only the point-charge potential integrals change (the
+    /// screen and the overlap fit are operator-independent). `grid` is
+    /// `(radial, angular)` or `(radial, angular, prune)` as `run_rhf`'s
+    /// `cosx_grid` (default: the pruned sgx (35, 194) SCF grid, no final
+    /// pass); `overlap_fit` as `cosx_overlap_fit` (default True).
+    ///
+    /// `unit_scale` (default False) builds `s * K(D / s)` with `s = max|D|`,
+    /// so the screens act on a unit-scale density whatever `D` is: `K(c D) =
+    /// c K(D)` to rounding, and a DIFFERENCE density (`D - D_ref`, max
+    /// 1e-4) is screened on its own scale instead of being screened away.
+    /// `False` (the default, unchanged from before `unit_scale` existed)
+    /// screens at the density's absolute scale, as the SCF's
+    /// `k_builder="cosx"` does (not homogeneous in `D`). The grid is rebuilt
+    /// on every call; `cosx_builder` builds it once for many densities.
+    #[pyo3(signature = (density, *, grid=None, overlap_fit=None, operator="coulomb", omega=None, unit_scale=false))]
+    fn cosx_k<'py>(
+        &self,
+        density: PyReadonlyArray2<'py, f64>,
+        grid: Option<&Bound<'py, PyAny>>,
+        overlap_fit: Option<bool>,
+        operator: &str,
+        omega: Option<f64>,
+        unit_scale: bool,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let py = density.py();
+        let (cfg, label) = cosx_config(grid, overlap_fit, operator, omega)?;
+        let n = self.prep.nbasis();
+        let d = density.as_array().as_standard_layout().into_owned();
+        if d.dim() != (n, n) {
+            return Err(crate::errors::input_err(format!(
+                "density is {:?}; this AoIntegrals has nao = {n}",
+                d.dim()
+            )));
+        }
+        if d.iter().any(|x| !x.is_finite()) {
+            return Err(crate::errors::input_err("density has a non-finite entry"));
+        }
+        cosx_builder::check_symmetric(&d)?;
+        let (mol, prep) = (&self.mol, &self.prep);
+        let k = py
+            .allow_threads(|| -> Result<Array2<f64>, FerricError> {
+                let ctx = ParallelContext::default();
+                let mut ck = ferric_scf::cosx_k::CosxK::new(&ctx, mol, prep, cfg, 0)?;
+                cosx_builder::build_one(&mut ck, &d, unit_scale)
+            })
+            .map_err(make_err)?;
+        self.log.note(
+            BlockUse::new("cosx_k")
+                .with_approximation("cosx_grid", format!("{label}, unit_scale={unit_scale}")),
+        );
+        Ok(PyArray2::from_owned_array(py, k))
+    }
+    /// A reusable COSX exchange builder: `CosxK` holds the grid, the pair
+    /// bounds, the overlap fit's factor and (up to `cache_gb`) the AO values
+    /// on the grid, built ONCE, so each `.k(D)` pays only the density-
+    /// dependent work. Same `grid` / `overlap_fit` / `operator` / `omega` as
+    /// `cosx_k`, and `.k(D)` equals `cosx_k(D, ...)` bit for bit (the cache
+    /// holds values `cosx_k` recomputes; it never changes a result).
+    ///
+    /// `cache_gb` (default 1.0) caps the kept AO values on the grid in GB; 0
+    /// keeps none (the grid, bounds and fit are still reused). The object
+    /// keeps this `AoIntegrals` alive and is NOT thread-safe to build on from
+    /// several Python threads at once (calls serialize).
+    #[pyo3(signature = (*, grid=None, overlap_fit=None, operator="coulomb", omega=None, cache_gb=1.0))]
+    fn cosx_builder<'py>(
+        slf: &Bound<'py, Self>,
+        py: Python<'py>,
+        grid: Option<&Bound<'py, PyAny>>,
+        overlap_fit: Option<bool>,
+        operator: &str,
+        omega: Option<f64>,
+        cache_gb: f64,
+    ) -> PyResult<PyCosxK> {
+        if !(cache_gb >= 0.0 && cache_gb.is_finite()) {
+            return Err(crate::errors::input_err(format!(
+                "cache_gb must be finite and >= 0, got {cache_gb}"
+            )));
+        }
+        let (cfg, label) = cosx_config(grid, overlap_fit, operator, omega)?;
+        let this = slf.get();
+        let cache_bytes = (cache_gb * 1e9) as usize;
+        let built = PyCosxK::build(
+            py,
+            slf.clone().unbind(),
+            this,
+            cfg,
+            cache_bytes,
+            label.clone(),
+        )?;
+        this.log
+            .note(BlockUse::new("cosx_builder").with_approximation(
+                "cosx_grid",
+                format!("{label}, unit_scale chosen per k() call (default False)"),
+            ));
+        Ok(built)
     }
     /// Kinetic energy T (nao × nao).
     fn kinetic<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
@@ -755,23 +1040,128 @@ impl PyAoIntegrals {
     }
     /// 3-index ERIs (P|μν) against the auxiliary basis `aux`, shape
     /// (naux, nao, nao). Raw integrals: no metric is applied.
-    #[pyo3(signature = (aux, operator="coulomb", omega=None))]
+    #[pyo3(signature = (aux, operator="coulomb", omega=None, memory_budget_gb=None))]
     fn eri3<'py>(
         &self,
         py: Python<'py>,
         aux: &PyBasisSet,
         operator: &str,
         omega: Option<f64>,
+        memory_budget_gb: Option<f64>,
     ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let op = parse_operator(operator, omega)?;
         let dfbs = self.aux_prep(aux)?;
         let obs = &self.prep;
         let t = py
-            .allow_threads(|| eri3_tensor(op, obs, &dfbs))
+            .allow_threads(|| crate::integrals::eri3_checked(op, obs, &dfbs, memory_budget_gb))
             .map_err(make_err)?;
         self.log
             .note(self.op_use("eri3", operator, omega, Some(aux)));
         Ok(PyArray3::from_owned_array(py, t))
+    }
+    /// A block of `eri3`: the raw (P|μν) for P on the atoms `aux_atoms`, μ on
+    /// the atoms `ao_atoms_left` and ν on `ao_atoms_right` (default: the
+    /// left atoms). Each atom list is ascending and distinct, like
+    /// `df_mo_domain`'s `aux_atoms`.
+    ///
+    /// Returns `(eri, aux_index, left_index, right_index)`: `eri` of shape
+    /// (len(aux_index), len(left_index), len(right_index)), and the indices
+    /// of those functions in the full aux basis (`eri3`'s first axis) and in
+    /// this basis, so `eri == eri3(aux)[np.ix_(aux_index, left_index,
+    /// right_index)]` (to the last bit or so: the aux basis is placed on the
+    /// sub-molecule). Only the block's shell triples are computed, so the
+    /// cost is proportional to the block; nothing of size nao² is formed.
+    #[pyo3(signature = (aux, aux_atoms, ao_atoms_left, ao_atoms_right=None, operator="coulomb", omega=None))]
+    fn eri3_block<'py>(
+        slf: &Bound<'py, Self>,
+        aux: &PyBasisSet,
+        aux_atoms: Vec<usize>,
+        ao_atoms_left: Vec<usize>,
+        ao_atoms_right: Option<Vec<usize>>,
+        operator: &str,
+        omega: Option<f64>,
+    ) -> PyResult<Eri3Block<'py>> {
+        let (this, py) = (slf.get(), slf.py());
+        let op = parse_operator(operator, omega)?;
+        let dfbs = this.aux_prep_on(aux, &aux_atoms)?;
+        let right_atoms = ao_atoms_right.unwrap_or_else(|| ao_atoms_left.clone());
+        let natoms = this.mol.atoms.len();
+        for (name, atoms) in [
+            ("ao_atoms_left", &ao_atoms_left),
+            ("ao_atoms_right", &right_atoms),
+        ] {
+            if atoms.windows(2).any(|w| w[0] >= w[1]) {
+                return Err(make_err(format!(
+                    "{name} must be strictly increasing (no repeats)"
+                )));
+            }
+            if let Some(&bad) = atoms.iter().find(|&&a| a >= natoms) {
+                return Err(make_err(format!(
+                    "{name}: atom {bad} out of range (molecule has {natoms})"
+                )));
+            }
+        }
+        // Shells (and their functions) of this basis on a set of atoms.
+        let on_atoms = |pb: &PreparedBasis, atoms: &[usize]| -> (Vec<usize>, Vec<i64>) {
+            let mut shells = Vec::new();
+            let mut index = Vec::new();
+            for (s, (&a, (&d, &o))) in pb
+                .shell_to_atom()
+                .iter()
+                .zip(pb.shell_dims().iter().zip(pb.shell_offsets()))
+                .enumerate()
+            {
+                if atoms.binary_search(&a).is_ok() {
+                    shells.push(s);
+                    index.extend((o..o + d).map(|i| i as i64));
+                }
+            }
+            (shells, index)
+        };
+        let (left, left_index) = on_atoms(&this.prep, &ao_atoms_left);
+        let (right, right_index) = on_atoms(&this.prep, &right_atoms);
+        let (_, aux_index) = on_atoms(&this.aux_prep(aux)?, &aux_atoms);
+        debug_assert_eq!(aux_index.len(), dfbs.nbasis());
+        let bytes = dfbs
+            .nbasis()
+            .saturating_mul(left_index.len())
+            .saturating_mul(right_index.len())
+            .saturating_mul(8);
+        let obs = &this.prep;
+        let t = py
+            .allow_threads(|| -> Result<Array3<f64>, FerricError> {
+                let _charge = crate::memory_scope::charge(
+                    &format!(
+                        "3-index (P|mn) block ({}, {}, {})",
+                        dfbs.nbasis(),
+                        left_index.len(),
+                        right_index.len()
+                    ),
+                    bytes,
+                    None,
+                )?;
+                ferric_integrals::threeindex::eri3_shell_block(op, obs, &dfbs, &left, &right)
+            })
+            .map_err(make_err)?;
+        this.log.note(
+            this.op_use("eri3_block", operator, omega, Some(aux))
+                .with_approximation(
+                    "block",
+                    format!(
+                        "aux on {} / AO on {} x {} of {natoms} atoms",
+                        aux_atoms.len(),
+                        ao_atoms_left.len(),
+                        right_atoms.len()
+                    ),
+                ),
+        );
+        Ok((
+            PyArray3::from_owned_array(py, t),
+            numpy::PyArray1::from_vec(py, aux_index),
+            numpy::PyArray1::from_vec(py, left_index),
+            numpy::PyArray1::from_vec(py, right_index),
+        ))
     }
     /// 2-index ERIs (P|Q) of the auxiliary basis `aux` (the fitting metric
     /// when `operator` is the fitted kernel), shape (naux, naux).
@@ -846,6 +1236,30 @@ impl PyAoIntegrals {
         self.log.note(self.op_use("csam_x", operator, omega, None));
         Ok(PyArray2::from_owned_array(py, x))
     }
+    /// CSB table `M[i, j] = sqrt(max |(μμ|νν)|)` over μ ∈ shell i, ν ∈ shell
+    /// j, shape (nshell, nshell), symmetric — the table `[scf] screening =
+    /// "csb"` uses.
+    ///
+    /// A rigorous, distance-including bound (Thompson & Ochsenfeld, J. Chem.
+    /// Phys. 147, 144101 (2017), Eq. 8): every |(μν|λσ)| in the quartet
+    /// (ij|kl) is at most `min(Q[i,j] Q[k,l], M[i,k] M[j,l], M[i,l] M[j,k])`,
+    /// with `Q` from `schwarz()` called with the SAME `operator` and `omega`.
+    /// Unlike `csam_x`, valid for `"erfc"`, the regime it is for.
+    #[pyo3(signature = (operator="coulomb", omega=None))]
+    fn csb_m<'py>(
+        &self,
+        py: Python<'py>,
+        operator: &str,
+        omega: Option<f64>,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let op = parse_operator(operator, omega)?;
+        let prep = &self.prep;
+        let m = py
+            .allow_threads(|| ferric_integrals::csb::csb_m_table(op, prep))
+            .map_err(make_err)?;
+        self.log.note(self.op_use("csb_m", operator, omega, None));
+        Ok(PyArray2::from_owned_array(py, m))
+    }
     /// Coulomb and exchange matrices `(J, K)` of an AO density, built by the
     /// same Schwarz-screened direct J/K the SCF uses.
     ///
@@ -864,26 +1278,35 @@ impl PyAoIntegrals {
     /// multi-density build, which screens each density scaled to
     /// `max|D| ~ 1` (so `jk(s·D) = s·jk(D)`) — the two agree to the
     /// screening error (`blocks/jk_general.rs`).
-    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, hermi=1))]
+    ///
+    /// `screening` is the `[scf] screening` knob of the SCF: `"schwarz"`
+    /// (default, Q·Q), `"csb"` (Thompson & Ochsenfeld's rigorous,
+    /// distance-including `min(Q Q, M M, M M)`, see `csb_m()`; valid for erfc)
+    /// or `"csam"` (an estimate, refused for erfc). Only the single symmetric
+    /// density build takes a non-default value.
+    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, hermi=1, screening="schwarz"))]
     fn jk<'py>(
         &self,
-        py: Python<'py>,
         density: PyReadonlyArrayDyn<'py, f64>,
         operator: &str,
         omega: Option<f64>,
         thresh: f64,
         hermi: i64,
+        screening: &str,
     ) -> PyResult<(Bound<'py, PyArrayDyn<f64>>, Bound<'py, PyArrayDyn<f64>>)> {
+        let py = density.py();
         let op = parse_operator(operator, omega)?;
         let hermi = Hermi::parse(hermi)?;
         let n = self.prep.nbasis();
         let ds = checked_densities(density, n, hermi)?;
         let prep = &self.prep;
         let stacked = ds.stacked;
+        let kind = jk_screening(screening, stacked, hermi)?;
         let mats = ds.mats;
         let (js, ks) = py.allow_threads(|| -> PyResult<(Vec<Array2<f64>>, Vec<Array2<f64>>)> {
             if !stacked && hermi == Hermi::Symmetric {
-                let bounds = SchwarzBounds::compute(op, prep).map_err(make_err)?;
+                let bounds =
+                    SchwarzBounds::compute_for_screening(op, prep, kind).map_err(make_err)?;
                 let mut j = Array2::<f64>::zeros((n, n));
                 let mut k = Array2::<f64>::zeros((n, n));
                 ferric_scf::rhf::build_jk(
@@ -900,11 +1323,180 @@ impl PyAoIntegrals {
             }
             ao_jk_multi(op, prep, thresh, &mats, hermi)
         })?;
-        self.log.note(
-            self.op_use("jk", operator, omega, None)
-                .with_approximation("screening", format!("Schwarz threshold {thresh:e} (jk)")),
-        );
+        self.log
+            .note(self.op_use("jk", operator, omega, None).with_approximation(
+                "screening",
+                format!("{} threshold {thresh:e} (jk)", screening_label(kind)),
+            ));
         Ok((shaped(py, js, n, stacked), shaped(py, ks, n, stacked)))
+    }
+    /// Coulomb matrix `J` alone of an AO density: the J-only integral-direct
+    /// build, no exchange work at all. `j(D)` equals `jk(D)[0]` to the
+    /// screening error and costs a fraction of `jk(D)` (the J-only direct
+    /// build). For a caller that has frozen exchange (an
+    /// ACE-compressed short-range K) and only needs J rebuilt.
+    ///
+    /// `J_μν = Σ (μν|λσ) D_λσ` for `operator` `"coulomb"`, `"erf"` or
+    /// `"erfc"` (the last two need `omega`). `density` is `(nao, nao)` or a
+    /// stack `(k, nao, nao)` (`J` comes back in the same shape; a stack is
+    /// `k` passes over the integrals, with one set of screening tables
+    /// reused). `hermi` is `jk`'s: 1 (default) a symmetric density, checked;
+    /// 0 any real density (`J[D] = J[(D + Dᵀ)/2]`); 2 an antisymmetric one
+    /// (`J = 0`, no integrals computed).
+    ///
+    /// `thresh` bounds the screening: a shell quartet `(μν|λσ)` is skipped
+    /// when `B · max(‖D_μν‖∞, ‖D_λσ‖∞) < thresh`, where `B` is the quartet's
+    /// bound (`screening="schwarz"`: `Q_μν Q_λσ`; `"csb"`: the smallest of
+    /// that and Thompson & Ochsenfeld's distance-aware `M_μλ M_νσ`,
+    /// `M_μσ M_νλ`, valid for every operator, see `csb_m()`) and the density
+    /// factor is the max over the two density blocks the Coulomb contraction
+    /// reads (`jk` also includes the four exchange blocks, which J never
+    /// touches). The screen bounds each skipped quartet's ERI times density
+    /// product (rigorous for `"schwarz"` and `"csb"`), not a `J` element's
+    /// accumulated error: that sums such products over the skipped quartets
+    /// touching the element, times the shell-block size and the symmetry
+    /// multiplicity of the scatter, a worst case that grows with system size
+    /// while the measured error stays far below it (the tests pin
+    /// `|J - jk(D)[0]| <= 1e-10` at `thresh=1e-12`). `"csam"` is a non-rigorous estimate, refused for `erfc`.
+    ///
+    /// The 8-fold symmetry of the integrals is exploited as in `jk`: each
+    /// unique shell quartet is computed once.
+    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, hermi=1, screening="schwarz"))]
+    fn j<'py>(
+        &self,
+        density: PyReadonlyArrayDyn<'py, f64>,
+        operator: &str,
+        omega: Option<f64>,
+        thresh: f64,
+        hermi: i64,
+        screening: &str,
+    ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+        use ferric_scf::direct_j::DirectJ;
+        let py = density.py();
+        let op = parse_operator(operator, omega)?;
+        let hermi = Hermi::parse(hermi)?;
+        let n = self.prep.nbasis();
+        let ds = checked_densities(density, n, hermi)?;
+        let prep = &self.prep;
+        let stacked = ds.stacked;
+        let kind = ScreeningKind::parse_config_str(screening).map_err(crate::errors::input_err)?;
+        let mats = ds.mats;
+        let js = py.allow_threads(|| -> PyResult<Vec<Array2<f64>>> {
+            let zero = || Array2::<f64>::zeros((n, n));
+            if kind == ScreeningKind::Csam && operator == "erfc" {
+                // Refused by the table itself (naming "csb"), before the
+                // zero shortcuts below could skip it.
+                ferric_integrals::csam::csam_x_table(op, prep).map_err(make_err)?;
+            }
+            if mats.is_empty() || hermi == Hermi::Antisymmetric {
+                return Ok(mats.iter().map(|_| zero()).collect());
+            }
+            let ctx = ParallelContext::default();
+            // A SIGINT leaves DirectJ's walk partial but `Ok`: raise instead
+            // of returning (and recording) a truncated J.
+            ctx.check_interrupted().map_err(make_err)?;
+            let bounds = SchwarzBounds::compute_for_screening(op, prep, kind).map_err(make_err)?;
+            let mut dj = DirectJ::new(&ctx, prep, &bounds, thresh, usize::MAX).with_j_pair_screen();
+            mats.iter()
+                .map(|d| {
+                    let d = if hermi == Hermi::General {
+                        sym_part(d)
+                    } else {
+                        d.clone()
+                    };
+                    let mut j = zero();
+                    dj.build(&d, &mut j).map_err(make_err)?;
+                    ctx.check_interrupted().map_err(make_err)?;
+                    Ok(j)
+                })
+                .collect()
+        })?;
+        self.log
+            .note(self.op_use("j", operator, omega, None).with_approximation(
+                "screening",
+                format!("{} threshold {thresh:e} (J only)", screening_label(kind)),
+            ));
+        Ok(shaped(py, js, n, stacked))
+    }
+    /// Exchange matrix `K` of a symmetric AO density from the LinK builder
+    /// (the SCF's `k_builder = "link"`), plus its work counter.
+    ///
+    /// `screening="schwarz"` judges each quartet by `Q_ij Q_kl`;
+    /// `screening="csb"` by the combined Schwarz bound (`csb_m()`), which
+    /// includes the bra-ket distance and is rigorous for `coulomb`, `erf`
+    /// and `erfc`; `screening="csam"` by the combined Schwarz approximation
+    /// (`csam_x()`), a NON-rigorous estimate that can fall below a true
+    /// integral, for `coulomb` and `erf` only (`erfc` is refused and names
+    /// `"csb"`).
+    ///
+    /// LinK's significant-pair list is judged without the density, which is
+    /// a necessary condition only for `max|D| <= 1`. So a density is built as
+    /// `s * LinK(D / s)` with `thresh / s`, `s = max(1, max|D|)` (the
+    /// convention of `jk`'s multi-density build): a unit-scale density is
+    /// built exactly as given.
+    ///
+    /// Returns `(K, stats)`, `stats` a dict with `quartets` (shell quartets
+    /// computed).
+    #[pyo3(signature = (density, operator="coulomb", omega=None, thresh=1e-12, *, screening="schwarz"))]
+    fn link_k<'py>(
+        &self,
+        density: PyReadonlyArray2<'py, f64>,
+        operator: &str,
+        omega: Option<f64>,
+        thresh: f64,
+        screening: &str,
+    ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, pyo3::types::PyDict>)> {
+        use ferric_scf::screening::{LinkBound, ScreeningKind};
+        let py = density.py();
+        let op = parse_operator(operator, omega)?;
+        let kind = ScreeningKind::parse_config_str(screening).map_err(crate::errors::input_err)?;
+        if kind == ScreeningKind::Csam && operator == "erfc" {
+            // CSAM's estimate is not defined for short-range kernels
+            // (Thompson & Ochsenfeld recommend CSB there).
+            return Err(crate::errors::input_err(
+                "screening=\"csam\" does not support operator=\"erfc\"; use screening=\"csb\"",
+            ));
+        }
+        let n = self.prep.nbasis();
+        let d = density.as_array().as_standard_layout().into_owned();
+        if d.dim() != (n, n) || d.iter().any(|x| !x.is_finite()) {
+            return Err(crate::errors::input_err(format!(
+                "density must be a finite ({n}, {n}) array, got {:?}",
+                d.dim()
+            )));
+        }
+        let scale = d.iter().fold(0.0_f64, |m, x| m.max(x.abs())).max(1.0);
+        if (&d - &d.t()).iter().any(|x| x.abs() > 1e-10 * scale) {
+            return Err(crate::errors::input_err("density must be symmetric"));
+        }
+        let prep = &self.prep;
+        let (k, quartets) = py
+            .allow_threads(|| -> Result<(Array2<f64>, usize), FerricError> {
+                let ctx = ParallelContext::default();
+                let sb = SchwarzBounds::compute_for_screening(op, prep, kind)?;
+                let bound = LinkBound::SchwarzRef(&sb);
+                let mut link = ferric_scf::link_k::LinkK::new(
+                    &ctx,
+                    prep,
+                    &bound,
+                    op,
+                    thresh / scale,
+                    usize::MAX,
+                );
+                let mut k = Array2::<f64>::zeros((n, n));
+                let quartets = link.build(&(&d / scale), &mut k)?;
+                k *= scale;
+                Ok((k, quartets))
+            })
+            .map_err(make_err)?;
+        let label = screening_label(kind);
+        self.log.note(
+            self.op_use("link_k", operator, omega, None)
+                .with_approximation("screening", format!("{label} threshold {thresh:e} (LinK)")),
+        );
+        let stats = pyo3::types::PyDict::new(py);
+        stats.set_item("quartets", quartets)?;
+        Ok((PyArray2::from_owned_array(py, k), stats))
     }
     /// MO-basis ERIs (pq|rs) = Σ C1_μp C2_νq C3_λr C4_σs (μν|λσ), shape
     /// (k1, k2, k3, k4), chemists' notation.
@@ -980,29 +1572,40 @@ impl PyAoIntegrals {
         omega: Option<f64>,
         aux_range: Option<(usize, usize)>,
     ) -> PyResult<Bound<'py, PyArray3<f64>>> {
-        let py = slf.py();
         let this = slf.get();
-        let op = parse_operator(operator, omega)?;
-        let n = this.prep.nbasis();
-        let (c1, c2) = (checked_coeffs(c1, n, "c1")?, checked_coeffs(c2, n, "c2")?);
         let dfbs = this.aux_prep(aux)?;
-        let obs = &this.prep;
-        let band = df_batches::check_aux_range(aux_range, dfbs.nbasis(), "df_mo")?;
-        let b = py
-            .allow_threads(|| -> Result<Array3<f64>, FerricError> {
-                if aux_range.is_some() {
-                    return df_batches::df_mo_band(op, obs, &dfbs, &c1, &c2, band);
-                }
-                let raw = eri3_tensor(op, obs, &dfbs)?;
-                let mo = ferric_mp2::mo_transform::transform_3center_ov(&raw, &c1, &c2);
-                let v = coulomb_metric_2c(op, &dfbs)?;
-                let v_is = ferric_mp2::rimp2::metric_inverse_sqrt(&v, op)?;
-                Ok(ferric_mp2::mo_transform::dress_3index(&mo, &v_is))
-            })
-            .map_err(make_err)?;
-        this.log
-            .note(this.op_use("df_mo", operator, omega, Some(aux)));
-        Ok(PyArray3::from_owned_array(py, b))
+        let u = this.op_use("df_mo", operator, omega, Some(aux));
+        this.df_mo_with(slf.py(), (c1, c2), (operator, omega), dfbs, aux_range, u)
+    }
+    /// `df_mo(aux, c1, c2)` fitted with only the auxiliary functions on the
+    /// atoms `aux_atoms` (ascending, distinct), metric included: a local
+    /// fitting domain. The first axis is those functions, in the full set's
+    /// order; `c1`, `c2` still span every AO. The domain fit is a Coulomb
+    /// projection of the full one, so a Gram matrix built from it is bounded
+    /// by the full fit's.
+    #[pyo3(signature = (aux, c1, c2, aux_atoms, operator="coulomb", omega=None))]
+    fn df_mo_domain<'py>(
+        slf: &Bound<'py, Self>,
+        aux: &PyBasisSet,
+        c1: PyReadonlyArray2<'py, f64>,
+        c2: PyReadonlyArray2<'py, f64>,
+        aux_atoms: Vec<usize>,
+        operator: &str,
+        omega: Option<f64>,
+    ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+        let this = slf.get();
+        let dfbs = this.aux_prep_on(aux, &aux_atoms)?;
+        let u = this
+            .op_use("df_mo_domain", operator, omega, Some(aux))
+            .with_approximation(
+                "fitting_domain",
+                format!(
+                    "aux on {} of {} atoms",
+                    aux_atoms.len(),
+                    this.mol.atoms.len()
+                ),
+            );
+        this.df_mo_with(slf.py(), (c1, c2), (operator, omega), dfbs, None, u)
     }
     /// `df_mo(aux, c1, c2)` streamed in batches of the first MO index:
     /// returns a `DfMoBatches` iterator yielding `(i0, i1, B)` with
@@ -1120,6 +1723,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let op = parse_operator(operator, omega)?;
         let d = checked_density(density, self.prep.nbasis())?;
         let prep = &self.prep;
@@ -1208,6 +1812,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let op = parse_operator(operator, omega)?;
         let d = checked_density(density, self.prep.nbasis())?;
         let (natoms, prep) = (self.mol.atoms.len(), &self.prep);
@@ -1266,6 +1871,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<(Bound<'py, PyArray3<f64>>, Bound<'py, PyArray3<f64>>)> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let op = parse_operator(operator, omega)?;
         let d = checked_density(density, self.prep.nbasis())?;
         let (natoms, prep) = (self.mol.atoms.len(), &self.prep);
@@ -1290,19 +1896,20 @@ impl PyAoIntegrals {
     }
     /// The exchange-correlation functional `functional` on the grid
     /// `run_dft` uses (same `grid_radial` / `grid_angular` / `grid_prune` /
-    /// `grid_weight_cut` kwargs and defaults), built once and reused per
+    /// `grid_weight_cut` / `grid_partition` kwargs and defaults), built once and reused per
     /// density.
     #[pyo3(signature = (
         functional, grid_radial=None, grid_angular=None, grid_prune=None, grid_weight_cut=None,
+        grid_partition=None,
     ))]
     fn xc_functional(
         &self,
-        py: Python<'_>,
         functional: &str,
         grid_radial: Option<usize>,
         grid_angular: Option<usize>,
         grid_prune: Option<&str>,
         grid_weight_cut: Option<f64>,
+        grid_partition: Option<&str>,
     ) -> PyResult<PyXcFunctional> {
         use ferric_dft::xc_trait::XcContribution;
         let main = super::resolve_dft_grid_with_cut(
@@ -1310,6 +1917,7 @@ impl PyAoIntegrals {
             grid_angular,
             grid_prune,
             grid_weight_cut,
+            grid_partition,
         )?
         .unwrap_or_else(ferric_dft::grid::AtomicGridConfig::production);
         let grids = ferric_scf::ks_gradient::KsGradGrids {
@@ -1317,10 +1925,10 @@ impl PyAoIntegrals {
             nlc: ferric_dft::grid::AtomicGridConfig::default_nlc(),
         };
         let (mol, bs) = (&self.mol, &self.bs);
-        let closed = py
-            .allow_threads(|| {
-                ferric_dft::ks::KsXc::new(mol, bs, functional, &grids.main, &grids.nlc)
-            })
+        // `py` comes from with_gil (the GIL is already held here), which keeps
+        // this method at seven arguments.
+        let build = || ferric_dft::ks::KsXc::new(mol, bs, functional, &grids.main, &grids.nlc);
+        let closed = Python::with_gil(|py| py.allow_threads(build))
             .map_err(|e| crate::errors::input_err(format!("functional '{functional}': {e}")))?;
         let k = closed.k_mix();
         let x = PyXcFunctional {
@@ -1355,6 +1963,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<(f64, Bound<'py, PyArray2<f64>>)> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         if let Some(x) = &xc {
             self.same_system(x)?;
         }
@@ -1389,6 +1998,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<(f64, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>)> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let mut xc = xc;
         if let Some(x) = &xc {
             self.same_system(x)?;
@@ -1431,6 +2041,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<PyCphf> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let c = checked_coeffs(mo_coeff, self.prep.nbasis(), "mo_coeff")?;
         let frame = SpinFrame::new(&c, &mo_energy, nocc, "cphf")?;
         let spec = xc.as_ref().map(|x| x.spec());
@@ -1470,6 +2081,7 @@ impl PyAoIntegrals {
         aux: Option<&PyBasisSet>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<PyUcphf> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let n = self.prep.nbasis();
         let ca = checked_coeffs(mo_coeff_a, n, "mo_coeff_a")?;
         let cb = checked_coeffs(mo_coeff_b, n, "mo_coeff_b")?;
@@ -1493,6 +2105,89 @@ impl PyAoIntegrals {
             },
         })
     }
+    /// Direct Split-RI-J Coulomb builder against `aux` (J only, no K): the
+    /// builder `run_rhf` switches to when the stored RI-J tensor would not
+    /// fit in memory. It stores no 3-index tensor and recomputes the
+    /// integrals in contracted form on every build, so memory stays at the
+    /// (naux, naux) metric factor plus shell-pair data. Shell pairs and aux
+    /// shells below `integral_thresh` are skipped (`<= 0` keeps all). Plain
+    /// Coulomb operator only.
+    #[pyo3(signature = (aux, integral_thresh=1e-12))]
+    fn split_ri_j(
+        &self,
+        py: Python<'_>,
+        aux: &PyBasisSet,
+        integral_thresh: f64,
+    ) -> PyResult<PySplitRiJ> {
+        let op = Operator::coulomb();
+        let dfbs = self.aux_prep(aux)?;
+        let obs = &self.prep;
+        let b = py
+            .allow_threads(|| ferric_scf::split_rij::SplitRiJ::new(op, obs, &dfbs, integral_thresh))
+            .map_err(make_err)?;
+        self.log.note(
+            self.op_use("split_ri_j", "coulomb", None, Some(aux))
+                .with_approximation("screening", format!("integral_thresh {integral_thresh:e}")),
+        );
+        Ok(PySplitRiJ {
+            inner: b,
+            nao: obs.nbasis(),
+            naux: dfbs.nbasis(),
+        })
+    }
+    /// Long-range electrostatics on a uniform grid: a `GridLrCoulomb` whose
+    /// `build(D)` gives `(M, E)` for the erf(omega r)/r part of the whole
+    /// neutral charge (electrons and nuclei). `M = J^LR[D] + V_ne^LR` is
+    /// dE/dD and `E` includes `E_nn^LR`. Each AO pair product, smoothed by a
+    /// Gaussian, is collocated analytically on a grid of spacing `h` (bohr)
+    /// reaching `margin` bohr beyond the nuclei; the residual kernel is one
+    /// isolated FFT convolution. Three separate errors: reducing `h` reduces
+    /// the discretization error only (it falls like exp(-c/h^2); h ~
+    /// 0.3/omega is accurate to ~1e-4 uEh per atom with the defaults);
+    /// `margin` controls the truncation of the density at the grid's edge and
+    /// `eps` the screening of primitive pairs (collocated where their smoothed
+    /// value exceeds `eps`). As h -> 0 the result converges to the
+    /// margin-truncated, eps-screened value, not to the exact one. No pair
+    /// data is stored: memory is a few copies of the grid. Set-up and every
+    /// build are admitted against `memory_budget_gb` (default: the
+    /// FERRIC_MEM_BUDGET_GB / auto-detected budget) and the process memory
+    /// pool before allocating; a refusal raises `MemoryBudgetError`. Each
+    /// build charges the stored grids to its own call's pool, but between
+    /// builds they are not charged to other calls, as with the `df_jk` and
+    /// `split_ri_j` objects.
+    #[pyo3(signature = (omega, h, margin=10.0, eps=1e-11, memory_budget_gb=None))]
+    fn grid_lr_coulomb(
+        &self,
+        py: Python<'_>,
+        omega: f64,
+        h: f64,
+        margin: f64,
+        eps: f64,
+        memory_budget_gb: Option<f64>,
+    ) -> PyResult<PyGridLrCoulomb> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
+        let budget = super::budget_bytes_from_gb(memory_budget_gb);
+        let prep = &self.prep;
+        let inner = py
+            .allow_threads(|| {
+                ferric_scf::grid_lr::GridLrCoulomb::new(prep, omega, h, margin, eps, budget)
+            })
+            .map_err(|e| match e {
+                FerricError::MemoryExhausted(_) => make_err(e),
+                other => crate::errors::input_err(other),
+            })?;
+        self.log.note(
+            self.op_use("grid_lr_coulomb", "erf", Some(omega), None)
+                .with_approximation(
+                    "grid",
+                    format!("h {h} bohr, margin {margin} bohr, eps {eps:e}"),
+                ),
+        );
+        Ok(PyGridLrCoulomb {
+            inner,
+            memory_budget_gb,
+        })
+    }
     /// Density-fitted J/K builders against the auxiliary basis `aux`: the
     /// RI-J and RI-K fitters `run_rhf(df_j_aux=, df_k_aux=)` uses, built
     /// once (one raw (P|μν) pass shared by both) and reused on every call.
@@ -1508,6 +2203,7 @@ impl PyAoIntegrals {
         omega: Option<f64>,
         memory_budget_gb: Option<f64>,
     ) -> PyResult<PyDfJk> {
+        let _pool = crate::memory_scope::enter(memory_budget_gb);
         let op = parse_operator(operator, omega)?;
         let budget = ferric_scf::rhf::resolve_three_index_budget(
             super::budget_bytes_from_gb(memory_budget_gb).unwrap_or(0),
@@ -1695,6 +2391,35 @@ impl PyDfJk {
         let ks = self.build_ks(&ds.mats, hermi)?;
         Ok(shaped(py, ks, self.nao, ds.stacked))
     }
+    /// Fitted exchange `K = Σ_P (B_P C)(B_P C)ᵀ` of the density `D = C Cᵀ`,
+    /// from the coefficients `c_occ` (nao, m) rather than from `D`: the
+    /// occupied path the SCF uses, about `m/nao` of the density path's cost
+    /// (two `naux·nao²·m` stages against two `naux·nao³`). Agrees with
+    /// `k(c_occ @ c_occ.T)` to the DF-K reassociation floor, not bitwise.
+    /// No occupation factor is applied: for a closed-shell total density
+    /// `D = 2 C Cᵀ` pass `sqrt(2) * C` (or double the result).
+    fn k_occ<'py>(
+        &mut self,
+        py: Python<'py>,
+        c_occ: numpy::PyReadonlyArray2<'py, f64>,
+    ) -> PyResult<Bound<'py, numpy::PyArray2<f64>>> {
+        // Row-major copy whatever the caller's layout: the occupied path reads
+        // C as a standard-layout matrix, and `to_owned` keeps a Fortran order.
+        let c = c_occ.as_array().as_standard_layout().into_owned();
+        if c.nrows() != self.nao {
+            return Err(crate::errors::input_err(format!(
+                "c_occ has {} rows; this DfJk has nao = {}",
+                c.nrows(),
+                self.nao
+            )));
+        }
+        if c.iter().any(|x| !x.is_finite()) {
+            return Err(crate::errors::input_err("c_occ has a non-finite entry"));
+        }
+        let mut k = Array2::<f64>::zeros((self.nao, self.nao));
+        self.k.build_from_occ(&c, &mut k).map_err(make_err)?;
+        Ok(numpy::PyArray2::from_owned_array(py, k))
+    }
     /// `(J, K)` of an AO density. `hermi` as `AoIntegrals.jk`: 1 (default)
     /// symmetric, checked; 0 any real density (RI-J of `(D + Dᵀ)/2`, RI-K
     /// `Σ_P B_P D B_Pᵀ`, which is exact for any D); 2 antisymmetric, checked
@@ -1718,6 +2443,58 @@ impl PyDfJk {
     }
     fn __repr__(&self) -> String {
         format!("DfJk(nao={}, naux={})", self.nao, self.naux)
+    }
+}
+
+/// Split-RI-J Coulomb builder from `AoIntegrals.split_ri_j(aux)`: fitted J
+/// of a TOTAL density, with no stored 3-index tensor.
+#[pyclass]
+#[pyo3(name = "SplitRiJ")]
+struct PySplitRiJ {
+    inner: ferric_scf::split_rij::SplitRiJ,
+    nao: usize,
+    naux: usize,
+}
+
+#[pymethods]
+impl PySplitRiJ {
+    /// Number of auxiliary functions.
+    #[getter]
+    fn naux(&self) -> usize {
+        self.naux
+    }
+    /// Bytes the builder holds (metric factor and shell-pair data).
+    #[getter]
+    fn memory_bytes(&self) -> usize {
+        self.inner.memory_bytes()
+    }
+    /// Fitted Coulomb matrix J of a symmetric AO density, (nao, nao) or a
+    /// (k, nao, nao) stack.
+    fn j<'py>(
+        &self,
+        py: Python<'py>,
+        density: PyReadonlyArrayDyn<'py, f64>,
+    ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+        let ds = checked_densities(density, self.nao, Hermi::Symmetric)?;
+        let b = &self.inner;
+        let nao = self.nao;
+        let js = py
+            .allow_threads(|| -> Result<Vec<Array2<f64>>, FerricError> {
+                ds.mats
+                    .iter()
+                    .map(|d| {
+                        let c = b.solve_metric(&b.fit_rhs(d)?)?;
+                        let mut j = Array2::<f64>::zeros((nao, nao));
+                        b.coulomb_from_coefficients(&c, &mut j)?;
+                        Ok(j)
+                    })
+                    .collect()
+            })
+            .map_err(make_err)?;
+        Ok(shaped(py, js, self.nao, ds.stacked))
+    }
+    fn __repr__(&self) -> String {
+        format!("SplitRiJ(nao={}, naux={})", self.nao, self.naux)
     }
 }
 
@@ -2212,11 +2989,12 @@ impl FockResponse {
     }
 
     /// J and K of a response density, homogeneous in `d`
-    /// (`build_jk_with_pool_homogeneous`): the `1e-12` quartet screen sees
-    /// `d` normalized to `max|d| ∈ (½, 1]`, so the map stays linear as the
-    /// CG trial vectors shrink with the residual. The plain `build_jk` screen
-    /// is absolute: on a `1e-13` density it drops a different quartet set
-    /// than on a unit one, and (A + B) p stops being a linear map of p.
+    /// (`build_jk_with_pool_homogeneous`): the [`RESPONSE_SCREEN`] quartet
+    /// screen sees `d` normalized to `max|d| ∈ (½, 1]`, so the map stays
+    /// linear as the CG trial vectors shrink with the residual. The plain
+    /// `build_jk` screen is absolute: on a `1e-13` density it drops a
+    /// different quartet set than on a unit one, and (A + B) p stops being a
+    /// linear map of p.
     fn jk(&self, bounds: &SchwarzBounds, d: &Array2<f64>) -> Result<[Array2<f64>; 2], FerricError> {
         let n = self.prep.nbasis();
         let (mut j, mut k) = (Array2::zeros((n, n)), Array2::zeros((n, n)));
@@ -2225,7 +3003,7 @@ impl FockResponse {
             &ParallelContext::default(),
             &self.prep,
             bounds,
-            1e-12,
+            RESPONSE_SCREEN,
             d,
             &mut j,
             &mut k,
@@ -2329,6 +3107,19 @@ impl SpinFrame {
         self.c_vir.t().dot(f).dot(&self.c_occ)
     }
 }
+
+/// Quartet screen of the response J/K ([`FockResponse::jk`]), on the
+/// density normalized to `max|d| ∈ (½, 1]`. The screen depends on the trial
+/// density, so (A + B) is symmetric only to what it drops: at `1e-12` the
+/// elements that symmetry makes zero came out about 1e-12 one way and 1e-15
+/// the other (water cc-pVDZ), and CG on that operator stalled at a true
+/// residual of 4.6e-13 to 6.3e-12 depending on which quartets the SCF's
+/// round-off (thread count) put on either side of the screen; 1.1e-10 to
+/// 2.1e-10 in cc-pVTZ. At `1e-14` the floor is 1.1e-13 to 1.5e-13 (cc-pVDZ)
+/// and 7.7e-13 to 2.4e-12 (cc-pVTZ) on 1, 2 and 4 threads, and the solve
+/// costs the same on water and 11% more on an 8-water chain (192 basis
+/// functions, 4 threads). MEASURED 2026-12-19.
+const RESPONSE_SCREEN: f64 = 1e-14;
 
 /// The orbital-Hessian (A + B) action and its preconditioned-CG solve for
 /// one or two spin frames. Closed shell: one frame, occupation 2.
@@ -3468,10 +4259,28 @@ fn einsum(
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyAoIntegrals>()?;
     m.add_class::<PyDfJk>()?;
+    m.add_class::<PySplitRiJ>()?;
+    cosx_builder::register_builders(m)?;
+    stored_solvers::register(m)?;
+    gemm_batches::register_gemm_batches(m)?;
+    store_plans::register(m)?;
     m.add_class::<PyDfMoBatches>()?;
+    ragged_store::register(m)?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;
     m.add_class::<PyUcphf>()?;
+    layout::register(m)?;
+    shell_pairs::register(m)?;
+    m.add_class::<PySortedBasis>()?;
     m.add_function(wrap_pyfunction!(certificate_from_blocks, m)?)?;
+    m.add_function(wrap_pyfunction!(ri_ov_pair_blocks, m)?)?;
+    m.add_function(wrap_pyfunction!(mp2_t2_densities, m)?)?;
+    m.add_function(wrap_pyfunction!(ri_imat_panels, m)?)?;
+    m.add_function(wrap_pyfunction!(rows_residency, m)?)?;
+    memory_plan::register(m)?;
+    store::register(m)?;
+    mo_factors::register(m)?;
+    ladder::register(m)?;
+    rpa_panels::register(m)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)
 }

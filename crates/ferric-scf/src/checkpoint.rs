@@ -28,7 +28,7 @@
 //! recomputes it from this paragraph, with numpy as the reader.
 //!
 //! Optional `meta` keys added within version 1 (`one_step_energy_drop`,
-//! `precision_json`, `eri_route`, `writer_threads`) read as absent from an older
+//! `precision_json`, `eri_route`, `writer_threads`, `rsh_lr`) read as absent from an older
 //! file. The other direction fails closed: `meta` is parsed with unknown keys
 //! refused, so a build from before a key existed rejects a newer file with a
 //! [`CheckpointError::Format`] naming the unknown field, never misreads it.
@@ -172,10 +172,11 @@ pub enum CheckpointError {
     #[error("checkpoint is a mid-run file, which can seed an SCF but not replace one")]
     MidRun,
     /// A skip read of a file converged to a looser `energy_conv` or
-    /// `density_conv` than the current calculation requests.
+    /// `density_conv` than the current calculation requests, or whose largest
+    /// density change (`dp_max`) misses a requested `density_max_conv`.
     #[error("checkpoint {field} = {file:e} is looser than the requested {requested:e}")]
     Looser {
-        /// `"energy_conv"` or `"density_conv"`.
+        /// `"energy_conv"`, `"density_conv"` or `"dp_max"`.
         field: String,
         /// The threshold the file was converged to.
         file: f64,
@@ -269,10 +270,21 @@ pub struct FinalState {
     /// the solve's configuration; `None` for a direct or density-fitted solve,
     /// and in files written before the field existed.
     pub eri_route: Option<crate::incore_jk::EriRoute>,
+    /// The exchange builder a restricted solve took by default with
+    /// `k_builder` unset (`RhfConfig::k_builder_route` after the solve:
+    /// `Some(Link)` for the fused LinK default), set by the caller that has
+    /// the solve's configuration, so a restored result certifies the builder
+    /// it ran; `None` otherwise, and in files written before the field
+    /// existed.
+    pub k_builder_route: Option<crate::options::KBuilderKind>,
     /// Rayon threads of the process that wrote the file, for the reader to
     /// report (thread count is not part of the identity). `None` in files
     /// written before the field existed.
     pub writer_threads: Option<usize>,
+    /// `ScfResult::rsh_lr`: what the long-range exchange route did (builder,
+    /// anchor, exact and cheap build counts). `None` on the default route and
+    /// in files written before the field existed.
+    pub rsh_lr: Option<crate::rsh_lr::RshLrRecord>,
     /// Populated `ScfResult` fields this file does not store. `induced_dipoles`
     /// and `cosx_final` here make the state unusable under skip.
     pub not_stored: Vec<String>,
@@ -333,6 +345,9 @@ impl Checkpoint {
             // Not stored, as `xc`: the core Hamiltonian is part of `identity`
             // (its `relativistic` key).
             relativistic: _,
+            // Not stored: a restored result reports no solvent model, so a
+            // solvent response on it is refused rather than trusted.
+            pcm: _,
             // Not stored; a skip must refuse a state that had these.
             induced_dipoles,
             cosx_final,
@@ -341,6 +356,8 @@ impl Checkpoint {
             stability_external,
             cosx_schedule,
             guess_basis,
+            // Stored: a restored result reports the long-range route that ran.
+            rsh_lr,
         } = result;
         let not_stored = [
             ("induced_dipoles", induced_dipoles.is_some()),
@@ -384,7 +401,9 @@ impl Checkpoint {
                 precision_detail: format!("{precision:?}"),
                 precision_json: Some(precision.to_json().to_string()),
                 eri_route: None,
+                k_builder_route: None,
                 writer_threads: Some(rayon::current_num_threads()),
+                rsh_lr: *rsh_lr,
                 not_stored,
             }),
             iteration: *iterations,
@@ -492,8 +511,10 @@ impl Checkpoint {
             precision_detail,
             precision_json,
             eri_route,
+            k_builder_route,
             // A record of the writing process, for the caller to report.
             writer_threads: _,
+            rsh_lr,
             not_stored,
         } = state;
         let mut refused: Vec<String> = not_stored
@@ -519,6 +540,9 @@ impl Checkpoint {
             return Err(CheckpointError::NotRestorable(refused));
         };
         config.eri_route.set(eri_route);
+        // Set or cleared, so a file without the record cannot certify the
+        // builder an earlier solve on this config took.
+        config.k_builder_route.set(k_builder_route);
         let OrbitalState {
             spin,
             density_total,
@@ -531,6 +555,7 @@ impl Checkpoint {
         } = self.orbitals;
         // A struct literal, so a new ScfResult field must be decided here.
         Ok(ScfResult {
+            pcm: None,
             spin,
             energy,
             density_total,
@@ -554,6 +579,7 @@ impl Checkpoint {
             rohf_spin_focks,
             cosx_final: None,
             cosx_schedule: None,
+            rsh_lr,
             convergence,
             guess_basis: None,
             precision,

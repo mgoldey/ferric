@@ -79,7 +79,7 @@ fn ensure_tables() {
 }
 
 fn rijk() -> ScfJk {
-    ScfJk::rijk("def2-universal-jkfit")
+    ScfJk::rijk(ferric_scf::FitBasis::bundled("def2-universal-jkfit").unwrap())
 }
 
 struct Point {

@@ -498,7 +498,7 @@ fn scf_occ(xyz: &str, mult: usize, obs_name: &str) -> (Array2<f64>, Option<Array
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let ctx = ParallelContext::default();
-    let aux = Some("def2-universal-jkfit".to_string());
+    let aux = Some(ferric_scf::options::AuxBasis::default_jk());
     FORCE_HOST.store(true, Ordering::SeqCst);
     let res = if mult == 1 {
         let mut cfg = RhfConfig::default()

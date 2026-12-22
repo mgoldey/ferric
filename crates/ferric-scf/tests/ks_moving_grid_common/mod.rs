@@ -37,6 +37,7 @@ pub fn grid_cfg() -> AtomicGridConfig {
         n_angular: 110,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     }
 }
 
@@ -58,8 +59,8 @@ pub fn config(xc: &str) -> RhfConfig {
     RhfConfig::default()
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64)
         .with_xc(xc)
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off)
         .with_dft_grid(grid_cfg())
         .with_max_iter(200)
         .with_energy_conv(1e-13)

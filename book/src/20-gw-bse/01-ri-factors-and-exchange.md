@@ -22,7 +22,7 @@ self-energy is the first use.
 | $i, j$ / $a, b$ / $p, q$ | active occupied / virtual / any active MO | local indices into `MoB` |
 | $P, Q$ | auxiliary functions | `naux` |
 | $M$ | metric factor with $M^{\mathsf T}M = V^{-1}$ | `v_inv_sqrt` |
-| $B^P_{pq}$ | dressed three-index tensor over the active square | `MoB::b_full`, shape `(naux, n_act, n_act)` |
+| $B^P_{pq}$ | dressed three-index tensor, rows $p$ in the kept range `MoB::rows`, columns $q$ over every active MO | `MoB::b_full`, shape `(naux, rows.len(), n_act)` |
 | $\Sigma^x_p$ | exchange self-energy diagonal | `sigma_x_diag` |
 | $\delta_p$ | static shift, $0$ (HF) or $\Sigma^x_p - v^{xc}_p$ (KS) | `static_shift` |
 | $c_{\rm sr}, c_{\rm lr}, \omega$ | exact-exchange fractions and range-separation parameter of a hybrid | `KMix { sr, lr, omega }` |
@@ -33,7 +33,7 @@ from the sums on both sides of the self-energy.
 | Entry point | Location |
 |---|---|
 | Rust | `ferric-gw/src/lib.rs::{run_gw,run_u_gw}` |
-| Tensor | `ferric-gw/src/mo_b.rs::{build_full_b,build_full_b_spin,build_full_b_both_spins}` |
+| Tensor | `ferric-gw/src/mo_b.rs::{build_window_b,build_window_b_both_spins,build_full_b,build_full_b_spin,build_full_b_both_spins}` |
 | Exchange | `ferric-gw/src/cohsex.rs::sigma_x_diag` |
 | CLI | `method.kind = "gw"`, with the `[gw]` section (`method = "g0w0" \| "cohsex" \| "evgw0" \| "evgw"`) |
 | Python | `run_gw`, `run_u_gw` |
@@ -47,10 +47,18 @@ factors. Fit each orbital-pair density $\phi_p\phi_q$ and dress it with $M$:
 
 $$ B^P_{pq} = \sum_Q M_{PQ}\,(Q|pq), \qquad (pq|rs) \approx \sum_P B^P_{pq} B^P_{rs} . $$
 
-The code holds $B$ over the full active square, shape
-`(naux, n_act, n_act)`. `ferric-gw/src/mo_b.rs::build_full_b` builds it for a
-closed-shell reference, and `build_full_b_spin` and
-`build_full_b_both_spins` build one per spin.
+$\Sigma^x_p$, $\Sigma^c_p$ and the COHSEX terms of state $p$ read only the
+row $B^P_{p\,\cdot}$, with the sums over the second index running over every
+active MO. The self-energy drivers therefore build $B$ for the rows of the
+quasiparticle window only, shape `(naux, rows.len(), n_act)`:
+`ferric-gw/src/mo_b.rs::build_window_b` for a closed-shell reference and
+`build_window_b_both_spins` for one tensor per spin. BSE and TDDFT read every
+pair and build the full active square, `(naux, n_act, n_act)`, with
+`build_full_b` and its per-spin siblings `build_full_b_spin` and
+`build_full_b_both_spins`. Each element of the window tensor is the element
+of the full one, computed by the same streamed transform with fewer
+left-hand orbitals; the narrower product can round differently in the last
+bits.
 
 **The exchange self-energy.** The exchange energy of state $p$ with the
 occupied orbitals of its spin is the diagonal of the Hartree–Fock exchange
@@ -83,10 +91,11 @@ $\Sigma^x$ is computed from the full $B$, never from the PDEP projection of
 section @sec:screened-interaction. PDEP rank truncation therefore changes only the correlation
 part.
 
-The heart of `ferric-gw/src/cohsex.rs::sigma_x_diag` is one closure per
-state $p$ (`m` in the code), mapped in parallel over states:
+The heart of `ferric-gw/src/cohsex.rs::sigma_x_diag` (its body is
+`sigma_x_diag_untimed`) is one closure per kept row `m`, mapped in parallel
+over the rows:
 
-<!-- excerpt: ferric-gw/src/cohsex.rs::sigma_x_diag -->
+<!-- excerpt: ferric-gw/src/cohsex.rs::sigma_x_diag_untimed -->
 ```rust
     let compute_one = |m: usize| -> f64 {
         let mut acc = 0.0;
@@ -102,13 +111,13 @@ state $p$ (`m` in the code), mapped in parallel over states:
 
 | Code | Equation |
 |---|---|
-| `m` | the state $p$ of $\Sigma^x_p$ |
+| `m` | the row of state $p$ in `b_full`, $p$ = `rows.start + m` (active index) |
 | `p` | the auxiliary index $P$ |
 | `b * b` | $(B^P_{pi})^2$ |
 | `-acc` | the minus sign of exchange |
 
-Each `sx[m]` is written by one closure, so the parallel map over states has
-no reduction and gives the same bits as the serial loop. Below eight states
+Each `sx[m]` is written by one closure, so the parallel map over rows has
+no reduction and gives the same bits as the serial loop. Below eight rows
 the code runs it serially.
 
 > **Verified equation {#eq:gw-sigma-x}** · the exchange self-energy is the same-spin Fock exchange in the RI basis
@@ -128,23 +137,23 @@ the code runs it serially.
 >
 > <!-- verified: id=gw.sigma-x; script=scripts/gw_ucohsex_sympy.py; claim=U1; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-gw/src/cohsex.rs::sigma_x_diag; rust_test=ferric-gw/tests/validation_gw.rs::g0w0_hf_h2o_vs_pyscf_gw_ac; registry=u-gw -->
 
-**Where the factor comes from.** `build_full_b` takes the metric from the
-Coulomb operator by Cholesky, $V = LL^{\mathsf T}$, and applies $M = L^{-1}$
-to the three-index integrals in one pass over the active square. The
+**Where the factor comes from.** `build_full_b` and `build_window_b` take the
+metric from the Coulomb operator by Cholesky, $V = LL^{\mathsf T}$, and apply
+$M = L^{-1}$ to the three-index integrals in one pass over the kept rows. The
 attenuated operators of chapter @sec:operators use the symmetric eigendecomposition
 factor $V^{-1/2}$ instead. The GW drivers carry the factor with the tensor
 (`MoB::v_inv_sqrt`), because section @sec:screened-interaction needs it to undress the dielectric
 eigenvectors. The tensor is a hard memory charge of
-$N_{\rm aux}\,n_{\rm act}^2$ doubles, accounted in the pool before it is
-built (`guard_b_full`).
+$N_{\rm aux}\,n_{\rm rows}\,n_{\rm act}$ doubles ($n_{\rm rows}$ the kept
+rows), accounted in the pool before it is built (`guard_b_full`).
 
 ## The algorithm {#ri-factors-and-exchange-algorithm}
 
 | Step | Quantity | Cost | Function |
 |---|---|---|---|
 | 1 | RHF or KS reference, all orbitals | as the reference | the caller |
-| 2 | $B^P_{pq}$ over the active square, metric applied | $N_{\rm aux}\,n_{\rm act}^2 N$ for the transform | `build_full_b` |
-| 3 | $\Sigma^x_p = -\sum_{iP}(B^P_{pi})^2$ for every active $p$ | $N_{\rm aux}\,n_{\rm act}\,n_o$ | `sigma_x_diag` |
+| 2 | $B^P_{pq}$ for $p$ in the QP window and every active $q$, metric applied | $N_{\rm aux}\,n_{\rm rows}\,n_{\rm act} N$ for the transform | `build_window_b` |
+| 3 | $\Sigma^x_p = -\sum_{iP}(B^P_{pi})^2$ for every $p$ in the window | $N_{\rm aux}\,n_{\rm rows}\,n_o$ | `sigma_x_diag` |
 | 4 | the PDEP-RPA run that supplies $W$ (section @sec:screened-interaction) | chapter @sec:rpa | `ferric_rpa::run_pdep_rpa` |
 
 `run_gw` forces the inverse-dielectric stack on in the RPA configuration
@@ -274,12 +283,12 @@ From the table in the module header of `crates/ferric-gw/tests/validation_gw.rs`
 |---|---|---|---|---|
 | $\Sigma^x$ against PySCF's density-fitted exchange diagonal, same auxiliary basis | the validation set; worst case CH2 triplet | $4.9\times10^{-9}$ Ha | $3\times10^{-8}$ Ha (`TOL_SX`) | `g0w0_hf_{h2o,nh3,n2}_vs_pyscf_gw_ac`, `u_g0w0_triplets_o2_ch2_vs_pyscf_ugw_ac` in `crates/ferric-gw/tests/validation_gw.rs` |
 
-**Known limits (2026-11-19).** Diagonal $\Sigma$ only: off-diagonal
+**Known limits (2026-12-06).** Diagonal $\Sigma$ only: off-diagonal
 self-energy elements are dropped, so the quasiparticle orbitals are the
 reference orbitals. $\Sigma^x$ is the RI exchange of the GW auxiliary basis,
-on every reference. The full-square tensor $B$, $N_{\rm aux}\,n_{\rm act}^2$
+on every reference. The window tensor $B$, $N_{\rm aux}\,n_{\rm rows}\,n_{\rm act}$
 doubles, is held in memory whole; `guard_b_full` refuses a run whose pool
-cannot hold it.
+cannot hold it. BSE holds the full square, $N_{\rm aux}\,n_{\rm act}^2$ doubles.
 
 ## Sources {#ri-factors-and-exchange-sources}
 

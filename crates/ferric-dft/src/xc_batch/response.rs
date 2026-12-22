@@ -62,8 +62,10 @@ use crate::grid::GridPoint;
 use crate::libxc::{FunctionalFamily, XcDef};
 use crate::vxc::{above_density_floor, DensityFloor};
 
-/// Pool label for the per-point kernel data a [`ScreenedFxc`] holds.
-const FXC_LABEL: &str = "KS-DFT f_xc response kernel (screened batches)";
+/// Pool label for the per-point kernel data a [`ScreenedFxc`] holds; a
+/// budget refusal of that data names it.
+pub const SCREENED_FXC_LABEL: &str = "KS-DFT f_xc response kernel (screened batches)";
+const FXC_LABEL: &str = SCREENED_FXC_LABEL;
 
 /// Message for an AO evaluation failing after `ScreenedGrid::build` already
 /// evaluated every shell once (it cannot: the only error depends on `l`).
@@ -415,6 +417,11 @@ impl<'g> ScreenedFxc<'g> {
             points: Points::Polarized(pts),
             _charge: charge,
         })
+    }
+
+    /// Bytes charged for the per-point kernel data.
+    pub fn charged_bytes(&self) -> usize {
+        self._charge.bytes()
     }
 
     /// True when built from a restricted reference.

@@ -1053,6 +1053,7 @@ pub fn solve_rohf_injected_second_order<'a>(
     }
     let (c, eps, f_eff) = semicanonicalize(&pt, &model.s, nocc_double, nocc_open)?;
     let result = ScfResult {
+        pcm: None,
         guess_basis: None,
         spin: Spin::RestrictedOpen,
         energy: pt.energy,
@@ -1075,6 +1076,7 @@ pub fn solve_rohf_injected_second_order<'a>(
         df_jk: None,
         cosx_final: None,
         cosx_schedule: None,
+        rsh_lr: None,
         convergence: None,
         rohf_spin_focks: Some((pt.f_a.clone(), pt.f_b.clone())),
         xc: xc_tag,

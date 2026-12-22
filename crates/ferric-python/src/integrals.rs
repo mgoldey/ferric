@@ -8,30 +8,57 @@ use super::*;
 /// (naux, n_bf, n_bf). Undressed — pair with `compute_metric_2c` and a
 /// V^{-1/2} (or Cholesky L^{-1}) factor on the Python side to form RI
 /// B-tensors. ECPs are applied to the molecule first, matching `run_rhf`.
+///
+/// The naux·n_bf² tensor is checked against `memory_budget_gb` (GiB; None =
+/// FERRIC_MEM_BUDGET_GB, else 0.8 x available memory) before it is
+/// allocated, and handed to numpy without a copy.
 #[pyfunction]
+#[pyo3(signature = (mol, basis_set, aux_basis_set, memory_budget_gb=None))]
 pub(crate) fn compute_eri3<'py>(
     py: Python<'py>,
     mol: &PyMolecule,
     basis_set: &PyBasisSet,
     aux_basis_set: &PyBasisSet,
+    memory_budget_gb: Option<f64>,
 ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
     let emol = ecp_molecule(mol, basis_set);
     let obs = PreparedBasis::new(&emol, &basis_set.inner).map_err(make_err)?;
     let dfbs = PreparedBasis::new(&emol, &aux_basis_set.inner).map_err(make_err)?;
-    let eri3 = ferric_integrals::threeindex::eri3_tensor(Operator::coulomb(), &obs, &dfbs)
-        .map_err(make_err)?;
-    Ok(PyArray3::from_array(py, &eri3))
+    let eri3 = eri3_checked(Operator::coulomb(), &obs, &dfbs, memory_budget_gb).py()?;
+    Ok(PyArray3::from_owned_array(py, eri3))
+}
+
+/// The dense raw (P|μν) tensor, shape (naux, nbf, nbf), after charging its
+/// bytes to the caller's budget and the process pool (`compute_eri3`,
+/// `AoIntegrals.eri3`). The charge covers the build; the caller hands the
+/// array to numpy, which owns it from then on.
+pub(crate) fn eri3_checked(
+    op: Operator,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    memory_budget_gb: Option<f64>,
+) -> Result<Array3<f64>, ferric_core::FerricError> {
+    let (naux, nbf) = (dfbs.nbasis(), obs.nbasis());
+    let _charge = crate::memory_scope::charge(
+        &format!("dense 3-index (P|mn) tensor (naux={naux}, nbf={nbf})"),
+        naux.saturating_mul(nbf)
+            .saturating_mul(nbf)
+            .saturating_mul(8),
+        budget_bytes_from_gb(memory_budget_gb),
+    )?;
+    ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)
 }
 
 /// Blocked MO-basis 3-center Coulomb integrals (P|pq), shape
 /// (naux, n_left, n_right), for arbitrary coefficient matrices `c_left` /
 /// `c_right` of shape (n_bf, n_*) — e.g. localized occupieds × canonical
-/// virtuals. Unlike `compute_eri3`, the naux·n_bf² AO tensor is NEVER
-/// materialized: raw aux-row blocks are generated under `memory_budget_gb`
-/// and transformed immediately (`eri3_mo_ov_blocked`, bit-identical to the
-/// dense path). This is what makes C32+/cc-pVDZ domain prototyping possible
-/// from Python — the dense AO tensor is ~13 GB there. ECPs applied first,
-/// matching `run_rhf`.
+/// virtuals. Unlike `compute_eri3`, the naux·n_bf² AO tensor is held only
+/// within `memory_budget_gb`: in core when it fits, packed, or on scratch
+/// disk, and MO-transformed one block at a time (`eri3_mo_ov_blocked`,
+/// bit-identical to the dense path on every tier). This is what makes
+/// C32+/cc-pVDZ domain prototyping possible from Python — the dense AO tensor
+/// is ~13 GB there. ECPs applied first, matching `run_rhf`.
 /// Resolve a low-level operator spec: name + RAW Bohr-native parameters
 /// (unlike the run_* wrappers, which take Angstrom units). omega in Bohr^-1,
 /// r0 in Bohr. "terfc"/"terf" with omega=None use the Dutoi-linked
@@ -81,6 +108,7 @@ pub(crate) fn compute_eri3_mo<'py>(
     omega: Option<f64>,
     r0: Option<f64>,
 ) -> PyResult<Bound<'py, PyArray3<f64>>> {
+    let _pool = crate::memory_scope::enter(Some(memory_budget_gb));
     let emol = ecp_molecule(mol, basis_set);
     let obs = PreparedBasis::new(&emol, &basis_set.inner).map_err(make_err)?;
     let dfbs = PreparedBasis::new(&emol, &aux_basis_set.inner).map_err(make_err)?;
@@ -580,7 +608,60 @@ pub(crate) fn add_build_identity(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build_info, m)?)?;
     m.add_function(wrap_pyfunction!(_set_libint_max_am_for_test, m)?)?;
     m.add_function(wrap_pyfunction!(set_blas_threads, m)?)?;
-    m.add_function(wrap_pyfunction!(blas_threads, m)?)
+    m.add_function(wrap_pyfunction!(blas_threads, m)?)?;
+    m.add_function(wrap_pyfunction!(set_storage, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_policy, m)?)?;
+    m.add_function(wrap_pyfunction!(scratch_dir, m)?)
+}
+
+/// Set where tensors that do not fit the memory budget live, and the directory
+/// for their scratch files, for the rest of the process (the Python form of
+/// ``[memory] storage`` / ``[memory] scratch_dir``).
+///
+/// ``storage`` is ``"auto"`` (memory when the plan fits, else disk, else
+/// recomputed), ``"memory"`` (never use disk), ``"disk"`` (every movable tensor
+/// on disk) or ``"recompute"`` (every recomputable tensor regenerated per panel,
+/// the rest on disk); all modes give bit-identical results. ``scratch_dir`` must
+/// exist and be a directory. An argument left ``None`` is cleared back to the
+/// ``FERRIC_STORAGE`` / ``FERRIC_SCRATCH_DIR`` env, else the default (``auto``;
+/// ``$TMPDIR``, else ``/tmp``).
+#[pyfunction]
+#[pyo3(signature = (storage=None, scratch_dir=None))]
+pub(crate) fn set_storage(storage: Option<&str>, scratch_dir: Option<&str>) -> PyResult<()> {
+    let policy = storage
+        .map(ferric_cli::parse_storage_policy)
+        .transpose()
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let dir = scratch_dir
+        .map(ferric_cli::check_scratch_dir)
+        .transpose()
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    ferric_tensors::store::set_storage_policy(policy);
+    ferric_tensors::store::set_scratch_dir(dir);
+    Ok(())
+}
+
+/// The storage policy in force (``"auto"``, ``"memory"``, ``"disk"`` or ``"recompute"``): the
+/// :func:`set_storage` value, else ``FERRIC_STORAGE``, else ``"auto"``.
+#[pyfunction]
+pub(crate) fn storage_policy() -> PyResult<&'static str> {
+    use ferric_tensors::store::StoragePolicy;
+    Ok(
+        match ferric_tensors::store::storage_policy().map_err(make_err)? {
+            StoragePolicy::Auto => "auto",
+            StoragePolicy::Memory => "memory",
+            StoragePolicy::Disk => "disk",
+            StoragePolicy::Recompute => "recompute",
+        },
+    )
+}
+
+/// The directory scratch files are created in now (see :func:`set_storage`).
+#[pyfunction]
+pub(crate) fn scratch_dir() -> String {
+    ferric_tensors::store::scratch_dir()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Set the OpenBLAS thread count for serial sections (the per-iteration Fock

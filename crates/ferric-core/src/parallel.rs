@@ -996,24 +996,22 @@ impl Default for ParallelContext {
 /// Collectives the distributed pair-major RI-JK tensor needs (`ferric_scf::df_pair`):
 /// agreeing on a route, replicating rank 0's metric factor and the set-up exchange.
 impl ParallelContext {
-    /// Whether `local` holds on EVERY rank (a logical AND, one `MIN`
-    /// all-reduce); `local` itself with nothing to reduce. The way ranks agree
-    /// on a route each decided alone, so none enters a collective the others
-    /// skip. Same call-site rule as [`Self::all_reduce_sum`].
-    pub fn all_true(&self, local: bool) -> bool {
-        #[cfg(feature = "mpi")]
-        if let Some(world) = self.world() {
-            use mpi::traits::CommunicatorCollectives;
-            let mine = [i32::from(local)];
-            let mut all = [0i32];
-            world.all_reduce_into(
-                &mine[..],
-                &mut all[..],
-                mpi::collective::SystemOperation::min(),
-            );
-            return all[0] == 1;
-        }
-        local
+    /// Whether `local` holds on EVERY rank (a logical AND); `local` itself
+    /// with nothing to reduce. The way ranks agree on a route each decided
+    /// alone, so none enters a collective the others skip. One stage-tagged
+    /// vote ([`crate::rank_agree::tagged_counts`]): a rank voting at another
+    /// `stage` (a mis-paired collective) panics on every rank. Same call-site
+    /// rule as [`Self::all_reduce_sum`].
+    pub fn all_true(&self, local: bool, stage: &str) -> bool {
+        crate::rank_agree::tagged_counts(self, [!local, false], stage)[0] == 0
+    }
+
+    /// [`Self::all_true`] with a mis-paired vote returned as an error (the
+    /// same error on every rank, which stay in lockstep) instead of a panic:
+    /// for a caller that hands the mis-pairing to a user, as the Python
+    /// `MpiWorld.barrier` / `MpiWorld.all_true` do.
+    pub fn try_all_true(&self, local: bool, stage: &str) -> Result<bool, crate::FerricError> {
+        crate::rank_agree::try_tagged_counts(self, [!local, false], stage).map(|c| c[0] == 0)
     }
 
     /// One `MPI_Alltoallv`: `send` holds, back to back in rank order, the
@@ -1097,7 +1095,7 @@ impl ParallelContext {
     /// vote with and the verdict is `local`'s. Same call-site rule as
     /// [`Self::all_reduce_sum`]: every rank must reach it.
     fn agree<T>(&self, op: &str, local: Result<T, String>) -> Result<T, crate::FerricError> {
-        let everywhere = self.all_true(local.is_ok());
+        let everywhere = self.all_true(local.is_ok(), op);
         match local {
             Err(why) => Err(crate::FerricError::General(format!("{op}: {why}"))),
             Ok(_) if !everywhere => Err(crate::FerricError::General(format!(

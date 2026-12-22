@@ -72,6 +72,59 @@ pub trait KBuilder {
     fn exchange_grid_npts(&self) -> Option<usize> {
         None
     }
+
+    /// Whether the SCF may build this K from the density change ΔD on its
+    /// incremental iterations (`fock_assembly::DeltaFock`): `K(D_last) +
+    /// K(ΔD)` must reproduce `K(D)` to the builder's own integral threshold,
+    /// so the converged energy does not depend on the iteration history.
+    /// `false` by default. LinK: `true` (its screens are bounds at
+    /// `integral_thresh`). COSX: `false`, measured: its default pair and row
+    /// screens (`screen_thresh` 1e-7) drop a DIFFERENT set on ΔD than on D,
+    /// so the accumulated K is off by ~1e-6 (water/cc-pVDZ, mid-SCF), the
+    /// SCF-grid energy by up to ~3e-6 Ha, and benzene/cc-pVDZ RIJCOSX took
+    /// 16 iterations instead of 9 (`fock_assembly::delta_fock_tests`).
+    fn incremental_exact(&self) -> bool {
+        false
+    }
+
+    /// Whether this builder can also build the four-centre Coulomb matrix in
+    /// the same integral pass as K ([`KBuilder::build_jk`],
+    /// [`KBuilder::build_jk_open`]). An SCF with exact J asks once, before
+    /// its loop, and then builds J and K together every iteration instead of
+    /// running a separate direct-J pass that recomputes the exchange
+    /// quartets. `false` by default.
+    fn fuses_coulomb(&mut self) -> bool {
+        false
+    }
+
+    /// Build J and K of the symmetric density `d` in one integral pass,
+    /// OVERWRITING `j` and `k`; returns the number of quartets computed.
+    /// Called only when [`KBuilder::fuses_coulomb`] said `true`, after
+    /// [`KBuilder::update_density`] on the same `d`.
+    fn build_jk(
+        &mut self,
+        _d: &Array2<f64>,
+        _j: &mut Array2<f64>,
+        _k: &mut Array2<f64>,
+    ) -> Result<usize, FerricError> {
+        Err(FerricError::General(
+            "this exchange builder does not build J".into(),
+        ))
+    }
+
+    /// The open-shell [`KBuilder::build_jk`]: `J[D_α + D_β]`, `K[D_α]` and
+    /// `K[D_β]` in one integral pass, OVERWRITING all three. Called only when
+    /// [`KBuilder::fuses_coulomb`] said `true`.
+    fn build_jk_open(
+        &mut self,
+        _d: (&Array2<f64>, &Array2<f64>),
+        _j: &mut Array2<f64>,
+        _k: (&mut Array2<f64>, &mut Array2<f64>),
+    ) -> Result<usize, FerricError> {
+        Err(FerricError::General(
+            "this exchange builder does not build J".into(),
+        ))
+    }
 }
 
 /// A density-dependent open-shell Fock term for

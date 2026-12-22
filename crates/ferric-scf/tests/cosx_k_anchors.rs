@@ -27,6 +27,7 @@ use ferric_dft::grid::AtomicGridConfig;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::cosx_k::{CosxBackend, CosxConfig, CosxK};
+use ferric_scf::direct_jk::GcRotate;
 use ferric_scf::fock::KBuilder;
 use ferric_scf::rhf::{build_jk, solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -50,14 +51,19 @@ struct Setup {
 /// Converged RHF on water/cc-pVDZ + the analytic (direct, dense) K of that density.
 fn setup() -> Setup {
     let mol = Molecule::parse_xyz(WATER, 0, 1).expect("water");
-    let bs = bundled("cc-pvdz").expect("cc-pvdz");
+    setup_for(mol, "cc-pvdz", 1e-12, 1e-10)
+}
+
+/// Converged RHF of `mol` / `basis` at the given convergence + its direct K.
+fn setup_for(mol: Molecule, basis: &str, energy_conv: f64, density_conv: f64) -> Setup {
+    let bs = bundled(basis).expect("basis");
     let prep = PreparedBasis::new(&mol, &bs).expect("prep");
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &prep).expect("schwarz");
     let ctx = ParallelContext::default();
     let mut cfg = RhfConfig::default()
-        .with_energy_conv(1e-12)
-        .with_density_conv(1e-10);
+        .with_energy_conv(energy_conv)
+        .with_density_conv(density_conv);
     cfg.integral_thresh = 1e-14;
     let res = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).expect("rhf");
     assert!(res.converged, "reference RHF did not converge");
@@ -342,26 +348,67 @@ fn cosx_screen_zero_threshold_matches_unscreened() {
 /// error of the unscreened K: `max|K_scr - K_unscr| < 1e-6` on the (50,110)
 /// operating grid with the fit on (the SCF path). Reachability: the screen
 /// must have dropped SOMETHING (kept < total), or the anchor is vacuous.
+///
+/// Two kernels, so that neither row is vacuous: on water/cc-pVDZ the PARENT
+/// shells (`gc_rotation = Off`, the screen this anchor was written for); the
+/// rotated kernel (the default on cc-pVXZ) screens at `0.03 t / ||T||_inf`
+/// (`COSX_ROT_SCREEN_FACTOR`) and drops nothing on water (kept
+/// 1287000/1287000, measured 2026-12-06; the parent screen keeps 0.9927), so
+/// its row is the acetate anion / cc-pVDZ, where it does (kept 0.9417,
+/// max|dK| 9.8e-9 against a grid error of 2.9e-4). The rotated water build
+/// is still held to the error bars. Mutation: rotated threshold x1000 fails
+/// the acetate row (7.4e-6 > 1e-6).
 #[test]
 fn cosx_screened_k_matches_unscreened_below_grid_error() {
-    let s = setup();
-    let r = screened_vs_unscreened(&s, "water/cc-pVDZ");
-    assert!(
-        r.kept < r.total,
-        "screen dropped nothing — the anchor would pass vacuously"
+    let water = setup();
+    let acetate = setup_for(
+        Molecule::parse_xyz(
+            &std::fs::read_to_string(format!(
+                "{}/../../testdata/molecules/validation/acetate.xyz",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .expect("acetate.xyz"),
+            -1,
+            1,
+        )
+        .expect("acetate"),
+        "cc-pvdz",
+        1e-10,
+        1e-8,
     );
-    assert!(
-        r.dev < 1e-6,
-        "screened K differs from unscreened by {:.3e} (grid error {:.3e})",
-        r.dev,
-        r.grid_err
-    );
-    assert!(
-        r.dev < 0.1 * r.grid_err,
-        "screen error {:.3e} is not well below the grid error {:.3e}",
-        r.dev,
-        r.grid_err
-    );
+    for (s, label, rot, must_drop) in [
+        (&water, "water/cc-pVDZ parent shells", GcRotate::Off, true),
+        (
+            &water,
+            "water/cc-pVDZ rotated shells",
+            GcRotate::Auto,
+            false,
+        ),
+        (
+            &acetate,
+            "acetate(-)/cc-pVDZ rotated shells",
+            GcRotate::Auto,
+            true,
+        ),
+    ] {
+        let r = screened_vs_unscreened(s, label, Some(rot));
+        assert!(
+            !must_drop || r.kept < r.total,
+            "{label}: screen dropped nothing — the anchor would pass vacuously"
+        );
+        assert!(
+            r.dev < 1e-6,
+            "{label}: screened K differs from unscreened by {:.3e} (grid error {:.3e})",
+            r.dev,
+            r.grid_err
+        );
+        assert!(
+            r.dev < 0.1 * r.grid_err,
+            "{label}: screen error {:.3e} is not well below the grid error {:.3e}",
+            r.dev,
+            r.grid_err
+        );
+    }
 }
 
 struct ScreenResult {
@@ -373,19 +420,33 @@ struct ScreenResult {
 }
 
 /// Unscreened vs screened-at-default K on the (50,110)+fit operating grid.
-fn screened_vs_unscreened(s: &Setup, label: &str) -> ScreenResult {
+/// `rot` fixes the kernel's contraction rotation of the SCREENED build
+/// (`None`: the default, `FERRIC_GC_ROTATE` then `auto`); the unscreened
+/// reference runs the parent shells (equal to round-off either way).
+fn screened_vs_unscreened(s: &Setup, label: &str, rot: Option<GcRotate>) -> ScreenResult {
     let ctx = ParallelContext::default();
     let n = s.prep.nbasis();
     let g = grid(50, 110);
     let thresh = CosxConfig::default()
         .screen_thresh
         .expect("density-driven screen is on by default");
-    let k_un = build_k(s, &ctx, cosx_config(g.clone(), true, None), &s.d);
+    let k_un = build_k(
+        s,
+        &ctx,
+        CosxConfig {
+            gc_rotation: Some(GcRotate::Off),
+            ..cosx_config(g.clone(), true, None)
+        },
+        &s.d,
+    );
     let mut kb = CosxK::new(
         &ctx,
         &s.mol,
         &s.prep,
-        cosx_config(g, true, Some(thresh)),
+        CosxConfig {
+            gc_rotation: rot,
+            ..cosx_config(g, true, Some(thresh))
+        },
         usize::MAX,
     )
     .expect("screened");
@@ -396,11 +457,12 @@ fn screened_vs_unscreened(s: &Setup, label: &str) -> ScreenResult {
     let grid_err = max_abs_diff(&k_un, &s.k_direct);
     println!(
         "screen anchor {label} (50,110)+fit t={thresh:e}: max|K_scr - K_unscr| = {dev:.3e} (grid error {grid_err:.3e}); \
-         pairs kept {}/{} ({:.4}), geometry-only would keep {:.4}",
+         pairs kept {}/{} ({:.4}), geometry-only would keep {:.4}, {} rotated columns",
         t.pairs_kept,
         t.pairs_total,
         t.pairs_kept as f64 / t.pairs_total as f64,
-        t.pairs_kept_geom as f64 / t.pairs_total as f64
+        t.pairs_kept_geom as f64 / t.pairs_total as f64,
+        t.gc_rotated_columns
     );
     ScreenResult {
         dev,
@@ -418,31 +480,7 @@ fn setup_butane() -> Setup {
         env!("CARGO_MANIFEST_DIR")
     );
     let mol = Molecule::load_xyz(&path).expect("alkane_4.xyz");
-    let bs = bundled("def2-svp").expect("def2-svp");
-    let prep = PreparedBasis::new(&mol, &bs).expect("prep");
-    let op = Operator::coulomb();
-    let bounds = SchwarzBounds::compute(op, &prep).expect("schwarz");
-    let ctx = ParallelContext::default();
-    let mut cfg = RhfConfig::default()
-        .with_energy_conv(1e-10)
-        .with_density_conv(1e-8);
-    cfg.integral_thresh = 1e-14;
-    let res = solve_rhf(&ctx, &mol, &prep, op, &bounds, &cfg).expect("rhf");
-    assert!(res.converged, "reference RHF did not converge");
-    let nocc = (mol.nelec() / 2) as usize;
-    let c_occ = res.mos_r().slice(ndarray::s![.., ..nocc]).to_owned();
-    let d = res.density_total.clone();
-    let n = prep.nbasis();
-    let mut j = Array2::zeros((n, n));
-    let mut k_direct = Array2::zeros((n, n));
-    build_jk(&ctx, &prep, &bounds, 1e-14, &d, &mut j, &mut k_direct).expect("direct jk");
-    Setup {
-        mol,
-        prep,
-        d,
-        c_occ,
-        k_direct,
-    }
+    setup_for(mol, "def2-svp", 1e-10, 1e-8)
 }
 
 /// Anchor (b) on a molecule where the screen bites: butane/def2-SVP at the
@@ -459,7 +497,7 @@ fn setup_butane() -> Setup {
 #[test]
 fn cosx_density_driven_screen_butane_def2svp() {
     let s = setup_butane();
-    let r = screened_vs_unscreened(&s, "butane/def2-SVP");
+    let r = screened_vs_unscreened(&s, "butane/def2-SVP", None);
     let kept = r.kept as f64 / r.total as f64;
     let geom = r.kept_geom as f64 / r.total as f64;
     assert!(

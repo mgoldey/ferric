@@ -12,7 +12,7 @@
 //! provenance of the spatial chemist blocks differs, which is exactly what makes the
 //! comparison meaningful.
 
-use crate::linlccd::LadderVariant;
+use crate::linlccd::{solve_spin_orbital, LadderVariant, LinLccdShape, SoBlocks};
 use crate::{CcConfig, CcResult};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
@@ -22,7 +22,7 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::canonical::dense_ao_eri;
 use ferric_mp2::spinorbital::{asym_oovv, asym_same};
 use ferric_scf::ScfResult;
-use ferric_tensors::{einsum, Axis, Tensor};
+use ferric_tensors::{Axis, Tensor};
 use ndarray::{Array2, ArrayD, ArrayView2, IxDyn};
 
 /// Transform the dense AO ERI to a spatial MO block `(pq|rs)` in chemist notation,
@@ -83,10 +83,94 @@ fn transform_4(
     Ok(out)
 }
 
+/// The memory plan of [`linlccd_exact`] at `shape` (`naux` unused).
+///
+/// Charged, besides the dense AO buffer (`nbas⁴`, transient): the
+/// spin-orbital `(2nv)⁴` VVVV block for `Full`, the DOMINANT term at any
+/// realistic size (benzene/aug-cc-pVTZ: ~3053 GB against an AO buffer of
+/// ~235 GB); `transform_4`'s own `t1`/`t2`/`t3` working set for the largest
+/// block the variant transforms (transient, co-resident with the AO
+/// buffer); `oooo_t` (`(2no)⁴`) for `Hh` and `Full`; and the DIIS ring on the
+/// flattened `t`, which `Diis::step` holds as `2 x diis_subspace` copies.
+pub fn exact_linlccd_memory_plan(
+    shape: LinLccdShape,
+    variant: LadderVariant,
+    budget_bytes: usize,
+) -> MemoryPlan {
+    let LinLccdShape {
+        no,
+        nv,
+        nbas,
+        diis_subspace,
+        ..
+    } = shape;
+    let (no2, nv2) = (2 * no, 2 * nv);
+    let nb2 = nbas * nbas;
+    let mut plan = MemoryPlan::with_budget_bytes(
+        budget_bytes,
+        format!("exact LinLCCD {variant:?} (nbas={nbas}, no={no}, nv={nv})"),
+    );
+    plan.reserve(
+        "dense AO eri (nbas^4)",
+        nb2.saturating_mul(nb2),
+        Lifetime::Transient,
+    );
+    // Every variant transforms OVOV; `Hh` and `Full` add OOOO; `Full` adds
+    // VVVV. The calls are sequential, so charge the LARGEST one.
+    let (n1, n2, _n3, n4) = match variant {
+        LadderVariant::Full => (nv, nv, nv, nv),
+        // OOOO vs OVOV: `no <= nv` in every realistic basis, so OVOV is the
+        // larger of the two calls `Hh` makes.
+        LadderVariant::Hh | LadderVariant::DriversOnly => (no, nv, no, nv),
+    };
+    let transform4_peak = n1
+        .saturating_mul(nbas.saturating_pow(3)) // t1: (n1, nu*lam*sig)
+        .max(n1.saturating_mul(n2).saturating_mul(nb2)) // t2: (n1*n2, nb2)
+        .max(
+            n1.saturating_mul(n2)
+                .saturating_mul(nbas)
+                .saturating_mul(n4),
+        ); // t3
+    plan.reserve(
+        "transform_4 t1/t2/t3 working set",
+        transform4_peak,
+        Lifetime::Transient,
+    );
+    let oovv = no2.saturating_pow(2).saturating_mul(nv2.saturating_pow(2));
+    plan.reserve(
+        "v_oovv <ij||ab> + oovv_t clone",
+        oovv.saturating_mul(2),
+        Lifetime::Resident,
+    );
+    if variant.needs_oooo() {
+        plan.reserve("oooo_t <ij||kl>", no2.saturating_pow(4), Lifetime::Resident);
+    }
+    if variant.needs_vvvv() {
+        plan.reserve(
+            "vvvv_t <ab||cd> (spin-orbital)",
+            nv2.saturating_pow(4),
+            Lifetime::Resident,
+        );
+    }
+    plan.reserve(
+        "d denominator + t/r/x amplitude working set",
+        oovv.saturating_mul(3),
+        Lifetime::Resident,
+    );
+    plan.reserve(
+        crate::DIIS_LABEL,
+        crate::diis_history_elems(oovv, diis_subspace),
+        Lifetime::Resident,
+    );
+    plan
+}
+
 /// Solve the LinLCCD amplitude equations using exact (non-RI) integrals.
 ///
-/// Same equations, same solver, same antisymmetrization as [`super::linlccd`] — only
-/// the integral source differs. See that module for the physics.
+/// Same equations, same spin-orbital solver
+/// ([`crate::linlccd::linlccd_spin_orbital`]'s), same antisymmetrization as
+/// the RI spin-orbital route — only the integral source differs. See
+/// [`crate::linlccd`] for the physics.
 ///
 /// Closed-shell RHF reference only. Hard-errors on an unconverged reference.
 pub fn linlccd_exact(
@@ -110,111 +194,31 @@ pub fn linlccd_exact(
     let no = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;
     let first_occ = cfg.frozen_core;
     let nv = nbas - nocc_total;
-    let (no2, nv2) = (2 * no, 2 * nv);
-
-    // Fail-fast size guard, expressed as a [`MemoryPlan`].
-    //
-    // # Why this changed shape
-    //
-    // The previous guard charged only the dense AO buffer (`nbas^4`) plus
-    // `2*(no2*nv2)^2` for `v_oovv`/`d` — the smallest of the three MO blocks
-    // this driver can build. Two things were omitted, both load-bearing for
-    // `LadderVariant::Full`:
-    //
-    // * `vvvv_t`, the spin-orbital `(2nv)^4` VVVV block. It dwarfs every
-    //   other term here — at benzene/aug-cc-pVTZ scale (nbas=414, nv=393
-    //   spatial) it is ~3053 GB against an AO buffer of ~235 GB, i.e. it was
-    //   the DOMINANT uncharged term, not a rounding correction.
-    // * `transform_4`'s own internal working set (`t1`/`t2`/`t3`, each
-    //   `O(nbas^3 * n)` for the largest MO block being formed) — transient,
-    //   but co-resident with the `ao` buffer that is passed in, and at the
-    //   VVVV call each is O(100) GB at the same benzene scale.
-    //
-    // `oooo_t` (`(2no)^4`) is charged too, since `Hh` and `Full` both build
-    // it; it is far smaller than `vvvv_t` (no << nv in every realistic basis)
-    // but costs nothing to declare correctly rather than approximately.
-    let nb2 = nbas * nbas;
-    let mut plan = MemoryPlan::resolve(
-        cfg.memory_budget_bytes,
-        format!("exact LinLCCD {variant:?} (nbas={nbas}, no={no}, nv={nv})"),
-    );
-    plan.reserve(
-        "dense AO eri (nbas^4)",
-        nb2.saturating_mul(nb2),
-        Lifetime::Transient,
-    );
-    // transform_4's own t1/t2/t3 working set, sized for the largest MO block
-    // Every variant transforms OVOV; `Hh` and `Full` add OOOO; `Full` adds
-    // VVVV. Charge the LARGEST of the calls this variant actually makes —
-    // they are sequential, so the peak is the biggest one, not their sum.
-    let (n1, n2, _n3, n4) = match variant {
-        LadderVariant::Full => (nv, nv, nv, nv),
-        // OOOO vs OVOV: `no <= nv` in every realistic basis, so OVOV is the
-        // larger of the two calls `Hh` makes.
-        LadderVariant::Hh | LadderVariant::DriversOnly => (no, nv, no, nv),
+    let shape = LinLccdShape {
+        no,
+        nv,
+        nbas,
+        naux: 0,
+        diis_subspace: cfg.diis_subspace,
     };
-    let transform4_peak = n1
-        .saturating_mul(nbas.saturating_pow(3)) // t1: (n1, nu*lam*sig)
-        .max(n1.saturating_mul(n2).saturating_mul(nb2)) // t2: (n1*n2, nb2)
-        .max(
-            n1.saturating_mul(n2)
-                .saturating_mul(nbas)
-                .saturating_mul(n4),
-        ); // t3
-    plan.reserve(
-        "transform_4 t1/t2/t3 working set",
-        transform4_peak,
-        Lifetime::Transient,
+
+    // HARD commit against the process-global pool: every reservation is a
+    // dense tensor with no streaming fallback. `_charge` is held to the end
+    // of the function, which is where those tensors die.
+    let mut plan = exact_linlccd_memory_plan(
+        shape,
+        variant,
+        ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes),
     );
-    plan.reserve(
-        "v_oovv <ij||ab> + oovv_t clone",
-        no2.saturating_pow(2)
-            .saturating_mul(nv2.saturating_pow(2))
-            .saturating_mul(2),
-        Lifetime::Resident,
-    );
-    if matches!(variant, LadderVariant::Hh | LadderVariant::Full) {
-        plan.reserve("oooo_t <ij||kl>", no2.saturating_pow(4), Lifetime::Resident);
-    }
-    if matches!(variant, LadderVariant::Full) {
-        plan.reserve(
-            "vvvv_t <ab||cd> (spin-orbital)",
-            nv2.saturating_pow(4),
-            Lifetime::Resident,
-        );
-    }
-    plan.reserve(
-        "d denominator + t/r/x amplitude working set",
-        no2.saturating_pow(2)
-            .saturating_mul(nv2.saturating_pow(2))
-            .saturating_mul(3),
-        Lifetime::Resident,
-    );
-    // DIIS ring on flattened t (no2*nv2, no2*nv2): `Diis::step` clones BOTH
-    // arguments into separate histories every call (see
-    // `crate::diis_history_elems`'s doc), so a subspace of n holds 2n
-    // full-size copies of this tensor.
-    plan.reserve(
-        "DIIS amplitude + error history (2 x diis_subspace)",
-        crate::diis_history_elems(
-            no2.saturating_pow(2).saturating_mul(nv2.saturating_pow(2)),
-            cfg.diis_subspace,
-        ),
-        Lifetime::Resident,
-    );
-    // COMMIT against the process-global pool rather than merely CHECK against
-    // a ceiling every other subsystem may re-read in full. `commit()` is
-    // `check()` plus a DEBIT plus an RAII guard; with no pool installed it
-    // degenerates to exactly the old `check()` plus an inert guard, which is
-    // the trivial limit pinned by `mwe_cc_pool_is_inert_without_a_pool.rs`.
-    //
-    // HARD: every reservation on this plan is a dense tensor with no streaming
-    // fallback in this driver, so there is no None branch to take and a soft
-    // gate would be decoration. `_charge` is held to the end of the function,
-    // which is where those tensors die.
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
+    let diis = crate::plan_diis(
+        &mut plan,
+        crate::DIIS_LABEL,
+        (2 * no).pow(2) * (2 * nv).pow(2),
+        cfg.diis_subspace,
+    )?;
     let _charge = plan.commit()?;
 
     let eps = rhf.eps_r();
@@ -231,7 +235,7 @@ pub fn linlccd_exact(
         let g_iajb = transform_4(&ao, nbas, &c_occ, &c_vir, &c_occ, &c_vir)?;
         asym_oovv(&g_iajb, no, nv)
     };
-    let oooo_t = if matches!(variant, LadderVariant::Hh | LadderVariant::Full) {
+    let oooo = if variant.needs_oooo() {
         let g_ijkl = transform_4(&ao, nbas, &c_occ, &c_occ, &c_occ, &c_occ)?;
         Some(Tensor::new(
             asym_same(&g_ijkl, no),
@@ -240,7 +244,7 @@ pub fn linlccd_exact(
     } else {
         None
     };
-    let vvvv_t = if matches!(variant, LadderVariant::Full) {
+    let vvvv = if variant.needs_vvvv() {
         let g_abcd = transform_4(&ao, nbas, &c_vir, &c_vir, &c_vir, &c_vir)?;
         Some(Tensor::new(
             asym_same(&g_abcd, nv),
@@ -251,81 +255,16 @@ pub fn linlccd_exact(
     };
     drop(ao);
 
-    let oovv_t = Tensor::new(v_oovv.clone(), [Axis::O, Axis::O, Axis::V, Axis::V]);
-
-    // Spin-orbital energies (even = alpha, odd = beta).
-    let mut eo = vec![0.0f64; no2];
-    let mut ev = vec![0.0f64; nv2];
-    for i in 0..no {
-        eo[2 * i] = eps[first_occ + i];
-        eo[2 * i + 1] = eps[first_occ + i];
-    }
-    for a in 0..nv {
-        ev[2 * a] = eps[nocc_total + a];
-        ev[2 * a + 1] = eps[nocc_total + a];
-    }
-    let mut d = ArrayD::zeros(IxDyn(&[no2, no2, nv2, nv2]));
-    for i in 0..no2 {
-        for j in 0..no2 {
-            for a in 0..nv2 {
-                for b in 0..nv2 {
-                    d[[i, j, a, b]] = eo[i] + eo[j] - ev[a] - ev[b];
-                }
-            }
-        }
-    }
-
-    let mut t = &v_oovv / &d;
-    let dim = no2 * nv2;
-    let mut diis = ferric_scf::diis::Diis::new(cfg.diis_subspace.max(1));
-    let mut e_old = 0.0;
-
-    for iter in 0..cfg.max_iter {
-        let t_t = Tensor::new(t.clone(), [Axis::O, Axis::O, Axis::V, Axis::V]);
-        let e_corr: f64 = 0.25 * einsum!("ijab,ijab->", &oovv_t, &t_t);
-        if iter > 0 && (e_corr - e_old).abs() < cfg.energy_conv {
-            let t2 = t.clone().into_dimensionality::<ndarray::Ix4>().unwrap();
-            return Ok(CcResult {
-                correlation_energy: e_corr,
-                t1: None,
-                t2,
-                ladder_route: None,
-            });
-        }
-        e_old = e_corr;
-
-        let mut r = v_oovv.clone();
-        if let Some(oooo) = &oooo_t {
-            let x: ArrayD<f64> = einsum!("klij,klab->ijab", oooo, &t_t);
-            r = r + 0.5 * x;
-        }
-        if let Some(vvvv) = &vvvv_t {
-            let x: ArrayD<f64> = einsum!("ijcd,abcd->ijab", &t_t, vvvv);
-            r = r + 0.5 * x;
-        }
-
-        let t_new = &r / &d;
-        let err = &t_new - &t;
-        let t_flat = t_new
-            .view()
-            .into_shape_with_order((dim, dim))
-            .unwrap()
-            .to_owned();
-        let err_flat = err
-            .view()
-            .into_shape_with_order((dim, dim))
-            .unwrap()
-            .to_owned();
-        t = diis
-            .step(&t_flat, &err_flat)
-            .into_shape_with_order(IxDyn(&[no2, no2, nv2, nv2]))
-            .unwrap();
-    }
-
-    Err(FerricError::Convergence(format!(
-        "exact LinLCCD {variant:?} did not converge in {} iterations",
-        cfg.max_iter
-    )))
+    let eo: Vec<f64> = (first_occ..first_occ + no).map(|i| eps[i]).collect();
+    let ev: Vec<f64> = (nocc_total..nocc_total + nv).map(|a| eps[a]).collect();
+    solve_spin_orbital(
+        SoBlocks { v_oovv, oooo, vvvv },
+        &eo,
+        &ev,
+        cfg,
+        diis,
+        &format!("exact LinLCCD {variant:?}"),
+    )
 }
 
 #[cfg(test)]

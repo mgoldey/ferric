@@ -71,6 +71,8 @@ See [SCF and DFT](../methods/scf.md).
 | `benzene-dfb3lyp.toml` | benzene / def2-SVP | `ksdft` B3LYP | — | RI-JK is on automatically for `ksdft`. |
 | `benzene-dfb3lyp-mpi.toml` | benzene / cc-pVDZ | `ksdft` B3LYP | — | Run under `mpirun` with the MPI build (see its header). |
 | `water-wb97xv.toml` | H2O / cc-pVDZ | `ksdft` wB97X-V | — | |
+| `water-wb97x-anchored-lr.toml` | H2O / 6-31G | `ksdft` wB97X | "2 exact (erf LinK)" builds, energy equal to `rsh_lr_exchange = "link"` within 1e-8 Ha | Long-range exchange by COSX anchored to exact LinK. Run by `crates/ferric-cli/tests/rsh_lr_cli.rs`. |
+| `water-wb97x-sr-ace.toml` | H2O / 6-31G | `ksdft` wB97X | "compressed, refresh every 3 builds" with fewer exact erfc LinK builds than SCF iterations, energy equal to the exact short-range every iteration within 1e-8 Ha | Short-range exchange by adaptively compressed exchange between exact LinK builds. Run by `crates/ferric-cli/tests/rsh_sr_ace_cli.rs`. |
 | `water-pbe-d3bj.toml` | H2O / cc-pVDZ | `ksdft` PBE + D3(BJ) | — | Prints E(KS-DFT) and E(D3BJ) separately. |
 | `water-pbe-mbd.toml` | H2O / cc-pVDZ | `ksdft` PBE + MBD@rsSCS | — | Prints E(KS-DFT) and E(MBD@rsSCS) separately. |
 | `water-pbe-pruned-grid.toml` | H2O / cc-pVDZ | `ksdft` PBE / energy | "removes ~23% of the grid points" (at 75×110) | Validated in `crates/ferric-dft/tests/grid_prune_live_scf.rs`. |

@@ -100,6 +100,7 @@ fn targets() -> Vec<Target> {
         t("eom-ccsd", W_STO, "[method]\nkind = \"eom-ccsd\"\n"),
         t("linlccd", W_STO, "[method]\nkind = \"linlccd\"\n"),
         t("drpa", W_STO, "[method]\nkind = \"drpa\"\n"),
+        t("rpax", W_STO, "[method]\nkind = \"rpax\"\n"),
         t("wb97x-l-v", W_STO, "[method]\nkind = \"wb97x-l-v\"\n"),
         t("b2plyp", W_STO, "[method]\nkind = \"b2plyp\"\n"),
         t("dsd-pbep86", W_STO, "[method]\nkind = \"dsd-pbep86\"\n"),
@@ -149,6 +150,15 @@ impl Ctx {
     fn is(&self, kinds: &[&str]) -> bool {
         kinds.contains(&self.kind.as_str())
     }
+    /// `on` for the `kinds` that read the key, else `Off(off)`: the one rule
+    /// most rows of [`keys`] state, kept out of the table's own branches.
+    fn only(&self, kinds: &[&str], on: Line, off: &'static str) -> Line {
+        if self.is(kinds) {
+            on
+        } else {
+            Off(off)
+        }
+    }
     fn energy(&self) -> bool {
         self.task == "energy"
     }
@@ -187,6 +197,20 @@ impl Ctx {
     fn double_hybrid(&self) -> bool {
         self.is(&["wb97x-l-v", "b2plyp", "dsd-pbep86"])
     }
+    /// An `[scf] rsh_lr_*` key's line: `read` where the reference is a
+    /// closed-shell range-separated RKS (wB97X-L-V), whose long-range
+    /// exchange reads them, else not read.
+    fn rsh_lr(&self, read: Line) -> Line {
+        self.rsh_lr_or(read, Off(RSH_LR))
+    }
+    /// `yes` on such a reference, else `no`.
+    fn rsh_lr_or(&self, yes: Line, no: Line) -> Line {
+        if self.is(&["wb97x-l-v"]) && self.mult == 1 {
+            yes
+        } else {
+            no
+        }
+    }
     /// The run builds a Kohn-Sham grid (gw excepted: it refuses grid keys).
     fn ks_grid(&self) -> bool {
         self.is(&["ksdft", "tda", "tddft"]) || self.double_hybrid()
@@ -196,7 +220,7 @@ impl Ctx {
         !self.own_start() && !self.fitted_jk() && !self.ri_default() && !self.double_hybrid()
     }
     /// The run's reference is the shared correlated one, which
-    /// `[scf] save_reference` / `read_reference` checkpoint.
+    /// `[scf] save_reference` / `read_reference` / `reference_file` checkpoint.
     fn reference_io(&self) -> bool {
         self.energy() && !self.own_start() && !self.scf_kind() && !self.double_hybrid()
     }
@@ -247,6 +271,15 @@ const OWN_START_CAS: &str = "refused: this kind runs its own reference SCF, whic
                              max_iter, energy_conv, density_conv, gc_rotation, jk_digest and \
                              gc_kernel";
 const COSX: &str = "only with k_builder = \"cosx\" or jk = \"rijcosx\"";
+/// [`COSX`] for a closed-shell range-separated reference, whose long-range
+/// COSX band (`rsh_lr_exchange = "cosx"`) reads the grid and kernel keys.
+const COSX_OR_LR: &str = "only with k_builder = \"cosx\", jk = \"rijcosx\" or \
+                          rsh_lr_exchange = \"cosx\"";
+/// The final-grid keys there: the long-range band has no final pass.
+const COSX_FINAL_LR: &str = "only with k_builder = \"cosx\" or jk = \"rijcosx\"; refused \
+                             with rsh_lr_exchange = \"cosx\"";
+const RSH_LR: &str =
+    "only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)";
 const FOUR_CENTRE: &str = "only on a four-centre exchange route; this run fits K";
 /// The direct J/K digest is read by a four-centre J build too (`DirectJ`
 /// next to a fitted K); every run this note is printed for fits both.
@@ -264,6 +297,7 @@ fn keys() -> Vec<Key> {
         key!("molecule", "multiplicity", "2S + 1", |c| Set(c.mult.to_string())),
         key!("basis", "name", "bundled basis name, case-insensitive (required unless path is set)", |_| Off("required")),
         key!("basis", "path", "Gaussian-94 basis file", |_| Off("read only when name is absent")),
+        key!("basis", "order", "AO order of a correlated method: input | curve", |_| s("input")),
         key!("method", "kind", "the method (required)", |_| Off("required")),
         key!("method", "task", "energy | optimize | frequencies | md", |c| s(&c.task)),
         // ---- [scf]
@@ -273,6 +307,13 @@ fn keys() -> Vec<Key> {
         }),
         key!("scf", "density_conv", "density-change threshold, the convergence signal", |c| {
             n(if c.is(&["opmp3"]) { "1e-8" } else { "1e-6" })
+        }),
+        key!("scf", "density_max_conv", "exit test on the largest density change (ORCA TolMaxP)", |c| {
+            if c.task != "energy" && c.is(&["rimp2", "scs-mp2", "att-rimp2", "scs-mp2-2terfc", "pdep-rpa"]) {
+                Off("refused: the gradient re-solves its reference SCF with its own convergence settings")
+            } else {
+                Unset("no max-element test; the density and energy changes gate the exit, with the orbital-gradient check")
+            }
         }),
         key!("scf", "diis_size", "DIIS subspace size", |_| n("8")),
         key!("scf", "diis", "pulay | adiis | ediis", |c| if c.mult == 1 { s("pulay") } else { Off("the open-shell SCF runs Pulay DIIS; adiis/ediis are refused") }),
@@ -291,23 +332,28 @@ fn keys() -> Vec<Key> {
             if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s(if c.energy() && !c.fitted_k() { "f32" } else { "f64" }) } else { Off("only with RI-J") }
         }),
         key!("scf", "ri_k_precision", "RI-K tensor storage precision: f64 | f32", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { s("f64") } else { Off("only with RI-K") }),
+        key!("scf", "ri_k_local", "local RI-K tolerance in Hartree, (0, 1e-2] (omitted: FERRIC_RI_K_LOCAL, then off)", |c| if c.fitted_jk() || c.ri_default() || c.double_hybrid() { Unset("off") } else { Off("only with RI-K") }),
         key!("scf", "k_builder", "exchange builder: direct | link | cosx", |c| if c.exact_k() { s("direct") } else { Off(FOUR_CENTRE) }),
         key!("scf", "screening", "four-centre screening: schwarz | csb | csam", |c| if c.exact_k() { s("schwarz") } else { Off(FOUR_CENTRE) }),
+        key!("scf", "rsh_lr_exchange", "long-range exchange builder of a range-separated hybrid: fitted | cosx | link", |c| c.rsh_lr(s("fitted"))),
+        key!("scf", "rsh_lr_anchor", "anchored exact long-range exchange: link", |c| c.rsh_lr(Unset("no anchor: the long-range band uses rsh_lr_exchange alone"))),
+        key!("scf", "rsh_lr_anchor_threshold", "rms dD at which the long-range anchor is set", |c| c.rsh_lr(Off("only with rsh_lr_anchor = \"link\" (default 1e-3)"))),
+        key!("scf", "rsh_sr_ace", "refresh interval k >= 2 of the compressed (ACE) exact short-range exchange of a range-separated hybrid", |c| c.rsh_lr(Unset("off: no short-range compression"))),
         key!("scf", "eri", "four-centre J/K build: auto | direct | incore", |c| if c.exact_k() { s("auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "gc_rotation", "direct J/K contraction rotation: auto | rot1 | off (unset: FERRIC_GC_ROTATE, then auto)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_GC_ROTATE, then auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "jk_digest", "direct J/K quartet digest: pair | legacy (unset: FERRIC_JK_DIGEST, then pair)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_JK_DIGEST, then pair") } else { Off(FOUR_CENTRE_JK) }),
-        key!("scf", "gc_kernel", "shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then off)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_GC_KERNEL, then off") } else { Off(FOUR_CENTRE) }),
+        key!("scf", "gc_kernel", "shared-primitive (ss|ss)/(ss|sp) kernel of the rotated direct J/K walk: auto | off (unset: FERRIC_GC_KERNEL, then auto)", |c| if c.exact_k() || c.is(&["casscf", "nevpt2"]) { Unset("FERRIC_GC_KERNEL, then auto") } else { Off(FOUR_CENTRE) }),
         key!("scf", "relativistic", "x2c1e: spin-free X2C-1e core Hamiltonian (energy only)", |c| {
             if c.energy() && X2C_KINDS.contains(&c.kind.as_str()) { Unset("nonrelativistic") } else { Off("energies of the X2C kinds only") }
         }),
-        key!("scf", "cosx_grid", "COSX SCF grid", |_| Off(COSX)),
-        key!("scf", "cosx_final_pass", "COSX final pass on a larger grid", |_| Off(COSX)),
-        key!("scf", "cosx_final_grid", "COSX final-pass grid", |_| Off(COSX)),
-        key!("scf", "cosx_grid_schedule", "coarse-then-production COSX grid", |_| Off(COSX)),
-        key!("scf", "cosx_overlap_fit", "COSX overlap fitting", |_| Off(COSX)),
-        key!("scf", "cosx_backend", "COSX kernel", |_| Off(COSX)),
-        key!("scf", "cosx_screen_thresh", "COSX screen", |_| Off(COSX)),
-        key!("scf", "cosx_half_transform", "COSX half transform", |_| Off(COSX)),
+        key!("scf", "cosx_grid", "COSX SCF grid", |c| c.rsh_lr_or(Off(COSX_OR_LR), Off(COSX))),
+        key!("scf", "cosx_final_pass", "COSX final pass on a larger grid", |c| c.rsh_lr_or(Off(COSX_FINAL_LR), Off(COSX))),
+        key!("scf", "cosx_final_grid", "COSX final-pass grid", |c| c.rsh_lr_or(Off(COSX_FINAL_LR), Off(COSX))),
+        key!("scf", "cosx_grid_schedule", "coarse-then-production COSX grid", |c| c.rsh_lr_or(Off(COSX_FINAL_LR), Off(COSX))),
+        key!("scf", "cosx_overlap_fit", "COSX overlap fitting", |c| c.rsh_lr_or(Off(COSX_OR_LR), Off(COSX))),
+        key!("scf", "cosx_backend", "COSX kernel", |c| c.rsh_lr_or(Off(COSX_OR_LR), Off(COSX))),
+        key!("scf", "cosx_screen_thresh", "COSX screen", |c| c.rsh_lr_or(Off(COSX_OR_LR), Off(COSX))),
+        key!("scf", "cosx_half_transform", "COSX half transform", |c| c.rsh_lr_or(Off(COSX_OR_LR), Off(COSX))),
         key!("scf", "cosx_fp64_multiplier", "COSX precision-router threshold", |_| Off(COSX)),
         key!("scf", "df_j_aux", "RI-J auxiliary basis; \"\" is exact J", |c| {
             if c.ri_default() { s(DEFAULT_SCF_JK_AUX) } else if c.fitted_jk() { Off("jk sets the fit on this kind; the two spellings cannot be combined") } else if c.double_hybrid() { Off("the double hybrid fixes its own RI-JK reference") } else { Unset("exact four-centre J") }
@@ -322,7 +368,7 @@ fn keys() -> Vec<Key> {
         }),
         key!("scf", "level_shift", "virtual-block level shift, Hartree", |c| if c.double_hybrid() { Off("the double hybrid's own SCF") } else { n("0.0") }),
         key!("scf", "mom_after_iter", "maximum-overlap pinning after this many iterations; 0 = aufbau", |_| n("0")),
-        key!("scf", "mom_reference", "previous | initial", |c| if c.is(&["uhf"]) { s("previous") } else { Off("UHF/UKS only") }),
+        key!("scf", "mom_reference", "previous | initial", |c| c.only(&["uhf"], s("previous"), "UHF/UKS only")),
         key!("scf", "verbose", "one line per SCF iteration", |_| n("false")),
         key!("scf", "df_guess", "two-stage SCF: DF first, then exact", |c| {
             if c.df_guess_runs() { n("true") } else if c.df_guess_path() || (c.is(&["ksdft"]) && c.energy()) { Off("unset stays off: the SCF fits J and K") } else if c.is(&["rhf", "ksdft"]) { Off("energy task only") } else if c.fitted_jk() { Off("skipped: the reference already fits J and K") } else { Off("closed-shell correlated kinds only") }
@@ -336,17 +382,19 @@ fn keys() -> Vec<Key> {
         key!("scf", "irrep_nelec", "electrons per irrep", |_| Off("only with symmetry = true")),
         key!("scf", "save_reference", "write the converged reference SCF to this file", |c| if c.reference_io() { Unset("no file is written") } else { Off("correlated kinds with task = \"energy\" only") }),
         key!("scf", "read_reference", "read the reference SCF from a save_reference file instead of solving it", |c| if c.reference_io() { Unset("the reference SCF is solved") } else { Off("correlated kinds with task = \"energy\" only") }),
-        key!("scf", "read_reference_other_build", "accept a read_reference file written by another build", |_| Off("only with read_reference")),
+        key!("scf", "read_reference_other_build", "accept a read_reference / reference_file file written by another build", |_| Off("only with read_reference or reference_file")),
+        key!("scf", "reference_file", "read the reference SCF from this file when it exists, else solve it and save it there", |c| if c.reference_io() { Unset("the reference SCF is solved and not saved") } else { Off("correlated kinds with task = \"energy\" only") }),
         key!("scf", "ladder", "[[scf.ladder]] convergence-ladder rungs", |c| if c.is(&["rhf", "ksdft"]) { Unset("the built-in ladder; [[scf.ladder]] rungs replace it") } else { Off("rhf and ksdft only") }),
         // ---- [dft]
         key!("dft", "functional", "XC functional name (LDA, PBE, B3LYP, ...) or libxc name", |c| {
             if c.is(&["ksdft"]) { s("LDA") } else if c.scf_kind() { Unset("Hartree-Fock; a functional makes it Kohn-Sham") } else { Off("this kind sets its functional elsewhere") }
         }),
-        key!("dft", "lambda", "wB97X-L-V double-hybrid lambda", |c| if c.is(&["wb97x-l-v"]) { n("0.6") } else { Off("wb97x-l-v only") }),
-        key!("dft", "omega", "wB97X-L-V double-hybrid omega, Bohr^-1", |c| if c.is(&["wb97x-l-v"]) { n("0.1") } else { Off("wb97x-l-v only") }),
+        key!("dft", "lambda", "wB97X-L-V double-hybrid lambda", |c| c.only(&["wb97x-l-v"], n("0.6"), "wb97x-l-v only")),
+        key!("dft", "omega", "wB97X-L-V double-hybrid omega, Bohr^-1", |c| c.only(&["wb97x-l-v"], n("0.1"), "wb97x-l-v only")),
         key!("dft", "grid_prune", "none | nwchem | nwchem-radial | defgrid1..3", |c| if c.ks_grid() { s("nwchem-radial") } else { Off(NO_GRID) }),
         key!("dft", "grid_radial", "radial points per atom", |c| if c.ks_grid() { n("75") } else { Off(NO_GRID) }),
-        key!("dft", "grid_angular", "Lebedev order", |c| if c.ks_grid() { n("110") } else { Off(NO_GRID) }),
+        key!("dft", "grid_angular", "Lebedev order", |c| if c.ks_grid() { n("302") } else { Off(NO_GRID) }),
+        key!("dft", "grid_partition", "ssf | becke", |c| if c.ks_grid() { s("ssf") } else { Off(NO_GRID) }),
         key!("dft", "grid_weight_cut", "drop grid points with |weight| below this; 0 = off", |c| if c.ks_grid() { n("1e-14") } else { Off(NO_GRID) }),
         key!("dft", "dispersion", "d3bj | d3bj(<functional>) | mbd | mbd(<functional>)", |c| {
             if c.is(&["ksdft", "b2plyp", "dsd-pbep86"]) && (c.energy() || c.is(&["ksdft"])) { Unset("no dispersion correction") } else { Off("Kohn-Sham SCF and the MP2 double hybrids only") }
@@ -354,8 +402,10 @@ fn keys() -> Vec<Key> {
         // ---- [mp2]
         key!("mp2", "auxbasis", "RI auxiliary basis of the correlation", |c| s(if c.is(&["tda", "tddft"]) { TDDFT_DEFAULT_AUX } else { DEFAULT_CORRELATION_AUX })),
         key!("mp2", "frozen_core", "frozen occupied orbitals: integer, \"auto\", true (= auto), false (= 0)", |_| n("0")),
-        key!("mp2", "omega", "erf/erfc range-separation omega, Angstrom^-1", |c| if c.is(&["att-rimp2", "rs-mp2-rpa"]) { n("0.42") } else { Off("att-rimp2 (erfc) and rs-mp2-rpa only") }),
-        key!("mp2", "linlccd_variant", "hh | drivers-only | full", |c| if c.is(&["linlccd"]) { s("hh") } else { Off("linlccd only") }),
+        key!("mp2", "omega", "erf/erfc range-separation omega, Angstrom^-1", |c| c.only(&["att-rimp2", "rs-mp2-rpa"], n("0.42"), "att-rimp2 (erfc) and rs-mp2-rpa only")),
+        key!("mp2", "linlccd_variant", "hh | drivers-only | full", |c| c.only(&["linlccd"], s("hh"), "linlccd only")),
+        key!("mp2", "linlccd_integrals", "ri | exact", |c| c.only(&["linlccd"], s("ri"), "linlccd only")),
+        key!("mp2", "rings", "needed | all", |c| c.only(&["rs-mp2-rpa"], s("needed"), "rs-mp2-rpa only")),
         key!("mp2", "kappa", "kappa-regularized MP2, Hartree^-1", |c| if c.is(&["rimp2"]) && c.energy() { Unset("plain MP2") } else { Off("exact rimp2 energies only") }),
         key!("mp2", "c_os", "opposite-spin scale", |c| match c.kind.as_str() {
             "scs-mp2" => n("1.2"),
@@ -368,31 +418,31 @@ fn keys() -> Vec<Key> {
             "scs-mp2-2terfc" => n("4.05"),
             _ => Off("scs-mp2 and scs-mp2-2terfc only"),
         }),
-        key!("mp2", "n_quad", "Laplace quadrature points: 3 | 5 | 7", |c| if c.is(&["laplace-mp2", "laplace-sos-mp2"]) { n("7") } else { Off("laplace-mp2 and laplace-sos-mp2 only") }),
-        key!("mp2", "sos_formulation", "mo | ao | ao-sparse | local", |c| if c.is(&["laplace-sos-mp2"]) { s("mo") } else { Off("laplace-sos-mp2 only") }),
+        key!("mp2", "n_quad", "Laplace quadrature points: 3 | 5 | 7", |c| c.only(&["laplace-mp2", "laplace-sos-mp2"], n("7"), "laplace-mp2 and laplace-sos-mp2 only")),
+        key!("mp2", "sos_formulation", "mo | ao | ao-sparse | local", |c| c.only(&["laplace-sos-mp2"], s("mo"), "laplace-sos-mp2 only")),
         key!("mp2", "domain_cutoff_bohr", "ao-sparse/local radius, Bohr", |_| Off("only with sos_formulation = \"ao-sparse\" or \"local\"")),
-        key!("mp2", "formulation", "delta-lr | coupled-rings", |c| if c.is(&["rs-mp2-rpa"]) { s("delta-lr") } else { Off("rs-mp2-rpa only") }),
-        key!("mp2", "attenuator", "erf | terf", |c| if c.is(&["rs-mp2-rpa"]) { s("erf") } else { Off("rs-mp2-rpa only") }),
+        key!("mp2", "formulation", "delta-lr | coupled-rings", |c| c.only(&["rs-mp2-rpa"], s("delta-lr"), "rs-mp2-rpa only")),
+        key!("mp2", "attenuator", "erf | terf", |c| c.only(&["rs-mp2-rpa"], s("erf"), "rs-mp2-rpa only")),
         key!("mp2", "r0", "terf seam radius, Angstrom", |_| Off("rs-mp2-rpa with attenuator = \"terf\" only")),
         key!("mp2", "terf_omega", "terf sharpness, Angstrom^-1", |_| Off("rs-mp2-rpa with attenuator = \"terf\" only")),
         key!("mp2", "r0_sweep", "several terf r0 values on one SCF", |_| Off("rs-mp2-rpa with attenuator = \"terf\" only")),
         key!("mp2", "omega_scan", "several omega values on one SCF", |_| Off("rs-mp2-rpa only, instead of omega")),
         key!("mp2", "formulations", "several formulations in one job", |_| Off("rs-mp2-rpa only, instead of formulation")),
-        key!("mp2", "r0_bonded", "bonded terfc r0, Angstrom", |c| if c.is(&["scs-mp2-2terfc"]) { n("0.75") } else { Off("scs-mp2-2terfc only") }),
-        key!("mp2", "r0_nonbonded", "non-bonded terfc r0, Angstrom", |c| if c.is(&["scs-mp2-2terfc"]) { n("1.05") } else { Off("scs-mp2-2terfc only") }),
-        key!("mp2", "mp2v_r0", "MP2-V r0, Angstrom (also the VV10 damping r0)", |c| if c.is(&["mp2-v"]) { n("1.0") } else { Off("mp2-v only") }),
-        key!("mp2", "mp2v_b", "MP2-V VV10 b", |c| if c.is(&["mp2-v"]) { n("11.0") } else { Off("mp2-v only") }),
-        key!("mp2", "mp2v_c", "MP2-V VV10 C", |c| if c.is(&["mp2-v"]) { n("0.0089") } else { Off("mp2-v only") }),
-        key!("mp2", "mp2v_attenuator", "terfc | erfc", |c| if c.is(&["mp2-v"]) { s("terfc") } else { Off("mp2-v only") }),
+        key!("mp2", "r0_bonded", "bonded terfc r0, Angstrom", |c| c.only(&["scs-mp2-2terfc"], n("0.75"), "scs-mp2-2terfc only")),
+        key!("mp2", "r0_nonbonded", "non-bonded terfc r0, Angstrom", |c| c.only(&["scs-mp2-2terfc"], n("1.05"), "scs-mp2-2terfc only")),
+        key!("mp2", "mp2v_r0", "MP2-V r0, Angstrom (also the VV10 damping r0)", |c| c.only(&["mp2-v"], n("1.0"), "mp2-v only")),
+        key!("mp2", "mp2v_b", "MP2-V VV10 b", |c| c.only(&["mp2-v"], n("11.0"), "mp2-v only")),
+        key!("mp2", "mp2v_c", "MP2-V VV10 C", |c| c.only(&["mp2-v"], n("0.0089"), "mp2-v only")),
+        key!("mp2", "mp2v_attenuator", "terfc | erfc", |c| c.only(&["mp2-v"], s("terfc"), "mp2-v only")),
         key!("mp2", "mp2v_omega", "MP2-V terfc sharpness, Angstrom^-1", |c| if c.is(&["mp2-v"]) { Unset("linked, omega = 1/(r0 sqrt 2)") } else { Off("mp2-v only") }),
-        key!("mp2", "mp2v_vv10_damping", "terfc | none", |c| if c.is(&["mp2-v"]) { s("terfc") } else { Off("mp2-v only") }),
-        key!("mp2", "mp2v_nlc_n_radial", "MP2-V VV10 radial points", |c| if c.is(&["mp2-v"]) { n("50") } else { Off("mp2-v only") }),
-        key!("mp2", "mp2v_nlc_n_angular", "MP2-V VV10 angular points", |c| if c.is(&["mp2-v"]) { n("50") } else { Off("mp2-v only") }),
-        key!("mp2", "oo_max_iter", "orbital-optimization iterations", |c| if c.is(&["oo-rimp2"]) { n("100") } else { Off("oo-rimp2 only") }),
-        key!("mp2", "oo_grad_conv", "orbital-gradient norm threshold", |c| if c.is(&["oo-rimp2"]) { n("1e-4") } else { Off("oo-rimp2 only") }),
-        key!("mp2", "oo_level_shift", "orbital-Hessian level shift, Hartree", |c| if c.is(&["oo-rimp2"]) { n("0.1") } else { Off("oo-rimp2 only") }),
-        key!("mp2", "oo_diis_size", "orbital-rotation DIIS subspace", |c| if c.is(&["oo-rimp2"]) { n("6") } else { Off("oo-rimp2 only") }),
-        key!("mp2", "att_operator", "erfc | terfc", |c| if c.is(&["att-rimp2"]) { s("erfc") } else { Off("att-rimp2 only") }),
+        key!("mp2", "mp2v_vv10_damping", "terfc | none", |c| c.only(&["mp2-v"], s("terfc"), "mp2-v only")),
+        key!("mp2", "mp2v_nlc_n_radial", "MP2-V VV10 radial points", |c| c.only(&["mp2-v"], n("50"), "mp2-v only")),
+        key!("mp2", "mp2v_nlc_n_angular", "MP2-V VV10 angular points", |c| c.only(&["mp2-v"], n("50"), "mp2-v only")),
+        key!("mp2", "oo_max_iter", "orbital-optimization iterations", |c| c.only(&["oo-rimp2"], n("100"), "oo-rimp2 only")),
+        key!("mp2", "oo_grad_conv", "orbital-gradient norm threshold", |c| c.only(&["oo-rimp2"], n("1e-4"), "oo-rimp2 only")),
+        key!("mp2", "oo_level_shift", "orbital-Hessian level shift, Hartree", |c| c.only(&["oo-rimp2"], n("0.1"), "oo-rimp2 only")),
+        key!("mp2", "oo_diis_size", "orbital-rotation DIIS subspace", |c| c.only(&["oo-rimp2"], n("6"), "oo-rimp2 only")),
+        key!("mp2", "att_operator", "erfc | terfc", |c| c.only(&["att-rimp2"], s("erfc"), "att-rimp2 only")),
         key!("mp2", "att_r0", "terfc r0, Angstrom", |_| Off("att-rimp2 with att_operator = \"terfc\" only")),
         key!("mp2", "att_omega", "terfc sharpness, Angstrom^-1", |_| Off("att-rimp2 with att_operator = \"terfc\" only")),
         key!("mp2", "cdd_tol", "omega-RI-CDD pseudo-MO Cholesky truncation", |_| Off("laplace-mp2 / laplace-sos-mp2; setting it selects the omega-RI-CDD route")),
@@ -426,6 +476,8 @@ fn keys() -> Vec<Key> {
         key!("local", "cg_energy_target", "stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or \"strict\" (relres 1e-6 tightened to a 1e-10 Ha bound)", |_| Off("only with scheme = \"amplitude-threshold\" (rimp2, att-rimp2)")),
         // ---- [cc] / [eom]
         key!("cc", "ladder", "particle-particle ladder: auto | dense | ri", |_| s("auto")),
+        key!("cc", "fno_threshold", "frozen natural orbitals: keep MP2 natural virtuals with occupation >= this, add DeltaMP2 (0 = all)", |c| if c.is(&["eom-ccsd"]) { Off("ccsd and ccsd(t) only") } else { Unset("the canonical virtual space; exclusive with fno_retained") }),
+        key!("cc", "fno_retained", "frozen natural orbitals: keep the fewest MP2 natural virtuals holding this fraction of the virtual occupation, add DeltaMP2 (1 = all)", |c| if c.is(&["eom-ccsd"]) { Off("ccsd and ccsd(t) only") } else { Unset("the canonical virtual space; exclusive with fno_threshold") }),
         key!("eom", "n_roots", "lowest singlet excitations", |_| n("5")),
         key!("eom", "conv_tol", "Davidson residual norm per root", |_| n("1e-6")),
         key!("eom", "max_iter", "Davidson iterations", |_| n("100")),
@@ -470,12 +522,14 @@ fn keys() -> Vec<Key> {
             if c.is(&["pdep-rpa", "gw"]) { Unset("Hartree-Fock reference") } else if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { Off("bse-tda ignores it") }
         }),
         // ---- [gw]
-        key!("gw", "method", "g0w0 | cohsex | evgw0 | evgw", |c| if c.is(&["gw"]) { s("g0w0") } else { Off("gw only") }),
+        key!("gw", "method", "g0w0 | cohsex | evgw0 | evgw", |c| c.only(&["gw"], s("g0w0"), "gw only")),
         key!("gw", "qp_mos", "[lo, hi) MO indices of the quasiparticles", |c| if c.is(&["gw"]) { Unset("HOMO-2 to LUMO+2") } else { Off("gw only") }),
         key!("gw", "max_ev_iter", "", |_| Off("only with method = \"evgw0\" or \"evgw\" (default 20)")),
         key!("gw", "ev_conv_thresh", "", |_| Off("only with method = \"evgw0\" or \"evgw\" (default 1e-4)")),
-        key!("gw", "pade_npts", "Pade nodes; 0 = 18", |c| if c.is(&["gw"]) { n("0") } else { Off("gw only") }),
-        key!("gw", "qp_newton_damp", "quasiparticle Newton damping", |c| if c.is(&["gw"]) { n("1.0") } else { Off("gw only") }),
+        key!("gw", "pade_npts", "Pade nodes; 0 = 18", |c| c.only(&["gw"], n("0"), "gw only")),
+        key!("gw", "qp_newton_damp", "quasiparticle Newton damping", |c| c.only(&["gw"], n("1.0"), "gw only")),
+        key!("gw", "qp_continuation", "real-axis Sigma_c: contour | hybrid | pade", |c| c.only(&["gw"], s("contour"), "gw only")),
+        key!("gw", "contour_max_w_evals", "W(nu) evaluations per contour-solved state", |c| c.only(&["gw"], n("20000"), "gw only")),
         key!("gw", "frozen_core", "frozen core of W and Sigma", |_| Unset("follows [rpa] frozen_core")),
         key!("gw", "scissor", "scissor shift, Hartree", |_| Off("tdhf-static-polarizability only")),
         key!("gw", "reference", "uhf | rohf", |_| Off("open-shell gw only")),
@@ -485,6 +539,7 @@ fn keys() -> Vec<Key> {
         key!("tddft", "c_hf", "exact-exchange fraction", |_| Unset("the functional's own fraction")),
         key!("tddft", "solver", "dense | davidson | auto", |_| s("auto")),
         key!("tddft", "spin", "singlet | triplet", |_| s("singlet")),
+        key!("tddft", "pcm_solvation", "solvent response: nonequilibrium | equilibrium", |_| Off("only with [pcm] (default \"nonequilibrium\")")),
         // ---- [optimize] / [frequencies]
         key!("optimize", "max_steps", "geometry steps", |_| n("100")),
         key!("optimize", "g_max_thresh", "max gradient, Hartree/Bohr", |_| n("4.5e-4")),
@@ -498,6 +553,7 @@ fn keys() -> Vec<Key> {
         key!("optimize", "cell", "fixed | full | isotropic", |_| Off("periodic [cell] runs only (default \"fixed\")")),
         key!("optimize", "pressure", "external pressure, GPa", |_| Off("only with cell = \"full\" or \"isotropic\" (default 0)")),
         key!("optimize", "stress_thresh", "stress residual, GPa: max |sym(sigma) + P I| (full) or |tr(sigma)/3 + P| (isotropic)", |_| Off("only with cell = \"full\" or \"isotropic\" (default 0.1)")),
+        key!("optimize", "resume", "keep the optimizer state in a resume file and continue from it: true (<input stem>.opt-resume.json) or a path", |_| Unset("no resume file is kept")),
         key!("frequencies", "hessian", "auto | analytic | analytic-moving-grid | fd", |_| s("auto")),
         key!("frequencies", "delta", "central-difference step, Bohr", |c| if c.scf_kind() { Off("finite-difference Hessians only; auto is analytic here (default 5e-3)") } else { n("5e-3") }),
         key!("frequencies", "scf_warm_start", "warm-start the displaced SCFs", |c| if c.scf_kind() { Off("finite-difference Hessians only") } else { n("false") }),
@@ -505,12 +561,13 @@ fn keys() -> Vec<Key> {
         key!("frequencies", "pressure", "thermochemistry pressure, Pa", |_| n("101325.0")),
         key!("frequencies", "symmetry_number", "rotational symmetry number", |_| n("1")),
         key!("frequencies", "ir_intensities", "IR intensities from the dipole derivative", |c| n(if c.scf_kind() { "true" } else { "false" })),
+        key!("frequencies", "resume", "keep each displaced gradient in a resume file and reuse it: true (<input stem>.freq-resume.jsonl) or a path", |_| Unset("no resume file is kept")),
         // ---- [cas] / [cas.ci] / [opmp3]
         key!("cas", "n_active", "active spatial orbitals (required)", |_| Off("required")),
         key!("cas", "n_elec_active", "[n_alpha, n_beta] active electrons (required)", |_| Off("required")),
         key!("cas", "n_core", "doubly occupied orbitals below the active window", |_| Unset("(N - n_alpha - n_beta) / 2")),
-        key!("cas", "reference", "casscf | casci", |c| if c.is(&["nevpt2"]) { s("casscf") } else { Off("nevpt2 only") }),
-        key!("cas", "canonicalize", "canonical core/virtual and natural active orbitals", |c| if c.is(&["casscf"]) { n("false") } else { Off("casscf only") }),
+        key!("cas", "reference", "casscf | casci", |c| c.only(&["nevpt2"], s("casscf"), "nevpt2 only")),
+        key!("cas", "canonicalize", "canonical core/virtual and natural active orbitals", |c| c.only(&["casscf"], n("false"), "casscf only")),
         key!("cas", "grad_tol", "orbital-gradient norm threshold", |_| n("1e-7")),
         key!("cas", "energy_tol", "energy-change threshold, Hartree", |_| n("1e-12")),
         key!("cas", "max_iter", "macro iterations", |_| n("300")),
@@ -519,7 +576,7 @@ fn keys() -> Vec<Key> {
         key!("cas", "integrals", "auto | direct | dense | ri", |_| s("auto")),
         key!("cas", "integral_thresh", "", |_| Off("only with integrals = \"direct\" (default 1e-12)")),
         key!("cas", "auxbasis", "", |_| Off("only with integrals = \"ri\", where it is required")),
-        key!("cas", "stability", "off | check | follow", |_| s("off")),
+        key!("cas", "stability", "follow | check | off", |_| s("follow")),
         key!("cas", "ci", "the [cas.ci] table below", |_| Off("written as [cas.ci]")),
         key!("cas.ci", "conv_thresh", "CI residual threshold", |_| n("1e-10")),
         key!("cas.ci", "max_subspace", "Davidson subspace before a restart", |_| n("50")),
@@ -532,6 +589,8 @@ fn keys() -> Vec<Key> {
         // ---- [memory] / [parallel] / [gpu] / [precision] / [output]
         key!("memory", "budget_gb", "memory budget, GB", |_| Unset("FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written")),
         key!("memory", "three_index_budget_gb", "", |_| Off("deprecated alias of budget_gb")),
+        key!("memory", "storage", "tensor storage: auto | memory | disk | recompute", |_| s("auto")),
+        key!("memory", "scratch_dir", "directory for disk-backed tensors", |_| Unset("FERRIC_SCRATCH_DIR, else $TMPDIR, else /tmp; machine-dependent, so not written")),
         key!("parallel", "blas_threads", "OpenBLAS threads of the serial sections", |_| Unset("FERRIC_BLAS_THREADS, else the rayon thread count; machine-dependent, so not written")),
         key!("gpu", "preset", "off | auto | on | mixed | auto-mixed", |_| s("off")),
         key!("gpu", "mode", "off | auto | on", |_| s("off")),
@@ -596,6 +655,7 @@ fn sections(c: &Ctx) -> Vec<&'static str> {
         "eom-ccsd",
         "linlccd",
         "drpa",
+        "rpax",
         "wb97x-l-v",
         "b2plyp",
         "dsd-pbep86",

@@ -221,7 +221,7 @@ fn occupations(mol: &Molecule) -> Result<(usize, usize), FerricError> {
 }
 
 /// One spin's active orbitals from full MO coefficients and energies.
-fn spin_orbitals(
+pub(crate) fn spin_orbitals(
     c: &ndarray::Array2<f64>,
     eps: &[f64],
     nocc: usize,
@@ -282,32 +282,34 @@ fn block_cost(exact: bool, nbas: usize, d: [usize; 4]) -> usize {
 }
 
 /// The RI source build: `3A²` (metric, its Cholesky copy and `L⁻¹`), then
-/// `V^{-1/2}` + the AO 3-index tensor + the blocks so far + one block's
-/// transform output and dressed copy, in the order α (ov, oo, vv), β (...).
+/// the one-pass dressing ([`crate::mo_factors::dressed_mo_blocks_dense`]):
+/// `V^{-1/2}`, the AO 3-index tensor and all six output blocks, beside the
+/// widest moment of one aux chunk of `q ≤ MO_STREAM_CHUNK` rows. Within a
+/// chunk each spin's `ov` and `oo` share the half-transform `q·o·n`, which
+/// stays cached through that spin's `vv`; the next spin's half is formed
+/// before the previous one is dropped.
 fn ri_build_elems(dm: &UMp3Dims) -> usize {
     let (a, n) = (dm.naux, dm.nbas);
-    let blocks = [
-        dm.no_a * dm.nv_a,
-        dm.no_a * dm.no_a,
-        dm.nv_a * dm.nv_a,
-        dm.no_b * dm.nv_b,
-        dm.no_b * dm.no_b,
-        dm.nv_b * dm.nv_b,
-    ];
-    let base = a
-        .saturating_mul(a)
-        .saturating_add(a.saturating_mul(n).saturating_mul(n));
-    let mut held = 0usize;
-    let mut peak = a.saturating_mul(a).saturating_mul(3);
-    for b in blocks {
-        let ab = a.saturating_mul(b);
-        peak = peak.max(
-            base.saturating_add(held)
-                .saturating_add(ab.saturating_mul(2)),
-        );
-        held = held.saturating_add(ab);
-    }
-    peak
+    let q = a.min(crate::rimp2::MO_STREAM_CHUNK);
+    let spin = |o: usize, v: usize| {
+        let half = prod3(q, o, n);
+        let widest = (o * v).max(o * o).max(v * v);
+        let blocks = a.saturating_mul(o * v + o * o + v * v);
+        (half, half.saturating_add(q.saturating_mul(widest)), blocks)
+    };
+    let (half_a, chunk_a, out_a) = spin(dm.no_a, dm.nv_a);
+    let (half_b, chunk_b, out_b) = spin(dm.no_b, dm.nv_b);
+    let chunk = chunk_a.max(chunk_b).max(half_a.saturating_add(half_b));
+    prod3(a, a, 1)
+        .saturating_add(prod3(a, n, n))
+        .saturating_add(out_a)
+        .saturating_add(out_b)
+        .saturating_add(chunk)
+        .max(prod3(a, a, 3))
+}
+
+fn prod3(a: usize, b: usize, c: usize) -> usize {
+    a.saturating_mul(b).saturating_mul(c)
 }
 
 /// Peak elements of the amplitude stage on top of the held source, stage by

@@ -169,42 +169,43 @@ section @sec:reaction-field.
 >
 > <!-- verified: id=cosmo.reaction.field; script=scripts/cosmo_sympy.py; claim=C2; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-scf/src/cosmo.rs::cosmo_reaction_field; rust_test=ferric-scf/tests/validation_cosmo.rs::cosmo_matches_vacuum_in_the_trivial_limit; registry=cosmo -->
 
-The solve and the energy are three lines of `cosmo_reaction_field`:
+The solve and the energy are a few lines of `cosmo_reaction_field`, here
+with the timer removed:
 
 <!-- excerpt: ferric-scf/src/cosmo.rs::cosmo_reaction_field -->
 ```rust
-let s_mat = cavity.build_s_matrix(config.s_matrix_kind);
 let rhs = -config.f_epsilon() * &v;
-```
-
-<!-- excerpt: ferric-scf/src/cosmo.rs::cosmo_reaction_field -->
-```rust
+// ...
+let charges = if cavity.s_factor.0 == config.s_matrix_kind {
+    cavity.s_factor.1.solve(&rhs)                   // S factored once per geometry
+} else {
+    factor_s(&cavity.segments, config.s_matrix_kind)?.solve(&rhs)
+};
+// ...
 let e_cosmo = 0.5 * charges.dot(&v);
 ```
 
 | Symbol | Code |
 |---|---|
-| $S$ | `s_mat` |
+| $S$ | factored in `cavity.s_factor` |
 | $-f_{1/2}v$ | `rhs` |
-| $q$ | `charges`, from `s_mat.solve(&rhs)` |
+| $q$ | `charges` |
 | $E_{\mathrm{cosmo}}$ | `e_cosmo` |
 
-The operator is built in a second pass over the segments, once $q$ is
-known. Each segment's block is recomputed with a $+1$ probe and weighted by
-$q_k$; the lower triangle of shell pairs is mirrored into the upper (excerpt
-unchanged, from inside the shell-pair loop):
+$S$ depends only on the segments and on the kind of segment matrix, so
+`CosmoCavity` factors it once when the cavity is built and every SCF
+iteration solves against that factor. A configuration that names another kind
+of $S$ than the cavity was built with is factored afresh. The cavity also
+records the geometry it was built for, and `cosmo_reaction_field` refuses a
+molecule at another geometry.
 
-<!-- excerpt: ferric-scf/src/cosmo.rs::cosmo_reaction_field -->
-```rust
-let val = qk * block[i * n2 + j];
-v_reaction[(o1 + i, o2 + j)] += val;
-if s1 != s2 {
-    v_reaction[(o2 + j, o1 + i)] += val;
-}
-```
-
-`val` is $q_kM_{k,\mu\nu}$ for one $(\mu, \nu)$ of the shell pair, and
-`v_reaction` is $V^{\mathrm{cosmo}}$.
+The potential $v$ and the operator use the batched point-charge integrals that
+PCM uses (section @sec:reaction-field):
+`ferric-pcm/src/potential.rs::electron_potential_at_points` gives the
+electronic part of $v_k$ at every segment centre, and
+`ferric-pcm/src/potential.rs::point_charge_operator` builds
+$V^{\mathrm{cosmo}}_{\mu\nu} = \sum_k q_kM_{k,\mu\nu}$ in one pass over the
+shell pairs, parallel over pairs and with the same bits for every pool size.
 
 ### The segment matrix
 

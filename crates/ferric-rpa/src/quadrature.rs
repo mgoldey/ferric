@@ -123,7 +123,7 @@ fn optimized_u0(n: usize) -> f64 {
 /// Standard Gauss-Legendre nodes and weights on (−1, 1).
 ///
 /// Uses Newton's method to find roots of the Legendre polynomial P_n(x).
-fn gl_nodes_weights(n: usize) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn gl_nodes_weights(n: usize) -> (Vec<f64>, Vec<f64>) {
     let mut x = vec![0.0f64; n];
     let mut w = vec![0.0f64; n];
     let m = n.div_ceil(2);

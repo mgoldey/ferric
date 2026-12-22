@@ -1,0 +1,17 @@
+# Outputs that runs leave beside the inputs (ferric event logs, NWChem
+# scratch, program output) and the runners' log folders.
+*.jsonl
+*.jsonl.*
+*.db
+*.movecs
+*.gridpts.*
+*.log
+*.out
+logs/
+/out/
+# Psi4 scratch markers, the staged ferric payload (make extract-ferric) and
+# the local virtualenv.
+psi.*.clean
+timer.dat
+/ferric/
+.venv/

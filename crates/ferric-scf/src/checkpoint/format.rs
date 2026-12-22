@@ -4,33 +4,22 @@ use super::identity::{BuildStamp, Fnv, ScfIdentity};
 use super::{Checkpoint, CheckpointError, FinalState, OrbitalState, FORMAT_VERSION};
 use crate::incore_jk::{EriMode, EriRoute};
 use crate::result::{ConvergenceReport, DfJkRoute, DiisFallback, GradientVetoes, ScfExit, Spin};
+use crate::rsh_lr::RshLrRecord;
 use ferric_integrals::operator::{Operator, OperatorKind};
 use ndarray::{arr1, Array1, Array2, ArrayD, Ix1, Ix2, IxDyn};
 use ndarray_npy::{NpzReader, NpzWriter};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Cursor, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fs;
+use std::io::{self, Cursor, Seek, Write};
+use std::path::Path;
 
 const VERSION_MEMBER: &str = "format_version";
 const CHECKSUM_MEMBER: &str = "checksum";
 const META_MEMBER: &str = "meta";
 const HASH_DOMAIN: &[u8] = b"ferric-scf-checkpoint\0";
 
-/// Points in a write, so the kill tests can stop a real writer there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WriteStage {
-    /// Part of the temp file is on disk.
-    PartWritten,
-    /// The temp file is complete and not yet durable.
-    TempWritten,
-    /// The temp file is durable; the destination is untouched.
-    BeforeRename,
-    /// The rename happened; the directory is not yet fsynced.
-    Renamed,
-}
+pub(super) use ferric_core::atomic_write::WriteStage;
 
 /// Stored as bit patterns because a `ConvergenceReport` may
 /// legitimately hold an infinity (`dp_rms` before a second density exists) and
@@ -103,6 +92,10 @@ struct ConvergenceMeta {
     energy_conv: f64,
     #[serde(with = "float_bits")]
     density_conv: f64,
+    /// `RhfConfig::density_max_conv`, infinite when off. Absent in checkpoints
+    /// written before the field existed, whose gate was `10 × density_conv`.
+    #[serde(default, with = "opt_float_bits")]
+    density_max_conv: Option<f64>,
     #[serde(with = "opt_float_bits")]
     de_noise_floor: Option<f64>,
     diis_fallback: Option<FallbackMeta>,
@@ -138,6 +131,159 @@ pub(super) struct RouteMeta {
     /// stored the f64 tensor.
     #[serde(default = "default_ri_k_precision")]
     ri_k_precision: String,
+    /// Absent in checkpoints written before the field existed: those SCFs
+    /// fitted both halves of a range-separated exchange.
+    #[serde(default)]
+    rsh_sr_exact: bool,
+    /// The fitting bases the labels above name that are not bundled
+    /// ([`crate::FitBasis::is_bundled`]), stored exactly so the checkpoint
+    /// does not depend on the process that wrote it. Omitted when every fit
+    /// is bundled, so such a checkpoint reads as before the field existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) custom_aux: Vec<FitBasisMeta>,
+}
+
+/// A caller-built fitting basis, bit for bit (floats as bit patterns).
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FitBasisMeta {
+    name: String,
+    /// `(Z, shells, ECP)` in ascending `Z`.
+    elements: Vec<(i32, Vec<ShellMeta>, Option<EcpMeta>)>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShellMeta {
+    l: i32,
+    pure: bool,
+    exponents: Vec<u64>,
+    coefficients: Vec<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EcpMeta {
+    n_core: i32,
+    /// `(l, [(coef, r_exp, gexp)])` per channel.
+    channels: Vec<(i32, Vec<(u64, i32, u64)>)>,
+}
+
+fn bits(v: &[f64]) -> Vec<u64> {
+    v.iter().map(|x| x.to_bits()).collect()
+}
+
+fn floats(v: &[u64]) -> Vec<f64> {
+    v.iter().map(|&b| f64::from_bits(b)).collect()
+}
+
+fn fit_basis_to_meta(fit: &crate::FitBasis) -> FitBasisMeta {
+    use ferric_core::basis::BasisSet;
+    let set: &BasisSet = fit.set();
+    let mut zs: Vec<i32> = set.shells.keys().chain(set.ecps.keys()).copied().collect();
+    zs.sort_unstable();
+    zs.dedup();
+    let elements = zs
+        .into_iter()
+        .map(|z| {
+            let shells = set
+                .for_element(z)
+                .unwrap_or(&[])
+                .iter()
+                .map(|sh| ShellMeta {
+                    l: sh.l,
+                    pure: sh.pure,
+                    exponents: bits(&sh.exponents),
+                    coefficients: bits(&sh.coefficients),
+                })
+                .collect();
+            let ecp = set.ecp_for_element(z).map(|e| EcpMeta {
+                n_core: e.n_core,
+                channels: e
+                    .shells
+                    .iter()
+                    .map(|ch| {
+                        let terms = ch
+                            .terms
+                            .iter()
+                            .map(|t| (t.coef.to_bits(), t.r_exp, t.gexp.to_bits()))
+                            .collect();
+                        (ch.angular_momentum, terms)
+                    })
+                    .collect(),
+            });
+            (z, shells, ecp)
+        })
+        .collect();
+    FitBasisMeta {
+        name: set.name.clone(),
+        elements,
+    }
+}
+
+fn fit_basis_from_meta(meta: FitBasisMeta) -> crate::FitBasis {
+    use ferric_core::basis::{BasisSet, Shell};
+    use ferric_core::ecp::{EcpDef, EcpShell, EcpTerm};
+    let mut set = BasisSet {
+        name: meta.name,
+        shells: Default::default(),
+        ecps: Default::default(),
+    };
+    for (z, shells, ecp) in meta.elements {
+        if !shells.is_empty() {
+            let shells = shells
+                .into_iter()
+                .map(|sh| Shell {
+                    l: sh.l,
+                    pure: sh.pure,
+                    exponents: floats(&sh.exponents),
+                    coefficients: floats(&sh.coefficients),
+                })
+                .collect();
+            set.shells.insert(z, shells);
+        }
+        if let Some(e) = ecp {
+            let shells = e
+                .channels
+                .into_iter()
+                .map(|(l, terms)| EcpShell {
+                    angular_momentum: l,
+                    terms: terms
+                        .into_iter()
+                        .map(|(c, r, g)| EcpTerm {
+                            coef: f64::from_bits(c),
+                            r_exp: r,
+                            gexp: f64::from_bits(g),
+                        })
+                        .collect(),
+                })
+                .collect();
+            set.ecps.insert(
+                z,
+                EcpDef {
+                    n_core: e.n_core,
+                    shells,
+                },
+            );
+        }
+    }
+    crate::FitBasis::new(set)
+}
+
+/// The fitting basis a route label names: an embedded custom set whose
+/// content still has that label, else the bundled set of that name.
+fn fit_basis_from_label(
+    label: String,
+    custom: &[crate::FitBasis],
+) -> Result<crate::FitBasis, CheckpointError> {
+    if let Some(fit) = custom.iter().find(|f| f.label() == label) {
+        return Ok(fit.clone());
+    }
+    crate::FitBasis::bundled(&label).map_err(|e| {
+        CheckpointError::Format(format!(
+            "route aux basis {label:?} is neither embedded nor bundled: {e}"
+        ))
+    })
 }
 
 fn f64_spelling() -> String {
@@ -155,7 +301,8 @@ struct FinalMeta {
     one_electron_energy: f64,
     nuclear_repulsion: f64,
     df_jk: Option<RouteMeta>,
-    exit: String,
+    /// The variant name (`"Converged"`, ...).
+    exit: ScfExit,
     converged: bool,
     iterations: usize,
     computed_quartets: usize,
@@ -168,9 +315,19 @@ struct FinalMeta {
     /// Absent in checkpoints written before the field existed.
     #[serde(default)]
     eri_route: Option<EriRouteMeta>,
+    /// The defaulted exchange builder's spelling (`KBuilderKind::as_str`).
+    /// Absent in checkpoints written before the field existed, and not
+    /// written when no builder was defaulted (`None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    k_builder_route: Option<String>,
     /// Absent in checkpoints written before the field existed.
     #[serde(default)]
     writer_threads: Option<usize>,
+    /// Absent in checkpoints written before the field existed, and not
+    /// written on the default route (`None`), so such a file is the one a
+    /// build from before the field wrote and reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rsh_lr: Option<RshLrRecord>,
     not_stored: Vec<String>,
 }
 
@@ -200,6 +357,15 @@ fn eri_route_to_meta(r: &EriRoute) -> EriRouteMeta {
         build_seconds: *build_seconds,
         mode: mode.as_str().to_string(),
     }
+}
+
+fn k_builder_to_meta(k: crate::options::KBuilderKind) -> String {
+    k.as_str().to_string()
+}
+
+fn k_builder_from_meta(s: String) -> Result<crate::options::KBuilderKind, CheckpointError> {
+    crate::options::KBuilderKind::parse(&s)
+        .map_err(|e| CheckpointError::Format(format!("k_builder_route: {e}")))
 }
 
 fn eri_route_from_meta(m: EriRouteMeta) -> Result<EriRoute, CheckpointError> {
@@ -257,27 +423,6 @@ fn kind_from_name(name: &str) -> Result<OperatorKind, CheckpointError> {
     })
 }
 
-fn exit_name(exit: ScfExit) -> &'static str {
-    match exit {
-        ScfExit::Converged => "Converged",
-        ScfExit::Stalled => "Stalled",
-        ScfExit::Diverged => "Diverged",
-        ScfExit::MaxIter => "MaxIter",
-        ScfExit::NotCertified => "NotCertified",
-    }
-}
-
-fn exit_from_name(name: &str) -> Result<ScfExit, CheckpointError> {
-    Ok(match name {
-        "Converged" => ScfExit::Converged,
-        "Stalled" => ScfExit::Stalled,
-        "Diverged" => ScfExit::Diverged,
-        "MaxIter" => ScfExit::MaxIter,
-        "NotCertified" => ScfExit::NotCertified,
-        other => return Err(CheckpointError::Format(format!("unknown exit {other:?}"))),
-    })
-}
-
 fn operator_to_meta(op: &Operator) -> OperatorMeta {
     OperatorMeta {
         kind: kind_name(op.kind).to_string(),
@@ -309,6 +454,25 @@ fn operator_from_meta(meta: OperatorMeta) -> Result<Operator, CheckpointError> {
     Ok(op)
 }
 
+/// A route's fits as the labels the meta stores, collecting each set that is
+/// not bundled once (in first-use order) for [`RouteMeta::custom_aux`].
+#[derive(Default)]
+struct AuxLabels {
+    custom: Vec<FitBasisMeta>,
+    seen: Vec<String>,
+}
+
+impl AuxLabels {
+    fn label(&mut self, fit: &crate::FitBasis) -> String {
+        let l = fit.label().to_string();
+        if !fit.is_bundled() && !self.seen.contains(&l) {
+            self.seen.push(l.clone());
+            self.custom.push(fit_basis_to_meta(fit));
+        }
+        l
+    }
+}
+
 pub(super) fn route_to_meta(route: &DfJkRoute) -> RouteMeta {
     let DfJkRoute {
         j_aux,
@@ -318,29 +482,81 @@ pub(super) fn route_to_meta(route: &DfJkRoute) -> RouteMeta {
         budget_bytes,
         ri_j_precision,
         ri_k_precision,
+        rsh_sr_exact,
     } = route;
+    let mut aux = AuxLabels::default();
+    let j_aux = j_aux.as_ref().map(|f| aux.label(f));
+    let k_aux = k_aux.as_ref().map(|f| aux.label(f));
+    let rsh_k = rsh_k.as_ref().map(|(f, w)| (aux.label(f), *w));
     RouteMeta {
-        j_aux: j_aux.clone(),
-        k_aux: k_aux.clone(),
-        rsh_k: rsh_k.clone(),
+        j_aux,
+        k_aux,
+        rsh_k,
         op: operator_to_meta(op),
         budget_bytes: *budget_bytes,
         ri_j_precision: ri_j_precision.as_str().to_string(),
         ri_k_precision: ri_k_precision.as_str().to_string(),
+        rsh_sr_exact: *rsh_sr_exact,
+        custom_aux: aux.custom,
     }
 }
 
+/// The stored labels back as fits: a set the file embeds, else a bundled one.
+struct AuxSets(Vec<crate::FitBasis>);
+
+impl AuxSets {
+    fn fit(&self, label: Option<String>) -> Result<Option<crate::FitBasis>, CheckpointError> {
+        label.map(|l| fit_basis_from_label(l, &self.0)).transpose()
+    }
+
+    fn rsh(
+        &self,
+        pair: Option<(String, f64)>,
+    ) -> Result<Option<(crate::FitBasis, f64)>, CheckpointError> {
+        pair.map(|(l, w)| fit_basis_from_label(l, &self.0).map(|f| (f, w)))
+            .transpose()
+    }
+
+    /// `(j_aux, k_aux, rsh_k)` of a stored route.
+    #[allow(clippy::type_complexity)]
+    fn route_fits(
+        &self,
+        meta: (Option<String>, Option<String>, Option<(String, f64)>),
+    ) -> Result<
+        (
+            Option<crate::FitBasis>,
+            Option<crate::FitBasis>,
+            Option<(crate::FitBasis, f64)>,
+        ),
+        CheckpointError,
+    > {
+        Ok((self.fit(meta.0)?, self.fit(meta.1)?, self.rsh(meta.2)?))
+    }
+}
+
+fn precision_err(e: impl std::fmt::Display) -> CheckpointError {
+    CheckpointError::Format(e.to_string())
+}
+
 pub(super) fn route_from_meta(meta: RouteMeta) -> Result<DfJkRoute, CheckpointError> {
+    let sets = AuxSets(
+        meta.custom_aux
+            .into_iter()
+            .map(fit_basis_from_meta)
+            .collect(),
+    );
+    let (j_aux, k_aux, rsh_k) = sets.route_fits((meta.j_aux, meta.k_aux, meta.rsh_k))?;
     Ok(DfJkRoute {
-        j_aux: meta.j_aux,
-        k_aux: meta.k_aux,
-        rsh_k: meta.rsh_k,
+        j_aux,
+        k_aux,
+        rsh_k,
         op: operator_from_meta(meta.op)?,
         budget_bytes: meta.budget_bytes,
         ri_j_precision: crate::df_j::RiJPrecision::parse_config_str(&meta.ri_j_precision)
-            .map_err(|e| CheckpointError::Format(e.to_string()))?,
+            .map_err(precision_err)?,
         ri_k_precision: crate::df_k::RiKPrecision::parse_config_str(&meta.ri_k_precision)
-            .map_err(|e| CheckpointError::Format(e.to_string()))?,
+            .map_err(precision_err)?,
+        rsh_sr_exact: meta.rsh_sr_exact,
     })
 }
 
@@ -353,6 +569,7 @@ fn convergence_to_meta(report: &ConvergenceReport) -> ConvergenceMeta {
         err_max,
         energy_conv,
         density_conv,
+        density_max_conv,
         de_noise_floor,
         diis_fallback,
         gradient_vetoes,
@@ -366,6 +583,7 @@ fn convergence_to_meta(report: &ConvergenceReport) -> ConvergenceMeta {
         err_max,
         energy_conv,
         density_conv,
+        density_max_conv: Some(density_max_conv.unwrap_or(f64::INFINITY)),
         de_noise_floor,
         diis_fallback: diis_fallback.map(|f| {
             let DiisFallback {
@@ -410,6 +628,13 @@ fn fallback_flavor(name: &str) -> Result<&'static str, CheckpointError> {
     }
 }
 
+/// The stored `density_max_conv`: absent in a checkpoint that predates the
+/// field (its gate was `10 × density_conv`), infinite when the gate was off.
+fn density_max_conv_from_meta(stored: Option<f64>, density_conv: f64) -> Option<f64> {
+    let m = stored.unwrap_or(10.0 * density_conv);
+    m.is_finite().then_some(m)
+}
+
 fn convergence_from_meta(meta: ConvergenceMeta) -> Result<ConvergenceReport, CheckpointError> {
     let diis_fallback = meta
         .diis_fallback
@@ -430,6 +655,7 @@ fn convergence_from_meta(meta: ConvergenceMeta) -> Result<ConvergenceReport, Che
         err_max: meta.err_max,
         energy_conv: meta.energy_conv,
         density_conv: meta.density_conv,
+        density_max_conv: density_max_conv_from_meta(meta.density_max_conv, meta.density_conv),
         de_noise_floor: meta.de_noise_floor,
         diis_fallback,
         gradient_vetoes: meta.gradient_vetoes.map(|v| GradientVetoes {
@@ -448,7 +674,7 @@ fn final_to_meta(state: &FinalState) -> FinalMeta {
         one_electron_energy: state.one_electron_energy,
         nuclear_repulsion: state.nuclear_repulsion,
         df_jk: state.df_jk.as_ref().map(route_to_meta),
-        exit: exit_name(state.exit).to_string(),
+        exit: state.exit,
         converged: state.converged,
         iterations: state.iterations,
         computed_quartets: state.computed_quartets,
@@ -457,7 +683,9 @@ fn final_to_meta(state: &FinalState) -> FinalMeta {
         precision_detail: state.precision_detail.clone(),
         precision_json: state.precision_json.clone(),
         eri_route: state.eri_route.as_ref().map(eri_route_to_meta),
+        k_builder_route: state.k_builder_route.map(k_builder_to_meta),
         writer_threads: state.writer_threads,
+        rsh_lr: state.rsh_lr,
         not_stored: state.not_stored.clone(),
     }
 }
@@ -578,38 +806,6 @@ pub(super) fn write_members<W: Write + Seek>(
     npz.finish().map_err(npz_error)
 }
 
-/// Reports [`WriteStage::PartWritten`] once, part way through the temp file.
-struct Observed<'a> {
-    file: File,
-    written: u64,
-    observer: &'a mut dyn FnMut(WriteStage),
-    fired: bool,
-}
-
-/// Enough to be past the first members and short of the end of any real file.
-const PART_WRITTEN_BYTES: u64 = 1024;
-
-impl Write for Observed<'_> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let n = self.file.write(buf)?;
-        self.written += n as u64;
-        if !self.fired && self.written >= PART_WRITTEN_BYTES {
-            self.fired = true;
-            (self.observer)(WriteStage::PartWritten);
-        }
-        Ok(n)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
-    }
-}
-
-impl Seek for Observed<'_> {
-    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        self.file.seek(pos)
-    }
-}
-
 fn io_error(path: &Path, what: &str, e: &io::Error) -> CheckpointError {
     CheckpointError::Io {
         path: path.display().to_string(),
@@ -617,154 +813,21 @@ fn io_error(path: &Path, what: &str, e: &io::Error) -> CheckpointError {
     }
 }
 
-/// Removes the temp file on any early return. A kill runs no destructor, which
-/// is why a kill can leave one behind.
-struct TempGuard(PathBuf);
-
-impl Drop for TempGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-pub(super) static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// How many taken temp names a write steps past before giving up.
-const MAX_TEMP_ATTEMPTS: usize = 4096;
-
-/// Every temp file of `path` starts with this.
-fn temp_prefix(path: &Path) -> Result<String, CheckpointError> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| CheckpointError::Io {
-            path: path.display().to_string(),
-            detail: "the path has no file name".to_string(),
-        })?
-        .to_string_lossy();
-    Ok(format!(".{name}.tmp."))
-}
-
-/// A sibling of `path` for this writer, never matching `path` itself. The PID and
-/// sequence do not make it unique: a restarted job in a container can have the
-/// PID of the job it replaced, and its sequence starts at 0 again.
-fn temp_path(path: &Path, prefix: &str) -> PathBuf {
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!("{prefix}{}.{seq}", std::process::id()))
-}
-
-/// The open file is still what `temp` names, so no cleaner removed it between its
-/// creation and its lock.
-#[cfg(unix)]
-fn still_named(file: &File, temp: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (file.metadata(), fs::symlink_metadata(temp)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    }
-}
-
-/// The open file is still what `temp` names, so no cleaner removed it between its
-/// creation and its lock. Windows has no (dev, ino) in stable std; its file
-/// identity is (volume serial number, file index), read from the open handle and
-/// from a second handle on `temp` opened without following a reparse point (as
-/// unix uses `symlink_metadata`). Creation times are NOT an identity there: file
-/// system tunnelling gives a file re-created under a just-deleted name the old
-/// creation time.
-#[cfg(windows)]
-fn still_named(file: &File, temp: &Path) -> bool {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    };
-    let Ok(named) = OpenOptions::new()
-        .access_mode(0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(temp)
-    else {
-        return false;
-    };
-    match (windows_file_id(file), windows_file_id(&named)) {
-        (Some(a), Some(b)) => a == b,
-        _ => false,
-    }
-}
-
-/// (volume serial number, 64-bit file index) of an open handle.
-#[cfg(windows)]
-fn windows_file_id(file: &File) -> Option<(u32, u64)> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-    };
-    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
-    // SAFETY: the handle belongs to a live `File` borrowed for the whole call,
-    // and `info` is a correctly sized, aligned out-parameter the call only writes.
-    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
-    if ok == 0 {
-        return None;
-    }
-    // SAFETY: a nonzero return means the call filled `info`.
-    let info = unsafe { info.assume_init() };
-    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-    Some((info.dwVolumeSerialNumber, index))
-}
-
-/// Create and lock a new temp file. The lock is what marks a writer as alive: the
-/// kernel drops it when the process dies, however it dies.
-fn create_temp(path: &Path, prefix: &str) -> Result<(PathBuf, File), CheckpointError> {
-    for _ in 0..MAX_TEMP_ATTEMPTS {
-        let temp = temp_path(path, prefix);
-        let file = match OpenOptions::new().write(true).create_new(true).open(&temp) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(io_error(path, "cannot create the temp file", &e)),
-        };
-        if file.try_lock().is_ok() && still_named(&file, &temp) {
-            return Ok((temp, file));
-        }
-    }
-    Err(CheckpointError::Io {
-        path: path.display().to_string(),
-        detail: format!("no free temp file name in {MAX_TEMP_ATTEMPTS} attempts"),
+/// Anything that lands at `path` goes through here: the shared atomic write
+/// ([`ferric_core::atomic_write`]).
+pub(super) fn write_atomic(
+    path: &Path,
+    members: &Members,
+    observer: &mut dyn FnMut(WriteStage),
+) -> Result<(), CheckpointError> {
+    use ferric_core::atomic_write::{write_atomic_observed, AtomicWriteError};
+    write_atomic_observed(path, observer, |sink| {
+        write_members(sink, members).map(drop)
     })
-}
-
-/// Remove temp files of `path` that no live writer holds. Best effort: a file that
-/// cannot be inspected is left, and failing here must not fail the write.
-fn remove_stale_temps(path: &Path, prefix: &str) {
-    let parent = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    let Ok(entries) = fs::read_dir(parent) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let is_temp = entry.file_name().to_string_lossy().starts_with(prefix);
-        let is_file = entry.file_type().is_ok_and(|t| t.is_file());
-        if !is_temp || !is_file {
-            continue;
-        }
-        let Ok(file) = File::open(entry.path()) else {
-            continue;
-        };
-        if file.try_lock().is_ok() {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
-}
-
-/// `rename` would replace a link at `path` and leave its target holding the old
-/// contents, so a later read through the target would see stale data.
-fn refuse_symlink(path: &Path) -> Result<(), CheckpointError> {
-    let is_link = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-    if is_link {
-        return Err(CheckpointError::Io {
-            path: path.display().to_string(),
-            detail: "refusing to write through a symlink; name its target instead".to_string(),
-        });
-    }
-    Ok(())
+    .map_err(|e| match e {
+        AtomicWriteError::Io { path, detail } => CheckpointError::Io { path, detail },
+        AtomicWriteError::Content(e) => e,
+    })
 }
 
 pub(super) fn write(
@@ -784,64 +847,6 @@ pub(super) fn write(
     };
     write_atomic(path, &members, observer)?;
     Ok(hash)
-}
-
-/// Anything that lands at `path` goes through here.
-pub(super) fn write_atomic(
-    path: &Path,
-    members: &Members,
-    observer: &mut dyn FnMut(WriteStage),
-) -> Result<(), CheckpointError> {
-    refuse_symlink(path)?;
-    let prefix = temp_prefix(path)?;
-    remove_stale_temps(path, &prefix);
-    let (temp, file) = create_temp(path, &prefix)?;
-    let guard = TempGuard(temp.clone());
-    let sink = Observed {
-        file,
-        written: 0,
-        observer: &mut *observer,
-        fired: false,
-    };
-    let sink = write_members(sink, members)?;
-    let file = sink.file;
-    observer(WriteStage::TempWritten);
-    file.sync_all()
-        .map_err(|e| io_error(path, "cannot sync the temp file", &e))?;
-    observer(WriteStage::BeforeRename);
-    fs::rename(&temp, path).map_err(|e| io_error(path, "cannot rename into place", &e))?;
-    std::mem::forget(guard);
-    // Held until here: unlocked before the rename, a cleaner could remove it.
-    drop(file);
-    observer(WriteStage::Renamed);
-    sync_parent(path)
-}
-
-/// Make the rename durable by syncing the directory entry (Unix: fsync of the
-/// parent directory).
-#[cfg(unix)]
-fn sync_parent(path: &Path) -> Result<(), CheckpointError> {
-    let parent = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    File::open(parent)
-        .and_then(|dir| dir.sync_all())
-        .map_err(|e| io_error(path, "cannot sync the directory", &e))
-}
-
-/// Windows has no directory fsync: `File::open` on a directory fails with
-/// "Access is denied" (it needs FILE_FLAG_BACKUP_SEMANTICS), and
-/// FlushFileBuffers on a directory handle is not a supported durability call.
-/// So this branch does NOT sync the directory after the rename: the temp
-/// file's data was synced before the rename, but `fs::rename` gives no
-/// documented power-loss guarantee for the rename itself. The Windows contract
-/// is therefore weaker than Unix's (see `Checkpoint::write`): a crash right
-/// after a write can leave the previous state (the old complete file, or no
-/// file at all after a first write), never a partial file.
-#[cfg(not(unix))]
-fn sync_parent(_path: &Path) -> Result<(), CheckpointError> {
-    Ok(())
 }
 
 fn read_scalar_u64<R: io::Read + Seek>(
@@ -1048,7 +1053,7 @@ fn decode_final(
         fock_beta: take2(arrays, "fock_beta")?,
         rohf_spin_focks,
         df_jk: meta.df_jk.map(route_from_meta).transpose()?,
-        exit: exit_from_name(&meta.exit)?,
+        exit: meta.exit,
         converged: meta.converged,
         iterations: meta.iterations,
         computed_quartets: meta.computed_quartets,
@@ -1057,7 +1062,9 @@ fn decode_final(
         precision_detail: meta.precision_detail,
         precision_json: meta.precision_json,
         eri_route: meta.eri_route.map(eri_route_from_meta).transpose()?,
+        k_builder_route: meta.k_builder_route.map(k_builder_from_meta).transpose()?,
         writer_threads: meta.writer_threads,
+        rsh_lr: meta.rsh_lr,
         not_stored: meta.not_stored,
     })
 }

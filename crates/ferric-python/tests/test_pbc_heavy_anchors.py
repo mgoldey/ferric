@@ -410,6 +410,13 @@ def _cli_run_end(
     extra = (
         f"[optimize]\nmax_steps = {steps}\ng_max_thresh = 1e-9\ng_rms_thresh = 1e-9\n"
         "e_conv = 1e-14\n"
+        # The k-point RHF/RKS optimizer warm-starts each step's SCF from the
+        # previous step's D(k) (#762); the binding solves the final geometry
+        # from its own guess. Off, both SCFs take the same path and the force
+        # bar stays at CLI_BAR; on, they stop at different points inside the
+        # SCF tolerance (k RKS HSE06 1.9e-12, k RKS TPSS 9.9e-12 Ha/Bohr).
+        # `false` is admitted on every periodic route.
+        "scf_warm_start = false\n"
         if task == "optimize"
         else ""
     )

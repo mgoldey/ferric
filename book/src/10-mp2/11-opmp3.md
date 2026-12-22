@@ -26,7 +26,7 @@ reference (@sec:opmp3-reference), and what is anchored (@sec:opmp3-anchored).
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-mp2/src/opmp3_driver.rs::{run_opmp3,opmp3_on}`; matrices and models in `ferric-mp2/src/opmp3.rs::{w_channels,pade,op_mp3,sop_mp3,ssd_opmp3}`; reference in `ferric-mp2/src/opmp3_reference.rs::opmp3_reference` |
+| Rust | `ferric-mp2/src/opmp3_driver.rs::{run_opmp3,opmp3_on,opmp3_on_route,opmp3_preflight}`; closed-shell RI route in `ferric-mp2/src/opmp3_closed_shell.rs::cs_opmp3_w`; matrices and models in `ferric-mp2/src/opmp3.rs::{w_channels,pade,op_mp3,sop_mp3,ssd_opmp3}`; reference in `ferric-mp2/src/opmp3_reference.rs::opmp3_reference` |
 | CLI | `method.kind = "opmp3"` with `[opmp3] reference` (`examples/oh-opmp3-pbe0.toml`) |
 | Python | `run_opmp3(reference=, x_ss=, auxbasis=)` |
 
@@ -331,6 +331,120 @@ codes: PySCF's ROHF $E_2$ and $E_3$ channels on OH, and the Q-Chem 6.4
 values of the paper's own tests for $E_{\mathrm{HF}}[\rho]$, $E_{\mathrm{NBS}}$,
 $\operatorname{Tr}W^{(2)}$ and $\operatorname{Tr}W^{(3)}$ (table below).
 
+## The closed-shell RI route {#opmp3-closed-shell-ri}
+
+Everything above is written for the spin-blocked amplitudes, which hold
+three $o^2v^2$ blocks for each of $K$, $c^{(1)}$ and $c^{(2)}$. A closed-shell
+reference does not need them. For RHF, and for RKS, the Hartree–Fock Fock
+matrices of (@eq:opmp3-5) are the same for both spins because $D_\alpha = D_\beta$, so the
+semicanonical orbitals and energies are too, and every spin block is fixed
+by the opposite-spin one. Write $T_{ij}^{ab} = c^{\alpha\beta}_{iJaB}$ for that block
+and $D_{ij}^{ab} = \varepsilon_i + \varepsilon_j - \varepsilon_a - \varepsilon_b$. Then
+$c^{\alpha\alpha}_{ijab} = c^{\beta\beta}_{ijab} = T_{ij}^{ab} - T_{ij}^{ba}$,
+$T_{ij}^{ab} = T_{ji}^{ba}$, and the $\alpha\beta$ residual of the spin-blocked
+MP3 of section @sec:mp3-spin-blocked-unrestricted-mp3 becomes, after the $\alpha\alpha$ and $\beta\beta$ amplitudes are
+replaced by $T - T^{ba}$ and the ring terms are collected,
+
+$$ T^{(1)}_{ij,ab} = \frac{(ia|jb)}{D_{ij}^{ab}}, \qquad R_{ij}^{ab} = \sum_{cd}(ac|bd)\,T_{ij}^{cd} + \sum_{kl}(ik|jl)\,T_{kl}^{ab} + Z_{ia,jb} + Z_{jb,ia}, \qquad T^{(2)} = \frac{R[T^{(1)}]}{D}, $$
+$$ Z_{ia,jb} = \sum_{kc}\big[2(kc|jb) - (kj|bc)\big]T_{ik}^{ac} - \sum_{kc}(kc|jb)\,T_{ik}^{ca} - \sum_{kc}(ki|bc)\,T_{kj}^{ac} . \label{eq:opmp3-cs-residual} $$
+
+The first two sums of $Z$ are the direct rings (the $\alpha\alpha$ amplitude
+contributes $2T - T^{ca}$ against $(kc|jb)$, the $\alpha\beta$ one $-T$
+against $(kj|bc)$); the third is the $\alpha\beta$ exchange ring
+$-\sum_{kC}(ki|BC)\,t_{kJaC}$. Its partner $-\sum_{Kc}(KJ|ac)\,t_{iKcB}$ is the
+third term of $Z_{jb,ia}$ by the pair symmetry of $T$. These are the ring
+terms of the closed-shell LCCD of `ferric-mp2/src/lccd_cepa0.rs` (whose
+residual is MP3's with the driver $(ia|jb)$ and the Fock term moved to the
+other side).
+
+The W matrices of (@eq:opmp3-w-channels) need only $T$ and $(ja|kb)$. With
+$k$ of the same spin, $\tfrac18\sum c^{\sigma\sigma}K^{\sigma\sigma}$ doubles over
+the antisymmetry of $K^{\sigma\sigma}$; with $k$ of the other spin it is the OS
+form as it stands:
+
+$$ Y^{OS}_{ij} = \sum_{kab}T_{ik}^{ab}(ja|kb), \quad Y^{SS}_{ij} = \sum_{kab}\big(T_{ik}^{ab} - T_{ik}^{ba}\big)(ja|kb), \quad W^{OS}_\sigma = \tfrac14\big(Y^{OS} + Y^{OS\mathsf T}\big), \quad W^{SS}_\sigma = \tfrac14\big(Y^{SS} + Y^{SS\mathsf T}\big), \label{eq:opmp3-cs-w} $$
+
+for both $\sigma$, from $T^{(1)}$ for $W^{(2)}$ and $T^{(2)}$ for $W^{(3)}$. The
+channel energies are $E_{\alpha\alpha} = E_{\beta\beta} = \tfrac12\operatorname{Tr}Y^{SS}$ and
+$E_{\alpha\beta} = \operatorname{Tr}Y^{OS}$. Every model of @sec:opmp3-matrix-pad-models is a function of these
+four matrices per order, so the route changes nothing downstream; with one
+occupied orbital $W^{SS}$ is set to exact zeros, as in the spin-blocked code.
+
+Every integral comes from the dressed RI factors
+$B^P_{pq}$, $(pq|rs) = \sum_P B^P_{pq}B^P_{rs}$, and no $o^2v^2$ integral tensor or
+$v^4$ block is formed:
+
+- $T^{(1)}$ and the $(ja|kb)$ of (@eq:opmp3-cs-w) are rebuilt one $k$ at a time,
+  $K_k = B_{ov}^{\mathsf T}B_{ov}[:,k,:]$ ($o v \times v$).
+- The pp ladder is the pair-packed RI panel contraction of
+  `ferric-mp2/src/packed_ladder.rs`, the one closed-shell CCSD and LinLCCD
+  use (section @sec:linlccd-closed-shell-ri), added straight into $R$. Its $a$-panel
+  width is the memory knob: the widest the budget admits, down to 1.
+- The hh ladder is one GEMM of $(ik|jl)$ at $[(ij),(kl)]$ ($o^4$) into $R$.
+- The rings run one $k$ at a time with $g_k = (kc|jb)$, $J_k = (kj|bc)$ and
+  $M_k = 2g_k - J_k$, each $v\times ov$. For each $i$, $X = T_{ik}M_k - T_{ik}^{\mathsf T}g_k$
+  holds the two direct rings of $Z_{ia,\cdot}$ and $C = T_{ki}J_k$ the exchange
+  ring of $Z_{\cdot\, b,\cdot}$; both go into $R$ doubled, and the in-place
+  pair symmetrization $R \leftarrow \tfrac12(R + R^{\rm swap})$,
+  $R^{\rm swap}_{ij,ab} = R_{ji,ba}$, turns $2Z_{ia,jb}$ into $Z_{ia,jb} + Z_{jb,ia}$
+  (the ladders are already pair symmetric). Three $v\times v\times ov$ GEMMs
+  per $(i,k)$, $6o^3v^3$ flops.
+
+The ring terms of one $k$, in
+`ferric-mp2/src/opmp3_closed_shell.rs::ring_k_terms`:
+
+<!-- excerpt: ferric-mp2/src/opmp3_closed_shell.rs::ring_k_terms -->
+```rust
+with_pair_slab(t1, (no, nv), (i, k), buf, |tik| {
+    let mut x = Array2::zeros((nv, no * nv));
+    gemm_acc(1.0, tik, m.view(), &mut x.view_mut());
+    gemm_acc(-1.0, tik.t(), g.view(), &mut x.view_mut());
+    scatter(rs, no, nv, i, true, 2.0, &x);
+})?;
+with_pair_slab(t1, (no, nv), (k, i), buf, |tki| {
+    let mut c = Array2::zeros((nv, no * nv));
+    gemm_acc(1.0, tki, j.view(), &mut c.view_mut());
+    scatter(rs, no, nv, i, false, -2.0, &c);
+})?;
+```
+
+| Symbol | Code |
+|---|---|
+| $T_{ik}$, $T_{ki}$ ($v\times v$ slabs $[a,c]$) | `tik`, `tki`, lent by `with_pair_slab` from memory or disk |
+| $g_k$, $J_k$, $M_k$ | `g`, `j`, `m` from `ring_kernels` |
+| $2X$ into $R_{i\,\cdot}$, $-2C$ into $R_{\cdot\, i}$ | `scatter(.., true, 2.0, ..)`, `scatter(.., false, -2.0, ..)` |
+
+At most two $o^2v^2$ tensors are held ($T^{(1)}$ and $R$, then $T^{(2)}$),
+next to $B_{oo}$, $B_{ov}$, $B_{vv}$; the plan `cs_opmp3_memory_plan` charges
+each stage's co-resident set. For the uracil dimer of S22 in aug-cc-pVDZ
+(16 frozen core, aug-cc-pVDZ-RIFIT: $o = 42$, $v = 382$, 440 basis and 1336
+auxiliary functions) the spin-blocked route plans 36.45 GB and the
+closed-shell route 8.38 GB at panel width 1 (its minimum; the pp stage,
+$T^{(1)}$, $R$ and the packed $\tau^\pm$, $Z^\pm$, is the peak). A
+closed-shell reference with RI integrals takes this route by default;
+open shells and exact integrals take the spin-blocked one, which is also its
+test oracle. The CLI checks the route's minimum before the SCF.
+
+> **Verified equation @eq:opmp3-cs-residual** · the closed-shell residual and W matrices are the spin-orbital ones
+>
+> With every spatial integral an independent symbol (8-fold symmetry only)
+> and rational orbital energies, two occupied and two virtual orbitals: the
+> closed-shell $R$ of (@eq:opmp3-cs-residual) equals the $\alpha\beta$ block of the
+> spin-orbital MP3 residual and $R_{ij}^{ab} - R_{ij}^{ba}$ its $\alpha\alpha$ block
+> (C1); (@eq:opmp3-cs-w) from $T^{(1)}$ and from $T^{(2)}$ equals the $k$-spin split of
+> the spin-orbital $W^{(2)}$ and $W^{(3)}$ for both spins (C2, C3); and the
+> traces are the channel energies (C4). All are exact polynomial identities.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/opmp3_closed_shell_sympy.py`, claims C1–C4 (claim C1) |
+> | Negative control | `ring_no_swap` (no $Z_{jb,ia}$) and `drop_exchange` turn C1 and C3 red; `ss_unsymmetrized` turns the SS checks of C2–C4 red |
+> | Runner | `crates/ferric-python/tests/test_opmp3_closed_shell_sympy.py` |
+> | Code | `ferric-mp2/src/opmp3_closed_shell.rs::{cs_opmp3_w,ring_terms,symmetrize_pairs,YAccumulator}` |
+> | Code test | `water_hf_frozen_core_closed_shell_equals_spin_blocked` in `crates/ferric-mp2/tests/opmp3_closed_shell.rs` (every model, both channels and every W element against the spin-blocked route, 1e-10 Eh) |
+>
+> <!-- verified: id=opmp3.closed-shell-ri; script=scripts/opmp3_closed_shell_sympy.py; claim=C1; runner=crates/ferric-python/tests/test_opmp3_closed_shell_sympy.py; code=ferric-mp2/src/opmp3_closed_shell.rs::{cs_opmp3_w,ring_terms,symmetrize_pairs,YAccumulator}; rust_test=ferric-mp2/tests/opmp3_closed_shell.rs::water_hf_frozen_core_closed_shell_equals_spin_blocked; registry=opmp3 -->
+
 ## What is anchored {#opmp3-anchored}
 
 | Quantity | Systems | Agreement | Bar | Test |
@@ -338,6 +452,7 @@ $\operatorname{Tr}W^{(2)}$ and $\operatorname{Tr}W^{(3)}$ (table below).
 | $\operatorname{Tr}W^{(2)} + \operatorname{Tr}W^{(3)}$ vs MP2 + MP3 of `mp3.rs` (RI); channel traces vs `u_mp3` channel energies | H2O RHF, OH UHF | rounding | 1e-12 Ha (traces), 1e-10 Ha (vs `mp3.rs`) | `crates/ferric-mp2/tests/opmp3.rs` |
 | Taylor coefficients of OP-MP3($x$): $E_2$, $E_3$, $\sum_\sigma\operatorname{Tr}W_3W_2^{-1}W_3$ | H2O | central-difference truncation | derived in the test | `crates/ferric-mp2/tests/opmp3.rs` |
 | size consistency: every model additive, the scalar Padé not | N2 ⋯ CH4 at 100 Å / cc-pVDZ | SCF floor | 1e-9 Ha; scalar Padé must miss by > 1e-6 | `crates/ferric-mp2/tests/opmp3.rs` |
+| closed-shell RI route vs the spin-blocked RI route: every model, $E_2$ and $E_3$ channels, every element of $W^{(2)}$, $W^{(3)}$ | H2O HF (all electron, frozen core), H2O PBE0, He / cc-pVDZ, cc-pVDZ-RI | rounding | 1e-10 Ha | `crates/ferric-mp2/tests/opmp3_closed_shell.rs` |
 | reference path: $E_{\mathrm{HF}}[\rho]$, $E_{\mathrm{NBS}}$ (zero for RHF, UHF), ROHF $E_2$, $E_3$ channels vs PySCF | OH / cc-pVDZ | | derived in the test | `crates/ferric-mp2/tests/opmp3.rs` |
 | $E_{\mathrm{HF}}[\rho]$, $E_{\mathrm{NBS}}$, $\operatorname{Tr}W^{(2)}$ (SS, OS), $\operatorname{Tr}W^{(3)}$ vs Q-Chem 6.4 | CH2 ³B1, CH3, CN, HCO, H2O, He, H / cc-pVDZ; HF and PBE0 references | HF: printed digits; PBE0: grid difference | half the last printed digit (HF); 1e-5 / 1e-4 Ha (PBE0) | `crates/ferric-mp2/tests/opmp3_qchem.rs` |
 | resummation on the paper's own $W$ matrices vs its per-reaction W4-17 TAE errors | 12 reactions, HF, PBE0, κOOMP2 references | printed 1e-6 kcal/mol | 1e-5 kcal/mol | `crates/ferric-mp2/tests/opmp3_paper.rs` |
@@ -350,8 +465,10 @@ SSD-OPMP3 total energy from Q-Chem on one molecule, compared in a test.
 ## Known limits {#opmp3-limits}
 
 - Energy only: no gradient.
-- The reference is exact-$J/K$ only; the amplitude stage holds the spin-blocked
-  MP3 tensors of section @sec:mp3-spin-blocked-unrestricted-mp3 and their memory peak.
+- The reference is exact-$J/K$ only. Open shells and exact integrals hold the
+  spin-blocked MP3 tensors of section @sec:mp3-spin-blocked-unrestricted-mp3 and their memory peak;
+  closed shells with RI hold two $o^2v^2$ tensors (@sec:opmp3-closed-shell-ri), still more
+  than fits a few GB at S22 dimer size in aug-cc-pVDZ.
 - `PAPER_OP_MP3_X` (0.7890, the paper's fitted OP-MP3 scale on κOOMP2
   references) is defined in `opmp3.rs` but no run uses it: OP-MP3 is always
   reported at $x = 1$.
@@ -361,6 +478,6 @@ SSD-OPMP3 total energy from Q-Chem on one molecule, compared in a test.
 | Source | Used for |
 |---|---|
 | Bystrom, Berkelbach and Hait, arXiv:2609.25330 | the method, Eqs. 11a, 13, 14, 18–22, the $x_{ss}$ values of Figure 3 |
-| `crates/ferric-mp2/src/opmp3.rs`, `opmp3_reference.rs`, `opmp3_driver.rs` | implementation |
-| `scripts/opmp3_identities_sympy.py` | proofs |
-| `crates/ferric-mp2/tests/opmp3.rs`, `opmp3_qchem.rs`, `opmp3_paper.rs` | anchors |
+| `crates/ferric-mp2/src/opmp3.rs`, `opmp3_reference.rs`, `opmp3_driver.rs`, `opmp3_closed_shell.rs` | implementation |
+| `scripts/opmp3_identities_sympy.py`, `scripts/opmp3_closed_shell_sympy.py` | proofs |
+| `crates/ferric-mp2/tests/opmp3.rs`, `opmp3_qchem.rs`, `opmp3_paper.rs`, `opmp3_closed_shell.rs` | anchors |

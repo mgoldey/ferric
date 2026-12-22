@@ -60,7 +60,7 @@ pub fn pdep_rpa_certificate(
                 "eigenpotentials below {:e} dropped, {} of {} kept",
                 cfg.trunc_thresh,
                 r.n_eigenpotentials,
-                r.eigenvalues_static.len()
+                r.n_aux_modes()
             ),
         );
     }
@@ -71,6 +71,23 @@ pub fn pdep_rpa_certificate(
         );
     }
     c
+}
+
+/// RPAx (`method.kind = "rpax"`, [`crate::run_rpax`]): the dense plasmon
+/// formula over the singlet and triplet exchange-kernel channels, with
+/// nothing truncated. No energy anchor: the evidence is the identities and
+/// the prototype comparison in `tests/rpa_exchange_variants.rs`.
+pub fn rpax_certificate(
+    reference: &Certificate,
+    aux: &str,
+    frozen_core: usize,
+    op: &ferric_integrals::operator::Operator,
+) -> Certificate {
+    ferric_mp2::certificate::ri_correlation_certificate("rpax", reference, aux, frozen_core, op)
+        .with_route(
+            "rpa-energy",
+            "dense plasmon formula, 1/2 [E_pl(singlet) + 3 E_pl(triplet)]",
+        )
 }
 
 /// Exact dRPA (`method.kind = "drpa"` without `[local]`) on the frequency
@@ -146,6 +163,18 @@ pub fn rs_mp2_rpa_certificate(
     with_anchor_in_scope(c, "RS-MP2-RPA", in_rs_mp2_rpa_anchor_scope(reference, cfg))
 }
 
+/// Record the ε local approximation of `rs_mp2_rpa_local` on an RS-MP2-RPA
+/// certificate: the threshold and the masked ranges, through the shared
+/// [`ferric_mp2::certificate::with_local_masked_ranges`] (which also caps a
+/// finite ε to [`ferric_core::certificate::Grade::Ungraded`]).
+pub fn with_rs_mp2_rpa_local(c: Certificate, eps: f64) -> Certificate {
+    ferric_mp2::certificate::with_local_masked_ranges(
+        c,
+        eps,
+        "Coulomb, erf, erfc (MP2 and dRPA ring; RI fit unchanged)",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,10 +183,14 @@ mod tests {
     fn result(converged: bool) -> PdepRpaResult {
         PdepRpaResult {
             e_rpa: -0.1,
+            // As the static route returns them: the kept modes only, out
+            // of a 5-function dressed basis. (The denominator once read
+            // `eigenvalues_static.len()`, which is the kept count: every
+            // production run printed "n of n" whatever it dropped.)
             n_eigenpotentials: 3,
-            eigenvalues_static: vec![0.0; 5],
+            eigenvalues_static: vec![0.0; 3],
             eigenpotentials: Default::default(),
-            dressed_eigenvectors: Default::default(),
+            dressed_eigenvectors: ndarray::Array2::zeros((5, 3)),
             quad_freqs: vec![],
             quad_weights: vec![],
             eigenvalues_freq: Default::default(),
@@ -289,6 +322,7 @@ mod tests {
             frozen_core: 0,
             drpa: PdepRpaConfig::default(),
             formulation: crate::RsMp2RpaFormulation::DeltaLr,
+            rings: crate::RingSelection::Needed,
         };
         let c = rs_mp2_rpa_certificate(&Certificate::for_method_kind("rhf"), "a", &cfg);
         assert_eq!(c.grade, Grade::Proven);

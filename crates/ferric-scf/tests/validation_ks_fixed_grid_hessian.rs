@@ -113,6 +113,7 @@ fn check_or_write_grid(system: &str) {
         n_angular: 50,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     };
     let grid = ferric_scf::ks_fixed_grid::FixedGridKs::new(&mol, "LDA", &cfg).unwrap();
     let (pts, w) = grid.points_and_weights();
@@ -370,8 +371,10 @@ fn run_system_case(system: &str, case: &Case) {
 
     let hess_cfg = RhfConfig::default()
         .with_xc(case.xc)
-        .with_df_j_aux(case.aux.unwrap_or_default())
-        .with_df_k_aux(case.k_aux.unwrap_or_default());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(case.aux.unwrap_or_default()).unwrap())
+        .with_df_k_aux(
+            ferric_scf::options::AuxBasis::parse(case.k_aux.unwrap_or_default()).unwrap(),
+        );
     let h = rks_fixed_grid_hessian_parts_with(
         &ctx,
         &mol,

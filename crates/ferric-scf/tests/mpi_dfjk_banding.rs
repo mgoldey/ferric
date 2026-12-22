@@ -73,8 +73,8 @@ fn df_b3lyp_energy(ctx: &ParallelContext, mol: &Molecule) -> f64 {
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let cfg = RhfConfig::default()
         .with_xc("B3LYP")
-        .with_df_j_aux("def2-universal-jkfit")
-        .with_df_k_aux("def2-universal-jkfit")
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
         .with_energy_conv(1e-10)
         .with_density_conv(1e-8);
     let res = solve_rhf(ctx, mol, &obs, op, &bounds, &cfg).unwrap();

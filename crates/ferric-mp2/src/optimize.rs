@@ -280,7 +280,7 @@ fn bfgs_optimize(
 /// The certificate's `gradient` line of an RI-MP2 optimization whose
 /// reference SCF is on `scf_jk` (four-centre, or RI-JK on its aux).
 pub fn rimp2_gradient_label(scf_jk: &ScfJk) -> String {
-    match scf_jk.aux.as_deref() {
+    match scf_jk.aux.as_ref() {
         Some(aux) => format!("analytic (Z-vector), RI-JK reference ({aux})"),
         None => "analytic (Z-vector)".to_string(),
     }
@@ -377,7 +377,11 @@ pub fn oo_rimp2_energy_gradient(
     let obs = ferric_integrals::basis_bridge::PreparedBasis::new(m, obs_basis)?;
     let dfbs = ferric_integrals::basis_bridge::PreparedBasis::new(m, aux_basis)?;
     let route = ferric_scf::scf_jk::effective_jk(rhf_config);
-    if let ("rijk", Some(aux)) = (route.mode, route.j_aux.as_deref()) {
+    let jk_fit = rhf_config
+        .df_j_aux
+        .as_ref()
+        .and_then(ferric_scf::options::AuxBasis::fit);
+    if let ("rijk", Some(aux)) = (route.mode, jk_fit) {
         // The orbital steps and the gradient keep the RI-J/RI-K tensors
         // of the reference: check the peak before any integral.
         let shape = crate::gradient_memory::FittedGradientShape::new(
@@ -479,17 +483,17 @@ mod tests {
         };
         refused(&rhf, &frozen, "frozen_core = 1");
         let rijk = RhfConfig::default()
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("def2-universal-jkfit");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
         assert!(refuse_oo_rimp2_optimize(&rijk, &oo).is_ok());
         assert!(oo_rimp2_gradient_label(&rijk).ends_with("RI-JK reference (def2-universal-jkfit)"));
         let rijcosx = RhfConfig::default()
-            .with_df_j_aux("def2-universal-jkfit")
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
             .with_k_builder(ferric_scf::options::KBuilderKind::Cosx);
         refused(&rijcosx, &oo, "\"rijcosx\"");
         let split = RhfConfig::default()
-            .with_df_j_aux("def2-universal-jkfit")
-            .with_df_k_aux("cc-pvtz-jkfit");
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse("cc-pvtz-jkfit").unwrap());
         refused(&split, &oo, "\"mixed\"");
         let cosmo = {
             let mut c = RhfConfig::default();
@@ -543,7 +547,7 @@ mod tests {
     /// Warm vs cold RI-MP2 optimization: the same optimization within the
     /// optimizer's own tolerances (same step count, final energies within
     /// `e_conv`, final geometries within the optimizer's step resolution),
-    /// warm start used after the first evaluation, and fewer SCF iterations.
+    /// warm start used after the first evaluation, and less SCF work.
     #[test]
     fn warm_start_rimp2_optimization_matches_cold() {
         let mol = Molecule::parse_xyz(
@@ -564,11 +568,15 @@ mod tests {
                 .unwrap()
         };
         let (w, c) = (run(true), run(false));
+        // SCF work, as (exact, density-fitted pre-stage) iteration counts.
+        // Every SCF of both runs starts with the fitted pre-stage (a cold one
+        // from the guess, a warm one from the last geometry's orbitals) and
+        // hands the exact stage the fitted fixed point, so the warm start's
+        // saving can sit entirely in the fitted column.
         let it = |r: &RiMp2OptimizeResult| {
-            r.scf_warm_start
-                .iter()
-                .map(|x| x.iterations)
-                .collect::<Vec<_>>()
+            r.scf_warm_start.iter().fold((0usize, 0usize), |(e, d), x| {
+                (e + x.iterations + x.wasted_iterations, d + x.df_iterations)
+            })
         };
         let dx = w
             .mol
@@ -585,7 +593,7 @@ mod tests {
         let de = (w.energy - c.energy).abs();
         eprintln!(
             "RI-MP2 optimize: steps warm {} cold {}; |dE| {de:.2e}; max|dx| {dx:.2e} Bohr; \
-             SCF iterations warm {:?} cold {:?}",
+             SCF iterations (exact, fitted) warm {:?} cold {:?}",
             w.steps,
             c.steps,
             it(&w),
@@ -603,6 +611,12 @@ mod tests {
             Some(ferric_scf::warm_start::ColdReason::FirstGeometry)
         );
         assert!(w.scf_warm_start[1..].iter().all(|r| r.cold.is_none()));
-        assert!(it(&w).iter().sum::<usize>() < it(&c).iter().sum::<usize>());
+        // No more iterations of either kind and strictly fewer in total, so
+        // no exchange rate between a fitted and an exact iteration is needed.
+        let (wa, ca) = (it(&w), it(&c));
+        assert!(
+            wa.0 <= ca.0 && wa.1 <= ca.1 && wa.0 + wa.1 < ca.0 + ca.1,
+            "warm start saved no SCF work: (exact, fitted) warm {wa:?} cold {ca:?}"
+        );
     }
 }

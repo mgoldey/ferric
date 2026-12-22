@@ -153,7 +153,9 @@ fn solve(case: &Case, touch_aurora: bool) -> (f64, usize, bool) {
         .with_density_conv(1e-8)
         .with_max_iter(200);
     cfg.xc = case.xc.map(|s| s.to_string());
-    cfg.df_j_aux = case.xc.map(|_| "def2-universal-jkfit".to_string());
+    cfg.df_j_aux = case
+        .xc
+        .map(|_| ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap());
     if touch_aurora {
         cfg.aurora.enabled = false;
     }

@@ -28,17 +28,13 @@ import threading
 import time
 from pathlib import Path
 
+from results_io import ROW, basis_path, locked_update
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BIN = ROOT / "target" / "release" / "examples" / "gw100_full"
 SRC = ROOT / "benchmarks" / "harness" / "examples" / "gw100_full.rs"
 BASES = ["aug-cc-pvdz", "aug-cc-pvtz"]
-METHODS = ["Koop", "dSCF", "dRPA", "G0W0", "COHSEX", "evGW0", "evGW", "G0W0pbe"]
-ROW = re.compile(
-    r"^(?P<mol>[A-Za-z0-9]+)\s+(?P<exp>[-+0-9.]+|NaN|nan)\s+"
-    + r"\s+".join(rf"(?P<{m}>[-+0-9.]+|NaN|nan)" for m in METHODS)
-)
-_lock = threading.Lock()
 MOL_BUDGET = float(os.environ.get("GW100_MOL_BUDGET", "5400"))
 
 
@@ -77,31 +73,13 @@ def remaining():
     return work
 
 
-def _locked_update(basis, mutate):
-    """Read-mutate-write under BOTH the thread lock (in-process workers) and a
-    cross-process flock (a concurrent run_sweep.py or second parallel_complete
-    on the same basis — the threading.Lock alone cannot see them). Same .lock
-    path as run_sweep.save_basis. Per-pid tmp so writers never share one tmp."""
-    import fcntl
-
-    with _lock:
-        p = HERE / f"results_{basis}.json"
-        with open(p.with_suffix(".lock"), "w") as lf:
-            fcntl.flock(lf, fcntl.LOCK_EX)
-            d = json.loads(p.read_text())
-            if mutate(d):
-                tmp = p.with_suffix(f".json.tmp.{os.getpid()}")
-                tmp.write_text(json.dumps(d, indent=2, sort_keys=True))
-                tmp.replace(p)
-
-
 def save_row(basis, mol, row):
     def mutate(d):
         d["molecules"][mol] = row
         d["failed"] = [f for f in d.get("failed", []) if f != mol]
         return True
 
-    _locked_update(basis, mutate)
+    locked_update(basis_path(basis, HERE), mutate)
 
 
 def mark_failed(basis, mol):
@@ -113,7 +91,7 @@ def mark_failed(basis, mol):
         d["failed"] = sorted(fl)
         return True
 
-    _locked_update(basis, mutate)
+    locked_update(basis_path(basis, HERE), mutate)
 
 
 def run_one(basis, mol, rayon):

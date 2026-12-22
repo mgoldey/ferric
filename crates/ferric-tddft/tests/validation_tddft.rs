@@ -150,8 +150,8 @@ fn setup_on(refj: &Value, xc: Option<&str>, grid: AtomicGridConfig) -> Setup {
     // energy_conv stays at its default (a sanity bound, not a target).
     let mut cfg = RhfConfig::default()
         .with_dft_grid(grid)
-        .with_df_j_aux(SCF_JK_AUX.to_string())
-        .with_df_k_aux(SCF_JK_AUX.to_string())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(SCF_JK_AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(SCF_JK_AUX).unwrap())
         // The PySCF reference SCF fits J in f64. The f32 RI-J default moves
         // the B3LYP/aug-cc-pVDZ roots by up to 9.4e-5 eV, above
         // SAME_GRID_BAR_EV.
@@ -642,8 +642,8 @@ fn water_631g_r2scan_default_grid_matches_fine_flat_grid() {
         let cfg = RhfConfig::default()
             .with_xc(xc.to_string())
             .with_dft_grid(grid.clone())
-            .with_df_j_aux(SCF_JK_AUX.to_string())
-            .with_df_k_aux(SCF_JK_AUX.to_string())
+            .with_df_j_aux(ferric_scf::options::AuxBasis::parse(SCF_JK_AUX).unwrap())
+            .with_df_k_aux(ferric_scf::options::AuxBasis::parse(SCF_JK_AUX).unwrap())
             .with_density_conv(1e-8)
             .with_max_iter(200);
         let scf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg).unwrap();

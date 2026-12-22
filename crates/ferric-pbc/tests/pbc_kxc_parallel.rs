@@ -110,7 +110,7 @@ fn closed_shell_build_is_bit_identical_to_the_serial_fold_at_any_thread_count() 
         let (e0, v0) = xc.build(&d).unwrap();
         let reference = bits(e0, &[&v0]);
         xc.set_serial_reduction(false);
-        for threads in [1, 2, 4] {
+        for threads in [1, 2, 4, 6] {
             let (e, v) = in_pool(threads, || xc.build(&d).unwrap());
             assert_eq!(
                 bits(e, &[&v]),
@@ -136,7 +136,7 @@ fn open_shell_build_is_bit_identical_to_the_serial_fold_at_any_thread_count() {
         let reference = bits(e0, &[&a0, &b0]);
         let (inner, _) = closed(functional);
         let mut xc = KPeriodicXcPolarized::from_closed(inner).unwrap();
-        for threads in [1, 2, 4] {
+        for threads in [1, 2, 4, 6] {
             let (e, a, b) = in_pool(threads, || xc.build_polarized(&da, &db).unwrap());
             assert_eq!(
                 bits(e, &[&a, &b]),

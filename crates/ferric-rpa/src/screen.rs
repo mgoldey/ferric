@@ -59,10 +59,11 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
+use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::schwarz;
 use ferric_integrals::threeindex;
-use ferric_mp2::rimp2::cholesky_inverse_sqrt;
+use ferric_mp2::metric_factor::MetricFactor;
 use ferric_scf::ScfResult;
 use ndarray::{s, Array2};
 
@@ -177,7 +178,7 @@ pub fn build_screened_bov(
 
     // V^{-1/2} dressing.
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
+    let v_inv_sqrt = MetricFactor::cholesky(&v2c)?.into_matrix()?;
 
     // OBS Schwarz Q for shell-pair pre-screening of the per-orbital integral loop.
     let q_obs = schwarz::schwarz(op, obs)?;
@@ -230,16 +231,8 @@ pub fn build_screened_bov(
     // so a mismatch would silently screen the wrong orbitals.
     let centroids: Vec<[f64; 3]> = {
         let dip = ferric_integrals::oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
-        (0..nocc_loc)
-            .map(|i| {
-                let ci = c_occ_loc.slice(s![.., i]);
-                let mut r = [0.0f64; 3];
-                for (axis, d) in dip.iter().enumerate() {
-                    r[axis] = ci.dot(&d.dot(&ci));
-                }
-                r
-            })
-            .collect()
+        let centers = ferric_integrals::oneelectron::orbital_centroids(&dip, c_occ_loc);
+        ferric_core::layout::rows_as_points(centers.view())
     };
 
     // OBS shell info.
@@ -301,7 +294,7 @@ pub fn build_screened_bov(
     let mut total_retained: usize = 0;
 
     // Reuse a single 3-center engine across orbitals.
-    let mut eng3 = Engine::new_3center(op, obs, dfbs, 1e-14)?;
+    let mut eng3 = Engine::new_3center(op, obs, dfbs, DF_ERI_PRECISION)?;
 
     // C7-fuse-v2: screen-before-allocate two-pass build. The previous C7
     // single-pass form fused the two *integral evaluations* (metric (P|i i)

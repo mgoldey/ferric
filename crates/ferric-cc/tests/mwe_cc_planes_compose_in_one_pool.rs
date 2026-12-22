@@ -96,23 +96,34 @@ fn ccsd_peak_bytes() -> usize {
     .peak_bytes()
 }
 
+/// Bytes of one `(2nv)^4` block. The driver holds two of them (`vvvv` and
+/// `wabef`) in memory whatever the storage tier, so a pool with only this much
+/// free cannot admit it, even with the AO tensor and the DIIS history on disk.
+fn one_vvvv_block_bytes() -> usize {
+    4usize.pow(4) * 8
+}
+
 #[test]
 fn two_cc_planes_summing_past_the_pool_cannot_both_be_admitted() {
     let _s = CleanSlot::acquire();
     let peak = ccsd_peak_bytes();
     assert!(peak > 0, "fixture is broken: CCSD plan has a zero peak");
 
-    // A pool that fits ONE such plane with room to spare but not two. Under
-    // the pre-pool ceiling both would pass, because both asked the same
-    // question of the same full number.
+    // A pool that fits ONE such plane with room to spare. Under the pre-pool
+    // ceiling the driver would pass whatever the incumbent holds, because it
+    // asked its question of the same full number.
     let pool = MemoryPool::with_capacity_bytes(peak + peak / 2);
     install_global(pool.clone());
 
     // A resident incumbent standing in for whatever else the process is
     // holding when the CC driver starts (in the real incident: the DF 3-index
-    // tensor and the KS grid AO cache).
+    // tensor and the KS grid AO cache). It leaves less than the planes the
+    // driver cannot move to disk.
     let _incumbent = pool
-        .reserve("incumbent plane", peak)
+        .reserve(
+            "incumbent plane",
+            pool.capacity_bytes() - one_vvvv_block_bytes(),
+        )
         .expect("the first plane must fit");
 
     let f = fixture();
@@ -140,6 +151,36 @@ fn two_cc_planes_summing_past_the_pool_cannot_both_be_admitted() {
     clear_global();
 }
 
+/// Between the two: the free half-plane does not hold the driver's peak, but
+/// it holds what is left once the DIIS history and the AO tensor are on disk.
+/// The job then runs on the smaller tier, inside the ledger, to the same
+/// energy.
+#[test]
+fn a_plane_that_fits_only_on_disk_runs_inside_the_ledger() {
+    let _s = CleanSlot::acquire();
+    let peak = ccsd_peak_bytes();
+    let f = fixture();
+    let run = || ccsd(&f.mol, &f.obs, &f.dfbs, Operator::coulomb(), &f.rhf, &cfg());
+    let e_ample = run().expect("no pool installed").correlation_energy;
+
+    let pool = MemoryPool::with_capacity_bytes(peak + peak / 2);
+    install_global(pool.clone());
+    let incumbent = pool.reserve("incumbent plane", peak).expect("fits");
+    let e_tight = run()
+        .expect("the disk tier fits beside the incumbent")
+        .correlation_energy;
+    assert_eq!(e_tight.to_bits(), e_ample.to_bits());
+    assert!(
+        pool.peak_bytes() > peak && pool.peak_bytes() <= pool.capacity_bytes(),
+        "ledger peak {} outside ({peak}, {}]",
+        pool.peak_bytes(),
+        pool.capacity_bytes()
+    );
+    drop(incumbent);
+    assert_eq!(pool.outstanding_bytes(), 0, "the driver kept its charge");
+    clear_global();
+}
+
 #[test]
 fn the_same_job_is_admitted_once_the_incumbent_releases() {
     // The other half of the property: refusing must be about OCCUPANCY, not
@@ -152,7 +193,12 @@ fn the_same_job_is_admitted_once_the_incumbent_releases() {
     let f = fixture();
 
     {
-        let _incumbent = pool.reserve("incumbent plane", peak).expect("first fits");
+        let _incumbent = pool
+            .reserve(
+                "incumbent plane",
+                pool.capacity_bytes() - one_vvvv_block_bytes(),
+            )
+            .expect("first fits");
         assert!(
             ccsd(&f.mol, &f.obs, &f.dfbs, Operator::coulomb(), &f.rhf, &cfg()).is_err(),
             "must be refused while the incumbent holds the pool"

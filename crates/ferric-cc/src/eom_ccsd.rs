@@ -50,17 +50,21 @@
 use crate::ccsd_closed_shell::LadderRoute;
 use crate::eom_davidson::{davidson_nonsymmetric, NonsymDavidsonSettings};
 use crate::CcResult;
+
+/// Plan label of the EOM Davidson subspace and its products.
+const DAVIDSON_LABEL: &str = "Davidson vectors and products (2 x max_space x dim)";
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
-use ferric_mp2::rimp2::{active_occ, cholesky_inverse_sqrt};
-use ferric_mp2::spinorbital::build_b;
+use ferric_mp2::mo_transform::{plan_ao_tensor, AoTier, DressedRi};
+use ferric_mp2::rimp2::active_occ;
+use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
-use ferric_tensors::{einsum_dyn, permute_to_owned, Axis};
+use ferric_tensors::store::{decide_all, Tier, VecHistory};
+use ferric_tensors::{einsum_dyn, permute_to_owned};
 use ndarray::{s, Array1, Array2, Array4, ArrayD, Ix2, Ix4, IxDyn};
 
 /// CCSD energy-change threshold the EOM drivers converge the amplitudes to
@@ -174,7 +178,7 @@ pub fn eom_memory_plan(shape: EomShape, route: LadderRoute, budget_bytes: usize)
     };
     let mut plan = MemoryPlan::with_budget_bytes(budget_bytes, label);
     plan.reserve(
-        "eri3_ao (P|mn)",
+        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );
@@ -204,7 +208,7 @@ pub fn eom_memory_plan(shape: EomShape, route: LadderRoute, budget_bytes: usize)
         Lifetime::Resident,
     );
     plan.reserve(
-        "Davidson vectors and products (2 x max_space x dim)",
+        DAVIDSON_LABEL,
         shape.dim().saturating_mul(max_space).saturating_mul(2),
         Lifetime::Resident,
     );
@@ -275,7 +279,11 @@ fn choose_route(shape: EomShape, budget: usize) -> Result<(LadderRoute, MemoryPl
 /// Run-time einsum whose output may list its indices in any order: the
 /// contraction runs in the engine's (batch, left-free, right-free) order and
 /// is then permuted to `out`.
-fn ein(spec: &str, a: &ArrayD<f64>, b: &ArrayD<f64>) -> Result<ArrayD<f64>, FerricError> {
+pub(crate) fn ein(
+    spec: &str,
+    a: &ArrayD<f64>,
+    b: &ArrayD<f64>,
+) -> Result<ArrayD<f64>, FerricError> {
     let err = |m: String| FerricError::General(format!("EOM-CCSD einsum '{spec}': {m}"));
     let (ins, out) = spec.split_once("->").ok_or_else(|| err("no '->'".into()))?;
     let (l, r) = ins
@@ -298,7 +306,7 @@ fn ein(spec: &str, a: &ArrayD<f64>, b: &ArrayD<f64>) -> Result<ArrayD<f64>, Ferr
 }
 
 /// `x` with its axes permuted, standard layout.
-fn perm(x: &ArrayD<f64>, axes: &[usize]) -> ArrayD<f64> {
+pub(crate) fn perm(x: &ArrayD<f64>, axes: &[usize]) -> ArrayD<f64> {
     permute_to_owned(x.view().permuted_axes(IxDyn(axes)))
 }
 
@@ -315,7 +323,7 @@ fn make_tau(
 }
 
 /// `2 x − x` with the last two axes swapped.
-fn theta_of(x: &ArrayD<f64>) -> ArrayD<f64> {
+pub(crate) fn theta_of(x: &ArrayD<f64>) -> ArrayD<f64> {
     &(2.0 * x) - &perm(x, &[0, 1, 3, 2])
 }
 
@@ -373,21 +381,12 @@ fn build_blocks(
     c_occ: &Array2<f64>,
     c_vir: &Array2<f64>,
     route: LadderRoute,
+    ao: AoTier,
 ) -> Result<Blocks, FerricError> {
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
-    use Axis::{O, V};
-    let b_ov = build_b(
-        &transform_3center_ov(&eri3_ao, c_occ, c_vir),
-        &v_inv_sqrt,
-        O,
-        V,
-    )
-    .into_inner();
-    let b_oo = build_b(&transform_3center_oo(&eri3_ao, c_occ), &v_inv_sqrt, O, O).into_inner();
-    let b_vv = build_b(&transform_3center_vv(&eri3_ao, c_vir), &v_inv_sqrt, V, V).into_inner();
-    drop(eri3_ao);
+    let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
+    let (b_ov, b_oo, b_vv) = ri_ov_oo_vv(&ri, c_occ, c_vir)?;
+    let (b_ov, b_oo, b_vv) = (b_ov.into_inner(), b_oo.into_inner(), b_vv.into_inner());
+    drop(ri);
     let b_vo = perm(&b_ov, &[0, 2, 1]);
     let ladder = match route {
         LadderRoute::Dense => Ladder::Dense(ein("Pae,Pbf->aebf", &b_vv, &b_vv)?),
@@ -632,6 +631,8 @@ pub struct EomCcsdOperator {
     blocks: Blocks,
     imds: Imds,
     route: LadderRoute,
+    /// Where the Davidson subspace lives (the plan's decision).
+    davidson_tier: Tier,
     // Holds the plan's debit against the global pool while the tensors live.
     _charge: ferric_core::memory::pool::Reservation,
 }
@@ -700,6 +701,14 @@ impl EomCcsdOperator {
         if let Some(p) = pool {
             plan = plan.with_pool(&p);
         }
+        let ao = plan_ao_tensor(&mut plan, shape.naux, shape.nbas)?;
+        // The subspace V and its products AV are the one history that may
+        // live on scratch disk (`eom_davidson::Subspace`).
+        let davidson_tier = decide_all(
+            &mut plan,
+            &[VecHistory::want(DAVIDSON_LABEL, space, dim, 2)],
+        )?[0]
+            .tier;
         let charge = plan.commit()?;
 
         let eps = rhf.eps_r();
@@ -708,7 +717,7 @@ impl EomCcsdOperator {
         let c_vir = c.slice(s![.., nocc_total..nmo]).to_owned();
         let eo: Vec<f64> = (frozen_core..nocc_total).map(|p| eps[p]).collect();
         let ev: Vec<f64> = (nocc_total..nmo).map(|p| eps[p]).collect();
-        let blocks = build_blocks(obs, dfbs, op, &c_occ, &c_vir, route)?;
+        let blocks = build_blocks(obs, dfbs, op, &c_occ, &c_vir, route, ao)?;
         let t1 = t1.clone().into_dyn();
         let t2 = t2.clone().into_dyn();
         let imds = intermediates(&t1, &t2, &blocks, &eo, &ev)?;
@@ -720,8 +729,14 @@ impl EomCcsdOperator {
             blocks,
             imds,
             route,
+            davidson_tier,
             _charge: charge,
         })
+    }
+
+    /// Where the plan put the Davidson subspace ([`NonsymDavidsonSettings::tier`]).
+    pub fn davidson_tier(&self) -> Tier {
+        self.davidson_tier
     }
 
     /// Length of the packed singlet vector.
@@ -910,6 +925,7 @@ pub fn eom_ccsd_singlets(
         conv_tol: cfg.conv_tol,
         max_iter: cfg.max_iter,
         max_space: cfg.max_space,
+        tier: opr.davidson_tier(),
     };
     let apply = |x: &Array2<f64>| -> Result<Array2<f64>, FerricError> {
         let mut out = Array2::<f64>::zeros(x.raw_dim());

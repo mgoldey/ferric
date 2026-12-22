@@ -111,8 +111,10 @@ fn scf_config(case: &Case) -> RhfConfig {
         // default moves these energies by up to 1.1e-6 Ha (measured), above
         // the bar.
         .with_ri_j_precision(ferric_scf::df_j::RiJPrecision::F64);
-    c.df_j_aux = df.clone();
-    c.df_k_aux = df;
+    c.df_j_aux = df
+        .clone()
+        .map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
+    c.df_k_aux = df.map(|a| ferric_scf::options::AuxBasis::parse(&a).unwrap());
     c
 }
 

@@ -7,6 +7,7 @@ use crate::ecp::{
 };
 use crate::engine::Engine;
 use crate::ffi;
+use crate::pair_screen::{PairScreen, ScreenOp, DEFAULT_PAIR_THRESHOLD};
 use ferric_core::basis::BasisSet;
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
@@ -36,7 +37,11 @@ const PAR_SHELL_PAIR_THRESHOLD: usize = 64;
 /// scatter below is data-race-free and, since every element is written
 /// exactly once (no accumulation), bit-identical to the serial loop
 /// regardless of thread count or scheduling order.
-fn build_symmetric(prep: &PreparedBasis, make_eng: impl Fn() -> Engine + Sync) -> Array2<f64> {
+fn build_symmetric(
+    prep: &PreparedBasis,
+    screen: &PairScreen,
+    make_eng: impl Fn() -> Engine + Sync,
+) -> Array2<f64> {
     let n = prep.nbasis();
     let nsh = prep.nshells();
     let dims = prep.shell_dims();
@@ -47,6 +52,9 @@ fn build_symmetric(prep: &PreparedBasis, make_eng: impl Fn() -> Engine + Sync) -
         let mut eng = make_eng();
         for s1 in 0..nsh {
             for s2 in 0..=s1 {
+                if !screen.keep(s1, s2) {
+                    continue;
+                }
                 let block = eng.compute_1e_block(prep, s1, s2);
                 let n1 = dims[s1];
                 let n2 = dims[s2];
@@ -72,6 +80,9 @@ fn build_symmetric(prep: &PreparedBasis, make_eng: impl Fn() -> Engine + Sync) -
             let n1 = dims[s1];
             let o1 = offs[s1];
             for s2 in 0..=s1 {
+                if !screen.keep(s1, s2) {
+                    continue;
+                }
                 let block = worker_eng.compute_1e_block(prep, s1, s2);
                 let n2 = dims[s2];
                 let o2 = offs[s2];
@@ -98,22 +109,51 @@ fn build_symmetric(prep: &PreparedBasis, make_eng: impl Fn() -> Engine + Sync) -
 }
 
 /// Compute the overlap matrix S, shape (nbasis, nbasis).
+///
+/// Shell pairs whose magnitude bound (see [`crate::pair_screen`]) is below
+/// [`DEFAULT_PAIR_THRESHOLD`] are skipped (left exactly zero); use
+/// [`overlap_with_threshold`] to change that, `0.0` for no screening.
 pub fn overlap(prep: &PreparedBasis) -> Array2<f64> {
-    build_symmetric(prep, || {
+    overlap_with_threshold(prep, DEFAULT_PAIR_THRESHOLD)
+}
+
+/// [`overlap`] with an explicit shell-pair threshold (`<= 0` = unscreened).
+pub fn overlap_with_threshold(prep: &PreparedBasis, threshold: f64) -> Array2<f64> {
+    let screen = PairScreen::new(prep, ScreenOp::Overlap, threshold);
+    build_symmetric(prep, &screen, || {
         Engine::new_1e(ffi::OP_OVERLAP, prep, 1e-14).unwrap()
     })
 }
 
 /// Compute the kinetic energy matrix T, shape (nbasis, nbasis).
+/// Screened like [`overlap`]; see [`kinetic_with_threshold`].
 pub fn kinetic(prep: &PreparedBasis) -> Array2<f64> {
-    build_symmetric(prep, || {
+    kinetic_with_threshold(prep, DEFAULT_PAIR_THRESHOLD)
+}
+
+/// [`kinetic`] with an explicit shell-pair threshold (`<= 0` = unscreened).
+pub fn kinetic_with_threshold(prep: &PreparedBasis, threshold: f64) -> Array2<f64> {
+    let screen = PairScreen::new(prep, ScreenOp::Kinetic, threshold);
+    build_symmetric(prep, &screen, || {
         Engine::new_1e(ffi::OP_KINETIC, prep, 1e-14).unwrap()
     })
 }
 
 /// Compute the nuclear attraction matrix V, shape (nbasis, nbasis).
+///
+/// Screened like [`overlap`]; the bound scales with the total nuclear charge,
+/// so it stays valid for the sum over every nucleus. Kept pairs still sum over
+/// all nuclei (the `1/R` tail of V does not decay), so the cost is
+/// `O(Npairs_kept · Natom)`.
 pub fn nuclear(prep: &PreparedBasis) -> Array2<f64> {
-    build_symmetric(prep, || {
+    nuclear_with_threshold(prep, DEFAULT_PAIR_THRESHOLD)
+}
+
+/// [`nuclear`] with an explicit shell-pair threshold (`<= 0` = unscreened).
+pub fn nuclear_with_threshold(prep: &PreparedBasis, threshold: f64) -> Array2<f64> {
+    let ztot: f64 = prep.atoms().iter().map(|a| a.atomic_number.abs()).sum();
+    let screen = PairScreen::new(prep, ScreenOp::Nuclear(ztot), threshold);
+    build_symmetric(prep, &screen, || {
         let mut eng = Engine::new_1e(ffi::OP_NUCLEAR, prep, 1e-14).unwrap();
         eng.set_point_charges(prep).unwrap();
         eng
@@ -136,7 +176,24 @@ pub fn hcore(prep: &PreparedBasis) -> Array2<f64> {
 /// after the real atoms). Falls back to plain `nuclear(prep)` semantics
 /// when `ext.point_charges` is empty.
 pub fn nuclear_with_external(prep: &PreparedBasis, ext: &ExternalPotential) -> Array2<f64> {
-    build_symmetric(prep, || {
+    nuclear_with_external_threshold(prep, ext, DEFAULT_PAIR_THRESHOLD)
+}
+
+/// [`nuclear_with_external`] with an explicit shell-pair threshold
+/// (`<= 0` = unscreened). The bound uses `Σ|q|` over nuclei AND external charges.
+pub fn nuclear_with_external_threshold(
+    prep: &PreparedBasis,
+    ext: &ExternalPotential,
+    threshold: f64,
+) -> Array2<f64> {
+    let ztot: f64 = prep
+        .atoms()
+        .iter()
+        .map(|a| a.atomic_number.abs())
+        .chain(ext.point_charges.iter().map(|q| q.q.abs()))
+        .sum();
+    let screen = PairScreen::new(prep, ScreenOp::Nuclear(ztot), threshold);
+    build_symmetric(prep, &screen, || {
         let mut eng = Engine::new_1e(ffi::OP_NUCLEAR, prep, 1e-14).unwrap();
         eng.set_point_charges_extra(prep, &ext.point_charges)
             .unwrap();
@@ -317,7 +374,8 @@ pub struct EcpInputs {
 }
 
 /// [`ecp_potential`]'s shells and ECP centres plus their atom indices;
-/// `None` when the basis carries no ECPs or no non-ghost atom carries one.
+/// `None` when the basis carries no ECPs, no non-ghost atom carries one, or
+/// the basis lacks an element of `mol` (no `PreparedBasis` exists then).
 pub fn ecp_inputs_with_atoms(mol: &Molecule, bs: &BasisSet) -> Option<EcpInputs> {
     if bs.ecps.is_empty() {
         return None;
@@ -326,26 +384,27 @@ pub fn ecp_inputs_with_atoms(mol: &Molecule, bs: &BasisSet) -> Option<EcpInputs>
     let mut ecps: Vec<EcpCenter> = Vec::new();
     let mut shell_atom: Vec<usize> = Vec::new();
     let mut ecp_atom: Vec<usize> = Vec::new();
+    // Gaussian shells (real Z → real basis) in the one PreparedBasis order
+    // (`BasisSet::shells_on`), gto_norm folded per primitive. A basis that
+    // misses an element has no PreparedBasis for V_ECP to be added to.
+    for (ia, sh) in bs.shells_on(mol).ok()? {
+        let atom = &mol.atoms[ia];
+        let coefs: Vec<f64> = sh
+            .exponents
+            .iter()
+            .zip(sh.coefficients.iter())
+            .map(|(&a, &c)| c * gto_norm(sh.l, a))
+            .collect();
+        shell_atom.push(ia);
+        shells.push(EcpGaussianShell {
+            l: sh.l,
+            center: [atom.x, atom.y, atom.zpos],
+            exponents: sh.exponents.clone(),
+            coefficients: coefs,
+        });
+    }
     for (ia, atom) in mol.atoms.iter().enumerate() {
         let center = [atom.x, atom.y, atom.zpos];
-        // Gaussian shells (real Z → real basis), gto_norm folded per primitive.
-        if let Some(tmpls) = bs.for_element(atom.z) {
-            for sh in tmpls {
-                let coefs: Vec<f64> = sh
-                    .exponents
-                    .iter()
-                    .zip(sh.coefficients.iter())
-                    .map(|(&a, &c)| c * gto_norm(sh.l, a))
-                    .collect();
-                shell_atom.push(ia);
-                shells.push(EcpGaussianShell {
-                    l: sh.l,
-                    center,
-                    exponents: sh.exponents.clone(),
-                    coefficients: coefs,
-                });
-            }
-        }
         // ECP center for a real atom, if any (a ghost is basis-only). Flatten
         // EcpDef channels into the (am, n, exp, coef) lists libecpint expects.
         if let Some(def) = bs.ecp_for_element(atom.z).filter(|_| !atom.ghost) {
@@ -565,21 +624,47 @@ pub fn orbital_moments(
 ) -> Result<(Array2<f64>, Vec<f64>), FerricError> {
     let dip = dipole(prep, [0.0; 3])?;
     let r2 = r2_moment(prep, [0.0; 3])?;
-    let n = c.ncols();
-    let mut centers = Array2::<f64>::zeros((n, 3));
-    let mut spreads = Vec::with_capacity(n);
-    for p in 0..n {
-        let col = c.column(p);
-        let mut c2 = 0.0;
-        for (x, dm) in dip.iter().enumerate() {
-            let v = col.dot(&dm.dot(&col));
-            centers[(p, x)] = v;
-            c2 += v * v;
-        }
-        let r2v = col.dot(&r2.dot(&col));
-        spreads.push((r2v - c2).max(0.0).sqrt());
-    }
+    let centers = orbital_centroids(&dip, c);
+    let r2v = column_expectations(&r2, c);
+    let spreads = centers
+        .rows()
+        .into_iter()
+        .zip(r2v)
+        .map(|(ctr, r2p)| {
+            let c2 = ctr[0] * ctr[0] + ctr[1] * ctr[1] + ctr[2] * ctr[2];
+            (r2p - c2).max(0.0).sqrt()
+        })
+        .collect();
     Ok((centers, spreads))
+}
+
+/// Per-orbital centroids ⟨p|r|p⟩ (rows of the returned (n, 3) array) from
+/// dipole integrals `dip` (from [`dipole`], origin 0 for lab-frame centroids).
+/// The one centroid kernel: [`orbital_moments`] and the localizers use it.
+/// One [`column_expectations`] per axis.
+pub fn orbital_centroids(dip: &[Array2<f64>; 3], c: &Array2<f64>) -> Array2<f64> {
+    let mut centers = Array2::<f64>::zeros((c.ncols(), 3));
+    for (k, d) in dip.iter().enumerate() {
+        for (p, v) in column_expectations(d, c).into_iter().enumerate() {
+            centers[(p, k)] = v;
+        }
+    }
+    centers
+}
+
+/// `⟨c_p|M|c_p⟩` for every column `c_p` of `c`: ONE GEMM `M·C`, then a
+/// column-wise dot accumulated row by row (ascending AO index, so the sum
+/// order is fixed and the passes are contiguous). Not one nao² matvec per
+/// column, which would stream `M` once per orbital.
+pub fn column_expectations(m: &Array2<f64>, c: &Array2<f64>) -> Vec<f64> {
+    let mc = m.dot(c);
+    let mut out = vec![0.0f64; c.ncols()];
+    for (ra, rb) in c.rows().into_iter().zip(mc.rows()) {
+        for ((o, x), y) in out.iter_mut().zip(ra.iter()).zip(rb.iter()) {
+            *o += x * y;
+        }
+    }
+    out
 }
 
 /// Electronic-density second-moment tensor about `origin`:
@@ -850,6 +935,10 @@ mod tests {
         assert_eq!(n_diff, 0, "{what}: {n_diff} elements differ bitwise");
     }
 
+    /// The parallel build with screening off is the serial reference bit for
+    /// bit; the default (screened) build differs only by elements under the
+    /// pair threshold (`tests/oneelectron_screen.rs` pins that).
+    ///
     /// alkane_6/cc-pVDZ clears `PAR_SHELL_PAIR_THRESHOLD` (64 shells), so this
     /// test actually exercises the rayon path, not just the serial fallback.
     fn alkane6_cc_pvdz() -> PreparedBasis {
@@ -866,7 +955,7 @@ mod tests {
             "test molecule too small to exercise the parallel path: {} shells",
             prep.nshells()
         );
-        let par = overlap(&prep);
+        let par = overlap_with_threshold(&prep, 0.0);
         let eng_ref = Engine::new_1e(ffi::OP_OVERLAP, &prep, 1e-14).unwrap();
         let ser = build_symmetric_serial(&prep, eng_ref);
         assert_bit_identical(&ser, &par, "overlap");
@@ -875,7 +964,7 @@ mod tests {
     #[test]
     fn test_build_symmetric_bitidentical_to_serial_kinetic() {
         let prep = alkane6_cc_pvdz();
-        let par = kinetic(&prep);
+        let par = kinetic_with_threshold(&prep, 0.0);
         let eng_ref = Engine::new_1e(ffi::OP_KINETIC, &prep, 1e-14).unwrap();
         let ser = build_symmetric_serial(&prep, eng_ref);
         assert_bit_identical(&ser, &par, "kinetic");
@@ -884,7 +973,7 @@ mod tests {
     #[test]
     fn test_build_symmetric_bitidentical_to_serial_nuclear() {
         let prep = alkane6_cc_pvdz();
-        let par = nuclear(&prep);
+        let par = nuclear_with_threshold(&prep, 0.0);
         let mut eng_ref = Engine::new_1e(ffi::OP_NUCLEAR, &prep, 1e-14).unwrap();
         eng_ref.set_point_charges(&prep).unwrap();
         let ser = build_symmetric_serial(&prep, eng_ref);

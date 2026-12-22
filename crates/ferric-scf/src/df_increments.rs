@@ -158,6 +158,18 @@ const DF_INCREMENTS_INNER_DENSITY_CONV: f64 = 1e-6;
 /// descending" bound only, per `scf_converged`'s doc).
 const DF_INCREMENTS_INNER_ENERGY_CONV: f64 = 1e-5;
 
+/// The fitting basis the DF increments use: `aux` must name one (an
+/// opt-out spelling turns fitting off, which the increments cannot do).
+fn increments_fit(aux: &str) -> Result<crate::FitBasis, FerricError> {
+    match crate::options::AuxBasis::parse(aux)? {
+        crate::options::AuxBasis::Fit(fit) => Ok(fit),
+        crate::options::AuxBasis::Off => Err(FerricError::General(format!(
+            "df_guess_aux = {aux:?} turns density fitting off; DF increments need an \
+             auxiliary basis"
+        ))),
+    }
+}
+
 /// Two-stage-plus-correction SCF: (1) a loose DF-guess pre-stage builds a
 /// starting density `D0` (`ladder::run_df_guess_pre_stage`, the same
 /// helper `solve_rhf_with_df_guess` uses); (2) ONE exact 4-index Fock build at
@@ -248,6 +260,7 @@ pub fn solve_rhf_with_df_increments(
     df_aux: Option<&str>,
 ) -> Result<DfIncrementsResult, FerricError> {
     let aux = df_aux.unwrap_or(DF_GUESS_DEFAULT_AUX);
+    let fit = increments_fit(aux)?;
     let probe = ferric_core::gpu::provenance::PrecisionProbe::start();
 
     // ---- Stage 1: DF-guess pre-stage -> D0 -------------------------------
@@ -333,8 +346,8 @@ pub fn solve_rhf_with_df_increments(
         mol,
         op,
         prep,
-        Some(aux),
-        Some(aux),
+        Some(&fit),
+        Some(&fit),
         ooc_budget,
         0.0,
         // The increments correct an EXACT reference Fock matrix, so their DF
@@ -354,6 +367,7 @@ pub fn solve_rhf_with_df_increments(
         crate::fock_assembly::DfKRequest {
             precision: crate::df_k::RiKPrecision::resolve(base.ri_k_precision, prep.nbasis()),
             gc_rotation: base.gc_rotation,
+            ri_k_local: base.ri_k_local,
         },
     )?;
     let mut df_j = df_j_opt.ok_or_else(|| {
@@ -436,6 +450,7 @@ pub fn solve_rhf_with_df_increments(
                 sig,
                 DF_INCREMENTS_INNER_ENERGY_CONV,
                 DF_INCREMENTS_INNER_DENSITY_CONV,
+                Some(10.0 * DF_INCREMENTS_INNER_DENSITY_CONV),
             )
             .is_some()
             {
@@ -491,11 +506,17 @@ pub fn solve_rhf_with_df_increments(
         last_exact_energy = Some(energy);
 
         let sig = ConvergenceSignals { de, dp_rms, dp_max };
-        let conv = scf_converged(sig, base.energy_conv, base.density_conv);
+        let conv = scf_converged(
+            sig,
+            base.energy_conv,
+            base.density_conv,
+            base.density_max_conv,
+        );
 
         if let Some(exit) = conv {
             let density_alpha = 0.5 * &d_cur;
             let result = ScfResult {
+                pcm: None,
                 guess_basis: guess_basis_report.clone(),
                 spin: Spin::Restricted,
                 energy,
@@ -521,6 +542,7 @@ pub fn solve_rhf_with_df_increments(
                 xc: None,
                 cosx_final: None,
                 cosx_schedule: None,
+                rsh_lr: None,
                 convergence: None,
                 precision: probe.finish(ferric_core::gpu::provenance::SCF_KERNELS),
                 relativistic: base.relativistic,
@@ -541,6 +563,7 @@ pub fn solve_rhf_with_df_increments(
         if exact_cleanup_iterations > DF_INCREMENTS_CLEANUP_MAX_ITER {
             let density_alpha = 0.5 * &d_new;
             let result = ScfResult {
+                pcm: None,
                 guess_basis: guess_basis_report.clone(),
                 spin: Spin::Restricted,
                 energy,
@@ -566,6 +589,7 @@ pub fn solve_rhf_with_df_increments(
                 xc: None,
                 cosx_final: None,
                 cosx_schedule: None,
+                rsh_lr: None,
                 convergence: None,
                 precision: probe.finish(ferric_core::gpu::provenance::SCF_KERNELS),
                 relativistic: base.relativistic,

@@ -322,3 +322,28 @@ def test_gamma_dense_budget_counts_rsh(h2, basis):
         ferric.run_rks_gamma(
             h2, lat, basis, "HSE06", omega=OMEGA, max_eri_gb=cap, **GRID
         )
+
+
+# Energy-only k-point KS runs take the non-retaining drivers (solve_krks /
+# solve_kuks / solve_kroks): a pure functional on RS-GDF then builds the q = 0
+# fit class only, and so does a pure functional's force or stress request (its
+# derivative reads no q != 0 class). The energy is bit-identical either way
+# (the library anchor is crates/ferric-pbc/tests/pbc_kpure_jonly.rs).
+@pytest.mark.parametrize(
+    "runner, mol",
+    [("run_rks_kpts", "h2"), ("run_uks_kpts", "h_atom"), ("run_roks_kpts", "h_atom")],
+)
+def test_energy_only_kpoint_ks_builds_the_q0_fit_class_only(
+    runner, mol, h2, h_atom, basis
+):
+    m = {"h2": h2, "h_atom": h_atom}[mol]
+    run = getattr(ferric, runner)
+    lat = _cubic()
+    kw = dict(omega=OMEGA, **RSGDF, **GRID)
+    e = run(m, lat, basis, "PBE", (1, 1, 2), **kw)
+    d = run(m, lat, basis, "PBE", (1, 1, 2), with_gradient=True, **kw)
+    assert e.converged and d.converged
+    assert e.energy == d.energy, f"{e.energy!r} vs {d.energy!r}"
+    assert e.timings["counters"]["k rsgdf q classes built"] == 1
+    assert d.timings["counters"]["k rsgdf q classes built"] == 1
+    assert d.gradient().shape[1] == 3

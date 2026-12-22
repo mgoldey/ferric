@@ -284,7 +284,7 @@ fn pbe_config() -> RhfConfig {
         .with_xc("pbe")
         // Exact J, as the reference (an empty name is the explicit opt-out of
         // the RI-J auto-default in rhf.rs `resolve_aux`).
-        .with_df_j_aux(String::new())
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
 }
 
 fn load_system(system: &str, basis_name: &str, scf_ref: &str) -> Sys {

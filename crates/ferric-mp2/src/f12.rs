@@ -48,24 +48,6 @@ pub struct Cabs {
     pub ncabs: usize,
 }
 
-/// Form the union basis OBS ∪ aux: per element, OBS shells followed by aux
-/// shells. Used to build the OBS-inclusive F12 RIBS.
-pub(crate) fn union_basis_sets(obs: &BasisSet, aux: &BasisSet) -> BasisSet {
-    use std::collections::HashMap;
-    let mut shells: HashMap<i32, Vec<_>> = HashMap::new();
-    for (&z, obs_sh) in &obs.shells {
-        shells.entry(z).or_default().extend(obs_sh.iter().cloned());
-    }
-    for (&z, aux_sh) in &aux.shells {
-        shells.entry(z).or_default().extend(aux_sh.iter().cloned());
-    }
-    BasisSet {
-        name: format!("{}∪{}", obs.name, aux.name),
-        shells,
-        ecps: HashMap::new(),
-    }
-}
-
 /// Symmetric inverse via eigendecomposition (S_OO is small, SPD).
 fn sym_inverse(a: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
     let (evals, evecs) = a
@@ -104,11 +86,9 @@ pub fn build_cabs(mol: &Molecule, obs: &BasisSet, aux: &BasisSet) -> Result<Cabs
     // and are NOT contiguous. We partition by provenance mask, then reorder
     // the union overlap into [OBS-block | aux-block] so we can Schur-complement
     // the aux block exactly as Valeev (PySCF mp2f12_slow.find_cabs).
-    let ribs = union_basis_sets(obs, aux);
-    let ri_prep = PreparedBasis::new(mol, &ribs)?;
+    let (ri_prep, mask) = PreparedBasis::union(mol, obs, aux)?; // mask: true = OBS-origin
     let s_union = oneelectron::overlap(&ri_prep); // (nri, nri), union AO order
 
-    let mask = union_obs_mask(mol, obs, aux); // true = OBS-origin function
     debug_assert_eq!(mask.len(), ri_prep.nbasis());
     let obs_idx: Vec<usize> = mask
         .iter()
@@ -193,25 +173,6 @@ fn take_block(a: &Array2<f64>, rows: &[usize], cols: &[usize]) -> Array2<f64> {
         }
     }
     out
-}
-
-/// Provenance mask over the union RIBS (OBS∪aux): true if the global union
-/// basis function originates from OBS, false if from aux. Atom-major: per atom,
-/// OBS shells (true) then aux shells (false).
-pub(crate) fn union_obs_mask(mol: &Molecule, obs: &BasisSet, aux: &BasisSet) -> Vec<bool> {
-    use ferric_core::basis::num_functions;
-    let mut mask = Vec::new();
-    for atom in &mol.atoms {
-        if let Some(sh) = obs.for_element(atom.z) {
-            let n: usize = sh.iter().map(|s| num_functions(s.l, s.pure)).sum();
-            mask.resize(mask.len() + n, true);
-        }
-        if let Some(sh) = aux.for_element(atom.z) {
-            let n: usize = sh.iter().map(|s| num_functions(s.l, s.pure)).sum();
-            mask.resize(mask.len() + n, false);
-        }
-    }
-    mask
 }
 
 impl Cabs {

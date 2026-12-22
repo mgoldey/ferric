@@ -118,8 +118,8 @@ fn system(file: &str, frozen_core: usize) -> System {
     let op = Operator::coulomb();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let cfg = RhfConfig::default()
-        .with_df_j_aux(JK_AUX)
-        .with_df_k_aux(JK_AUX)
+        .with_df_j_aux(ferric_scf::options::AuxBasis::parse(JK_AUX).unwrap())
+        .with_df_k_aux(ferric_scf::options::AuxBasis::parse(JK_AUX).unwrap())
         .with_density_conv(1e-9);
     let rhf = solve_rhf(&ParallelContext::default(), &mol, &obs, op, &bounds, &cfg).unwrap();
     assert!(rhf.converged, "{file}: RHF not converged");

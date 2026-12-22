@@ -47,9 +47,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::{transform_3center_oo, transform_3center_ov, transform_3center_vv};
-use ferric_mp2::rimp2::cholesky_inverse_sqrt;
-use ferric_mp2::spinorbital::{asym_oovv, asym_same, build_b};
+use ferric_mp2::mo_transform::{plan_ao_tensor, DressedRi};
+use ferric_mp2::spinorbital::{asym_oovv, asym_same, ri_bs};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, Axis, Tensor};
@@ -111,12 +110,73 @@ impl LadderVariant {
         }
     }
 
-    fn needs_vvvv(self) -> bool {
+    pub(crate) fn needs_vvvv(self) -> bool {
         matches!(self, LadderVariant::Full)
     }
-    fn needs_oooo(self) -> bool {
+    pub(crate) fn needs_oooo(self) -> bool {
         matches!(self, LadderVariant::Hh | LadderVariant::Full)
     }
+}
+
+/// Which integrals and formulation a closed-shell LinLCCD runs on
+/// (`[mp2] linlccd_integrals`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LinLccdIntegrals {
+    /// Closed-shell spin-adapted RI ([`linlccd`],
+    /// [`crate::linlccd_closed_shell`]): the default.
+    #[default]
+    Ri,
+    /// Exact four-centre integrals in spin orbitals
+    /// ([`crate::linlccd_exact::linlccd_exact`]): the reference route for
+    /// measuring the RI error, reference-sized systems only.
+    Exact,
+}
+
+impl LinLccdIntegrals {
+    /// The accepted spellings, in the order error messages list them.
+    pub const SPELLINGS: &'static [&'static str] = &["ri", "exact"];
+
+    /// Strict parse of `[mp2] linlccd_integrals`: `"ri"` or `"exact"`;
+    /// anything else is an error naming the accepted spellings.
+    pub fn parse_config_str(s: &str) -> Result<Self, FerricError> {
+        match s {
+            "ri" => Ok(Self::Ri),
+            "exact" => Ok(Self::Exact),
+            other => Err(FerricError::General(format!(
+                "LinLCCD integrals {other:?} are not recognised; expected one of {}",
+                Self::SPELLINGS
+                    .iter()
+                    .map(|v| format!("'{v}'"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+
+    /// The spelling [`LinLccdIntegrals::parse_config_str`] accepts for `self`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ri => "ri",
+            Self::Exact => "exact",
+        }
+    }
+}
+
+/// The dimensions every LinLCCD memory plan is a pure function of, so the
+/// plans are reachable at production shapes without an SCF (the CLI
+/// preflight, the S22-sized plan tests).
+#[derive(Debug, Clone, Copy)]
+pub struct LinLccdShape {
+    /// Spatial active occupied orbitals (after freezing).
+    pub no: usize,
+    /// Spatial virtual orbitals.
+    pub nv: usize,
+    /// AO basis functions.
+    pub nbas: usize,
+    /// Auxiliary (density-fitting) basis functions.
+    pub naux: usize,
+    /// Requested DIIS subspace depth (`CcConfig::diis_subspace`).
+    pub diis_subspace: usize,
 }
 
 /// [`linlccd`] on the system `aux` was prepared on (see [`PreparedAux`]):
@@ -143,14 +203,18 @@ pub fn linlccd_on(
     )
 }
 
-/// Solve the linearized ladder CCD amplitude equations.
+/// Solve the linearized ladder CCD amplitude equations: closed-shell,
+/// spin-adapted, RI ([`crate::linlccd_closed_shell`]).
 ///
 /// `op` selects the two-electron operator, so the Coulomb-attenuated variant required by
 /// the ωB97X-L-V double hybrid is a parameter rather than a separate code path: pass
 /// [`Operator::erfc`] for short-range-only correlation.
 ///
-/// Closed-shell RHF reference only. The open-shell (UHF, or semicanonicalized ROHF)
-/// solver is [`crate::linlccd_u::u_linlccd`].
+/// Closed-shell RHF reference only; an unrestricted reference is an error.
+/// The open-shell (UHF, or semicanonicalized ROHF) solver is
+/// [`crate::linlccd_u::u_linlccd`]. `CcResult::t2` holds the spatial
+/// amplitudes `T_ij^ab = t_{iα jβ}^{aα bβ}` at `[i,j,a,b]`, and
+/// `CcResult::ladder_route` the pp route `Full` took.
 pub fn linlccd(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -160,44 +224,37 @@ pub fn linlccd(
     cfg: &CcConfig,
     variant: LadderVariant,
 ) -> Result<CcResult, FerricError> {
-    let nbas = obs.nbasis();
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    let no = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;
-    let first_occ = cfg.frozen_core;
-    let nv = nbas - nocc_total;
+    crate::linlccd_closed_shell::cs_linlccd(mol, obs, dfbs, op, rhf, cfg, variant)
+}
 
-    let no2 = 2 * no;
-    let nv2 = 2 * nv;
-
-    // Fail-fast size guard, expressed as a [`MemoryPlan`].
-    //
-    // # Why this changed shape
-    //
-    // Two things. First, the VVVV/OOOO conditioning below is DELIBERATE and is
-    // preserved exactly: for Hh/DriversOnly those blocks are never built, and
-    // guarding on a tensor we do not allocate would reject systems this method
-    // runs comfortably (an over-estimating guard is also a bug). The plan
-    // expresses that by only reserving a block when `variant.needs_*()` says it
-    // is formed.
-    //
-    // Second, a bare estimate omits `eri3_ao` (`naux·nbas²`). That
-    // tensor is unambiguously live across every MO-block build here — the
-    // explicit `drop(eri3_ao)` further below exists precisely because it stays
-    // resident until then, and each conditional `build_b` reads it. The sibling
-    // `ccsd.rs` guard charges the same term. Also charged: the full `v_oovv.clone()` into
-    // `oovv_t`, and the `d`/`t`/`r` amplitude working set.
-    //
-    // `eri3_ao` is TRANSIENT (dead after `drop(eri3_ao)`, before the amplitude
-    // loop's peak); the MO blocks and amplitudes are resident.
-    let naux = dfbs.nbasis();
+/// The memory plan of [`linlccd_spin_orbital`] at `shape`.
+///
+/// The VVVV/OOOO conditioning is DELIBERATE: for Hh/DriversOnly those blocks
+/// are never built, and guarding on a tensor we do not allocate would reject
+/// systems this route runs comfortably. `eri3_ao` (`naux·nbas²`) is live
+/// across every MO-block build (it lives inside the `DressedRi`) and is
+/// TRANSIENT (dead before the amplitude loop's peak); the MO blocks and
+/// amplitudes are resident.
+pub fn so_linlccd_memory_plan(
+    shape: LinLccdShape,
+    variant: LadderVariant,
+    budget_bytes: usize,
+) -> MemoryPlan {
+    let LinLccdShape {
+        no,
+        nv,
+        nbas,
+        naux,
+        diis_subspace,
+    } = shape;
+    let (no2, nv2) = (2 * no, 2 * nv);
     let oovv_elems = no2.saturating_pow(2).saturating_mul(nv2.saturating_pow(2));
-    let mut plan = MemoryPlan::resolve(
-        cfg.memory_budget_bytes,
+    let mut plan = MemoryPlan::with_budget_bytes(
+        budget_bytes,
         format!("LinLCCD {variant:?} (no={no}, nv={nv} spatial)"),
     );
     plan.reserve(
-        "eri3_ao (P|mn)",
+        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );
@@ -245,35 +302,62 @@ pub fn linlccd(
             Lifetime::Transient,
         );
     }
-    // The DIIS ring, which no plan charged.
-    //
-    // `Diis::step` clones BOTH arguments into SEPARATE histories every call
-    // (diis.rs:231-233), and each is one full amplitude tensor, so the
-    // steady-state history is 2 x diis_subspace copies -- 12 at the default 6,
-    // against the 5 the working-set line above reserves. At benzene/cc-pVDZ
-    // that is 5.9 GB uncharged versus 2.4 GB charged.
-    //
-    // Reserved BEFORE check() on purpose: the ring is filled by the iteration
-    // loop below, which runs after the gate, so charging it later would be
-    // charging it too late to refuse anything.
+    // The DIIS ring: `Diis::step` copies BOTH arguments into SEPARATE
+    // histories every call, each one full amplitude tensor, so the steady
+    // state holds 2 x diis_subspace copies. Reserved before check(): the ring
+    // is filled by the loop, after the gate.
     plan.reserve(
-        "DIIS amplitude + error history (2 x diis_subspace)",
-        crate::diis_history_elems(oovv_elems, cfg.diis_subspace),
+        crate::DIIS_LABEL,
+        crate::diis_history_elems(oovv_elems, diis_subspace),
         Lifetime::Resident,
     );
-    // COMMIT against the process-global pool rather than merely CHECK against
-    // a ceiling every other subsystem may re-read in full. `commit()` is
-    // `check()` plus a DEBIT plus an RAII guard; with no pool installed it
-    // degenerates to exactly the old `check()` plus an inert guard, which is
-    // the trivial limit pinned by `mwe_cc_pool_is_inert_without_a_pool.rs`.
-    //
-    // HARD: every reservation on this plan is a dense tensor with no streaming
-    // fallback in this driver, so there is no None branch to take and a soft
-    // gate would be decoration. `_charge` is held to the end of the function,
-    // which is where those tensors die.
+    plan
+}
+
+/// LinLCCD in SPIN ORBITALS from the same RI integrals as [`linlccd`]: the
+/// default before the closed-shell route, kept as the oracle that route is
+/// tested against (same integrals, so the two agree to the solver
+/// tolerance, not the RI floor). `(2n_o)²(2n_v)²` amplitudes and
+/// antisymmetrized blocks, and `(2n_v)⁴` VVVV for `Full`: reference-sized
+/// systems only. `CcResult::t2` is spin-orbital (even = α, odd = β).
+pub fn linlccd_spin_orbital(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    cfg: &CcConfig,
+    variant: LadderVariant,
+) -> Result<CcResult, FerricError> {
+    let nbas = obs.nbasis();
+    let nocc_total = mol.nelec() as usize / 2;
+    let no = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;
+    let first_occ = cfg.frozen_core;
+    let nv = nbas - nocc_total;
+    let shape = LinLccdShape {
+        no,
+        nv,
+        nbas,
+        naux: dfbs.nbasis(),
+        diis_subspace: cfg.diis_subspace,
+    };
+    // HARD commit against the global pool (dense tensors, no streaming
+    // fallback); `_charge` is held to the end, where those tensors die.
+    let mut plan = so_linlccd_memory_plan(
+        shape,
+        variant,
+        ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes),
+    );
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
+    let ao = plan_ao_tensor(&mut plan, shape.naux, shape.nbas)?;
+    let diis = crate::plan_diis(
+        &mut plan,
+        crate::DIIS_LABEL,
+        (2 * no).pow(2) * (2 * nv).pow(2),
+        cfg.diis_subspace,
+    )?;
     let _charge = plan.commit()?;
 
     let eps = rhf.eps_r();
@@ -284,77 +368,76 @@ pub fn linlccd(
     let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
 
     // V^{-1/2} metric and AO 3-center integrals under the requested operator.
-    let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
-
-    // Spatial dressed RI 3-index MO blocks. b_vv is built only when the pp ladder needs it.
-    let b_ov = build_b(
-        &transform_3center_ov(&eri3_ao, &c_occ, &c_vir),
-        &v_inv_sqrt,
-        Axis::O,
-        Axis::V,
-    );
-
-    // --- Spin-orbital antisymmetrized integral blocks ---
+    // Every block the variant reads, in one pass over the AO tensor.
+    let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
+    let mut specs = vec![(&c_occ, &c_vir, Axis::O, Axis::V)];
+    if variant.needs_oooo() {
+        specs.push((&c_occ, &c_occ, Axis::O, Axis::O));
+    }
+    if variant.needs_vvvv() {
+        specs.push((&c_vir, &c_vir, Axis::V, Axis::V));
+    }
+    let mut b = ri_bs(&ri, &specs)?.into_iter();
+    drop(ri);
+    let b_ov = b.next().expect("b_ov was requested");
     let v_oovv = {
         let g_iajb: ArrayD<f64> = einsum!("Pia,Pjb->iajb", &b_ov, &b_ov);
         asym_oovv(&g_iajb, no, nv)
     };
-    let oovv_t = Tensor::new(v_oovv.clone(), [Axis::O, Axis::O, Axis::V, Axis::V]);
-
-    let oooo_t = if variant.needs_oooo() {
-        let b_oo = build_b(
-            &transform_3center_oo(&eri3_ao, &c_occ),
-            &v_inv_sqrt,
-            Axis::O,
-            Axis::O,
-        );
+    drop(b_ov);
+    let oooo = variant.needs_oooo().then(|| {
+        let b_oo = b.next().expect("b_oo was requested");
         let g_ijkl: ArrayD<f64> = einsum!("Pij,Pkl->ijkl", &b_oo, &b_oo);
-        Some(Tensor::new(
-            asym_same(&g_ijkl, no),
-            [Axis::O, Axis::O, Axis::O, Axis::O],
-        ))
-    } else {
-        None
-    };
-
-    let vvvv_t = if variant.needs_vvvv() {
-        let b_vv = build_b(
-            &transform_3center_vv(&eri3_ao, &c_vir),
-            &v_inv_sqrt,
-            Axis::V,
-            Axis::V,
-        );
+        Tensor::new(asym_same(&g_ijkl, no), [Axis::O, Axis::O, Axis::O, Axis::O])
+    });
+    let vvvv = variant.needs_vvvv().then(|| {
+        let b_vv = b.next().expect("b_vv was requested");
         let g_abcd: ArrayD<f64> = einsum!("Pab,Pcd->abcd", &b_vv, &b_vv);
-        Some(Tensor::new(
-            asym_same(&g_abcd, nv),
-            [Axis::V, Axis::V, Axis::V, Axis::V],
-        ))
-    } else {
-        None
-    };
-
-    drop(eri3_ao);
-
-    // Stage-seam RSS safety net: the transient `eri3_ao` has just been freed and
-    // every resident MO block exists, so RSS here is directly comparable to the
-    // plan's projected peak. Observational only — it never errors. This file's
-    // guard had omitted `eri3_ao` outright before the plan rewrite above, which
-    // is precisely the estimator-undershoot class this net exists to surface.
+        Tensor::new(asym_same(&g_abcd, nv), [Axis::V, Axis::V, Axis::V, Axis::V])
+    });
     ferric_core::memory::warn_if_rss_over("LinLCCD MO blocks built", plan.budget_bytes(), 1.1);
 
-    // --- Spin-orbital energies (even index = alpha, odd = beta) ---
-    let mut eo = vec![0.0f64; no2];
-    let mut ev = vec![0.0f64; nv2];
-    for i in 0..no {
-        eo[2 * i] = eps[first_occ + i];
-        eo[2 * i + 1] = eps[first_occ + i];
-    }
-    for a in 0..nv {
-        ev[2 * a] = eps[nocc_total + a];
-        ev[2 * a + 1] = eps[nocc_total + a];
-    }
+    let eo: Vec<f64> = (first_occ..first_occ + no).map(|i| eps[i]).collect();
+    let ev: Vec<f64> = (nocc_total..nocc_total + nv).map(|a| eps[a]).collect();
+    solve_spin_orbital(
+        SoBlocks { v_oovv, oooo, vvvv },
+        &eo,
+        &ev,
+        cfg,
+        diis,
+        &format!("LinLCCD {variant:?}"),
+    )
+}
+
+/// The antisymmetrized spin-orbital blocks a spin-orbital LinLCCD solve
+/// reads: `<ij||ab>`, and `<ij||kl>` / `<ab||cd>` when the variant has the
+/// hh / pp ladder.
+pub(crate) struct SoBlocks {
+    pub(crate) v_oovv: ArrayD<f64>,
+    pub(crate) oooo: Option<Tensor<4>>,
+    pub(crate) vvvv: Option<Tensor<4>>,
+}
+
+/// The spin-orbital LinLCCD amplitude loop shared by the RI
+/// ([`linlccd_spin_orbital`]) and exact-integral
+/// ([`crate::linlccd_exact::linlccd_exact`]) routes: only the provenance of
+/// the blocks differs. `eo_spatial` / `ev_spatial` are the active occupied /
+/// virtual orbital energies (expanded here, even = α, odd = β); `diis` is
+/// the history the driver's plan placed ([`crate::plan_diis`]); `what`
+/// names the route in the non-convergence error.
+pub(crate) fn solve_spin_orbital(
+    blocks: SoBlocks,
+    eo_spatial: &[f64],
+    ev_spatial: &[f64],
+    cfg: &CcConfig,
+    mut diis: ferric_scf::diis::Diis,
+    what: &str,
+) -> Result<CcResult, FerricError> {
+    let SoBlocks { v_oovv, oooo, vvvv } = blocks;
+    let (no2, nv2) = (2 * eo_spatial.len(), 2 * ev_spatial.len());
+    let oovv_t = Tensor::new(v_oovv.clone(), [Axis::O, Axis::O, Axis::V, Axis::V]);
+    let eo: Vec<f64> = (0..no2).map(|p| eo_spatial[p / 2]).collect();
+    let ev: Vec<f64> = (0..nv2).map(|p| ev_spatial[p / 2]).collect();
     let mut d = ArrayD::zeros(IxDyn(&[no2, no2, nv2, nv2]));
     for i in 0..no2 {
         for j in 0..no2 {
@@ -368,21 +451,15 @@ pub fn linlccd(
 
     // MP2 guess: t = <ij||ab> / D. For DriversOnly this is already the exact answer.
     let mut t = &v_oovv / &d;
-
     let dim = no2 * nv2;
-    let mut diis = ferric_scf::diis::Diis::new(cfg.diis_subspace.max(1));
+
     let mut e_old = 0.0;
-
-    // Honor cfg.energy_conv (ccd.rs hardcodes 1e-10 and ignores it).
-    let conv = cfg.energy_conv;
-
     for iter in 0..cfg.max_iter {
         let t_t = Tensor::new(t.clone(), [Axis::O, Axis::O, Axis::V, Axis::V]);
 
         // Energy: E = 0.25 <ij||ab> t_ijab  (paper eq. 6).
         let e_corr: f64 = 0.25 * einsum!("ijab,ijab->", &oovv_t, &t_t);
-        let d_e = (e_corr - e_old).abs();
-        if iter > 0 && d_e < conv {
+        if iter > 0 && (e_corr - e_old).abs() < cfg.energy_conv {
             let t2 = t.clone().into_dimensionality::<ndarray::Ix4>().unwrap();
             return Ok(CcResult {
                 correlation_energy: e_corr,
@@ -399,12 +476,12 @@ pub fn linlccd(
         let mut r = v_oovv.clone();
 
         // hh ladder: 0.5 <kl||ij> t_klab
-        if let Some(oooo) = &oooo_t {
+        if let Some(oooo) = &oooo {
             let x: ArrayD<f64> = einsum!("klij,klab->ijab", oooo, &t_t);
             r = r + 0.5 * x;
         }
         // pp ladder: 0.5 <ab||cd> t_ijcd   (Full only)
-        if let Some(vvvv) = &vvvv_t {
+        if let Some(vvvv) = &vvvv {
             let x: ArrayD<f64> = einsum!("ijcd,abcd->ijab", &t_t, vvvv);
             r = r + 0.5 * x;
         }
@@ -412,7 +489,6 @@ pub fn linlccd(
         // Jacobi update; the increment is the DIIS error vector.
         let t_new = &r / &d;
         let err = &t_new - &t;
-
         let t_flat = t_new
             .view()
             .into_shape_with_order((dim, dim))
@@ -423,14 +499,14 @@ pub fn linlccd(
             .into_shape_with_order((dim, dim))
             .unwrap()
             .to_owned();
-        let t_ext = diis.step(&t_flat, &err_flat);
-        t = t_ext
+        t = diis
+            .try_step(&t_flat, &err_flat)?
             .into_shape_with_order(IxDyn(&[no2, no2, nv2, nv2]))
             .unwrap();
     }
 
     Err(FerricError::Convergence(format!(
-        "LinLCCD {variant:?} did not converge in {} iterations",
+        "{what} did not converge in {} iterations",
         cfg.max_iter
     )))
 }

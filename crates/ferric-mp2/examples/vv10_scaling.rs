@@ -70,6 +70,7 @@ fn main() {
         n_angular,
         prune: None,
         weight_cut: None,
+        partition: ferric_dft::becke::PartitionScheme::Becke,
     };
     let d = rhf.density_total();
     for spec in &a[5..] {

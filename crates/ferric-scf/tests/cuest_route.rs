@@ -163,8 +163,8 @@ fn config(xc: Option<&str>) -> RhfConfig {
     let mut c = RhfConfig::default()
         .with_density_conv(1e-9)
         // Exact four-centre J/K on the reference side, as the backend's.
-        .with_df_j_aux(String::new())
-        .with_df_k_aux(String::new());
+        .with_df_j_aux(ferric_scf::options::AuxBasis::Off)
+        .with_df_k_aux(ferric_scf::options::AuxBasis::Off);
     if let Some(x) = xc {
         c = c.with_xc(x);
     }

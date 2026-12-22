@@ -15,15 +15,9 @@ use ndarray::{Array2, Array4};
 
 /// Elements held by an amplitude DIIS ring at steady state.
 ///
-/// `Diis::step` clones BOTH of its arguments into SEPARATE ring histories on
-/// every call (`ferric_scf::diis` :231-233):
-///
-/// ```text
-/// self.fock_hist.push(f.clone());
-/// let new_slot = self.err_hist.push(err.clone());
-/// ```
-///
-/// so a subspace of `n` holds `2n` full-size tensors, not `n`. For the CC
+/// `Diis::step` copies BOTH of its arguments into SEPARATE histories on
+/// every call (`ferric_scf::diis`, value and error), so a subspace of `n`
+/// holds `2n` full-size tensors, not `n`. For the CC
 /// amplitude drivers each argument is one `oovv_elems`
 /// (`(no2·nv2, no2·nv2)`), giving 12 copies at the default
 /// `diis_subspace = 6` — against the 5 the plans charged:
@@ -37,12 +31,47 @@ use ndarray::{Array2, Array4};
 /// `subspace = 0` charges one slot, not none: every driver constructs with
 /// `cfg.diis_subspace.max(1)`, so the charge must match what the code does
 /// rather than what the config literally says.
+///
+/// Each history is a [`VecHistory`](ferric_tensors::store::VecHistory), whose
+/// in-memory slots are whole store chunks, so a slot is `per_tensor_elems`
+/// rounded up to a chunk ([`VecHistory::capacity_elems`](
+/// ferric_tensors::store::VecHistory::capacity_elems)): exactly what
+/// `plan_diis` charges under the same label, so a plan that fits here fits
+/// there.
 pub fn diis_history_elems(per_tensor_elems: usize, subspace: usize) -> usize {
-    per_tensor_elems
+    ferric_tensors::store::VecHistory::capacity_elems(subspace.max(1), per_tensor_elems)
         .saturating_mul(2)
-        .saturating_mul(subspace.max(1))
 }
 
+/// The plan label of an amplitude DIIS history ([`diis_history_elems`]).
+pub(crate) const DIIS_LABEL: &str = "DIIS amplitude + error history (2 x diis_subspace)";
+
+/// Decide where an amplitude DIIS history lives and build it: the plan's
+/// DIIS reservation `label` ([`diis_history_elems`] of `per_tensor_elems`)
+/// becomes the [`VecHistory`](ferric_tensors::store::VecHistory) want of the
+/// value and error histories, decided by
+/// [`decide_all`](ferric_tensors::store::decide_all) against the rest of
+/// `plan`: in memory when the plan fits (charged at the stored, chunk-padded
+/// size), else on scratch disk at two chunks. The DIIS extrapolation is the
+/// same bits on either tier. Call before `commit`. Refuses (with the plan's
+/// breakdown) only when the plan does not fit with the history on disk.
+pub(crate) fn plan_diis(
+    plan: &mut ferric_core::memory::plan::MemoryPlan,
+    label: &str,
+    per_tensor_elems: usize,
+    subspace: usize,
+) -> Result<ferric_scf::diis::Diis, ferric_core::FerricError> {
+    use ferric_tensors::store::{decide_all, VecHistory};
+    let want = VecHistory::want(label, subspace.max(1), per_tensor_elems, 2);
+    let tier = decide_all(plan, std::slice::from_ref(&want))?[0].tier;
+    Ok(ferric_scf::diis::Diis::with_tier(subspace.max(1), tier))
+}
+
+/// Strict ADC(2) singlet excitation energies (closed-shell RHF, RI).
+pub mod adc2;
+/// Strict ADC(3) singlet excitation energies.
+pub mod adc3;
+mod adc3_terms;
 /// Spin-orbital coupled-cluster doubles (CCD).
 pub mod ccd;
 /// Spin-orbital CCSD (coupled-cluster singles and doubles).
@@ -75,12 +104,16 @@ pub mod double_hybrid;
 pub mod eom_ccsd;
 /// Non-symmetric block Davidson for the EOM-CCSD eigenproblem.
 pub mod eom_davidson;
+/// Frozen natural orbitals with a second-order (ΔMP2) correction.
+pub mod fno;
 /// Shared CC helpers: MO integrals, amplitude utilities.
 pub mod helpers;
 /// Linearized LCCD (LinLCCD) from RI intermediates.
 pub mod linlccd;
 /// LinLCCD amplitude update kernel.
 pub mod linlccd_amplitude;
+/// Closed-shell spin-adapted RI LinLCCD (the default `linlccd` route).
+pub mod linlccd_closed_shell;
 /// LinLCCD via exact (non-RI) integrals (validation only).
 pub mod linlccd_exact;
 /// Unrestricted LinLCCD (α/β spin channels).
@@ -150,8 +183,8 @@ pub struct CcConfig {
     pub memory_budget_bytes: Option<usize>,
     /// How closed-shell CCSD ([`ccsd_closed_shell`]) evaluates the
     /// particle-particle ladder. See [`CcsdLadder`]; the default is
-    /// [`CcsdLadder::Auto`]. Read by `ccsd_closed_shell` only — the
-    /// spin-orbital solvers have no RI ladder.
+    /// [`CcsdLadder::Auto`]. Read by `ccsd_closed_shell` and by the `Full`
+    /// pp ladder of closed-shell `linlccd`; the spin-orbital solvers have no RI ladder.
     pub ladder: CcsdLadder,
     /// Explicit `a`-block width for the RI particle-particle ladder.
     ///
@@ -269,11 +302,11 @@ pub struct CcResult {
     /// (CCD, LinLCCD).
     pub t1: Option<Array2<f64>>,
     /// Doubles amplitudes indexed `(i, j, a, b)` over the active occupied and
-    /// virtual orbitals: spin orbitals for `ccd`, `ccsd` and `linlccd`,
-    /// spatial orbitals for `ccsd_closed_shell`; other drivers document their
+    /// virtual orbitals: spin orbitals for `ccd`, `ccsd`, `linlccd_spin_orbital` and
+    /// `linlccd_exact`, spatial orbitals for `ccsd_closed_shell` and `linlccd`; other drivers document their
     /// own layout.
     pub t2: Array4<f64>,
-    /// The particle-particle ladder route closed-shell CCSD took (with
+    /// The particle-particle ladder route closed-shell CCSD or `Full` closed-shell LinLCCD took (with
     /// [`CcsdLadder::Auto`] resolved). `None` for every other solver.
     pub ladder_route: Option<ccsd_closed_shell::LadderRoute>,
 }

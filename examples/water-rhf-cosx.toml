@@ -9,7 +9,7 @@
 # cosx_grid defaults to { radial = 35, angular = 194, prune = "sgx" } (pruned
 # ORCA/PySCF-style around the peak order), and by default exchange is then
 # re-evaluated once on a larger final grid
-# ({ radial = 50, angular = 302, prune = "sgx" }) and that energy is reported
+# ({ radial = 50, angular = 434, prune = "sgx" }) and that energy is reported
 # (cosx_final_pass = false turns it off; geometry tasks always run without
 # it). angular must be one of 6/14/26/50/110/194/302/434/590; a table without
 # prune is a flat grid, e.g. { radial = 50, angular = 110 }. Measured accuracy

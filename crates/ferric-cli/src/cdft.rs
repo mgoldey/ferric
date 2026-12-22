@@ -109,6 +109,7 @@ const READ_SCF_KEYS: &[&str] = &[
     "df_k_aux",
     "ri_j_precision",
     "ri_k_precision",
+    "ri_k_local",
     "level_shift",
     "mom_after_iter",
     "guess",
@@ -173,6 +174,7 @@ pub fn validate(cfg: &Config) -> Result<(), String> {
     if cfg.dft.sets_grid_size()
         || cfg.dft.grid_prune.is_some()
         || cfg.dft.grid_weight_cut.is_some()
+        || cfg.dft.grid_partition.is_some()
         || cfg.dft.dispersion.is_some()
         || cfg.dft.lambda.is_some()
         || cfg.dft.omega.is_some()

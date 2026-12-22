@@ -12,7 +12,7 @@
 //! `i,j` over the occupied orbitals, for `op` = Coulomb, `F`, `F²` and `F/r12`.
 //! Everything else is matrix algebra on those.
 
-use crate::f12::{build_cabs, union_basis_sets, union_obs_mask};
+use crate::f12::build_cabs;
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -836,10 +836,9 @@ pub fn build_tensors(
         ));
     }
     let cabs = build_cabs(mol, obs, cabs_aux)?;
-    let ribs = union_basis_sets(obs, cabs_aux);
-    let prep = PreparedBasis::new(mol, &ribs)?;
+    // The union basis of `build_cabs`; mask: true = OBS-origin function.
+    let (prep, mask) = PreparedBasis::union(mol, obs, cabs_aux)?;
     let nri = prep.nbasis();
-    let mask = union_obs_mask(mol, obs, cabs_aux);
     let obs_idx: Vec<usize> = (0..nri).filter(|&i| mask[i]).collect();
     if obs_idx.len() != nobs {
         return Err(FerricError::General(

@@ -33,8 +33,9 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_rpa::rs_mp2_rpa::{
-    rs_mp2_lr_rpa, rs_mp2_lr_rpa_scan, scan_peak_bytes, Attenuator, RsMp2RpaConfig,
-    RsMp2RpaFormulation, RsMp2RpaResult,
+    rs_mp2_lr_rpa, rs_mp2_lr_rpa_erf_terf_scan, rs_mp2_lr_rpa_r0_scan, rs_mp2_lr_rpa_scan,
+    scan_peak_bytes, Attenuator, ErfTerfGrid, RingSelection, RsMp2RpaConfig, RsMp2RpaFormulation,
+    RsMp2RpaResult,
 };
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -207,6 +208,75 @@ fn scan_is_bitwise_the_single_omega_calls_terf() {
     scan_matches_singles(&sys, &cfg, &omegas_bohr(), "water terf r0=3.18");
 }
 
+/// The combined erf ω + terf r0 run (one SCF, one Coulomb stage) returns the
+/// separate erf scan and r0 scan bit for bit. Mutation: building the erf
+/// points through the held-Coulomb terf branch, or the terf points through
+/// the erf branch, changes the numbers.
+#[test]
+fn erf_terf_scan_is_bitwise_the_separate_scans() {
+    if std::env::var("FERRIC_TERF_TABLE_DIR")
+        .map(|d| std::path::Path::new(&d).join("16_4_2.bin").exists())
+        != Ok(true)
+    {
+        eprintln!("SKIP erf+terf scan: FERRIC_TERF_TABLE_DIR tables absent");
+        return;
+    }
+    let sys = setup(WATER);
+    let ws = omegas_bohr();
+    let r0s = [2.0, 3.18];
+    let base = RsMp2RpaConfig::default();
+    let (erf, terf) = rs_mp2_lr_rpa_erf_terf_scan(
+        &sys.mol,
+        &sys.obs,
+        &sys.dfbs,
+        &sys.rhf,
+        &base,
+        ErfTerfGrid {
+            omegas: &ws,
+            r0s: &r0s,
+        },
+        &BOTH,
+    )
+    .unwrap();
+    let erf_ref =
+        rs_mp2_lr_rpa_scan(&sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, &base, &ws, &BOTH).unwrap();
+    let terf_cfg = RsMp2RpaConfig {
+        attenuator: Attenuator::Terf,
+        ..Default::default()
+    };
+    let terf_ref = rs_mp2_lr_rpa_r0_scan(
+        &sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, &terf_cfg, &r0s, &BOTH,
+    )
+    .unwrap();
+    assert_eq!((erf.len(), terf.len()), (erf_ref.len(), terf_ref.len()));
+    for (k, (a, b)) in erf.iter().zip(&erf_ref).enumerate() {
+        assert_bitwise(&format!("erf point {k}"), a, b);
+    }
+    for (k, (a, b)) in terf.iter().zip(&terf_ref).enumerate() {
+        assert_bitwise(&format!("terf point {k}"), a, b);
+    }
+    assert!(
+        erf[0].e_corr != terf[0].e_corr,
+        "erf and terf points must differ"
+    );
+    assert!(
+        rs_mp2_lr_rpa_erf_terf_scan(
+            &sys.mol,
+            &sys.obs,
+            &sys.dfbs,
+            &sys.rhf,
+            &base,
+            ErfTerfGrid {
+                omegas: &[],
+                r0s: &r0s
+            },
+            &BOTH
+        )
+        .is_err(),
+        "empty omegas"
+    );
+}
+
 /// A single formulation and a reordered list return the matching entries.
 #[test]
 fn single_formulation_and_order_are_respected() {
@@ -306,33 +376,166 @@ fn t_carries_the_independently_computed_coulomb_drpa() {
     }
 }
 
-/// The preflight estimate does not grow with the number of ω points, covers
-/// each phase of one operator's set, and is tensor-sized.
+/// The preflight estimate does not grow with the number of ω points, and is
+/// exactly the persistent planes plus the largest phase of one operator's
+/// set, with the dRPA phase on the route the default configuration takes:
+/// the aux-basis log-det, which holds its per-worker scratch and no static
+/// eigensolve planes.
+///
+/// Two shapes: at `nao = 414` the in-core AO tensor (build phase) is the
+/// largest phase, at `nao = 100` the dRPA scratch is. Mutation-tested:
+/// charging the static eigensolve planes again (`scan_charge(..).total`)
+/// fails the second shape's equality; dropping the route's scratch fails it
+/// too.
 #[test]
 fn preflight_estimate_is_independent_of_the_number_of_points() {
-    let shape = ferric_rpa::budget::PeakEstimateShape {
-        naux: 1512,
-        nocc: 21,
-        nvir: 393,
-        n_quad: 1,
-        n_workers: 8,
-        n_keep: 1512,
-        grid: None,
-        need_inv_dielectric: false,
-        nao: 414,
-    };
+    use ferric_rpa::budget::{ao_tensor_bytes, quad_scratch_bytes, scan_persistent_bytes};
     let budget = 1usize << 40;
-    let one = scan_peak_bytes(shape, 1, budget);
-    assert_eq!(scan_peak_bytes(shape, 5, budget), one);
-    assert_eq!(scan_peak_bytes(shape, 50, budget), one);
-    // At an ample budget the AO tensor is in core, and the build phase holds
-    // it beside the persistent planes.
-    let ao = ferric_rpa::budget::ao_tensor_bytes(shape);
-    let persistent = ferric_rpa::budget::scan_persistent_bytes(shape);
-    assert!(one >= persistent + ao, "{one} < {persistent} + {ao}");
-    // The dRPA phase holds the eigensolve planes and the full-width scratch.
-    let drpa = ferric_rpa::budget::static_eigensolve_bytes(shape)
-        + ferric_rpa::budget::quad_scratch_bytes(shape);
-    assert!(one >= persistent + drpa);
-    assert!(one > 100_000_000, "estimate is tensor-sized: {one}");
+    for (nao, drpa_dominates) in [(414, false), (100, true)] {
+        let shape = ferric_rpa::budget::PeakEstimateShape {
+            naux: 1512,
+            nocc: 21,
+            nvir: 393,
+            n_quad: 1,
+            n_workers: 8,
+            n_keep: 1512,
+            grid: None,
+            need_inv_dielectric: false,
+            nao,
+        };
+        let one = scan_peak_bytes(shape, 1, budget);
+        assert_eq!(scan_peak_bytes(shape, 5, budget), one);
+        assert_eq!(scan_peak_bytes(shape, 50, budget), one);
+        let nov = shape.nocc * shape.nvir;
+        // At an ample budget the AO tensor is in core.
+        let build =
+            ao_tensor_bytes(shape) + ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
+        let spin = shape.n_workers * shape.nocc * shape.nvir * shape.nvir * 8;
+        let drpa = quad_scratch_bytes(shape);
+        assert_eq!(
+            drpa > build.max(spin),
+            drpa_dominates,
+            "fixture: nao = {nao} must put the largest phase where the test says"
+        );
+        assert_eq!(
+            one,
+            scan_persistent_bytes(shape) + build.max(spin).max(drpa),
+            "nao = {nao}"
+        );
+        assert!(one > 100_000_000, "estimate is tensor-sized: {one}");
+    }
+}
+
+/// `rings = All` returns every per-range term from one run: the Coulomb ring
+/// is the standalone Coulomb dRPA (`kind = "drpa"`'s energy) at the fusion
+/// test's bar, the short-range MP2 is `att-rimp2` (erfc) with its spin parts,
+/// every range has its ring, and no formulation's `e_corr` differs from a
+/// `Needed` scan (bitwise). The Coulomb ring is the same number at every ω.
+#[test]
+fn rings_all_carries_every_range_from_one_run() {
+    let sys = setup(WATER);
+    let all = RsMp2RpaConfig {
+        rings: RingSelection::All,
+        ..Default::default()
+    };
+    let needed = RsMp2RpaConfig::default();
+    let forms = [RsMp2RpaFormulation::DeltaLr];
+    let om = omegas_bohr();
+    let run = |cfg: &RsMp2RpaConfig, f: &[RsMp2RpaFormulation]| {
+        rs_mp2_lr_rpa_scan(&sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, cfg, &om, f).unwrap()
+    };
+    let (a, n) = (run(&all, &forms), run(&needed, &forms));
+    let drpa = ferric_rpa::run_pdep_rpa(
+        &sys.mol,
+        &sys.obs,
+        &sys.dfbs,
+        Operator::coulomb(),
+        &sys.rhf,
+        &all.drpa,
+    )
+    .unwrap();
+    for (r, rn) in a.iter().zip(&n) {
+        assert_eq!(
+            bits(r.e_corr),
+            bits(rn.e_corr),
+            "rings must not move e_corr"
+        );
+        // `Needed` B computes only the long-range ring.
+        assert!(rn.full.ring.is_none() && rn.sr.ring.is_none() && rn.lr.ring.is_some());
+        let coul = r.full.ring.expect("Coulomb ring");
+        assert!(
+            (coul - drpa.e_rpa).abs() < 1e-10,
+            "{coul} vs {}",
+            drpa.e_rpa
+        );
+        assert_eq!(bits(coul), bits(a[0].full.ring.unwrap()));
+        assert!(r.lr.ring.is_some() && r.sr.ring.is_some());
+        assert_eq!(bits_opt(r.lr.ring), bits_opt(rn.lr.ring));
+        // Spin parts add up, and dMP2 is 2·E_OS closed shell.
+        for t in [r.full, r.lr, r.sr] {
+            assert!((t.e_os + t.e_ss - t.e_mp2).abs() < 1e-12);
+            assert_eq!(bits(t.dmp2), bits(2.0 * t.e_os));
+        }
+    }
+    // SR-MP2 is att-rimp2 (erfc) at the same ω, spin parts included.
+    for (i, &w) in om.iter().enumerate() {
+        let att = ferric_mp2::attenuated::attenuated_ri_mp2(
+            &sys.mol,
+            &sys.obs,
+            &sys.dfbs,
+            &sys.rhf,
+            &ferric_mp2::attenuated::AttenuatedMp2Config {
+                omega: w,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let sr = a[i].sr;
+        assert!((sr.e_mp2 - att.mp2_corr).abs() < 1e-12, "w={w}");
+        assert!((sr.e_os - att.spin_components.e_os).abs() < 1e-12);
+        assert!((sr.e_ss - att.spin_components.e_ss).abs() < 1e-12);
+    }
+    // T under All: the same e_corr as a T-only scan, with the long range's
+    // ring now present.
+    let t_all = run(&all, &[RsMp2RpaFormulation::CoupledRings]);
+    let t_needed = run(&needed, &[RsMp2RpaFormulation::CoupledRings]);
+    for (x, y) in t_all.iter().zip(&t_needed) {
+        assert_eq!(bits(x.e_corr), bits(y.e_corr));
+        assert!(x.lr.ring.is_some() && y.lr.ring.is_none());
+    }
+}
+
+/// With the terf split, `rings = All` carries the signed long-range ring and
+/// the SR MP2 equals the terfc RI-MP2 (`att-rimp2`, `att_operator = "terfc"`).
+/// Needs the interpolation tables.
+#[test]
+fn rings_all_terf_sr_is_terfc_rimp2() {
+    if std::env::var("FERRIC_TERF_TABLE_DIR")
+        .map(|d| std::path::Path::new(&d).join("16_4_2.bin").exists())
+        != Ok(true)
+    {
+        eprintln!("SKIP rings all terf: FERRIC_TERF_TABLE_DIR tables absent");
+        return;
+    }
+    let sys = setup(WATER);
+    let r0 = 3.18;
+    let cfg = RsMp2RpaConfig {
+        attenuator: Attenuator::Terf,
+        r0,
+        rings: RingSelection::All,
+        ..Default::default()
+    };
+    let r = rs_mp2_lr_rpa(&sys.mol, &sys.obs, &sys.dfbs, &sys.rhf, &cfg).unwrap();
+    let (sc, _) = ferric_mp2::rimp2::ri_mp2_spin_components(
+        &sys.mol,
+        &sys.obs,
+        &sys.dfbs,
+        Operator::terfc(r0),
+        &sys.rhf,
+        &ferric_mp2::rimp2::RiMp2Config::default(),
+    )
+    .unwrap();
+    assert!((r.sr.e_mp2 - sc.e_total).abs() < 1e-10);
+    assert!((r.sr.e_os - sc.e_os).abs() < 1e-10);
+    assert!(r.full.ring.is_some() && r.lr.ring.is_some() && r.sr.ring.is_some());
 }

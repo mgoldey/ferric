@@ -524,10 +524,19 @@ def cmd_check(args: argparse.Namespace) -> int:
 def cmd_notes(args: argparse.Namespace) -> int:
     v = args.version
     tag = args.build_tag
+    # The tag's CHANGELOG.md section (scripts/release_notes.py), when given:
+    # a nightly or manual run has no tag, so no section.
+    changes = ""
+    if args.changes:
+        body = Path(args.changes).read_text(encoding="utf-8").strip()
+        if not body:
+            print(f"error: --changes {args.changes} is empty", file=sys.stderr)
+            return 1
+        changes = f"## Changes\n\n{body}\n\n"
     print(
         f"""ferric {v}.
 
-## Files
+{changes}## Files
 
 - **PyPI wheels and sdist** (`ferric-{v}-cp310-abi3-...whl`, one per
   platform for every CPython >= 3.10, and `ferric-{v}.tar.gz`):
@@ -601,6 +610,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("notes", help="print the GitHub release notes")
     p.add_argument("--version", required=True)
     p.add_argument("--build-tag", required=True)
+    p.add_argument(
+        "--changes",
+        help="a file holding the tag's CHANGELOG.md section (scripts/release_notes.py)",
+    )
     p.set_defaults(func=cmd_notes)
 
     p = sub.add_parser("pyproject-version", help="print pyproject.toml's version")

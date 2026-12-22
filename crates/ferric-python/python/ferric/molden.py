@@ -50,9 +50,9 @@ treats them as real atoms; the AOs, orbitals and density are unaffected.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
+
+from ._util import _atomic_write
 
 __all__ = ["ao_map", "casscf_natural_orbitals", "orbitals", "to_string", "write"]
 
@@ -365,4 +365,4 @@ def write(path, mol, basis_set, result, title: str | None = None) -> None:
     frame and raises NotImplementedError; a result without orbitals raises
     TypeError. `title` defaults to "ferric <version>".
     """
-    Path(path).write_text(to_string(mol, basis_set, result, title))
+    _atomic_write(path, to_string(mol, basis_set, result, title))

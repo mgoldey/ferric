@@ -367,3 +367,77 @@ fn a_narrow_batch_lowers_the_pool_peak_for_the_same_gradient() {
         case.npts
     );
 }
+
+/// AMBIENT MEMORY, NO POOL. Library and Python callers install no pool, and
+/// the width used to come from `0.8 x MemAvailable` there, so the gradient's
+/// last bits followed whatever else the machine was doing. Inject two readings
+/// of the available RAM: the gradient must be bit-identical.
+///
+/// The fixture is sized so the old sizing differs between the readings while
+/// both runs pass the dense path's allocation gate (which reads the live
+/// budget): a fine grid whose whole-grid working set (~1.3 GB) lies above the
+/// lean reading's budget, which in turn lies above the fixed 256 MiB ceiling.
+/// Reachability guard: a pool holding the lean reading's auto budget (what the
+/// old no-pool sizing used) must split the grid, and one holding the roomy
+/// reading's must not, or the readings could not have differed.
+#[test]
+fn without_a_pool_the_gradient_does_not_follow_ambient_memory() {
+    use ferric_core::memory::{override_available_ram_for_test, resolve_budget, BudgetSource};
+    let _s = CleanSlot::acquire();
+    if resolve_budget(None).source != BudgetSource::AutoDetected {
+        eprintln!("skipped: a budget environment variable is set, nothing is read from the OS");
+        return;
+    }
+    let case = converged("water", "cc-pvdz");
+    let grid = AtomicGridConfig {
+        n_radial: 200,
+        n_angular: 590,
+        ..Default::default()
+    };
+    let npts = ferric_dft::grid::build_atomic_grid(&case.mol, &grid).len();
+    let natoms = case.mol.atoms.len();
+    let grad = || {
+        xc_gradient_closed_gga_from_density_batched(
+            &case.mol,
+            &case.bs,
+            &case.d,
+            "PBE",
+            &grid,
+            case.obs.shell_to_atom(),
+            case.obs.shell_offsets(),
+            case.obs.shell_dims(),
+            None,
+        )
+        .expect("XC gradient")
+    };
+    let old_width = |avail: usize| {
+        override_available_ram_for_test(Some(avail));
+        let budget = resolve_budget(None).bytes;
+        install_global(MemoryPool::with_capacity_bytes(budget));
+        let w = grad_batch_pts_for_test(case.nbf, npts, natoms, false);
+        clear_global();
+        w
+    };
+    const LEAN: usize = 1 << 30;
+    const ROOMY: usize = 64 << 30;
+    let (old_lean, old_roomy) = (old_width(LEAN), old_width(ROOMY));
+    assert!(
+        old_lean < old_roomy,
+        "the old sizing must differ between the readings ({old_lean} vs {old_roomy} of \
+         {npts}), or this test cannot fail"
+    );
+
+    override_available_ram_for_test(Some(LEAN));
+    let lean = grad();
+    override_available_ram_for_test(Some(ROOMY));
+    let roomy = grad();
+    override_available_ram_for_test(None);
+
+    for (a, b) in lean.iter().zip(roomy.iter()) {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "the gradient moved with the available RAM reading: {a} vs {b}"
+        );
+    }
+}
