@@ -140,7 +140,10 @@ or pin `[scf] jk_storage` to change it.
 
 Under `jk_storage = "auto"`, an SCF whose RI-J tensor would not be held in
 memory in any tier computes J by Split-RI-J instead (no stored J tensor), and
-says so with one `ri_j_auto_split` record carrying the `reason`. Its
+says so with one `ri_j_auto_split` record carrying the `reason`: the memory
+budget, or the free memory (then also a changed `ri-jk-route` in the
+certificate). An explicit `ri_j_precision = "f32"` keeps the f32 values
+instead and logs `ri_j_f32_streamed`. The switched run's
 `ri_j_tensor` record then shows `precision` `"f64"`. A free-atom SCF of the
 MINAO guess makes the same choice for its own tensor under a small budget, and
 records it as `guess_ri_j_auto_split` (as its iterations are
