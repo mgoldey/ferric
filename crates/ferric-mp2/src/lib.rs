@@ -96,6 +96,8 @@ pub mod optimize;
 pub(crate) mod orbital_gradient_gemm;
 /// Cayley/exponential orbital rotation helpers for OO-MP2.
 pub mod orbital_rotation;
+/// Occupied-pair integral blocks `(ia|jb)` one pair at a time, from store panels.
+pub mod ov_pairs;
 /// Pair-packed particle–particle ladder (dense and RI panel routes) of the
 /// closed-shell CC and MP3 amplitude methods.
 pub mod packed_ladder;
