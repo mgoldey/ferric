@@ -6,7 +6,7 @@ use ferric_core::blas_threads::{
     current_blas_threads, effective_blas_threads, init_threading, opt_in_blas_threads,
     set_serial_blas_threads, with_blas_threads,
 };
-use ferric_core::exec::{in_pool, on_driver, Exec, WorkerWidth};
+use ferric_core::exec::{in_pool, may_use_device, on_driver, Exec, WorkerWidth};
 use ndarray::Array2;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -236,6 +236,41 @@ fn a_kernel_opens_no_region_inside_a_tile() {
             assert_eq!(Exec::until_migrated().fans_out(), threads > 1);
         });
     }
+}
+
+/// Device use is refused everywhere inside a pool, so the choice cannot follow
+/// which worker takes a job. FAILS with `on_driver()` as the test: the driver of
+/// an `in_pool` pool also runs jobs of a plain loop, and those then say yes while
+/// the same loop's other jobs say no (asserted for the 1-thread pool, where the
+/// driver runs them all).
+#[test]
+fn a_device_is_used_outside_every_pool_only() {
+    use rayon::prelude::*;
+    let _g = alone();
+    assert!(may_use_device());
+    // One tile runs on the calling thread, outside any pool.
+    Exec::driver().tiles_into(vec![()], |()| assert!(!may_use_device()));
+    for threads in POOLS {
+        let p = pool(threads);
+        let plain_loop = || -> (Vec<bool>, Vec<bool>) {
+            assert!(!may_use_device(), "{threads} threads");
+            (0..200)
+                .into_par_iter()
+                .map(|_| (may_use_device(), on_driver()))
+                .unzip()
+        };
+        let (device, driver) = in_pool(&p, plain_loop);
+        assert!(!device.contains(&true), "{threads} threads");
+        assert!(
+            threads > 1 || !driver.contains(&false),
+            "no leak to guard against"
+        );
+        assert!(
+            !p.install(plain_loop).0.contains(&true),
+            "{threads} threads"
+        );
+    }
+    assert!(may_use_device());
 }
 
 /// `wide` runs at the serial-section count, tiles inside it at one thread, and

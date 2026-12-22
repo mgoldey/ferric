@@ -112,9 +112,24 @@ fn place() -> Place {
 }
 
 /// Whether the current thread is outside every parallel region: where a region
-/// may be opened, and where work may go to a device.
+/// may be opened.
+///
+/// Also true in the jobs of a plain rayon loop (`par_iter`) that the driver of an
+/// [`in_pool`] pool runs itself: rayon does not say that it took one. The same
+/// loop's jobs on the other workers get false. So this may decide where work
+/// runs, never what is computed; for a device use [`may_use_device`].
 pub fn on_driver() -> bool {
     place() == Place::Driver
+}
+
+/// Whether work may go to a device from here: on a driver outside every rayon
+/// pool.
+///
+/// A device rounds differently from the CPU, so this must not follow which
+/// worker picked up a job. Inside a pool, [`in_pool`] included, it is always
+/// false (see [`on_driver`]).
+pub fn may_use_device() -> bool {
+    rayon::current_thread_index().is_none() && on_driver()
 }
 
 /// Run `f` on `pool` as its driver: `f` may open regions, which run on `pool`.
@@ -122,7 +137,7 @@ pub fn on_driver() -> bool {
 ///
 /// [`Exec::wide`] stays at one BLAS thread in here: OpenBLAS's threads are not
 /// the pool's, so a raised count would add cores the pool was sized to leave
-/// alone.
+/// alone. Devices are not used in here either ([`may_use_device`]).
 pub fn in_pool<R: Send>(pool: &rayon::ThreadPool, f: impl FnOnce() -> R + Send) -> R {
     pool.install(|| {
         let _mark = Marked::set(Mark::Driver);

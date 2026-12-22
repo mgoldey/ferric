@@ -934,7 +934,7 @@ fn try_device_gemm(
     let GpuStatus::Ready(info) = ferric_core::gpu::status() else {
         return false;
     };
-    if !ferric_core::exec::on_driver() {
+    if !ferric_core::exec::may_use_device() {
         note_cpu(CpuReason::InsideRayonWorker);
         return false;
     }
