@@ -16,7 +16,6 @@ use crate::einsum_dyn_into;
 use crate::store::{placed, PanelStore, Panels, Residency, Tier};
 use ferric_core::blas_threads::with_blas_threads;
 use ferric_core::FerricError;
-use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayD, ArrayView2, ArrayViewMut2, IxDyn};
 use rayon::prelude::*;
 
@@ -275,14 +274,38 @@ fn w_rows_gemm(
     beta: f64,
 ) -> Result<(), FerricError> {
     let m = (b1 - b0) * nd;
-    let mut o = ArrayViewMut2::from_shape((m, nc), out)
+    let gemm_err = |e| FerricError::General(format!("packed ladder W rows: {e}"));
+    let mut o = ArrayViewMut2::from_shape((m, nc), &mut *out)
         .map_err(|e| FerricError::General(format!("packed ladder W rows: {e}")))?;
-    let (bd, ac) = (s![.., b0 * nd..b1 * nd], s![.., a * nc..(a + 1) * nc]);
+    let ac = a * nc..(a + 1) * nc;
+    // The einsum sums over P in blocks of GEMM_K_BLOCK = 128 rows. On the
+    // alpha B_vv of the benzene cation (cc-pVDZ, 420 aux rows, 93 virtuals),
+    // against doubly compensated sums, five row ranges: rms error 0.6e-18 to
+    // 1.1e-18 in blocks of 128, 1.2e-18 to 1.6e-18 as one GEMM (geometric mean
+    // 1.6 times larger), 1.0e-18 to 1.8e-18 in blocks of 256. The blocks cost
+    // about 12% more CPU time in a UCCSD that rebuilds its rows every
+    // iteration.
     // out[(b,d), c] = Σ_P R[P,(b,d)] L[P,(a,c)]
-    general_mat_mul(1.0, &r_flat.slice(bd).t(), &l_flat.slice(ac), beta, &mut o);
+    einsum_dyn_into(
+        "pm,pn->mn",
+        r_flat.slice(s![.., b0 * nd..b1 * nd]).into_dyn(),
+        l_flat.slice(s![.., ac.clone()]).into_dyn(),
+        o.view_mut().into_dyn(),
+        1.0,
+        beta,
+    )
+    .map_err(gemm_err)?;
     if let Some(x) = x_flat {
         // += Σ_P X[P,(b,d)] R[P,(a,c)]
-        general_mat_mul(1.0, &x.slice(bd).t(), &r_flat.slice(ac), 1.0, &mut o);
+        einsum_dyn_into(
+            "pm,pn->mn",
+            x.slice(s![.., b0 * nd..b1 * nd]).into_dyn(),
+            r_flat.slice(s![.., ac]).into_dyn(),
+            o.view_mut().into_dyn(),
+            1.0,
+            1.0,
+        )
+        .map_err(gemm_err)?;
     }
     Ok(())
 }
