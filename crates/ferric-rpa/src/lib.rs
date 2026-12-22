@@ -39,8 +39,6 @@ pub mod certificate;
 pub mod channel;
 /// PDEP-RPA configuration: eigensolver, quadrature, chi0 backend, sparsity.
 pub mod config;
-/// Davidson eigensolver for the static dielectric matrix.
-pub mod davidson;
 /// Diagnostic RI-dRPA energy for cross-validation.
 pub mod diagnostics;
 /// Dispersion coefficients: isotropic/anisotropic C6 via Casimir-Polder integration.
@@ -61,8 +59,6 @@ pub mod exchange_variants;
 pub mod gradient;
 /// Analytic closed-shell RI-dRPA nuclear gradient (Z-vector relaxed densities).
 pub mod gradient_analytic;
-/// Block Lanczos eigensolver for the static dielectric matrix.
-pub mod lanczos;
 /// Laplace-separable chi0 kernel for the PDEP dielectric matvec.
 pub mod laplace_chi0;
 /// MPI-distributed PDEP-RPA frequency quadrature.
@@ -89,6 +85,8 @@ pub mod screen;
 /// Boys-localized seed vectors for the dielectric eigensolver (no production caller). Research route, feature `research`.
 #[cfg(feature = "research")]
 pub mod seeds;
+/// Eigenpairs of the static dielectric matrix.
+pub mod static_eigs;
 /// Dense Sternheimer (Adler-Wiser) chi0 and dielectric matrix evaluation.
 pub mod sternheimer;
 /// Sparse Sternheimer chi0 via Boys-screened B-tiles.
@@ -99,7 +97,6 @@ pub mod timing;
 /// SR-MP2 + LR-RPA scan).
 pub mod u_b_ov_store;
 
-pub use lanczos::{run_lanczos_full_rank, run_lanczos_seeded, LanczosResult};
 pub use rs_mp2_rpa::{
     open_scan_plan, rs_mp2_lr_rpa, rs_mp2_lr_rpa_erf_terf_scan, rs_mp2_lr_rpa_erf_terf_scan_on,
     rs_mp2_lr_rpa_on, rs_mp2_lr_rpa_points, rs_mp2_lr_rpa_points_on, rs_mp2_lr_rpa_r0_scan,
@@ -132,13 +129,16 @@ pub use exchange_variants::{
     RpaVariant, RpaVariantsConfig, RpaVariantsResult, RpaxChannel, RpaxResult, VariantOutcome,
 };
 pub use screen::{build_screened_bov, build_screened_bov_boys, ScreenedBov};
+pub use static_eigs::{
+    full_rank_dense_static_eigs, full_rank_static_eigs, operator_static_eigs, StaticEigs,
+};
 
 /// Crate-wide serialization for tests that SET or transitively READ the
 /// process-global `FERRIC_MEM_BUDGET_GB` / `FERRIC_LANCZOS_PANEL` / legacy
-/// budget env vars. `ao_rpa`, `lanczos`, and `rs_mp2_rpa` each independently
+/// budget env vars. `ao_rpa`, `static_eigs`, and `rs_mp2_rpa` each independently
 /// mutate one of these (a private per-module lock cannot stop a cross-module
-/// race — e.g. `lanczos_panel_width_honors_explicit_budget_argument` asserts
-/// the NO-env-set default (256) via `lanczos::lanczos_panel_width`, which
+/// race — e.g. `panel_width_honors_explicit_budget_argument` asserts
+/// the NO-env-set default (256) via `static_eigs::panel_width`, which
 /// transitively calls `ferric_core::memory::resolve_budget`; a concurrently-
 /// running test elsewhere in this crate that `set_var`s `FERRIC_MEM_BUDGET_GB`
 /// mid-flight flips that assertion — observed twice under parallel test
@@ -155,7 +155,7 @@ pub(crate) static TEST_BUDGET_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex:
 /// process. It also cannot help when the value comes from the ENVIRONMENT
 /// rather than a sibling test -- ci.yml sets `FERRIC_MEM_BUDGET_GB: "3"`
 /// workflow-wide, which is what broke
-/// `lanczos_panel_width_honors_explicit_budget_argument` (got 986, expected
+/// `panel_width_honors_explicit_budget_argument` (got 986, expected
 /// 256) the moment the test tier was sharded into separate processes.
 ///
 /// A test whose precondition is "no budget env var" must ENFORCE it. Take the
@@ -358,15 +358,12 @@ pub struct PdepRpaResult {
     pub inv_dielectric_freq: Option<Vec<Array2<f64>>>,
     /// RI-dRPA sanity-check energy (None unless run_diagnostics=true).
     pub e_rpa_dft_diag: Option<f64>,
-    /// Whether the static-dielectric eigensolve (Davidson or Lanczos, per
-    /// `config.eigensolver`) met its residual-norm convergence tolerance.
-    /// `false` means the eigenvalues/eigenpotentials above are the
-    /// eigensolver's best-effort Ritz pairs after exhausting its iteration
-    /// budget, not verified eigenpairs — Davidson itself hard-errors instead
-    /// of ever returning `false` here (see [`davidson::DavidsonResult`]), so
-    /// in practice only the Lanczos path (the default eigensolver) can set
-    /// this `false`. Callers that need a hard guarantee should check this
-    /// explicitly; the CLI and Python bindings only warn.
+    /// Whether the static eigensolve gave eigenpairs
+    /// ([`static_eigs::StaticEigs::converged`]). `false` only under
+    /// [`Eigensolver::Davidson`] with `eigensolver_max_vecs` (or its
+    /// budget-derived default) below `naux`: the energy above is then built on
+    /// Ritz pairs of unknown error, fewer than were asked for. Callers that
+    /// need a guarantee should check this; the CLI and Python bindings only warn.
     pub eigensolver_converged: bool,
     /// Which construction produced `e_rpa` (see [`energy_route`]). On
     /// [`RpaEnergyRoute::AuxBasisLogDet`] no static eigensolve ran, so
@@ -685,16 +682,9 @@ pub(crate) fn preflight_check_closed_shell(
 /// bring roughly 4 co-resident copies, so a quarter of the budget is allotted
 /// and divided by `4 · naux · 8`.
 ///
-/// Capped at the historical `3 · naux`, so an ample budget reproduces the
-/// previous behavior exactly and only memory-constrained runs shrink the
-/// subspace. Floored at a small multiple so Davidson always has room to build a
-/// meaningful subspace — a cap of 1 or 2 would converge nothing.
-///
-/// Shrinking the subspace changes the converged eigenpairs only within
-/// `eigensolver_conv_thresh` (Davidson restarts from the current Ritz vectors
-/// when the basis fills, so the iterates, not the convergence criterion,
-/// depend on the cap); mostly it changes the iteration count. That is the
-/// difference from the MO-stream chunk, which k-blocks an accumulation.
+/// Capped at `3 · naux`. A cap below `naux` truncates the subspace: the
+/// eigenpairs are then Ritz pairs of unknown error and the result is marked
+/// unconverged ([`static_eigs::projected_static_eigs`]).
 /// Pure: the Davidson arms report a cap at its floor
 /// ([`warn_if_davidson_collapsed`]).
 fn davidson_default_max_vecs(naux: usize, budget_bytes: usize) -> usize {
@@ -922,19 +912,8 @@ pub(crate) fn run_pdep_rpa_eigensolve(
         config.eigensolver_max_vecs
     };
 
-    // NOTE: these are references, not `b_ov.clone()` /
-    // `eps_occ.clone()` / `eps_vir.clone()` owned copies moved into the
-    // Davidson/Lanczos matvec closures below. None of
-    // run_davidson_seeded/run_davidson_static/run_lanczos_full_rank_budgeted
-    // require `'static` (they call `matvec` synchronously within their own
-    // call frame, never spawning a thread or storing the closure past the
-    // call — confirmed by reading davidson.rs/lanczos.rs), and `inter` (the
-    // source of `b_ov`) is borrowed for this whole function's body (it's
-    // read again below at `inter.v_inv_sqrt.t().dot(...)`), so the closures can
-    // safely capture plain references instead. At benzene aug-cc-pVQZ scale
-    // (naux≈2976, nov≈61740) `b_ov.clone()` alone would be ~1.4 GB — a pure
-    // aliasing change, zero numerical effect (see `dense_legacy_path_clone_
-    // elimination_is_bit_identical` regression test in this module).
+    // References, not clones: the eigensolves call these closures within their
+    // own frame, and `b_ov` alone is GBs at benzene/aug-cc-pVQZ.
     let b_ov_ref = b_ov;
     let eps_occ_ref = &eps_occ;
     let eps_vir_ref = &eps_vir;
@@ -1021,140 +1000,41 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     _t_screen_build.end();
 
     let _t_eig = crate::timing::Stage::start("pdep:eigensolve(Davidson/Lanczos)");
-    let davidson_result = match (config.eigensolver, screened_bov_opt.as_ref()) {
-        // --- Sparse Boys-screened path ---
-        (Eigensolver::Davidson, Some(sb)) => {
+    // Every arm asks for all naux pairs. An iterative solve for the modes above
+    // the threshold loses here: RI aux sets have ~20-30 functions/atom, so
+    // physical thresholds keep 58-86% of the modes (<1% in a plane-wave basis),
+    // and at that fraction one SYRK + eigh beats narrow Krylov blocks (C8/DZ
+    // 0.5 s vs 1.4 s, C8/TZ 3.3 s vs > 10 min). Truncation saves in the
+    // quadrature stage, after the eigensolve.
+    let static_eigs = match (config.eigensolver, screened_bov_opt.as_ref()) {
+        (Eigensolver::Davidson, sb) => {
             warn_if_davidson_collapsed(config, naux, max_vecs);
-            // Seed: localized-occupied → aux projection. Columns of the per-
-            // orbital tile summed over virtuals and scattered back to full
-            // naux via p_lists, then QR-orthonormalized. This is the "Boys
-            // as seed" effect — falls out of the screened representation.
-            let seed = build_boys_screened_seed(sb)?;
-            let eps_vir_seed = eps_vir.clone();
-            let sb_ref = sb;
-            davidson::run_davidson_seeded(
-                seed,
-                |v_mat: &Array2<f64>, omega: f64| {
-                    sternheimer_sparse::dielectric_matrix_screened(
-                        v_mat,
-                        sb_ref,
-                        &eps_vir_seed,
-                        omega,
-                    )
-                },
-                config.eigensolver_conv_thresh,
-                max_vecs,
-                naux,
-                false,
-            )?
+            let laplace_q = laplace_for_davidson.as_ref();
+            // The Boys seed comes from the screened tiles, summed over virtuals.
+            let seed = match sb {
+                Some(sb) => Some(build_boys_screened_seed(sb)?),
+                None if use_atom_seed => Some(build_atom_seed(dfbs)?),
+                None => None,
+            };
+            static_eigs::projected_static_eigs(naux, max_vecs, seed, |v| match sb {
+                Some(sb) => sternheimer_sparse::dielectric_matrix_screened(v, sb, eps_vir_ref, 0.0),
+                None => dielectric_apply(v, b_ov_ref, eps_occ_ref, eps_vir_ref, 0.0, laplace_q),
+            })?
         }
         (Eigensolver::Lanczos, Some(sb)) => {
-            let seed = build_boys_screened_seed(sb)?;
-            let block_size = seed.ncols().max(1);
-            let max_iter = (max_vecs / block_size).max(8);
-            let eps_vir_lz = eps_vir.clone();
-            let sb_ref = sb;
-            let matvec = |v: &Array2<f64>| -> Array2<f64> {
-                sternheimer_sparse::dielectric_apply_screened(v, sb_ref, &eps_vir_lz, 0.0)
-            };
-            let lz = lanczos::run_lanczos_seeded(
-                seed,
-                matvec,
-                naux,
-                max_iter,
-                config.eigensolver_conv_thresh,
-                config.verbose,
-            )?;
-            if !lz.converged {
-                eprintln!(
-                    "warning: PDEP eigenpotentials and the RPA energy built on them are \
-                     best-effort: the Boys-screened Lanczos eigensolve did not converge ({})",
-                    lanczos::lanczos_stall_summary(&lz, config.eigensolver_conv_thresh)
-                );
-            }
-            davidson::DavidsonResult {
-                eigenvalues: lz.eigenvalues,
-                eigenvectors: lz.eigenvectors,
-                converged: lz.converged,
-            }
+            static_eigs::operator_static_eigs(naux, sb.n_occ_loc.min(naux), |v| {
+                sternheimer_sparse::dielectric_apply_screened(v, sb, eps_vir_ref, 0.0)
+            })?
         }
-        // --- Dense legacy path ---
-        (Eigensolver::Davidson, None) => {
-            warn_if_davidson_collapsed(config, naux, max_vecs);
-            if use_atom_seed {
-                let seed = build_atom_seed(dfbs)?;
-                let laplace_q = laplace_for_davidson.as_ref();
-                davidson::run_davidson_seeded(
-                    seed,
-                    |v_mat: &Array2<f64>, omega: f64| {
-                        dielectric_apply(
-                            v_mat,
-                            b_ov_ref,
-                            eps_occ_ref,
-                            eps_vir_ref,
-                            omega,
-                            laplace_q,
-                        )
-                    },
-                    config.eigensolver_conv_thresh,
-                    max_vecs,
-                    naux,
-                    false,
-                )?
-            } else {
-                let laplace_q = laplace_for_davidson.as_ref();
-                davidson::run_davidson_static(
-                    naux,
-                    |v_mat: &Array2<f64>, omega: f64| {
-                        dielectric_apply(
-                            v_mat,
-                            b_ov_ref,
-                            eps_occ_ref,
-                            eps_vir_ref,
-                            omega,
-                            laplace_q,
-                        )
-                    },
-                    config.eigensolver_conv_thresh,
-                    max_vecs,
-                    naux,
-                    false,
-                )?
-            }
-        }
-        // Targeted Lanczos is structurally unwinnable in the RI-GTO picture.
-        // RI aux sets have ~20-30 functions/atom, so the PDEP mode fraction at
-        // physical thresholds is 58-86% (vs <1% in WEST's PW basis). At M/naux
-        // >40%, Krylov iteration (narrow m=26 GEMMs, poor BLAS saturation) is
-        // slower than one dense SYRK+eigh. Measured: C8/DZ eigensolve 0.5s
-        // dense vs 1.4s targeted; C8/TZ dense 3.3s, targeted >10min.
-        // PDEP truncation savings come from the quadrature stage, not the
-        // eigensolve, and post-eigensolve filtering already delivers them.
+        // With `Chi0Backend::Laplace` the matrix diagonalized is the Laplace one.
         (Eigensolver::Lanczos, None) => {
-            // Full-rank identity seed (τ=0 or gradient path). Block Lanczos
-            // with the naux-wide identity seed collapses to a single dense
-            // eigh of A = ε̃(0) = I + Π. Assembles A in column-panels so the
-            // matvec never materializes the whole naux-wide block at once.
-            // Same χ₀ backend as the Davidson arm and the open-shell Lanczos
-            // arm: with `Chi0Backend::Laplace` the static ε̃(0) being
-            // diagonalized is the Laplace one, not the dense one. Either way
-            // one SYRK of B∘s(0) (lanczos::full_rank_static_eigs).
             let scale = laplace_chi0::static_scale_factors(
                 eps_occ_ref,
                 eps_vir_ref,
                 4.0,
                 laplace_for_davidson.as_ref(),
             )?;
-            let lz = lanczos::full_rank_static_eigs(
-                &[(b_ov_ref, &scale)],
-                naux,
-                config.memory_budget_bytes,
-            )?;
-            davidson::DavidsonResult {
-                eigenvalues: lz.eigenvalues,
-                eigenvectors: lz.eigenvectors,
-                converged: lz.converged,
-            }
+            static_eigs::full_rank_static_eigs(&[(b_ov_ref, &scale)], config.memory_budget_bytes)?
         }
     };
     _t_eig.end();
@@ -1172,10 +1052,10 @@ pub(crate) fn run_pdep_rpa_eigensolve(
 
     // Step 4: Truncate by departure from identity (|λ_α(0) − 1| > trunc_thresh;
     // trunc_thresh = 0 keeps every mode, see PdepRpaConfig::n_kept_modes).
-    let n_keep = config.n_kept_modes(&davidson_result.eigenvalues);
+    let n_keep = config.n_kept_modes(&static_eigs.eigenvalues);
 
-    let eigenvalues_static: Vec<f64> = davidson_result.eigenvalues[..n_keep].to_vec();
-    let eigenvectors = davidson_result
+    let eigenvalues_static: Vec<f64> = static_eigs.eigenvalues[..n_keep].to_vec();
+    let eigenvectors = static_eigs
         .eigenvectors
         .slice(ndarray::s![.., ..n_keep])
         .to_owned();
@@ -1198,7 +1078,7 @@ pub(crate) fn run_pdep_rpa_eigensolve(
         n_keep,
         quad_freqs,
         quad_weights,
-        eigensolver_converged: davidson_result.converged,
+        eigensolver_converged: static_eigs.converged(),
         laplace_chi0_quad,
     })
 }
@@ -1451,7 +1331,7 @@ fn check_metric_factor(f: &Array2<f64>, naux: usize) -> Result<(), String> {
 ///
 /// The `(Eigensolver::Lanczos, Chi0Sparsity::Dense)` arm of
 /// `run_pdep_rpa_eigensolve` (full-rank identity seed →
-/// [`lanczos::run_lanczos_full_rank_budgeted`], i.e. one dense `eigh` of
+/// [`static_eigs::full_rank_dense_static_eigs`], i.e. one dense `eigh` of
 /// `ε̃(0) = I + Π(0)`), the same [`PdepRpaConfig::n_kept_modes`] count, then
 /// the same frequency evaluators and energy integrators as
 /// [`run_pdep_rpa_from_intermediates`]. Fed the molecular `inter` and
@@ -1572,10 +1452,9 @@ pub fn run_pdep_rpa_from_parts(
     )?;
 
     // Eigensolve: the (Lanczos, Dense) full-rank arm, verbatim.
-    let lz = lanczos::full_rank_dense_static_eigs(
+    let lz = static_eigs::full_rank_dense_static_eigs(
         b_ov,
         (eps_occ, eps_vir),
-        naux,
         config.memory_budget_bytes,
     )?;
     let n_keep = config.n_kept_modes(&lz.eigenvalues);
@@ -1649,7 +1528,7 @@ pub fn run_pdep_rpa_from_parts(
         eigenvalues_freq,
         inv_dielectric_freq,
         e_rpa_dft_diag,
-        eigensolver_converged: lz.converged,
+        eigensolver_converged: lz.converged(),
         route: RpaEnergyRoute::StaticEigenbasis,
     })
 }
@@ -2275,93 +2154,45 @@ fn u_pdep_rpa_core(
         }
     };
 
-    // Eigensolve. Lanczos is preferred per [[ferric-rpa-status]]; Davidson
-    // is kept as fallback to mirror the closed-shell dispatch.
-    // NOTE (memory fix): these were `inter_a.b_ov.clone()` / `inter_b.b_ov
-    // .clone()` plus owned copies of the four eigenvalue vectors, so the
-    // matvec closures below could `move` owned data into themselves.
-    //
-    // The closed-shell path above already removed exactly these clones (see
-    // its "NOTE (2026-07-21 memory fix)"), for reasons that apply verbatim
-    // here: neither `run_lanczos_full_rank_budgeted` nor `run_davidson_static`
-    // requires `'static` — both call `matvec` synchronously inside their own
-    // call frame, never spawning a thread and never storing the closure past
-    // the call — so a plain borrow suffices. The U path was simply never
-    // given the same treatment.
-    //
-    // The cost of the omission is worse here than it was closed-shell,
-    // because `inter_a`/`inter_b` are NOT dropped after the eigensolve: they
-    // are read again below (`inter_a.v_inv_sqrt`, and both `b_ov`s feed the
-    // frequency channels), so each clone was co-resident with its original for
-    // the entire eigensolve AND quadrature stage — `2 * naux * (nocc_a*nvir_a
-    // + nocc_b*nvir_b) * 8` bytes of pure duplicate.
-    //
-    // It also made the pre-flight gate above under-count: that gate sums
-    // `estimate_peak_bytes` once per spin, i.e. ONE b_ov per spin, so it
-    // missed the dominant term by ~2x — the guard under-reported exactly the
-    // allocation that dominates this path.
-    //
-    // Pure aliasing change: the closures read the same values from the same
-    // buffers, so every number produced is bit-identical.
+    // References, not clones: both `b_ov`s are read again by the frequency loop.
     let b_a = &inter_a.b_ov;
     let b_b = &inter_b.b_ov;
     let ea_o = eps_occ_a;
     let ea_v = eps_vir_a;
     let eb_o = eps_occ_b;
     let eb_v = eps_vir_b;
-    let lap_for_solver = laplace_pair.clone();
-
     let _t_eig = crate::timing::Stage::start("updep:eigensolve(Davidson/Lanczos)");
-    let davidson_result = match (config.eigensolver, lap_for_solver) {
-        (Eigensolver::Lanczos, lap_opt) => {
-            // Full-rank identity seed → single dense eigh of the spin-summed
-            // ε̃_U(0) = I + Π_α + Π_β, assembled by one SYRK of B_σ∘s_σ(0) per
-            // spin into one triangle (lanczos::full_rank_static_eigs), with
-            // each spin's own Laplace quadrature on that backend.
-            let lap = lap_opt.as_ref();
+    let lap = laplace_pair.as_ref();
+    let static_eigs = match config.eigensolver {
+        // The spin-summed ε̃_U(0) = I + Π_α + Π_β, one SYRK of B_σ∘s_σ(0) per spin
+        // into one triangle, with each spin's own Laplace quadrature.
+        Eigensolver::Lanczos => {
             let s_a = laplace_chi0::static_scale_factors(ea_o, ea_v, 2.0, lap.map(|p| &p.0))?;
             let s_b = laplace_chi0::static_scale_factors(eb_o, eb_v, 2.0, lap.map(|p| &p.1))?;
-            let lz = lanczos::full_rank_static_eigs(
+            static_eigs::full_rank_static_eigs(
                 &[(b_a, &s_a), (b_b, &s_b)],
-                naux,
                 config.memory_budget_bytes,
-            )?;
-            davidson::DavidsonResult {
-                eigenvalues: lz.eigenvalues,
-                eigenvectors: lz.eigenvectors,
-                converged: lz.converged,
-            }
-        }
-        (Eigensolver::Davidson, lap_opt) => {
-            warn_if_davidson_collapsed(config, naux, max_vecs);
-            let lap = lap_opt;
-            davidson::run_davidson_static(
-                naux,
-                move |v_mat: &Array2<f64>, omega: f64| {
-                    let chan_a = channel::RpaChannel::new(b_a, ea_o, ea_v);
-                    let chan_b = channel::RpaChannel::new(b_b, eb_o, eb_v);
-                    match &lap {
-                        None => sternheimer::dielectric_apply_unrestricted(
-                            v_mat, &chan_a, &chan_b, omega,
-                        ),
-                        Some((qa, qb)) => laplace_chi0::dielectric_matrix_laplace_unrestricted(
-                            v_mat, &chan_a, qa, &chan_b, qb, omega,
-                        ),
-                    }
-                },
-                config.eigensolver_conv_thresh,
-                max_vecs,
-                naux,
-                false,
             )?
         }
+        Eigensolver::Davidson => {
+            warn_if_davidson_collapsed(config, naux, max_vecs);
+            static_eigs::projected_static_eigs(naux, max_vecs, None, |v| {
+                let chan_a = channel::RpaChannel::new(b_a, ea_o, ea_v);
+                let chan_b = channel::RpaChannel::new(b_b, eb_o, eb_v);
+                match lap {
+                    None => sternheimer::dielectric_apply_unrestricted(v, &chan_a, &chan_b, 0.0),
+                    Some((qa, qb)) => laplace_chi0::dielectric_matrix_laplace_unrestricted(
+                        v, &chan_a, qa, &chan_b, qb, 0.0,
+                    ),
+                }
+            })?
+        }
     };
-
     _t_eig.end();
-    let n_keep = config.n_kept_modes(&davidson_result.eigenvalues);
+    let n_keep = config.n_kept_modes(&static_eigs.eigenvalues);
 
-    let eigenvalues_static: Vec<f64> = davidson_result.eigenvalues[..n_keep].to_vec();
-    let eigenvectors = davidson_result
+    let eigenvalues_static: Vec<f64> = static_eigs.eigenvalues[..n_keep].to_vec();
+    let eigenvectors = static_eigs
         .eigenvectors
         .slice(ndarray::s![.., ..n_keep])
         .to_owned();
@@ -2440,7 +2271,7 @@ fn u_pdep_rpa_core(
         eigenvalues_freq,
         inv_dielectric_freq,
         e_rpa_dft_diag,
-        eigensolver_converged: davidson_result.converged,
+        eigensolver_converged: static_eigs.converged(),
         route: RpaEnergyRoute::StaticEigenbasis,
     })
 }

@@ -6,9 +6,9 @@
 use crate::davidson::{
     davidson_symmetric, Expand, NullDirection, Outcome, Restart, SymmetricOptions,
 };
-use crate::operator::{columns_to_vecs, to_columns, MatrixOperator, SymmetricOperator};
+use crate::operator::{columns_to_vecs, MatrixOperator, SymmetricOperator};
 use crate::precond::Olsen;
-use crate::{BlockOperator, RitzPairs};
+use crate::BlockOperator;
 use ferric_core::davidson::{
     guess_indices, guess_vectors, negative_omega_sq_error, resolve_space, DavidsonOutcome,
     DavidsonSettings, NEGATIVE_OMEGA_SQ, POSITIVE_ROOT,
@@ -80,18 +80,7 @@ where
     let floor = Some(POSITIVE_ROOT);
     lowest_from_diagonal(&mut op, diag, n_roots, settings, floor, Tier::Memory)?
         .converged("TDA")
-        .map(|p| columns(diag.len(), p))
-}
-
-/// The pairs with their vectors as matrix columns.
-fn columns(dim: usize, p: RitzPairs) -> DavidsonOutcome {
-    DavidsonOutcome {
-        vectors: to_columns(dim, &p.vectors),
-        eigenvalues: Array1::from(p.eigenvalues),
-        residuals: p.residuals,
-        iterations: p.iterations,
-        products: p.products,
-    }
+        .map(|p| p.into_response_outcome(diag.len()))
 }
 
 /// `H = Δ^½ (A+B) Δ^½`, with the Casida residual as its residual norm.
@@ -143,7 +132,7 @@ where
 /// Then `(A−B)^½ = Δ^½`, and the Casida problem is the symmetric
 /// `H z = Ω² z`, `H = Δ^½ (A+B) Δ^½`, solved with one correction per
 /// unconverged root (PySCF's `TDDFTNoHybrid`) instead of the two of
-/// [`davidson_casida`](ferric_core::davidson::davidson_casida), and the
+/// [`davidson_casida`](crate::casida::davidson_casida), and the
 /// preconditioner `Δ²` (H's diagonal without the coupling). With unit `z`,
 /// `X+Y = Ω^{-½} Δ^½ z` carries `(X+Y)·(X−Y) = 1` for
 /// `X−Y := (A+B)(X+Y)/Ω`, as the dense solve and the general one.
@@ -190,5 +179,5 @@ where
         *z = op.scale(z);
         z.iter_mut().for_each(|x| *x /= root);
     }
-    Ok(columns(delta.len(), p))
+    Ok(p.into_response_outcome(delta.len()))
 }

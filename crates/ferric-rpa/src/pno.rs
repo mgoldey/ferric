@@ -233,7 +233,6 @@ pub fn run_pdep_rpa_osv(
     config: &crate::PdepRpaConfig,
     t_osv: f64,
 ) -> Result<(f64, usize, usize), FerricError> {
-    use crate::lanczos;
     use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
 
     let mp2_cfg = RiMp2Config {
@@ -256,43 +255,11 @@ pub fn run_pdep_rpa_osv(
     // function purely to leave an unread copy behind in `dnv`.
     let b_ov = dnv.b_ov_pno;
 
-    // Davidson/Lanczos eigensolve with identity seed (matches the closed-
-    // shell test path for trunc_thresh=0).
-    let seed = Array2::<f64>::eye(naux);
-    let max_iter = if config.eigensolver_max_vecs == 0 {
-        3 * naux
-    } else {
-        config.eigensolver_max_vecs
-    };
-
-    // Borrowed, not cloned: `run_lanczos_seeded` takes `F: Fn(&Array2<f64>) ->
-    // Array2<f64>` with no `'static` bound and calls `matvec` synchronously
-    // within its own call frame (it never spawns a thread and never stores the
-    // closure past the call), so the closure can capture references. Cloning
-    // put a THIRD copy of the same tensor live alongside `dnv.b_ov_pno` and
-    // `b_ov`; this is the same aliasing fix the closed-shell driver in `lib.rs`
-    // applied on 2026-07-21. Pure aliasing — the closure reads the same values.
-    let b_ref = &b_ov;
-    let eo = &eps_occ;
-    let ev = &eps_vir;
-    let matvec = move |v: &Array2<f64>| -> Array2<f64> {
-        crate::sternheimer::dielectric_apply(v, b_ref, eo, ev, 0.0)
-    };
-    let lz = lanczos::run_lanczos_seeded(
-        seed,
-        matvec,
-        naux,
-        max_iter,
-        config.eigensolver_conv_thresh,
-        config.verbose,
+    let lz = crate::static_eigs::full_rank_dense_static_eigs(
+        &b_ov,
+        (&eps_occ, &eps_vir),
+        config.memory_budget_bytes,
     )?;
-    if !lz.converged {
-        eprintln!(
-            "warning: OSV/PNO eigenpotentials are best-effort: the Lanczos eigensolve did \
-             not converge ({})",
-            lanczos::lanczos_stall_summary(&lz, config.eigensolver_conv_thresh)
-        );
-    }
     let eigvals = &lz.eigenvalues;
     let eigvecs = &lz.eigenvectors;
 

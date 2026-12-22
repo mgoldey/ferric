@@ -106,7 +106,7 @@ pub fn build_laplace_for_gaps(
 
 /// The per-`ia` scale `s` of one χ₀ channel's STATIC (ω = 0) dielectric
 /// `Π(0) = B diag(s²) Bᵀ`, the input of
-/// [`crate::lanczos::full_rank_static_eigs`]. `prefactor` is 4 for a
+/// [`crate::static_eigs::full_rank_static_eigs`]. `prefactor` is 4 for a
 /// closed-shell channel and 2 for one spin.
 ///
 /// * `laplace = None` (dense χ₀): `s² = prefactor / e_ia`

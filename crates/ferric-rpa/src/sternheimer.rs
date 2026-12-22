@@ -622,7 +622,7 @@ pub(crate) fn finish_signed_dielectric(out: &mut Array2<f64>, n_pos: usize) {
 /// accumulated through [`accumulate_scaled_projection`] into ONE triangle of
 /// `out` (so the channels are summed before the mirror), `scratch`'s width at
 /// a time: the static-eigensolve assembly of
-/// [`crate::lanczos::full_rank_static_eigs`]. With one channel and a scratch
+/// [`crate::static_eigs::full_rank_static_eigs`]. With one channel and a scratch
 /// at least `nov` wide it is bitwise [`dielectric_matrix_from_projection_into`]
 /// (a `beta = 1` SYRK onto zeros is the `beta = 0` one), panelled it is
 /// [`dielectric_matrix_from_projection_into_panelled`].

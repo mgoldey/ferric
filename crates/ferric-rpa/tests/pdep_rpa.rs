@@ -389,10 +389,11 @@ fn lanczos_matches_davidson_under_truncation() {
 
 fn run_lanczos_eigensolve_benchmark(label: &str, xyz: &str, obs_name: &str, dfbs_name: &str) {
     use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
-    use ferric_rpa::lanczos;
+    use ferric_rpa::static_eigs::operator_static_eigs;
     use ferric_rpa::sternheimer;
+    use ferric_solve::{lanczos, LanczosOptions, MatrixOperator, Outcome, Wanted};
+    use ferric_tensors::store::Tier;
     use ndarray::Array2;
-    use ndarray_linalg::QR;
     use std::time::Instant;
 
     let (mol, obs, dfbs, op, rhf) = setup(xyz, obs_name, dfbs_name);
@@ -419,13 +420,9 @@ fn run_lanczos_eigensolve_benchmark(label: &str, xyz: &str, obs_name: &str, dfbs
     let thresh = 1e-2;
 
     let t0 = Instant::now();
-    let dense = lanczos::run_lanczos_full_rank_budgeted(
-        naux,
-        nocc * nvir,
-        |v: &Array2<f64>| sternheimer::dielectric_apply(v, b_ov, &eps_occ, &eps_vir, 0.0),
-        naux,
-        None,
-    )
+    let dense = operator_static_eigs(naux, 256, |v: &Array2<f64>| {
+        sternheimer::dielectric_apply(v, b_ov, &eps_occ, &eps_vir, 0.0)
+    })
     .unwrap();
     let dt_dense = t0.elapsed();
 
@@ -447,27 +444,35 @@ fn run_lanczos_eigensolve_benchmark(label: &str, xyz: &str, obs_name: &str, dfbs
         if block_size >= naux {
             continue;
         }
-        let mut raw = Array2::<f64>::zeros((naux, block_size));
         let mut state: u64 = 0xDEAD_BEEF_CAFE_BABEu64;
-        for x in raw.iter_mut() {
+        let mut next = || {
             state = state
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
-            *x = (state >> 33) as f64 / (1u64 << 31) as f64 - 1.0;
-        }
-        let (seed, _) = raw.qr().unwrap();
-
-        let max_iter = naux / block_size + 1;
+            (state >> 33) as f64 / (1u64 << 31) as f64 - 1.0
+        };
+        let start: Vec<Vec<f64>> = (0..block_size)
+            .map(|_| (0..naux).map(|_| next()).collect())
+            .collect();
+        let opts = LanczosOptions {
+            wanted: Wanted::Beyond {
+                centre: 1.0,
+                distance: thresh,
+            },
+            conv_tol: 1e-6,
+            max_iter: naux / block_size + 2,
+            tier: Tier::Memory,
+        };
+        let mut op = MatrixOperator::new(|v: &Array2<f64>| {
+            Ok(sternheimer::dielectric_apply(
+                v, b_ov, &eps_occ, &eps_vir, 0.0,
+            ))
+        });
         let t0 = Instant::now();
-        let lz = lanczos::run_lanczos_targeted(
-            seed,
-            |v: &Array2<f64>| sternheimer::dielectric_apply(v, b_ov, &eps_occ, &eps_vir, 0.0),
-            thresh,
-            max_iter,
-            1e-6,
-            false,
-        )
-        .unwrap();
+        let (lz, conv) = match lanczos(&mut op, start, &opts).unwrap() {
+            Outcome::Converged(p, _) => (p, true),
+            Outcome::Unconverged(u) => (u.best, false),
+        };
         let dt_lz = t0.elapsed();
 
         let speedup = dt_dense.as_secs_f64() / dt_lz.as_secs_f64();
@@ -477,8 +482,8 @@ fn run_lanczos_eigensolve_benchmark(label: &str, xyz: &str, obs_name: &str, dfbs
             "targeted m={block_size:3}: {} modes, conv={}, resid={:.1e}, \
              {:.1}ms ({:.2}x vs dense), energy_d={d:.2e}",
             lz.eigenvalues.len(),
-            lz.converged,
-            lz.max_resid,
+            conv,
+            lz.residuals.iter().copied().fold(0.0, f64::max),
             dt_lz.as_secs_f64() * 1e3,
             speedup,
         );

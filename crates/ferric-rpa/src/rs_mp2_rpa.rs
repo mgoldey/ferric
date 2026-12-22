@@ -431,7 +431,7 @@ struct PanelBudgets {
 
 /// The budget a scan's panels are sized against: the resolved budget when it
 /// was SET (config field, kwarg or a budget environment variable, as
-/// `lanczos_panel_width` reads it), `None` when auto-detected or the fallback
+/// `static_eigs::panel_width` reads it), `None` when auto-detected or the fallback
 /// (the loops then run at full width and the ceiling check decides).
 fn panel_budget_of(cfg: &RsMp2RpaConfig) -> Option<usize> {
     ferric_core::memory::resolve_budget(cfg.drpa.memory_budget_bytes).explicit_bytes()

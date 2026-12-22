@@ -3,10 +3,11 @@
 //! Casida solve against the general one.
 
 use ferric_core::davidson::{
-    davidson_casida, guess_indices, guess_vectors, resolve_space, stalled_error, unconverged_error,
-    DavidsonOutcome, DavidsonSettings, POSITIVE_ROOT,
+    guess_indices, guess_vectors, resolve_space, stalled_error, unconverged_error, DavidsonOutcome,
+    DavidsonSettings, POSITIVE_ROOT,
 };
 use ferric_core::FerricError;
+use ferric_solve::casida::davidson_casida;
 use ferric_solve::response::{davidson_casida_diagonal_amb, davidson_tda};
 use ndarray::{s, Array1, Array2, Axis};
 use ndarray_linalg::{Eigh, UPLO};
@@ -85,7 +86,7 @@ fn settings(max_space: Option<usize>) -> DavidsonSettings {
 /// Mutation (applied and reverted, 2026-11-13): returning `θ − D` instead
 /// of dividing the residual by it in the preconditioner stalls the
 /// subspace (the "cannot grow" error). A single Gram–Schmidt pass passes
-/// here and fails its namesake in `ferric_core::davidson` (Casida
+/// here and fails its namesake in `casida.rs` (Casida
 /// does not converge in 200 iterations).
 #[test]
 fn tda_matches_dense_eigh() {
@@ -218,7 +219,7 @@ fn hermitian_casida_matches_the_general_solve_on_a_diagonal_a_minus_b() {
 /// the other block and return no error. Bar: a symmetric matrix has an
 /// eigenvalue within `‖r‖` of a Ritz value with a unit vector; the dense
 /// reference adds `dim·ε·‖A‖₂`. (The Casida solve on the same matrix is tested
-/// in `ferric_core::davidson`.)
+/// in `casida.rs`.)
 #[test]
 fn root_in_a_block_no_start_vector_touches_is_found() {
     let (mut d, e) = diag_and_coupling(0x5851F42D4C957F2D, 0.02);

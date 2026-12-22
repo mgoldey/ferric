@@ -287,17 +287,8 @@ pub fn verified_floor(v: &Array2<f64>, linv: &Array2<f64>) -> Option<f64> {
         return None;
     }
     // power iteration on V^-1 from a deterministic start
-    let mut x = ndarray::Array1::from_shape_fn(d, |k| 1.0 + (k % 7) as f64 * 0.1);
-    let mut mu = 0.0f64;
-    for _ in 0..40 {
-        let y = linv.t().dot(&linv.dot(&x));
-        let ny = y.dot(&y).sqrt();
-        if !(ny.is_finite() && ny > 0.0) {
-            return None;
-        }
-        mu = x.dot(&y) / x.dot(&x);
-        x = y / ny;
-    }
+    let start = ndarray::Array1::from_shape_fn(d, |k| 1.0 + (k % 7) as f64 * 0.1);
+    let mu = ferric_solve::power_lower_bound(start, 40, |x| linv.t().dot(&linv.dot(x)))?;
     let lam_est = 1.0 / mu; // Rayleigh quotient of V^-1 <= its top eigenvalue
     if !(lam_est.is_finite() && lam_est > 0.0) {
         return None;

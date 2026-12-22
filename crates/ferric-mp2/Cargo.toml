@@ -18,6 +18,7 @@ ferric-scf = { path = "../ferric-scf" }
 # adds NO new link-time cost: ferric-scf already depends on ferric-dft, so
 # every ferric-mp2 consumer was already pulling libxc in transitively.
 ferric-dft = { path = "../ferric-dft" }
+ferric-solve = { path = "../ferric-solve" }
 ferric-tensors = { path = "../ferric-tensors" }
 ferric-quadrature = { path = "../ferric-quadrature" }
 # `rayon` feature enables ndarray::Zip::into_par_iter for the par-over-aux-P

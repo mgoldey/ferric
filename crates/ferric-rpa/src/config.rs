@@ -210,29 +210,23 @@ impl Chi0Sparsity {
     }
 }
 
-/// Choice of subspace eigensolver for the PDEP dielectric matrix.
-///
-/// Lanczos is the default: it agrees with Davidson to machine precision on the
-/// symmetric dielectric eigenproblem, is ~17% faster on aug-cc-pVTZ, and uses
-/// less memory (a stacked Krylov basis + block-tridiagonal T, rather than a
-/// growing projected dielectric). Davidson is retained for comparison/fallback.
+/// How the static dielectric matrix is diagonalized ([`crate::static_eigs`]).
+/// Neither backend iterates: every PDEP-RPA path asks for all `naux` pairs, and
+/// the names are kept from the solvers they once selected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Eigensolver {
-    /// Block Lanczos; a full-rank request is one dense `eigh`. Default.
+    /// One dense `eigh` of the assembled matrix. Default.
     #[default]
     Lanczos,
-    /// Davidson; the only backend that reads `eigensolver_max_vecs` and
-    /// `eigensolver_conv_thresh`.
+    /// Rayleigh-Ritz on a subspace of `eigensolver_max_vecs` vectors, which is
+    /// exact when it holds all `naux` and reported as unconverged otherwise.
     Davidson,
 }
 
 impl Eigensolver {
-    /// Whether this backend reads [`PdepRpaConfig::eigensolver_conv_thresh`]
-    /// and [`PdepRpaConfig::eigensolver_max_vecs`].
-    ///
-    /// `Lanczos` does not: every PDEP-RPA path asks it for all `naux` pairs,
-    /// and a full request is one dense `eigh` (no residual, no iteration
-    /// count). Callers use this to warn instead of silently dropping a user
+    /// Whether this backend reads [`PdepRpaConfig::eigensolver_max_vecs`].
+    /// Neither reads [`PdepRpaConfig::eigensolver_conv_thresh`]: there is no
+    /// iteration. Callers use this to warn instead of silently dropping a user
     /// setting, as [`QuadratureScheme::honours_u0`] does for `u0`.
     pub fn honours_iteration_knobs(&self) -> bool {
         matches!(self, Eigensolver::Davidson)
@@ -248,14 +242,14 @@ pub struct PdepRpaConfig {
     /// below) means full rank: every mode is kept, an exact λ = 1 included
     /// (see [`PdepRpaConfig::n_kept_modes`]).
     pub trunc_thresh: f64,
-    /// Maximum subspace size before restart (Davidson). `0` = auto. INERT
+    /// Subspace size (Davidson). `0` = auto. INERT
     /// under [`Eigensolver::Lanczos`] (the default): every PDEP-RPA path asks
     /// for all `naux` pairs, which is one dense `eigh`; see
     /// [`Eigensolver::honours_iteration_knobs`].
     pub eigensolver_max_vecs: usize,
-    /// Eigenvalue convergence threshold for the static dielectric eigenproblem
-    /// (Davidson). INERT under [`Eigensolver::Lanczos`] (the default), for the
-    /// same reason as `eigensolver_max_vecs`.
+    /// INERT under both eigensolvers, which do not iterate. It never decided
+    /// anything: the residual it was compared with vanishes identically inside
+    /// the subspace.
     pub eigensolver_conv_thresh: f64,
     /// Imaginary-frequency quadrature for the ω-integral. Default
     /// [`QuadratureConfig::default()`] (Gauss-Legendre, 20 points, u₀ = 0.5).
@@ -306,13 +300,8 @@ pub struct PdepRpaConfig {
     /// (that one defaults off because its output is huge; this one defaults on
     /// because its output is small and historically always present).
     pub need_eigenvalues_freq: bool,
-    /// Print one line per Lanczos/Davidson outer iteration to stdout while
-    /// the static dielectric eigensolve runs (iteration number, block size,
-    /// worst Ritz residual) — live progress for a long-running job, opt-in
-    /// and additive. Default `false` (unchanged, silent-until-done output).
-    /// Mirrors `ferric_scf::rhf::RhfConfig::verbose`; only the Lanczos path
-    /// (the default `Eigensolver`) currently consumes this — see
-    /// `lanczos::run_lanczos_seeded`.
+    /// Read by no eigensolver: the static eigensolve does not iterate, so it has
+    /// no per-iteration progress to print.
     pub verbose: bool,
 }
 

@@ -37,7 +37,7 @@ solvers are library options (section @sec:pdep-algorithm).
 | Entry point | Location |
 |---|---|
 | Rust | `ferric-rpa/src/lib.rs::{run_pdep_rpa,run_pdep_rpa_from_intermediates}`, `ferric-rpa/src/energy_route.rs::run_pdep_rpa_energy` |
-| Static solve | `ferric-rpa/src/lib.rs::run_pdep_rpa_eigensolve` (dispatch), `ferric-rpa/src/lanczos.rs::run_lanczos_full_rank_budgeted` (default), `ferric-rpa/src/davidson.rs::{run_davidson_static,run_davidson_seeded}`, `ferric-rpa/src/lanczos.rs::run_lanczos_seeded` |
+| Static solve | `ferric-rpa/src/lib.rs::run_pdep_rpa_eigensolve` (dispatch), `ferric-rpa/src/static_eigs.rs::{full_rank_static_eigs,operator_static_eigs,projected_static_eigs}`; eigensolvers `ferric-solve/src/dense.rs::dense_symmetric`, `ferric-solve/src/projected.rs::rayleigh_ritz` |
 | Truncation | `ferric-rpa/src/config.rs::n_kept_modes` |
 | Frequency loop | `ferric-rpa/src/energy.rs::{eval_eigenvalues_at_frequencies_budgeted,eval_trace_log_summands_budgeted}`, `ferric-rpa/src/sternheimer.rs::{dielectric_apply,dielectric_matrix_from_projection_into}` |
 | CLI | `method.kind = "pdep-rpa"`, section `[rpa]` (`examples/water-pdep-rpa.toml`) |
@@ -196,19 +196,18 @@ The same script covers the static-summand bound of section
 | Step | Quantity | Cost | Function |
 |---|---|---|---|
 | 1 | RHF, $B^P_{ia}$, metric factor $M$ | as RI-MP2 | `compute_rpa_intermediates` (ferric-mp2) |
-| 2 | $\tilde{\boldsymbol\varepsilon}(0)$ assembled in column panels, symmetrized, one dense eigendecomposition; pairs ordered by $\lvert\lambda - 1\rvert$, largest first | $N_{\mathrm{aux}}^2 n_on_v + N_{\mathrm{aux}}^3$ | `run_lanczos_full_rank_budgeted` |
+| 2 | $\tilde{\boldsymbol\varepsilon}(0)$ assembled by one symmetric rank-$n_on_v$ product, one dense eigendecomposition; pairs ordered by $\lvert\lambda - 1\rvert$, largest first | $N_{\mathrm{aux}}^2 n_on_v + N_{\mathrm{aux}}^3$ | `full_rank_static_eigs` |
 | 3 | keep the first $N_{\mathrm{pdep}}$ pairs by (@eq:pdep-3) | | `n_kept_modes` |
 | 4 | eigenpotentials in raw auxiliary coefficients, $\mathbf c_\xi = M^{\mathsf T}\mathbf v_\xi$ | $N_{\mathrm{aux}}^2N_{\mathrm{pdep}}$ | in `run_pdep_rpa` |
 | 5 | $\mathbf Y = \mathbf U^{\mathsf T}\mathbf B$, once | $N_{\mathrm{pdep}}N_{\mathrm{aux}}n_on_v$ | frequency loop |
 | 6 | per node: scale the columns of $\mathbf Y$ by $\sqrt{G_{ia}(u_k)}$, symmetric rank-$n_on_v$ product, add $\mathbf 1$ | $N_{\mathrm{pdep}}^2n_on_v$ | `dielectric_matrix_from_projection_into` |
 | 7 | per node: eigenvalues of $\tilde{\boldsymbol\varepsilon}_U$ and (@eq:rpa-pdep-projection), or LU and the log-det | $N_{\mathrm{pdep}}^3$ | `eval_eigenvalues_at_frequencies_budgeted`, `eval_trace_log_summands_budgeted` |
 
-**Step 2 is not iterative by default.** The default eigensolver is called
-`Lanczos`. With the dense $\chi_0$ it seeds a block Krylov space with the
-whole identity, which collapses to one dense diagonalization. The code
-assembles $\tilde{\boldsymbol\varepsilon}(0)$ by applying it to panels of
-identity columns (`dielectric_apply` at $u = 0$), so the memory per panel
-follows the budget. The comment beside that arm in
+**Step 2 is not iterative.** The default eigensolver is called `Lanczos`
+for the solver it once selected. With the dense $\chi_0$ it forms
+$\tilde{\boldsymbol\varepsilon}(0)$ by a symmetric product of the scaled
+$\mathbf B$ with itself, in panels whose memory follows the budget, and
+diagonalizes it once. The comment beside that arm in
 `crates/ferric-rpa/src/lib.rs` records why the targeted solve lost. RI
 auxiliary sets have 20 to 30 functions per atom, so a physical threshold
 keeps most modes (60 of 84, 71%, for water at the default threshold in the
@@ -218,16 +217,20 @@ savings of truncation are in steps 5 to 7, not in step 2.
 
 The other static solvers are library options (the choice
 `PdepRpaConfig::eigensolver` is not exposed in the CLI or Python); `run_pdep_rpa_eigensolve` dispatches
-between them. Davidson is seeded with four vectors per atom (an
-atom-localized seed) when $\tau > 0$ and $N_{\mathrm{aux}} > 4N_{\mathrm{at}}$,
-and from the identity otherwise. It is the only solver that reads
-`eigensolver_conv_thresh` and `eigensolver_max_vecs`. A block Lanczos
-iteration (`run_lanczos_seeded`) runs only on the Boys-screened $\chi_0$,
-which `chi0_sparsity = "boys"` selects from the CLI and Python, started from
-a Boys-orbital seed. With the Boys-screened $\chi_0$ only the static
+between them. `Davidson` sees the matrix only through
+$\mathbf V^{\mathsf T}\tilde{\boldsymbol\varepsilon}(0)\mathbf V$, which gives no
+residual: the residual inside the subspace is zero for every subspace. It is
+exact when `eigensolver_max_vecs` is at least $N_{\mathrm{aux}}$. Below that it
+starts from four vectors per atom when $\tau > 0$ and
+$N_{\mathrm{aux}} > 4N_{\mathrm{at}}$, fills the subspace with unit vectors, and
+returns a result marked unconverged (`eigensolver_converged = false`). With the
+Boys-screened $\chi_0$, which `chi0_sparsity = "boys"` selects from the CLI and
+Python, $\tilde{\boldsymbol\varepsilon}(0)$ is assembled by applying the
+screened operator to panels of identity columns.
+With the Boys-screened $\chi_0$ only the static
 eigensolve uses the screened tiles; the frequency loop uses the dense $B$.
-The Davidson eigenvalues are also returned
-in descending order, so step 3 is the same for every solver.
+All return the pairs in the same order, so step 3 is the same
+for each.
 
 **Step 4 needs the transpose.** A dressed vector $\mathbf v$ corresponds to
 the auxiliary function $\sum_P (M^{\mathsf T}\mathbf v)_P\,\chi_P$. With
@@ -342,7 +345,7 @@ worker thread in the frequency loop. `[memory] budget_gb` sets the panel width.
 | Option | Values | Default | Effect |
 |---|---|---|---|
 | `[rpa] trunc_thresh`, `trunc_thresh=` | $\ge 0$ | $10^{-4}$ | $\tau$ in (@eq:pdep-3); 0 keeps every mode |
-| `[rpa] eigensolver_conv_thresh`, `eigensolver_conv_thresh=` | float | $10^{-6}$ | residual tolerance of the iterative library solvers; the default dense solve ignores it and warns when it is set |
+| `[rpa] eigensolver_conv_thresh`, `eigensolver_conv_thresh=` | float | $10^{-6}$ | no effect: the static eigensolve does not iterate |
 | `[rpa] chi0_sparsity` | `dense`, `boys`, `auto` | `dense` | the Boys-screened static solve |
 | `[rpa] quadrature`, `n_quad`, `u0` | section @sec:quadratures | Gauss–Legendre, 20, 0.5 | frequency grid |
 | `[rpa] frozen_core`, `frozen_core=` | integer | 0 | frozen occupied orbitals (the `drpa` kind reads `[mp2] frozen_core` instead) |

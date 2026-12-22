@@ -300,40 +300,19 @@ pub fn build_dlpno_rpa_transform(
 /// are integrated by *identical* code — the comparison would be worthless if the two
 /// energies came from different quadrature or eigensolve settings.
 ///
-/// Mirrors [`crate::pno::run_pdep_rpa_osv`]'s integration stage: full-rank identity
-/// seed → Lanczos → log-det trace over the imaginary-frequency quadrature.
+/// Mirrors [`crate::pno::run_pdep_rpa_osv`]'s integration stage: full-rank static
+/// eigensolve → log-det trace over the imaginary-frequency quadrature.
 fn rpa_energy_in_reduced_basis(
     b_ov: &Array2<f64>,
     eps_occ: &[f64],
     eps_vir: &[f64],
-    naux: usize,
     config: &PdepRpaConfig,
 ) -> Result<f64, FerricError> {
-    let seed = Array2::<f64>::eye(naux);
-    let max_iter = if config.eigensolver_max_vecs == 0 {
-        3 * naux
-    } else {
-        config.eigensolver_max_vecs
-    };
-
-    let matvec = |v: &Array2<f64>| -> Array2<f64> {
-        crate::sternheimer::dielectric_apply(v, b_ov, eps_occ, eps_vir, 0.0)
-    };
-    let lz = crate::lanczos::run_lanczos_seeded(
-        seed,
-        matvec,
-        naux,
-        max_iter,
-        config.eigensolver_conv_thresh,
-        config.verbose,
+    let lz = crate::static_eigs::full_rank_dense_static_eigs(
+        b_ov,
+        (eps_occ, eps_vir),
+        config.memory_budget_bytes,
     )?;
-    if !lz.converged {
-        eprintln!(
-            "warning: the DLPNO-RPA energy is best-effort: its Lanczos eigensolve did not \
-             converge ({})",
-            crate::lanczos::lanczos_stall_summary(&lz, config.eigensolver_conv_thresh)
-        );
-    }
 
     let n_keep = config.n_kept_modes(&lz.eigenvalues);
     let v_kept = lz.eigenvectors.slice(s![.., ..n_keep]).to_owned();
@@ -393,13 +372,7 @@ pub fn run_pdep_rpa_pno(
     let tr = build_dlpno_rpa_transform(&inter, eps, &domains, t_cut_pno)?;
 
     let eps_occ: Vec<f64> = eps[inter.first_occ..inter.first_occ + inter.nocc].to_vec();
-    let e_c = rpa_energy_in_reduced_basis(
-        &tr.b_ov_pno,
-        &eps_occ,
-        &tr.eps_vir_reduced,
-        inter.naux,
-        config,
-    )?;
+    let e_c = rpa_energy_in_reduced_basis(&tr.b_ov_pno, &eps_occ, &tr.eps_vir_reduced, config)?;
     let n = tr.n_vir_reduced;
     Ok((e_c, n, tr))
 }

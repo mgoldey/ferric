@@ -1,12 +1,12 @@
 //! The orthonormal subspace `V` of a symmetric solve, its images `A V` and the
 //! projected matrix `G = Vᵀ A V`.
 
+use crate::basis::orthonormalize;
 use crate::davidson::NullDirection;
 use crate::operator::BlockOperator;
-use crate::vecops::{axpy, divide, norm};
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::FerricError;
-use ferric_tensors::store::{LaneDot, Tier, VecHistory};
+use ferric_tensors::store::{Tier, VecHistory};
 use ndarray::{s, Array2, ArrayView2};
 
 /// `V` and `A V` as two [`VecHistory`]s (slot `k` holds vector `k`; the capacity
@@ -165,34 +165,6 @@ impl Subspace {
         null: NullDirection,
         limit: usize,
     ) -> Result<Vec<Vec<f64>>, FerricError> {
-        let slots = self.slots();
-        let mut kept: Vec<Vec<f64>> = Vec::new();
-        let mut projection = vec![0.0; if slots.is_empty() { 0 } else { self.v.dim() }];
-        for mut c in candidates {
-            if kept.len() == limit {
-                break;
-            }
-            let before = norm(&c);
-            if !(before.is_finite() && before > 0.0) {
-                continue;
-            }
-            for _ in 0..2 {
-                if !slots.is_empty() {
-                    let p = self.v.dots_with(&slots, &c)?;
-                    self.v.combine(&p, &slots, &mut projection)?;
-                    axpy(-1.0, &projection, &mut c);
-                }
-                for k in &kept {
-                    let p = LaneDot::dot(k, &c);
-                    axpy(-p, k, &mut c);
-                }
-            }
-            let after = norm(&c);
-            if null.is_new(before, after) {
-                divide(&mut c, after);
-                kept.push(c);
-            }
-        }
-        Ok(kept)
+        orthonormalize(Some(&self.v), candidates, null, limit)
     }
 }

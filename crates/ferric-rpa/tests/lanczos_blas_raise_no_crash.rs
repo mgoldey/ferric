@@ -3,7 +3,7 @@
 //! `78bc70b` (2026-07-07) defaulted the Lanczos BLAS raise to 1 because
 //! `available_parallelism()` as the DEFAULT made the aug-cc-pV{D,T}Z PDEP-RPA
 //! tests abort with `stack overflow` — the crash mode documented in
-//! `lanczos.rs::lanczos_blas_threads`.
+//! `static_eigs.rs::solver_blas_threads`.
 //!
 //! The crash does not reproduce (full ferric-rpa suite, 8 concurrent CLI
 //! solves at 12 BLAS threads each, and a direct probe of `eigh` at n=1200 on
