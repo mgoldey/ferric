@@ -8,7 +8,8 @@
 #   - automatically via the pre-push hook installed by scripts/install-hooks.sh
 #
 # What it checks:
-#   1. `cargo test --workspace`: the default (non-`#[ignore]`) set only. It
+#   1. `cargo test` on the changed crates and their dependents (see TEST SCOPE
+#      below): the default (non-`#[ignore]`) set only. It
 #      runs NO tiered (`#[ignore = "tier ..."]`) and NO `validation:` test;
 #      CI runs those (ci.yml test-shard tiers, nightly slow-tests, weekly
 #      validation). Unlike CI's nextest (one process per test), cargo test
@@ -48,6 +49,9 @@
 #   CI_GATE_CLIPPY_WORKSPACE=1  lint the whole workspace instead of the changed
 #                          crates (see CLIPPY SCOPE below). CI_GATE_TIER=full
 #                          does the same, with or without the pre-push hook.
+#   CI_GATE_TESTS_WORKSPACE=1  test the whole workspace instead of the changed
+#                          crates and their dependents (see TEST SCOPE below).
+#                          CI_GATE_TIER=full does the same.
 #   CI_GATE_SKIP_TESTS=1   skip the test step (clippy-only gate).
 #   CI_GATE_SKIP_FMT=1     skip the rustfmt check.
 #   CI_GATE_SKIP_COMPLEXITY=1  skip the complexity-regression step.
@@ -55,10 +59,19 @@
 #   CI_GATE_SKIP_DOCS=1    skip the rustdoc step.
 #   CI_GATE_FAST=1         defer the slow integration test binaries (the SLOW
 #                          list of scripts/ci-shard-plan.sh). Set by the pre-push hook so a
-#                          push is not blocked on the full suite; running
-#                          scripts/ci-gate.sh by hand still runs EVERYTHING.
+#                          push is not blocked on them. Every test:
+#                          CI_GATE_TIER=full scripts/ci-gate.sh
 #                          The deferred binaries are listed on every fast run
 #                          along with the command to run them.
+#
+# TEST SCOPE: the test step runs the packages changed since
+# merge-base(origin/main, HEAD), working tree included, plus every workspace
+# package that depends on one of them. A changed file outside the packages
+# (testdata/, examples/, scripts/) counts for the packages whose sources read it.
+# scripts/ci_test_scope.py --gate makes the choice, the one CI's tiered tests
+# use, and the gate prints it. Anything uncertain (no base, Cargo.toml,
+# Cargo.lock, .cargo/, a failed selector) tests the workspace. Not seen: a test
+# that walks a directory it never names. CI runs every default test regardless.
 #
 # CLIPPY SCOPE: the clippy step reports only on the crates changed since
 # merge-base(origin/main, HEAD), working tree included, using
@@ -141,6 +154,7 @@ if (( ${#CI_GATE_SLOW_TESTS[@]} == 0 )); then
     exit 1
 fi
 CI_GATE_FAST="${CI_GATE_FAST:-0}"
+[[ "${CI_GATE_TIER:-}" == "full" ]] && CI_GATE_FAST=0  # full defers nothing
 
 # Fast-tier target selection is DERIVED, not hand-listed: for each crate that
 # owns a deferred binary, run --lib plus every tests/*.rs target EXCEPT the
@@ -412,8 +426,79 @@ run_step() {
     report_step "$name" "$rc"
 }
 
-# ---- 1. cargo test --workspace (default set, no --ignored) ------------
+# ---- 1. cargo test (default set, no --ignored) -------------------------
+# Set TEST_MODE (packages|workspace|none), TEST_PKGS and TEST_REASON.
+select_test_scope() {
+    TEST_MODE=workspace TEST_PKGS="" TEST_REASON=""
+    if [[ "${CI_GATE_TIER:-}" == "full" ]]; then
+        TEST_REASON="CI_GATE_TIER=full"
+        return 0
+    fi
+    if [[ "${CI_GATE_TESTS_WORKSPACE:-0}" == "1" ]]; then
+        TEST_REASON="CI_GATE_TESTS_WORKSPACE=1"
+        return 0
+    fi
+    {
+        IFS=' ' read -r TEST_MODE TEST_PKGS
+        IFS= read -r TEST_REASON
+    } < <(python3 "$REPO_ROOT/scripts/ci_test_scope.py" --gate </dev/null 2>/dev/null)
+    if [[ -n "$TEST_REASON" ]]; then
+        case "$TEST_MODE" in
+            packages) [[ -n "$TEST_PKGS" ]] && return 0 ;;
+            workspace | none) return 0 ;;
+        esac
+    fi
+    TEST_MODE=workspace TEST_PKGS="" TEST_REASON="scope selector failed"
+}
+
+# Tests that scan the Rust files of EVERY crate, so a change anywhere can break
+# them: run on their own when their crate is not in the scope.
+SOURCE_GUARDS=(
+    "ferric-core --test units_literal_guard"
+    "ferric-cli --test ci_validation_tier_guard --test proof_links_are_live"
+)
+
+# The cargo commands for the scope. In the fast tier a crate that owns a
+# deferred binary is tested by explicit target instead (see below).
+build_test_cmd() {
+    local c cmds=() plain=() by_target=() slow=" "
+    if [[ "$CI_GATE_FAST" == "1" ]]; then
+        slow=" $(ci_gate_fast_crates | tr '\n' ' ') "
+    fi
+    if [[ "$TEST_MODE" == "workspace" ]]; then
+        plain=(--workspace)
+        for c in $slow; do
+            plain+=(--exclude "$c")
+            by_target+=("$c")
+        done
+    else
+        for c in $TEST_PKGS; do
+            if [[ "$slow" == *" $c "* ]]; then by_target+=("$c"); else plain+=(-p "$c"); fi
+        done
+    fi
+    (( ${#plain[@]} )) && cmds+=("cargo test ${plain[*]} -j $JOBS")
+    for c in "${by_target[@]}"; do
+        cmds+=("cargo test -j $JOBS $(ci_gate_fast_targets "$c")")
+    done
+    if [[ "$TEST_MODE" == "packages" ]]; then
+        for c in "${SOURCE_GUARDS[@]}"; do
+            [[ " $TEST_PKGS " == *" ${c%% *} "* ]] || cmds+=("cargo test -j $JOBS -p $c")
+        done
+    fi
+    TEST_CMD="${cmds[0]}"
+    for c in "${cmds[@]:1}"; do TEST_CMD="$TEST_CMD && $c"; done
+}
+
+TEST_SCOPE_SUMMARY="skipped (CI_GATE_SKIP_TESTS=1)"
 if [[ "${CI_GATE_SKIP_TESTS:-0}" != "1" ]]; then
+    select_test_scope
+    TEST_SCOPE_SUMMARY="$TEST_MODE${TEST_PKGS:+: $TEST_PKGS} ($TEST_REASON)"
+fi
+if [[ "${CI_GATE_SKIP_TESTS:-0}" == "1" ]]; then
+    echo "-- cargo test: SKIPPED (CI_GATE_SKIP_TESTS=1) --"
+elif [[ "$TEST_MODE" == "none" ]]; then
+    echo "-- cargo test: nothing to run ($TEST_REASON) --"
+else
     # Hard cgroup ceiling (MemoryMax=8G, MemorySwapMax=0). `cargo test`
     # fans out across rayon workers, each holding its own tensors, and the
     # [memory] budget_gb knob bounds 3-index blocking only -- NOT total RSS.
@@ -422,34 +507,23 @@ if [[ "${CI_GATE_SKIP_TESTS:-0}" != "1" ]]; then
     # tore down the whole enclosing tmux scope (14.5G peak), taking the
     # session and this gate's own logs with it. Capping here turns that into
     # a clean single-step failure instead of a box-wide event.
-    TEST_LABEL="cargo test --workspace"
-    TEST_CMD="cargo test --workspace -j $JOBS"
+    TEST_LABEL="cargo test"
+    echo "   scope: $TEST_SCOPE_SUMMARY"
     if [[ "$CI_GATE_FAST" == "1" ]]; then
         # NOTE: `--skip` filters TEST FUNCTION names, not binary names, so it
         # does NOT work for deferring a whole integration binary (verified:
         # `--skip lmp2_amplitude` left all 14 of its tests running). Deferring
         # a binary means NOT BUILDING it as a target, which is what the
-        # per-crate --exclude + explicit-target form below does.
-        TEST_LABEL="cargo test --workspace (fast tier)"
+        # explicit-target form in build_test_cmd does.
+        TEST_LABEL="cargo test (fast tier)"
         echo "   FAST TIER: deferring ${#CI_GATE_SLOW_TESTS[@]} slow integration binaries:"
         printf '     - %s\n' "${CI_GATE_SLOW_TESTS[@]}"
         echo "   These are REAL correctness tests, not probes. Run them with:"
-        echo "     CI_GATE_FAST=0 scripts/ci-gate.sh"
-        # Everything except the crates that own a deferred binary...
-        mapfile -t FAST_CRATES < <(ci_gate_fast_crates)
-        TEST_CMD="cargo test --workspace -j $JOBS"
-        for c in "${FAST_CRATES[@]}"; do
-            TEST_CMD="$TEST_CMD --exclude $c"
-        done
-        # ...then those crates with --lib + every NON-deferred test target.
-        for c in "${FAST_CRATES[@]}"; do
-            TEST_CMD="$TEST_CMD && cargo test -j $JOBS $(ci_gate_fast_targets "$c")"
-        done
+        echo "     CI_GATE_TIER=full scripts/ci-gate.sh"
     fi
+    build_test_cmd
     run_step "$TEST_LABEL" \
         "OPENBLAS_NUM_THREADS=1 $REPO_ROOT/scripts/ferric-limited --max=8G --high=7G -- bash -c '$TEST_CMD'"
-else
-    echo "-- cargo test --workspace: SKIPPED (CI_GATE_SKIP_TESTS=1) --"
 fi
 echo
 
@@ -873,6 +947,7 @@ echo
 # ---- summary ------------------------------------------------------------
 echo "== gate summary =="
 echo "   ${CLIPPY_SUMMARY_LINE:-clippy linted: $CLIPPY_SCOPE_SUMMARY}"
+echo "   tests scope: $TEST_SCOPE_SUMMARY"
 echo "   load avg(1m) at start: $LOAD1 (nproc/2 = $HALF_NPROC, contended=$CONTENDED)"
 if [[ "$FAILED" == "1" ]]; then
     # One line per outcome that occurred: a gate can hit more than one.
@@ -903,7 +978,7 @@ else
     if [[ "$CI_GATE_FAST" == "1" && "${CI_GATE_SKIP_TESTS:-0}" != "1" ]]; then
         echo "   RESULT: PASS (FAST TIER -- ${#CI_GATE_SLOW_TESTS[@]} slow integration"
         echo "           binaries were NOT run: ${CI_GATE_SLOW_TESTS[*]})"
-        echo "           This is not full coverage. Full suite: CI_GATE_FAST=0 scripts/ci-gate.sh"
+        echo "           This is not full coverage. Full suite: CI_GATE_TIER=full scripts/ci-gate.sh"
     else
         echo "   RESULT: PASS"
     fi
