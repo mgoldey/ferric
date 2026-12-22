@@ -9,8 +9,9 @@
 //!
 //! # What is charged now
 //!
-//! `transform_eri_quarter_gemm` consumes the AO block and drops each quarter's
-//! input once its output exists, so the peak is the first pair:
+//! The AO block is dropped once the first quarter exists, and each quarter's
+//! input once its output does, so with the whole block in one panel the peak is
+//! the first pair:
 //!
 //! ```text
 //!   ao_eri             nbas^4
@@ -28,7 +29,7 @@
 //!   worst case n_needed = nbas          114       114  1.35 GB   2.70 GB  2.00x
 //! ```
 
-use ferric_ci::integrals::active_space_integral_elems;
+use ferric_ci::integrals::{active_space_integral_elems, active_space_integral_elems_at};
 
 fn ao_only(nbas: usize) -> usize {
     nbas.pow(4)
@@ -95,4 +96,18 @@ fn the_charge_is_between_one_and_two_times_the_ao_block() {
         (1.99..2.01).contains(&worst),
         "worst-case ratio drifted to {worst:.2}x (expected exactly 2x when n_needed == nbas)"
     );
+}
+
+/// CONTRACT 5: in panels of `w` AO rows the pair is `w` rows of each, beside
+/// the `n_needed^4` integrals the panels are summed into.
+#[test]
+fn a_panel_charges_its_rows_and_the_sum() {
+    let (n, k) = (114usize, 24usize);
+    for w in [1usize, 10, 113] {
+        assert_eq!(
+            active_space_integral_elems_at(n, k, w),
+            w * n.pow(3) + w * k * n.pow(2) + k.pow(4)
+        );
+    }
+    assert!(active_space_integral_elems_at(n, k, 10) * 8 < active_space_integral_elems(n, k));
 }

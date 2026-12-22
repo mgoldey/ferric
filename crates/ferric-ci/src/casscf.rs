@@ -47,6 +47,7 @@ use crate::casscf_ints::IntegralBackend;
 pub use crate::casscf_stability::{CasScfStability, CasScfStabilityMode};
 use crate::granularity::{self, Region};
 use crate::integrals::ActiveSpaceIntegrals;
+use crate::panel_rows::place;
 use crate::{run_cas_ci_on_integrals_timed, CasCiConfig, CasCiRdms, CasCiResult};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::Reservation;
@@ -55,7 +56,9 @@ use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::hcore_ecp;
+use ferric_mp2::ao_eri::AoEri;
 use ferric_scf::ScfResult;
+use ferric_tensors::store::{memory_only_notice, Panels, Residency, Tier};
 use ndarray::{s, Array2, ArrayView2};
 use ndarray_linalg::{Eigh, UPLO};
 
@@ -368,71 +371,110 @@ impl<'a> CasScfProblem<'a> {
             Some(aux) => crate::ri::aux_prepared(mol, aux)?.nbasis(),
             None => 0,
         };
-        let (resident, transient) = route.plan_elems(nbas, nmo, nact, nc.max(nact), naux);
-        let mut plan = MemoryPlan::from_global_pool(
-            config.memory_budget_bytes,
-            format!(
-                "CASSCF {} integrals + (pu|vw) (nbas={nbas}, n_active={nact})",
-                route.as_str()
-            ),
-        );
-        plan.reserve(
-            "integral source (dense AO ERIs, Schwarz table or RI tensor B)",
-            resident,
-            Lifetime::Resident,
-        );
-        plan.reserve(
-            "(pu|vw) transform intermediates",
-            transient,
-            Lifetime::Transient,
-        );
-        plan.reserve(
-            "(pu|vw), J/K and MO Fock matrices",
-            nmo.saturating_mul(nact.saturating_pow(3))
-                .saturating_add(8 * nbas * nbas),
-            Lifetime::Resident,
-        );
-        match config.optimizer {
-            CasScfOptimizer::Bfgs => {
-                plan.reserve(
-                    "inverse BFGS Hessian",
-                    npair.saturating_mul(npair),
-                    Lifetime::Resident,
-                );
+        // Everything beside the integral tensor, `w` rows of it read at once.
+        let plan_for = |w: usize| {
+            let (resident, transient) = route.plan_elems((nbas, nmo, nact, nc.max(nact)), naux, w);
+            let mut plan = MemoryPlan::from_global_pool(
+                config.memory_budget_bytes,
+                format!(
+                    "CASSCF {} integrals + (pu|vw) (nbas={nbas}, n_active={nact})",
+                    route.as_str()
+                ),
+            );
+            if route.want(nbas, naux, w).is_none() {
+                plan.reserve("Schwarz table", resident, Lifetime::Resident);
             }
-            CasScfOptimizer::AugmentedHessian => {
-                let nocc = nc + nact;
-                let w = nmo.saturating_mul(nmo).saturating_mul(nact * nact);
-                let kernel = nmo.saturating_mul(nocc).saturating_pow(2);
-                plan.reserve(
-                    "orbital Hessian W and occupied kernel L, Davidson subspace",
-                    w.saturating_add(kernel)
-                        .saturating_add(
-                            (2 * crate::casscf_newton::AH_MAX_DAVIDSON + 4).saturating_mul(npair),
-                        )
-                        .saturating_add(8 * nbas * nbas),
-                    Lifetime::Resident,
-                );
-                // (pq|jk), (pj|qk) over the occupied orbitals, then beside
-                // them their active blocks and the Γ contractions of W.
-                plan.reserve(
-                    "(pq|jk), (pj|qk), their active blocks and Γ contractions",
+            plan.reserve(
+                "(pu|vw) transform intermediates",
+                transient,
+                Lifetime::Transient,
+            );
+            plan.reserve(
+                "(pu|vw), J/K and MO Fock matrices",
+                nmo.saturating_mul(nact.saturating_pow(3))
+                    .saturating_add(8 * nbas * nbas),
+                Lifetime::Resident,
+            );
+            match config.optimizer {
+                CasScfOptimizer::Bfgs => {
+                    plan.reserve(
+                        "inverse BFGS Hessian",
+                        npair.saturating_mul(npair),
+                        Lifetime::Resident,
+                    );
+                }
+                CasScfOptimizer::AugmentedHessian => {
+                    let nocc = nc + nact;
+                    let blocks = nmo.saturating_mul(nmo).saturating_mul(nact * nact);
+                    let kernel = nmo.saturating_mul(nocc).saturating_pow(2);
+                    plan.reserve(
+                        "orbital Hessian W and occupied kernel L, Davidson subspace",
+                        blocks
+                            .saturating_add(kernel)
+                            .saturating_add(
+                                (2 * crate::casscf_newton::AH_MAX_DAVIDSON + 4)
+                                    .saturating_mul(npair),
+                            )
+                            .saturating_add(8 * nbas * nbas),
+                        Lifetime::Resident,
+                    );
+                    // (pq|jk), (pj|qk) over the occupied orbitals, then beside
+                    // them their active blocks and the Γ contractions of W.
+                    plan.reserve(
+                        "(pq|jk), (pj|qk), their active blocks and Γ contractions",
+                        route
+                            .hessian_transient_elems((nbas, nmo, nocc), naux, w)
+                            .max(
+                                kernel
+                                    .saturating_mul(2)
+                                    .saturating_add(blocks.saturating_mul(3)),
+                            ),
+                        Lifetime::Transient,
+                    );
+                }
+            }
+            plan
+        };
+        let ci_config = CasCiConfig {
+            n_active: nact,
+            n_elec_active: config.n_elec_active,
+            active_start: nc,
+            conv_thresh: config.ci_conv_thresh,
+            max_subspace: config.ci_max_subspace,
+            max_iter: config.ci_max_iter,
+            memory_budget_bytes: config.memory_budget_bytes,
+            compute_rdms: true,
+        };
+        let (plan, residency) = match (route.want(nbas, naux, nbas), &eri) {
+            (None, _) => (plan_for(nbas), Residency::memory(nbas)),
+            // A caller's block is in memory already.
+            (Some(want), Some(_)) => {
+                let mut plan = plan_for(nbas);
+                let held = want.charged_elems(Tier::Memory);
+                plan.reserve(&want.label, held, Lifetime::Resident);
+                (plan, Residency::memory(nbas))
+            }
+            (Some(_), None) => place(
+                "casscf-integral-panels",
+                route.row_shape(nbas, naux),
+                config.memory_budget_bytes,
+                (plan_for, crate::ci_floor_bytes(&ci_config)),
+                |w| {
                     route
-                        .hessian_transient_elems(nbas, nmo, nocc, naux)
-                        .max(kernel.saturating_mul(2).saturating_add(w.saturating_mul(3))),
-                    Lifetime::Transient,
-                );
-            }
-        }
+                        .want(nbas, naux, w)
+                        .expect("the dense and RI routes keep a tensor")
+                },
+            )?,
+        };
         let mem = plan.commit()?;
         let h_ao = hcore_ecp(prep, mol, prep.basis_set());
         let ints = match eri {
-            Some(eri) => IntegralBackend::Dense { eri, nbas },
+            Some(eri) => IntegralBackend::Dense(AoEri::from_vec(nbas, nbas, eri)?),
             None => IntegralBackend::new(
                 mol,
                 prep,
                 route,
-                plan.budget_bytes().saturating_sub(plan.peak_bytes()),
+                residency,
                 config.gc_rotation,
                 config.jk_digest,
                 config.gc_kernel,
@@ -460,19 +502,23 @@ impl<'a> CasScfProblem<'a> {
             }
         }
         let ci_config = CasCiConfig {
-            n_active: nact,
-            n_elec_active: config.n_elec_active,
-            active_start: nc,
-            conv_thresh: config.ci_conv_thresh,
-            max_subspace: config.ci_max_subspace,
-            max_iter: config.ci_max_iter,
             // The AO reservation stays held for the problem's lifetime; the CI
             // gets what is left of the same ceiling, so the two stages cannot
             // each claim the whole budget (with no pool installed `commit`
             // debits nothing, and with a pool an explicit budget still binds).
             memory_budget_bytes: Some(plan.budget_bytes().saturating_sub(plan.peak_bytes())),
-            compute_rdms: true,
+            ..ci_config
         };
+        if config.optimizer == CasScfOptimizer::AugmentedHessian {
+            // Read by every product of the step; an AO J/K build replaces it
+            // only to rounding, so it is not a tier of the same tensor.
+            let kernel = nmo.saturating_mul(nc + nact).saturating_pow(2);
+            memory_only_notice(
+                "CASSCF: the occupied kernel of the orbital Hessian",
+                kernel.saturating_mul(std::mem::size_of::<f64>()),
+            )?;
+        }
+        crate::ci_storage_notice(&ci_config)?;
         Ok(CasScfProblem {
             prep,
             h_ao,
@@ -770,44 +816,81 @@ impl<'a> CasScfProblem<'a> {
     }
 }
 
-/// `J[D]` and `K[D]` from a dense row-major AO block `eri` of `n^4`
-/// elements, `J_mn = Σ (mn|ls) D_ls`, `K_mn = Σ (ml|ns) D_ls`.
+/// `J[D]` and `K[D]` from the AO block `(mn|ls)` in panels of its rows `m`
+/// ([`ferric_mp2::ao_eri::AoEri`]), `J_mn = Σ (mn|ls) D_ls`,
+/// `K_mn = Σ (ml|ns) D_ls`.
 ///
-/// Parallel over `m`: row `m` of `J` is the GEMV of the `(n, n²)` slab
-/// `(m ·|··)` with `vec(D)`, and row `m` of `K` is `Σ_l (m l|· ·) D[l, :]ᵀ`,
-/// `n` GEMVs of the contiguous `(n, n)` blocks `(m l|n s)`. Each row is
-/// written by one task, so the result does not depend on the thread count.
-pub(crate) fn dense_jk(eri: &[f64], n: usize, d: &Array2<f64>) -> (Array2<f64>, Array2<f64>) {
-    use rayon::prelude::*;
+/// Parallel over the rows `m` of a panel: row `m` of `J` is the GEMV of the
+/// `(n, n²)` slab `(m ·|··)` with `vec(D)`, and row `m` of `K` is `Σ_l (m l|·
+/// ·) D[l, :]ᵀ`, `n` GEMVs of the contiguous `(n, n)` blocks `(m l|n s)`. Each
+/// row is written by one task from its own slab, so the result depends
+/// neither on the thread count nor on the panels.
+pub(crate) fn dense_jk(
+    ao: &mut Panels<'_>,
+    d: &Array2<f64>,
+) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
+    let n = ao.rows();
     let n2 = n * n;
     let d_std = d.as_standard_layout().into_owned();
     let dvec = ndarray::ArrayView1::from_shape(n2, d_std.as_slice().expect("standard layout"))
         .expect("D is n x n");
-    let rows: Vec<(Vec<f64>, Vec<f64>)> = granularity::run(Region::DenseJk, n2 * n2, |split| {
-        split
-            .apply((0..n).into_par_iter())
-            .map(|m| {
-                let slab = &eri[m * n2 * n..(m + 1) * n2 * n];
-                let jm = ArrayView2::from_shape((n, n2), slab)
-                    .expect("(m n|l s) slab is n x n²")
-                    .dot(&dvec);
-                let mut km = ndarray::Array1::<f64>::zeros(n);
-                for l in 0..n {
-                    let blk = ArrayView2::from_shape((n, n), &slab[l * n2..(l + 1) * n2])
-                        .expect("(m l|n s) block is n x n");
-                    km += &blk.dot(&d_std.row(l));
-                }
-                (jm.to_vec(), km.to_vec())
-            })
-            .collect()
-    });
     let mut j = Array2::<f64>::zeros((n, n));
     let mut k = Array2::<f64>::zeros((n, n));
-    for (m, (jm, km)) in rows.into_iter().enumerate() {
-        j.row_mut(m).assign(&ndarray::Array1::from(jm));
-        k.row_mut(m).assign(&ndarray::Array1::from(km));
-    }
-    (j, k)
+    for_each_slab(
+        ao,
+        1,
+        |slab| {
+            let jm = slab.dot(&dvec);
+            let slab = slab.to_slice().expect("a row of a panel is contiguous");
+            let mut km = ndarray::Array1::<f64>::zeros(n);
+            for l in 0..n {
+                let blk = ArrayView2::from_shape((n, n), &slab[l * n2..(l + 1) * n2])
+                    .expect("(m l|n s) block is n x n");
+                km += &blk.dot(&d_std.row(l));
+            }
+            (jm, km)
+        },
+        |m, (jm, km)| {
+            j.row_mut(m).assign(&jm);
+            k.row_mut(m).assign(&km);
+        },
+    )?;
+    Ok((j, k))
+}
+
+/// `put(m, row(slab))` for every row `m` of the AO block, `slab` its `(n, n²)`
+/// matrix `(m n|l s)`: `row` in parallel over the rows of a panel, `put` in
+/// order. `ndens` densities scale the work estimate.
+fn for_each_slab<R: Send>(
+    ao: &mut Panels<'_>,
+    ndens: usize,
+    row: impl Fn(ArrayView2<'_, f64>) -> R + Sync,
+    mut put: impl FnMut(usize, R),
+) -> Result<(), FerricError> {
+    use rayon::prelude::*;
+    let n = ao.rows();
+    let n3 = n * n * n;
+    ao.for_each_panel(|m0, v| {
+        let eri = v
+            .to_slice()
+            .ok_or_else(|| FerricError::General("CASSCF J/K: AO panel layout".to_string()))?;
+        let w = v.nrows();
+        let work = (w * n3).saturating_mul(ndens);
+        let rows: Vec<R> = granularity::run(Region::DenseJk, work, |split| {
+            split
+                .apply((0..w).into_par_iter())
+                .map(|m| {
+                    let slab = ArrayView2::from_shape((n, n * n), &eri[m * n3..(m + 1) * n3])
+                        .expect("(m n|l s) slab is n x n²");
+                    row(slab)
+                })
+                .collect()
+        });
+        for (m, r) in rows.into_iter().enumerate() {
+            put(m0 + m, r);
+        }
+        Ok(())
+    })
 }
 
 /// [`dense_jk`] for several densities in one pass over the block. With
@@ -815,14 +898,12 @@ pub(crate) fn dense_jk(eri: &[f64], n: usize, d: &Array2<f64>) -> (Array2<f64>, 
 /// `[l, (a b)]` of `J` and the `(n², n)` matrix `[(l b), a]` of `K`, so row
 /// `m` of every `J_i` and of every `K_i` is one GEMM each with the `(n², k)`
 /// matrix of the vectorized densities. Any `D_i` (not only symmetric). Each
-/// row is written by one task, so the result does not depend on the thread
-/// count.
+/// row is written by one task from its own slab, as in [`dense_jk`].
 pub(crate) fn dense_jk_multi(
-    eri: &[f64],
-    n: usize,
+    ao: &mut Panels<'_>,
     ds: &[Array2<f64>],
-) -> Vec<(Array2<f64>, Array2<f64>)> {
-    use rayon::prelude::*;
+) -> Result<Vec<(Array2<f64>, Array2<f64>)>, FerricError> {
+    let n = ao.rows();
     let (n2, nd) = (n * n, ds.len());
     // dmat[(l n + b), i] = D_i[l, b].
     let mut dmat = Array2::<f64>::zeros((n2, nd));
@@ -831,31 +912,27 @@ pub(crate) fn dense_jk_multi(
             dmat[(l * n + b, i)] = x;
         }
     }
-    let work = (n2 * n2).saturating_mul(nd);
-    let rows: Vec<(Array2<f64>, Array2<f64>)> = granularity::run(Region::DenseJk, work, |split| {
-        split
-            .apply((0..n).into_par_iter())
-            .map(|m| {
-                let slab = &eri[m * n2 * n..(m + 1) * n2 * n];
-                let jm = ArrayView2::from_shape((n, n2), slab)
-                    .expect("(m n|l s) slab is n x n²")
-                    .dot(&dmat);
-                let km = ArrayView2::from_shape((n2, n), slab)
-                    .expect("(m l|b a) slab is n² x n")
-                    .t()
-                    .dot(&dmat);
-                (jm, km)
-            })
-            .collect()
-    });
     let mut out = vec![(Array2::<f64>::zeros((n, n)), Array2::<f64>::zeros((n, n))); nd];
-    for (m, (jm, km)) in rows.into_iter().enumerate() {
-        for (i, (j, k)) in out.iter_mut().enumerate() {
-            j.row_mut(m).assign(&jm.column(i));
-            k.row_mut(m).assign(&km.column(i));
-        }
-    }
-    out
+    for_each_slab(
+        ao,
+        nd,
+        |slab| {
+            let jm = slab.dot(&dmat);
+            let km = slab
+                .into_shape_with_order((n2, n))
+                .expect("(m l|b a) slab is n² x n")
+                .t()
+                .dot(&dmat);
+            (jm, km)
+        },
+        |m, (jm, km)| {
+            for (i, (j, k)) in out.iter_mut().enumerate() {
+                j.row_mut(m).assign(&jm.column(i));
+                k.row_mut(m).assign(&km.column(i));
+            }
+        },
+    )?;
+    Ok(out)
 }
 
 /// The scalar-loop form of [`dense_jk`], kept as its test oracle.
@@ -1466,7 +1543,8 @@ mod tests {
         let eri = crate::integrals::dense_ao_eri(&prep).unwrap();
         let d = antisym(n, 5) + antisym(n, 9).mapv(f64::abs);
         let (j0, k0) = dense_jk_scalar(&eri, n, &d);
-        let (j1, k1) = dense_jk(&eri, n, &d);
+        let mut ao = crate::integrals::one_panel(eri.clone(), n);
+        let (j1, k1) = dense_jk(&mut ao, &d).unwrap();
         let emax = eri.iter().fold(0.0f64, |m, x| m.max(x.abs()));
         let dmax = d.iter().fold(0.0f64, |m, x| m.max(x.abs()));
         let bar = 2.0 * (n as f64).powi(4) * f64::EPSILON * emax * dmax;
@@ -1496,7 +1574,8 @@ mod tests {
             antisym(n, 5) + antisym(n, 9).mapv(f64::abs),
             antisym(n, 21) * 2.0 + Array2::<f64>::eye(n),
         ];
-        let got = dense_jk_multi(&eri, n, &ds);
+        let mut ao = crate::integrals::one_panel(eri.clone(), n);
+        let got = dense_jk_multi(&mut ao, &ds).unwrap();
         let emax = eri.iter().fold(0.0f64, |m, x| m.max(x.abs()));
         for (d, (j1, k1)) in ds.iter().zip(&got) {
             let (j0, k0) = dense_jk_scalar(&eri, n, d);

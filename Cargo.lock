@@ -451,6 +451,7 @@ dependencies = [
  "ferric-integrals",
  "ferric-mp2",
  "ferric-scf",
+ "ferric-tensors",
  "ferric-testkit",
  "ndarray",
  "ndarray-linalg",
