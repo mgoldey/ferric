@@ -28,9 +28,9 @@
 //! # Memory and traffic
 //!
 //! [`RingPlan`] is a pure function of the shape, the number of ranks and the
-//! budget. When the tiles of all frequencies do not fit, the frequencies go
-//! in batches, each with its own ring: more bytes sent, less memory. It
-//! predicts the bytes each rank sends exactly.
+//! budget. When the tiles of all frequencies do not fit, or leave room for very
+//! low panels only, the frequencies go in batches, each with its own ring: more
+//! bytes sent, less memory. It predicts the bytes each rank sends exactly.
 //!
 //! # Exactness
 //!
@@ -66,6 +66,12 @@ pub const LOG_DET_SUM: &str = "distributed dRPA: the log-determinants";
 
 /// Most `ia` columns scaled at once.
 const OV_BLOCK: usize = 2048;
+
+/// The least panel height [`RingPlan::decide`] keeps all frequencies in one ring
+/// for. Below it the products are nearly rank-one updates, each panel is a
+/// message with its vote, and recomputed rows cost a pass over the integrals
+/// per panel.
+const LEAST_PANEL_ROWS: usize = 64;
 
 /// Panels in flight beside the stored rows, on any tier: at most the panel
 /// being sent, the one received and the own one it is multiplied with.
@@ -146,10 +152,13 @@ pub struct RingPlan {
 
 impl RingPlan {
     /// A plan for `ranks` ranks of `budget_bytes` each. It prefers, in this
-    /// order, `B` in memory over disk over recomputation, all frequencies in
-    /// one ring, and wide panels. When nothing fits it returns the narrowest
-    /// widths, whose [`memory_plan`](Self::memory_plan) then fails its check
-    /// with the terms named.
+    /// order, `B` in memory over disk over recomputation, panels of at least 64
+    /// rows (or a rank's whole share), all frequencies in one ring, and wide
+    /// panels. When no batch of frequencies leaves room for such panels it
+    /// takes the tallest there are, and [`narrow_panels`](Self::narrow_panels)
+    /// says so. When nothing fits it returns the narrowest widths, whose
+    /// [`memory_plan`](Self::memory_plan) then fails its check with the terms
+    /// named.
     ///
     /// An error when the tiles of one frequency are over MPI's count limit.
     pub fn decide(
@@ -176,21 +185,28 @@ impl RingPlan {
                 shape.rows
             )));
         }
-        let tallest = narrow.owned.iter().map(|r| r.1 - r.0).max().unwrap_or(0);
+        let tallest = narrow.tallest();
+        let least = narrow.least_panel_rows();
         for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
+            // (panel rows, frequencies): the tallest panels so far, in the
+            // widest batch that has them.
+            let mut best: Option<(usize, usize)> = None;
             let mut batch = n_freq;
             loop {
                 let fits = |p: usize| with(p, batch, 1).fits(tier);
                 let p = widest_fitting(tallest, fits);
-                if fits(p) {
-                    let most = batch.div_ceil(size).min(NOMINAL_PANEL_WORKERS);
-                    let planes = widest_fitting(most, |k| with(p, batch, k).fits(tier));
-                    return Ok(with(p, batch, planes));
+                if fits(p) && best.is_none_or(|(b, _)| p > b) {
+                    best = Some((p, batch));
                 }
-                if batch == 1 {
+                if batch == 1 || best.is_some_and(|(b, _)| b >= least) {
                     break;
                 }
                 batch = batch.div_ceil(2);
+            }
+            if let Some((p, batch)) = best {
+                let most = batch.div_ceil(size).min(NOMINAL_PANEL_WORKERS);
+                let planes = widest_fitting(most, |k| with(p, batch, k).fits(tier));
+                return Ok(with(p, batch, planes));
             }
         }
         Ok(narrow)
@@ -218,6 +234,36 @@ impl RingPlan {
     /// Number of ranks.
     pub fn ranks(&self) -> usize {
         self.owned.len()
+    }
+
+    /// Rows of the largest share.
+    fn tallest(&self) -> usize {
+        (0..self.ranks()).map(|r| self.height(r)).max().unwrap_or(0)
+    }
+
+    fn least_panel_rows(&self) -> usize {
+        self.tallest().min(LEAST_PANEL_ROWS)
+    }
+
+    /// Whether the budget left only panels so low that the ring is slow.
+    pub fn narrow_panels(&self) -> bool {
+        self.widths.panel_rows < self.least_panel_rows()
+    }
+
+    /// Panels `rank` loads over all rings and channels: each of its own once, to
+    /// send it to each rank that needs it, and to multiply visitors with. Each
+    /// is one call of the row producer when the rows are recomputed.
+    pub fn panel_loads(&self, rank: usize) -> usize {
+        let panels = |r: usize| self.height(r).div_ceil(self.widths.panel_rows);
+        let (size, own) = (self.ranks(), panels(rank));
+        let visitors = (0..size).filter(|&o| o != rank && computes(rank, o, size));
+        // One tile per pair of panels; the diagonal ones use the panel at hand.
+        let within = own * (own + 1) / 2;
+        let tiles = within + own * visitors.map(panels).sum::<usize>();
+        let sent_to = (0..size).filter(|&v| v != rank && computes(v, rank, size));
+        let sent = own * sent_to.count();
+        let rings = self.shape.n_freq.div_ceil(self.widths.freq_batch);
+        rings * self.shape.novs.len() * (tiles + sent)
     }
 
     /// The rows `[p0, p1)` rank `rank` stores.
@@ -317,8 +363,7 @@ impl RingPlan {
     pub fn memory_plan(&self, rank: usize) -> MemoryPlan {
         let (rows, n_ranks) = (self.shape.rows, self.ranks());
         let nov = self.shape.widest_nov();
-        let tallest = (0..n_ranks).map(|r| self.height(r)).max().unwrap_or(0);
-        let p = self.widths.panel_rows.min(tallest);
+        let p = self.widths.panel_rows.min(self.tallest());
         let batch = self.widths.freq_batch;
         let mut plan = MemoryPlan::with_budget_bytes(
             self.budget,

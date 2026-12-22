@@ -231,6 +231,20 @@ pub fn ring_drpa_energy(
             freqs.len(),
             sent.join(" ")
         );
+        if ring_plan.narrow_panels() {
+            let passes = match residency.tier {
+                Tier::Recompute => format!(
+                    "; rank 0 passes over the AO integrals about {} times",
+                    ring_plan.panel_loads(0)
+                ),
+                Tier::Memory | Tier::Disk => String::new(),
+            };
+            eprintln!(
+                "warning: dRPA over {size} ranks: the memory budget leaves panels of {} rows \
+                 only, which is slow{passes}; raise [memory] budget_gb or use more nodes",
+                w.panel_rows
+            );
+        }
     }
 
     let t = crate::timing::Stage::start("pdep:b_ov_rows(ERI3+metric+MOtransform)");

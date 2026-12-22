@@ -353,6 +353,71 @@ fn more_ranks_keep_the_rows_in_memory() {
     assert!((0..6).all(|r| six.peak_bytes(r, Tier::Memory) <= budget));
 }
 
+/// A budget that holds all frequencies with one-row panels only: fewer
+/// frequencies a ring, and panels of a useful height. Where no batch allows
+/// them, the plan says its panels are narrow.
+#[test]
+fn the_batch_is_cut_before_the_panels() {
+    let shape = large();
+    let at = |panel_rows, freq_batch, budget| {
+        let widths = RingWidths {
+            panel_rows,
+            freq_batch,
+            planes: 1,
+        };
+        RingPlan::with_widths(&shape, 6, widths, budget)
+    };
+    let peak = |p: &RingPlan| (0..6).map(|r| p.peak_bytes(r, Tier::Memory)).max().unwrap();
+    let budget = peak(&at(1, shape.n_freq, LARGE));
+    assert!(peak(&at(2, shape.n_freq, LARGE)) > budget, "vacuous");
+    let plan = RingPlan::decide(&shape, 6, budget).unwrap();
+    let w = plan.widths();
+    assert!(w.panel_rows >= LEAST_PANEL_ROWS, "{w:?}");
+    assert!(w.freq_batch < shape.n_freq, "{w:?}");
+    assert!(peak(&plan) <= budget && !plan.narrow_panels());
+
+    let least = peak(&at(1, 1, LARGE));
+    let plan = RingPlan::decide(&shape, 6, least).unwrap();
+    assert!(peak(&plan) <= least && plan.narrow_panels());
+    // The whole share of a rank in one panel is not narrow.
+    let small = RingPlan::decide(&self::shape(12, &[8]), 6, LARGE).unwrap();
+    assert!(!small.narrow_panels());
+}
+
+/// The planned panel loads are the calls of the row producer.
+#[test]
+fn panel_loads_count_the_producer_calls() {
+    let case = Case::new(17, 3, 7, 0.4);
+    let scales = case.scales();
+    for size in RANKS {
+        for (panel_rows, freq_batch) in [(2, 2), (17, 5)] {
+            let widths = RingWidths {
+                panel_rows,
+                freq_batch,
+                planes: 1,
+            };
+            let plan = RingPlan::with_widths(&shape(17, &[21]), size, widths, LARGE);
+            let out = run_ranks(size, |c| {
+                let calls = std::cell::Cell::new(0);
+                let fill = |p0: usize, out: ArrayViewMut2<'_, f64>| {
+                    calls.set(calls.get() + 1);
+                    case.fill(p0, out)
+                };
+                let one = [(&fill as &FillRows<'_>, scales.clone())];
+                run(c, &plan, Tier::Recompute, &one, Finish::Dielectric).unwrap();
+                calls.get()
+            });
+            for (r, (calls, _)) in out.iter().enumerate() {
+                assert_eq!(
+                    *calls,
+                    plan.panel_loads(r),
+                    "rank {r} of {size}, {widths:?}"
+                );
+            }
+        }
+    }
+}
+
 /// What cannot fit is refused by the memory check, and what one rank cannot
 /// gather by the plan.
 #[test]
