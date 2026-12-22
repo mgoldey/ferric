@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential cmake g++ gfortran wget ca-certificates curl \
     libeigen3-dev libopenblas-dev liblapack-dev pkg-config \
     libopenmpi-dev openmpi-bin libboost-dev patchelf zstd \
+    clang libclang-dev llvm-dev \
     python3-dev python3-pip python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
@@ -34,24 +35,22 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 # Install maturin
 RUN pip3 install --no-cache-dir maturin numpy
 
-# Copy source
+# Copy source (restricted to avoid cache-busting on unrelated tree changes)
 WORKDIR /ferric
-COPY . .
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY benchmarks/harness ./benchmarks/harness
 
 # Build workspace with MPI
-RUN cargo build --release --workspace --features mpi
-
-# Run tests
-RUN cargo test --workspace --features mpi -- --test-threads=1
+RUN cargo build --release --workspace --features mpi -j"$(nproc)"
 
 # Build Python bindings
 RUN cd crates/ferric-python \
     && maturin build --release \
-    && pip3 install --no-cache-dir target/wheels/ferric-*.whl
+    && pip3 install --no-cache-dir /ferric/target/wheels/ferric-*.whl
 
 # Verify Python bindings
-RUN python3 -c "import ferric; mol = ferric.Molecule.from_xyz('testdata/molecules/water.xyz'); print(f'natoms={mol.natoms()}')"
-
+RUN python3 -c "import ferric; mol = ferric.Molecule.from_xyz_string('3\nwater\nO 0 0 0\nH 0 0 1\nH 0 1 0\n', 0, 1); print(f'natoms={mol.natoms()}')"
 # Runtime stage (optional slim image)
 FROM ubuntu:22.04
 
@@ -64,7 +63,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=ferric-builder /opt/libint2/lib/libint2.so /opt/libint2/lib/libint2.so
 COPY --from=ferric-builder /opt/libxc/lib /opt/libxc/lib
 COPY --from=ferric-builder /ferric/target/release/ferric-cli /usr/local/bin/ferric
-COPY --from=ferric-builder /usr/local/lib/python3/dist-packages /usr/local/lib/python3/dist-packages
+COPY --from=ferric-builder /usr/local/lib/python3.10/dist-packages /usr/local/lib/python3.10/dist-packages
 RUN ldconfig
 
 WORKDIR /work

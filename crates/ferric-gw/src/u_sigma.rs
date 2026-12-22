@@ -110,8 +110,8 @@ pub fn run_u_g0w0(
     )?;
     let m_proj_a = project_b_into_pdep(mo_b_a, v_dressed, gw_cfg.memory_budget_bytes)?;
     let m_proj_b = project_b_into_pdep(mo_b_b, v_dressed, gw_cfg.memory_budget_bytes)?;
-    let sigma_x_a_all = sigma_x_diag(mo_b_a);
-    let sigma_x_b_all = sigma_x_diag(mo_b_b);
+    let sigma_x_a_all = sigma_x_diag(mo_b_a)?;
+    let sigma_x_b_all = sigma_x_diag(mo_b_b)?;
     let inv_diel_freq = pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
         FerricError::General(
             "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)".into(),
@@ -317,8 +317,8 @@ pub fn run_u_evgw0(
     )?;
     let m_proj_a = project_b_into_pdep(mo_b_a, v_dressed, gw_cfg.memory_budget_bytes)?;
     let m_proj_b = project_b_into_pdep(mo_b_b, v_dressed, gw_cfg.memory_budget_bytes)?;
-    let sigma_x_a_all = sigma_x_diag(mo_b_a);
-    let sigma_x_b_all = sigma_x_diag(mo_b_b);
+    let sigma_x_a_all = sigma_x_diag(mo_b_a)?;
+    let sigma_x_b_all = sigma_x_diag(mo_b_b)?;
     let inv_diel_freq = pdep.inv_dielectric_freq.as_ref().ok_or_else(|| {
         FerricError::General(
             "PDEP result missing inv_dielectric_freq (GW requires the dense χ₀ path)".into(),
@@ -586,8 +586,8 @@ pub fn run_u_evgw(
     let first_act_a = mo_b_a.first_act;
     let first_act_b = mo_b_b.first_act;
     let mo_indices: Vec<usize> = qp_range.clone().collect();
-    let sigma_x_a_all = sigma_x_diag(mo_b_a);
-    let sigma_x_b_all = sigma_x_diag(mo_b_b);
+    let sigma_x_a_all = sigma_x_diag(mo_b_a)?;
+    let sigma_x_b_all = sigma_x_diag(mo_b_b)?;
 
     let mut eps_qp_a = Array1::<f64>::zeros(mo_indices.len());
     let mut eps_qp_b = Array1::<f64>::zeros(mo_indices.len());

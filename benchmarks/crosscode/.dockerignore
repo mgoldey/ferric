@@ -1,0 +1,6 @@
+# The image needs the Python project files and the staged ferric payload only.
+# Inputs, tools and results are bind-mounted at run time (see the Makefile).
+*
+!pyproject.toml
+!uv.lock
+!ferric/

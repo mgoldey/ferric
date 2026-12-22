@@ -796,14 +796,11 @@ class AoIntegrals:
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
         cache_gb: float = 1.0,
-        spatial_blocks: bool = False,
     ) -> CosxK:
         """A reusable COSX exchange builder (same grid / overlap_fit /
         operator / omega as cosx_k): the grid, pair bounds, overlap-fit factor
         and, up to cache_gb, the AO values on the grid are built once, and
-        .k(D) equals cosx_k(D, ...) bit for bit. spatial_blocks=True (opt-in)
-        reorders the grid so each block of points is spatially compact; K then
-        differs by the screening error only. The object keeps this
+        .k(D) equals cosx_k(D, ...) bit for bit. The object keeps this
         AoIntegrals alive."""
         ...
     def kinetic(self) -> NDArray[np.float64]: ...
@@ -1625,15 +1622,6 @@ class ShellPairSet:
     @property
     def order(self) -> Literal["row_major", "bound_descending"]: ...
     def __len__(self) -> int: ...
-
-def partition_points(
-    points: NDArray[np.float64], max_points: int
-) -> list[NDArray[np.uint32]]:
-    """Split grid points (n, 3) into spatially compact batches of at most
-    max_points by recursive bisection along the longest box axis: the batches
-    of the XC quadrature and of cosx_builder(spatial_blocks=True). Ascending index
-    arrays; every batch but the last is full."""
-    ...
 
 def empty_shell_pairs(ints: AoIntegrals, precision: float = ...) -> NDArray[np.bool_]:
     """Shell pairs libint2 returns null for whatever the other side is: no
@@ -3896,7 +3884,9 @@ class BseResult:
 
     @property
     def eps_qp(self) -> NDArray[np.float64]:
-        """GW quasiparticle energies used for the diagonal (Ha)."""
+        """GW quasiparticle energies used for the diagonal (Ha), active orbitals only:
+        ``eps_qp[p]`` is MO ``frozen_core + p``, the HOMO is ``eps_qp[nocc - 1]``.
+        A frozen orbital has no entry."""
         ...
 
     @property
@@ -5643,7 +5633,7 @@ def run_rhf(
     ``k_builder`` says. A grid is ``(radial, angular)`` or
     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
     ``"nwchem"``. With ``k_builder="cosx"`` the default is the pruned sgx
-    (35, 194) SCF grid plus one final pass on the sgx (50, 302) grid; the
+    (35, 194) SCF grid plus one final pass on the sgx (50, 434) grid; the
     long-range band uses the same SCF grid and no final pass.
     stability_descent: when True, check internal (singlet) stability and, at a
     saddle of the orbital Hessian, follow the downhill eigenvector and
@@ -5833,7 +5823,7 @@ def run_uhf(
     ``k_builder`` raises ValueError). A grid is ``(radial, angular)`` or
     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
     ``"nwchem"``. The default is the pruned sgx (35, 194) SCF grid plus one
-    final pass on the sgx (50, 302) grid.
+    final pass on the sgx (50, 434) grid.
     ``guess`` is ``"minao"`` (default; ``"sad"`` is an alias) or ``"hcore"``. ``stability_descent=True``
     checks internal stability and follows a downhill orbital-Hessian mode off a
     saddle (e.g. O2 triplet/STO-3G, whose default-guess solution is a saddle
@@ -7680,7 +7670,7 @@ def run_dft(
     ``k_builder`` raises ValueError). A grid is ``(radial, angular)`` or
     ``(radial, angular, prune)`` with prune ``"none"`` / ``"sgx"`` /
     ``"nwchem"``. The default is the pruned sgx (35, 194) SCF grid plus one
-    final pass on the sgx (50, 302) grid.
+    final pass on the sgx (50, 434) grid.
     `dispersion` adds a dispersion correction to the SCF energy (and, with
     `with_gradient=True`, its analytic gradient to the gradient):
     `"d3bj"` is D3(BJ) with the damping parameters published for

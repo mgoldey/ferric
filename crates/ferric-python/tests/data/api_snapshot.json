@@ -134,11 +134,6 @@
        "default": "1.0",
        "kind": "KEYWORD_ONLY",
        "name": "cache_gb"
-      },
-      {
-       "default": "False",
-       "kind": "KEYWORD_ONLY",
-       "name": "spatial_blocks"
       }
      ]
     },
@@ -17355,6 +17350,12 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "cols"
+   }
+  ],
+  "subspace_union": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "spaces"
    }
   ],
   "syrk_upper_accumulate": [

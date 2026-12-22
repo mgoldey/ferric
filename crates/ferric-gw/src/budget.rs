@@ -37,6 +37,29 @@ pub fn b_full_rows_bytes(naux: usize, n_rows: usize, n_act: usize) -> usize {
         .saturating_mul(F64_BYTES)
 }
 
+/// One panel of the dressed core block `(naux, n_rows, n_core)` of every spin
+/// channel, `width` of its frozen orbitals wide: what `mo_b` holds beside
+/// `b_full` while it sums the core's part of Σ_x.
+pub fn core_exchange_bytes(naux: usize, n_rows: usize, width: usize, n_spins: usize) -> usize {
+    b_full_rows_bytes(naux, n_rows, width).saturating_mul(n_spins)
+}
+
+/// How many of the `n_core` frozen orbitals [`core_exchange_bytes`] covers at
+/// once when `room` bytes are left beside `b_full`: all of them when they fit
+/// in half of it (the other half stays with the AO source streamed in the same
+/// pass), else as many as do, and at least one. Shapes and the budget alone
+/// decide it. Each further panel costs one more pass over the AO source.
+pub fn core_exchange_width(
+    naux: usize,
+    n_rows: usize,
+    n_core: usize,
+    n_spins: usize,
+    room: usize,
+) -> usize {
+    ferric_core::memory::plan::WidthRule::up_to(n_core.max(1))
+        .width_within(room / 2, core_exchange_bytes(naux, n_rows, 1, n_spins))
+}
+
 /// The projected tensor `m_proj`, shape `(m_modes, n_act, n_act)`.
 ///
 /// `m_modes == naux` at the default full rank (`trunc_thresh = 0`), so this is

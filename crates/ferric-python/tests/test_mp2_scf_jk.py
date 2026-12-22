@@ -120,9 +120,12 @@ def test_rijcosx_reference_is_run_rhf_ri_j_plus_cosx(water):
     ref = _rhf(mol, bs, df_j_aux=JK, k_builder="cosx")
     assert abs(r.rhf_energy - ref) <= 1e-12, (r.rhf_energy, ref)
     rijk = _rhf(mol, bs, df_j_aux=JK, df_k_aux=JK)
-    exact_j_cosx = _rhf(mol, bs, k_builder="cosx")
     assert abs(r.rhf_energy - rijk) > 1e-8, "COSX exchange not used"
-    assert abs(r.rhf_energy - exact_j_cosx) > 1e-8, "RI-J not used"
+    # The COSX final pass replaces the fitted J by four-centre J on the
+    # converged density, so RI-J shows on the SCF-grid energies (no pass).
+    no_pass = dict(k_builder="cosx", cosx_final_pass=False)
+    ri_j = _rhf(mol, bs, df_j_aux=JK, **no_pass)
+    assert abs(ri_j - _rhf(mol, bs, **no_pass)) > 1e-8, "RI-J not used"
 
 
 @pytest.mark.parametrize("name", ALL_ENTRY_POINTS)

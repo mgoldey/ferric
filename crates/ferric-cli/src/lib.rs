@@ -2039,6 +2039,17 @@ fn print_cosx_final(result: &ferric_scf::result::ScfResult) {
              Hartree (reported; gradients use the SCF grid)",
             f.npts_scf, f.e_scf_grid, f.npts_final, f.e_final
         );
+        print_cosx_exact_j(f.delta_j);
+    }
+}
+
+/// The RIJCOSX exact-J line of a final pass (no-op without the term).
+fn print_cosx_exact_j(delta_j: Option<f64>) {
+    if let Some(dj) = delta_j {
+        println!(
+            "  RIJCOSX exact J: {dj:+.3e} Hartree (fitted J replaced by four-centre J on the \
+             converged density; included above)"
+        );
     }
 }
 
@@ -2050,6 +2061,8 @@ fn cosx_final_json(f: &ferric_scf::cosx_k::CosxFinalPass) -> serde_json::Value {
         "e_scf_grid": f.e_scf_grid,
         "e_final": f.e_final,
         "delta": f.e_final - f.e_scf_grid,
+        "delta_k": f.delta_k,
+        "delta_j": f.delta_j,
         "npts_scf_grid": f.npts_scf,
         "npts_final_grid": f.npts_final,
         "energy_reported": "e_final",
@@ -7829,6 +7842,11 @@ fn run_bse_tda(
         bse.nvir,
         bse.omega.len()
     );
+    if bse_frozen_core > 0 {
+        println!(
+            "  frozen core = {bse_frozen_core} (absent from W, the self-energy sum and the (ia) space)"
+        );
+    }
     println!("  {:>4} {:>12} {:>10}", "n", "Omega (eV)", "f_osc");
     for (n, (&om, &f)) in bse
         .omega

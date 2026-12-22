@@ -548,7 +548,6 @@ fn cosx_config(
     overlap_fit: Option<bool>,
     operator: &str,
     omega: Option<f64>,
-    spatial_blocks: bool,
 ) -> PyResult<(ferric_scf::cosx_k::CosxConfig, String)> {
     let op = parse_operator(operator, omega)?;
     let mut cfg = ferric_scf::cosx_k::CosxConfig::default();
@@ -560,19 +559,13 @@ fn cosx_config(
         cfg.overlap_fit = f;
     }
     cfg.operator = op;
-    cfg.spatial_blocks = spatial_blocks;
     let label = format!(
-        "({}, {}, {:?}), overlap_fit={}, operator={operator}{}{}",
+        "({}, {}, {:?}), overlap_fit={}, operator={operator}{}",
         cfg.grid.n_radial,
         cfg.grid.n_angular,
         cfg.grid.prune,
         cfg.overlap_fit,
-        omega.map_or(String::new(), |w| format!(", omega={w}")),
-        if spatial_blocks {
-            ", spatial_blocks=true"
-        } else {
-            ""
-        }
+        omega.map_or(String::new(), |w| format!(", omega={w}"))
     );
     Ok((cfg, label))
 }
@@ -918,7 +911,7 @@ impl PyAoIntegrals {
         unit_scale: bool,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
         let py = density.py();
-        let (cfg, label) = cosx_config(grid, overlap_fit, operator, omega, false)?;
+        let (cfg, label) = cosx_config(grid, overlap_fit, operator, omega)?;
         let n = self.prep.nbasis();
         let d = density.as_array().as_standard_layout().into_owned();
         if d.dim() != (n, n) {
@@ -953,29 +946,25 @@ impl PyAoIntegrals {
     /// holds values `cosx_k` recomputes; it never changes a result).
     ///
     /// `cache_gb` (default 1.0) caps the kept AO values on the grid in GB; 0
-    /// keeps none (the grid, bounds and fit are still reused).
-    /// `spatial_blocks=True` (opt-in; the bit-for-bit statement above is for
-    /// the default) reorders the grid so that each block of points is
-    /// spatially compact; K changes by the screening error only. The object
+    /// keeps none (the grid, bounds and fit are still reused). The object
     /// keeps this `AoIntegrals` alive and is NOT thread-safe to build on from
     /// several Python threads at once (calls serialize).
-    #[pyo3(signature = (*, grid=None, overlap_fit=None, operator="coulomb", omega=None, cache_gb=1.0, spatial_blocks=false))]
+    #[pyo3(signature = (*, grid=None, overlap_fit=None, operator="coulomb", omega=None, cache_gb=1.0))]
     fn cosx_builder<'py>(
         slf: &Bound<'py, Self>,
+        py: Python<'py>,
         grid: Option<&Bound<'py, PyAny>>,
         overlap_fit: Option<bool>,
         operator: &str,
         omega: Option<f64>,
         cache_gb: f64,
-        spatial_blocks: bool,
     ) -> PyResult<PyCosxK> {
-        let py = slf.py();
         if !(cache_gb >= 0.0 && cache_gb.is_finite()) {
             return Err(crate::errors::input_err(format!(
                 "cache_gb must be finite and >= 0, got {cache_gb}"
             )));
         }
-        let (cfg, label) = cosx_config(grid, overlap_fit, operator, omega, spatial_blocks)?;
+        let (cfg, label) = cosx_config(grid, overlap_fit, operator, omega)?;
         let this = slf.get();
         let cache_bytes = (cache_gb * 1e9) as usize;
         let built = PyCosxK::build(
