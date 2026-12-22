@@ -306,15 +306,15 @@ fn keys() -> Vec<Key> {
             n(if c.is(&["opmp3"]) { "1e-10" } else { "1e-3" })
         }),
         key!("scf", "density_conv", "density-change threshold, the convergence signal", |c| {
-            n(if c.is(&["opmp3"]) { "1e-8" } else { "1e-6" })
-        }),
-        key!("scf", "density_max_conv", "exit test on the largest density change (ORCA TolMaxP)", |c| {
-            if c.task != "energy" && c.is(&["rimp2", "scs-mp2", "att-rimp2", "scs-mp2-2terfc", "pdep-rpa"]) {
-                Off("refused: the gradient re-solves its reference SCF with its own convergence settings")
+            n(if c.is(&["opmp3"]) {
+                "1e-8"
+            } else if crate::config::re_solves_reference(&c.kind, &c.task) {
+                "1e-9"
             } else {
-                Unset("no max-element test; the density and energy changes gate the exit, with the orbital-gradient check")
-            }
+                "1e-6"
+            })
         }),
+        key!("scf", "density_max_conv", "exit test on the largest density change (ORCA TolMaxP)", |_| Unset("no max-element test; the density and energy changes gate the exit, with the orbital-gradient check")),
         key!("scf", "diis_size", "DIIS subspace size", |_| n("8")),
         key!("scf", "diis", "pulay | adiis | ediis", |c| if c.mult == 1 { s("pulay") } else { Off("the open-shell SCF runs Pulay DIIS; adiis/ediis are refused") }),
         key!("scf", "diis_switch_thresh", "error level where ADIIS/EDIIS hand over to Pulay", |_| Off("only with diis = \"adiis\" or \"ediis\" (default 1e-1)")),

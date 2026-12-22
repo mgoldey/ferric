@@ -15,7 +15,7 @@
 //! input with a key is refused. A new key of a listed section needs a kind
 //! that reads it (`every_key_is_read_by_some_run`).
 
-use crate::config::{is_gradient_task, Config, RESOLVING_GRADIENT_KINDS};
+use crate::config::{is_gradient_task, re_solves_reference, Config};
 use crate::SUPPORTED_METHOD_KINDS;
 use ferric_cc::linlccd::LinLccdIntegrals;
 use ferric_core::capability::GRADIENT_KINDS;
@@ -37,15 +37,44 @@ pub(crate) const SECTIONS: &[&str] = &[
 /// `crate::opmp3`).
 pub(crate) const OWN_PLAN_KINDS: &[&str] = &["casscf", "nevpt2", "opmp3"];
 
-/// The `[scf]` keys a [`RESOLVING_GRADIENT_KINDS`] geometry run accepts with
-/// a warning ([`Config::uncarried_gradient_scf_warning`]): only the
-/// certificate's reference SCF reads them.
-pub(crate) const UNCARRIED_GRADIENT_SCF_KEYS: [&str; 5] = [
-    "gc_rotation",
+/// The `[scf]` keys the reference SCF of a correlated gradient reads, on its
+/// four-centre or RI-JK route.
+const GRADIENT_REFERENCE_KEYS: &[&str] = &[
+    "max_iter",
+    "energy_conv",
+    "density_conv",
+    "density_max_conv",
+    "diis_size",
+    "diis",
+    "diis_switch_thresh",
+    "guess",
+    "guess_basis",
+    "guess_projection",
+    "soscf",
+    "level_shift",
+    "integral_thresh",
+    "eri_precision",
+    "jk_storage",
     "k_builder",
     "screening",
     "eri",
-    "integral_thresh",
+    "gc_rotation",
+    "jk_digest",
+    "gc_kernel",
+    "verbose",
+    "df_guess",
+    "df_guess_aux",
+    "check_stability",
+];
+
+/// Those of its RI-JK route, which the RPA gradient does not have.
+const GRADIENT_FIT_KEYS: &[&str] = &[
+    "jk",
+    "jk_aux",
+    "df_j_aux",
+    "df_k_aux",
+    "ri_j_precision",
+    "ri_k_precision",
 ];
 
 /// What a run reads of one section.
@@ -274,31 +303,13 @@ impl<'a> Run<'a> {
     }
 
     fn scf(&self) -> Reads {
-        if RESOLVING_GRADIENT_KINDS.contains(&self.kind) && is_gradient_task(self.task) {
-            // The gradient solves its reference at each geometry from the J/K
-            // route alone; the certificate's SCF reads check_stability.
-            let route: &[&'static str] = if self.kind == "pdep-rpa" {
+        if re_solves_reference(self.kind, self.task) {
+            let fit = if self.kind == "pdep-rpa" {
                 &[]
             } else {
-                &["jk", "jk_aux", "df_j_aux", "df_k_aux"]
+                GRADIENT_FIT_KEYS
             };
-            return Reads::Only(
-                [
-                    "jk_digest",
-                    "gc_kernel",
-                    "eri_precision",
-                    "jk_storage",
-                    "verbose",
-                    "df_guess",
-                    "df_guess_aux",
-                    "check_stability",
-                ]
-                .iter()
-                .chain(route)
-                .chain(&UNCARRIED_GRADIENT_SCF_KEYS)
-                .copied()
-                .collect(),
-            );
+            return Reads::Only([GRADIENT_REFERENCE_KEYS, fit].concat());
         }
         let ladder =
             matches!(self.kind, "rhf" | "ksdft") && self.task == "energy" && !self.open_shell;
@@ -390,17 +401,23 @@ impl<'a> Run<'a> {
     }
 
     /// Why this run reads less of `section` than one would expect.
-    fn reason(&self, section: &str) -> &'static str {
+    fn reason(&self, section: &str, stray: &[String]) -> &'static str {
         match section {
             "external_potential" | "qmmm" => {
                 "; the RPA gradient has no embedding term, so the run would follow the \
                  gas-phase surface"
             }
-            "scf"
-                if RESOLVING_GRADIENT_KINDS.contains(&self.kind) && is_gradient_task(self.task) =>
-            {
-                "; its gradient solves the reference SCF at each geometry with its own \
-                 convergence settings"
+            "scf" if re_solves_reference(self.kind, self.task) => {
+                let occupation = |k: &String| k.starts_with("mom_") || k == "smearing_sigma";
+                if stray.iter().any(occupation) {
+                    "; its gradient takes the lowest orbitals as the occupied set, with integer \
+                     occupations"
+                } else if self.kind == "pdep-rpa" {
+                    "; its gradient differentiates a four-centre RHF solved at each geometry"
+                } else {
+                    "; its gradient differentiates a four-centre or RI-JK reference solved at \
+                     each geometry"
+                }
             }
             "optimize" => "; the section is read with task = \"optimize\"",
             "frequencies" => "; the section is read with task = \"frequencies\"",
@@ -480,7 +497,7 @@ pub(crate) fn check_section(cfg: &Config, section: &str) -> Result<(), String> {
          remove {them}.{hints}",
         stray.join(", "),
         run.describe(),
-        run.reason(section),
+        run.reason(section, &stray),
     ))
 }
 
@@ -545,22 +562,29 @@ mod tests {
                 "rimp2",
                 "optimize",
                 1,
-                "[scf]\nmax_iter = 50\n",
-                &["[scf] max_iter"],
+                "[scf]\nmom_after_iter = 5\n",
+                &["[scf] mom_after_iter", "occupied set"],
             ),
             (
                 "scs-mp2",
                 "frequencies",
                 1,
-                "[scf]\nsoscf = true\n",
-                &["[scf] soscf"],
+                "[scf]\nsmearing_sigma = 0.01\n",
+                &["[scf] smearing_sigma", "integer"],
             ),
             (
                 "att-rimp2",
                 "optimize",
                 1,
-                "[scf]\ndensity_max_conv = 1e-6\n",
-                &["density_max_conv"],
+                "[scf]\ndf_increments = true\n",
+                &["df_increments", "RI-JK"],
+            ),
+            (
+                "pdep-rpa",
+                "optimize",
+                1,
+                "[scf]\nri_j_precision = \"f64\"\n",
+                &["ri_j_precision", "four-centre"],
             ),
             (
                 "pdep-rpa",
@@ -683,6 +707,19 @@ mod tests {
                 "optimize",
                 1,
                 "[scf]\nmax_iter = 50\n[mp2]\noo_max_iter = 9\n",
+            ),
+            (
+                "rimp2",
+                "optimize",
+                1,
+                "[scf]\nmax_iter = 50\ndensity_conv = 1e-10\nlevel_shift = 0.2\n\
+                 diis = \"adiis\"\nsoscf = true\nri_j_precision = \"f64\"\n",
+            ),
+            (
+                "pdep-rpa",
+                "frequencies",
+                1,
+                "[scf]\nmax_iter = 50\nguess = \"hcore\"\nscreening = \"csam\"\n",
             ),
             ("scs-mp2", "optimize", 1, "[mp2]\nc_os = 1.0\nc_ss = 0.0\n"),
             ("laplace-sos-mp2", "energy", 1, "[mp2]\nc_ss = 0.3\n"),

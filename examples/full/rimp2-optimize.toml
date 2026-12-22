@@ -35,29 +35,30 @@ kind = "rimp2"     # the method (required) [minimal input]
 task = "optimize"  # energy | optimize | frequencies | md [minimal input]
 
 [scf]
+max_iter = 200                   # SCF iteration cap
+energy_conv = 1e-3               # energy-change bound, a sanity bound and not the convergence signal
+density_conv = 1e-9              # density-change threshold, the convergence signal
+diis_size = 8                    # DIIS subspace size
+diis = "pulay"                   # pulay | adiis | ediis
+guess = "minao"                  # minao | sad (alias of minao) | hcore
+soscf = false                    # second-order (Newton) step in the SCF tail
 integral_thresh = 1e-12          # integral screening threshold
 eri_precision = 1e-20            # libint primitive-screening precision, 0 to 1e-8 (omitted: FERRIC_ERI_PRECISION, else 1e-20)
 jk_storage = "auto"              # RI tensor storage: auto | memory | disk | direct | split
+ri_j_precision = "f64"           # RI-J tensor storage precision: f32 | f64 (omitted: f64 with RI-K or for optimize/frequencies/md, f32 for an energy with RI-J alone)
+ri_k_precision = "f64"           # RI-K tensor storage precision: f64 | f32
 jk = "rijk"                      # reference J/K route of the MP2 family: exact | rijk | rijcosx
 jk_aux = "def2-universal-jkfit"  # JK-fit basis of jk = rijk/rijcosx
+level_shift = 0.0                # virtual-block level shift, Hartree
 verbose = false                  # one line per SCF iteration
 check_stability = false          # diagnostic orbital-Hessian check of the converged SCF
-# max_iter: SCF iteration cap; not read here: refused: this run does not read it
-# energy_conv: energy-change bound, a sanity bound and not the convergence signal; not read here: refused: this run does not read it
-# density_conv: density-change threshold, the convergence signal; not read here: refused: this run does not read it
-# density_max_conv: exit test on the largest density change (ORCA TolMaxP); not read here: refused: the gradient re-solves its reference SCF with its own convergence settings
-# diis_size: DIIS subspace size; not read here: refused: this run does not read it
-# diis: pulay | adiis | ediis; not read here: refused: this run does not read it
+# density_max_conv: exit test on the largest density change (ORCA TolMaxP); unset by default: no max-element test; the density and energy changes gate the exit, with the orbital-gradient check
 # diis_switch_thresh: error level where ADIIS/EDIIS hand over to Pulay; not read here: only with diis = "adiis" or "ediis" (default 1e-1)
 # smearing_sigma: Fermi-Dirac smearing width, Hartree; not read here: refused: this run does not read it
-# guess: minao | sad (alias of minao) | hcore; not read here: refused: this run does not read it
-# guess_basis: secondary-basis guess: converge in this basis first, then project; not read here: refused: this run does not read it
+# guess_basis: secondary-basis guess: converge in this basis first, then project; unset by default: no secondary-basis guess
 # guess_projection: fock | overlap; not read here: only with guess_basis (default "fock")
-# soscf: second-order (Newton) step in the SCF tail; not read here: refused: this run does not read it
 # aurora: AURORA auxiliary-curvature accelerator; not read here: closed-shell rhf only
 # trah_trigger: DIIS error below which the TRAH solver takes over; not read here: rhf and uhf only
-# ri_j_precision: RI-J tensor storage precision: f32 | f64 (omitted: f64 with RI-K or for optimize/frequencies/md, f32 for an energy with RI-J alone); not read here: refused: this run does not read it
-# ri_k_precision: RI-K tensor storage precision: f64 | f32; not read here: refused: this run does not read it
 # k_builder: exchange builder: direct | link | cosx; not read here: only on a four-centre exchange route; this run fits K
 # screening: four-centre screening: schwarz | csb | csam; not read here: only on a four-centre exchange route; this run fits K
 # rsh_lr_exchange: long-range exchange builder of a range-separated hybrid: fitted | cosx | link; not read here: only for a closed-shell range-separated hybrid energy (unsupported on this run, not ignored)
@@ -80,7 +81,6 @@ check_stability = false          # diagnostic orbital-Hessian check of the conve
 # cosx_fp64_multiplier: COSX precision-router threshold; not read here: only with k_builder = "cosx" or jk = "rijcosx"
 # df_j_aux: RI-J auxiliary basis; "" is exact J; not read here: jk sets the fit on this kind; the two spellings cannot be combined
 # df_k_aux: RI-K auxiliary basis; "" is exact K; not read here: jk sets the fit on this kind; the two spellings cannot be combined
-# level_shift: virtual-block level shift, Hartree; not read here: refused: this run does not read it
 # mom_after_iter: maximum-overlap pinning after this many iterations; 0 = aufbau; not read here: refused: this run does not read it
 # mom_reference: previous | initial; not read here: UHF/UKS only
 # df_guess: two-stage SCF: DF first, then exact; not read here: skipped: the reference already fits J and K

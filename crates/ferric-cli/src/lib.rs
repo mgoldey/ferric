@@ -240,23 +240,17 @@ fn warn_if_epistemically_unproven(method: &str) {
     }
 }
 
-/// Warn (stderr and the run log's `warning` note) about the `[scf]` J/K keys
-/// a re-solving gradient route does not carry to its per-geometry reference
-/// ([`Config::uncarried_gradient_scf_keys`]). Interim, until those routes
-/// carry them (ARCHITECTURE.md, Next 16).
-fn warn_uncarried_gradient_scf_keys(cfg: &Config) {
-    let Some(text) = cfg.uncarried_gradient_scf_warning() else {
+/// Warn (stderr and the run log's `warning` note) about an explicit
+/// `[scf] density_conv` that loosens a correlated gradient's reference.
+fn warn_loose_gradient_density_conv(cfg: &Config) {
+    let Some(text) = cfg.loose_gradient_density_conv_warning() else {
         return;
     };
     eprintln!("warning: {text}");
     if let Some(rl) = ferric_scf::runlog::log() {
         rl.note(
             "warning",
-            serde_json::json!({
-                "kind": "uncarried_gradient_scf_keys",
-                "keys": cfg.uncarried_gradient_scf_keys(),
-                "text": text,
-            }),
+            serde_json::json!({ "kind": "loose_gradient_density_conv", "text": text }),
         );
     }
 }
@@ -746,7 +740,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
     let options = ScfOptions {
         max_iter: Some(s.max_iter),
         energy_conv: Some(s.energy_conv),
-        density_conv: Some(s.density_conv),
+        density_conv: cfg.written_density_conv(),
         density_max_conv: s.density_max_conv,
         diis_size: Some(s.diis_size),
         diis_flavor: Some(diis_flavor),
@@ -811,6 +805,14 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
         rsh_lr_anchor: s.rsh_lr_anchor_resolved().map_err(CliError::msg)?,
         rsh_sr_ace: s.rsh_sr_ace,
         verbose: Some(s.verbose),
+    };
+    // The energy, the certificate's reference SCF and the correlated
+    // gradients' per-geometry reference SCFs all run on this config; only the
+    // default `density_conv` is tighter for a gradient.
+    let options = if config::re_solves_reference(&cfg.method.kind, task) {
+        options.for_gradient_reference()
+    } else {
+        options
     };
     // The one place the CLI picks the RI-J default by task: optimize and
     // frequencies resolve an unset precision to f64 (the f32 surface is
@@ -1340,9 +1342,9 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
                 "basis": bs.name,
                 "functional": cfg.dft.functional,
                 "xc": rhf_config.xc,
-                "max_iter": cfg.scf.max_iter,
-                "energy_conv": cfg.scf.energy_conv,
-                "density_conv": cfg.scf.density_conv,
+                "max_iter": rhf_config.max_iter,
+                "energy_conv": rhf_config.energy_conv,
+                "density_conv": rhf_config.density_conv,
                 "df_j_aux": rhf_config.df_j_aux.as_ref().map(ferric_scf::options::AuxBasis::label),
                 "df_k_aux": rhf_config.df_k_aux.as_ref().map(ferric_scf::options::AuxBasis::label),
                 // As requested (`null` = default), the precision that
@@ -1394,7 +1396,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             }),
         );
     }
-    warn_uncarried_gradient_scf_keys(&cfg);
+    warn_loose_gradient_density_conv(&cfg);
     warn_gc_rotation_without_four_centre(&cfg, &rhf_config, mol.multiplicity > 1);
 
     // Resolve/validate [scf] df_guess_aux up front (config-honesty: a knob
@@ -8207,14 +8209,21 @@ fn run_frequencies_correlated(
     let (mut surface, label): (Surface<'_>, String) = match method {
         "pdep-rpa" => {
             let (aux_bs, rpa_cfg, gradient, fallback) =
-                rpa_gradient_setup(cfg, mol, op, budget_bytes)?;
+                rpa_gradient_setup(cfg, mol, op, rhf_config, budget_bytes)?;
+            let label = gradient.method.certificate_label_with(fallback.as_deref());
             (
                 Box::new(move |m, warm| {
                     ferric_rpa::gradient::total_rpa_gradient_by(
-                        m, bs, &aux_bs, op, &rpa_cfg, gradient, warm,
+                        m,
+                        bs,
+                        &aux_bs,
+                        op,
+                        &rpa_cfg,
+                        gradient.clone(),
+                        warm,
                     )
                 }),
-                gradient.method.certificate_label_with(fallback.as_deref()),
+                label,
             )
         }
         "rimp2" => {
@@ -9061,10 +9070,8 @@ fn task_reference_certificate_from(
 /// RI-MP2 / SCS-MP2 optimize or frequency run of `kind`: four-centre or RI-JK, the SCF its
 /// analytic gradient differentiates; any other route is an error.
 ///
-/// The route carries `[scf] jk_digest` and `[scf] gc_kernel`
-/// (`ScfJk::jk_digest`, `ScfJk::gc_kernel`): the gradient re-solves its
-/// reference at each geometry from this choice alone, and its drivers write
-/// both into that reference's config.
+/// The gradient solves its reference at each geometry from this choice
+/// alone, so it carries the run's SCF settings (`ScfJk::with_reference`).
 fn rimp2_gradient_scf_jk(
     kind: &str,
     rhf_config: &ferric_scf::rhf::RhfConfig,
@@ -9083,21 +9090,20 @@ fn rimp2_gradient_scf_jk(
             ))
         }
     };
-    Ok(jk
-        .with_jk_digest(rhf_config.jk_digest)
-        .with_gc_kernel(rhf_config.gc_kernel))
+    jk.with_reference(rhf_config).map_err(|e| e.to_string())
 }
 
 /// The `[rpa]` pieces of an RI-dRPA gradient run (`task = "optimize"` or
 /// `"frequencies"`): the RI basis, the RPA configuration, the gradient
 /// route (the method, `[rpa] gradient`, else `resolve_default`, and the
-/// reference RHF's `[scf] jk_digest` and `[scf] gc_kernel`) and the reason
+/// SCF settings of the reference RHF, `rhf_config`) and the reason
 /// for a
 /// finite-difference fallback. Exits 1 on a bad `[rpa]` value.
 fn rpa_gradient_setup(
     cfg: &Config,
     mol: &Molecule,
     op: Operator,
+    rhf_config: &RhfConfig,
     budget_bytes: Option<usize>,
 ) -> Result<
     (
@@ -9156,11 +9162,10 @@ fn rpa_gradient_setup(
     if let Some(why) = &fallback {
         eprintln!("note: [rpa] gradient unset; using finite differences ({why})");
     }
-    // The gradient re-solves its reference RHF at each geometry from the
-    // route alone: `[scf] jk_digest` and `[scf] gc_kernel` travel with it.
-    let route = ferric_rpa::gradient::RpaGradientRoute::from(gradient)
-        .with_jk_digest(cfg.scf.jk_digest_resolved().map_err(CliError::msg)?)
-        .with_gc_kernel(cfg.scf.gc_kernel_resolved().map_err(CliError::msg)?);
+    // The gradient solves its reference RHF at each geometry from the route
+    // alone: the run's SCF settings travel with it.
+    let route =
+        ferric_rpa::gradient::RpaGradientRoute::from(gradient).with_reference(rhf_config)?;
     Ok((aux_bs, rpa_cfg, route, fallback))
 }
 
@@ -9284,7 +9289,7 @@ fn run_optimize(
         }
         "pdep-rpa" => {
             let (aux_bs, rpa_cfg, gradient, fallback) =
-                rpa_gradient_setup(cfg, mol, op, budget_bytes)?;
+                rpa_gradient_setup(cfg, mol, op, rhf_config, budget_bytes)?;
             let opt_result = ferric_rpa::optimize::optimize_geometry_rpa(
                 mol,
                 bs,
@@ -9292,7 +9297,7 @@ fn run_optimize(
                 op,
                 &rpa_cfg,
                 &opt_config,
-                gradient,
+                gradient.clone(),
             )
             .map_err(|e| CliError::verbatim(format!("error during RPA optimization: {e}")))?;
             println!("\nFinal Optimized Geometry (Bohr):");
@@ -10888,7 +10893,13 @@ mod scf_config_lowering_tests {
         c.xc_omega = None;
         c.max_iter = cfg.scf.max_iter;
         c.energy_conv = cfg.scf.energy_conv;
-        c.density_conv = cfg.scf.density_conv;
+        // The one intended difference: a correlated gradient's reference
+        // converges to 1e-9 unless `[scf] density_conv` says otherwise.
+        let gradient = matches!(task, "optimize" | "frequencies") && cfg.method.kind == "rimp2";
+        c.density_conv = match cfg.scf.density_conv {
+            v if gradient && v == 1e-6 => 1e-9,
+            v => v,
+        };
         c.diis_size = cfg.scf.diis_size;
         c.diis_flavor = cfg
             .scf
@@ -11217,6 +11228,95 @@ mod scf_config_lowering_tests {
             .is_ok());
     }
 
+    /// With no `[scf]` key, the reference of every correlated gradient is
+    /// bit for bit the config its library driver takes by default; a key the
+    /// input sets reaches it.
+    #[test]
+    fn correlated_gradient_references_run_the_scf_section() {
+        let kinds = config::RESOLVING_GRADIENT_KINDS;
+        let mol = Molecule::parse_xyz("2\nh2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
+        // The config the driver solves its reference with.
+        let reference = |kind: &str, task: &str, scf: &str| {
+            let cfg = parse(&header(kind, &format!("task = \"{task}\"\n[scf]\n{scf}")));
+            let mut c = new_lowering(&cfg, task, false, None).unwrap().unwrap();
+            apply_scf_jk(&cfg, task, &mut c).unwrap();
+            let r = if kind == "pdep-rpa" {
+                let (_, _, route, _) =
+                    rpa_gradient_setup(&cfg, &mol, Operator::coulomb(), &c, None).unwrap();
+                route.reference.config(None)
+            } else {
+                let jk = rimp2_gradient_scf_jk(kind, &c).unwrap();
+                jk.on_route(&jk.reference.config(None))
+            };
+            // The certificate's SCF runs on `c` itself.
+            same(&c, &r, &format!("{kind} {task}: certificate vs gradient"));
+            r
+        };
+        for kind in kinds {
+            for task in ["optimize", "frequencies"] {
+                let library = RhfConfig::gradient_reference(None).for_geometry_task();
+                same(
+                    &library,
+                    &reference(
+                        kind,
+                        task,
+                        if kind == "pdep-rpa" {
+                            ""
+                        } else {
+                            "jk = \"exact\"\n"
+                        },
+                    ),
+                    &format!("{kind} {task}"),
+                );
+                let c = reference(
+                    kind,
+                    task,
+                    "max_iter = 7\nenergy_conv = 1e-7\ndensity_conv = 1e-5\n\
+                     density_max_conv = 1e-4\ndiis = \"adiis\"\ndiis_size = 5\n\
+                     diis_switch_thresh = 0.2\nguess = \"hcore\"\nsoscf = true\n\
+                     level_shift = 0.3\ngc_rotation = \"off\"\nk_builder = \"link\"\n\
+                     screening = \"csam\"\neri = \"direct\"\nintegral_thresh = 1e-11\n",
+                );
+                assert_eq!(
+                    (
+                        c.max_iter,
+                        c.energy_conv,
+                        c.density_conv,
+                        c.density_max_conv
+                    ),
+                    (7, 1e-7, 1e-5, Some(1e-4)),
+                    "{kind}"
+                );
+                assert_eq!(
+                    (
+                        c.diis_flavor,
+                        c.diis_size,
+                        c.diis_switch_thresh,
+                        c.level_shift
+                    ),
+                    (ferric_scf::diis::DiisFlavor::Adiis, 5, 0.2, 0.3),
+                    "{kind}"
+                );
+                assert!(!c.use_sad_guess && c.newton_trigger > 0.0, "{kind}");
+                assert_eq!(c.gc_rotation, Some(ferric_scf::direct_jk::GcRotate::Off));
+                assert_eq!(c.k_builder, Some(ferric_scf::options::KBuilderKind::Link));
+                assert_eq!(c.screening, ferric_scf::screening::ScreeningKind::Csam);
+                assert_eq!(c.eri, ferric_scf::incore_jk::EriMode::Direct);
+                assert_eq!(c.integral_thresh, 1e-11);
+            }
+        }
+        for key in ["smearing_sigma = 0.01\n", "mom_after_iter = 3\n"] {
+            let cfg = parse(&header(
+                "rimp2",
+                &format!("task = \"optimize\"\n[scf]\n{key}"),
+            ));
+            let c = new_lowering(&cfg, "optimize", false, None)
+                .unwrap()
+                .unwrap();
+            assert!(rimp2_gradient_scf_jk("rimp2", &c).is_err(), "{key}");
+        }
+    }
+
     /// The RI-MP2 family's geometry gradient carries `[scf] jk_digest` on
     /// its J/K route (`ScfJk::jk_digest`), four-centre and RI-JK alike; an
     /// unset key leaves the route's digest unset (the variable decides) and
@@ -11243,13 +11343,20 @@ mod scf_config_lowering_tests {
             if fit {
                 fitted(&mut c);
             }
-            assert_eq!(rimp2_gradient_scf_jk("rimp2", &c), Ok(want.clone()));
+            // The J/K route alone: the settings of the reference SCF are in
+            // `correlated_gradient_references_run_the_scf_section`.
+            let route = |kind: &str, c: &RhfConfig| {
+                let mut jk = rimp2_gradient_scf_jk(kind, c).unwrap();
+                jk.reference = Default::default();
+                jk
+            };
+            assert_eq!(route("rimp2", &c), want.clone());
             for d in [JkDigest::Pair, JkDigest::Legacy] {
                 c.jk_digest = Some(d);
                 for kind in ["rimp2", "scs-mp2", "att-rimp2", "scs-mp2-2terfc"] {
                     assert_eq!(
-                        rimp2_gradient_scf_jk(kind, &c),
-                        Ok(want.clone().with_jk_digest(Some(d))),
+                        route(kind, &c),
+                        want.clone().with_jk_digest(Some(d)),
                         "{kind} fit={fit}"
                     );
                 }
@@ -11259,11 +11366,10 @@ mod scf_config_lowering_tests {
                 c.gc_kernel = Some(g);
                 for kind in ["rimp2", "scs-mp2", "att-rimp2", "scs-mp2-2terfc"] {
                     assert_eq!(
-                        rimp2_gradient_scf_jk(kind, &c),
-                        Ok(want
-                            .clone()
+                        route(kind, &c),
+                        want.clone()
                             .with_jk_digest(c.jk_digest)
-                            .with_gc_kernel(Some(g))),
+                            .with_gc_kernel(Some(g)),
                         "{kind} fit={fit} {g}"
                     );
                 }
@@ -11283,7 +11389,10 @@ mod scf_config_lowering_tests {
                 "pdep-rpa",
                 &format!("task = \"optimize\"\n{extra}"),
             ));
-            rpa_gradient_setup(&cfg, &mol, Operator::coulomb(), None)
+            let c = new_lowering(&cfg, "optimize", false, None)
+                .unwrap()
+                .unwrap();
+            rpa_gradient_setup(&cfg, &mol, Operator::coulomb(), &c, None)
                 .unwrap()
                 .2
         };

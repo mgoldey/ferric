@@ -4462,9 +4462,9 @@ impl OmittedJk {
     }
 }
 
-/// The kinds whose `optimize` / `frequencies` gradient re-solves its
-/// reference SCF at each geometry from reduced settings (the J/K route,
-/// `[scf] jk_digest` and `[scf] gc_kernel`; `ferric_mp2::gradient::solve_rhf_reference`,
+/// The kinds whose `optimize` / `frequencies` gradient solves its own
+/// reference SCF at each geometry, on the run's `[scf]` settings
+/// (`ferric_scf::scf_jk::ReferenceScf`, carried by `ScfJk` and
 /// `ferric_rpa::gradient::RpaGradientRoute`).
 pub const RESOLVING_GRADIENT_KINDS: [&str; 5] = [
     "rimp2",
@@ -4474,62 +4474,38 @@ pub const RESOLVING_GRADIENT_KINDS: [&str; 5] = [
     "pdep-rpa",
 ];
 
+/// Whether the gradient of `kind` / `task` solves its own reference SCF
+/// ([`RESOLVING_GRADIENT_KINDS`]).
+pub(crate) fn re_solves_reference(kind: &str, task: &str) -> bool {
+    RESOLVING_GRADIENT_KINDS.contains(&kind) && is_gradient_task(task)
+}
+
 impl Config {
-    /// The `[scf]` J/K keys this run sets explicitly that its per-geometry
-    /// gradient reference does not carry: on a [`RESOLVING_GRADIENT_KINDS`]
-    /// `optimize` / `frequencies` run, each of `gc_rotation`, `k_builder`,
-    /// `screening`, `eri` (set) and `integral_thresh` (other than the
-    /// default; an explicit default value is indistinguishable and harmless).
-    /// These runs solve no shared SCF before the gradient loop: the
-    /// SCFs the gradient solves at each geometry run without these keys, so
-    /// the energies, gradients and frequencies do not see them; only the
-    /// reference SCF the certificate solves at the final (or, for
-    /// frequencies, the input) geometry does. Empty on every other run.
-    pub fn uncarried_gradient_scf_keys(&self) -> Vec<&'static str> {
-        if !RESOLVING_GRADIENT_KINDS.contains(&self.method.kind.as_str())
-            || !is_gradient_task(&self.method.task)
-        {
-            return Vec::new();
-        }
-        let s = &self.scf;
-        let set = |key: &str| match key {
-            "gc_rotation" => s.gc_rotation.is_some(),
-            "k_builder" => s.k_builder.is_some(),
-            "screening" => s.screening.is_some(),
-            "eri" => s.eri.is_some(),
-            "integral_thresh" => s.integral_thresh != default_integral_thresh(),
-            other => unreachable!("[scf] {other} has no warning rule"),
-        };
-        key_table::UNCARRIED_GRADIENT_SCF_KEYS
-            .into_iter()
-            .filter(|key| set(key))
-            .collect()
+    /// `[scf] density_conv` when the input sets it, `None` when it is left to
+    /// the run's default. A config with no raw text (not from
+    /// [`load_config`]) counts any value but the default as set.
+    pub(crate) fn written_density_conv(&self) -> Option<f64> {
+        let written = self
+            .written_keys
+            .get("scf")
+            .is_some_and(|keys| keys.iter().any(|k| k == "density_conv"));
+        let value = self.scf.density_conv;
+        (written || value != default_density_conv()).then_some(value)
     }
 
-    /// The warning for [`Self::uncarried_gradient_scf_keys`], `None` when
-    /// there is nothing to say.
-    pub fn uncarried_gradient_scf_warning(&self) -> Option<String> {
-        let keys = self.uncarried_gradient_scf_keys();
-        if keys.is_empty() {
-            return None;
-        }
-        let list = keys
-            .iter()
-            .map(|k| format!("[scf] {k}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        Some(format!(
-            "{list} {} not reach the SCFs of method.kind = \"{}\" with task = \"{}\": its \
-             gradient re-solves the reference SCF at each geometry from the J/K route \
-             ([scf] jk / jk_aux), [scf] jk_digest and [scf] gc_kernel alone, so the energies \
-             and gradients run \
-             with the defaults; only the certificate's reference SCF (final or input geometry) \
-             reads {}",
-            if keys.len() == 1 { "does" } else { "do" },
-            self.method.kind,
-            self.method.task,
-            if keys.len() == 1 { "it" } else { "them" },
-        ))
+    /// The warning for an explicit `[scf] density_conv` looser than the
+    /// reference SCF of an analytic correlated gradient takes by default.
+    pub(crate) fn loose_gradient_density_conv_warning(&self) -> Option<String> {
+        let tight = ferric_scf::rhf::RhfConfig::GRADIENT_REFERENCE_DENSITY_CONV;
+        let (kind, task) = (self.method.kind.as_str(), self.method.task.as_str());
+        let value = self.written_density_conv().filter(|v| *v > tight)?;
+        re_solves_reference(kind, task).then(|| {
+            format!(
+                "[scf] density_conv = {value:e} is looser than the {tight:e} that method.kind = \
+                 \"{kind}\" with task = \"{task}\" uses by default: the analytic gradient assumes a \
+                 converged reference SCF, so the forces lose accuracy"
+            )
+        })
     }
 }
 
@@ -5499,7 +5475,8 @@ impl Config {
     ///   RI-JK too. Exact 4-index J/K per iteration makes the HF reference
     ///   10-20x slower than the RI-JK PBE reference (hcl/aug-cc-pVTZ: 505 s vs
     ///   25 s) for no benefit -- the RI-JK fitting error (~uHa) is far below
-    ///   the C6 differences studied. The SCF aux stays separate from the RPA
+    ///   the C6 differences studied. Not the `pdep-rpa` gradient, whose
+    ///   reference is four-centre. The SCF aux stays separate from the RPA
     ///   correlation aux (see ferric-jk-aux-convention).
     /// * TDA/TDDFT: `[tddft] xc` (None = HF), RI-JK.
     /// * Everything else (plain HF, the MP2/CC family): no functional, no DF
@@ -5517,7 +5494,9 @@ impl Config {
             (Some(functional), jk(), jk())
         } else if RPA_XC_KINDS.contains(&kind) && self.rpa.xc.is_some() {
             (self.rpa.xc.clone(), jk(), jk())
-        } else if RESPONSE_JK_AUX_KINDS.contains(&kind) {
+        } else if RESPONSE_JK_AUX_KINDS.contains(&kind)
+            && !re_solves_reference(kind, &self.method.task)
+        {
             (None, jk(), jk())
         } else if matches!(kind, "tda" | "tddft") {
             (self.tddft.xc.clone(), jk(), jk())
@@ -5871,8 +5850,8 @@ impl Config {
     ///
     /// * `[scf] k_builder = "cosx"` + a gradient task on a kind whose
     ///   gradient does not differentiate COSX (everything except
-    ///   [`COSX_GRADIENT_KINDS`]: the RI-MP2/RPA optimizers ignore
-    ///   `k_builder`). Pairing COSX energies with an exact-exchange gradient
+    ///   [`COSX_GRADIENT_KINDS`]: the RI-MP2 and RPA gradients
+    ///   have no COSX exchange response). Pairing COSX energies with an exact-exchange gradient
     ///   steers the optimizer to the exact-exchange stationary point while its
     ///   energies come from COSX (measured on water by central FD: -8.9e-6
     ///   Ha/Bohr at STO-3G, -1.4e-5 at cc-pVDZ). RHF/RKS, UHF/UKS and
@@ -5919,8 +5898,7 @@ impl Config {
         {
             return Err(format!(
                 "[scf] k_builder = \"cosx\" is not supported with method.kind = \"{kind}\", \
-                 task = \"{task}\": this method's gradient is built from exact exchange (or \
-                 ignores k_builder), so it would not be the derivative of the COSX energy. \
+                 task = \"{task}\": this method's gradient is built from exact exchange, so it would not be the derivative of the COSX energy. \
                  COSX gradients exist for kind = \"rhf\" / \"uhf\" / \"rohf\" / \"ksdft\"; \
                  use k_builder = \"direct\" or \"link\" here, or task = \"energy\"."
             ));
@@ -6198,11 +6176,7 @@ impl Config {
     }
 
     /// `[scf] guess_basis` / `guess_projection`: strict parse, and refused
-    /// for a periodic `[cell]` system (the secondary-basis guess is molecular)
-    /// and for the correlated optimizers. `run_optimize` hands
-    /// `optimize_geometry_rimp2` only `rhf_config.external_potential` and
-    /// `optimize_geometry_rpa` no `RhfConfig` at all, so their per-geometry
-    /// RHF solves would never see the secondary basis.
+    /// for a periodic `[cell]` system (the secondary-basis guess is molecular).
     fn validate_guess_basis_keys(&self) -> Result<(), String> {
         self.scf.guess_basis_config()?;
         if self.scf.guess_basis.is_none() {
@@ -6214,16 +6188,6 @@ impl Config {
                         the secondary-basis guess is molecular only"
                     .into(),
             );
-        }
-        let kind = self.method.kind.as_str();
-        if is_gradient_task(&self.method.task) && matches!(kind, "rimp2" | "scs-mp2" | "pdep-rpa") {
-            return Err(format!(
-                "[scf] guess_basis is not supported with method.kind = \"{kind}\", task = \
-                 \"{}\": that gradient run builds its own RHF reference at each \
-                 geometry and never reads guess_basis, so it would be silently ignored. Remove \
-                 it, or use task = \"energy\"",
-                self.method.task
-            ));
         }
         Ok(())
     }
@@ -7013,6 +6977,11 @@ mod compat_guard_tests {
         for (kind, extra, want) in cases {
             let got = cfg(kind, "energy", extra).scf_xc_and_aux_defaults();
             assert_eq!(got, want, "{kind} with {extra:?}");
+        }
+        // RI-JK for the energy; the gradient's own reference is four-centre.
+        for (task, aux) in [("energy", jk()), ("optimize", None), ("frequencies", None)] {
+            let got = cfg("pdep-rpa", task, "").scf_xc_and_aux_defaults();
+            assert_eq!(got, (None, aux.clone(), aux), "pdep-rpa {task}");
         }
     }
 
@@ -13065,86 +13034,45 @@ json = [1, 2]
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `[scf] guess_basis` with the correlated optimizers is refused: the
-    /// RI-MP2 and PDEP-RPA geometry optimizers build their own RHF at each
-    /// geometry without the caller's `RhfConfig`, so the key would be
-    /// silently ignored. The same kinds with `task = "energy"`, and the SCF
-    /// kinds with `task = "optimize"`, still accept it.
+    /// `[scf] guess_basis` passes on every molecular run, the correlated
+    /// gradients included: they solve their reference on the run's settings.
     #[test]
-    fn guess_basis_is_refused_by_the_correlated_optimizers() {
-        let cfg = |kind: &str, task: &str| {
-            let src = format!(
+    fn guess_basis_is_accepted_by_the_optimizers() {
+        for kind in ["rhf", "ksdft", "uhf", "rohf", "rimp2", "pdep-rpa"] {
+            let c: Config = toml::from_str(&format!(
                 "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n[basis]\nname = \"sto-3g\"\n\
-                 [method]\nkind = \"{kind}\"\ntask = \"{task}\"\n[scf]\nguess_basis = \"sto-3g\"\n"
-            );
-            toml::from_str::<Config>(&src).expect("test config must parse")
-        };
-        for kind in ["rimp2", "pdep-rpa"] {
-            let e = cfg(kind, "optimize")
-                .validate_guess_basis_keys()
-                .expect_err("guess_basis must be refused on this optimizer");
-            assert!(
-                e.contains("[scf] guess_basis") && e.contains(kind) && e.contains("optimize"),
-                "{e}"
-            );
-            assert_eq!(cfg(kind, "energy").validate_guess_basis_keys(), Ok(()));
-        }
-        for kind in ["rhf", "ksdft", "uhf", "rohf"] {
-            assert_eq!(cfg(kind, "optimize").validate_guess_basis_keys(), Ok(()));
+                 [method]\nkind = \"{kind}\"\ntask = \"optimize\"\n[scf]\nguess_basis = \"sto-3g\"\n"
+            ))
+            .expect("test config must parse");
+            assert_eq!(c.validate_guess_basis_keys(), Ok(()), "{kind}");
         }
     }
 
-    /// The `[scf]` J/K keys the re-solving gradient routes do not carry are
-    /// named (in a fixed order) on their `optimize` / `frequencies` runs
-    /// only; `jk_digest`, an unset key and a default `integral_thresh` are
-    /// not, and nothing is said for the energy or for other kinds.
+    /// The correlated gradients warn about an explicit `density_conv` looser
+    /// than their default, and about nothing else.
     #[test]
-    fn uncarried_gradient_scf_keys_are_named_on_the_resolving_gradient_runs() {
-        let cfg = |kind: &str, task: &str, scf: &str| {
-            let src = format!(
+    fn a_loose_gradient_density_conv_warns() {
+        let warning = |kind: &str, task: &str, scf: &str| {
+            let text = format!(
                 "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n[basis]\nname = \"sto-3g\"\n\
                  [method]\nkind = \"{kind}\"\ntask = \"{task}\"\n[scf]\n{scf}"
             );
-            toml::from_str::<Config>(&src).expect("test config must parse")
+            let mut c: Config = toml::from_str(&text).expect("test config must parse");
+            c.written_keys = written_keys(&text);
+            c.loose_gradient_density_conv_warning()
         };
-        let all = "gc_rotation = \"off\"\nk_builder = \"link\"\nscreening = \"csam\"\n\
-                   eri = \"direct\"\nintegral_thresh = 1e-11\njk_digest = \"legacy\"\n";
-        let named = [
-            "gc_rotation",
-            "k_builder",
-            "screening",
-            "eri",
-            "integral_thresh",
-        ];
         for kind in RESOLVING_GRADIENT_KINDS {
             for task in ["optimize", "frequencies"] {
-                let c = cfg(kind, task, all);
-                assert_eq!(c.uncarried_gradient_scf_keys(), named, "{kind} {task}");
-                let w = c.uncarried_gradient_scf_warning().unwrap();
-                for key in named {
-                    assert!(w.contains(&format!("[scf] {key}")), "{w}");
+                // The energy default, written out, is an explicit value here.
+                let w = warning(kind, task, "density_conv = 1e-6\n").expect(kind);
+                assert!(w.contains("density_conv") && w.contains(kind), "{w}");
+                for quiet in ["", "density_conv = 1e-9\n", "density_conv = 1e-10\n"] {
+                    assert_eq!(warning(kind, task, quiet), None, "{kind} {task} {quiet}");
                 }
-                assert!(!w.contains("[scf] jk_digest,"), "{w}");
-                assert!(w.contains(kind) && w.contains(task), "{w}");
-                let one = cfg(kind, task, "eri = \"direct\"\n");
-                assert_eq!(one.uncarried_gradient_scf_keys(), ["eri"]);
-                assert!(one
-                    .uncarried_gradient_scf_warning()
-                    .unwrap()
-                    .starts_with("[scf] eri does not reach the SCFs"));
-                let quiet = cfg(kind, task, "jk_digest = \"pair\"\n");
-                assert!(quiet.uncarried_gradient_scf_keys().is_empty());
-                assert_eq!(quiet.uncarried_gradient_scf_warning(), None);
             }
-            assert!(cfg(kind, "energy", all)
-                .uncarried_gradient_scf_keys()
-                .is_empty());
+            assert_eq!(warning(kind, "energy", "density_conv = 1e-5\n"), None);
         }
-        for kind in ["rhf", "oo-rimp2", "uhf"] {
-            assert!(cfg(kind, "optimize", all)
-                .uncarried_gradient_scf_keys()
-                .is_empty());
-        }
+        assert_eq!(warning("rhf", "optimize", "density_conv = 1e-5\n"), None);
     }
 
     /// `[scf] jk_digest` passes validation on every geometry run that

@@ -1303,11 +1303,18 @@ fn ignored_settings_and_unconverged_references_exit_one() {
             ["kappa", "frequencies"],
         ),
         (
-            "mp2_opt_max_iter",
+            "mp2_opt_smeared",
             "rimp2",
             "optimize",
-            "[scf]\nmax_iter = 1\n",
-            ["max_iter", "optimize"],
+            "[scf]\nsmearing_sigma = 0.01\n",
+            ["smearing_sigma", "occup"],
+        ),
+        (
+            "rpa_freq_mom",
+            "pdep-rpa",
+            "frequencies",
+            "[scf]\nmom_after_iter = 2\n",
+            ["mom_after_iter", "occup"],
         ),
         (
             "ccsd_t_unconverged",
@@ -1342,6 +1349,85 @@ fn ignored_settings_and_unconverged_references_exit_one() {
         assert_eq!(out.status.code(), Some(1), "{tag}");
         assert_refused(&out, &needles);
     }
+}
+
+/// The kinds whose gradient solves its own reference SCF at each geometry.
+const RE_SOLVING: [&str; 5] = [
+    "rimp2",
+    "scs-mp2",
+    "att-rimp2",
+    "scs-mp2-2terfc",
+    "pdep-rpa",
+];
+
+/// `[scf] max_iter = 2` reaches the reference SCF of every correlated
+/// gradient, so the run ends with the SCF error. The key was accepted there
+/// and ignored before the key table, so each of these exited 0.
+#[test]
+fn an_unconverged_gradient_reference_exits_one() {
+    for kind in RE_SOLVING {
+        for task in ["optimize", "frequencies"] {
+            let tag = format!("two_iter_{kind}_{task}");
+            let out = run_toml(
+                &tag,
+                &body("water.xyz", 1, kind, task, "[scf]\nmax_iter = 2\n"),
+            );
+            assert_eq!(out.status.code(), Some(1), "{tag}");
+            assert_refused(&out, &["SCF did not converge"]);
+        }
+    }
+}
+
+/// The last iteration record of every SCF of the run, from its log.
+fn final_dp_rms(log: &[serde_json::Value]) -> Vec<f64> {
+    let iters: Vec<_> = log.iter().filter(|r| r["record"] == "scf_iter").collect();
+    let last = |i: usize| {
+        iters
+            .get(i + 1)
+            .is_none_or(|next| next["iter"].as_u64() <= iters[i]["iter"].as_u64())
+    };
+    (0..iters.len())
+        .filter(|&i| last(i))
+        .map(|i| iters[i]["dp_rms"].as_f64().expect("dp_rms"))
+        .collect()
+}
+
+/// An explicit `density_conv` sets the convergence every reference SCF of the
+/// optimization reaches, a loose one warns, and the default written out
+/// changes nothing.
+#[test]
+fn density_conv_reaches_the_gradient_reference() {
+    let run = |tag: &str, scf: &str| {
+        let extra = format!("[scf]\n{scf}[optimize]\nmax_steps = 2\n");
+        let (out, log) = run_toml_logged(tag, &body("water.xyz", 1, "rimp2", "optimize", &extra));
+        assert_runs(&out, tag);
+        let warned = String::from_utf8_lossy(&out.stderr).contains("forces lose accuracy");
+        let energies: Vec<u64> = log
+            .iter()
+            .filter(|r| r["record"] == "scf_iter")
+            .map(|r| r["energy"].as_f64().unwrap().to_bits())
+            .collect();
+        assert!(!energies.is_empty(), "{tag}");
+        let start = log.iter().find(|r| r["record"] == "run_start").unwrap();
+        let conv = start["config"]["density_conv"].as_f64().unwrap();
+        (final_dp_rms(&log), energies, warned, conv)
+    };
+    let default = run("dconv_default", "");
+    let written = run("dconv_written", "density_conv = 1e-9\n");
+    let tight = run("dconv_tight", "density_conv = 1e-11\n");
+    let loose = run("dconv_loose", "density_conv = 1e-4\n");
+    assert_eq!(default, written);
+    let worst = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
+    for (r, conv, warns) in [
+        (&default, 1e-9, false),
+        (&tight, 1e-11, false),
+        (&loose, 1e-4, true),
+    ] {
+        assert_eq!((r.2, r.3), (warns, conv));
+        assert!(worst(&r.0) < conv, "{:e} at {conv:e}", worst(&r.0));
+    }
+    assert!(worst(&loose.0) > 1e-9, "{:e}", worst(&loose.0));
+    assert!(tight.1.len() > default.1.len() && default.1.len() > loose.1.len());
 }
 
 /// The OO-MP2 run log says whether the orbital optimization converged, on the
