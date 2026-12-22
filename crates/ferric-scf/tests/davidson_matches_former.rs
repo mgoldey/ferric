@@ -10,6 +10,8 @@ use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, UPLO};
 use std::cell::Cell;
 
+/// It had no `lowest_confirmed` and reported no block residuals: those fields
+/// are unset here and not compared.
 fn former<F>(
     dim: usize,
     matvecs: F,
@@ -45,6 +47,8 @@ where
             residual: 0.0,
             iterations: 0,
             converged: true,
+            lowest_confirmed: false,
+            block_residuals: Vec::new(),
         });
     }
 
@@ -156,6 +160,8 @@ where
                 residual: resid_norm,
                 iterations: iters,
                 converged: true,
+                lowest_confirmed: false,
+                block_residuals: Vec::new(),
             });
         }
 
@@ -218,6 +224,8 @@ where
                     residual: resid_norm,
                     iterations: iters,
                     converged: true,
+                    lowest_confirmed: false,
+                    block_residuals: Vec::new(),
                 });
             }
             break;
@@ -230,6 +238,8 @@ where
         residual: resid_norm,
         iterations: iters,
         converged: resid_norm < cfg.conv_thresh,
+        lowest_confirmed: false,
+        block_residuals: Vec::new(),
     })
 }
 
@@ -323,4 +333,89 @@ fn an_iteration_cap_is_unconverged_as_before() {
     assert!(!new.converged && !old.converged);
     assert_eq!((new.iterations, old.iterations), (3, 3));
     assert!(new.eigenvalue >= w[0] - 1e-12, "not an upper bound");
+}
+
+/// Two uncoupled blocks. The first (20 rows, diagonal from 0.5) holds the
+/// smallest diagonal elements, so every unit start vector lies in it. The
+/// second (40 rows, diagonal 8, all off-diagonal elements -q) holds the lowest
+/// root, 8 - 39 q = 0.2975 for q = 7.9/40, and only the dense start vector
+/// reaches it. Returns the matrix and that root.
+fn hidden_lowest_root() -> (Array2<f64>, f64) {
+    let (n1, n2, hi) = (20usize, 40usize, 8.0);
+    let q = 7.9 / n2 as f64;
+    let a = Array2::from_shape_fn((n1 + n2, n1 + n2), |(i, j)| {
+        match (i < n1, j < n1, i == j) {
+            (true, true, true) => 0.5 + 0.3 * i as f64,
+            (true, true, false) => 1e-3 / (1.0 + i.abs_diff(j) as f64),
+            (false, false, true) => hi,
+            (false, false, false) => -q,
+            _ => 0.0,
+        }
+    });
+    (a, hi - (n2 - 1) as f64 * q)
+}
+
+/// Stopped after two iterations, the lowest pair of the first block has met
+/// the tolerance and the lowest root of the matrix has not appeared yet. The
+/// pair is reported as converged but not as confirmed.
+#[test]
+fn a_missed_lowest_root_is_not_confirmed() {
+    let (a, lowest) = hidden_lowest_root();
+    let diag = a.diag().to_vec();
+    let cfg = StabilityConfig {
+        max_iter: 2,
+        ..StabilityConfig::default()
+    };
+    let (r, _) = counted(&a, |m| {
+        davidson_lowest_batched(diag.len(), m, &diag, &cfg).unwrap()
+    });
+    // The test is about a converged pair at the wrong root.
+    assert!(r.converged && r.residual < cfg.conv_thresh, "{r:?}");
+    assert!(r.eigenvalue > lowest + 0.1, "{} found", r.eigenvalue);
+    assert!(!r.lowest_confirmed);
+    assert_eq!(r.block_residuals.len(), cfg.n_block);
+    assert_eq!(r.block_residuals[0], r.residual);
+    assert!(
+        r.block_residuals.iter().any(|&x| x >= cfg.conv_thresh),
+        "{:?}",
+        r.block_residuals
+    );
+}
+
+/// The same matrix with the default iteration limit: the hidden root is found
+/// and confirmed. Its value is within `r²/gap` of the exact one plus rounding.
+#[test]
+fn the_lowest_root_is_confirmed_once_the_block_converges() {
+    let (a, lowest) = hidden_lowest_root();
+    let diag = a.diag().to_vec();
+    let cfg = StabilityConfig::default();
+    let (r, _) = counted(&a, |m| {
+        davidson_lowest_batched(diag.len(), m, &diag, &cfg).unwrap()
+    });
+    assert!(r.converged && r.lowest_confirmed, "{r:?}");
+    assert!(r.block_residuals.iter().all(|&x| x < cfg.conv_thresh));
+    let (w, _) = a.eigh(UPLO::Lower).unwrap();
+    let tol = cfg.conv_thresh;
+    let round = diag.len() as f64 * f64::EPSILON * w[w.len() - 1];
+    let bar = 2.0 * (tol * tol / (w[1] - w[0]) + round);
+    let err = (r.eigenvalue - lowest).abs();
+    assert!(err <= bar, "off by {err:e}, bar {bar:e}");
+}
+
+/// One tracked root on the same matrix converges in the first block. A block
+/// of one says nothing about lower roots, so it is never a confirmation.
+#[test]
+fn a_block_of_one_root_confirms_nothing() {
+    let (a, lowest) = hidden_lowest_root();
+    let diag = a.diag().to_vec();
+    let cfg = StabilityConfig {
+        n_block: 1,
+        ..StabilityConfig::default()
+    };
+    let (r, _) = counted(&a, |m| {
+        davidson_lowest_batched(diag.len(), m, &diag, &cfg).unwrap()
+    });
+    assert!(r.converged, "{r:?}");
+    assert!(r.eigenvalue > lowest + 0.1, "{} found", r.eigenvalue);
+    assert!(!r.lowest_confirmed);
 }

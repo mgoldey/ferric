@@ -1274,7 +1274,9 @@ fn verdict_label(v: crate::stability::StabilityVerdict) -> &'static str {
         V::Stable => "STABLE",
         V::Unstable => "UNSTABLE",
         V::Marginal => "MARGINAL (|λ_min| at the noise floor — neither proven)",
-        V::Indeterminate => "INDETERMINATE (the eigensolve did not converge)",
+        V::Indeterminate => {
+            "INDETERMINATE (the eigensolve did not converge on a lowest eigenvalue)"
+        }
     }
 }
 

@@ -114,10 +114,12 @@
 //! optimization.** The orbital Hessian is block diagonal in the molecule's
 //! irreps; a single tracked root can converge exactly inside one symmetry
 //! block, report `converged = true` with residual 6e-11, and return an
-//! eigenvalue that is not the lowest. Convergence is therefore declared only
-//! when the WHOLE tracked block has converged — a root below the block leaves
-//! at least one block residual large. See [`StabilityConfig::n_block`] for the
-//! measured sweep that established this.
+//! eigenvalue that is not the lowest. The iteration therefore runs until the
+//! WHOLE tracked block has converged — a root below the block leaves at least
+//! one block residual large. A solve that stops before that has not shown its
+//! value to be the lowest ([`StabilityResult::lowest_confirmed`]), and a point
+//! with no negative eigenvalue is then INDETERMINATE, never STABLE. See
+//! [`StabilityConfig::n_block`] for the measured sweep behind the block.
 
 use crate::engine_pool::EnginePool;
 use crate::rhf_newton::RhfNewtonInputs;
@@ -125,7 +127,7 @@ use crate::uhf_newton::UhfNewtonInputs;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_solve::{
-    davidson_symmetric, Expand, FnOperator, Jacobi, NullDirection, Outcome, Restart,
+    davidson_symmetric, ConvergedBy, Expand, FnOperator, Jacobi, NullDirection, Outcome, Restart,
     SymmetricOptions,
 };
 use ferric_tensors::store::Tier;
@@ -169,8 +171,9 @@ impl StabilityKind {
 /// `GwResult::outer_converged`): the verdict and the evidence for trusting it
 /// travel together, and the caller decides what to do about them. In
 /// particular [`is_stable`](Self::is_stable) must NOT be read without checking
-/// [`converged`](Self::converged) — an unconverged eigensolve has not proved
-/// anything in either direction.
+/// [`converged`](Self::converged) and
+/// [`lowest_confirmed`](Self::lowest_confirmed); [`verdict`](Self::verdict)
+/// checks both.
 #[derive(Debug, Clone)]
 #[must_use = "a stability verdict that is not inspected is the same as not running one"]
 pub struct StabilityResult {
@@ -197,8 +200,8 @@ pub struct StabilityResult {
     ///
     /// **Do not branch on this field alone.** Use [`verdict`](Self::verdict),
     /// which is total over the four distinguishable outcomes and cannot be
-    /// misread, or replicate [`summary`](Self::summary)'s discipline of
-    /// checking [`converged`](Self::converged) and
+    /// misread, or check [`converged`](Self::converged),
+    /// [`lowest_confirmed`](Self::lowest_confirmed) and
     /// [`is_marginal`](Self::is_marginal) FIRST. The field is retained because
     /// it is what the analysis primitively computes and the existing tests
     /// pin it.
@@ -214,12 +217,21 @@ pub struct StabilityResult {
     /// The β occ→virt rotation block. `None` for [`StabilityKind::RhfInternal`],
     /// where there is only one MO set.
     pub eigenvector_beta: Option<Array2<f64>>,
-    /// Whether the Davidson eigensolve met `conv_thresh`. **If this is `false`
-    /// the verdict is not evidence** — `lowest_eigenvalue` is an upper bound
-    /// on the true λ_min (Rayleigh–Ritz is variational), so an unconverged
-    /// NEGATIVE value still proves an instability, but an unconverged
-    /// POSITIVE value proves nothing.
+    /// Whether the returned pair met `conv_thresh`: it is an eigenpair, not
+    /// necessarily the lowest one. **If this is `false` the verdict is not
+    /// evidence** — `lowest_eigenvalue` is an upper bound on the true λ_min
+    /// (Rayleigh–Ritz is variational), so an unconverged NEGATIVE value still
+    /// proves an instability, but an unconverged POSITIVE value proves
+    /// nothing.
     pub converged: bool,
+    /// Whether the eigensolve confirmed that the pair is the LOWEST one
+    /// ([`LowestEigenpair::lowest_confirmed`]). Without it a negative
+    /// `lowest_eigenvalue` still proves an instability, but any other value
+    /// leaves room for a lower root, and the verdict is
+    /// [`Indeterminate`](StabilityVerdict::Indeterminate).
+    pub lowest_confirmed: bool,
+    /// Residual norms of the tracked roots, lowest first.
+    pub block_residuals: Vec<f64>,
     /// Final Davidson residual norm ‖Hv − λv‖ for the returned eigenpair.
     pub residual: f64,
     /// Davidson iterations taken.
@@ -252,11 +264,12 @@ pub enum StabilityVerdict {
     /// `|λ_min|` is at or below the noise floor. Neither a proven minimum nor a
     /// proven saddle — the calculation cannot tell.
     Marginal,
-    /// The eigensolve did not converge, so nothing is proven in either
-    /// direction. (Rayleigh–Ritz is variational, so a negative
-    /// `lowest_eigenvalue` here still proves an instability; it is a POSITIVE
-    /// one that proves nothing. That asymmetry is why this is a separate arm
-    /// and not folded into `Marginal`.)
+    /// Not determined: the eigensolve stopped before the returned pair
+    /// converged, or before the tracked block confirmed that a pair which is
+    /// not negative is the lowest one. (Rayleigh–Ritz is variational, so a
+    /// negative `lowest_eigenvalue` here still proves an instability; it is a
+    /// POSITIVE one that proves nothing. That asymmetry is why this is a
+    /// separate arm and not folded into `Marginal`.)
     Indeterminate,
 }
 
@@ -284,35 +297,61 @@ impl StabilityResult {
     /// easily-misread [`is_stable`](Self::is_stable) bool. **This is what
     /// callers should branch on.**
     ///
-    /// Deliberately derived from `converged`, `noise_floor` and the SIGN of
-    /// `lowest_eigenvalue` — NOT from `is_stable`, so that a caller reading
-    /// this can never inherit that field's marginal-band ambiguity.
+    /// Deliberately derived from `converged`, `lowest_confirmed`,
+    /// `noise_floor` and the SIGN of `lowest_eigenvalue` — NOT from
+    /// `is_stable`, so that a caller reading this can never inherit that
+    /// field's marginal-band ambiguity. A converged negative eigenvalue is an
+    /// instability whether or not a lower one exists, so it is read before
+    /// `lowest_confirmed`.
     pub fn verdict(&self) -> StabilityVerdict {
         if !self.converged {
             StabilityVerdict::Indeterminate
+        } else if self.lowest_eigenvalue < -self.noise_floor {
+            StabilityVerdict::Unstable
+        } else if !self.lowest_confirmed {
+            StabilityVerdict::Indeterminate
         } else if self.is_marginal() {
             StabilityVerdict::Marginal
-        } else if self.lowest_eigenvalue > 0.0 {
-            StabilityVerdict::Stable
         } else {
-            StabilityVerdict::Unstable
+            StabilityVerdict::Stable
         }
     }
 
     /// One-line human summary for logs.
     pub fn summary(&self) -> String {
-        let verdict = self.verdict().label();
-        format!(
+        let verdict = self.verdict();
+        let mut out = format!(
             "{}: {} — lambda_min = {:+.6e} Ha (noise floor {:.1e}), \
              Davidson residual {:.2e} in {} iters",
             self.kind.label(),
-            verdict,
+            verdict.label(),
             self.lowest_eigenvalue,
             self.noise_floor,
             self.residual,
             self.iterations
-        )
+        );
+        if verdict == StabilityVerdict::Indeterminate && !self.lowest_confirmed {
+            out.push_str(&unconfirmed_lowest_note(&self.block_residuals));
+        }
+        out
     }
+}
+
+/// `residuals` as one comma-separated list for a message.
+pub fn residual_list(residuals: &[f64]) -> String {
+    let list: Vec<String> = residuals.iter().map(|r| format!("{r:.1e}")).collect();
+    list.join(", ")
+}
+
+/// What the summary of an undetermined stability check adds when the
+/// eigensolve did not confirm its lowest root: the residuals of the tracked
+/// roots and what to raise.
+pub fn unconfirmed_lowest_note(block_residuals: &[f64]) -> String {
+    format!(
+        "; not confirmed as the lowest eigenvalue (tracked-root residuals {}): a lower one \
+         is not excluded. Raise StabilityConfig::max_iter or max_subspace",
+        residual_list(block_residuals)
+    )
 }
 
 /// Knobs for the stability eigensolve.
@@ -498,6 +537,8 @@ pub fn uhf_internal_stability(
                 .expect("beta eigenvector block shape is (nvirt_b, nocc_b) by construction"),
         ),
         converged: dav.converged,
+        lowest_confirmed: dav.lowest_confirmed,
+        block_residuals: dav.block_residuals,
         residual: dav.residual,
         iterations: dav.iterations,
         noise_floor: noise_floor_of(cfg, dav.residual),
@@ -581,6 +622,8 @@ pub fn rhf_internal_stability_jk(
             .expect("eigenvector block shape is (nvirt, nocc) by construction"),
         eigenvector_beta: None,
         converged: dav.converged,
+        lowest_confirmed: dav.lowest_confirmed,
+        block_residuals: dav.block_residuals,
         residual: dav.residual,
         iterations: dav.iterations,
         noise_floor: noise_floor_of(cfg, dav.residual),
@@ -696,6 +739,8 @@ pub fn rhf_external_stability_jk(
             .expect("eigenvector block shape is (nvirt, nocc) by construction"),
         eigenvector_beta: None,
         converged: dav.converged,
+        lowest_confirmed: dav.lowest_confirmed,
+        block_residuals: dav.block_residuals,
         residual: dav.residual,
         iterations: dav.iterations,
         noise_floor: noise_floor_of(cfg, dav.residual),
@@ -757,7 +802,9 @@ fn noise_floor_of(cfg: &StabilityConfig, residual: f64) -> f64 {
 /// Lowest eigenpair from a fallible matvec, with residual reporting.
 #[derive(Debug, Clone)]
 pub struct LowestEigenpair {
-    /// Lowest Ritz value found.
+    /// Lowest Ritz value found. An upper bound on the lowest eigenvalue; the
+    /// lowest eigenvalue itself only with
+    /// [`lowest_confirmed`](Self::lowest_confirmed).
     pub eigenvalue: f64,
     /// The corresponding Ritz vector, length `dim`.
     pub eigenvector: Vec<f64>,
@@ -765,9 +812,22 @@ pub struct LowestEigenpair {
     pub residual: f64,
     /// Davidson iterations run (0 for the exact `dim == 1` case).
     pub iterations: usize,
-    /// Whether the iteration met the convergence test (see
-    /// [`davidson_lowest`]).
+    /// Whether this pair is an eigenpair: `residual` met
+    /// [`StabilityConfig::conv_thresh`], or the subspace was the whole space.
+    /// It says nothing about lower roots. Enough for a caller that uses the
+    /// vector as a step or a negative value as a proof.
     pub converged: bool,
+    /// Whether the solve confirmed that this pair is the LOWEST one: every
+    /// tracked root converged with at least two tracked, or the subspace was
+    /// the whole space. A root missed below the tracked ones leaves one of
+    /// their residuals large, so `converged` without this means a lower
+    /// eigenvalue is not excluded. Needed before a value that is not negative
+    /// is read as "no negative eigenvalue exists". `true` implies
+    /// [`converged`](Self::converged).
+    pub lowest_confirmed: bool,
+    /// Residual norms of the tracked roots, lowest first; `residual` is the
+    /// first of them.
+    pub block_residuals: Vec<f64>,
 }
 
 /// A correction shorter than this after Gram–Schmidt adds no direction. An
@@ -869,14 +929,17 @@ where
     };
     let start = seed_block(diag, cfg.n_seed.max(1));
     let outcome = davidson_symmetric(&mut FnOperator::new(matvecs), &Jacobi(diag), start, &opts)?;
-    let (pairs, converged) = match outcome {
-        Outcome::Converged(pairs, _) => (pairs, true),
-        // A solve that stops with only HIGHER block roots unconverged reports
-        // the lowest pair's own residual test, although the block has then not
-        // shown that it is the lowest.
+    let (pairs, converged, lowest_confirmed) = match outcome {
+        // A block of one root shows only that this root is an eigenpair.
+        Outcome::Converged(pairs, by) => {
+            let confirmed = pairs.residuals.len() >= 2 || dim == 1 || by == ConvergedBy::FullSpace;
+            (pairs, true, confirmed)
+        }
+        // The lowest pair can have converged while a higher tracked root has
+        // not: a good pair, but not shown to be the lowest.
         Outcome::Unconverged(u) => {
             let met = u.best.residuals[0] < cfg.conv_thresh;
-            (u.best, met)
+            (u.best, met, false)
         }
     };
     let mut vectors = pairs.vectors;
@@ -887,6 +950,8 @@ where
         // The whole of a 1x1 problem is one product.
         iterations: if dim == 1 { 0 } else { pairs.iterations },
         converged,
+        lowest_confirmed,
+        block_residuals: pairs.residuals,
     })
 }
 
@@ -1141,10 +1206,10 @@ fn unstable_remedy(kind: StabilityKind) -> &'static str {
 pub fn report_stability(res: &StabilityResult, verbose: bool) {
     match res.verdict() {
         StabilityVerdict::Indeterminate => eprintln!(
-            "SCF stability WARNING: {}\n  The eigensolve did NOT converge, so this verdict is not \
-             evidence of stability. Because Rayleigh-Ritz is variational, lambda_min is an UPPER \
-             bound on the true value: a negative value here still proves an instability, a \
-             positive one proves nothing. Raise StabilityConfig::max_iter or max_subspace.",
+            "SCF stability WARNING: {}\n  The eigensolve did NOT converge on a lowest eigenvalue, \
+             so this verdict is not evidence of stability. Because Rayleigh-Ritz is variational, \
+             lambda_min is an UPPER bound on the true value: a negative value here still \
+             proves an instability, a positive one proves nothing.",
             res.summary()
         ),
         StabilityVerdict::Marginal => eprintln!(

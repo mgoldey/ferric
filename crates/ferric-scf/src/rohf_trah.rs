@@ -184,7 +184,9 @@ pub struct RohfSecondOrderInfo {
     /// Trust radius at exit.
     pub final_radius: f64,
     /// Lowest exact orbital-Hessian eigenvalue (TRUE scale) at the returned
-    /// point, when `check_minimum` was set and the Davidson converged.
+    /// point, when `check_minimum` was set and the Davidson converged. `None`
+    /// also when a value that is not negative was not confirmed as the lowest
+    /// ([`LowestEigenpair::lowest_confirmed`](crate::stability::LowestEigenpair::lowest_confirmed)).
     pub lowest_hessian_eigenvalue: Option<f64>,
 }
 
@@ -708,7 +710,10 @@ pub fn rohf_second_order(
             &dcfg,
         )?;
         info.hessian_products += cache.borrow().misses;
-        if pair.converged {
+        // A certificate, so a value that is not negative needs the block to
+        // have confirmed it; a negative one is a saddle either way.
+        let proven = pair.lowest_confirmed || pair.eigenvalue < -pair.residual;
+        if pair.converged && proven {
             info.lowest_hessian_eigenvalue = Some(pair.eigenvalue);
         }
     }

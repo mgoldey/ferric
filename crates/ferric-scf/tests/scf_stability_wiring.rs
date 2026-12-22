@@ -571,7 +571,7 @@ fn a_marginal_negative_eigenvalue_is_not_reported_as_stable() {
     use ferric_scf::stability::StabilityResult;
     use ndarray::Array2;
 
-    let mk = |lambda: f64, converged: bool| StabilityResult {
+    let with_block = |lambda: f64, converged: bool, lowest_confirmed: bool| StabilityResult {
         kind: StabilityKind::UhfInternal,
         lowest_eigenvalue: lambda,
         // EXACTLY the expression the analysis uses, so this test tracks the
@@ -580,10 +580,13 @@ fn a_marginal_negative_eigenvalue_is_not_reported_as_stable() {
         eigenvector_alpha: Array2::zeros((1, 1)),
         eigenvector_beta: Some(Array2::zeros((1, 1))),
         converged,
+        lowest_confirmed,
+        block_residuals: vec![1e-9, if lowest_confirmed { 1e-7 } else { 3e-4 }],
         residual: 1e-9,
         iterations: 3,
         noise_floor: 1e-6,
     };
+    let mk = |lambda: f64, converged: bool| with_block(lambda, converged, converged);
 
     // (a) THE TRAP ITSELF: a NEGATIVE eigenvalue inside the band.
     let shallow = mk(-5e-7, true);
@@ -621,6 +624,25 @@ fn a_marginal_negative_eigenvalue_is_not_reported_as_stable() {
     //     that arm must win over the others (it is checked first).
     assert_eq!(mk(5e-3, false).verdict(), StabilityVerdict::Indeterminate);
     assert_eq!(mk(-5e-3, false).verdict(), StabilityVerdict::Indeterminate);
+
+    // (d') A converged pair the block did not confirm as the lowest: a
+    //      negative one still proves the saddle, anything else is not
+    //      determined, and the summary names the residuals and what to raise.
+    assert_eq!(
+        with_block(-5e-3, true, false).verdict(),
+        StabilityVerdict::Unstable
+    );
+    for lambda in [5e-3, 5e-7, -5e-7] {
+        let r = with_block(lambda, true, false);
+        assert_eq!(
+            r.verdict(),
+            StabilityVerdict::Indeterminate,
+            "lambda {lambda:e}"
+        );
+        for part in ["INDETERMINATE", "3.0e-4", "max_iter", "max_subspace"] {
+            assert!(r.summary().contains(part), "{part}: {}", r.summary());
+        }
+    }
 
     // (e) All four verdicts are reachable -- the enum is a measurement, not a
     //     constant.
