@@ -5,9 +5,9 @@
 //!
 //! Every sample is one call inside its own `with_blas_threads(w, ..)` scope,
 //! exactly as a call site that raises per call does it: at a baseline of 1
-//! each scope restarts OpenBLAS's thread server on entry and parks it on exit
+//! the scope may have to wake OpenBLAS's sleeping workers
 //! (see `ferric_core::blas_threads`). The same call inside
-//! `with_blas_threads(1, ..)` (no raise, no park) is the reference. Blocks of
+//! `with_blas_threads(1, ..)` (no raise) is the reference. Blocks of
 //! the two alternate, `rounds` times; the line per size reports the minimum
 //! over rounds of the per-call wall and CPU (user + system) time of each.
 //!

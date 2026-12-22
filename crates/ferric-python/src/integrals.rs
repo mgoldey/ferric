@@ -688,7 +688,8 @@ pub(crate) fn set_blas_threads(n: Option<usize>) -> PyResult<()> {
 
 /// The OpenBLAS thread count serial sections use now (see
 /// :func:`set_blas_threads`): the request clamped to the OpenBLAS build's
-/// ``MAX_THREADS``, i.e. what OpenBLAS actually runs.
+/// ``MAX_THREADS``, i.e. what OpenBLAS actually runs. Always 1 on Windows, where
+/// OpenBLAS's own threads are not safe.
 #[pyfunction]
 pub(crate) fn blas_threads() -> usize {
     ferric_integrals::blas_threads::opt_in_blas_threads()
