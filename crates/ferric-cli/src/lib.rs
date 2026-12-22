@@ -6170,14 +6170,17 @@ fn preflight_linlccd(
             ))
         });
     }
-    let nocc = (mol.nelec().max(0) as usize) / 2;
+    let frozen_core = cfg.mp2.frozen_core.resolve(mol);
+    let spaces = ferric_core::orbitals::OrbitalSpaces::restricted(mol, nbas, frozen_core)
+        .map_err(CliError::msg)?;
+    let space = spaces.closed_shell().map_err(CliError::msg)?;
     let cc = CcConfig {
         memory_budget_bytes: budget,
         ..Default::default()
     };
     let shape = ferric_cc::linlccd::LinLccdShape {
-        no: nocc.saturating_sub(cfg.mp2.frozen_core.resolve(mol)),
-        nv: nbas.saturating_sub(nocc),
+        no: space.nocc,
+        nv: space.nvir,
         nbas,
         naux: 0,
         diis_subspace: cc.diis_subspace,

@@ -506,23 +506,13 @@ pub fn u_linlccd_preflight(
     budget_bytes: usize,
 ) -> Result<ULinLccdPlan, FerricError> {
     check_exposed_variant(variant)?;
-    let nelec = mol.nelec() as i64;
-    let two_s = mol.multiplicity as i64 - 1;
-    if two_s < 0 || nelec < two_s || (nelec + two_s) % 2 != 0 {
-        return Err(FerricError::General(format!(
-            "u_linlccd: {nelec} electrons cannot have multiplicity {}",
-            mol.multiplicity
-        )));
-    }
-    let nocc = [(nelec + two_s) / 2, (nelec - two_s) / 2].map(|n| n as usize);
-    let mut no = [0usize; 2];
-    for (n, &o) in no.iter_mut().zip(&nocc) {
-        *n = ferric_mp2::rimp2::active_occ(o, cfg.frozen_core)?;
-    }
+    let spaces =
+        ferric_core::orbitals::OrbitalSpaces::unrestricted(mol, [nbas; 2], cfg.frozen_core)?;
+    let spins = spaces.alpha_beta()?;
     u_linlccd_plan(
         ULinLccdShape {
-            no,
-            nv: nocc.map(|o| nbas.saturating_sub(o)),
+            no: spins.map(|s| s.nocc),
+            nv: spins.map(|s| s.nvir),
             nbas,
             naux,
             diis_subspace: cfg.diis_subspace,

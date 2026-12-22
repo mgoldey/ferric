@@ -776,12 +776,13 @@ pub fn u_mp3_preflight(
     exact: bool,
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
-    let (na, nb) = occupations(mol)?;
+    let spaces = ferric_core::orbitals::OrbitalSpaces::unrestricted(mol, [nbas; 2], frozen_core)?;
+    let [a, b] = spaces.alpha_beta()?;
     let dims = UMp3Dims {
-        no_a: active_occ(na, frozen_core)?,
-        no_b: active_occ(nb, frozen_core)?,
-        nv_a: nbas.saturating_sub(na),
-        nv_b: nbas.saturating_sub(nb),
+        no_a: a.nocc,
+        no_b: b.nocc,
+        nv_a: a.nvir,
+        nv_b: b.nvir,
         nbas,
         naux: if exact { 0 } else { naux },
         frozen_core,

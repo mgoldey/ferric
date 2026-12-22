@@ -940,25 +940,8 @@ pub fn rpax_preflight_uhf(
     op: Operator,
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
-    let nelec = mol.nelec() as i64;
-    let two_s = mol.multiplicity as i64 - 1;
-    if two_s < 0 || nelec < two_s || (nelec + two_s) % 2 != 0 {
-        return Err(FerricError::General(format!(
-            "rpax: {nelec} electrons cannot have multiplicity {}",
-            mol.multiplicity
-        )));
-    }
-    let mut dims = [(0usize, 0usize); 2];
-    for (d, o) in dims
-        .iter_mut()
-        .zip([(nelec + two_s) / 2, (nelec - two_s) / 2])
-    {
-        let o = o as usize;
-        *d = (
-            ferric_mp2::rimp2::active_occ(o, frozen_core)?,
-            nbas.saturating_sub(o),
-        );
-    }
+    let spaces = ferric_core::orbitals::OrbitalSpaces::unrestricted(mol, [nbas; 2], frozen_core)?;
+    let dims = spaces.alpha_beta()?.map(|s| (s.nocc, s.nvir));
     ferric_core::memory::check_alloc(
         &format!("rpax (active occupied, virtual per spin {dims:?}, naux {naux})"),
         rpax_peak_bytes_dims(&dims, naux, op),
