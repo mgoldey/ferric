@@ -109,9 +109,9 @@ pub fn transform_3center_vv(eri3_ao: &Array3<f64>, c_vir: &Array2<f64>) -> Array
 /// factors, `B_oo = V^{-1/2} (P|ik)` as `(naux, no²)` (column `i·no + k`) and
 /// `B_vv = V^{-1/2} (P|ac)` as `(naux, nv²)` (column `a·nv + c`, only when
 /// `c_vir` is given), from the AO 3-index tensor of `op` and the RI metric
-/// `v2c`, through [`DressedRi`]: the AO tensor is built ONCE (callers charge
-/// one `naux·nao²` transient) and each block is streamed out of it without a
-/// full-size undressed copy. Unlike the rest of this module it is fallible:
+/// `v2c`, through [`DressedRi`]: the AO tensor lives where the caller's plan
+/// put it (`ao`, [`AoSetup::decide`]), and every block is streamed out of it in
+/// one pass without a full-size undressed copy. Unlike the rest of this module it is fallible:
 /// the metric inverse square root and the 3-index build can fail.
 pub fn whitened_oo_vv(
     op: ferric_integrals::operator::Operator,
@@ -120,12 +120,10 @@ pub fn whitened_oo_vv(
     v2c: &Array2<f64>,
     c_occ: &Array2<f64>,
     c_vir: Option<&Array2<f64>>,
+    ao: AoTier,
 ) -> Result<(Array2<f64>, Option<Array2<f64>>), FerricError> {
     let vis = crate::rimp2::metric_inverse_sqrt(v2c, op)?;
-    let ri = DressedRi::from_parts(
-        ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?,
-        vis,
-    );
+    let ri = DressedRi::with_factor((op, obs, dfbs), ao, vis)?;
     match c_vir {
         Some(c_vir) => {
             let mut b = ri
@@ -401,6 +399,20 @@ impl<'a> DressedRi<'a> {
     ) -> Result<Self, FerricError> {
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
         let m = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
+        Self::with_factor((op, obs, dfbs), tier, m)
+    }
+
+    /// [`with_tier`](Self::with_tier) with the caller's dressing factor `m`
+    /// (`MᵀM = V⁻¹`).
+    pub fn with_factor(
+        (op, obs, dfbs): (
+            ferric_integrals::operator::Operator,
+            &'a ferric_integrals::basis_bridge::PreparedBasis,
+            &'a ferric_integrals::basis_bridge::PreparedBasis,
+        ),
+        tier: AoTier,
+        m: Array2<f64>,
+    ) -> Result<Self, FerricError> {
         Ok(match tier {
             AoTier::Dense => {
                 Self::from_parts(ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?, m)

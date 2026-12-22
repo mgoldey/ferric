@@ -242,7 +242,8 @@ fn full_ri_and_dense_pp_routes_agree() {
 /// depth with the history on scratch disk (bit-identical energy) under the
 /// default policy, and runs with two (same energy to 1e-10) when storage is
 /// pinned to memory; one below the no-history floor is refused, naming the
-/// plan.
+/// plan. `Full` only: the other variants have no history (they are solved
+/// directly).
 #[test]
 fn diis_depth_shrinks_under_a_tight_budget_and_the_floor_refuses() {
     use ferric_tensors::store::{set_storage_policy, StoragePolicy};
@@ -255,22 +256,27 @@ fn diis_depth_shrinks_under_a_tight_budget_and_the_floor_refuses() {
         naux: s.dfbs.nbasis(),
         diis_subspace: 6,
     };
+    // The RI pp route at one block, so the route and its bits do not depend on
+    // the budget. The history is what is left to give.
+    let route = Some(LadderRoute::Ri { block: 1 });
     let peak =
-        |n| cs_linlccd_memory_plan(shape, LadderVariant::Hh, None, n, usize::MAX).peak_bytes();
+        |n| cs_linlccd_memory_plan(shape, LadderVariant::Full, route, n, usize::MAX).peak_bytes();
     let budget = peak(2);
     let cfg = |b| CcConfig {
-        memory_budget_bytes: Some(b),
+        memory_budget_bytes: b,
+        ladder: CcsdLadder::Ri,
+        ri_ladder_block: Some(1),
         ..tight(0)
     };
-    let full = e_cs(&s, &tight(0), LadderVariant::Hh);
+    let full = e_cs(&s, &cfg(None), LadderVariant::Full);
 
     // Default policy: the history moves to disk instead of shrinking (the
     // process-wide policy is only ever Memory or Auto here, which leaves the
     // other tests' ample-budget runs in memory either way).
     set_storage_policy(Some(StoragePolicy::Auto));
-    let plan = cs_linlccd_plan(shape, LadderVariant::Hh, &cfg(budget), budget).unwrap();
+    let plan = cs_linlccd_plan(shape, LadderVariant::Full, &cfg(Some(budget)), budget).unwrap();
     assert_eq!(plan.diis_subspace, 6);
-    let on_disk = e_cs(&s, &cfg(budget), LadderVariant::Hh);
+    let on_disk = e_cs(&s, &cfg(Some(budget)), LadderVariant::Full);
     assert_eq!(
         on_disk.to_bits(),
         full.to_bits(),
@@ -278,11 +284,10 @@ fn diis_depth_shrinks_under_a_tight_budget_and_the_floor_refuses() {
     );
 
     set_storage_policy(Some(StoragePolicy::Memory));
-    let plan = cs_linlccd_plan(shape, LadderVariant::Hh, &cfg(budget), budget).unwrap();
+    let plan = cs_linlccd_plan(shape, LadderVariant::Full, &cfg(Some(budget)), budget).unwrap();
     assert_eq!(plan.diis_subspace, 2);
-    let shrunk = e_cs(&s, &cfg(budget), LadderVariant::Hh);
-    set_storage_policy(None);
-    eprintln!("hh DIIS 6 {full:.12}  DIIS 2 {shrunk:.12}");
+    let shrunk = e_cs(&s, &cfg(Some(budget)), LadderVariant::Full);
+    eprintln!("Full DIIS 6 {full:.12}  DIIS 2 {shrunk:.12}");
     assert!((full - shrunk).abs() <= 1e-10);
 
     let floor = peak(0);
@@ -292,11 +297,12 @@ fn diis_depth_shrinks_under_a_tight_budget_and_the_floor_refuses() {
         &s.dfbs,
         Operator::coulomb(),
         &s.rhf,
-        &cfg(floor - 1),
-        LadderVariant::Hh,
+        &cfg(Some(floor - 1)),
+        LadderVariant::Full,
     )
     .unwrap_err()
     .to_string();
+    set_storage_policy(None);
     assert!(
         err.contains("closed-shell RI LinLCCD") && err.contains("budget is"),
         "{err}"

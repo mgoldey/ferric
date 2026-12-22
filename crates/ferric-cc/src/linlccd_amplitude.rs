@@ -70,9 +70,8 @@ use ferric_mp2::lmp2_direct::{
     DirectStats, OoGram, PpFitted,
 };
 use ferric_mp2::local_memory::{local_memory_check, LocalMemoryModel, LocalShapes};
-use ferric_mp2::mo_transform::whitened_oo_vv;
+use ferric_mp2::mo_transform::{dressed_setup_elems, whitened_oo_vv, AoSetup};
 use ferric_mp2::ragged::{kept_fraction, matvec_indexed, solve_ragged_with, Ragged};
-use ferric_mp2::rimp2::mo_stream_scratch_bytes;
 
 /// Configuration for amplitude-threshold LinLCCD.
 #[derive(Debug, Clone)]
@@ -175,38 +174,46 @@ pub fn amplitude_linlccd(
 
 /// The ladder planes the in-core local LinLCCD holds beside the localized
 /// basis, declared on `plan`: `oo_g` (no⁴, resident) and `bvv_t` (naux·nv²,
-/// resident, `Full` only), beside what
-/// [`whitened_oo_vv`](ferric_mp2::mo_transform::whitened_oo_vv) holds to
-/// build them: first the AO tensor, the metric factor, the whitened OO block
-/// and the stream's MO chunk, while `oo_g` does not exist yet (so its bytes
-/// are taken off); then the OO block beside `oo_g`. None has a streaming
-/// fallback in this driver, so this is also its smallest tier.
+/// resident, `Full` only), and the whitened OO block beside `oo_g`. What
+/// [`whitened_oo_vv`](ferric_mp2::mo_transform::whitened_oo_vv) holds to build
+/// them is [`ladder_setup`], which the caller declares where it puts the AO
+/// tensor.
 fn reserve_ladders(plan: &mut MemoryPlan, s: &LocalShapes, variant: LadderVariant) {
-    let LocalShapes { nbas, naux, no, nv } = *s;
-    let full = variant.needs_vvvv_pub();
-    let (oo, vv) = (no.saturating_pow(2), nv.saturating_pow(2));
-    let oo_g = oo.saturating_mul(oo);
-    let b_oo = naux.saturating_mul(oo);
-    // Both blocks come from one pass: its chunk holds a part of each.
-    let chunk = if full { oo.saturating_add(vv) } else { oo };
-    let stream = naux
-        .saturating_mul(nbas)
-        .saturating_mul(nbas)
-        .saturating_add(naux.saturating_mul(naux))
-        .saturating_add(b_oo)
-        .saturating_add(mo_stream_scratch_bytes(naux, chunk) / 8);
+    let LocalShapes { naux, no, nv, .. } = *s;
+    let oo = no.saturating_pow(2);
     plan.reserve(
-        "building the whitened blocks (P|mn, metric factor, OO block, MO chunk)",
-        stream.saturating_sub(oo_g).max(b_oo),
+        "whitened OO block beside its Gram",
+        naux.saturating_mul(oo),
         Lifetime::Transient,
     );
-    plan.reserve("oo_g (ik|jl) whitened Gram", oo_g, Lifetime::Resident);
-    if full {
+    plan.reserve(
+        "oo_g (ik|jl) whitened Gram",
+        oo.saturating_mul(oo),
+        Lifetime::Resident,
+    );
+    if variant.needs_vvvv_pub() {
         plan.reserve(
             "bvv_t whitened (naux, nv^2)",
-            naux.saturating_mul(vv),
+            naux.saturating_mul(nv.saturating_pow(2)),
             Lifetime::Resident,
         );
+    }
+}
+
+/// The stage that builds the whitened blocks: the AO tensor, on the tensor
+/// store, beside the metric factor, the OO block and the MO chunk of the one
+/// pass that fills both blocks. `oo_g` does not exist yet.
+fn ladder_setup(s: &LocalShapes, variant: LadderVariant) -> AoSetup<'static> {
+    let LocalShapes { nbas, naux, no, nv } = *s;
+    let (oo, vv) = (no.saturating_pow(2), nv.saturating_pow(2));
+    let vv = if variant.needs_vvvv_pub() { vv } else { 0 };
+    AoSetup {
+        label: "building the whitened blocks (P|mn, metric factor, OO block, MO chunk)",
+        naux,
+        nao: nbas,
+        beside: dressed_setup_elems(naux, oo.saturating_add(vv))
+            .saturating_sub(naux.saturating_mul(vv)),
+        later: oo.saturating_mul(oo),
     }
 }
 
@@ -228,6 +235,12 @@ impl LocalMemoryModel for LocalLinLccdMemory {
 
     fn reserve_minimum(&self, s: &LocalShapes, plan: &mut MemoryPlan) -> String {
         reserve_ladders(plan, s, self.variant);
+        // One recomputed row of the AO tensor, unless `storage = "memory"`
+        // keeps it whole; a storage setting that does not parse is reported by
+        // the run itself.
+        let setup = ladder_setup(s, self.variant);
+        setup.reserve_dense(plan);
+        let _ = setup.reserve_least(plan);
         format!("dense {:?} ladder blocks", self.variant)
     }
 }
@@ -290,12 +303,14 @@ pub fn amplitude_linlccd_with_virtuals(
     // the trivial limit pinned by `mwe_cc_pool_is_inert_without_a_pool.rs`.
     //
     // HARD: every reservation on this plan is a dense tensor with no streaming
-    // fallback in this driver, so there is no None branch to take and a soft
-    // gate would be decoration. `_charge` is held to the end of the function,
-    // which is where those tensors die.
+    // fallback in this driver but the AO tensor, whose tier is decided first, so
+    // there is no None branch to take and a soft gate would be decoration.
+    // `_charge` is held to the end of the function, which is where those tensors
+    // die.
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
+    let ao = ladder_setup(&shapes, variant).decide(&mut plan)?;
     let _charge = plan.commit()?;
 
     // hh ladder coefficients (ik|jl): the OOOO block is no⁴ — tiny — via
@@ -309,6 +324,7 @@ pub fn amplitude_linlccd_with_virtuals(
         &lb.v2c,
         &lb.c_locc,
         variant.needs_vvvv_pub().then_some(&vvhv.c_vloc),
+        ao,
     )?;
     let oo_g = boo_t.t().dot(&boo_t); // rows (i,k), cols (j,l): (ik|jl)
     drop(boo_t);
@@ -522,6 +538,7 @@ mod memory_tests {
         ] {
             let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "t");
             reserve_ladders(&mut plan, &s, variant);
+            ladder_setup(&s, variant).reserve_dense(&mut plan);
             let building = naux * nbas * nbas + naux * naux + naux * no * no + bvv + chunk;
             assert_eq!(plan.peak_bytes(), building * 8, "{variant:?}");
         }
@@ -534,6 +551,7 @@ mod memory_tests {
         };
         let mut plan = MemoryPlan::with_budget_bytes(usize::MAX, "t");
         reserve_ladders(&mut plan, &s, LadderVariant::Hh);
+        ladder_setup(&s, LadderVariant::Hh).reserve_dense(&mut plan);
         assert_eq!(plan.peak_bytes(), (40usize.pow(4) + 60 * 1600) * 8);
     }
 }

@@ -7,17 +7,26 @@
 //!
 //! * the AO 3-index tensor behind [`DressedRi`] (stored panels on disk, or
 //!   regenerated per pass from the integrals),
-//! * the `ovvv` integrals of closed-shell CCSD, on both ladder routes, at a
-//!   budget that reads them in several panels,
+//! * the `ovvv` integrals of closed-shell CCSD, on both ladder routes, and of
+//!   closed-shell (T), at budgets that read them in several panels,
 //! * the DIIS histories (closed-shell CCSD, LinLCCD; `VecHistory` on disk),
 //! * the LCCD GMRES Krylov basis,
 //! * the EOM-CCSD Davidson subspace and its products.
 //!
+//! * the RI strips of the integral-direct local LinLCCD.
+//!
 //! `DressedRi` is also checked directly with an odd panel width
 //! that cuts across the dressing chunks.
 use ferric_cc::ccsd_closed_shell::{ccsd_closed_shell, cs_ccsd_plan, CsCcsdShape};
+use ferric_cc::ccsd_t_closed_shell::{ccsd_t_closed_shell, cs_t_plan, CsTShape};
+use ferric_cc::dlpno_linlccd::dlpno_linlccd_hh;
 use ferric_cc::eom_ccsd::{eom_ccsd_singlets, EomCcsdConfig};
-use ferric_cc::linlccd::{linlccd, linlccd_spin_orbital, LadderVariant};
+use ferric_cc::fno::{fno_reference_raw, FnoConfig, FnoCriterion};
+use ferric_cc::linlccd::{linlccd, linlccd_spin_orbital, LadderVariant, LinLccdShape};
+use ferric_cc::linlccd_amplitude::{
+    amplitude_linlccd, amplitude_linlccd_direct, AmplitudeLinLccdConfig,
+};
+use ferric_cc::linlccd_closed_shell::cs_linlccd_plan;
 use ferric_cc::{CcConfig, CcsdLadder};
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -25,16 +34,19 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::lccd_cepa0::{lccd, LccdConfig};
+use ferric_mp2::lmp2_direct::DirectConfig;
 use ferric_mp2::mo_factors::MoPair;
 use ferric_mp2::mo_transform::{AoTier, DressedRi, AO_TENSOR_LABEL};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_tensors::store::{Residency, StoragePolicy, Tier};
-use ferric_testkit::tiers::{assert_tiers_agree, placed_under, policy_lock, Moves};
+use ferric_testkit::tiers::{
+    assert_off_memory_tiers_agree, assert_tiers_agree, placed_under, policy_lock, Moves,
+};
 
 /// The AO 3-index tensor every dressed block streams from.
 const AO: Moves<'static> = (AO_TENSOR_LABEL, Tier::Recompute);
-/// `ovvv` of closed-shell CCSD.
+/// `ovvv` of closed-shell CCSD and (T).
 const OVVV: Moves<'static> = ("ovvv (kd|ac)", Tier::Recompute);
 /// Amplitude and error histories cannot be recomputed: they go to disk.
 const DIIS: Moves<'static> = ("DIIS error history", Tier::Disk);
@@ -103,10 +115,32 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
         vec![e]
     });
 
-    // Its AO tensor stays dense (`DressedRi::new`): only the DIIS history moves.
-    assert_tiers_agree("closed-shell LinLCCD", &[DIIS], || {
-        let r = linlccd(&mol, &obs, &dfbs, op, &rhf, &cfg, LadderVariant::Full).unwrap();
+    let variants: [(LadderVariant, &[Moves]); 3] = [
+        (LadderVariant::Full, &[AO, DIIS]),
+        (LadderVariant::Hh, &[AO]),
+        (LadderVariant::DriversOnly, &[AO]),
+    ];
+    for (variant, moves) in variants {
+        let what = format!("closed-shell LinLCCD {variant:?}");
+        assert_tiers_agree(&what, moves, || {
+            let r = linlccd(&mol, &obs, &dfbs, op, &rhf, &cfg, variant).unwrap();
+            let mut out = vec![r.correlation_energy];
+            out.extend(r.t2.iter());
+            out
+        });
+    }
+
+    assert_tiers_agree("DLPNO-LinLCCD", &[AO], || {
+        let r = dlpno_linlccd_hh(&mol, &obs, &dfbs, op, &rhf, &cfg, 1e-6, None).unwrap();
         vec![r.correlation_energy]
+    });
+
+    assert_tiers_agree("FNO truncation", &[AO], || {
+        let fno = FnoConfig {
+            criterion: FnoCriterion::Retained(0.99),
+        };
+        let r = fno_reference_raw(&mol, &obs, &dfbs, op, &rhf, &cfg, &fno).unwrap();
+        vec![r.e_mp2_full, r.e_mp2_kept]
     });
 
     assert_tiers_agree("spin-orbital LinLCCD", &[AO, DIIS], || {
@@ -115,10 +149,9 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
         vec![r.correlation_energy]
     });
 
-    // Its AO tensor stays dense too.
     assert_tiers_agree(
         "LCCD (GMRES)",
-        &[("GMRES Krylov basis", Tier::Disk)],
+        &[AO, ("GMRES Krylov basis", Tier::Disk)],
         || {
             let lcfg = LccdConfig {
                 frozen_core: 1,
@@ -131,6 +164,10 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
     );
 
     let cc = cs_ccsd.expect("closed-shell CCSD ran");
+    assert_tiers_agree("closed-shell (T)", &[AO, OVVV], || {
+        vec![ccsd_t_closed_shell(&mol, &obs, &dfbs, op, &rhf, &cc, &cfg).unwrap()]
+    });
+
     let subspace = [
         AO,
         ("EOM Davidson subspace V", Tier::Disk),
@@ -200,5 +237,160 @@ fn cs_ccsd_reads_ovvv_in_panels_with_the_same_bits() {
             out.extend(r.t1.iter().flatten().chain(r.t2.iter()));
             out
         });
+    }
+}
+
+struct Water {
+    mol: Molecule,
+    obs: PreparedBasis,
+    dfbs: PreparedBasis,
+    rhf: ferric_scf::result::ScfResult,
+}
+
+fn water(obs: &str) -> Water {
+    let mol = Molecule::parse_xyz(
+        "3\nwater\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n",
+        0,
+        1,
+    )
+    .unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled(obs).unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let ctx = ParallelContext::default();
+    let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &RhfConfig::default()).unwrap();
+    Water {
+        mol,
+        obs,
+        dfbs,
+        rhf,
+    }
+}
+
+/// The least budget, in steps of 5 kB, at which `fits` holds with every store
+/// on disk and with every store recomputed.
+fn least_off_memory_budget(fits: impl Fn(usize) -> bool) -> usize {
+    let _g = policy_lock();
+    (1..2000)
+        .map(|k| 5000 * k)
+        .find(|&b| {
+            [StoragePolicy::Disk, StoragePolicy::Recompute]
+                .into_iter()
+                .all(|p| placed_under(p, || fits(b)).0)
+        })
+        .expect("fits in 10 MB")
+}
+
+/// LinLCCD(hh) and drivers-only on water/cc-pVDZ at the least budget they run
+/// in: the AO tensor in panels off memory, and the amplitudes solved in
+/// several panels of virtuals. Disk and recompute give the same bits, and the
+/// one-panel answer of an ample budget to rounding.
+#[test]
+fn linlccd_hh_in_virtual_panels_is_the_one_panel_answer() {
+    let w = water("cc-pvdz");
+    let op = Operator::coulomb();
+    let shape = LinLccdShape {
+        no: 5,
+        nv: w.obs.nbasis() - 5,
+        nbas: w.obs.nbasis(),
+        naux: w.dfbs.nbasis(),
+        diis_subspace: 6,
+    };
+    let cfg = |b| CcConfig {
+        frozen_core: 0,
+        memory_budget_bytes: b,
+        ..Default::default()
+    };
+    for variant in [LadderVariant::Hh, LadderVariant::DriversOnly] {
+        let run = |b| {
+            let r = linlccd(&w.mol, &w.obs, &w.dfbs, op, &w.rhf, &cfg(b), variant).unwrap();
+            let mut out = vec![r.correlation_energy];
+            out.extend(r.t2.iter());
+            out
+        };
+        let plan = |b| cs_linlccd_plan(shape, variant, &cfg(Some(b)), b).unwrap();
+        let budget = least_off_memory_budget(|b| plan(b).plan.check().is_ok());
+        {
+            let _g = policy_lock();
+            let rows = placed_under(StoragePolicy::Disk, || plan(budget).panel_virtuals).0;
+            assert!(rows < shape.nv, "one panel at {budget} B");
+        }
+        let what = format!("LinLCCD {variant:?} at {budget} B");
+        let tight = assert_off_memory_tiers_agree(&what, &[AO], || run(Some(budget)));
+        let ample = {
+            let _g = policy_lock();
+            placed_under(StoragePolicy::Memory, || run(None)).0
+        };
+        for (t, a) in tight.iter().zip(&ample) {
+            assert!((t - a).abs() < 1e-12, "{what}: {t} vs {a}");
+        }
+    }
+}
+
+/// Closed-shell (T) on water/cc-pVDZ at the least budget it runs in, `ovvv` in
+/// several panels: the same bits from disk and recomputed, and the in-memory
+/// answer to rounding.
+#[test]
+fn cs_t_in_ovvv_panels_is_the_in_memory_answer() {
+    let w = water("cc-pvdz");
+    let op = Operator::coulomb();
+    let shape = CsTShape {
+        no: 4,
+        nv: w.obs.nbasis() - 5,
+        nbas: w.obs.nbasis(),
+        naux: w.dfbs.nbasis(),
+    };
+    let cfg = |b| CcConfig {
+        frozen_core: 1,
+        memory_budget_bytes: b,
+        ..Default::default()
+    };
+    let (cc, ample) = {
+        let _g = policy_lock();
+        placed_under(StoragePolicy::Memory, || {
+            let cc = ccsd_closed_shell(&w.mol, &w.obs, &w.dfbs, op, &w.rhf, &cfg(None)).unwrap();
+            let e = ccsd_t_closed_shell(&w.mol, &w.obs, &w.dfbs, op, &w.rhf, &cc, &cfg(None));
+            (cc, e.unwrap())
+        })
+        .0
+    };
+    let budget = least_off_memory_budget(|b| cs_t_plan(shape, b).is_ok());
+    let tight = assert_off_memory_tiers_agree("closed-shell (T), tight", &[OVVV], || {
+        let c = cfg(Some(budget));
+        vec![ccsd_t_closed_shell(&w.mol, &w.obs, &w.dfbs, op, &w.rhf, &cc, &c).unwrap()]
+    });
+    assert!(ample < -1e-4, "(T) = {ample}");
+    assert!((tight[0] - ample).abs() < 1e-12, "{} vs {ample}", tight[0]);
+}
+
+/// Local LinLCCD: the AO tensor behind the global route's whitened ladder
+/// blocks, and the RI strips of the integral-direct route.
+#[test]
+fn local_linlccd_energies_are_the_same_bits_on_every_tier() {
+    let w = water("6-31g");
+    let obs_bs = basis::bundled("6-31g").unwrap();
+    let op = Operator::coulomb();
+    let cfg = AmplitudeLinLccdConfig {
+        frozen_core: 1,
+        ..Default::default()
+    };
+    let strips = [("lmp2_direct per-occupied RI strips", Tier::Disk)];
+    for variant in [LadderVariant::Hh, LadderVariant::Full] {
+        assert_tiers_agree(&format!("local LinLCCD {variant:?}"), &[AO], || {
+            let r = amplitude_linlccd(&w.mol, &w.obs, &obs_bs, &w.dfbs, op, &w.rhf, &cfg, variant);
+            vec![r.unwrap().e_corr]
+        });
+        assert_tiers_agree(
+            &format!("direct local LinLCCD {variant:?}"),
+            &strips,
+            || {
+                let dcfg = DirectConfig::default();
+                let r = amplitude_linlccd_direct(
+                    &w.mol, &w.obs, &obs_bs, &w.dfbs, op, &w.rhf, &cfg, &dcfg, variant,
+                );
+                vec![r.unwrap().0.e_corr]
+            },
+        );
     }
 }

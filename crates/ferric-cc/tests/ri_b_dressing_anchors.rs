@@ -49,7 +49,7 @@ use ferric_mp2::laplace::{
     laplace_ri_mp2, laplace_sos_mp2, LaplaceMp2, SosFormulation, SosMp2Config,
 };
 use ferric_mp2::lccd_cepa0::{lccd, LccdConfig};
-use ferric_mp2::mo_transform::whitened_oo_vv;
+use ferric_mp2::mo_transform::{whitened_oo_vv, AoTier};
 use ferric_mp2::mp3::mp3_energy;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -283,7 +283,16 @@ fn mp2_family_matches_recorded() {
     let c = r.mos_r();
     let c_occ = c.slice(ndarray::s![.., ..nocc]).to_owned();
     let c_vir = c.slice(ndarray::s![.., nocc..]).to_owned();
-    let (boo, bvv) = whitened_oo_vv(op, &s.obs, &s.dfbs, &v2c, &c_occ, Some(&c_vir)).unwrap();
+    let (boo, bvv) = whitened_oo_vv(
+        op,
+        &s.obs,
+        &s.dfbs,
+        &v2c,
+        &c_occ,
+        Some(&c_vir),
+        AoTier::Dense,
+    )
+    .unwrap();
     let sq = |b: &ndarray::Array2<f64>| b.iter().map(|x| x * x).sum::<f64>();
     anchor("whitened tr(BooT Boo)", sq(&boo), 8.974662016456501e0);
     anchor(
@@ -411,7 +420,16 @@ fn multi_chunk_dressing_matches_the_single_gemm_product() {
 
     let vis = ferric_mp2::rimp2::metric_inverse_sqrt(&v2c, op).unwrap();
     let sq = |b: &Array2<f64>| b.iter().map(|x| x * x).sum::<f64>();
-    let (boo, bvv) = whitened_oo_vv(op, &s.obs, &s.dfbs, &v2c, &c_occ, Some(&c_vir)).unwrap();
+    let (boo, bvv) = whitened_oo_vv(
+        op,
+        &s.obs,
+        &s.dfbs,
+        &v2c,
+        &c_occ,
+        Some(&c_vir),
+        AoTier::Dense,
+    )
+    .unwrap();
     cmp(
         "whitened tr(BooT Boo)",
         sq(&boo),
