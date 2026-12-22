@@ -334,12 +334,13 @@ fn spin_list(
             eps_vir: eps[nocc_total..nocc_total + nvir].to_vec(),
         }]);
     }
+    let spaces = scf.orbital_spaces(mol, frozen_core)?;
     [true, false]
         .into_iter()
         .map(|alpha| {
             // The retained virtuals only, and as many energies: the padded ones
             // (1e6) would stretch the quadrature range.
-            let ov = crate::rimp2::spin_ov_blocks(mol, scf, frozen_core, alpha)?;
+            let ov = crate::rimp2::spin_ov_blocks(scf, &spaces, alpha)?;
             let eps = if alpha { scf.eps_a() } else { scf.eps_b() };
             Ok(OsSpin {
                 c_occ: ov.c_occ,

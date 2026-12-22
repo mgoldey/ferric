@@ -571,11 +571,9 @@ impl<'a> UStore<'a> {
         (load, n_freq): (UStoreLoad, usize),
         budget: usize,
     ) -> Result<Self, FerricError> {
-        let spins = ferric_mp2::u_rimp2::both_spin_ov_blocks(mol, uhf, frozen_core)?;
-        let nmo = [
-            spins[0].nocc_total + spins[0].nvir,
-            spins[1].nocc_total + spins[1].nvir,
-        ];
+        let spaces = uhf.orbital_spaces(mol, frozen_core)?;
+        let spins = ferric_mp2::u_rimp2::both_spin_ov_blocks(uhf, &spaces)?;
+        let nmo = spaces.alpha_beta()?.map(|s| s.nmo());
         let shape = u_store_shape((mol, obs, dfbs), nmo, frozen_core, n_freq)?;
         let plan = UStorePlan::decide(&label, shape, load, budget)?;
         let _factors = reserve_global(&format!("{label} [B(P|ia)]"), plan.resident_bytes)?;

@@ -23,7 +23,7 @@
 
 use crate::rimp2::{compute_rpa_intermediates_spin, RiMp2Config, RpaIntermediates, SpinOv};
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::retained_mos;
+use ferric_core::orbitals::{retained_mos, OrbitalSpaces};
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::worker_width::{ordered_waves, slab_waves, WorkerWidth};
 use ferric_core::FerricError;
@@ -453,7 +453,7 @@ fn u_energy_stored(
     for _ in 0..3 {
         crate::rimp2::note_mixed_ran_on_cpu(mixed_ok);
     }
-    let spins = both_spin_ov_blocks(mol, scf, config.frozen_core)?;
+    let spins = both_spin_ov_blocks(scf, &scf.orbital_spaces(mol, config.frozen_core)?)?;
     let [mut b_a, mut b_b] = u_ov_panels(
         (obs, dfbs, op),
         &spins,
@@ -486,13 +486,12 @@ fn u_energy_stored(
 
 /// Both spins' [`SpinOv`] of a UHF-shaped reference, alpha first.
 pub fn both_spin_ov_blocks(
-    mol: &Molecule,
     scf: &ScfResult,
-    frozen_core: usize,
+    spaces: &OrbitalSpaces,
 ) -> Result<[SpinOv; 2], FerricError> {
     Ok([
-        crate::rimp2::spin_ov_blocks(mol, scf, frozen_core, true)?,
-        crate::rimp2::spin_ov_blocks(mol, scf, frozen_core, false)?,
+        crate::rimp2::spin_ov_blocks(scf, spaces, true)?,
+        crate::rimp2::spin_ov_blocks(scf, spaces, false)?,
     ])
 }
 
