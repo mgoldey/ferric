@@ -164,6 +164,18 @@ fn components(s: &Sys, op: Operator, cfg: &RiMp2Config) -> Vec<f64> {
     vec![e.e_os, e.e_ss, e.e_total]
 }
 
+/// The panelled values `tight` against the in-memory ones `whole`. Disk and
+/// recompute read the same panels, so an error at a panel boundary would pass
+/// their comparison with each other. Nothing here is iterative, so only
+/// rounding separates the two: `1e-12`, relative above 1.
+fn assert_panels_match_whole(what: &str, tight: &[f64], whole: &[f64]) {
+    assert_eq!(tight.len(), whole.len(), "{what}");
+    for (a, b) in tight.iter().zip(whole) {
+        let bar = 1e-12 * b.abs().max(1.0);
+        assert!((a - b).abs() <= bar, "{what}: {tight:?} vs {whole:?}");
+    }
+}
+
 /// One molecule per reference; every energy on it.
 #[test]
 fn mp2_energies() {
@@ -206,9 +218,11 @@ fn mp2_energies_in_several_panels() {
             memory_budget_bytes: Some(8 * (4 * s.dfbs.nbasis() * ov / 5 + worker)),
             ..Default::default()
         };
-        assert_off_memory_tiers_agree(&format!("{reference:?} RI-MP2, tight"), moves, || {
-            components(&s, Operator::coulomb(), &cfg)
-        });
+        let what = format!("{reference:?} RI-MP2, tight");
+        let run = |cfg: &RiMp2Config| components(&s, Operator::coulomb(), cfg);
+        let whole = assert_tiers_agree(&what, moves, || run(&RiMp2Config::default()));
+        let tight = assert_off_memory_tiers_agree(&what, moves, || run(&cfg));
+        assert_panels_match_whole(&what, &tight, &whole);
     }
 }
 
@@ -234,14 +248,16 @@ fn laplace_energies() {
         let r = omega_ri_cdd_mp2(&s.mol, &s.obs, &s.dfbs, op, &s.scf, &cfg).unwrap();
         vec![r.e_coulomb, r.e_exchange.unwrap(), r.exchange_range_work]
     };
-    assert_tiers_agree("Laplace-MP2", LAPLACE, || laplace(None));
-    assert_tiers_agree("omega-RI-CDD-MP2", CDD, || cdd(None));
+    let laplace_whole = assert_tiers_agree("Laplace-MP2", LAPLACE, || laplace(None));
+    let cdd_whole = assert_tiers_agree("omega-RI-CDD-MP2", CDD, || cdd(None));
     // Four fifths of what the tensors need, beside one worker.
     let tensor = 4 * nx * no * nv / no;
     let tight = Some(8 * (tensor + no * nv * nv + 8 * nv));
-    assert_off_memory_tiers_agree("Laplace-MP2, tight", LAPLACE, || laplace(tight));
+    let got = assert_off_memory_tiers_agree("Laplace-MP2, tight", LAPLACE, || laplace(tight));
+    assert_panels_match_whole("Laplace-MP2, tight", &got, &laplace_whole);
     let tight = Some(8 * (2 * tensor + nv * nv.max(2 * no) + 2 * nx * nx));
-    assert_off_memory_tiers_agree("omega-RI-CDD-MP2, tight", CDD, || cdd(tight));
+    let got = assert_off_memory_tiers_agree("omega-RI-CDD-MP2, tight", CDD, || cdd(tight));
+    assert_panels_match_whole("omega-RI-CDD-MP2, tight", &got, &cdd_whole);
 }
 
 #[test]
