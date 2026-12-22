@@ -532,6 +532,12 @@ pub fn run_u_gw(
             "U-sc-COHSEX not implemented; see plan P2.".into(),
         )),
     }?;
+    warn_unconverged(&result, gw_cfg);
+    Ok(result)
+}
+
+/// Say on stderr which loops of an unrestricted run did not converge.
+fn warn_unconverged(result: &UGwResult, gw_cfg: &GwConfig) {
     if !result.outer_converged {
         eprintln!(
             "warning: U-{:?} eigenvalue self-consistency did NOT converge in {} \
@@ -556,7 +562,6 @@ pub fn run_u_gw(
             );
         }
     }
-    Ok(result)
 }
 
 /// The v_xc diagonal of the `nmo` retained MOs. A caller's diagonal is

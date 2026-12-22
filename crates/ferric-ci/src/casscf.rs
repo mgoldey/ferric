@@ -286,6 +286,92 @@ pub struct CasScfProblem<'a> {
     _mem: Reservation,
 }
 
+/// The active space, the electron counts and the step controls against `nmo`
+/// orbitals of `mol`.
+fn check_partition(mol: &Molecule, nmo: usize, config: &CasScfConfig) -> Result<(), FerricError> {
+    let (na, nb) = config.n_elec_active;
+    let (nc, nact) = (config.n_core, config.n_active);
+    if nact == 0 {
+        return Err(FerricError::General(
+            "CASSCF: n_active must be >= 1".to_string(),
+        ));
+    }
+    if nact > crate::strings::MAX_ACTIVE_ORBITALS {
+        return Err(FerricError::General(format!(
+            "CASSCF: n_active = {nact} exceeds the {}-orbital CI string limit",
+            crate::strings::MAX_ACTIVE_ORBITALS
+        )));
+    }
+    check_step_controls(config)?;
+    if na > nact || nb > nact {
+        return Err(FerricError::General(format!(
+            "CASSCF: active electrons per spin (α={na}, β={nb}) exceed n_active ({nact})"
+        )));
+    }
+    if nc + nact > nmo {
+        return Err(FerricError::General(format!(
+            "CASSCF: n_core({nc}) + n_active({nact}) exceeds the number of MOs ({nmo})"
+        )));
+    }
+    let nelec = mol.nelec() as usize;
+    if 2 * nc + na + nb != nelec {
+        return Err(FerricError::General(format!(
+            "CASSCF: 2*n_core({nc}) + active(α={na}+β={nb}) = {} != molecule nelec {nelec}",
+            2 * nc + na + nb
+        )));
+    }
+    Ok(())
+}
+
+/// What the orbital optimizer holds, with `w` rows of the integral tensor read
+/// at once.
+fn reserve_optimizer(
+    plan: &mut MemoryPlan,
+    route: &CasScfIntegrals,
+    optimizer: CasScfOptimizer,
+    [nbas, nmo, nc, nact, naux]: [usize; 5],
+    w: usize,
+) {
+    let npair = nact * nc + (nmo - nc - nact) * (nc + nact);
+    match optimizer {
+        CasScfOptimizer::Bfgs => {
+            plan.reserve(
+                "inverse BFGS Hessian",
+                npair.saturating_mul(npair),
+                Lifetime::Resident,
+            );
+        }
+        CasScfOptimizer::AugmentedHessian => {
+            let nocc = nc + nact;
+            let blocks = nmo.saturating_mul(nmo).saturating_mul(nact * nact);
+            let kernel = nmo.saturating_mul(nocc).saturating_pow(2);
+            plan.reserve(
+                "orbital Hessian W and occupied kernel L, Davidson subspace",
+                blocks
+                    .saturating_add(kernel)
+                    .saturating_add(
+                        (2 * crate::casscf_newton::AH_MAX_DAVIDSON + 8).saturating_mul(npair),
+                    )
+                    .saturating_add(8 * nbas * nbas),
+                Lifetime::Resident,
+            );
+            // (pq|jk), (pj|qk) over the occupied orbitals, then beside
+            // them their active blocks and the Γ contractions of W.
+            plan.reserve(
+                "(pq|jk), (pj|qk), their active blocks and Γ contractions",
+                route
+                    .hessian_transient_elems((nbas, nmo, nocc), naux, w)
+                    .max(
+                        kernel
+                            .saturating_mul(2)
+                            .saturating_add(blocks.saturating_mul(3)),
+                    ),
+                Lifetime::Transient,
+            );
+        }
+    }
+}
+
 impl<'a> CasScfProblem<'a> {
     /// Set up the functional for `nmo` orbitals (the column count of the
     /// orbitals later passed in). Validates the partition and the electron
@@ -334,37 +420,8 @@ impl<'a> CasScfProblem<'a> {
         config: &CasScfConfig,
         eri: Option<Vec<f64>>,
     ) -> Result<Self, FerricError> {
-        let (na, nb) = config.n_elec_active;
         let (nc, nact) = (config.n_core, config.n_active);
-        if nact == 0 {
-            return Err(FerricError::General(
-                "CASSCF: n_active must be >= 1".to_string(),
-            ));
-        }
-        if nact > crate::strings::MAX_ACTIVE_ORBITALS {
-            return Err(FerricError::General(format!(
-                "CASSCF: n_active = {nact} exceeds the {}-orbital CI string limit",
-                crate::strings::MAX_ACTIVE_ORBITALS
-            )));
-        }
-        check_step_controls(config)?;
-        if na > nact || nb > nact {
-            return Err(FerricError::General(format!(
-                "CASSCF: active electrons per spin (α={na}, β={nb}) exceed n_active ({nact})"
-            )));
-        }
-        if nc + nact > nmo {
-            return Err(FerricError::General(format!(
-                "CASSCF: n_core({nc}) + n_active({nact}) exceeds the number of MOs ({nmo})"
-            )));
-        }
-        let nelec = mol.nelec() as usize;
-        if 2 * nc + na + nb != nelec {
-            return Err(FerricError::General(format!(
-                "CASSCF: 2*n_core({nc}) + active(α={na}+β={nb}) = {} != molecule nelec {nelec}",
-                2 * nc + na + nb
-            )));
-        }
+        check_partition(mol, nmo, config)?;
         config.integrals.validate()?;
         let nbas = prep.nbasis();
         let npair = nact * nc + (nmo - nc - nact) * (nc + nact);
@@ -401,44 +458,13 @@ impl<'a> CasScfProblem<'a> {
                     .saturating_add(8 * nbas * nbas),
                 Lifetime::Resident,
             );
-            match config.optimizer {
-                CasScfOptimizer::Bfgs => {
-                    plan.reserve(
-                        "inverse BFGS Hessian",
-                        npair.saturating_mul(npair),
-                        Lifetime::Resident,
-                    );
-                }
-                CasScfOptimizer::AugmentedHessian => {
-                    let nocc = nc + nact;
-                    let blocks = nmo.saturating_mul(nmo).saturating_mul(nact * nact);
-                    let kernel = nmo.saturating_mul(nocc).saturating_pow(2);
-                    plan.reserve(
-                        "orbital Hessian W and occupied kernel L, Davidson subspace",
-                        blocks
-                            .saturating_add(kernel)
-                            .saturating_add(
-                                (2 * crate::casscf_newton::AH_MAX_DAVIDSON + 8)
-                                    .saturating_mul(npair),
-                            )
-                            .saturating_add(8 * nbas * nbas),
-                        Lifetime::Resident,
-                    );
-                    // (pq|jk), (pj|qk) over the occupied orbitals, then beside
-                    // them their active blocks and the Γ contractions of W.
-                    plan.reserve(
-                        "(pq|jk), (pj|qk), their active blocks and Γ contractions",
-                        route
-                            .hessian_transient_elems((nbas, nmo, nocc), naux, w)
-                            .max(
-                                kernel
-                                    .saturating_mul(2)
-                                    .saturating_add(blocks.saturating_mul(3)),
-                            ),
-                        Lifetime::Transient,
-                    );
-                }
-            }
+            reserve_optimizer(
+                &mut plan,
+                &route,
+                config.optimizer,
+                [nbas, nmo, nc, nact, naux],
+                w,
+            );
             plan
         };
         let ci_config = CasCiConfig {

@@ -1097,6 +1097,92 @@ pub fn sc_nevpt2_with_ao_eri(
     sc_nevpt2_on(mol, prep, reference, config, Some(eri))
 }
 
+/// The memory plan of SC-NEVPT2 with its integral tensor placed, and where that
+/// is. `held_by_caller`: the dense block is in memory already.
+fn place_integrals(
+    config: &Nevpt2Config,
+    (nbas, naux): (usize, Option<usize>),
+    [nc, na, nv, ndet]: [usize; 4],
+    n_elec: (usize, usize),
+    held_by_caller: bool,
+) -> Result<(MemoryPlan, Residency), FerricError> {
+    // Everything beside the integral tensor, `w` rows of it read at once.
+    let plan_for = |w: usize| {
+        let mut plan = MemoryPlan::from_global_pool(
+            config.memory_budget_bytes,
+            format!("SC-NEVPT2 (nbas={nbas}, n_core={nc}, n_active={na}, n_virtual={nv})"),
+        );
+        reserve(&mut plan, (nbas, naux), [nc, na, nv, ndet], w);
+        plan
+    };
+    let want = |w: usize| match naux {
+        Some(naux) => RiTensor::want(naux, nbas, w),
+        None => AoEri::want(nbas, w),
+    };
+    if held_by_caller {
+        // A caller's block is in memory already.
+        let (mut plan, held) = (plan_for(nbas), want(nbas));
+        plan.reserve(
+            &held.label,
+            held.charged_elems(Tier::Memory),
+            Lifetime::Resident,
+        );
+        Ok((plan, Residency::memory(nbas)))
+    } else {
+        // The RDM builders run under their own plan while the tensor is held.
+        let mut rdms = MemoryPlan::with_budget_bytes(usize::MAX, "NEVPT RDMs");
+        let count = |k: usize| strings::count_strings(na, k).unwrap_or(usize::MAX);
+        reserve_nevpt_rdms(&mut rdms, na, n_elec, (count(n_elec.0), count(n_elec.1)));
+        place(
+            "nevpt2-integral-panels",
+            naux.map_or((nbas, 1), |naux| (naux, RI_ROW_ALIGN)),
+            config.memory_budget_bytes,
+            (plan_for, rdms.peak_bytes()),
+            want,
+        )
+    }
+}
+
+/// The rotation that makes the core (`..nc`) and virtual (`nocc..`) blocks of
+/// `F` diagonal, or 1 after checking that they are, if `canonicalize` is off.
+fn canonical_rotation(
+    f_mo: &Array2<f64>,
+    nc: usize,
+    nocc: usize,
+    canonicalize: bool,
+) -> Result<Array2<f64>, FerricError> {
+    let nmo = f_mo.nrows();
+    let mut u = Array2::<f64>::eye(nmo);
+    for (lo, hi) in [(0, nc), (nocc, nmo)] {
+        if hi <= lo {
+            continue;
+        }
+        let blk = f_mo.slice(s![lo..hi, lo..hi]);
+        if canonicalize {
+            let sym = 0.5 * (&blk + &blk.t());
+            let (_, v) = sym
+                .eigh(UPLO::Lower)
+                .map_err(|e| FerricError::Lapack(format!("NEVPT2 canonicalize: {e}")))?;
+            u.slice_mut(s![lo..hi, lo..hi]).assign(&v);
+        } else {
+            let mut off = 0.0f64;
+            for ((p, q), &x) in blk.indexed_iter() {
+                if p != q {
+                    off = off.max(x.abs());
+                }
+            }
+            if off > CANONICAL_TOL {
+                return Err(FerricError::General(format!(
+                    "NEVPT2: canonicalize is off but the {} block of F has an off-diagonal \
+                     element {off:.2e} above {CANONICAL_TOL:e}",
+                    if lo == 0 { "core" } else { "virtual" }
+                )));
+            }
+        }
+    }
+    Ok(u)
+}
+
 fn sc_nevpt2_on(
     mol: &Molecule,
     prep: &PreparedBasis,
@@ -1118,41 +1204,13 @@ fn sc_nevpt2_on(
         (Nevpt2Integrals::Ri { aux }, None) => Some(crate::ri::aux_prepared(mol, aux)?.nbasis()),
         _ => None,
     };
-    // Everything beside the integral tensor, `w` rows of it read at once.
-    let plan_for = |w: usize| {
-        let mut plan = MemoryPlan::from_global_pool(
-            config.memory_budget_bytes,
-            format!("SC-NEVPT2 (nbas={nbas}, n_core={nc}, n_active={na}, n_virtual={nv})"),
-        );
-        reserve(&mut plan, (nbas, naux), [nc, na, nv, ci.len()], w);
-        plan
-    };
-    let want = |w: usize| match naux {
-        Some(naux) => RiTensor::want(naux, nbas, w),
-        None => AoEri::want(nbas, w),
-    };
-    let (plan, residency) = if eri.is_some() {
-        // A caller's block is in memory already.
-        let (mut plan, held) = (plan_for(nbas), want(nbas));
-        plan.reserve(
-            &held.label,
-            held.charged_elems(Tier::Memory),
-            Lifetime::Resident,
-        );
-        (plan, Residency::memory(nbas))
-    } else {
-        // The RDM builders run under their own plan while the tensor is held.
-        let mut rdms = MemoryPlan::with_budget_bytes(usize::MAX, "NEVPT RDMs");
-        let count = |k: usize| strings::count_strings(na, k).unwrap_or(usize::MAX);
-        reserve_nevpt_rdms(&mut rdms, na, n_elec, (count(n_elec.0), count(n_elec.1)));
-        place(
-            "nevpt2-integral-panels",
-            naux.map_or((nbas, 1), |naux| (naux, RI_ROW_ALIGN)),
-            config.memory_budget_bytes,
-            (plan_for, rdms.peak_bytes()),
-            want,
-        )?
-    };
+    let (plan, residency) = place_integrals(
+        config,
+        (nbas, naux),
+        [nc, na, nv, ci.len()],
+        n_elec,
+        eri.is_some(),
+    )?;
     let _mem = plan.commit()?;
     // The RDM builders get what this plan leaves of the same ceiling.
     let rest = Some(plan.budget_bytes().saturating_sub(plan.peak_bytes()));
@@ -1223,34 +1281,7 @@ fn sc_nevpt2_on(
     let (j, k) = src.jk(&da, ca, rd.dm1.view())?;
     let f_ao = &fi_ao + &j - &(0.5 * &k);
     let f_mo = c.t().dot(&f_ao).dot(c);
-    let mut u = Array2::<f64>::eye(nmo);
-    for (lo, hi) in [(0, nc), (nc + na, nmo)] {
-        if hi <= lo {
-            continue;
-        }
-        let blk = f_mo.slice(s![lo..hi, lo..hi]);
-        if config.canonicalize {
-            let sym = 0.5 * (&blk + &blk.t());
-            let (_, v) = sym
-                .eigh(UPLO::Lower)
-                .map_err(|e| FerricError::Lapack(format!("NEVPT2 canonicalize: {e}")))?;
-            u.slice_mut(s![lo..hi, lo..hi]).assign(&v);
-        } else {
-            let mut off = 0.0f64;
-            for ((p, q), &x) in blk.indexed_iter() {
-                if p != q {
-                    off = off.max(x.abs());
-                }
-            }
-            if off > CANONICAL_TOL {
-                return Err(FerricError::General(format!(
-                    "NEVPT2: canonicalize is off but the {} block of F has an off-diagonal \
-                     element {off:.2e} above {CANONICAL_TOL:e}",
-                    if lo == 0 { "core" } else { "virtual" }
-                )));
-            }
-        }
-    }
+    let u = canonical_rotation(&f_mo, nc, nc + na, config.canonicalize)?;
     let cn = c.dot(&u);
     let fock = cn.t().dot(&f_ao).dot(&cn);
     let mo_energy: Vec<f64> = fock.diag().to_vec();

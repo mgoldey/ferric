@@ -175,6 +175,11 @@
       "count": 2,
       "class": "T",
       "reason": "two benches print the thread count"
+    },
+    "crates/ferric-tensors/src/contract/plan/tests.rs": {
+      "count": 1,
+      "class": "T",
+      "reason": "checks that the plan is made in the pool the test asked for"
     }
   },
   "reductions": {

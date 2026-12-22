@@ -617,6 +617,39 @@ fn lccd_plan(
     })
 }
 
+/// Refuse a converged energy that no gapped closed-shell reference has.
+fn check_energy(
+    e_corr: f64,
+    e_mp2: f64,
+    relres: f64,
+    max_corr_vs_mp2: Option<f64>,
+) -> Result<(), FerricError> {
+    // A SMALL RESIDUAL IS NOT PROOF OF A PHYSICAL SOLUTION (notebook §4):
+    // the measured CEPA(0) failure mode converges cleanly onto a spurious
+    // fixed point with a nonsense energy. Bound the energy explicitly.
+    if let Some(factor) = max_corr_vs_mp2 {
+        if e_mp2.abs() > 0.0 && e_corr.abs() > factor * e_mp2.abs() {
+            return Err(FerricError::General(format!(
+                "lccd_cepa0: converged (relres {relres:.2e}) onto an unphysical energy \
+                 E_corr = {e_corr:.6}, |E_corr| > {factor}x |E_MP2| = {:.6}. CEPA(0) \
+                 diverges as the gap closes and can converge to a SPURIOUS fixed point \
+                 with a healthy-looking residual — this is that failure mode, not a \
+                 solver bug",
+                e_mp2.abs()
+            )));
+        }
+    }
+    // A positive correlation energy is unphysical for LCCD on a gapped
+    // closed-shell reference regardless of magnitude.
+    if e_corr > 0.0 {
+        return Err(FerricError::General(format!(
+            "lccd_cepa0: converged onto a POSITIVE correlation energy {e_corr:.6} \
+             (relres {relres:.2e}) — unphysical for a gapped closed-shell reference"
+        )));
+    }
+    Ok(())
+}
+
 /// LCCD / CEPA(0) correlation energy.
 pub fn lccd(
     mol: &Molecule,
@@ -698,29 +731,7 @@ pub fn lccd(
     }
     let e_corr = lccd_energy(&t, &bl);
 
-    // A SMALL RESIDUAL IS NOT PROOF OF A PHYSICAL SOLUTION (notebook §4):
-    // the measured CEPA(0) failure mode converges cleanly onto a spurious
-    // fixed point with a nonsense energy. Bound the energy explicitly.
-    if let Some(factor) = cfg.max_corr_vs_mp2 {
-        if e_mp2.abs() > 0.0 && e_corr.abs() > factor * e_mp2.abs() {
-            return Err(FerricError::General(format!(
-                "lccd_cepa0: converged (relres {relres:.2e}) onto an unphysical energy \
-                 E_corr = {e_corr:.6}, |E_corr| > {factor}x |E_MP2| = {:.6}. CEPA(0) \
-                 diverges as the gap closes and can converge to a SPURIOUS fixed point \
-                 with a healthy-looking residual — this is that failure mode, not a \
-                 solver bug",
-                e_mp2.abs()
-            )));
-        }
-    }
-    // A positive correlation energy is unphysical for LCCD on a gapped
-    // closed-shell reference regardless of magnitude.
-    if e_corr > 0.0 {
-        return Err(FerricError::General(format!(
-            "lccd_cepa0: converged onto a POSITIVE correlation energy {e_corr:.6} \
-             (relres {relres:.2e}) — unphysical for a gapped closed-shell reference"
-        )));
-    }
+    check_energy(e_corr, e_mp2, relres, cfg.max_corr_vs_mp2)?;
 
     Ok(LccdResult {
         e_corr,

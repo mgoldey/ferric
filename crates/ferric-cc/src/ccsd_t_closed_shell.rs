@@ -1078,6 +1078,87 @@ fn flat(b: &Tensor<3>) -> Result<ArrayView2<'_, f64>, FerricError> {
         .map_err(|e| FerricError::General(format!("closed-shell (T): dressed block: {e}")))
 }
 
+impl TripleIntegrals {
+    /// From `B_ov` (`ov`, rows `P`), `B_oo` and the CCSD amplitudes.
+    fn new(
+        ov: ArrayView2<'_, f64>,
+        b_oo: Tensor<3>,
+        t1: &Array2<f64>,
+        t2: &Array4<f64>,
+        (no, nv): (usize, usize),
+    ) -> Result<Self, FerricError> {
+        let shaped = |g: Array2<f64>, d| {
+            g.into_shape_with_order(d)
+                .map_err(|e| FerricError::General(format!("closed-shell (T): chemist block: {e}")))
+        };
+        // (ia|lj) and (ia|jb).
+        let ovoo: Array4<f64> = shaped(ov.t().dot(&flat(&b_oo)?), (no, nv, no, no))?;
+        drop(b_oo);
+        let ovov: Array4<f64> = shaped(ov.t().dot(&ov), (no, nv, no, nv))?;
+        let vooo = Array4::from_shape_fn((nv, no, no, no), |(a, i, j, l)| ovoo[[i, a, l, j]]);
+        drop(ovoo);
+        let t2x = Array4::from_shape_fn((nv, nv, no, no), |(c, d, j, k)| t2[[k, j, c, d]]);
+        let t2d = Array4::from_shape_fn((nv, nv, no, no), |(d, c, j, k)| t2x[[c, d, j, k]]);
+        let t2l = Array4::from_shape_fn((nv, no, nv, no), |(z, l, y, k)| t2x[[y, z, k, l]]);
+        let t1t = Array2::from_shape_fn((nv, no), |(a, i)| t1[[i, a]]);
+        Ok(TripleIntegrals {
+            vooo,
+            ovov,
+            t2x,
+            t2d,
+            t2l,
+            t1t,
+        })
+    }
+}
+
+/// Charge a band of `chunk_len` (a,b) jobs of `peak_job` bytes each, narrowed
+/// to what the pool still holds, at least one job.
+fn reserve_band(
+    chunk_len: usize,
+    no: usize,
+    peak_job: usize,
+) -> (usize, ferric_core::memory::pool::Reservation) {
+    // SOFT charge: narrowing the band is a real fallback (the None branch
+    // below actually re-sizes and runs), so this must never refuse a job.
+    match ferric_core::memory::pool::try_reserve_global(
+        &format!("closed-shell CCSD(T) job band (width {chunk_len}, no={no})"),
+        chunk_len.saturating_mul(peak_job),
+    ) {
+        Some(g) => (chunk_len, g),
+        None => {
+            let narrowed = match ferric_core::memory::pool::global() {
+                Some(p) => p.fit_units(peak_job.max(1)).min(chunk_len).max(1),
+                None => 1,
+            };
+            let g = ferric_core::memory::pool::try_reserve_global(
+                &format!("closed-shell CCSD(T) job band (narrowed to {narrowed}, no={no})"),
+                narrowed.saturating_mul(peak_job),
+            )
+            .unwrap_or_else(|| {
+                ferric_core::memory::pool::Reservation::inert(
+                    "closed-shell CCSD(T) job band (width 1)",
+                )
+            });
+            (narrowed, g)
+        }
+    }
+}
+
+/// `e_i + e_j + e_k` over every ordered occupied triple, `[i,j,k]`.
+fn occupied_sums(eo: &[f64]) -> Vec<f64> {
+    let no = eo.len();
+    let mut eijk = Vec::with_capacity(no * no * no);
+    for i in 0..no {
+        for j in 0..no {
+            for k in 0..no {
+                eijk.push(eo[i] + eo[j] + eo[k]);
+            }
+        }
+    }
+    eijk
+}
+
 /// Compute the spin-adapted (closed-shell) CCSD(T) perturbative-triples
 /// correction.
 ///
@@ -1192,43 +1273,14 @@ pub fn ccsd_t_closed_shell(
     // Each B block goes after its last contraction: the triples loop reads
     // the chemist blocks only, unless it rebuilds `ovvv` from B_ov and B_vv.
     let b_vv = ovvv.is_none().then_some(b_vv);
-    let shaped = |g: Array2<f64>, d| {
-        g.into_shape_with_order(d)
-            .map_err(|e| FerricError::General(format!("closed-shell (T): chemist block: {e}")))
-    };
     let ov = b_ov.as_memory().expect("built in memory");
-    // (ia|lj) and (ia|jb).
-    let ovoo: Array4<f64> = shaped(ov.t().dot(&flat(&b_oo)?), (no, nv, no, no))?;
-    drop(b_oo);
-    let ovov: Array4<f64> = shaped(ov.t().dot(&ov), (no, nv, no, nv))?;
+    let ints = TripleIntegrals::new(ov, b_oo, t1, &cc.t2, (no, nv))?;
     let b_ov = ovvv.is_none().then_some(b_ov);
-    let vooo = Array4::from_shape_fn((nv, no, no, no), |(a, i, j, l)| ovoo[[i, a, l, j]]);
-    drop(ovoo);
-    let t2 = &cc.t2;
-    let t2x = Array4::from_shape_fn((nv, nv, no, no), |(c, d, j, k)| t2[[k, j, c, d]]);
-    let t2d = Array4::from_shape_fn((nv, nv, no, no), |(d, c, j, k)| t2x[[c, d, j, k]]);
-    let t2l = Array4::from_shape_fn((nv, no, nv, no), |(z, l, y, k)| t2x[[y, z, k, l]]);
-    let t1t = Array2::from_shape_fn((nv, no), |(a, i)| t1[[i, a]]);
-    let ints = TripleIntegrals {
-        vooo,
-        ovov,
-        t2x,
-        t2d,
-        t2l,
-        t1t,
-    };
     phases.stop(tok);
 
     let eo: Vec<f64> = (0..no).map(|i| eps[first_occ + i]).collect();
     let ev: Vec<f64> = (0..nv).map(|a| eps[nocc_total + a]).collect();
-    let mut eijk = Vec::with_capacity(no * no * no);
-    for i in 0..no {
-        for j in 0..no {
-            for k in 0..no {
-                eijk.push(eo[i] + eo[j] + eo[k]);
-            }
-        }
-    }
+    let eijk = occupied_sums(&eo);
 
     // Banded parallel reduction over (a,b) jobs, a<=b, each running c=b..nv.
     // Band width is a pure function of (no, nv) and the byte budget (never the
@@ -1272,30 +1324,7 @@ pub fn ccsd_t_closed_shell(
     let chunk_len = chunk_len.min(jobs.len()).max(1);
     // One job's working set at the chosen `c` batch width.
     let peak_job = peak_job_bytes(no, nv, nc.max(1));
-    // SOFT charge: narrowing the band is a real fallback (the None branch
-    // below actually re-sizes and runs), so this must never refuse a job.
-    let (chunk_len, _band_charge) = match ferric_core::memory::pool::try_reserve_global(
-        &format!("closed-shell CCSD(T) job band (width {chunk_len}, no={no})"),
-        chunk_len.saturating_mul(peak_job),
-    ) {
-        Some(g) => (chunk_len, g),
-        None => {
-            let narrowed = match ferric_core::memory::pool::global() {
-                Some(p) => p.fit_units(peak_job.max(1)).min(chunk_len).max(1),
-                None => 1,
-            };
-            let g = ferric_core::memory::pool::try_reserve_global(
-                &format!("closed-shell CCSD(T) job band (narrowed to {narrowed}, no={no})"),
-                narrowed.saturating_mul(peak_job),
-            )
-            .unwrap_or_else(|| {
-                ferric_core::memory::pool::Reservation::inert(
-                    "closed-shell CCSD(T) job band (width 1)",
-                )
-            });
-            (narrowed, g)
-        }
-    };
+    let (chunk_len, _band_charge) = reserve_band(chunk_len, no, peak_job);
     // Same floored-band warning as the spin-orbital sibling: width 1 means the
     // budget could not fund a two-job band, so the loop is effectively
     // serial — actionable (raise [memory] budget_gb), not a hang.
