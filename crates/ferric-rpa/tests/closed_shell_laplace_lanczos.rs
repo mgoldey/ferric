@@ -54,7 +54,6 @@ fn cfg(solver: Eigensolver, n_quad: Option<usize>, trunc: f64) -> PdepRpaConfig 
         frozen_core: 0,
         trunc_thresh: trunc,
         eigensolver: solver,
-        eigensolver_conv_thresh: 1e-9,
         chi0_backend: match n_quad {
             Some(n_quad) => Chi0Backend::Laplace { n_quad },
             None => Chi0Backend::Dense,

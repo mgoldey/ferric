@@ -239,7 +239,6 @@ fn leading_static_modes_are_the_pdep_eigenpotentials() {
     .unwrap();
     let cfg = PdepRpaConfig {
         frozen_core: 0,
-        eigensolver_conv_thresh: 1e-10,
         need_eigenvalues_freq: false,
         ..Default::default()
     };

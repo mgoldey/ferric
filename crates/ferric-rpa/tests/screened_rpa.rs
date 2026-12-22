@@ -42,7 +42,6 @@ fn base_cfg() -> PdepRpaConfig {
         },
         frozen_core: 0,
         trunc_thresh: 0.0,
-        eigensolver_conv_thresh: 1e-10,
         ..Default::default()
     }
 }

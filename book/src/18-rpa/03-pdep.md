@@ -220,7 +220,8 @@ The other static solvers are library options (the choice
 between them. `Davidson` sees the matrix only through
 $\mathbf V^{\mathsf T}\tilde{\boldsymbol\varepsilon}(0)\mathbf V$, which gives no
 residual: the residual inside the subspace is zero for every subspace. It is
-exact when `eigensolver_max_vecs` is at least $N_{\mathrm{aux}}$. Below that it
+exact when `eigensolver_max_vecs` is 0 (the default, the whole space) or at
+least $N_{\mathrm{aux}}$. Below that it
 starts from four vectors per atom when $\tau > 0$ and
 $N_{\mathrm{aux}} > 4N_{\mathrm{at}}$, fills the subspace with unit vectors, and
 returns a result marked unconverged (`eigensolver_converged = false`). With the
@@ -345,7 +346,7 @@ worker thread in the frequency loop. `[memory] budget_gb` sets the panel width.
 | Option | Values | Default | Effect |
 |---|---|---|---|
 | `[rpa] trunc_thresh`, `trunc_thresh=` | $\ge 0$ | $10^{-4}$ | $\tau$ in (@eq:pdep-3); 0 keeps every mode |
-| `[rpa] eigensolver_conv_thresh`, `eigensolver_conv_thresh=` | float | $10^{-6}$ | no effect: the static eigensolve does not iterate |
+| `[rpa] eigensolver_conv_thresh`, `eigensolver_conv_thresh=` | float | none | no effect, with a warning when set: the static eigensolve does not iterate |
 | `[rpa] chi0_sparsity` | `dense`, `boys`, `auto` | `dense` | the Boys-screened static solve |
 | `[rpa] quadrature`, `n_quad`, `u0` | section @sec:quadratures | Gauss–Legendre, 20, 0.5 | frequency grid |
 | `[rpa] frozen_core`, `frozen_core=` | integer | 0 | frozen occupied orbitals (the `drpa` kind reads `[mp2] frozen_core` instead) |

@@ -1135,7 +1135,6 @@ fn rpa_gradient_config(
         frozen_core: frozen_core.unwrap_or(0),
         trunc_thresh,
         eigensolver_max_vecs: 0,
-        eigensolver_conv_thresh: 1e-8,
         quadrature: QuadratureConfig {
             scheme,
             n_points: n_quad.unwrap_or(16),
@@ -1149,7 +1148,6 @@ fn rpa_gradient_config(
         memory_budget_bytes,
         need_inv_dielectric_freq: false,
         need_eigenvalues_freq: false,
-        verbose: false,
     };
     Ok((cfg, requested))
 }

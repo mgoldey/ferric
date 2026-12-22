@@ -498,7 +498,6 @@ pub(crate) fn bse_gw_config(nmo: usize, frozen_core: usize, pdep_cfg: &PdepRpaCo
         qp_continuation: crate::QpContinuation::Pade,
         frozen_core,
         memory_budget_bytes: pdep_cfg.memory_budget_bytes,
-        verbose: pdep_cfg.verbose,
         ..Default::default()
     }
 }

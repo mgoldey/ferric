@@ -2115,7 +2115,6 @@ mod tests {
                 u0: 0.5,
             },
             trunc_thresh: 0.0,
-            eigensolver_conv_thresh: 1e-9,
             // The PDEP dynamic-α property path reads inv_dielectric_freq (M9 gate).
             need_inv_dielectric_freq: true,
             need_eigenvalues_freq: true,
@@ -2475,7 +2474,6 @@ mod tests {
         let cfg = PdepRpaConfig {
             frozen_core: 0,
             trunc_thresh: 0.0,
-            eigensolver_conv_thresh: 1e-9,
             ..Default::default()
         };
         let r = pdep_polarizability_static(&mol, &obs, &dfbs, &rhf, op, &cfg).unwrap();

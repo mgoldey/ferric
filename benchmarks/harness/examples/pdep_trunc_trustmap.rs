@@ -172,7 +172,6 @@ fn main() {
             u0: 0.5,
         },
         trunc_thresh: thresh,
-        eigensolver_conv_thresh: 1e-7,
         ..Default::default()
     };
 

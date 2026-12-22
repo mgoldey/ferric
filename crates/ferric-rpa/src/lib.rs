@@ -360,10 +360,10 @@ pub struct PdepRpaResult {
     pub e_rpa_dft_diag: Option<f64>,
     /// Whether the static eigensolve gave eigenpairs
     /// ([`static_eigs::StaticEigs::converged`]). `false` only under
-    /// [`Eigensolver::Davidson`] with `eigensolver_max_vecs` (or its
-    /// budget-derived default) below `naux`: the energy above is then built on
-    /// Ritz pairs of unknown error, fewer than were asked for. Callers that
-    /// need a guarantee should check this; the CLI and Python bindings only warn.
+    /// [`Eigensolver::Davidson`] with an `eigensolver_max_vecs` below
+    /// `naux`: the energy above is then built on Ritz pairs of unknown error,
+    /// fewer than were asked for. Callers that need a guarantee should check
+    /// this; the CLI and Python bindings only warn.
     pub eigensolver_converged: bool,
     /// Which construction produced `e_rpa` (see [`energy_route`]). On
     /// [`RpaEnergyRoute::AuxBasisLogDet`] no static eigensolve ran, so
@@ -676,44 +676,13 @@ pub(crate) fn preflight_check_closed_shell(
     })
 }
 
-/// Default Davidson subspace cap, derived from the memory budget.
-///
-/// The basis is `naux × max_vecs` doubles, and the expansion/Ritz/QR buffers
-/// bring roughly 4 co-resident copies, so a quarter of the budget is allotted
-/// and divided by `4 · naux · 8`.
-///
-/// Capped at `3 · naux`. A cap below `naux` truncates the subspace: the
-/// eigenpairs are then Ritz pairs of unknown error and the result is marked
-/// unconverged ([`static_eigs::projected_static_eigs`]).
-/// Pure: the Davidson arms report a cap at its floor
-/// ([`warn_if_davidson_collapsed`]).
-fn davidson_default_max_vecs(naux: usize, budget_bytes: usize) -> usize {
-    let per_vec_bytes = naux.max(1).saturating_mul(8).saturating_mul(4);
-    let share = budget_bytes / 4;
-    let derived = (share / per_vec_bytes.max(1)).max(DAVIDSON_MIN_VECS);
-    derived.min(3 * naux.max(1))
-}
-
-/// The floor of [`davidson_default_max_vecs`].
-const DAVIDSON_MIN_VECS: usize = 8;
-
-/// Called by a Davidson eigensolve that runs with the budget-derived cap
-/// `max_vecs` (not a user's `eigensolver_max_vecs`): warns when the budget
-/// forced the floor.
-fn warn_if_davidson_collapsed(config: &PdepRpaConfig, naux: usize, max_vecs: usize) {
-    if config.eigensolver_max_vecs == 0
-        && max_vecs == DAVIDSON_MIN_VECS
-        && 3 * naux > DAVIDSON_MIN_VECS
-    {
-        ferric_core::memory::warn_width_collapsed(
-            "PDEP Davidson subspace",
-            max_vecs,
-            3 * naux,
-            ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-            "the Davidson subspace restarts at its minimum size; the eigenpairs still \
-             converge to eigensolver_conv_thresh, but can move within that threshold \
-             with the budget (set eigensolver_max_vecs to fix the subspace)",
-        );
+/// Vectors in the subspace of [`Eigensolver::Davidson`]: what the caller asked
+/// for, else the whole space. The memory budget has no say, because a smaller
+/// subspace is a different approximation.
+fn davidson_space(config: &PdepRpaConfig, naux: usize) -> usize {
+    match config.eigensolver_max_vecs {
+        0 => naux,
+        n => n,
     }
 }
 
@@ -891,26 +860,8 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     let eps_occ: Vec<f64> = rhf.eps_r()[first_occ..first_occ + nocc].to_vec();
     let eps_vir: Vec<f64> = rhf.eps_r()[nocc_total..nocc_total + nvir].to_vec();
 
-    // Step 3: Run Davidson at ω=0.
-    // The default subspace cap was a fixed 3·naux, bounding the Davidson basis
-    // at naux·(3·naux)·8 bytes — 0.21 GB at naux=2976, 0.60 GB at naux=5000,
-    // and ~4x that with the co-resident expansion/Ritz/QR buffers. It grows as
-    // naux², and this file's own note asked for it to be gated on the budget
-    // "if Davidson becomes the hot path at larger naux". Doing that now rather
-    // than waiting: it is the same unguarded-subspace shape as CAS-CI's
-    // Davidson, which crossed a 23 GB box.
-    //
-    // An explicit `eigensolver_max_vecs` still wins outright — a user who names
-    // a subspace size gets it. Only the DEFAULT is budget-derived, and it is
-    // capped at the historical 3·naux so an ample budget is unchanged.
-    let max_vecs = if config.eigensolver_max_vecs == 0 {
-        davidson_default_max_vecs(
-            naux,
-            ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-        )
-    } else {
-        config.eigensolver_max_vecs
-    };
+    // Step 3: the static eigensolve at ω = 0.
+    let max_vecs = davidson_space(config, naux);
 
     // References, not clones: the eigensolves call these closures within their
     // own frame, and `b_ov` alone is GBs at benzene/aug-cc-pVQZ.
@@ -1008,7 +959,6 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     // quadrature stage, after the eigensolve.
     let static_eigs = match (config.eigensolver, screened_bov_opt.as_ref()) {
         (Eigensolver::Davidson, sb) => {
-            warn_if_davidson_collapsed(config, naux, max_vecs);
             let laplace_q = laplace_for_davidson.as_ref();
             // The Boys seed comes from the screened tiles, summed over virtuals.
             let seed = match sb {
@@ -2123,16 +2073,7 @@ fn u_pdep_rpa_core(
         ));
     }
 
-    let max_vecs = if config.eigensolver_max_vecs == 0 {
-        // Budget-derived default, capped at the historical 3·naux (see the
-        // closed-shell path above).
-        davidson_default_max_vecs(
-            naux,
-            ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-        )
-    } else {
-        config.eigensolver_max_vecs
-    };
+    let max_vecs = davidson_space(config, naux);
 
     // Build per-spin Laplace quadratures if the Laplace χ₀ backend is
     // selected. Each spin has its own gap range so we keep two quadratures.
@@ -2174,19 +2115,16 @@ fn u_pdep_rpa_core(
                 config.memory_budget_bytes,
             )?
         }
-        Eigensolver::Davidson => {
-            warn_if_davidson_collapsed(config, naux, max_vecs);
-            static_eigs::projected_static_eigs(naux, max_vecs, None, |v| {
-                let chan_a = channel::RpaChannel::new(b_a, ea_o, ea_v);
-                let chan_b = channel::RpaChannel::new(b_b, eb_o, eb_v);
-                match lap {
-                    None => sternheimer::dielectric_apply_unrestricted(v, &chan_a, &chan_b, 0.0),
-                    Some((qa, qb)) => laplace_chi0::dielectric_matrix_laplace_unrestricted(
-                        v, &chan_a, qa, &chan_b, qb, 0.0,
-                    ),
-                }
-            })?
-        }
+        Eigensolver::Davidson => static_eigs::projected_static_eigs(naux, max_vecs, None, |v| {
+            let chan_a = channel::RpaChannel::new(b_a, ea_o, ea_v);
+            let chan_b = channel::RpaChannel::new(b_b, eb_o, eb_v);
+            match lap {
+                None => sternheimer::dielectric_apply_unrestricted(v, &chan_a, &chan_b, 0.0),
+                Some((qa, qb)) => laplace_chi0::dielectric_matrix_laplace_unrestricted(
+                    v, &chan_a, qa, &chan_b, qb, 0.0,
+                ),
+            }
+        })?,
     };
     _t_eig.end();
     let n_keep = config.n_kept_modes(&static_eigs.eigenvalues);

@@ -495,7 +495,7 @@ fn keys() -> Vec<Key> {
         key!("rpa", "u0", "quadrature scale (ignored under minimax)", |_| n("0.5")),
         key!("rpa", "trunc_thresh", "PDEP truncation; 0 = full rank", |c| n(if c.is(&["rs-mp2-rpa"]) { "0.0" } else { "1e-4" })),
         key!("rpa", "gradient", "fd | analytic", |_| Off("pdep-rpa with task = \"optimize\" or \"frequencies\" only")),
-        key!("rpa", "eigensolver_conv_thresh", "PDEP eigensolver convergence (alias davidson_conv_thresh)", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("1e-6") }),
+        key!("rpa", "eigensolver_conv_thresh", "no effect: the static eigensolve does not iterate (alias davidson_conv_thresh)", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("1e-6") }),
         key!("rpa", "chi0_sparsity", "dense | boys[:thresh] | auto[:cutoff[:thresh]], optionally @radius", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { s("dense") }),
         key!("rpa", "run_diagnostics", "print PDEP diagnostics", |c| if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { n("false") }),
         key!("rpa", "export_eigpot_prefix", "write <prefix>_eigpot_NNN.cube", |c| if c.is(&["pdep-rpa"]) { Unset("no cube files") } else { Off("pdep-rpa only") }),

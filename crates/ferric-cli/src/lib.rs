@@ -7075,11 +7075,11 @@ fn run_pdep_rpa_arm(
         .rpa
         .parse_quadrature()
         .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
+    cfg.rpa.warn_unused_conv_thresh();
     let rpa_cfg = PdepRpaConfig {
         frozen_core: cfg.rpa.frozen_core.resolve(mol),
         trunc_thresh: cfg.rpa.trunc_thresh.unwrap_or(1e-4),
         eigensolver_max_vecs: 0,
-        eigensolver_conv_thresh: cfg.rpa.eigensolver_conv_thresh_or(1e-6),
         quadrature: QuadratureConfig {
             scheme,
             n_points: cfg.rpa.n_quad.unwrap_or(20),
@@ -7105,7 +7105,6 @@ fn run_pdep_rpa_arm(
         // Opting out skips the per-frequency diagonalization and takes the
         // LU log-det path for the correlation energy.
         need_eigenvalues_freq: false,
-        verbose: cfg.scf.verbose,
     };
     // The cube and NPZ exports read the static eigenpotentials; an energy-only
     // run lets the library skip the eigensolve when `trunc_thresh = 0`
@@ -7444,11 +7443,11 @@ fn gw_configs(
         .frozen_core
         .unwrap_or(cfg.rpa.frozen_core)
         .resolve(mol);
+    cfg.rpa.warn_unused_conv_thresh();
     let rpa_cfg = PdepRpaConfig {
         frozen_core: gw_frozen_core,
         trunc_thresh: cfg.rpa.trunc_thresh.unwrap_or(1e-4),
         eigensolver_max_vecs: 0,
-        eigensolver_conv_thresh: cfg.rpa.eigensolver_conv_thresh_or(1e-6),
         quadrature: QuadratureConfig {
             scheme,
             // GW's own default (40), not pdep-rpa's 20: see
@@ -7470,7 +7469,6 @@ fn gw_configs(
         // it explicitly for clarity at the call site too.
         need_inv_dielectric_freq: true,
         need_eigenvalues_freq: true,
-        verbose: cfg.scf.verbose,
     };
     let (qp_continuation, contour_max_w_evals) = cfg
         .gw
@@ -7514,11 +7512,11 @@ fn bse_tda_pdep_config(
         .frozen_core
         .unwrap_or(cfg.rpa.frozen_core)
         .resolve(mol);
+    cfg.rpa.warn_unused_conv_thresh();
     let rpa_cfg = PdepRpaConfig {
         frozen_core: bse_frozen_core,
         trunc_thresh: cfg.rpa.trunc_thresh.unwrap_or(1e-4),
         eigensolver_max_vecs: 0,
-        eigensolver_conv_thresh: cfg.rpa.eigensolver_conv_thresh_or(1e-6),
         quadrature: QuadratureConfig {
             scheme,
             n_points: cfg.rpa.n_quad.unwrap_or(20),
@@ -7538,7 +7536,6 @@ fn bse_tda_pdep_config(
         // site too (matches the "gw" arm).
         need_inv_dielectric_freq: true,
         need_eigenvalues_freq: true,
-        verbose: cfg.scf.verbose,
     };
     Ok((rpa_cfg, bse_frozen_core))
 }
@@ -7960,11 +7957,11 @@ fn run_tdhf_static_polarizability(
         .unwrap_or(cfg.rpa.frozen_core)
         .resolve(mol);
     let scissor = cfg.gw.scissor.unwrap_or(0.0);
+    cfg.rpa.warn_unused_conv_thresh();
     let rpa_cfg = PdepRpaConfig {
         frozen_core,
         trunc_thresh: cfg.rpa.trunc_thresh.unwrap_or(1e-4),
         eigensolver_max_vecs: 0,
-        eigensolver_conv_thresh: cfg.rpa.eigensolver_conv_thresh_or(1e-6),
         quadrature: QuadratureConfig {
             scheme,
             n_points: cfg.rpa.n_quad.unwrap_or(20),
@@ -7984,7 +7981,6 @@ fn run_tdhf_static_polarizability(
         // this does NOT need the inverse-dielectric frequency stack.
         need_inv_dielectric_freq: false,
         need_eigenvalues_freq: true,
-        verbose: cfg.scf.verbose,
     };
     let res = ferric_gw::bse::run_rpax_static_polarizability_on(
         &dfbs,
@@ -9178,11 +9174,11 @@ fn rpa_gradient_setup(
         .rpa
         .requested_gradient()
         .map_err(|e| CliError::verbatim(format!("config error: {e}")))?;
+    cfg.rpa.warn_unused_conv_thresh();
     let rpa_cfg = PdepRpaConfig {
         frozen_core: cfg.rpa.frozen_core.resolve(mol),
         trunc_thresh: cfg.rpa.optimize_trunc_thresh(requested),
         eigensolver_max_vecs: 0,
-        eigensolver_conv_thresh: cfg.rpa.eigensolver_conv_thresh_or(1e-8),
         quadrature: QuadratureConfig {
             scheme,
             n_points: cfg.rpa.n_quad.unwrap_or(16),
@@ -9203,7 +9199,6 @@ fn rpa_gradient_setup(
         // here, so skip the per-frequency diagonalization and take the
         // LU log-det path for the correlation energy.
         need_eigenvalues_freq: false,
-        verbose: cfg.scf.verbose,
     };
     let (gradient, fallback) = match requested {
         Some(g) => (g, None),

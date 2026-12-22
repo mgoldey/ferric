@@ -194,7 +194,6 @@ fn probe(case: &Case, obs_name: &str, dfbs_name: &str) {
             n_points: 16,
             u0: 0.5,
         },
-        eigensolver_conv_thresh: 1e-7,
         eigensolver_max_vecs: 0,
         trunc_thresh: 1e-4,
         run_diagnostics: false,
@@ -208,7 +207,6 @@ fn probe(case: &Case, obs_name: &str, dfbs_name: &str) {
         // RPA uses here are energy-only, so stay lean per M9.
         need_inv_dielectric_freq: false,
         need_eigenvalues_freq: true,
-        verbose: false,
     };
     let gcfg = GwConfig {
         method: GwMethod::G0W0,

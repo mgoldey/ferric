@@ -89,7 +89,6 @@ fn pdep_cfg() -> PdepRpaConfig {
             n_points: 16,
             u0: 0.5,
         },
-        eigensolver_conv_thresh: 1e-9,
         eigensolver_max_vecs: 0,
         trunc_thresh: 0.0, // full rank: truncation would be a confound here
         run_diagnostics: false,
@@ -100,7 +99,6 @@ fn pdep_cfg() -> PdepRpaConfig {
         sternheimer: SternheimerConfig::default(),
         memory_budget_bytes: None,
         need_inv_dielectric_freq: false, // run_gw/run_u_gw force this on
-        verbose: false,
     }
 }
 

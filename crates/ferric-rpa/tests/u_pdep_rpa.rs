@@ -37,7 +37,6 @@ fn cfg_full_basis() -> PdepRpaConfig {
         },
         frozen_core: 0,
         trunc_thresh: 0.0,
-        eigensolver_conv_thresh: 1e-9,
         ..Default::default()
     }
 }
@@ -727,7 +726,6 @@ fn assert_full_rank_solvers_agree(label: &str, s: &System, scf: &ferric_scf::Scf
 
     let mut cfg_d = cfg_full_basis();
     cfg_d.eigensolver = Eigensolver::Davidson;
-    cfg_d.eigensolver_conv_thresh = 1e-10;
     let rd = run_u_pdep_rpa(&s.mol, &s.obs, &s.dfbs, op, scf, &cfg_d).unwrap();
     assert!(
         rd.eigensolver_converged,

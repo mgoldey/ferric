@@ -371,7 +371,6 @@ mod tests {
             },
             frozen_core: 0,
             trunc_thresh: 0.0,
-            eigensolver_conv_thresh: 1e-9,
             ..Default::default()
         };
 
@@ -413,7 +412,6 @@ mod tests {
             },
             frozen_core: 0,
             trunc_thresh: 0.0,
-            eigensolver_conv_thresh: 1e-9,
             ..Default::default()
         };
 

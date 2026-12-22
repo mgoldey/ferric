@@ -43,7 +43,6 @@ fn pdep_cfg() -> PdepRpaConfig {
             n_points: 16,
             u0: 0.5,
         },
-        eigensolver_conv_thresh: 1e-7,
         eigensolver_max_vecs: 0,
         trunc_thresh: 0.0,
         run_diagnostics: false,
@@ -57,7 +56,6 @@ fn pdep_cfg() -> PdepRpaConfig {
         // GW Σ_c consumes inv_dielectric_freq — keep the timing apples-to-apples.
         need_inv_dielectric_freq: true,
         need_eigenvalues_freq: true,
-        verbose: false,
     }
 }
 

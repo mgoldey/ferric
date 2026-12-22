@@ -152,7 +152,6 @@ fn main() {
             n_points: 16,
             u0: 0.5,
         },
-        eigensolver_conv_thresh: 1e-7,
         eigensolver_max_vecs: 0,
         trunc_thresh: 0.0,
         run_diagnostics: false,
@@ -174,7 +173,6 @@ fn main() {
         // RPA uses here are energy-only, so stay lean per M9.
         need_inv_dielectric_freq: false,
         need_eigenvalues_freq: true,
-        verbose: false,
     };
     let gcfg = GwConfig {
         method: GwMethod::G0W0,

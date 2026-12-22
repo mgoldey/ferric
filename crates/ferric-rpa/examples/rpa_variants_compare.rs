@@ -48,7 +48,6 @@ fn run(name: &str, xyz: &str, charge: i32, mult: usize, obs: &str, aux: &str) ->
     };
     assert!(scf.converged, "{name}: SCF not converged");
     let mut pcfg = exact_drpa_config(0, None);
-    pcfg.eigensolver_conv_thresh = 1e-9;
     let existing = if mult == 1 {
         run_pdep_rpa_energy(&mol, &o, &d, op, &scf, &pcfg).map(|r| r.e_rpa)
     } else {

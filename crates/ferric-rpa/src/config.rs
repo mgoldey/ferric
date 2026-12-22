@@ -223,16 +223,6 @@ pub enum Eigensolver {
     Davidson,
 }
 
-impl Eigensolver {
-    /// Whether this backend reads [`PdepRpaConfig::eigensolver_max_vecs`].
-    /// Neither reads [`PdepRpaConfig::eigensolver_conv_thresh`]: there is no
-    /// iteration. Callers use this to warn instead of silently dropping a user
-    /// setting, as [`QuadratureScheme::honours_u0`] does for `u0`.
-    pub fn honours_iteration_knobs(&self) -> bool {
-        matches!(self, Eigensolver::Davidson)
-    }
-}
-
 /// Top-level PDEP-RPA configuration.
 #[derive(Debug, Clone)]
 pub struct PdepRpaConfig {
@@ -242,15 +232,11 @@ pub struct PdepRpaConfig {
     /// below) means full rank: every mode is kept, an exact λ = 1 included
     /// (see [`PdepRpaConfig::n_kept_modes`]).
     pub trunc_thresh: f64,
-    /// Subspace size (Davidson). `0` = auto. INERT
-    /// under [`Eigensolver::Lanczos`] (the default): every PDEP-RPA path asks
-    /// for all `naux` pairs, which is one dense `eigh`; see
-    /// [`Eigensolver::honours_iteration_knobs`].
+    /// Size of the subspace of [`Eigensolver::Davidson`]; `0` is the whole
+    /// space. A smaller one gives a result marked unconverged. The default
+    /// [`Eigensolver::Lanczos`] always solves the whole matrix and does not
+    /// read it.
     pub eigensolver_max_vecs: usize,
-    /// INERT under both eigensolvers, which do not iterate. It never decided
-    /// anything: the residual it was compared with vanishes identically inside
-    /// the subspace.
-    pub eigensolver_conv_thresh: f64,
     /// Imaginary-frequency quadrature for the ω-integral. Default
     /// [`QuadratureConfig::default()`] (Gauss-Legendre, 20 points, u₀ = 0.5).
     pub quadrature: QuadratureConfig,
@@ -300,9 +286,6 @@ pub struct PdepRpaConfig {
     /// (that one defaults off because its output is huge; this one defaults on
     /// because its output is small and historically always present).
     pub need_eigenvalues_freq: bool,
-    /// Read by no eigensolver: the static eigensolve does not iterate, so it has
-    /// no per-iteration progress to print.
-    pub verbose: bool,
 }
 
 impl Default for PdepRpaConfig {
@@ -311,7 +294,6 @@ impl Default for PdepRpaConfig {
             frozen_core: 0,
             trunc_thresh: 1e-4,
             eigensolver_max_vecs: 0,
-            eigensolver_conv_thresh: 1e-6,
             quadrature: QuadratureConfig::default(),
             sternheimer: SternheimerConfig::default(),
             run_diagnostics: false,
@@ -325,7 +307,6 @@ impl Default for PdepRpaConfig {
             // not explicitly opt out. Energy-only paths set it false to take
             // the LU log-det fast path.
             need_eigenvalues_freq: true,
-            verbose: false,
         }
     }
 }
@@ -363,11 +344,6 @@ impl PdepRpaConfig {
         self.trunc_thresh = thresh;
         self
     }
-    /// Set the eigensolver convergence threshold.
-    pub fn with_eigensolver_conv_thresh(mut self, thresh: f64) -> Self {
-        self.eigensolver_conv_thresh = thresh;
-        self
-    }
     /// Set the eigensolver backend (Davidson or Lanczos).
     pub fn with_eigensolver(mut self, solver: Eigensolver) -> Self {
         self.eigensolver = solver;
@@ -376,11 +352,6 @@ impl PdepRpaConfig {
     /// Set the memory budget in bytes.
     pub fn with_memory_budget_bytes(mut self, bytes: usize) -> Self {
         self.memory_budget_bytes = Some(bytes);
-        self
-    }
-    /// Enable verbose per-iteration eigensolver output.
-    pub fn with_verbose(mut self, verbose: bool) -> Self {
-        self.verbose = verbose;
         self
     }
 }
@@ -537,12 +508,6 @@ mod tests {
 
     /// Full rank keeps an exact λ = 1 mode; a positive threshold still drops
     /// it. Mutation: the old `|λ − 1| > 0` filter returns 2 here, not 3.
-    #[test]
-    fn only_davidson_honours_the_iteration_knobs() {
-        assert!(Eigensolver::Davidson.honours_iteration_knobs());
-        assert!(!Eigensolver::Lanczos.honours_iteration_knobs());
-    }
-
     #[test]
     fn zero_trunc_thresh_keeps_an_exact_unit_mode() {
         let lams = [3.0, 1.5, 1.0];
