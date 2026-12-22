@@ -393,6 +393,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `omega-scale-law` | The $\omega$-scale law | P derivation §17; P paper "The $\omega$-scale law" | none | gap |
 | `shared-intermediates` | Shared intermediates across the two kernels | P derivation §19; code comments | `ferric-mp2/src/rimp2.rs::{compute_rpa_intermediates,spin_components_from_b_ov}`, `ferric-rpa/src/rs_mp2_rpa.rs::second_intermediate_bov_bytes` | edit |
 | `measurements` | What was measured, and what does not work | P paper "Results", P derivation §18, §20; D 7.2 | none | gap |
+| `matched-local` | A local form with matched subtraction | S `rs_mp2_rpa_matched_local_sympy.py`; R rs-mp2-rpa-matched-local | `ferric-mp2/src/local_pairs.rs::{PairSystem,solve}` | edit |
 
 ### Part XV. Interfaces
 
