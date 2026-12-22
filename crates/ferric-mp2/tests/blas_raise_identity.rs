@@ -111,9 +111,18 @@ fn compute_rpa_intermediates_consistent_across_blas_thread_counts() {
     let ctx = ParallelContext::default();
     let bounds = SchwarzBounds::compute(op, &obs).unwrap();
     let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &RhfConfig::default()).unwrap();
-    let config = RiMp2Config::default();
 
-    let run = || compute_rpa_intermediates(&mol, &obs, &dfbs, op, &rhf, &config).unwrap();
+    let run = || {
+        compute_rpa_intermediates(
+            &obs,
+            &dfbs,
+            op,
+            &rhf,
+            &rhf.orbital_spaces(&mol, 0).unwrap(),
+            None,
+        )
+        .unwrap()
+    };
 
     let baseline = run();
 

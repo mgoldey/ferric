@@ -386,12 +386,12 @@ impl ClosedResponse {
     ) -> Result<Self, FerricError> {
         ferric_scf::occupations::require_gap(mol, rhf, "per-atom polarizability")?;
         let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
-            mol,
             obs,
             dfbs,
             op,
             rhf,
-            &polarizability_mp2_config(cfg),
+            &rhf.orbital_spaces(mol, 0)?,
+            cfg.memory_budget_bytes,
         )?;
         let (nocc, nvir) = (inter.nocc, inter.nvir);
         let (first_occ, nocc_total) = (inter.first_occ, inter.nocc_total);
@@ -427,16 +427,6 @@ impl ClosedResponse {
     fn molecular_dipole_flat(&self, obs: &PreparedBasis) -> Result<[Array1<f64>; 3], FerricError> {
         let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
         Ok(std::array::from_fn(|d| self.ov_flat(&dip_ao[d])))
-    }
-}
-
-/// RI configuration of the polarizability paths: no frozen core, and the
-/// caller's explicit memory budget (not an env/auto-detected one).
-fn polarizability_mp2_config(cfg: &PdepRpaConfig) -> ferric_mp2::rimp2::RiMp2Config {
-    ferric_mp2::rimp2::RiMp2Config {
-        frozen_core: 0,
-        memory_budget_bytes: cfg.memory_budget_bytes,
-        ..Default::default()
     }
 }
 
@@ -999,15 +989,24 @@ fn becke_dynamic_open_shell(
 
     ferric_scf::occupations::require_gap(mol, rhf, "per-atom polarizability")?;
     let natoms = mol.atoms.len();
-    let mp2_cfg = polarizability_mp2_config(cfg);
 
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies (the same view
     // run_u_pdep_rpa uses); UHF borrowed.
     let rhf_view = ferric_scf::semicanonical::unrestricted_reference(mol, rhf)?;
     let rhf: &ScfResult = &rhf_view;
 
-    let inter_a = compute_rpa_intermediates_spin(mol, obs, dfbs, op, rhf, &mp2_cfg, true)?;
-    let inter_b = compute_rpa_intermediates_spin(mol, obs, dfbs, op, rhf, &mp2_cfg, false)?;
+    let spaces = rhf.orbital_spaces(mol, 0)?;
+    let inter_a =
+        compute_rpa_intermediates_spin(obs, dfbs, op, rhf, &spaces, cfg.memory_budget_bytes, true)?;
+    let inter_b = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &spaces,
+        cfg.memory_budget_bytes,
+        false,
+    )?;
     let naux = inter_a.naux;
 
     // Becke grid (spin-agnostic).

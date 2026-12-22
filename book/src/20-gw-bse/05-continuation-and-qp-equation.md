@@ -639,7 +639,7 @@ $W$.
 |---|---|
 | `pade_npts` | number of continuation nodes (default 18) |
 | `qp_newton_damp` | damping of the Newton step, clamped to $[0.1, 1]$ |
-| `qp_mos` | absolute MO range for which the QP energy is solved; default HOMO−2 … LUMO+2 (`default_qp_range`; open shell `default_u_qp_range`, around $\max(n_\alpha, n_\beta)$) |
+| `qp_mos` | absolute MO range for which the QP energy is solved; default HOMO−2 … LUMO+2 (`default_qp_range`; open shell: around $\max(n_\alpha, n_\beta)$) |
 | `qp_continuation` | `"contour"` (default), `"hybrid"` or `"pade"`, see section @sec:continuation-and-qp-equation-contour-deformation; anything else is an error. Except under `"pade"` the dressed RI tensor also holds every occupied row. Contour deformation needs a scaled Gauss–Legendre $W$ quadrature (`[rpa] quadrature = "gauss-legendre"`, the default, or `"minimax"`): `"contour"` refuses any other, and `"hybrid"` warns and uses Thiele for every state |
 | `contour_max_w_evals` | real-frequency $W$ builds allowed per contour-solved state (default 20000); a state that reaches it is reported unconverged |
 

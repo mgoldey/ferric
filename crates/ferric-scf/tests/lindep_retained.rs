@@ -102,6 +102,27 @@ fn retained_trims_only_what_was_dropped() {
     assert!(r.eps_a().iter().chain(r.eps_b()).all(|&e| e < 1e5));
 }
 
+/// The virtual space is what the SCF retained, with or without the padding, for
+/// each kind of reference; counting basis functions would add the copies.
+#[test]
+fn orbital_spaces_count_retained_orbitals() {
+    for (mol, spin) in [
+        (water(), Spin::Restricted),
+        (nh2(), Spin::Unrestricted),
+        (nh2(), Spin::RestrictedOpen),
+    ] {
+        let [plain, dup] = pair(&mol, 1, spin, &tight());
+        let want = plain.orbital_spaces(&mol, 1).unwrap();
+        assert_eq!(dup.orbital_spaces(&mol, 1).unwrap(), want);
+        let trimmed = dup.retained().unwrap();
+        assert_eq!(trimmed.orbital_spaces(&mol, 1).unwrap(), want);
+        let nmo = plain.mos_alpha.ncols();
+        assert!(dup.mos_alpha.ncols() > nmo);
+        assert!(want.spins().all(|sp| sp.virtuals().range().end == nmo));
+        assert_eq!(want.spins().count(), mol.multiplicity);
+    }
+}
+
 /// Every solver states what it dropped, and nothing when it dropped nothing.
 /// The smallest kept eigenvalue, read off the orbitals, is the overlap's own.
 #[test]

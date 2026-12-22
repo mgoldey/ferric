@@ -54,7 +54,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::{dipole, overlap};
 use ferric_integrals::operator::Operator;
 use ferric_mp2::pair_domains::complete_pair_domains;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config, RpaIntermediates};
+use ferric_mp2::rimp2::{compute_rpa_intermediates, RpaIntermediates};
 use ferric_rpa::dlpno_rpa::build_dlpno_rpa_transform;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
@@ -79,8 +79,15 @@ fn setup(path: &str, obs_name: &str, aux_name: &str, label: &str) -> Case {
     let ctx = ParallelContext::default();
     let rhf = solve_rhf(&ctx, &mol, &obs, op, &bounds, &RhfConfig::default()).unwrap();
 
-    let cfg = RiMp2Config::default();
-    let inter = compute_rpa_intermediates(&mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
+    let inter = compute_rpa_intermediates(
+        &obs,
+        &dfbs,
+        op,
+        &rhf,
+        &rhf.orbital_spaces(&mol, 0).unwrap(),
+        None,
+    )
+    .unwrap();
 
     // Boys-localize the ACTIVE occupied block and extract the rotation U.
     let c = rhf.mos_r();

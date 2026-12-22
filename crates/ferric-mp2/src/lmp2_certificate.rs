@@ -16,6 +16,7 @@
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
 use ferric_integrals::operator::{Operator, OperatorKind};
+use ferric_scf::certificate::operator_label;
 
 use crate::lmp2_amplitude::{
     AmplitudeLmp2Config, AmplitudeLmp2Result, CgRtolOutcome, CgRtolSource,
@@ -61,16 +62,6 @@ pub const MEASURED_RECOVERY_C8: (f64, &str) = (1e-3, "95.57");
 /// small-ε error, so the slope steepens. The 1.2-1.8 range sometimes quoted
 /// is the octane local-dRPA record, not MP2.
 pub const MEASURED_SLOPE_C4: &str = "~1.8 (2.04, 1.50)";
-
-/// Short label of the two-electron operator, for the certificate.
-pub fn operator_label(op: &Operator) -> String {
-    match op.kind {
-        OperatorKind::Coulomb => "coulomb".to_string(),
-        OperatorKind::ErfcCoulomb => format!("erfc(omega={})", op.omega),
-        OperatorKind::ErfCoulomb => format!("erf(omega={})", op.omega),
-        k => format!("{k:?}(omega={}, distance={})", op.omega, op.distance).to_lowercase(),
-    }
-}
 
 /// The integral-direct locality maps of a run.
 #[derive(Debug, Clone, PartialEq)]
@@ -709,11 +700,5 @@ mod tests {
         assert!(finite.approximations[1].detail.contains("eps = 1e-5"));
         assert_eq!(finite.precision.as_ref().unwrap()["precision"], "f64");
         assert!(finite.build.is_none(), "the library never stamps a build");
-    }
-
-    #[test]
-    fn operator_labels() {
-        assert_eq!(operator_label(&Operator::coulomb()), "coulomb");
-        assert_eq!(operator_label(&Operator::erfc(0.5)), "erfc(omega=0.5)");
     }
 }

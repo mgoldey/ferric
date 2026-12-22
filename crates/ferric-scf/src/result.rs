@@ -622,6 +622,32 @@ impl ScfResult {
         Ok(Cow::Owned(out))
     }
 
+    /// The orbital spaces of this reference of `mol` with `frozen_core`
+    /// uncorrelated orbitals per spin: one for a closed shell, two otherwise.
+    /// The virtuals are the retained ones, whether or not `self` still carries
+    /// the padding ([`Self::retained`]).
+    ///
+    /// The counts hold for any reference whose first orbitals are the occupied
+    /// ones; [`crate::semicanonical::unrestricted_reference`] gives the
+    /// orbitals and energies of each spin of a ROHF reference (a raw one has a
+    /// single MO set, read for both spins here).
+    pub fn orbital_spaces(
+        &self,
+        mol: &ferric_core::mol::Molecule,
+        frozen_core: usize,
+    ) -> Result<ferric_core::orbitals::OrbitalSpaces, ferric_core::FerricError> {
+        use ferric_core::orbitals::{retained_mo_count, OrbitalSpaces};
+        let kept_a = retained_mo_count(&self.mos_alpha)?;
+        if matches!(self.spin, Spin::Restricted) {
+            return OrbitalSpaces::restricted(mol, kept_a, frozen_core);
+        }
+        let kept_b = match &self.mos_beta {
+            Some(c) => retained_mo_count(c)?,
+            None => kept_a,
+        };
+        OrbitalSpaces::unrestricted(mol, [kept_a, kept_b], frozen_core)
+    }
+
     /// Storage precision of the RI-K dressed tensor(s) this SCF's exchange was
     /// built from, or `None` when K was not density-fitted.
     pub fn ri_k_precision(&self) -> Option<crate::df_k::RiKPrecision> {

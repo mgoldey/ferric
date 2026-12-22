@@ -1281,10 +1281,8 @@ pub(crate) fn run_rimp2_local(
     let mut certificate_data =
         ferric_mp2::certificate::local_rimp2_certificate(&cert, &reference_cert);
     if op.kind != ferric_integrals::operator::OperatorKind::Coulomb {
-        certificate_data = certificate_data.with_approximation(
-            "operator",
-            ferric_mp2::lmp2_certificate::operator_label(&op),
-        );
+        certificate_data = certificate_data
+            .with_approximation("operator", ferric_scf::certificate::operator_label(&op));
     }
     let d = local_dict(py, eps, r.keep_fraction, model.direct.is_some())?;
     set_lmp2_counters(&d, &r, model.reference)?;
@@ -2339,7 +2337,7 @@ pub(crate) fn run_mp3(
         e_mp3: mp3.e_mp3,
         e_corr: mp3.e_corr,
         e_total: mp3.e_total,
-        certificate_data: ferric_mp2::certificate::with_anchor_envelope(
+        certificate_data: ferric_core::certificate::with_anchor_envelope(
             ferric_mp2::certificate::mp3_certificate(
                 &with_read_route(
                     reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
@@ -2482,7 +2480,7 @@ pub(crate) fn run_laplace_mp2(
         budget,
     )
     .map_err(make_err)?;
-    let certificate_data = ferric_mp2::certificate::with_anchor_envelope(
+    let certificate_data = ferric_core::certificate::with_anchor_envelope(
         ferric_mp2::certificate::laplace_mp2_certificate(
             &with_read_route(
                 reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
@@ -2680,7 +2678,7 @@ pub(crate) fn run_laplace_sos_mp2(
         domain_cutoff_bohr,
     };
     let r = laplace_sos_mp2_on(&dfbs, &rhf, &cfg, form).map_err(make_err)?;
-    let certificate_data = ferric_mp2::certificate::with_anchor_envelope(
+    let certificate_data = ferric_core::certificate::with_anchor_envelope(
         ferric_mp2::certificate::sos_mp2_certificate(
             &with_read_route(
                 reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
@@ -2835,14 +2833,14 @@ pub(crate) fn run_attenuated_rimp2(
     let mol = sys.mol();
     // omega is supplied in Å⁻¹; convert to Bohr⁻¹ for the operator.
     let cfg = AttenuatedMp2Config {
-        omega: omega.unwrap_or(0.420) * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
+        omega: omega.unwrap_or(0.420) * ferric_core::units::BOHR_INV_PER_ANG_INV,
         scaling: 1.0,
         frozen_core: frozen_core.unwrap_or(0),
         screen_thresh: None,
         memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
     };
     let r = attenuated_ri_mp2_on(&dfbs, &rhf, &cfg).map_err(make_err)?;
-    let certificate_data = ferric_mp2::certificate::with_anchor_envelope(
+    let certificate_data = ferric_core::certificate::with_anchor_envelope(
         ferric_mp2::certificate::att_rimp2_certificate(
             &with_read_route(
                 reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
@@ -2964,7 +2962,7 @@ pub(crate) fn run_terfc_rimp2(
     } else {
         ri_mp2_with_op_on(&dfbs, terfc_op, &rhf, &mp2_config).map_err(make_err)?
     };
-    let certificate_data = ferric_mp2::certificate::ri_correlation_certificate(
+    let certificate_data = ferric_scf::certificate::ri_correlation_certificate(
         "att-rimp2",
         &with_read_route(
             reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
@@ -3149,7 +3147,7 @@ pub(crate) fn run_scs_mp2(
         memory_budget_bytes: budget_bytes_from_gb(memory_budget_gb),
     };
     let r = scs_mp2_on(&dfbs, &rhf, &cfg).map_err(make_err)?;
-    let certificate_data = ferric_mp2::certificate::with_anchor_envelope(
+    let certificate_data = ferric_core::certificate::with_anchor_envelope(
         ferric_mp2::certificate::scs_mp2_certificate(
             &with_read_route(
                 reference_certificate(mol, &rhf, &rhf_config, &basis_set.inner),
@@ -3468,7 +3466,7 @@ pub(crate) fn run_mp2_v(
     // omega is supplied in Å⁻¹ (same boundary convention as run_rs_mp2_rpa's
     // terf_omega); Bohr⁻¹ internally. Validation (finite/positive, terfc-only)
     // is the library's, so the error text cannot drift from the CLI's.
-    cfg.omega = omega.map(|w| w * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV);
+    cfg.omega = omega.map(|w| w * ferric_core::units::BOHR_INV_PER_ANG_INV);
     cfg.frozen_core = frozen_core.unwrap_or(0);
     cfg.memory_budget_bytes = budget_bytes_from_gb(memory_budget_gb);
 
@@ -3589,8 +3587,8 @@ pub(crate) fn run_mp2_v_scan(
     let scan_arms: Vec<AttVv10ScanArm> = arms
         .iter()
         .map(|(r0, w)| AttVv10ScanArm {
-            r0_bohr: r0 * ferric_mp2::att_vv10::BOHR_PER_ANG,
-            omega: w.map(|w| w * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV),
+            r0_bohr: r0 * ferric_core::units::BOHR_PER_ANG,
+            omega: w.map(|w| w * ferric_core::units::BOHR_INV_PER_ANG_INV),
         })
         .collect();
     let r = att_mp2_vv10_scan_on(&dfbs, &rhf, &base, &scan_arms, &bs, include_coulomb_mp2)
@@ -3683,7 +3681,7 @@ pub(crate) fn run_vv10_variants(
         .map_err(make_err)?;
     let mut weights = Vec::new();
     for (kind, r0, rw, power) in &specs {
-        let r0_bohr = r0 * ferric_mp2::att_vv10::BOHR_PER_ANG;
+        let r0_bohr = r0 * ferric_core::units::BOHR_PER_ANG;
         let omega = rw.map(|x| x / r0_bohr);
         weights.push(match kind.as_str() {
             "none" => Vv10Weight::Damping(Vv10Damping::None),

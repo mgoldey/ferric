@@ -10,7 +10,8 @@
 use crate::mo_factors::MoPair;
 pub use crate::omega_ri::RiFit;
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::{active_vir, OrbitalSpace};
+pub use ferric_core::orbitals::active_occ;
+use ferric_core::orbitals::{active_vir, OrbitalSpace, OrbitalSpaces};
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
@@ -130,20 +131,6 @@ impl RiMp2Config {
         self.kappa = Some(kappa);
         self
     }
-}
-
-/// Number of active (correlated) occupied orbitals after freezing
-/// `frozen_core`. Errors instead of underflowing when the freeze covers the
-/// whole occupied space — `frozen_core` comes straight from user config.
-/// (`frozen_core == 0` with zero occupied orbitals is allowed: an empty spin
-/// channel, e.g. β of a hydrogen atom, is legitimate.)
-pub fn active_occ(nocc_total: usize, frozen_core: usize) -> Result<usize, FerricError> {
-    if frozen_core != 0 && frozen_core >= nocc_total {
-        return Err(FerricError::General(format!(
-            "frozen_core = {frozen_core} freezes all {nocc_total} occupied orbitals — nothing left to correlate"
-        )));
-    }
-    Ok(nocc_total - frozen_core)
 }
 
 /// Results from an RI-MP2 calculation.
@@ -3007,31 +2994,56 @@ impl RpaIntermediates {
 /// `is_alpha = true` selects the α MO set; `false` selects β. Both spins
 /// share the same aux-basis metric `V^{-1/2}` (returned in the result),
 /// but each has its own `b_ov` shape `(naux, nocc_σ · nvir_σ)`.
+///
+/// `spaces` are those of `scf` (`ScfResult::orbital_spaces`).
+/// `memory_budget_bytes` bounds the AO three-index source; `None` resolves it
+/// as [`RiMp2Config::memory_budget_bytes`] does.
 pub fn compute_rpa_intermediates_spin(
-    mol: &Molecule,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     op: Operator,
-    rhf: &ScfResult,
-    config: &RiMp2Config,
+    scf: &ScfResult,
+    spaces: &OrbitalSpaces,
+    memory_budget_bytes: Option<usize>,
     is_alpha: bool,
 ) -> Result<RpaIntermediates, FerricError> {
     compute_rpa_intermediates_spin_fitted(
-        mol,
         obs,
         dfbs,
         op,
-        rhf,
-        config,
+        scf,
+        spaces,
+        memory_budget_bytes,
         is_alpha,
         &RiFit::Coulomb,
     )
 }
 
+/// The full MO matrix and the orbital space of spin `is_alpha`; an error for
+/// the spaces of a closed shell.
+fn spin_orbitals<'a>(
+    scf: &'a ScfResult,
+    spaces: &OrbitalSpaces,
+    is_alpha: bool,
+) -> Result<(&'a Array2<f64>, OrbitalSpace), FerricError> {
+    let [a, b] = spaces.alpha_beta()?;
+    // A raw ROHF result stores one MO set (mos_alpha); β falls back to it.
+    // The unrestricted drivers (u_ri_mp2, run_u_pdep_rpa, run_u_gw, the
+    // open-shell polarizabilities) never reach this fallback: they pass the
+    // per-spin semi-canonical view (`ferric_scf::semicanonical::
+    // unrestricted_reference`) instead.
+    Ok(if is_alpha {
+        (scf.mos_a(), *a)
+    } else if matches!(scf.spin, ferric_scf::Spin::RestrictedOpen) {
+        (scf.mos_a(), *b)
+    } else {
+        (scf.mos_b(), *b)
+    })
+}
+
 /// One spin's active occupied and virtual coefficient blocks of an
 /// unrestricted (or ROHF) reference, as [`compute_rpa_intermediates_spin`]
-/// builds them: `nocc_σ = (N ± 2S)/2`, and the virtuals the SCF retained (no
-/// lindep padding).
+/// builds them: the virtuals the SCF retained, no lindep padding.
 pub struct SpinOv {
     /// `(nao, nocc)` active occupied coefficients.
     pub c_occ: Array2<f64>,
@@ -3076,53 +3088,21 @@ impl SpinOv {
     }
 }
 
-/// [`SpinOv`] of spin `is_alpha`; an error for a restricted reference.
+/// [`SpinOv`] of spin `is_alpha`; an error for the spaces of a closed shell.
 pub fn spin_ov_blocks(
-    mol: &Molecule,
-    rhf: &ScfResult,
-    frozen_core: usize,
+    scf: &ScfResult,
+    spaces: &OrbitalSpaces,
     is_alpha: bool,
 ) -> Result<SpinOv, FerricError> {
-    use ferric_scf::Spin;
-    if matches!(rhf.spin, Spin::Restricted) {
-        return Err(FerricError::General(
-            "compute_rpa_intermediates_spin: use compute_rpa_intermediates for Restricted results"
-                .into(),
-        ));
-    }
-    let nelec_total = mol.nelec() as usize;
-    // For Unrestricted with multiplicity M = 2S+1:
-    //   nocc_α = (N + 2S)/2, nocc_β = (N - 2S)/2
-    let two_s = mol.multiplicity as i32 - 1;
-    let nocc_total = if is_alpha {
-        ((nelec_total as i32 + two_s) / 2) as usize
-    } else {
-        ((nelec_total as i32 - two_s) / 2) as usize
-    };
-    // A raw ROHF result stores one MO set (mos_alpha); β falls back to it.
-    // The unrestricted drivers (u_ri_mp2, run_u_pdep_rpa, run_u_gw, the
-    // open-shell polarizabilities) never reach this fallback: they pass the
-    // per-spin semi-canonical view (`ferric_scf::semicanonical::
-    // unrestricted_reference`) instead.
-    let c_full = if is_alpha || matches!(rhf.spin, Spin::RestrictedOpen) {
-        rhf.mos_a()
-    } else {
-        rhf.mos_b()
-    };
-    let nocc = active_occ(nocc_total, frozen_core)?;
-    let first_occ = frozen_core;
-    let nvir = active_vir(c_full, nocc_total)?;
+    let (c, space) = spin_orbitals(scf, spaces, is_alpha)?;
+    let (c_occ, c_vir) = space.active_blocks(c)?;
     Ok(SpinOv {
-        c_occ: c_full
-            .slice(ndarray::s![.., first_occ..first_occ + nocc])
-            .to_owned(),
-        c_vir: c_full
-            .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-            .to_owned(),
-        nocc,
-        nvir,
-        nocc_total,
-        first_occ,
+        c_occ,
+        c_vir,
+        nocc: space.nocc,
+        nvir: space.nvir,
+        nocc_total: space.nocc_total,
+        first_occ: space.first_occ,
     })
 }
 
@@ -3133,29 +3113,36 @@ pub fn spin_ov_blocks(
 /// this fit.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_rpa_intermediates_spin_fitted(
-    mol: &Molecule,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     op: Operator,
-    rhf: &ScfResult,
-    config: &RiMp2Config,
+    scf: &ScfResult,
+    spaces: &OrbitalSpaces,
+    memory_budget_bytes: Option<usize>,
     is_alpha: bool,
     fit: &RiFit,
 ) -> Result<RpaIntermediates, FerricError> {
-    let SpinOv {
-        c_occ,
-        c_vir,
-        nocc,
-        nvir,
-        nocc_total,
-        first_occ,
-    } = spin_ov_blocks(mol, rhf, config.frozen_core, is_alpha)?;
-    let naux = dfbs.nbasis();
+    let (c, space) = spin_orbitals(scf, spaces, is_alpha)?;
+    intermediates_of_space(obs, dfbs, op, c, space, memory_budget_bytes, fit)
+}
+
+/// [`RpaIntermediates`] of one set of orbitals: `space` of the full MO matrix
+/// `c`. Every closed- and open-shell builder ends here.
+fn intermediates_of_space(
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    c: &Array2<f64>,
+    space: OrbitalSpace,
+    memory_budget_bytes: Option<usize>,
+    fit: &RiFit,
+) -> Result<RpaIntermediates, FerricError> {
+    let (c_occ, c_vir) = space.active_blocks(c)?;
 
     // erf metric loses rank numerically in a Coulomb aux basis → regularized
     // eigh V^{-1/2}; Cholesky for Coulomb/erfc/terfc; terf is refused. The
     // omega-RI fit swaps in erfc 3-index integrals and the Lᵀ V~^-1 dressing.
-    let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
+    let budget_bytes = eri3_budget_bytes(memory_budget_bytes);
     let (src_op, v_inv_sqrt) = crate::omega_ri::fit_dressing(fit, op, dfbs, budget_bytes)?;
 
     // Stream raw (P|mu nu) aux-blocks from a budgeted ThreeIndexSource and
@@ -3172,11 +3159,11 @@ pub fn compute_rpa_intermediates_spin_fitted(
     Ok(RpaIntermediates {
         b_ov,
         v_inv_sqrt,
-        nocc,
-        nvir,
-        nocc_total,
-        first_occ,
-        naux,
+        nocc: space.nocc,
+        nvir: space.nvir,
+        nocc_total: space.nocc_total,
+        first_occ: space.first_occ,
+        naux: dfbs.nbasis(),
     })
 }
 
@@ -3208,64 +3195,42 @@ pub fn compute_rpa_intermediates_spin_fitted(
 /// caller holds it. Closing that means giving `RpaIntermediates` a
 /// constructor and a `_charge` field in one cross-crate change; reported, not
 /// made here.
+///
+/// `spaces` and `memory_budget_bytes` as for [`compute_rpa_intermediates_spin`].
 pub fn compute_rpa_intermediates(
-    mol: &Molecule,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     op: Operator,
     rhf: &ScfResult,
-    config: &RiMp2Config,
+    spaces: &OrbitalSpaces,
+    memory_budget_bytes: Option<usize>,
 ) -> Result<RpaIntermediates, FerricError> {
-    compute_rpa_intermediates_fitted(mol, obs, dfbs, op, rhf, config, &RiFit::Coulomb)
+    compute_rpa_intermediates_fitted(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        spaces,
+        memory_budget_bytes,
+        &RiFit::Coulomb,
+    )
 }
 
 /// [`compute_rpa_intermediates`] with an explicit fitting metric (see
 /// [`compute_rpa_intermediates_spin_fitted`] for what `v_inv_sqrt` holds under
 /// the omega-RI fit).
 pub fn compute_rpa_intermediates_fitted(
-    mol: &Molecule,
     obs: &PreparedBasis,
     dfbs: &PreparedBasis,
     op: Operator,
     rhf: &ScfResult,
-    config: &RiMp2Config,
+    spaces: &OrbitalSpaces,
+    memory_budget_bytes: Option<usize>,
     fit: &RiFit,
 ) -> Result<RpaIntermediates, FerricError> {
-    let nelec = mol.nelec() as usize;
-    let nocc_total = nelec / 2;
-    let nocc = active_occ(nocc_total, config.frozen_core)?;
-    let first_occ = config.frozen_core;
-    let naux = dfbs.nbasis();
+    let space = *spaces.closed_shell()?;
     let c = rhf.mos_r();
-    let nvir = active_vir(c, nocc_total)?;
-
-    // erf metric loses rank numerically in a Coulomb aux basis → regularized
-    // eigh V^{-1/2}; Cholesky for Coulomb/erfc/terfc; terf is refused. The
-    // omega-RI fit swaps in erfc 3-index integrals and the Lᵀ V~^-1 dressing.
-    let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
-    let (src_op, v_inv_sqrt) = crate::omega_ri::fit_dressing(fit, op, dfbs, budget_bytes)?;
-
-    let c_occ = c
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c
-        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
-        .to_owned();
-
-    // Stream + dress on the fly (see compute_rpa_intermediates_spin's doc for
-    // why this replaces eri3_mo_ov_blocked + a separate dressing GEMM).
-    let mut src = crate::mo_factors::ao_source(src_op, obs, dfbs, budget_bytes)?;
-    let b_ov = stream_dressed_mo_band(&mut src, &v_inv_sqrt, &c_occ, &c_vir, None)?;
-
-    Ok(RpaIntermediates {
-        b_ov,
-        v_inv_sqrt,
-        nocc,
-        nvir,
-        nocc_total,
-        first_occ,
-        naux,
-    })
+    intermediates_of_space(obs, dfbs, op, c, space, memory_budget_bytes, fit)
 }
 
 /// Compute all MP2 intermediates needed for the analytical gradient.

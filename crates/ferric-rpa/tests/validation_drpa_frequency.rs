@@ -76,7 +76,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::drpa_amplitude::{amplitude_drpa, canonical_plasmon_drpa, AmplitudeDrpaConfig};
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+use ferric_mp2::rimp2::compute_rpa_intermediates;
 use ferric_rpa::{
     exact_drpa_config, run_pdep_rpa, run_pdep_rpa_energy, PdepRpaConfig, RpaEnergyRoute,
     EXACT_DRPA_QUAD_POINTS,
@@ -411,11 +411,15 @@ fn drpa_frequency_quadrature_convergence_table() {
 /// Riccati route works in).
 fn riccati_residual_bar(su: &Setup, frozen_core: usize, relres: f64) -> f64 {
     let op = Operator::coulomb();
-    let cfg = RiMp2Config {
-        frozen_core,
-        ..Default::default()
-    };
-    let inter = compute_rpa_intermediates(&su.mol, &su.obs, &su.dfbs, op, &su.rhf, &cfg).unwrap();
+    let inter = compute_rpa_intermediates(
+        &su.obs,
+        &su.dfbs,
+        op,
+        &su.rhf,
+        &su.rhf.orbital_spaces(&su.mol, frozen_core).unwrap(),
+        None,
+    )
+    .unwrap();
     let gram = inter.b_ov.dot(&inter.b_ov.t());
     let g_f2: f64 = gram.iter().map(|x| x * x).sum();
     let eps = su.rhf.eps_r();
@@ -446,17 +450,13 @@ fn riccati_residual_bar(su: &Setup, frozen_core: usize, relres: f64) -> f64 {
 fn plasmon_rounding_bar(su: &Setup, frozen_core: usize) -> f64 {
     use ndarray_linalg::{Eigh, UPLO};
     const U: f64 = f64::EPSILON / 2.0;
-    let cfg = RiMp2Config {
-        frozen_core,
-        ..Default::default()
-    };
     let inter = compute_rpa_intermediates(
-        &su.mol,
         &su.obs,
         &su.dfbs,
         Operator::coulomb(),
         &su.rhf,
-        &cfg,
+        &su.rhf.orbital_spaces(&su.mol, frozen_core).unwrap(),
+        None,
     )
     .unwrap();
     let gram = inter.b_ov.dot(&inter.b_ov.t());

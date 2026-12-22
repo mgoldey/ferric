@@ -245,7 +245,7 @@ stored.
 
 | Option | Effect | Where |
 |---|---|---|
-| `frozen_core` | removes the lowest occupied orbitals from $i, j$. The active count comes from `ferric-mp2/src/rimp2.rs::active_occ`, which returns an error if nothing is left to correlate. | this section |
+| `frozen_core` | removes the lowest occupied orbitals from $i, j$. The active count comes from `ferric-core/src/orbitals.rs::active_occ`, which returns an error if nothing is left to correlate. | this section |
 | `kappa` | multiplies each term by $(1 - e^{-\kappa_{\mathrm{reg}}\Delta_{ij}^{ab}})^2$ | section 10.3 |
 | operator $\hat w$ | erfc or terfc in both the metric and the three-index integrals | section 10.4 |
 | `metric_op` | a metric operator different from $\hat w$; a measurement option | section 6.3 |

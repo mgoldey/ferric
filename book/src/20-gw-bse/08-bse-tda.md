@@ -135,9 +135,9 @@ rows):
         let i = ia / nvir;
         let a = ia % nvir;
         let i_loc = i; // occupied-active local index
-        let eps_i = eps_qp_full[first_act + i];
+        let eps_i = eps_qp_full[space.occ_mo(i)];
         let a_loc = nocc + a; // virtual local index in the active block
-        let eps_a = eps_qp_full[nocc_total + a];
+        let eps_a = eps_qp_full[space.vir_mo(a)];
         for j in 0..nocc {
             let j_loc = j;
             for bb in 0..nvir {

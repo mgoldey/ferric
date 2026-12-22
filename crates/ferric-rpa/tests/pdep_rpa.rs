@@ -388,7 +388,7 @@ fn lanczos_matches_davidson_under_truncation() {
 }
 
 fn run_lanczos_eigensolve_benchmark(label: &str, xyz: &str, obs_name: &str, dfbs_name: &str) {
-    use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+    use ferric_mp2::rimp2::compute_rpa_intermediates;
     use ferric_rpa::lanczos;
     use ferric_rpa::sternheimer;
     use ndarray::Array2;
@@ -397,11 +397,15 @@ fn run_lanczos_eigensolve_benchmark(label: &str, xyz: &str, obs_name: &str, dfbs
 
     let (mol, obs, dfbs, op, rhf) = setup(xyz, obs_name, dfbs_name);
 
-    let mp2_cfg = RiMp2Config {
-        frozen_core: 8,
-        ..Default::default()
-    };
-    let inter = compute_rpa_intermediates(&mol, &obs, &dfbs, op, &rhf, &mp2_cfg).unwrap();
+    let inter = compute_rpa_intermediates(
+        &obs,
+        &dfbs,
+        op,
+        &rhf,
+        &rhf.orbital_spaces(&mol, 8).unwrap(),
+        None,
+    )
+    .unwrap();
     let naux = inter.naux;
     let nocc = inter.nocc;
     let nvir = inter.nvir;

@@ -4,12 +4,13 @@
 use std::collections::BTreeSet;
 
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::OrbitalSpaces;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::rimp2::{
     compute_rpa_intermediates, spin_components_from_b_ov, spin_components_from_signed_b_ov,
-    RiMp2Config, RpaIntermediates, SignedBOv,
+    RpaIntermediates, SignedBOv,
 };
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
@@ -216,7 +217,7 @@ pub struct RsMp2RpaConfig {
 impl Default for RsMp2RpaConfig {
     fn default() -> Self {
         Self {
-            omega: 0.420 * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
+            omega: 0.420 * ferric_core::units::BOHR_INV_PER_ANG_INV,
             attenuator: Attenuator::Erf,
             r0: 3.18,
             terf_omega: None,
@@ -1050,7 +1051,7 @@ fn scan_impl(
     // when b_ov is built. The ceiling check charges the largest phase, with
     // the AO tensor at the tier `ThreeIndexSource::build` takes under the
     // budget left after the persistent planes and the stream chunk. That
-    // budget is handed to the build (`ri_cfg` below), so the tier charged is
+    // budget is handed to the build (`ScanCtx::ao_budget`), so the tier charged is
     // the tier taken: in core, packed, or spilled.
     //
     // Pool. The persistent planes are reserved for the whole call, and first,
@@ -1096,19 +1097,13 @@ fn scan_impl(
         resolved_budget_bytes,
     )?;
 
-    let ri_cfg = RiMp2Config {
-        frozen_core: cfg.frozen_core,
-        memory_budget_bytes: Some(ao_budget_under_policy(&charge, obs, dfbs)?),
-        ..Default::default()
-    };
-
     let case = ClosedCase {
         ctx: ScanCtx {
             mol,
             obs,
             dfbs,
             cfg,
-            ri_cfg,
+            spaces: rhf.orbital_spaces(mol, cfg.frozen_core)?,
             budget_bytes: resolved_budget_bytes,
             label,
             charge,
@@ -1128,17 +1123,6 @@ fn scan_impl(
     )
 }
 
-/// The AO tier's budget of `charge`, out of memory under
-/// `storage = "disk"` / `"recompute"`; never 0, which would read as unset.
-fn ao_budget_under_policy(
-    charge: &crate::budget::ScanCharge,
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-) -> Result<usize, FerricError> {
-    let budget = charge.ao_budget.max(1);
-    Ok(crate::b_ov_store::ao_source_budget(budget, dfbs.nbasis(), obs.nbasis())?.max(1))
-}
-
 /// Everything the closed- and open-shell scans share: the system, the
 /// configuration, the memory plan ([`crate::budget::ScanCharge`], panel
 /// allowances, the label of the preflight) and the pool reservations a phase
@@ -1148,7 +1132,7 @@ struct ScanCtx<'a> {
     obs: &'a PreparedBasis,
     dfbs: &'a PreparedBasis,
     cfg: &'a RsMp2RpaConfig,
-    ri_cfg: RiMp2Config,
+    spaces: OrbitalSpaces,
     /// Resolved ONCE: the preflight budget check and the stage-seam RSS
     /// checks compare against the same configured ceiling.
     budget_bytes: usize,
@@ -1159,6 +1143,16 @@ struct ScanCtx<'a> {
 }
 
 impl ScanCtx<'_> {
+    /// The AO tier's budget, out of memory under `storage = "disk"` /
+    /// `"recompute"`; never 0, which would read as unset.
+    fn ao_budget(&self) -> Result<Option<usize>, FerricError> {
+        let budget = self.charge.ao_budget.max(1);
+        let (naux, nbf) = (self.dfbs.nbasis(), self.obs.nbasis());
+        Ok(Some(
+            crate::b_ov_store::ao_source_budget(budget, naux, nbf)?.max(1),
+        ))
+    }
+
     /// Stage-seam RSS observability: a stderr line, never an error.
     fn warn_rss(&self, what: &str, op: Operator) {
         ferric_core::memory::warn_if_rss_over(
@@ -1344,7 +1338,7 @@ impl SpinCase for ClosedCase<'_> {
 
     fn build(&self, op: Operator, _held: bool) -> Result<Self::Inter, FerricError> {
         let c = &self.ctx;
-        let it = compute_rpa_intermediates(c.mol, c.obs, c.dfbs, op, self.rhf, &c.ri_cfg)?;
+        let it = compute_rpa_intermediates(c.obs, c.dfbs, op, self.rhf, &c.spaces, c.ao_budget()?)?;
         c.warn_rss("RS-MP2-RPA RpaIntermediates build", op);
         Ok(it)
     }
@@ -1882,11 +1876,6 @@ fn scan_impl_unrestricted(
         charge.total,
         resolved_budget_bytes,
     )?;
-    let ri_cfg = RiMp2Config {
-        frozen_core: cfg.frozen_core,
-        memory_budget_bytes: Some(ao_budget_under_policy(&charge, obs, dfbs)?),
-        ..Default::default()
-    };
 
     let case = OpenCase {
         ctx: ScanCtx {
@@ -1894,7 +1883,7 @@ fn scan_impl_unrestricted(
             obs,
             dfbs,
             cfg,
-            ri_cfg,
+            spaces: uhf.orbital_spaces(mol, cfg.frozen_core)?,
             budget_bytes: resolved_budget_bytes,
             label,
             charge,
@@ -2033,10 +2022,24 @@ impl SpinCase for OpenCase<'_> {
     fn build(&self, op: Operator, _held: bool) -> Result<SpinPair, FerricError> {
         use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
         let c = &self.ctx;
-        let a =
-            compute_rpa_intermediates_spin(c.mol, c.obs, c.dfbs, op, self.uhf, &c.ri_cfg, true)?;
-        let b =
-            compute_rpa_intermediates_spin(c.mol, c.obs, c.dfbs, op, self.uhf, &c.ri_cfg, false)?;
+        let a = compute_rpa_intermediates_spin(
+            c.obs,
+            c.dfbs,
+            op,
+            self.uhf,
+            &c.spaces,
+            c.ao_budget()?,
+            true,
+        )?;
+        let b = compute_rpa_intermediates_spin(
+            c.obs,
+            c.dfbs,
+            op,
+            self.uhf,
+            &c.spaces,
+            c.ao_budget()?,
+            false,
+        )?;
         c.warn_rss("U-RS-MP2-RPA spin intermediates", op);
         Ok((a, b))
     }
@@ -2103,7 +2106,7 @@ mod tests {
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_integrals::operator::Operator;
-    use ferric_mp2::rimp2::ri_mp2_spin_components;
+    use ferric_mp2::rimp2::{ri_mp2_spin_components, RiMp2Config};
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
     use ferric_scf::ScfResult;
@@ -3020,10 +3023,11 @@ mod tests {
     fn unrestricted_dmp2_is_the_second_order_of_the_udrpa() {
         use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
         let (mol, obs, dfbs, uhf) = setup_oh_uhf();
-        let ri = RiMp2Config::default();
         let op = Operator::coulomb();
-        let a = compute_rpa_intermediates_spin(&mol, &obs, &dfbs, op, &uhf, &ri, true).unwrap();
-        let b = compute_rpa_intermediates_spin(&mol, &obs, &dfbs, op, &uhf, &ri, false).unwrap();
+        let spaces = uhf.orbital_spaces(&mol, 0).unwrap();
+        let a = compute_rpa_intermediates_spin(&obs, &dfbs, op, &uhf, &spaces, None, true).unwrap();
+        let b =
+            compute_rpa_intermediates_spin(&obs, &dfbs, op, &uhf, &spaces, None, false).unwrap();
         let parts = open_shell_parts(&a, &b, uhf.eps_a(), uhf.eps_b()).unwrap();
         let comps =
             ferric_mp2::u_rimp2::u_ri_mp2_from_parts(&a, &b, uhf.eps_a(), uhf.eps_b()).unwrap();
@@ -3086,8 +3090,27 @@ mod tests {
             .unwrap()
             .e_rpa;
         let op = Operator::coulomb();
-        let a = compute_rpa_intermediates_spin(&mol, &obs, &dfbs, op, &uhf, &ri, true).unwrap();
-        let b = compute_rpa_intermediates_spin(&mol, &obs, &dfbs, op, &uhf, &ri, false).unwrap();
+        let spaces = uhf.orbital_spaces(&mol, ri.frozen_core).unwrap();
+        let a = compute_rpa_intermediates_spin(
+            &obs,
+            &dfbs,
+            op,
+            &uhf,
+            &spaces,
+            ri.memory_budget_bytes,
+            true,
+        )
+        .unwrap();
+        let b = compute_rpa_intermediates_spin(
+            &obs,
+            &dfbs,
+            op,
+            &uhf,
+            &spaces,
+            ri.memory_budget_bytes,
+            false,
+        )
+        .unwrap();
         let d_c = open_shell_parts(&a, &b, uhf.eps_a(), uhf.eps_b())
             .unwrap()
             .dmp2;

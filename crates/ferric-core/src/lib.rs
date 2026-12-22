@@ -88,7 +88,7 @@ pub mod units;
 pub mod worker_width;
 
 pub use error::{ErrorCategory, FerricError};
-pub use orbitals::OrbitalSpace;
+pub use orbitals::{OrbitalSpace, OrbitalSpaces};
 
 use std::sync::atomic::AtomicBool;
 /// Global interrupt flag — set by SIGINT handler, checked by SCF/optimization loops.

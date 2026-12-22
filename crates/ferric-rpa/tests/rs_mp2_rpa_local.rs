@@ -55,7 +55,7 @@ fn setup() -> (PreparedSystem, ScfResult, basis::BasisSet) {
 }
 
 fn points() -> Vec<ScanPoint> {
-    let w = 0.42 * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+    let w = 0.42 * ferric_core::units::BOHR_INV_PER_ANG_INV;
     vec![ScanPoint::erf(w)]
 }
 

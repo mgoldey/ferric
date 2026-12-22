@@ -630,7 +630,7 @@ mod tests {
         assert_eq!(rhf.df_jk.is_some(), fit, "route not recorded");
         let uhf = lift_to_unrestricted(&rhf);
         let config = att(
-            1.0 * crate::attenuated::BOHR_INV_PER_ANG_INV,
+            1.0 * ferric_core::units::BOHR_INV_PER_ANG_INV,
             1.2,
             frozen_core,
         );
@@ -735,7 +735,7 @@ mod tests {
         .unwrap();
         let d = max_abs_diff(&run(1e-7), &g_mp2);
         let gap = max_abs_diff(
-            &run(0.420 * crate::attenuated::BOHR_INV_PER_ANG_INV),
+            &run(0.420 * ferric_core::units::BOHR_INV_PER_ANG_INV),
             &g_mp2,
         );
         eprintln!("OH: max|g_att(1e-7) - g_UMP2| = {d:.3e}; at 0.420 A^-1: {gap:.3e}");

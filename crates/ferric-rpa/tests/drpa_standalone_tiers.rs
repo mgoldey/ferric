@@ -36,7 +36,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::jk_storage::Tier;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+use ferric_mp2::rimp2::compute_rpa_intermediates;
 use ferric_rpa::budget::{closed_shell_run_charge, EnergyRoutePlanes, PeakEstimateShape};
 use ferric_rpa::energy_route::{
     aux_route_charge, exact_drpa_config, run_pdep_rpa_energy,
@@ -222,18 +222,13 @@ fn ample_budget_is_bitwise_in_core_and_tiers_agree() {
         };
         // The pre-change pieces: intermediates built at the full budget, then
         // the routed energy.
-        let ri = RiMp2Config {
-            frozen_core: FROZEN,
-            memory_budget_bytes: Some(AMPLE),
-            ..Default::default()
-        };
         let it = compute_rpa_intermediates(
-            &sys.mol,
             &sys.obs,
             &sys.dfbs,
             Operator::coulomb(),
             &sys.rhf,
-            &ri,
+            &sys.rhf.orbital_spaces(&sys.mol, FROZEN).unwrap(),
+            Some(AMPLE),
         )
         .unwrap();
         let reference = run_pdep_rpa_energy_from_intermediates(

@@ -262,7 +262,7 @@ mod inner {
         rhf: &ferric_scf::ScfResult,
         config: &crate::config::PdepRpaConfig,
     ) -> Result<crate::PdepRpaResult, FerricError> {
-        use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+        use ferric_mp2::rimp2::compute_rpa_intermediates;
 
         ferric_scf::occupations::require_gap(mol, rhf, "run_pdep_rpa_mpi")?;
         if !matches!(config.chi0_backend, crate::config::Chi0Backend::Dense) {
@@ -273,12 +273,14 @@ mod inner {
             ));
         }
 
-        let mp2_cfg = RiMp2Config {
-            frozen_core: config.frozen_core,
-            memory_budget_bytes: config.memory_budget_bytes,
-            ..Default::default()
-        };
-        let inter = compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
+        let inter = compute_rpa_intermediates(
+            obs,
+            dfbs,
+            op,
+            rhf,
+            &rhf.orbital_spaces(mol, config.frozen_core)?,
+            config.memory_budget_bytes,
+        )?;
         let b_ov = &inter.b_ov;
         let nocc = inter.nocc;
         let nvir = inter.nvir;

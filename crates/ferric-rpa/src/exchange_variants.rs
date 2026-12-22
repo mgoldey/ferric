@@ -1310,7 +1310,7 @@ pub enum RingIntegrals<'a> {
     /// [`ferric_mp2::mo_factors::dressed_mo_blocks`]).
     Ri(&'a PreparedBasis),
     /// Exact four-centre integrals: the dense AO tensor
-    /// ([`ferric_mp2::canonical::dense_ao_eri`]) factorized exactly by a
+    /// ([`ferric_integrals::dense_eri::dense_ao_eri`]) factorized exactly by a
     /// symmetric eigendecomposition over AO pairs. `nbas⁴` memory and
     /// `O(nbas⁶)` time: small molecules only. Needs an operator whose kernel
     /// is positive semidefinite (Coulomb, erf, erfc); an indefinite one is
@@ -1377,7 +1377,7 @@ fn exact_ao_factors(obs: &PreparedBasis, op: Operator) -> Result<Array2<f64>, Fe
     )?;
     let pair_idx: Vec<(usize, usize)> = Triangle::Lower.pairs(nbas).collect();
     let g = {
-        let ao = ferric_mp2::canonical::dense_ao_eri(obs, op)?;
+        let ao = ferric_integrals::dense_eri::dense_ao_eri(obs, op)?;
         let at = |(m, n): (usize, usize), (l, t): (usize, usize)| {
             ao[((m * nbas + n) * nbas + l) * nbas + t]
         };

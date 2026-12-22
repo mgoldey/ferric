@@ -3420,10 +3420,8 @@ fn run_rimp2_local(
     println!("  total energy          = {:.10} Ha", r.e_total);
     let mut unified = ferric_mp2::certificate::local_rimp2_certificate(&cert, scf_cert);
     if op.kind != ferric_integrals::operator::OperatorKind::Coulomb {
-        unified = unified.with_approximation(
-            "operator",
-            ferric_mp2::lmp2_certificate::operator_label(&op),
-        );
+        unified =
+            unified.with_approximation("operator", ferric_scf::certificate::operator_label(&op));
     }
     match &maps {
         None => println!(
@@ -3826,7 +3824,7 @@ fn run_mp3(
     println!("  MP3 corr   = {:.10} Hartree", mp3_result.e_mp3);
     println!("  Total corr = {:.10} Hartree", mp3_result.e_corr);
     println!("  Total      = {:.10} Hartree", mp3_result.e_total);
-    let cert = print_certificate(&ferric_mp2::certificate::with_anchor_envelope(
+    let cert = print_certificate(&ferric_core::certificate::with_anchor_envelope(
         ferric_mp2::certificate::mp3_certificate(
             scf_cert,
             aux_name,
@@ -4084,7 +4082,7 @@ fn run_att_rimp2(
     }
     let omega_ang_inv = cfg.mp2.omega.unwrap_or(0.420);
     let att_config = AttenuatedMp2Config {
-        omega: omega_ang_inv * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
+        omega: omega_ang_inv * ferric_core::units::BOHR_INV_PER_ANG_INV,
         scaling: 1.0,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         screen_thresh: None,
@@ -4117,7 +4115,7 @@ fn run_att_rimp2(
         att_result.spin_components.e_ss
     );
     println!("  Total      = {:.10} Hartree", att_result.total_energy);
-    let cert = print_certificate(&ferric_mp2::certificate::with_anchor_envelope(
+    let cert = print_certificate(&ferric_core::certificate::with_anchor_envelope(
         ferric_mp2::certificate::att_rimp2_certificate(scf_cert, aux_name, &att_config),
         "Attenuated RI-MP2",
         mol,
@@ -4197,7 +4195,7 @@ fn run_att_rimp2_terfc(
     println!("  E_OS       = {:.10} Hartree", sc.e_os);
     println!("  E_SS       = {:.10} Hartree", sc.e_ss);
     println!("  Total      = {:.10} Hartree", total);
-    let cert = print_certificate(&ferric_mp2::certificate::ri_correlation_certificate(
+    let cert = print_certificate(&ferric_scf::certificate::ri_correlation_certificate(
         "att-rimp2",
         scf_cert,
         aux_name,
@@ -4282,7 +4280,7 @@ fn run_rs_mp2_rpa(
     }
 
     let rs_cfg = ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig {
-        omega: omega_ang_inv * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
+        omega: omega_ang_inv * ferric_core::units::BOHR_INV_PER_ANG_INV,
         attenuator,
         r0,
         // `[mp2] terf_omega` (Å⁻¹, terf only -- validated by
@@ -4290,7 +4288,7 @@ fn run_rs_mp2_rpa(
         terf_omega: cfg
             .mp2
             .terf_omega
-            .map(|w| w * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV),
+            .map(|w| w * ferric_core::units::BOHR_INV_PER_ANG_INV),
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         formulation,
         rings: cfg.mp2.rs_rings(),
@@ -4582,7 +4580,7 @@ fn run_rs_mp2_rpa_r0_sweep(
     rs_cfg.terf_omega = cfg
         .mp2
         .terf_omega
-        .map(|w| w * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV);
+        .map(|w| w * ferric_core::units::BOHR_INV_PER_ANG_INV);
     let r0s: Vec<f64> = r0s_ang.iter().map(|r| r * ang2bohr).collect();
     let results = ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_r0_scan_on(
         ctx.dfbs, ctx.result, &rs_cfg, &r0s, forms,
@@ -4612,7 +4610,7 @@ fn print_r0_points(
         let omega_bohr = point
             .terf_omega
             .unwrap_or(1.0 / (point.r0 * std::f64::consts::SQRT_2));
-        let omega_ang_inv = omega_bohr / ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+        let omega_ang_inv = omega_bohr / ferric_core::units::BOHR_INV_PER_ANG_INV;
         println!(
             "\n===== r0 sweep point {}/{}: r0 = {:.4} Å, {:?} =====",
             k + 1,
@@ -4660,7 +4658,7 @@ fn print_omega_points(
         omegas_ang,
         r0_ang,
     } = axis;
-    let to_bohr = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+    let to_bohr = ferric_core::units::BOHR_INV_PER_ANG_INV;
     let n = results.len();
     for (k, r) in results.iter().enumerate() {
         let (i, j) = (k / forms.len(), k % forms.len());
@@ -4743,7 +4741,7 @@ fn run_rs_mp2_rpa_both(
     if ctx.cfg.mp2.omega_scan.is_none() {
         return Err(need());
     }
-    let to_bohr = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+    let to_bohr = ferric_core::units::BOHR_INV_PER_ANG_INV;
     let omegas: Vec<f64> = erf_axis.omegas_ang.iter().map(|w| w * to_bohr).collect();
     let r0s: Vec<f64> = r0s_ang
         .iter()
@@ -4817,7 +4815,7 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
     if let Some(r0s_ang) = r0s_ang {
         return run_rs_mp2_rpa_r0_sweep(ctx, rs_cfg, &r0s_ang, &forms);
     }
-    let to_bohr = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+    let to_bohr = ferric_core::units::BOHR_INV_PER_ANG_INV;
     let omegas: Vec<f64> = omegas_ang.iter().map(|w| w * to_bohr).collect();
     let results = ferric_rpa::rs_mp2_rpa::rs_mp2_lr_rpa_scan_on(
         ctx.dfbs, ctx.result, &rs_cfg, &omegas, &forms,
@@ -4861,7 +4859,7 @@ fn run_scs_mp2(
     println!("  E_OS       = {:.10} Hartree", scs_result.e_os);
     println!("  E_SS       = {:.10} Hartree", scs_result.e_ss);
     println!("  Total      = {:.10} Hartree", scs_result.total_energy);
-    let cert = print_certificate(&ferric_mp2::certificate::with_anchor_envelope(
+    let cert = print_certificate(&ferric_core::certificate::with_anchor_envelope(
         ferric_mp2::certificate::scs_mp2_certificate(scf_cert, aux_name, &scs_config),
         "SCS-MP2",
         mol,
@@ -5098,7 +5096,7 @@ fn run_mp2_v(
     let omega_note = match att_cfg.omega {
         Some(w_bohr_inv) => format!(
             ", omega={:.4} Å⁻¹ (decoupled; UNPARAMETERIZED — b was fitted at the linked width)",
-            w_bohr_inv / ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV
+            w_bohr_inv / ferric_core::units::BOHR_INV_PER_ANG_INV
         ),
         None => String::new(),
     };
@@ -5243,7 +5241,7 @@ fn run_ccsd(
             fno.as_ref(),
         ))
     } else {
-        print_certificate(&ferric_mp2::certificate::with_anchor_envelope(
+        print_certificate(&ferric_core::certificate::with_anchor_envelope(
             ferric_cc::certificate::cc_certificate(
                 "ccsd", scf_cert, aux_name, &cc_config, &cc_result,
             ),
@@ -6609,7 +6607,7 @@ fn run_mp2_double_hybrid_arm(
     for line in double_hybrid_notices(method, d3bj, open_shell) {
         eprintln!("[warning] {line}");
     }
-    print_and_note_certificate(&ferric_mp2::certificate::with_anchor_envelope(
+    print_and_note_certificate(&ferric_core::certificate::with_anchor_envelope(
         cert,
         dh_kind.anchor_name(),
         mol,
@@ -6915,7 +6913,7 @@ fn run_laplace_mp2(
     println!("  E_OS       = {:.10} Hartree", lap_result.e_os);
     println!("  E_SS       = {:.10} Hartree", lap_result.e_ss);
     println!("  Total      = {:.10} Hartree", lap_result.total_energy);
-    let cert = print_certificate(&ferric_mp2::certificate::with_anchor_envelope(
+    let cert = print_certificate(&ferric_core::certificate::with_anchor_envelope(
         ferric_mp2::certificate::laplace_mp2_certificate(
             scf_cert,
             aux_name,
@@ -7026,7 +7024,7 @@ fn run_laplace_sos_mp2(
     println!("  c_os       = {:.4}", sos.c_os);
     println!("  SOS corr   = {:.10} Hartree", sos.sos_corr);
     println!("  Total      = {:.10} Hartree", sos.total_energy);
-    let cert = print_certificate(&ferric_mp2::certificate::with_anchor_envelope(
+    let cert = print_certificate(&ferric_core::certificate::with_anchor_envelope(
         ferric_mp2::certificate::sos_mp2_certificate(
             scf_cert,
             aux_name,
@@ -7176,7 +7174,7 @@ fn run_pdep_rpa_arm(
     if let Some(e_diag) = rpa_result.e_rpa_dft_diag {
         println!("RI-dRPA check:         {:>20.10} Hartree", e_diag);
     }
-    let rpa_cert = ferric_mp2::certificate::with_anchor_envelope(
+    let rpa_cert = ferric_core::certificate::with_anchor_envelope(
         ferric_rpa::certificate::pdep_rpa_certificate(scf_cert, aux_name, &rpa_cfg, &rpa_result),
         "PDEP-RPA",
         mol,
@@ -9805,7 +9803,7 @@ fn run_optimize_att_rimp2(
         ),
         None => println!(
             "\nAttenuated RI-MP2 (erfc, ω={:.3} Å⁻¹) Optimization Result:",
-            att_config.omega / ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV
+            att_config.omega / ferric_core::units::BOHR_INV_PER_ANG_INV
         ),
     }
     println!("  converged  = {}", opt_result.converged);
@@ -9963,7 +9961,7 @@ fn att_rimp2_gradient_config(
     budget_bytes: Option<usize>,
 ) -> AttenuatedMp2Config {
     AttenuatedMp2Config {
-        omega: cfg.mp2.omega.unwrap_or(0.420) * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
+        omega: cfg.mp2.omega.unwrap_or(0.420) * ferric_core::units::BOHR_INV_PER_ANG_INV,
         scaling: 1.0,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         screen_thresh: None,

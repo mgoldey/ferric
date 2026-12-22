@@ -26,7 +26,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::{Operator, OperatorKind};
-use ferric_mp2::rimp2::{compute_rpa_intermediates, Mp2Intermediates, RiMp2Config};
+use ferric_mp2::rimp2::{compute_rpa_intermediates, Mp2Intermediates};
 use ferric_scf::result::ScfResult;
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::warm_start::{solve_rhf_warm, ScfWarmStart};
@@ -449,13 +449,15 @@ pub fn rpa_analytic_gradient_from_rhf(
     ferric_scf::occupations::require_gap(mol, rhf, "RPA analytic gradient")?;
     check_analytic_scope(cfg, op)?;
     let mut acc = PhaseAccumulator::new().report_on_drop("RPA analytic gradient");
-    let mp2_cfg = RiMp2Config {
-        frozen_core: cfg.frozen_core,
-        memory_budget_bytes: cfg.memory_budget_bytes,
-        ..Default::default()
-    };
     let ri = acc.time("intermediates (b_ov)", || {
-        compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)
+        compute_rpa_intermediates(
+            obs,
+            dfbs,
+            op,
+            rhf,
+            &rhf.orbital_spaces(mol, cfg.frozen_core)?,
+            cfg.memory_budget_bytes,
+        )
     })?;
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.memory_budget_bytes);
     // Gate BEFORE the frequency loop allocates. This was a bare

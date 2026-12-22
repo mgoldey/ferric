@@ -28,7 +28,7 @@ use ferric_integrals::{basis_bridge::PreparedBasis, operator::Operator};
 use ferric_mp2::boys::boys_localize;
 use ferric_mp2::pair_domains::build_pair_domains;
 use ferric_mp2::pair_energy_screen::{build_pair_domains_by_energy, estimate_pair_energies};
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+use ferric_mp2::rimp2::compute_rpa_intermediates;
 use ferric_scf::{
     rhf::{solve_rhf, RhfConfig},
     screening::SchwarzBounds,
@@ -77,12 +77,12 @@ fn try_prepare(label: &str, path: &str, bas: &str) -> Result<System, String> {
     }
 
     let inter = compute_rpa_intermediates(
-        &mol,
         &obs,
         &dfbs,
         Operator::coulomb(),
         &rhf,
-        &RiMp2Config::default(),
+        &rhf.orbital_spaces(&mol, 0).map_err(|e| format!("{e:?}"))?,
+        None,
     )
     .map_err(|e| format!("{e:?}"))?;
     let (nocc, nvir, naux) = (inter.nocc, inter.nvir, inter.naux);

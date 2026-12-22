@@ -134,12 +134,14 @@ pub fn response_modes(
     }
 
     ferric_scf::occupations::require_gap(mol, rhf, "response_modes")?;
-    let mp2_cfg = ferric_mp2::rimp2::RiMp2Config {
-        frozen_core: 0,
+    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &rhf.orbital_spaces(mol, 0)?,
         memory_budget_bytes,
-        ..Default::default()
-    };
-    let inter = ferric_mp2::rimp2::compute_rpa_intermediates(mol, obs, dfbs, op, rhf, &mp2_cfg)?;
+    )?;
     let b_ov = &inter.b_ov;
     let (nocc, nvir) = (inter.nocc, inter.nvir);
     let nov = nocc * nvir;

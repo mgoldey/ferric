@@ -10,12 +10,21 @@
 //! The module also owns the one convention for a linearly dependent basis:
 //! the SCF retains fewer MOs than there are basis functions and pads the MO
 //! matrix with trailing zero columns ([`retained_mo_count`]).
+//!
+//! A reference as a whole is an [`OrbitalSpaces`]: one [`OrbitalSpace`] per
+//! spin, counted from the electrons, the retained orbitals and the frozen
+//! core. Kernels take a named [`Window`] of it, so a density-like quantity
+//! (which needs [`AllOccupied`]) cannot be given the correlated orbitals
+//! ([`ActiveOccupied`]) by mistake.
 
 use std::borrow::Cow;
+use std::marker::PhantomData;
+use std::ops::Range;
 
-use ndarray::{s, Array2};
+use ndarray::{s, Array2, ArrayView2};
 
 use crate::error::FerricError;
+use crate::mol::Molecule;
 
 /// Orbital energy (Ha) given to a padded zero column of an MO matrix. It is a
 /// placeholder, never an eigenvalue: no denominator, frequency range or
@@ -103,6 +112,133 @@ pub fn pad_orbital_energies(mut eps: Vec<f64>, n: usize) -> Vec<f64> {
     eps
 }
 
+/// Number of active (correlated) occupied orbitals after freezing
+/// `frozen_core`. Errors instead of underflowing when the freeze covers the
+/// whole occupied space — `frozen_core` comes straight from user config.
+/// (`frozen_core == 0` with zero occupied orbitals is allowed: an empty spin
+/// channel, e.g. β of a hydrogen atom, is legitimate.)
+pub fn active_occ(nocc_total: usize, frozen_core: usize) -> Result<usize, FerricError> {
+    if frozen_core != 0 && frozen_core >= nocc_total {
+        return Err(FerricError::General(format!(
+            "frozen_core = {frozen_core} freezes all {nocc_total} occupied orbitals — nothing left to correlate"
+        )));
+    }
+    Ok(nocc_total - frozen_core)
+}
+
+/// A contiguous range of full-MO indices that knows what it is: `K` is one of
+/// the markers in [`window`]. Only an [`OrbitalSpace`] makes one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window<K> {
+    start: usize,
+    end: usize,
+    kind: PhantomData<K>,
+}
+
+/// Markers of [`Window`].
+pub mod window {
+    /// Every occupied orbital, frozen core included.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum All {}
+    /// The occupied orbitals that are correlated.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Active {}
+    /// The virtual orbitals.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Virtual {}
+}
+
+/// The orbitals the density is made of: what exchange, v_xc and every other
+/// density-like quantity sums over. A frozen orbital is still in the density.
+///
+/// ```
+/// use ferric_core::orbitals::{AllOccupied, OrbitalSpace};
+/// fn exchange_terms(occupied: AllOccupied) -> usize {
+///     occupied.len()
+/// }
+/// let space = OrbitalSpace::checked(5, 24, 1).unwrap();
+/// assert_eq!(exchange_terms(space.all_occupied()), 5);
+/// ```
+///
+/// The correlated orbitals are another type, so an exchange without the core
+/// does not compile:
+///
+/// ```compile_fail,E0308
+/// use ferric_core::orbitals::{AllOccupied, OrbitalSpace};
+/// fn exchange_terms(occupied: AllOccupied) -> usize {
+///     occupied.len()
+/// }
+/// let space = OrbitalSpace::checked(5, 24, 1).unwrap();
+/// exchange_terms(space.active_occupied());
+/// ```
+pub type AllOccupied = Window<window::All>;
+
+/// The occupied orbitals that are correlated: what amplitudes, χ₀ and the
+/// screened interaction sum over.
+///
+/// ```
+/// use ferric_core::orbitals::{ActiveOccupied, OrbitalSpace};
+/// fn amplitudes(occupied: ActiveOccupied) -> usize {
+///     occupied.len()
+/// }
+/// let space = OrbitalSpace::checked(5, 24, 1).unwrap();
+/// assert_eq!(amplitudes(space.active_occupied()), 4);
+/// ```
+///
+/// ```compile_fail,E0308
+/// use ferric_core::orbitals::{ActiveOccupied, OrbitalSpace};
+/// fn amplitudes(occupied: ActiveOccupied) -> usize {
+///     occupied.len()
+/// }
+/// let space = OrbitalSpace::checked(5, 24, 1).unwrap();
+/// amplitudes(space.all_occupied());
+/// ```
+pub type ActiveOccupied = Window<window::Active>;
+
+/// The virtual orbitals the SCF retained; the padding of a linearly dependent
+/// basis is not among them.
+pub type Virtuals = Window<window::Virtual>;
+
+impl<K> Window<K> {
+    fn new(range: Range<usize>) -> Self {
+        Self {
+            start: range.start,
+            end: range.end,
+            kind: PhantomData,
+        }
+    }
+
+    /// The full-MO indices.
+    #[inline]
+    pub fn range(&self) -> Range<usize> {
+        self.start..self.end
+    }
+
+    /// Number of orbitals.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.end - self.start
+    }
+
+    /// Whether there is no orbital.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.end == self.start
+    }
+
+    /// These columns of the full MO matrix `c`. Panics when `c` has fewer
+    /// columns; [`OrbitalSpace::check_columns`] tests that.
+    pub fn columns<'a>(&self, c: &'a Array2<f64>) -> ArrayView2<'a, f64> {
+        c.slice(s![.., self.range()])
+    }
+
+    /// These entries of the full orbital-energy list `eps`. Panics when `eps`
+    /// is shorter.
+    pub fn energies<'a>(&self, eps: &'a [f64]) -> &'a [f64] {
+        &eps[self.range()]
+    }
+}
+
 /// The active occupied/virtual orbital partition for a correlated calculation.
 ///
 /// `nocc`/`nvir` count the correlated occupied/virtual orbitals. `first_occ`
@@ -135,6 +271,79 @@ impl OrbitalSpace {
         }
     }
 
+    /// The partition of `nmo` orbitals of which the first `nocc_total` are
+    /// occupied and the first `frozen_core` are not correlated. `nmo` is the
+    /// retained count ([`retained_mo_count`]), never the number of basis
+    /// functions, except before the SCF, when the latter is an upper bound for
+    /// memory planning.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`active_occ`], and fewer than `nocc_total` orbitals.
+    pub fn checked(nocc_total: usize, nmo: usize, frozen_core: usize) -> Result<Self, FerricError> {
+        let nocc = active_occ(nocc_total, frozen_core)?;
+        let nvir = nmo.checked_sub(nocc_total).ok_or_else(|| {
+            FerricError::General(format!(
+                "{nocc_total} occupied orbitals but the reference retains only {nmo} MOs"
+            ))
+        })?;
+        Ok(Self::new(nocc, nvir, nocc_total, frozen_core))
+    }
+
+    /// Number of frozen occupied orbitals.
+    #[inline]
+    pub fn frozen_core(&self) -> usize {
+        self.first_occ
+    }
+
+    /// Number of orbitals, frozen ones included.
+    #[inline]
+    pub fn nmo(&self) -> usize {
+        self.nocc_total + self.nvir
+    }
+
+    /// Every occupied orbital, for density-like quantities.
+    #[inline]
+    pub fn all_occupied(&self) -> AllOccupied {
+        Window::new(0..self.nocc_total)
+    }
+
+    /// The correlated occupied orbitals.
+    #[inline]
+    pub fn active_occupied(&self) -> ActiveOccupied {
+        Window::new(self.first_occ..self.first_occ + self.nocc)
+    }
+
+    /// The virtual orbitals.
+    #[inline]
+    pub fn virtuals(&self) -> Virtuals {
+        Window::new(self.nocc_total..self.nmo())
+    }
+
+    /// An error unless `c` has at least [`Self::nmo`] columns.
+    pub fn check_columns(&self, c: &Array2<f64>) -> Result<(), FerricError> {
+        if c.ncols() < self.nmo() {
+            return Err(FerricError::General(format!(
+                "an orbital space of {} MOs does not fit {} MO columns",
+                self.nmo(),
+                c.ncols()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Copies of the active occupied and the virtual columns of `c`.
+    pub fn active_blocks(
+        &self,
+        c: &Array2<f64>,
+    ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
+        self.check_columns(c)?;
+        Ok((
+            self.active_occupied().columns(c).to_owned(),
+            self.virtuals().columns(c).to_owned(),
+        ))
+    }
+
     /// Number of occupied-virtual pairs (`nocc * nvir`) — the dimension of the
     /// orbital-response / amplitude vectors.
     #[inline]
@@ -155,9 +364,167 @@ impl OrbitalSpace {
     }
 }
 
+/// Occupied orbitals of each spin, `(n_α, n_β) = ((N + 2S)/2, (N − 2S)/2)`.
+///
+/// # Errors
+///
+/// An electron count that the multiplicity does not allow.
+pub fn spin_occupations(mol: &Molecule) -> Result<(usize, usize), FerricError> {
+    let nelec = i64::from(mol.nelec());
+    let two_s = mol.multiplicity as i64 - 1;
+    if two_s < 0 || nelec < two_s || (nelec - two_s) % 2 != 0 {
+        return Err(FerricError::General(format!(
+            "{nelec} electrons cannot have multiplicity {}",
+            mol.multiplicity
+        )));
+    }
+    Ok((
+        ((nelec + two_s) / 2) as usize,
+        ((nelec - two_s) / 2) as usize,
+    ))
+}
+
+/// The orbital spaces of a reference: one [`OrbitalSpace`] for a closed shell,
+/// two (α, β) otherwise. Both spins freeze the same number of orbitals.
+///
+/// `ferric_scf::ScfResult::orbital_spaces` builds it from a converged
+/// reference. There is no frozen-virtual space: truncated virtual spaces are
+/// rotated orbitals, passed as a shorter MO matrix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrbitalSpaces {
+    alpha: OrbitalSpace,
+    beta: Option<OrbitalSpace>,
+}
+
+impl OrbitalSpaces {
+    /// The closed-shell space of `mol` with `nmo` orbitals (see
+    /// [`OrbitalSpace::checked`] for what `nmo` must be).
+    ///
+    /// # Errors
+    ///
+    /// An odd electron count, and the errors of [`OrbitalSpace::checked`].
+    pub fn restricted(mol: &Molecule, nmo: usize, frozen_core: usize) -> Result<Self, FerricError> {
+        let nelec = mol.nelec();
+        if nelec < 0 || nelec % 2 != 0 {
+            return Err(FerricError::General(format!(
+                "a closed-shell reference needs an even, non-negative electron count; this \
+                 molecule has {nelec}"
+            )));
+        }
+        Ok(Self {
+            alpha: OrbitalSpace::checked((nelec / 2) as usize, nmo, frozen_core)?,
+            beta: None,
+        })
+    }
+
+    /// The α and β spaces of `mol` with `nmo = [n_α, n_β]` orbitals.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`spin_occupations`] and [`OrbitalSpace::checked`].
+    pub fn unrestricted(
+        mol: &Molecule,
+        nmo: [usize; 2],
+        frozen_core: usize,
+    ) -> Result<Self, FerricError> {
+        let (na, nb) = spin_occupations(mol)?;
+        Ok(Self {
+            alpha: OrbitalSpace::checked(na, nmo[0], frozen_core)?,
+            beta: Some(OrbitalSpace::checked(nb, nmo[1], frozen_core)?),
+        })
+    }
+
+    /// The one space of a closed-shell reference; an error for two spins.
+    pub fn closed_shell(&self) -> Result<&OrbitalSpace, FerricError> {
+        match self.beta {
+            None => Ok(&self.alpha),
+            Some(_) => Err(FerricError::General(
+                "a closed-shell method was given the orbital spaces of an open-shell reference"
+                    .into(),
+            )),
+        }
+    }
+
+    /// The `[α, β]` spaces; an error for a closed-shell reference.
+    pub fn alpha_beta(&self) -> Result<[&OrbitalSpace; 2], FerricError> {
+        match &self.beta {
+            Some(beta) => Ok([&self.alpha, beta]),
+            None => Err(FerricError::General(
+                "an open-shell method was given the orbital spaces of a closed-shell reference"
+                    .into(),
+            )),
+        }
+    }
+
+    /// The spaces in order: α (or the closed shell), then β if there is one.
+    pub fn spins(&self) -> impl Iterator<Item = &OrbitalSpace> {
+        std::iter::once(&self.alpha).chain(&self.beta)
+    }
+
+    /// Frozen occupied orbitals of each spin.
+    pub fn frozen_core(&self) -> usize {
+        self.alpha.first_occ
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn molecule(xyz: &str, charge: i32, multiplicity: usize) -> Molecule {
+        Molecule::parse_xyz(xyz, charge, multiplicity).unwrap()
+    }
+
+    const NH2: &str = "3\nNH2\nN 0 0 0.14\nH 0 0.80 -0.49\nH 0 -0.80 -0.49\n";
+
+    #[test]
+    fn windows_split_frozen_active_and_virtual() {
+        let sp = OrbitalSpace::checked(5, 24, 1).unwrap();
+        assert_eq!(sp, OrbitalSpace::new(4, 19, 5, 1));
+        assert_eq!(sp.all_occupied().range(), 0..5);
+        assert_eq!(sp.active_occupied().range(), 1..5);
+        assert_eq!(sp.virtuals().range(), 5..24);
+        assert_eq!((sp.frozen_core(), sp.nmo()), (1, 24));
+        assert!(OrbitalSpace::checked(5, 24, 5).is_err());
+        assert!(OrbitalSpace::checked(5, 4, 0).is_err());
+        // An empty spin channel is legitimate.
+        let empty = OrbitalSpace::checked(0, 5, 0).unwrap();
+        assert!(empty.active_occupied().is_empty());
+    }
+
+    /// The virtual block stops at the retained orbitals, so a dropped function
+    /// is never a virtual.
+    #[test]
+    fn blocks_leave_the_padding_out() {
+        let c = padded_example();
+        let sp = OrbitalSpace::checked(1, retained_mo_count(&c).unwrap(), 0).unwrap();
+        let (occ, vir) = sp.active_blocks(&c).unwrap();
+        assert_eq!(occ, ndarray::array![[1.0], [0.0]]);
+        assert_eq!(vir, ndarray::array![[2.0], [3.0]]);
+        let wide = OrbitalSpace::checked(1, 5, 0).unwrap();
+        assert!(wide.active_blocks(&c).is_err());
+    }
+
+    #[test]
+    fn spaces_of_closed_and_open_shells() {
+        let closed = OrbitalSpaces::restricted(&molecule(NH2, -1, 1), 24, 1).unwrap();
+        assert_eq!(closed.closed_shell().unwrap().active_occupied().len(), 4);
+        assert!(closed.alpha_beta().is_err());
+        assert_eq!(closed.spins().count(), 1);
+
+        let radical = molecule(NH2, 0, 2);
+        assert!(OrbitalSpaces::restricted(&radical, 24, 1).is_err());
+        let open = OrbitalSpaces::unrestricted(&radical, [24, 23], 1).unwrap();
+        assert!(open.closed_shell().is_err());
+        let [a, b] = open.alpha_beta().unwrap();
+        assert_eq!((a.nocc, a.nvir, b.nocc, b.nvir), (4, 19, 3, 19));
+        assert_eq!(open.frozen_core(), 1);
+        // Freezing all of the smaller spin is an error of the whole reference.
+        assert!(OrbitalSpaces::unrestricted(&radical, [24, 24], 4).is_err());
+        let mut mismatched = radical;
+        mismatched.multiplicity = 1;
+        assert!(spin_occupations(&mismatched).is_err());
+    }
 
     fn padded_example() -> Array2<f64> {
         ndarray::array![[1.0, 2.0, 0.0, 0.0], [0.0, 3.0, 0.0, 0.0]]

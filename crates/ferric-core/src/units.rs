@@ -23,6 +23,16 @@ pub const ANGSTROM_TO_BOHR: f64 = 1.0 / BOHR_RADIUS_ANGSTROM;
 /// inverse length in Å⁻¹ (e.g. a range-separation ω) times this is Bohr⁻¹.
 pub const BOHR_TO_ANGSTROM: f64 = BOHR_RADIUS_ANGSTROM;
 
+/// Bohr⁻¹ per Å⁻¹: an inverse length in Å⁻¹ times this is Bohr⁻¹. The same
+/// value as [`crate::units::BOHR_TO_ANGSTROM`], kept under this name for
+/// the ω conversions that read it.
+pub const BOHR_INV_PER_ANG_INV: f64 = BOHR_TO_ANGSTROM;
+
+/// Bohr per Ångström. Attenuation radii r₀ are quoted in Å; every ferric internal length
+/// (grid coordinates, `Operator::terfc`'s `distance`) is in Bohr. The same
+/// value as [`crate::units::ANGSTROM_TO_BOHR`].
+pub const BOHR_PER_ANG: f64 = ANGSTROM_TO_BOHR;
+
 /// The Hartree in joules (CODATA 2010, the set the Bohr radius above comes from).
 pub const HARTREE_JOULE: f64 = 4.359_744_34e-18;
 

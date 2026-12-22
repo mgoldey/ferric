@@ -315,8 +315,25 @@ fn u_energy_aux_major(
         crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes),
     )?;
 
-    let inter_a = compute_rpa_intermediates_spin(mol, obs, dfbs, op, scf, config, true)?;
-    let inter_b = compute_rpa_intermediates_spin(mol, obs, dfbs, op, scf, config, false)?;
+    let spaces = scf.orbital_spaces(mol, config.frozen_core)?;
+    let inter_a = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        scf,
+        &spaces,
+        config.memory_budget_bytes,
+        true,
+    )?;
+    let inter_b = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        scf,
+        &spaces,
+        config.memory_budget_bytes,
+        false,
+    )?;
 
     // DEBIT the shared pool for BOTH spins' b_ov, held for the rest of this
     // function -- which is exactly how long they are resident.
@@ -882,8 +899,25 @@ pub fn compute_u_mp2_amplitudes(
             .saturating_mul(nv2)
             .saturating_mul(8)
     };
-    let inter_a = compute_rpa_intermediates_spin(mol, obs, dfbs, op, scf, config, true)?;
-    let inter_b = compute_rpa_intermediates_spin(mol, obs, dfbs, op, scf, config, false)?;
+    let spaces = scf.orbital_spaces(mol, config.frozen_core)?;
+    let inter_a = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        scf,
+        &spaces,
+        config.memory_budget_bytes,
+        true,
+    )?;
+    let inter_b = compute_rpa_intermediates_spin(
+        obs,
+        dfbs,
+        op,
+        scf,
+        &spaces,
+        config.memory_budget_bytes,
+        false,
+    )?;
 
     // Taken AFTER the two builds, for the reason spelled out in `u_ri_mp2`:
     // a b_ov reservation held ACROSS `compute_rpa_intermediates_spin` is
@@ -2723,26 +2757,11 @@ mod tests {
             .with_density_conv(1e-8);
         let uhf = solve_uhf(&ctx, &mol, &obs, &bounds, &uhf_cfg).unwrap();
 
-        let inter_a = compute_rpa_intermediates_spin(
-            &mol,
-            &obs,
-            &dfbs,
-            op,
-            &uhf,
-            &RiMp2Config::default(),
-            true,
-        )
-        .unwrap();
-        let inter_b = compute_rpa_intermediates_spin(
-            &mol,
-            &obs,
-            &dfbs,
-            op,
-            &uhf,
-            &RiMp2Config::default(),
-            false,
-        )
-        .unwrap();
+        let spaces = uhf.orbital_spaces(&mol, 0).unwrap();
+        let inter_a =
+            compute_rpa_intermediates_spin(&obs, &dfbs, op, &uhf, &spaces, None, true).unwrap();
+        let inter_b =
+            compute_rpa_intermediates_spin(&obs, &dfbs, op, &uhf, &spaces, None, false).unwrap();
         let eps_a: &[f64] = &uhf.eps_alpha;
         let eps_b: &[f64] = uhf.eps_beta.as_deref().unwrap_or(&uhf.eps_alpha);
 

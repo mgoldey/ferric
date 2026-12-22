@@ -168,6 +168,7 @@
 //! kcal/mol vs plain MP2/aTZ's 8.28). It is a noncovalent-interaction method.
 
 use ferric_core::mol::Molecule;
+use ferric_core::units::BOHR_PER_ANG;
 use ferric_core::FerricError;
 use ferric_dft::grid::{build_atomic_grid, AtomicGridConfig};
 use ferric_dft::libxc::Vv10Params;
@@ -181,11 +182,6 @@ use ferric_scf::ScfResult;
 
 use crate::rimp2::{ri_mp2_spin_components, RiMp2Config, SpinComponents};
 use crate::u_rimp2::{u_ri_mp2, URiMp2Components};
-
-/// Bohr per Ångström. The paper quotes r₀ in Å; every ferric internal length
-/// (grid coordinates, `Operator::terfc`'s `distance`) is in Bohr. The same
-/// value as [`ferric_core::units::ANGSTROM_TO_BOHR`].
-pub const BOHR_PER_ANG: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
 
 /// Which short-range attenuator multiplies the MP2 correlation operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
