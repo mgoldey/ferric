@@ -1792,11 +1792,6 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         match method {
             "rhf" => run_rhf(&cfg, &bs, prep, &result, &scf_cert),
             "ksdft" => run_ksdft(&cfg, &bs, prep, &result, dispersion.as_ref(), &scf_cert),
-            "ccsd" => run_ccsd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-            "linlccd" => run_linlccd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-            "ccd" => run_ccd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-            "ccsd(t)" => run_ccsd_t(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-            "eom-ccsd" => run_eom_ccsd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
             "tda" | "tddft" => run_tddft_arm(
                 &cfg,
                 &sys,
@@ -6165,7 +6160,7 @@ fn preflight_linlccd(
     sys: &PreparedSystem,
     budget: Option<usize>,
 ) -> Result<(), CliError> {
-    if cfg.method.kind != "linlccd" || !matches!(cfg.local_model(), Ok(None)) {
+    if !matches!(cfg.local_model(), Ok(None)) {
         return Ok(());
     }
     let mol = sys.mol();
@@ -6268,26 +6263,16 @@ fn local_drpa_memory(
     }))
 }
 
-/// The local method `method` runs under `model`, as the shared early memory
-/// check sees it (`ferric_mp2::local_memory`): the route and solver settings
-/// the run takes after the SCF, at the smallest ε of the run. `None` for a
-/// kind with no local route here (`opmp3` is checked by [`preflight_opmp3`]).
-fn local_memory_model(
+/// The local LinLCCD under `model`, at its smallest ε.
+fn local_linlccd_memory(
     cfg: &Config,
-    method: &str,
     model: &config::LocalModel,
-    (frozen_core, budget): (usize, Option<usize>),
-) -> Result<Option<Box<dyn ferric_mp2::local_memory::LocalMemoryModel>>, CliError> {
-    if let Some(memory) = methods::entry(method).local_memory {
-        return memory(cfg, model, frozen_core, budget).map(Some);
-    }
-    let eps = model.smallest_eps();
-    Ok(Some(match method {
-        "linlccd" => Box::new(ferric_cc::linlccd_amplitude::LocalLinLccdMemory {
-            eps,
-            variant: cfg.mp2.linlccd_variant().map_err(CliError::msg)?,
-        }),
-        _ => return Ok(None),
+    _frozen_core: usize,
+    _budget: Option<usize>,
+) -> Result<Box<dyn ferric_mp2::local_memory::LocalMemoryModel>, CliError> {
+    Ok(Box::new(ferric_cc::linlccd_amplitude::LocalLinLccdMemory {
+        eps: model.smallest_eps(),
+        variant: cfg.mp2.linlccd_variant().map_err(CliError::msg)?,
     }))
 }
 
@@ -6305,21 +6290,21 @@ fn local_refusal(method: &str, e: ferric_core::FerricError) -> CliError {
 /// the SCF (`ferric_mp2::local_memory::local_memory_check`), on the shapes
 /// known now. Every basis function counts as an orbital, so a linearly
 /// dependent basis can be refused here and admitted after the SCF, never the
-/// reverse.
+/// reverse. The kind's row gives its route and solver settings, at the
+/// smallest ε of the run; `opmp3` is checked by [`preflight_opmp3`].
 fn preflight_local(
     cfg: &Config,
     sys: &PreparedSystem,
     method: &str,
     budget: Option<usize>,
 ) -> Result<(), CliError> {
-    let Ok(Some(model)) = cfg.local_model() else {
+    let (Ok(Some(model)), Some(memory)) = (cfg.local_model(), methods::entry(method).local_memory)
+    else {
         return Ok(());
     };
     let mol = sys.mol();
     let frozen_core = cfg.mp2.frozen_core.resolve(mol);
-    let Some(mem) = local_memory_model(cfg, method, &model, (frozen_core, budget))? else {
-        return Ok(());
-    };
+    let mem = memory(cfg, &model, frozen_core, budget)?;
     let (_, dfbs) = correlation_aux(cfg, sys)?;
     let shapes = ferric_mp2::local_memory::LocalShapes::pre_scf(
         mol,
@@ -6343,7 +6328,6 @@ pub(crate) fn preflight_correlation(
     method: &str,
     budget: Option<usize>,
 ) -> Result<(), CliError> {
-    preflight_linlccd(cfg, sys, budget)?;
     preflight_opmp3(cfg, sys, budget)?;
     if let Some(preflight) = methods::entry(method).preflight {
         preflight(cfg, sys, budget)?;

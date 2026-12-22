@@ -667,6 +667,9 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         open_shell_hint: Some(UCCSD_ENERGY_ONLY),
         keys: mp2_keys(&[MP2_COMMON]),
         logs_result: true,
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_ccsd(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -677,6 +680,9 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         ),
         keys: mp2_keys(&[MP2_COMMON]),
         logs_result: true,
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_ccd(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -684,6 +690,9 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         open_shell_hint: Some(UCCSD_ENERGY_ONLY),
         keys: mp2_keys(&[MP2_COMMON]),
         logs_result: true,
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_ccsd_t(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -694,6 +703,9 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         ),
         keys: mp2_keys(&[MP2_COMMON]),
         logs_result: true,
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_eom_ccsd(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -705,6 +717,11 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             ..Keys::NONE
         }),
         logs_result: true,
+        preflight: Some(crate::preflight_linlccd),
+        local_memory: Some(crate::local_linlccd_memory),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_linlccd(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {
