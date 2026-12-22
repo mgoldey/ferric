@@ -1,0 +1,27 @@
+start benzene
+memory total 4000 mb
+geometry units angstrom noautoz nocenter noautosym
+C      0.00000000     1.39679200     0.00000000
+C      1.20965700     0.69839600     0.00000000
+C      1.20965700    -0.69839600     0.00000000
+C      0.00000000    -1.39679200     0.00000000
+C     -1.20965700    -0.69839600     0.00000000
+C     -1.20965700     0.69839600     0.00000000
+H      0.00000000     2.48421200     0.00000000
+H      2.15139000     1.24210600     0.00000000
+H      2.15139000    -1.24210600     0.00000000
+H      0.00000000    -2.48421200     0.00000000
+H     -2.15139000    -1.24210600     0.00000000
+H     -2.15139000     1.24210600     0.00000000
+end
+basis spherical
+  * library def2-svp
+end
+dft
+  xc pbe0
+  grid lebedev 75 11
+  convergence energy 1e-10 density 1e-8
+  direct
+  noprint "final vectors analysis"
+end
+task dft energy

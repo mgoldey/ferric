@@ -20,9 +20,7 @@ for case, title in CASES:
     if not codes:
         continue
     out.append(f"### {title}\n")
-    out.append(
-        "Wall time per run, seconds (whole process, 4 threads; median of 3 under 20 s):\n"
-    )
+    out.append("Wall time per run, seconds (whole process):\n")
     out.append("| n | atoms | nbf | " + " | ".join(codes) + " |")
     out.append("|---:|---:|---:|" + "---:|" * len(codes))
     for n in ns:

@@ -2,13 +2,15 @@
 #
 #   make benchmarks            full timing set (heavy: hours, all THREADS cores)
 #   make smoke                 one water, one thread, every code (seconds)
+#   make parity                energy checks against PySCF, Psi4 and NWChem
+#   make ci-timings            short water-chain series (n = NS), into $(OUT)/
 #   make shell                 interactive shell in the image
 #
-# ferric comes out of the repository's own Dockerfile (image ferric-base), so
+# ferric comes out of the repository's own Dockerfile (stage ferric-payload), so
 # the binary under test is the one that file builds from this checkout.
+# JOBS caps its compile jobs.
 
 IMAGE ?= ferric-crosscode
-BASE_IMAGE ?= ferric-base
 DOCKER ?= docker
 FERRIC_ROOT ?= ../..
 STAGE := ferric
@@ -21,31 +23,29 @@ CASES ?= pbe0-df,pbe0-exact,pbe0-exact-link,rimp2
 CODES ?= ferric,pyscf,psi4,nwchem
 NS ?= 1,2,4,8,16,32
 RESULTS ?= results.json
+# Where parity and ci-timings write; ignored by git.
+OUT ?= out
+# Extra `docker run` flags, e.g. -e OPENBLAS_CORETYPE=Haswell.
+EXTRA_RUN_FLAGS ?=
 
 # Run as the calling user so files written to the bind mount are not root's.
 # NWChem's shared-memory segments need far more than Docker's 64 MB /dev/shm
 # (the 96-atom run aborts in ARMCI gmr_create without this).
 RUN_FLAGS := --rm --init --user $(shell id -u):$(shell id -g) \
-	--shm-size=8g -e THREADS=$(THREADS) -v $(CURDIR):/work -w /work
+	--shm-size=8g -e THREADS=$(THREADS) -v $(CURDIR):/work -w /work $(EXTRA_RUN_FLAGS)
 
-.PHONY: all build-base extract-ferric build run shell smoke benchmarks clean
+.PHONY: all extract-ferric build run shell smoke parity ci-timings benchmarks clean
 
 all: build
 
-build-base:
-	cd $(FERRIC_ROOT) && $(DOCKER) build -f Dockerfile -t $(BASE_IMAGE) .
-
-# Copy the ferric binary and its two private libraries out of the base image.
-extract-ferric: build-base
-	-$(DOCKER) rm -f ferric-extract
+# Export the ferric binary and its two private libraries from the repository's
+# Dockerfile (stage ferric-payload) into $(STAGE)/. `make build` copies whatever
+# is in $(STAGE)/, so a ferric built some other way can be put there instead.
+extract-ferric:
 	rm -rf $(STAGE)
-	mkdir -p $(STAGE)/bin $(STAGE)/lib
-	$(DOCKER) create --name ferric-extract $(BASE_IMAGE)
-	$(DOCKER) cp -L ferric-extract:/usr/local/bin/ferric $(STAGE)/bin/ferric
-	$(DOCKER) cp -L ferric-extract:/opt/libint2/lib/libint2.so $(STAGE)/lib/libint2.so
-	$(DOCKER) cp -L ferric-extract:/opt/libxc/lib/libxc.so.15 $(STAGE)/lib/libxc.so.15
-	$(DOCKER) rm ferric-extract
-	chmod +x $(STAGE)/bin/ferric
+	cd $(FERRIC_ROOT) && DOCKER_BUILDKIT=1 $(DOCKER) build --target ferric-payload \
+		$(if $(JOBS),--build-arg JOBS=$(JOBS)) \
+		--output type=local,dest=$(CURDIR)/$(STAGE) .
 
 # The image copies $(STAGE)/, so it must exist; stage it once if it does not.
 # `make extract-ferric build` refreshes ferric after a source change.
@@ -64,6 +64,24 @@ smoke: build
 		python3 tools/run_timings.py inputs /tmp/smoke.json \
 		"pbe0-df,pbe0-exact,rimp2" "$(CODES)" "1" --repeats 1 --require-ok
 
+# Unit checks of the runner, then every committed parity input in all four codes.
+parity: build
+	$(DOCKER) run $(RUN_FLAGS) -e PYTHONDONTWRITEBYTECODE=1 $(IMAGE) bash -ec '\
+		python3 -m unittest discover -s tools; \
+		python3 tools/compare.py inputs $(OUT) --check'
+
+# Finished rows would be skipped, so the results file starts empty. The table is
+# written even when a run failed; the target still fails then.
+ci-timings: build
+	mkdir -p $(OUT)
+	rm -f $(OUT)/timings.json
+	$(DOCKER) run $(RUN_FLAGS) $(IMAGE) bash -c '\
+		python3 tools/run_timings.py inputs $(OUT)/timings.json \
+			"pbe0-df,pbe0-exact,rimp2" "$(CODES)" "$(NS)" \
+			--repeats 1 --timeout $(TIMEOUT) --require-ok; rc=$$?; \
+		python3 tools/summarize.py $(OUT)/timings.json > $(OUT)/timings.md; \
+		cat $(OUT)/timings.md; exit $$rc'
+
 benchmarks: build
 	$(DOCKER) run $(RUN_FLAGS) $(IMAGE) bash -ec '\
 		python3 tools/run_timings.py inputs $(RESULTS) "$(CASES)" "$(CODES)" "$(NS)" \
@@ -72,4 +90,4 @@ benchmarks: build
 		python3 tools/run_nwchem_compare.py inputs results-nwchem-link.json pbe0-exact-link 3'
 
 clean:
-	rm -rf $(STAGE)
+	rm -rf $(STAGE) $(OUT)
