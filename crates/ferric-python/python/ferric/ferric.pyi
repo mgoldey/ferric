@@ -10489,7 +10489,8 @@ class CasScfResult:
     stability_verdict: str | None
     """``"STABLE"``, ``"UNSTABLE"`` (a saddle), ``"MARGINAL"`` (``|lambda|``
     at the 1e-6 Ha noise floor) or ``"INDETERMINATE (eigensolver not
-    converged)"``; None without a check."""
+    converged)"`` (also when the eigenvalue found is not negative but was not
+    confirmed as the lowest); None without a check."""
     stability_follow_steps: int
     """Steps taken along negative modes with ``casscf_stability="follow"``."""
     @property

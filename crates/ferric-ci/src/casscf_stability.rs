@@ -59,7 +59,9 @@ use crate::sigma::DirectSigma;
 use crate::strings::enumerate_strings;
 use ferric_core::FerricError;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
-use ferric_scf::stability::{davidson_lowest, StabilityConfig, StabilityVerdict};
+use ferric_scf::stability::{
+    davidson_lowest, unconfirmed_lowest_note, StabilityConfig, StabilityVerdict,
+};
 use ndarray::{s, Array2, ArrayView2};
 use std::cell::Cell;
 
@@ -145,8 +147,14 @@ pub struct CasScfStability {
     pub iterations: usize,
     /// CI-relaxed Hessian-vector products (one CI linear solve each).
     pub products: usize,
-    /// The Davidson block met [`STABILITY_CONV_THRESH`].
+    /// The pair met [`STABILITY_CONV_THRESH`]: an eigenpair, not necessarily
+    /// the lowest.
     pub converged: bool,
+    /// The Davidson confirmed the pair as the lowest
+    /// ([`ferric_scf::stability::LowestEigenpair::lowest_confirmed`]).
+    pub lowest_confirmed: bool,
+    /// Residual norms of the tracked roots, lowest first.
+    pub block_residuals: Vec<f64>,
     /// Worst relative residual of the CI linear solves.
     pub ci_response_residual: f64,
     /// `max(STABILITY_NOISE_FLOOR, residual)`: `|λ|` at or below it is not
@@ -164,14 +172,15 @@ impl CasScfStability {
     /// The four-way verdict of [`ferric_scf::stability::StabilityVerdict`].
     /// A negative eigenvalue below the floor is a saddle even when the
     /// Davidson did not converge (Rayleigh–Ritz bounds `λ_min` from above);
-    /// any other unconverged solve, Davidson or CI response, proves nothing.
+    /// any other unconverged solve, Davidson or CI response, proves nothing,
+    /// nor does a value the tracked block did not confirm as the lowest.
     pub fn verdict(&self) -> StabilityVerdict {
         let ci_ok = self.ci_response_residual <= 10.0 * CI_RESPONSE_RTOL;
         if !ci_ok {
             StabilityVerdict::Indeterminate
         } else if self.lowest_eigenvalue < -self.noise_floor {
             StabilityVerdict::Unstable
-        } else if !self.converged {
+        } else if !self.converged || !self.lowest_confirmed {
             StabilityVerdict::Indeterminate
         } else if self.lowest_eigenvalue.abs() <= self.noise_floor {
             StabilityVerdict::Marginal
@@ -191,6 +200,9 @@ impl CasScfStability {
             self.residual,
             self.products
         );
+        if self.verdict() == StabilityVerdict::Indeterminate && !self.lowest_confirmed {
+            out.push_str(&unconfirmed_lowest_note(&self.block_residuals));
+        }
         if let Some(e0) = self.energy_before_follow {
             out.push_str(&format!(
                 "; {} step(s) along negative modes from E = {e0:.10} Ha",
@@ -439,6 +451,8 @@ impl CasScfProblem<'_> {
             iterations: r.iterations,
             products: products.get(),
             converged: r.converged,
+            lowest_confirmed: r.lowest_confirmed,
+            block_residuals: r.block_residuals,
             ci_response_residual: worst.get(),
             noise_floor: STABILITY_NOISE_FLOOR.max(r.residual),
             follow_steps: 0,

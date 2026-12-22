@@ -566,7 +566,7 @@ $10^{-6}$ Ha), preconditioned by `approx_hessian_diag`.
 
 **Verdicts.** `UNSTABLE` if $\lambda < -10^{-6}$, `MARGINAL` if
 $|\lambda| \le 10^{-6}$, `INDETERMINATE` if Davidson or a CI solve missed
-its threshold, else `STABLE`. `follow` rotates the orbitals by $0.3$ along
+its threshold or the tracked roots did not confirm $\lambda$ as the lowest, else `STABLE`. `follow` rotates the orbitals by $0.3$ along
 the eigenvector (the sign with the lower energy, halving up to 3 times when
 neither lowers it), re-optimizes and checks again, at most 5 times; the
 energy before the first step is kept on the result.

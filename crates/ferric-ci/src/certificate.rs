@@ -238,6 +238,8 @@ mod tests {
             iterations: 5,
             products: 30,
             converged: true,
+            lowest_confirmed: true,
+            block_residuals: vec![1e-7, 1e-6],
             ci_response_residual: 1e-11,
             noise_floor: crate::casscf_stability::STABILITY_NOISE_FLOOR,
             follow_steps: 0,
@@ -275,6 +277,29 @@ mod tests {
         assert!(c.measured_error.is_some());
         assert_eq!(c.warnings.len(), 1);
         assert!(c.warnings[0].contains("MARGINAL"), "{:?}", c.warnings);
+        // A positive value the block did not confirm is not called stable; a
+        // negative one is a saddle whatever the block says.
+        let unconfirmed = |lambda: f64| CasScfStability {
+            lowest_confirmed: false,
+            block_residuals: vec![1e-7, 3e-4],
+            ..checked(lambda)
+        };
+        let c = casscf_certificate(
+            &CasScfResult {
+                stability: Some(unconfirmed(0.04)),
+                ..result(true)
+            },
+            &cas(),
+        );
+        assert_eq!(c.warnings.len(), 1);
+        for part in ["INDETERMINATE", "3.0e-4", "max_iter"] {
+            assert!(c.warnings[0].contains(part), "{part}: {:?}", c.warnings);
+        }
+        assert_eq!(
+            unconfirmed(-0.01).verdict(),
+            StabilityVerdict::Unstable,
+            "a negative eigenvalue proves the saddle"
+        );
         let singlet = CasScfConfig {
             n_elec_active: (3, 3),
             ..cas()

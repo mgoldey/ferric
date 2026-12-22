@@ -358,6 +358,8 @@ fn stability_json(st: Option<&ferric_ci::CasScfStability>) -> serde_json::Value 
             "verdict": s.verdict().label(),
             "noise_floor": s.noise_floor,
             "residual": s.residual,
+            "lowest_confirmed": s.lowest_confirmed,
+            "tracked_residuals": s.block_residuals,
             "products": s.products,
             "follow_steps": s.follow_steps,
             "energy_before_follow": s.energy_before_follow,

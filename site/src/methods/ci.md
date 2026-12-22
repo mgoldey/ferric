@@ -184,7 +184,7 @@ determinant count.
 
 The verdict is `STABLE`, `UNSTABLE` ($\lambda_\text{min} < -10^{-6}$),
 `MARGINAL` ($|\lambda_\text{min}| \le 10^{-6}$) or `INDETERMINATE` (Davidson
-or a CI response did not converge). An `UNSTABLE` point is a saddle: its
+did not converge on a lowest eigenvalue, or a CI response did not converge). An `UNSTABLE` point is a saddle: its
 certificate is capped to not graded and leaves the PySCF anchor scope.
 Python exposes `stability_lowest_eigenvalue`, `stability_verdict` and
 `stability_follow_steps` (`None` with `"off"`); the CLI prints the verdict

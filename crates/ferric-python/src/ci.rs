@@ -243,7 +243,8 @@ struct PyCasScfResult {
     #[pyo3(get)]
     stability_lowest_eigenvalue: Option<f64>,
     /// Verdict of that check: "STABLE", "UNSTABLE" (a saddle), "MARGINAL"
-    /// or "INDETERMINATE ..."; `None` without a check.
+    /// or "INDETERMINATE ..." (also when the eigenvalue found is not negative
+    /// but was not confirmed as the lowest); `None` without a check.
     #[pyo3(get)]
     stability_verdict: Option<String>,
     /// Steps taken along negative modes (`casscf_stability="follow"`).
