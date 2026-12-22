@@ -396,6 +396,15 @@ the files only.
 
 ### Fixed
 
+- **BSE with a frozen core.** `run_bse_tda`, `run_bse_full` and the CLI
+  `"bse-tda"` kind stopped with "qp_mos index 0 is in the frozen-core block"
+  whenever `frozen_core > 0`; they now run on an RHF reference. The frozen
+  orbitals are absent from W, from the self-energy sum and from the `(ia)`
+  space, and get no quasiparticle energy: `BseResult.eps_qp[p]` is orbital
+  `frozen_core + p`. Compared with an independent numpy BSE for water /
+  cc-pVDZ with the O 1s frozen, TDA and full. A frozen core together with
+  `xc=` is refused before the SCF (`UnsupportedError`), and in Rust so is a
+  `PdepRpaConfig::frozen_core` that differs from the BSE's.
 - **Open-shell SCF that stalls under DIIS now turns on a level shift.** A
   default UHF/UKS run whose DIIS error stops falling (the running minimum of
   `err_max` over five iterations not below 0.9x that of the five before)
