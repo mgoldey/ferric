@@ -73,7 +73,7 @@ and the [Sharp bits](https://matthew.thegoldeys.com/ferric/using/sharp-bits.html
 ## How it compares to PySCF
 
 The same nine jobs in both codes, def2-SVP, with every setting that moves an
-energy matched: exact J and K, one shared unpruned 75x302 XC grid for PBE0,
+energy matched: exact J and K, one shared unpruned 75x302 Becke grid for PBE0,
 and a four-centre RHF reference with the def2-SVP RI set for RI-MP2, all
 electrons correlated.
 
@@ -90,13 +90,11 @@ electrons correlated.
 | Benzene | RI-MP2 | 0.0020 | 1.14 | 3.13 |
 
 Wall time is the median of 3 runs on a 4-core Xeon at 2.1 GHz, each code on
-all 4 cores in its own process. Out of the box ferric's PBE0 density-fits J
-and K on a pruned 75x110 grid: benzene then takes 0.72 s, against 7.33 s for
-PySCF's default RKS, and the two default energies differ by 394 uHa (351 of
-it from ferric's coarser default grid, 40 from the fit). A nightly workflow
-fails if a matched row drifts past 1 uHa (RHF), 15 uHa (PBE0) or 5 uHa
-(RI-MP2). Settings, machine and the script:
-[benchmarks/pyscf-parity](benchmarks/pyscf-parity/README.md).
+all 4 cores in its own process (2026-12-19). A nightly workflow runs the same
+nine jobs in ferric, PySCF, Psi4 and NWChem, and fails if any of them drifts
+from ferric by more than 1 uHa (RHF), 15 uHa (PBE0) or 5 uHa (RI-MP2).
+Settings and how to run it:
+[benchmarks/crosscode](benchmarks/crosscode/README.md#energy-parity).
 
 Analytic gradients (RHF, UHF, PBE0 and RI-MP2 on def2-SVP, among others) are
 checked against central finite differences of their own energies to

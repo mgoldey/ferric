@@ -271,6 +271,175 @@ water chain n={n} (not run: Gaussian needs a license)
 """)
 
 
+# Energy parity on three molecules (tools/compare.py): every setting that moves
+# an energy is pinned to the same value in all four codes. Exact four-centre
+# J and K for RHF, PBE0 and the RI-MP2 reference; a flat 75 x 302 grid; all
+# electrons correlated; the def2-SVP RI fit set.
+PARITY_SYSTEMS = {
+    "h2o": [
+        ("O", 0.0, 0.0, 0.117790),
+        ("H", 0.0, 0.755453, -0.471161),
+        ("H", 0.0, -0.755453, -0.471161),
+    ],
+    "h2o-dimer": [
+        ("O", -1.551007, -0.114520, 0.0),
+        ("H", -1.934259, 0.762503, 0.0),
+        ("H", -0.599677, 0.040712, 0.0),
+        ("O", 1.350625, 0.111469, 0.0),
+        ("H", 1.680398, -0.373741, -0.758561),
+        ("H", 1.680398, -0.373741, 0.758561),
+    ],
+    "benzene": [
+        ("C", 0.000000, 1.396792, 0.0),
+        ("C", 1.209657, 0.698396, 0.0),
+        ("C", 1.209657, -0.698396, 0.0),
+        ("C", 0.000000, -1.396792, 0.0),
+        ("C", -1.209657, -0.698396, 0.0),
+        ("C", -1.209657, 0.698396, 0.0),
+        ("H", 0.000000, 2.484212, 0.0),
+        ("H", 2.151390, 1.242106, 0.0),
+        ("H", 2.151390, -1.242106, 0.0),
+        ("H", 0.000000, -2.484212, 0.0),
+        ("H", -2.151390, -1.242106, 0.0),
+        ("H", -2.151390, 1.242106, 0.0),
+    ],
+}
+
+
+def parity_ferric(method, name, atoms, d):
+    (d / f"{name}.xyz").write_text(f"{len(atoms)}\n{name}\n{xyz_lines(atoms)}\n")
+    scf = "[scf]\nmax_iter = 200\nenergy_conv = 1e-10\ndensity_conv = 1e-8\ndf_guess = false\n"
+    exact = 'df_j_aux = ""\ndf_k_aux = ""\n'
+    body = {
+        "rhf": f'[method]\nkind = "rhf"\n\n{scf}{exact}',
+        "pbe0": (
+            '[method]\nkind = "ksdft"\n\n[dft]\nfunctional = "PBE0"\n'
+            f'grid_radial = {GRID_R}\ngrid_angular = {GRID_A}\ngrid_prune = "none"\ngrid_partition = "becke"\n\n'
+            f"{scf}{exact}"
+        ),
+        "rimp2": (
+            '[method]\nkind = "rimp2"\n\n[mp2]\nauxbasis = "def2-svp-rifit"\n\n'
+            f'{scf}jk = "exact"\n'
+        ),
+    }[method]
+    (d / f"{name}.toml").write_text(
+        f'[molecule]\nxyz = "{name}.xyz"\n\n[basis]\nname = "def2-svp"\n\n{body}'
+    )
+
+
+def parity_pyscf(method, name, atoms, d):
+    atom = "\n".join(f"    {s} {x:.8f} {y:.8f} {z:.8f}" for s, x, y, z in atoms)
+    tight = "mf.conv_tol = 1e-10\nmf.conv_tol_grad = 1e-6\nmf.max_cycle = 200"
+    if method == "rhf":
+        imports = "from pyscf import gto, scf"
+        calc = f"mf = scf.RHF(mol)\n{tight}\ne = mf.kernel()"
+    elif method == "pbe0":
+        imports = "from pyscf import dft, gto"
+        calc = (
+            f'mf = dft.RKS(mol, xc="pbe0")\n{tight}\n'
+            f"mf.grids.atom_grid = ({GRID_R}, {GRID_A})\nmf.grids.prune = None\n"
+            "mf.grids.radii_adjust = dft.radi.becke_atomic_radii_adjust\n"
+            "e = mf.kernel()"
+        )
+    else:
+        imports = "from pyscf import gto, scf\nfrom pyscf.mp.dfmp2 import DFMP2"
+        calc = (
+            f"mf = scf.RHF(mol)\n{tight}\nmf.kernel()\n"
+            'pt = DFMP2(mf)\npt.with_df.auxbasis = "def2-svp-ri"\npt.kernel()\n'
+            "e = mf.e_tot + pt.e_corr"
+        )
+    (d / f"{name}.py").write_text(f'''{imports}
+
+mol = gto.M(
+    atom="""
+{atom}
+""",
+    basis="def2-svp",
+    unit="Angstrom",
+    verbose=0,
+)
+{calc}
+print(f"FINAL_ENERGY {{e:.10f}}")
+''')
+
+
+def parity_psi4(method, name, atoms, d):
+    opts, call = {
+        "rhf": ("scf_type pk", "energy('scf')"),
+        "pbe0": (
+            f"scf_type pk\n  dft_radial_points {GRID_R}\n  dft_spherical_points {GRID_A}",
+            "energy('pbe0')",
+        ),
+        "rimp2": (
+            "scf_type pk\n  mp2_type df\n  df_basis_mp2 def2-svp-ri\n  freeze_core false",
+            "energy('mp2')",
+        ),
+    }[method]
+    (d / f"{name}.in").write_text(f"""memory 4 gb
+molecule {{
+0 1
+{xyz_lines(atoms)}
+symmetry c1
+no_reorient
+no_com
+}}
+set {{
+  basis def2-svp
+  {opts}
+  e_convergence 1e-10
+  d_convergence 1e-8
+}}
+e = {call}
+print_out("FINAL_ENERGY %.10f\\n" % e)
+""")
+
+
+def nwchem_basis(name, elements):
+    """A PySCF basis as an NWChem block, for sets NWChem does not ship."""
+    from pyscf import gto
+
+    lines = ['basis "ri-mp2 basis" spherical']
+    for element in elements:
+        for shell in gto.basis.load(name, element):
+            lines.append(f"{element} {'SPDFGHI'[shell[0]]}")
+            lines += [" ".join(f"{x:.10f}" for x in row) for row in shell[1:]]
+    return "\n".join([*lines, "end"])
+
+
+def parity_nwchem(method, name, atoms, d):
+    scf = "scf\n  rhf\n  thresh 1e-8\n  tol2e 1e-12\n  direct\nend\n"
+    if method == "rhf":
+        body = f"{scf}task scf energy\n"
+    elif method == "pbe0":
+        body = (
+            f"dft\n  xc pbe0\n  grid lebedev {GRID_R} 11\n"
+            "  convergence energy 1e-10 density 1e-8\n  direct\n"
+            '  noprint "final vectors analysis"\nend\ntask dft energy\n'
+        )
+    else:
+        elements = sorted({a[0] for a in atoms})
+        body = (
+            f"{nwchem_basis('def2-svp-ri', elements)}\n{scf}"
+            "mp2\n  freeze 0\nend\ntask rimp2 energy\n"
+        )
+    (d / f"{name}.nw").write_text(f"""start {name}
+memory total 4000 mb
+geometry units angstrom noautoz nocenter noautosym
+{xyz_lines(atoms)}
+end
+basis spherical
+  * library def2-svp
+end
+{body}""")
+
+
+PARITY_WRITERS = {
+    "ferric": parity_ferric,
+    "pyscf": parity_pyscf,
+    "psi4": parity_psi4,
+    "nwchem": parity_nwchem,
+}
+
 WRITERS = {
     "ferric": ferric,
     "pyscf": pyscf,
@@ -297,6 +466,12 @@ if len(sys.argv) <= 2:
         d = OUT / "pbe0-exact" / code
         d.mkdir(parents=True, exist_ok=True)
         WRITERS[code]("pbe0-exact", 32, chain(32), d)
+    for method in ("rhf", "pbe0", "rimp2"):
+        for code, write in PARITY_WRITERS.items():
+            d = OUT / "parity" / method / code
+            d.mkdir(parents=True, exist_ok=True)
+            for name, atoms in PARITY_SYSTEMS.items():
+                write(method, name, atoms, d)
     d = OUT / "pbe0-exact-link" / "ferric"
     d.mkdir(parents=True, exist_ok=True)
     for n in (16, 32):
