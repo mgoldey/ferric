@@ -243,12 +243,12 @@ fn respects_the_memory_budget() {
     let free = GridLrCoulomb::new(&prep, OMEGA, 1.0, 10.0, 1e-11, None).unwrap();
     let roomy = GridLrCoulomb::new(&prep, OMEGA, 1.0, 10.0, 1e-11, Some(1 << 30)).unwrap();
     let d = Array2::<f64>::eye(prep.nbasis());
-    // Thread-local grids are summed in scheduling order, so equal to rounding.
+    // The budget changes no width the sum order reads: identical bits.
     let (a, b) = (
         free.build(&d).unwrap().energy,
         roomy.build(&d).unwrap().energy,
     );
-    assert!((a - b).abs() < 1e-10 * a.abs(), "{a} vs {b}");
+    assert_eq!(a.to_bits(), b.to_bits(), "{a} vs {b}");
 }
 
 /// The budget bounds the stored grids and a build's scratch TOGETHER, also
@@ -258,14 +258,14 @@ fn respects_the_memory_budget() {
 fn a_build_is_budgeted_with_the_stored_grids() {
     let (_, prep) = ethane();
     let d = Array2::<f64>::eye(prep.nbasis());
-    // Many threads, so one build's scratch (a grid per thread) exceeds the
-    // set-up scratch and the budget below admits construction.
+    // One build's scratch (a band of group grids) exceeds the set-up
+    // scratch, so the budget below admits construction.
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(32)
         .build()
         .unwrap();
     let probe = GridLrCoulomb::new(&prep, OMEGA, 1.0, 10.0, 1e-11, None).unwrap();
-    let (stored, scratch) = (probe.memory_bytes(), probe.build_bytes(32));
+    let (stored, scratch) = (probe.memory_bytes(), probe.build_bytes());
     let tight = stored + scratch - 1;
     assert!(scratch <= tight);
     let g = GridLrCoulomb::new(&prep, OMEGA, 1.0, 10.0, 1e-11, Some(tight)).unwrap();

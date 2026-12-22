@@ -54,11 +54,11 @@
 
 use crate::gradient::integral_response_gradient_3c2c;
 use crate::oo_rimp2::{
-    build_mp2_density, compute_b_full_mo, compute_t2_and_integrals, DensityJk, OoRiMp2Result,
-    JK_THRESH,
+    b_full_residency, build_mp2_density, compute_t2_and_integrals, BFullSource, DensityJk,
+    OoRiMp2Result, JK_THRESH,
 };
 use crate::rimp2::{active_occ, cholesky_inverse_sqrt, Mp2Intermediates};
-use crate::zvector::{build_imat_ri, build_x_ov, x_ov_worker_bytes};
+use crate::zvector::{build_imat_ri_panels, build_x_ov, x_ov_worker_bytes};
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::OrbitalSpace;
@@ -153,12 +153,25 @@ pub fn oo_ri_mp2_gradient(
     let eps = &eps_sc;
 
     let tok = acc.begin("b_full, t2, MP2 density");
-    let b_full = compute_b_full_mo(obs, dfbs, op, c)?;
-    let b_ov_3d = b_full.slice(ndarray::s![.., first_occ..nocc_total, nocc_total..]);
-    let b_ov = b_ov_3d
-        .to_owned()
-        .into_shape_with_order((naux, nocc * nvir))
-        .unwrap();
+    // b_full as MO-row panels beside b_ov, t2 and x_ov: whole in memory when
+    // it fits (the bits of the whole tensor), else on disk or recomputed.
+    let source = BFullSource::build(obs, dfbs, op, None)?;
+    let nov = nocc * nvir;
+    let residency = b_full_residency(
+        naux,
+        nmo,
+        nov.saturating_mul(nov)
+            .saturating_add(naux.saturating_mul(nov).saturating_mul(2))
+            .saturating_mul(8),
+        ferric_core::memory::resolve_budget_bytes(None),
+    )?;
+    let mut b_full = source.panels(c, &residency)?;
+    let b_ov = crate::mo_factors::panel_block(
+        &mut b_full,
+        nmo,
+        (first_occ, nocc_total),
+        (nocc_total, nmo),
+    )?;
 
     let (t2, _) = compute_t2_and_integrals(&b_ov, eps, nocc, nvir, nocc_total, first_occ, naux);
 
@@ -194,8 +207,9 @@ pub fn oo_ri_mp2_gradient(
 
     // --- Imat (RI-MP2 Lagrangian matrix); see `pulay_imat_ao`.
     let im1 = acc.time("x_ov and Imat", || {
-        pulay_imat_ao(&t2, &b_ov, &b_full, &orb, naux, c)
-    });
+        pulay_imat_ao(&t2, &b_ov, &mut b_full, &orb, naux, c)
+    })?;
+    drop(b_full);
 
     let zeta_ao = energy_weighted_density(&f_mo, &dm1mo, c, nocc_total);
     let vhf_s1occ = acc.time("vhf_s1occ (J/K of 2·dm1_corr)", || {
@@ -317,11 +331,11 @@ fn relaxed_dm1_mo(
 fn pulay_imat_ao(
     t2: &[f64],
     b_ov: &Array2<f64>,
-    b_full: &ndarray::Array3<f64>,
+    b_full: &mut ferric_tensors::store::Panels<'_>,
     orb: &OrbitalSpace,
     naux: usize,
     c: &Array2<f64>,
-) -> Array2<f64> {
+) -> Result<Array2<f64>, FerricError> {
     let OrbitalSpace {
         nocc,
         nvir,
@@ -337,7 +351,7 @@ fn pulay_imat_ao(
         );
         build_x_ov(t2, b_ov, nocc, nvir, naux)
     };
-    let imat = build_imat_ri(&x_ov, b_full, orb);
+    let imat = build_imat_ri_panels(&x_ov, b_full, orb)?;
     let mut imat_pulay = imat.clone();
     for a in 0..nvir {
         let a_mo = nocc_total + a;
@@ -346,7 +360,7 @@ fn pulay_imat_ao(
             imat_pulay[(a_mo, i_mo)] = imat[(i_mo, a_mo)];
         }
     }
-    c.dot(&imat_pulay).dot(&c.t())
+    Ok(c.dot(&imat_pulay).dot(&c.t()))
 }
 
 /// Re-establish the SEMICANONICAL frame of `mos` and return

@@ -35,8 +35,7 @@ use rayon::prelude::*;
 use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 
 use crate::lmp2_amplitude::{
-    ao_to_atom, canonical_orth, cross_overlap_with_minimal_atoms, eigh, solve_spd, StageTimings,
-    VvHv,
+    canonical_orth, cross_overlap_with_minimal_atoms, eigh, solve_spd, StageTimings, VvHv,
 };
 use crate::lmp2_certificate::CertValue;
 use crate::vvhv_bsr::{
@@ -722,7 +721,7 @@ pub(crate) fn build_vvhv_local_with(
     let nocc_total = (mol.nelec() as usize) / 2;
     let (atom_group, ng) = atom_groups(mol);
     stats.n_groups = ng;
-    let a2a = ao_to_atom(obs);
+    let a2a = obs.ao_to_atom();
     let aop = Partition::from_labels(&a2a.iter().map(|&a| atom_group[a]).collect::<Vec<_>>(), ng);
     let (s_x, nmin, min_atom) = cross_overlap_with_minimal_atoms(mol, obs, obs_bs)?;
     let minp = Partition::from_labels(

@@ -26,8 +26,16 @@
 //! dressings and the QQR-screened attenuated MP2 keep their own GEMMs: routing
 //! them here was measured (C12/cc-pVDZ Laplace MP2 and SOS-MP2, 2026-12-05) to
 //! change nothing outside noise, so they were left alone.
+//!
+//! When a family's memory plan cannot hold the dense AO tensor,
+//! `plan_ao_tensor` moves it to the tensor store: `DressedRi` then reads it
+//! as panels of aux rows from scratch disk, or regenerates each panel from the
+//! integrals on every pass, with the same bits as the dense tensor.
 
 use crate::rimp2::{DressRows, MO_STREAM_CHUNK};
+use ferric_core::error::FerricError;
+use ferric_core::memory::plan::MemoryPlan;
+use ferric_tensors::store::{decide_all, Panels, Residency, StoreWant, Tier};
 use ndarray::{Array2, Array3, ArrayView2, Axis, CowArray, Ix2};
 use rayon::prelude::*;
 
@@ -110,15 +118,24 @@ pub fn whitened_oo_vv(
     v2c: &Array2<f64>,
     c_occ: &Array2<f64>,
     c_vir: Option<&Array2<f64>>,
-) -> Result<(Array2<f64>, Option<Array2<f64>>), ferric_core::error::FerricError> {
+) -> Result<(Array2<f64>, Option<Array2<f64>>), FerricError> {
     let vis = crate::rimp2::metric_inverse_sqrt(v2c, op)?;
     let ri = DressedRi::from_parts(
         ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?,
         vis,
     );
-    let boo_t = ri.flat(c_occ, c_occ);
-    let bvv_t = c_vir.map(|c_vir| ri.flat(c_vir, c_vir));
-    Ok((boo_t, bvv_t))
+    match c_vir {
+        Some(c_vir) => {
+            let mut b = ri
+                .flats(&[
+                    crate::mo_factors::MoPair::new(c_occ, c_occ),
+                    crate::mo_factors::MoPair::new(c_vir, c_vir),
+                ])?
+                .into_iter();
+            Ok((b.next().expect("oo"), b.next()))
+        }
+        None => Ok((ri.flat(c_occ, c_occ)?, None)),
+    }
 }
 
 /// Dress a 3-index MO block with the RI metric: `B^P_pq = (V^{-1/2})_{PQ} (Q|pq)`.
@@ -178,71 +195,264 @@ pub fn dress_flat(m: &Array2<f64>, x: ArrayView2<'_, f64>) -> Array2<f64> {
     })
 }
 
+/// Plan label of the AO 3-index tensor `(P|μν)` a [`DressedRi`] streams from.
+/// Every dense-AO family reserves it under this name (a `Transient`), so
+/// [`plan_ao_tensor`] can find it and re-charge it at its stored tier.
+pub const AO_TENSOR_LABEL: &str = "eri3_ao (P|mn)";
+
+/// Where a [`DressedRi`] keeps its AO tensor: decided by [`plan_ao_tensor`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AoTier {
+    /// The whole `(naux, nao, nao)` tensor in core, charged by the method's
+    /// plan only (today's behaviour, and the default).
+    Dense,
+    /// [`Panels`] of aux rows on scratch disk ([`Tier::Disk`]) or regenerated
+    /// from the integrals on each pass ([`Tier::Recompute`]).
+    Panels(Residency),
+}
+
+/// Decide where the AO tensor of a dense-AO family lives, from that method's
+/// `plan` (which reserved it as [`AO_TENSOR_LABEL`], `Transient`).
+///
+/// The AO tensor is one recomputable [`StoreWant`] of `naux` rows of `nao²`,
+/// decided by [`decide_all`] on the plan's SETUP stage: every resident (and
+/// per-worker) term of `plan` beside the AO tensor. That is the stage the
+/// tensor lives in (it is dropped once the dressed blocks are built), and that
+/// stage's peak is never above the whole plan's when the AO tensor is the
+/// largest transient, so a plan that fits keeps the tensor dense: default runs
+/// keep today's tier, bits and pool charge. When it leaves memory, the plan's
+/// AO reservation is re-declared at the panels that tier holds (two on disk,
+/// one recomputed), so the caller's `check`/`commit` sees the smaller charge.
+/// When even one panel does not fit the setup stage the plan is left as it is
+/// and the caller's own check refuses, as before.
+///
+/// Call it after attaching the pool (`with_pool`) and before `commit`. The
+/// panel width only sets the IO / integral granularity: dressing chunks sit at
+/// global aux multiples ([`crate::mo_factors`]), so the tier never changes the
+/// bits.
+pub fn plan_ao_tensor(
+    plan: &mut MemoryPlan,
+    naux: usize,
+    nao: usize,
+) -> Result<AoTier, FerricError> {
+    use ferric_core::memory::plan::{Lifetime, WidthRule};
+    let row = nao.saturating_mul(nao);
+    let mut stage = MemoryPlan::with_budget_bytes(
+        plan.budget_bytes(),
+        format!("{} [setup: AO 3-index tensor]", plan.label()),
+    );
+    for r in plan.reservations() {
+        if r.label != AO_TENSOR_LABEL && r.lifetime != Lifetime::Transient {
+            stage.reserve_sized(&r.label, r.elems, r.elem_bytes, r.lifetime, r.workers);
+        }
+    }
+    // Two panels (current + read-ahead) per row of width.
+    let panel = stage.fit_width_aligned(row.saturating_mul(2), WidthRule::up_to(naux));
+    let want = StoreWant::new(AO_TENSOR_LABEL, naux, row, panel).recomputable();
+    let Ok(decided) = decide_all(&mut stage, std::slice::from_ref(&want)) else {
+        return Ok(AoTier::Dense);
+    };
+    let r = decided[0];
+    let panels = match r.tier {
+        Tier::Memory => return Ok(AoTier::Dense),
+        Tier::Disk => 2,
+        Tier::Recompute => 1,
+    };
+    plan.reserve(
+        AO_TENSOR_LABEL,
+        row.saturating_mul(r.panel_rows).saturating_mul(panels),
+        Lifetime::Transient,
+    );
+    Ok(AoTier::Panels(r))
+}
+
+/// The AO tensor behind a [`DressedRi`].
+enum AoBacking<'a> {
+    Dense(Array3<f64>),
+    /// `(naux, nao²)` panels; behind a mutex because reading panels needs
+    /// `&mut` and the blocks are requested through `&self`.
+    Panels(std::sync::Mutex<Panels<'a>>),
+}
+
 /// Dressed RI MO blocks `B^P_pq = Σ_Q M[P,Q] (c_leftᵀ (Q|μν) c_right)[pq]` from
-/// one dense AO 3-index tensor, for every family that holds that tensor
+/// one AO 3-index tensor, for every family that holds that tensor
 /// (CC, EOM, FNO, LinLCCD, U-CCSD, MP3, LCCD).
 ///
 /// Each block is MO-transformed and dressed one `MO_STREAM_CHUNK`-row aux
 /// chunk at a time (the canonical streamer's kernels,
 /// `crate::rimp2::mo_transform_rows` and `DressRows`), so building a block
 /// holds the output plus one chunk, never a second full-size copy, and the
-/// dressing skips the zero triangle of `L⁻¹`. Drop this value to free the AO
-/// tensor.
+/// dressing skips the zero triangle of `L⁻¹`. Ask for every block a method
+/// needs in one [`blocks`](Self::blocks) call: one pass over the AO tensor.
+/// Drop this value to free the AO tensor.
 ///
-/// Why the dense AO tensor and not a `ThreeIndexSource`: the callers' memory
-/// plans already charge this tensor as a transient, and a source hard-charges
-/// its in-core tensor in the global pool a second time, which would refuse
-/// jobs that fit under a CLI pool.
-pub struct DressedRi {
-    eri3_ao: Array3<f64>,
+/// # Where the AO tensor lives
+///
+/// By default ([`new`](Self::new), [`AoTier::Dense`]) the AO tensor is a
+/// dense in-core array: the callers' memory plans already charge it as a
+/// transient. When the method's plan says it does not fit
+/// ([`plan_ao_tensor`]), [`with_tier`](Self::with_tier) builds it as
+/// [`Panels`] of aux rows, either on scratch disk or recomputed from the
+/// integrals ([`eri3_block`](ferric_integrals::threeindex::eri3_block), the
+/// same values as the dense tensor's rows) on every pass. Every tier feeds the
+/// same rows to the same global-aux dressing chunks ([`crate::mo_factors`]),
+/// so all give the same bits.
+pub struct DressedRi<'a> {
+    ao: AoBacking<'a>,
+    naux: usize,
+    nao: usize,
     m: Array2<f64>,
-    rows: DressRows,
 }
 
-impl DressedRi {
+impl<'a> DressedRi<'a> {
     /// The Coulomb-fitted (`(P|op|Q)` metric) blocks of `op`, dressed with the
-    /// inverse Cholesky factor of the metric.
+    /// inverse Cholesky factor of the metric, from a dense AO tensor.
     pub fn new(
         op: ferric_integrals::operator::Operator,
-        obs: &ferric_integrals::basis_bridge::PreparedBasis,
-        dfbs: &ferric_integrals::basis_bridge::PreparedBasis,
-    ) -> Result<Self, ferric_core::error::FerricError> {
+        obs: &'a ferric_integrals::basis_bridge::PreparedBasis,
+        dfbs: &'a ferric_integrals::basis_bridge::PreparedBasis,
+    ) -> Result<Self, FerricError> {
+        Self::with_tier(op, obs, dfbs, AoTier::Dense)
+    }
+
+    /// [`new`](Self::new) with the AO tensor where [`plan_ao_tensor`] put it.
+    pub fn with_tier(
+        op: ferric_integrals::operator::Operator,
+        obs: &'a ferric_integrals::basis_bridge::PreparedBasis,
+        dfbs: &'a ferric_integrals::basis_bridge::PreparedBasis,
+        tier: AoTier,
+    ) -> Result<Self, FerricError> {
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
         let m = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
-        let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?;
-        Ok(Self::from_parts(eri3_ao, m))
+        Ok(match tier {
+            AoTier::Dense => {
+                Self::from_parts(ferric_integrals::threeindex::eri3_tensor(op, obs, dfbs)?, m)
+            }
+            AoTier::Panels(r) => {
+                let (naux, nao) = (dfbs.nbasis(), obs.nbasis());
+                let panels =
+                    Panels::build(naux, nao * nao, AO_TENSOR_LABEL, &r, move |p0, mut out| {
+                        let blk = ferric_integrals::threeindex::eri3_block(
+                            op,
+                            obs,
+                            dfbs,
+                            p0,
+                            p0 + out.nrows(),
+                        )?;
+                        let flat = blk
+                            .into_shape_with_order((out.nrows(), nao * nao))
+                            .map_err(|e| FerricError::General(format!("AO panel shape: {e}")))?;
+                        out.assign(&flat);
+                        Ok(())
+                    })?;
+                Self {
+                    naux,
+                    nao,
+                    ao: AoBacking::Panels(std::sync::Mutex::new(panels)),
+                    m,
+                }
+            }
+        })
     }
 
     /// From a caller-built AO tensor `(naux, nao, nao)` (e.g. a screened one)
     /// and dressing factor `m` (`MᵀM = V⁻¹`).
     pub fn from_parts(eri3_ao: Array3<f64>, m: Array2<f64>) -> Self {
-        let rows = DressRows::of(&m);
-        Self { eri3_ao, m, rows }
+        Self {
+            naux: eri3_ao.shape()[0],
+            nao: eri3_ao.shape()[1],
+            ao: AoBacking::Dense(eri3_ao),
+            m,
+        }
     }
 
     /// Number of auxiliary functions.
     pub fn naux(&self) -> usize {
-        self.eri3_ao.shape()[0]
+        self.naux
+    }
+
+    /// Where the AO tensor lives.
+    pub fn tier(&self) -> Tier {
+        match &self.ao {
+            AoBacking::Dense(_) => Tier::Memory,
+            AoBacking::Panels(p) => p.lock().map(|p| p.tier()).unwrap_or(Tier::Disk),
+        }
     }
 
     /// The dressed block flattened to `(naux, nleft·nright)`.
-    pub fn flat(&self, c_left: &Array2<f64>, c_right: &Array2<f64>) -> Array2<f64> {
-        let width = c_left.ncols() * c_right.ncols();
-        dress_rows(&self.m, &self.rows, width, |q0, q1| {
-            CowArray::from(crate::rimp2::mo_transform_rows(
-                self.eri3_ao.slice(ndarray::s![q0..q1, .., ..]),
-                c_left,
-                c_right,
-            ))
-        })
+    pub fn flat(
+        &self,
+        c_left: &Array2<f64>,
+        c_right: &Array2<f64>,
+    ) -> Result<Array2<f64>, FerricError> {
+        Ok(self
+            .flats(&[crate::mo_factors::MoPair::new(c_left, c_right)])?
+            .pop()
+            .expect("one pair in, one block out"))
+    }
+
+    /// Every pair's dressed block, flattened to `(naux, nleft·nright)`, from
+    /// one pass over the AO tensor (each the bits of [`flat`](Self::flat)).
+    pub fn flats(
+        &self,
+        pairs: &[crate::mo_factors::MoPair<'_>],
+    ) -> Result<Vec<Array2<f64>>, FerricError> {
+        match &self.ao {
+            AoBacking::Dense(eri3_ao) => Ok(crate::mo_factors::dressed_mo_blocks_dense(
+                eri3_ao.view(),
+                &self.m,
+                pairs,
+                MO_STREAM_CHUNK,
+            )),
+            AoBacking::Panels(panels) => {
+                let mut panels = panels
+                    .lock()
+                    .map_err(|_| FerricError::General("DressedRi: poisoned AO panels".into()))?;
+                let mut stream = crate::mo_factors::DressStream::new(
+                    &self.m,
+                    pairs,
+                    (0, self.naux),
+                    MO_STREAM_CHUNK,
+                );
+                let nao = self.nao;
+                panels.for_each_panel(|p0, rows| {
+                    let ao = rows
+                        .into_shape_with_order((rows.nrows(), nao, nao))
+                        .map_err(|e| FerricError::General(format!("AO panel shape: {e}")))?;
+                    stream.feed(p0, ao)
+                })?;
+                Ok(stream.finish())
+            }
+        }
+    }
+
+    /// [`flats`](Self::flats) shaped `(naux, nleft, nright)`.
+    pub fn blocks(
+        &self,
+        pairs: &[crate::mo_factors::MoPair<'_>],
+    ) -> Result<Vec<Array3<f64>>, FerricError> {
+        let naux = self.naux();
+        Ok(self
+            .flats(pairs)?
+            .into_iter()
+            .zip(pairs)
+            .map(|(f, p)| {
+                f.into_shape_with_order((naux, p.left.ncols(), p.right.ncols()))
+                    .expect("(naux, nleft*nright) is contiguous")
+            })
+            .collect())
     }
 
     /// The dressed block `(naux, nleft, nright)`.
-    pub fn block(&self, c_left: &Array2<f64>, c_right: &Array2<f64>) -> Array3<f64> {
-        let shape = (self.naux(), c_left.ncols(), c_right.ncols());
-        self.flat(c_left, c_right)
-            .into_shape_with_order(shape)
-            .expect("(naux, nleft*nright) is contiguous")
+    pub fn block(
+        &self,
+        c_left: &Array2<f64>,
+        c_right: &Array2<f64>,
+    ) -> Result<Array3<f64>, FerricError> {
+        Ok(self
+            .blocks(&[crate::mo_factors::MoPair::new(c_left, c_right)])?
+            .pop()
+            .expect("one pair in, one block out"))
     }
 }
 
@@ -418,7 +628,7 @@ mod tests {
                 .unwrap()
                 .view(),
         );
-        let got = DressedRi::from_parts(eri3, m).flat(&cl, &cr);
+        let got = DressedRi::from_parts(eri3, m).flat(&cl, &cr).unwrap();
         assert!(got
             .iter()
             .zip(reference.iter())

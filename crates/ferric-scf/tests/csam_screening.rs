@@ -107,7 +107,7 @@ use ferric_scf::pairs::SignificantPairs;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 // No `Bound` import: `CsamBounds` deliberately does NOT implement that trait
 // (it underestimates -- see the header and the note at the call site below).
-use ferric_scf::screening::{CsamBounds, SchwarzBounds, ScreeningKind};
+use ferric_scf::screening::{Bound, CsamBounds, SchwarzBounds, ScreeningKind};
 
 fn load_mol(stem: &str) -> Molecule {
     Molecule::load_xyz(&format!("../../testdata/molecules/{stem}.xyz"))
@@ -139,21 +139,32 @@ fn csam_matches_schwarz_pairlist_at_threshold_zero() {
     let schwarz = SchwarzBounds::compute(op, &prep).expect("Schwarz bounds");
     let csam = CsamBounds::compute(op, &prep).expect("CSAM bounds");
 
-    let sp_schwarz = SignificantPairs::build(&schwarz, nsh, 0.0);
+    // `SignificantPairs` keeps every pair at threshold <= 0 by rule, so the
+    // zero detector counts the pairs whose diagonal bound — what the list
+    // screens on — is positive, i.e. what a positive threshold below every
+    // bound would keep.
+    let kept = |b: &dyn Bound| {
+        (0..nsh)
+            .flat_map(|i| (0..nsh).map(move |j| (i, j)))
+            .filter(|&(i, j)| b.estimate(i, j, i, j).sqrt() > 0.0)
+            .count()
+    };
+    assert_eq!(
+        SignificantPairs::build(&schwarz, nsh, 0.0).total_pairs(),
+        nsh * nsh
+    );
     // `CsamBounds` deliberately does NOT implement `Bound` (it underestimates;
     // see the file header), so the pair list is built through the same
     // `LinkBound::Csam` wrapper production uses — which is also the only place
     // the non-rigorous estimate is allowed to enter bound-typed code.
     let csam_as_bound = ferric_scf::screening::LinkBound::Csam(csam);
-    let sp_csam = SignificantPairs::build(&csam_as_bound, nsh, 0.0);
+    let (sp_schwarz, sp_csam) = (kept(&schwarz), kept(&csam_as_bound));
 
     assert_eq!(
-        sp_schwarz.total_pairs(),
-        sp_csam.total_pairs(),
+        sp_schwarz, sp_csam,
         "at thresh=0 CSAM retained {} ordered shell pairs vs Schwarz's {} — the trivial limit \
          (screening does nothing) is violated for CSAM",
-        sp_csam.total_pairs(),
-        sp_schwarz.total_pairs()
+        sp_csam, sp_schwarz
     );
 
     // Both must ALSO retain the full square — otherwise this would just be
@@ -162,8 +173,7 @@ fn csam_matches_schwarz_pairlist_at_threshold_zero() {
     // matters).
     let full_square = nsh * nsh;
     assert_eq!(
-        sp_schwarz.total_pairs(),
-        full_square,
+        sp_schwarz, full_square,
         "Schwarz itself does not retain the full pair list at thresh=0 on alkane_8/cc-pVDZ; \
          this system was chosen because the Schwarz side is known-good here \
          (schwarz_table_never_stores_a_zero_alkane_8), so a failure here means the harness \

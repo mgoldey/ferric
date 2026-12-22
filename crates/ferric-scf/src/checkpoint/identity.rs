@@ -624,7 +624,7 @@ pub(super) const ENV_RECORDED_AS_FIELD: [(&str, &str); 9] = [
 /// fails `every_scf_path_environment_variable_is_classified`.
 // Read only by the drift test; kept beside ENV_SWITCHES as the record.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 39] = [
+pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 40] = [
     (
         "FERRIC_RI_K_LOCAL_DEBUG",
         "diagnostic print of the local RI-K plan",
@@ -639,6 +639,12 @@ pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 39] = [
     ("FERRIC_MEM_BUDGET_GB", "memory budget"),
     ("FERRIC_OOC_BUDGET_GB", "memory budget"),
     ("FERRIC_ERI3_BUDGET_GB", "memory budget"),
+    // Where spill files go: the memory, disk and recompute tiers are bitwise equal,
+    // so the directory cannot change a result.
+    (
+        "FERRIC_SCRATCH_DIR",
+        "spill directory; tiers are bitwise equal",
+    ),
     // MPI: the reduction band size and launcher hints.
     ("FERRIC_REDUCE_BAND_BYTES", "MPI reduction band size"),
     // Which device and when: the kernels chosen are in `gpu_mode`/`precision`.

@@ -31,7 +31,7 @@ fn qqr_equals_schwarz_on_every_diagonal_quartet() {
     let op = Operator::coulomb();
 
     let sb = SchwarzBounds::compute(op, &prep).expect("Schwarz bounds");
-    let qb = QqrBounds::new(sb.clone(), &mol, &bs, &prep, op);
+    let qb = QqrBounds::new(sb.clone(), &prep, op);
 
     let nsh = prep.nshells();
     let mut checked = 0usize;

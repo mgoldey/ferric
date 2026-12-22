@@ -143,6 +143,25 @@ def set_blas_threads(n: int | None = None) -> None:
     ``1`` gives results bit-identical across thread counts; other values move
     results at the last bit (about 1e-14 relative)."""
 
+def set_storage(storage: str | None = None, scratch_dir: str | None = None) -> None:
+    """Where tensors that do not fit the memory budget live, and the directory
+    for their scratch files, for the rest of the process (Python form of
+    ``[memory] storage`` / ``[memory] scratch_dir``).
+
+    ``storage``: ``"auto"`` (memory when it fits, else disk, else recomputed),
+    ``"memory"`` (never use disk), ``"disk"`` (every movable tensor on disk) or
+    ``"recompute"`` (recomputable tensors regenerated per panel, the rest on
+    disk); all modes give bit-identical results. ``scratch_dir`` must exist and
+    be a directory. An argument left ``None`` is cleared back to
+    ``FERRIC_STORAGE`` / ``FERRIC_SCRATCH_DIR``, else ``auto`` / ``$TMPDIR``.
+    Raises ``ValueError`` on an unknown value or a missing directory."""
+
+def storage_policy() -> str:
+    """The storage policy in force: ``"auto"``, ``"memory"``, ``"disk"`` or ``"recompute"``."""
+
+def scratch_dir() -> str:
+    """The directory scratch files are created in now."""
+
 def blas_threads() -> int:
     """The OpenBLAS thread count serial sections use now: the requested count
     clamped to the OpenBLAS build's ``MAX_THREADS`` (a request above it warns
@@ -1255,6 +1274,46 @@ class Ucphf:
         self, u_a: NDArray[np.float64], u_b: NDArray[np.float64]
     ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
 
+class RaggedStore:
+    """Variable-length float rows (pair blocks, strips, domain panels) in
+    memory, on scratch disk, or recomputed by a producer. Every tier returns
+    the same bits. RaggedStore(lens, tier, panel_rows) is a zeroed, writable
+    store ("memory" or "disk"); RaggedStore.build(lens, producer, ...) fills it
+    from producer(r) -> 1-D float array of length lens[r], or keeps the
+    producer under tier="recompute" and calls it on every read."""
+
+    def __init__(
+        self,
+        lens: Sequence[int],
+        tier: Literal["memory", "disk"] = "memory",
+        panel_rows: int = 1,
+    ) -> None: ...
+    @staticmethod
+    def build(
+        lens: Sequence[int],
+        producer: Callable[[int], NDArray[np.float64]],
+        tier: Literal["memory", "disk", "recompute"] = "memory",
+        panel_rows: int = 1,
+    ) -> RaggedStore: ...
+    @property
+    def n_rows(self) -> int: ...
+    @property
+    def total(self) -> int: ...
+    @property
+    def panel_rows(self) -> int: ...
+    @property
+    def tier(self) -> Literal["memory", "disk", "recompute"]: ...
+    def row_len(self, r: int) -> int: ...
+    def write_row(self, r: int, row: NDArray[np.float64]) -> None: ...
+    def finish_writes(self) -> None: ...
+    def row(self, r: int) -> NDArray[np.float64]: ...
+    def rows(self, r0: int, n: int) -> NDArray[np.float64]: ...
+    def panels(self) -> list[tuple[int, int, NDArray[np.float64]]]:
+        """(r0, n, packed rows) for every run of panel_rows rows, in order."""
+        ...
+    def to_array(self) -> NDArray[np.float64]: ...
+    def __len__(self) -> int: ...
+
 class DfMoBatches:
     """Iterator from AoIntegrals.df_mo_batches: yields (i0, i1, B) with
     B (naux, i1 - i0, k2) for consecutive row ranges covering 0..k1.
@@ -1369,6 +1428,42 @@ class MpiWorld:
         naux % size ranks take one extra; (0, naux) at size 1."""
         ...
 
+class SortedBasis:
+    """The basis of `mol` with its atoms permuted: sorted atom k is input
+    atom atoms.order[k], and likewise shells and aos. Shells stay grouped by
+    atom in file order. Build AO quantities on `molecule` (the permuted
+    molecule) and bring them back with to_input, or one axis with
+    aos.scatter; the gathers are exact."""
+
+    def __init__(
+        self,
+        mol: Molecule,
+        basis_set: BasisSet,
+        frame: CurveFrame | None = None,
+        atoms: Permutation | None = None,
+    ) -> None:
+        """Atoms in curve order on `frame` (default: 2-bohr cells around the
+        atoms), or by the explicit permutation `atoms`; not both."""
+        ...
+    @property
+    def nao(self) -> int: ...
+    @property
+    def atoms(self) -> Permutation: ...
+    @property
+    def shells(self) -> Permutation: ...
+    @property
+    def aos(self) -> Permutation: ...
+    @property
+    def molecule(self) -> Molecule:
+        """The atom-permuted molecule the sorted basis is built on."""
+        ...
+    def to_sorted(self, m: NDArray[np.float64]) -> NDArray[np.float64]:
+        """An input-order AO matrix (nao, nao) in sorted order."""
+        ...
+    def to_input(self, m: NDArray[np.float64]) -> NDArray[np.float64]:
+        """A sorted AO matrix (nao, nao) back in input order."""
+        ...
+
 class SplitRiJ:
     """Split-RI-J Coulomb builder from AoIntegrals.split_ri_j(aux): fitted J
     of a TOTAL symmetric density with no stored 3-index tensor."""
@@ -1446,6 +1541,95 @@ class GridLrCoulomb:
         """(M, E) for a symmetric TOTAL AO density (nao, nao): M = J^LR[D] +
         V_ne^LR (= dE/dD), E = 1/2 D.J^LR.D + D.V_ne^LR + E_nn^LR."""
         ...
+
+class ShellBounds:
+    """Schwarz-type shell-pair bounds of one operator over an AoIntegrals
+    basis: q[i, j] = sqrt(max |(mu nu|mu nu)|), row_max[i] = max_j q[i, j].
+    flavor="schwarz" is the table every direct/DF/LinK screen uses
+    (prescreening off, floored at 1e-100, terfc inflated); "tight" is the
+    QQR-3 seed (engine precision 1e-30, no floor)."""
+
+    def __init__(
+        self,
+        ints: AoIntegrals,
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+        flavor: Literal["schwarz", "tight"] = "schwarz",
+    ) -> None: ...
+    @staticmethod
+    def from_table(q: NDArray[np.float64]) -> ShellBounds:
+        """Wrap a square table of pair factors (any bound)."""
+        ...
+    @staticmethod
+    def aux(
+        ints: AoIntegrals,
+        aux: BasisSet,
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+        flavor: Literal["schwarz", "tight"] = "schwarz",
+    ) -> NDArray[np.float64]:
+        """Per-aux-shell factors sqrt(max_a |(P_a|P_a)|), shape (naux_shell,)."""
+        ...
+    @property
+    def q(self) -> NDArray[np.float64]: ...
+    @property
+    def row_max(self) -> NDArray[np.float64]: ...
+    @property
+    def max(self) -> float: ...
+    @property
+    def nshells(self) -> int: ...
+
+class ShellPairSet:
+    """The kept shell pairs of a ShellBounds table under ferric's one keep
+    rule: keep (i, j) iff q[i, j] * factors[0] * factors[1] ... > thresh
+    (strict); thresh <= 0 keeps every pair. triangle="lower" enumerates
+    j <= i, "full" every ordered pair; order="row_major" is i then j
+    ascending, "bound_descending" the same pairs stably sorted by q, largest
+    first (ties in row-major order)."""
+
+    def __init__(
+        self,
+        bounds: ShellBounds,
+        thresh: float,
+        factors: list[float] = ...,
+        *,
+        triangle: Literal["lower", "full"] = "lower",
+        order: Literal["row_major", "bound_descending"] = "row_major",
+    ) -> None: ...
+    @staticmethod
+    def all(nshells: int, triangle: Literal["lower", "full"] = "lower") -> ShellPairSet:
+        """Every pair of the triangle, row-major, without bounds."""
+        ...
+    @property
+    def pairs(self) -> NDArray[np.int64]:
+        """The pairs, shape (npairs, 2), in order."""
+        ...
+    @property
+    def bounds(self) -> NDArray[np.float64] | None:
+        """The unscaled table value of each pair; None for all()."""
+        ...
+    def in_order(
+        self, order: Literal["row_major", "bound_descending"]
+    ) -> ShellPairSet: ...
+    def partners(self, i: int) -> NDArray[np.uint32]:
+        """Partners j of row i, ascending (row-major sets)."""
+        ...
+    def count_above(self, cut: float) -> int:
+        """Number of leading pairs with bound > cut (bound-descending sets)."""
+        ...
+    @property
+    def nshells(self) -> int: ...
+    @property
+    def order(self) -> Literal["row_major", "bound_descending"]: ...
+    def __len__(self) -> int: ...
+
+def packed_index(p: int, q: int) -> int:
+    """Packed lower-triangle index of (p, q), p >= q: p (p + 1) / 2 + q."""
+    ...
+
+def packed_len(n: int) -> int:
+    """Length of a packed lower triangle over n indices: n (n + 1) / 2."""
+    ...
 
 class DfJk:
     """Density-fitted J and K from AoIntegrals.df_jk(aux); TOTAL density in,
@@ -9190,6 +9374,174 @@ def certificate_from_blocks(
     a malformed record or reference."""
     ...
 
+def mp2_t2_densities(
+    b_ov: NDArray[np.float64],
+    eps: NDArray[np.float64],
+    nocc: int,
+    nocc_total: int,
+    first_occ: int = 0,
+    panel_rows: int | None = None,
+    storage: Literal["memory", "disk", "recompute"] = "memory",
+    c_os: float = 1.0,
+    c_ss: float = 1.0,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """``(P_oo, P_vv, x_ov)`` of the closed-shell MP2 amplitudes held as
+    occupied slabs, from the dressed ``b_ov`` ``(naux, nocc*nvir)`` (as
+    ``AoIntegrals.df_mo``) and all orbital energies ``eps``:
+    ``t_ij^ab = (ia|jb) / (e_i + e_j - e_a - e_b)`` (``i`` from
+    ``first_occ``, ``a`` from ``nocc_total``), the unrelaxed densities
+    ``P_ij = -sum t_ik^ab (2t - t~)_jk^ab``, ``P_ab = sum t_ij^ac (2t - t~)_ij^bc``
+    and ``x_ov[P, ia] = sum_jb T_ij^ab B^P_jb`` with
+    ``T = (c_os + c_ss) t - c_ss t~``. ``panel_rows`` occupied orbitals per
+    slab panel (default all: the flat routines' bits), ``storage`` the tier
+    the amplitudes are held at (no bit changes). ValueError on inconsistent
+    shapes or an unknown storage."""
+    ...
+
+def ri_imat_panels(
+    x_ov: NDArray[np.float64],
+    b_full: NDArray[np.float64],
+    nocc: int,
+    nocc_total: int,
+    first_occ: int = 0,
+    panel_rows: int | None = None,
+    storage: Literal["memory", "disk", "recompute"] = "memory",
+) -> NDArray[np.float64]:
+    """The RI-MP2 Lagrangian matrix ``Imat`` ``(nmo, nmo)`` from ``x_ov``
+    ``(naux, nocc*nvir)`` and the dressed ``b_full`` ``(naux, nmo, nmo)``:
+    ``Imat[q, i] = -2 sum_{P,a} x_ov[P,ia] b_full[P,q,a]``,
+    ``Imat[q, a] = -2 sum_{P,i} x_ov[P,ia] b_full[P,q,i]`` (active occupied
+    from ``first_occ``, virtuals from ``nocc_total``; other columns zero).
+    ``b_full`` is held as MO-row panels of ``panel_rows`` rows (default all;
+    else a multiple of 8) at the tier ``storage``; neither changes a bit.
+    ValueError on inconsistent shapes or an unknown storage."""
+    ...
+
+def rows_residency(
+    rows: int,
+    cols: int,
+    resident_bytes: int,
+    budget_bytes: int,
+    align: int = 1,
+    live: int = 2,
+    recomputable: bool = True,
+) -> tuple[str, int]:
+    """Where a ``rows x cols`` f64 tensor lives beside ``resident_bytes``
+    under ``budget_bytes``, as ``(storage, panel_rows)``: one panel when it
+    fits, else the widest multiple of ``align`` whose ``live`` panels fit;
+    the storage ("memory", "disk" or "recompute") follows the process
+    storage policy. Raises when nothing fits."""
+    ...
+
+def ri_ov_pair_blocks(
+    b_left: NDArray[np.float64],
+    nvir_left: int,
+    b_right: NDArray[np.float64] | None = None,
+    nvir_right: int | None = None,
+    triangular: bool = True,
+    panel_rows: int | None = None,
+    storage: Literal["memory", "disk", "recompute"] = "memory",
+    wave: int = 1,
+) -> list[NDArray[np.float64]]:
+    """The RI pair blocks of the production occupied-panel pair loop, one per
+    occupied ``i`` of ``b_left``: ``g_i[a, (j - j0)*nvir_right + b] =
+    sum_P b_left[P, i*nvir_left + a] * b_right[P, j*nvir_right + b]`` for
+    ``j >= j0`` (``j0 = i`` when ``triangular``, else 0). ``b_left`` and
+    ``b_right`` are aux-major ``(naux, nocc*nvir)`` (as ``AoIntegrals.df_mo``);
+    ``b_right=None`` pairs ``b_left`` with itself. ``panel_rows`` occupied
+    orbitals per panel (default all: the in-memory GEMM shapes), ``storage``
+    the tier the factors are held at, ``wave`` orbitals formed at once. The
+    tier and the wave change no bit; the panel height sets the GEMM shapes.
+    ValueError on shapes that are not ``nocc x nvir``."""
+    ...
+
+def decide_tier_dependent(
+    plan_for: Callable[
+        [list[str]],
+        tuple[int, list[tuple[str, int, str]], list[tuple[str, int, int, int, bool]]],
+    ],
+    policy: str = "auto",
+    disk_free: int | None = None,
+) -> tuple[int, list[str]]:
+    """The tensor-store decision for a memory plan whose own terms depend on
+    where its stores land (a build band charged only off memory, a store
+    absent from an early stage, a recompute path's integral block).
+    ``plan_for(tiers)`` returns ``(budget_bytes, terms, wants)``: ``terms`` are
+    ``(label, f64_elems, "resident" | "transient")``, ``wants`` the stores
+    ``(label, rows, cols, panel_rows, recomputable)`` in the order they leave
+    memory, and ``tiers`` (``"memory"``, ``"disk"`` or ``"recompute"`` per
+    want; empty on the first call) is where the plan may assume they end.
+    Rounds deepen the assumption to the tiers chosen until they agree; a
+    refusal is retried at the deepest tiers ``policy`` allows. Returns
+    ``(peak_bytes, tiers)``; MemoryError when nothing fits. ``disk_free``:
+    free scratch bytes (None: ample)."""
+    ...
+
+def ri_store_pack_elems(nv: int, blk: int) -> int:
+    """f64 elements of the per-job ``nv**2`` packing rows the store pp ladder
+    may hold at once at pp block width ``blk`` (16 shape-fixed GEMM jobs per
+    block, plus one per ``a`` of the block)."""
+    ...
+
+def syrk_upper_accumulate(
+    a: NDArray[np.float64],
+    c: NDArray[np.float64],
+    beta: float = 1.0,
+) -> NDArray[np.float64]:
+    """``beta*c + a @ a.T`` on the upper triangle (the lower triangle of ``c``
+    is returned as given), the dielectric SYRK of the RPA/GW frequency loops:
+    fixed 256-square tiles above 256 rows, run in parallel, each element in
+    the one-call K order (the same bits as one dsyrk at any thread count).
+    ``a`` is ``(m, k)``, ``c`` ``(m, m)``. ValueError on mismatched shapes."""
+    ...
+
+def gw_screened_elements_rows(
+    rows: list[int],
+    m_proj: NDArray[np.float64],
+    w_tilde: list[NDArray[np.float64]],
+) -> list[NDArray[np.float64]]:
+    """GW screened elements of several states, one GEMM per frequency over
+    all their columns: for each ``r`` in ``rows`` an ``(n_act, n_freq)`` array
+    ``w[n, k] = sum_ab m_proj[a, r, n] w_tilde[k][a, b] m_proj[b, r, n]``.
+    ``m_proj`` is ``(m_modes, n_states, n_act)``, each ``w_tilde[k]``
+    ``(m_modes, m_modes)``. ValueError on a row out of range or a misshapen
+    ``w_tilde`` block."""
+    ...
+
+class StoreDiis:
+    """Pulay DIIS on 2-D float64 arrays, the drivers' own (SCF, CCSD,
+    LinLCCD), with its value and error histories in memory or on scratch
+    disk (``storage="memory"`` or ``"disk"``; the same bits either way)."""
+
+    def __init__(self, max_subspace: int, storage: str = "memory") -> None: ...
+    def step(
+        self, value: NDArray[np.float64], error: NDArray[np.float64]
+    ) -> NDArray[np.float64]:
+        """Store ``value`` and ``error`` (same shape every call) and return
+        the extrapolated value (``value`` itself until two are held)."""
+        ...
+    def reset(self) -> None:
+        """Forget every stored entry."""
+        ...
+
+def davidson_nonsymmetric(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    diag: NDArray[np.float64],
+    n_roots: int,
+    conv_tol: float = 1e-6,
+    max_iter: int = 100,
+    max_space: int | None = None,
+    storage: str = "memory",
+) -> tuple[list[float], NDArray[np.float64], list[float], int]:
+    """The lowest ``n_roots`` right eigenpairs (by real part, above 1e-10)
+    of a real non-symmetric operator, the EOM-CCSD solver: ``matvec`` maps
+    an ``(n, k)`` block of columns to its ``(n, k)`` products, ``diag`` is
+    the preconditioner diagonal. The subspace and its products live in
+    memory or on scratch disk (``storage``; the same bits either way).
+    Returns ``(eigenvalues, vectors (n, n_roots), residuals, iterations)``;
+    RuntimeError when it does not converge."""
+    ...
+
 def einsum(
     spec: str,
     *operands: NDArray[np.float64],
@@ -9536,6 +9888,109 @@ def shell_info(
     """Shell geometry: (centers (n_shells,3), offsets (n_shells,), dims (n_shells,))."""
     ...
 
+# ── Index layout (crates/ferric-python/src/blocks/layout.rs) ──
+
+class Permutation:
+    """A permutation of 0..n held both ways: ``sorted[k] = input[order[k]]``."""
+
+    def __init__(self, order: Sequence[int]) -> None:
+        """From ``order[new] = old``; ValueError unless a bijection of 0..len."""
+        ...
+    @staticmethod
+    def identity(n: int) -> Permutation: ...
+    def __len__(self) -> int: ...
+    @property
+    def order(self) -> list[int]: ...
+    def is_identity(self) -> bool: ...
+    def old_of(self, new: int) -> int: ...
+    def new_of(self, old: int) -> int: ...
+    def inverse(self) -> Permutation: ...
+    def then(self, next: Permutation) -> Permutation:
+        """Apply self, then ``next``."""
+        ...
+    def expand(self, block_sizes: Sequence[int]) -> Permutation:
+        """Block expansion (atom -> shell -> AO): ``block_sizes`` in input
+        block order; blocks stay contiguous and internally in order."""
+        ...
+    def gather(self, a: NDArray[np.float64], axis: int = 0) -> NDArray[np.float64]:
+        """Input -> sorted layout along ``axis``: ``out[.., k, ..] = a[.., order[k], ..]``."""
+        ...
+    def scatter(self, a: NDArray[np.float64], axis: int = 0) -> NDArray[np.float64]:
+        """Sorted -> input layout along ``axis`` (inverse of ``gather``)."""
+        ...
+
+class CurveFrame:
+    """Grid of the generalized Hilbert curve: lower corner = min of ``atoms``
+    (n, 3) bohr, cells of ``cell_bohr``. Share one frame across every point set
+    that must line up (atoms, shells, orbital centroids)."""
+
+    def __init__(self, atoms: NDArray[np.float64], cell_bohr: float = 2.0) -> None: ...
+    @property
+    def lo(self) -> tuple[float, float, float]: ...
+    @property
+    def cell(self) -> float: ...
+    @property
+    def dims(self) -> tuple[int, int, int]: ...
+    def cell_of(self, p: Sequence[float]) -> tuple[int, int, int]:
+        """The cell holding ``p``, clamped onto the grid."""
+        ...
+    def key(self, p: Sequence[float]) -> int:
+        """Curve rank of ``p``'s cell."""
+        ...
+
+class IndexRuns:
+    """A sorted index set over 0..n stored as runs, with its inverse map."""
+
+    def __init__(self, ids: Sequence[int], n: int) -> None:
+        """From ascending ``ids`` (repeats merged); ValueError otherwise."""
+        ...
+    def __len__(self) -> int: ...
+    def __contains__(self, i: int) -> bool: ...
+    @property
+    def universe(self) -> int: ...
+    @property
+    def runs(self) -> list[tuple[int, int]]:
+        """Half-open (start, end) runs, ascending and maximal."""
+        ...
+    def indices(self) -> list[int]: ...
+    def local_of(self, i: int) -> int | None:
+        """Position of ``i`` among the members, or None."""
+        ...
+    def union(self, other: IndexRuns) -> IndexRuns: ...
+
+class OrbitalSet:
+    """Orbital columns with centroids <p|r|p> and spreads
+    sqrt(<p|r^2|p> - |<p|r|p>|^2) (bohr), optionally sorted on the curve."""
+
+    def __init__(self, ints: AoIntegrals, c: NDArray[np.float64]) -> None:
+        """``c`` (nao, n) on ``ints``' basis."""
+        ...
+    def __len__(self) -> int: ...
+    @property
+    def c(self) -> NDArray[np.float64]: ...
+    @property
+    def centers(self) -> NDArray[np.float64]:
+        """(n, 3) centroids, bohr."""
+        ...
+    @property
+    def spreads(self) -> NDArray[np.float64]: ...
+    @property
+    def order(self) -> Permutation:
+        """Column permutation, current <- as produced."""
+        ...
+    def sorted(self, frame: CurveFrame) -> OrbitalSet:
+        """A copy with columns sorted by centroid on ``frame``."""
+        ...
+
+def spatial_order(points: NDArray[np.float64], frame: CurveFrame) -> Permutation:
+    """The permutation sorting ``points`` (n, 3) by (curve key, input index)."""
+    ...
+
+def atom_ao_ranges(ints: AoIntegrals) -> list[tuple[int, int]]:
+    """Each atom's AO range of ``ints``' basis as half-open (start, end);
+    the AO -> atom map is ``AoIntegrals.ao_atoms()``."""
+    ...
+
 # ── CAS-CI (crates/ferric-python/src/ci.rs) ──
 
 class CasCiResult:
@@ -9825,4 +10280,385 @@ def run_nevpt2(
     when the reference does not converge, for ``n_alpha != n_beta``, and
     when the memory budget cannot hold the dense AO integrals and the
     ``n_active**6`` intermediates. Single root."""
+    ...
+
+# ── Tensor store and panel blocks (blocks/{memory_plan,store,mo_factors,ladder,rpa_panels}.rs) ──
+# Arrays passed in are read in place when C-contiguous; arrays handed out
+# (panels, read_rows, to_numpy) are copies. A Python producer runs with the
+# GIL held, one panel at a time (it serializes).
+
+class MemoryPlan:
+    """A memory budget and the allocations declared against it (f64
+    elements). ``budget_bytes=None`` resolves the budget as a driver does.
+    Peak = resident + per-worker reservations + the largest transient."""
+
+    def __init__(
+        self, budget_bytes: int | None = None, label: str = "python"
+    ) -> None: ...
+    def reserve(
+        self, label: str, elems: int, lifetime: str = "resident", workers: int = 1
+    ) -> None:
+        """Declare ``elems`` f64 (``"resident"``, ``"transient"`` or
+        ``"per_worker"``); re-declaring a label replaces it."""
+        ...
+    def check(self) -> None:
+        """Raise with the per-reservation breakdown if the peak exceeds the budget."""
+        ...
+    def fits(self) -> bool: ...
+    def report(self) -> str: ...
+    @property
+    def budget_bytes(self) -> int: ...
+    @property
+    def peak_bytes(self) -> int: ...
+    @property
+    def remaining_bytes(self) -> int: ...
+    @property
+    def label(self) -> str: ...
+    def reservations(self) -> list[tuple[str, int, str, int]]:
+        """``(label, bytes, lifetime, workers)`` per declaration."""
+        ...
+    def fit_width(self, per_unit_elems: int, workers: int = 1) -> int:
+        """Largest ``k >= 1`` with ``k * per_unit_elems * 8 * workers`` within
+        the remaining bytes."""
+        ...
+    def fit_width_aligned(self, per_unit_elems: int, rule: WidthRule) -> int: ...
+
+class WidthRule:
+    """Admissible widths ``min..=max``, rounded down to multiples of ``align``."""
+
+    def __init__(self, max: int, min: int = 1, align: int = 1) -> None: ...
+    @staticmethod
+    def up_to(max: int) -> WidthRule: ...
+    @property
+    def min(self) -> int: ...
+    @property
+    def max(self) -> int: ...
+    @property
+    def align(self) -> int: ...
+    def width_within(self, avail_bytes: int, per_unit_bytes: int) -> int:
+        """Widest admissible ``w`` with ``w * per_unit_bytes <= avail_bytes``,
+        else ``min``."""
+        ...
+
+def widest_fitting(max: int, fits: Callable[[int], bool]) -> int:
+    """Widest ``w`` in ``1..=max`` with ``fits(w)`` (monotone; bisection), or 1."""
+    ...
+
+class Residency:
+    """Where a tensor lives: ``tier`` (``"memory"``, ``"disk"``,
+    ``"recompute"``) and ``panel_rows``."""
+
+    def __init__(self, tier: str = "memory", panel_rows: int = 1) -> None: ...
+    @property
+    def tier(self) -> str: ...
+    @property
+    def panel_rows(self) -> int: ...
+
+class StoreWant:
+    """One large tensor of a method: ``rows x cols`` f64 in panels of
+    ``panel_rows`` rows, for ``decide_all``."""
+
+    def __init__(
+        self,
+        label: str,
+        rows: int,
+        cols: int,
+        panel_rows: int = 1,
+        *,
+        recomputable: bool = False,
+        movable: bool = True,
+    ) -> None: ...
+    @property
+    def label(self) -> str: ...
+    @property
+    def rows(self) -> int: ...
+    @property
+    def cols(self) -> int: ...
+    @property
+    def panel_rows(self) -> int: ...
+    @property
+    def movable(self) -> bool: ...
+    @property
+    def recomputable(self) -> bool: ...
+
+def decide_all(
+    plan: MemoryPlan,
+    wants: Sequence[StoreWant],
+    *,
+    policy: str | None = None,
+    disk_free_bytes: int | None = None,
+) -> list[Residency]:
+    """Decide every want together, declaring each in ``plan`` at its tier:
+    memory while the plan fits, else disk (two panels charged), else
+    recompute (one panel) for recomputable wants, in ``wants`` order. Raises
+    when even that does not fit. ``policy`` / ``disk_free_bytes`` override
+    the policy in force (``set_storage``) and the free scratch space."""
+    ...
+
+class Panels:
+    """A ``rows x cols`` tensor stored in memory, on disk, or recomputed per
+    panel. ``producer(r0, panel)`` fills the ``(n, cols)`` numpy ``panel``
+    in place (or returns one); it runs with the GIL held (serializes) and
+    must be deterministic. Iterating yields ``(r0, panel)`` copies."""
+
+    def __init__(
+        self,
+        rows: int,
+        cols: int,
+        producer: Callable[[int, NDArray[np.float64]], NDArray[np.float64] | None],
+        residency: Residency | str | None = None,
+        panel_rows: int | None = None,
+        what: str = "panels",
+    ) -> None: ...
+    @staticmethod
+    def from_array(
+        a: NDArray[np.float64],
+        residency: Residency | str | None = None,
+        panel_rows: int | None = None,
+        what: str = "panels",
+    ) -> Panels: ...
+    @property
+    def rows(self) -> int: ...
+    @property
+    def cols(self) -> int: ...
+    @property
+    def panel_rows(self) -> int: ...
+    @property
+    def npanels(self) -> int: ...
+    @property
+    def tier(self) -> str: ...
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Any: ...
+    def panel(self, k: int) -> tuple[int, NDArray[np.float64]]: ...
+    def with_panel(
+        self, k: int, f: Callable[[int, NDArray[np.float64]], Any]
+    ) -> Any: ...
+    def for_each_panel(self, f: Callable[[int, NDArray[np.float64]], Any]) -> None: ...
+    def to_numpy(self) -> NDArray[np.float64]: ...
+
+class PanelStore:
+    """A row-major ``rows x cols`` matrix in memory or in a scratch file,
+    written and read in whole rows (no recompute tier: use ``Panels``)."""
+
+    def __init__(
+        self,
+        rows: int,
+        cols: int,
+        residency: Residency | str | None = None,
+        panel_rows: int | None = None,
+        what: str = "store",
+    ) -> None: ...
+    @staticmethod
+    def from_array(
+        a: NDArray[np.float64], panel_rows: int = 1, what: str = "store"
+    ) -> PanelStore: ...
+    @property
+    def rows(self) -> int: ...
+    @property
+    def cols(self) -> int: ...
+    @property
+    def panel_rows(self) -> int: ...
+    @property
+    def tier(self) -> str: ...
+    @property
+    def what(self) -> str: ...
+    def write_rows(self, r0: int, data: NDArray[np.float64]) -> None: ...
+    def finish_writes(self) -> None: ...
+    def read_rows(self, r0: int, n: int) -> NDArray[np.float64]: ...
+    def update_rows(
+        self,
+        r0: int,
+        n: int,
+        f: Callable[[NDArray[np.float64]], NDArray[np.float64] | None],
+    ) -> None: ...
+    def for_each_panel(self, f: Callable[[int, NDArray[np.float64]], Any]) -> None: ...
+    def to_numpy(self) -> NDArray[np.float64]: ...
+
+class VecHistory:
+    """A ring of ``cap`` vectors of length ``dim`` in memory or on disk
+    (DIIS / GMRES / Davidson subspaces); same bits on either tier."""
+
+    def __init__(
+        self, cap: int, dim: int, tier: str = "memory", what: str = "history"
+    ) -> None: ...
+    @staticmethod
+    def capacity_elems(cap: int, dim: int) -> int: ...
+    @property
+    def dim(self) -> int: ...
+    @property
+    def capacity(self) -> int: ...
+    @property
+    def tier(self) -> str: ...
+    def __len__(self) -> int: ...
+    def clear(self) -> None: ...
+    def logical_order(self) -> list[int]: ...
+    def last_slot(self) -> int: ...
+    def push(self, v: NDArray[np.float64]) -> int: ...
+    def read(self, slot: int) -> NDArray[np.float64]: ...
+    def dot_with(self, slot: int, v: NDArray[np.float64]) -> float: ...
+    def dots_with(
+        self, slots: Sequence[int], v: NDArray[np.float64]
+    ) -> list[float]: ...
+    def combine(
+        self, c: Sequence[float], slots: Sequence[int]
+    ) -> NDArray[np.float64]: ...
+
+class MetricFactor:
+    """The RI dressing ``F`` (``F V F^T = I``) of an operator: ``"cholesky"``
+    (``L^-1``), ``"eigh"`` (``V^-1/2``, near-null modes dropped; erf) or
+    ``"signed"`` (terf = Coulomb RI minus terfc RI)."""
+
+    @staticmethod
+    def for_operator(
+        ints: AoIntegrals,
+        aux: BasisSet,
+        operator: str = "coulomb",
+        omega: float | None = None,
+        r0: float | None = None,
+    ) -> MetricFactor: ...
+    @staticmethod
+    def of_metric(
+        metric: NDArray[np.float64],
+        operator: str = "coulomb",
+        omega: float | None = None,
+        r0: float | None = None,
+    ) -> MetricFactor: ...
+    @property
+    def kind(self) -> str: ...
+    @property
+    def rows(self) -> int: ...
+    @property
+    def matrix(self) -> NDArray[np.float64]: ...
+    def signed_parts(
+        self,
+    ) -> (
+        tuple[tuple[float, NDArray[np.float64]], tuple[float, NDArray[np.float64]]]
+        | None
+    ): ...
+
+def dressed_mo_blocks(
+    ints: AoIntegrals,
+    aux: BasisSet,
+    factor: MetricFactor | NDArray[np.float64],
+    pairs: Sequence[tuple[NDArray[np.float64], NDArray[np.float64]]],
+    operator: str = "coulomb",
+    omega: float | None = None,
+    r0: float | None = None,
+    source: str = "memory",
+    source_budget_bytes: int | None = None,
+    band: tuple[int, int] | None = None,
+    chunk: int = 256,
+) -> list[NDArray[np.float64]]:
+    """Every ``(c_left, c_right)`` block ``B[P, p*nr + q] = sum_Q F[P,Q]
+    (c_left^T (Q|mn) c_right)[p,q]`` from one pass over the AO source at
+    ``source`` (``"memory"``, ``"disk"``, ``"recompute"``); bits independent
+    of the source tier."""
+    ...
+
+def dressed_factor_panels(
+    ints: AoIntegrals,
+    aux: BasisSet,
+    factor: MetricFactor | NDArray[np.float64],
+    c_left: NDArray[np.float64],
+    c_right: NDArray[np.float64],
+    residency: Residency | str | None = None,
+    panel_rows: int | None = None,
+    operator: str = "coulomb",
+    omega: float | None = None,
+    r0: float | None = None,
+    direct_block: int = 64,
+    what: str = "B(P|pq)",
+) -> Panels:
+    """One dressed factor ``(naux, nleft*nright)`` as ``Panels`` of aux rows
+    (recomputed panels rebuild the integrals on every read)."""
+    ...
+
+def ri_ladder(
+    b_vv: NDArray[np.float64], tau: NDArray[np.float64], blk: int = 16
+) -> NDArray[np.float64]:
+    """Bare RI pp ladder ``Z_ijab = sum_cd (ac|bd) tau_ijcd`` from ``b_vv``
+    ``(naux, nv, nv)`` and pair-symmetric ``tau`` ``(no, no, nv, nv)``."""
+    ...
+
+def ri_ladder_panels(
+    b_vv: Panels,
+    tau: NDArray[np.float64],
+    blk: int = 16,
+    out: NDArray[np.float64] | None = None,
+) -> NDArray[np.float64]:
+    """``ri_ladder`` with ``b_vv`` as ``Panels`` ``(naux, nv*nv)``, ADDED into
+    ``out`` (in place) or a new zero array; returns ``out``."""
+    ...
+
+def ri_ladder_scratch_elems(no: int, nv: int, blk: int) -> int:
+    """f64 of scratch ``ri_ladder_panels`` holds at block width ``blk``."""
+    ...
+
+def aux_panels_tgemm_acc(
+    lhs: NDArray[np.float64], b: Panels, out: NDArray[np.float64]
+) -> None:
+    """``out += lhs.T @ B``, ``B`` read one aux panel at a time; in place."""
+    ...
+
+def row_panels_gemm_acc(
+    w: NDArray[np.float64], t: PanelStore, out: NDArray[np.float64]
+) -> None:
+    """``out += W @ T``, ``T`` read in its row panels; in place."""
+    ...
+
+class BOvPanels:
+    """``B(P|ia)`` ``(naux, nov)`` as ov panels of ``width`` columns at a
+    store tier (one store row per panel)."""
+
+    @staticmethod
+    def want(naux: int, nov: int, width: int) -> StoreWant: ...
+    @staticmethod
+    def from_dense(
+        b_ov: NDArray[np.float64],
+        width: int,
+        residency: Residency | str | None = None,
+        panel_rows: int | None = None,
+    ) -> BOvPanels: ...
+    @staticmethod
+    def build(
+        ints: AoIntegrals,
+        aux: BasisSet,
+        factor: MetricFactor | NDArray[np.float64],
+        c_occ: NDArray[np.float64],
+        c_vir: NDArray[np.float64],
+        width: int,
+        residency: Residency | str | None = None,
+        panel_rows: int | None = None,
+        operator: str = "coulomb",
+        omega: float | None = None,
+        r0: float | None = None,
+        source: str = "memory",
+        source_budget_bytes: int | None = None,
+    ) -> BOvPanels: ...
+    @property
+    def naux(self) -> int: ...
+    @property
+    def nov(self) -> int: ...
+    @property
+    def width(self) -> int: ...
+    @property
+    def tier(self) -> str: ...
+    def to_dense(self) -> NDArray[np.float64]: ...
+    def trace_log_summands(
+        self, eps_occ: Sequence[float], eps_vir: Sequence[float], freqs: Sequence[float]
+    ) -> list[float]: ...
+
+def rpa_scale_factors(
+    eps_occ: Sequence[float], eps_vir: Sequence[float], omega: float
+) -> NDArray[np.float64]:
+    """``s_ia = sqrt(4 e_ia / (omega^2 + e_ia^2))``, ``ia = i*nvir + a``."""
+    ...
+
+def dielectrics_over_panels(
+    b_ov: BOvPanels | NDArray[np.float64],
+    scales: NDArray[np.float64],
+    width: int | None = None,
+) -> NDArray[np.float64]:
+    """``eps_k = I + sum_panels (B_p * s_k)(B_p * s_k)^T`` for every row of
+    ``scales`` ``(nfreq, nov)``, shape ``(nfreq, naux, naux)``."""
     ...

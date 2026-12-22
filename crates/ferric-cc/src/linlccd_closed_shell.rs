@@ -70,8 +70,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::DressedRi;
 use ferric_mp2::rimp2::active_occ;
-use ferric_mp2::spinorbital::ri_b;
+use ferric_mp2::spinorbital::ri_bs;
 use ferric_scf::ScfResult;
+use ferric_tensors::store::{decide_all_with, StoragePolicy, VecHistory};
 use ferric_tensors::{einsum, einsum_dyn_into, permute_to_owned, Axis};
 use ndarray::{ArrayD, IxDyn};
 use rayon::prelude::*;
@@ -181,7 +182,7 @@ pub fn cs_linlccd_memory_plan(
     }
     if diis_subspace > 0 {
         plan.reserve(
-            "DIIS amplitude + error history (2 x diis_subspace)",
+            crate::DIIS_LABEL,
             crate::diis_history_elems(oovv, diis_subspace),
             Lifetime::Resident,
         );
@@ -192,8 +193,10 @@ pub fn cs_linlccd_memory_plan(
 /// Resolve the pp route (`CcConfig::ladder`, as closed-shell CCSD resolves
 /// it) and the DIIS depth for `shape` under `budget_bytes`, deepest history
 /// first: the requested depth with the best route that fits it, then one
-/// less, down to 0 (plain Jacobi). Returns the first that passes `check()`,
-/// or the depth-0 plan, whose `check()` then refuses naming the terms.
+/// less, down to 0 (plain Jacobi). Returns the first that passes `check()`
+/// or fits with its DIIS history on scratch disk (unless the storage policy
+/// is `memory`), or the depth-0 plan, whose `check()` then refuses naming
+/// the terms.
 pub fn cs_linlccd_plan(
     shape: LinLccdShape,
     variant: LadderVariant,
@@ -225,6 +228,30 @@ pub fn cs_linlccd_plan(
         };
         if choice.plan.check().is_ok() {
             return Ok(choice);
+        }
+        if n > 0 && ferric_tensors::store::storage_policy()? != StoragePolicy::Memory {
+            // Before shrinking the history, try this depth with it on scratch
+            // disk (same bits; `crate::plan_diis` makes the same decision on
+            // the returned plan).
+            let mut trial = choice.plan.clone();
+            let oovv = shape.no.pow(2) * shape.nv.pow(2);
+            let want = VecHistory::want(crate::DIIS_LABEL, n, oovv, 2);
+            let free =
+                ferric_tensors::store::scratch::free_bytes(&ferric_tensors::store::scratch_dir());
+            if decide_all_with(
+                &mut trial,
+                &[want],
+                StoragePolicy::Auto,
+                free,
+                &mut |_, _| {},
+            )
+            .is_ok()
+            {
+                return Ok(CsLinLccdPlan {
+                    plan: trial,
+                    ..choice
+                });
+            }
         }
         last = Some(choice);
     }
@@ -302,6 +329,15 @@ pub(crate) fn cs_linlccd(
     if let Some(pool) = &pool {
         plan = plan.with_pool(pool);
     }
+    let mut diis = match diis_subspace {
+        0 => None,
+        n => Some(crate::plan_diis(
+            &mut plan,
+            crate::DIIS_LABEL,
+            no * no * nv * nv,
+            n,
+        )?),
+    };
     let _charge = plan.commit()?;
     if diis_subspace < requested {
         ferric_core::memory::warn_width_collapsed(
@@ -319,15 +355,24 @@ pub(crate) fn cs_linlccd(
     let c_vir = c.slice(ndarray::s![.., nocc_total..nmo]).to_owned();
 
     // --- dressed RI blocks, then the loop-invariant operands -------------
+    // Every block the variant reads, in one pass over the AO tensor.
     let ri = DressedRi::new(op, obs, dfbs)?;
-    let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
+    let mut specs = vec![(&c_occ, &c_vir, Axis::O, Axis::V)];
+    if variant.needs_oooo() {
+        specs.push((&c_occ, &c_occ, Axis::O, Axis::O));
+    }
+    if variant.needs_vvvv() {
+        specs.push((&c_vir, &c_vir, Axis::V, Axis::V));
+    }
+    let mut b = ri_bs(&ri, &specs)?.into_iter();
+    drop(ri);
+    let b_ov = b.next().expect("b_ov was requested");
     let b_oo = variant
         .needs_oooo()
-        .then(|| ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O));
+        .then(|| b.next().expect("b_oo was requested"));
     let b_vv = variant
         .needs_vvvv()
-        .then(|| ri_b(&ri, &c_vir, &c_vir, Axis::V, Axis::V));
-    drop(ri);
+        .then(|| b.next().expect("b_vv was requested"));
 
     // (ia|jb) at [i,j,a,b]: the GEMM image at [i,a,j,b], then one gather.
     let v = {
@@ -360,7 +405,6 @@ pub(crate) fn cs_linlccd(
 
     // MP2 guess T = (ia|jb)/D; for DriversOnly it is already the answer.
     let mut t = &v / &d;
-    let mut diis = (diis_subspace > 0).then(|| ferric_scf::diis::Diis::new(diis_subspace));
     let mut e_old = 0.0;
     for iter in 0..cfg.max_iter {
         let e_corr = cs_energy(&v, &t);
@@ -378,7 +422,7 @@ pub(crate) fn cs_linlccd(
 
         let r = residual(&v, &t, w_hh.as_ref(), pp.as_ref())?;
         t = match diis.as_mut() {
-            Some(diis) => diis_jacobi_step(diis, &[(&r, &d, &t)])
+            Some(diis) => diis_jacobi_step(diis, &[(&r, &d, &t)])?
                 .pop()
                 .expect("one part in, one out"),
             None => &r / &d,

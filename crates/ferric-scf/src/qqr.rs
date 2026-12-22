@@ -4,8 +4,6 @@
 //! shell pairs. Reference: Maurer, Lambrecht, Ochsenfeld, JCP 136, 144107 (2012).
 
 use crate::screening::{Bound, SchwarzBounds};
-use ferric_core::basis::BasisSet;
-use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 
@@ -235,23 +233,17 @@ pub struct QqrBounds {
 const SAFETY_FACTOR: f64 = 1.10;
 
 impl QqrBounds {
-    /// Compute QQR bounds from an existing Schwarz bound, molecule, basis, and prepared basis.
+    /// Compute QQR bounds from an existing Schwarz bound and the prepared basis.
     ///
-    /// Needs the raw `BasisSet` to access per-shell exponents (the minimum exponent of
-    /// each shell determines the pair center and extent). The `Molecule` and `PreparedBasis`
-    /// provide atom coordinates and the shell-to-atom mapping.
+    /// Each shell's minimum exponent (which sets the pair centre and extent)
+    /// and centre are read from `prep` in its own shell order.
+    ///
     /// Infallible wrapper over [`Self::try_new`], for call sites that have
     /// already established the system fits (the tests in this crate). Panics
     /// with the budget breakdown if the dense pair tables do not fit — prefer
     /// [`Self::try_new`] anywhere the size is not known in advance.
-    pub fn new(
-        schwarz: SchwarzBounds,
-        mol: &Molecule,
-        bs: &BasisSet,
-        prep: &PreparedBasis,
-        op: Operator,
-    ) -> Self {
-        Self::try_new(schwarz, mol, bs, prep, op).unwrap_or_else(|e| panic!("QqrBounds::new: {e}"))
+    pub fn new(schwarz: SchwarzBounds, prep: &PreparedBasis, op: Operator) -> Self {
+        Self::try_new(schwarz, prep, op).unwrap_or_else(|e| panic!("QqrBounds::new: {e}"))
     }
 
     /// Fallible constructor: refuses up front when the dense `nshells²` pair
@@ -267,8 +259,6 @@ impl QqrBounds {
     /// Per ordered pair: `[f64; 3]` center (24 B) + `f64` extent (8 B) = 32 B.
     pub fn try_new(
         schwarz: SchwarzBounds,
-        mol: &Molecule,
-        bs: &BasisSet,
         prep: &PreparedBasis,
         op: Operator,
     ) -> Result<Self, ferric_core::FerricError> {
@@ -282,20 +272,10 @@ impl QqrBounds {
             ferric_core::memory::resolve_budget_bytes(None),
         )?;
 
-        // Collect the minimum exponent per shell and the atom coordinates per shell.
-        // We iterate atoms in order, collecting shells per atom, mirroring PreparedBasis::new.
-        let mut min_exponents: Vec<f64> = Vec::with_capacity(nsh);
-        let mut shell_origins: Vec<[f64; 3]> = Vec::with_capacity(nsh);
-
-        for atom in &mol.atoms {
-            let shells = bs.for_element(atom.z).unwrap();
-            for sh in shells {
-                let alpha_min = sh.exponents.iter().cloned().fold(f64::INFINITY, f64::min);
-                min_exponents.push(alpha_min);
-                shell_origins.push([atom.x, atom.y, atom.zpos]);
-            }
-        }
-        assert_eq!(min_exponents.len(), nsh, "shell count mismatch");
+        // Per-shell minimum exponent and centre, in the PreparedBasis's own
+        // shell order (never re-enumerated from the molecule's atoms).
+        let min_exponents = prep.shell_min_exponents();
+        let shell_origins = prep.shell_centers();
 
         // Build pair centers and extents.
         let mut pair_centers = vec![[0.0; 3]; nsh * nsh];
@@ -414,7 +394,7 @@ mod tests {
         let op = Operator::coulomb();
         let schwarz = SchwarzBounds::compute(op, &prep).unwrap();
         let nsh = prep.nshells();
-        let qqr = QqrBounds::new(schwarz, &mol, &bs, &prep, op);
+        let qqr = QqrBounds::new(schwarz, &prep, op);
         (qqr, nsh)
     }
 
@@ -437,7 +417,7 @@ mod tests {
         let bs = basis::bundled(basis).unwrap();
         let prep = PreparedBasis::new(&mol, &bs).unwrap();
         let schwarz = SchwarzBounds::compute(op, &prep).unwrap();
-        let qqr = QqrBounds::new(schwarz, &mol, &bs, &prep, op);
+        let qqr = QqrBounds::new(schwarz, &prep, op);
         let nsh = prep.nshells();
 
         // Tight precision so libint does not prescreen a small-but-real quartet
@@ -599,7 +579,7 @@ mod tests {
         let op = Operator::coulomb();
         let schwarz = SchwarzBounds::compute(op, &prep).unwrap();
         let nsh = prep.nshells();
-        let qqr = QqrBounds::new(schwarz, &mol, &bs, &prep, op);
+        let qqr = QqrBounds::new(schwarz, &prep, op);
         let mut found_tighter = false;
         for i in 0..nsh {
             for j in 0..nsh {
@@ -640,7 +620,7 @@ mod tests {
         let prep = PreparedBasis::new(&mol, &bs).unwrap();
         let op = Operator::coulomb();
         let schwarz = SchwarzBounds::compute(op, &prep).unwrap();
-        let qqr = QqrBounds::new(schwarz, &mol, &bs, &prep, op);
+        let qqr = QqrBounds::new(schwarz, &prep, op);
         // Shell 0 is on atom 0 (oxygen)
         let c = qqr.pair_center(0, 0);
         let ox = mol.atoms[0].x;
@@ -671,30 +651,13 @@ mod tests {
 
         let op_c = Operator::coulomb();
         let op_e = Operator::erfc(0.5);
-        let qqr_c = QqrBounds::new(
-            SchwarzBounds::compute(op_c, &prep).unwrap(),
-            &mol,
-            &bs,
-            &prep,
-            op_c,
-        );
-        let qqr_e = QqrBounds::new(
-            SchwarzBounds::compute(op_e, &prep).unwrap(),
-            &mol,
-            &bs,
-            &prep,
-            op_e,
-        );
+        let qqr_c = QqrBounds::new(SchwarzBounds::compute(op_c, &prep).unwrap(), &prep, op_c);
+        let qqr_e = QqrBounds::new(SchwarzBounds::compute(op_e, &prep).unwrap(), &prep, op_e);
 
         // (b) Same Schwarz table, differing only in operator => identical
         // bounds, proving no operator-dependent distance factor survives.
-        let qqr_e_on_c_schwarz = QqrBounds::new(
-            SchwarzBounds::compute(op_c, &prep).unwrap(),
-            &mol,
-            &bs,
-            &prep,
-            op_e,
-        );
+        let qqr_e_on_c_schwarz =
+            QqrBounds::new(SchwarzBounds::compute(op_c, &prep).unwrap(), &prep, op_e);
 
         let nsh = prep.nshells();
         let mut found_tighter = false;
@@ -727,5 +690,35 @@ mod tests {
             "erfc QQR should be strictly tighter than Coulomb QQR somewhere, \
              via its smaller Schwarz factors"
         );
+    }
+
+    /// Pair centres and extents read from `PreparedBasis` are bitwise the old
+    /// ones, rebuilt here from `mol.atoms` × `for_element` (water/cc-pVDZ).
+    #[test]
+    fn pair_tables_bitwise_match_atom_enumeration() {
+        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        let bs = basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let op = Operator::coulomb();
+        let qqr = QqrBounds::new(SchwarzBounds::compute(op, &prep).unwrap(), &prep, op);
+        let mut old: Vec<(f64, [f64; 3])> = Vec::new();
+        for atom in &mol.atoms {
+            for sh in bs.for_element(atom.z).unwrap() {
+                let a = sh.exponents.iter().cloned().fold(f64::INFINITY, f64::min);
+                old.push((a, [atom.x, atom.y, atom.zpos]));
+            }
+        }
+        assert_eq!(old.len(), prep.nshells());
+        for (i, &(ai, ri)) in old.iter().enumerate() {
+            for (j, &(aj, rj)) in old.iter().enumerate() {
+                let sum = ai + aj;
+                let c = [0, 1, 2].map(|k| (ai * ri[k] + aj * rj[k]) / sum);
+                assert_eq!(qqr.pair_center(i, j).map(f64::to_bits), c.map(f64::to_bits));
+                assert_eq!(
+                    qqr.pair_extent(i, j).to_bits(),
+                    (1.0 / sum.sqrt()).to_bits()
+                );
+            }
+        }
     }
 }

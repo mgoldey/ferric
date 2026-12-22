@@ -20,6 +20,7 @@ use ferric_integrals::ffi::{self, CAtom};
 use ferric_integrals::md3c1e::Md3c1e;
 use ferric_integrals::oneelectron::smeared_attraction;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::{ShellPairSet, Triangle};
 use ferric_integrals::site_basis::SiteBasis;
 use ndarray::Array2;
 
@@ -318,13 +319,6 @@ fn check_charges(what: &str, n_points: usize, q: &[f64]) -> Result<(), FerricErr
     Ok(())
 }
 
-/// Shell pairs `s1 >= s2`.
-fn shell_pairs(nsh: usize) -> Vec<(usize, usize)> {
-    (0..nsh)
-        .flat_map(|s1| (0..=s1).map(move |s2| (s1, s2)))
-        .collect()
-}
-
 /// Scatter per-pair blocks (`[n1][n2]` row-major) into a symmetric matrix.
 fn scatter_symmetric(prep: &PreparedBasis, blocks: &[((usize, usize), Vec<f64>)]) -> Array2<f64> {
     let n = prep.nbasis();
@@ -367,7 +361,7 @@ pub fn point_charge_operator_md3c1e(
     use rayon::prelude::*;
     check_charges("point_charge_operator", points.len(), q)?;
     let dims = prep.shell_dims();
-    let pairs = shell_pairs(prep.nshells());
+    let pairs = ShellPairSet::all(prep.nshells(), Triangle::Lower).to_vec();
     let blocks: Vec<((usize, usize), Vec<f64>)> = pairs
         .par_iter()
         .map_init(
@@ -466,7 +460,7 @@ pub fn point_charge_operator_libint(
         }
         Ok(eng)
     };
-    let pairs = shell_pairs(prep.nshells());
+    let pairs = ShellPairSet::all(prep.nshells(), Triangle::Lower).to_vec();
     let blocks: Vec<((usize, usize), Vec<f64>)> = pairs
         .par_iter()
         .map_init(make_engine, |eng, &(s1, s2)| -> Result<_, FerricError> {

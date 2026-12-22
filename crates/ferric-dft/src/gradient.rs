@@ -824,25 +824,27 @@ impl From<KsGradError> for ferric_core::error::FerricError {
     }
 }
 
-/// Compute the AO-basis index → atom index map.
-///
-/// `bf_to_atom[μ]` returns the index of the atom whose basis function μ
-/// belongs to.
-fn bf_to_atom(
+/// AO → atom map from the `PreparedBasis` shell tables
+/// ([`ferric_core::layout::expand_labels`]); the offsets must be the
+/// contiguous prefix sums of `shell_dims`, as `PreparedBasis` lays them out.
+fn ao_atom_map(
     shell_to_atom: &[usize],
     shell_offsets: &[usize],
     shell_dims: &[usize],
-    nbf: usize,
 ) -> Vec<usize> {
-    let mut map = vec![0_usize; nbf];
-    for (sh_idx, &atom) in shell_to_atom.iter().enumerate() {
-        let off = shell_offsets[sh_idx];
-        let dim = shell_dims[sh_idx];
-        for i in 0..dim {
-            map[off + i] = atom;
-        }
-    }
-    map
+    debug_assert!(
+        shell_dims
+            .iter()
+            .scan(0usize, |acc, &d| {
+                let o = *acc;
+                *acc += d;
+                Some(o)
+            })
+            .zip(shell_offsets)
+            .all(|(want, &got)| want == got),
+        "shell offsets are not the prefix sums of the shell sizes"
+    );
+    ferric_core::layout::expand_labels(shell_to_atom, shell_dims)
 }
 
 /// Compute the closed-shell semilocal XC nuclear gradient.
@@ -1020,7 +1022,7 @@ pub fn xc_gradient_closed_lda_from_density_dense(
     let pts: Vec<[f64; 3]> = grid.iter().map(|g| g.xyz).collect();
     let (chi, dchi) = crate::ao_grid::eval_basis_and_grad_on_points(mol, bs, &pts)?;
     let weights: Vec<f64> = grid.iter().map(|g| g.weight).collect();
-    let map = bf_to_atom(shell_to_atom, shell_offsets, shell_dims, nbf);
+    let map = ao_atom_map(shell_to_atom, shell_offsets, shell_dims);
     let mut grad = xc_gradient_closed_lda(mol, d_total, xc_name, &map, &chi, &dchi, &weights)?;
 
     // Grid-response correction (PySCF grids_response_cc convention). Two
@@ -1199,7 +1201,7 @@ pub fn vv10_gradient_from_density(
     // VV10 potentials, ∂E/∂W and ∂f/∂r from the pair sums.
     let vv = crate::vv10::compute_vv10_gradient_pieces(&grid, &dens, params);
 
-    let map = bf_to_atom(shell_to_atom, shell_offsets, shell_dims, nbf);
+    let map = ao_atom_map(shell_to_atom, shell_offsets, shell_dims);
     // G^AO + G^home: the AOs move under the points, the points ride their atoms.
     let mut grad = vv10_ao_and_home_terms(
         natoms, d_total, &grid, &map, &chi, &dchi, &ddchi, &dens, &vv,
@@ -1355,7 +1357,7 @@ pub fn xc_gradient_closed_gga_from_density_batched(
     let (grid, weight1) = build_atomic_grid_with_response(mol, grid_cfg)?;
     t_.end();
     let natoms = mol.atoms.len();
-    let map = bf_to_atom(shell_to_atom, shell_offsets, shell_dims, nbf);
+    let map = ao_atom_map(shell_to_atom, shell_offsets, shell_dims);
 
     // Size the batch BEFORE charging anything: `grad_working_budget` reads the
     // pool ledger, and the whole point is to charge only one batch's planes
@@ -1587,7 +1589,7 @@ pub fn xc_gradient_closed_mgga_from_density_dense(
     let nbf = d_total.nrows();
     let (grid, weight1) = build_atomic_grid_with_response(mol, grid_cfg)?;
     let natoms = mol.atoms.len();
-    let map = bf_to_atom(shell_to_atom, shell_offsets, shell_dims, nbf);
+    let map = ao_atom_map(shell_to_atom, shell_offsets, shell_dims);
 
     // Size the batch BEFORE charging anything — see `resolve_grad_batch_size`.
     let batch_pts = running_grad_batch_size(nbf, grid.len(), natoms, false);
@@ -1820,7 +1822,7 @@ pub fn xc_gradient_uks_from_density_dense(
     let nbf = d_a.nrows();
     let (grid, weight1) = build_atomic_grid_with_response(mol, grid_cfg)?;
     let natoms = mol.atoms.len();
-    let map = bf_to_atom(shell_to_atom, shell_offsets, shell_dims, nbf);
+    let map = ao_atom_map(shell_to_atom, shell_offsets, shell_dims);
 
     // Size the batch BEFORE charging anything — see `resolve_grad_batch_size`.
     let batch_pts = running_grad_batch_size(nbf, grid.len(), natoms, true);
@@ -2136,7 +2138,7 @@ pub fn xc_gradient_uks_mgga_from_density_dense(
     let nbf = d_a.nrows();
     let (grid, weight1) = build_atomic_grid_with_response(mol, grid_cfg)?;
     let natoms = mol.atoms.len();
-    let map = bf_to_atom(shell_to_atom, shell_offsets, shell_dims, nbf);
+    let map = ao_atom_map(shell_to_atom, shell_offsets, shell_dims);
 
     // Size the batch BEFORE charging anything — see `resolve_grad_batch_size`.
     let batch_pts = running_grad_batch_size(nbf, grid.len(), natoms, true);

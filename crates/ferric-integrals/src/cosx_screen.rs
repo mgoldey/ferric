@@ -97,6 +97,7 @@ use std::f64::consts::PI;
 
 use crate::basis_bridge::PreparedBasis;
 use crate::md3c1e::{ferric_cart2sph, prim_norm, MAX_L};
+use crate::shell_pairs::packed_index;
 
 /// Screening policy for the per-grid-point shell-pair sweep.
 ///
@@ -199,7 +200,7 @@ impl PrimTerm {
 /// every point).
 pub struct PairBounds {
     nsh: usize,
-    /// `term_start[tri(s1,s2)] .. term_start[tri(s1,s2)+1]` indexes `terms`.
+    /// `term_start[packed_index(s1,s2)] .. term_start[packed_index(s1,s2)+1]` indexes `terms`.
     term_start: Vec<u32>,
     terms: Vec<PrimTerm>,
     /// Per pair, the single-sqrt coarse bound's data (see [`PairBounds::coarse_estimate`]).
@@ -243,12 +244,6 @@ impl Coarse {
         let r = rc.max(0.0);
         coul.min(self.sum_c * (-self.a_min * r * r).exp())
     }
-}
-
-#[inline]
-fn tri(s1: usize, s2: usize) -> usize {
-    // s1 >= s2 assumed
-    s1 * (s1 + 1) / 2 + s2
 }
 
 /// Max absolute column sum of the cart→sph matrix for shell `l` (1 for
@@ -510,7 +505,7 @@ impl PairBounds {
     #[inline]
     pub fn max_estimate(&self, s1: usize, s2: usize) -> f64 {
         let (s1, s2) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
-        self.coarse[tri(s1, s2)].at(0.0, self.erfc_omega.is_some())
+        self.coarse[packed_index(s1, s2)].at(0.0, self.erfc_omega.is_some())
     }
 
     /// One-sqrt upper bound on [`PairBounds::estimate`]`(s1, s2, r)`:
@@ -522,7 +517,7 @@ impl PairBounds {
     #[inline]
     pub fn coarse_estimate(&self, s1: usize, s2: usize, r: &[f64; 3]) -> f64 {
         let (s1, s2) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
-        let c = &self.coarse[tri(s1, s2)];
+        let c = &self.coarse[packed_index(s1, s2)];
         let dx = r[0] - c.mid[0];
         let dy = r[1] - c.mid[1];
         let dz = r[2] - c.mid[2];
@@ -544,7 +539,7 @@ impl PairBounds {
         radius: f64,
     ) -> f64 {
         let (s1, s2) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
-        let c = &self.coarse[tri(s1, s2)];
+        let c = &self.coarse[packed_index(s1, s2)];
         let dx = centre[0] - c.mid[0];
         let dy = centre[1] - c.mid[1];
         let dz = centre[2] - c.mid[2];
@@ -591,7 +586,7 @@ impl PairBounds {
     #[inline]
     pub fn coarse_estimate_box(&self, s1: usize, s2: usize, lo: &[f64; 3], hi: &[f64; 3]) -> f64 {
         let (s1, s2) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
-        let c = &self.coarse[tri(s1, s2)];
+        let c = &self.coarse[packed_index(s1, s2)];
         // Exact point-to-box distance: per axis, how far M lies outside the
         // slab [lo, hi] (0 when inside). `max` of the two signed overhangs is
         // the standard branchless form and is 0 exactly when lo <= M <= hi.
@@ -618,7 +613,7 @@ impl PairBounds {
         hi: &[f64; 3],
     ) -> f64 {
         let (s1, s2) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
-        let c = &self.coarse[tri(s1, s2)];
+        let c = &self.coarse[packed_index(s1, s2)];
         let dx = (c.mid[0] - hi[0]).max(lo[0] - c.mid[0]).max(0.0);
         let dy = (c.mid[1] - hi[1]).max(lo[1] - c.mid[1]).max(0.0);
         let dz = (c.mid[2] - hi[2]).max(lo[2] - c.mid[2]).max(0.0);
@@ -634,7 +629,7 @@ impl PairBounds {
     #[inline]
     pub fn exceeds(&self, s1: usize, s2: usize, r: &[f64; 3], threshold: f64) -> bool {
         let (s1, s2) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
-        let idx = tri(s1, s2);
+        let idx = packed_index(s1, s2);
         if self.max_estimate(s1, s2) < threshold || self.coarse_estimate(s1, s2, r) < threshold {
             return false;
         }
@@ -661,7 +656,7 @@ impl PairBounds {
     #[inline]
     pub fn estimate(&self, s1: usize, s2: usize, r: &[f64; 3]) -> f64 {
         let (s1, s2) = if s1 >= s2 { (s1, s2) } else { (s2, s1) };
-        let idx = tri(s1, s2);
+        let idx = packed_index(s1, s2);
         let (lo, hi) = (
             self.term_start[idx] as usize,
             self.term_start[idx + 1] as usize,

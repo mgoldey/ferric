@@ -1786,7 +1786,7 @@ impl<'a> CosxK<'a> {
     #[inline]
     fn unit_flops(&self, s1: usize, s2: usize, n: usize) -> u64 {
         self.pair_flops
-            .get(s1 * (s1 + 1) / 2 + s2)
+            .get(ferric_integrals::shell_pairs::packed_index(s1, s2))
             .map_or(0, |&f| f * n as u64)
     }
 

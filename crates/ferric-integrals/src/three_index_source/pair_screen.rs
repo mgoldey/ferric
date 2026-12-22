@@ -38,22 +38,12 @@ use crate::basis_bridge::PreparedBasis;
 use crate::engine::Engine;
 use crate::engine_pool::DF_ERI_PRECISION;
 use crate::operator::Operator;
+use crate::shell_pairs::{packed_len, PairCut, PairOrder, ShellPairSet, Triangle};
 use ferric_core::FerricError;
 use ndarray::Array2;
 
-/// The Schwarz keep rule of [`PairScreen`]: a shell pair with bound `q_pair`
-/// (`Q[s1, s2] = max sqrt((μν|μν))` over the pair) survives iff
-/// `q_pair · q_aux_max > thresh`. Strict `>`: at `thresh = 0` a pair whose
-/// bound is exactly zero is dropped, and a NaN product is always dropped.
-/// (A caller that wants `thresh <= 0` to keep everything must test that
-/// first; `PairScreen` is never built with such a threshold by DF-J.)
-#[inline]
-pub fn keeps_shell_pair(q_pair: f64, q_aux_max: f64, thresh: f64) -> bool {
-    q_pair * q_aux_max > thresh
-}
-
 /// `max_P sqrt(|(P|P)|)` over the diagonal of the aux metric `v`, the
-/// `q_aux_max` of [`PairScreen::schwarz`] and [`keeps_shell_pair`]: a left
+/// `q_aux_max` of [`PairScreen::schwarz`]: a left
 /// fold from `0.0` in diagonal order with `f64::max` (so NaN entries are
 /// ignored and an empty metric gives `0.0`). The `abs` guards a slightly
 /// negative rounded diagonal.
@@ -70,7 +60,7 @@ pub fn aux_schwarz_max(v: &Array2<f64>) -> f64 {
 /// triangle the packed tier stores, so a consumer only needs [`Self::cols`].
 #[derive(Debug, Clone)]
 pub struct PairScreen {
-    shell_pairs: Vec<(u32, u32)>,
+    shell_pairs: ShellPairSet,
     /// First stored column of each kept shell pair; one trailing entry = ncols.
     col_start: Vec<usize>,
     cols: Vec<(u32, u32)>,
@@ -101,6 +91,10 @@ impl PairScreen {
 
     /// The pure part of [`Self::schwarz`]: build the layout from a shell-pair
     /// bound table `q` (`nsh × nsh`), the shell sizes and offsets.
+    ///
+    /// The keep rule is [`PairCut::above`]`(thresh, [q_aux_max])`: strict
+    /// `>`, a NaN product dropped, `thresh <= 0` keeping every pair (DF-J
+    /// never builds a screen at `thresh <= 0`).
     pub fn from_shell_bounds(
         q: &Array2<f64>,
         dims: &[usize],
@@ -110,26 +104,28 @@ impl PairScreen {
     ) -> Self {
         let nsh = dims.len();
         let nao = offs.get(nsh).copied().unwrap_or(0);
+        let shell_pairs = ShellPairSet::build(
+            q.view(),
+            &PairCut::above(thresh, &[q_aux_max]),
+            Triangle::Lower,
+            PairOrder::RowMajor,
+        );
         let mut screen = Self {
-            shell_pairs: Vec::new(),
+            shell_pairs: ShellPairSet::all(0, Triangle::Lower),
             col_start: vec![0],
             cols: Vec::new(),
-            total_pairs: nao * (nao + 1) / 2,
-            total_shell_pairs: nsh * (nsh + 1) / 2,
+            total_pairs: packed_len(nao),
+            total_shell_pairs: packed_len(nsh),
             thresh,
         };
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                if keeps_shell_pair(q[(s1, s2)], q_aux_max, thresh) {
-                    screen.push_shell_pair(s1, s2, dims, offs);
-                }
-            }
+        for (s1, s2) in shell_pairs.iter() {
+            screen.push_columns(s1, s2, dims, offs);
         }
+        screen.shell_pairs = shell_pairs;
         screen
     }
 
-    fn push_shell_pair(&mut self, s1: usize, s2: usize, dims: &[usize], offs: &[usize]) {
-        self.shell_pairs.push((s1 as u32, s2 as u32));
+    fn push_columns(&mut self, s1: usize, s2: usize, dims: &[usize], offs: &[usize]) {
         for i in 0..dims[s1] {
             let jmax = if s1 == s2 { i + 1 } else { dims[s2] };
             for j in 0..jmax {
@@ -256,8 +252,7 @@ pub fn fill_eri3_pairs_with<T: Copy + Send + Sync>(
             // SAFETY: aux shell `sp` owns rows [pbase, pbase+np) ∩ [p0, p1),
             // disjoint from every other shell's, and `out` outlives the loop.
             let base = out_ptr as *mut T;
-            for (k, &(s1, s2)) in screen.shell_pairs.iter().enumerate() {
-                let (s1, s2) = (s1 as usize, s2 as usize);
+            for (k, (s1, s2)) in screen.shell_pairs.iter().enumerate() {
                 let Some(block) = eng.compute_eri3(obs, dfbs, sp, s1, s2) else {
                     continue; // engine-screened: the row keeps its value, as unscreened
                 };
@@ -313,9 +308,9 @@ fn check_layout(obs: &PreparedBasis, screen: &PairScreen) -> Result<(), FerricEr
         let (a, b) = (*dims.get(s1)?, *dims.get(s2)?);
         Some(if s1 == s2 { a * (a + 1) / 2 } else { a * b })
     };
-    for (k, &(s1, s2)) in screen.shell_pairs.iter().enumerate() {
+    for (k, (s1, s2)) in screen.shell_pairs.iter().enumerate() {
         let stored = screen.col_start[k + 1] - screen.col_start[k];
-        if width(s1 as usize, s2 as usize) != Some(stored) {
+        if width(s1, s2) != Some(stored) {
             return Err(FerricError::General(format!(
                 "pair-screened block: the screen does not match the orbital basis \
                  (shell pair ({s1}, {s2}) stores {stored} columns)"

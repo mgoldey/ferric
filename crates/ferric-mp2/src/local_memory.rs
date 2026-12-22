@@ -271,6 +271,48 @@ pub fn local_memory_minimum(who: &str, model: &dyn LocalMemoryModel, s: &LocalSh
     local_memory_plan(who, model, s, usize::MAX).1.peak_bytes()
 }
 
+/// Where the file-backable planes of a local method live: [`decide_all`] on
+/// `plan` and `wants` (memory when the plan fits, else disk in the wants'
+/// order; refused only when even the disk tier does not fit), under the
+/// process storage policy, or under the policy a test pinned on this thread
+/// with [`with_storage_policy`]. The local methods decide their pair and
+/// strip stores through this one call.
+///
+/// [`decide_all`]: ferric_tensors::store::decide_all
+pub fn decide_local_stores(
+    plan: &mut MemoryPlan,
+    wants: &[ferric_tensors::store::StoreWant],
+) -> Result<Vec<ferric_tensors::store::Residency>, FerricError> {
+    match STORAGE_OVERRIDE.with(std::cell::Cell::get) {
+        Some(policy) => {
+            ferric_tensors::store::decide_all_with(plan, wants, policy, None, &mut |_, _| {})
+        }
+        None => ferric_tensors::store::decide_all(plan, wants),
+    }
+}
+
+thread_local! {
+    static STORAGE_OVERRIDE: std::cell::Cell<Option<ferric_tensors::store::StoragePolicy>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Run `f` with [`decide_local_stores`] on THIS thread under `policy`
+/// instead of the process policy. For tests that compare the memory and disk
+/// tiers of one run side by side: unlike
+/// [`ferric_tensors::store::set_storage_policy`] it does not leak into the
+/// other tests of the process. The decision is taken on the driver's calling
+/// thread, so call the driver from inside `f`.
+#[doc(hidden)]
+pub fn with_storage_policy<T>(
+    policy: ferric_tensors::store::StoragePolicy,
+    f: impl FnOnce() -> T,
+) -> T {
+    let prev = STORAGE_OVERRIDE.with(|c| c.replace(Some(policy)));
+    let out = f();
+    STORAGE_OVERRIDE.with(|c| c.set(prev));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

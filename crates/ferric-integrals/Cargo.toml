@@ -9,6 +9,9 @@ workspace = true
 
 [dependencies]
 ferric-core = { path = "../ferric-core" }
+# The tensor store (scratch dir, SlabFile) backs the 3-index disk spill.
+# ferric-tensors depends only on ferric-core, so no cycle.
+ferric-tensors = { path = "../ferric-tensors" }
 ndarray = { workspace = true }
 rayon = { workspace = true }
 thiserror = { workspace = true }

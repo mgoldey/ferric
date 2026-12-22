@@ -909,14 +909,7 @@ pub fn lambda_boys_localize_checked(
         )));
     }
     let c_loc = c.dot(&rot.u).as_standard_layout().into_owned();
-    let n = c_loc.ncols();
-    let mut centers = Array2::zeros((n, 3));
-    for (k, d) in dip.iter().enumerate() {
-        let dc = d.dot(&c_loc);
-        for i in 0..n {
-            centers[(i, k)] = c_loc.column(i).dot(&dc.column(i));
-        }
-    }
+    let centers = ferric_integrals::oneelectron::orbital_centroids(dip, &c_loc);
     let report = LambdaBoysReport {
         lambda,
         sweeps: rot.sweeps,

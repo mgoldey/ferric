@@ -34,6 +34,7 @@
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
+use ferric_integrals::shell_pairs::{PairCut, PairOrder, ShellPairSet, Triangle};
 use ndarray::{Array2, Array3};
 use std::sync::{Arc, RwLock};
 
@@ -964,25 +965,20 @@ pub(crate) fn screened_canonical_bra_pairs(
     } else {
         thresh
     };
-    let nsh = q_table.nrows();
-    let mut pairs = Vec::new();
-    for s1 in 0..nsh {
-        for s2 in 0..=s1 {
-            if q_table[(s1, s2)] > bra_thresh {
-                pairs.push((s1, s2));
-            }
-        }
-    }
-    pairs
+    ShellPairSet::build(
+        q_table.view(),
+        &PairCut::above(bra_thresh, &[]),
+        Triangle::Lower,
+        PairOrder::RowMajor,
+    )
+    .to_vec()
 }
 
 /// The canonical (s1,s2) bra-pair work list `{(s1,s2) : 0<=s2<=s1<nsh}`,
 /// shared by every caller (before any caller-specific bra-thresh
 /// pre-filter or MPI striping is applied).
 pub(crate) fn canonical_bra_pairs(nsh: usize) -> Vec<(usize, usize)> {
-    (0..nsh)
-        .flat_map(|s1| (0..=s1).map(move |s2| (s1, s2)))
-        .collect()
+    ShellPairSet::all(nsh, Triangle::Lower).to_vec()
 }
 
 /// Scatter one screened (s1,s2) bra pair's contribution into `mode`,

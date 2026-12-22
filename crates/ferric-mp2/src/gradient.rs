@@ -664,7 +664,7 @@ fn integral_response_gradient_3c2c_timed(
     // spin-scaled pair weight otherwise), one pooled GEMM per occupied i (the
     // same object the Z-vector's Imat build uses).
     let xov_tok = acc.begin("resp: x_ov (per-i GEMMs)");
-    let x_ov = inter.x_ov();
+    let x_ov = inter.x_ov()?;
     acc.stop(xov_tok);
     let y_ov = acc.time("resp: y_ov = V^-1/2 x_ov", || {
         with_blas_threads(opt_in_blas_threads(), || inter.v_inv_sqrt.t().dot(&*x_ov))
@@ -1399,14 +1399,17 @@ pub(crate) fn rimp2_terms_gradient_timed(
         })?;
         // `inter` is the energy step's, on `term.op`: its V^-1/2 is b_full's.
         let imat = crate::zvector::lagrangian_imat_timed(
-            obs,
-            dfbs,
-            term.op,
+            crate::zvector::ImatBasis {
+                prep: obs,
+                dfbs,
+                op: term.op,
+                metric: Some(crate::oo_rimp2::MetricFactor::of_ov_intermediates(
+                    term.op, &inter,
+                )),
+            },
             rhf,
             &inter,
-            Some(crate::oo_rimp2::MetricFactor::of_ov_intermediates(
-                term.op, &inter,
-            )),
+            ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
             acc,
         )?;
         let g_ri = integral_response_gradient_3c2c_timed(
@@ -1829,7 +1832,7 @@ mod tests {
         let nov = nocc * nvir;
         let naux = inter.naux;
         let c = rhf.mos_r();
-        let t2 = &inter.t2;
+        let t2 = &inter.t2.to_vec(&inter.b_ov).unwrap();
 
         // Get raw 3-center integrals and metric
         let eri3_ao = threeindex::eri3_tensor(op, &obs, &dfbs).unwrap();
@@ -1842,8 +1845,15 @@ mod tests {
 
         let compute_ecorr_from_3c = |eri3: &ndarray::Array3<f64>| -> f64 {
             let v_inv_sqrt = cholesky_inverse_sqrt(&v2c).unwrap();
-            let eri3_ov = crate::mo_transform::transform_3center_ov(eri3, &c_occ, &c_vir);
-            let b_ov = v_inv_sqrt.dot(&eri3_ov.into_shape_with_order((naux, nov)).unwrap());
+            let pair = [crate::mo_factors::MoPair::new(&c_occ, &c_vir)];
+            let b_ov = crate::mo_factors::dressed_mo_blocks_dense(
+                eri3.view(),
+                &v_inv_sqrt,
+                &pair,
+                crate::rimp2::MO_STREAM_CHUNK,
+            )
+            .pop()
+            .unwrap();
             let mut e = 0.0;
             for i in 0..nocc {
                 for a in 0..nvir {

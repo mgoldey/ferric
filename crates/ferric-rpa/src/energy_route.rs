@@ -215,6 +215,20 @@ pub fn run_pdep_rpa_energy(
         note_static_route(reason);
         return crate::run_pdep_rpa(mol, obs, dfbs, op, rhf, config);
     }
+    // B(P|ia) on the tensor store when the in-core plan does not fit (or
+    // under `storage = "disk"`): see `crate::b_ov_store`.
+    if let Some(plan) = crate::b_ov_store::plan_stored_route(mol, obs, dfbs, config)? {
+        let (summands, naux) =
+            crate::b_ov_store::stored_aux_summands((mol, obs, dfbs, op, rhf), config, &plan)?;
+        let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
+        let e_rpa = energy::rpa_correlation_energy_from_summands(&quad_weights, &summands);
+        return Ok(aux_route_result(
+            naux,
+            e_rpa,
+            (quad_freqs, quad_weights),
+            None,
+        ));
+    }
     let mut pool_charge = crate::preflight_check_closed_shell(
         mol,
         obs,
@@ -336,8 +350,24 @@ fn aux_basis_log_det_energy(
     } else {
         None
     };
-    let naux = inter.naux;
-    Ok(PdepRpaResult {
+    Ok(aux_route_result(
+        inter.naux,
+        e_rpa,
+        (quad_freqs, quad_weights),
+        e_rpa_dft_diag,
+    ))
+}
+
+/// The [`PdepRpaResult`] of the aux-basis log-det route: the energy, the
+/// quadrature, and empty eigenpotential fields (see
+/// [`PdepRpaResult::route`]).
+fn aux_route_result(
+    naux: usize,
+    e_rpa: f64,
+    (quad_freqs, quad_weights): (Vec<f64>, Vec<f64>),
+    e_rpa_dft_diag: Option<f64>,
+) -> PdepRpaResult {
+    PdepRpaResult {
         e_rpa,
         n_eigenpotentials: naux,
         eigenvalues_static: Vec::new(),
@@ -350,7 +380,7 @@ fn aux_basis_log_det_energy(
         e_rpa_dft_diag,
         eigensolver_converged: true,
         route: RpaEnergyRoute::AuxBasisLogDet,
-    })
+    }
 }
 
 /// One stderr line when an energy-only call keeps the static route.

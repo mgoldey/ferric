@@ -67,7 +67,8 @@
 
 use crate::dlpno_ccsd_virtual::{PairPno, PairPnoBasis};
 use ferric_core::FerricError;
-use ndarray::{Array2, Array4};
+use ferric_tensors::store::{RaggedStore, StoreWant, Tier};
+use ndarray::{Array2, Array4, ArrayView2, CowArray, Ix2};
 use std::collections::HashMap;
 
 // =====================================================================
@@ -140,10 +141,37 @@ pub fn pair_overlap(p: &PairPno, q: &PairPno) -> Array2<f64> {
 /// random access by `(P,Q)`. A production run would build these only for pairs the
 /// domain screen actually couples; here the whole block is kept so the exactness
 /// tests cannot accidentally pass by never touching an off-diagonal `S`.
-#[derive(Debug, Clone)]
+///
+/// The blocks live in a [`RaggedStore`], row `P·n + Q` = `S^{P,Q}` row-major, in
+/// memory, on scratch disk, or recomputed from the pairs' PNO transforms (kept
+/// here, `Σ nvir·npno`, the square root of the cache) whenever read. Its panel
+/// is one block row `S^{P,·}` (all `Q`), the order the hh ladder reads it in
+/// ([`Self::for_each_block_row`]); [`Self::get`] is the random-access read. Every
+/// block is [`pair_overlap`]'s bits on every tier.
+#[derive(Debug)]
 pub struct PairOverlaps {
-    s: Vec<Array2<f64>>,
-    n: usize,
+    s: RaggedStore<'static>,
+    npno: Vec<usize>,
+}
+
+/// One block row `S^{P,·}` of [`PairOverlaps`], as
+/// [`PairOverlaps::for_each_block_row`] hands it out.
+pub struct OverlapRow<'a> {
+    packed: &'a [f64],
+    off: &'a [usize],
+    npno: &'a [usize],
+    p: usize,
+}
+
+impl OverlapRow<'_> {
+    /// `S^{P,Q}`, shape `(npno_P × npno_Q)`.
+    pub fn get(&self, q: usize) -> ArrayView2<'_, f64> {
+        ArrayView2::from_shape(
+            (self.npno[self.p], self.npno[q]),
+            &self.packed[self.off[q]..self.off[q + 1]],
+        )
+        .expect("block lengths come from the same npno")
+    }
 }
 
 impl PairOverlaps {
@@ -169,44 +197,64 @@ impl PairOverlaps {
         total_pno.saturating_mul(total_pno)
     }
 
-    /// Build every `S^{P,Q}`, refusing up front if the cache cannot fit
-    /// `budget_bytes`.
+    /// The cache's plan entry: every block resident ([`Self::plan_elements`]),
+    /// on disk the two largest block rows `S^{P,·}` (what
+    /// [`Self::for_each_block_row`] holds), recomputed one. Recomputable: every
+    /// block is one GEMM of two PNO transforms the cache keeps.
+    pub fn want(basis: &PairPnoBasis) -> StoreWant {
+        let n = basis.pairs.len();
+        RaggedStore::want(
+            format!("PairOverlaps S^(P,Q) dense pair-pair overlap cache ({n} pairs)"),
+            &Self::block_lens(basis),
+            n,
+        )
+        .recomputable()
+    }
+
+    fn block_lens(basis: &PairPnoBasis) -> Vec<usize> {
+        let npno: Vec<usize> = basis.pairs.iter().map(|p| p.transform.ncols()).collect();
+        npno.iter()
+            .flat_map(|&a| npno.iter().map(move |&b| a * b))
+            .collect()
+    }
+
+    /// Build every `S^{P,Q}` in memory, or on scratch disk when `budget_bytes`
+    /// cannot hold it in memory, refusing up front only when not even the disk
+    /// tier (two block rows) fits.
     ///
-    /// WHY THIS GUARD EXISTS. [`Self::build`] materializes the **whole**
-    /// `n_pairs² × npno²` block. That is deliberate and stays deliberate — the
-    /// retention policy is documented on the type: keeping every `S`, including
-    /// the off-diagonals a production screen would drop, is what stops the
-    /// exactness tests from passing by never touching one. Nothing here changes
-    /// the numerics or which overlaps are kept.
+    /// WHY THIS GUARD EXISTS. The cache holds the **whole** `n_pairs² × npno²`
+    /// block. That is deliberate and stays deliberate — the retention policy is
+    /// documented on the type: keeping every `S`, including the off-diagonals a
+    /// production screen would drop, is what stops the exactness tests from
+    /// passing by never touching one. Nothing here changes the numerics or which
+    /// overlaps are kept.
     ///
     /// What it changes is the failure mode. `Σ npno` grows like `nocc²·nvir`, so
     /// this cache grows like its square, faster than anything else on the DLPNO
-    /// path, and it was allocated with no reference to
+    /// path, and it was once allocated with no reference to
     /// [`crate::CcConfig::memory_budget_bytes`] at all. That is precisely the
     /// shape of the LNO-coupled incident: the reported working set was the
     /// compressed pair-shaped one (0.055 GB predicted) while the allocator
     /// served the dense setup (7.3 GB peak), and the first signal a user got was
-    /// the OOM killer. A job that cannot fit should say so, in one line, naming
-    /// the term — before it starts allocating.
+    /// the OOM killer. The tier is decided by
+    /// [`ferric_mp2::local_memory::decide_local_stores`] under the storage
+    /// policy, so a cache over the budget runs from scratch disk instead of
+    /// being refused.
     ///
     /// # Errors
     ///
-    /// [`FerricError::General`] when the cache exceeds `budget_bytes`, carrying
-    /// the per-reservation breakdown.
+    /// [`FerricError::General`] when not even the disk tier fits `budget_bytes`
+    /// (the per-reservation breakdown names the cache); IO errors of the disk
+    /// tier.
     pub fn build_within_budget(
         basis: &PairPnoBasis,
         budget_bytes: usize,
     ) -> Result<Self, FerricError> {
-        use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+        use ferric_core::memory::plan::MemoryPlan;
         let n = basis.pairs.len();
         let mut plan = MemoryPlan::with_budget_bytes(
             budget_bytes,
             format!("PairOverlaps S^(P,Q) cache ({n} pairs)"),
-        );
-        plan.reserve(
-            "S^(P,Q) dense pair-pair overlap cache",
-            Self::plan_elements(basis),
-            Lifetime::Resident,
         );
         // DELIBERATELY NOT POOL-CHARGED.
         //
@@ -222,34 +270,107 @@ impl PairOverlaps {
         // its per-pair transforms are orders of magnitude below the dense
         // `(2nv)^4` blocks the CCSD/CCD drivers charge. Charging it would add
         // ledger traffic without moving the number that OOMs a job.
-        plan.check()?;
-        Ok(Self::build(basis))
+        let tier =
+            ferric_mp2::local_memory::decide_local_stores(&mut plan, &[Self::want(basis)])?[0].tier;
+        Self::build_in(basis, tier)
     }
 
-    /// Build every `S^{P,Q}`.
+    /// Build every `S^{P,Q}` in memory.
     ///
     /// Unguarded. Prefer [`Self::build_within_budget`] on any path that has a
     /// [`crate::CcConfig`] to hand; this remains for the exactness tests and
     /// small fixtures, where the cache is kilobytes.
     pub fn build(basis: &PairPnoBasis) -> Self {
-        let n = basis.pairs.len();
-        let mut s = Vec::with_capacity(n * n);
-        for p in &basis.pairs {
-            for q in &basis.pairs {
-                s.push(pair_overlap(p, q));
-            }
-        }
-        Self { s, n }
+        Self::build_in(basis, Tier::Memory).expect("an in-memory cache does no IO")
     }
 
-    /// `S^{P,Q}`, shape `(npno_P × npno_Q)`.
-    pub fn get(&self, p: usize, q: usize) -> &Array2<f64> {
-        &self.s[p * self.n + q]
+    /// Build the cache at `tier`: every `S^{P,Q}` stored (memory, disk) or
+    /// regenerated by [`pair_overlap`] when read (recompute).
+    ///
+    /// # Errors
+    ///
+    /// IO errors of the disk tier.
+    pub fn build_in(basis: &PairPnoBasis, tier: Tier) -> Result<Self, FerricError> {
+        let n = basis.pairs.len();
+        let npno: Vec<usize> = basis.pairs.iter().map(|p| p.transform.ncols()).collect();
+        fn block_into(pairs: &[PairPno], n: usize, r: usize, out: &mut [f64]) {
+            let blk = pair_overlap(&pairs[r / n], &pairs[r % n]);
+            for (o, x) in out.iter_mut().zip(blk.iter()) {
+                *o = *x;
+            }
+        }
+        let (lens, what) = (Self::block_lens(basis), "PairOverlaps S^(P,Q)");
+        let s = if tier == Tier::Recompute {
+            // The producer outlives this call, so it owns a copy of the PNO
+            // transforms (Σ nvir·npno, the square root of the cache).
+            let pairs: Vec<PairPno> = basis.pairs.clone();
+            RaggedStore::build(&lens, n, what, tier, move |r, out| {
+                block_into(&pairs, n, r, out);
+                Ok(())
+            })?
+        } else {
+            RaggedStore::fill(&lens, n, what, tier, |r, out| {
+                block_into(&basis.pairs, n, r, out);
+                Ok(())
+            })?
+        };
+        Ok(Self { s, npno })
+    }
+
+    /// Where the cache lives.
+    pub fn tier(&self) -> Tier {
+        self.s.tier()
+    }
+
+    /// `S^{P,Q}`, shape `(npno_P × npno_Q)`: borrowed in memory, read on disk.
+    ///
+    /// # Errors
+    ///
+    /// IO errors of the disk tier.
+    pub fn get(&self, p: usize, q: usize) -> Result<CowArray<'_, f64, Ix2>, FerricError> {
+        let r = p * self.npno.len() + q;
+        let shape = (self.npno[p], self.npno[q]);
+        let shape_err = |e: ndarray::ShapeError| FerricError::General(format!("S^(P,Q): {e}"));
+        Ok(match self.s.memory_row(r) {
+            Some(v) => CowArray::from(ArrayView2::from_shape(shape, v).map_err(shape_err)?),
+            None => CowArray::from(
+                Array2::from_shape_vec(shape, self.s.row_vec(r)?).map_err(shape_err)?,
+            ),
+        })
+    }
+
+    /// `f(P, S^{P,·})` for every block row in order; on disk the next block row
+    /// is read while `f` works on this one.
+    ///
+    /// # Errors
+    ///
+    /// `f`'s errors, and IO errors of the disk tier.
+    pub fn for_each_block_row(
+        &self,
+        mut f: impl FnMut(usize, &OverlapRow<'_>) -> Result<(), FerricError>,
+    ) -> Result<(), FerricError> {
+        let n = self.npno.len();
+        let mut off = Vec::with_capacity(n + 1);
+        self.s.for_each_panel(|r0, _, packed| {
+            let p = r0 / n;
+            off.clear();
+            off.push(0usize);
+            for &b in &self.npno {
+                off.push(off[off.len() - 1] + self.npno[p] * b);
+            }
+            let row = OverlapRow {
+                packed,
+                off: &off,
+                npno: &self.npno,
+                p,
+            };
+            f(p, &row)
+        })
     }
 
     /// Number of pairs.
     pub fn n_pairs(&self) -> usize {
-        self.n
+        self.npno.len()
     }
 
     /// Largest `‖S^{P,Q} S^{P,Q}ᵀ − 1‖_∞` over all pairs — zero (to round-off)
@@ -257,11 +378,16 @@ impl PairOverlaps {
     ///
     /// This is the honest diagnostic for "how far from exact is this basis": it
     /// measures the *only* approximation the S-insertion introduces.
-    pub fn max_nonorthogonality(&self) -> f64 {
+    ///
+    /// # Errors
+    ///
+    /// IO errors of the disk tier.
+    pub fn max_nonorthogonality(&self) -> Result<f64, FerricError> {
+        let n = self.n_pairs();
         let mut worst = 0.0f64;
-        for p in 0..self.n {
-            for q in 0..self.n {
-                let s = self.get(p, q);
+        self.for_each_block_row(|_, row| {
+            for q in 0..n {
+                let s = row.get(q);
                 let g = s.dot(&s.t());
                 for a in 0..g.nrows() {
                     for b in 0..g.ncols() {
@@ -270,8 +396,9 @@ impl PairOverlaps {
                     }
                 }
             }
-        }
-        worst
+            Ok(())
+        })?;
+        Ok(worst)
     }
 }
 
@@ -459,7 +586,7 @@ pub fn pno_foo_direct(
                 // same integral, so the block must be re-formed for this
                 // orientation. `oriented_ovov` does that from the stored one.
                 let g = oriented_ovov(g_pno, basis, p_kl, k, l);
-                let s = overlaps.get(p_kl, p_il);
+                let s = overlaps.get(p_kl, p_il)?;
                 let t = oriented_amp(t2_pno, basis, p_il, i, l);
                 // tr[ ĝᵀ · (S t̃ Sᵀ) ] summed elementwise.
                 let conv = s.dot(&t).dot(&s.t());
@@ -597,7 +724,7 @@ pub fn pno_foo_exchange(
                 // taken AFTER the rotation, which is legitimate precisely
                 // because Qᵀ (Gᵀ) Q = (Qᵀ G Q)ᵀ.
                 let g = oriented_ovov(g_pno, basis, p_kl, k, l).t().to_owned();
-                let s = overlaps.get(p_kl, p_il);
+                let s = overlaps.get(p_kl, p_il)?;
                 let t = oriented_amp(t2_pno, basis, p_il, i, l);
                 let conv = s.dot(&t).dot(&s.t());
                 acc += g.iter().zip(conv.iter()).map(|(x, y)| x * y).sum::<f64>();
@@ -746,7 +873,7 @@ pub fn pno_woooo_amp(
                     let Some(p_ij) = index.get(i, j) else {
                         continue;
                     };
-                    let s = overlaps.get(p_kl, p_ij);
+                    let s = overlaps.get(p_kl, p_ij)?;
                     let t = oriented_amp(t2_pno, basis, p_ij, i, j);
                     let conv = s.dot(&t).dot(&s.t());
                     w[[k, l, i, j]] = g.iter().zip(conv.iter()).map(|(x, y)| x * y).sum::<f64>();
@@ -826,7 +953,7 @@ pub fn pno_wvoov_amp(
                 };
                 // ĝ^{lk}[d̄,c̄] = (l d̄ | k c̄) — the (l,k) orientation.
                 let g = oriented_ovov(g_pno, basis, p_lk, l, k);
-                let s = overlaps.get(p_lk, p_il); // [d̄, d̃]
+                let s = overlaps.get(p_lk, p_il)?; // [d̄, d̃]
                 let t = oriented_amp(t2_pno, basis, p_il, i, l); // [ā, d̃]
                                                                  // M[c̄, ā] = Σ_{d̄,d̃} ĝ[d̄,c̄] S[d̄,d̃] t̃[ā,d̃]
                 let sd = s.dot(&t.t()); // [d̄, ā]
@@ -903,14 +1030,14 @@ pub fn pno_wvovo_amp(
                 };
                 // ĝ^{lk}[c̄,d̄] = (l c̄ | k d̄).
                 let g = oriented_ovov(g_pno, basis, p_lk, l, k);
-                let s = overlaps.get(p_lk, p_il); // [d̄, d̃]
-                                                  // t̃[d̃, ā]. NOTE: NO transpose. `oriented_amp` returns the block
-                                                  // indexed [first-virtual, second-virtual] of `t2[i,l,·,·]`, and
-                                                  // this contraction wants `t2[i,l,d,a]` — the summed `d` IS the
-                                                  // first slot here, unlike `pno_wvoov_amp`'s `t2[i,l,a,d]`. An
-                                                  // erroneous `.t()` here was MEASURED at 9.1e-1 deviation against
-                                                  // the dense oracle (scale 2.8) — it does not shrink the answer,
-                                                  // it silently produces a different one.
+                let s = overlaps.get(p_lk, p_il)?; // [d̄, d̃]
+                                                   // t̃[d̃, ā]. NOTE: NO transpose. `oriented_amp` returns the block
+                                                   // indexed [first-virtual, second-virtual] of `t2[i,l,·,·]`, and
+                                                   // this contraction wants `t2[i,l,d,a]` — the summed `d` IS the
+                                                   // first slot here, unlike `pno_wvoov_amp`'s `t2[i,l,a,d]`. An
+                                                   // erroneous `.t()` here was MEASURED at 9.1e-1 deviation against
+                                                   // the dense oracle (scale 2.8) — it does not shrink the answer,
+                                                   // it silently produces a different one.
                 let t = oriented_amp(t2_pno, basis, p_il, i, l);
                 let sd = s.dot(&t); // [d̄, ā]
                 let m = g.dot(&sd); // [c̄, ā]
@@ -996,7 +1123,7 @@ pub fn pno_loo_t2_term(
             let Some(p_kj) = index.get(k, j) else {
                 continue;
             };
-            let s = overlaps.get(p_ij, p_kj);
+            let s = overlaps.get(p_ij, p_kj)?;
             let t = oriented_amp(t2_pno, basis, p_kj, k, j);
             let conv = s.dot(&t).dot(&s.t());
             r = r - loo[(k, i)] * &conv;
@@ -1301,7 +1428,7 @@ mod tests {
             "t_cut_pno = 0 must keep every virtual"
         );
 
-        let worst = f.overlaps.max_nonorthogonality();
+        let worst = f.overlaps.max_nonorthogonality().unwrap();
         eprintln!("stage A: max |S Sᵀ - 1| over all pair pairs = {worst:.3e}");
         assert!(
             worst < 1e-10,
@@ -1311,7 +1438,7 @@ mod tests {
         // Every S must be square nvir × nvir at zero truncation.
         for p in 0..f.overlaps.n_pairs() {
             for q in 0..f.overlaps.n_pairs() {
-                assert_eq!(f.overlaps.get(p, q).dim(), (nvir, nvir));
+                assert_eq!(f.overlaps.get(p, q).unwrap().dim(), (nvir, nvir));
             }
         }
     }
@@ -1332,7 +1459,7 @@ mod tests {
             for q in 0..f.overlaps.n_pairs() {
                 if p == q {
                     // The self-overlap MUST be the identity: Qᵀ Q = 1.
-                    let s = f.overlaps.get(p, p);
+                    let s = f.overlaps.get(p, p).unwrap();
                     for a in 0..s.nrows() {
                         for b in 0..s.ncols() {
                             let want = if a == b { 1.0 } else { 0.0 };
@@ -1344,7 +1471,7 @@ mod tests {
                     }
                     continue;
                 }
-                let s = f.overlaps.get(p, q);
+                let s = f.overlaps.get(p, q).unwrap();
                 for a in 0..s.nrows() {
                     for b in 0..s.ncols() {
                         let want = if a == b { 1.0 } else { 0.0 };
@@ -1372,7 +1499,7 @@ mod tests {
             !f.basis.is_complete(),
             "test premise: something must be truncated"
         );
-        let worst = f.overlaps.max_nonorthogonality();
+        let worst = f.overlaps.max_nonorthogonality().unwrap();
         eprintln!("stage A: truncated max |S Sᵀ - 1| = {worst:.3e}");
         assert!(
             worst > 1e-10,
@@ -1930,9 +2057,8 @@ mod tests {
         use ferric_core::parallel::ParallelContext;
         use ferric_integrals::basis_bridge::PreparedBasis;
         use ferric_integrals::operator::Operator;
-        use ferric_mp2::mo_transform::transform_3center_ov;
-        use ferric_mp2::rimp2::cholesky_inverse_sqrt;
-        use ferric_mp2::spinorbital::build_b;
+        use ferric_mp2::mo_transform::DressedRi;
+        use ferric_mp2::spinorbital::ri_b;
         use ferric_scf::rhf::{solve_rhf, RhfConfig};
         use ferric_scf::screening::SchwarzBounds;
         use ferric_tensors::{einsum, Axis};
@@ -1970,15 +2096,8 @@ mod tests {
         let c_occ = c.slice(ndarray::s![.., ..nocc]).to_owned();
         let c_vir = c.slice(ndarray::s![.., nocc..]).to_owned();
 
-        let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
-        let v_inv_sqrt = cholesky_inverse_sqrt(&v2c).unwrap();
-        let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, &obs, &dfbs).unwrap();
-        let b_ov = build_b(
-            &transform_3center_ov(&eri3_ao, &c_occ, &c_vir),
-            &v_inv_sqrt,
-            Axis::O,
-            Axis::V,
-        );
+        let ri = DressedRi::new(op, &obs, &dfbs).unwrap();
+        let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
         let ovov_dyn: ndarray::ArrayD<f64> = einsum!("Pia,Pjb->iajb", &b_ov, &b_ov);
         let ovov = ovov_dyn.into_dimensionality::<ndarray::Ix4>().unwrap();
         let t2 = cc.t2.clone();
@@ -2001,7 +2120,7 @@ mod tests {
 
         // Premise: the overlaps must be orthogonal AND non-trivial on the real
         // system too, else the S insertions below are untested.
-        let orth = overlaps.max_nonorthogonality();
+        let orth = overlaps.max_nonorthogonality().unwrap();
         assert!(
             orth < 1e-10,
             "real-system overlaps are not orthogonal: {orth:.3e}"
@@ -2012,7 +2131,7 @@ mod tests {
                 if p == q {
                     continue;
                 }
-                let s = overlaps.get(p, q);
+                let s = overlaps.get(p, q).unwrap();
                 for a in 0..s.nrows() {
                     for b in 0..s.ncols() {
                         let want = if a == b { 1.0 } else { 0.0 };
@@ -2123,7 +2242,7 @@ mod tests {
             let f = fixture(4, 6, t_cut);
             let built: usize = (0..f.overlaps.n_pairs())
                 .flat_map(|p| (0..f.overlaps.n_pairs()).map(move |q| (p, q)))
-                .map(|(p, q)| f.overlaps.get(p, q).len())
+                .map(|(p, q)| f.overlaps.get(p, q).unwrap().len())
                 .sum();
             assert_eq!(
                 PairOverlaps::plan_elements(&f.basis),
@@ -2160,27 +2279,82 @@ mod tests {
         for p in 0..guarded.n_pairs() {
             for q in 0..guarded.n_pairs() {
                 assert_eq!(
-                    guarded.get(p, q),
-                    f.overlaps.get(p, q),
+                    guarded.get(p, q).unwrap(),
+                    f.overlaps.get(p, q).unwrap(),
                     "the guard must not perturb S^({p},{q})"
                 );
             }
         }
     }
 
-    /// The budget that EXACTLY fits must pass — an off-by-one in the guard is
-    /// the over-estimating bug in miniature.
+    /// The budget that EXACTLY fits in memory keeps the cache there — an
+    /// off-by-one in the guard is the over-estimating bug in miniature — and one
+    /// byte short moves it to scratch disk (default `auto` policy) with the
+    /// same bits. Below two block rows it is recomputed (one block row), and
+    /// below one block row it is refused.
     #[test]
     fn a_budget_exactly_equal_to_the_requirement_fits() {
+        use ferric_mp2::local_memory::with_storage_policy;
+        use ferric_tensors::store::StoragePolicy;
         let f = fixture(3, 5, 0.0);
         let need = PairOverlaps::plan_elements(&f.basis) * 8;
-        assert!(
-            PairOverlaps::build_within_budget(&f.basis, need).is_ok(),
-            "exact fit must pass"
-        );
-        assert!(
-            PairOverlaps::build_within_budget(&f.basis, need - 1).is_err(),
-            "one byte short must fail"
-        );
+        with_storage_policy(StoragePolicy::Auto, || {
+            let exact = PairOverlaps::build_within_budget(&f.basis, need).unwrap();
+            assert_eq!(exact.tier(), Tier::Memory, "exact fit must stay in memory");
+            let short = PairOverlaps::build_within_budget(&f.basis, need - 1).unwrap();
+            assert_eq!(short.tier(), Tier::Disk, "one byte short must go to disk");
+            for p in 0..short.n_pairs() {
+                for q in 0..short.n_pairs() {
+                    let (a, b) = (short.get(p, q).unwrap(), exact.get(p, q).unwrap());
+                    assert!(a
+                        .iter()
+                        .zip(b.iter())
+                        .all(|(x, y)| x.to_bits() == y.to_bits()));
+                }
+            }
+            let row = PairOverlaps::want(&f.basis).panel_rows * 8;
+            let at = |bytes| PairOverlaps::build_within_budget(&f.basis, bytes).map(|o| o.tier());
+            assert_eq!(at(2 * row).unwrap(), Tier::Disk);
+            assert_eq!(at(2 * row - 1).unwrap(), Tier::Recompute);
+            assert_eq!(at(row).unwrap(), Tier::Recompute);
+            assert!(at(row - 1).is_err(), "below one block row nothing fits");
+        });
+    }
+
+    /// The streamed block rows are the random-access blocks, bitwise, on every
+    /// tier (memory, disk, recompute).
+    #[test]
+    fn block_rows_match_random_access_on_every_tier() {
+        let f = fixture(4, 6, 1e-4);
+        let disk = PairOverlaps::build_in(&f.basis, Tier::Disk).unwrap();
+        let recomputed = PairOverlaps::build_in(&f.basis, Tier::Recompute).unwrap();
+        assert_eq!(recomputed.tier(), Tier::Recompute);
+        for ov in [&f.overlaps, &disk, &recomputed] {
+            let mut seen = 0;
+            ov.for_each_block_row(|p, row| {
+                assert_eq!(p, seen);
+                seen += 1;
+                for q in 0..ov.n_pairs() {
+                    let (a, b) = (row.get(q), f.overlaps.get(p, q).unwrap());
+                    let c = ov.get(p, q).unwrap();
+                    assert_eq!(a.dim(), b.dim());
+                    assert!(a
+                        .iter()
+                        .zip(b.iter())
+                        .all(|(x, y)| x.to_bits() == y.to_bits()));
+                    assert!(c
+                        .iter()
+                        .zip(b.iter())
+                        .all(|(x, y)| x.to_bits() == y.to_bits()));
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(seen, ov.n_pairs());
+            assert_eq!(
+                ov.max_nonorthogonality().unwrap().to_bits(),
+                f.overlaps.max_nonorthogonality().unwrap().to_bits()
+            );
+        }
     }
 }

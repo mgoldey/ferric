@@ -9,8 +9,8 @@ mod tests {
     use std::time::Instant;
 
     use crate::attenuated::BOHR_INV_PER_ANG_INV;
-    use crate::mo_transform::transform_3center_ov;
-    use crate::rimp2::{cholesky_inverse_sqrt, SpinComponents};
+    use crate::mo_factors::{dressed_mo_blocks_dense, MoPair};
+    use crate::rimp2::{cholesky_inverse_sqrt, SpinComponents, MO_STREAM_CHUNK};
     use ferric_core::basis;
     use ferric_core::mol::Molecule;
     use ferric_core::parallel::ParallelContext;
@@ -68,9 +68,9 @@ mod tests {
         );
         println!("{}", "-".repeat(68));
 
-        // Helper: run all 5 steps for one operator and screening choice.
-        let run = |op: Operator, screen_thresh: Option<f64>| -> [f64; 5] {
-            let mut ts = [0.0f64; 5];
+        // Helper: run all 4 steps for one operator and screening choice.
+        let run = |op: Operator, screen_thresh: Option<f64>| -> [f64; 4] {
+            let mut ts = [0.0f64; 4];
 
             // Step 1: 2-center metric + Cholesky
             let t1 = Instant::now();
@@ -91,18 +91,17 @@ mod tests {
             ts[1] = t2.elapsed().as_secs_f64() * 1e3;
             let pct = 100.0 * n_kept as f64 / n_total as f64;
 
-            // Step 3: MO transform (P|μν) → (P|ia)
+            // Step 3: MO transform (P|μν) → (P|ia) and B̃ = V^{-1/2} (P|ia)
+            // in one pass (crate::mo_factors).
             let t3 = Instant::now();
-            let eri3_mo = transform_3center_ov(&eri3_ao, &c_occ, &c_vir);
+            let pair = [MoPair::new(&c_occ, &c_vir)];
+            let b_flat =
+                dressed_mo_blocks_dense(eri3_ao.view(), &v_inv_sqrt, &pair, MO_STREAM_CHUNK)
+                    .pop()
+                    .unwrap();
             ts[2] = t3.elapsed().as_secs_f64() * 1e3;
 
-            // Step 4: Metric contraction  B̃ = V^{-1/2} (P|ia)
-            let t4 = Instant::now();
-            let eri3_flat = eri3_mo.into_shape_with_order((naux, nocc * nvir)).unwrap();
-            let b_flat = v_inv_sqrt.dot(&eri3_flat);
-            ts[3] = t4.elapsed().as_secs_f64() * 1e3;
-
-            // Step 5: Energy assembly  Σ_P B̃^P_ia B̃^P_jb / Δε
+            // Step 4: Energy assembly  Σ_P B̃^P_ia B̃^P_jb / Δε
             let t5 = Instant::now();
             let mut e_os = 0.0f64;
             let mut e_ss = 0.0f64;
@@ -125,7 +124,7 @@ mod tests {
                     }
                 }
             }
-            ts[4] = t5.elapsed().as_secs_f64() * 1e3;
+            ts[3] = t5.elapsed().as_secs_f64() * 1e3;
             let _ = SpinComponents {
                 e_os,
                 e_ss,
@@ -145,9 +144,8 @@ mod tests {
         let labels = [
             "Step 1  2c metric+Cholesky",
             "Step 2  3-center AO build",
-            "Step 3  MO transform →(P|ia)",
-            "Step 4  Metric contraction B̃",
-            "Step 5  Energy assembly",
+            "Step 3  MO transform + B̃",
+            "Step 4  Energy assembly",
         ];
         for (i, lbl) in labels.iter().enumerate() {
             println!(
