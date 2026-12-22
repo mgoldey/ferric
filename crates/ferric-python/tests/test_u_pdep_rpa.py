@@ -64,6 +64,25 @@ def test_closed_shell_through_the_open_shell_entry_equals_run_pdep_rpa():
     assert closed.e_rpa < -0.1  # reachable: a real correlation energy
 
 
+def test_energy_only_equals_the_full_rank_static_route():
+    # The store route (ln det over panels) against the static eigenbasis.
+    args = _mol(OH, 0, 2), _bs("cc-pvdz"), _bs("cc-pvdz-ri")
+    static = ferric.run_u_pdep_rpa(*args, **FULL_RANK, **TIGHT_SCF)
+    e = ferric.run_u_pdep_rpa(*args, **FULL_RANK, **TIGHT_SCF, energy_only=True)
+    assert e.route != static.route
+    assert abs(e.e_rpa - static.e_rpa) < 1e-10, (e.e_rpa, static.e_rpa)
+
+
+def test_rohf_total_holds_the_singles_and_uhf_has_none():
+    args = _mol(OH, 0, 2), _bs("cc-pvdz"), _bs("cc-pvdz-ri")
+    r = ferric.run_u_pdep_rpa(*args, reference="rohf", **FULL_RANK, **TIGHT_SCF)
+    assert r.e_singles is not None and r.e_singles < -1e-5
+    assert abs(r.total_energy - (r.rhf_energy + r.e_rpa + r.e_singles)) < 1e-12
+    u = ferric.run_u_pdep_rpa(*args, **FULL_RANK, **TIGHT_SCF)
+    assert u.e_singles is None
+    assert u.total_energy == u.rhf_energy + u.e_rpa
+
+
 # ── 2. independent routes ──
 
 

@@ -14,7 +14,8 @@ use super::{checked_coeffs, PyAoIntegrals};
 use crate::PyBasisSet;
 use ferric_rpa::b_ov_store::BOvPanels;
 use ferric_rpa::panel_freq::{
-    dielectrics_over_panels as core_dielectrics, DenseOvPanels, OvPanelSource,
+    dielectrics_over_channels as core_channels, dielectrics_over_panels as core_dielectrics,
+    DenseOvPanels, OvChannel, OvPanelSource,
 };
 use ferric_rpa::sternheimer::build_scale_factors;
 use ndarray::{Array1, Array2, Array3};
@@ -222,17 +223,59 @@ pub(super) fn dielectrics_over_panels<'py>(
         py.allow_threads(|| core_dielectrics(&mut DenseOvPanels::new(view, w), &scales))
             .map_err(make_err)?
     };
-    let naux = eps.first().map_or(0, Array2::nrows);
-    let mut out = Array3::<f64>::zeros((eps.len(), naux, naux));
-    for (mut dst, e) in out.outer_iter_mut().zip(&eps) {
-        dst.assign(e);
-    }
-    Ok(PyArray3::from_owned_array(py, out))
+    Ok(stacked(py, &eps))
 }
 
-/// Register `BOvPanels`, `rpa_scale_factors` and `dielectrics_over_panels`.
+fn stacked<'py>(py: Python<'py>, eps: &[Array2<f64>]) -> Bound<'py, PyArray3<f64>> {
+    let naux = eps.first().map_or(0, Array2::nrows);
+    let mut out = Array3::<f64>::zeros((eps.len(), naux, naux));
+    for (mut dst, e) in out.outer_iter_mut().zip(eps) {
+        dst.assign(e);
+    }
+    PyArray3::from_owned_array(py, out)
+}
+
+/// `eps_k = I + sum_c sum_panels (B_c,p * s_c,k)(B_c,p * s_c,k)^T`: the
+/// dielectrics of several channels (the spins of an unrestricted `chi_0`)
+/// summed in one accumulator per frequency
+/// (`ferric_rpa::panel_freq::dielectrics_over_channels`). `channels` is a
+/// list of `(b, scales)`, `b` `(naux, nov_c)` and `scales` `(nfreq, nov_c)`;
+/// panels of `width` columns (default: one per channel).
+#[pyfunction]
+#[pyo3(signature = (channels, width=None))]
+pub(super) fn dielectrics_over_channels<'py>(
+    py: Python<'py>,
+    channels: Vec<(PyReadonlyArray2<'py, f64>, PyReadonlyArray2<'py, f64>)>,
+    width: Option<usize>,
+) -> PyResult<Bound<'py, PyArray3<f64>>> {
+    let scales: Vec<Vec<Array1<f64>>> = channels
+        .iter()
+        .map(|(_, s)| s.as_array().outer_iter().map(|r| r.to_owned()).collect())
+        .collect();
+    let mut srcs: Vec<DenseOvPanels<'_>> = channels
+        .iter()
+        .map(|(b, _)| {
+            let v = b.as_array();
+            DenseOvPanels::new(v, width.unwrap_or(v.ncols()).max(1))
+        })
+        .collect();
+    let eps = py
+        .allow_threads(|| {
+            let mut ch: Vec<OvChannel<'_>> = srcs
+                .iter_mut()
+                .zip(&scales)
+                .map(|(src, scales)| OvChannel { src, scales })
+                .collect();
+            core_channels(&mut ch)
+        })
+        .map_err(make_err)?;
+    Ok(stacked(py, &eps))
+}
+
+/// Register `BOvPanels`, `rpa_scale_factors` and the dielectric loops.
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyBOvPanels>()?;
     m.add_function(wrap_pyfunction!(rpa_scale_factors, m)?)?;
+    m.add_function(wrap_pyfunction!(dielectrics_over_channels, m)?)?;
     m.add_function(wrap_pyfunction!(dielectrics_over_panels, m)?)
 }

@@ -611,9 +611,9 @@ pub fn ao_rpa_correlation_energy(
     b_ov_fallback: Option<&Array2<f64>>,
 ) -> Result<(f64, usize, usize, usize), FerricError> {
     use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+    use ferric_core::worker_width::{ordered_waves, WorkerWidth};
     use ferric_integrals::blas_threads::with_blas_threads;
     use ndarray_linalg::{Eigh, UPLO};
-    use rayon::prelude::*;
 
     // Fail-fast size guard, mirroring `ao_rpa_correlation_energy_minimax`'s.
     // This sibling allocates the SAME shapes — the dense input `eri3`
@@ -623,8 +623,9 @@ pub fn ao_rpa_correlation_energy(
     //
     // It also charges a term the minimax gate misses: the per-frequency
     // closure below builds `eps_mat` (an `naux x naux` from `pi`) and hands it
-    // to `eigh`, whose eigenvector output is a second `naux²` — all inside a
-    // `par_iter`, so both scale with the rayon worker count.
+    // to `eigh`, whose eigenvector output is a second `naux²`. One worker's pair
+    // is the hard minimum; `width` says how many more run at once in what the
+    // budget leaves, so admission does not depend on the thread count.
     //
     // POOL LIFETIME: `_charge` is bound at FUNCTION scope, not inside the
     // block that builds the plan. The planes it covers (`eri3_dressed`,
@@ -634,16 +635,15 @@ pub fn ao_rpa_correlation_energy(
     // which is what a block-scoped guard would do — would let a concurrent or
     // subsequent plane be admitted against bytes this function is still
     // holding. That is precisely the double-spend the pool exists to stop.
-    let _charge = {
+    let (_charge, width) = {
         let (naux_g, nbf1, nbf2) = eri3.dim();
-        let n_workers = rayon::current_num_threads().max(1);
+        let label = format!(
+            "AO-RPA (naux={naux_g}, nbf={nbf1}, n_tau={n_tau}, n_omega={})",
+            quad_freqs.len()
+        );
         let mut plan = MemoryPlan::with_budget_bytes(
             ferric_core::memory::resolve_budget_bytes(None),
-            format!(
-                "AO-RPA (naux={naux_g}, nbf={nbf1}, n_tau={n_tau}, n_omega={}, \
-                 n_workers={n_workers})",
-                quad_freqs.len()
-            ),
+            label.clone(),
         );
         let eri3_elems = naux_g.saturating_mul(nbf1).saturating_mul(nbf2);
         plan.reserve("eri3 (naux,nbf,nbf) input", eri3_elems, Lifetime::Resident);
@@ -653,19 +653,25 @@ pub fn ao_rpa_correlation_energy(
             n_tau.saturating_mul(naux_g).saturating_mul(naux_g),
             Lifetime::Resident,
         );
-        plan.reserve_per_worker(
-            "per-omega eps_mat + eigh evecs",
-            naux_g.saturating_mul(naux_g).saturating_mul(2),
-            n_workers,
+        let per_omega = naux_g.saturating_mul(naux_g).saturating_mul(2);
+        plan.reserve(
+            "per-omega eps_mat + eigh evecs (one worker)",
+            per_omega,
+            Lifetime::Resident,
         );
         // `with_pool` re-bases the plan's ceiling on what the pool has LEFT,
         // so a second caller sees only the headroom the first did not take.
         // With no pool installed this is `check()` plus an inert guard, which
         // is exactly the pre-migration behaviour.
-        match ferric_core::memory::pool::global() {
-            Some(pool) => plan.with_pool(&pool).commit()?,
-            None => plan.commit()?,
-        }
+        let plan = match ferric_core::memory::pool::global() {
+            Some(pool) => plan.with_pool(&pool),
+            None => plan,
+        };
+        let one = per_omega.saturating_mul(8);
+        let (peak, budget) = (plan.peak_bytes(), plan.budget_bytes());
+        let charge = plan.commit()?;
+        let width = WorkerWidth::admit(&label, peak.saturating_sub(one), one, budget)?;
+        (charge, width)
     };
 
     // Step 1: dress ERI.
@@ -684,34 +690,31 @@ pub fn ao_rpa_correlation_energy(
     // Pin BLAS to 1 inside the rayon region: `eigh` below runs per-frequency
     // under rayon workers — nested OpenBLAS threads oversubscribe and can
     // overflow the 2 MB rayon worker stack (openblas-rayon-dgetrf-crash).
-    let contribs: Result<Vec<f64>, FerricError> = with_blas_threads(1, || {
-        quad_freqs
-            .par_iter()
-            .zip(quad_weights.par_iter())
-            .map(|(&omega, &wk)| {
-                let pi = if omega > omega_cutoff {
-                    match b_ov_fallback {
-                        Some(b) => {
-                            n_fallback.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            pi_mo_dressed(b, eps_occ, eps_vir, omega)
-                        }
-                        None => pi_ao_at_omega(&chi0_stack, &laplace, omega),
-                    }
-                } else {
-                    pi_ao_at_omega(&chi0_stack, &laplace, omega)
-                };
-                let mut eps_mat = pi;
-                for p in 0..naux {
-                    eps_mat[(p, p)] += 1.0;
-                }
-                let (evals, _) = eps_mat
-                    .eigh(UPLO::Upper)
-                    .map_err(|e| FerricError::General(format!("AO-RPA eigh: {e}")))?;
-                let contrib = crate::energy::trace_log_sum(&evals);
-                Ok(wk * contrib)
-            })
-            .collect()
+    let one_omega = |k: usize| -> Result<f64, FerricError> {
+        let (omega, wk) = (quad_freqs[k], quad_weights[k]);
+        let pi = match b_ov_fallback {
+            Some(b) if omega > omega_cutoff => {
+                n_fallback.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                pi_mo_dressed(b, eps_occ, eps_vir, omega)
+            }
+            _ => pi_ao_at_omega(&chi0_stack, &laplace, omega),
+        };
+        let mut eps_mat = pi;
+        for p in 0..naux {
+            eps_mat[(p, p)] += 1.0;
+        }
+        let (evals, _) = eps_mat
+            .eigh(UPLO::Upper)
+            .map_err(|e| FerricError::General(format!("AO-RPA eigh: {e}")))?;
+        Ok(wk * crate::energy::trace_log_sum(&evals))
+    };
+    let n_omega = quad_freqs.len().min(quad_weights.len());
+    let wave = width.wave_len("AO-RPA frequencies", n_omega);
+    let mut contribs = Vec::with_capacity(n_omega);
+    with_blas_threads(1, || {
+        ordered_waves(n_omega, wave, one_omega, |_, e| contribs.push(e));
     });
+    let contribs: Result<Vec<f64>, FerricError> = contribs.into_iter().collect();
 
     let e_c: f64 = contribs?.iter().sum::<f64>() / (2.0 * std::f64::consts::PI);
     let n_fb = n_fallback.load(std::sync::atomic::Ordering::Relaxed);

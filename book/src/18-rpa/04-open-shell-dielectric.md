@@ -151,9 +151,28 @@ Step 1 semicanonicalizes the ROHF orbitals because the kernel uses one gap
 $\Delta_i^a = \varepsilon_a - \varepsilon_i$ per pair, and that scalar is
 the right denominator only in a basis where the Fock blocks are diagonal.
 
-The open-shell driver, `u_pdep_rpa_core`, always takes the static-eigenbasis
-route: there is no aux-basis log-det route and no LU log-det branch on the
-open-shell path.
+**Energy only, full rank.** When the static modes are not asked for and
+nothing is truncated (`trunc_thresh` $\le 0$, dense $\chi_0$, Coulomb fit),
+steps 3 and 4 drop out: a full-rank projection is a similarity transform and
+leaves $\ln\det\tilde{\boldsymbol\varepsilon}^{\mathrm u}
+- \operatorname{tr}(\tilde{\boldsymbol\varepsilon}^{\mathrm u} - \mathbf 1)$
+unchanged. `run_u_pdep_rpa_energy` then forms
+(@eq:open-shell-dielectric-1) in the auxiliary basis and takes its LU log
+determinant, on the closed-shell panel loop with one channel per spin
+(`ferric-rpa/src/panel_freq.rs::dielectrics_over_channels`). The CLI's `pdep-rpa` and
+Python's `run_u_pdep_rpa(energy_only=True)` call it. All other settings run
+`u_pdep_rpa_core`, which always takes the static-eigenbasis route.
+
+On the energy-only route both spins' $B_\sigma$ live on the tensor store, in
+panels of occupied orbitals: in memory while the budget holds them, else on
+disk, else recomputed from the AO integrals. One plan
+(`ferric-rpa/src/u_b_ov_store.rs::UStorePlan`) decides both spins together. The panel widths
+follow the shapes and the budget only, so the tier changes no bit of the
+energy. With both factors in memory a batch of eight frequencies is
+accumulated at a time, one $N_{\mathrm{aux}}^2$ matrix each for the two spins
+together; off memory a batch is as many as fit, so that each panel is read as
+few times as possible.
+
 The Laplace $\chi_0$ backend (section @sec:laplace-ao-chi0) builds one Laplace quadrature per
 spin on that spin's gap range. `run_diagnostics` assembles
 $\tilde{\boldsymbol\varepsilon}^{\mathrm u}(iu_k)$ densely at every node as a check
@@ -174,6 +193,32 @@ so both spins must share one $M$.
   Some $\Delta_i^a \le 0$ then, and the frequency integral is undefined.
 - The Boys-screened $\chi_0$ (`chi0_sparsity = "boys"`, or `"auto"` when it
   resolves to Boys), whose screened tiles are built from restricted orbitals.
+
+## The singles of a ROHF reference {#open-shell-dielectric-singles}
+
+The rings start from double excitations. For a UHF or RHF reference that is
+all there is at second order, because the occupied-virtual Fock elements
+vanish (Brillouin). ROHF orbitals make one combination of the two spins' Fock
+matrices stationary, not each of them, so $f^\sigma_{ia} \ne 0$ and
+second-order perturbation theory has a singles term. Its derivation and
+proof are in section @sec:unrestricted-ri-mp2-singles,
+(@eq:rohf-singles):
+
+$$ E_{\mathrm S} = \sum_\sigma\sum_{ia} \frac{|f^\sigma_{ia}|^2}{\varepsilon^\sigma_i - \varepsilon^\sigma_a}, \qquad E_c = E_{\mathrm{dRPA}} + E_{\mathrm S}, $$
+
+in the semicanonical orbitals of step 1, over the active occupied orbitals.
+The ring energy and $E_{\mathrm S}$ are reported apart
+(`PdepRpaResult::{e_rpa, e_singles}`; `e_corr_total()` is the sum) and the
+total energy holds both. The same rule applies to RPAx and, once for every
+range split, to SR-MP2 + LR-RPA (section @sec:two-formulations-open-shell).
+
+- This is the plain second-order term. The renormalized singles (rSE), which
+  resum the occupied-occupied and virtual-virtual blocks of the perturbation,
+  are not implemented.
+- A Kohn-Sham reference (UKS or ROKS) gets no singles term. It would need the
+  Hartree-Fock Fock matrix built from the Kohn-Sham density, which these
+  drivers do not form; the energies there are the rings alone.
+- GW and polarizabilities do not use it.
 
 ## Options {#open-shell-dielectric-options}
 
@@ -220,5 +265,6 @@ The last row is the closed-shell limit of section @sec:open-shell-dielectric-spi
 |---|---|
 | `scripts/rpa_drpa_pdep_sympy.py`, check group 8 | the proof |
 
-**Known limits (2026-11-15).** Energy only; no gradient. CLI only. The
-open-shell driver never takes a log-det branch.
+**Known limits.** Energy only; no gradient. The static-eigenbasis route
+(`run_u_pdep_rpa`) keeps both spins' $B$ in memory; only its AO source can
+leave it.

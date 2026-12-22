@@ -1575,7 +1575,7 @@ pub fn ri_mp2_energy_fitted(
 }
 
 /// Whether a GPU energy kernel may run (it reads the aux-major `B(P|ia)`).
-pub(crate) fn device_in_play() -> bool {
+pub fn device_in_play() -> bool {
     #[cfg(feature = "gpu")]
     {
         ferric_core::gpu::settings().mode != ferric_core::gpu::GpuMode::Off
@@ -3074,17 +3074,52 @@ pub fn compute_rpa_intermediates_spin(
 /// unrestricted (or ROHF) reference, as [`compute_rpa_intermediates_spin`]
 /// builds them: `nocc_σ = (N ± 2S)/2`, every virtual column (`nbas −
 /// nocc_total_σ`, lindep padding included).
-pub(crate) struct SpinOv {
+pub struct SpinOv {
+    /// `(nao, nocc)` active occupied coefficients.
     pub c_occ: Array2<f64>,
+    /// `(nao, nvir)` virtual coefficients.
     pub c_vir: Array2<f64>,
+    /// Active occupied orbitals.
     pub nocc: usize,
+    /// Virtual orbitals.
     pub nvir: usize,
+    /// Occupied orbitals, frozen core included.
     pub nocc_total: usize,
+    /// First active occupied orbital (the frozen core).
     pub first_occ: usize,
 }
 
+impl SpinOv {
+    /// This spin's [`crate::u_rimp2::SpinChannel`] over the spin's full
+    /// orbital energies `eps` and a dense factor `b` (empty where only the
+    /// shape and the energies are read).
+    pub fn channel<'a>(
+        &self,
+        b: &'a Array2<f64>,
+        eps: &'a [f64],
+    ) -> crate::u_rimp2::SpinChannel<'a> {
+        crate::u_rimp2::SpinChannel {
+            b,
+            eps,
+            nocc: self.nocc,
+            nvir: self.nvir,
+            first_occ: self.first_occ,
+            nocc_total: self.nocc_total,
+        }
+    }
+
+    /// The active occupied and the virtual orbital energies of `eps`, the
+    /// spin's full list.
+    pub fn energies<'a>(&self, eps: &'a [f64]) -> (&'a [f64], &'a [f64]) {
+        (
+            &eps[self.first_occ..self.first_occ + self.nocc],
+            &eps[self.nocc_total..self.nocc_total + self.nvir],
+        )
+    }
+}
+
 /// [`SpinOv`] of spin `is_alpha`; an error for a restricted reference.
-pub(crate) fn spin_ov_blocks(
+pub fn spin_ov_blocks(
     mol: &Molecule,
     obs: &PreparedBasis,
     rhf: &ScfResult,

@@ -339,6 +339,7 @@ mod inner {
 
         Ok(crate::PdepRpaResult {
             e_rpa,
+            e_singles: None,
             n_eigenpotentials: stage.n_keep,
             eigenvalues_static: stage.eigenvalues_static,
             eigenpotentials: stage.eigenpotentials_aux,
