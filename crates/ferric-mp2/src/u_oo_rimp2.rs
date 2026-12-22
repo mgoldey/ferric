@@ -46,7 +46,6 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
-use ferric_scf::diis::Diis;
 use ferric_scf::direct_j::DirectJ;
 use ferric_scf::direct_k::DirectK;
 use ferric_scf::fock::{JBuilder, KBuilder};
@@ -55,6 +54,7 @@ use ferric_scf::result::DfJkRoute;
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::PreparedAux;
 use ferric_scf::{ScfResult, Spin};
+use ferric_solve::diis::Diis;
 use ndarray::Array2;
 
 /// Configuration for U-OO-RI-MP2.

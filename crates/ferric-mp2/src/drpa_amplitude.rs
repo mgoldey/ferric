@@ -48,8 +48,8 @@ use ferric_core::error::FerricError;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_scf::diis::Diis;
 use ferric_scf::result::ScfResult;
+use ferric_solve::diis::Diis;
 
 use crate::lmp2_amplitude::{
     assemble_basis, assemble_localized, assemble_ragged_direct, checked_vvhv, localized_spaces,

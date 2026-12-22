@@ -404,7 +404,7 @@ pub fn u_linlccd_blocks(
     ferric_core::memory::warn_if_rss_over("U-LinLCCD MO blocks built", p.plan.budget_bytes(), 1.1);
 
     let mut t: [ArrayD<f64>; 3] = std::array::from_fn(|x| &v[x] / &d[x]);
-    let mut diis = ferric_scf::diis::Diis::with_tier(cfg.diis_subspace.max(1), p.diis);
+    let mut diis = ferric_solve::diis::Diis::with_tier(cfg.diis_subspace.max(1), p.diis);
     let mut e_old = 0.0;
     for iter in 0..cfg.max_iter {
         let e_corr: f64 = v.iter().zip(&t).map(|(v, t)| dot(v, t)).sum();

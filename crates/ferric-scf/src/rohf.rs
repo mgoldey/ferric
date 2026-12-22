@@ -23,7 +23,6 @@
 //! a/b/c parametrisation), the diagonal blocks reduce to F_c — exactly what
 //! the projector form above produces.
 
-use crate::diis::Diis;
 use crate::fock::{JBuilder, KBuilder};
 use crate::guess::hcore_guess;
 use crate::rank_agree::{agree_ok, stage};
@@ -31,6 +30,7 @@ use crate::result::{ScfResult, Spin};
 use crate::rhf::{validate_injected, InjectedConfigError, PeriodicInjection, RhfConfig};
 use crate::screening::SchwarzBounds;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
+use ferric_solve::diis::Diis;
 
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;

@@ -431,7 +431,7 @@ pub(crate) fn solve_spin_orbital(
     eo_spatial: &[f64],
     ev_spatial: &[f64],
     cfg: &CcConfig,
-    mut diis: ferric_scf::diis::Diis,
+    mut diis: ferric_solve::diis::Diis,
     what: &str,
 ) -> Result<CcResult, FerricError> {
     let SoBlocks { v_oovv, oooo, vvvv } = blocks;

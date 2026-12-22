@@ -61,13 +61,13 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::{Operator, OperatorKind};
-use ferric_scf::diis::Diis;
 use ferric_scf::response_jk::ResponseJk;
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::scf_jk::{ScfJk, ScfJkMode};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::warm_start::{solve_uhf_warm, ScfWarmStart};
 use ferric_scf::{ScfResult, Spin};
+use ferric_solve::diis::Diis;
 use ndarray::{s, Array2, Axis};
 
 /// The reason a ROHF/ROKS reference has no unrestricted RI-MP2 gradient here.

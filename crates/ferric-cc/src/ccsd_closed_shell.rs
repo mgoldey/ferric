@@ -1166,7 +1166,7 @@ pub(crate) fn solve(
     let mut tau1 = tau_t1t1(&t1);
     let mut tau = combine4(&[PermSrc::id(&t2), PermSrc::id(&tau1)], |v| v[0] + v[1]);
 
-    let mut diis = ferric_scf::diis::Diis::with_tier(shape.diis_subspace.max(1), diis_tier);
+    let mut diis = ferric_solve::diis::Diis::with_tier(shape.diis_subspace.max(1), diis_tier);
     let mut e_old = 0.0;
     phases.stop(tok);
 
@@ -1640,7 +1640,7 @@ fn tau_t1t1(t1: &ArrayD<f64>) -> ArrayD<f64> {
 /// parallel pass (same two roundings per element as forming `t_new` and then
 /// the difference), and the extrapolated column is unpacked by slice copies.
 fn diis_step_two(
-    diis: &mut ferric_scf::diis::Diis,
+    diis: &mut ferric_solve::diis::Diis,
     r1: &ArrayD<f64>,
     d1: &ArrayD<f64>,
     t1: &ArrayD<f64>,
@@ -1664,7 +1664,7 @@ fn diis_step_two(
 /// Each element is one division and one subtraction wherever it is computed,
 /// so the chunked parallel fill is bit-identical at any thread count.
 pub(crate) fn diis_jacobi_step(
-    diis: &mut ferric_scf::diis::Diis,
+    diis: &mut ferric_solve::diis::Diis,
     parts: &[(&ArrayD<f64>, &ArrayD<f64>, &ArrayD<f64>)],
 ) -> Result<Vec<ArrayD<f64>>, FerricError> {
     use rayon::prelude::*;

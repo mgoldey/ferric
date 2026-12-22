@@ -3,7 +3,6 @@
 //! Parallels `rhf.rs` but tracks independent α/β densities, Fock matrices, and
 //! DIIS streams. Uses J built from D_total = D_α + D_β and K built per spin.
 
-use crate::diis::Diis;
 use crate::direct_j::DirectJ;
 use crate::direct_k::DirectK;
 use crate::fock::{JBuilder, KBuilder};
@@ -13,6 +12,7 @@ use crate::rank_agree::{agree_ok, stage};
 use crate::result::{ScfExit, ScfResult, Spin};
 use crate::rhf::{validate_injected, InjectedConfigError, PeriodicInjection, RhfConfig};
 use crate::screening::SchwarzBounds;
+use ferric_solve::diis::Diis;
 
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;

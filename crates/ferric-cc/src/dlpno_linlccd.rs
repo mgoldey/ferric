@@ -690,7 +690,7 @@ pub fn dlpno_linlccd_hh(
 
     // DIIS over the concatenated per-pair blocks.
     let dim: usize = basis.pairs.iter().map(|p| p.transform.ncols().pow(2)).sum();
-    let mut diis = ferric_scf::diis::Diis::new(cfg.diis_subspace.max(1));
+    let mut diis = ferric_solve::diis::Diis::new(cfg.diis_subspace.max(1));
     let mut e_old = 0.0;
     let mut converged = false;
     let mut iterations = cfg.max_iter;

@@ -803,9 +803,10 @@ fn reserve_work_arrays(
     n: usize,
 ) -> Result<(), FerricError> {
     // Per spin D, J/K, F, commutators, extrapolated F, MOs, new D
-    // (~16 Nk n² in flight), X (1), DIIS history (2 spins × Fock+error × cap).
+    // (~16 Nk n² in flight), X (1), the three real columns of a DIIS step (6), DIIS
+    // history (2 spins × Fock+error × cap).
     let per = (nk * n * n) as u64;
-    let n_mats = 17 + 4 * cfg.diis_space as u64;
+    let n_mats = 23 + 4 * cfg.diis_space as u64;
     let mut ledger = Ledger::new(crate::budget::resolve(budget_bytes));
     ledger.reserve(
         &format!(

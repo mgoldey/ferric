@@ -1269,7 +1269,7 @@ pub fn u_ccsd(
     ri.b_oo = std::array::from_fn(|_| Array3::zeros((0, 0, 0)));
     let (b_ov, b_vv) = (take_stores(&mut ri.b_ov)?, take_stores(&mut ri.b_vv)?);
     let mut stores = UStores::build(&b_ov, &b_vv, no, nv, &p)?;
-    let diis = ferric_scf::diis::Diis::with_tier(cfg.diis_subspace.max(1), p.diis);
+    let diis = ferric_solve::diis::Diis::with_tier(cfg.diis_subspace.max(1), p.diis);
     solve(&eris, &mut stores, &den, cfg, diis)
 }
 
@@ -1290,7 +1290,7 @@ fn solve(
     stores: &mut UStores<'_>,
     den: &Denoms,
     cfg: &CcConfig,
-    mut diis: ferric_scf::diis::Diis,
+    mut diis: ferric_solve::diis::Diis,
 ) -> Result<UCcsdResult, FerricError> {
     // MP2 guess: t1 = 0, t2 = <ij||ab> / D.
     let ovov_ijab = tr(&eris.ovov, &[0, 2, 1, 3]);
