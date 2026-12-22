@@ -420,7 +420,7 @@ pub fn run_u_gw(
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     // Everything below (W, B̃, Σ, evGW's shifted reference) sees the same view.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &scf_view;
+    let scf: &ScfResult = &*scf_view.retained()?;
 
     // Fail fast on an out-of-range qp_mos BEFORE the expensive RPA/B̃-tensor
     // work below — same reasoning as run_gw's identical check (an
@@ -441,7 +441,15 @@ pub fn run_u_gw(
             qp_range.end
         )));
     }
-    check_u_vxc_len(vxc_diag, nmo)?;
+    let vxc_kept = vxc_diag
+        .map(|(va, vb)| -> Result<_, FerricError> {
+            Ok((
+                retained_vxc("run_u_gw", va, nmo, obs.nbasis())?,
+                retained_vxc("run_u_gw", vb, nmo_beta, obs.nbasis())?,
+            ))
+        })
+        .transpose()?;
+    let vxc_diag = vxc_kept.as_ref().map(|(va, vb)| (va, vb));
 
     // GW Σ_c requires the per-frequency inverse-dielectric stack; force it on
     // regardless of what the external caller left in `pdep_cfg` (M9 gate).
@@ -546,21 +554,24 @@ pub fn run_u_gw(
     Ok(result)
 }
 
-/// `run_u_gw`'s per-spin v_xc diagonals are absolute-MO-indexed, so each must
-/// have exactly `nmo` entries (a mismatch would index out of range inside the
-/// rayon QP sweep, or silently read the wrong MO).
-fn check_u_vxc_len(
-    vxc_diag: Option<(&Array1<f64>, &Array1<f64>)>,
+/// The v_xc diagonal of the `nmo` retained MOs. A caller's diagonal is
+/// absolute-MO-indexed over the retained MOs or over every MO column of the
+/// SCF result (`nbas`, the padded ones last); any other length is an error
+/// (it would index out of range inside the rayon QP sweep, or silently read
+/// the wrong MO).
+fn retained_vxc(
+    who: &str,
+    v: &Array1<f64>,
     nmo: usize,
-) -> Result<(), FerricError> {
-    match vxc_diag {
-        Some((va, vb)) if va.len() != nmo || vb.len() != nmo => Err(FerricError::General(format!(
-            "run_u_gw: vxc_diag lengths (α {}, β {}) must equal the number of MOs ({nmo})",
-            va.len(),
-            vb.len()
-        ))),
-        _ => Ok(()),
+    nbas: usize,
+) -> Result<Array1<f64>, FerricError> {
+    if v.len() != nmo && v.len() != nbas {
+        return Err(FerricError::General(format!(
+            "{who}: vxc_diag length {} must equal the number of MOs ({nmo})",
+            v.len()
+        )));
     }
+    Ok(v.slice(ndarray::s![..nmo]).to_owned())
 }
 
 fn default_u_qp_range(mol: &Molecule, scf: &ScfResult) -> std::ops::Range<usize> {
@@ -618,6 +629,9 @@ pub(crate) fn run_gw_keep_b(
             "ferric-gw: spike supports closed-shell (RHF) only".into(),
         ));
     }
+    // Every state below is a retained MO: a lindep-padded column has no
+    // quasiparticle.
+    let rhf = &*rhf.retained()?;
     // Fail fast on an out-of-range qp_mos BEFORE the expensive RPA/B̃-tensor
     // work below — qp_range is a plain user-suppliable Range<usize> with no
     // upper-bound validation anywhere else, and an out-of-range upper bound
@@ -634,14 +648,10 @@ pub(crate) fn run_gw_keep_b(
             qp_range.end
         )));
     }
-    if let Some(v) = vxc_diag {
-        if v.len() != nmo {
-            return Err(FerricError::General(format!(
-                "run_gw: vxc_diag length {} must equal the number of MOs ({nmo})",
-                v.len()
-            )));
-        }
-    }
+    let vxc_kept = vxc_diag
+        .map(|v| retained_vxc("run_gw", v, nmo, obs.nbasis()))
+        .transpose()?;
+    let vxc_diag = vxc_kept.as_ref();
 
     // 1. Run PDEP-RPA to get {λ_α(iω_k), V_α^dressed, B̃^P_ia}.
     //    GW Σ_c needs the inverse-dielectric stack — force the flag (M9 gate).

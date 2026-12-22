@@ -666,6 +666,7 @@ fn run_bse(
             method.driver()
         )));
     }
+    let rhf = &*rhf.retained()?;
     let nmo = rhf.eps_r().len();
     let nocc_total = (mol.nelec() as usize) / 2;
 
@@ -1677,6 +1678,7 @@ pub fn run_cis_tda(
             "run_cis_tda: closed-shell (RHF) only".into(),
         ));
     }
+    let rhf = &*rhf.retained()?;
     let nmo = rhf.eps_r().len();
     let nocc_total = (mol.nelec() as usize) / 2;
     let eps = rhf.eps_r().to_vec();
@@ -1841,6 +1843,7 @@ pub fn run_bse_c6(
             "run_bse_c6: closed-shell (RHF) only".into(),
         ));
     }
+    let rhf = &*rhf.retained()?;
     let nmo = rhf.eps_r().len();
     let nocc_total = (mol.nelec() as usize) / 2;
     let c = rhf.mos_r();
@@ -2103,6 +2106,7 @@ pub fn run_bse_c6_ks(
             "run_bse_c6_ks: closed-shell only".into(),
         ));
     }
+    let ks = &*ks.retained()?;
     let nmo = ks.eps_r().len();
     let nocc_total = (mol.nelec() as usize) / 2;
     let c = ks.mos_r();
@@ -2597,6 +2601,7 @@ pub fn rpax_static_polarizability_with_screening(
             "run_rpax_static_polarizability: closed-shell only".into(),
         ));
     }
+    let ks = &*ks.retained()?;
     let nmo = ks.eps_r().len();
     let nocc_total = (mol.nelec() as usize) / 2;
     let c = ks.mos_r();

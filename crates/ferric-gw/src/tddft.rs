@@ -291,6 +291,7 @@ pub fn run_tda_dft(
         ));
     }
 
+    let ks = &*ks.retained()?;
     let nmo = ks.eps_r().len();
     let nocc_total = (mol.nelec() as usize) / 2;
     let eps = ks.eps_r().to_vec();

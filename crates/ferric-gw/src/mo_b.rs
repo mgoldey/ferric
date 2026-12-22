@@ -272,6 +272,7 @@ fn build_restricted_b(
             "build_full_b: closed-shell only — use build_full_b_spin for U/RO/UKS".into(),
         ));
     }
+    let rhf = &*rhf.retained()?;
     let nelec = mol.nelec() as usize;
     let nocc_total = nelec / 2;
     build_full_b_with_mos(
@@ -313,7 +314,7 @@ pub fn build_full_b_spin(
         ));
     }
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &scf_view;
+    let scf: &ScfResult = &*scf_view.retained()?;
     let nelec = mol.nelec();
     let two_s = (mol.multiplicity as i32) - 1;
     let nocc_a = ((nelec + two_s) / 2) as usize;
@@ -384,13 +385,14 @@ fn build_mo_bs(
     qp_mos: Option<std::ops::Range<usize>>,
 ) -> Result<Vec<MoB>, FerricError> {
     let (naux, nbas) = (dfbs.nbasis(), obs.nbasis());
-    let adm = admit_b_fulls(
-        (naux, nbas),
-        spins,
-        frozen_core,
-        memory_budget_bytes,
-        qp_mos,
-    )?;
+    // The callers pass retained MOs; both spins share one overlap, so one count.
+    let nmo = spins.first().map_or(0, |sp| sp.c.ncols());
+    if spins.iter().any(|sp| sp.c.ncols() != nmo) {
+        return Err(FerricError::General(
+            "build_full_b: the two spins retain different numbers of MOs".into(),
+        ));
+    }
+    let adm = admit_b_fulls((naux, nmo), spins, frozen_core, memory_budget_bytes, qp_mos)?;
 
     let t = crate::timing::Stage::start("gw:mo_b:metric(V^-1/2)");
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
@@ -508,7 +510,6 @@ fn build_mo_bs_from_source(
     frozen_core: usize,
     admitted: AdmittedB,
 ) -> Result<Vec<MoB>, FerricError> {
-    let nmo = ao_src.nao();
     let naux = v_inv_sqrt.nrows();
     if ao_src.naux() != naux {
         return Err(FerricError::General(format!(
@@ -522,6 +523,7 @@ fn build_mo_bs_from_source(
         charges,
     } = admitted;
     let n_rows = rows.len();
+    let nmo = frozen_core + n_act;
     let mut c_acts = Vec::with_capacity(spins.len());
     for sp in spins {
         let c_act = sp.c.slice(s![.., frozen_core..nmo]).to_owned();
@@ -614,7 +616,7 @@ fn build_b_both_spins(
     }
     // ROHF/ROKS -> semi-canonical per-spin orbitals and energies; UHF borrowed.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &scf_view;
+    let scf: &ScfResult = &*scf_view.retained()?;
     let nelec = mol.nelec();
     let two_s = (mol.multiplicity as i32) - 1;
     let nocc_a = ((nelec + two_s) / 2) as usize;
