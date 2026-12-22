@@ -30,7 +30,7 @@ use super::panels::{gemm_acc, row_panels_gemm_acc};
 use crate::einsum::GEMM_K_BLOCK;
 use crate::einsum_dyn_into;
 use crate::store::{placed, PanelStore, Panels, Residency, Tier};
-use ferric_core::blas_threads::with_blas_threads;
+use ferric_core::exec::Exec;
 use ferric_core::memory::plan::sum_blocks;
 use ferric_core::FerricError;
 use ndarray::{s, Array2, ArrayD, ArrayView2, ArrayViewMut2};
@@ -208,19 +208,14 @@ pub fn spin_ladder(
         t.for_each_panel(|ij0, tp| {
             let ij1 = ij0 + tp.nrows();
             let z_jobs = split_job_rows(&mut *z, jobs, nij);
-            with_blas_threads(1, || {
-                slots
-                    .par_iter()
-                    .zip(z_jobs)
-                    .map(|(slot, zj)| {
-                        let m = slot.len() / width;
-                        let c = ArrayView2::from_shape((m, width), slot).map_err(err)?;
-                        let mut zj = ArrayViewMut2::from_shape((m, nij), zj).map_err(err)?;
-                        let mut zj = zj.slice_mut(s![.., ij0..ij1]);
-                        gemm_acc(1.0, c.slice(s![.., ..ncd]), tp.t(), &mut zj);
-                        Ok::<(), FerricError>(())
-                    })
-                    .collect::<Result<Vec<()>, FerricError>>()
+            let tiles: Vec<_> = slots.iter().zip(z_jobs).collect();
+            Exec::until_migrated().try_tiles_into(tiles, |(slot, zj)| {
+                let m = slot.len() / width;
+                let c = ArrayView2::from_shape((m, width), slot).map_err(err)?;
+                let mut zj = ArrayViewMut2::from_shape((m, nij), zj).map_err(err)?;
+                let mut zj = zj.slice_mut(s![.., ij0..ij1]);
+                gemm_acc(1.0, c.slice(s![.., ..ncd]), tp.t(), &mut zj);
+                Ok::<(), FerricError>(())
             })?;
             if let LadderOut::Overlap(sum) = &mut out {
                 let zv = ArrayView2::from_shape((n, nij), &*z).map_err(err)?;

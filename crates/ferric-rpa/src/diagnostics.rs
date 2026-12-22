@@ -82,7 +82,7 @@ where
         .num_threads(max_workers)
         .build()
     {
-        Ok(pool) => pool.install(run),
+        Ok(pool) => ferric_core::exec::in_pool(&pool, run),
         Err(_) => run(),
     }
 }

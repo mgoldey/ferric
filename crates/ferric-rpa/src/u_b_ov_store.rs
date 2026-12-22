@@ -637,8 +637,9 @@ impl<'a> UStore<'a> {
         pos: &mut SpinFactors<'p>,
         neg: Option<&mut SpinFactors<'p>>,
     ) -> Result<(URiMp2Components, [f64; 2]), FerricError> {
+        const LOOP: &str = "U-RPA pair loop g_i blocks";
         let _pairs = self.phase("pair loop g_i", self.plan.pair_bytes);
-        let run = self.plan.pair_width.run_width("U-RPA pair loop g_i blocks");
+        let run = self.plan.pair_width.run_width(LOOP);
         let wave = |p: &Panels<'_>| match p.tier() {
             Tier::Memory => run,
             _ => run.min(p.panel_rows()),
@@ -647,6 +648,10 @@ impl<'a> UStore<'a> {
         if let Some(n) = &neg {
             waves = [waves[0].min(wave(&n[0])), waves[1].min(wave(&n[1]))];
         }
+        // `_pairs` is one worker's block; the rest run beside it.
+        let [nocc_a, nocc_b] = self.energies().map(|(occ, _)| occ.len());
+        let live = waves[0].min(nocc_a).max(waves[1].min(nocc_b));
+        let _others = self.plan.pair_width.charge_others(LOOP, live);
         let [pa, pb] = pos;
         let (na, nb) = match neg {
             Some([a, b]) => (Some(a), Some(b)),

@@ -35,10 +35,10 @@
 //!   route, precision, block widths and the order of ferric's own sums.
 //! * **Serial width 1** (`blas_threads = 1`, `OPENBLAS_NUM_THREADS` unset):
 //!   every BLAS and LAPACK call runs on one thread, so no cut depends on the
-//!   core count. One cut of ferric's own still does, the even row bands of the
-//!   contraction engine's GEMM (`ferric_tensors::einsum`). That those bands
-//!   round like the whole product is a property of the OpenBLAS kernels it was
-//!   tested on, not something OpenBLAS documents; the tests
+//!   core count. On one thread the contraction engine's GEMM
+//!   (`ferric_tensors::einsum`) skips its row bands. That the bands round like
+//!   the whole product is a property of the OpenBLAS kernels it was tested on,
+//!   not something OpenBLAS documents; the tests
 //!   `every_even_band_width_is_bit_identical` and
 //!   `row_banded_gemm_is_thread_count_independent` check it where they run.
 //! * **Any other width, the default included**: two thread counts can differ

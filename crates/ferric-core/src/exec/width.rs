@@ -134,6 +134,14 @@ impl WorkerWidth {
             .unwrap_or_else(|| Reservation::inert(what))
     }
 
+    /// Charge what `workers` hold beyond the first, for a loop whose caller has
+    /// charged one worker already (with its plan, say). Records what fits and
+    /// never refuses, like [`WorkerWidth::charge_soft`].
+    pub fn charge_others(&self, what: &'static str, workers: usize) -> Reservation {
+        pool::try_reserve_global(what, self.bytes_at(workers) - self.bytes_at(1))
+            .unwrap_or_else(|| Reservation::inert(what))
+    }
+
     /// Run `body(tile)` over owned `tiles` at this width ([`tile_waves`] of
     /// [`WorkerWidth::wave_len`]). Each tile owns its piece of the output, so
     /// the result does not depend on the width.
@@ -228,6 +236,32 @@ impl WorkerWidth {
         }
     }
 
+    /// The wave length of `n` tasks whose results wait to be consumed in order:
+    /// never more than [`WorkerWidth::width`] of them are held, unlike
+    /// [`WorkerWidth::wave_len`], which bounds the running tasks only. A wave
+    /// longer than the pool is cut to whole rounds of it.
+    pub fn held_wave(&self, what: &'static str, n: usize) -> usize {
+        if n <= 1 {
+            return 1;
+        }
+        let pool = rayon::current_num_threads().max(1);
+        let run = self.run_width(what);
+        if self.width >= n {
+            n
+        } else if run < pool {
+            run
+        } else {
+            self.width - self.width % pool
+        }
+    }
+
+    /// [`WorkerWidth::charge_soft`] for `n` tasks in waves of
+    /// [`WorkerWidth::held_wave`], results included.
+    pub fn charge_held(&self, what: &'static str, n: usize) -> Reservation {
+        pool::try_reserve_global(what, self.bytes_at(self.held_wave(what, n)))
+            .unwrap_or_else(|| Reservation::inert(what))
+    }
+
     /// Run `f`, whose fan-outs take no wave, on at most
     /// [`WorkerWidth::run_width`] threads: in place when the budget holds the
     /// whole pool, else in a pool of the narrower width. Only for work whose
@@ -247,7 +281,7 @@ impl WorkerWidth {
             .map_err(|e| {
                 FerricError::General(format!("{what}: a pool of {run} threads failed: {e}"))
             })?;
-        Ok(pool.install(f))
+        Ok(super::in_pool(&pool, f))
     }
 
     /// The bytes held at `workers` concurrent workers (resident + scratch).
@@ -397,18 +431,19 @@ mod tests {
         }
     }
 
-    /// `install` narrows the pool `f` sees to the admitted width, and leaves
-    /// the caller's pool alone when the budget holds it.
+    /// `install` narrows the pool `f` sees to the admitted width, with `f` as
+    /// its driver, and leaves the caller's pool alone when the budget holds it.
     #[test]
     fn install_runs_in_a_pool_of_the_admitted_width() {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(8)
             .build()
             .unwrap();
+        let here = || (rayon::current_num_threads(), super::super::on_driver());
         for (budget, threads) in [(10, 1), (30, 3), (80, 8), (1000, 8)] {
             let w = WorkerWidth::admit("t", 0, 10, budget).unwrap();
-            let seen = pool.install(|| w.install("t", rayon::current_num_threads).unwrap());
-            assert_eq!(seen, threads, "budget {budget}");
+            let seen = super::super::in_pool(&pool, || w.install("t", here).unwrap());
+            assert_eq!(seen, (threads, true), "budget {budget}");
         }
     }
 

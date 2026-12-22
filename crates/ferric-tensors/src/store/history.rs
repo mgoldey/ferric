@@ -17,8 +17,8 @@
 
 use super::panel::PanelStore;
 use super::residency::{Residency, StoreWant, Tier};
-use ferric_core::blas_threads::with_blas_threads;
 use ferric_core::error::FerricError;
+use ferric_core::exec::Exec;
 use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, ArrayView2, ArrayViewMut2, Axis};
 use rayon::prelude::*;
@@ -429,27 +429,24 @@ impl VecHistory {
 fn subtract_projection(v: ArrayView2<'_, f64>, mut x: ArrayViewMut2<'_, f64>) {
     let tile = Axis(1);
     let v_tiles: Vec<_> = v.axis_chunks_iter(tile, PROJECT_TILE).collect();
-    with_blas_threads(1, || {
-        let x_tiles: Vec<_> = x.axis_chunks_iter(tile, PROJECT_TILE).collect();
-        let parts: Vec<Array2<f64>> = v_tiles
-            .par_iter()
-            .zip(&x_tiles)
-            .map(|(vt, xt)| {
-                let mut c = Array2::zeros((vt.nrows(), xt.nrows()));
-                general_mat_mul(1.0, vt, &xt.t(), 0.0, &mut c);
-                c
-            })
-            .collect();
-        drop(x_tiles);
-        let mut c = Array2::<f64>::zeros((v.nrows(), x.nrows()));
-        for part in &parts {
-            c += part;
-        }
-        let x_tiles: Vec<_> = x.axis_chunks_iter_mut(tile, PROJECT_TILE).collect();
-        v_tiles
-            .par_iter()
-            .zip(x_tiles)
-            .for_each(|(vt, mut xt)| general_mat_mul(-1.0, &c.t(), vt, 1.0, &mut xt));
+    // Projections are asked for on a driver and in solvers' own rayon loops.
+    let exec = Exec::until_migrated();
+    let mut parts: Vec<Array2<f64>> = v_tiles
+        .iter()
+        .map(|_| Array2::zeros((v.nrows(), x.nrows())))
+        .collect();
+    let x_tiles = x.axis_chunks_iter(tile, PROJECT_TILE);
+    let jobs: Vec<_> = parts.iter_mut().zip(&v_tiles).zip(x_tiles).collect();
+    exec.tiles_into(jobs, |((c, vt), xt)| {
+        general_mat_mul(1.0, vt, &xt.t(), 0.0, c)
+    });
+    let mut c = Array2::<f64>::zeros((v.nrows(), x.nrows()));
+    for part in &parts {
+        c += part;
+    }
+    let x_tiles = x.axis_chunks_iter_mut(tile, PROJECT_TILE);
+    exec.tiles_into(v_tiles.iter().zip(x_tiles).collect(), |(vt, mut xt)| {
+        general_mat_mul(-1.0, &c.t(), vt, 1.0, &mut xt)
     });
 }
 

@@ -62,9 +62,9 @@
       "reason": "tasks in flight; each output has one independent GEMM"
     },
     "crates/ferric-mp2/src/mpi_rimp2.rs": {
-      "count": 2,
-      "class": "A",
-      "reason": "sizes the rank pool"
+      "count": 3,
+      "class": "AT",
+      "reason": "sizes the rank pool; its test builds a wider one"
     },
     "crates/ferric-mp2/src/orbital_gradient_gemm.rs": {
       "count": 1,
@@ -171,15 +171,10 @@
       "class": "A",
       "reason": "live accumulators; the fold order is the group order"
     },
-    "crates/ferric-tensors/src/combine.rs": {
-      "count": 1,
-      "class": "A",
-      "reason": "parallel or serial element-wise work"
-    },
     "crates/ferric-tensors/src/einsum.rs": {
-      "count": 7,
-      "class": "ADT",
-      "reason": "element-wise and per-batch chunks; the one-thread GEMM branches (last bits unless blas_threads = 1, stated in blas_threads.rs); tests"
+      "count": 2,
+      "class": "T",
+      "reason": "two benches print the thread count"
     }
   },
   "reductions": {

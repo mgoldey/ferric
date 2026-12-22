@@ -56,10 +56,10 @@ use crate::matvec::ResponseOperator;
 use crate::pcm::PcmKernel;
 pub use crate::pcm::{PcmSolvation, TddftPcm};
 use crate::vv_store::{RebuiltVv, VvFactor};
+use ferric_core::exec::WorkerWidth;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
-use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_dft::fxc::{
     dense_kernel_ao_elems, dense_kernel_density_scratch_planes, kernel_grid, AoCharge,
