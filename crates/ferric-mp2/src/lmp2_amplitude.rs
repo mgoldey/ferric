@@ -77,6 +77,7 @@ use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
 use ferric_core::memory::trace;
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::retained_mos;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 use ferric_integrals::operator::Operator;
@@ -1024,16 +1025,17 @@ fn build_vvhv_with(
 /// [`build_vvhv_with`] that also returns the AO index of every selected
 /// hard-virtual candidate, in pivot order (the hard-virtual SUBSET, which
 /// tests compare across solvers).
-/// The dense build with its hard-virtual trace (the oracle of the local
-/// build's anchor tests, [`crate::vvhv_local`]).
-#[cfg(test)]
+/// The dense build with its hard-virtual trace: the oracle of the local
+/// build's anchor tests, and what the local build runs when the SCF dropped
+/// linearly dependent functions ([`crate::vvhv_local`]).
 pub(crate) fn build_vvhv_traced_dense(
     mol: &Molecule,
     obs: &PreparedBasis,
     obs_bs: &BasisSet,
     rhf: &ScfResult,
+    f_ao: &Array2<f64>,
 ) -> Result<(VvHv, Vec<usize>), FerricError> {
-    build_vvhv_traced(mol, obs, obs_bs, rhf, rhf.fock_r(), solve_spd)
+    build_vvhv_traced(mol, obs, obs_bs, rhf, f_ao, solve_spd)
 }
 
 fn build_vvhv_traced(
@@ -1051,7 +1053,19 @@ fn build_vvhv_traced(
 
     // valence virtuals: projected STO-3G minus the occupied span
     let (s_x, nmin) = cross_overlap_with_minimal(mol, obs, obs_bs)?;
-    let t = solve(&s, &s_x)?; // S⁻¹ S_x : projected minimal in obs AO space
+    // The projector onto the retained orbital space, C Cᵀ (C Cᵀ = S⁻¹ when no
+    // function was dropped). With a dropped function S⁻¹ is (nearly) singular
+    // and reaches outside the space the virtuals span, so C Cᵀ replaces it
+    // here and in the hard-virtual candidates.
+    let c_all = retained_mos(rhf.mos_r())?;
+    let nmo = c_all.ncols();
+    let dropped = nmo < nao;
+    // S⁻¹ S_x : projected minimal in obs AO space
+    let t = if dropped {
+        c_all.dot(&c_all.t().dot(&s_x))
+    } else {
+        solve(&s, &s_x)?
+    };
     let q_occ = c_occ_all.dot(&c_occ_all.t().dot(&s));
     let tv = &t - &q_occ.dot(&t);
     let n_l = nmin.checked_sub(nocc_total).ok_or_else(|| {
@@ -1071,7 +1085,12 @@ fn build_vvhv_traced(
 
     // hard virtuals: project occ+valence out of each AO, select by pivoted
     // Cholesky, Löwdin, per-atom pseudo-canonicalize
-    let n_h = nao - nocc_total - n_l;
+    let n_h = nmo.checked_sub(nocc_total + n_l).ok_or_else(|| {
+        FerricError::General(format!(
+            "lmp2_amplitude: {nmo} retained orbitals do not hold the {nocc_total} occupied and \
+             {n_l} valence virtual ones"
+        ))
+    })?;
     let mut hard_aos = Vec::with_capacity(n_h);
     let c_h = if n_h > 0 {
         let mut c_e = Array2::<f64>::zeros((nao, nocc_total + n_l));
@@ -1079,7 +1098,11 @@ fn build_vvhv_traced(
         c_e.slice_mut(s![.., nocc_total..]).assign(&c_l);
         let proj = c_e.dot(&c_e.t().dot(&s));
         // candidates: unit vectors minus their occ+valence projection
-        let mut x = Array2::<f64>::eye(nao);
+        let mut x = if dropped {
+            c_all.dot(&c_all.t().dot(&s))
+        } else {
+            Array2::<f64>::eye(nao)
+        };
         x -= &proj; // columns are the projected AOs
         let sx = s.dot(&x);
         let mut keep_cols = Vec::new();
@@ -1583,6 +1606,7 @@ pub fn verify_vvhv(
     full: bool,
     who: &str,
 ) -> Result<(), FerricError> {
+    let rhf = &*rhf.retained()?;
     let (dev_orth, dev_span, kind) = if full {
         let (o, s) = check_vvhv(obs, rhf, nocc_total, c_vloc);
         (o, s, "full")

@@ -3053,7 +3053,6 @@ pub(crate) struct SpinOv {
 /// [`SpinOv`] of spin `is_alpha`; an error for a restricted reference.
 pub(crate) fn spin_ov_blocks(
     mol: &Molecule,
-    obs: &PreparedBasis,
     rhf: &ScfResult,
     frozen_core: usize,
     is_alpha: bool,
@@ -3065,7 +3064,6 @@ pub(crate) fn spin_ov_blocks(
                 .into(),
         ));
     }
-    let nbas = obs.nbasis();
     let nelec_total = mol.nelec() as usize;
     // For Unrestricted with multiplicity M = 2S+1:
     //   nocc_α = (N + 2S)/2, nocc_β = (N - 2S)/2
@@ -3087,13 +3085,16 @@ pub(crate) fn spin_ov_blocks(
     };
     let nocc = active_occ(nocc_total, frozen_core)?;
     let first_occ = frozen_core;
+    let nvir = active_vir(c_full, nocc_total)?;
     Ok(SpinOv {
         c_occ: c_full
             .slice(ndarray::s![.., first_occ..first_occ + nocc])
             .to_owned(),
-        c_vir: c_full.slice(ndarray::s![.., nocc_total..]).to_owned(),
+        c_vir: c_full
+            .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
+            .to_owned(),
         nocc,
-        nvir: nbas - nocc_total,
+        nvir,
         nocc_total,
         first_occ,
     })
@@ -3122,7 +3123,7 @@ pub fn compute_rpa_intermediates_spin_fitted(
         nvir,
         nocc_total,
         first_occ,
-    } = spin_ov_blocks(mol, obs, rhf, config.frozen_core, is_alpha)?;
+    } = spin_ov_blocks(mol, rhf, config.frozen_core, is_alpha)?;
     let naux = dfbs.nbasis();
 
     // erf metric loses rank numerically in a Coulomb aux basis → regularized
@@ -3204,14 +3205,13 @@ pub fn compute_rpa_intermediates_fitted(
     config: &RiMp2Config,
     fit: &RiFit,
 ) -> Result<RpaIntermediates, FerricError> {
-    let nbas = obs.nbasis();
     let nelec = mol.nelec() as usize;
     let nocc_total = nelec / 2;
     let nocc = active_occ(nocc_total, config.frozen_core)?;
     let first_occ = config.frozen_core;
-    let nvir = nbas - nocc_total;
     let naux = dfbs.nbasis();
     let c = rhf.mos_r();
+    let nvir = active_vir(c, nocc_total)?;
 
     // erf metric loses rank numerically in a Coulomb aux basis → regularized
     // eigh V^{-1/2}; Cholesky for Coulomb/erfc/terfc; terf is refused. The
@@ -3222,7 +3222,9 @@ pub fn compute_rpa_intermediates_fitted(
     let c_occ = c
         .slice(ndarray::s![.., first_occ..first_occ + nocc])
         .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+    let c_vir = c
+        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
+        .to_owned();
 
     // Stream + dress on the fly (see compute_rpa_intermediates_spin's doc for
     // why this replaces eri3_mo_ov_blocked + a separate dressing GEMM).
@@ -3296,14 +3298,13 @@ fn compute_mp2_intermediates_impl(
     config: &RiMp2Config,
     with_oo_vv: bool,
 ) -> Result<Mp2Intermediates, FerricError> {
-    let nbas = obs.nbasis();
     let nelec = mol.nelec() as usize;
     let nocc_total = nelec / 2;
     let nocc = active_occ(nocc_total, config.frozen_core)?;
     let first_occ = config.frozen_core;
-    let nvir = nbas - nocc_total;
     let naux = dfbs.nbasis();
     let c = rhf.mos_r();
+    let nvir = active_vir(c, nocc_total)?;
 
     let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
     let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
@@ -3311,7 +3312,9 @@ fn compute_mp2_intermediates_impl(
     let c_occ = c
         .slice(ndarray::s![.., first_occ..first_occ + nocc])
         .to_owned();
-    let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
+    let c_vir = c
+        .slice(ndarray::s![.., nocc_total..nocc_total + nvir])
+        .to_owned();
 
     // B^P_{ia} = V^{-1/2} (P|ia); optionally B^P_{ij} and B^P_{ab} (on request —
     // the gradient pipeline never reads them, and b_vv is the 13 GB hog).

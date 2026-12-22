@@ -838,13 +838,15 @@ impl LaplaceMp2 {
         rhf: &ScfResult,
         frozen_core: usize,
     ) -> Result<(f64, f64), FerricError> {
-        let nbas = obs.nbasis();
         let nocc_total = mol.nelec() as usize / 2;
         let nocc = active_occ(nocc_total, frozen_core)?;
-        let nvir = nbas - nocc_total;
 
+        // The quadrature range below reads the highest orbital energy: a
+        // padded orbital (1e6 Ha) would put it off the minimax tables.
+        let rhf = &*rhf.retained()?;
         let eps = rhf.eps_r();
         let nmo = eps.len();
+        let nvir = nmo - nocc_total;
         let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
         let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
         self.init_quadrature(ymin, ymax)?;
@@ -946,11 +948,14 @@ impl LaplaceMp2 {
         let nbas = obs.nbasis();
         let nocc_total = mol.nelec() as usize / 2;
         let nocc = active_occ(nocc_total, frozen_core)?;
-        let nvir = nbas - nocc_total;
         let naux = dfbs.nbasis();
 
+        // The quadrature range below reads the highest orbital energy: a
+        // padded orbital (1e6 Ha) would put it off the minimax tables.
+        let rhf = &*rhf.retained()?;
         let eps = rhf.eps_r();
         let nmo = eps.len();
+        let nvir = nmo - nocc_total;
         let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
         let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
         self.init_quadrature(ymin, ymax)?;
@@ -1267,14 +1272,16 @@ impl LaplaceMp2 {
         rhf: &ScfResult,
         frozen_core: usize,
     ) -> Result<f64, FerricError> {
-        let nbas = obs.nbasis();
         let nocc_total = mol.nelec() as usize / 2;
         let nocc = active_occ(nocc_total, frozen_core)?;
-        let nvir = nbas - nocc_total;
         let naux = dfbs.nbasis();
 
+        // The quadrature range below reads the highest orbital energy: a
+        // padded orbital (1e6 Ha) would put it off the minimax tables.
+        let rhf = &*rhf.retained()?;
         let eps = rhf.eps_r();
         let nmo = eps.len();
+        let nvir = nmo - nocc_total;
         let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
         let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
         self.init_quadrature(ymin, ymax)?;
@@ -1366,11 +1373,14 @@ impl LaplaceMp2 {
         let nbas = obs.nbasis();
         let nocc_total = mol.nelec() as usize / 2;
         let nocc = active_occ(nocc_total, frozen_core)?;
-        let nvir = nbas - nocc_total;
         let naux = dfbs.nbasis();
 
+        // The quadrature range below reads the highest orbital energy: a
+        // padded orbital (1e6 Ha) would put it off the minimax tables.
+        let rhf = &*rhf.retained()?;
         let eps = rhf.eps_r();
         let nmo = eps.len();
+        let nvir = nmo - nocc_total;
         let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
         let ymax = 2.0 * (eps[nmo - 1] - eps[0]);
         self.init_quadrature(ymin, ymax)?;
@@ -1503,6 +1513,7 @@ impl LaplaceMp2 {
     ) -> Result<(f64, crate::laplace_local::LocalStats), FerricError> {
         let nocc_total = mol.nelec() as usize / 2;
         active_occ(nocc_total, frozen_core)?;
+        let rhf = &*rhf.retained()?;
         let eps = rhf.eps_r();
         let ymin = 2.0 * (eps[nocc_total] - eps[nocc_total - 1]);
         let ymax = 2.0 * (eps[eps.len() - 1] - eps[0]);

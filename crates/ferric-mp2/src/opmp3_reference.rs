@@ -122,6 +122,9 @@ fn semicanonical_spin(
     f_ao: &Array2<f64>,
     nocc: usize,
 ) -> Result<SemicanonicalSpin, FerricError> {
+    // Padded columns have Fock eigenvalue 0 and would sort in front of the
+    // virtuals: only the retained MOs are diagonalized, and only they are kept.
+    let c = &*ferric_core::orbitals::retained_mos(c)?;
     let nmo = c.ncols();
     if nocc > nmo {
         return Err(FerricError::General(format!(

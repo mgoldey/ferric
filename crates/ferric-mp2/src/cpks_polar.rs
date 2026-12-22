@@ -11,7 +11,7 @@
 //! diagnostics.
 
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::OrbitalSpace;
+use ferric_core::orbitals::{active_vir, OrbitalSpace};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -226,9 +226,8 @@ pub fn mp2_polarizability_analytic_hf(
     }
     let c = rhf.mos_r();
     let eps = rhf.eps_r();
-    let nbas = obs.nbasis();
     let nocc = (mol.nelec() / 2) as usize;
-    let nvir = nbas - nocc;
+    let nvir = active_vir(c, nocc)?;
     let orb = OrbitalSpace::new(nocc, nvir, nocc, 0);
     // No RiMp2Config reachable on this pure-HF-α path — hoist ONE resolve
     // here (not per CG iteration / per axis) rather than re-resolving inside
@@ -303,8 +302,8 @@ pub fn debug_dd_norms(
 ) -> Result<(f64, f64, f64), FerricError> {
     let nbas = obs.nbasis();
     let nocc = (mol.nelec() / 2) as usize;
-    let nvir = nbas - nocc;
     let c = rhf.mos_r();
+    let nvir = active_vir(c, nocc)?;
     let eps = rhf.eps_r();
     let orb = OrbitalSpace::new(nocc, nvir, nocc, 0);
     // No RiMp2Config reachable on this diagnostic path — hoist ONE resolve
@@ -371,8 +370,8 @@ pub fn debug_dd_traces(
 ) -> Result<([f64; 3], [f64; 3]), FerricError> {
     let nbas = obs.nbasis();
     let nocc = (mol.nelec() / 2) as usize;
-    let nvir = nbas - nocc;
     let c = rhf.mos_r();
+    let nvir = active_vir(c, nocc)?;
     let eps = rhf.eps_r();
     let orb = OrbitalSpace::new(nocc, nvir, nocc, 0);
     let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
@@ -499,6 +498,7 @@ pub fn static_relaxed_density_ao(
             "static_relaxed_density_ao", mp2_config.frozen_core
         )));
     }
+    let rhf = &*rhf.retained()?;
     let inter = compute_mp2_intermediates_ov_only(mol, obs, dfbs, op, rhf, mp2_config)?;
     let (nocc, nvir, first_occ, nocc_total) =
         (inter.nocc, inter.nvir, inter.first_occ, inter.nocc_total);
@@ -683,6 +683,9 @@ fn relaxed_alpha_tensors(
             mp2_config.frozen_core
         )));
     }
+    // `reference_at_field` re-diagonalizes the Fock matrix in the MO basis,
+    // where a padded column (eigenvalue 0) would sort among the orbitals.
+    let rhf = &*rhf.retained()?;
     let c = rhf.mos_r();
     let eps = rhf.eps_r();
     let nocc = (mol.nelec() / 2) as usize;
@@ -990,6 +993,7 @@ pub fn bse_gate0_residuals(
     rhf: &ScfResult,
 ) -> Result<(f64, f64), FerricError> {
     let _ = ctx;
+    let rhf = &*rhf.retained()?;
     let c = rhf.mos_r();
     let nmo = c.ncols();
     let nocc = (mol.nelec() / 2) as usize;
@@ -1036,6 +1040,7 @@ pub fn dynamic_cphf_alpha_iw(
             "dynamic_cphf_alpha_iw: Restricted only".into(),
         ));
     }
+    let rhf = &*rhf.retained()?;
     let c = rhf.mos_r();
     let nmo = c.ncols();
     let nocc = (mol.nelec() / 2) as usize;

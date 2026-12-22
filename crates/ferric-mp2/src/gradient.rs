@@ -358,6 +358,7 @@ fn relaxed_gradient_from_intermediates(
     controls: ZvectorControls,
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
+    let rhf = &*rhf.retained()?;
     let ctx = ferric_core::parallel::ParallelContext::default();
     let jk = acc.time("J/K route setup", || {
         ResponseJk::for_scf(&ctx, mol, obs, bounds, rhf)
@@ -680,7 +681,12 @@ fn integral_response_gradient_3c2c_timed(
         c_occ: c
             .slice(ndarray::s![.., inter.first_occ..inter.first_occ + nocc])
             .to_owned(),
-        c_vir: c.slice(ndarray::s![.., inter.nocc_total..]).to_owned(),
+        c_vir: c
+            .slice(ndarray::s![
+                ..,
+                inter.nocc_total..inter.nocc_total + inter.nvir
+            ])
+            .to_owned(),
         weight: 2.0,
     };
     ri_response_gradient_channels(
@@ -1388,6 +1394,7 @@ pub(crate) fn rimp2_terms_gradient_timed(
     acc: &mut PhaseAccumulator,
 ) -> Result<Array2<f64>, FerricError> {
     check_closed_reference(mol, rhf, config)?;
+    let rhf = &*rhf.retained()?;
     let mut sum: Option<(
         ferric_core::orbitals::OrbitalSpace,
         [Array2<f64>; 3],

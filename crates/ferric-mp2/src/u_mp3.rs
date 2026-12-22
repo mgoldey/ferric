@@ -228,6 +228,7 @@ pub(crate) fn spin_orbitals(
     frozen_core: usize,
 ) -> Result<SpinOrbitals, FerricError> {
     let first = nocc - active_occ(nocc, frozen_core)?;
+    let c = &*ferric_core::orbitals::retained_mos(c)?;
     let nmo = c.ncols();
     if eps.len() < nmo || nocc > nmo {
         return Err(FerricError::General(format!(

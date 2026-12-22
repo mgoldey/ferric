@@ -81,6 +81,7 @@ pub fn solve_zvector(
     inter: &Mp2Intermediates,
     budget_bytes: usize,
 ) -> Result<ZvectorSolution, FerricError> {
+    let rhf = &*rhf.retained()?;
     let ctx = ferric_core::parallel::ParallelContext::default();
     let jk = ResponseJk::for_scf(&ctx, mol, prep, bounds, rhf)?;
     solve_zvector_timed(
