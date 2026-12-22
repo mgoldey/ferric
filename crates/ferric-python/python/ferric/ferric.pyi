@@ -9677,6 +9677,40 @@ def cs_ccsd_plan(
     MemoryBudgetError when nothing the storage policy allows fits."""
     ...
 
+def cs_t_plan(
+    shape: tuple[int, int, int, int], budget_bytes: int
+) -> dict[str, Any]:
+    """The plan the closed-shell (T) triples would run under ``budget_bytes``,
+    from the shape ``(no, nv, nbas, naux)`` alone: the ``Residency`` ``ovvv``
+    of the ``(kd|ac)`` integrals, ``ovvv_panel_reads`` (panels one run reads,
+    1 in memory), the tier ``ao`` of the setup's AO 3-index tensor,
+    ``setup_bytes`` and the ``MemoryPlan`` ``plan`` of the triples loop.
+    MemoryBudgetError when nothing the storage policy allows fits."""
+    ...
+
+def plan_ao_setup(
+    shape: tuple[int, int], width: int, budget_bytes: int, held: int = 0
+) -> tuple[str, int, MemoryPlan]:
+    """Where a method keeps the AO 3-index tensor ``(naux, nao**2)`` while it
+    builds dressed blocks of ``width`` MO pairs from it, beside ``held`` f64 of
+    its own: ``(tier, rows, plan)`` with the rows in memory at once. When
+    nothing fits it stays in memory and ``plan`` does not fit."""
+    ...
+
+def linlccd_hh_solve(
+    b_ov: NDArray[np.float64],
+    b_oo: NDArray[np.float64] | None,
+    eps_occ: NDArray[np.float64],
+    eps_vir: NDArray[np.float64],
+    panel: int | None = None,
+) -> tuple[float, NDArray[np.float64]]:
+    """LinLCCD(hh) from the dressed blocks ``b_ov`` ``(naux, o, v)`` and
+    ``b_oo`` ``(naux, o, o)`` (``None``: drivers-only, the MP2 amplitudes):
+    ``(E, T[i, j, a, b])`` by one ``o**2`` eigendecomposition, ``panel``
+    virtuals at a time (``None``: all). ConvergenceError without a gap,
+    ValueError on mismatched shapes."""
+    ...
+
 def linlccd_hh_spin_block(
     b_ov: tuple[NDArray[np.float64], NDArray[np.float64]],
     w: NDArray[np.float64] | None,
@@ -9753,8 +9787,10 @@ def antisym_pair_rows(b: PanelStore, n: int, r0: int, rows: int) -> NDArray[np.f
 def mixed_pair_rows(
     x: PanelStore, nx: int, y: PanelStore, ny: int, r0: int, rows: int
 ) -> NDArray[np.float64]:
-    """Rows ``r0 .. r0 + rows`` of ``C[(a,b)][(d,c)] = sum_P x[P, a*nx + c]
-    y[P, b*ny + d]``, from ``x`` ``(naux, nx*nx)`` and ``y`` ``(naux, ny*ny)``."""
+    """Rows ``r0 .. r0 + rows`` of ``C[(b,a)][(c,d)] = sum_P x[P, a*nx + c]
+    y[P, b*ny + d]``, from ``x`` ``(naux, nx*nx)`` and ``y`` ``(naux, ny*ny)``
+    with the same rows per panel. The columns are in the order of the
+    amplitudes ``tau[i,j,c,d]``."""
     ...
 
 def pair_rows_ladder(
@@ -9764,6 +9800,27 @@ def pair_rows_ladder(
     :func:`antisym_pair_rows` when ``same_set`` (``tau`` antisymmetric in each
     pair; only ``i<j``, ``c<d`` is read), else of :func:`mixed_pair_rows`.
     One GEMM per panel."""
+    ...
+
+def packed_ladder_rows(
+    b_vv: PanelStore, nv: int, r0: int, rows: int
+) -> NDArray[np.float64]:
+    """Rows ``r0 .. r0 + rows`` of the pair-packed ``W_abcd = (ac|bd)`` of the
+    closed-shell ladder, one per pair ``(a, b >= a)``: ``W_abcd + W_abdc`` over
+    ``c < d`` (``W_abcc`` at ``c = d``), then ``W_abcd - W_abdc`` over ``c < d``,
+    ``nv*nv`` in all. ``b_vv`` is ``(naux, nv*nv)``. A producer for
+    :class:`Panels`."""
+    ...
+
+def packed_ladder_rows_scratch_elems(nv: int, rows: int) -> int:
+    """f64 :func:`packed_ladder_rows` holds beside its output of ``rows`` rows,
+    whatever the thread count."""
+    ...
+
+def stored_ladder(c: Panels, tau: NDArray[np.float64]) -> NDArray[np.float64]:
+    """``Z[i,j,a,b] = sum_cd (ac|bd) tau[i,j,c,d]`` from the rows of
+    :func:`packed_ladder_rows`, two GEMMs per panel. ``tau`` must have the pair
+    symmetry ``tau_ijcd = tau_jidc``: only ``i <= j`` is read."""
     ...
 
 def factor_pair_rows(
@@ -9786,40 +9843,6 @@ def pair_row_sweep(
     ``dims = (nk, nd, nc)``, for ``sum_c S last[i,c]`` ``[a,k,d,i]``,
     ``sum_d S third[i,d]`` ``[a,k,c,i]``, ``sum_dc S pairs[p,q,d,c]``
     ``[a,k,p,q]`` and ``sum_kdc S triples[i,k,d,c]`` ``[a,i]``."""
-    ...
-
-def cs_t_plan(
-    shape: tuple[int, int, int, int], budget_bytes: int
-) -> dict[str, Any]:
-    """The plan the closed-shell (T) triples would run under ``budget_bytes``,
-    from the shape ``(no, nv, nbas, naux)`` alone: the ``Residency`` ``ovvv``
-    of the ``(kd|ac)`` integrals, ``ovvv_panel_reads`` (panels one run reads,
-    1 in memory), the tier ``ao`` of the setup's AO 3-index tensor,
-    ``setup_bytes`` and the ``MemoryPlan`` ``plan`` of the triples loop.
-    MemoryBudgetError when nothing the storage policy allows fits."""
-    ...
-
-def plan_ao_setup(
-    shape: tuple[int, int], width: int, budget_bytes: int, held: int = 0
-) -> tuple[str, int, MemoryPlan]:
-    """Where a method keeps the AO 3-index tensor ``(naux, nao**2)`` while it
-    builds dressed blocks of ``width`` MO pairs from it, beside ``held`` f64 of
-    its own: ``(tier, rows, plan)`` with the rows in memory at once. When
-    nothing fits it stays in memory and ``plan`` does not fit."""
-    ...
-
-def linlccd_hh_solve(
-    b_ov: NDArray[np.float64],
-    b_oo: NDArray[np.float64] | None,
-    eps_occ: NDArray[np.float64],
-    eps_vir: NDArray[np.float64],
-    panel: int | None = None,
-) -> tuple[float, NDArray[np.float64]]:
-    """LinLCCD(hh) from the dressed blocks ``b_ov`` ``(naux, o, v)`` and
-    ``b_oo`` ``(naux, o, o)`` (``None``: drivers-only, the MP2 amplitudes):
-    ``(E, T[i, j, a, b])`` by one ``o**2`` eigendecomposition, ``panel``
-    virtuals at a time (``None``: all). ConvergenceError without a gap,
-    ValueError on mismatched shapes."""
     ...
 
 def ri_store_pack_elems(nv: int, blk: int) -> int:

@@ -25,6 +25,18 @@
 //! E_LCCD = Σ_iajb (ia|jb) (2 T_iajb − T_ibja)
 //! ```
 //!
+//! In the code every amplitude tensor is `T[i,j,a,b]` (`T_iajb` above), the
+//! order of the shared closed-shell ladders.
+//!
+//! # Memory
+//!
+//! The pp ladder reads its `(ac|bd)` as pair-packed rows
+//! ([`ferric_tensors::contract::ladder::packed_rows_into`], `nv⁴/2` in all) kept
+//! as panels: in memory when the plan fits, else on scratch disk, else formed
+//! again from `B_vv` on every operator application. The GMRES basis goes to
+//! disk before them. `[memory] storage` steers both, and the energy has the
+//! same bits wherever they live.
+//!
 //! # This is NOT `ferric_cc::linlccd`
 //!
 //! That module implements Carter-Fenk's LinLCCD/LinLCCD(hh), which
@@ -67,7 +79,17 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
-use ferric_tensors::store::{decide_all, Tier, VecHistory};
+use ferric_tensors::contract::ladder::{
+    npair, packed_rows_into, packed_rows_scratch_elems, stored_ladder_into,
+    stored_ladder_scratch_elems, VvSource,
+};
+use ferric_tensors::contract::spin_ladder::{
+    hole_ladder_into, hole_matrix, spin_ladder_into, SpinPair,
+};
+use ferric_tensors::store::{
+    decide_tier_dependent, move_notice, scratch, storage_policy, PanelStore, Panels, Residency,
+    StoragePolicy, StoreWant, Tier, VecHistory,
+};
 
 use crate::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi};
 use crate::rimp2::active_occ;
@@ -147,15 +169,13 @@ impl std::fmt::Display for LccdResult {
     }
 }
 
-/// The four MO integral blocks the residual needs, in chemist notation,
-/// plus the canonical orbital energies.
+/// The MO integral blocks the residual needs beside the pp ladder's
+/// ([`PpLadder`]), plus the canonical orbital energies.
 struct LccdBlocks {
-    /// `(ia|jb)`, `(no, nv, no, nv)`.
+    /// `(ia|jb)` at `[i,j,a,b]`, the amplitudes' order.
     j_ovov: Array4<f64>,
-    /// `(ik|jl)`, `(no, no, no, no)`.
-    g_oooo: Array4<f64>,
-    /// `(ac|bd)`, `(nv, nv, nv, nv)`.
-    g_vvvv: Array4<f64>,
+    /// `(ik|jl)` at `[(i,j),(k,l)]`.
+    hh: Array2<f64>,
     /// `(ij|ab)`, `(no, no, nv, nv)` — the generic occ-occ-vir-vir block the
     /// ring's `t2`/`t3`/`tE` pieces index into.
     g_oovv: Array4<f64>,
@@ -165,8 +185,44 @@ struct LccdBlocks {
     nv: usize,
 }
 
-/// Build the MO blocks from RI 3-index integrals over CANONICAL orbitals, the
-/// AO tensor living where the plan put it (`ao`).
+/// Where the pp ladder `Σ_cd (ac|bd) T_ijcd` gets its integrals.
+enum PpLadder<'b> {
+    /// The pair-packed rows of `(ac|bd)`, for amplitudes with
+    /// `T_ijab = T_jiba`: all the solver ever forms, since the driver has that
+    /// symmetry and the operator keeps it.
+    Packed(Panels<'b>),
+    /// `B_vv`, for any `T` ([`dense_operator`]'s unit vectors).
+    Any(Panels<'b>),
+}
+
+/// Rows per panel of the packed `(ac|bd)`, in units of the virtual count: wide
+/// enough for large GEMMs, and fixed by the shape alone.
+const PP_ROWS_PER_VIRTUAL: usize = 4;
+/// Auxiliary rows of `B_vv` per GEMM panel while those rows are formed.
+const VV_AUX_ROWS: usize = 256;
+/// Plan label of the packed `(ac|bd)` rows.
+const PP_LABEL: &str = "LCCD (ac|bd) packed rows [a<=b][cd]";
+
+/// The store request of the packed `(ac|bd)` rows.
+fn pp_want(nv: usize) -> StoreWant {
+    let rows = nv.saturating_mul(PP_ROWS_PER_VIRTUAL);
+    StoreWant::new(PP_LABEL, npair(nv), nv.saturating_mul(nv), rows).recomputable()
+}
+
+/// The dressed `B_vv` (`naux × nv²`) in the panels every tier forms its
+/// `(ac|bd)` from.
+fn b_vv_store(b_vv: Array2<f64>) -> Result<PanelStore, FerricError> {
+    let (naux, cols) = b_vv.dim();
+    let data = if b_vv.is_standard_layout() {
+        b_vv.into_raw_vec_and_offset().0
+    } else {
+        b_vv.iter().copied().collect()
+    };
+    PanelStore::from_vec(naux, cols, VV_AUX_ROWS, "LCCD B_vv", data)
+}
+
+/// Build the MO blocks, and `B_vv` for the pp ladder, from RI 3-index integrals
+/// over CANONICAL orbitals, the AO tensor living where the plan put it (`ao`).
 ///
 /// Canonical (not localized) on purpose: the notebook's verified spatial
 /// residual assumes a diagonal Fock, so the off-diagonal Fock terms are
@@ -180,7 +236,7 @@ fn build_blocks(
     rhf: &ScfResult,
     cfg: &LccdConfig,
     ao: AoTier,
-) -> Result<LccdBlocks, FerricError> {
+) -> Result<(LccdBlocks, PanelStore), FerricError> {
     use ndarray::s;
 
     let nocc_total = (mol.nelec() as usize) / 2;
@@ -211,42 +267,43 @@ fn build_blocks(
         .expect("three pairs in, three blocks out");
     drop(ri);
 
-    let four = |x: &Array2<f64>, y: &Array2<f64>, d: (usize, usize, usize, usize)| -> Array4<f64> {
-        x.t()
-            .dot(y)
-            .into_shape_with_order(d)
-            .expect("RI 4-index reshape")
-    };
-    let j_ovov = four(&b_ov, &b_ov, (no, nv, no, nv)); // (ia|jb)
-    let g_oooo = four(&b_oo, &b_oo, (no, no, no, no)); // (ij|kl)
-    let g_vvvv = four(&b_vv, &b_vv, (nv, nv, nv, nv)); // (ab|cd)
-    let g_oovv = four(&b_oo, &b_vv, (no, no, nv, nv)); // (ij|ab)
+    // (ia|jb), one i at a time: its GEMM image is [a, (j,b)].
+    let mut j_ovov = Array4::<f64>::zeros((no, no, nv, nv));
+    for i in 0..no {
+        let g = b_ov.slice(s![.., i * nv..(i + 1) * nv]).t().dot(&b_ov);
+        for j in 0..no {
+            j_ovov
+                .slice_mut(s![i, j, .., ..])
+                .assign(&g.slice(s![.., j * nv..(j + 1) * nv]));
+        }
+    }
+    let hh = hole_matrix(SpinPair::whole(no, nv), b_oo.t().dot(&b_oo).view());
+    let g_oovv = b_oo
+        .t()
+        .dot(&b_vv)
+        .into_shape_with_order((no, no, nv, nv))
+        .map_err(|e| FerricError::General(format!("LCCD (ij|ab): {e}")))?;
+    drop((b_ov, b_oo));
 
-    Ok(LccdBlocks {
+    let blocks = LccdBlocks {
         j_ovov,
-        g_oooo,
-        g_vvvv,
+        hh,
         g_oovv,
         e_occ,
         e_vir,
         no,
         nv,
-    })
+    };
+    Ok((blocks, b_vv_store(b_vv)?))
 }
 
-/// Positive MP2-style denominators `D_iajb = ε_a + ε_b − ε_i − ε_j`.
+/// Positive MP2-style denominators `D_iajb = ε_a + ε_b − ε_i − ε_j`, at
+/// `[i,j,a,b]`.
 fn denominators(bl: &LccdBlocks) -> Result<Array4<f64>, FerricError> {
     let (no, nv) = (bl.no, bl.nv);
-    let mut d = Array4::<f64>::zeros((no, nv, no, nv));
-    for i in 0..no {
-        for a in 0..nv {
-            for j in 0..no {
-                for b in 0..nv {
-                    d[[i, a, j, b]] = bl.e_vir[a] + bl.e_vir[b] - bl.e_occ[i] - bl.e_occ[j];
-                }
-            }
-        }
-    }
+    let d = Array4::from_shape_fn((no, no, nv, nv), |(i, j, a, b)| {
+        bl.e_vir[a] + bl.e_vir[b] - bl.e_occ[i] - bl.e_occ[j]
+    });
     if d.iter().any(|&x| x <= 0.0) {
         return Err(FerricError::General(
             "lccd_cepa0: non-positive denominator (not a gapped system?)".into(),
@@ -267,7 +324,7 @@ fn ring(t: &Array4<f64>, bl: &LccdBlocks) -> Array4<f64> {
     let j = &bl.j_ovov;
     let v = &bl.g_oovv;
 
-    let mut t1 = Array4::<f64>::zeros((no, nv, no, nv));
+    let mut t1 = Array4::<f64>::zeros((no, no, nv, nv));
     for i in 0..no {
         for a in 0..nv {
             for jj in 0..no {
@@ -276,22 +333,21 @@ fn ring(t: &Array4<f64>, bl: &LccdBlocks) -> Array4<f64> {
                     for k in 0..no {
                         for c in 0..nv {
                             // 2 Σ (kc|jb) T_iakc − Σ (kc|jb) T_icka
-                            let kcjb = j[[k, c, jj, b]];
-                            acc += 2.0 * kcjb * t[[i, a, k, c]];
-                            acc -= kcjb * t[[i, c, k, a]];
+                            let kcjb = j[[k, jj, c, b]];
+                            acc += 2.0 * kcjb * t[[i, k, a, c]];
+                            acc -= kcjb * t[[i, k, c, a]];
                             // − Σ (kj|cb) T_iakc, with (kj|cb) from the
                             // oovv block as g_oovv[k, j, c, b]
-                            acc -= v[[k, jj, c, b]] * t[[i, a, k, c]];
+                            acc -= v[[k, jj, c, b]] * t[[i, k, a, c]];
                         }
                     }
-                    t1[[i, a, jj, b]] = acc;
+                    t1[[i, jj, a, b]] = acc;
                 }
             }
         }
     }
 
-    let mut t2 = Array4::<f64>::zeros((no, nv, no, nv));
-    let mut t3 = Array4::<f64>::zeros((no, nv, no, nv));
+    let mut out = Array4::<f64>::zeros((no, no, nv, nv));
     for i in 0..no {
         for a in 0..nv {
             for jj in 0..no {
@@ -301,26 +357,13 @@ fn ring(t: &Array4<f64>, bl: &LccdBlocks) -> Array4<f64> {
                     for k in 0..no {
                         for c in 0..nv {
                             // t2 = Σ (ki|bc) T_jcka
-                            acc2 += v[[k, i, b, c]] * t[[jj, c, k, a]];
+                            acc2 += v[[k, i, b, c]] * t[[jj, k, c, a]];
                             // t3 = Σ (kj|ac) T_ickb
-                            acc3 += v[[k, jj, a, c]] * t[[i, c, k, b]];
+                            acc3 += v[[k, jj, a, c]] * t[[i, k, c, b]];
                         }
                     }
-                    t2[[i, a, jj, b]] = acc2;
-                    t3[[i, a, jj, b]] = acc3;
-                }
-            }
-        }
-    }
-
-    let mut out = Array4::<f64>::zeros((no, nv, no, nv));
-    for i in 0..no {
-        for a in 0..nv {
-            for jj in 0..no {
-                for b in 0..nv {
                     // t4 = t1 with i<->j, a<->b
-                    out[[i, a, jj, b]] = t1[[i, a, jj, b]] - t2[[i, a, jj, b]] - t3[[i, a, jj, b]]
-                        + t1[[jj, b, i, a]];
+                    out[[i, jj, a, b]] = t1[[i, jj, a, b]] - acc2 - acc3 + t1[[jj, i, b, a]];
                 }
             }
         }
@@ -328,33 +371,31 @@ fn ring(t: &Array4<f64>, bl: &LccdBlocks) -> Array4<f64> {
     out
 }
 
-/// The hh and pp ladders: `Σ_kl (ik|jl) T_kalb + Σ_cd (ac|bd) T_icjd`.
-fn ladders(t: &Array4<f64>, bl: &LccdBlocks) -> Array4<f64> {
+/// Add the hh and pp ladders, `Σ_kl (ik|jl) T_kalb + Σ_cd (ac|bd) T_icjd`, to
+/// `out`.
+fn add_ladders(
+    t: &Array4<f64>,
+    bl: &LccdBlocks,
+    pp: &mut PpLadder<'_>,
+    out: &mut Array4<f64>,
+) -> Result<(), FerricError> {
     let (no, nv) = (bl.no, bl.nv);
-    let mut out = Array4::<f64>::zeros((no, nv, no, nv));
-    for i in 0..no {
-        for a in 0..nv {
-            for j in 0..no {
-                for b in 0..nv {
-                    let mut acc = 0.0;
-                    for k in 0..no {
-                        for l in 0..no {
-                            // (ik|jl) from the oooo block
-                            acc += bl.g_oooo[[i, k, j, l]] * t[[k, a, l, b]];
-                        }
-                    }
-                    for c in 0..nv {
-                        for d in 0..nv {
-                            // (ac|bd) from the vvvv block
-                            acc += bl.g_vvvv[[a, c, b, d]] * t[[i, c, j, d]];
-                        }
-                    }
-                    out[[i, a, j, b]] = acc;
-                }
-            }
+    let dims = (no * no, nv * nv);
+    let shape = |e: ndarray::ShapeError| FerricError::General(format!("LCCD ladders: {e}"));
+    let rows = out.view_mut().into_shape_with_order(dims).map_err(shape)?;
+    let t2 = t.view().into_shape_with_order(dims).map_err(shape)?;
+    hole_ladder_into(bl.hh.view(), t2, rows)?;
+    let t = t.as_slice().expect("standard layout");
+    let out = out.as_slice_mut().expect("standard layout");
+    match pp {
+        PpLadder::Packed(rows) => stored_ladder_into(rows, (no, nv), t, out),
+        PpLadder::Any(b_vv) => {
+            let t = PanelStore::from_vec(dims.0, dims.1, dims.0, "T", t.to_vec())?;
+            let rows = nv.saturating_mul(PP_ROWS_PER_VIRTUAL);
+            let pair = SpinPair::whole(no, nv);
+            spin_ladder_into(VvSource::Same(b_vv), pair, &t, rows, out)
         }
     }
-    out
 }
 
 /// The LCCD linear operator `A T = (−D) T − ladders(T) − ring(T)`, so that
@@ -362,17 +403,18 @@ fn ladders(t: &Array4<f64>, bl: &LccdBlocks) -> Array4<f64> {
 ///
 /// NON-SYMMETRIC by construction (see module docs) — this is the operator
 /// whose ~7.6% asymmetry rules out PCG/MINRES.
-fn apply_operator(t: &Array4<f64>, bl: &LccdBlocks, d: &Array4<f64>) -> Array4<f64> {
-    let lad = ladders(t, bl);
-    let rng = ring(t, bl);
-    let mut out = Array4::<f64>::zeros(t.raw_dim());
-    for (o, (((tt, dd), l), r)) in out
-        .iter_mut()
-        .zip(t.iter().zip(d.iter()).zip(lad.iter()).zip(rng.iter()))
-    {
-        *o = -dd * tt - l - r;
+fn apply_operator(
+    t: &Array4<f64>,
+    bl: &LccdBlocks,
+    pp: &mut PpLadder<'_>,
+    d: &Array4<f64>,
+) -> Result<Array4<f64>, FerricError> {
+    let mut out = ring(t, bl);
+    add_ladders(t, bl, pp, &mut out)?;
+    for (o, (tt, dd)) in out.iter_mut().zip(t.iter().zip(d.iter())) {
+        *o = -dd * tt - *o;
     }
-    out
+    Ok(out)
 }
 
 fn dot(a: &Array4<f64>, b: &Array4<f64>) -> f64 {
@@ -395,15 +437,18 @@ fn norm(a: &Array4<f64>) -> f64 {
 /// the same serial loop element for element, so the iterates are the same
 /// bits on either tier (and as the old `Vec<Array4>` basis).
 ///
+/// The right-hand side is the driver `(ia|jb)` of `bl`.
+///
 /// Returns `(x, total_iterations, relres, converged)`; an error only for a
 /// scratch-disk IO failure.
 fn gmres(
     bl: &LccdBlocks,
+    pp: &mut PpLadder<'_>,
     d: &Array4<f64>,
-    rhs: &Array4<f64>,
     cfg: &LccdConfig,
     tier: Tier,
 ) -> Result<(Array4<f64>, usize, f64, bool), FerricError> {
+    let rhs = &bl.j_ovov;
     let bnorm = norm(rhs);
     if bnorm == 0.0 {
         return Ok((Array4::zeros(rhs.raw_dim()), 0, 0.0, true));
@@ -433,7 +478,7 @@ fn gmres(
     let mut relres;
 
     while total_it < cfg.max_iter {
-        let ax = apply_operator(&x, bl, d);
+        let ax = apply_operator(&x, bl, pp, d)?;
         let mut r = rhs.clone();
         r -= &ax;
         let beta = norm(&r);
@@ -460,7 +505,7 @@ fn gmres(
             k_used = k + 1;
             // Arnoldi step on the RIGHT-preconditioned operator A M^{-1}.
             let w0 = v.with_entry(k, &mut buf, precond)?;
-            let mut w = apply_operator(&w0, bl, d);
+            let mut w = apply_operator(&w0, bl, pp, d)?;
             let ws = w.as_slice_mut().expect("standard layout");
             for i in 0..=k {
                 let hik = v.with_entry(i, &mut buf, |vi| {
@@ -521,7 +566,7 @@ fn gmres(
     }
 
     // Final true residual — the Givens estimate can drift from it.
-    let ax = apply_operator(&x, bl, d);
+    let ax = apply_operator(&x, bl, pp, d)?;
     let mut r = rhs.clone();
     r -= &ax;
     relres = norm(&r) / bnorm;
@@ -539,12 +584,149 @@ fn lccd_energy(t: &Array4<f64>, bl: &LccdBlocks) -> f64 {
         for a in 0..nv {
             for j in 0..no {
                 for b in 0..nv {
-                    e += bl.j_ovov[[i, a, j, b]] * (2.0 * t[[i, a, j, b]] - t[[i, b, j, a]]);
+                    e += bl.j_ovov[[i, j, a, b]] * (2.0 * t[[i, j, a, b]] - t[[i, j, b, a]]);
                 }
             }
         }
     }
     e
+}
+
+/// What [`lccd_plan`] decided.
+struct LccdPlan {
+    plan: MemoryPlan,
+    ao: AoTier,
+    /// The GMRES basis.
+    krylov: Residency,
+    /// The packed `(ac|bd)` rows.
+    pp: Residency,
+}
+
+/// The whole-run plan and where its large tensors live, before the first of
+/// them is allocated. The GMRES basis, `restart + 1` amplitude-sized vectors,
+/// leaves memory first, for scratch disk; then the packed `(ac|bd)` rows, for
+/// disk or to be formed from a resident `B_vv` as they are read. Every MO block
+/// and the amplitudes `d`, `t_mp2`, `x`, `r`, `w` and what one operator
+/// application holds are resident throughout.
+fn lccd_plan(
+    (no, nv): (usize, usize),
+    (nao, naux): (usize, usize),
+    cfg: &LccdConfig,
+) -> Result<LccdPlan, FerricError> {
+    let policy = storage_policy()?;
+    let budget = MemoryPlan::resolve(cfg.memory_budget_bytes, "LCCD/CEPA(0)").budget_bytes();
+    let label = format!(
+        "LCCD/CEPA(0) (no={no}, nv={nv}, GMRES restart={})",
+        cfg.restart
+    );
+    let amp = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
+    let oooo = no.saturating_pow(4);
+    // One operator application holds the ring's own intermediate, then the
+    // ladders' packed amplitudes and rows.
+    let ladders = stored_ladder_scratch_elems((no, nv), pp_want(nv).panel_rows.min(npair(nv)));
+    let amplitudes = amp.saturating_mul(8).saturating_add(amp.max(ladders));
+    let nv2 = nv.saturating_mul(nv);
+    let width = no.saturating_mul(no.saturating_add(nv)).saturating_add(nv2);
+    let blocks = naux.saturating_mul(width);
+    let wants = || {
+        let basis = VecHistory::want(
+            "GMRES Krylov basis v[0..=restart]",
+            cfg.restart.max(1) + 1,
+            amp,
+            1,
+        );
+        vec![basis, pp_want(nv)]
+    };
+    let pp_tier = |tiers: &[Tier]| tiers.get(1).copied().unwrap_or(Tier::Memory);
+    // B_vv outlives the setup only to form the rows again.
+    let b_vv = |tier: Tier| match tier {
+        Tier::Recompute => naux.saturating_mul(nv2),
+        _ => 0,
+    };
+    // The packing rows of a panel being formed: in the solve only when the rows
+    // are recomputed, else before the amplitudes, which are more, exist.
+    let packing = |tier: Tier| match tier {
+        Tier::Recompute => packed_rows_scratch_elems(nv, pp_want(nv).panel_rows),
+        _ => 0,
+    };
+    let setup = |tiers: &[Tier]| {
+        let tier = pp_tier(tiers);
+        AoSetup {
+            label: "setup: eri3_ao (P|mn) + dressed B_ov/B_oo/B_vv",
+            naux,
+            nao,
+            beside: dressed_setup_elems(naux, width),
+            later: amp
+                .saturating_mul(2)
+                .saturating_add(oooo)
+                .saturating_add(amplitudes)
+                .saturating_add(pp_want(nv).charged_elems(tier))
+                .saturating_add(b_vv(tier))
+                .saturating_add(packing(tier)),
+        }
+    };
+    let plan_for = |tiers: &[Tier]| {
+        let mut plan = MemoryPlan::with_budget_bytes(budget, label.clone());
+        plan.reserve("hh operand (ik|jl)", oooo, Lifetime::Resident);
+        plan.reserve(
+            "(ia|jb) + (ij|ab)",
+            amp.saturating_mul(2),
+            Lifetime::Resident,
+        );
+        plan.reserve(
+            "d/t_mp2/x/r/w amplitude working set, one operator application, Krylov read buffer",
+            amplitudes,
+            Lifetime::Resident,
+        );
+        let kept = b_vv(pp_tier(tiers));
+        if kept > 0 {
+            plan.reserve(
+                "B_vv, kept in memory to form the (ac|bd) rows again",
+                kept,
+                Lifetime::Resident,
+            );
+            plan.reserve(
+                "packing rows of the (ac|bd) panel being formed",
+                packing(Tier::Recompute),
+                Lifetime::Resident,
+            );
+        }
+        // Before the amplitudes exist: the dressed blocks beside the MO blocks
+        // formed from them (with one i of the (ia|jb) image and the (ik|jl)
+        // image), and, earlier still, beside the AO tensor.
+        plan.reserve(
+            "dressed B_ov/B_oo/B_vv beside the MO blocks",
+            blocks
+                .saturating_add(oooo.max(no.saturating_mul(nv2)))
+                .saturating_sub(kept)
+                .saturating_sub(amplitudes),
+            Lifetime::Transient,
+        );
+        match policy {
+            StoragePolicy::Memory => setup(tiers).reserve_dense(&mut plan),
+            _ => setup(tiers).reserve(&mut plan, nao.saturating_mul(nao)),
+        }
+        (plan, wants())
+    };
+    let free = scratch::free_bytes(&scratch::scratch_dir());
+    let (mut plan, decided) = decide_tier_dependent(plan_for, policy, free, &mut |w, tier| {
+        move_notice(&label, w, tier);
+        if tier == Tier::Recompute {
+            let gb = b_vv(tier) as f64 * 8.0 / 1e9;
+            eprintln!("[ferric] {label}: B_vv ({gb:.2} GB) stays in memory to form them");
+        }
+    });
+    let at = decided?;
+    // The AO tensor takes what the solve leaves the setup; a store decided
+    // above keeps its tier.
+    let ao = setup(&[at[0].tier, at[1].tier]).decide(&mut plan)?;
+    plan.check()?;
+    Ok(LccdPlan {
+        plan,
+        ao,
+        krylov: at[0],
+        pp: at[1],
+    })
 }
 
 /// LCCD / CEPA(0) correlation energy.
@@ -556,92 +738,39 @@ pub fn lccd(
     rhf: &ScfResult,
     cfg: &LccdConfig,
 ) -> Result<LccdResult, FerricError> {
-    // Fail-fast size guard. This module had NO memory accounting at all — no
-    // `check_alloc`, no `resolve_budget_bytes`, nothing — which matters most
-    // for the GMRES Krylov basis: `gmres` holds a `VecHistory` of
-    // `cfg.restart + 1` vectors, each a full `no²·nv²` tensor. That
-    // makes `restart` a knob that multiplies peak memory with no budget
-    // relationship whatsoever; at the default `restart = 60` the basis alone is
-    // 61 amplitude-sized tensors, i.e. it dominates everything else this
-    // function allocates, including the `nv⁴` ladder block on small-virtual
-    // systems. It is therefore the store `decide_all` moves to scratch disk
-    // when the plan does not fit (same bits).
-    //
-    // Charged here, ahead of `build_blocks`, so an over-sized job is refused
-    // before the first large allocation rather than by the OOM killer.
-    // Lifetimes: the MO blocks and the Krylov basis are all resident (the basis
-    // grows monotonically within a restart cycle and is only freed between
-    // cycles, so it must be charged at full width); `d`, `t_mp2`, `t`, `x`,
-    // `rhs`, `w` and the per-iteration `precond`/`apply_operator` outputs are
-    // the same `no²·nv²` shape and co-resident, charged as one aggregate.
-    let (krylov_tier, ao, _charge) = {
-        let nocc_total = (mol.nelec() as usize) / 2;
-        let no = active_occ(nocc_total, cfg.frozen_core)?;
-        let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
-        let amp = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
-        let mut plan = MemoryPlan::resolve(
-            cfg.memory_budget_bytes,
-            format!(
-                "LCCD/CEPA(0) (no={no}, nv={nv}, GMRES restart={})",
-                cfg.restart
-            ),
-        );
-        plan.reserve("g_vvvv (ac|bd)", nv.saturating_pow(4), Lifetime::Resident);
-        plan.reserve("g_oooo (ik|jl)", no.saturating_pow(4), Lifetime::Resident);
-        plan.reserve(
-            "j_ovov (ia|jb) + g_oovv (ij|ab)",
-            amp.saturating_mul(2),
-            Lifetime::Resident,
-        );
-        let amplitudes = amp.saturating_mul(9);
-        plan.reserve(
-            "d/t_mp2/t/x/rhs/w amplitude working set (x8), Krylov read buffer",
-            amplitudes,
-            Lifetime::Resident,
-        );
-        // Before the amplitudes exist: the dressed blocks beside the MO blocks
-        // formed from them, and, earlier still, beside the AO tensor. Only
-        // what is above the amplitudes is extra.
-        let naux = dfbs.nbasis();
-        let width = no
-            .saturating_mul(no.saturating_add(nv))
-            .saturating_add(nv.saturating_mul(nv));
-        plan.reserve(
-            "dressed B_ov/B_oo/B_vv beside the MO blocks",
-            naux.saturating_mul(width).saturating_sub(amplitudes),
-            Lifetime::Transient,
-        );
-        let mo_blocks = nv
-            .saturating_pow(4)
-            .saturating_add(no.saturating_pow(4))
-            .saturating_add(amp.saturating_mul(2));
-        let setup = AoSetup {
-            label: "setup: eri3_ao (P|mn) + dressed B_ov/B_oo/B_vv",
-            naux,
-            nao: obs.nbasis(),
-            beside: dressed_setup_elems(naux, width),
-            later: mo_blocks.saturating_add(amplitudes),
-        };
-        setup.reserve_least(&mut plan)?;
-        // The Krylov basis is the one tensor that can live on scratch disk:
-        // in memory when the plan fits, else read back one vector at a time.
-        let basis = VecHistory::want(
-            "GMRES Krylov basis v[0..=restart]",
-            cfg.restart.max(1) + 1,
-            amp,
-            1,
-        );
-        let tier = decide_all(&mut plan, &[basis])?[0].tier;
-        // The AO tensor takes what the solve leaves the setup; a store
-        // decided above keeps its tier.
-        let ao = setup.decide(&mut plan)?;
-        plan.check()?;
-        // Soft: the plan is the gate, the pool records what this run holds.
-        let charge = ferric_core::memory::pool::try_reserve_global(plan.label(), plan.peak_bytes());
-        (tier, ao, charge)
-    };
+    // Fail-fast size guard: an over-sized job is refused before the first large
+    // allocation. Soft: the plan is the gate, the pool records what this run
+    // holds.
+    let nocc_total = (mol.nelec() as usize) / 2;
+    let dims = (
+        active_occ(nocc_total, cfg.frozen_core)?,
+        crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?,
+    );
+    let at = lccd_plan(dims, (obs.nbasis(), dfbs.nbasis()), cfg)?;
+    let _charge =
+        ferric_core::memory::pool::try_reserve_global(at.plan.label(), at.plan.peak_bytes());
 
-    let bl = build_blocks(mol, obs, dfbs, op, rhf, cfg, ao)?;
+    let (bl, b_vv) = build_blocks(mol, obs, dfbs, op, rhf, cfg, at.ao)?;
+    let nv = bl.nv;
+    let packed_rows = |b_vv: &PanelStore, p0: usize, out: ndarray::ArrayViewMut2<'_, f64>| {
+        packed_rows_into(&mut Panels::view(b_vv), nv, p0, out)
+    };
+    // The rows are formed by the same GEMMs wherever they live. Once stored,
+    // B_vv is done with.
+    let kept_b_vv;
+    let mut pp = PpLadder::Packed(if at.pp.tier == Tier::Recompute {
+        kept_b_vv = b_vv;
+        Panels::build(npair(nv), nv * nv, PP_LABEL, &at.pp, |p0, out| {
+            packed_rows(&kept_b_vv, p0, out)
+        })?
+    } else {
+        let rows = Panels::build(npair(nv), nv * nv, PP_LABEL, &at.pp, |p0, out| {
+            packed_rows(&b_vv, p0, out)
+        })?;
+        let rows = rows.into_store();
+        drop(b_vv);
+        Panels::stored(rows.ok_or_else(|| FerricError::General("LCCD: rows not stored".into()))?)
+    });
     let d = denominators(&bl)?;
 
     // Stage-seam RSS safety net: every MO block is resident, the Krylov basis
@@ -665,7 +794,7 @@ pub fn lccd(
     };
     let e_mp2 = lccd_energy(&t_mp2, &bl);
 
-    let (t, iterations, relres, converged) = gmres(&bl, &d, &bl.j_ovov, cfg, krylov_tier)?;
+    let (t, iterations, relres, converged) = gmres(&bl, &mut pp, &d, cfg, at.krylov.tier)?;
     if !converged {
         return Err(FerricError::General(format!(
             "lccd_cepa0: GMRES failed to converge (relres {relres:.2e} after {iterations} \
@@ -708,9 +837,9 @@ pub fn lccd(
     })
 }
 
-/// Dense `(no·nv)²` matrix of the LCCD linear operator, built by probing
-/// with unit vectors. O(N⁴) probes × one operator apply each — SPIKE-SCALE
-/// ONLY, for the symmetry/spectrum diagnostics that justify the GMRES
+/// Dense `(no·nv)²` matrix of the LCCD linear operator on every `T_ijab`
+/// (index `[i,j,a,b]`), built by probing with unit vectors.
+/// O(N⁴) probes × one operator apply each — SPIKE-SCALE ONLY, for the symmetry/spectrum diagnostics that justify the GMRES
 /// choice. Never call this on a production-sized system.
 pub fn dense_operator(
     mol: &Molecule,
@@ -720,14 +849,16 @@ pub fn dense_operator(
     rhf: &ScfResult,
     cfg: &LccdConfig,
 ) -> Result<Array2<f64>, FerricError> {
-    let bl = build_blocks(mol, obs, dfbs, op, rhf, cfg, AoTier::Dense)?;
+    let (bl, b_vv) = build_blocks(mol, obs, dfbs, op, rhf, cfg, AoTier::Dense)?;
+    // A unit vector has no pair symmetry, so not the packed ladder.
+    let mut pp = PpLadder::Any(Panels::view(&b_vv));
     let d = denominators(&bl)?;
     let dim = bl.no * bl.nv * bl.no * bl.nv;
     let mut a = Array2::<f64>::zeros((dim, dim));
     for col in 0..dim {
-        let mut e = Array4::<f64>::zeros((bl.no, bl.nv, bl.no, bl.nv));
+        let mut e = Array4::<f64>::zeros((bl.no, bl.no, bl.nv, bl.nv));
         e.as_slice_mut().expect("contiguous probe vector")[col] = 1.0;
-        let col_vals = apply_operator(&e, &bl, &d);
+        let col_vals = apply_operator(&e, &bl, &mut pp, &d)?;
         let slice = col_vals.as_slice().expect("contiguous operator image");
         for (row, &v) in slice.iter().enumerate() {
             a[(row, col)] = v;

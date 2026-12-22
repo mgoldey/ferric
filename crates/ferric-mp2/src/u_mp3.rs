@@ -89,14 +89,14 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::{ScfResult, Spin};
-use ferric_tensors::contract::panels::{form_rows, gemm_acc, row_panels_gemm_acc};
+use ferric_tensors::contract::panels::{form_rows, gemm_acc};
 use ferric_tensors::contract::rings::{last_first, strict_slab, Fixed, SlabPanel, StrictPanel};
 use ferric_tensors::contract::spin_ladder::{
-    hole_matrix, spin_ladder, spin_ladder_block_elems, spin_ladder_into, strict_hole_matrix,
+    hole_ladder_panel_into, hole_matrix, spin_ladder, spin_ladder_block_elems, spin_ladder_into,
     LadderOut, SpinLadder, SpinPair,
 };
 use ferric_tensors::store::{placed, PanelStore, Residency, StoragePolicy, StoreWant, Tier};
-use ndarray::{s, Array2, Array4, ArrayView2, ArrayViewMut2};
+use ndarray::{s, Array2, Array4, ArrayView2};
 use rayon::prelude::*;
 
 /// Which integrals the driver uses.
@@ -1040,19 +1040,8 @@ impl<'a> OpenRun<'a> {
         data: &mut [f64],
     ) -> Result<(), FerricError> {
         let (s, t) = BLOCKS[q];
-        let no = self.job.no();
-        let img = self.ints.oo_oo(s, t);
-        let v = if s == t {
-            strict_hole_matrix(img.view(), no[s])
-        } else {
-            hole_matrix(img.view(), (no[s], no[t]))
-        };
-        drop(img);
-        let cols = self.job.pair(q).cols();
-        let n = data.len() / cols;
-        let mut out = ArrayViewMut2::from_shape((n, cols), data)
-            .map_err(|e| FerricError::General(format!("hh ladder panel: {e}")))?;
-        row_panels_gemm_acc(v.slice(s![r0..r0 + n, ..]), t1, &mut out)
+        let v = hole_matrix(self.job.pair(q), self.ints.oo_oo(s, t).view());
+        hole_ladder_panel_into(v.view(), t1, r0, data)
     }
 
     /// The hh ladder and the rings of the residual panels `sweep`, added into

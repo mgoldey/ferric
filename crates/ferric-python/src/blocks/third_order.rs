@@ -154,8 +154,7 @@ fn ri_ladder_overlap(
 /// (ik|jl)`: `V[(i j), (k l)] = (ik|jl)` with `no` orbitals of the first and
 /// `no_second` of the second electron (default: the same), or with `strict`
 /// `V[(i<j), (k<l)] = (ik|jl) - (il|jk)`
-/// (`ferric_tensors::contract::spin_ladder::{hole_matrix,
-/// strict_hole_matrix}`).
+/// (`ferric_tensors::contract::spin_ladder::hole_matrix`).
 #[pyfunction]
 #[pyo3(signature = (img, no, no_second=None, strict=false))]
 fn hole_matrix<'py>(
@@ -178,11 +177,15 @@ fn hole_matrix<'py>(
         )));
     }
     let img = img.as_array().as_standard_layout().into_owned();
-    let v = if strict {
-        sl::strict_hole_matrix(img.view(), no)
+    let pair = if strict {
+        SpinPair::Same { no, nv: 0 }
     } else {
-        sl::hole_matrix(img.view(), (no, other))
+        SpinPair::Mixed {
+            no: [no, other],
+            nv: [0; 2],
+        }
     };
+    let v = sl::hole_matrix(pair, img.view());
     Ok(PyArray2::from_owned_array(py, v))
 }
 

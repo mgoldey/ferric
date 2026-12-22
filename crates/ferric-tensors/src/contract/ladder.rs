@@ -8,7 +8,9 @@
 //! from RI factors in pair-packed `a` panels of width `blk`
 //! ([`ri_ladder_panels`], [`ri_ladder_contract_bare`], panel memory
 //! [`ri_panel_elems`]), or from factors on the tensor store in blocks of
-//! packed pairs ([`ri_ladder_store_rows_into`], [`PackedLadder`]). A `W`
+//! packed pairs ([`ri_ladder_store_rows_into`], [`PackedLadder`]). Between the
+//! two, a solver can keep the packed rows as [`Panels`] ([`packed_rows_into`],
+//! [`stored_ladder_into`]): in memory, on disk or formed again per pass. A `W`
 //! dressed by singles enters through the `L` and `X` factors of
 //! [`ri_ladder_panels`].
 
@@ -874,7 +876,12 @@ impl VvSource<'_, '_> {
             })?;
             beta = 1.0;
             Ok(())
-        })
+        })?;
+        if beta == 0.0 {
+            // No auxiliary function: an empty sum.
+            slots.iter_mut().for_each(|slot| slot.fill(0.0));
+        }
+        Ok(())
     }
 }
 
@@ -1152,6 +1159,101 @@ impl PackedLadder {
         }
         Ok(())
     }
+}
+
+/// The packed `C⁺ | C⁻` rows of the bare `(ac|bd)` for the pairs `(a, b ≥ a)`
+/// from packed pair `p0` on, written into `out` (`rows × nv²`, `npair(nv)` rows
+/// in all): the operand of [`stored_ladder_into`], from `b_vv` (`naux × nv²`).
+///
+/// A producer for [`Panels`], so the rows [`packed_vacbd`] holds whole can live
+/// on disk or be formed again on every pass. Its bits depend on the rows asked
+/// for and on `b_vv`'s panel width only. Holds [`packed_rows_scratch_elems`].
+pub fn packed_rows_into(
+    b_vv: &mut Panels<'_>,
+    nv: usize,
+    p0: usize,
+    mut out: ArrayViewMut2<'_, f64>,
+) -> Result<(), FerricError> {
+    let (rows, cols) = out.dim();
+    if cols != nv * nv || p0 + rows > npair(nv) {
+        return Err(FerricError::General(format!(
+            "packed ladder: rows {p0}..{} by {cols} for nv = {nv}",
+            p0 + rows
+        )));
+    }
+    if rows * cols == 0 {
+        return Ok(());
+    }
+    let out = out
+        .as_slice_mut()
+        .ok_or_else(|| FerricError::General("packed ladder: rows not contiguous".into()))?;
+    let mut src = VvSource::Same(b_vv);
+    w_block(&mut src, PairRows::Upper(nv), (nv, nv), (p0, rows), out)?;
+    // At most `PP_BLOCK_JOBS` pieces, each with one packing row.
+    out.par_chunks_mut(cols)
+        .enumerate()
+        .with_min_len(rows.div_ceil(PP_BLOCK_JOBS))
+        .for_each_init(
+            || vec![0.0; cols],
+            |tmp, (k, row)| {
+                let (a, b) = pair_at(p0 + k, nv);
+                pack_w_rows(nv, row, tmp, a == b);
+            },
+        );
+    Ok(())
+}
+
+/// f64 [`packed_rows_into`] holds beside its output of `rows` rows, whatever the
+/// thread count: one packing row per piece.
+pub fn packed_rows_scratch_elems(nv: usize, rows: usize) -> usize {
+    rows.min(PP_BLOCK_JOBS)
+        .saturating_mul(nv.saturating_mul(nv))
+}
+
+/// The closed-shell ladder `Σ_cd (ac|bd) τ_ijcd` over the kept rows of
+/// [`packed_rows_into`], ADDED into `out`: two GEMMs per panel of `c`. `tau`
+/// and `out` are `[i][j][a][b]`, and `tau` must have the pair symmetry
+/// `τ_ijcd = τ_jidc` (only `i ≤ j` is read). Holds
+/// [`stored_ladder_scratch_elems`].
+pub fn stored_ladder_into(
+    c: &mut Panels<'_>,
+    (no, nv): (usize, usize),
+    tau: &[f64],
+    out: &mut [f64],
+) -> Result<(), FerricError> {
+    let len = no * no * nv * nv;
+    if (c.rows(), c.cols()) != (npair(nv), nv * nv) || tau.len() != len || out.len() != len {
+        return Err(FerricError::General(format!(
+            "stored ladder: {}×{} rows, {} amplitudes and {} outputs for no={no}, nv={nv}",
+            c.rows(),
+            c.cols(),
+            tau.len(),
+            out.len()
+        )));
+    }
+    if len == 0 {
+        return Ok(());
+    }
+    let (mut tp, mut tm) = packed_tau_zeros(no, nv);
+    pack_tau_rows(&mut tp, &mut tm, no, nv, 0, tau);
+    c.for_each_panel(|p0, panel| {
+        let n = panel.nrows();
+        let mut zp = Array2::<f64>::zeros((n, npair(no)));
+        let mut zm = Array2::<f64>::zeros((n, npair_strict(no)));
+        packed_ladder_gemms(&panel, &tp, &tm, zp.view_mut(), zm.view_mut())?;
+        let z = (
+            zp.as_slice().expect("fresh Z+"),
+            zm.as_slice().expect("fresh Z-"),
+        );
+        unpack_rows_into((p0, n), (no, nv), z, 0, out);
+        Ok(())
+    })
+}
+
+/// f64 [`stored_ladder_into`] holds for panels of `rows` pairs: the packed
+/// `τ±` and one panel's `Z±` rows.
+pub fn stored_ladder_scratch_elems((no, nv): (usize, usize), rows: usize) -> usize {
+    packed_tau_elems(no, nv).saturating_add(rows.saturating_mul(no.saturating_mul(no)))
 }
 
 /// Parallel jobs per block of the store ladder: the block's packed `W` rows
