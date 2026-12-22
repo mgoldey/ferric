@@ -6184,8 +6184,9 @@ def run_optimize(
     - "pdep-rpa": closed-shell RHF + RI-dRPA (Coulomb), the CLI's `[rpa]` optimize
       route. Needs `auxbasis`; `frozen_core`, `memory_budget_gb`, `n_quad` (default 16),
       `quadrature` (default "gauss-legendre") as in `run_pdep_rpa`. The reference RHF is
-      exact four-centre, solved at density_conv 1e-9, so the `scf_*`, `scf_jk`,
-      `point_charges` and `external_field` kwargs raise. `rpa_gradient` picks the gradient:
+      exact four-centre and follows `scf_max_iter`, `scf_energy_conv`,
+      `scf_density_conv` (default 1e-9) and `scf_eri`; `scf_jk`, the RI precisions,
+      `point_charges` and `external_field` raise. `rpa_gradient` picks the gradient:
       "analytic" is the RI-dRPA Z-vector gradient (full-rank PDEP basis, dense chi0,
       Coulomb only; with a nonzero `trunc_thresh` it raises); "fd" is the 3-point central
       difference of RHF + RPA at h = 5e-4 Bohr (6 N_atoms energies). Unset, the analytic
@@ -6206,7 +6207,9 @@ def run_optimize(
 
     `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the SCF run at
     every geometry (names and defaults of `run_rhf`'s `max_iter`, `energy_conv`,
-    `density_conv`). `max_steps` / `e_conv` are the geometry steps and energy criterion.
+    `density_conv`). For "rimp2", "scs-mp2", "att-rimp2", "scs-mp2-2terfc" and
+    "pdep-rpa" the `scf_density_conv` default is 1e-9; a looser value warns, since the
+    forces lose accuracy. `max_steps` / `e_conv` are the geometry steps and energy criterion.
 
     `scf_warm_start` (default True): start each geometry's SCF from the previous
     geometry's converged orbitals, re-orthonormalized in the new overlap, instead of the
@@ -6451,8 +6454,9 @@ def run_frequencies(
     `rpa_gradient`, `n_quad`, `quadrature` and `trunc_thresh` are as in
     `run_optimize(method="pdep-rpa")`, including the default that runs the analytic
     gradient wherever it applies. Every SCF-route kwarg (`reference`, `xc`, `hessian`,
-    `dispersion`, `multiplicity`, `point_charges`, `external_field`, the SCF controls and
-    the density-fitting kwargs) raises. The RPA kwargs raise for `method="scf"`.
+    `dispersion`, `multiplicity`, `point_charges`, `external_field` and
+    the density-fitting kwargs) raises; `scf_max_iter`, `scf_energy_conv`,
+    `scf_density_conv` and `scf_eri` control the reference RHF. The RPA kwargs raise for `method="scf"`.
 
     `method="att-rimp2"`: RHF (UHF when the molecule's multiplicity is above 1) + attenuated RI-MP2
     (erfc(omega r)/r correlation) frequencies, central differences of its analytic nuclear gradient
@@ -6461,8 +6465,8 @@ def run_frequencies(
     (inverse Angstrom, default 0.420), `scf_jk` ("exact" or "rijk"; unset is RI-JK
     on the matched JK-fit basis, or four-centre with `scf_eri`), `jk_auxbasis` and
     `memory_budget_gb` are as in `run_optimize(method="att-rimp2")`, and so are
-    `att_operator` / `r0` (`"terfc"` on an RHF or UHF). The SCF-route
-    kwargs raise, `omega`, `att_operator`, `r0`, `scf_jk`, `jk_auxbasis` and
+    `att_operator` / `r0` (`"terfc"` on an RHF or UHF). The SCF
+    controls are as in `run_optimize`; the other SCF-route kwargs raise, `omega`, `att_operator`, `r0`, `scf_jk`, `jk_auxbasis` and
     `memory_budget_gb` raise for the other methods; `reference="rohf"` raises. No IR
     intensities.
 
@@ -6480,12 +6484,14 @@ def run_frequencies(
     molecule's multiplicity picks it; `reference="rohf"` raises); `"oo-rimp2"` is
     closed shell only. The SCF-route kwargs
     (`xc`, `hessian`, `dispersion`, `multiplicity`, `point_charges`, `external_field`,
-    the SCF controls, `scf_eri` and the density-fitting kwargs) and the other methods'
-    kwargs raise. No IR intensities.
+    `df_j_aux`, `df_k_aux`) and the other methods' kwargs raise, and so do the SCF
+    controls (`scf_max_iter`, `scf_energy_conv`, `scf_density_conv`, `scf_eri`, the RI
+    precisions) for `"oo-rimp2"`; the others read them as `run_optimize` does. No IR intensities.
 
     `scf_max_iter`, `scf_energy_conv`, `scf_density_conv` control every SCF of the run
     (`run_rhf`'s `max_iter`, `energy_conv`, `density_conv`); the bare spellings are
-    deprecated aliases that warn.
+    deprecated aliases that warn. The correlated methods default `scf_density_conv` to
+    1e-9 and warn on a looser value.
 
     `scf_ri_j_precision`: RI-J tensor storage, "f32" or "f64"; unset is "f64" here
     (frequency task: the f32 surface jitters between nearby geometries, which a

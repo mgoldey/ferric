@@ -546,7 +546,7 @@ fn budget_bytes_from_gb(memory_budget_gb: Option<f64>) -> Option<usize> {
 /// has to guess which stage it caps. `None` leaves the `RhfConfig` default
 /// untouched, so omitting all three is byte-identical to a call that never
 /// had them.
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 struct ScfConv {
     max_iter: Option<usize>,
     energy_conv: Option<f64>,

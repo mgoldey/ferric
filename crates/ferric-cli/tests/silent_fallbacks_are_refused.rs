@@ -1351,14 +1351,11 @@ fn ignored_settings_and_unconverged_references_exit_one() {
     }
 }
 
-/// The kinds whose gradient solves its own reference SCF at each geometry.
-const RE_SOLVING: [&str; 5] = [
-    "rimp2",
-    "scs-mp2",
-    "att-rimp2",
-    "scs-mp2-2terfc",
-    "pdep-rpa",
-];
+/// Kinds whose gradient solves its own reference SCF at each geometry.
+/// `scs-mp2-2terfc`, the fifth, needs explicit r0 values here and the terf
+/// tables; its driver is covered in ferric-mp2's
+/// `gradient_reference_settings` and its lowering in the CLI's unit tests.
+const RE_SOLVING: [&str; 4] = ["rimp2", "scs-mp2", "att-rimp2", "pdep-rpa"];
 
 /// `[scf] max_iter = 2` reaches the reference SCF of every correlated
 /// gradient, so the run ends with the SCF error. The key was accepted there

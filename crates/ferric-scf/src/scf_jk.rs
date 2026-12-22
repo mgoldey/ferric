@@ -151,6 +151,18 @@ impl ReferenceScf {
         Ok(Self(Some(std::sync::Arc::new(config))))
     }
 
+    /// The warning for an explicit `density_conv` (spelled `key` by the
+    /// frontend) looser than the default of a gradient's reference SCF.
+    pub fn loose_density_conv_warning(key: &str, density_conv: f64) -> Option<String> {
+        let tight = RhfConfig::GRADIENT_REFERENCE_DENSITY_CONV;
+        (density_conv > tight).then(|| {
+            format!(
+                "{key} = {density_conv:e} is looser than the default {tight:e} of this gradient, \
+                 which assumes a converged reference SCF: the forces lose accuracy"
+            )
+        })
+    }
+
     /// The reference SCF's config in the external potential `ext`, which
     /// replaces the one of the caller's config: the driver differentiates
     /// `ext`.

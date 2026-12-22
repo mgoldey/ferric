@@ -4496,16 +4496,13 @@ impl Config {
     /// The warning for an explicit `[scf] density_conv` looser than the
     /// reference SCF of an analytic correlated gradient takes by default.
     pub(crate) fn loose_gradient_density_conv_warning(&self) -> Option<String> {
-        let tight = ferric_scf::rhf::RhfConfig::GRADIENT_REFERENCE_DENSITY_CONV;
-        let (kind, task) = (self.method.kind.as_str(), self.method.task.as_str());
-        let value = self.written_density_conv().filter(|v| *v > tight)?;
-        re_solves_reference(kind, task).then(|| {
-            format!(
-                "[scf] density_conv = {value:e} is looser than the {tight:e} that method.kind = \
-                 \"{kind}\" with task = \"{task}\" uses by default: the analytic gradient assumes a \
-                 converged reference SCF, so the forces lose accuracy"
-            )
-        })
+        if !re_solves_reference(&self.method.kind, &self.method.task) {
+            return None;
+        }
+        ferric_scf::scf_jk::ReferenceScf::loose_density_conv_warning(
+            "[scf] density_conv",
+            self.written_density_conv()?,
+        )
     }
 }
 
@@ -13065,7 +13062,7 @@ json = [1, 2]
             for task in ["optimize", "frequencies"] {
                 // The energy default, written out, is an explicit value here.
                 let w = warning(kind, task, "density_conv = 1e-6\n").expect(kind);
-                assert!(w.contains("density_conv") && w.contains(kind), "{w}");
+                assert!(w.contains("[scf] density_conv"), "{w}");
                 for quiet in ["", "density_conv = 1e-9\n", "density_conv = 1e-10\n"] {
                     assert_eq!(warning(kind, task, quiet), None, "{kind} {task} {quiet}");
                 }
