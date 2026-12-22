@@ -409,10 +409,10 @@ impl PairSystem {
         plan.reserve("pair values in memory", held / 8, Lifetime::Resident);
         let want = StoreWant::new("pair values", lens.iter().sum(), 1, panel);
         Ok(match decide_local_stores(&mut plan, &[want]) {
-            Ok(d) => d[0].tier,
+            Ok(d) if d[0].tier == Tier::Memory => Tier::Memory,
             // What is held already may exceed the budget; disk adds a panel.
             Err(_) if matches!(policy, StoragePolicy::Memory) => Tier::Memory,
-            Err(_) => Tier::Disk,
+            _ => Tier::Disk,
         })
     }
 
