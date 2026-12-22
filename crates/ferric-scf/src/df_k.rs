@@ -1863,33 +1863,31 @@ impl DfK<'_> {
         k: &mut Array2<f64>,
     ) -> Result<usize, FerricError> {
         match density_factor(d) {
-            Some((x_pos, x_neg)) => {
-                // A signed density: the local RI-K route bounds each half's
-                // error against that half's own density, tr(P± ΔK±), not
-                // against D, so its tolerance would not cover tr(D ΔK). Both
-                // halves take the dense build; a positive semidefinite D (no
-                // negative part) keeps the route, whose bound is then on D.
-                let held = if x_neg.ncols() > 0 {
-                    self.local_tol.take()
-                } else {
-                    None
-                };
-                let built = (|| {
-                    self.build_from_occ_impl(&x_pos, k)?;
-                    if x_neg.ncols() > 0 {
-                        let mut k_neg = Array2::<f64>::zeros(k.raw_dim());
-                        self.build_from_occ_impl(&x_neg, &mut k_neg)?;
-                        *k -= &k_neg;
-                    }
-                    Ok(0)
-                })();
-                if held.is_some() {
-                    self.local_tol = held;
-                }
-                built
-            }
+            Some((x_pos, x_neg)) if x_neg.ncols() > 0 => self.build_signed_dense(&x_pos, &x_neg, k),
+            Some((x_pos, _)) => self.build_from_occ_impl(&x_pos, k).map(|_| 0),
             None => self.build_impl(d, k),
         }
+    }
+
+    /// `K[X₊X₊ᵀ] − K[X₋X₋ᵀ]` of a signed density, with the local RI-K route
+    /// off: its bound on each half is against that half's own density,
+    /// tr(P± ΔK±), not against D, so its tolerance would not cover tr(D ΔK).
+    /// The route's tolerance is restored afterwards.
+    fn build_signed_dense(
+        &mut self,
+        x_pos: &Array2<f64>,
+        x_neg: &Array2<f64>,
+        k: &mut Array2<f64>,
+    ) -> Result<usize, FerricError> {
+        let held = self.local_tol.take();
+        let mut k_neg = Array2::<f64>::zeros(k.raw_dim());
+        let built = self
+            .build_from_occ_impl(x_pos, k)
+            .and_then(|_| self.build_from_occ_impl(x_neg, &mut k_neg));
+        self.local_tol = held;
+        built?;
+        *k -= &k_neg;
+        Ok(0)
     }
 
     /// Device bytes this builder's resident tensor will take: the dressed band

@@ -1700,15 +1700,9 @@ fn run_saddle(
         .apply(&mut scf_cfg);
     geometry_task_scf(&mut scf_cfg, scf_ri_j_precision)?;
     let mut cfg = SaddleConfig::default();
-    if let Some(v) = max_steps {
-        cfg.max_steps = v;
-    }
-    if let Some(v) = trust_radius {
-        cfg.trust_radius = v;
-    }
-    if let Some(v) = follow_mode {
-        cfg.follow_mode = v;
-    }
+    cfg.max_steps = max_steps.unwrap_or(cfg.max_steps);
+    cfg.trust_radius = trust_radius.unwrap_or(cfg.trust_radius);
+    cfg.follow_mode = follow_mode.unwrap_or(cfg.follow_mode);
 
     let op = Operator::coulomb();
     let basis = basis_name.to_string();
