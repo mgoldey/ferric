@@ -147,12 +147,17 @@ fn u_g0w0_qp_energies_are_the_same_bits_with_the_ao_source_out_of_memory() {
 fn bse_energies_are_the_same_bits_with_the_ao_source_out_of_memory() {
     let s = system(Ref::Rhf, "6-31g");
     let op = Operator::coulomb();
+    // BSE corrects every level from 0 up and refuses a frozen core.
+    let cfg = PdepRpaConfig {
+        frozen_core: 0,
+        ..pdep_cfg()
+    };
     for (what, run) in [
         ("BSE-TDA", run_bse_tda as BseDriver),
         ("BSE", run_bse_full as BseDriver),
     ] {
         let w = assert_tiers_agree(what, AO_SOURCE, || {
-            let r = run(&s.mol, &s.obs, &s.dfbs, op, &s.scf, &pdep_cfg(), 1).unwrap();
+            let r = run(&s.mol, &s.obs, &s.dfbs, op, &s.scf, &cfg, 0).unwrap();
             r.omega.to_vec()
         });
         assert!(w[0] > 0.05, "{what}: lowest excitation {} Ha", w[0]);
