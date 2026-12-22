@@ -23,7 +23,8 @@
 #       <outdir>/<k>.filter (`binary_id(=a) | binary_id(=b) | ...`, the
 #       archive filter for shard k = 1..N) and <outdir>/<k>.ids, and prints
 #       each shard's predicted load. Fails if any matching binary is not
-#       assigned exactly once.
+#       assigned exactly once. Prints a `::warning::` (never a failure) when
+#       more than 5 % of the binaries have no measured weight.
 #   scripts/ci-shard-plan.sh verify <list.json> <shard1.json> ... <shardN.json>
 #       The EXACTLY-ONCE GUARD: the union of the per-shard archives' matching
 #       tests (`cargo nextest list --archive-file ... --message-format json`,
@@ -83,6 +84,9 @@ n = int(n_str)
 if n < 1:
     sys.exit(f"assign: N must be >= 1, got {n}")
 DEFAULT_PER_TEST = 9.6  # s; the mean test time of run 40346982823
+# Above this share of unmeasured binaries the balance is mostly guesswork.
+# On 2026-12-22, 38 % had no weight and the longest shard ran 1.5-1.8x the mean.
+MAX_UNWEIGHTED = 0.05
 
 with open(list_json, encoding="utf-8") as fh:
     suites = json.load(fh)["rust-suites"]
@@ -154,6 +158,13 @@ print(
     f"total {total:.0f} s over {n} shards, max/mean {max(loads) / (total / n):.3f}; "
     f"{len(unweighted)} binaries at the default {DEFAULT_PER_TEST} s/test"
 )
+if len(unweighted) > MAX_UNWEIGHTED * len(matching):
+    print(
+        f"::warning title=stale shard weights::{len(unweighted)} of {len(matching)} test "
+        f"binaries have no entry in {weights_tsv}, so the shards may be unbalanced. "
+        "Regenerate it: scripts/ci-shard-weights.sh <green-run-id>... "
+        f"(e.g. {', '.join(unweighted[:5])})"
+    )
 PY
     ;;
   verify)

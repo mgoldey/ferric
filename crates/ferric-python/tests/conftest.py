@@ -43,7 +43,8 @@ else:
 
 # Test modules that never touch the extension: the derivation-proof runners
 # and the registry test run plain sympy/numpy scripts, so they are collected
-# even without a build. A missing extension must not turn them into a pass
+# even without a build. So are the tests of CI's own scripts, which ci.yml's
+# `changes` job runs on a runner with no build. A missing extension must not turn them into a pass
 # that ran nothing.
 EXTENSION_FREE = frozenset(
     {
@@ -51,6 +52,8 @@ EXTENSION_FREE = frozenset(
         "test_book_build.py",
         "test_select_proofs.py",
         "test_shared_workflows.py",
+        "test_ci_shard_weights.py",
+        "test_ci_test_scope.py",
         "test_release_notes.py",
         "test_stack_doc.py",
         "test_derivation_scripts.py",
