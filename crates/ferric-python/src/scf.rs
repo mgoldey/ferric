@@ -341,12 +341,14 @@ impl PyRhfResult {
     fn density<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.scf_data.density_total)
     }
-    /// Molecular orbital energies (Hartree) as a 1D numpy array, ascending order.
+    /// Molecular orbital energies (Hartree) as a 1D numpy array: occupied, then
+    /// virtual, each block ascending (the whole list too, unless maximum
+    /// overlap held a non-aufbau state).
     fn orbital_energies<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_vec(py, self.scf_data.eps_alpha.clone())
     }
-    /// MO coefficient matrix C (n_bf × n_mo), column k = MO k in ascending
-    /// energy order — the same matrix the Rust post-HF drivers consume.
+    /// MO coefficient matrix C (n_bf × n_mo), column k = MO k in the order of
+    /// `orbital_energies()` — the same matrix the Rust post-HF drivers consume.
     fn mo_coefficients<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.scf_data.mos_alpha)
     }
@@ -1763,7 +1765,8 @@ impl PyUhfResult {
     fn orbital_energies_beta<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_vec(py, self.eps_beta_data.clone())
     }
-    /// α MO coefficients (n_bf x n_mo), column k = α MO k, ascending energy.
+    /// α MO coefficients (n_bf x n_mo), column k = α MO k: occupied, then
+    /// virtual, each block in ascending energy.
     fn mo_coefficients_alpha<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
         PyArray2::from_array(py, &self.mos_alpha_data)
     }
