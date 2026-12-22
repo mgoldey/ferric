@@ -15,10 +15,23 @@
 //! method (`[mp2] terf_omega` is read by `rs-mp2-rpa` only) and where a
 //! method names itself in its output.
 
-use crate::config::PeriodicRoute;
+use crate::config::{Config, LocalModel, PeriodicRoute};
+use crate::error::CliError;
 use crate::key_table::{self, KeySet, Keys};
+use ferric_core::basis::BasisSet;
 use ferric_core::capability::SUPPORTED_METHOD_KINDS;
+use ferric_core::certificate::Certificate;
+use ferric_core::mol::Molecule;
+use ferric_core::parallel::ParallelContext;
+use ferric_core::FerricError;
+use ferric_integrals::operator::Operator;
 use ferric_mp2::double_hybrid::DoubleHybridKind;
+use ferric_mp2::local_memory::LocalMemoryModel;
+use ferric_scf::optimize::OptimizeConfig;
+use ferric_scf::prepared::PreparedSystem;
+use ferric_scf::result::ScfResult;
+use ferric_scf::rhf::RhfConfig;
+use ferric_scf::warm_start::ScfWarmStart;
 use ferric_scf::Spin;
 
 /// One `[method] kind`.
@@ -57,7 +70,74 @@ pub(crate) struct MethodEntry {
     /// The run writes a `result` record to the JSON log. A post-SCF kind that
     /// does not is recorded as `result_unlogged`.
     pub logs_result: bool,
+    /// A refusal, before the reference SCF of any task, of an input the run
+    /// would refuse after it.
+    pub before_scf: Option<BeforeScf>,
+    /// The memory refusal of an energy, before its reference SCF.
+    pub preflight: Option<Preflight>,
+    /// The local method that a `[local]` energy runs, for its memory refusal.
+    pub local_memory: Option<LocalMemory>,
+    /// `task = "energy"`.
+    pub energy: Option<Energy>,
+    /// `task = "optimize"`.
+    pub optimize: Option<Optimize>,
+    /// `task = "frequencies"`.
+    pub frequencies: Option<Frequencies>,
 }
+
+type BeforeScf = fn(&Config, &PreparedSystem, &BasisSet, Option<usize>) -> Result<(), CliError>;
+type Preflight = fn(&Config, &PreparedSystem, Option<usize>) -> Result<(), CliError>;
+type LocalMemory =
+    fn(&Config, &LocalModel, usize, Option<usize>) -> Result<Box<dyn LocalMemoryModel>, CliError>;
+type Optimize = fn(GeometryRun<'_>, &OptimizeConfig) -> Result<(), CliError>;
+
+/// How the energy of a kind runs.
+#[derive(Clone, Copy)]
+pub(crate) enum Energy {
+    /// On the converged shared reference.
+    OnReference(fn(PostScf<'_>) -> Result<(), CliError>),
+}
+
+/// What an energy on the shared reference is given.
+#[derive(Clone, Copy)]
+pub(crate) struct PostScf<'a> {
+    pub cfg: &'a Config,
+    pub sys: &'a PreparedSystem,
+    pub bs: &'a BasisSet,
+    pub rhf_config: &'a RhfConfig,
+    pub budget_bytes: Option<usize>,
+    pub result: &'a ScfResult,
+    /// The certificate of `result`.
+    pub cert: &'a Certificate,
+}
+
+/// What `optimize` and `frequencies` are given.
+#[derive(Clone, Copy)]
+pub(crate) struct GeometryRun<'a> {
+    /// The kind dispatched on (`Config::dispatch_kind`).
+    pub method: &'a str,
+    pub cfg: &'a Config,
+    pub ctx: &'a ParallelContext,
+    pub mol: &'a Molecule,
+    pub bs: &'a BasisSet,
+    pub op: Operator,
+    pub rhf_config: &'a RhfConfig,
+    pub budget_bytes: Option<usize>,
+}
+
+/// How the frequencies of a kind run.
+#[derive(Clone, Copy)]
+pub(crate) enum Frequencies {
+    /// Central differences of a correlated gradient. Returns the surface and
+    /// the certificate's name for the gradient.
+    Gradient(fn(GeometryRun<'_>) -> Result<(GradientSurface<'_>, String), CliError>),
+}
+
+/// The energy and the nuclear gradient at a geometry.
+pub(crate) type GradientSurface<'a> = Box<
+    dyn FnMut(&Molecule, &mut ScfWarmStart) -> Result<(f64, ndarray::Array2<f64>), FerricError>
+        + 'a,
+>;
 
 /// Where the functional of the reference SCF comes from.
 #[derive(Clone, Copy)]
@@ -177,6 +257,12 @@ const NONE: MethodEntry = MethodEntry {
     keys: Some(Keys::NONE),
     warning: None,
     logs_result: false,
+    before_scf: None,
+    preflight: None,
+    local_memory: None,
+    energy: None,
+    optimize: None,
+    frequencies: None,
 };
 
 const NO_GRADIENT_OF_ANY_SHELL: &str =
@@ -269,6 +355,13 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             ..Keys::NONE
         }),
         logs_result: true,
+        preflight: Some(|cfg, sys, budget| crate::preflight_ri_mp2_mo_side(cfg, sys, budget, true)),
+        local_memory: Some(crate::local_mp2_memory),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_rimp2(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
+        optimize: Some(crate::run_optimize_rimp2),
+        frequencies: Some(Frequencies::Gradient(crate::rimp2_surface)),
         ..NONE
     },
     MethodEntry {
@@ -276,6 +369,10 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         open_shell_hint: Some(UHF_ENERGY_ONLY),
         keys: mp2_keys(&[MP2_COMMON]),
         logs_result: true,
+        preflight: Some(crate::preflight_u_mp3),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_mp3(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -296,6 +393,12 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             ],
         ]),
         logs_result: true,
+        energy: Some(Energy::OnReference(|r| {
+            let ext = r.rhf_config.external_potential.as_ref();
+            crate::run_oo_rimp2(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, ext, r.cert)
+        })),
+        optimize: Some(crate::run_optimize_oo_rimp2),
+        frequencies: Some(Frequencies::Gradient(crate::oo_rimp2_surface)),
         ..NONE
     },
     MethodEntry {
@@ -308,6 +411,15 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             &["omega", "att_operator", "att_r0", "att_omega"],
         ]),
         logs_result: true,
+        preflight: Some(|cfg, sys, budget| {
+            crate::preflight_ri_mp2_mo_side(cfg, sys, budget, false)
+        }),
+        local_memory: Some(crate::local_mp2_memory),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_att_rimp2(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
+        optimize: Some(crate::run_optimize_att_rimp2),
+        frequencies: Some(Frequencies::Gradient(crate::att_rimp2_surface)),
         ..NONE
     },
     MethodEntry {
@@ -329,6 +441,9 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             ],
         ]),
         logs_result: true,
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_mp2_v(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -337,6 +452,14 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         gradient_reference: GradientReference::ExactOrRiJk,
         keys: mp2_keys(&[MP2_COMMON, &["c_os", "c_ss"]]),
         logs_result: true,
+        preflight: Some(|cfg, sys, budget| {
+            crate::preflight_ri_mp2_mo_side(cfg, sys, budget, false)
+        }),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_scs_mp2(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
+        optimize: Some(crate::run_optimize_scs_mp2),
+        frequencies: Some(Frequencies::Gradient(crate::scs_mp2_surface)),
         ..NONE
     },
     MethodEntry {
@@ -345,6 +468,15 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         gradient_reference: GradientReference::ExactOrRiJk,
         keys: mp2_keys(&[MP2_COMMON, &["c_os", "c_ss", "r0_bonded", "r0_nonbonded"]]),
         logs_result: true,
+        before_scf: Some(crate::refuse_2terfc_without_parameters),
+        preflight: Some(|cfg, sys, budget| {
+            crate::preflight_ri_mp2_mo_side(cfg, sys, budget, false)
+        }),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_scs_mp2_2terfc(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
+        optimize: Some(crate::run_optimize_scs_mp2_2terfc),
+        frequencies: Some(Frequencies::Gradient(crate::scs_mp2_2terfc_surface)),
         ..NONE
     },
     MethodEntry {
@@ -356,6 +488,9 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             &["n_quad", "cdd_tol", "cdd_schwarz_thresh", "cdd_pair_thresh"],
         ]),
         logs_result: true,
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_laplace_mp2(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -375,6 +510,9 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             ],
         ]),
         logs_result: true,
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_laplace_sos_mp2(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {

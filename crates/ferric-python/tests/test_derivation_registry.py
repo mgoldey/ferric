@@ -8,8 +8,8 @@ The method list is DERIVED from the code, never hand-listed:
 
 * ``cli:<kind>`` for every entry of ``SUPPORTED_METHOD_KINDS``
   (``crates/ferric-cli/src/lib.rs``);
-* ``optimize:<kind>`` for every arm of the CLI ``run_optimize`` dispatch (the
-  analytic-gradient routes) and ``frequencies:<kind>`` for every arm mapping to
+* ``optimize:<kind>`` for every row of the CLI method table with an ``optimize``
+  function and every arm of ``run_optimize`` (the analytic-gradient routes) and ``frequencies:<kind>`` for every arm mapping to
   a ``FrequencyReference`` in ``run_frequencies`` (the analytic-Hessian routes);
 * ``md:<kind>`` for every row of the method table with ``md: true``
   (``crates/ferric-cli/src/methods.rs``), the kinds ``task = "md"`` runs;
@@ -77,6 +77,9 @@ def derived_routes():
     for m in arm.finditer(_fn_body(src, "run_frequencies")):
         if "FrequencyReference::" in m.group(2):
             routes |= {f"frequencies:{k}" for k in re.findall(r'"([^"]+)"', m.group(1))}
+    routes |= {
+        f"optimize:{k}" for k, r in _method_rows() if "\n        optimize: Some(" in r
+    }
     routes |= {f"md:{k}" for k, row in _method_rows() if "\n        md: true," in row}
     pyi = PYI.read_text()
     sig = re.compile(r"^def ([A-Za-z_][A-Za-z0-9_]*)\((.*?)\)\s*->", re.M | re.S)

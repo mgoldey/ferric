@@ -28,7 +28,9 @@ pub mod reference_io;
 mod thermo_ir;
 
 use crate::error::CliError;
-use crate::methods::{Functional, OpenShellSolve};
+use crate::methods::{
+    Energy, Frequencies, Functional, GeometryRun, GradientSurface, OpenShellSolve, PostScf,
+};
 /// The `[local]` model types, re-exported for the Python bindings, which
 /// apply the SAME rules to their `local=`/`eps=` kwargs.
 pub use config::{
@@ -1784,62 +1786,55 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // printed after the method's own output.
     let pol_report = polarization::evaluate(mol, prep, scf_cert_config, &result);
 
-    match method {
-        "rhf" => run_rhf(&cfg, &bs, prep, &result, &scf_cert),
-        "ksdft" => run_ksdft(&cfg, &bs, prep, &result, dispersion.as_ref(), &scf_cert),
-        "rimp2" => run_rimp2(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "mp3" => run_mp3(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "oo-rimp2" => run_oo_rimp2(
-            &cfg,
-            &sys,
-            &bs,
-            &result,
+    if let Some(Energy::OnReference(run)) = methods::entry(method).energy {
+        run(PostScf {
+            cfg: &cfg,
+            sys: &sys,
+            bs: &bs,
+            rhf_config: &rhf_config,
             budget_bytes,
-            rhf_config.external_potential.as_ref(),
-            &scf_cert,
-        )?,
-        "att-rimp2" => run_att_rimp2(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "mp2-v" => run_mp2_v(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "rs-mp2-rpa" => run_rs_mp2_rpa(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "scs-mp2" => run_scs_mp2(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "scs-mp2-2terfc" => run_scs_mp2_2terfc(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "ccsd" => run_ccsd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "linlccd" => run_linlccd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "ccd" => run_ccd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "ccsd(t)" => run_ccsd_t(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "eom-ccsd" => run_eom_ccsd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "drpa" => run_drpa(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "rpax" => run_rpax(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "laplace-mp2" => run_laplace_mp2(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "laplace-sos-mp2" => {
-            run_laplace_sos_mp2(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?
+            result: &result,
+            cert: &scf_cert,
+        })?;
+    } else {
+        match method {
+            "rhf" => run_rhf(&cfg, &bs, prep, &result, &scf_cert),
+            "ksdft" => run_ksdft(&cfg, &bs, prep, &result, dispersion.as_ref(), &scf_cert),
+            "rs-mp2-rpa" => run_rs_mp2_rpa(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
+            "ccsd" => run_ccsd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
+            "linlccd" => run_linlccd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
+            "ccd" => run_ccd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
+            "ccsd(t)" => run_ccsd_t(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
+            "eom-ccsd" => run_eom_ccsd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
+            "drpa" => run_drpa(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
+            "rpax" => run_rpax(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
+            "pdep-rpa" => run_pdep_rpa_arm(
+                &cfg,
+                &sys,
+                &bs,
+                &rhf_config,
+                result,
+                budget_bytes,
+                &proatom,
+                &scf_cert,
+            )?,
+            "gw" => run_gw(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
+            "bse-tda" => run_bse_tda(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
+            "tdhf-static-polarizability" => {
+                run_tdhf_static_polarizability(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?
+            }
+            "tda" | "tddft" => run_tddft_arm(
+                &cfg,
+                &sys,
+                &bs,
+                &result,
+                budget_bytes,
+                method,
+                &rhf_config,
+                &scf_cert,
+            )?,
+            _ => unreachable!(),
         }
-        "pdep-rpa" => run_pdep_rpa_arm(
-            &cfg,
-            &sys,
-            &bs,
-            &rhf_config,
-            result,
-            budget_bytes,
-            &proatom,
-            &scf_cert,
-        )?,
-        "gw" => run_gw(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "bse-tda" => run_bse_tda(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-        "tdhf-static-polarizability" => {
-            run_tdhf_static_polarizability(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?
-        }
-        "tda" | "tddft" => run_tddft_arm(
-            &cfg,
-            &sys,
-            &bs,
-            &result,
-            budget_bytes,
-            method,
-            &rhf_config,
-            &scf_cert,
-        )?,
-        _ => unreachable!(),
     }
     polarization::report(pol_report);
 
@@ -6270,6 +6265,21 @@ fn preflight_linlccd(
 /// binding's default).
 const DRPA_DIIS_SUBSPACE: usize = 8;
 
+/// The local MP2 of `rimp2` / `att-rimp2` under `model`: the in-core or the
+/// integral-direct route, at its smallest ε.
+fn local_mp2_memory(
+    _cfg: &Config,
+    model: &config::LocalModel,
+    frozen_core: usize,
+    budget: Option<usize>,
+) -> Result<Box<dyn ferric_mp2::local_memory::LocalMemoryModel>, CliError> {
+    use ferric_mp2::lmp2_amplitude::LocalMp2Memory;
+    Ok(Box::new(match model.rimp2_configs(frozen_core, budget) {
+        (_, Some(_)) if model.direct.is_some() => LocalMp2Memory::direct(model.smallest_eps()),
+        (lcfg, _) => LocalMp2Memory::in_core(&lcfg),
+    }))
+}
+
 /// The local method `method` runs under `model`, as the shared early memory
 /// check sees it (`ferric_mp2::local_memory`): the route and solver settings
 /// the run takes after the SCF, at the smallest ε of the run. `None` for a
@@ -6281,13 +6291,11 @@ fn local_memory_model(
     (frozen_core, budget): (usize, Option<usize>),
 ) -> Result<Option<Box<dyn ferric_mp2::local_memory::LocalMemoryModel>>, CliError> {
     use ferric_mp2::drpa_amplitude::LocalDrpaMemory;
-    use ferric_mp2::lmp2_amplitude::LocalMp2Memory;
-    let eps = model.eps.iter().copied().fold(f64::INFINITY, f64::min);
+    if let Some(memory) = methods::entry(method).local_memory {
+        return memory(cfg, model, frozen_core, budget).map(Some);
+    }
+    let eps = model.smallest_eps();
     Ok(Some(match method {
-        "rimp2" | "att-rimp2" => Box::new(match model.rimp2_configs(frozen_core, budget) {
-            (_, Some(_)) if model.direct.is_some() => LocalMp2Memory::direct(eps),
-            (lcfg, _) => LocalMp2Memory::in_core(&lcfg),
-        }),
         "drpa" => Box::new(LocalDrpaMemory {
             eps,
             diis: Some(DRPA_DIIS_SUBSPACE),
@@ -6359,24 +6367,24 @@ pub(crate) fn preflight_correlation(
     preflight_exact_drpa(cfg, sys, budget)?;
     preflight_rpax(cfg, sys, budget)?;
     preflight_linlccd(cfg, sys, budget)?;
-    preflight_u_mp3(cfg, sys, method, budget)?;
     preflight_opmp3(cfg, sys, budget)?;
-    preflight_local(cfg, sys, method, budget)?;
-    preflight_ri_mp2_mo_side(cfg, sys, method, budget)
+    if let Some(preflight) = methods::entry(method).preflight {
+        preflight(cfg, sys, budget)?;
+    }
+    preflight_local(cfg, sys, method, budget)
 }
 
 /// Refuse, BEFORE the SCF, an open-shell `kind = "mp3"` run whose spin-blocked
 /// U-MP3 peak ([`ferric_mp2::u_mp3::u_mp3_preflight`], the check `u_mp3` makes
-/// after it) does not fit the memory budget. A no-op for every other kind and
-/// for a closed-shell molecule.
+/// after it) does not fit the memory budget. A no-op for a closed-shell
+/// molecule.
 fn preflight_u_mp3(
     cfg: &Config,
     sys: &PreparedSystem,
-    method: &str,
     budget: Option<usize>,
 ) -> Result<(), CliError> {
     let mol = sys.mol();
-    if method != "mp3" || mol.multiplicity <= 1 {
+    if mol.multiplicity <= 1 {
         return Ok(());
     }
     let (_, dfbs) = correlation_aux(cfg, sys)?;
@@ -6513,28 +6521,27 @@ fn exact_drpa_refusal(
 /// `ferric_mp2::u_rimp2::u_ri_mp2_preflight` for the UHF/ROHF one), from
 /// shapes alone, so the job that cannot fit does not pay for the SCF first.
 ///
-/// The kinds are those whose stage IS that lane (`ri_mp2_spin_components`
-/// or `u_ri_mp2`, through `ri_mp2_spin_components_any` for the scaled and
+/// The kinds that take it are those whose stage IS that lane
+/// (`ri_mp2_spin_components` or `u_ri_mp2`, through `ri_mp2_spin_components_any` for the scaled and
 /// attenuated ones): `rimp2`, `scs-mp2`, `scs-mp2-2terfc` (two sequential
 /// passes of the same shapes) and `att-rimp2` (erfc, or terfc). Not
-/// preflighted here: a `[local]` model (its own maps and budget), the
-/// distributed `rimp2` over several MPI ranks (it charges per-rank panels and
-/// can run a job the serial need refuses), and every kind with another memory
-/// model (`mp3`, `mp2-v`, `rs-mp2-rpa`, the double hybrids, the CC kinds).
+/// preflighted here: a `[local]` model (its own maps and budget), a run that
+/// several MPI ranks distribute (`has_mpi_route`, `rimp2` only: it charges
+/// per-rank panels and can run a job the serial need refuses), and every kind
+/// with another memory model (`mp3`, `mp2-v`, `rs-mp2-rpa`, the double hybrids, the CC kinds).
 /// The closed-shell check counts every basis function as a molecular
 /// orbital; a linearly dependent basis drops some, so it can refuse a job the
 /// post-SCF check would have admitted, never the reverse.
 fn preflight_ri_mp2_mo_side(
     cfg: &Config,
     sys: &PreparedSystem,
-    method: &str,
     budget: Option<usize>,
+    has_mpi_route: bool,
 ) -> Result<(), CliError> {
-    if !matches!(method, "rimp2" | "scs-mp2" | "scs-mp2-2terfc" | "att-rimp2")
-        || !matches!(cfg.local_model(), Ok(None))
-    {
+    if !matches!(cfg.local_model(), Ok(None)) {
         return Ok(());
     }
+    let method = cfg.method.kind.as_str();
     let mol = sys.mol();
     let frozen_core = cfg.mp2.frozen_core.resolve(mol);
     let (_, dfbs) = correlation_aux(cfg, sys)?;
@@ -6543,7 +6550,7 @@ fn preflight_ri_mp2_mo_side(
     let admitted = if mol.multiplicity > 1 {
         ferric_mp2::u_rimp2::u_ri_mp2_preflight(mol, nbas, naux, frozen_core, bytes)
     } else {
-        if method == "rimp2" {
+        if has_mpi_route {
             let fit = cfg.ri_fit().map_err(CliError::msg)?;
             let mp2_config = rimp2_config(cfg, mol, budget);
             if rimp2_runs_distributed(&ParallelContext::new(), &fit, &mp2_config) {
@@ -7680,9 +7687,8 @@ fn bse_tda_pdep_config(
 
 /// The refusals `try_run` makes once the system is prepared and the memory
 /// budget resolved, before the reference SCF: a TDDFT functional with no
-/// kernel ([`refuse_tddft_xc_without_kernel`]), an SCS-MP2(2terfc) basis
-/// with no fit and no r0 (the arm resolves the parameters, but only after the
-/// SCF), and the GW / BSE memory pre-flight ([`preflight_gw_bse`]).
+/// kernel ([`refuse_tddft_xc_without_kernel`]), what the kind's row refuses,
+/// and the GW / BSE memory pre-flight ([`preflight_gw_bse`]).
 fn refuse_before_scf(
     cfg: &Config,
     sys: &PreparedSystem,
@@ -7691,17 +7697,29 @@ fn refuse_before_scf(
     budget_bytes: Option<usize>,
 ) -> Result<(), CliError> {
     refuse_tddft_xc_without_kernel(cfg, method)?;
-    if cfg.method.kind == "scs-mp2-2terfc" {
-        ferric_mp2::terfc_r0::resolve_scs_2terfc(
-            &bs.name,
-            cfg.mp2.r0_bonded,
-            cfg.mp2.r0_nonbonded,
-            cfg.mp2.c_os,
-            cfg.mp2.c_ss,
-        )
-        .map_err(|e| CliError::verbatim(format!("config error: [mp2] {e}")))?;
+    if let Some(refuse) = methods::entry(method).before_scf {
+        refuse(cfg, sys, bs, budget_bytes)?;
     }
     preflight_gw_bse(cfg, sys, method, budget_bytes)
+}
+
+/// SCS-MP2(2terfc) on a basis with no fitted parameters and no `r0`: the run
+/// resolves them, but only after the SCF.
+fn refuse_2terfc_without_parameters(
+    cfg: &Config,
+    _sys: &PreparedSystem,
+    bs: &BasisSet,
+    _budget: Option<usize>,
+) -> Result<(), CliError> {
+    ferric_mp2::terfc_r0::resolve_scs_2terfc(
+        &bs.name,
+        cfg.mp2.r0_bonded,
+        cfg.mp2.r0_nonbonded,
+        cfg.mp2.c_os,
+        cfg.mp2.c_ss,
+    )
+    .map(drop)
+    .map_err(|e| CliError::verbatim(format!("config error: [mp2] {e}")))
 }
 
 /// The closed-shell `"gw"` / `"bse-tda"` memory pre-flight
@@ -8314,26 +8332,244 @@ fn run_rohf(
     Ok(())
 }
 
+/// The correlation basis `name`, or the default one.
+fn correlation_aux_set(name: Option<&str>) -> Result<BasisSet, CliError> {
+    Ok(basis::bundled(
+        name.unwrap_or(config::DEFAULT_CORRELATION_AUX),
+    )?)
+}
+
+/// The RI-MP2 gradient surface, on the reference and settings of its
+/// optimization.
+fn rimp2_surface(run: GeometryRun<'_>) -> Result<(GradientSurface<'_>, String), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        budget_bytes,
+        ..
+    } = run;
+    let aux_bs = correlation_aux_set(cfg.mp2.auxbasis.as_deref())?;
+    let mp2_config = RiMp2Config {
+        frozen_core: cfg.mp2.frozen_core.resolve(mol),
+        memory_budget_bytes: budget_bytes,
+        ..Default::default()
+    };
+    let scf_jk = rimp2_gradient_scf_jk(method, rhf_config).map_err(CliError::msg)?;
+    let label = ferric_mp2::optimize::rimp2_gradient_label(&scf_jk);
+    // An open shell runs on a UHF reference with the
+    // unrestricted gradient, as in `run_optimize_rimp2`.
+    let gradient_on = if mol.multiplicity > 1 {
+        ferric_mp2::u_rimp2_gradient::total_u_rimp2_gradient_on
+    } else {
+        ferric_mp2::gradient::total_rimp2_gradient_on
+    };
+    let surface: GradientSurface<'_> = Box::new(move |m, warm| {
+        gradient_on(
+            m,
+            bs,
+            &aux_bs,
+            op,
+            &mp2_config,
+            rhf_config.external_potential.as_ref(),
+            &scf_jk,
+            warm,
+        )
+    });
+    Ok((surface, label))
+}
+
+/// The SCS-MP2 gradient surface, on the reference and settings of its
+/// optimization.
+fn scs_mp2_surface(run: GeometryRun<'_>) -> Result<(GradientSurface<'_>, String), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        mol,
+        bs,
+        rhf_config,
+        budget_bytes,
+        ..
+    } = run;
+    let aux_bs = correlation_aux_set(cfg.mp2.auxbasis.as_deref())?;
+    let scs_config = scs_mp2_config(cfg, mol, budget_bytes);
+    let scf_jk = rimp2_gradient_scf_jk(method, rhf_config).map_err(CliError::msg)?;
+    let label = ferric_mp2::optimize::rimp2_gradient_label(&scf_jk);
+    // An open shell runs on a UHF reference with the unrestricted gradient,
+    // as in `run_optimize_scs_mp2`.
+    let gradient_on = if mol.multiplicity > 1 {
+        ferric_mp2::u_rimp2_gradient::total_u_scs_mp2_gradient_on
+    } else {
+        ferric_mp2::gradient::total_scs_mp2_gradient_on
+    };
+    let surface: GradientSurface<'_> = Box::new(move |m, warm| {
+        gradient_on(
+            m,
+            bs,
+            &aux_bs,
+            &scs_config,
+            rhf_config.external_potential.as_ref(),
+            &scf_jk,
+            warm,
+        )
+    });
+    Ok((surface, label))
+}
+
+/// The attenuated RI-MP2 gradient surface, on the reference and settings of its
+/// optimization.
+fn att_rimp2_surface(run: GeometryRun<'_>) -> Result<(GradientSurface<'_>, String), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        mol,
+        bs,
+        rhf_config,
+        budget_bytes,
+        ..
+    } = run;
+    let aux_bs = correlation_aux_set(cfg.mp2.auxbasis.as_deref())?;
+    let att_config = att_rimp2_gradient_config(cfg, mol, budget_bytes);
+    let scf_jk = rimp2_gradient_scf_jk(method, rhf_config).map_err(CliError::msg)?;
+    let label = ferric_mp2::optimize::rimp2_gradient_label(&scf_jk);
+    if let Some((terfc_op, ri)) = att_rimp2_terfc_gradient(cfg, mol, bs, budget_bytes)? {
+        // terfc: an open shell runs on a UHF reference with the
+        // unrestricted gradient, as in `run_optimize_att_rimp2`.
+        let gradient_on = if mol.multiplicity > 1 {
+            ferric_mp2::att_rimp2_gradient::total_u_terfc_rimp2_gradient_on
+        } else {
+            ferric_mp2::att_rimp2_gradient::total_terfc_rimp2_gradient_on
+        };
+        let surface: GradientSurface<'_> = Box::new(move |m, warm| {
+            gradient_on(
+                m,
+                bs,
+                &aux_bs,
+                terfc_op,
+                &ri,
+                rhf_config.external_potential.as_ref(),
+                &scf_jk,
+                warm,
+            )
+        });
+        Ok((surface, label))
+    } else {
+        // An open shell runs on a UHF reference with the unrestricted gradient,
+        // as in `run_optimize_att_rimp2`.
+        let gradient_on = if mol.multiplicity > 1 {
+            ferric_mp2::att_rimp2_gradient::total_u_att_rimp2_gradient_on
+        } else {
+            ferric_mp2::att_rimp2_gradient::total_att_rimp2_gradient_on
+        };
+        let surface: GradientSurface<'_> = Box::new(move |m, warm| {
+            gradient_on(
+                m,
+                bs,
+                &aux_bs,
+                &att_config,
+                rhf_config.external_potential.as_ref(),
+                &scf_jk,
+                warm,
+            )
+        });
+        Ok((surface, label))
+    }
+}
+
+/// The SCS-MP2(2terfc) gradient surface, on the reference and settings of its
+/// optimization.
+fn scs_mp2_2terfc_surface(run: GeometryRun<'_>) -> Result<(GradientSurface<'_>, String), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        mol,
+        bs,
+        rhf_config,
+        budget_bytes,
+        ..
+    } = run;
+    let aux_bs = correlation_aux_set(cfg.mp2.auxbasis.as_deref())?;
+    let scs_config = scs_2terfc_config(cfg, mol, bs, budget_bytes)?;
+    let scf_jk = rimp2_gradient_scf_jk(method, rhf_config).map_err(CliError::msg)?;
+    let label = ferric_mp2::optimize::rimp2_gradient_label(&scf_jk);
+    // An open shell runs on a UHF reference with the unrestricted gradient,
+    // as in `run_optimize_scs_mp2_2terfc`.
+    let gradient_on = if mol.multiplicity > 1 {
+        ferric_mp2::scs_2terfc_gradient::total_u_scs_mp2_2terfc_gradient_on
+    } else {
+        ferric_mp2::scs_2terfc_gradient::total_scs_mp2_2terfc_gradient_on
+    };
+    let surface: GradientSurface<'_> = Box::new(move |m, warm| {
+        gradient_on(
+            m,
+            bs,
+            &aux_bs,
+            &scs_config,
+            rhf_config.external_potential.as_ref(),
+            &scf_jk,
+            warm,
+        )
+    });
+    Ok((surface, label))
+}
+
+/// The OO-RI-MP2 gradient surface, on the reference and settings of its
+/// optimization.
+fn oo_rimp2_surface(run: GeometryRun<'_>) -> Result<(GradientSurface<'_>, String), CliError> {
+    let GeometryRun {
+        cfg,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        budget_bytes,
+        ..
+    } = run;
+    let aux_bs = correlation_aux_set(cfg.mp2.auxbasis.as_deref())?;
+    let oo_config = oo_rimp2_config(cfg, mol, budget_bytes);
+    ferric_mp2::optimize::check_oo_rimp2_surface(rhf_config, &oo_config).map_err(CliError::msg)?;
+    let geometry_rhf = rhf_config.for_geometry_task();
+    let label = ferric_mp2::optimize::oo_rimp2_gradient_label(rhf_config);
+    let surface: GradientSurface<'_> = Box::new(move |m, warm| {
+        ferric_mp2::optimize::oo_rimp2_energy_gradient(
+            m,
+            bs,
+            &aux_bs,
+            op,
+            &geometry_rhf,
+            &oo_config,
+            warm,
+        )
+    });
+    Ok((surface, label))
+}
+
 /// `task = "frequencies"` for a correlated `method.kind`
 /// ([`CORRELATED_GRADIENT_KINDS`]): central differences (`[frequencies]
 /// delta`, the SCF default otherwise) of the same analytic gradient
 /// `task = "optimize"` follows, `6 N_atoms` gradients, through the shared
 /// symmetrization, mass-weighting and translation/rotation projection of
 /// `harmonic_frequencies_from_gradient`. The certificate names the gradient.
-#[allow(clippy::too_many_arguments)]
 fn run_frequencies_correlated(
-    method: &str,
-    cfg: &Config,
-    ctx: &ParallelContext,
-    mol: &Molecule,
-    bs: &BasisSet,
-    op: Operator,
-    rhf_config: &RhfConfig,
-    budget_bytes: Option<usize>,
+    run: GeometryRun<'_>,
     fd_resume: Option<ferric_scf::geom_restart::ResumeSpec>,
 ) -> Result<(), CliError> {
     use ferric_scf::frequencies::{harmonic_frequencies_from_gradient_resumable, FrequencyConfig};
     use ferric_scf::warm_start::ScfWarmStart;
+
+    let GeometryRun {
+        method,
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        budget_bytes,
+    } = run;
 
     if let Some(h) = cfg.frequencies.hessian.as_deref() {
         if !h.eq_ignore_ascii_case("auto") && !h.eq_ignore_ascii_case("finite-difference") {
@@ -8362,200 +8598,30 @@ fn run_frequencies_correlated(
     }
     fcfg.scf_warm_start = cfg.frequencies.scf_warm_start.unwrap_or(false);
 
-    // (E, dE/dR) at a geometry: the per-kind surface of `run_optimize`, plus
-    // the certificate's gradient label.
-    type Surface<'a> = Box<
-        dyn FnMut(
-                &Molecule,
-                &mut ScfWarmStart,
-            ) -> Result<(f64, ndarray::Array2<f64>), ferric_core::FerricError>
-            + 'a,
-    >;
-    let aux_of = |name: Option<&str>| {
-        let n = name.unwrap_or(config::DEFAULT_CORRELATION_AUX);
-        basis::bundled(n)
-    };
-    let (mut surface, label): (Surface<'_>, String) = match method {
-        "pdep-rpa" => {
-            let (aux_bs, rpa_cfg, gradient, fallback) =
-                rpa_gradient_setup(cfg, mol, op, rhf_config, budget_bytes)?;
-            let label = gradient.method.certificate_label_with(fallback.as_deref());
-            (
-                Box::new(move |m, warm| {
-                    ferric_rpa::gradient::total_rpa_gradient_by(
-                        m,
-                        bs,
-                        &aux_bs,
-                        op,
-                        &rpa_cfg,
-                        gradient.clone(),
-                        warm,
-                    )
-                }),
-                label,
-            )
-        }
-        "rimp2" => {
-            let aux_bs = aux_of(cfg.mp2.auxbasis.as_deref())?;
-            let mp2_config = RiMp2Config {
-                frozen_core: cfg.mp2.frozen_core.resolve(mol),
-                memory_budget_bytes: budget_bytes,
-                ..Default::default()
-            };
-            let scf_jk = rimp2_gradient_scf_jk("rimp2", rhf_config).map_err(CliError::msg)?;
-            let label = ferric_mp2::optimize::rimp2_gradient_label(&scf_jk);
-            // An open shell runs on a UHF reference with the
-            // unrestricted gradient, as in `run_optimize_rimp2`.
-            let gradient_on = if mol.multiplicity > 1 {
-                ferric_mp2::u_rimp2_gradient::total_u_rimp2_gradient_on
-            } else {
-                ferric_mp2::gradient::total_rimp2_gradient_on
-            };
-            (
-                Box::new(move |m, warm| {
-                    gradient_on(
-                        m,
-                        bs,
-                        &aux_bs,
-                        op,
-                        &mp2_config,
-                        rhf_config.external_potential.as_ref(),
-                        &scf_jk,
-                        warm,
-                    )
-                }),
-                label,
-            )
-        }
-        "scs-mp2" => {
-            let aux_bs = aux_of(cfg.mp2.auxbasis.as_deref())?;
-            let scs_config = scs_mp2_config(cfg, mol, budget_bytes);
-            let scf_jk = rimp2_gradient_scf_jk("scs-mp2", rhf_config).map_err(CliError::msg)?;
-            let label = ferric_mp2::optimize::rimp2_gradient_label(&scf_jk);
-            // An open shell runs on a UHF reference with the unrestricted
-            // gradient, as in `run_optimize_scs_mp2`.
-            let gradient_on = if mol.multiplicity > 1 {
-                ferric_mp2::u_rimp2_gradient::total_u_scs_mp2_gradient_on
-            } else {
-                ferric_mp2::gradient::total_scs_mp2_gradient_on
-            };
-            (
-                Box::new(move |m, warm| {
-                    gradient_on(
-                        m,
-                        bs,
-                        &aux_bs,
-                        &scs_config,
-                        rhf_config.external_potential.as_ref(),
-                        &scf_jk,
-                        warm,
-                    )
-                }),
-                label,
-            )
-        }
-        "att-rimp2" => {
-            let aux_bs = aux_of(cfg.mp2.auxbasis.as_deref())?;
-            let att_config = att_rimp2_gradient_config(cfg, mol, budget_bytes);
-            let scf_jk = rimp2_gradient_scf_jk("att-rimp2", rhf_config).map_err(CliError::msg)?;
-            let label = ferric_mp2::optimize::rimp2_gradient_label(&scf_jk);
-            if let Some((terfc_op, ri)) = att_rimp2_terfc_gradient(cfg, mol, bs, budget_bytes)? {
-                // terfc: an open shell runs on a UHF reference with the
-                // unrestricted gradient, as in `run_optimize_att_rimp2`.
-                let gradient_on = if mol.multiplicity > 1 {
-                    ferric_mp2::att_rimp2_gradient::total_u_terfc_rimp2_gradient_on
-                } else {
-                    ferric_mp2::att_rimp2_gradient::total_terfc_rimp2_gradient_on
-                };
-                let surface: Surface<'_> = Box::new(move |m, warm| {
-                    gradient_on(
-                        m,
-                        bs,
-                        &aux_bs,
-                        terfc_op,
-                        &ri,
-                        rhf_config.external_potential.as_ref(),
-                        &scf_jk,
-                        warm,
-                    )
-                });
-                (surface, label)
-            } else {
-                // An open shell runs on a UHF reference with the unrestricted
-                // gradient, as in `run_optimize_att_rimp2`.
-                let gradient_on = if mol.multiplicity > 1 {
-                    ferric_mp2::att_rimp2_gradient::total_u_att_rimp2_gradient_on
-                } else {
-                    ferric_mp2::att_rimp2_gradient::total_att_rimp2_gradient_on
-                };
+    // (E, dE/dR) at a geometry, and the certificate's gradient label.
+    let (mut surface, label): (GradientSurface<'_>, String) =
+        match methods::entry(method).frequencies {
+            Some(Frequencies::Gradient(surface)) => surface(run)?,
+            None => {
+                let (aux_bs, rpa_cfg, gradient, fallback) =
+                    rpa_gradient_setup(cfg, mol, op, rhf_config, budget_bytes)?;
+                let label = gradient.method.certificate_label_with(fallback.as_deref());
                 (
                     Box::new(move |m, warm| {
-                        gradient_on(
+                        ferric_rpa::gradient::total_rpa_gradient_by(
                             m,
                             bs,
                             &aux_bs,
-                            &att_config,
-                            rhf_config.external_potential.as_ref(),
-                            &scf_jk,
+                            op,
+                            &rpa_cfg,
+                            gradient.clone(),
                             warm,
                         )
                     }),
                     label,
                 )
             }
-        }
-        "scs-mp2-2terfc" => {
-            let aux_bs = aux_of(cfg.mp2.auxbasis.as_deref())?;
-            let scs_config = scs_2terfc_config(cfg, mol, bs, budget_bytes)?;
-            let scf_jk =
-                rimp2_gradient_scf_jk("scs-mp2-2terfc", rhf_config).map_err(CliError::msg)?;
-            let label = ferric_mp2::optimize::rimp2_gradient_label(&scf_jk);
-            // An open shell runs on a UHF reference with the unrestricted
-            // gradient, as in `run_optimize_scs_mp2_2terfc`.
-            let gradient_on = if mol.multiplicity > 1 {
-                ferric_mp2::scs_2terfc_gradient::total_u_scs_mp2_2terfc_gradient_on
-            } else {
-                ferric_mp2::scs_2terfc_gradient::total_scs_mp2_2terfc_gradient_on
-            };
-            (
-                Box::new(move |m, warm| {
-                    gradient_on(
-                        m,
-                        bs,
-                        &aux_bs,
-                        &scs_config,
-                        rhf_config.external_potential.as_ref(),
-                        &scf_jk,
-                        warm,
-                    )
-                }),
-                label,
-            )
-        }
-        "oo-rimp2" => {
-            let aux_bs = aux_of(cfg.mp2.auxbasis.as_deref())?;
-            let oo_config = oo_rimp2_config(cfg, mol, budget_bytes);
-            ferric_mp2::optimize::check_oo_rimp2_surface(rhf_config, &oo_config)
-                .map_err(CliError::msg)?;
-            let geometry_rhf = rhf_config.for_geometry_task();
-            let label = ferric_mp2::optimize::oo_rimp2_gradient_label(rhf_config);
-            (
-                Box::new(move |m, warm| {
-                    ferric_mp2::optimize::oo_rimp2_energy_gradient(
-                        m,
-                        bs,
-                        &aux_bs,
-                        op,
-                        &geometry_rhf,
-                        &oo_config,
-                        warm,
-                    )
-                }),
-                label,
-            )
-        }
-        other => unreachable!("{other} is not in CORRELATED_GRADIENT_KINDS"),
-    };
+        };
 
     // Refuse a bad thermochemistry key or an IR request before any SCF.
     thermo_ir::thermo_config(cfg)?;
@@ -8641,7 +8707,7 @@ fn run_frequencies(
     };
     let fd_resume = geom_resume::frequencies_resume(cfg, toml_path, ctx, resume_scf)?;
     if CORRELATED_GRADIENT_KINDS.contains(&method) {
-        run_frequencies_correlated(
+        let run = GeometryRun {
             method,
             cfg,
             ctx,
@@ -8650,9 +8716,8 @@ fn run_frequencies(
             op,
             rhf_config,
             budget_bytes,
-            fd_resume,
-        )?;
-        return Ok(());
+        };
+        return run_frequencies_correlated(run, fd_resume);
     }
     let reference = match method {
         "rhf" | "ksdft" => FrequencyReference::Rhf,
@@ -9381,6 +9446,19 @@ fn run_optimize(
     ) {
         return Err(CliError::verbatim(format!("error in [optimize]: {e}")));
     }
+    if let Some(optimize) = methods::entry(method).optimize {
+        let run = GeometryRun {
+            method,
+            cfg,
+            ctx,
+            mol,
+            bs,
+            op,
+            rhf_config,
+            budget_bytes,
+        };
+        return optimize(run, &opt_config);
+    }
     match method {
         "rhf" | "ksdft" => {
             // Dispersion (D3(BJ) or MBD@rsSCS) as an ADDITIVE correction on
@@ -9492,17 +9570,6 @@ fn run_optimize(
                 &gradient.method.certificate_label_with(fallback.as_deref()),
             )?;
         }
-        "rimp2" => run_optimize_rimp2(
-            method,
-            cfg,
-            ctx,
-            mol,
-            bs,
-            op,
-            rhf_config,
-            &opt_config,
-            budget_bytes,
-        )?,
         "uhf" => {
             // UKS when `rhf_config.xc` is set (`kind = "uhf"` + functional, or
             // `ksdft` on an open-shell molecule): `optimize_geometry_uhf_with_scf_correction` then
@@ -9629,42 +9696,6 @@ fn run_optimize(
                 "analytic",
             )?;
         }
-        "oo-rimp2" => {
-            run_optimize_oo_rimp2(cfg, ctx, mol, bs, op, rhf_config, &opt_config, budget_bytes)?
-        }
-        "scs-mp2" => run_optimize_scs_mp2(
-            method,
-            cfg,
-            ctx,
-            mol,
-            bs,
-            op,
-            rhf_config,
-            &opt_config,
-            budget_bytes,
-        )?,
-        "att-rimp2" => run_optimize_att_rimp2(
-            method,
-            cfg,
-            ctx,
-            mol,
-            bs,
-            op,
-            rhf_config,
-            &opt_config,
-            budget_bytes,
-        )?,
-        "scs-mp2-2terfc" => run_optimize_scs_mp2_2terfc(
-            method,
-            cfg,
-            ctx,
-            mol,
-            bs,
-            op,
-            rhf_config,
-            &opt_config,
-            budget_bytes,
-        )?,
         _ => {
             return Err(CliError::msg(format!(
                 "geometry optimization is currently only supported for method.kind = {}",
@@ -9679,18 +9710,17 @@ fn run_optimize(
 /// reference, or the unrestricted RI-MP2 surface on a UHF reference for an
 /// open-shell molecule (`ferric_mp2::optimize::optimize_geometry_u_rimp2_on`),
 /// with the reference on `[scf] jk` (`exact` or `rijk`).
-#[allow(clippy::too_many_arguments)]
-fn run_optimize_rimp2(
-    method: &str,
-    cfg: &Config,
-    ctx: &ParallelContext,
-    mol: &Molecule,
-    bs: &BasisSet,
-    op: Operator,
-    rhf_config: &RhfConfig,
-    opt_config: &OptimizeConfig,
-    budget_bytes: Option<usize>,
-) -> Result<(), CliError> {
+fn run_optimize_rimp2(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result<(), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        budget_bytes,
+    } = run;
     let aux_name = cfg
         .mp2
         .auxbasis
@@ -9702,7 +9732,7 @@ fn run_optimize_rimp2(
         memory_budget_bytes: budget_bytes,
         ..Default::default()
     };
-    let scf_jk = rimp2_gradient_scf_jk("rimp2", rhf_config).map_err(CliError::msg)?;
+    let scf_jk = rimp2_gradient_scf_jk(method, rhf_config).map_err(CliError::msg)?;
     // An open shell (validated by `Config::validate_multiplicity`)
     // runs on a UHF reference with the unrestricted gradient.
     let open_shell = mol.multiplicity > 1;
@@ -9764,18 +9794,17 @@ fn run_optimize_rimp2(
 /// an open-shell molecule, a UHF reference, with the
 /// `[mp2] auxbasis` / `c_os` / `c_ss` / `frozen_core` of the energy run and the
 /// reference on `[scf] jk` (`"exact"` or `"rijk"`).
-#[allow(clippy::too_many_arguments)]
-fn run_optimize_scs_mp2(
-    method: &str,
-    cfg: &Config,
-    ctx: &ParallelContext,
-    mol: &Molecule,
-    bs: &BasisSet,
-    op: Operator,
-    rhf_config: &RhfConfig,
-    opt_config: &OptimizeConfig,
-    budget_bytes: Option<usize>,
-) -> Result<(), CliError> {
+fn run_optimize_scs_mp2(run: GeometryRun<'_>, opt_config: &OptimizeConfig) -> Result<(), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        budget_bytes,
+    } = run;
     let aux_name = cfg
         .mp2
         .auxbasis
@@ -9783,7 +9812,7 @@ fn run_optimize_scs_mp2(
         .unwrap_or(config::DEFAULT_CORRELATION_AUX);
     let aux_bs = basis::bundled(aux_name)?;
     let scs_config = scs_mp2_config(cfg, mol, budget_bytes);
-    let scf_jk = rimp2_gradient_scf_jk("scs-mp2", rhf_config).map_err(CliError::msg)?;
+    let scf_jk = rimp2_gradient_scf_jk(method, rhf_config).map_err(CliError::msg)?;
     let opt_result = ferric_mp2::optimize::optimize_geometry_scs_mp2_on(
         mol,
         bs,
@@ -9841,18 +9870,20 @@ fn run_optimize_scs_mp2(
 /// `run_optimize(method="att-rimp2")` calls), with the `[mp2] auxbasis` /
 /// `omega` / `frozen_core` of the energy run and the Coulomb reference on
 /// `[scf] jk` (`"exact"` or `"rijk"`).
-#[allow(clippy::too_many_arguments)]
 fn run_optimize_att_rimp2(
-    method: &str,
-    cfg: &Config,
-    ctx: &ParallelContext,
-    mol: &Molecule,
-    bs: &BasisSet,
-    op: Operator,
-    rhf_config: &RhfConfig,
+    run: GeometryRun<'_>,
     opt_config: &OptimizeConfig,
-    budget_bytes: Option<usize>,
 ) -> Result<(), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        budget_bytes,
+    } = run;
     let aux_name = cfg
         .mp2
         .auxbasis
@@ -9861,7 +9892,7 @@ fn run_optimize_att_rimp2(
     let aux_bs = basis::bundled(aux_name)?;
     let att_config = att_rimp2_gradient_config(cfg, mol, budget_bytes);
     let terfc = att_rimp2_terfc_gradient(cfg, mol, bs, budget_bytes)?;
-    let scf_jk = rimp2_gradient_scf_jk("att-rimp2", rhf_config).map_err(CliError::msg)?;
+    let scf_jk = rimp2_gradient_scf_jk(method, rhf_config).map_err(CliError::msg)?;
     let open_shell = mol.multiplicity > 1;
     let ext = rhf_config.external_potential.as_ref();
     let opt_result = match terfc {
@@ -9945,18 +9976,20 @@ fn run_optimize_att_rimp2(
 /// RHF reference or, for an open-shell molecule, a UHF reference, with the
 /// `[mp2]` r0/c_os/c_ss/frozen core of the energy run and the Coulomb
 /// reference on `[scf] jk` (`"exact"` or `"rijk"`).
-#[allow(clippy::too_many_arguments)]
 fn run_optimize_scs_mp2_2terfc(
-    method: &str,
-    cfg: &Config,
-    ctx: &ParallelContext,
-    mol: &Molecule,
-    bs: &BasisSet,
-    op: Operator,
-    rhf_config: &RhfConfig,
+    run: GeometryRun<'_>,
     opt_config: &OptimizeConfig,
-    budget_bytes: Option<usize>,
 ) -> Result<(), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        budget_bytes,
+    } = run;
     let aux_name = cfg
         .mp2
         .auxbasis
@@ -9964,7 +9997,7 @@ fn run_optimize_scs_mp2_2terfc(
         .unwrap_or(config::DEFAULT_CORRELATION_AUX);
     let aux_bs = basis::bundled(aux_name)?;
     let scs_config = scs_2terfc_config(cfg, mol, bs, budget_bytes)?;
-    let scf_jk = rimp2_gradient_scf_jk("scs-mp2-2terfc", rhf_config).map_err(CliError::msg)?;
+    let scf_jk = rimp2_gradient_scf_jk(method, rhf_config).map_err(CliError::msg)?;
     let opt_result = ferric_mp2::optimize::optimize_geometry_scs_mp2_2terfc_on(
         mol,
         bs,
@@ -10145,17 +10178,20 @@ fn oo_rimp2_config(cfg: &Config, mol: &Molecule, budget_bytes: Option<usize>) ->
 /// the Python `run_optimize(method="oo-rimp2")` calls), with the `[mp2] oo_*`
 /// loop keys of the energy run, on the four-centre or `[scf] jk = "rijk"`
 /// reference that `rhf_config` carries.
-#[allow(clippy::too_many_arguments)]
 fn run_optimize_oo_rimp2(
-    cfg: &Config,
-    ctx: &ParallelContext,
-    mol: &Molecule,
-    bs: &BasisSet,
-    op: Operator,
-    rhf_config: &RhfConfig,
+    run: GeometryRun<'_>,
     opt_config: &OptimizeConfig,
-    budget_bytes: Option<usize>,
 ) -> Result<(), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        budget_bytes,
+    } = run;
     // An open-shell molecule is refused at load time
     // (`Config::validate_multiplicity`: no unrestricted MP2 nuclear gradient).
     let aux_name = cfg
@@ -10184,7 +10220,7 @@ fn run_optimize_oo_rimp2(
         opt_result.energy
     );
     certify_optimization(
-        "oo-rimp2",
+        method,
         cfg,
         ctx,
         bs,

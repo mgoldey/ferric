@@ -1836,6 +1836,11 @@ pub struct LocalModel {
 }
 
 impl LocalModel {
+    /// The tightest ε of the run, whose local run is the largest.
+    pub(crate) fn smallest_eps(&self) -> f64 {
+        self.eps.iter().copied().fold(f64::INFINITY, f64::min)
+    }
+
     /// The amplitude-pattern config shared by the local MP2 and local OP-MP3
     /// runs (CLI and Python): the first ε, the frozen core, the 3-index
     /// budget, and the maps (`fock_screen`, `lambda_boys`, `virtual_space`)

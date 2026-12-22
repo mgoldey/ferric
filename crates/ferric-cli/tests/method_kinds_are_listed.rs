@@ -91,9 +91,18 @@ fn supported_kinds_match_the_dispatch_arms_in_run() {
             dispatched.extend(quoted(t));
         }
     }
-    // The main dispatch `match method { "rhf" => run_rhf(...), ... _ => unreachable!() }`.
+    // The rows of the method table that hold a run function.
+    let table = std::fs::read_to_string(workspace_root().join("crates/ferric-cli/src/methods.rs"))
+        .expect("read ferric-cli/src/methods.rs");
+    for row in table.split("\n    MethodEntry {\n").skip(1) {
+        let row = row.split("\n    },\n").next().unwrap();
+        if row.contains("\n        energy: Some(") {
+            dispatched.extend(quoted(row.lines().next().unwrap()));
+        }
+    }
+    // The kinds not in the table yet: `"rhf" => run_rhf(...), ... _ => unreachable!()`.
     let m = body
-        .find("match method {\n        \"rhf\" => run_rhf(")
+        .find("\"rhf\" => run_rhf(")
         .expect("the main `match method` dispatch must exist in run()");
     let arms_end = body[m..]
         .find("_ => unreachable!()")
