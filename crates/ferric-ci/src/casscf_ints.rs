@@ -16,7 +16,8 @@
 //! [`CasScfIntegrals::Dense`] holds the full `nbas^4` AO block and contracts
 //! it by parallel GEMVs (`dense_jk`) and quarter-transform GEMMs. It is the test oracle for the direct route. The default,
 //! [`CasScfIntegrals::Auto`], takes the dense route when its block fits in
-//! half of the memory budget and the direct route otherwise.
+//! half of the numeric budget
+//! ([`ferric_core::memory::numeric_budget`]) and the direct route otherwise.
 //!
 //! [`CasScfIntegrals::Ri`] replaces the integrals by their density fit in an
 //! auxiliary basis ([`crate::ri`]): the fitted AO tensor `B[P, mn]`
@@ -57,8 +58,8 @@ pub enum CasScfIntegrals {
     /// The dense `nbas^4` AO block, built once; J/K by parallel GEMVs over
     /// it (`dense_jk`). The oracle of the direct route.
     Dense,
-    /// [`CasScfIntegrals::Dense`] when its arrays fit in half of the memory
-    /// budget, otherwise [`CasScfIntegrals::Direct`] at
+    /// [`CasScfIntegrals::Dense`] when its arrays fit in half of the numeric
+    /// budget ([`ferric_core::memory::numeric_budget`]), otherwise [`CasScfIntegrals::Direct`] at
     /// [`DEFAULT_INTEGRAL_THRESH`]. The dense route re-reads one block per
     /// iteration where the direct one recomputes every shell quartet three
     /// times (benzene/cc-pVDZ CAS(6,6): 4.1 s per macro iteration direct,

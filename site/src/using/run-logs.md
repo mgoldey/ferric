@@ -123,8 +123,7 @@ One per SCF that builds an RI-J tensor: `aux` (the auxiliary basis),
 `precision_source` (why: `"explicit"`, `"geometry-task default"` for
 `task = "optimize"`/`"frequencies"`, `"gpu default"`, `"default"`, or
 `"path default"` for a library path that fixes its own) and `precision` (what the tensor was actually stored at: an f32 request falls
-back to f64 when the f32 tensor does not fit or `jk_storage` keeps it out of
-core, and Split-RI-J reports f64). See
+back to f64 when `jk_storage` keeps the tensor out of core, and Split-RI-J reports f64). See
 [RI-J tensor precision](../methods/scf.md#ri-j-tensor-precision).
 
 ### `three_index_tier_drop`

@@ -836,8 +836,8 @@ impl<'a> DfJ<'a> {
         v: Array2<f64>,
     ) -> Result<Result<Self, Array2<f64>>, FerricError> {
         let screen = pair_screen_with(op, obs, &v, pair_thresh, false);
-        // Agreed over the ranks before anything is charged or built: one
-        // short rank keeps every rank's band f64.
+        // Agreed over the ranks before anything is charged or built: with one
+        // short rank every rank rounds its rows as it reads them.
         let t = Stage::start("dfj:f32-tensor");
         let built = ThreeIndexSource::build_ri_j_f32_voted(
             op,

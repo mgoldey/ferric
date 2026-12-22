@@ -37,7 +37,7 @@
 //! `(n_alpha, n_beta)` sector. The orbitals stay one restricted set.
 //!
 //! The two-electron integrals come from [`CasScfConfig::integrals`]: the
-//! dense `nbas^4` AO block when it fits in half of the memory budget,
+//! dense `nbas^4` AO block when it fits in half of the numeric budget,
 //! otherwise direct J/K builds and a direct `(pu|vw)` half transform every
 //! iteration with no `nbas^4` array (see [`crate::casscf_ints`]). With
 //! `FERRIC_TIMING=1`, [`crate::casscf::optimize`] prints a phase table.

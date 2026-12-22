@@ -143,9 +143,12 @@ optimizers and finite-difference Hessians compare energies and gradients at
 nearby geometries, where the f32 jitter is as large as the convergence
 criteria. `ri_j_precision = "f32"` in an optimisation is still honoured.
 
-An f32 request falls back
-to f64 (with a notice) when the f32 tensor does not fit in memory or
-`jk_storage` is `disk`/`direct`; Split-RI-J has no tensor. The free-atom
+An f32 tensor that does
+not fit in memory is read from disk or recomputed with the same rounding, so
+free memory never changes the precision. An f32 request falls back to f64
+(with a notice) when `jk_storage` is `disk`/`direct`; Split-RI-J, which
+replaces a tensor over the budget (8 GiB when none is set) on one rank, has no
+tensor and is f64. The free-atom
 SCFs of the MINAO guess always use f64.
 
 The SCF converges on the operator built from the rounded tensor, so the
@@ -1284,7 +1287,7 @@ geometry, all read the store. The store belongs to one geometry: each SCF
 builds its own, and every use checks it against the atoms and basis it
 serves.
 
-`"auto"` (the default) takes the store when it needs at most a quarter of the
+`"auto"` (the default) takes the store when it needs at most a quarter of the numeric
 budget and J and K are both exact four-centre (no RI, COSX, LinK or range
 separation); otherwise, and under MPI, the build is direct. `"direct"` is the
 screened direct build and gives bit-for-bit the same output as before the key

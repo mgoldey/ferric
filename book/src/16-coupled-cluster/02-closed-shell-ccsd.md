@@ -361,9 +361,10 @@ panels, and pays for it in time, since it rebuilds the integrals every
 iteration (measured numbers in `site/src/methods/cc.md`). `auto` takes the
 faster route whenever it fits.
 
-**Reproducibility.** Under `auto` the route depends on the memory budget,
-and without an explicit `[memory] budget_gb` that is 0.8 times the RAM
-available at start-up. The energy agrees to round-off either way; the time
+**Reproducibility.** Under `auto` the route depends on the numeric budget
+(section @sec:determinism-and-memory-memory-budget): the one that is set, else a
+fixed 8 GiB. Only a run whose free memory does not hold that route takes
+another, with a warning. The energy agrees to round-off either way; the time
 does not. Set `ladder` or the budget for reproducible timings. Both ladder
 routes are bit-identical at any thread count: each job owns its own packed
 rows and its own rows of $Z^\pm$, so nothing is reduced across threads.
