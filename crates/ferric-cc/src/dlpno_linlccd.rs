@@ -375,12 +375,13 @@ pub fn dlpno_linlccd_hh(
             &owned_domains
         }
     };
+    let rhf = &*rhf.retained()?;
     let (eps, c) = (rhf.eps_r(), rhf.mos_r());
     let sp = Spaces {
         c_occ: c.slice(s![.., first_occ..nocc_total]).to_owned(),
         c_vir: c.slice(s![.., nocc_total..]).to_owned(),
         e_occ: (first_occ..nocc_total).map(|i| eps[i]).collect(),
-        e_vir: (nocc_total..obs.nbasis()).map(|a| eps[a]).collect(),
+        e_vir: eps[nocc_total..].to_vec(),
     };
     let resolve = |label: String| {
         let plan = MemoryPlan::resolve(cfg.memory_budget_bytes, label);

@@ -223,8 +223,7 @@ pub(crate) fn spin_counts(
     let mut nmo = [0usize; 2];
     for s in 0..2 {
         let c = mos[s];
-        let is_zero = |p: usize| c.column(p).iter().all(|&x| x == 0.0);
-        nmo[s] = (0..c.ncols()).take_while(|&p| !is_zero(p)).count();
+        nmo[s] = ferric_core::orbitals::retained_mo_count(c)?;
         if nocc[s] > nmo[s] {
             return Err(FerricError::General(format!(
                 "{} occupied orbitals of spin {s} but only {} retained MOs",

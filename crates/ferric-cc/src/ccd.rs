@@ -2,6 +2,7 @@ use super::{CcConfig, CcResult};
 use crate::ccsd_closed_shell::{self, expand_amplitudes_to_spin_orbital, LadderKernel, Singles};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::active_vir;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -103,7 +104,10 @@ pub fn ccd_spinorbital(
     let nocc_total = nelec / 2;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
     let first_occ = cfg.frozen_core;
-    let nv = nbas - nocc_total; // spatial virtual
+    // Retained MOs only: a lindep-padded virtual column is all zeros, and
+    // would only enlarge the amplitudes and ladder blocks.
+    let rhf = &*rhf.retained()?;
+    let nv = active_vir(rhf.mos_r(), nocc_total)?;
 
     let eps = rhf.eps_r();
     let c = rhf.mos_r();

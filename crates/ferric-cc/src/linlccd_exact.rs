@@ -16,6 +16,7 @@ use crate::linlccd::{solve_spin_orbital, LadderVariant, LinLccdShape, SoBlocks};
 use crate::{CcConfig, CcResult};
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::active_vir;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -193,7 +194,10 @@ pub fn linlccd_exact(
     let nocc_total = nelec / 2;
     let no = ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?;
     let first_occ = cfg.frozen_core;
-    let nv = nbas - nocc_total;
+    // Retained MOs only: a lindep-padded virtual column is all zeros, and
+    // would only enlarge the amplitudes and ladder blocks.
+    let rhf = &*rhf.retained()?;
+    let nv = active_vir(rhf.mos_r(), nocc_total)?;
     let shape = LinLccdShape {
         no,
         nv,
