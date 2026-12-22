@@ -79,7 +79,7 @@
 //! hand-written rings split a contracted occupied index one at a time, which
 //! rule 2 forbids unless the virtual count is a multiple of the k-block.
 
-use crate::einsum::{gathered_elems, is_contiguous, TensorError, GEMM_K_BLOCK};
+use crate::einsum::{gathered_elems, is_contiguous, TensorError, BATCH_ROW_MIN, GEMM_K_BLOCK};
 use crate::einsum_chain::{binary_spec, check_extents, split_spec, step_error, step_output};
 use crate::store::{StoreWant, Tier};
 use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan};
@@ -435,6 +435,17 @@ fn slice_widths(width: usize, n: usize) -> Vec<usize> {
     }
 }
 
+/// The distinct cuts of `cut` (index, width): see [`slice_widths`].
+fn cut_widths(
+    cut: Option<(char, usize)>,
+    extent: impl Fn(char) -> usize,
+) -> Vec<Option<(char, usize)>> {
+    cut.map_or(vec![None], |(c, width)| {
+        let widths = slice_widths(width, extent(c));
+        widths.into_iter().map(|w| Some((c, w))).collect()
+    })
+}
+
 fn lcm(a: usize, b: usize) -> usize {
     a / gcd(a, b) * b
 }
@@ -466,9 +477,9 @@ struct Cost {
     resident: Vec<(String, usize)>,
     transient: Vec<usize>,
     streams: Vec<Option<(char, usize)>>,
-    /// Largest intermediates held at once, without copies: never falls as the
-    /// width grows, which `peak` may do.
-    intermediates: usize,
+    /// The largest step of a slice of the full width: what `peak` would count
+    /// without the narrower last slice.
+    full_slice: usize,
     slices: usize,
     read: u64,
     recomputed: u64,
@@ -485,9 +496,10 @@ impl Cost {
         self.held().saturating_add(step)
     }
 
-    /// A lower bound of `peak` that is monotone in the width.
-    fn floor(&self) -> usize {
-        self.held().saturating_add(self.intermediates)
+    /// The peak without the last slice. Never falls as the width grows within
+    /// one of [`Job::copy_ranges`].
+    fn full_peak(&self) -> usize {
+        self.held().saturating_add(self.full_slice)
     }
 
     fn moved(&self) -> u64 {
@@ -711,7 +723,7 @@ impl Job {
             resident: Vec::new(),
             transient: Vec::new(),
             streams,
-            intermediates: 0,
+            full_slice: 0,
             slices,
             read: 0,
             recomputed: 0,
@@ -722,10 +734,7 @@ impl Job {
         for i in 0..self.steps.len() {
             let live = self.live_intermediates(i, in_loop.filter(|_| looped(i)));
             let mut most = 0usize;
-            let widths = split.map_or(vec![None], |(c, w)| {
-                let widths = slice_widths(w, self.extent(c));
-                widths.into_iter().map(|w| Some((c, w))).collect()
-            });
+            let widths = cut_widths(split, |c| self.extent(c));
             for (nth, slice) in widths.into_iter().enumerate() {
                 let slice: Vec<(char, usize)> = slice.into_iter().collect();
                 let inter = |j: usize| {
@@ -738,9 +747,6 @@ impl Job {
                 };
                 let between =
                     (live.iter()).fold(0usize, |s, &j| s.saturating_add(inter(j).elems()));
-                if nth == 0 {
-                    cost.intermediates = cost.intermediates.max(between);
-                }
                 let first = if i == 0 {
                     held[0].clone()
                 } else {
@@ -754,6 +760,9 @@ impl Job {
                 let extra =
                     self.step_scratch(i, [&first, &held[i + 1]], &dest, &slice, cost.streams[i]);
                 most = most.max(between.saturating_add(extra));
+                if nth == 0 {
+                    cost.full_slice = cost.full_slice.max(most);
+                }
             }
             cost.transient.push(most);
         }
@@ -790,10 +799,7 @@ impl Job {
         } else {
             (first, second)
         };
-        let panels = stream.map_or(vec![None], |(c, rows)| {
-            let widths = slice_widths(rows, self.extent(c));
-            widths.into_iter().map(|w| Some((c, w))).collect()
-        });
+        let panels = cut_widths(stream, |c| self.extent(c));
         let of_panel = |panel: Option<(char, usize)>| {
             let cuts: Vec<(char, usize)> = slice.iter().copied().chain(panel).collect();
             let copied = gathered_elems(
@@ -936,22 +942,79 @@ impl Job {
         self.extents.iter().enumerate().filter_map(of).collect()
     }
 
+    /// `c` at `m` times its alignment.
+    fn sized(&self, c: Candidate, m: usize) -> SizedSplit {
+        let width = m * c.align;
+        SizedSplit {
+            of: c,
+            width,
+            cost: self.cost(Some((c.index, width))),
+        }
+    }
+
+    /// The multiples of `c.align` in ranges `(first, last)`, ascending, over
+    /// which a slice needs copies of the same tensors, so that its memory grows
+    /// with its width. A copy comes or goes where the slice stops being one
+    /// element wide (an axis of extent 1 has no stride) and where a batched dot
+    /// reaches [`BATCH_ROW_MIN`] batch elements.
+    fn copy_ranges(&self, c: Candidate) -> Vec<(usize, usize)> {
+        let (_, streams) = self.reads(Some(c.index));
+        let mut widths = vec![1, 2];
+        for (step, stream) in self.steps.iter().zip(streams) {
+            let batch: Vec<char> = (step.classes.iter())
+                .filter(|x| x.1 == IndexClass::Batch)
+                .map(|x| x.0)
+                .collect();
+            if !batch.contains(&c.index) {
+                continue;
+            }
+            for panel in cut_widths(stream, |x| self.extent(x)) {
+                let others = batch.iter().filter(|&&x| x != c.index);
+                let others = product(others.map(|&x| match panel {
+                    Some((p, rows)) if p == x => rows,
+                    _ => self.extent(x),
+                }));
+                widths.push(BATCH_ROW_MIN.div_ceil(others.max(1)));
+            }
+        }
+        let mut first: Vec<usize> = (widths.into_iter())
+            .map(|w| w.div_ceil(c.align))
+            .filter(|&m| m <= c.max)
+            .collect();
+        first.sort_unstable();
+        first.dedup();
+        let last = first.iter().skip(1).map(|m| m - 1).chain([c.max]);
+        first.iter().copied().zip(last).collect()
+    }
+
     /// `c` at the widest width within `elems`, or at its smallest peak when no
     /// width fits.
     fn widest(&self, c: Candidate, elems: usize) -> SizedSplit {
-        let at = |m: usize| {
-            let width = m * c.align;
-            SizedSplit {
-                of: c,
-                width,
-                cost: self.cost(Some((c.index, width))),
+        self.widest_by(c, elems, &|m| self.sized(c, m))
+    }
+
+    /// [`Self::widest`] over `at(m)`, the split at the `m`-th width.
+    ///
+    /// In each range of [`Self::copy_ranges`], from the widest, bisect on the
+    /// full slices and step down past the widths whose last slice does not
+    /// fit. Such a last slice lies in a lower range, so it is narrower than
+    /// [`BATCH_ROW_MIN`], and the steps are few however long the index is.
+    fn widest_by(
+        &self,
+        c: Candidate,
+        elems: usize,
+        at: &dyn Fn(usize) -> SizedSplit,
+    ) -> SizedSplit {
+        let full_fits = |m: usize| at(m).cost.full_peak() <= elems;
+        for (first, last) in self.copy_ranges(c).into_iter().rev() {
+            if !full_fits(first) {
+                continue;
             }
-        };
-        // Copies come and go with the width, so bisect on what is monotone and
-        // walk down from there.
-        let top = widest_fitting(c.max, |m| at(m).cost.floor() <= elems);
-        if let Some(o) = (1..=top).rev().map(at).find(|o| o.cost.peak() <= elems) {
-            return o;
+            let top = first - 1 + widest_fitting(last - first + 1, |k| full_fits(first - 1 + k));
+            let mut down = (first..=top).rev().map(at);
+            if let Some(o) = down.find(|o| o.cost.peak() <= elems) {
+                return o;
+            }
         }
         let (one, two) = (at(1), at(c.max.min(2)));
         if two.cost.peak() < one.cost.peak() {

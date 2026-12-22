@@ -470,7 +470,7 @@ impl Lcg {
     }
 }
 
-const SPECS: [&str; 16] = [
+const SPECS: [&str; 20] = [
     "ij,jk->ik",
     "ik,kj->ji",
     "Pia,Pjb->iajb",
@@ -487,6 +487,10 @@ const SPECS: [&str; 16] = [
     "ij,jk,jl->ikl",
     "ab,bc,cd,de->ae",
     "Pia,ia,Qia->PQ",
+    "kml,nlk->mn",
+    "xki,ikx->x",
+    "kxy,yxk->xy",
+    "kxl,lnk->xn",
 ];
 
 /// A random small contraction; a k-block of `k_block`.
@@ -551,7 +555,7 @@ fn the_plan_is_the_exhaustive_search() {
             let c = job.cost(s.map(|(c, w)| (c.index, w)));
             let got = (c.peak(), c.read as usize / 8, c.recomputed as usize / 8);
             assert_eq!(got, *w, "{} {:?} {s:?}", job.spec, job.extents);
-            assert!(c.floor() <= c.peak());
+            assert!(c.full_peak() <= c.peak());
         }
         let mut peaks: Vec<usize> = all.iter().map(|x| x.1 .0).collect();
         peaks.sort_unstable();
@@ -572,6 +576,96 @@ fn the_plan_is_the_exhaustive_search() {
     // Every kind of outcome was reached.
     for n in [unsplit, free, summed, over] {
         assert!(n > 20, "{unsplit} {free} {summed} {over}");
+    }
+}
+
+/// The widest fitting width as the planner first searched it: every width, from
+/// the widest down.
+fn widest_of_all(job: &Job, c: Candidate, elems: usize) -> (usize, usize) {
+    let mut all = (1..=c.max).rev().map(|m| job.sized(c, m));
+    let o = all.find(|o| o.cost.peak() <= elems).unwrap_or_else(|| {
+        let (one, two) = (job.sized(c, 1), job.sized(c, c.max.min(2)));
+        if two.cost.peak() < one.cost.peak() {
+            two
+        } else {
+            one
+        }
+    });
+    (o.width, o.cost.peak())
+}
+
+/// The search over ranges of widths takes the width that trying every width
+/// takes, also where a copy comes or goes with the width.
+#[test]
+fn the_width_search_is_the_search_over_every_width() {
+    let mut r = Lcg(29);
+    let mut stepped = 0;
+    for round in 0..1500 {
+        let job = random_job(&mut r, if round % 3 == 0 { GEMM_K_BLOCK } else { 4 });
+        for c in job.candidates() {
+            let costs: Vec<Cost> = (1..=c.max).map(|m| job.sized(c, m).cost).collect();
+            let peaks: Vec<usize> = costs.iter().map(Cost::peak).collect();
+            // The last slice, or a wider slice, may need less than a narrower.
+            stepped += usize::from(peaks.windows(2).any(|w| w[1] < w[0]));
+            let least = *peaks.iter().min().unwrap();
+            for b in [
+                least - 1,
+                least,
+                r.of(&peaks),
+                r.of(&peaks),
+                r.of(&peaks) - 1,
+            ] {
+                let o = job.widest(c, b);
+                let want = widest_of_all(&job, c, b);
+                assert_eq!(
+                    (o.width, o.cost.peak()),
+                    want,
+                    "{} {:?} {:?} {c:?} at {b} f64",
+                    job.spec,
+                    job.extents,
+                    job.operands
+                );
+            }
+        }
+    }
+    assert!(
+        stepped > 50,
+        "only {stepped} candidates have a falling peak"
+    );
+}
+
+/// A long index costs a bisection, not a walk, when an operand must be copied
+/// into GEMM order and the budget has room for the tensors but not the copies.
+#[test]
+fn a_long_index_is_searched_in_few_steps() {
+    let n = 1_000_000;
+    let cases: [(&str, [&[usize]; 2]); 4] = [
+        ("kml,nlk->mn", [&[64, n, 8], &[6, 8, 64]]),
+        ("mxk,nk->mxn", [&[7, n, 64], &[6, 64]]),
+        ("kal,lbk->ab", [&[n, 20, 256], &[256, 20, n]]),
+        ("xki,ikx->x", [&[n, 5, 3], &[3, 5, n]]),
+    ];
+    for (spec, shapes) in cases {
+        let job = Job::new(spec, &shapes, &Placements::memory(2), GEMM_K_BLOCK).unwrap();
+        let held = job.cost(None).held();
+        for c in job.candidates().into_iter().filter(|c| c.max > 1000) {
+            let peak = job.sized(c, c.max).cost.peak();
+            assert!(peak > held + n / 2, "{spec} {c:?} needs no copy");
+            for elems in [
+                held,
+                held + 1,
+                held + 3000,
+                held + (peak - held) / 3,
+                peak - 1,
+            ] {
+                let tried = std::cell::Cell::new(0usize);
+                job.widest_by(c, elems, &|m| {
+                    tried.set(tried.get() + 1);
+                    job.sized(c, m)
+                });
+                assert!(tried.get() <= 128, "{spec} {c:?}: {} widths", tried.get());
+            }
+        }
     }
 }
 

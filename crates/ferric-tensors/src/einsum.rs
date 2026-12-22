@@ -541,13 +541,18 @@ fn outer_into(l3: &ArrayView3<f64>, r3: &ArrayView3<f64>, out: &mut [f64], alpha
     }
 }
 
+/// The fewest batch elements for which [`batched_dot_into`] adds whole batch
+/// rows. Below it an operand it cannot read in place is gathered instead, so
+/// the copies of a contraction change here.
+pub(crate) const BATCH_ROW_MIN: usize = 64;
+
 /// Whether a batched dot of `(nb, k)` operands with these `(batch, k)` strides
 /// adds whole batch rows, one per `k` (both batch axes unit-stride, and not
 /// both `k` axes), instead of a dot product per batch element.
 fn dot_adds_batch_rows((nb, k): (usize, usize), l: (isize, isize), r: (isize, isize)) -> bool {
     let unit_k = |s: (isize, isize)| s.1 == 1 || k == 1;
     let unit_b = |s: (isize, isize)| s.0 == 1 || nb == 1;
-    nb >= 64 && !(unit_k(l) && unit_k(r)) && unit_b(l) && unit_b(r)
+    nb >= BATCH_ROW_MIN && !(unit_k(l) && unit_k(r)) && unit_b(l) && unit_b(r)
 }
 
 /// `out[b] = alpha * sum_k l[b, k] * r[b, k] + beta * out[b]`: a batch of dot
