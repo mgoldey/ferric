@@ -5493,11 +5493,12 @@ def run_rhf(
 
     ri_k_local=None | float (default None: FERRIC_RI_K_LOCAL, then off; the
     CLI's [scf] ri_k_local) turns on local RI-K with that tolerance in
-    Hartree, in (0, 1e-2]: the pair-major RI-K (HF and global hybrids) builds
-    K from the pivoted Cholesky factor of the density, and each build holds a
+    Hartree, in (0, 1e-2]: the pair-major RI-K (HF, global and
+    range-separated hybrids; the last on one MPI rank) builds K from the
+    pivoted Cholesky factor of the density, and each build holds a
     rigorous bound of ri_k_local on its exchange-energy error, else runs the
     dense K. With it and the variable unset, K is the dense route's bit for
-    bit. No effect without RI-K or on range-separated hybrids. Same kwarg on
+    bit. No effect without RI-K. Same kwarg on
     run_uhf, run_rohf, run_dft, run_uks and run_roks; a value outside the
     range raises ValueError.
 

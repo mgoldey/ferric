@@ -609,7 +609,7 @@ pub struct RhfConfig {
     /// `[scf] ri_k_local`: turns on the pair-major RI-K local route
     /// ([`crate::df_pair::local`]) with this tolerance in Hartree, a rigorous
     /// per-build bound on the exchange-energy error of K against the dense
-    /// route. `None` (the default) leaves it to `FERRIC_RI_K_LOCAL`, then off.
+    /// route; a range-separated functional's two halves share it. `None` (the default) leaves it to `FERRIC_RI_K_LOCAL`, then off.
     pub ri_k_local: Option<f64>,
     /// How the direct four-centre J/K builds digest each quartet block
     /// ([`crate::quartet_scatter::JkDigest`]): the SCF's, and, through the

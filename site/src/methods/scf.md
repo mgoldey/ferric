@@ -327,9 +327,10 @@ Off by default. `[scf] ri_k_local = <tol>` (a tolerance in Hartree, in
 `(0, 1e-2]`; Python `ri_k_local=` on `run_rhf`, `run_uhf`, `run_rohf`,
 `run_dft`, `run_uks` and `run_roks`; library `RhfConfig::with_ri_k_local`; the
 environment variable `FERRIC_RI_K_LOCAL=<tol>` where no input or keyword
-reaches the set-up) turns it on for the pair-major RI-K route: Hartree–Fock and global
-hybrids, closed and open shell, Coulomb operator. Range-separated hybrids,
-the f32 and device tiers and the density-path K are not covered and keep
+reaches the set-up) turns it on for the pair-major RI-K route: Hartree–Fock,
+global hybrids and
+[range-separated hybrids](#range-separated-hybrids-under-ri_k_local), closed
+and open shell. The f32 and device tiers are not covered and keep
 their routes unchanged. With both the key and `FERRIC_RI_K_LOCAL` unset, K is
 the dense route's bit for bit. On RI-MP2-family `optimize` and `frequencies`
 runs the key reaches only the reference SCF the certificate solves, not the
@@ -384,8 +385,7 @@ so compare within a row):
   apart); at `tol = 1e-6` both are below 1e-13.
 - **Open shell.** The 16-water chain cation (UKS PBE0, doublet) at
   `tol = 1e-6`: −8.1e-9 Ha.
-- **Range-separated hybrids.** ωB97X with `tol = 1e-6`: the same energy bit
-  for bit, since that route does not use the pair-major tensor.
+- **Range-separated hybrids.** See the next section.
 - **Compact clusters.** In a 3×3×3 block of 27 waters (81 atoms) every
   group's support is most of the molecule and the gate keeps the dense K.
 
@@ -409,6 +409,62 @@ Gill & Head-Gordon 2005; used locally by Luenser, Schurkus & Ochsenfeld 2017)
 was tested for this route and not used: at ω = 0.1-0.3 its fit coefficients
 for HF exchange were no more local than the Coulomb metric's (cutting them at
 8 Å cost about 8 mHa on a water chain).
+
+### Range-separated hybrids under `ri_k_local`
+
+A range-separated functional's exchange, `c_sr K[erfc(ωr)/r] + c_lr K[erf(ωr)/r]`,
+is fitted by two tensors. With `ri_k_local` unset both are held aux-major, as
+before, and nothing changes. Set, both are held pair-major and take the local
+route.
+
+- **The fit** is the default route's for each half. The `erfc` tensor is
+  dressed with the certified Cholesky factor. The `erf` metric has near-null
+  modes in every JK-fit basis, so its tensor is dressed with the kept
+  eigenmodes (`λ^{-1/2} Uᵀ`, the same cut as before) and holds only those rows:
+  77% of the auxiliary functions at ω = 0.3 on a water chain.
+- **One tolerance.** Each half is held to `tol / max(1, |c_sr| + |c_lr|)`, so
+  the two bounds, weighted by the functional's coefficients, add up to at most
+  `tol`. As for the Coulomb route, the bound is rigorous for each K build at
+  its density and covers the local truncation only: not the RI fit, and not
+  the pair screen (`integral_thresh`; it moves K by about 2e-12 at the default).
+- **The guess iteration** builds K from the guess density's eigenfactor, as
+  the Coulomb route does, instead of through the `naux · n³` density path.
+- **Both or neither.** A pair-major tensor holds both triangles. When the two
+  do not fit the memory budget together, the run says so and keeps the
+  aux-major route. Runs over several MPI ranks also keep it.
+
+Measured, ωB97X / def2-SVP / `def2-universal-jkfit`, same water chains,
+`energy_conv = 1e-9`, CLI, 4 threads, 15 GB box (2026-12-22). Errors are
+against the pair-major route run dense; the unset route differs from that
+by up to 4e-10 Ha, which is the rounding of its `V^{-1/2}` dressing for `erf`
+(reordering the atoms of a water dimer moves its K by 1.6e-10 relative, and
+the kept-modes one by 7e-14).
+
+| waters (atoms) | error, `tol` 1e-4 | error, 1e-6 | wall, unset | wall, pair-major dense | wall, 1e-6 |
+|---|---|---|---|---|---|
+| 16 (48) | 7.4e-9 | 2.6e-10 | 24 s | 9.4 s | 9.3 s |
+| 24 (72) | 2.2e-8 | 6.3e-12 | 107 s | 32 s | 24 s |
+| 32 (96) | 3.5e-8 | 7.5e-12 | 406 s (spills to disk) | 81 s | 38 s |
+| 48 (144) | 1.3e-9 | 1.3e-11 | not run | 320 s | 91 s |
+
+- **Extensivity.** The bound is on the whole molecule, so the total error stays
+  under `tol` as the chain grows. Per water, the error at `1e-6` is
+  2.4-2.7e-13 Ha from 72 to 144 atoms (1.6e-11 at 48, one step looser). At
+  `1e-4` it rises from 4.6e-10 at 48 atoms to 1.1e-9 at 96, then falls to
+  2.7e-11 at 144, where the bound needed a tighter step.
+- **Size consistency** holds to within the tolerance, not to rounding. Two
+  16-water chains 60 Å apart: the local route moves the pair by 5.0e-10 Ha at
+  `1e-4` against 1.5e-8 for twice one chain, and by −5e-12 against 5.2e-10 at
+  `1e-6`. The pair is held to the same total bound as one chain, so it can
+  take a tighter step, and where a fragment's occupied count is not a
+  multiple of 16 a group of Cholesky vectors spans both fragments.
+- **Other functionals**, 16 waters at `1e-6`: CAM-B3LYP 1.2e-10 Ha, HSE06
+  1.3e-12 Ha. Open shell: the 12-water cation (UKS ωB97X, doublet) below 1e-12.
+- **Compact clusters** get no locality gain: in an 18-water block (54 atoms)
+  the gate keeps the dense K, and the run still goes from 43 s to 22 s from the
+  pair-major layout and the guess iteration. A 27-water block (81 atoms) needs
+  11.5 GB for the two tensors, did not fit, and ran as before (261 s unset,
+  274 s set).
 
 ## Dispersion correction: D3(BJ)
 

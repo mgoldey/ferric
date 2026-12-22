@@ -964,6 +964,46 @@ impl RshSrExchange {
     }
 }
 
+/// What an SCF asks of its range-separated fitters ([`build_rsh_dfk_pair`]).
+/// A bare [`RiKPrecision`](crate::df_k::RiKPrecision) converts to the
+/// aux-major route at that storage precision.
+#[derive(Clone, Copy, Debug)]
+pub struct RshKRequest {
+    /// The storage precision (`config.ri_k_precision`, resolved).
+    pub precision: crate::df_k::RiKPrecision,
+    /// The local exchange route on pair-major tensors, with the tolerance in
+    /// Hartree each fitter's builds are held to ([`Self::local_share`]);
+    /// `None` keeps the aux-major tensors.
+    pub local: Option<f64>,
+    /// Schwarz threshold of the pair-major tensor's pair screen
+    /// (`[scf] integral_thresh`). Read only with `local`.
+    pub pair_thresh: f64,
+    /// `[scf] gc_rotation`, unresolved. Read only with `local`.
+    pub gc_rotation: Option<crate::direct_jk::GcRotate>,
+}
+
+impl RshKRequest {
+    /// Each fitter's tolerance when the whole range-separated exchange is
+    /// held to `tol` (`[scf] ri_k_local`): the exchange energy is
+    /// `c_sr E[erfc] + c_lr E[erf]`, so holding both builds to
+    /// `tol / (|c_sr| + |c_lr|)` bounds its error by `tol`. Never looser than
+    /// `tol` itself.
+    pub fn local_share(tol: f64, (c_sr, c_lr): (f64, f64)) -> f64 {
+        tol / (c_sr.abs() + c_lr.abs()).max(1.0)
+    }
+}
+
+impl From<crate::df_k::RiKPrecision> for RshKRequest {
+    fn from(precision: crate::df_k::RiKPrecision) -> Self {
+        Self {
+            precision,
+            local: None,
+            pair_thresh: 0.0,
+            gc_rotation: None,
+        }
+    }
+}
+
 /// The long-range (erf) [`DfK`] fitter alone, for
 /// [`RshSrExchange::Link`]: the short-range part is built exactly, so only
 /// this band is held (against the whole budget).
@@ -974,7 +1014,7 @@ pub fn build_rsh_lr_dfk<'a>(
     aux: &crate::FitBasis,
     omega: f64,
     ooc_budget: usize,
-    k_precision: crate::df_k::RiKPrecision,
+    request: impl Into<RshKRequest>,
 ) -> Result<DfK<'a>, FerricError> {
     install_tier_drop_note();
     let dfbs_prep = aux.prepare(mol)?;
@@ -984,7 +1024,7 @@ pub fn build_rsh_lr_dfk<'a>(
         (prep, &dfbs_prep),
         Operator::erf(omega),
         ooc_budget,
-        k_precision,
+        request.into(),
     )
 }
 
@@ -998,7 +1038,7 @@ pub fn build_rsh_sr_dfk<'a>(
     aux: &crate::FitBasis,
     omega: f64,
     ooc_budget: usize,
-    k_precision: crate::df_k::RiKPrecision,
+    request: impl Into<RshKRequest>,
 ) -> Result<DfK<'a>, FerricError> {
     install_tier_drop_note();
     let dfbs_prep = aux.prepare(mol)?;
@@ -1008,7 +1048,7 @@ pub fn build_rsh_sr_dfk<'a>(
         (prep, &dfbs_prep),
         Operator::erfc(omega),
         ooc_budget,
-        k_precision,
+        request.into(),
     )
 }
 
@@ -1023,19 +1063,19 @@ pub fn build_rsh_dfk_pair<'a>(
     aux: &crate::FitBasis,
     omega: f64,
     ooc_budget: usize,
-    k_precision: crate::df_k::RiKPrecision,
+    request: impl Into<RshKRequest>,
 ) -> Result<(DfK<'a>, DfK<'a>), FerricError> {
+    let mut request = request.into();
     install_tier_drop_note();
     let dfbs_prep = aux.prepare(mol)?;
     let bases = (prep, &dfbs_prep);
-    let sr = rsh_fitter(
-        ctx,
-        mol,
-        bases,
-        Operator::erfc(omega),
-        ooc_budget,
-        k_precision,
-    )?;
+    if request.local.is_some()
+        && !ctx.reduces()
+        && !pair_tensors_fit(bases, omega, ooc_budget, request)?
+    {
+        request.local = None;
+    }
+    let sr = rsh_fitter(ctx, mol, bases, Operator::erfc(omega), ooc_budget, request)?;
     // The SR band stays resident for the whole SCF, so the LR fitter is built
     // against what it leaves: the pair never holds more than the budget
     // between them. With a pool the pool already says so for the tiers it
@@ -1043,15 +1083,36 @@ pub fn build_rsh_dfk_pair<'a>(
     // read the budget, and against the full budget the LR band was spilled
     // (C24/def2-SVP CAM-B3LYP: both bands on disk, 417 s of Fock assembly).
     let lr_budget = budget_beside(ooc_budget, sr.resident_tensor_bytes());
-    let lr = rsh_fitter(
-        ctx,
-        mol,
-        bases,
-        Operator::erf(omega),
-        lr_budget,
-        k_precision,
-    )?;
+    let lr = rsh_fitter(ctx, mol, bases, Operator::erf(omega), lr_budget, request)?;
     Ok((sr, lr))
+}
+
+/// Whether the pair-major tensors of both halves fit `budget` and the pool
+/// together. A pair-major tensor holds both triangles, so where few pairs are
+/// screened (a compact molecule) it is twice the packed aux-major band: with
+/// only one half fitting, the other would be built against what is left and
+/// spilled, which is slower than two packed bands in memory. Says so when the
+/// answer is no, since the local route was asked for.
+fn pair_tensors_fit(
+    bases: (&PreparedBasis, &PreparedBasis),
+    omega: f64,
+    budget: usize,
+    request: RshKRequest,
+) -> Result<bool, FerricError> {
+    let bytes = |op| DfK::pair_major_bytes(op, bases, request.pair_thresh, request.gc_rotation);
+    let need = bytes(Operator::erfc(omega))?.saturating_add(bytes(Operator::erf(omega))?);
+    let room = ferric_core::memory::pool::global().map_or(usize::MAX, |p| p.available_bytes());
+    let have = budget.min(room);
+    if need <= have {
+        return Ok(true);
+    }
+    eprintln!(
+        "[ferric] ri_k_local: the short- and long-range pair-major tensors ({:.2} GB) do not fit \
+         the memory left ({:.2} GB); range-separated exchange keeps the aux-major route",
+        need as f64 / 1e9,
+        have as f64 / 1e9,
+    );
+    Ok(false)
 }
 
 /// One fitter of the RSH pair ([`build_rsh_dfk_pair`]): the raw tensor placed
@@ -1065,9 +1126,23 @@ fn rsh_fitter<'a>(
     (prep, dfbs): (&PreparedBasis, &PreparedBasis),
     op: Operator,
     budget: usize,
-    k_precision: crate::df_k::RiKPrecision,
+    request: RshKRequest,
 ) -> Result<DfK<'a>, FerricError> {
     use ferric_integrals::three_index_source::ThreeIndexSource;
+    let k_precision = request.precision;
+    if request.local.is_some() && !ctx.reduces() {
+        let tensor = DfK::try_pair_major_attenuated(
+            op,
+            (prep, dfbs),
+            budget,
+            request.pair_thresh,
+            k_precision,
+            request.gc_rotation,
+        )?;
+        if let Some(tensor) = tensor {
+            return DfK::from_pair_major(tensor, budget, None).with_local_tol(request.local);
+        }
+    }
     let (p0, p1) = ctx.aux_band(dfbs.nbasis());
     let beside = DfK::packed_band_bytes(p1 - p0, prep.nbasis(), k_precision);
     if !dress_first(op, (prep, dfbs), budget, beside, k_precision, false) {
@@ -1674,11 +1749,30 @@ pub(crate) fn subtract_rsh_exchange_sr_exact(
         dfk_lr.build_from_occ(c, &mut k_lr)?;
         scale * occ_factor
     } else {
-        dfk_lr.build(d, &mut k_lr)?;
+        rsh_k_of_density(dfk_lr, d, &mut k_lr)?;
         scale
     };
     f.scaled_add(-lr_scale * c_lr, &k_lr);
     Ok(quartets)
+}
+
+/// K of a density with no orbital factor at hand (the guess iteration, a
+/// smeared density) from one RSH fitter. A pair-major fitter goes through the
+/// density's eigenfactor, the route the Coulomb fitter takes
+/// ([`DfK::build_from_density_factor`]): its density path would unpack the
+/// sparse tensor into dense blocks and run `naux · n³`, which on a 96-atom
+/// chain made the first iteration two thirds of the whole run. The aux-major
+/// fitter keeps its density path.
+pub(crate) fn rsh_k_of_density(
+    dfk: &mut DfK,
+    d: &Array2<f64>,
+    k: &mut Array2<f64>,
+) -> Result<usize, FerricError> {
+    if dfk.is_pair_major() {
+        dfk.build_from_density_factor(d, k)
+    } else {
+        dfk.build(d, k)
+    }
 }
 
 /// `c_occ`: when `Some`, the BARE occupied MO coefficients with
@@ -1718,8 +1812,8 @@ pub(crate) fn subtract_rsh_exchange(
         dfk_lr.build_from_occ(c, &mut k_lr)?;
         scale * occ_factor
     } else {
-        dfk_sr.build(d, &mut k_sr)?;
-        dfk_lr.build(d, &mut k_lr)?;
+        rsh_k_of_density(dfk_sr, d, &mut k_sr)?;
+        rsh_k_of_density(dfk_lr, d, &mut k_lr)?;
         scale
     };
     // In-place: k_sr *= c_sr; k_sr += c_lr·k_lr; f −= eff_scale·k_sr. Same
@@ -1734,6 +1828,26 @@ pub(crate) fn subtract_rsh_exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two halves' tolerances, weighted by the functional's exchange
+    /// coefficients, add up to at most the requested one, and neither is ever
+    /// looser than it.
+    #[test]
+    fn the_rsh_halves_share_one_tolerance() {
+        // CAM-B3LYP, wB97X, HSE06, a weight above one, a negative one.
+        for (sr, lr) in [
+            (0.19, 0.65),
+            (0.157706, 1.0),
+            (0.25, 0.0),
+            (0.0, 1.5),
+            (-0.3, 1.0),
+        ] {
+            let share = RshKRequest::local_share(1e-5, (sr, lr));
+            assert!(share <= 1e-5, "({sr}, {lr}): {share:e}");
+            let total = (sr.abs() + lr.abs()) * share;
+            assert!(total <= 1e-5 * (1.0 + 1e-15), "({sr}, {lr}): {total:e}");
+        }
+    }
 
     /// The band an f32 RI-J conversion counts beside it is placed by the
     /// budget alone: the same figure whether the live DF-K band stayed in core

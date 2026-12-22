@@ -65,9 +65,12 @@
 //!
 //! # Not covered
 //!
-//! The pair-major tensor is built for the Coulomb operator only, so
-//! range-separated hybrids, the f32 and device tiers and the density path
-//! keep their (aux-major, dense) routes. On several MPI ranks each rank plans
+//! The f32 and device tiers and the density path keep their (aux-major,
+//! dense) routes. A range-separated hybrid takes this route on one rank, with
+//! one pair-major tensor for `erfc` and one for `erf`
+//! (`DfK::try_pair_major_attenuated`) and `tol` shared between them
+//! ([`RshKRequest::local_share`](crate::fock_assembly::RshKRequest::local_share)).
+//! On several MPI ranks each rank plans
 //! from its own aux band against `tol · w / naux` (its share of the rows), so
 //! the ranks' bounds sum to at most `tol`.
 //!

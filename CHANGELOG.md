@@ -55,9 +55,18 @@ the files only.
   def2-SVP / def2-universal-jkfit water chains, 4 threads, `tol = 1e-6`:
   144 atoms 210 s -> 64 s, energy within 1.8e-12 Ha of the dense route;
   error per water constant with chain length, two separated chains within
-  1.3e-11 Ha of twice one (at `1e-4`). Range-separated hybrids keep the
-  aux-major RI-K, unchanged. See *SCF: Local RI-K* for the bound, the
-  measured errors per tolerance and the related methods.
+  1.3e-11 Ha of twice one (at `1e-4`). See *SCF: Local RI-K* for the
+  bound, the measured errors per tolerance and the related methods.
+- **Local RI-K for range-separated hybrids, under the same `ri_k_local`.** Set,
+  the short-range (`erfc`) and long-range (`erf`) fitted exchange are held as
+  pair-major tensors and take the local route, sharing the one tolerance
+  according to the functional's coefficients. The fit is unchanged; the `erf`
+  tensor holds only its metric's kept modes, and the guess iteration goes
+  through the density's eigenfactor. Unset, on several MPI ranks, or when the
+  two tensors do not fit the memory budget together, the aux-major route runs
+  as before. ωB97X / def2-SVP water chains, 4 threads, `tol = 1e-6`: 72 atoms
+  107 s -> 24 s, 96 atoms 406 s -> 38 s, energies within 1.3e-11 Ha of the
+  dense pair-major route up to 144 atoms.
 
 - **Route capability table and up-front refusals.** The method-kind route
   lists the CLI checks (gradient, open-shell, IEF-PCM and X2C-1e kinds) moved

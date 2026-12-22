@@ -409,7 +409,8 @@ impl PairLayout {
 /// stored pair, and J, K and the unpacked blocks it returns are that band's
 /// partial sums; the caller all-reduces them ([`PairJ`], `DfK`).
 pub struct PairMajor {
-    /// Auxiliary functions of the whole fit (the metric's dimension).
+    /// Rows of the whole fit: the metric's dimension, or the modes it keeps
+    /// ([`PairMajor::fill_dress_modes`]).
     naux: usize,
     /// The aux rows held, `[p0, p1)`: `(0, naux)` on one rank.
     rows: (usize, usize),
@@ -488,6 +489,37 @@ impl PairPlan<'_> {
                 tensor
             }
         };
+        tensor.rot = rot.map(|basis| Rotation {
+            forward: basis.ao_transpose(DerivRotMutant::None),
+            t: basis.dense_t(),
+            basis,
+        });
+        Ok(tensor)
+    }
+
+    /// Fill and dress the planned tensor with a rectangular factor: `m` is
+    /// `(modes, naux)` with `MᵀM` the (truncated) inverse metric, and the
+    /// tensor holds `modes` rows ([`PairMajor::fill_dress_modes`]). The plan
+    /// must have been made for `modes` rows ([`PairMajor::plan_rows`]) on one
+    /// rank.
+    pub(crate) fn build_modes(self, m: &Array2<f64>) -> Result<PairMajor, FerricError> {
+        use ferric_integrals::contraction_rotation::DerivRotMutant;
+        let PairPlan {
+            op,
+            obs,
+            dfbs,
+            rot,
+            layout,
+            ctx,
+            charge,
+        } = self;
+        if ctx.is_some() {
+            return Err(FerricError::General(
+                "pair-major modes: the rectangular dressing runs on one rank".into(),
+            ));
+        }
+        let ints = rot.as_ref().map_or(obs, |r| &r.prep);
+        let mut tensor = PairMajor::fill_dress_modes(op, (ints, dfbs), layout, m, charge)?;
         tensor.rot = rot.map(|basis| Rotation {
             forward: basis.ao_transpose(DerivRotMutant::None),
             t: basis.dense_t(),
@@ -637,6 +669,10 @@ fn check_factor(what: &str, m: &Array2<f64>, naux: usize) -> Result<(), FerricEr
 /// shell ranges of an MPI set-up (`LowerColumns`) reproduce the single-rank
 /// tensor bit for bit.
 pub(crate) const DRESS_CALL_COLS: usize = 512;
+
+/// Raw `(P|μν)` bytes generated at once by [`PairMajor::fill_dress_modes`].
+/// Fixed, so the blocks depend on the layout only.
+const MODES_RAW_BYTES: usize = 256 * 1024 * 1024;
 
 /// One `DTRMM` call of [`dress_lower`]: its pieces `(μ, first column of μ,
 /// columns)`, in order, filling at most [`DRESS_CALL_COLS`] columns.
@@ -1009,6 +1045,122 @@ impl PairMajor {
         Ok(())
     }
 
+    /// The tensor `B = M (P|μν)` for a rectangular factor `m` (`modes × naux`):
+    /// raw columns are generated a block of shells at a time
+    /// ([`MODES_RAW_BYTES`] of them), dressed out of place into the tensor's
+    /// `modes` rows and dropped, so the undressed tensor is never held.
+    ///
+    /// For the truncated eigenfactor `M = λ^{-1/2} Uᵀ` of a metric with
+    /// near-null modes (the long-range `erf(ωr)/r` one) `MᵀM` is the same
+    /// truncated `V⁻¹` as the square `V^{-1/2}` gives, so K is the same, on
+    /// `modes ≤ naux` rows. A column's bits depend on its own values and `m`
+    /// only up to the fixed [`DRESS_CALL_COLS`] blocking, never on the thread
+    /// count.
+    fn fill_dress_modes(
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        layout: PairLayout,
+        m: &Array2<f64>,
+        charge: Reservation,
+    ) -> Result<Self, FerricError> {
+        use ferric_core::timing::Stage;
+        let (modes, naux) = m.dim();
+        if naux != dfbs.nbasis() || !layout.matches(obs) {
+            return Err(FerricError::General(format!(
+                "pair-major modes: the metric factor is {:?} for {} aux functions, or the \
+                 layout was built for another orbital basis",
+                m.dim(),
+                dfbs.nbasis()
+            )));
+        }
+        let m = m.as_standard_layout();
+        let mptr = m.as_ptr() as usize;
+        let mut data = ferric_core::memory::vec_zeros_huge_paged(layout.stored() * modes);
+        let raw_bytes = layout.stored_lower() * naux * 8;
+        let blocks = layout.split_shells(
+            (0, obs.nshells()),
+            raw_bytes.div_ceil(MODES_RAW_BYTES).max(1),
+        );
+        // Soft: the block is a small fixed size beside the tensor.
+        let _scratch = ferric_core::memory::pool::try_reserve_global(
+            "DF pair-major raw block",
+            MODES_RAW_BYTES.min(raw_bytes),
+        );
+        for shells in blocks {
+            let t = Stage::start("dfpair:fill");
+            let raw = LowerColumns::fill(op, (obs, dfbs), &layout, shells)?;
+            t.end();
+            let t = Stage::start("dfpair:dress");
+            let base = SharedMut(data.as_mut_ptr());
+            if modes > 0 && naux > 0 {
+                dress_calls(&layout, raw.mus).into_par_iter().for_each_init(
+                    Vec::new,
+                    |buf: &mut Vec<f64>, call| {
+                        // Padded to the fixed width, as `dress_lower` does.
+                        buf.resize((naux + modes) * DRESS_CALL_COLS, 0.0);
+                        let (x, y) = buf.split_at_mut(naux * DRESS_CALL_COLS);
+                        let mut at = 0usize;
+                        for &(mu, k, n) in &call {
+                            let c = (raw.starts[mu - raw.mus.0] + k) * naux;
+                            x[at..at + n * naux].copy_from_slice(&raw.data[c..c + n * naux]);
+                            at += n * naux;
+                        }
+                        x[at..].fill(0.0);
+                        let (mi, ni, ki) = (modes as i32, DRESS_CALL_COLS as i32, naux as i32);
+                        let (one, zero) = (1.0f64, 0.0f64);
+                        // SAFETY: the row-major `modes × naux` factor is the
+                        // column-major `naux × modes` one, transposed here;
+                        // `x` and `y` hold DRESS_CALL_COLS columns.
+                        unsafe {
+                            dgemm_(
+                                c"T".as_ptr().cast(),
+                                c"N".as_ptr().cast(),
+                                &mi,
+                                &ni,
+                                &ki,
+                                &one,
+                                mptr as *const f64,
+                                &ki,
+                                x.as_ptr(),
+                                &ki,
+                                &zero,
+                                y.as_mut_ptr(),
+                                &mi,
+                            );
+                        }
+                        let mut at = 0usize;
+                        for &(mu, k, n) in &call {
+                            // SAFETY: columns `[k, k + n)` of `mu` belong to
+                            // this call only and lie inside `data`.
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(
+                                    y.as_ptr().add(at),
+                                    base.ptr().add((layout.sig_start[mu] + k) * modes),
+                                    n * modes,
+                                );
+                            }
+                            at += n * modes;
+                        }
+                    },
+                );
+            }
+            t.end();
+        }
+        let t = Stage::start("dfpair:dress-mirror");
+        mirror_upper(&layout, modes, &mut data);
+        t.end();
+        Ok(Self {
+            naux: modes,
+            rows: (0, modes),
+            layout,
+            data,
+            k_scratch: std::sync::Mutex::new(KScratch::default()),
+            col_norms: std::sync::OnceLock::new(),
+            rot: None,
+            _charge: charge,
+        })
+    }
+
     /// The set-up on several ranks ([`PairMajor::build_on`]): this rank fills
     /// and dresses the `ν ≤ μ` columns of its shells
     /// ([`PairLayout::shell_ranges`]) for every aux row, then one
@@ -1376,6 +1528,46 @@ impl PairMajor {
         level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
         budget_bytes: usize,
     ) -> Result<Option<PairPlan<'b>>, FerricError> {
+        let screen = (q_aux_max, thresh);
+        Self::plan_rows(
+            ctx,
+            op,
+            (obs, dfbs),
+            screen,
+            level,
+            (budget_bytes, dfbs.nbasis()),
+        )
+    }
+
+    /// Bytes of the one-rank tensor [`Self::plan`] would charge, without
+    /// charging it.
+    pub(crate) fn planned_bytes(
+        op: Operator,
+        (obs, dfbs): (&PreparedBasis, &PreparedBasis),
+        (q_aux_max, thresh): (f64, f64),
+        level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
+    ) -> Result<usize, FerricError> {
+        use ferric_integrals::contraction_rotation::RotatedBasis;
+        let rot = match level {
+            Some(level) => RotatedBasis::detect_prepared(obs, level)?,
+            None => None,
+        };
+        let ints = rot.as_ref().map_or(obs, |r| &r.prep);
+        let layout = PairLayout::schwarz(op, ints, q_aux_max, thresh)?;
+        Ok(layout.tensor_bytes(dfbs.nbasis()))
+    }
+
+    /// [`Self::plan_on`] for a tensor of `naux` dressed rows, which is fewer
+    /// than the aux functions when the metric's near-null modes are dropped
+    /// ([`PairPlan::build_modes`], one rank).
+    pub(crate) fn plan_rows<'b>(
+        ctx: &ParallelContext,
+        op: Operator,
+        (obs, dfbs): (&'b PreparedBasis, &'b PreparedBasis),
+        (q_aux_max, thresh): (f64, f64),
+        level: Option<ferric_integrals::contraction_rotation::RotationLevel>,
+        (budget_bytes, naux): (usize, usize),
+    ) -> Result<Option<PairPlan<'b>>, FerricError> {
         use ferric_integrals::contraction_rotation::RotatedBasis;
         let t = ferric_core::timing::Stage::start("dfpair:rotate");
         let rot = match level {
@@ -1387,7 +1579,6 @@ impl PairMajor {
         let t = ferric_core::timing::Stage::start("dfpair:schwarz");
         let layout = PairLayout::schwarz(op, ints, q_aux_max, thresh)?;
         t.end();
-        let naux = dfbs.nbasis();
         let (need, held, ctx) = if ctx.reduces() {
             let Some(peak) = layout.rank_peak_bytes(naux, ctx.rank, ctx.size) else {
                 return Ok(None);
