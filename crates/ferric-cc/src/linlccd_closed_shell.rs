@@ -313,11 +313,13 @@ fn full_plan(
                 Lifetime::Transient,
             );
         }
-        Some(LadderRoute::Ri { block }) => plan.reserve(
-            "RI pp ladder scratch (packed tau+-, a-block panel, Z+- rows)",
-            ri_ladder_undressed_scratch_elems(no, nv, block),
-            Lifetime::Transient,
-        ),
+        Some(LadderRoute::Ri { block }) => {
+            plan.reserve(
+                "RI pp ladder scratch (packed tau+-, a-block panel, Z+- rows)",
+                ri_ladder_undressed_scratch_elems(no, nv, block),
+                Lifetime::Transient,
+            );
+        }
         None => {}
     }
     plan

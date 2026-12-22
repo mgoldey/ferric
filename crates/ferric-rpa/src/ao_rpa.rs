@@ -611,8 +611,8 @@ pub fn ao_rpa_correlation_energy(
     b_ov_fallback: Option<&Array2<f64>>,
 ) -> Result<(f64, usize, usize, usize), FerricError> {
     use ferric_core::memory::plan::{Lifetime, MemoryPlan};
-    use ferric_integrals::blas_threads::with_blas_threads;
     use ferric_core::worker_width::{ordered_waves, WorkerWidth};
+    use ferric_integrals::blas_threads::with_blas_threads;
     use ndarray_linalg::{Eigh, UPLO};
 
     // Fail-fast size guard, mirroring `ao_rpa_correlation_energy_minimax`'s.
