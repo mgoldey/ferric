@@ -127,7 +127,13 @@ def validation_only(source):
     way does not count, so a doubtful file must leave a result."""
 
     def marked(nodes):
-        return any("pytest.mark.validation" in ast.unparse(n) for n in nodes)
+        return any(
+            isinstance(n, ast.Attribute)
+            and n.attr == "validation"
+            and ast.unparse(n.value) == "pytest.mark"
+            for node in nodes
+            for n in ast.walk(node)
+        )
 
     def ordinary(body):
         for node in body:
@@ -139,14 +145,14 @@ def validation_only(source):
                     return True
         return False
 
-    body = ast.parse(source).body
+    tree = ast.parse(source)
+    body = tree.body
     module_marks = [
         n.value
         for n in body
         if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "pytestmark"
     ]
-    has_validation = "pytest.mark.validation" in source
-    return has_validation and (marked(module_marks) or not ordinary(body))
+    return marked([tree]) and (marked(module_marks) or not ordinary(body))
 
 
 def missing_results(files, times, root=ROOT):
