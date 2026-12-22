@@ -15,7 +15,9 @@ The chapter covers only what the code commits:
 - section @sec:cross-term, second order in a split interaction;
 - section @sec:two-formulations, the two formulations `rs_mp2_lr_rpa` evaluates, and
   the terf long range, whose kernel is not positive definite;
-- section @sec:shared-intermediates, the intermediates the two kernels share.
+- section @sec:shared-intermediates, the intermediates the two kernels share;
+- section @sec:matched-local, the error of a local form of the second-order terms,
+  whose pieces are in the code and whose driver is not.
 
 Sections @sec:ring-series, @sec:coloring-the-rings, @sec:omega-scale-law and @sec:measurements are deferred until the work they draw on is
 published.

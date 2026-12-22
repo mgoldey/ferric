@@ -187,6 +187,7 @@
   - [26.5 The $\omega$-scale law](26-rs-mp2-rpa/05-omega-scale-law.md)
   - [26.6 Shared intermediates across the two kernels](26-rs-mp2-rpa/06-shared-intermediates.md)
   - [26.7 What was measured, and what does not work](26-rs-mp2-rpa/07-measurements.md)
+  - [26.8 A local form with matched subtraction](26-rs-mp2-rpa/08-matched-local.md)
 - [27. ML integration touchpoints](27-ml/index.md)
   - [27.1 The NPZ feature bundle](27-ml/01-npz-bundle.md)
   - [27.2 Electrostatic features and atomic charges](27-ml/02-electrostatics-and-charges.md)

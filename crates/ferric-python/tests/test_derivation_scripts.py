@@ -130,6 +130,37 @@ CASES = [
         ],
     ),
     (
+        "rs_mp2_rpa_matched_local_sympy.py",
+        10,
+        [
+            (
+                "return -2.0 * np.dot(self.galerkin(j, keep), j)",
+                "return -1.0 * np.dot(self.galerkin(j, keep), j)",
+                "FAIL [complete-set]",
+            ),
+            (
+                "return 2.0 * d_s @ self.a @ (d_c + d_l) - swap(d_c) @ self.a @ d_c",
+                "return 2.0 * d_s @ self.a @ d_s - swap(d_c) @ self.a @ d_c",
+                "FAIL [matched-error]",
+            ),
+            (
+                "return keep  # swap-closed",
+                "return one_sided(keep)",
+                "FAIL [second-order]",
+            ),
+            (
+                "return (mp.erfc(om * (r - r0)) + mp.erfc(om * (r + r0))) / 2  # SWITCH",
+                "return mp.erfc(om * (r + r0))",
+                "FAIL [far-pair]",
+            ),
+            (
+                "schur = aee - aek @ np.linalg.solve(m.a[np.ix_(k, k)], aek.T)",
+                "schur = aee",
+                "FAIL [element-jump]",
+            ),
+        ],
+    ),
+    (
         "rpa_terf_signed_fit_sympy.py",
         15,
         [
