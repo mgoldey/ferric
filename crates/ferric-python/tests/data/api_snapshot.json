@@ -10797,6 +10797,11 @@
    {
     "default": "None",
     "kind": "KEYWORD_ONLY",
+    "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
     "name": "qp_continuation"
    },
    {
@@ -10813,11 +10818,6 @@
     "default": "None",
     "kind": "KEYWORD_ONLY",
     "name": "df_k_aux"
-   },
-   {
-    "default": "None",
-    "kind": "KEYWORD_ONLY",
-    "name": "scf_ri_k_local"
    }
   ],
   "run_irc": [
@@ -15562,6 +15562,11 @@
    {
     "default": "None",
     "kind": "KEYWORD_ONLY",
+    "name": "scf_ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "KEYWORD_ONLY",
     "name": "qp_continuation"
    },
    {
@@ -15578,11 +15583,6 @@
     "default": "None",
     "kind": "KEYWORD_ONLY",
     "name": "df_k_aux"
-   },
-   {
-    "default": "None",
-    "kind": "KEYWORD_ONLY",
-    "name": "scf_ri_k_local"
    }
   ],
   "run_u_pdep_rpa": [

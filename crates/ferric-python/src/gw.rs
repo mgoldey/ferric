@@ -256,7 +256,7 @@ fn with_continuation(
     trunc_thresh=None, eigensolver_conv_thresh=None,
     k_builder=None, chi0_sparsity=None, memory_budget_gb=None,
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,scf_df_guess=None, save_reference=None, read_reference=None, reference_file=None, read_reference_other_build=false,
-    *, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None, scf_ri_k_local=None))]
+    *, scf_ri_k_local=None, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_gw(
     py: Python<'_>,
@@ -288,11 +288,11 @@ pub(crate) fn run_gw(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
+    scf_ri_k_local: Option<f64>,
     qp_continuation: Option<&str>,
     contour_max_w_evals: Option<usize>,
     df_j_aux: Option<crate::AuxArg>,
     df_k_aux: Option<crate::AuxArg>,
-    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyGwResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
@@ -585,7 +585,7 @@ impl PyUGwResult {
     scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None,
     save_reference=None, read_reference=None, reference_file=None,
     read_reference_other_build=false,
-    *, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None, scf_ri_k_local=None,
+    *, scf_ri_k_local=None, qp_continuation=None, contour_max_w_evals=None, df_j_aux=None, df_k_aux=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_u_gw(
@@ -618,11 +618,11 @@ pub(crate) fn run_u_gw(
     read_reference: Option<String>,
     reference_file: Option<String>,
     read_reference_other_build: bool,
+    scf_ri_k_local: Option<f64>,
     qp_continuation: Option<&str>,
     contour_max_w_evals: Option<usize>,
     df_j_aux: Option<crate::AuxArg>,
     df_k_aux: Option<crate::AuxArg>,
-    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyUGwResult> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule

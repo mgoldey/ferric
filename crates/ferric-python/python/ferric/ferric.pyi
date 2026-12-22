@@ -8665,11 +8665,11 @@ def run_gw(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     *,
+    scf_ri_k_local: float | None = None,
     qp_continuation: str | None = None,
     contour_max_w_evals: int | None = None,
     df_j_aux: str | BasisSet | None = None,
     df_k_aux: str | BasisSet | None = None,
-    scf_ri_k_local: float | None = None,
 ) -> GwResult:
     """Closed-shell G0W0/COHSEX/evGW0/evGW on an RHF or RKS reference.
 
@@ -8751,11 +8751,11 @@ def run_u_gw(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
     *,
+    scf_ri_k_local: float | None = None,
     qp_continuation: str | None = None,
     contour_max_w_evals: int | None = None,
     df_j_aux: str | BasisSet | None = None,
     df_k_aux: str | BasisSet | None = None,
-    scf_ri_k_local: float | None = None,
 ) -> UGwResult:
     """Open-shell U-G0W0/U-COHSEX/U-evGW0/U-evGW on a UHF/ROHF (UKS/ROKS with
     ``xc``) reference.
