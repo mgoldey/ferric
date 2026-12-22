@@ -154,9 +154,10 @@ pub fn parse_max_threads(config: &str) -> Option<usize> {
 /// (see the module doc).
 pub const ONE_BLAS_THREAD_ONLY: bool = cfg!(windows);
 
-/// Say once that a user's request for `requested` BLAS threads is not followed
-/// ([`ONE_BLAS_THREAD_ONLY`]). The default, which nobody asked for, is silent.
-fn warn_if_one_thread_only(requested: usize) {
+/// A BLAS thread count the user asked for, floored at 1. Says once when it is
+/// not followed ([`ONE_BLAS_THREAD_ONLY`]); the default, which nobody asked
+/// for, does not come through here.
+fn user_request(requested: usize) -> usize {
     static WARNED: Once = Once::new();
     if ONE_BLAS_THREAD_ONLY && requested > 1 {
         WARNED.call_once(|| {
@@ -166,6 +167,7 @@ fn warn_if_one_thread_only(requested: usize) {
             );
         });
     }
+    requested.max(1)
 }
 
 /// The thread count OpenBLAS will actually run for a request of `requested`:
@@ -278,14 +280,13 @@ pub fn init_threading_with(rayon_threads: Option<usize>) {
         .stack_size(stack)
         .build_global();
 
-    warn_if_one_thread_only(env_serial_blas_threads_with(|k| std::env::var(k).ok()).unwrap_or(1));
+    let _ = env_serial_blas_threads_with(|k| std::env::var(k).ok()).map(user_request);
 
     // Respect an explicit user override (any value, including >1 for a caller
     // who deliberately wants multi-threaded BLAS inside rayon regions).
     if let Ok(v) = std::env::var("OPENBLAS_NUM_THREADS") {
         if let Ok(n) = v.trim().parse::<usize>() {
-            warn_if_one_thread_only(n);
-            let n = effective_blas_threads(n) as c_int;
+            let n = effective_blas_threads(user_request(n)) as c_int;
             set_count(n);
             // What OpenBLAS took (clamped to its MAX_THREADS), not the request.
             let baseline = unsafe { openblas_get_num_threads() }.max(1);
@@ -327,8 +328,7 @@ pub fn resolve_rayon_threads(env: Option<&str>, requested: Option<usize>) -> Opt
 /// (`None`). The CLI calls this from `[parallel] blas_threads`; Python exposes
 /// it as `ferric.set_blas_threads`.
 pub fn set_serial_blas_threads(n: Option<usize>) {
-    warn_if_one_thread_only(n.unwrap_or(1));
-    EXPLICIT_SERIAL.store(n.map_or(0, |n| n.max(1)), Ordering::SeqCst);
+    EXPLICIT_SERIAL.store(n.map_or(0, user_request), Ordering::SeqCst);
 }
 
 /// The value last given to [`set_serial_blas_threads`], if any.
@@ -646,6 +646,11 @@ mod tests {
         move |k: &str| (k == "FERRIC_BLAS_THREADS").then(|| v.to_string())
     }
 
+    /// The live resolver with `FERRIC_BLAS_THREADS=v`.
+    fn opt_in_at(v: &'static str) -> usize {
+        opt_in_blas_threads_with(env(v))
+    }
+
     #[test]
     fn serial_blas_threads_default_is_the_rayon_pool_size() {
         assert_eq!(resolve_serial_blas_threads(None, |_| None, 6), 6);
@@ -741,10 +746,7 @@ mod tests {
         let got = opt_in_blas_threads_with(env("5"));
         set_serial_blas_threads(None);
         assert_eq!(got, 1, "set_serial_blas_threads(Some(1)) must win over env");
-        assert_eq!(
-            opt_in_blas_threads_with(env("5")),
-            effective_blas_threads(5)
-        );
+        assert_eq!(opt_in_at("5"), effective_blas_threads(5));
     }
 
     #[test]
@@ -752,10 +754,7 @@ mod tests {
         // `explicit_setting_wins_over_env` writes the setting read here.
         let _g = lock_thread_state();
         // Outside rayon: honors the (injected) env var.
-        assert_eq!(
-            opt_in_blas_threads_with(env("4")),
-            effective_blas_threads(4)
-        );
+        assert_eq!(opt_in_at("4"), effective_blas_threads(4));
         // Inside a rayon worker: 1, whatever is set — a parallel region runs
         // at the baseline (this is how the SAD free-atom SCFs, which run in a
         // one-thread pool, stay single-threaded).
