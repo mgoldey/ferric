@@ -2393,6 +2393,57 @@ mod drpa_phase_tests {
     use super::*;
     use ferric_core::memory::pool::{install_global, MemoryPool, Reservation};
 
+    /// The Davidson subspace is the numeric budget's at two readings of free
+    /// memory that would each have given another size, strictly between the
+    /// floor and the request; a reading that holds fewer vectors takes those
+    /// and says so.
+    #[test]
+    fn the_davidson_subspace_does_not_follow_free_memory() {
+        use ferric_core::memory::{
+            choices, override_available_ram_for_test, pool::clear_global, resolve_budget_bytes,
+            NOMINAL_BUDGET_BYTES,
+        };
+        const GIB: usize = 1 << 30;
+        let _env_lock = TEST_BUDGET_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let _env = BudgetEnvCleared::new();
+        let config = PdepRpaConfig {
+            eigensolver: Eigensolver::Davidson,
+            ..Default::default()
+        };
+        let naux = 10_000;
+        let per_vec = naux * 8 * 4;
+        // The subspace, what a quarter of the live budget holds, and whether
+        // live memory changed the choice.
+        let at = |available: usize| {
+            override_available_ram_for_test(Some(available));
+            install_global(MemoryPool::with_capacity_bytes(available));
+            let live = resolve_budget_bytes(config.memory_budget_bytes);
+            let vecs = davidson_max_vecs(&config, naux);
+            let mut site = choices::snapshot();
+            site.retain(|c| c.site == "pdep-davidson");
+            clear_global();
+            override_available_ram_for_test(None);
+            assert_eq!(site.len(), 1);
+            (vecs, live / 4 / per_vec, site[0].changed.is_some())
+        };
+        let (lean, roomy) = (at(12 * GIB), at(24 * GIB));
+        assert!(
+            DAVIDSON_MIN_VECS < lean.1 && lean.1 < roomy.1 && roomy.1 < 3 * naux,
+            "vacuous: the readings give {} and {} vectors",
+            lean.1,
+            roomy.1
+        );
+        let nominal = NOMINAL_BUDGET_BYTES / 4 / per_vec;
+        assert_eq!((lean.0, lean.2), (nominal, false));
+        assert_eq!((roomy.0, roomy.2), (nominal, false));
+        let short = at(4 * GIB);
+        assert!(short.1 < nominal);
+        assert_eq!((short.0, short.2), (short.1, true));
+    }
+
     /// Catches: the panel tier decided by the scratch of the live workers, so
     /// that a pool with room for two workers' scratch but not eight ran full
     /// width at two threads and panelled at eight (other last bits of ε̃).
