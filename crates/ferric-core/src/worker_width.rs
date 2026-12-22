@@ -168,6 +168,28 @@ impl WorkerWidth {
         }
     }
 
+    /// Run `f`, whose fan-outs take no wave, on at most
+    /// [`WorkerWidth::run_width`] threads: in place when the budget holds the
+    /// whole pool, else in a pool of the narrower width. Only for work whose
+    /// bits do not depend on the pool it runs in (no threaded BLAS in `f`).
+    pub fn install<R: Send>(
+        &self,
+        what: &'static str,
+        f: impl FnOnce() -> R + Send,
+    ) -> Result<R, FerricError> {
+        let run = self.run_width(what);
+        if run >= rayon::current_num_threads() {
+            return Ok(f());
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(run)
+            .build()
+            .map_err(|e| {
+                FerricError::General(format!("{what}: a pool of {run} threads failed: {e}"))
+            })?;
+        Ok(pool.install(f))
+    }
+
     /// The bytes held at `workers` concurrent workers (resident + scratch).
     pub fn bytes_at(&self, workers: usize) -> usize {
         self.floor_bytes.saturating_add(
@@ -238,6 +260,27 @@ where
     Ok(())
 }
 
+/// Run `body(scratch, tile)` over owned `tiles`, at most `wave` at once
+/// (`init` builds one scratch per rayon task): the write-in-place sibling of
+/// [`try_ordered_waves`] for tasks that own disjoint pieces of an output.
+pub fn tile_waves<I: Send, S, E: Send>(
+    tiles: Vec<I>,
+    wave: usize,
+    init: impl Fn() -> S + Sync + Send,
+    body: impl Fn(&mut S, I) -> Result<(), E> + Sync + Send,
+) -> Result<(), E> {
+    let mut rest = tiles.into_iter();
+    loop {
+        let part: Vec<I> = rest.by_ref().take(wave.max(1)).collect();
+        if part.is_empty() {
+            return Ok(());
+        }
+        part.into_par_iter()
+            .map_init(&init, &body)
+            .collect::<Result<(), E>>()?;
+    }
+}
+
 /// Run `body(i, slab_i, slot_i)` over the axis-0 slabs of `t` and the
 /// matching `slots`, in waves of at most `wave` concurrent slabs: the
 /// write-in-place sibling of [`ordered_waves`] for kernels that fill one slab
@@ -291,6 +334,21 @@ mod tests {
             let mut seen = Vec::new();
             ordered_waves(10, wave, |i| i * i, |i, r| seen.push((i, r)));
             assert_eq!(seen, (0..10).map(|i| (i, i * i)).collect::<Vec<_>>());
+        }
+    }
+
+    /// `install` narrows the pool `f` sees to the admitted width, and leaves
+    /// the caller's pool alone when the budget holds it.
+    #[test]
+    fn install_runs_in_a_pool_of_the_admitted_width() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(8)
+            .build()
+            .unwrap();
+        for (budget, threads) in [(10, 1), (30, 3), (80, 8), (1000, 8)] {
+            let w = WorkerWidth::admit("t", 0, 10, budget).unwrap();
+            let seen = pool.install(|| w.install("t", rayon::current_num_threads).unwrap());
+            assert_eq!(seen, threads, "budget {budget}");
         }
     }
 

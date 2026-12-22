@@ -422,6 +422,42 @@ pub fn krsgdf_sr_bins_case(bs: &BasisSet, aux_bs: &BasisSet, threads: &[usize]) 
     }
 }
 
+/// The k-point SR walks are admitted with ONE task's scratch and widen into
+/// the rest of the budget: the same verdict at 1 and 8 threads, refused a byte
+/// below it, and the same bins at every width.
+pub fn krsgdf_sr_admission_ignores_the_thread_count_body() {
+    let cell = h2_cell(4.0);
+    let prep = prep_for(&cell, &pyscf_sto3g_h());
+    let aux = prep_for(&cell, &et_sp_aux());
+    assert!(aux.nshells().pow(2) > 8, "vacuous: few metric tasks");
+    let mesh = KPointMesh::gamma_centred(&cell, [1, 1, 3]).unwrap();
+    // One task: R_T residues of an orbital shell pair times every aux
+    // function, or of an aux shell pair.
+    let widest = |p: &PreparedBasis| p.shell_dims().iter().copied().max().unwrap();
+    let r_t = 3;
+    let one = r_t * (widest(&prep).pow(2) * aux.nbasis()).max(widest(&aux).pow(2)) * 8;
+    let run = |threads: usize, budget: usize| {
+        let cfg = RsGdfConfig {
+            budget_bytes: Some(budget),
+            ..gdf_cfg()
+        };
+        in_pool(threads, || {
+            sr_bins_parallel_and_serial(&cell, &prep, &aux, &mesh, &cfg)
+        })
+    };
+    let [(j2, j3, ..), _] = run(1, AMPLE).expect("ample budget");
+    assert!(live_bins(&j3) > 0, "vacuous J3");
+    for threads in [1, 8] {
+        assert!(run(threads, one - 1).is_err(), "{threads} threads");
+        for budget in [one, 3 * one] {
+            let what = format!("{threads} threads, {budget} bytes");
+            let [(a, b, ..), _] = run(threads, budget).expect(&what);
+            assert_bins_bitwise(&a, &j2, &what);
+            assert_bins_bitwise(&b, &j3, &what);
+        }
+    }
+}
+
 pub fn hcore_kpts_sr_attraction_is_bitwise_across_threads_and_vs_serial_body() {
     hcore_kpts_sr_attraction_case(&sp_basis_h(), &THREADS);
 }

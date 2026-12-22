@@ -659,27 +659,6 @@ fn packed_tiles<T>(
     tiles
 }
 
-/// Run `body(scratch, tile)` over owned `tiles`, at most `wave` at once
-/// (`init` builds one scratch per rayon task).
-fn tile_waves<I: Send, S, E: Send>(
-    tiles: Vec<I>,
-    wave: usize,
-    init: impl Fn() -> S + Sync + Send,
-    body: impl Fn(&mut S, I) -> Result<(), E> + Sync + Send,
-) -> Result<(), E> {
-    use rayon::prelude::*;
-    let mut rest = tiles.into_iter();
-    loop {
-        let part: Vec<I> = rest.by_ref().take(wave.max(1)).collect();
-        if part.is_empty() {
-            return Ok(());
-        }
-        part.into_par_iter()
-            .map_init(&init, &body)
-            .collect::<Result<(), E>>()?;
-    }
-}
-
 /// `acc += m[p0.., q0..q1] · rblk` for one packed Q block `rblk` `(q, pair)`,
 /// tile-parallel over the rayon pool (one-thread BLAS per tile). `acc` row 0 is
 /// global aux row `p0`. The routes
@@ -741,7 +720,7 @@ fn dress_resident_into_packed(
             "dress: the fast path needs a dense or packed in-core raw".into(),
         ));
     }
-    tile_waves(
+    ferric_core::worker_width::tile_waves(
         packed_tiles(acc),
         wave,
         Vec::<f64>::new,
