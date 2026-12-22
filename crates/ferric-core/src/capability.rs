@@ -111,6 +111,7 @@ pub const OPEN_SHELL_ENERGY_KINDS: &[&str] = &[
     "att-rimp2",
     "scs-mp2",
     "scs-mp2-2terfc",
+    "laplace-sos-mp2",
     "rs-mp2-rpa",
     "pdep-rpa",
     "gw",

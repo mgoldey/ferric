@@ -5381,8 +5381,9 @@ impl ScfCfg {
 /// `ferric_mp2::u_rimp2::ri_mp2_spin_components_any` (`E_OS = E_αβ`,
 /// `E_SS = E_αα + E_ββ`) and `rs-mp2-rpa` the spin-summed U-dRPA, all on a UHF
 /// reference (energy only for `rs-mp2-rpa`; the others also have the
-/// unrestricted gradient; their local paths stay closed-shell). `opmp3` runs
-/// its own ROHF/ROKS reference, energy only.
+/// unrestricted gradient; their local paths stay closed-shell).
+/// `laplace-sos-mp2` takes it in its `mo` formulation. `opmp3` runs its
+/// own ROHF/ROKS reference, energy only.
 /// `tda`/`tddft` run the
 /// spin-conserving unrestricted response on a UHF/UKS reference (ROHF/ROKS is
 /// refused by `ferric_tddft::run_tddft`). `ksdft` on an open-shell
@@ -5767,6 +5768,15 @@ impl Config {
     pub fn validate_multiplicity(&self, multiplicity: usize) -> Result<(), String> {
         let kind = self.method.kind.as_str();
         let task = self.method.task.as_str();
+        if let ("laplace-sos-mp2", true, Some(form @ ("ao" | "ao-sparse" | "local"))) =
+            (kind, multiplicity > 1, self.mp2.sos_formulation.as_deref())
+        {
+            return Err(format!(
+                "[mp2] sos_formulation = \"{form}\" requires a closed-shell (restricted) \
+                 reference, but the molecule has multiplicity = {multiplicity}; use \
+                 sos_formulation = \"mo\" (the default) for an open-shell molecule"
+            ));
+        }
         if multiplicity <= 1 || open_shell_kinds(task).contains(&kind) {
             return Ok(());
         }
@@ -7011,7 +7021,7 @@ mod compat_guard_tests {
 
     /// The kinds with an open-shell route for `task = "energy"`, spelled out
     /// here independently of `OPEN_SHELL_ENERGY_KINDS`.
-    const OPEN_SHELL_ENERGY_EXPECTED: [&str; 19] = [
+    const OPEN_SHELL_ENERGY_EXPECTED: [&str; 20] = [
         "uhf",
         "rohf",
         "ksdft",
@@ -7020,6 +7030,7 @@ mod compat_guard_tests {
         "att-rimp2",
         "scs-mp2",
         "scs-mp2-2terfc",
+        "laplace-sos-mp2",
         "rs-mp2-rpa",
         "pdep-rpa",
         "gw",
@@ -7456,7 +7467,7 @@ mod compat_guard_tests {
             "eom-ccsd",
             "drpa",
             "linlccd",
-            "laplace-sos-mp2",
+            "laplace-mp2",
             "bse-tda",
             "wb97x-l-v",
         ] {
@@ -7532,6 +7543,21 @@ mod compat_guard_tests {
                 cfg(kind, "energy", "").validate_multiplicity(2).is_ok(),
                 "{kind}"
             );
+        }
+    }
+
+    /// Laplace SOS-MP2 has an open shell in its `mo` formulation only.
+    #[test]
+    fn laplace_sos_mp2_takes_an_open_shell_in_the_mo_formulation_only() {
+        let sos = |form: &str, mult| {
+            let extra = format!("[mp2]\nsos_formulation = \"{form}\"\n");
+            cfg("laplace-sos-mp2", "energy", &extra).validate_multiplicity(mult)
+        };
+        assert!(sos("mo", 2).is_ok());
+        for form in ["ao", "ao-sparse", "local"] {
+            assert!(sos(form, 1).is_ok(), "{form}");
+            let e = sos(form, 2).expect_err(form);
+            assert!(e.contains("closed-shell") && e.contains(form), "{e}");
         }
     }
 

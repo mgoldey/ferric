@@ -12,16 +12,17 @@
 //! would live (`ferric_rpa::u_b_ov_store`).
 
 use super::make_err;
+use super::store::parse_tier;
 use ferric_mp2::mo_factors::{ov_pair_loop_signed, PairFactors};
 use ferric_mp2::u_rimp2::SpinPanels;
 use ferric_rpa::u_b_ov_store as ubov;
-use ferric_tensors::store::{Panels, Residency, Tier};
+use ferric_tensors::store::{Panels, Residency};
 use ndarray::{s, Array2};
 use numpy::{PyArray2, PyReadonlyArray2};
 use pyo3::prelude::*;
 
 /// Occupied panels of the aux-major `b` (`(naux, nocc·nvir)`).
-fn occupied_panels<'a>(
+pub(super) fn occupied_panels<'a>(
     b: &'a Array2<f64>,
     nvir: usize,
     residency: &Residency,
@@ -45,17 +46,6 @@ fn occupied_panels<'a>(
     )
 }
 
-fn parse_tier(storage: &str) -> PyResult<Tier> {
-    match storage {
-        "memory" => Ok(Tier::Memory),
-        "disk" => Ok(Tier::Disk),
-        "recompute" => Ok(Tier::Recompute),
-        other => Err(crate::errors::input_err(format!(
-            "storage must be \"memory\", \"disk\" or \"recompute\", not {other:?}"
-        ))),
-    }
-}
-
 /// The subtracted factor of a signed interaction: the columns of `like`.
 fn minus_factor(
     b: Option<PyReadonlyArray2<'_, f64>>,
@@ -74,7 +64,7 @@ fn minus_factor(
     Ok(Some(b))
 }
 
-fn checked(b: &Array2<f64>, nvir: usize, name: &str) -> PyResult<()> {
+pub(super) fn checked(b: &Array2<f64>, nvir: usize, name: &str) -> PyResult<()> {
     if nvir == 0 || !b.ncols().is_multiple_of(nvir) || b.ncols() == 0 {
         return Err(crate::errors::input_err(format!(
             "{name}: {} columns are not nocc x nvir with nvir={nvir}",
@@ -285,7 +275,7 @@ pub(super) fn u_rpa_trace_log_summands<'py>(
 /// stays beside the current one; `signed_ring`: the dRPA of `[B+; B-]` runs.
 /// Returns a dict: `residency` and `held` (`Residency` per spin), `width`,
 /// `batch`, `ao_budget`, `peak_bytes`, `resident_bytes`, `fill_bytes`,
-/// `pair_bytes`, `ring_bytes`. MemoryError when nothing the storage policy
+/// `pair_bytes`, `ring_bytes`. MemoryBudgetError when nothing the storage policy
 /// allows fits.
 #[pyfunction]
 #[pyo3(signature = (shape, budget_bytes, pairs=false, held=false, signed_ring=false))]

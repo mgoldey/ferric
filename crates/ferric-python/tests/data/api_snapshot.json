@@ -6343,6 +6343,9 @@
     "n_quad": {
      "kind": "attribute"
     },
+    "reference": {
+     "kind": "attribute"
+    },
     "rhf_energy": {
      "kind": "attribute"
     },
@@ -8556,6 +8559,55 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "rows"
+   }
+  ],
+  "laplace_opposite_spin_energy": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "spins"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "points"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "weights"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "panel_rows"
+   },
+   {
+    "default": "'memory'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "storage"
+   },
+   {
+    "default": "1",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "wave"
+   }
+  ],
+  "laplace_opposite_spin_range": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "spins"
+   }
+  ],
+  "laplace_quadrature": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "n_quad"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ymin"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ymax"
    }
   ],
   "lowdin_charges": [

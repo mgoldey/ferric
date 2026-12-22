@@ -259,6 +259,24 @@ CASES = [
         ],
     ),
     (
+        "laplace_open_shell_sos_sympy.py",
+        15,
+        [
+            (
+                "return x[i] * y[a]",
+                "return x[i] / y[a]",
+                "FAIL [mixed-spin-factorization]",
+            ),
+            (
+                "off = 2.0 * np.tril(prod, -1).sum()",
+                "off = np.tril(prod, -1).sum()",
+                "FAIL [lower-triangle]",
+            ),
+            ("ymin = g0 + g1", "ymin = 2.0 * g0", "FAIL [range-enumerated]"),
+            ("ymax = w0 + w1", "ymax = 2.0 * w0", "FAIL [range-enumerated]"),
+        ],
+    ),
+    (
         "laplace_local_sympy.py",
         60,
         [

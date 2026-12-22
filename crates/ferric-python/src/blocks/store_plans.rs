@@ -35,7 +35,7 @@ type Want = (String, usize, usize, usize, bool);
 /// stores `(label, rows, cols, panel_rows, recomputable)` in the order they
 /// leave memory; `tiers` (one of "memory", "disk", "recompute" per want, or
 /// empty on the first call, which only counts the wants) is where the plan
-/// may assume they end. Returns `(peak_bytes, tiers)`; MemoryError when even
+/// may assume they end. Returns `(peak_bytes, tiers)`; MemoryBudgetError when even
 /// the deepest tiers the policy allows do not fit.
 #[pyfunction]
 #[pyo3(signature = (plan_for, policy = "auto", disk_free = None))]
@@ -197,7 +197,7 @@ fn u_ccsd_shape((no, nv, nbas, naux): SpinShape, diis_subspace: usize) -> UCcsdS
 /// the `Residency` lists `ovvv` (the `(kd|ac)` blocks, by the spins of
 /// `(a,c)` and `(k,d)`: aa, bb, ba, ab) and `vvvv` (the ladder blocks aa, bb,
 /// ab; `"recompute"` is the RI ladder), and the `MemoryPlan` `plan`.
-/// MemoryError when nothing the storage policy allows fits.
+/// MemoryBudgetError when nothing the storage policy allows fits.
 #[pyfunction]
 #[pyo3(signature = (shape, budget_bytes, diis_subspace=6))]
 fn u_ccsd_plan(
@@ -220,7 +220,7 @@ fn u_ccsd_plan(
 /// of the tier `ao`, the `Residency` list `teup` (the `(te|up)` blocks, by the
 /// spins of `(t,e)` and `(u,p)`: aa, ab, ba, bb), `tile` (occupied orbitals
 /// per tile, None when every block is in memory), `band` (triples formed at
-/// once) and the `MemoryPlan` `plan`. MemoryError when it does not fit.
+/// once) and the `MemoryPlan` `plan`. MemoryBudgetError when it does not fit.
 #[pyfunction]
 fn u_ccsd_t_plan(
     py: Python<'_>,
@@ -240,7 +240,7 @@ fn u_ccsd_t_plan(
 /// (`ferric_cc::linlccd_u::u_linlccd_plan`), `shape` as in `u_ccsd_plan`,
 /// `variant` `"full"`, `"hh"` or `"drivers-only"`: a dict of the tiers `ao`
 /// and `diis`, the `Residency` list `vvvv` (aa, bb, ab; None without the pp
-/// ladder) and the `MemoryPlan` `plan`. MemoryError when it does not fit.
+/// ladder) and the `MemoryPlan` `plan`. MemoryBudgetError when it does not fit.
 #[pyfunction]
 #[pyo3(signature = (shape, budget_bytes, variant="full", diis_subspace=6))]
 fn u_linlccd_plan<'py>(
@@ -272,7 +272,7 @@ fn u_linlccd_plan<'py>(
 /// `(no, nv, nbas, naux)` and the Davidson space `max_space`
 /// (`ferric_cc::adc2::adc2_plan`): a dict of the tiers `ao` and `theta`,
 /// `band` (occupied orbitals per band of a product) and the `MemoryPlan`
-/// `plan`. MemoryError when it does not fit.
+/// `plan`. MemoryBudgetError when it does not fit.
 #[pyfunction]
 #[pyo3(signature = (shape, budget_bytes, max_space=50))]
 fn adc2_plan(

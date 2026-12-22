@@ -90,7 +90,10 @@ The gradient matches finite differences of ferric's own energy on OH and NH2
 and of PySCF's UHF + DF-UMP2 energy on an erfc fit (see the
 [anchors](../reference/validation.md#anchors)).
 
-The other MP2-family kinds (`mp3`, `laplace-mp2`, `laplace-sos-mp2`) and
+`laplace-sos-mp2` and `run_laplace_sos_mp2` take a UHF reference when
+`multiplicity > 1`, for the energy and in the `mo` formulation only.
+
+The other MP2-family kinds (`mp3`, `laplace-mp2`) and
 their Python drivers are closed shell only: set `multiplicity = 1`. `mp2-v` switches to a UHF reference
 when `multiplicity > 1` (CLI, energy only); Python `run_mp2_v` is closed shell
 only.
@@ -398,8 +401,19 @@ c<sub>OS</sub> = 1.3 by default) with a minimax Laplace quadrature
 no c<sub>SS</sub>: dropping the same-spin term is what lets the denominator
 factorize. With c<sub>OS</sub> = 1.0 it reproduces the opposite-spin component
 of RI-MP2 to quadrature error, and it matches PySCF `DFMP2`'s opposite-spin
-energy at the same aux basis (see the validation page). Four formulations
-(`sos_formulation`):
+energy at the same aux basis (see the validation page).
+
+An open shell (`examples/oh-laplace-sos-mp2.toml`) runs on UHF: each
+quadrature point needs one auxiliary-basis matrix per spin, and E<sub>OS</sub>
+is the αβ block of U-RI-MP2 to quadrature error. The quadrature covers the
+denominators ε<sub>a</sub> + ε<sub>b</sub> − ε<sub>i</sub> − ε<sub>j</sub> with
+one excitation of each spin. The `mo` formulation keeps the three-index
+factors in memory when the budget allows, and otherwise on disk or recomputed.
+In Rust a ROHF reference is accepted too; its result is the doubles term on
+semi-canonical orbitals, without the singles term of a non-canonical reference.
+Derivation: `book/src/12-oo-laplace/03-laplace-mp2.md#laplace-mp2-open-shell`.
+
+There are four formulations (`sos_formulation`); an open shell takes `mo` only:
 
 - `mo` (default) and `ao` are both exact and agree to round-off; this is the graded method.
 - `ao-sparse` restricts each Boys-localized orbital's pseudo-density to an AO

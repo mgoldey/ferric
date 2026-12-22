@@ -216,7 +216,7 @@ fn entries<'a>() -> Vec<Entry<'a>> {
         ),
         (
             "laplace_sos_mp2_on(mo)",
-            Restricted,
+            Any,
             Box::new(|a, r| {
                 run(|| {
                     ferric_mp2::laplace::laplace_sos_mp2_on(
@@ -573,7 +573,7 @@ fn an_open_shell_reference_is_refused_by_the_closed_shell_entries() {
             }
             // Positive controls: open-shell entries that need nothing else
             // must still accept a valid UHF / ROHF reference.
-            if ["u_ri_mp2_on", "rs_mp2_lr_rpa_on"].contains(&name) {
+            if ["u_ri_mp2_on", "rs_mp2_lr_rpa_on", "laplace_sos_mp2_on(mo)"].contains(&name) {
                 assert!(
                     matches!(o, Outcome::Ok),
                     "[{label}] {name} must accept: {o:?}"

@@ -2918,6 +2918,12 @@ class SosMp2Result:
     @property
     def total_energy(self) -> float: ...
     @property
+    def reference(self) -> str:
+        """ "RHF" for a singlet, "UHF" for multiplicity > 1 (then
+        ``rhf_energy`` is the UHF energy and ``e_os`` = E_ab)."""
+        ...
+
+    @property
     def rhf_energy(self) -> float: ...
     @property
     def sos_corr(self) -> float:
@@ -7147,13 +7153,16 @@ def run_laplace_sos_mp2(
 ) -> SosMp2Result:
     """Laplace-transform SOS-MP2: E = c_os * E_OS.
 
+    A molecule with multiplicity > 1 runs on a UHF reference
+    (``result.reference``), with ``formulation="mo"`` (the default) only.
+
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
     run_rimp2 (``reference_file`` reads the file when it exists, else solves
     the SCF and saves it there).
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
-    the one `run_rhf` solves.
+    the one `run_rhf` (`run_uhf` for an open-shell molecule) solves.
     `frozen_core` counts orbitals of the valence occupied space, after the ECP has
     removed its core.
     Pass `"auto"` for the standard small-core count of this molecule (what
@@ -9569,8 +9578,44 @@ def u_b_ov_store_plan(
     current one, ``signed_ring`` for the dRPA of a signed interaction. Keys:
     ``residency`` and ``held`` (``Residency`` per spin), ``width``, ``batch``,
     ``ao_budget``, ``peak_bytes``, ``resident_bytes``, ``fill_bytes``,
-    ``pair_bytes``, ``ring_bytes``. MemoryError when nothing the storage
+    ``pair_bytes``, ``ring_bytes``. MemoryBudgetError when nothing the storage
     policy allows fits."""
+    ...
+
+def laplace_opposite_spin_range(
+    spins: list[tuple[list[float], list[float]]],
+) -> tuple[float, float]:
+    """The smallest and largest ``e_a + e_b - e_i - e_j`` with ``(i, a)`` of
+    the first and ``(j, b)`` of the last entry of ``spins``, a list of one
+    (closed shell) or two ``(eps_occ, eps_vir)`` pairs: the sums over the two
+    spins of their smallest and largest excitation energies. ValueError when
+    a space is empty or the smallest denominator is not positive."""
+    ...
+
+def laplace_quadrature(
+    n_quad: int, ymin: float, ymax: float
+) -> tuple[list[float], list[float]]:
+    """``(points, weights)`` of the tabulated minimax rule
+    ``1/x ~ sum_k w_k exp(-t_k x)`` on ``[ymin, ymax]``; ``n_quad`` is 3, 5
+    or 7. ValueError otherwise, or when ``ymax/ymin`` exceeds the tables."""
+    ...
+
+def laplace_opposite_spin_energy(
+    spins: list[tuple[NDArray[np.float64], list[float], list[float]]],
+    points: list[float],
+    weights: list[float],
+    panel_rows: int | None = None,
+    storage: Literal["memory", "disk", "recompute"] = "memory",
+    wave: int = 1,
+) -> float:
+    """The unscaled opposite-spin MP2 energy
+    ``-sum_k w_k sum_PQ J_first[P,Q] J_last[P,Q]`` with
+    ``J[P,Q] = sum_ia b[P,ia] b[Q,ia] exp(-t_k (e_a - e_i))``. ``spins`` is a
+    list of one (closed shell) or two ``(b, eps_occ, eps_vir)``, ``b``
+    aux-major ``(naux, nocc*nvir)`` (as ``AoIntegrals.df_mo``). ``panel_rows``
+    occupied orbitals per panel (default all), ``storage`` the tier the
+    factors are held at, ``wave`` points per read of them. The tier and the
+    wave change no bit."""
     ...
 
 def decide_tier_dependent(
@@ -9591,7 +9636,7 @@ def decide_tier_dependent(
     want; empty on the first call) is where the plan may assume they end.
     Rounds deepen the assumption to the tiers chosen until they agree; a
     refusal is retried at the deepest tiers ``policy`` allows. Returns
-    ``(peak_bytes, tiers)``; MemoryError when nothing fits. ``disk_free``:
+    ``(peak_bytes, tiers)``; MemoryBudgetError when nothing fits. ``disk_free``:
     free scratch bytes (None: ample)."""
     ...
 
@@ -9619,7 +9664,7 @@ def u_ccsd_plan(
     ``diis``, the ``Residency`` lists ``ovvv`` (``(kd|ac)`` by the spins of
     ``(a,c)`` and ``(k,d)``: aa, bb, ba, ab) and ``vvvv`` (the ladder blocks
     aa, bb, ab; ``"recompute"`` is the RI ladder) and the ``MemoryPlan``
-    ``plan``. MemoryError when nothing the storage policy allows fits."""
+    ``plan``. MemoryBudgetError when nothing the storage policy allows fits."""
     ...
 
 def u_ccsd_t_plan(
@@ -9630,7 +9675,7 @@ def u_ccsd_t_plan(
     tier ``ao``, the ``Residency`` list ``teup`` (``(te|up)`` by the spins of
     ``(t,e)`` and ``(u,p)``: aa, ab, ba, bb), ``tile`` (occupied orbitals per
     tile, None when every block is in memory), ``band`` (triples formed at
-    once) and the ``MemoryPlan`` ``plan``. MemoryError when it does not fit."""
+    once) and the ``MemoryPlan`` ``plan``. MemoryBudgetError when it does not fit."""
     ...
 
 def u_linlccd_plan(
@@ -9642,7 +9687,7 @@ def u_linlccd_plan(
     """The plan of open-shell LinLCCD, ``shape`` as in :func:`u_ccsd_plan`,
     ``variant`` ``"full"``, ``"hh"`` or ``"drivers-only"``: the tiers ``ao``
     and ``diis``, the ``Residency`` list ``vvvv`` (aa, bb, ab; None without the
-    pp ladder) and the ``MemoryPlan`` ``plan``. MemoryError when it does not
+    pp ladder) and the ``MemoryPlan`` ``plan``. MemoryBudgetError when it does not
     fit."""
     ...
 
@@ -9653,12 +9698,10 @@ def adc2_plan(
 ) -> dict[str, Any]:
     """The plan of ADC(2) from the shape ``(no, nv, nbas, naux)``: the tiers
     ``ao`` and ``theta``, ``band`` (occupied orbitals per band of a product)
-    and the ``MemoryPlan`` ``plan``. MemoryError when it does not fit."""
+    and the ``MemoryPlan`` ``plan``. MemoryBudgetError when it does not fit."""
     ...
 
-def antisym_pair_rows(
-    b: PanelStore, n: int, r0: int, rows: int
-) -> NDArray[np.float64]:
+def antisym_pair_rows(b: PanelStore, n: int, r0: int, rows: int) -> NDArray[np.float64]:
     """Rows ``r0 .. r0 + rows`` of ``C[a<b][c<d] = (ac|bd) - (ad|bc)``,
     ``(pq|rs) = sum_P b[P, p*n + q] b[P, r*n + s]``, from ``b``
     ``(naux, n*n)``: a producer for :class:`Panels`. The bits of a row depend
@@ -11108,9 +11151,7 @@ def ring_strict_columns(
     no pair of the panel holds ``i``."""
     ...
 
-def strict_slab(
-    t: PanelStore, no: int, nv: int, i: int, k: int
-) -> NDArray[np.float64]:
+def strict_slab(t: PanelStore, no: int, nv: int, i: int, k: int) -> NDArray[np.float64]:
     """The full antisymmetric ``T[i, k]`` ``(nv, nv)`` of a store of strict
     pairs."""
     ...
