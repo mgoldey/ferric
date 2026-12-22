@@ -7,6 +7,8 @@
   tree at REF (needs rust-code-analysis-cli; skipped without it).
 * thread_count_ratchet.py: reads of the thread count and unordered parallel
   reductions are found in code only, and a file's count can only fall.
+* No library source installs the process memory pool: a unit test that does
+  refuses the tests running beside it.
 """
 
 import json
@@ -215,3 +217,22 @@ def test_a_parallel_chain_that_reduces_is_one_site(tree, chain):
 )
 def test_an_ordered_sum_is_not_a_reduction_site(tree, chain):
     assert tree(f"let e = {chain};\n")[0].returncode == 0
+
+
+def test_no_library_source_installs_the_process_memory_pool():
+    """Tests of one binary share the pool, and `CleanSlot` stops only the tests
+    that take it. A test that needs a pool passes its own in, or lives in a
+    file of `tests/`, which is a process of its own."""
+    root = SCRIPTS.parent
+    entry_points = ("crates/ferric-cli/", "crates/ferric-python/")
+    owner = "crates/ferric-core/src/memory/pool.rs"
+    files = [p.relative_to(root).as_posix() for p in root.glob("crates/*/src/**/*.rs")]
+    assert owner in files
+    found = [
+        f
+        for f in files
+        if f != owner
+        and not f.startswith(entry_points)
+        and "install_global(" in (root / f).read_text()
+    ]
+    assert found == []

@@ -5068,6 +5068,19 @@ pub mod blocks {
     }
 }
 
+/// The width [`cphf_block`] admits on one rank and the name it charges it
+/// under. Test hook: `tests/cphf_block_follows_the_pool.rs` installs the
+/// process pool, so it runs in a binary of its own.
+#[doc(hidden)]
+pub fn cphf_block_width_for_test(
+    (nbf, per_coord, ncoord): (usize, usize, usize),
+    band_bytes: usize,
+) -> (Result<usize, FerricError>, &'static str) {
+    let one = ParallelContext::for_rank(0, 1);
+    let width = cphf_block(&one, nbf, per_coord, ncoord, band_bytes).map(|(w, _)| w);
+    (width, CPHF_BLOCK_PLANE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5565,43 +5578,6 @@ mod tests {
             diff <= bar,
             "RHF CPHF block response differs by {diff:.3e} > {bar:.3e}"
         );
-    }
-
-    /// The lockstep block width comes from the band bytes it is given (the
-    /// run's budget), capped at the coordinate count, narrowed to the pool's
-    /// free bytes with a reported collapse, and refused by name below one
-    /// coordinate. The former fixed 32 MiB would give 9 at the first bar.
-    #[test]
-    fn cphf_block_width_follows_the_band_bytes_and_the_pool() {
-        use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
-        let _s = ferric_testkit::pool::CleanSlot::acquire();
-        let (nbf, per, ncoord) = (10, 2, 9);
-        let unit = 2 * per * nbf * nbf * 8;
-        clear_global();
-        let one = ParallelContext::for_rank(0, 1);
-        let width = |band: usize| cphf_block(&one, nbf, per, ncoord, band).map(|(w, _)| w);
-        assert_eq!(width(4 * unit).unwrap(), 4, "band bytes set the width");
-        assert_eq!(width(1 << 30).unwrap(), ncoord, "capped at the coordinates");
-        assert_eq!(width(1).unwrap(), 1, "at least one coordinate");
-        install_global(MemoryPool::with_capacity_bytes(2 * unit + 100));
-        assert_eq!(width(1 << 30).unwrap(), 2, "narrowed to the pool");
-        clear_global();
-        ferric_core::memory::reset_width_collapse_warnings();
-        install_global(MemoryPool::with_capacity_bytes(unit + 100));
-        assert_eq!(width(1 << 30).unwrap(), 1);
-        assert!(
-            ferric_core::memory::width_collapse_was_reported(CPHF_BLOCK_PLANE),
-            "a collapse to one coordinate must be reported"
-        );
-        clear_global();
-        install_global(MemoryPool::with_capacity_bytes(unit / 2));
-        match width(1 << 30) {
-            Err(FerricError::MemoryExhausted(msg)) => {
-                assert!(msg.contains(CPHF_BLOCK_PLANE), "{msg}")
-            }
-            other => panic!("expected a refusal naming the block, got {other:?}"),
-        }
-        clear_global();
     }
 
     /// [`rhf_cphf_block_matches_one_coordinate_blocks`] for the coupled UHF
