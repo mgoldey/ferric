@@ -62,7 +62,7 @@ that runs after convergence.
 
 | Entry point | Location |
 |---|---|
-| Rust | `ferric-ci/src/casscf.rs::{run_casscf,optimize,CasScfProblem}`, `ferric-ci/src/casscf_newton.rs::{orbital_hessian,ah_davidson}`, `ferric-ci/src/casscf_stability.rs::stability` |
+| Rust | `ferric-ci/src/casscf.rs::{run_casscf,optimize,CasScfProblem}`, `ferric-ci/src/casscf_newton.rs::orbital_hessian`, `ferric-solve/src/augmented.rs::augmented_hessian_step`, `ferric-ci/src/casscf_stability.rs::stability` |
 | CLI | `method.kind = "casscf"` with `[cas]`, `[cas.ci]` (`examples/water-casscf.toml`, `examples/o2-casscf-triplet.toml`) |
 | Python | `run_casscf` |
 
@@ -423,7 +423,7 @@ Hessian at fixed RDMs.
 | 2 | CAS-CI with RDMs; a root that misses the CI threshold is an error | `run_cas_ci_on_integrals` |
 | 3 | $F^A$, the generalized Fock matrix, $g$ | `generalized_fock` |
 | 4 | converged if $\lVert g\rVert_2 <$ `grad_tol` and $|\Delta E| <$ `energy_tol` at the same iteration | `optimize` |
-| 5 | step $s$: AH Davidson on the fixed-RDM Hessian with trust radius and curvature stretch, or inverse BFGS | `ah_davidson`, `optimize` |
+| 5 | step $s$: AH Davidson on the fixed-RDM Hessian with trust radius and curvature stretch, or inverse BFGS | `augmented_hessian_step`, `optimize` |
 | 6 | $C \leftarrow C\exp(K(s))$ | `rotate`, `expm_antisymmetric` |
 | 7 | after convergence, optional canonicalization and second-order check | `canonicalize`, `stability` |
 

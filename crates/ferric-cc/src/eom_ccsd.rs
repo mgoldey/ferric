@@ -3,7 +3,7 @@
 //! The right eigenproblem `(H̄ − E_CC) R = ω R` with `H̄ = e^{−T} H e^{T}`
 //! from converged spin-adapted CCSD amplitudes ([`crate::ccsd_closed_shell`]),
 //! on the singlet singles+doubles space, solved by the non-symmetric block
-//! Davidson of [`crate::eom_davidson`].
+//! Davidson of [`ferric_solve::davidson_nonsymmetric`].
 //!
 //! # Space and vector
 //!
@@ -48,11 +48,11 @@
 //! RHF reference only.
 
 use crate::ccsd_closed_shell::LadderRoute;
-use crate::eom_davidson::{davidson_nonsymmetric, NonsymDavidsonSettings};
 use crate::CcResult;
 
 /// Plan label of the EOM Davidson subspace and its products.
 const DAVIDSON_LABEL: &str = "Davidson vectors and products (2 x max_space x dim)";
+use ferric_core::davidson::DavidsonSettings;
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
@@ -63,9 +63,10 @@ use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
+use ferric_solve::{davidson_nonsymmetric, MatrixOperator, Outcome, Stall, Unconverged};
 use ferric_tensors::store::{decide_all, Tier, VecHistory};
 use ferric_tensors::{einsum_dyn, permute_to_owned};
-use ndarray::{s, Array1, Array2, Array4, ArrayD, Ix2, Ix4, IxDyn};
+use ndarray::{s, Array1, Array2, Array4, ArrayD, ArrayView1, Ix2, Ix4, IxDyn};
 
 /// CCSD energy-change threshold the EOM drivers converge the amplitudes to
 /// (`CcConfig::energy_conv`). An amplitude error `δt` moves ω at first order,
@@ -703,7 +704,7 @@ impl EomCcsdOperator {
         }
         let ao = plan_ao_tensor(&mut plan, shape.naux, shape.nbas)?;
         // The subspace V and its products AV are the one history that may
-        // live on scratch disk (`eom_davidson::Subspace`).
+        // live on scratch disk (`ferric_solve::davidson_nonsymmetric`).
         let davidson_tier = decide_all(
             &mut plan,
             &[VecHistory::want(DAVIDSON_LABEL, space, dim, 2)],
@@ -734,7 +735,7 @@ impl EomCcsdOperator {
         })
     }
 
-    /// Where the plan put the Davidson subspace ([`NonsymDavidsonSettings::tier`]).
+    /// Where the plan put the Davidson subspace (the solver's `tier`).
     pub fn davidson_tier(&self) -> Tier {
         self.davidson_tier
     }
@@ -921,25 +922,28 @@ pub fn eom_ccsd_singlets(
         cfg.memory_budget_bytes,
     )?;
     let diag = opr.diagonal();
-    let settings = NonsymDavidsonSettings {
+    let settings = DavidsonSettings {
         conv_tol: cfg.conv_tol,
         max_iter: cfg.max_iter,
         max_space: cfg.max_space,
-        tier: opr.davidson_tier(),
     };
-    let apply = |x: &Array2<f64>| -> Result<Array2<f64>, FerricError> {
+    let mut op = MatrixOperator::new(|x: &Array2<f64>| {
         let mut out = Array2::<f64>::zeros(x.raw_dim());
         for (k, col) in x.columns().into_iter().enumerate() {
             out.column_mut(k).assign(&opr.apply(col)?);
         }
         Ok(out)
+    });
+    let tier = opr.davidson_tier();
+    let sol = match davidson_nonsymmetric(&mut op, &diag, cfg.n_roots, &settings, tier)? {
+        Outcome::Converged(pairs, _) => pairs,
+        Outcome::Unconverged(u) => return Err(unconverged(u)),
     };
-    let sol = davidson_nonsymmetric(apply, &diag, cfg.n_roots, &settings)?;
     let mut r1s = Vec::new();
     let mut r2s = Vec::new();
     let mut weights = Vec::new();
-    for col in sol.vectors.columns() {
-        let (r1, r2) = opr.split(col);
+    for x in &sol.vectors {
+        let (r1, r2) = opr.split(ArrayView1::from(x));
         let (w, scale) = spin_norm(&r1, &r2);
         r1s.push(r1 * scale);
         r2s.push(r2 * scale);
@@ -955,6 +959,21 @@ pub fn eom_ccsd_singlets(
         products: sol.products,
         ladder_route: opr.ladder_route(),
     })
+}
+
+/// The error of an EOM solve that did not converge.
+fn unconverged(u: Unconverged) -> FerricError {
+    if u.reason != Stall::MaxIterations {
+        return u.into_error("EOM");
+    }
+    let r: Vec<String> = (u.best.residuals.iter().map(|r| format!("{r:.2e}"))).collect();
+    FerricError::General(format!(
+        "EOM Davidson did not converge in {} iterations: root residuals [{}] against conv_tol \
+         {:e} (inf = a complex Ritz pair). Raise max_iter or max_space",
+        u.best.iterations,
+        r.join(", "),
+        u.conv_tol
+    ))
 }
 
 /// The certificate of an `eom-ccsd` run: grade from

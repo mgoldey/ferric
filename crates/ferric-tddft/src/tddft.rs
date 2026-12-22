@@ -50,7 +50,7 @@ use crate::character::{x_minus_y, AtomPartitioner};
 pub use crate::character::{
     AtomCharacter, AtomCharacterSet, AtomPartition, Excitation, PairSpin, RootAmplitudes,
 };
-use crate::davidson::{davidson_casida, DavidsonOutcome, DavidsonSettings};
+use crate::davidson::{DavidsonOutcome, DavidsonSettings};
 use crate::matvec::ExchangeTensors;
 use crate::matvec::ResponseOperator;
 use crate::pcm::PcmKernel;
@@ -82,6 +82,7 @@ use ferric_mp2::mo_factors::{
 use ferric_mp2::rimp2::{eri3_budget_bytes, mo_stream_scratch_bytes, MO_STREAM_CHUNK};
 use ferric_mp2::worker_width::WorkerWidth;
 use ferric_scf::{PreparedAux, ScfResult};
+use ferric_solve::casida::davidson_casida;
 use ferric_solve::response::davidson_tda;
 use ferric_tensors::store::decide_tier_dependent;
 use ferric_tensors::store::{storage_policy, Residency, StoragePolicy, StoreWant, Tier};

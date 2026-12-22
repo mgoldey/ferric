@@ -261,7 +261,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `ccd-ccsd-spin-orbital` | CCD and CCSD in spin orbitals | W §5; R ccd *gap*, ccsd *gap* | `ferric-cc/src/ccd.rs::ccd`, `ferric-cc/src/ccsd.rs::ccsd` | ready |
 | `closed-shell-ccsd` | Closed-shell CCSD and the particle-particle ladder | M cc "Particle-particle ladder"; R ccsd *gap* | `ferric-cc/src/ccsd_closed_shell.rs::ccsd_closed_shell`, `ferric-cc/src/ri_ladder.rs::ri_ladder_contract` | ready |
 | `triples` | (T) in spin orbitals and in closed-shell form | S `cc_triples_weights_and_linlccd_spin_adaptation_sympy.py`; R ccsd-t *gap* (the closed-shell text describes a removed kernel) | `ferric-cc/src/ccsd_t.rs::ccsd_t`, `ferric-cc/src/ccsd_t_closed_shell.rs::ccsd_t_closed_shell` | ready |
-| `eom-ccsd` | EOM-CCSD singlets | R eom-ccsd *gap* | `ferric-cc/src/eom_ccsd.rs::eom_ccsd_singlets`, `ferric-cc/src/eom_davidson.rs::davidson_nonsymmetric` | ready |
+| `eom-ccsd` | EOM-CCSD singlets | R eom-ccsd *gap* | `ferric-cc/src/eom_ccsd.rs::eom_ccsd_singlets`, `ferric-solve/src/nonsymmetric.rs::davidson_nonsymmetric` | ready |
 | `linlccd` | LinLCCD and LinLCCD(hh) | S `cc_triples_weights_and_linlccd_spin_adaptation_sympy.py`; R linlccd; W §9 | `ferric-cc/src/linlccd.rs::linlccd`, `ferric-cc/src/linlccd_u.rs::u_linlccd`, `ferric-cc/src/helpers.rs::contract_hh_ladder` | ready |
 | `wb97x-l-v` | The ωB97X-L-V double hybrid | R double-hybrid *gap* | `ferric-cc/src/double_hybrid.rs::run_wb97x_l_v` | ready |
 | `local-cc` | Local coupled cluster: amplitude threshold and DLPNO | W §10, §13 | `ferric-cc/src/linlccd_amplitude.rs::amplitude_linlccd`, `ferric-cc/src/dlpno_linlccd.rs::dlpno_linlccd_hh`, `ferric-cc/src/dlpno_ccsd_virtual.rs::pno_ccsd_energy`, `ferric-cc/src/dlpno_ccsd_t.rs::screened_triple_energy` | edit |
@@ -279,7 +279,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `slater-condon` | Slater–Condon rules as implemented | S `casci_slater_condon_phases_sympy.py`; R casci | `ferric-ci/src/hamiltonian.rs::{general_element,diagonal_element}` | ready |
 | `direct-sigma-davidson` | Direct sigma and the Davidson solver | none | `ferric-ci/src/sigma.rs::DirectSigma`, `ferric-ci/src/davidson.rs::davidson_lowest`, `ferric-ci/src/lib.rs::run_cas_ci` | ready |
 | `rdms` | Reduced density matrices | none | `ferric-ci/src/rdm.rs::{spin_summed_rdms,rdm_energy}`, `ferric-ci/src/rdm3.rs::nevpt_rdms` | ready |
-| `casscf` | Two-step CASSCF | R casscf *gap* | `ferric-ci/src/casscf.rs::{run_casscf,optimize,expm_antisymmetric}`, `ferric-ci/src/casscf_newton.rs::{orbital_hessian,ah_davidson}`, `ferric-ci/src/casscf_stability.rs::stability` | ready |
+| `casscf` | Two-step CASSCF | R casscf *gap* | `ferric-ci/src/casscf.rs::{run_casscf,optimize,expm_antisymmetric}`, `ferric-ci/src/casscf_newton.rs::orbital_hessian`, `ferric-solve/src/augmented.rs::augmented_hessian_step`, `ferric-ci/src/casscf_stability.rs::stability` | ready |
 | `nevpt2` | SC-NEVPT2 | R nevpt2 *gap* | `ferric-ci/src/nevpt2.rs::sc_nevpt2` | ready |
 
 ### Part IX. RPA, PDEP and GW
@@ -290,7 +290,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 |---|---|---|---|---|
 | `drpa-three-ways` | dRPA three ways: frequency integral, plasmon formula, ring amplitudes | S `rpa_drpa_pdep_sympy.py`†; R drpa; P derivation §7–9 | `ferric-rpa/src/energy.rs::rpa_correlation_energy`, `ferric-rpa/src/diagnostics.rs::ri_drpa_energy`, `ferric-mp2/src/drpa_amplitude.rs::canonical_plasmon_drpa` | ready |
 | `quadratures` | Imaginary-frequency quadratures | none | `ferric-rpa/src/quadrature.rs::{build_quadrature,chebyshev_tan_nodes,gauss_legendre_nodes}` | ready |
-| `pdep` | Projective dielectric eigenpotentials | S `rpa_drpa_pdep_sympy.py`†; R pdep-rpa; W §7 | `ferric-rpa/src/lib.rs::run_pdep_rpa`, `ferric-rpa/src/sternheimer.rs::{dielectric_matrix,dielectric_apply}`, `ferric-rpa/src/lanczos.rs::run_lanczos_seeded` | ready |
+| `pdep` | Projective dielectric eigenpotentials | S `rpa_drpa_pdep_sympy.py`†; R pdep-rpa; W §7 | `ferric-rpa/src/lib.rs::run_pdep_rpa`, `ferric-rpa/src/sternheimer.rs::{dielectric_matrix,dielectric_apply}`, `ferric-rpa/src/static_eigs.rs::full_rank_static_eigs` | ready |
 | `open-shell-dielectric` | Open-shell dielectric | R u-pdep-rpa | `ferric-rpa/src/lib.rs::run_u_pdep_rpa`, `ferric-rpa/src/sternheimer.rs::dielectric_matrix_unrestricted` | ready |
 | `laplace-ao-chi0` | Imaginary-time and AO forms of $\chi_0$ | none | `ferric-rpa/src/laplace_chi0.rs::dielectric_matrix_laplace`, `ferric-rpa/src/ao_rpa.rs::ao_rpa_correlation_energy` | ready |
 | `local-drpa` | Ring amplitudes with a threshold: local dRPA | W §12; M rpa-gw "Exact and local dRPA" | `ferric-mp2/src/drpa_amplitude.rs::{amplitude_drpa,amplitude_drpa_direct}`, `ferric-mp2/src/rccd_family.rs::{rccd,sosex}` | verify |
@@ -316,7 +316,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 
 | Label | Section | Sources | Code | Status |
 |---|---|---|---|---|
-| `response` | Response matrices, TDA and the Casida equations | R tddft *gap* (text exists, no proof; a script is in progress on `docs/derivations-backfill`) | `ferric-tddft/src/tddft.rs::run_tddft`, `ferric-solve/src/response.rs::davidson_tda`, `ferric-core/src/davidson.rs::davidson_casida` | ready |
+| `response` | Response matrices, TDA and the Casida equations | R tddft *gap* (text exists, no proof; a script is in progress on `docs/derivations-backfill`) | `ferric-tddft/src/tddft.rs::run_tddft`, `ferric-solve/src/response.rs::davidson_tda`, `ferric-solve/src/casida.rs::davidson_casida` | ready |
 | `oscillator-strengths` | Transition dipoles and oscillator strengths | none | `ferric-tddft/src/tddft.rs::run_tddft` | ready |
 | `kernel` | The kernel and the functional gate | none | `ferric-dft/src/lr_kernel.rs::resolve_response_xc` | ready |
 | `rsh` | Range-separated hybrids | none | `ferric-scf/src/rsh_response.rs::exchange_response` | ready |

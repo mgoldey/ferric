@@ -74,7 +74,7 @@ The chapter's tests and their reference data:
 | unrestricted roots and $\langle S^2\rangle$ against PySCF `tdscf.uhf.get_ab` | `crates/ferric-tddft/tests/validation_tddft_open_shell.rs` | generator `scripts/validation/gen_tddft_open_shell_refs.py` |
 | roots on a reference embedded in fixed point and smeared charges against PySCF `qmmm.mm_charge` then `get_ab` | `crates/ferric-tddft/tests/validation_tddft_embedded.rs` | generator `scripts/validation/gen_tddft_embedded_refs.py`; the vacuum generators' SCF fit and grid |
 | the exact limits of section @sec:rsh and the singlet + triplet identity of section @sec:triplets | unit tests in `crates/ferric-tddft/src` | exact identities |
-| the Davidson solvers against the dense solve | `crates/ferric-solve/tests/response.rs` (TDA), unit tests in `crates/ferric-core/src/davidson.rs` (Casida) | the dense roots |
+| the Davidson solvers against the dense solve | `crates/ferric-solve/tests/response.rs` (TDA) and `casida.rs` (Casida) | the dense roots |
 | refusals | `crates/ferric-tddft/tests/refusals.rs` | |
 | memory plan | `crates/ferric-tddft/tests/memory_budget.rs` | |
 
