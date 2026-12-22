@@ -76,9 +76,12 @@ pub const LOCAL_SCREEN: f64 = 1e-5;
 /// diagonal of `C Cᵀ` below `CHOL_TOL · max diag` ends the factor.
 const CHOL_TOL: f64 = 1e-14;
 
-/// Bytes one group's half-transformed block may take before its aux rows
-/// are processed in blocks.
-const GROUP_T_BYTES: usize = 128 * 1024 * 1024;
+/// Bytes the half-transformed blocks of all running groups may take
+/// together: the dense path's fixed half-transform size
+/// (`super::HALF_TRANSFORM_BYTES`), so the local route's live scratch never
+/// exceeds the dense route's. Each group runs serially on one rayon worker
+/// and gets an equal share; its aux rows are processed in blocks that fit.
+const LIVE_T_BYTES: usize = 256 * 1024 * 1024;
 
 /// The local route takes over only when its flop estimate is below this
 /// fraction of the dense path's.
@@ -299,6 +302,13 @@ pub fn pivoted_cholesky_of_factor(c: &Array2<f64>) -> (Array2<f64>, Vec<usize>) 
     (l, piv)
 }
 
+/// Aux rows per half-transform block of group `g` over `w` held rows, with
+/// `workers` groups running at once.
+fn group_t_rows(g: &Group, w: usize, workers: usize) -> usize {
+    let share = LIVE_T_BYTES / workers.max(1);
+    (share / (g.vecs.len() * g.cols.len() * 8).max(1)).clamp(1, w.max(1))
+}
+
 /// One group of Cholesky vectors and what its half-transform touches.
 struct Group {
     /// The group's vectors (columns of the truncated factor).
@@ -457,8 +467,10 @@ impl PairMajor {
     ///
     /// The groups' partials are computed in parallel batches whose partials
     /// together stay within `band_bytes` (the reduction budget the dense path
-    /// is held to; at least one group per batch), and folded in group order,
-    /// so K does not depend on the batching.
+    /// is held to), at least one group per batch, and folded in group order,
+    /// so K does not depend on the batching. Each group runs serially on one
+    /// worker with a half-transform buffer of at most [`LIVE_T_BYTES`] over
+    /// the worker count (the running buffers are charged to the pool).
     pub(crate) fn build_k_occ_local(
         &self,
         c: &Array2<f64>,
@@ -470,22 +482,38 @@ impl PairMajor {
         };
         let n = self.layout.nao;
         k.fill(0.0);
+        let w = self.held();
+        let workers = rayon::current_num_threads().max(1);
+        // Soft, as the dense path's half-transform charge is: a refused
+        // charge leaves the scratch uncounted rather than failing a build.
+        let live: usize = {
+            let mut sizes: Vec<usize> = groups
+                .iter()
+                .map(|g| group_t_rows(g, w, workers) * g.vecs.len() * g.cols.len() * 8)
+                .collect();
+            sizes.sort_unstable_by(|a, b| b.cmp(a));
+            sizes.iter().take(workers).sum()
+        };
+        let _charge = ferric_core::memory::pool::try_reserve_global(
+            "DF pair-major local K half-transformed blocks",
+            live,
+        );
         let mut g0 = 0usize;
         while g0 < groups.len() {
             let mut g1 = g0 + 1;
-            let mut bytes = groups[g0].cols.len().pow(2) * 8;
+            let mut kbytes = groups[g0].cols.len().pow(2) * 8;
             while g1 < groups.len() {
-                let more = groups[g1].cols.len().pow(2) * 8;
-                if bytes + more > band_bytes {
+                let kb = groups[g1].cols.len().pow(2) * 8;
+                if kbytes + kb > band_bytes {
                     break;
                 }
-                bytes += more;
+                kbytes += kb;
                 g1 += 1;
             }
             let batch = &groups[g0..g1];
             let partials: Vec<Array2<f64>> = batch
                 .par_iter()
-                .map(|g| self.local_group_k(g, &l, cut))
+                .map(|g| self.local_group_k(g, &l, cut, workers))
                 .collect::<Result<_, _>>()?;
             for (g, kg) in batch.iter().zip(partials.iter()) {
                 for (a, &(mu, _, _)) in g.cols.iter().enumerate() {
@@ -515,6 +543,7 @@ impl PairMajor {
         g: &Group,
         l: &Array2<f64>,
         cut: f64,
+        workers: usize,
     ) -> Result<Array2<f64>, FerricError> {
         let na = g.cols.len();
         let mut kg = Array2::<f64>::zeros((na, na));
@@ -522,16 +551,18 @@ impl PairMajor {
             return Ok(kg);
         }
         let (w, ng) = (self.held(), g.vecs.len());
-        let rows = (GROUP_T_BYTES / (ng * na * 8).max(1)).clamp(1, w);
+        let rows = group_t_rows(g, w, workers);
         let (one, zero) = (1.0f64, 0.0f64);
         let mut t = vec![0.0f64; rows * ng * na];
         let mut p0 = 0usize;
         while p0 < w {
             let pb = rows.min(w - p0);
             let ld = pb * ng;
+            // Serial within the group: a worker holds one group's buffer at a
+            // time, so the live scratch is bounded by the shares above.
             t[..ld * na]
-                .par_chunks_mut(ld)
-                .zip(g.cols.par_iter())
+                .chunks_mut(ld)
+                .zip(g.cols.iter())
                 .for_each(|(tcol, &(mu, k0, k1))| {
                     let partners = &self.layout.partners(mu)[k0..k1];
                     let ns = partners.len();
