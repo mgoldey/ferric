@@ -38,6 +38,12 @@ the files only.
 
 ### Added
 
+- **Dropped basis functions are reported.** An SCF in a nearly linearly
+  dependent basis drops functions; it now says so: a `lindep` output line
+  (threshold, functions kept and dropped, smallest overlap eigenvalue kept), a
+  `lindep` run-log record, a `lindep` entry among the certificate's
+  approximations, and `n_retained` / `n_dropped` on the Python `RhfResult`,
+  `UhfResult` and `DftResult`. Nothing is added when every function is kept.
 - **Route capability table and up-front refusals.** The method-kind route
   lists the CLI checks (gradient, open-shell, IEF-PCM and X2C-1e kinds) moved
   unchanged into `ferric_core::capability`, the one table the CLI and the

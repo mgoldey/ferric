@@ -110,6 +110,8 @@ pub mod blas_probe {
 /// Validation certificate of an SCF / KS-DFT result.
 pub mod certificate;
 pub mod checkpoint;
+// Documented by the module's own `//!` docs.
+pub mod lindep;
 /// SCF convergence result types and spin-channel descriptor.
 pub mod result;
 pub use result::{DfJkRoute, ScfResult, Spin};

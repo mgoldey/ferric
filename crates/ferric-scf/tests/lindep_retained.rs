@@ -7,8 +7,10 @@
 
 mod lindep_common;
 
+use ferric_core::linalg::{eigvalsh_dc, Uplo};
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::{retained_mo_count, PADDED_ORBITAL_ENERGY};
+use ferric_scf::certificate::scf_certificate;
 use ferric_scf::result::eps_span;
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::semicanonical::unrestricted_reference;
@@ -98,4 +100,55 @@ fn retained_trims_only_what_was_dropped() {
     assert_eq!([r.mos_a().ncols(), r.mos_b().ncols()], [nmo; 2]);
     assert_eq!([r.eps_a().len(), r.eps_b().len()], [nmo; 2]);
     assert!(r.eps_a().iter().chain(r.eps_b()).all(|&e| e < 1e5));
+}
+
+/// Every solver states what it dropped, and nothing when it dropped nothing.
+/// The smallest kept eigenvalue, read off the orbitals, is the overlap's own.
+#[test]
+fn dropped_functions_are_reported_by_every_solver() {
+    let mut pbe = RhfConfig::default()
+        .with_max_iter(300)
+        .with_energy_conv(1e-9)
+        .with_density_conv(1e-8);
+    pbe.xc = Some("PBE".to_string());
+    for (mol, spin) in [
+        (water(), Spin::Restricted),
+        (nh2(), Spin::Unrestricted),
+        (nh2(), Spin::RestrictedOpen),
+    ] {
+        for cfg in [&tight(), &pbe] {
+            let [plain, dup] = pair_with(&mol, "cc-pvdz", 1, spin, cfg);
+            let entry = |r: &ScfResult| {
+                scf_certificate(&mol, r, cfg)
+                    .approximations
+                    .into_iter()
+                    .find(|a| a.name == "lindep")
+            };
+            assert_eq!(plain.scf.linear_dependence().unwrap(), None);
+            assert!(entry(&plain.scf).is_none());
+
+            let l = dup.scf.linear_dependence().unwrap().expect("a drop");
+            let n = dup.obs.nbasis();
+            assert_eq!((l.n_basis, l.retained), (n, plain.nmo()));
+            assert_eq!(l.dropped(), n - plain.obs.nbasis());
+            let s = ferric_integrals::oneelectron::overlap(&dup.obs);
+            let kept = eigvalsh_dc(&s, Uplo::Upper)
+                .unwrap()
+                .into_iter()
+                .find(|&w| w >= l.cutoff)
+                .unwrap();
+            assert!(
+                (l.smallest_kept - kept).abs() < 1e-8 * kept,
+                "{} vs {kept}",
+                l.smallest_kept
+            );
+            assert_eq!(entry(&dup.scf).unwrap().detail, l.describe());
+            // The count does not need the padding.
+            let trimmed = dup.scf.retained().unwrap();
+            assert_eq!(
+                trimmed.linear_dependence().unwrap().unwrap().dropped(),
+                l.dropped()
+            );
+        }
+    }
 }

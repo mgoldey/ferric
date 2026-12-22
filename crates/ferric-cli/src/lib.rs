@@ -2157,13 +2157,15 @@ fn run_rhf(
 
 /// The SCF certificate (`ferric_scf::certificate::scf_certificate`) stamped
 /// with this build, plus the `[dft] dispersion` correction when one was added
-/// to the energy.
+/// to the energy. Every molecular SCF of the CLI is certified here, so this is
+/// also where its dropped functions are reported ([`report_lindep`]).
 fn scf_certificate_stamped(
     mol: &Molecule,
     result: &ferric_scf::result::ScfResult,
     config: &RhfConfig,
     dispersion: Option<&DispersionCorrection>,
 ) -> Certificate {
+    report_lindep(result);
     let c = ferric_scf::certificate::scf_certificate(mol, result, config).with_build(
         ferric_core::certificate::BuildStamp::new(
             ferric_build_info::VERSION,
@@ -2177,6 +2179,18 @@ fn scf_certificate_stamped(
             format!("{} with {} parameters", d.model, d.params),
         ),
         None => c,
+    }
+}
+
+/// Print the functions the SCF dropped from a nearly linearly dependent basis
+/// and write them as a `lindep` run-log record; nothing when it kept them all.
+fn report_lindep(result: &ferric_scf::result::ScfResult) {
+    // An error here is a warning on the certificate (`with_lindep`).
+    if let Ok(Some(l)) = result.linear_dependence() {
+        println!("{}", l.line());
+        if let Some(rl) = ferric_scf::runlog::log() {
+            rl.note("lindep", l.to_json());
+        }
     }
 }
 

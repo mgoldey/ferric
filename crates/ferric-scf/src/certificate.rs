@@ -71,6 +71,7 @@ pub fn scf_certificate(mol: &Molecule, result: &ScfResult, config: &RhfConfig) -
     for (name, detail) in approximations(mol, result, config) {
         c = c.with_approximation(name, detail);
     }
+    c = with_lindep(c, result);
     c = with_eri_route(c, config).with_run_choices();
     stability_warnings(&mut c, result);
     c = relativistic_cap(c, result);
@@ -87,6 +88,16 @@ pub fn scf_certificate(mol: &Molecule, result: &ScfResult, config: &RhfConfig) -
         c = c.cap_grade(Grade::Ungraded, why);
     }
     c
+}
+
+/// `c` with a `lindep` approximation when `result` dropped functions from a
+/// nearly linearly dependent basis: the energy is that of the smaller space.
+pub fn with_lindep(c: Certificate, result: &ScfResult) -> Certificate {
+    match result.linear_dependence() {
+        Ok(Some(l)) => c.with_approximation("lindep", l.describe()),
+        Ok(None) => c,
+        Err(e) => c.warn(format!("dropped basis functions not counted: {e}")),
+    }
 }
 
 /// `c` with the in-core ERI store as a route when the SCF served J/K from
