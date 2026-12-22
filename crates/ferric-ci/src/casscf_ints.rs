@@ -832,3 +832,32 @@ fn two_index_transform(
         });
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `Auto` takes the route of the numeric budget at two live readings, of
+    /// which only the larger holds twice the dense arrays; live memory that
+    /// cannot hold them turns a dense choice to direct.
+    #[test]
+    fn the_automatic_route_does_not_follow_free_memory() {
+        let (nbas, nmo, nact) = (60, 60, 6);
+        let (r, t) = CasScfIntegrals::Dense.plan_elems(nbas, nmo, nact, 0, 0);
+        let need = (r + t) * std::mem::size_of::<f64>();
+        let at = |set: usize, live: usize| {
+            CasScfIntegrals::Auto.resolve(nbas, nmo, nact, (Some(set), live))
+        };
+        let (dense, direct) = (CasScfIntegrals::Dense, CasScfIntegrals::default_direct());
+        // Too small a budget stays direct however much is free: the old rule
+        // read `live` and went dense at the second reading.
+        let small = 2 * need - 2;
+        for live in [small, 100 * need] {
+            assert_eq!(at(small, live), direct, "{live}");
+        }
+        for live in [2 * need, 100 * need] {
+            assert_eq!(at(2 * need, live), dense, "{live}");
+        }
+        assert_eq!(at(100 * need, small), direct);
+    }
+}

@@ -671,6 +671,44 @@ mod tests {
         assert_eq!(at(8), one);
     }
 
+    /// The subspace of a set budget is the same whatever the pool has free
+    /// beside it, at a size strictly between the floor and the request; where
+    /// the pool holds fewer vectors, the run takes those and says so.
+    #[test]
+    fn the_davidson_subspace_does_not_read_free_memory() {
+        use ferric_core::memory::{choices, pool};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        const SET: usize = 5_500_000;
+        let strings = (70, 70);
+        let config = CasCiConfig {
+            n_active: 8,
+            n_elec_active: (4, 4),
+            compute_rdms: true,
+            memory_budget_bytes: Some(SET),
+            ..Default::default()
+        };
+        // The subspace, and whether live memory changed it.
+        let at = |free: usize| {
+            pool::install_global(pool::MemoryPool::with_capacity_bytes(free));
+            let p = solve_plan(&config, strings);
+            let mut site = choices::snapshot();
+            site.retain(|c| c.site == "cas-ci-davidson");
+            pool::clear_global();
+            assert_eq!(site.len(), 1);
+            (p.max_sub, p.requested, site[0].changed.is_some())
+        };
+        let (tight, ample) = (at(SET), at(1 << 30));
+        assert!(
+            MIN_DAVIDSON_SUBSPACE < tight.0 && tight.0 < tight.1,
+            "vacuous: {tight:?} is at a clamp"
+        );
+        assert_eq!(tight, ample);
+        assert!(!tight.2);
+        let two_vectors_fewer = SET - 4 * 70 * 70 * F64_BYTES;
+        let less = at(two_vectors_fewer);
+        assert_eq!((less.0, less.2), (tight.0 - 2, true));
+    }
+
     // ---- PySCF reference generation --------------------------------------
     // All reference energies below were generated with PySCF 2.13.0, using the
     // *same* geometries (in Angstrom) and basis (STO-3G) as the ferric runs.

@@ -2011,6 +2011,38 @@ mod tests {
         }
     }
 
+    /// The run's route comes from its budget, not from what is free: at two
+    /// live readings on either side of the in-memory dense need (the lean one
+    /// moves stores to disk) it is the same route, for a budget that chooses
+    /// the dense ladder and for one that chooses the RI ladder. Less memory
+    /// than the dense route's floor changes it.
+    #[test]
+    fn cs_ccsd_route_does_not_follow_free_memory() {
+        let shape = WATER_DZ;
+        let held = floor(shape, CcsdLadder::Dense, StoragePolicy::Memory);
+        let least = floor(shape, CcsdLadder::Dense, StoragePolicy::Auto);
+        assert!(least < held - 1, "vacuous: nothing can leave memory");
+        let route = |set: usize, live: usize| {
+            let cfg = CcConfig {
+                memory_budget_bytes: Some(set),
+                ..ladder_cfg(CcsdLadder::Auto)
+            };
+            let p = cs_ccsd_run_plan(shape, &cfg, live).unwrap();
+            assert!(p.plan.peak_bytes() <= live);
+            p.route
+        };
+        // The dense budget, and live readings that straddle its in-memory need.
+        for live in [held - 1, 10 * held] {
+            assert_eq!(route(2 * held, live), LadderRoute::Dense, "{live}");
+        }
+        // One byte under the dense floor: the RI ladder in one block width,
+        // whatever more is free.
+        let ri = route(least - 1, least - 1);
+        assert!(matches!(ri, LadderRoute::Ri { .. }), "{ri:?}");
+        assert_eq!(route(least - 1, 10 * held), ri);
+        assert!(matches!(route(2 * held, least - 1), LadderRoute::Ri { .. }));
+    }
+
     /// Water/cc-pVDZ on the RI ladder at a budget the solver used to refuse:
     /// with the DIIS history and the AO tensor already out of memory, `ovvv`,
     /// its reordered copy and the `2 naux nv^2` of the t1-dressed ladder kept
