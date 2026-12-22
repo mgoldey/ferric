@@ -4182,6 +4182,31 @@ pub(crate) fn refuse_symmetric_dft(
     super::refuse_dft_symmetry_extras(symmetry, with_gradient, dispersion)
 }
 
+/// The caller's result array `out` of `what`: a writable, C-contiguous float64
+/// array. The borrow is refused for a read-only array and for one that overlaps
+/// an operand already borrowed, which would be read while written.
+fn out_array<'py>(
+    what: &str,
+    out: &Bound<'py, PyAny>,
+) -> PyResult<numpy::PyReadwriteArrayDyn<'py, f64>> {
+    use numpy::{PyArrayMethods, PyUntypedArrayMethods};
+    let arr = out.downcast::<PyArrayDyn<f64>>().map_err(|_| {
+        crate::errors::input_err(format!(
+            "{what}: out must be a float64 numpy.ndarray (C-contiguous, writable)"
+        ))
+    })?;
+    if !arr.is_c_contiguous() {
+        return Err(crate::errors::input_err(format!(
+            "{what}: out must be C-contiguous"
+        )));
+    }
+    arr.try_readwrite().map_err(|e| {
+        crate::errors::input_err(format!(
+            "{what}: out must be writable and share no memory with an operand ({e})"
+        ))
+    })
+}
+
 /// Tensor contraction with ferric's GEMM engine (the one behind the
 /// `einsum!` macro in ferric's MP2/CC code), returning `scale * result`.
 ///
@@ -4218,7 +4243,6 @@ fn einsum(
     out: Option<&Bound<'_, PyAny>>,
     beta: f64,
 ) -> PyResult<PyObject> {
-    use numpy::{PyArrayMethods, PyUntypedArrayMethods};
     let views: Vec<_> = operands.iter().map(|a| a.as_array()).collect();
     let Some(out_obj) = out else {
         if beta != 0.0 {
@@ -4238,23 +4262,7 @@ fn einsum(
         }
         return Ok(PyArrayDyn::from_owned_array(py, res).into_any().unbind());
     };
-    let arr = out_obj.downcast::<PyArrayDyn<f64>>().map_err(|_| {
-        crate::errors::input_err(
-            "einsum: out must be a float64 numpy.ndarray (C-contiguous, writable)".to_string(),
-        )
-    })?;
-    if !arr.is_c_contiguous() {
-        return Err(crate::errors::input_err(
-            "einsum: out must be C-contiguous".to_string(),
-        ));
-    }
-    // The borrow checker refuses a read-only array and one that overlaps an
-    // operand already borrowed above, which would be read while written.
-    let mut guard = arr.try_readwrite().map_err(|e| {
-        crate::errors::input_err(format!(
-            "einsum: out must be writable and share no memory with an operand ({e})"
-        ))
-    })?;
+    let mut guard = out_array("einsum", out_obj)?;
     {
         let out_view = guard.as_array_mut();
         py.allow_threads(|| ferric_tensors::einsum_chain_into(spec, &views, out_view, scale, beta))

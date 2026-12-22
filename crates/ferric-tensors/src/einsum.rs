@@ -44,11 +44,17 @@ pub enum TensorError {
     /// A run-time operand's rank or an index's extents disagree with the spec.
     #[error("einsum operand mismatch: {0}")]
     Operand(String),
+    /// A stored operand or output could not be read, recomputed or written.
+    #[error(transparent)]
+    Store(#[from] ferric_core::error::FerricError),
 }
 
 impl From<TensorError> for ferric_core::error::FerricError {
     fn from(e: TensorError) -> Self {
-        Self::General(e.to_string())
+        match e {
+            TensorError::Store(e) => e,
+            e => Self::General(e.to_string()),
+        }
     }
 }
 

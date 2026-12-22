@@ -20,7 +20,7 @@
 //! A block of the output that is not contiguous is computed in a buffer the
 //! plan has counted, and copied to its place.
 
-use super::plan::{ContractPlan, Job, Operand, Read, Step};
+use super::plan::{ContractPlan, Job, Operand, Read, Split, Step};
 use crate::einsum::{einsum_spec_into, scale_buffer, TensorError, GEMM_K_BLOCK};
 use crate::store::panel::shape_err;
 use crate::store::{PanelStore, Panels, Rows, Tier};
@@ -66,14 +66,16 @@ pub struct Moved {
 /// of `dest` are never read.
 ///
 /// An operand must be placed as in the plan, except that panels may be in any
-/// tier. An `Err` leaves `dest` partly written.
+/// tier; else [`TensorError::Operand`], before anything is read or written. A
+/// store that fails gives [`TensorError::Store`] and leaves `dest` partly
+/// written.
 pub fn contract(
     plan: &ContractPlan,
     operands: Vec<Source<'_, '_>>,
     dest: Dest<'_>,
     alpha: f64,
     beta: f64,
-) -> Result<Moved, FerricError> {
+) -> Result<Moved, TensorError> {
     let shapes: Vec<&[usize]> = plan.shapes.iter().map(Vec::as_slice).collect();
     let job = Job::new(&plan.spec, &shapes, &plan.placements, GEMM_K_BLOCK)?;
     let split = match plan.split {
@@ -83,12 +85,12 @@ pub fn contract(
     };
     let index = split.map(|s| s.index);
     let tensors = bind(&job, operands)?;
-    let mut target = Target::new(&job, dest, beta, split.map(|s| (s.index, s.width)))?;
+    let target = Target::new(&job, dest, beta, split.map(|s| (s.index, s.width)))?;
     if job.extents.iter().any(|x| x.1 == 0) {
-        return target.without_terms(beta); // a sum over nothing
+        return Ok(target.without_terms(beta)?); // a sum over nothing
     }
     let (reads, streams) = job.reads(index);
-    let mut run = Run {
+    let run = Run {
         held: reads.iter().map(|_| None).collect(),
         job: &job,
         reads,
@@ -97,11 +99,21 @@ pub fn contract(
         moved: Cell::default(),
         scale: (alpha, beta),
     };
+    Ok(execute(run, target, split)?)
+}
+
+/// The loop over the slices, and the steps before and after it.
+fn execute(
+    mut run: Run<'_, '_, '_>,
+    mut target: Target<'_>,
+    split: Option<Split>,
+) -> Result<Moved, FerricError> {
+    let job = run.job;
     let steps = job.steps.len();
     let mut inter: Vec<Vec<f64>> = vec![Vec::new(); steps];
     run.hold(Read::Whole, |n| (0, n))?;
 
-    let (first, last) = index.map_or((steps, steps), |c| job.carried(c));
+    let (first, last) = split.map_or((steps, steps), |s| job.carried(s.index));
     for i in 0..first {
         run.step(i, None, &mut inter, &mut target)?;
         release(&mut inter, i);
@@ -139,7 +151,7 @@ pub fn contract(
     })
 }
 
-fn bad<T>(m: String) -> Result<T, FerricError> {
+fn bad<T, E: From<TensorError>>(m: String) -> Result<T, E> {
     Err(TensorError::Operand(m).into())
 }
 
@@ -212,14 +224,15 @@ enum Tensor<'a, 'p> {
 fn bind<'a, 'p>(
     job: &Job,
     operands: Vec<Source<'a, 'p>>,
-) -> Result<Vec<Option<Tensor<'a, 'p>>>, FerricError> {
+) -> Result<Vec<Option<Tensor<'a, 'p>>>, TensorError> {
     if operands.len() != job.operands.len() {
         let want = job.operands.len();
         return bad(format!("{} operands for a plan of {want}", operands.len()));
     }
-    let of = |(k, (op, source)): (usize, (&Operand, Source<'a, 'p>))| {
+    let of = |(k, (op, source)): (usize, (&Operand, Source<'a, 'p>))|
+     -> Result<Option<Tensor<'a, 'p>>, TensorError> {
         let shape = job.full(&op.term);
-        let fits = |(rows, cols, panel_rows): (usize, usize, usize)| {
+        let fits = |(rows, cols, panel_rows): (usize, usize, usize)| -> Result<(), TensorError> {
             let Some(s) = op.stored.filter(|_| op.base.is_none()) else {
                 return bad(format!("operand {k} was not planned as panels"));
             };
@@ -538,7 +551,7 @@ impl<'d> Target<'d> {
         dest: Dest<'d>,
         beta: f64,
         split: Option<(char, usize)>,
-    ) -> Result<Self, FerricError> {
+    ) -> Result<Self, TensorError> {
         let shape = job.full(&job.out);
         let store = match dest {
             Dest::Memory(v) if v.shape() == shape.as_slice() && v.is_standard_layout() => {
@@ -567,7 +580,8 @@ impl<'d> Target<'d> {
         }
         if store.tier() == Tier::Memory {
             let v = store.as_memory_mut().expect("a store in memory");
-            let v = v.into_shape_with_order(IxDyn(&shape)).map_err(shape_err)?;
+            let v = (v.into_shape_with_order(IxDyn(&shape)))
+                .map_err(|e| TensorError::Store(shape_err(e)))?;
             return Ok(Target::Memory(v));
         }
         if beta != 0.0 {

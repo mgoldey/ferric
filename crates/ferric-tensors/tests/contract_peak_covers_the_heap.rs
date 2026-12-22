@@ -60,13 +60,7 @@ fn run(p: &ContractPlan) -> u64 {
             _ => Source::Panels(s.next().unwrap()),
         })
         .collect();
-    let (_, out) = p.spec.split_once("->").unwrap();
-    let extent = |c: char| {
-        let terms = p.spec.split("->").next().unwrap().split(',');
-        let all = terms.flat_map(str::chars).zip(p.shapes.iter().flatten());
-        *all.into_iter().find(|x| x.0 == c).unwrap().1
-    };
-    let shape: Vec<usize> = out.chars().map(extent).collect();
+    let shape = p.output_shape();
     let moved = if p.placements.output == Placement::Memory {
         let mut to = ArrayD::zeros(IxDyn(&shape));
         contract(p, operands, Dest::Memory(to.view_mut()), 1.0, 0.0)

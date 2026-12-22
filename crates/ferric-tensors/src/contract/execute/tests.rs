@@ -59,9 +59,7 @@ impl Case {
             alpha: -0.75,
             beta: 0.0,
         };
-        let n = case.extents();
-        let shape: Vec<usize> = case.out.iter().map(|c| n[c]).collect();
-        case.before = random_values(r, &shape);
+        case.before = random_values(r, &case.plan.output_shape());
         if !case.disk_output() && r.below(2) == 0 {
             case.beta = 1.5;
         }

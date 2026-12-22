@@ -231,6 +231,16 @@ impl ContractPlan {
         self.peak_elems.saturating_mul(F64)
     }
 
+    /// The shape of the output.
+    pub fn output_shape(&self) -> Vec<usize> {
+        let (terms, out) = self.spec.split_once("->").unwrap_or((&self.spec, ""));
+        let names = terms.chars().filter(|c| *c != ',');
+        let extents: Vec<(char, usize)> =
+            names.zip(self.shapes.iter().flatten().copied()).collect();
+        let extent = |c: char| extents.iter().find(|x| x.0 == c).map(|x| x.1);
+        out.chars().filter_map(extent).collect()
+    }
+
     /// The plan's terms as a [`MemoryPlan`] with the same peak: every resident
     /// tensor, and the steps as transients.
     pub fn memory_plan(&self) -> MemoryPlan {
