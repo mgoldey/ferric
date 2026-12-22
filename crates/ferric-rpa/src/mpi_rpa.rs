@@ -264,6 +264,7 @@ mod inner {
     ) -> Result<crate::PdepRpaResult, FerricError> {
         use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
 
+        ferric_scf::occupations::require_gap(mol, rhf, "run_pdep_rpa_mpi")?;
         if !matches!(config.chi0_backend, crate::config::Chi0Backend::Dense) {
             return Err(FerricError::General(
                 "run_pdep_rpa_mpi: only Chi0Backend::Dense is MPI-distributed (T10 scope); \

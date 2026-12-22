@@ -448,6 +448,7 @@ impl ResponseWindow {
         if nocc * nvir == 0 {
             return Err(FerricError::General(format!("{who}: empty (ia) space")));
         }
+        ferric_scf::occupations::require_gap(mol, scf, who)?;
         Ok(Self {
             first_act: frozen_core,
             nocc_total,
@@ -1745,6 +1746,7 @@ pub fn run_cis_tda(
             "run_cis_tda: closed-shell (RHF) only".into(),
         ));
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "run_cis_tda")?;
     let nmo = rhf.eps_r().len();
     let nocc_total = (mol.nelec() as usize) / 2;
     let eps = rhf.eps_r().to_vec();

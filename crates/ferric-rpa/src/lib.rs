@@ -119,6 +119,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::omega_ri::RiFit;
 use ferric_mp2::rimp2::{compute_rpa_intermediates_fitted, RiMp2Config};
+use ferric_scf::occupations::{refuse_ungapped, ungapped};
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{Array1, Array2};
 
@@ -857,6 +858,7 @@ pub fn run_pdep_rpa_fitted(
     config: &PdepRpaConfig,
     fit: &RiFit,
 ) -> Result<PdepRpaResult, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
     check_fit_supported(fit, config, mol.atoms.len(), "PDEP-RPA")?;
     // Bound at FUNCTION scope: the planes stay resident through
     // `compute_rpa_intermediates` and the whole
@@ -1305,6 +1307,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
     rhf: &ScfResult,
     (config, freq): (&PdepRpaConfig, energy::PanelAllowance),
 ) -> Result<PdepRpaResult, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
     let b_ov = &inter.b_ov;
     let nocc = inter.nocc;
     let nvir = inter.nvir;
@@ -1689,17 +1692,6 @@ pub fn run_pdep_rpa_from_parts(
     })
 }
 
-/// `Some((HOMO, LUMO))` when the occupied/virtual energies do not have a
-/// finite, positive gap (every χ₀ denominator e_ia = ε_a − ε_i must be > 0).
-fn ungapped(eps_occ: &[f64], eps_vir: &[f64]) -> Option<(f64, f64)> {
-    let homo = eps_occ.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let lumo = eps_vir.iter().copied().fold(f64::INFINITY, f64::min);
-    // f64::max/min skip a NaN, so check every energy, not just the extremes.
-    let finite = eps_occ.iter().chain(eps_vir).all(|e| e.is_finite());
-    let gapped = finite && homo.is_finite() && lumo.is_finite() && lumo - homo > 0.0;
-    (!gapped).then_some((homo, lumo))
-}
-
 /// Refuse a spin channel (alpha, beta: occupied and virtual energies) without a
 /// finite, positive gap. An empty channel passes.
 pub(crate) fn refuse_ungapped_spins(spins: [(&[f64], &[f64]); 2]) -> Result<(), FerricError> {
@@ -1713,16 +1705,7 @@ pub(crate) fn refuse_ungapped_spins(spins: [(&[f64], &[f64]); 2]) -> Result<(), 
         if eo.is_empty() || ev.is_empty() {
             continue;
         }
-        if let Some((homo, lumo)) = ungapped(eo, ev) {
-            return Err(FerricError::General(format!(
-                "run_u_pdep_rpa: {label} orbital energies are not gapped (HOMO {homo}, LUMO \
-                 {lumo}, gap {}); every e_ia = ε_a − ε_i must be finite and > 0 for χ₀. On a \
-                 ROHF/ROKS reference these are the semi-canonical energies of the SCF's own \
-                 spin Fock, so a negative gap means the reference's occupied block is not \
-                 the lowest of its spin Fock (a non-aufbau state)",
-                lumo - homo
-            )));
-        }
+        refuse_ungapped(eo, ev, label, "run_u_pdep_rpa")?;
     }
     Ok(())
 }

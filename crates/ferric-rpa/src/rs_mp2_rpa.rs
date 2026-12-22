@@ -1024,6 +1024,7 @@ fn scan_impl(
             )));
         }
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "rs-mp2-rpa")?;
     if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
         return scan_impl_unrestricted(mol, obs, dfbs, rhf, cfg, ops, formulations);
     }

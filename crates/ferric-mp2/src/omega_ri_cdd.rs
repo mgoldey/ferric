@@ -571,6 +571,7 @@ pub fn omega_ri_cdd_mp2(
             ));
         }
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "omega-RI-CDD MP2")?;
     let nocc_total = mol.nelec() as usize / 2;
     let fc = config.frozen_core;
     let nocc = active_occ(nocc_total, fc)?;

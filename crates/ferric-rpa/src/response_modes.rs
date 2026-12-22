@@ -133,6 +133,7 @@ pub fn response_modes(
         ));
     }
 
+    ferric_scf::occupations::require_gap(mol, rhf, "response_modes")?;
     let mp2_cfg = ferric_mp2::rimp2::RiMp2Config {
         frozen_core: 0,
         memory_budget_bytes,

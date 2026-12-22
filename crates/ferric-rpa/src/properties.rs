@@ -211,6 +211,7 @@ pub fn pdep_polarizability_static(
     if !matches!(rhf.spin, Spin::Restricted) {
         return pdep_polarizability_static_unrestricted(mol, obs, dfbs, rhf, op, cfg);
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "pdep_polarizability_static")?;
 
     // Build B̃^P_ia = V^{-1/2} (P|ia) and orbital-energy slices via the same
     // path `run_pdep_rpa` uses.  No frozen-core for α (response on all
@@ -424,6 +425,7 @@ pub fn dielectric_spectrum_static(
 ) -> Result<DielectricSpectrum, FerricError> {
     use ndarray_linalg::{Eigh, UPLO};
 
+    ferric_scf::occupations::require_gap(mol, rhf, "dielectric_spectrum_static")?;
     if !matches!(rhf.spin, Spin::Restricted) {
         return Err(FerricError::General(
             "dielectric_spectrum_static: closed-shell (Restricted) only".into(),
@@ -532,6 +534,7 @@ pub fn pdep_polarizability_static_unrestricted(
     cfg: &PdepRpaConfig,
 ) -> Result<PolarizabilityResult, FerricError> {
     use ferric_mp2::rimp2::{compute_rpa_intermediates_spin, RiMp2Config};
+    ferric_scf::occupations::require_gap(mol, rhf, "pdep_polarizability_static_unrestricted")?;
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies (the same view
     // run_u_pdep_rpa uses); UHF borrowed.
     let rhf_view = ferric_scf::semicanonical::unrestricted_reference(mol, rhf)?;
@@ -1385,6 +1388,7 @@ pub fn molecular_dynamic_polarizability(
     cfg: &PdepRpaConfig,
     freqs: &[f64],
 ) -> Result<Vec<[[f64; 3]; 3]>, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "molecular_dynamic_polarizability")?;
     // Open-shell: spin-summed dielectric ε̃ = I + 2 B̃_α diag(g_α) B̃_αᵀ
     // + 2 B̃_β diag(g_β) B̃_βᵀ, lab-frame molecular dipole per spin. Mirrors the
     // (U) branch of pdep_polarizability_becke_dynamic exactly; the only
@@ -1728,6 +1732,7 @@ pub fn molecular_dynamic_polarizability_pdep(
     use ferric_integrals::blas_threads::with_blas_threads;
     use rayon::prelude::*;
 
+    ferric_scf::occupations::require_gap(mol, rhf, "molecular_dynamic_polarizability_pdep")?;
     if !matches!(rhf.spin, Spin::Restricted) {
         return Err(FerricError::General(
             "molecular_dynamic_polarizability_pdep: closed-shell (RHF) only".into(),

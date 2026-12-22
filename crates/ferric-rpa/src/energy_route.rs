@@ -212,6 +212,7 @@ pub fn run_pdep_rpa_energy(
     rhf: &ScfResult,
     config: &PdepRpaConfig,
 ) -> Result<PdepRpaResult, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
     if let Some(reason) = static_route_required(config, mol.atoms.len()) {
         note_static_route(reason);
         return crate::run_pdep_rpa(mol, obs, dfbs, op, rhf, config);
@@ -386,6 +387,7 @@ pub(crate) fn energy_from_intermediates_panelled(
     note: bool,
 ) -> Result<PdepRpaResult, FerricError> {
     let (mol, obs, dfbs, op, rhf) = sys;
+    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
     if let Some(reason) = static_route_required(config, mol.atoms.len()) {
         if note {
             note_static_route(reason);

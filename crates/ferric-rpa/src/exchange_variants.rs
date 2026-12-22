@@ -1567,6 +1567,7 @@ pub fn build_ring_problem(
             "rpa variants: a restricted reference must be closed shell".into(),
         ));
     }
+    ferric_scf::occupations::require_gap(mol, scf, "rpa variants")?;
     let one = |op: Operator| ring_problem_for(mol, obs, ints, op, scf, frozen_core, budget);
     match signed_split(op) {
         // terf = Coulomb − terfc, each fitted in its own positive definite

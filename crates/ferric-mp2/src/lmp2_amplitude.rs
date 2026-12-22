@@ -1867,6 +1867,8 @@ pub(crate) fn localized_spaces_capped(
     boys_max_sweeps: usize,
     lambda_boys: crate::boys::LambdaBoysSpec,
 ) -> Result<LocalizedSpaces, FerricError> {
+    // The conjugate-gradient solves need a positive orbital-energy operator.
+    ferric_scf::occupations::require_gap(mol, rhf, "local correlation")?;
     let nocc_total = (mol.nelec() as usize) / 2;
     let no = active_occ(nocc_total, frozen_core)?;
     let first_occ = frozen_core;

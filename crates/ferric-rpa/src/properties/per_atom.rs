@@ -384,6 +384,7 @@ impl ClosedResponse {
         op: Operator,
         cfg: &PdepRpaConfig,
     ) -> Result<Self, FerricError> {
+        ferric_scf::occupations::require_gap(mol, rhf, "per-atom polarizability")?;
         let inter = ferric_mp2::rimp2::compute_rpa_intermediates(
             mol,
             obs,
@@ -996,6 +997,7 @@ fn becke_dynamic_open_shell(
 ) -> Result<Vec<Vec<[[f64; 3]; 3]>>, FerricError> {
     use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
 
+    ferric_scf::occupations::require_gap(mol, rhf, "per-atom polarizability")?;
     let natoms = mol.atoms.len();
     let mp2_cfg = polarizability_mp2_config(cfg);
 

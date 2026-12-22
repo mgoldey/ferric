@@ -173,7 +173,8 @@ pub fn require_occupied_first(
 }
 
 /// [`require_occupied_first`] (returns its `(n_α, n_β)`), and every `ε_a − ε_i`
-/// of each spin is finite and positive. For a method that needs `1/(ε_a − ε_i)` as an integral. A
+/// of each spin is finite and positive. For a method that writes `1/(ε_a − ε_i)`
+/// as an integral, or that solves with the gaps as a positive operator. A
 /// restricted open-shell reference is judged on its semicanonical energies. A
 /// spin without occupied or without virtual orbitals passes.
 ///
@@ -207,10 +208,11 @@ pub fn refuse_ungapped(
     match ungapped(eps_occ, eps_vir) {
         None => Ok(()),
         Some((homo, lumo)) => Err(FerricError::General(format!(
-            "{who}: the {label} orbitals have no positive gap (highest occupied {homo:.6} Ha, \
-             lowest virtual {lumo:.6} Ha). This method needs every e_a - e_i to be finite and > 0, \
-             so it cannot use a reference that is not aufbau, such as a core hole; use one that \
-             fills the lowest orbitals of each spin"
+            "{who}: {label} orbital energies are not gapped (highest occupied {homo:.6} Ha, lowest \
+             virtual {lumo:.6} Ha, gap {:.6}). This method needs every e_a - e_i to be finite and \
+             > 0, so it cannot use a reference that is not aufbau, such as a core hole; use one \
+             that fills the lowest orbitals of each spin",
+            lumo - homo
         ))),
     }
 }

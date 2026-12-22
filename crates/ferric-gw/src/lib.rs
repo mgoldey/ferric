@@ -420,6 +420,7 @@ pub fn run_u_gw(
             "run_u_gw: closed-shell ScfResult — use run_gw instead".into(),
         ));
     }
+    ferric_scf::occupations::require_gap(mol, scf, "run_u_gw")?;
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     // Everything below (W, B̃, Σ, evGW's shifted reference) sees the same view.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
@@ -621,6 +622,7 @@ pub(crate) fn run_gw_keep_b(
             "ferric-gw: spike supports closed-shell (RHF) only".into(),
         ));
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "run_gw")?;
     // Fail fast on an out-of-range qp_mos BEFORE the expensive RPA/B̃-tensor
     // work below — qp_range is a plain user-suppliable Range<usize> with no
     // upper-bound validation anywhere else, and an out-of-range upper bound

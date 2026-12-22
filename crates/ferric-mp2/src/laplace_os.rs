@@ -470,6 +470,14 @@ pub(crate) fn reference_energy(
     frozen_core: usize,
     settings: &LaplaceMp2,
 ) -> Result<(f64, Option<LaplaceQuadrature>), FerricError> {
+    // Only opposite-spin denominators enter; `opposite_spin_range` refuses the
+    // non-positive ones.
+    ferric_scf::occupations::check_perturbative_reference(
+        mol,
+        scf,
+        frozen_core,
+        "Laplace SOS-MP2",
+    )?;
     let semi = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
     let spins = spin_list(mol, obs, &semi, frozen_core)?;
     if spins.iter().any(OsSpin::is_empty) {
