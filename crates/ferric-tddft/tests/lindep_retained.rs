@@ -9,7 +9,8 @@ use ferric_tddft::{run_tddft, TddftConfig, TddftMethod, TddftSolver};
 use ferric_testkit::lindep::{nh2, water};
 use lindep_common::{pair_with, same_list, tight};
 
-/// Every root of the space: with padding the last ones were near 1e6 Ha.
+/// More roots are asked for than the space holds, so the count of returned
+/// ones is its dimension: padding added roots near 1e6 Ha.
 #[test]
 fn full_spectra_match() {
     for (mol, spin, n_ov) in [
@@ -18,7 +19,7 @@ fn full_spectra_match() {
     ] {
         let c = pair_with(&mol, "sto-3g", 1, spin, &tight());
         for method in [TddftMethod::Tda, TddftMethod::Casida] {
-            let mut cfg = TddftConfig::new(n_ov, method);
+            let mut cfg = TddftConfig::new(n_ov + 20, method);
             cfg.solver = TddftSolver::Dense;
             same_list("excitation energies", &c, 1e-6, |c| {
                 let r = run_tddft(&c.mol, &c.obs, &c.dfbs, &c.scf, &cfg).unwrap();
