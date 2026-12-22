@@ -18,9 +18,9 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::mo_transform::{plan_ao_tensor, DressedRi};
 use ferric_mp2::rimp2::active_occ;
-use ferric_mp2::spinorbital::{asym_phys, ri_b, transpose_b};
+use ferric_mp2::spinorbital::{asym_phys, ri_ov_oo_vv, transpose_b};
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, permute_to_owned, Axis, Tensor};
 use ndarray::{ArrayD, IxDyn};
@@ -60,6 +60,9 @@ pub struct CcsdShape {
     pub diis_subspace: usize,
 }
 
+/// The plan label of the spin-orbital CCSD T2 DIIS history ([`crate::plan_diis`]).
+const SO_CCSD_DIIS_LABEL: &str = "DIIS T2 amplitude + error history (2 x diis_subspace)";
+
 /// Build the CCSD [`MemoryPlan`] for a given shape and budget.
 ///
 /// # What dominates
@@ -92,7 +95,7 @@ pub fn ccsd_memory_plan(shape: CcsdShape, budget_bytes: Option<usize>) -> Memory
         format!("CCSD (no={no}, nv={nv} spatial; VVVV block over {nv2} spin-orbital virtuals)"),
     );
     plan.reserve(
-        "eri3_ao (P|mn)",
+        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );
@@ -116,11 +119,11 @@ pub fn ccsd_memory_plan(shape: CcsdShape, budget_bytes: Option<usize>) -> Memory
         nv2.saturating_pow(4),
         Lifetime::Resident,
     );
-    // DIIS ring on flattened T2 (no2*nv2, no2*nv2): `Diis::step` clones BOTH
+    // DIIS ring on flattened T2 (no2*nv2, no2*nv2): `Diis::step` copies BOTH
     // arguments into separate histories every call, so a subspace of n holds
     // 2n full T2-shaped tensors. See `crate::diis_history_elems`.
     plan.reserve(
-        "DIIS T2 amplitude + error history (2 x diis_subspace)",
+        SO_CCSD_DIIS_LABEL,
         crate::diis_history_elems(
             no2.saturating_pow(2).saturating_mul(nv2.saturating_pow(2)),
             diis_subspace,
@@ -228,19 +231,24 @@ pub fn ccsd(
     // With no pool installed `with_pool` is never reached and `commit()`
     // degenerates to `check()` plus an inert guard: byte-for-byte the old
     // behaviour. Pinned by `mwe_cc_pool_is_inert_without_a_pool.rs`.
-    let plan = match ferric_core::memory::pool::global() {
+    let mut plan = match ferric_core::memory::pool::global() {
         Some(pool) => plan.with_pool(&pool),
         None => plan,
     };
+    let ao = plan_ao_tensor(&mut plan, naux, nbas)?;
+    let diis = crate::plan_diis(
+        &mut plan,
+        SO_CCSD_DIIS_LABEL,
+        (no2 * nv2).pow(2),
+        cfg.diis_subspace,
+    )?;
     let _charge = plan.commit()?;
 
     // V^{-1/2} metric and AO 3-center integrals.
-    let ri = DressedRi::new(op, obs, dfbs)?;
+    let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
 
-    // Spatial dressed RI 3-index MO blocks B^P_{pq}.
-    let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
-    let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
-    let b_vv = ri_b(&ri, &c_vir, &c_vir, Axis::V, Axis::V);
+    // Spatial dressed RI 3-index MO blocks B^P_{pq}, in one pass.
+    let (b_ov, b_oo, b_vv) = ri_ov_oo_vv(&ri, &c_occ, &c_vir)?;
     let b_vo = transpose_b(&b_ov);
     drop(ri); // the AO tensor; every block it feeds is built
 
@@ -337,7 +345,7 @@ pub fn ccsd(
         vvvo: g_vvvo,
         vvvv: g_vvvv,
     };
-    solve_spin_orbital(ints, &eo, &ev, cfg)
+    solve_spin_orbital(ints, &eo, &ev, cfg, diis)
 }
 
 /// The eleven antisymmetrized spin-orbital integral blocks `<pq||rs>` the
@@ -373,6 +381,7 @@ pub(crate) fn solve_spin_orbital(
     eo: &[f64],
     ev: &[f64],
     cfg: &CcConfig,
+    mut diis: ferric_scf::diis::Diis,
 ) -> Result<CcResult, FerricError> {
     use Axis::{O, V};
     let (no2, nv2) = (eo.len(), ev.len());
@@ -413,7 +422,7 @@ pub(crate) fn solve_spin_orbital(
 
     // DIIS on flattened T2 (no2*nv2, no2*nv2); T1 updated plainly.
     let dim = no2 * nv2;
-    let mut diis = ferric_scf::diis::Diis::new(cfg.diis_subspace.max(1));
+
     let mut t2_prev = t2.clone();
     let mut e_old = 0.0;
 
@@ -697,7 +706,7 @@ pub(crate) fn solve_spin_orbital(
             .into_shape_with_order((dim, dim))
             .unwrap()
             .to_owned();
-        let t2_ext = diis.step(&t2_flat, &err_flat);
+        let t2_ext = diis.try_step(&t2_flat, &err_flat)?;
         t2 = t2_ext
             .into_shape_with_order(IxDyn(&[no2, no2, nv2, nv2]))
             .unwrap();
@@ -819,7 +828,7 @@ pub fn ccsd_uhf_spin_orbital(
         format!("spin-orbital UHF CCSD (no2={no2}, nv2={nv2})"),
     );
     plan.reserve(
-        "eri3_ao (P|mn)",
+        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
         dfbs.nbasis()
             .saturating_mul(obs.nbasis())
             .saturating_mul(obs.nbasis()),
@@ -831,7 +840,7 @@ pub fn ccsd_uhf_spin_orbital(
         Lifetime::Resident,
     );
     plan.reserve(
-        "DIIS T2 amplitude + error history (2 x diis_subspace)",
+        SO_CCSD_DIIS_LABEL,
         crate::diis_history_elems(
             no2.saturating_pow(2).saturating_mul(nv2.saturating_pow(2)),
             cfg.diis_subspace,
@@ -841,9 +850,16 @@ pub fn ccsd_uhf_spin_orbital(
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
+    let ao = plan_ao_tensor(&mut plan, dfbs.nbasis(), obs.nbasis())?;
+    let diis = crate::plan_diis(
+        &mut plan,
+        SO_CCSD_DIIS_LABEL,
+        (no2 * nv2).pow(2),
+        cfg.diis_subspace,
+    )?;
     let _charge = plan.commit()?;
 
-    let ri = crate::u_ccsd::URiBlocks::build(mol, obs, dfbs, op, scf, cfg.frozen_core)?;
+    let ri = crate::u_ccsd::URiBlocks::build_with(mol, obs, dfbs, op, scf, cfg.frozen_core, ao)?;
     let (b_oo, b_ov, b_vo, b_vv, eo, ev) = so_uhf_tensors(&ri);
     drop(ri);
     let ints = SoIntegrals {
@@ -859,7 +875,7 @@ pub fn ccsd_uhf_spin_orbital(
         vvvo: so_asym(&b_vv, &b_vo, &b_vo, &b_vv),
         vvvv: so_asym(&b_vv, &b_vv, &b_vv, &b_vv),
     };
-    solve_spin_orbital(ints, &eo, &ev, cfg)
+    solve_spin_orbital(ints, &eo, &ev, cfg, diis)
 }
 
 /// Clone the underlying `ArrayD` out of a labeled `Tensor<4>` (used to seed a

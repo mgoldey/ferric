@@ -229,7 +229,6 @@ use crate::dense_aft::ExxDiv;
 use crate::dft::{
     build_response_grid, BlochAoHess, BlochPhase, LatticeAoHess, PeriodicDftError, PeriodicGrid,
 };
-use crate::grad::ao_atoms;
 use crate::grad::RO_ORBITAL_GRADIENT_TOL;
 use crate::hcore::kpoint::PeriodicHcoreK;
 use crate::hcore::PeriodicHcoreConfig;
@@ -1241,7 +1240,7 @@ fn grid_response<'a>(
             gga,
             mgga: is_mgga || force_tau,
             kpts: mesh.kpts().to_vec(),
-            aoat: ao_atoms(prep),
+            aoat: prep.ao_to_atom(),
             grid: &cfg.base.grid,
             ao_threshold: cfg.base.ao_threshold,
             max_live_chunks: cfg.base.max_live_chunks,

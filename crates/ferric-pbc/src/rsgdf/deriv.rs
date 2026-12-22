@@ -93,7 +93,6 @@ use super::{
     RsGdf, Stage, ENGINE_PRECISION,
 };
 use crate::budget::{bytes_of, Ledger};
-use crate::grad::ao_atoms;
 use crate::hcore::{gvector_list_bytes, half_gvectors, G_CHUNK_BYTES};
 use crate::lattice::Cell;
 use crate::ordered::{window_budget, Stored};
@@ -660,7 +659,7 @@ fn lr_force_unsplit(
         .saturating_mul(32)
         .saturating_add(naux.saturating_mul(64))
         .saturating_add(64);
-    let aoat = ao_atoms(obs);
+    let aoat = obs.ao_to_atom();
     let mut out = LrForce::zeros(natoms, naux);
     let mut acc = LrAcc::new(&mut out, &aoat);
     let aux_sh = &st.aux_sh;

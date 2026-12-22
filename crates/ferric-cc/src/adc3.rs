@@ -863,6 +863,8 @@ pub fn adc3_singlets(
         conv_tol: cfg.conv_tol,
         max_iter: cfg.max_iter,
         max_space: Some(space),
+        // In memory: `adc3_memory_plan` charges the subspace as resident.
+        tier: ferric_tensors::store::Tier::Memory,
     };
     let apply = |x: &Array2<f64>| -> Result<Array2<f64>, FerricError> {
         let mut out = Array2::<f64>::zeros(x.raw_dim());

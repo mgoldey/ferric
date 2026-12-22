@@ -374,7 +374,8 @@ pub struct EcpInputs {
 }
 
 /// [`ecp_potential`]'s shells and ECP centres plus their atom indices;
-/// `None` when the basis carries no ECPs or no non-ghost atom carries one.
+/// `None` when the basis carries no ECPs, no non-ghost atom carries one, or
+/// the basis lacks an element of `mol` (no `PreparedBasis` exists then).
 pub fn ecp_inputs_with_atoms(mol: &Molecule, bs: &BasisSet) -> Option<EcpInputs> {
     if bs.ecps.is_empty() {
         return None;
@@ -383,26 +384,27 @@ pub fn ecp_inputs_with_atoms(mol: &Molecule, bs: &BasisSet) -> Option<EcpInputs>
     let mut ecps: Vec<EcpCenter> = Vec::new();
     let mut shell_atom: Vec<usize> = Vec::new();
     let mut ecp_atom: Vec<usize> = Vec::new();
+    // Gaussian shells (real Z → real basis) in the one PreparedBasis order
+    // (`BasisSet::shells_on`), gto_norm folded per primitive. A basis that
+    // misses an element has no PreparedBasis for V_ECP to be added to.
+    for (ia, sh) in bs.shells_on(mol).ok()? {
+        let atom = &mol.atoms[ia];
+        let coefs: Vec<f64> = sh
+            .exponents
+            .iter()
+            .zip(sh.coefficients.iter())
+            .map(|(&a, &c)| c * gto_norm(sh.l, a))
+            .collect();
+        shell_atom.push(ia);
+        shells.push(EcpGaussianShell {
+            l: sh.l,
+            center: [atom.x, atom.y, atom.zpos],
+            exponents: sh.exponents.clone(),
+            coefficients: coefs,
+        });
+    }
     for (ia, atom) in mol.atoms.iter().enumerate() {
         let center = [atom.x, atom.y, atom.zpos];
-        // Gaussian shells (real Z → real basis), gto_norm folded per primitive.
-        if let Some(tmpls) = bs.for_element(atom.z) {
-            for sh in tmpls {
-                let coefs: Vec<f64> = sh
-                    .exponents
-                    .iter()
-                    .zip(sh.coefficients.iter())
-                    .map(|(&a, &c)| c * gto_norm(sh.l, a))
-                    .collect();
-                shell_atom.push(ia);
-                shells.push(EcpGaussianShell {
-                    l: sh.l,
-                    center,
-                    exponents: sh.exponents.clone(),
-                    coefficients: coefs,
-                });
-            }
-        }
         // ECP center for a real atom, if any (a ghost is basis-only). Flatten
         // EcpDef channels into the (am, n, exp, coef) lists libecpint expects.
         if let Some(def) = bs.ecp_for_element(atom.z).filter(|_| !atom.ghost) {
@@ -622,21 +624,47 @@ pub fn orbital_moments(
 ) -> Result<(Array2<f64>, Vec<f64>), FerricError> {
     let dip = dipole(prep, [0.0; 3])?;
     let r2 = r2_moment(prep, [0.0; 3])?;
-    let n = c.ncols();
-    let mut centers = Array2::<f64>::zeros((n, 3));
-    let mut spreads = Vec::with_capacity(n);
-    for p in 0..n {
-        let col = c.column(p);
-        let mut c2 = 0.0;
-        for (x, dm) in dip.iter().enumerate() {
-            let v = col.dot(&dm.dot(&col));
-            centers[(p, x)] = v;
-            c2 += v * v;
-        }
-        let r2v = col.dot(&r2.dot(&col));
-        spreads.push((r2v - c2).max(0.0).sqrt());
-    }
+    let centers = orbital_centroids(&dip, c);
+    let r2v = column_expectations(&r2, c);
+    let spreads = centers
+        .rows()
+        .into_iter()
+        .zip(r2v)
+        .map(|(ctr, r2p)| {
+            let c2 = ctr[0] * ctr[0] + ctr[1] * ctr[1] + ctr[2] * ctr[2];
+            (r2p - c2).max(0.0).sqrt()
+        })
+        .collect();
     Ok((centers, spreads))
+}
+
+/// Per-orbital centroids ⟨p|r|p⟩ (rows of the returned (n, 3) array) from
+/// dipole integrals `dip` (from [`dipole`], origin 0 for lab-frame centroids).
+/// The one centroid kernel: [`orbital_moments`] and the localizers use it.
+/// One [`column_expectations`] per axis.
+pub fn orbital_centroids(dip: &[Array2<f64>; 3], c: &Array2<f64>) -> Array2<f64> {
+    let mut centers = Array2::<f64>::zeros((c.ncols(), 3));
+    for (k, d) in dip.iter().enumerate() {
+        for (p, v) in column_expectations(d, c).into_iter().enumerate() {
+            centers[(p, k)] = v;
+        }
+    }
+    centers
+}
+
+/// `⟨c_p|M|c_p⟩` for every column `c_p` of `c`: ONE GEMM `M·C`, then a
+/// column-wise dot accumulated row by row (ascending AO index, so the sum
+/// order is fixed and the passes are contiguous). Not one nao² matvec per
+/// column, which would stream `M` once per orbital.
+pub fn column_expectations(m: &Array2<f64>, c: &Array2<f64>) -> Vec<f64> {
+    let mc = m.dot(c);
+    let mut out = vec![0.0f64; c.ncols()];
+    for (ra, rb) in c.rows().into_iter().zip(mc.rows()) {
+        for ((o, x), y) in out.iter_mut().zip(ra.iter()).zip(rb.iter()) {
+            *o += x * y;
+        }
+    }
+    out
 }
 
 /// Electronic-density second-moment tensor about `origin`:

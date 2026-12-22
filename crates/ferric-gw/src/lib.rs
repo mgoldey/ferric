@@ -60,6 +60,11 @@ pub mod vxc_mo;
 /// PDEP-as-W: screened Coulomb from dielectric eigenpotentials.
 pub mod w_pdep;
 
+// Documented by its inner module doc (the GW/BSE memory pre-flight, before
+// the reference SCF); an outer doc here would move its intra-doc links into
+// this file's scope.
+pub mod preflight;
+
 pub use contour::{
     QpContinuation, CD_MAX_AMPLIFICATION, CD_WINDOW_HA, DEFAULT_CONTOUR_MAX_W_EVALS,
 };

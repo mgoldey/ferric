@@ -801,7 +801,15 @@ struct Strip {
     cols: Vec<usize>,
     /// nv-length inverse map (usize::MAX = absent).
     col_pos: Vec<usize>,
+    /// The values, `rows × cols` row-major; empty once [`store_strips`] moved
+    /// them to scratch disk.
     b: Array2<f64>,
+    /// The values on scratch disk: row `k` of the shared store
+    /// ([`store_strips`]); `None` while they are in `b`.
+    disk: Option<(
+        std::sync::Arc<ferric_tensors::store::RaggedStore<'static>>,
+        usize,
+    )>,
 }
 
 impl Strip {
@@ -823,6 +831,7 @@ impl Strip {
             cols,
             col_pos,
             b,
+            disk: None,
         }
     }
 
@@ -836,8 +845,102 @@ impl Strip {
             cols: Vec::new(),
             col_pos: Vec::new(),
             b: Array2::zeros((0, 0)),
+            disk: None,
         }
     }
+
+    /// `f` on the values `rows × cols` (row-major): the in-memory block, or
+    /// the strip read from scratch disk into a buffer of this call (several
+    /// threads may read strips at once). The same bits either way.
+    fn with_b<R>(&self, f: impl FnOnce(ArrayView2<'_, f64>) -> R) -> Result<R, FerricError> {
+        match &self.disk {
+            None => Ok(f(self.b.as_standard_layout().view())),
+            Some((store, k)) => {
+                let mut buf = Vec::new();
+                store.with_row(*k, &mut buf, |v| {
+                    ArrayView2::from_shape((self.rows.len(), self.cols.len()), v)
+                        .map(f)
+                        .map_err(|e| FerricError::General(format!("lmp2_direct strip {k}: {e}")))
+                })?
+            }
+        }
+    }
+}
+
+/// Where stage 5 reads the strips from. Decided once stage 3 has built them,
+/// before the metric is evaluated, by
+/// [`crate::local_memory::decide_local_stores`] on a plan of what stage 5
+/// holds beside them (the metric blocks and the pair blocks of `est`) under
+/// `budget` (the solve gate's, or the resolved default without a gate). They
+/// stay in memory when that fits (no change at all); otherwise every strip's
+/// values move into one [`ferric_tensors::store::RaggedStore`] on scratch
+/// disk, one row per occupied, and each reader reads the strip it gathers
+/// from: stage 5 then holds one strip per worker thread instead of all of
+/// them. The values read back are the bits written, so the energy does not
+/// change. Stage 3 itself still holds every strip (it fills them slab by
+/// slab), so the pre-flight's stage-3 refusal is unchanged.
+///
+/// Not recomputable: a strip is the sum of every stage-3 slab's contribution
+/// to one occupied, so regenerating one strip would rerun the 3-index pass
+/// over its whole extended aux domain, the pass the strips exist to do once.
+/// A recompute tier for it is an integral-direct stage-5 redesign, not a
+/// storage choice.
+fn store_strips(
+    strips: &mut [Strip],
+    est: &DirectMemoryEstimate,
+    budget: Option<usize>,
+) -> Result<(), FerricError> {
+    use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+    use ferric_tensors::store::{RaggedStore, Tier};
+    let lens: Vec<usize> = strips.iter().map(|st| st.b.len()).collect();
+    let mut plan = MemoryPlan::resolve(budget, "lmp2_direct stage 5 (pair fits)");
+    plan.reserve("metric blocks", est.metric_bytes / 8, Lifetime::Resident);
+    let mut want = RaggedStore::want("lmp2_direct per-occupied RI strips", &lens, 1);
+    // On disk every worker thread may hold one strip it is gathering from: the
+    // charge (not a width, so no bits depend on it) is the largest strip per
+    // thread, as two panels.
+    want.panel_rows = want
+        .panel_rows
+        .saturating_mul(rayon::current_num_threads().div_ceil(2).max(1));
+    // At ε > 0 the pair-block figure is the candidate-domain bound, loose by
+    // construction: it may send the strips to disk, but it must not refuse a
+    // run (`BlockCharge` refuses on the blocks actually built). So it is
+    // charged only up to what is left beside the strips' disk footprint.
+    let mut pair_blocks = est.pair_block_bytes / 8;
+    if !est.exact {
+        let room = (plan.budget_bytes() / 8)
+            .saturating_sub(est.metric_bytes / 8)
+            .saturating_sub(want.charged_elems(Tier::Disk));
+        pair_blocks = pair_blocks.min(room);
+    }
+    plan.reserve("pair blocks", pair_blocks, Lifetime::Resident);
+    let tier = crate::local_memory::decide_local_stores(&mut plan, &[want])?[0].tier;
+    if tier == Tier::Memory {
+        return Ok(());
+    }
+    let mut store = RaggedStore::new(&lens, 1, "lmp2_direct per-occupied RI strips", tier)?;
+    for (k, st) in strips.iter_mut().enumerate() {
+        let b = std::mem::replace(&mut st.b, Array2::zeros((0, 0)));
+        store.write_row(
+            k,
+            b.as_standard_layout().as_slice().expect("standard layout"),
+        )?;
+    }
+    store.finish_writes();
+    let store = std::sync::Arc::new(store);
+    for (k, st) in strips.iter_mut().enumerate() {
+        st.disk = Some((std::sync::Arc::clone(&store), k));
+    }
+    #[cfg(test)]
+    STRIPS_STORED.with(|c| c.set(c.get() + 1));
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: how many times [`store_strips`] moved strips to disk on
+    /// this thread.
+    static STRIPS_STORED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn sorted_union(lists: impl IntoIterator<Item = impl IntoIterator<Item = usize>>) -> Vec<usize> {
@@ -1156,20 +1259,20 @@ fn gather_strip_into(
     // The strip is row-major and `out` column-major: copy in tiles of
     // GATHER_TILE rows, so each strip row is read once per tile (contiguous)
     // and each output column is written in runs of the tile height.
-    let b = st.b.as_standard_layout();
-    let (bs, ncb) = (b.as_slice().expect("standard layout"), st.b.ncols());
-    for (t0, rows) in srs
-        .chunks(GATHER_TILE)
-        .enumerate()
-        .map(|(t, r)| (t * GATHER_TILE, r))
-    {
-        for (mut col, &sc) in out.columns_mut().into_iter().zip(&scs) {
-            for (x, &sr) in col.slice_mut(s![t0..t0 + rows.len()]).iter_mut().zip(rows) {
-                *x = bs[sr * ncb + sc];
+    st.with_b(|b| {
+        let (bs, ncb) = (b.as_slice().expect("standard layout"), b.ncols());
+        for (t0, rows) in srs
+            .chunks(GATHER_TILE)
+            .enumerate()
+            .map(|(t, r)| (t * GATHER_TILE, r))
+        {
+            for (mut col, &sc) in out.columns_mut().into_iter().zip(&scs) {
+                for (x, &sr) in col.slice_mut(s![t0..t0 + rows.len()]).iter_mut().zip(rows) {
+                    *x = bs[sr * ncb + sc];
+                }
             }
         }
-    }
-    Ok(())
+    })
 }
 
 /// The κ-screen inputs from one whitening per occupied over its OWN
@@ -1942,25 +2045,27 @@ impl MetricFro2 {
 /// Per aux shell `P` of occupied `i`'s strip, `max_a Σ_{p∈P} B_i[p, a]²` over
 /// every strip column (a superset of each pair's candidates); NaN for a
 /// shell the strip has no rows of.
-fn row_shell_maxsq(st: &Strip, func_shell: &[usize], nsh: usize) -> Vec<f64> {
-    let mut t = vec![f64::NAN; nsh];
-    let ncols = st.cols.len();
-    let mut r0 = 0usize;
-    while r0 < st.rows.len() {
-        let sh = func_shell[st.rows[r0]];
-        let mut r1 = r0 + 1;
-        while r1 < st.rows.len() && func_shell[st.rows[r1]] == sh {
-            r1 += 1;
+fn row_shell_maxsq(st: &Strip, func_shell: &[usize], nsh: usize) -> Result<Vec<f64>, FerricError> {
+    st.with_b(|b| {
+        let mut t = vec![f64::NAN; nsh];
+        let ncols = st.cols.len();
+        let mut r0 = 0usize;
+        while r0 < st.rows.len() {
+            let sh = func_shell[st.rows[r0]];
+            let mut r1 = r0 + 1;
+            while r1 < st.rows.len() && func_shell[st.rows[r1]] == sh {
+                r1 += 1;
+            }
+            let mut m = 0.0f64;
+            for c in 0..ncols {
+                let s: f64 = (r0..r1).map(|r| b[(r, c)] * b[(r, c)]).sum();
+                m = m.max(s);
+            }
+            t[sh] = m;
+            r0 = r1;
         }
-        let mut m = 0.0f64;
-        for c in 0..ncols {
-            let s: f64 = (r0..r1).map(|r| st.b[(r, c)] * st.b[(r, c)]).sum();
-            m = m.max(s);
-        }
-        t[sh] = m;
-        r0 = r1;
-    }
-    t
+        t
+    })
 }
 
 /// What [`skip_prefilter`] reads: data stage 5 already holds.
@@ -2294,10 +2399,10 @@ fn prove_empty_pairs(
     let t: Vec<Vec<f64>> = (0..no)
         .into_par_iter()
         .map(|i| match needed {
-            Some(n) if !n[i] => Vec::new(),
+            Some(n) if !n[i] => Ok(Vec::new()),
             _ => row_shell_maxsq(&pre.strips[i], &func_shell, nsh),
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     // Under `On`, a pair whose γ-free terms already reach ε through the
     // dressing cannot be proved empty: stop before the metric sum.
     let cutoff = (pre.pair_skip == PairSkip::On).then(|| eps / gate_bound(1.0, fock));
@@ -4162,7 +4267,8 @@ fn strips_and_metric(
         },
     };
     let needed = stripe.as_ref().map(|s| s.needed.as_slice());
-    let strips = collect_strips(no, batch_out, dcfg.split_eri3_timers, needed, stats)?;
+    let mut strips = collect_strips(no, batch_out, dcfg.split_eri3_timers, needed, stats)?;
+    store_strips(&mut strips, &est, gate.map(|g| g.budget_bytes))?;
     stats.t_eri3_s = t0.elapsed().as_secs_f64();
     mem_trace(
         "stage3",
@@ -8357,6 +8463,50 @@ mod memory_gate_tests {
         );
         assert!(rel < 0.02, "pair-block estimate off by {rel:.3e}");
         assert_eq!(r.e_corr.to_bits(), e_ungated.to_bits());
+    }
+
+    /// The stage-5 strips on scratch disk (storage policy `disk`, and
+    /// `recompute`, which stores what it cannot regenerate) give the in-memory
+    /// energy to the bit, at ε = 0 and ε > 0 (every strip read goes
+    /// through the disk store: the κ screen, the pair-skip tables and the
+    /// fits).
+    #[test]
+    fn strips_on_disk_give_the_in_memory_energy_bitwise() {
+        use crate::local_memory::with_storage_policy;
+        use ferric_tensors::store::StoragePolicy;
+        let c = case(6);
+        for eps in [0.0, 1e-3] {
+            let go = |policy| {
+                pinned(|| {
+                    with_storage_policy(policy, || {
+                        let before = STRIPS_STORED.with(std::cell::Cell::get);
+                        let r = amplitude_lmp2_direct_with_virtuals(
+                            &c.mol,
+                            &c.obs,
+                            &c.dfbs,
+                            Operator::coulomb(),
+                            &c.rhf,
+                            &lcfg(&c, eps, AMPLE),
+                            &maps(),
+                            &c.vvhv,
+                        )
+                        .unwrap();
+                        (
+                            r.0.e_corr,
+                            STRIPS_STORED.with(std::cell::Cell::get) - before,
+                        )
+                    })
+                })
+            };
+            let (e_mem, n_mem) = go(StoragePolicy::Memory);
+            assert_eq!(n_mem, 0, "eps {eps}: strips left memory");
+            // The strips are not recomputable, so `recompute` stores them on disk.
+            for policy in [StoragePolicy::Disk, StoragePolicy::Recompute] {
+                let (e, n) = go(policy);
+                assert_eq!(n, 1, "eps {eps}, {policy:?}: strips not on disk");
+                assert_eq!(e_mem.to_bits(), e.to_bits(), "eps {eps}, {policy:?}");
+            }
+        }
     }
 
     /// ε > 0 under an ample budget: bit-identical to the ungated assembly.

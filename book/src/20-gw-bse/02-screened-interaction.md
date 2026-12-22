@@ -197,21 +197,23 @@ $$ W_{pq}(iu_k) = \sum_{\xi\eta} B^\xi_{pq}\,[\tilde W_d(iu_k)]_{\xi\eta}\,B^\et
 For fixed $p$, collect $B^\xi_{pq}$ into a matrix $V$ of shape
 $N_{\rm pdep}\times n_{\rm act}$. Then all $q$ at one node come from one
 GEMM, $\tilde W_d(iu_k)\,V$, followed by a column-wise dot product with $V$.
-This is the loop of `ferric-gw/src/sigma.rs::screened_elements`:
+The code puts the $V$ of several states $p$ side by side, so one GEMM serves
+them all. This is the loop of `ferric-gw/src/sigma.rs::screened_elements_rows`:
 
-<!-- excerpt: ferric-gw/src/sigma.rs::screened_elements -->
+<!-- excerpt: ferric-gw/src/sigma.rs::screened_elements_rows -->
 ```rust
-    for (k, wt) in w_tilde.iter().enumerate() {
-        let wv = with_blas_threads(opt_in_blas_threads(), || wt.dot(&v)); // (m_modes, n_act)
-        let col = (&v_owned * &wv).sum_axis(ndarray::Axis(0)); // (n_act,)
-        w_nk.column_mut(k).assign(&col);
-    }
+for (k, wt) in w_tilde.iter().enumerate() {
+    // wv = W_k V, shape (m_modes, ncols), ncols = states in the batch * n_act
+    ferric_core::linalg::par_gemm_into(1.0, &wt.view(), &v.view(), 0.0, wv.view_mut());
+    let col = (&v * &wv).sum_axis(ndarray::Axis(0)); // (ncols,)
+    w.column_mut(k).assign(&col);
+}
 ```
 
 | Code | Equation |
 |---|---|
 | `wt` | $\tilde W_d(iu_k)$ |
-| `v`, `v_owned` | $B^\xi_{pq}$ for fixed $p$, all $\xi$ and $q$ |
+| `v` | $B^\xi_{pq}$, all $\xi$ and $q$, for the states $p$ of the batch |
 | `wv` | $\sum_\eta[\tilde W_d(iu_k)]_{\xi\eta}B^\eta_{pq}$ |
 | `col` | $W_{pq}(iu_k)$ for all $q$ |
 
@@ -222,7 +224,7 @@ This is the loop of `ferric-gw/src/sigma.rs::screened_elements`:
 | 1 | PDEP-RPA run: static modes and, at each node $u_k$, the full $\tilde W_d(iu_k)$ | chapter @sec:rpa, plus $N_{\rm pdep}^3$ per node for the inverse | `run_pdep_rpa`, `eval_inv_dielectric_matrices` |
 | 2 | redress $U$ into the dressed basis of $B$ | $N_{\rm aux}^2N_{\rm pdep}$ | `redress_with_check` |
 | 3 | $B^\xi_{pq}$ | $N_{\rm pdep}N_{\rm aux}n_{\rm act}^2$ | `project_b_into_pdep` |
-| 4 | per state $p$ and node $k$: $W_{pq}(iu_k) = (B^{\bullet}_{pq})^{\mathsf T}\tilde W_d(iu_k)B^{\bullet}_{pq}$ for all $q$ | one GEMM per node, $N_{\rm pdep}^2n_{\rm act}$ | `screened_elements` |
+| 4 | per state $p$ and node $k$: $W_{pq}(iu_k) = (B^{\bullet}_{pq})^{\mathsf T}\tilde W_d(iu_k)B^{\bullet}_{pq}$ for all $q$ | one GEMM per node and batch of states, $N_{\rm pdep}^2n_{\rm act}$ per state | `screened_elements_rows` |
 
 **Why the full matrix at every node.** Chapter @sec:rpa also computes the
 per-frequency scalar eigenvalues $\lambda_\xi(iu)$ for the energy. Those live

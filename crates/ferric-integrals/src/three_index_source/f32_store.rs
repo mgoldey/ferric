@@ -36,7 +36,7 @@
 //! is rounded as it is filled and needs no block; its fit check still leaves
 //! that headroom, so the f32/f64 decision is the one it always was.
 use super::{
-    jk_storage, pack_lower_triangle, packed_pair_len, pair_screen, Backend, JkStorage, Operator,
+    jk_storage, pack_lower_triangle, packed_len, pair_screen, Backend, JkStorage, Operator,
     PairScreen, PreparedBasis, ThreeIndexSource, PACKED_MIN_SCRATCH_ROWS, PACKED_SCRATCH_CAP_BYTES,
 };
 use ferric_core::timing::PhaseAccumulator;
@@ -278,7 +278,7 @@ fn shell_aligned_edges(
 
 /// The packed column list `(μ, ν ≤ μ)` in row-major order.
 fn packed_cols(nao: usize) -> Vec<(u32, u32)> {
-    let mut cols = Vec::with_capacity(packed_pair_len(nao));
+    let mut cols = Vec::with_capacity(packed_len(nao));
     for mu in 0..nao as u32 {
         for nu in 0..=mu {
             cols.push((mu, nu));
@@ -298,7 +298,7 @@ fn f64_rows(
     let t = phases.begin("block fill (unpacked)");
     let blk = crate::threeindex::eri3_block_screened(op, obs, dfbs, q0, q1, None)?;
     phases.stop(t);
-    let pair = packed_pair_len(nao);
+    let pair = packed_len(nao);
     let t = phases.begin("block alloc (zeroed)");
     let mut out = Array2::<f64>::zeros((q1 - q0, pair));
     phases.stop(t);
@@ -320,7 +320,7 @@ impl ThreeIndexSource {
         screen: Option<&PairScreen>,
         budget_bytes: usize,
     ) -> bool {
-        let cols = screen.map_or(packed_pair_len(nao), |s| s.ncols());
+        let cols = screen.map_or(packed_len(nao), |s| s.ncols());
         let scratch_row = match screen {
             None => nao.saturating_mul(nao).saturating_mul(8),
             Some(_) => cols.saturating_mul(8),
@@ -400,7 +400,7 @@ impl ThreeIndexSource {
         let checked = pair_screen::check_band(dfbs, (band_p0, band_p1));
         let (naux, nao) = (dfbs.nbasis(), obs.nbasis());
         let rows = band_p1.saturating_sub(band_p0);
-        let cols = screen.as_ref().map_or(packed_pair_len(nao), |s| s.ncols());
+        let cols = screen.as_ref().map_or(packed_len(nao), |s| s.ncols());
         let bytes = Self::ri_j_f32_bytes(rows, cols);
         // The f64 block: an unpacked eri3 block (rows × n²) for the packed
         // layout, the compressed rows (rows × ncols) for the kept pairs.
@@ -538,7 +538,7 @@ impl ThreeIndexSource {
             .saturating_mul(nao)
             .saturating_mul(nao)
             .saturating_mul(8);
-        let packed = rows.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
+        let packed = rows.saturating_mul(packed_len(nao)).saturating_mul(8);
         let head = nao
             .saturating_mul(nao)
             .saturating_mul(8)
@@ -603,7 +603,7 @@ impl ThreeIndexSource {
             Backend::InCorePairScreened { screen, .. } => Some(Arc::clone(screen)),
             _ => None,
         };
-        let cols = screen.as_ref().map_or(packed_pair_len(nao), |s| s.ncols());
+        let cols = screen.as_ref().map_or(packed_len(nao), |s| s.ncols());
         let bytes = Self::ri_j_f32_bytes(rows, cols);
         // The conversion holds this f64 tensor beside the new f32 one until it
         // returns, so both count, at the placement the budget alone gives.
@@ -751,7 +751,7 @@ impl ThreeIndexSource {
                 return Ok((data.clone(), screen.cols().to_vec()));
             }
             Backend::InCore(eri) => {
-                let pair = packed_pair_len(nao);
+                let pair = packed_len(nao);
                 let mut out = Array2::<f64>::zeros((rows, pair));
                 let dst = out
                     .as_slice_mut()
@@ -761,7 +761,7 @@ impl ThreeIndexSource {
             }
             _ => {}
         }
-        let mut out = Array2::<f64>::zeros((rows, packed_pair_len(nao)));
+        let mut out = Array2::<f64>::zeros((rows, packed_len(nao)));
         self.for_each_packed_block(1, |blk| {
             let l0 = blk.p0 - p0;
             out.slice_mut(ndarray::s![l0..l0 + blk.data.nrows(), ..])
@@ -806,7 +806,7 @@ mod tests {
         let spilled = || ThreeIndexSource::build(op, &obs, &dfbs, full / 8).unwrap();
         assert!(resident().is_resident());
         assert!(!spilled().is_resident());
-        let f32_bytes = ThreeIndexSource::ri_j_f32_bytes(naux, packed_pair_len(nao));
+        let f32_bytes = ThreeIndexSource::ri_j_f32_bytes(naux, packed_len(nao));
         let band = full / 3;
         for beside in [0, band] {
             for budget in [

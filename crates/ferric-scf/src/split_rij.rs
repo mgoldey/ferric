@@ -120,6 +120,8 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::md3c1e;
 use ferric_integrals::operator::{Operator, OperatorKind};
+use ferric_integrals::schwarz::ShellBounds;
+use ferric_integrals::shell_pairs::{packed_len, PairCut, PairOrder, ShellPairSet, Triangle};
 use ferric_integrals::threeindex::coulomb_metric_2c;
 use ndarray::{Array1, Array2, OwnedRepr};
 use ndarray_linalg::cholesky::{CholeskyFactorized, FactorizeC, SolveC};
@@ -986,6 +988,13 @@ impl std::fmt::Debug for SplitRiJ {
     }
 }
 
+/// The keep rule of one (shell pair, aux shell) block: the shell-pair rule
+/// with the aux shell's own factor `qk` (every block kept at `thresh <= 0`).
+#[inline]
+fn block_cut(thresh: f64, qk: &f64) -> PairCut<'_> {
+    PairCut::above(thresh, std::slice::from_ref(qk))
+}
+
 impl SplitRiJ {
     /// Build for `obs`/`aux`, computing the aux Coulomb metric. `integral_thresh`
     /// is `[scf] integral_thresh` (`<= 0` keeps every shell pair and aux shell).
@@ -1034,14 +1043,7 @@ impl SplitRiJ {
                 v.dim()
             )));
         }
-        let aux_q: Vec<f64> = aux_sh
-            .iter()
-            .map(|s| {
-                (0..s.nfun)
-                    .map(|i| v[(s.off + i, s.off + i)].abs().sqrt())
-                    .fold(0.0_f64, f64::max)
-            })
-            .collect();
+        let aux_q = ShellBounds::aux_from_metric(&v, aux.shell_dims(), aux.shell_offsets());
         let q_aux_max = aux_q.iter().copied().fold(0.0_f64, f64::max);
         let q = ferric_integrals::schwarz::schwarz(op, obs)?;
         let thresh = integral_thresh;
@@ -1049,62 +1051,63 @@ impl SplitRiJ {
         let mut pairs = Vec::new();
         let mut prims = Vec::new();
         let mut h_len = 0usize;
-        let (mut kept_blocks, mut total_blocks) = (0usize, 0usize);
         let nsh = obs_sh.len();
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                let qab = q[(s1, s2)];
-                total_blocks += aux_sh.len();
-                // PairScreen::from_shell_bounds's rule, verbatim.
-                if thresh > 0.0 && qab * q_aux_max <= thresh {
-                    continue;
-                }
-                let (sa, sb) = (&obs_sh[s1], &obs_sh[s2]);
-                let prim0 = prims.len() as u32;
-                let ab = [
-                    sa.center[0] - sb.center[0],
-                    sa.center[1] - sb.center[1],
-                    sa.center[2] - sb.center[2],
-                ];
-                let r2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-                let nh = n_herm(sa.l + sb.l);
-                for (ia, &ea) in sa.exps.iter().enumerate() {
-                    for (ib, &eb) in sb.exps.iter().enumerate() {
-                        let p = ea + eb;
-                        let cab = sa.coefs[ia] * sb.coefs[ib];
-                        if (cab * (-ea * eb / p * r2).exp()).abs() < PRIM_SCREEN {
-                            continue;
-                        }
-                        let mut centre = [0.0; 3];
-                        for x in 0..3 {
-                            centre[x] = (ea * sa.center[x] + eb * sb.center[x]) / p;
-                        }
-                        prims.push(PrimPair {
-                            ea,
-                            eb,
-                            p,
-                            centre,
-                            cab,
-                            h_off: h_len,
-                        });
-                        h_len += nh;
+        let mut kept_blocks = 0usize;
+        let total_blocks = packed_len(nsh) * aux_sh.len();
+        // The one shell-pair rule (PairScreen's).
+        let kept_pairs = ShellPairSet::build(
+            q.view(),
+            &PairCut::above(thresh, &[q_aux_max]),
+            Triangle::Lower,
+            PairOrder::RowMajor,
+        );
+        for (s1, s2) in kept_pairs.iter() {
+            let qab = q[(s1, s2)];
+            let (sa, sb) = (&obs_sh[s1], &obs_sh[s2]);
+            let prim0 = prims.len() as u32;
+            let ab = [
+                sa.center[0] - sb.center[0],
+                sa.center[1] - sb.center[1],
+                sa.center[2] - sb.center[2],
+            ];
+            let r2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+            let nh = n_herm(sa.l + sb.l);
+            for (ia, &ea) in sa.exps.iter().enumerate() {
+                for (ib, &eb) in sb.exps.iter().enumerate() {
+                    let p = ea + eb;
+                    let cab = sa.coefs[ia] * sb.coefs[ib];
+                    if (cab * (-ea * eb / p * r2).exp()).abs() < PRIM_SCREEN {
+                        continue;
                     }
+                    let mut centre = [0.0; 3];
+                    for x in 0..3 {
+                        centre[x] = (ea * sa.center[x] + eb * sb.center[x]) / p;
+                    }
+                    prims.push(PrimPair {
+                        ea,
+                        eb,
+                        p,
+                        centre,
+                        cab,
+                        h_off: h_len,
+                    });
+                    h_len += nh;
                 }
-                if prims.len() as u32 == prim0 {
-                    continue;
-                }
-                kept_blocks += aux_q
-                    .iter()
-                    .filter(|&&qk| !(thresh > 0.0 && qab * qk <= thresh))
-                    .count();
-                pairs.push(ShellPair {
-                    a: s1 as u32,
-                    b: s2 as u32,
-                    q: qab,
-                    prim0,
-                    prim1: prims.len() as u32,
-                });
             }
+            if prims.len() as u32 == prim0 {
+                continue;
+            }
+            kept_blocks += aux_q
+                .iter()
+                .filter(|&&qk| block_cut(thresh, &qk).keeps(qab))
+                .count();
+            pairs.push(ShellPair {
+                a: s1 as u32,
+                b: s2 as u32,
+                q: qab,
+                prim0,
+                prim1: prims.len() as u32,
+            });
         }
         let mut g_off = Vec::with_capacity(aux_sh.len());
         let mut g_len = 0usize;
@@ -1327,7 +1330,7 @@ impl SplitRiJ {
 
     #[inline]
     fn keep_block(&self, sp: &ShellPair, k: usize) -> bool {
-        !(self.thresh > 0.0 && sp.q * self.aux_q[k] <= self.thresh)
+        block_cut(self.thresh, &self.aux_q[k]).keeps(sp.q)
     }
 
     fn e_tables<const ABS: bool>(&self, sp: &ShellPair, pp: &PrimPair, scr: &mut Scratch) {

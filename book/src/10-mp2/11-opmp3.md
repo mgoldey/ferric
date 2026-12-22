@@ -390,28 +390,27 @@ $v^4$ block is formed:
   (the ladders are already pair symmetric). Three $v\times v\times ov$ GEMMs
   per $(i,k)$, $6o^3v^3$ flops.
 
-The ring loop of `ferric-mp2/src/opmp3_closed_shell.rs::ring_terms`:
+The ring terms of one $k$, in
+`ferric-mp2/src/opmp3_closed_shell.rs::ring_k_terms`:
 
-<!-- excerpt: ferric-mp2/src/opmp3_closed_shell.rs::ring_terms -->
+<!-- excerpt: ferric-mp2/src/opmp3_closed_shell.rs::ring_k_terms -->
 ```rust
-let tik = pair_slab(ts, no, nv, i, k);
-let mut x = Array2::zeros((nv, no * nv));
-gemm_acc(1.0, tik, m.view(), &mut x.view_mut());
-gemm_acc(-1.0, tik.t(), g.view(), &mut x.view_mut());
-scatter(rs, no, nv, i, true, 2.0, &x);
-let mut c = Array2::zeros((nv, no * nv));
-gemm_acc(
-    1.0,
-    pair_slab(ts, no, nv, k, i),
-    j.view(),
-    &mut c.view_mut(),
-);
-scatter(rs, no, nv, i, false, -2.0, &c);
+with_pair_slab(t1, (no, nv), (i, k), buf, |tik| {
+    let mut x = Array2::zeros((nv, no * nv));
+    gemm_acc(1.0, tik, m.view(), &mut x.view_mut());
+    gemm_acc(-1.0, tik.t(), g.view(), &mut x.view_mut());
+    scatter(rs, no, nv, i, true, 2.0, &x);
+})?;
+with_pair_slab(t1, (no, nv), (k, i), buf, |tki| {
+    let mut c = Array2::zeros((nv, no * nv));
+    gemm_acc(1.0, tki, j.view(), &mut c.view_mut());
+    scatter(rs, no, nv, i, false, -2.0, &c);
+})?;
 ```
 
 | Symbol | Code |
 |---|---|
-| $T_{ik}$, $T_{ki}$ ($v\times v$ slabs $[a,c]$) | `pair_slab(ts, no, nv, i, k)`, `pair_slab(ts, no, nv, k, i)` |
+| $T_{ik}$, $T_{ki}$ ($v\times v$ slabs $[a,c]$) | `tik`, `tki`, lent by `with_pair_slab` from memory or disk |
 | $g_k$, $J_k$, $M_k$ | `g`, `j`, `m` from `ring_kernels` |
 | $2X$ into $R_{i\,\cdot}$, $-2C$ into $R_{\cdot\, i}$ | `scatter(.., true, 2.0, ..)`, `scatter(.., false, -2.0, ..)` |
 

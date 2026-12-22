@@ -17,13 +17,12 @@
 //! answers.
 
 use super::{
-    charge_three_index_soft, drop_page_cache, open_direct, pack_lower_triangle, packed_pair_len,
-    read_spill_block, running_spill_block_naux, spill_block_naux_for, Backend, Operator,
-    PreparedBasis, ThreeIndexSource,
+    charge_three_index_soft, pack_lower_triangle, packed_len, running_spill_block_naux,
+    spill_block_naux_for, Backend, Operator, PreparedBasis, ThreeIndexSource,
 };
 use ferric_core::FerricError;
+use ferric_tensors::store::SlabFile;
 use ndarray::Array3;
-use std::io::Write;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -189,7 +188,7 @@ pub fn memory_tier_within(
         .saturating_mul(nao)
         .saturating_mul(nao)
         .saturating_mul(8);
-    let packed = band.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
+    let packed = band.saturating_mul(packed_len(nao)).saturating_mul(8);
     if needed <= budget_bytes && needed <= pool_free {
         Some(Tier::InCore)
     } else if super::packed_in_core_fits_within(packed, nao, budget_bytes, pool_free) {
@@ -216,7 +215,7 @@ pub(super) fn tier_beside(
         .saturating_mul(nao)
         .saturating_mul(nao)
         .saturating_mul(8);
-    let packed = band.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
+    let packed = band.saturating_mul(packed_len(nao)).saturating_mul(8);
     let both = full.saturating_add(dressed_beside);
     if (both > budget_bytes || both > super::pool_free_bytes())
         && super::packed_in_core_fits(packed, nao, budget_bytes)
@@ -344,7 +343,7 @@ pub fn decide(
         JkStorage::Disk => Ok((Tier::Spill, None)),
         JkStorage::Direct => Ok((Tier::Recompute, None)),
         JkStorage::Memory => mem.map(|t| (t, None)).ok_or_else(|| {
-            let packed = band * packed_pair_len(nao) * 8;
+            let packed = band * packed_len(nao) * 8;
             // Both limits are printed: the binding one is often the pool, and
             // a budget of GBs beside a refusal hides that.
             let pool = match super::pool_free_bytes() {
@@ -365,7 +364,7 @@ pub fn decide(
             Some(t) => Ok((t, None)),
             None => {
                 let cal = calibrate()?;
-                let packed = band.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
+                let packed = band.saturating_mul(packed_len(nao)).saturating_mul(8);
                 let passes = if dressed_for_k {
                     super::spilled_dress_passes(budget_bytes, band, band, nao)
                 } else {
@@ -404,7 +403,7 @@ pub fn calibrate(
     (budget_bytes, free_bytes): (usize, Option<u64>),
 ) -> Result<Calibration, FerricError> {
     let nao = obs.nbasis();
-    let pair = packed_pair_len(nao);
+    let pair = packed_len(nao);
     let band = p1 - p0;
     // Four blocks at the centres of the band's quarters: the cost per aux row
     // varies with the aux shell mix (heavy-atom d/f rows versus hydrogen
@@ -449,21 +448,20 @@ pub fn calibrate(
 fn measure_io(sample: &[f64], pair: usize, band: usize, max_bytes: usize) -> Option<(f64, f64)> {
     let io_bytes = CALIBRATION_IO_BYTES.min(max_bytes);
     let io_rows = (io_bytes / (pair * 8)).clamp(1, band);
-    let mut file = tempfile::tempfile().ok()?;
+    let mut file = SlabFile::create_preflighted(io_rows, pair, "spill I/O calibration").ok()?;
     let t = Instant::now();
     let mut written = 0usize;
     while written < io_rows {
         let n = (sample.len() / pair).min(io_rows - written);
-        file.write_all(bytemuck::cast_slice(&sample[..n * pair]))
-            .ok()?;
+        file.write_rows(written, &sample[..n * pair]).ok()?;
         written += n;
     }
-    file.sync_data().ok()?;
+    file.file().sync_data().ok()?;
     let write_s = t.elapsed().as_secs_f64().max(1e-9);
-    drop_page_cache(&file);
-    let direct = open_direct(&file, io_rows * pair);
+    // Cold read: drop the written pages and open the direct handle first.
+    file.finish_writes();
     let t = Instant::now();
-    read_spill_block(&file, direct.as_ref(), pair, (0, io_rows)).ok()?;
+    file.read_block(0, io_rows).ok()?;
     let read_s = t.elapsed().as_secs_f64().max(1e-9);
     let bytes = (io_rows * pair * 8) as f64;
     Some((bytes / write_s, bytes / read_s))
@@ -557,7 +555,7 @@ impl ThreeIndexSource {
                 let dir = super::spill_dir();
                 let key = (nao, dfbs.nbasis(), band_p0, budget_bytes, dir.clone());
                 cached_calibration(key, || {
-                    let free = super::free_bytes_at(&dir);
+                    let free = ferric_tensors::store::scratch::free_bytes(&dir);
                     calibrate(op, obs, dfbs, (band_p0, band_p1), (budget_bytes, free))
                 })
             },
@@ -589,7 +587,7 @@ impl ThreeIndexSource {
             super::report_tier_drop(super::TierDrop {
                 tensor: "raw (P|mn)",
                 tier: tier.name(),
-                bytes: band.saturating_mul(packed_pair_len(nao)).saturating_mul(8),
+                bytes: band.saturating_mul(packed_len(nao)).saturating_mul(8),
                 budget_bytes,
                 reason: "budget",
             });
@@ -629,7 +627,7 @@ impl ThreeIndexSource {
     pub fn dress_stream_bytes_for(nao: usize, naux: usize) -> usize {
         let rows = super::DRESS_K_BLOCK.min(naux.max(1));
         let row = nao.saturating_mul(nao).saturating_mul(8);
-        let pair = packed_pair_len(nao).saturating_mul(8);
+        let pair = packed_len(nao).saturating_mul(8);
         rows.saturating_mul(row.saturating_mul(2).saturating_add(pair))
     }
 
@@ -666,7 +664,7 @@ impl ThreeIndexSource {
         if dressed_beside == 0 || !held_in_memory {
             return false;
         }
-        let packed = naux.saturating_mul(packed_pair_len(nao)).saturating_mul(8);
+        let packed = naux.saturating_mul(packed_len(nao)).saturating_mul(8);
         let held = full.min(packed).saturating_add(dressed_beside);
         let streamed = dressed_beside.saturating_add(Self::dress_stream_bytes_for(nao, naux));
         held > budget_bytes && streamed <= budget_bytes
@@ -786,7 +784,7 @@ mod tests {
     #[test]
     fn dress_first_band() {
         let (nao, naux) = (778, 3588);
-        let packed = naux * packed_pair_len(nao) * 8;
+        let packed = naux * packed_len(nao) * 8;
         let band = packed;
         let stream = ThreeIndexSource::dress_stream_bytes_for(nao, naux);
         let want = |budget| ThreeIndexSource::dress_first_wanted(nao, naux, budget, band);
@@ -804,7 +802,7 @@ mod tests {
         ));
         // A raw no memory tier holds is placed as before (spill / recompute).
         let tiny = (100, 4000);
-        let b = tiny.1 * packed_pair_len(tiny.0) * 8;
+        let b = tiny.1 * packed_len(tiny.0) * 8;
         assert!(memory_tier(tiny.0, tiny.1, b / 2).is_none());
         assert!(!ThreeIndexSource::dress_first_wanted(
             tiny.0,
@@ -892,7 +890,7 @@ mod tests {
     #[test]
     fn a_j_only_source_is_not_charged_for_dressing_passes() {
         let (nao, band) = (100, 400);
-        let bytes = (band * packed_pair_len(nao) * 8) as f64;
+        let bytes = (band * packed_len(nao) * 8) as f64;
         // A read is 1 s, the one-off write 10 s and a rebuild 1.3 s, so recompute
         // wins up to 33 passes: at the 30 assumed for J, but not with 7 dressing
         // passes on top, which is what a one-byte budget's 64-row floor needs here.
@@ -921,7 +919,7 @@ mod tests {
         let nao = 100;
         let band = 400;
         let unpacked = band * nao * nao * 8;
-        let packed = band * packed_pair_len(nao) * 8;
+        let packed = band * packed_len(nao) * 8;
         let never = || -> Result<Calibration, FerricError> { panic!("must not calibrate") };
         let sz = |budget| (nao, band, budget);
         assert_eq!(
@@ -1068,7 +1066,7 @@ mod tests {
         assert!(roomy.io.is_some());
         let full = calibrate(op, &obs, &dfbs, band, (usize::MAX, Some(1_000_000))).unwrap();
         assert!(full.io.is_none(), "1 MB free cannot hold the packed tensor");
-        let packed = band.1 * packed_pair_len(obs.nbasis()) * 8;
+        let packed = band.1 * packed_len(obs.nbasis()) * 8;
         assert!(recompute_is_cheaper(&full, band.1, packed, 1));
     }
 

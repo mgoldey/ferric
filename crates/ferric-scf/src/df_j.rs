@@ -1096,7 +1096,7 @@ fn pair_screen_with(
         return None;
     }
     let t = Stage::start("dfj:pair-screen");
-    let q_aux_max = v.diag().iter().fold(0.0_f64, |m, &x| m.max(x.abs().sqrt()));
+    let q_aux_max = ferric_integrals::three_index_source::pair_screen::aux_schwarz_max(v);
     let screen = PairScreen::schwarz(op, obs, q_aux_max, pair_thresh)
         .ok()
         // Nothing dropped: keep the packed tier, whose bits every other tier

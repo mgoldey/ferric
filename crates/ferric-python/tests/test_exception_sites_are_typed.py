@@ -24,6 +24,7 @@ PLAIN = {
     ("integrals.rs", "configure_gpu"),
     ("integrals.rs", "_set_libint_max_am_for_test"),
     ("integrals.rs", "set_blas_threads"),
+    ("integrals.rs", "set_storage"),
 }
 BARE = re.compile(r"\bPy(?:Value|Runtime)Error::new_err\b")
 FN = re.compile(r"\bfn\s+(\w+)")

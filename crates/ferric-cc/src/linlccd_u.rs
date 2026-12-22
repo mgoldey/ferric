@@ -28,7 +28,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::DressedRi;
+use ferric_mp2::mo_factors::MoPair;
+use ferric_mp2::mo_transform::{plan_ao_tensor, DressedRi};
 use ferric_mp2::spinorbital_u::{interleaved_dims, u_asym_oovv, u_asym_same, SpinBlocks};
 use ferric_scf::result::Spin;
 use ferric_scf::ScfResult;
@@ -116,7 +117,7 @@ pub fn u_linlccd(
         format!("U-LinLCCD {variant:?} (no_a={no_a}, no_b={no_b}, nv_a={nv_a}, nv_b={nv_b})"),
     );
     plan.reserve(
-        "eri3_ao (P|mn)",
+        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );
@@ -181,8 +182,8 @@ pub fn u_linlccd(
     }
     // The DIIS ring, which no plan charged.
     //
-    // `Diis::step` clones BOTH arguments into SEPARATE histories every call
-    // (diis.rs:231-233), and each is one full amplitude tensor, so the
+    // `Diis::step` copies BOTH arguments into SEPARATE histories every call
+    // (value and error), and each is one full amplitude tensor, so the
     // steady-state history is 2 x diis_subspace copies -- 12 at the default 6,
     // against the 5 the working-set line above reserves. At benzene/cc-pVDZ
     // that is 5.9 GB uncharged versus 2.4 GB charged.
@@ -191,7 +192,7 @@ pub fn u_linlccd(
     // loop below, which runs after the gate, so charging it later would be
     // charging it too late to refuse anything.
     plan.reserve(
-        "DIIS amplitude + error history (2 x diis_subspace)",
+        crate::DIIS_LABEL,
         crate::diis_history_elems(oovv_elems, cfg.diis_subspace),
         Lifetime::Resident,
     );
@@ -208,6 +209,8 @@ pub fn u_linlccd(
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
+    let ao = plan_ao_tensor(&mut plan, naux, nbas)?;
+    let mut diis = crate::plan_diis(&mut plan, crate::DIIS_LABEL, oovv_elems, cfg.diis_subspace)?;
     let _charge = plan.commit()?;
 
     let eps_a = &scf.eps_alpha;
@@ -230,11 +233,22 @@ pub fn u_linlccd(
     let vir_a = c_a.slice(ndarray::s![.., nocc_a_tot..]).to_owned();
     let vir_b = c_b.slice(ndarray::s![.., nocc_b_tot..]).to_owned();
 
-    let ri = DressedRi::new(op, obs, dfbs)?;
+    let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
 
-    // Per-spin dressed 3-index blocks.
-    let b_ov_a = ri.block(&occ_a, &vir_a);
-    let b_ov_b = ri.block(&occ_b, &vir_b);
+    // Per-spin dressed 3-index blocks the variant reads, in one pass.
+    let hh = matches!(variant, LadderVariant::Hh | LadderVariant::Full);
+    let pp = matches!(variant, LadderVariant::Full);
+    let mut pairs = vec![MoPair::new(&occ_a, &vir_a), MoPair::new(&occ_b, &vir_b)];
+    if hh {
+        pairs.extend([MoPair::new(&occ_a, &occ_a), MoPair::new(&occ_b, &occ_b)]);
+    }
+    if pp {
+        pairs.extend([MoPair::new(&vir_a, &vir_a), MoPair::new(&vir_b, &vir_b)]);
+    }
+    let mut blocks = ri.blocks(&pairs)?.into_iter();
+    drop(ri);
+    let mut next = || blocks.next().expect("one block per requested pair");
+    let (b_ov_a, b_ov_b) = (next(), next());
 
     // oovv: three distinct spin combinations of (ia|jb).
     let g_ovov_aa = chemist(&b_ov_a, &b_ov_a);
@@ -252,9 +266,9 @@ pub fn u_linlccd(
         nv_b,
     );
 
-    let oooo_t = if matches!(variant, LadderVariant::Hh | LadderVariant::Full) {
-        let b_oo_a = ri.block(&occ_a, &occ_a);
-        let b_oo_b = ri.block(&occ_b, &occ_b);
+    drop((b_ov_a, b_ov_b));
+    let oooo_t = if hh {
+        let (b_oo_a, b_oo_b) = (next(), next());
         let g_aa = chemist(&b_oo_a, &b_oo_a);
         let g_ab = chemist(&b_oo_a, &b_oo_b);
         let g_bb = chemist(&b_oo_b, &b_oo_b);
@@ -272,9 +286,8 @@ pub fn u_linlccd(
         None
     };
 
-    let vvvv_t = if matches!(variant, LadderVariant::Full) {
-        let b_vv_a = ri.block(&vir_a, &vir_a);
-        let b_vv_b = ri.block(&vir_b, &vir_b);
+    let vvvv_t = if pp {
+        let (b_vv_a, b_vv_b) = (next(), next());
         let g_aa = chemist(&b_vv_a, &b_vv_a);
         let g_ab = chemist(&b_vv_a, &b_vv_b);
         let g_bb = chemist(&b_vv_b, &b_vv_b);
@@ -291,7 +304,6 @@ pub fn u_linlccd(
     } else {
         None
     };
-    drop(ri);
 
     let oovv_t = Tensor::new(v_oovv.clone(), [Axis::O, Axis::O, Axis::V, Axis::V]);
 
@@ -332,7 +344,7 @@ pub fn u_linlccd(
 
     let mut t = &v_oovv / &d;
     let dim = no2 * nv2;
-    let mut diis = ferric_scf::diis::Diis::new(cfg.diis_subspace.max(1));
+
     let mut e_old = 0.0;
 
     for iter in 0..cfg.max_iter {
@@ -372,7 +384,7 @@ pub fn u_linlccd(
             .unwrap()
             .to_owned();
         t = diis
-            .step(&t_flat, &err_flat)
+            .try_step(&t_flat, &err_flat)?
             .into_shape_with_order(IxDyn(&[no2, no2, nv2, nv2]))
             .unwrap();
     }

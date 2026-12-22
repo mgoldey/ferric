@@ -1,4 +1,11 @@
 use ferric_core::mol::Molecule;
+// The method-kind route lists live in `ferric_core::capability`, the one
+// table the CLI's checks and the Python bindings both read.
+pub use ferric_core::capability::X2C_KINDS;
+use ferric_core::capability::{
+    COSX_GRADIENT_KINDS, ENERGY_ONLY_KINDS, OPEN_SHELL_ENERGY_KINDS, OPEN_SHELL_OPTIMIZE_KINDS,
+    OPEN_SHELL_SCF_KINDS, PCM_KINDS, PCM_OPTIMIZE_KINDS,
+};
 use serde::{Deserialize, Serialize};
 
 /// Correlation (RI) auxiliary basis used when `[mp2] auxbasis` / `[rpa]
@@ -442,9 +449,52 @@ pub struct MemoryCfg {
     /// `three_index_budget_gb` still parses. Prefer `budget_gb`. When both are
     /// present, `budget_gb` wins.
     pub three_index_budget_gb: Option<f64>,
+    /// Where tensors that do not fit the budget live: `"auto"` (memory when the
+    /// plan fits, else disk, else recomputed; the default), `"memory"` (never use
+    /// disk, refuse when memory does not fit), `"disk"` (every movable tensor on
+    /// disk) or `"recompute"` (every recomputable tensor regenerated per panel,
+    /// the rest on disk). All modes give bit-identical results.
+    ///
+    /// Precedence (highest first): this key / the Python setter, then env
+    /// `FERRIC_STORAGE`, then `"auto"` — the same shape as `budget_gb`.
+    pub storage: Option<String>,
+    /// Directory for the scratch files of disk-backed tensors. Must exist and
+    /// be a directory. Precedence: this key / the Python setter, then env
+    /// `FERRIC_SCRATCH_DIR`, then `$TMPDIR` (else `/tmp`).
+    pub scratch_dir: Option<String>,
+}
+
+/// Parse a `[memory] storage` value; the error names the allowed values.
+pub fn parse_storage_policy(s: &str) -> Result<ferric_tensors::store::StoragePolicy, String> {
+    s.parse().map_err(|e: String| format!("[memory] {e}"))
+}
+
+/// Check that a `[memory] scratch_dir` exists and is a directory.
+pub fn check_scratch_dir(dir: &str) -> Result<std::path::PathBuf, String> {
+    let path = std::path::PathBuf::from(dir);
+    match std::fs::metadata(&path) {
+        Ok(m) if m.is_dir() => Ok(path),
+        Ok(_) => Err(format!("[memory] scratch_dir = {dir:?} is not a directory")),
+        Err(e) => Err(format!(
+            "[memory] scratch_dir = {dir:?} is not usable ({e}); create the directory first"
+        )),
+    }
 }
 
 impl MemoryCfg {
+    /// Install `storage` / `scratch_dir` process-wide (explicit config beats
+    /// env). Absent keys leave the env/default precedence untouched. Call after
+    /// [`MemoryCfg::validate`], before any method runs.
+    pub fn install_storage(&self) -> Result<(), String> {
+        if let Some(s) = &self.storage {
+            ferric_tensors::store::set_storage_policy(Some(parse_storage_policy(s)?));
+        }
+        if let Some(d) = &self.scratch_dir {
+            ferric_tensors::store::set_scratch_dir(Some(check_scratch_dir(d)?));
+        }
+        Ok(())
+    }
+
     /// The effective unified budget in GiB, preferring the new `budget_gb`
     /// field, else the deprecated `three_index_budget_gb`.
     pub fn budget_gb(&self) -> Option<f64> {
@@ -502,6 +552,12 @@ impl MemoryCfg {
     /// a nonzero byte count resolves to the identical value it did before. Only
     /// inputs that today silently mean "auto" begin to error.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(s) = &self.storage {
+            parse_storage_policy(s)?;
+        }
+        if let Some(d) = &self.scratch_dir {
+            check_scratch_dir(d)?;
+        }
         let Some(gb) = self.budget_gb() else {
             return Ok(()); // absent: auto-detect, as documented.
         };
@@ -3443,6 +3499,47 @@ fn default_multiplicity() -> usize {
 pub struct BasisCfg {
     pub name: Option<String>,
     pub path: Option<String>,
+    /// AO order of a correlated method: `"input"` (default, the atom order
+    /// of `[molecule]`) or `"curve"` (atoms sorted along the spatial curve,
+    /// `PreparedBasis::sorted`). See [`BasisCfg::order_resolved`].
+    #[serde(default)]
+    pub order: Option<String>,
+}
+
+/// Kinds that apply `[basis] order = "curve"`. Empty until the correlated
+/// methods are wired (design `ordering-sparsity.md` Phase 3); until then
+/// `"curve"` is refused rather than silently ignored.
+pub const BASIS_ORDER_CURVE_KINDS: &[&str] = &[];
+
+/// Accepted values of `[basis] order`, in the order errors list them.
+pub const BASIS_ORDERS: &[&str] = &["input", "curve"];
+
+impl BasisCfg {
+    /// Resolve `[basis] order` for `kind`. An unknown value is an error;
+    /// `"curve"` is accepted only for a correlated kind that applies it
+    /// ([`BASIS_ORDER_CURVE_KINDS`]): the SCF-only kinds never do, and a key
+    /// nothing reads would be a silent no-op.
+    pub fn order_resolved(&self, kind: &str) -> Result<ferric_core::layout::SpatialOrder, String> {
+        use ferric_core::layout::{SpatialOrder, DEFAULT_CELL_BOHR};
+        match self.order.as_deref() {
+            None | Some("input") => Ok(SpatialOrder::Input),
+            Some("curve") if SCF_KINDS.contains(&kind) => Err(format!(
+                "[basis] order = \"curve\" is for correlated methods only; \
+                 method.kind = \"{kind}\" is an SCF"
+            )),
+            Some("curve") if !BASIS_ORDER_CURVE_KINDS.contains(&kind) => Err(format!(
+                "[basis] order = \"curve\" is not applied by method.kind = \"{kind}\" \
+                 yet (kinds that apply it: {BASIS_ORDER_CURVE_KINDS:?}); \
+                 use \"input\" or omit the key"
+            )),
+            Some("curve") => Ok(SpatialOrder::Curve {
+                cell_bohr: DEFAULT_CELL_BOHR,
+            }),
+            Some(other) => Err(format!(
+                "[basis] order: unknown value \"{other}\"; expected one of {BASIS_ORDERS:?}"
+            )),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -5262,58 +5359,6 @@ fn open_shell_kinds(task: &str) -> &'static [&'static str] {
     }
 }
 
-/// Kinds with an open-shell route for `task = "energy"`.
-const OPEN_SHELL_ENERGY_KINDS: &[&str] = &[
-    "uhf",
-    "rohf",
-    "ksdft",
-    "rimp2",
-    "oo-rimp2",
-    "att-rimp2",
-    "scs-mp2",
-    "scs-mp2-2terfc",
-    "rs-mp2-rpa",
-    "pdep-rpa",
-    "gw",
-    "mp2-v",
-    "tda",
-    "tddft",
-    // The MP2-based double hybrids run on a UKS reference.
-    "b2plyp",
-    "dsd-pbep86",
-    // Spin-blocked UCCSD / UCCSD(T) on a UHF reference.
-    "ccsd",
-    "ccsd(t)",
-];
-
-/// Kinds with an open-shell analytic gradient for `task = "optimize"` and
-/// (by finite differences of it) `task = "frequencies"`; `rimp2` is the
-/// unrestricted RI-MP2 gradient on a UHF reference
-/// (`ferric_mp2::u_rimp2_gradient`), `att-rimp2` its erfc- and
-/// terfc-attenuated forms
-/// (`ferric_mp2::att_rimp2_gradient::total_u_att_rimp2_gradient_on`,
-/// `total_u_terfc_rimp2_gradient_on`), `scs-mp2-2terfc` its two-cutoff
-/// spin-scaled form
-/// (`ferric_mp2::scs_2terfc_gradient::total_u_scs_mp2_2terfc_gradient_on`).
-const OPEN_SHELL_OPTIMIZE_KINDS: &[&str] = &[
-    "uhf",
-    "rohf",
-    "ksdft",
-    "rimp2",
-    "att-rimp2",
-    "scs-mp2-2terfc",
-];
-
-/// Kinds with an open-shell route for every other task.
-const OPEN_SHELL_SCF_KINDS: &[&str] = &["uhf", "rohf", "ksdft"];
-
-/// Correlated `method.kind`s with no nuclear gradient, refused up front by
-/// [`Config::validate_task_compat`] for `optimize`/`frequencies` so the run
-/// stops before the basis is even loaded. (`run_optimize`/`run_frequencies`
-/// also refuse every kind they do not handle, but only after the geometry,
-/// basis and memory pool are set up.)
-const ENERGY_ONLY_KINDS: &[&str] = &["ccd", "ccsd(t)", "eom-ccsd", "drpa", "rpax"];
-
 /// `method.kind`s whose Kohn-Sham reference is chosen by `[rpa] xc` (the same
 /// list `run()` uses to turn `[rpa] xc` into the SCF functional).
 const RPA_XC_KINDS: &[&str] = &["pdep-rpa", "gw", "tdhf-static-polarizability"];
@@ -5775,6 +5820,42 @@ impl Config {
         }
         Ok(())
     }
+    /// The route capability table (`ferric_core::capability::check`) on the
+    /// run as configured: kind, task (`optimize` / `frequencies` need a
+    /// gradient), an open-shell molecule, `[pcm]` and `[scf] relativistic`.
+    /// `try_run` calls it right after [`Config::validate_multiplicity`] and
+    /// the open-shell key check, before the basis is loaded, so the
+    /// tailored messages of those checks (and of `validate_task_compat`)
+    /// come first and this is what is left: chiefly a gradient task on a kind
+    /// with no gradient outside `ENERGY_ONLY_KINDS`, which
+    /// `run_optimize` / `run_frequencies` refused only after the basis and
+    /// memory pool were set up. The message names every kind that runs the
+    /// whole route.
+    pub fn validate_route(&self, multiplicity: usize) -> Result<(), String> {
+        use ferric_core::capability::{capabilities, check, Route, Task};
+        let kind = self.method.kind.as_str();
+        let task = self.method.task.as_str();
+        if capabilities(kind).is_none() || !matches!(task, "energy" | "optimize" | "frequencies") {
+            // Unknown kinds and tasks have their own messages in `try_run`.
+            return Ok(());
+        }
+        let route = Route {
+            kind,
+            task: Task::from_cli(task),
+            open_shell: multiplicity > 1,
+            solvent: self.pcm.is_some(),
+            relativistic: matches!(self.scf.relativistic_resolved(), Ok(Some(_))),
+        };
+        check(&route).map_err(|e| {
+            if route.task.needs_gradient()
+                && !ferric_core::capability::GRADIENT_KINDS.contains(&kind)
+            {
+                format!("method.task = \"{task}\" needs a method.kind with a nuclear gradient: {e}")
+            } else {
+                format!("method.kind = \"{kind}\" (task = \"{task}\"): {e}")
+            }
+        })
+    }
 
     /// Refuse a `[scf]`/`[rpa]` setting that the selected `method.task` path
     /// never reads, or reads inconsistently.
@@ -5814,6 +5895,17 @@ impl Config {
                 ));
             }
         }
+        // The TDHF static polarizability is wired and checked on a Kohn-Sham
+        // reference only. The arm refused a missing `[rpa] xc` too, but only
+        // after the (HF) reference SCF had run.
+        if kind == "tdhf-static-polarizability" && self.rpa.xc.is_none() {
+            return Err(
+                "method.kind = \"tdhf-static-polarizability\" requires [rpa] xc \
+                 (e.g. xc = \"PBE\") -- this path is only wired and checked for a \
+                 Kohn-Sham reference"
+                    .to_string(),
+            );
+        }
         if task != "energy" && ENERGY_ONLY_KINDS.contains(&kind) {
             return Err(format!(
                 "method.kind = \"{kind}\" supports task = \"energy\" only (got \"{task}\"): \
@@ -5835,37 +5927,6 @@ impl Config {
         Ok(())
     }
 }
-
-/// `method.kind`s whose optimize / frequencies tasks differentiate COSX
-/// exchange (`ferric_scf::gradient::restricted_scf_gradient` /
-/// `unrestricted_scf_gradient` / `restricted_open_scf_gradient` behind
-/// `optimize_geometry*` and the frequency driver): RHF/RKS, UHF/UKS and
-/// ROHF/ROKS (the library refuses the overlap fit with a functional, and for
-/// ROHF/ROKS, before the SCF). Every other kind's gradient ignores `k_builder`.
-const COSX_GRADIENT_KINDS: &[&str] = &["rhf", "ksdft", "uhf", "rohf"];
-
-/// `method.kind`s whose run honours `[pcm]`: the SCF-only kinds (the
-/// reported energy IS the solvated SCF energy; `solve_rhf`/`solve_uhf`/
-/// `solve_rohf` all fold the IEF-PCM reaction field into the Fock matrix every
-/// iteration) and `pdep-rpa`, whose total is that solvated reference plus the
-/// RPA correlation evaluated on its orbitals (the same scope as the Python
-/// `run_pdep_rpa(solvent=)`; the correlation itself carries no reaction-field
-/// response term).
-const PCM_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft", "pdep-rpa", "tda", "tddft"];
-
-/// The kinds `[scf] relativistic` (X2C-1e) runs with: the SCF energies and
-/// the post-SCF energies that read the reference's orbitals and orbital
-/// energies and never rebuild the core Hamiltonian. Kinds that rebuild it
-/// (OO-RI-MP2, CASSCF, NEVPT2) or are not checked against it are refused.
-pub const X2C_KINDS: &[&str] = &[
-    "rhf", "uhf", "rohf", "ksdft", "rimp2", "scs-mp2", "ccsd", "ccsd(t)",
-];
-
-/// `method.kind`s whose `task = "optimize"` honours `[pcm]`: the SCF kinds,
-/// whose gradients (`restricted_scf_gradient` / `unrestricted_scf_gradient` /
-/// `restricted_open_scf_gradient`) add the analytic IEF-PCM term
-/// (`ferric_pcm::pcm_gradient`).
-const PCM_OPTIMIZE_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft"];
 
 impl Config {
     /// The typed `[gpu]` + `[precision]` request (call after
@@ -5913,6 +5974,7 @@ impl Config {
     /// CLI-wired keys.
     fn validate_loaded_values(&self) -> Result<(), String> {
         self.validate_md()?;
+        self.basis.order_resolved(&self.method.kind)?;
         crate::geom_resume::validate(self)?;
         self.memory.validate()?;
         self.parallel.validate()?;
@@ -8008,6 +8070,33 @@ mod compat_guard_tests {
             assert_eq!(cfg(kind, "energy", "").validate_task_compat(), Ok(()));
         }
         assert_eq!(cfg("rimp2", "optimize", "").validate_task_compat(), Ok(()));
+    }
+
+    /// Every kind the capability table gives no gradient refuses
+    /// `optimize`/`frequencies` in `validate_route`, before the basis, and the
+    /// message names the kinds that do have one; every kind it gives a
+    /// gradient passes. Before the table, the kinds outside
+    /// `ENERGY_ONLY_KINDS` reached `run_optimize` / `run_frequencies` first.
+    #[test]
+    fn capability_table_refuses_gradient_tasks_up_front() {
+        use ferric_core::capability::{GRADIENT_KINDS, SUPPORTED_METHOD_KINDS};
+        for kind in SUPPORTED_METHOD_KINDS {
+            for task in ["optimize", "frequencies"] {
+                let r = cfg(kind, task, "").validate_route(1);
+                if GRADIENT_KINDS.contains(kind) {
+                    assert_eq!(r, Ok(()), "{kind}/{task}");
+                    continue;
+                }
+                let e = r.expect_err(kind);
+                assert!(
+                    e.contains("needs a method.kind with a nuclear gradient")
+                        && e.contains(&format!("a nuclear gradient for method kind \"{kind}\""))
+                        && e.contains("\"rimp2\"")
+                        && e.contains(task),
+                    "{kind}/{task}: {e}"
+                );
+            }
+        }
     }
 
     /// `[mp2] linlccd_variant` is strict. Each accepted spelling is checked
@@ -13245,7 +13334,7 @@ json = [1, 2]
             ))
             .unwrap()
         };
-        // Defaults: pruned sgx (35,194) plus the sgx (50,302) final pass, fit
+        // Defaults: pruned sgx (35,194) plus the sgx (50,434) final pass, fit
         // on, density-driven screen at the library default.
         let c = parse("k_builder = \"cosx\"\n")
             .scf
@@ -14290,6 +14379,63 @@ three_index_budget_gb = 6.0
 "#;
         let cfg: Config = toml::from_str(toml_str).unwrap();
         assert_eq!(cfg.memory.budget_gb(), Some(20.0));
+    }
+
+    fn memory_toml(memory: &str) -> Config {
+        toml::from_str(&format!(
+            "[molecule]\nxyz = \"x.xyz\"\n[basis]\nname = \"cc-pvdz\"\n[method]\nkind = \"rhf\"\n[memory]\n{memory}\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn memory_storage_and_scratch_dir_parse_and_validate() {
+        let dir = std::env::temp_dir();
+        let cfg = memory_toml(&format!(
+            "storage = \"disk\"\nscratch_dir = {:?}",
+            dir.to_str().unwrap()
+        ));
+        assert!(cfg.memory.validate().is_ok());
+        for s in ["auto", "memory", "disk", "recompute", "Disk"] {
+            let c = memory_toml(&format!("storage = \"{s}\""));
+            assert!(c.memory.validate().is_ok(), "{s}");
+        }
+        assert!(memory_toml("").memory.validate().is_ok());
+    }
+
+    #[test]
+    fn memory_storage_unknown_value_names_the_allowed_ones() {
+        let e = memory_toml("storage = \"tape\"")
+            .memory
+            .validate()
+            .unwrap_err();
+        assert!(
+            e.contains("tape")
+                && e.contains("auto")
+                && e.contains("memory")
+                && e.contains("disk")
+                && e.contains("recompute"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn memory_scratch_dir_must_exist_and_be_a_directory() {
+        let e = memory_toml("scratch_dir = \"/nonexistent/ferric/scratch\"")
+            .memory
+            .validate()
+            .unwrap_err();
+        assert!(
+            e.contains("scratch_dir") && e.contains("/nonexistent/ferric/scratch"),
+            "{e}"
+        );
+        // A regular file is not a directory.
+        let file = std::env::current_exe().unwrap();
+        let e = memory_toml(&format!("scratch_dir = {:?}", file.to_str().unwrap()))
+            .memory
+            .validate()
+            .unwrap_err();
+        assert!(e.contains("not a directory"), "{e}");
     }
 
     #[test]
@@ -16918,6 +17064,49 @@ mod cli_wired_keys_tests {
                 "RPA_XC_KINDS lists \"{kind}\", which is not a supported method.kind"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod basis_order_tests {
+    use super::*;
+    use ferric_core::layout::SpatialOrder;
+
+    fn cfg(kind: &str, order: Option<&str>) -> Config {
+        let line = order.map_or(String::new(), |o| format!("order = \"{o}\"\n"));
+        let src = format!(
+            "[molecule]\nxyz = \"w.xyz\"\n[basis]\nname = \"sto-3g\"\n{line}\
+             [method]\nkind = \"{kind}\"\n"
+        );
+        toml::from_str::<Config>(&src).unwrap()
+    }
+
+    /// Omitted and `"input"` resolve to the input order on every kind; an
+    /// unknown value, and `"curve"` on an SCF or a not-yet-wired kind, are
+    /// errors naming the key.
+    #[test]
+    fn basis_order_is_validated() {
+        for kind in ["rhf", "rimp2"] {
+            let c = cfg(kind, None);
+            assert_eq!(c.basis.order_resolved(kind).unwrap(), SpatialOrder::Input);
+            let c = cfg(kind, Some("input"));
+            assert_eq!(c.basis.order_resolved(kind).unwrap(), SpatialOrder::Input);
+        }
+        let e = cfg("rimp2", Some("hilbert"))
+            .basis
+            .order_resolved("rimp2")
+            .unwrap_err();
+        assert!(e.contains("[basis]") && e.contains("hilbert"), "{e}");
+        let e = cfg("rhf", Some("curve"))
+            .basis
+            .order_resolved("rhf")
+            .unwrap_err();
+        assert!(e.contains("correlated methods only"), "{e}");
+        let e = cfg("rimp2", Some("curve"))
+            .basis
+            .order_resolved("rimp2")
+            .unwrap_err();
+        assert!(e.contains("not applied"), "{e}");
     }
 }
 

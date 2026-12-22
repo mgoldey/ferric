@@ -1423,11 +1423,8 @@ mod tests {
         use ferric_core::parallel::ParallelContext;
         use ferric_integrals::basis_bridge::PreparedBasis;
         use ferric_integrals::operator::Operator;
-        use ferric_mp2::mo_transform::{
-            transform_3center_oo, transform_3center_ov, transform_3center_vv,
-        };
-        use ferric_mp2::rimp2::cholesky_inverse_sqrt;
-        use ferric_mp2::spinorbital::build_b;
+        use ferric_mp2::mo_transform::DressedRi;
+        use ferric_mp2::spinorbital::ri_b;
         use ferric_scf::rhf::{solve_rhf, RhfConfig};
         use ferric_scf::screening::SchwarzBounds;
         use ferric_tensors::{einsum, Axis};
@@ -1466,19 +1463,12 @@ mod tests {
         let nv = nbas - nocc_total;
         let c_occ = c.slice(ndarray::s![.., ..nocc_total]).to_owned();
         let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
-        let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
-        let v_inv_sqrt = cholesky_inverse_sqrt(&v2c).unwrap();
-        let eri3_ao = ferric_integrals::threeindex::eri3_tensor(op, &obs, &dfbs).unwrap();
         use Axis::{O, V};
-        let b_ov = build_b(
-            &transform_3center_ov(&eri3_ao, &c_occ, &c_vir),
-            &v_inv_sqrt,
-            O,
-            V,
-        );
-        let b_oo = build_b(&transform_3center_oo(&eri3_ao, &c_occ), &v_inv_sqrt, O, O);
-        let b_vv = build_b(&transform_3center_vv(&eri3_ao, &c_vir), &v_inv_sqrt, V, V);
-        drop(eri3_ao);
+        let ri = DressedRi::new(op, &obs, &dfbs).unwrap();
+        let b_ov = ri_b(&ri, &c_occ, &c_vir, O, V);
+        let b_oo = ri_b(&ri, &c_occ, &c_occ, O, O);
+        let b_vv = ri_b(&ri, &c_vir, &c_vir, V, V);
+        drop(ri);
         let ovvv: Array4<f64> = einsum!("Pia,Pbd->iabd", &b_ov, &b_vv)
             .into_dimensionality()
             .unwrap();

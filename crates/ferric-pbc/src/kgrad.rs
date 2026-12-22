@@ -119,7 +119,7 @@ use crate::ewald::{
     default_ewald_omega, ewald_nuclear_gradient_parts, madelung_constant, DEFAULT_EWALD_PRECISION,
 };
 use crate::grad::hcore_rotation_built;
-use crate::grad::{ao_atoms, max_nan, GRAD_NUCLEUS_EXPONENT};
+use crate::grad::{max_nan, GRAD_NUCLEUS_EXPONENT};
 use crate::hcore::kpoint::PeriodicHcoreK;
 use crate::hcore::{
     gvector_list_bytes, hcore_pair_images, lr_gcut, sr_attraction_deriv_visit, PeriodicHcoreConfig,
@@ -1606,7 +1606,7 @@ pub(crate) fn assemble(
 
     // --- V_LR: full G sphere of periodic_hcore_kpts, residue pair-FT
     // derivative at q = 0.
-    let aoat = ao_atoms(prep);
+    let aoat = prep.ao_to_atom();
     let pos = cell.positions();
     let gcut_lr = lr_gcut(prep, omega, hcore_cfg.precision);
     ledger.reserve(

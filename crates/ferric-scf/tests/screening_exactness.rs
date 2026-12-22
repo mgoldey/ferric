@@ -244,17 +244,11 @@ impl AnyBound {
     }
 }
 
-fn make_bound(
-    kind: BoundKind,
-    mol: &Molecule,
-    bs: &BasisSet,
-    prep: &PreparedBasis,
-    op: Operator,
-) -> AnyBound {
+fn make_bound(kind: BoundKind, prep: &PreparedBasis, op: Operator) -> AnyBound {
     let schwarz = SchwarzBounds::compute(op, prep).expect("Schwarz bounds");
     match kind {
         BoundKind::Schwarz => AnyBound::Schwarz(Box::new(schwarz)),
-        BoundKind::Qqr => AnyBound::Qqr(Box::new(QqrBounds::new(schwarz, mol, bs, prep, op))),
+        BoundKind::Qqr => AnyBound::Qqr(Box::new(QqrBounds::new(schwarz, prep, op))),
     }
 }
 
@@ -318,14 +312,14 @@ fn dense_k(prep: &PreparedBasis, d: &Array2<f64>, thresh: f64) -> Array2<f64> {
 /// LinK K at `thresh` under the selected bound type.
 fn link_k(
     kind: BoundKind,
-    mol: &Molecule,
-    bs: &BasisSet,
+    _mol: &Molecule,
+    _bs: &BasisSet,
     prep: &PreparedBasis,
     d: &Array2<f64>,
     thresh: f64,
 ) -> Array2<f64> {
     let op = Operator::coulomb();
-    let bound = make_bound(kind, mol, bs, prep, op);
+    let bound = make_bound(kind, prep, op);
     let ctx = ParallelContext::default();
     let n = prep.nbasis();
     let mut k = Array2::zeros((n, n));
@@ -449,7 +443,7 @@ fn run_thresh_sweep(kind: BoundKind, stem: &str, basis_name: &str) {
     for &thresh in THRESH_SWEEP.iter() {
         let k_ref = dense_k(&prep, &d, thresh);
         let op = Operator::coulomb();
-        let bound = make_bound(kind, &mol, &bs, &prep, op);
+        let bound = make_bound(kind, &prep, op);
         // `SignificantPairs::build` stores the FULL square (both (i,j) and
         // (j,i)); halve to compare against the unique-pair triangle. Diagonal
         // entries appear once, so the exact unique count is (total + ndiag)/2;
@@ -503,7 +497,7 @@ fn run_thresh_sweep(kind: BoundKind, stem: &str, basis_name: &str) {
     // exactly the vacuous regime the pre-existing water/CH4 tests sat in.
     // Require the loosest threshold to have discarded a real fraction.
     let sp_loose = SignificantPairs::build(
-        make_bound(kind, &mol, &bs, &prep, Operator::coulomb()).as_dyn(),
+        make_bound(kind, &prep, Operator::coulomb()).as_dyn(),
         nsh,
         THRESH_SWEEP[0],
     );
@@ -577,7 +571,7 @@ fn significant_pairs_actually_screens_alkane_8() {
     let prep = PreparedBasis::new(&mol, &bs).expect("PreparedBasis");
     let nsh = prep.nshells();
     let op = Operator::coulomb();
-    let bound = make_bound(BoundKind::Schwarz, &mol, &bs, &prep, op);
+    let bound = make_bound(BoundKind::Schwarz, &prep, op);
 
     let full_square = nsh * nsh;
     let full_triangle = nsh * (nsh + 1) / 2;
@@ -637,16 +631,24 @@ fn significant_pairs_actually_screens_alkane_8() {
     // a genuine second witness to the same property
     // `link_k_matches_dense_in_the_trivial_limit` checks through LinK's output,
     // one level lower down at the pair list itself.
-    let sp_zero = SignificantPairs::build(bound.as_dyn(), nsh, 0.0);
+    // The pair list keeps every pair at thresh <= 0 by rule, so the
+    // zero-detector reads the stored diagonal bounds the list screens on.
+    let sp_zero_count = (0..nsh)
+        .flat_map(|i| (0..nsh).map(move |j| (i, j)))
+        .filter(|&(i, j)| bound.as_dyn().estimate(i, j, i, j).sqrt() > 0.0)
+        .count();
     assert_eq!(
-        sp_zero.total_pairs(),
-        full_square,
+        SignificantPairs::build(bound.as_dyn(), nsh, 0.0).total_pairs(),
+        full_square
+    );
+    assert_eq!(
+        sp_zero_count, full_square,
         "alkane_8/cc-pVDZ: at thresh=0 only {} of {full_square} ordered shell pairs survive. \
          Because the comparison is a strict `>`, a stored Q of exactly 0.0 makes its pair \
          unreachable at EVERY threshold, so the screen has no off switch and the trivial limit \
          does not exist. Check SCHWARZ_TABLE_PRECISION and SCHWARZ_Q_FLOOR in \
          crates/ferric-integrals/src/schwarz.rs.",
-        sp_zero.total_pairs()
+        sp_zero_count
     );
 }
 
@@ -1158,7 +1160,7 @@ fn link_k_matches_dense_in_the_trivial_limit() {
     let k_link = link_k(BoundKind::Schwarz, &mol, &bs, &prep, &d, 0.0);
     let err = max_abs_diff(&k_link, &k_dense);
 
-    let bound = make_bound(BoundKind::Schwarz, &mol, &bs, &prep, Operator::coulomb());
+    let bound = make_bound(BoundKind::Schwarz, &prep, Operator::coulomb());
     let retained = SignificantPairs::build(bound.as_dyn(), nsh, 0.0).total_pairs() / 2;
 
     let schwarz = SchwarzBounds::compute(Operator::coulomb(), &prep).expect("Schwarz bounds");
@@ -1252,7 +1254,7 @@ fn link_k_qqr_matches_dense_in_the_trivial_limit() {
     let k_link = link_k(BoundKind::Qqr, &mol, &bs, &prep, &d, 0.0);
     let err = max_abs_diff(&k_link, &k_dense);
 
-    let bound = make_bound(BoundKind::Qqr, &mol, &bs, &prep, Operator::coulomb());
+    let bound = make_bound(BoundKind::Qqr, &prep, Operator::coulomb());
     let retained = SignificantPairs::build(bound.as_dyn(), nsh, 0.0).total_pairs() / 2;
 
     eprintln!(
@@ -1557,7 +1559,7 @@ fn qqr_bound_arm_is_wired() {
     let op = Operator::coulomb();
 
     for kind in [BoundKind::Schwarz, BoundKind::Qqr] {
-        let bound = make_bound(kind, &mol, &bs, &prep, op);
+        let bound = make_bound(kind, &prep, op);
         // Negative threshold = the vacuous screen; see the longer note in
         // `significant_pairs_actually_screens_alkane_8` for why 0.0 is not it.
         let sp = SignificantPairs::build(bound.as_dyn(), nsh, -1.0);

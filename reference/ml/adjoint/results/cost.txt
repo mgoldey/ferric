@@ -1,0 +1,4 @@
+RI-MP2 energy (water/DZ)     fwd  6.110e+06 fl  fwd+adj  1.726e+07 fl  ratio  2.83 | fwd     1.32 ms  fwd+adj     4.33 ms  ratio  3.28 | tape    1.04 MB  peak fwd    3.19 MB fwd+adj    8.44 MB  ops 30->74
+LCCD residual no=6 nv=10     fwd  1.649e+06 fl  fwd+adj  4.788e+06 fl  ratio  2.90 | fwd     0.32 ms  fwd+adj     0.84 ms  ratio  2.67 | tape    0.66 MB  peak fwd    0.26 MB fwd+adj    0.41 MB  ops 23->42
+LCCD residual no=8 nv=24     fwd  6.495e+07 fl  fwd+adj  1.932e+08 fl  ratio  2.98 | fwd     2.25 ms  fwd+adj     4.64 ms  ratio  2.07 | tape    6.78 MB  peak fwd    4.46 MB fwd+adj    5.94 MB  ops 23->42
+matmul chain 400x500x600x300 fwd  3.000e+08 fl  fwd+adj  9.000e+08 fl  ratio  3.00 | fwd     2.82 ms  fwd+adj     8.12 ms  ratio  2.88 | tape    2.16 MB  peak fwd    6.64 MB fwd+adj   10.16 MB  ops 2->6

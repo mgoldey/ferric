@@ -27,6 +27,8 @@
 /// AO-basis RPA correlation energy (Laplace-transform formulation). Research route, feature `research`.
 #[cfg(feature = "research")]
 pub mod ao_rpa;
+/// `B(P|ia)` on the tensor store (memory, disk or recomputed ov panels).
+pub mod b_ov_store;
 /// Boys orbital localization for RPA seed construction.
 pub mod boys_localize;
 /// Memory budget estimation for PDEP-RPA stages.
@@ -48,6 +50,9 @@ pub mod dispersion;
 pub mod dlpno_rpa;
 /// Imaginary-frequency quadrature evaluation and RPA correlation energy.
 pub mod energy;
+/// The panel-outer frequency loop: one dielectric accumulator per frequency
+/// over the ov panels of `B(P|ia)` from any source (memory, disk, recomputed).
+pub mod panel_freq;
 
 pub mod energy_route;
 /// RPA variants with exchange (SOSEX, RPAx-I/II, RPAX2, Szabo-Ostlund), dense reference route.
@@ -551,12 +556,8 @@ pub(crate) fn closed_shell_charge_of(
         let floor = at(1);
         let allowance =
             budget::panel_budget_beside(explicit, floor.persistent.saturating_add(floor.drpa_hard));
-        let width = energy::panel_width(
-            shape.n_keep,
-            nov,
-            energy::panel_sizing_workers(shape.n_workers),
-            allowance,
-        );
+        let width =
+            energy::panel_width(shape.n_keep, nov, energy::panel_sizing_workers(), allowance);
         (allowance, width)
     } else {
         (energy::PanelAllowance::Unbudgeted, nov.max(1))
@@ -579,6 +580,63 @@ pub(crate) fn frequency_loop_is_panelled(config: &PdepRpaConfig) -> bool {
     matches!(config.chi0_backend, Chi0Backend::Dense)
 }
 
+/// The ceiling check of [`preflight_check_closed_shell`]: the whole charge
+/// against the resolved budget. Returns the label the reservation reuses.
+fn closed_shell_ceiling(
+    shape: budget::PeakEstimateShape,
+    charge: &budget::ScanCharge,
+    config: &PdepRpaConfig,
+    label_prefix: &str,
+) -> Result<String, FerricError> {
+    let budget::PeakEstimateShape {
+        naux,
+        nocc,
+        nvir,
+        n_workers,
+        ..
+    } = shape;
+    let budget_bytes = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
+    let label = format!(
+        "{label_prefix} preflight (naux={naux}, nocc={nocc}, nvir={nvir}, n_workers={n_workers})"
+    );
+    ferric_core::memory::check_alloc(
+        &format!("{label} (AO tensor tier {})", charge.ao_tier.name()),
+        charge.total,
+        budget_bytes,
+    )?;
+    Ok(label)
+}
+
+/// The ceiling check [`run_pdep_rpa`] runs on entry (the static-eigenbasis
+/// route's charge against the budget), with nothing reserved. Every shape it
+/// reads comes from the molecule, the two bases and `config` (`nbf` stands in
+/// for the MO count, as it does on entry), so a caller can run it before the
+/// reference SCF: `ferric_gw::preflight` does, for GW's screening. A budget
+/// refusal is [`FerricError::MemoryExhausted`]; any other error (a frozen
+/// core that leaves no occupied orbital) is the one `run_pdep_rpa` returns.
+pub fn preflight_ceiling_closed_shell(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    config: &PdepRpaConfig,
+) -> Result<(), FerricError> {
+    let (shape, charge, _) = closed_shell_charge(
+        mol,
+        obs,
+        dfbs,
+        config,
+        budget::EnergyRoutePlanes::StaticEigenbasis,
+    )?;
+    // Only the ceiling check is a memory refusal; a shape error above (no
+    // active occupied orbital, ...) propagates as it is.
+    closed_shell_ceiling(shape, &charge, config, "PDEP-RPA")
+        .map(|_| ())
+        .map_err(|e| match e {
+            FerricError::General(msg) => FerricError::MemoryExhausted(msg),
+            other => other,
+        })
+}
+
 /// Pre-flight peak-memory gate shared by [`run_pdep_rpa`] and
 /// [`run_pdep_rpa_energy`]: the [`closed_shell_charge`] ceiling check, then
 /// the reservation of the persistent planes, both before ANY large
@@ -599,24 +657,9 @@ pub(crate) fn preflight_check_closed_shell(
     planes: budget::EnergyRoutePlanes,
 ) -> Result<RpaPoolCharge, FerricError> {
     let (shape, charge, allowance) = closed_shell_charge(mol, obs, dfbs, config, planes)?;
-    let budget::PeakEstimateShape {
-        naux,
-        nocc,
-        nvir,
-        n_workers,
-        ..
-    } = shape;
-    let budget_bytes = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
-    let label = format!(
-        "{label_prefix} preflight (naux={naux}, nocc={nocc}, nvir={nvir}, n_workers={n_workers})"
-    );
     // The ceiling check decides whether the job is admissible AT ALL; it also
     // gates the unbudgeted path, where the pool is inert.
-    ferric_core::memory::check_alloc(
-        &format!("{label} (AO tensor tier {})", charge.ao_tier.name()),
-        charge.total,
-        budget_bytes,
-    )?;
+    let label = closed_shell_ceiling(shape, &charge, config, label_prefix)?;
     let _persistent = ferric_core::memory::pool::reserve_global(
         &format!("{label} [in-core]"),
         charge.persistent,
@@ -1853,7 +1896,7 @@ fn u_pdep_charge(
     let width = energy::unrestricted_panel_width(
         shape_a.n_keep.min(shape_a.naux),
         nov,
-        energy::panel_sizing_workers(shape_a.n_workers),
+        energy::panel_sizing_workers(),
         allowance,
     );
     let scratch = budget::unrestricted_quad_scratch_bytes_at_width((shape_a, shape_b), width);

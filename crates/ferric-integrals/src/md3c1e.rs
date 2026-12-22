@@ -1356,7 +1356,7 @@ impl Md3c1e {
     }
 
     /// [`Md3c1e::pair_flops_per_point`] for every pair `s1 >= s2`, packed as
-    /// `s1 * (s1 + 1) / 2 + s2`, sharing one scratch.
+    /// [`crate::shell_pairs::packed_index`]`(s1, s2)`, sharing one scratch.
     pub fn pair_flops_table(&self) -> Vec<u64> {
         let mut scr = self.scratch();
         let mut t = Vec::with_capacity(self.shells.len() * (self.shells.len() + 1) / 2);

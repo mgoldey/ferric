@@ -134,8 +134,6 @@ fn qqr_vs_schwarz_difference_falls_with_threshold_alkane_8() {
         let schwarz = SchwarzBounds::compute(op, &prep).expect("Schwarz");
         let qqr = QqrBounds::new(
             SchwarzBounds::compute(op, &prep).expect("Schwarz"),
-            &mol,
-            &bs,
             &prep,
             op,
         );

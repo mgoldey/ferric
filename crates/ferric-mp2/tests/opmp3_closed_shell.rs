@@ -17,15 +17,22 @@
 //!   occupied orbital (no same-spin pair: `W^SS = 0` on both routes).
 
 use ferric_core::basis;
+use ferric_core::linalg::contraction_tolerance;
 use ferric_core::mol::Molecule;
+use ferric_integrals::operator::Operator;
 use ferric_mp2::opmp3::{WChannels, WMatrices};
-use ferric_mp2::opmp3_closed_shell::{cs_opmp3_plan, CsOpmp3Shape};
+use ferric_mp2::opmp3_closed_shell::{
+    cs_opmp3_layout, cs_opmp3_plan, cs_opmp3_w, cs_opmp3_w_at, CsOpmp3Amplitudes, CsOpmp3Shape,
+    CsOpmp3Widths,
+};
 use ferric_mp2::opmp3_driver::{
     opmp3_on, opmp3_on_route, opmp3_preflight, opmp3_scf, Opmp3Config, Opmp3Integrals,
     Opmp3RefKind, Opmp3Result, Opmp3Route,
 };
+use ferric_mp2::u_mp3::UMp3SpinReference;
 use ferric_mp2::u_mp3::{u_mp3_peak_bytes, UMp3Channels, UMp3Dims};
 use ferric_scf::PreparedSystem;
+use ferric_tensors::store::{StoragePolicy, Tier};
 
 const WATER: &str = "3\n\nO 0 0 0.117\nH 0 0.757 -0.467\nH 0 -0.757 -0.467\n";
 const HE: &str = "1\n\nHe 0 0 0\n";
@@ -244,8 +251,8 @@ fn preflight_follows_the_route() {
 /// S22 #5 (uracil dimer, aug-cc-pVDZ, frozen core 16, aug-cc-pVDZ-RIFIT):
 /// no = 42 active, nv = 382, nbas = 440, naux = 1336. The spin-blocked peak
 /// is the 36.45 GB the CLI refused with; the closed-shell route's minimum
-/// (pp-panel width 1) and full-width peaks are printed and must be well
-/// below it. Computed from shapes only.
+/// (pp-panel width 1, both stores on disk in one-row panels) and
+/// full-width in-memory peaks are printed; the minimum must be well below it. Computed from shapes only.
 #[test]
 fn s22_5_preflight_peaks_old_vs_new() {
     let (no, nv, nbas, naux) = (42, 382, 440, 1336);
@@ -280,4 +287,155 @@ fn s22_5_preflight_peaks_old_vs_new() {
         min.report()
     );
     assert!(min.peak_bytes() * 3 < old);
+}
+
+/// Every bit of a run's output: the channel energies and the W matrices.
+fn bits(a: &CsOpmp3Amplitudes) -> Vec<u64> {
+    let mut v: Vec<u64> = [a.e2.aa, a.e2.bb, a.e2.ab, a.e3.aa, a.e3.bb, a.e3.ab]
+        .iter()
+        .map(|x| x.to_bits())
+        .collect();
+    for w in [&a.w.w2, &a.w.w3] {
+        for m in w.ss.iter().chain(w.os.iter()) {
+            v.extend(m.iter().map(|x| x.to_bits()));
+        }
+    }
+    v
+}
+
+/// The tensor stores give the same bits on every tier (`B_vv` in memory, on
+/// scratch disk, or recomputed from the AO integrals per panel; `T1`, an
+/// amplitude, in memory or on disk), at the full widths (one panel each: the bits of the
+/// budgeted run, i.e. of the historical in-memory route) and at narrow
+/// panels that k-block the `P` and `(kl)` sums. The narrow panels change
+/// only rounding.
+#[test]
+fn memory_disk_and_recompute_give_identical_bits() {
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let sys = PreparedSystem::new(mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+    let aux = sys
+        .prepare_aux(&basis::bundled("cc-pvdz-ri").unwrap())
+        .unwrap();
+    let auxb = aux.basis_for(&sys).unwrap();
+    let scf = opmp3_scf(&sys, &Opmp3Config::new(Opmp3RefKind::Hf)).unwrap();
+    let spin = UMp3SpinReference {
+        mos: &scf.mos_alpha,
+        eps: &scf.eps_alpha,
+        nocc: 5,
+    };
+    let run = |w: CsOpmp3Widths, tiers: [Tier; 2]| {
+        cs_opmp3_w_at(sys.basis(), auxb, Operator::coulomb(), spin, 1, w, tiers).unwrap()
+    };
+    let (m, d, r) = (Tier::Memory, Tier::Disk, Tier::Recompute);
+    let all = [[m, m], [d, m], [r, m], [m, d], [d, d], [r, d]];
+
+    let budgeted = cs_opmp3_w(sys.basis(), auxb, Operator::coulomb(), spin, 1, None).unwrap();
+    let shape = CsOpmp3Shape {
+        no: 4,
+        nv: 19,
+        nbas: 24,
+        naux: 84,
+    };
+    let full = CsOpmp3Widths::full(shape, shape.nv);
+    let reference = bits(&budgeted);
+    for t in all {
+        assert!(bits(&run(full, t)) == reference, "full widths, tiers {t:?}");
+    }
+
+    let narrow = CsOpmp3Widths {
+        pp_block: 3,
+        vv_rows: 10,
+        t1_rows: 5,
+        k_batch: 3,
+    };
+    let base = run(narrow, [m, m]);
+    for t in &all[1..] {
+        assert!(
+            bits(&run(narrow, *t)) == bits(&base),
+            "narrow widths, tiers {t:?}"
+        );
+    }
+    for (x, y) in [
+        (base.e3.ab, budgeted.e3.ab),
+        (base.e3.aa, budgeted.e3.aa),
+        (base.e2.ab, budgeted.e2.ab),
+    ] {
+        assert!(x != 0.0 && (x - y).abs() < 1e-12, "{x} vs {y}");
+    }
+}
+
+/// The motivating refusal: S22 #5 (uracil dimer, aug-cc-pVDZ, fc 16,
+/// aug-cc-pVDZ-RIFIT; no = 42, nv = 382, nbas = 440, naux = 1336) at a
+/// 4.29 GB budget. In memory it does not fit at any pp width; with `B_vv`
+/// (and `T1` if needed) on scratch disk it does. Computed from shapes only.
+#[test]
+fn s22_5_fits_4_29_gb_with_stores_on_disk() {
+    let shape = CsOpmp3Shape {
+        no: 42,
+        nv: 382,
+        nbas: 440,
+        naux: 1336,
+    };
+    let budget = 4_290_000_000usize;
+    let mem = cs_opmp3_layout(shape, budget, StoragePolicy::Memory);
+    assert!(mem.tiers.is_none() && mem.plan.check().is_err());
+    let l = cs_opmp3_layout(shape, budget, StoragePolicy::Auto);
+    assert!(l.plan.check().is_ok(), "{}", l.plan.report());
+    assert!(l.plan.peak_bytes() <= budget);
+    let tiers = l.tiers.expect("fits");
+    assert_eq!(tiers[0], Tier::Disk, "B_vv moves first");
+    eprintln!(
+        "S22#5 OP-MP3 at 4.29 GB: widths {:?}, tiers [B_vv, T1] {tiers:?}, peak {:.2} GB\n{}",
+        l.widths,
+        l.plan.peak_bytes() as f64 / 1e9,
+        l.plan.report()
+    );
+}
+
+/// Water cc-pVDZ (frozen core 1) at an ample budget and at 808,800 B, which
+/// the pre-store route (lane base e6800f1d0) ran all in memory at its
+/// narrowest pp width and which must still run all in memory: the energies
+/// are the old route's (E3 OS `bf865f57e9325bd4`, E3 SS `3f5f202df13ab085`)
+/// to roundoff (the in-block GEMM jobs and the k-batched `J` group the BLAS
+/// calls differently, which moves the last bits; they never follow the thread
+/// count or the tier). Measured: E3 OS `bf865f57e9325c06`, 8.7e-17 (8e-15
+/// relative) from the old value.
+#[test]
+fn water_stays_in_memory_at_808800_bytes_with_the_old_energies_to_roundoff() {
+    let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
+    let sys = PreparedSystem::new(mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+    let aux = sys
+        .prepare_aux(&basis::bundled("cc-pvdz-ri").unwrap())
+        .unwrap();
+    let auxb = aux.basis_for(&sys).unwrap();
+    let scf = opmp3_scf(&sys, &Opmp3Config::new(Opmp3RefKind::Hf)).unwrap();
+    let spin = UMp3SpinReference {
+        mos: &scf.mos_alpha,
+        eps: &scf.eps_alpha,
+        nocc: 5,
+    };
+    let shape = CsOpmp3Shape {
+        no: 4,
+        nv: 19,
+        nbas: 24,
+        naux: 84,
+    };
+    let l = cs_opmp3_layout(shape, 808_800, StoragePolicy::Auto);
+    assert_eq!(l.tiers, Some([Tier::Memory, Tier::Memory]), "{l:?}");
+    for budget in [None, Some(808_800)] {
+        let a = cs_opmp3_w(sys.basis(), auxb, Operator::coulomb(), spin, 1, budget).unwrap();
+        for (got, old) in [
+            (a.e3.ab, f64::from_bits(0xbf86_5f57_e932_5bd4)),
+            (a.e3.aa, f64::from_bits(0x3f5f_202d_f13a_b085)),
+        ] {
+            eprintln!(
+                "budget {budget:?}: E3 {got:e} ({:#018x}), old {old:e}",
+                got.to_bits()
+            );
+            // Both are the same contraction at roundoff: within twice the
+            // nested-sum bound (P, then (c,d)) scaled by |E3|.
+            let tol = 2.0 * contraction_tolerance(84 + 19 * 19 + 2, 4, old.abs());
+            assert!((got - old).abs() <= tol, "{got} vs {old} (bound {tol:e})");
+        }
+    }
 }

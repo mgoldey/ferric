@@ -289,19 +289,16 @@ let b_tail = b_ov.slice(ndarray::s![.., i * nvir..]);
 b_i.t().dot(&b_tail)
 ```
 
-The loop calls it once per occupied $i$ (`pair_block(i)`) and weights each
-pair:
+`pair_partial` calls it once per occupied $i$ (`pair_block(i)`) and hands the
+block to `ferric-mp2/src/rimp2.rs::pair_partial_of_block`, which weights each pair:
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_partial -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_partial_of_block -->
 ```rust
-let g_i = pair_block(i);
-
 let (mut e_os_i, mut e_ss_i) = (0.0, 0.0);
 for j in i..nocc {
     // Symmetry weight: off-diagonal pairs stand in for their mirror.
     let fac = if i == j { 1.0 } else { 2.0 };
-    let (e_os_ij, e_ss_ij) =
-        pair_energy(&g_i.view(), i, j, nvir, eps, first_occ, nocc_total, kappa);
+    let (e_os_ij, e_ss_ij) = pair_energy(g_i, i, j, nvir, eps, first_occ, nocc_total, kappa);
     e_os_i += fac * e_os_ij;
     e_ss_i += fac * e_ss_ij;
 }

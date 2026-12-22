@@ -6,6 +6,7 @@
 //!
 //! Closed-shell only (uses `eps_r()/mos_r()`).
 
+use ferric_core::layout::rows_as_points;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::dipole;
@@ -52,14 +53,7 @@ pub fn boys_localize_occupied(
 
     let boys = boys_localize(&c_occ_active, &dip, 200);
 
-    let mut centroids: Vec<[f64; 3]> = Vec::with_capacity(nocc_active);
-    for i in 0..nocc_active {
-        centroids.push([
-            boys.centers[(i, 0)],
-            boys.centers[(i, 1)],
-            boys.centers[(i, 2)],
-        ]);
-    }
+    let centroids = rows_as_points(boys.centers.view());
 
     // Cheap diagnostic: distance of each centroid from the mean (Bohr).
     let mut mean = [0.0f64; 3];

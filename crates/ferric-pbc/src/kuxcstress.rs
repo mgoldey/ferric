@@ -214,7 +214,6 @@
 use crate::budget::{bytes_of, Ledger};
 use crate::dense_aft::ExxDiv;
 use crate::dft::{BlochAoStrain, BlochPhase, LatticeAoHess};
-use crate::grad::ao_atoms;
 use crate::grad::RO_ORBITAL_GRADIENT_TOL;
 use crate::hcore::kpoint::PeriodicHcoreK;
 use crate::hcore::PeriodicHcoreConfig;
@@ -552,7 +551,7 @@ impl KUXcStressResponse for GridXcPol<'_> {
             base.ao_threshold,
             &led,
         )?;
-        if ev.nbf() != nbf || ao_atoms(self.prep).len() != nbf {
+        if ev.nbf() != nbf || self.prep.ao_to_atom().len() != nbf {
             return Err(FerricError::General(format!(
                 "k-point UKS XC stress: lattice AO count {} != prepared basis {nbf}",
                 ev.nbf()

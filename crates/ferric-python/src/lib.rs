@@ -72,7 +72,9 @@ use errors::{_core_error_variants, _raise_core_error};
 mod method_result;
 
 mod blocks;
+mod capability;
 mod cc;
+use capability::{check_route, route_capabilities};
 mod cdft;
 mod ci;
 mod compute_once;
@@ -994,6 +996,8 @@ fn cosx_final_dict(
     d.set_item("e_final", f.e_final)?;
     d.set_item("npts_scf_grid", f.npts_scf)?;
     d.set_item("npts_final_grid", f.npts_final)?;
+    d.set_item("delta_k", f.delta_k)?;
+    d.set_item("delta_j", f.delta_j)?;
     d.set_item("gradient_differentiates", "e_scf_grid")?;
     Ok(Some(d.into()))
 }
@@ -2078,6 +2082,13 @@ fn add_gw_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+/// `check_route` / `route_capabilities`: the route capability table.
+fn add_capability_functions(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(check_route, m)?)?;
+    m.add_function(wrap_pyfunction!(route_capabilities, m)?)?;
+    Ok(())
+}
+
 #[pymodule]
 fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Threading model (see ferric_core::blas_threads): thread stacks large
@@ -2232,6 +2243,7 @@ fn ferric(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(run_u_pdep_rpa, m)?)?;
     m.add_function(wrap_pyfunction!(run_rs_mp2_rpa, m)?)?;
     add_gw_functions(m)?;
+    add_capability_functions(m)?;
     m.add_function(wrap_pyfunction!(run_tddft, m)?)?;
     m.add_function(wrap_pyfunction!(compute_eri3, m)?)?;
     m.add_function(wrap_pyfunction!(compute_eri3_mo, m)?)?;

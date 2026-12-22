@@ -77,7 +77,7 @@ fn lanczos_panel_width(naux: usize, nov: usize, memory_budget_bytes: Option<usiz
     // Use ~1/2 of the budget for the panel scratch (the assembled A and its
     // eigenvectors, each naux², live for the whole solve and are counted
     // separately by the caller's footprint).
-    (budget / 2 / per_col_bytes).max(1).min(naux.max(1))
+    ferric_core::memory::plan::WidthRule::up_to(naux).width_within(budget / 2, per_col_bytes)
 }
 
 /// Full-rank PDEP eigensolve via **paneled dense dielectric assembly**.

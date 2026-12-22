@@ -63,31 +63,98 @@ impl GradientB {
         first_occ: usize,
         nocc_total: usize,
     ) -> Self {
-        let naux = b_full.shape()[0];
-        let mut bov = Array2::<f64>::zeros((naux, nocc * nvir));
-        let mut boo = Array2::<f64>::zeros((naux, nocc * nocc));
-        let mut bvv = Array2::<f64>::zeros((nvir, naux * nvir));
-        for p in 0..naux {
-            let bp = b_full.index_axis(Axis(0), p);
-            for i in 0..nocc {
-                let row = bp.row(first_occ + i);
-                bov.slice_mut(s![p, i * nvir..(i + 1) * nvir])
-                    .assign(&row.slice(s![nocc_total..nocc_total + nvir]));
-                boo.slice_mut(s![p, i * nocc..(i + 1) * nocc])
-                    .assign(&row.slice(s![first_occ..first_occ + nocc]));
-            }
-            for c in 0..nvir {
-                bvv.slice_mut(s![c, p * nvir..(p + 1) * nvir])
-                    .assign(&bp.slice(s![nocc_total + c, nocc_total..nocc_total + nvir]));
-            }
+        let (naux, nmo) = (b_full.shape()[0], b_full.shape()[1]);
+        let b_std = b_full.as_standard_layout();
+        let flat = ArrayView2::from_shape(
+            (naux, nmo * nmo),
+            b_std
+                .as_slice()
+                .expect("a standard-layout array is contiguous"),
+        )
+        .expect("b_full is (naux, nmo, nmo)");
+        let mut out = Self::zeros(naux, nocc, nvir);
+        out.fill_rows(0, flat, nmo, first_occ, nocc_total);
+        out
+    }
+
+    /// [`Self::extract`] from `b_full` as MO-row panels
+    /// ([`crate::oo_rimp2::b_full_panels`]), reading only the panels that
+    /// hold active occupied or virtual rows, each once. The blocks are
+    /// copies of the panel values, so given the same values they are the
+    /// same at every tier and panel height.
+    pub(crate) fn from_panels(
+        b: &mut ferric_tensors::store::Panels<'_>,
+        nocc: usize,
+        nvir: usize,
+        first_occ: usize,
+        nocc_total: usize,
+    ) -> Result<Self, ferric_core::FerricError> {
+        let nmo = b.rows();
+        let naux = b.cols() / nmo.max(1);
+        if b.cols() != naux * nmo || nmo != nocc_total + nvir {
+            return Err(ferric_core::FerricError::General(format!(
+                "orbital gradient: b_full is {} rows of {} f64, not nmo ({}) rows of naux x nmo",
+                b.rows(),
+                b.cols(),
+                nocc_total + nvir
+            )));
         }
+        let mut out = Self::zeros(naux, nocc, nvir);
+        let pr = b.panel_rows().max(1);
+        let mut buf = Vec::new();
+        for k in first_occ / pr..b.npanels() {
+            b.with_panel(k, &mut buf, |q0, v| {
+                let panel = ArrayView2::from_shape(
+                    (naux, v.nrows() * nmo),
+                    v.as_slice().expect("a whole panel is contiguous"),
+                )
+                .expect("an aux-major b_full panel");
+                out.fill_rows(q0, panel, nmo, first_occ, nocc_total);
+            })?;
+        }
+        Ok(out)
+    }
+
+    fn zeros(naux: usize, nocc: usize, nvir: usize) -> Self {
         Self {
-            bov,
-            boo,
-            bvv,
+            bov: Array2::<f64>::zeros((naux, nocc * nvir)),
+            boo: Array2::<f64>::zeros((naux, nocc * nocc)),
+            bvv: Array2::<f64>::zeros((nvir, naux * nvir)),
             naux,
             nocc,
             nvir,
+        }
+    }
+
+    /// Copy the blocks of the MO rows `q0..q0 + nq` held by the aux-major
+    /// panel `(naux, nq·nmo)` (`b_full[:, q0..q0 + nq, :]`).
+    fn fill_rows(
+        &mut self,
+        q0: usize,
+        panel: ArrayView2<'_, f64>,
+        nmo: usize,
+        first_occ: usize,
+        nocc_total: usize,
+    ) {
+        let (naux, nocc, nvir) = (self.naux, self.nocc, self.nvir);
+        let nq = panel.ncols() / nmo.max(1);
+        let held = |q: usize| q >= q0 && q < q0 + nq;
+        let row = |p: usize, q: usize| panel.slice_move(s![p, (q - q0) * nmo..(q - q0 + 1) * nmo]);
+        for p in 0..naux {
+            for i in (0..nocc).filter(|&i| held(first_occ + i)) {
+                let r = row(p, first_occ + i);
+                self.bov
+                    .slice_mut(s![p, i * nvir..(i + 1) * nvir])
+                    .assign(&r.slice(s![nocc_total..nocc_total + nvir]));
+                self.boo
+                    .slice_mut(s![p, i * nocc..(i + 1) * nocc])
+                    .assign(&r.slice(s![first_occ..first_occ + nocc]));
+            }
+            for c in (0..nvir).filter(|&c| held(nocc_total + c)) {
+                self.bvv
+                    .slice_mut(s![c, p * nvir..(p + 1) * nvir])
+                    .assign(&row(p, nocc_total + c).slice(s![nocc_total..nocc_total + nvir]));
+            }
         }
     }
 
@@ -126,8 +193,24 @@ pub(crate) fn ordered_task_sum(
             .saturating_mul(dim.1)
             .saturating_mul(8),
     );
-    let parts: Vec<Array2<f64>> = ferric_integrals::blas_threads::with_blas_threads(1, || {
-        (0..n_tasks)
+    let parts = ordered_task_parts(0..n_tasks, dim, task);
+    let mut out = Array2::<f64>::zeros(dim);
+    for p in &parts {
+        out += p;
+    }
+    out
+}
+
+/// The task accumulators of [`ordered_task_sum`] for the tasks `range`, in
+/// task order, each on its own zeroed `dim` accumulator at one BLAS thread.
+/// Adding the parts of consecutive ranges in order is [`ordered_task_sum`].
+pub(crate) fn ordered_task_parts(
+    range: std::ops::Range<usize>,
+    dim: (usize, usize),
+    task: impl Fn(usize, &mut Array2<f64>) + Sync,
+) -> Vec<Array2<f64>> {
+    ferric_integrals::blas_threads::with_blas_threads(1, || {
+        range
             .into_par_iter()
             .map(|n| {
                 let mut acc = Array2::<f64>::zeros(dim);
@@ -135,12 +218,7 @@ pub(crate) fn ordered_task_sum(
                 acc
             })
             .collect()
-    });
-    let mut out = Array2::<f64>::zeros(dim);
-    for p in &parts {
-        out += p;
-    }
-    out
+    })
 }
 
 /// Soft pool charge for the per-worker `nvir × nvir` combination scratch of
@@ -190,16 +268,35 @@ pub(crate) fn pair_gamma_rows<'t>(
     q: f64,
     alpha: f64,
     b: &GradientB,
+    gamma: ArrayViewMut2<'_, f64>,
+) {
+    assert_eq!(gamma.nrows(), b.nocc, "pair_gamma_rows: gamma");
+    pair_gamma_rows_from(0, block, p, q, alpha, b, gamma);
+}
+
+/// The rows `k0..k0 + gamma.nrows()` of [`pair_gamma_rows`]: each row is the
+/// same task as there, so a batch of rows gives the same bits as the whole.
+pub(crate) fn pair_gamma_rows_from<'t>(
+    k0: usize,
+    block: &(impl Fn(usize, usize) -> ArrayView2<'t, f64> + Sync),
+    p: f64,
+    q: f64,
+    alpha: f64,
+    b: &GradientB,
     mut gamma: ArrayViewMut2<'_, f64>,
 ) {
     let (nocc, nvir, naux) = (b.nocc, b.nvir, b.naux);
-    assert_eq!(gamma.dim(), (nocc, naux * nvir), "pair_gamma_rows: gamma");
+    assert!(
+        gamma.ncols() == naux * nvir && k0 + gamma.nrows() <= nocc,
+        "pair_gamma_rows: gamma"
+    );
     ferric_integrals::blas_threads::with_blas_threads(1, || {
         gamma
             .axis_iter_mut(Axis(0))
             .into_par_iter()
             .enumerate()
-            .for_each(|(k, row)| {
+            .for_each(|(kk, row)| {
+                let k = k0 + kk;
                 let mut g = row
                     .into_shape_with_order((naux, nvir))
                     .expect("gamma row is contiguous");

@@ -998,7 +998,7 @@ fn rks_gradient(
     let mut ledger = open_ledger(cell, prep, cfg, false)?;
     let d = scf.density_total.clone();
     let vm = madelung_for(cell, dft.exxdiv)?;
-    let aoat = ao_atoms(prep);
+    let aoat = prep.ao_to_atom();
     let xg = xc_gradient(
         cell,
         prep,
@@ -1138,7 +1138,7 @@ fn uks_gradient(
     let mut ledger = open_ledger(cell, prep, cfg, true)?;
     let (da, db) = spin_densities(who, scf)?;
     let vm = madelung_for(cell, dft.exxdiv)?;
-    let aoat = ao_atoms(prep);
+    let aoat = prep.ao_to_atom();
     let mut xg = xc_gradient(
         cell,
         prep,
@@ -1571,7 +1571,7 @@ fn ro_gradient(
     let (xg, v_b) = match kind {
         RoKind::Hf(_) => (None, None),
         RoKind::Ks(dft) => {
-            let aoat = ao_atoms(prep);
+            let aoat = prep.ao_to_atom();
             let mut xg = xc_gradient(
                 cell,
                 prep,
@@ -1909,20 +1909,6 @@ pub(crate) fn unrestricted_focks(
     Ok((fa, fb))
 }
 
-/// AO → cell atom.
-pub(crate) fn ao_atoms(prep: &PreparedBasis) -> Vec<usize> {
-    let sh2at = prep.shell_to_atom();
-    let dims = prep.shell_dims();
-    let offs = prep.shell_offsets();
-    let mut aoat = vec![0usize; prep.nbasis()];
-    for sh in 0..prep.nshells() {
-        for k in 0..dims[sh] {
-            aoat[offs[sh] + k] = sh2at[sh];
-        }
-    }
-    aoat
-}
-
 /// Everything but the XC pass: one-electron, nuclear, two-electron and the
 /// overlap-coupled terms at the given per-spin `(D_σ, F_σ)` (module doc).
 /// `w`: the energy-weighted matrix when it is not `spins`' own
@@ -2031,7 +2017,7 @@ fn assemble(
     let (g_ecp, n_ecp_triples) =
         ecp_gradient_term(cell, prep, hcore_cfg, hc, &d, mutation, ledger)?;
 
-    let aoat = ao_atoms(prep);
+    let aoat = prep.ao_to_atom();
     let pos = cell.positions();
 
     // --- V_LR: pair-FT derivative (basis) and structure factor (nucleus).

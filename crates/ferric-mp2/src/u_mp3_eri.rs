@@ -7,7 +7,7 @@
 //!
 //! - **RI**: `(pq|rs) = Σ_P B^P_pq B^P_rs` with `B = V^{-1/2} (P|pq)` in the
 //!   Coulomb metric, the same build [`crate::mp3::mp3_energy`] uses
-//!   ([`crate::rimp2::cholesky_inverse_sqrt`], [`crate::mo_transform`]).
+//!   ([`crate::rimp2::cholesky_inverse_sqrt`], [`crate::mo_factors`]).
 //! - **Exact**: the dense AO tensor of [`crate::canonical::dense_ao_eri`],
 //!   transformed one index at a time ([`exact_mo_block`](crate::u_mp3_eri::exact_mo_block)).
 //!
@@ -15,9 +15,6 @@
 //! source: `EriSource::for_each_vvvv_slab` hands out one `(a c|b d)` slab per
 //! first index `a`, so the RI path holds `O(nv³)` there, not `O(nv⁴)`.
 
-use crate::mo_transform::{
-    dress_3index, transform_3center_oo, transform_3center_ov, transform_3center_vv,
-};
 use ferric_core::FerricError;
 use ndarray::linalg::general_mat_mul;
 use ndarray::{s, Array2, Array3, Array4, ArrayView2, ArrayView3, ArrayViewMut2};
@@ -170,25 +167,45 @@ impl RiSpin {
     }
 }
 
-/// Build both spins' dressed RI blocks from the AO 3-index tensor and the
-/// metric `V^{-1/2}`, in the order α (ov, oo, vv) then β (ov, oo, vv).
+/// Build both spins' dressed RI blocks (ov, oo, vv) from the AO 3-index tensor
+/// and the metric `V^{-1/2}`, all six in one pass over the AO rows
+/// ([`crate::mo_factors::dressed_mo_blocks_dense`]).
 pub(crate) fn build_ri_spins(
     eri3_ao: &Array3<f64>,
     v_inv_sqrt: &Array2<f64>,
     orbs: &[SpinOrbitals; 2],
 ) -> [RiSpin; 2] {
-    let one = |o: &SpinOrbitals| {
-        let ov = dress_3index(
-            &transform_3center_ov(eri3_ao, &o.c_occ, &o.c_vir),
-            v_inv_sqrt,
-        );
-        let oo = dress_3index(&transform_3center_oo(eri3_ao, &o.c_occ), v_inv_sqrt);
-        let vv = dress_3index(&transform_3center_vv(eri3_ao, &o.c_vir), v_inv_sqrt);
-        RiSpin { oo, ov, vv }
+    use crate::mo_factors::MoPair;
+    let [a, b] = [&orbs[ALPHA], &orbs[BETA]];
+    let pairs = [
+        MoPair::new(&a.c_occ, &a.c_vir),
+        MoPair::new(&a.c_occ, &a.c_occ),
+        MoPair::new(&a.c_vir, &a.c_vir),
+        MoPair::new(&b.c_occ, &b.c_vir),
+        MoPair::new(&b.c_occ, &b.c_occ),
+        MoPair::new(&b.c_vir, &b.c_vir),
+    ];
+    let naux = eri3_ao.shape()[0];
+    let mut blocks = crate::mo_factors::dressed_mo_blocks_dense(
+        eri3_ao.view(),
+        v_inv_sqrt,
+        &pairs,
+        crate::rimp2::MO_STREAM_CHUNK,
+    )
+    .into_iter()
+    .zip(&pairs)
+    .map(|(blk, p)| {
+        blk.into_shape_with_order((naux, p.left.ncols(), p.right.ncols()))
+            .expect("a standard-layout dressed block")
+    });
+    let mut spin = || RiSpin {
+        ov: blocks.next().expect("six blocks"),
+        oo: blocks.next().expect("six blocks"),
+        vv: blocks.next().expect("six blocks"),
     };
-    let a = one(&orbs[ALPHA]);
-    let b = one(&orbs[BETA]);
-    [a, b]
+    let alpha = spin();
+    let beta = spin();
+    [alpha, beta]
 }
 
 /// Where the 4-index blocks come from.
@@ -207,7 +224,7 @@ pub(crate) enum EriSource<'a> {
 /// One side of a chemist integral: spin and the two orbital spaces.
 pub(crate) type Pair = (SpinIdx, Space, Space);
 
-/// `B` viewed as `[P, pq]` (standard layout from [`dress_3index`]).
+/// `B` viewed as `[P, pq]` (standard layout from [`build_ri_spins`]).
 fn as_aux_matrix(b: &Array3<f64>) -> ArrayView2<'_, f64> {
     let (p, d1, d2) = b.dim();
     b.view()

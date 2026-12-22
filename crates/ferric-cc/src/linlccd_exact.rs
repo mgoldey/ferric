@@ -158,7 +158,7 @@ pub fn exact_linlccd_memory_plan(
         Lifetime::Resident,
     );
     plan.reserve(
-        "DIIS amplitude + error history (2 x diis_subspace)",
+        crate::DIIS_LABEL,
         crate::diis_history_elems(oovv, diis_subspace),
         Lifetime::Resident,
     );
@@ -213,6 +213,12 @@ pub fn linlccd_exact(
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
+    let diis = crate::plan_diis(
+        &mut plan,
+        crate::DIIS_LABEL,
+        (2 * no).pow(2) * (2 * nv).pow(2),
+        cfg.diis_subspace,
+    )?;
     let _charge = plan.commit()?;
 
     let eps = rhf.eps_r();
@@ -256,6 +262,7 @@ pub fn linlccd_exact(
         &eo,
         &ev,
         cfg,
+        diis,
         &format!("exact LinLCCD {variant:?}"),
     )
 }

@@ -728,6 +728,37 @@ pub fn symmetric_sqrt(a: &Array2<f64>) -> Result<Array2<f64>, FerricError> {
     Ok(us.dot(&evecs.t()))
 }
 
+/// A reference sum for checking a contraction: `(Σ t, Σ |t|)` with the sum
+/// compensated (Neumaier), so its own error is `≈ 2u·Σ|t|` independent of
+/// the term count. A floating-point evaluation of the same sum in any order
+/// over `n` terms is within `γ_n·Σ|t|` (`γ_n = n·u/(1 − n·u)`, `u = 2⁻⁵³`)
+/// of the exact value, which is what [`contraction_tolerance`] returns.
+pub fn compensated_sum_with_abs(terms: impl IntoIterator<Item = f64>) -> (f64, f64) {
+    let (mut s, mut c, mut a) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for t in terms {
+        let u = s + t;
+        c += if s.abs() >= t.abs() {
+            (s - u) + t
+        } else {
+            (t - u) + s
+        };
+        s = u;
+        a += t.abs();
+    }
+    (s + c, a)
+}
+
+/// The a-priori error bound of an `n`-term floating-point sum whose terms
+/// have absolute sum `abs_sum` (each term itself a product of `factors`
+/// rounded numbers): `γ_{n + factors}·abs_sum` plus the reference's own
+/// `2u·abs_sum`. A contraction evaluated in any summation order and any
+/// blocking is within it of [`compensated_sum_with_abs`]'s value.
+pub fn contraction_tolerance(n_terms: usize, factors: usize, abs_sum: f64) -> f64 {
+    let u = f64::EPSILON / 2.0;
+    let nu = (n_terms + factors) as f64 * u;
+    (nu / (1.0 - nu) + 2.0 * u) * abs_sum
+}
+
 #[cfg(test)]
 mod cholesky_inverse_tests {
     use super::*;
