@@ -1497,7 +1497,7 @@ fn omega_ri_rimp2_and_cdd_shifts_match_the_library() {
 fn omega_ri_pdep_rpa_shift_matches_the_library() {
     use ferric_mp2::omega_ri::RiFit;
     let (l, r, dfbs) = omega_ri_lib();
-    let base = format!("{TIGHT}[mp2]\nauxbasis = \"cc-pvdz-ri\"\n");
+    let base = format!("{TIGHT}[rpa]\nauxbasis = \"cc-pvdz-ri\"\n");
     let e_c = value(
         &run_ok(
             "omega_ri_rpa_c",

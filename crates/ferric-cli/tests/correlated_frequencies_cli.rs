@@ -101,8 +101,15 @@ fn toml_for(xyz: &std::path::Path, kind: &str, task: &str, extra: &str) -> Strin
     } else {
         "jk = \"exact\"\n"
     };
+    // The gradient solves its reference with its own thresholds; these are the
+    // energies' only.
+    let tight = if task == "energy" {
+        "energy_conv = 1e-12\ndensity_conv = 1e-10\nri_j_precision = \"f64\"\n"
+    } else {
+        ""
+    };
     format!(
-        "[molecule]\nxyz = \"{}\"\n[basis]\nname = \"sto-3g\"\n{m}[scf]\nenergy_conv = 1e-12\ndensity_conv = 1e-10\nri_j_precision = \"f64\"\n{jk}{extra}",
+        "[molecule]\nxyz = \"{}\"\n[basis]\nname = \"sto-3g\"\n{m}[scf]\n{tight}{jk}{extra}",
         xyz.display()
     )
 }

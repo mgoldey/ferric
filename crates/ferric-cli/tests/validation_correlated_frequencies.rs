@@ -132,7 +132,7 @@ fn run_case(case: &str) {
     };
     let toml = format!(
         "[molecule]\nxyz = \"{}\"\nmultiplicity = {mult}\n[basis]\nname = \"{basis}\"\n{method}\
-         [scf]\nenergy_conv = 1e-12\ndensity_conv = 1e-10\nri_j_precision = \"f64\"\n{jk}",
+         [scf]\n{jk}",
         xyz.display()
     );
     let toml_path = dir.join(format!("{case}.toml"));

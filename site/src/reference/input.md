@@ -8,6 +8,12 @@ Every key the `ferric` CLI accepts, section by section.
 > includes `[external_potential]`, its point charges, and each
 > `[[scf.ladder]]` rung.
 >
+> **So are keys the run does not read**: `[mp2] c_os` on `rimp2`, `[optimize]`
+> on an energy, `[scf] max_iter` on an `rimp2` geometry optimization (whose
+> gradient solves its own reference). The message names the key, the run and
+> the `method.kind` that reads it. A few keys are accepted with a warning
+> instead; their rows say so.
+>
 > String values go through strict parsers, where an unknown value is an error
 > at load time rather than a default. Most accept any capitalisation; the
 > exceptions are noted per key.
@@ -195,7 +201,7 @@ read nothing else from it (plus `linlccd_variant` for `linlccd`); any other
 | `auxbasis` | string | `"cc-pvdz-ri"`; `"cc-pvdz-rifit"` for `tda`/`tddft` | aux basis name | The two defaults name the same bundled set (`cc-pvdz-rifit` is an alias of `cc-pvdz-ri`). |
 | `frozen_core` | int, string or bool | `0` | integer ≥ 0, `"auto"`, `"none"`, `true` (= auto), `false` (= 0) | `"auto"` gives the standard small core for this molecule after the ECP is applied, and the run prints the resolved count. An analytic MP2-family gradient (`task = "optimize"` or `"frequencies"`, and the double hybrids' gradients) refuses a count that splits a near-degenerate set of occupied orbitals (frozen/active orbital-energy gap below 4e-4 Ha, e.g. one of the eight carbon 1s orbitals of octane) before any correlated work, naming the counts that keep the set whole: the derivative of that energy holds only over steps far below a finite-difference or optimizer step. Energies accept any count. |
 | `omega` | float | `0.420` | Å⁻¹ | `att-rimp2` (erfc), `rs-mp2-rpa`. Ignored with a warning when `attenuator = "terf"`. An error on `att-rimp2` with `att_operator = "terfc"`. |
-| `kappa` | float | none | κ > 0, Hartree⁻¹ | κ-regularized MP2 for the exact `rimp2`; an error with `[local]`. Absent = plain MP2. |
+| `kappa` | float | none | κ > 0, Hartree⁻¹ | κ-regularized MP2 for the closed-shell exact `rimp2` energy; an error with `[local]`, on an open shell, and with `task = "optimize"` or `"frequencies"` (the gradient is plain RI-MP2's). Absent = plain MP2. |
 | `reference` | string | `"uhf"` | `uhf` `rohf` (case-insensitive) | The exact `rimp2` energy on an open-shell molecule only: the reference is UHF or ROHF. ROHF-MP2 uses the orbitals that diagonalize each spin's occupied and virtual Fock blocks and adds the singles energy Σ\|f_ia\|²/(ε_i − ε_a), printed as `E(singles)` apart from the doubles (`MP2 corr`) and included in `Total`. An error on a closed-shell molecule, another kind, another task or with `[local]`. Same as Python `run_rimp2(reference=)`. |
 | `c_os` | float | `1.2` (`scs-mp2`), `1.27` (`scs-mp2-2terfc`), `1.3` (`laplace-sos-mp2`) | | |
 | `c_ss` | float | `1/3` (`scs-mp2`), `4.05` (`scs-mp2-2terfc`) | | `laplace-sos-mp2` warns and ignores it. |
@@ -395,7 +401,7 @@ them all (its rings have no frequency grid).
 |---|---|---|---|---|
 | `auxbasis` | string | `"cc-pvdz-ri"` | aux basis name | |
 | `frozen_core` | int, string or bool | `0` | as `[mp2]` | |
-| `xc` | string | none (HF reference) | XC name | Switches the reference to RKS, or to UKS when open shell. Required by `tdhf-static-polarizability`. `bse-tda` ignores it. `pdep-rpa` with `task = "optimize"` uses an RHF reference; `xc` applies only to `task = "energy"`. |
+| `xc` | string | none (HF reference) | XC name | Switches the reference to RKS, or to UKS when open shell. Required by `tdhf-static-polarizability`. An error on `bse-tda`, which does not read it. `pdep-rpa` with `task = "optimize"` uses an RHF reference; `xc` applies only to `task = "energy"`. |
 | `n_quad` | integer | `20` (energy runs); `40` (`kind = "gw"`, GW's own calibrated default); `16` (`task = "optimize"`) | | Python `run_pdep_rpa` also uses 20; Python `run_gw` / `run_u_gw` use 40. |
 | `quadrature` | string | `"gauss-legendre"` (CLI, Python and the Rust library `QuadratureConfig::default()`) | `gauss-legendre` `gauss_legendre` `gl`; `minimax` `mini-max` `mm`; `chebyshev-tan` `chebyshev_tan` `chebyshev` `ct` | Grids live in `ferric_rpa::quadrature`; node and weight formulas are in `book/src/18-rpa/02-quadratures.md#quadratures-rule` section 2. |
 | `u0` | float | `0.5` | | **Warn-and-ignore** under `minimax`, which derives its own u₀. |

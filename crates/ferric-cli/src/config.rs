@@ -1,3 +1,4 @@
+use crate::key_table;
 use ferric_core::mol::Molecule;
 // The method-kind route lists live in `ferric_core::capability`, the one
 // table the CLI's checks and the Python bindings both read.
@@ -7,6 +8,7 @@ use ferric_core::capability::{
     OPEN_SHELL_SCF_KINDS, PCM_KINDS, PCM_OPTIMIZE_KINDS,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Correlation (RI) auxiliary basis used when `[mp2] auxbasis` / `[rpa]
 /// auxbasis` is omitted. Named here, not as a literal at each use site, so
@@ -144,6 +146,10 @@ pub struct Config {
     /// `[dft] functional`) of Python `run_cdft`.
     #[serde(default)]
     pub cdft: Option<crate::cdft::CdftCfg>,
+    /// The keys the input file writes, by section, for the refusal of keys
+    /// the run does not read (`crate::key_table`). Filled by [`load_config`].
+    #[serde(skip)]
+    pub(crate) written_keys: BTreeMap<String, Vec<String>>,
 }
 
 impl Config {
@@ -1601,35 +1607,6 @@ pub const LOCAL_KINDS: &[&str] = &[
     "rs-mp2-rpa",
 ];
 
-/// The `[mp2]` keys `kind` reads beyond `frozen_core` when it reads a closed
-/// list (`None`: the kind's own validation covers its keys), and the phrase
-/// [`Config::validate_local`] names them by. `local`: a `[local]` run;
-/// `exact_linlccd`: `linlccd_integrals = "exact"`, which fits no aux basis.
-fn mp2_reads(
-    kind: &str,
-    local: bool,
-    exact_linlccd: bool,
-) -> Option<(&'static [&'static str], &'static str)> {
-    const AUX: (&[&str], &str) = (&["auxbasis"], "auxbasis and frozen_core");
-    match (kind, local) {
-        ("drpa" | "rpax", _) | ("rimp2", true) => Some(AUX),
-        ("linlccd", _) if exact_linlccd => Some((
-            &["linlccd_variant", "linlccd_integrals"],
-            "frozen_core, linlccd_variant and linlccd_integrals (the exact route fits no \
-             aux basis)",
-        )),
-        ("linlccd", _) => Some((
-            &["auxbasis", "linlccd_variant", "linlccd_integrals"],
-            "auxbasis, frozen_core, linlccd_variant and linlccd_integrals",
-        )),
-        ("att-rimp2", true) => Some((
-            &["auxbasis", "omega", "att_operator", "att_r0", "att_omega"],
-            "auxbasis and frozen_core",
-        )),
-        _ => None,
-    }
-}
-
 /// `[local] scheme`: the local approximation applied to the method's
 /// amplitudes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3060,10 +3037,6 @@ fn section_keys_set<T: Serialize>(section: &T) -> Vec<String> {
     }
 }
 
-/// The `[rpa]` keys `method.kind = "rs-mp2-rpa"` reads, on every route but
-/// `[local]` (whose rings come from a Riccati solve with no frequency grid).
-pub(crate) const RS_MP2_RPA_RPA_KEYS: [&str; 4] = ["n_quad", "quadrature", "trunc_thresh", "u0"];
-
 #[derive(Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct RpaCfg {
@@ -3295,33 +3268,9 @@ impl RpaCfg {
         keys
     }
 
-    /// `method.kind = "rs-mp2-rpa"`: refuse every `[rpa]` key the run would
-    /// ignore.
-    fn validate_rs_mp2_rpa_keys(&self, local: bool) -> Result<(), String> {
-        let reads: &[&str] = if local { &[] } else { &RS_MP2_RPA_RPA_KEYS };
-        let stray: Vec<String> = self
-            .set_keys()
-            .into_iter()
-            .filter(|k| !reads.contains(&k.as_str()))
-            .collect();
-        if stray.is_empty() {
-            return Ok(());
-        }
-        Err(format!(
-            "[rpa] {} not read by method.kind = \"rs-mp2-rpa\"{}; the run would silently ignore \
-             it. Its basis and frozen core are [mp2] auxbasis and [mp2] frozen_core",
-            stray.join(", "),
-            if local {
-                " under [local], which has no frequency grid and no PDEP truncation".to_string()
-            } else {
-                format!(", which reads only [rpa] {}", reads.join(", "))
-            }
-        ))
-    }
-
     /// The dRPA configuration of every rs-mp2-rpa route: the library's
-    /// defaults (20 Gauss-Legendre points, full rank) with the keys of
-    /// [`RS_MP2_RPA_RPA_KEYS`] applied.
+    /// defaults (20 Gauss-Legendre points, full rank) with the `[rpa]` keys
+    /// that kind reads applied.
     pub fn rs_mp2_rpa_drpa(
         &self,
         memory_budget_bytes: Option<usize>,
@@ -4442,7 +4391,7 @@ pub const MP2_GRADIENT_OPTIMIZE_KINDS: &[&str] =
 
 /// The tasks that differentiate the analytic correlated gradient: the
 /// optimizer follows it, a frequency run central-differences it.
-fn is_gradient_task(task: &str) -> bool {
+pub(crate) fn is_gradient_task(task: &str) -> bool {
     matches!(task, "optimize" | "frequencies")
 }
 
@@ -4543,19 +4492,18 @@ impl Config {
             return Vec::new();
         }
         let s = &self.scf;
-        [
-            ("gc_rotation", s.gc_rotation.is_some()),
-            ("k_builder", s.k_builder.is_some()),
-            ("screening", s.screening.is_some()),
-            ("eri", s.eri.is_some()),
-            (
-                "integral_thresh",
-                s.integral_thresh != default_integral_thresh(),
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(key, set)| set.then_some(key))
-        .collect()
+        let set = |key: &str| match key {
+            "gc_rotation" => s.gc_rotation.is_some(),
+            "k_builder" => s.k_builder.is_some(),
+            "screening" => s.screening.is_some(),
+            "eri" => s.eri.is_some(),
+            "integral_thresh" => s.integral_thresh != default_integral_thresh(),
+            other => unreachable!("[scf] {other} has no warning rule"),
+        };
+        key_table::UNCARRIED_GRADIENT_SCF_KEYS
+            .into_iter()
+            .filter(|key| set(key))
+            .collect()
     }
 
     /// The warning for [`Self::uncarried_gradient_scf_keys`], `None` when
@@ -5977,7 +5925,8 @@ impl Config {
                  use k_builder = \"direct\" or \"link\" here, or task = \"energy\"."
             ));
         }
-        Ok(())
+        // Last, so a refusal above that says more comes first.
+        key_table::check(self)
     }
 }
 
@@ -6520,8 +6469,8 @@ impl Config {
         }
 
         if kind == "rs-mp2-rpa" {
-            self.rpa
-                .validate_rs_mp2_rpa_keys(self.local_model()?.is_some())?;
+            self.local_model()?;
+            key_table::check_section(self, "rpa")?;
         }
         self.mp2.validate_rs_scan_keys(kind)?;
         self.mp2.validate_rs_rings(kind)?;
@@ -6859,12 +6808,9 @@ impl Config {
     ///   occupied space);
     /// * `[mp2] linlccd_variant` or `linlccd_integrals` on any kind but
     ///   `linlccd`, and `linlccd_integrals = "exact"` with `[local]`;
-    /// * any other `[mp2]` key on `drpa`, `rpax`, `linlccd` or a local `rimp2`, which
-    ///   read only `auxbasis` and `frozen_core` (plus `linlccd_variant` and
-    ///   `linlccd_integrals` for `linlccd`, and no `auxbasis` on its exact
-    ///   route; [`mp2_reads`]). The set of keys a file wrote comes from serde
-    ///   ([`Mp2Cfg::set_keys`]), so a new `[mp2]` field is covered without
-    ///   touching this list.
+    /// * an `[mp2]` key the local method or the exact LinLCCD does not read
+    ///   (`crate::key_table`; other runs are checked by
+    ///   [`Config::validate_task_compat`]).
     pub fn validate_local(&self) -> Result<(), String> {
         let kind = self.method.kind.as_str();
         let task = self.method.task.as_str();
@@ -6881,32 +6827,8 @@ impl Config {
         }
         let model = self.local_model()?;
         let exact_linlccd = self.linlccd_key_scope(kind, model.is_some())?;
-        if let Some((read, reads_phrase)) = mp2_reads(kind, model.is_some(), exact_linlccd) {
-            let stray: Vec<String> = self
-                .mp2
-                .set_keys()
-                .into_iter()
-                .filter(|k| !read.contains(&k.as_str()))
-                .collect();
-            if !stray.is_empty() {
-                let what = match (kind, &model) {
-                    (_, Some(_)) => format!("the local (amplitude-threshold) {kind}"),
-                    _ => format!("kind = \"{kind}\""),
-                };
-                let kappa_hint = if kind == "rimp2" && stray.iter().any(|k| k == "kappa") {
-                    " (kappa-regularized MP2 exists for the exact rimp2 only)"
-                } else {
-                    ""
-                };
-                return Err(format!(
-                    "[mp2] {} {} not read by {what}, which reads only [mp2] {}; the run \
-                     would silently ignore {}{kappa_hint}",
-                    stray.join(", "),
-                    if stray.len() == 1 { "is" } else { "are" },
-                    reads_phrase,
-                    if stray.len() == 1 { "it" } else { "them" },
-                ));
-            }
+        if model.is_some() || exact_linlccd {
+            key_table::check_section(self, "mp2")?;
         }
         let Some(model) = model else {
             return Ok(());
@@ -8971,7 +8893,7 @@ mod compat_guard_tests {
         );
         // [mp2] keys the local rimp2 does not read
         let e = ok("rimp2", &format!("{at}[mp2]\nkappa = 1.45\n")).unwrap_err();
-        assert!(e.contains("kappa") && e.contains("exact rimp2 only"), "{e}");
+        assert!(e.contains("kappa") && e.contains("without [local]"), "{e}");
         assert_eq!(ok("rimp2", "[mp2]\nkappa = 1.45\n"), Ok(()));
         let e = ok("rimp2", &format!("{at}[mp2]\nc_os = 1.2\n")).unwrap_err();
         assert!(e.contains("c_os"), "{e}");
@@ -9055,9 +8977,21 @@ fn scf_energy_conv_written(text: &str) -> bool {
         .is_some_and(|raw| raw_keys(&raw, "scf").contains(&"energy_conv"))
 }
 
+/// The keys the raw TOML text writes in each of its tables.
+pub(crate) fn written_keys(text: &str) -> BTreeMap<String, Vec<String>> {
+    let raw: toml::Table = toml::from_str(text).unwrap_or_default();
+    raw.into_iter()
+        .filter_map(|(section, v)| match v {
+            toml::Value::Table(t) => Some((section, t.into_iter().map(|(k, _)| k).collect())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The post-parse checks of [`load_config`], and the `[cell]` and `[cas]`
 /// plans (which need the raw TOML to see which keys were actually written).
 fn validate_loaded(cfg: &mut Config, text: &str) -> Result<(), String> {
+    cfg.written_keys = written_keys(text);
     cfg.validate_loaded_values()?;
     cfg.scf.energy_conv_set = scf_energy_conv_written(text);
     if cfg.cell.is_some() {

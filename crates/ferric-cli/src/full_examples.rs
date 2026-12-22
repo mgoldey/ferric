@@ -28,10 +28,10 @@
 //! minimal input in its header and requires identical run logs.
 //!
 //! Which sections a kind reads, and which keys of a section are active on its
-//! default branch, are hand-listed here: the CLI refuses only some unread
-//! keys, so they cannot all be derived from its refusal logic. The CAS and
-//! OP-MP3 kinds are the exception: their section and `[scf]` key lists are
-//! the CLI's own (`crate::cas::READ_SECTIONS`, `crate::opmp3::READ_SECTIONS`).
+//! default branch, are hand-listed here with the reason a key is not written.
+//! The CLI's own lists win: a key the run refuses (`crate::key_table`, and
+//! `READ_SCF_KEYS` of the CAS and OP-MP3 kinds) is never written, whatever its
+//! row says.
 
 use super::*;
 use crate::cas::{CasCfg, CasCiCfg};
@@ -270,6 +270,7 @@ const OWN_START: &str = "refused: this kind runs its own reference SCF, which re
 const OWN_START_CAS: &str = "refused: this kind runs its own reference SCF, which reads only \
                              max_iter, energy_conv, density_conv, gc_rotation, jk_digest and \
                              gc_kernel";
+const REFUSED: &str = "refused: this run does not read it";
 const COSX: &str = "only with k_builder = \"cosx\" or jk = \"rijcosx\"";
 /// [`COSX`] for a closed-shell range-separated reference, whose long-range
 /// COSX band (`rsh_lr_exchange = "cosx"`) reads the grid and kernel keys.
@@ -518,7 +519,7 @@ fn keys() -> Vec<Key> {
         key!("rpa", "c6_source", "", |_| Off("only with export_npz (default \"ts\")")),
         key!("rpa", "c6_partition", "", |_| Off("only with export_npz")),
         key!("rpa", "xc", "Kohn-Sham reference functional", |c| {
-            if c.is(&["pdep-rpa", "gw"]) { Unset("Hartree-Fock reference") } else if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { Off("bse-tda ignores it") }
+            if c.is(&["pdep-rpa", "gw"]) { Unset("Hartree-Fock reference") } else if c.is(&["rs-mp2-rpa"]) { Off(RS_RPA) } else { Off("refused by bse-tda") }
         }),
         // ---- [gw]
         key!("gw", "method", "g0w0 | cohsex | evgw0 | evgw", |c| c.only(&["gw"], s("g0w0"), "gw only")),
@@ -809,6 +810,8 @@ fn generate(t: &Target) -> String {
         "opmp3" => Some(crate::opmp3::READ_SCF_KEYS),
         _ => None,
     };
+    let run = crate::key_table::Run::of(&cfg);
+    let refused = |sec: &str, key: &str| run.is_some_and(|r| !r.reads(sec).has(key));
     for sec in sections(&ctx) {
         out.push_str(&format!("\n[{sec}]\n"));
         let mut active = Vec::new();
@@ -824,7 +827,10 @@ fn generate(t: &Target) -> String {
                         OWN_START
                     })
                 }
-                _ => (k.line)(&ctx),
+                _ => match (k.line)(&ctx) {
+                    Set(_) | Unset(_) if refused(sec, k.key) => Off(REFUSED),
+                    line => line,
+                },
             };
             match line {
                 Set(v) => {

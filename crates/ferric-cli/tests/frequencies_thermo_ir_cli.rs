@@ -56,16 +56,17 @@ fn run_cli(tag: &str, kind: &str, extra: &str) -> (Output, Option<serde_json::Va
     let toml_path = dir.join(format!("{tag}.toml"));
     let log = dir.join(format!("{tag}.jsonl"));
     let _ = std::fs::remove_file(&log);
-    let mp2 = if kind == "rimp2" {
+    // The rimp2 gradient solves its reference with its own thresholds.
+    let section = if kind == "rimp2" {
         "[mp2]\nauxbasis = \"cc-pvdz-ri\"\n"
     } else {
-        ""
+        "[scf]\nenergy_conv = 1e-10\ndensity_conv = 1e-10\n"
     };
     std::fs::write(
         &toml_path,
         format!(
             "[molecule]\nxyz = \"{}\"\n[basis]\nname = \"sto-3g\"\n[method]\nkind = \"{kind}\"\n\
-             task = \"frequencies\"\n{mp2}[scf]\nenergy_conv = 1e-10\ndensity_conv = 1e-10\n\
+             task = \"frequencies\"\n{section}\
              [frequencies]\n{extra}",
             xyz.display()
         ),

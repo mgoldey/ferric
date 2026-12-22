@@ -16,6 +16,7 @@ pub mod error;
 pub mod geom_resume;
 mod gpu_flag;
 mod info_text;
+mod key_table;
 mod md;
 mod mpi_launch;
 pub use mpi_launch::run_launched;
@@ -3661,9 +3662,8 @@ fn rimp2_runs_distributed(
 /// reference, which `u_ri_mp2` semi-canonicalizes per spin; its singles energy
 /// is printed apart from the doubles and is part of the total.
 ///
-/// `[mp2] kappa` is refused: the regularizer is implemented for the
-/// closed-shell kernel only, and silently dropping it would print plain UMP2
-/// under a config asking for kappa-MP2.
+/// `[mp2] kappa` is refused with the input (`key_table`): the regularizer is
+/// implemented for the closed-shell kernel only.
 fn run_u_rimp2(
     cfg: &Config,
     sys: &PreparedSystem,
@@ -3673,14 +3673,6 @@ fn run_u_rimp2(
     scf_cert: &Certificate,
 ) -> Result<(), CliError> {
     let (mol, prep, op) = (sys.mol(), sys.basis(), sys.op());
-    if let Some(k) = cfg.mp2.kappa {
-        return Err(CliError::msg(format!(
-            "[mp2] kappa = {k} is not supported for open-shell RI-MP2 (multiplicity = \
-             {}): kappa-regularization exists for the closed-shell kernel only. Remove the key \
-             for plain UMP2.",
-            mol.multiplicity
-        )));
-    }
     let aux_name = cfg
         .mp2
         .auxbasis
@@ -9077,7 +9069,6 @@ fn rimp2_gradient_scf_jk(
     kind: &str,
     rhf_config: &ferric_scf::rhf::RhfConfig,
 ) -> Result<ferric_scf::scf_jk::ScfJk, String> {
-    refuse_gradient_density_max_conv(kind, rhf_config.density_max_conv)?;
     let route = ferric_scf::scf_jk::effective_jk(rhf_config);
     let jk = match (route.mode, route.j_aux) {
         ("exact", _) => ferric_scf::scf_jk::ScfJk::exact(),
@@ -9095,23 +9086,6 @@ fn rimp2_gradient_scf_jk(
     Ok(jk
         .with_jk_digest(rhf_config.jk_digest)
         .with_gc_kernel(rhf_config.gc_kernel))
-}
-
-/// `[scf] density_max_conv` on a correlated optimize or frequency run: the
-/// gradient re-solves its reference at each geometry from the J/K route
-/// alone, so the setting would not reach those SCFs. Refused, not ignored.
-fn refuse_gradient_density_max_conv(
-    kind: &str,
-    density_max_conv: Option<f64>,
-) -> Result<(), String> {
-    match density_max_conv {
-        Some(_) => Err(format!(
-            "[scf] density_max_conv is not read by method.kind = \"{kind}\", task = \"optimize\" \
-             or \"frequencies\": the gradient re-solves its reference SCF at each geometry with \
-             its own convergence settings. Remove it."
-        )),
-        None => Ok(()),
-    }
 }
 
 /// The `[rpa]` pieces of an RI-dRPA gradient run (`task = "optimize"` or
@@ -9134,8 +9108,6 @@ fn rpa_gradient_setup(
     ),
     CliError,
 > {
-    refuse_gradient_density_max_conv(&cfg.method.kind, cfg.scf.density_max_conv)
-        .map_err(CliError::msg)?;
     let aux_name = cfg
         .rpa
         .auxbasis
@@ -11297,18 +11269,6 @@ mod scf_config_lowering_tests {
                 }
             }
         }
-    }
-
-    /// The RI-MP2-family gradients re-solve their reference with their own
-    /// settings, so `[scf] density_max_conv` is refused there, not ignored.
-    #[test]
-    fn correlated_gradients_refuse_an_unread_density_max_conv() {
-        let mut c = ferric_scf::rhf::RhfConfig::default();
-        assert!(rimp2_gradient_scf_jk("rimp2", &c).is_ok());
-        c.density_max_conv = Some(1e-6);
-        let err = rimp2_gradient_scf_jk("scs-mp2", &c).unwrap_err();
-        assert!(err.contains("[scf] density_max_conv is not read"), "{err}");
-        assert!(err.contains("scs-mp2"), "{err}");
     }
 
     /// The `pdep-rpa` gradient route (`optimize` and `frequencies` share

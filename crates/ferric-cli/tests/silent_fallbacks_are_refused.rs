@@ -1243,3 +1243,116 @@ fn correlated_reference_runs_the_df_guess_pre_stage_without_a_blocker() {
         assert_eq!(note["reason"], serde_json::Value::Null, "{tag}: {note}");
     }
 }
+
+/// Water / STO-3G inputs whose settings the run used to ignore, or whose
+/// reference SCF did not converge: each must exit 1. Every one exited 0 with a
+/// normal-looking result before the key table (`src/key_table.rs`).
+#[test]
+fn ignored_settings_and_unconverged_references_exit_one() {
+    let charge = "[external_potential]\npoint_charges = [{ q = 1.0, x = 0.0, y = 0.0, z = 8.0 }]\n";
+    let qmmm = "[qmmm]\npqr = \"testdata/molecules/water_na.pqr\"\nqm_indices = [0, 1, 2]\n";
+    let one_step = "[scf]\nmax_iter = 1\ndf_guess = false\n";
+    for (tag, kind, task, extra, needles) in [
+        (
+            "rpa_opt_charge",
+            "pdep-rpa",
+            "optimize",
+            charge,
+            ["[external_potential]", "pdep-rpa"],
+        ),
+        (
+            "rpa_freq_charge",
+            "pdep-rpa",
+            "frequencies",
+            charge,
+            ["[external_potential]", "pdep-rpa"],
+        ),
+        (
+            "rpa_opt_qmmm",
+            "pdep-rpa",
+            "optimize",
+            qmmm,
+            ["[qmmm]", "pdep-rpa"],
+        ),
+        (
+            "rpa_freq_qmmm",
+            "pdep-rpa",
+            "frequencies",
+            qmmm,
+            ["[qmmm]", "pdep-rpa"],
+        ),
+        (
+            "mp2_scaled",
+            "rimp2",
+            "energy",
+            "[mp2]\nc_os = 1.2\nc_ss = 0.33\n",
+            ["c_os", "scs-mp2"],
+        ),
+        (
+            "mp2_opt_kappa",
+            "rimp2",
+            "optimize",
+            "[mp2]\nkappa = 1.1\n",
+            ["kappa", "optimize"],
+        ),
+        (
+            "mp2_freq_kappa",
+            "rimp2",
+            "frequencies",
+            "[mp2]\nkappa = 1.1\n",
+            ["kappa", "frequencies"],
+        ),
+        (
+            "mp2_opt_max_iter",
+            "rimp2",
+            "optimize",
+            "[scf]\nmax_iter = 1\n",
+            ["max_iter", "optimize"],
+        ),
+        (
+            "ccsd_t_unconverged",
+            "ccsd(t)",
+            "energy",
+            one_step,
+            ["ccsd(t)", "converge"],
+        ),
+        (
+            "rimp2_unconverged",
+            "rimp2",
+            "energy",
+            one_step,
+            ["rimp2", "converge"],
+        ),
+        (
+            "rhf_opt_smeared",
+            "rhf",
+            "optimize",
+            "[scf]\nsmearing_sigma = 0.01\n",
+            ["smearing", "gradient"],
+        ),
+        (
+            "rhf_opt_mom",
+            "rhf",
+            "optimize",
+            "[scf]\nmom_after_iter = 2\n",
+            ["mom_after_iter", "gradient"],
+        ),
+    ] {
+        let out = run_toml(tag, &body("water.xyz", 1, kind, task, extra));
+        assert_eq!(out.status.code(), Some(1), "{tag}");
+        assert_refused(&out, &needles);
+    }
+}
+
+/// The OO-MP2 run log says whether the orbital optimization converged, on the
+/// closed-shell route as on the open-shell one.
+#[test]
+fn closed_shell_oo_rimp2_logs_its_convergence() {
+    let (out, log) = run_toml_logged("oo_conv", &body("water.xyz", 1, "oo-rimp2", "energy", ""));
+    assert_runs(&out, "oo-rimp2");
+    let r = log
+        .iter()
+        .find(|r| r["record"] == "result" && r["kind"] == "oo-rimp2")
+        .expect("an oo-rimp2 result record");
+    assert_eq!(r["components"]["oo_converged"], true, "{r}");
+}

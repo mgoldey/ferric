@@ -1066,8 +1066,9 @@ Done:
    means "unset"; the reference, every displaced finite-difference RHF and
    the analytic Z-vector follow it). The CLI fills both from
    `[scf] jk_digest` (PR #717 refused the key there) and warns about the
-   `[scf]` keys those routes do not carry (`uncarried_gradient_scf_keys`,
-   see 16 under Next); Python leaves them unset. Neither `jk_digest` nor
+   J/K keys those routes do not carry (`uncarried_gradient_scf_keys`,
+   see 16 under Next; every other `[scf]` key they do not carry is refused by
+   `crates/ferric-cli/src/key_table.rs`); Python leaves them unset. Neither `jk_digest` nor
    `gc_rotation` is an `exact_route_key` any more: they no longer move an
    omitted `[scf] jk` off the RI-JK default (#714 and #717 had added
    them), so they change only the last bits of whatever four-centre builds

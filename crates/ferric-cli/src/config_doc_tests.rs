@@ -447,3 +447,45 @@ fn field_recorder_sees_config_structs() {
     // Option<T> fields must be looked through, not recorded as empty.
     assert!(!fields_of::<ferric_scf::cosmo::CosmoConfig>().is_empty());
 }
+
+/// Every key of a section in the key table is read by some kind and task, so
+/// a new field nobody reads fails here; and every key the table lists is a
+/// real field.
+#[test]
+fn every_key_is_read_by_some_run() {
+    use crate::key_table::{Reads, Run, OWN_PLAN_KINDS, SECTIONS};
+    let mut runs = Vec::new();
+    for kind in crate::SUPPORTED_METHOD_KINDS {
+        for task in crate::SUPPORTED_TASKS {
+            for open_shell in [false, true] {
+                runs.push(Run {
+                    kind,
+                    task,
+                    open_shell,
+                    local: false,
+                    exact_linlccd: false,
+                    export_eigpot: true,
+                    export_npz: true,
+                });
+            }
+        }
+    }
+    runs.retain(|r| !OWN_PLAN_KINDS.contains(&r.kind));
+    let accepted = accepted_keys_by_section();
+    for section in SECTIONS {
+        let fields = &accepted[section];
+        for key in fields {
+            assert!(
+                runs.iter().any(|r| r.reads(section).has(key)),
+                "[{section}] {key} is read by no run of crate::key_table"
+            );
+        }
+        for r in &runs {
+            if let Reads::Only(keys) = r.reads(section) {
+                for key in keys {
+                    assert!(fields.contains(key), "[{section}] {key}: no such field");
+                }
+            }
+        }
+    }
+}
