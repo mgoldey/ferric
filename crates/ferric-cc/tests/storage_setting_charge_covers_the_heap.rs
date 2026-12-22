@@ -6,9 +6,9 @@
 //! (H2)3/cc-pVTZ: 3 occupied, 81 virtual orbitals, 180 auxiliary functions, so
 //! the AO 3-index tensor is 10.2 MB, `B_vv` 9.4 MB and `ovvv` 12.7 MB. The
 //! `Memory` run has a budget that holds everything, the others one that does
-//! not hold the AO tensor (nor, for (T), `ovvv`). LCCD holds a four-virtual
-//! block and DLPNO-LinLCCD a pair-pair overlap cache that dwarf their AO
-//! tensor, so for them, on water, only the charge is checked.
+//! not hold the AO tensor (nor, for (T), `ovvv`). LCCD keeps packed
+//! `(ac|bd)` rows and DLPNO-LinLCCD a pair-pair overlap cache that dwarf their
+//! AO tensor, so for them, on water, only the charge is checked.
 //!
 //! SLACK = 1 MiB is for what the plans leave out: integral engines, orbital
 //! coefficients and energies, one worker's dressing scratch.
