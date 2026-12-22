@@ -25,7 +25,10 @@
 //! * **K** ([`PairMajor::build_k_occ`]) half-transforms with one `DGEMM` per
 //!   `μ` against the gathered rows `C[sig(μ)]`, then reduces `K = T Tᵀ` over
 //!   the `(n, naux·nocc)` intermediate, one `DSYRK` per fixed chunk of its
-//!   `(P, i)` index, the partials folded in chunk order.
+//!   `(P, i)` index, the partials folded in chunk order. On extended
+//!   molecules the local route ([`local`]) replaces `C` by the pivoted
+//!   Cholesky factor of `C Cᵀ` and works group by group on the functions
+//!   near each group's vectors.
 //!
 //! # Several MPI ranks
 //!
@@ -66,6 +69,9 @@
 //! [`PairLayout::schwarz`]: crate::df_pair::PairLayout::schwarz
 //! [`K_REDUCE_ROWS`]: crate::df_pair::K_REDUCE_ROWS
 //! [`half_transform_rows`]: crate::df_pair::half_transform_rows
+
+#[path = "df_pair_local.rs"]
+pub mod local;
 
 pub(crate) use crate::rank_agree::{agree_ok, agree_plan};
 use ferric_core::blas_ffi::{dgemm_, dgemv_, dsyrk_, dtrmm_};
@@ -408,6 +414,9 @@ pub struct PairMajor {
     data: Vec<f64>,
     /// The half-transformed intermediate of [`Self::build_k_occ`], reused.
     k_scratch: std::sync::Mutex<KScratch>,
+    /// Norms over the held aux rows of each stored column, for the local
+    /// route's screen (`local`); computed on first use.
+    col_norms: std::sync::OnceLock<Vec<f64>>,
     /// Set when the tensor is held on column-rotated shells: every public
     /// entry point takes and returns parent-basis matrices.
     rot: Option<Rotation>,
@@ -957,6 +966,7 @@ impl PairMajor {
             layout,
             data,
             k_scratch: std::sync::Mutex::new(KScratch::default()),
+            col_norms: std::sync::OnceLock::new(),
             rot: None,
             _charge: charge,
         })
@@ -1088,6 +1098,7 @@ impl PairMajor {
             layout,
             data,
             k_scratch: std::sync::Mutex::new(KScratch::default()),
+            col_norms: std::sync::OnceLock::new(),
             rot: None,
             _charge: charge,
         }
@@ -1512,6 +1523,11 @@ impl PairMajor {
             )));
         }
         let nocc = c.ncols();
+        // The local route (`local`): the pivoted Cholesky factor of C Cᵀ in
+        // place of C, when the cost gate takes it.
+        if self.build_k_occ_local(c, k)?.is_some() {
+            return Ok(());
+        }
         k.fill(0.0);
         // An empty band: no rows to transform, and no scratch to size.
         if nocc == 0 || n == 0 || naux == 0 {

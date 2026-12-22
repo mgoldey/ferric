@@ -1073,6 +1073,15 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         ("FERRIC_SEG_KERNEL", Route, |s| {
             s.process.env[12] = Some("off".to_string());
         }),
+        ("FERRIC_RI_K_LOCAL", Route, |s| {
+            s.process.env[13] = Some("off".to_string());
+        }),
+        ("FERRIC_RI_K_LOCAL_THRESH", Route, |s| {
+            s.process.env[14] = Some("1e-6".to_string());
+        }),
+        ("FERRIC_RI_K_LOCAL_SCREEN", Route, |s| {
+            s.process.env[15] = Some("1e-4".to_string());
+        }),
         ("use_sad_guess", StateSelecting, |s| {
             s.config.use_sad_guess = false;
         }),
@@ -2143,6 +2152,17 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
         ),
         ("FERRIC_DF_LAYOUT", "aux", "FERRIC_DF_LAYOUT"),
         ("FERRIC_SEG_KERNEL", "off", "FERRIC_SEG_KERNEL"),
+        ("FERRIC_RI_K_LOCAL", "off", "FERRIC_RI_K_LOCAL"),
+        (
+            "FERRIC_RI_K_LOCAL_THRESH",
+            "1e-6",
+            "FERRIC_RI_K_LOCAL_THRESH",
+        ),
+        (
+            "FERRIC_RI_K_LOCAL_SCREEN",
+            "1e-4",
+            "FERRIC_RI_K_LOCAL_SCREEN",
+        ),
         // Recorded through the resolved config field.
         ("FERRIC_JK_DIGEST", "legacy", "jk_digest"),
         // The default is `auto`, so the value that moves the identity is `off`.

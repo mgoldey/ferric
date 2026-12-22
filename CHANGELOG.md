@@ -15,6 +15,24 @@ the files only.
 
 ### Changed
 
+- **RI-K builds exchange from a local factor of the density on large,
+  extended molecules.** On the pair-major RI-K route (the default fitted
+  route for HF and global hybrids), the occupied factor is replaced by the
+  pivoted Cholesky factor of the density (Ochsenfeld's CDD), whose columns are
+  local, so each group of vectors half-transforms and reduces only the AO
+  functions near it. The fit is unchanged; the new approximations are the
+  truncation of the factor (`FERRIC_RI_K_LOCAL_THRESH`, default 1e-7 relative)
+  and a norm screen of the half-transformed columns
+  (`FERRIC_RI_K_LOCAL_SCREEN`, default 1e-5 relative). A flop-count gate
+  takes the local route only where it is at most 0.6 of the dense one
+  (`FERRIC_RI_K_LOCAL=auto`, the default; `on` forces it, `off` keeps the
+  dense route). PBE0 / def2-SVP / def2-universal-jkfit water chains, 4
+  threads: RI-K per iteration 2.7 -> 0.71 s at 96 atoms and 14.5 -> 1.5 s at
+  144 atoms (about N^2 instead of N^4 between them; the whole 144-atom run
+  173 s -> 40 s, against 100 s for exact J/K), energies within 1.2e-9 Ha of
+  the dense route. Range-separated hybrids keep the aux-major RI-K route,
+  which is unchanged.
+
 - **Exact closed-shell J/K defaults to fused LinK.** With `k_builder`
   unset, an RHF/RKS solve on the exact four-centre route (no RI-J/RI-K,
   Coulomb operator, global hybrid or HF) builds J and K with LinK's fused

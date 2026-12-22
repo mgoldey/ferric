@@ -563,7 +563,7 @@ fn omitted_at_default(name: &str, value: &str) -> bool {
 /// `FERRIC_*` variable the SCF-path crates read is in exactly one of this list,
 /// [`ENV_RECORDED_AS_FIELD`] and [`ENV_NOT_IN_IDENTITY`]
 /// (`checkpoint::tests::every_scf_path_environment_variable_is_classified`).
-pub(super) const ENV_SWITCHES: [(&str, FieldClass); 13] = [
+pub(super) const ENV_SWITCHES: [(&str, FieldClass); 16] = [
     ("FERRIC_SCF_INCREMENTAL", FieldClass::Route),
     ("FERRIC_SCF_UHF_INCREMENTAL", FieldClass::Route),
     ("FERRIC_SCF_COMBINED_JK", FieldClass::Route),
@@ -590,6 +590,13 @@ pub(super) const ENV_SWITCHES: [(&str, FieldClass); 13] = [
     // relative level, not bitwise. A file written before this entry has no
     // value for it and is refused on a skip.
     ("FERRIC_SEG_KERNEL", FieldClass::Route),
+    // The local (Cholesky-factor) route of pair-major RI-K and its two
+    // thresholds (`df_pair::local`): at the defaults it moves the energy by
+    // ~1e-9 Ha on a 144-atom chain against the dense route, not bitwise.
+    // Recorded raw, as set.
+    ("FERRIC_RI_K_LOCAL", FieldClass::Route),
+    ("FERRIC_RI_K_LOCAL_THRESH", FieldClass::Route),
+    ("FERRIC_RI_K_LOCAL_SCREEN", FieldClass::Route),
     // `FERRIC_JK_DIGEST` and `FERRIC_GC_KERNEL` are not here: the config
     // fields `jk_digest` and `gc_kernel` are recorded resolved, the variable
     // included ([`ENV_RECORDED_AS_FIELD`]).
@@ -617,7 +624,11 @@ pub(super) const ENV_RECORDED_AS_FIELD: [(&str, &str); 9] = [
 /// fails `every_scf_path_environment_variable_is_classified`.
 // Read only by the drift test; kept beside ENV_SWITCHES as the record.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 38] = [
+pub(super) const ENV_NOT_IN_IDENTITY: [(&str, &str); 39] = [
+    (
+        "FERRIC_RI_K_LOCAL_DEBUG",
+        "diagnostic print of the local RI-K plan",
+    ),
     // Threads: unchecked by design (blas_threads=1 is bitwise across counts;
     // otherwise last-bit drift a rerun would reproduce anyway).
     ("FERRIC_BLAS_THREADS", "thread count"),
