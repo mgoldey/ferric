@@ -5453,6 +5453,7 @@ def run_rhf(
     fock_hook_grad: FockHookGrad | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
+    ri_k_local: float | None = None,
     df_guess: bool | None = None,
 ) -> RhfResult:
     """Closed-shell Restricted Hartree-Fock.
@@ -5489,6 +5490,16 @@ def run_rhf(
     for bit. Energies move by about 1e-12 Ha. Same kwarg on run_uhf,
     run_rohf, run_dft, run_uks and run_roks; any other value raises
     ValueError.
+
+    ri_k_local=None | float (default None: FERRIC_RI_K_LOCAL, then off; the
+    CLI's [scf] ri_k_local) turns on local RI-K with that tolerance in
+    Hartree, in (0, 1e-2]: the pair-major RI-K (HF and global hybrids) builds
+    K from the pivoted Cholesky factor of the density, and each build holds a
+    rigorous bound of ri_k_local on its exchange-energy error, else runs the
+    dense K. With it and the variable unset, K is the dense route's bit for
+    bit. No effect without RI-K or on range-separated hybrids. Same kwarg on
+    run_uhf, run_rohf, run_dft, run_uks and run_roks; a value outside the
+    range raises ValueError.
 
     df_guess=None | True | False (the CLI's [scf] df_guess) runs a
     density-fitted SCF on def2-universal-jkfit first and starts the exact SCF
@@ -5688,6 +5699,7 @@ def run_rhf(
     fock_hook_grad: None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
+    ri_k_local: float | None = None,
     df_guess: Literal[False] | None = None,
 ) -> SymmetricRhfResult:
     """Closed-shell RHF on the symmetrized geometry (symmetry=True)."""
@@ -5733,6 +5745,7 @@ def run_uhf(
     pcm_lebedev_order: int | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
+    ri_k_local: float | None = None,
 ) -> UhfResult:
     """Unrestricted Hartree-Fock (open-shell). with_gradient=True: the
     analytic gradient in result.gradient() under run_rhf's rules (a
@@ -5823,6 +5836,7 @@ def run_rohf(
     cosx_overlap_fit: bool | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
+    ri_k_local: float | None = None,
 ) -> UhfResult:
     """Restricted Open-Shell Hartree-Fock. with_gradient=True: the analytic
     gradient in result.gradient() under run_rhf's rules (a fock_hook needs
@@ -5892,6 +5906,7 @@ def run_uks(
     fock_hook_grad: SpinFockHookGrad | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
+    ri_k_local: float | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
 ) -> UhfResult:
     """Unrestricted Kohn-Sham (open-shell DFT): solve_uhf with RhfConfig.xc set,
@@ -5968,6 +5983,7 @@ def run_roks(
     fock_hook_grad: SpinFockHookGrad | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
+    ri_k_local: float | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
 ) -> UhfResult:
     """Restricted open-shell Kohn-Sham: solve_rohf with RhfConfig.xc set, the
@@ -7542,6 +7558,7 @@ def run_dft(
     trah_trigger: float | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
+    ri_k_local: float | None = None,
     df_guess: bool | None = None,
     rsh_sr_exchange: Literal["fitted", "link"] | None = None,
     screening: Literal["schwarz", "csb", "csam"] | None = None,
@@ -7776,6 +7793,7 @@ def run_dft(
     trah_trigger: float | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
+    ri_k_local: float | None = None,
     df_guess: Literal[False] | None = None,
     rsh_sr_exchange: Literal["fitted", "link"] | None = None,
     screening: Literal["schwarz", "csb", "csam"] | None = None,
@@ -7874,6 +7892,7 @@ def run_dft(
     trah_trigger: float | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
+    ri_k_local: float | None = None,
     df_guess: bool | None = None,
     rsh_sr_exchange: Literal["fitted", "link"] | None = None,
     screening: Literal["schwarz", "csb", "csam"] | None = None,

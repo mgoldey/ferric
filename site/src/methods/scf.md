@@ -324,9 +324,10 @@ scratch, not the whole process.
 ### Local RI-K (`ri_k_local`)
 
 Off by default. `[scf] ri_k_local = <tol>` (a tolerance in Hartree, in
-`(0, 1e-2]`; library `RhfConfig::with_ri_k_local`; the environment variable
-`FERRIC_RI_K_LOCAL=<tol>` where no input reaches the set-up, for example from
-Python) turns it on for the pair-major RI-K route: Hartree–Fock and global
+`(0, 1e-2]`; Python `ri_k_local=` on `run_rhf`, `run_uhf`, `run_rohf`,
+`run_dft`, `run_uks` and `run_roks`; library `RhfConfig::with_ri_k_local`; the
+environment variable `FERRIC_RI_K_LOCAL=<tol>` where no input or keyword
+reaches the set-up) turns it on for the pair-major RI-K route: Hartree–Fock and global
 hybrids, closed and open shell, Coulomb operator. Range-separated hybrids,
 the f32 and device tiers and the density-path K are not covered and keep
 their routes unchanged. With both the key and `FERRIC_RI_K_LOCAL` unset, K is

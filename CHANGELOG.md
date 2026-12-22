@@ -40,7 +40,9 @@ the files only.
 
 - **Local RI-K, opt-in, with a stated error bound (`[scf] ri_k_local`).**
   Set to a tolerance in Hartree (`(0, 1e-2]`; library
-  `RhfConfig::with_ri_k_local`, or `FERRIC_RI_K_LOCAL=<tol>`), the pair-major
+  `RhfConfig::with_ri_k_local`; Python `ri_k_local=` on `run_rhf`, `run_uhf`,
+  `run_rohf`, `run_dft`, `run_uks` and `run_roks`; or
+  `FERRIC_RI_K_LOCAL=<tol>`), the pair-major
   RI-K route (HF and global hybrids, closed and open shell) builds K from the
   pivoted Cholesky factor of the density, whose columns are local, so each
   group of vectors half-transforms and reduces only the AO functions near it

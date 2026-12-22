@@ -728,7 +728,7 @@ pub(crate) fn run_double_hybrid(
     diis_size=None, integral_thresh=None, eri=None, guess=None,
     smeared_charges=None, solvent=None, pcm_lebedev_order=None,
     stability_descent=None, aurora=None, trah_trigger=None,
-    gc_rotation=None, gc_kernel=None, df_guess=None,
+    gc_rotation=None, gc_kernel=None, ri_k_local=None, df_guess=None,
     rsh_sr_exchange=None, screening=None,
     rsh_lr_exchange=None, rsh_lr_anchor=None, rsh_lr_anchor_threshold=None,
     rsh_sr_ace=None, grid_partition=None,
@@ -782,6 +782,7 @@ pub(crate) fn run_dft(
     trah_trigger: Option<f64>,
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
+    ri_k_local: Option<f64>,
     df_guess: Option<bool>,
     rsh_sr_exchange: Option<&str>,
     screening: Option<&str>,
@@ -929,6 +930,7 @@ pub(crate) fn run_dft(
         .py()?;
     cfg.gc_rotation = crate::scf::parse_gc_rotation(gc_rotation)?;
     cfg.gc_kernel = crate::scf::parse_gc_kernel(gc_kernel)?;
+    cfg.ri_k_local = crate::scf::parse_ri_k_local(ri_k_local)?;
     ferric_scf::rsh_lr::preflight_sr_ace(&cfg).map_err(crate::errors::input_err)?;
     if cfg.symmetry {
         // The blocked solver has no pre-stage: an explicit df_guess=True is
@@ -1434,6 +1436,7 @@ pub(crate) fn run_ksdft(
         None,
         None,
         None,
+        None,
         grid_partition,
     )
 }
@@ -1505,6 +1508,7 @@ struct OpenKsKwargs<'a, 'py> {
     fock_hook_grad: Option<&'a Bound<'py, PyAny>>,
     gc_rotation: Option<&'a str>,
     gc_kernel: Option<&'a str>,
+    ri_k_local: Option<f64>,
 }
 
 /// Shared body of [`run_uks`] / [`run_roks`]: the KS-DFT SCF config of
@@ -1565,6 +1569,7 @@ fn run_open_ks(
         fock_hook_grad,
         gc_rotation,
         gc_kernel,
+        ri_k_local,
     } = kw;
     refuse_dm0_with_guess(who, dm0.is_some(), guess, guess_basis)?;
     let use_sad_guess = parse_guess(guess)?;
@@ -1650,6 +1655,7 @@ fn run_open_ks(
         .py()?;
     config.gc_rotation = crate::scf::parse_gc_rotation(gc_rotation)?;
     config.gc_kernel = crate::scf::parse_gc_kernel(gc_kernel)?;
+    config.ri_k_local = crate::scf::parse_ri_k_local(ri_k_local)?;
     let (solver, gradient_kind) = match kind {
         OpenKs::Uks => (blocks::OpenShell::Uhf, ScfGradientKind::Uhf),
         OpenKs::Roks => (blocks::OpenShell::Rohf, ScfGradientKind::Rohf),
@@ -1734,7 +1740,7 @@ fn run_open_ks(
     cosx_grid=None, cosx_final_pass=None, cosx_final_grid=None, cosx_overlap_fit=None,
     trah_trigger=None, guess_basis=None, guess_projection=None, mom_reference=None,
     fock_hook=None, fock_hook_grad=None,
-    gc_rotation=None, gc_kernel=None, grid_partition=None,
+    gc_rotation=None, gc_kernel=None, ri_k_local=None, grid_partition=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_uks<'py>(
@@ -1783,6 +1789,7 @@ pub(crate) fn run_uks<'py>(
     fock_hook_grad: Option<&Bound<'py, PyAny>>,
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
+    ri_k_local: Option<f64>,
     grid_partition: Option<&str>,
 ) -> PyResult<PyUhfResult> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
@@ -1830,6 +1837,7 @@ pub(crate) fn run_uks<'py>(
         fock_hook_grad,
         gc_rotation,
         gc_kernel,
+        ri_k_local,
     };
     run_open_ks(py, OpenKs::Uks, mol, basis_set, kw)
 }
@@ -1859,7 +1867,7 @@ pub(crate) fn run_uks<'py>(
     smeared_charges=None, solvent=None, pcm_lebedev_order=None,
     cosx_grid=None, cosx_final_pass=None, cosx_final_grid=None, cosx_overlap_fit=None,
     guess_basis=None, guess_projection=None, fock_hook=None, fock_hook_grad=None,
-    gc_rotation=None, gc_kernel=None, grid_partition=None,
+    gc_rotation=None, gc_kernel=None, ri_k_local=None, grid_partition=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_roks<'py>(
@@ -1905,6 +1913,7 @@ pub(crate) fn run_roks<'py>(
     fock_hook_grad: Option<&Bound<'py, PyAny>>,
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
+    ri_k_local: Option<f64>,
     grid_partition: Option<&str>,
 ) -> PyResult<PyUhfResult> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
@@ -1952,6 +1961,7 @@ pub(crate) fn run_roks<'py>(
         fock_hook_grad,
         gc_rotation,
         gc_kernel,
+        ri_k_local,
     };
     run_open_ks(py, OpenKs::Roks, mol, basis_set, kw)
 }

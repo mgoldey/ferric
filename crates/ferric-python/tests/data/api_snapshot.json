@@ -9737,6 +9737,11 @@
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
     "name": "df_guess"
    },
    {
@@ -13020,6 +13025,11 @@
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
     "name": "df_guess"
    }
   ],
@@ -13822,6 +13832,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "gc_kernel"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
    }
   ],
   "run_rohf_gamma": [
@@ -14203,6 +14218,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "gc_kernel"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
    },
    {
     "default": "None",
@@ -15682,6 +15702,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "gc_kernel"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
    }
   ],
   "run_uhf_gamma": [
@@ -16078,6 +16103,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "gc_kernel"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
    },
    {
     "default": "None",
