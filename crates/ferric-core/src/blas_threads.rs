@@ -500,28 +500,43 @@ fn shorten_worker_timeout() {
     });
 }
 
-/// The address of symbol `name` in the linked OpenBLAS, if it exports it.
+/// The address of `name` in the OpenBLAS this crate calls: the object (shared
+/// library, or the executable or extension OpenBLAS is linked into) that holds
+/// our `openblas_set_num_threads`. `None` when that object does not export it.
+///
+/// Never another object's: a process can hold a second OpenBLAS, whose pool is
+/// not ours to stop. `dlsym` alone does not ensure that (a handle also searches
+/// the library's dependencies), so every result's owner is checked.
 #[cfg(unix)]
 fn openblas_symbol(name: &CStr) -> Option<usize> {
-    // SAFETY: plain libc symbol queries. The handle from dlopen(RTLD_NOLOAD)
-    // names a library that is already mapped (it provides the function we
-    // ask about) and is never closed, so the symbol stays valid.
+    let ours = object_of(openblas_set_num_threads as *const libc::c_void)?;
+    // SAFETY: plain libc symbol queries. RTLD_NOLOAD only names a library that
+    // is already mapped; the handle is never closed, so the symbol stays valid.
+    let owned = |handle: *mut libc::c_void| {
+        let sym = unsafe { libc::dlsym(handle, name.as_ptr()) };
+        let owner = (!sym.is_null()).then(|| object_of(sym)).flatten()?;
+        (owner.dli_fbase == ours.dli_fbase).then_some(sym as usize)
+    };
+    let handle = if ours.dli_fname.is_null() {
+        std::ptr::null_mut()
+    } else {
+        unsafe { libc::dlopen(ours.dli_fname, libc::RTLD_NOW | libc::RTLD_NOLOAD) }
+    };
+    // The global scope serves an OpenBLAS linked into the executable, which
+    // `dlopen` cannot name by its path.
+    (!handle.is_null())
+        .then(|| owned(handle))
+        .flatten()
+        .or_else(|| owned(libc::RTLD_DEFAULT))
+}
+
+/// The loaded object that contains `addr`.
+#[cfg(unix)]
+fn object_of(addr: *const libc::c_void) -> Option<libc::Dl_info> {
+    // SAFETY: `dladdr` only looks `addr` up and fills the struct.
     unsafe {
-        let mut sym = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
-        if sym.is_null() {
-            // Not in the global scope (the Python extension is loaded
-            // RTLD_LOCAL, and its OpenBLAS with it): ask the library that
-            // holds openblas_set_num_threads.
-            let mut info: libc::Dl_info = std::mem::zeroed();
-            let addr = openblas_set_num_threads as *const libc::c_void;
-            if libc::dladdr(addr, &mut info) != 0 && !info.dli_fname.is_null() {
-                let h = libc::dlopen(info.dli_fname, libc::RTLD_NOW | libc::RTLD_NOLOAD);
-                if !h.is_null() {
-                    sym = libc::dlsym(h, name.as_ptr());
-                }
-            }
-        }
-        (!sym.is_null()).then_some(sym as usize)
+        let mut info: libc::Dl_info = std::mem::zeroed();
+        (libc::dladdr(addr, &mut info) != 0).then_some(info)
     }
 }
 
@@ -695,6 +710,10 @@ mod tests {
 
     #[test]
     fn opt_in_blas_threads_forces_one_inside_rayon_worker() {
+        // `explicit_setting_wins_over_env` writes the setting read here.
+        let _g = GLOBAL_THREAD_STATE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         // Outside rayon: honors the (injected) env var.
         assert_eq!(opt_in_blas_threads_with(env("4")), 4);
         // Inside a rayon worker: 1, whatever is set — a parallel region runs
@@ -794,6 +813,23 @@ mod tests {
     fn the_timeout_entry_points_resolve_on_linux() {
         assert!(openblas_symbol(c"openblas_read_env").is_some());
         assert!(openblas_symbol(c"blas_thread_shutdown_").is_some());
+    }
+
+    /// A symbol that `dlsym` finds, but in another object than our OpenBLAS, is
+    /// refused: libc's `getpid` stands in for a second OpenBLAS's entry points.
+    /// Both real entry points come from the object we call.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn symbols_of_another_object_are_refused() {
+        let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"getpid".as_ptr()) };
+        assert!(!found.is_null(), "dlsym itself finds getpid");
+        assert_eq!(openblas_symbol(c"getpid"), None);
+        let base = |p: *const libc::c_void| object_of(p).unwrap().dli_fbase;
+        let ours = base(openblas_set_num_threads as *const libc::c_void);
+        for name in [c"openblas_read_env", c"blas_thread_shutdown_"] {
+            let sym = openblas_symbol(name).expect("exported by the system OpenBLAS");
+            assert_eq!(base(sym as *const libc::c_void), ours, "{name:?}");
+        }
     }
 
     /// The debug assertion: raising BLAS threads on a rayon worker is a bug at
