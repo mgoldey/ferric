@@ -23,7 +23,7 @@
 
 use crate::rimp2::{compute_rpa_intermediates_spin, RiMp2Config, RpaIntermediates, SpinOv};
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::{retained_mos, OrbitalSpaces};
+use ferric_core::orbitals::OrbitalSpaces;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::worker_width::{ordered_waves, slab_waves, WorkerWidth};
 use ferric_core::FerricError;
@@ -2034,6 +2034,7 @@ pub(crate) fn u_mp2_energy_fixed_eps(
     use crate::rimp2::cholesky_inverse_sqrt;
     use ferric_integrals::threeindex;
 
+    use ferric_core::orbitals::retained_mos;
     let (c_a, c_b) = (retained_mos(c_a)?, retained_mos(c_b)?);
     let nmo_a = c_a.ncols();
     let nmo_b = c_b.ncols();
