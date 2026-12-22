@@ -30,7 +30,8 @@ charge = 0                            # total charge
 multiplicity = 1                      # 2S + 1
 
 [basis]
-name = "6-31g"  # bundled basis name, case-insensitive (required unless path is set) [minimal input]
+name = "6-31g"   # bundled basis name, case-insensitive (required unless path is set) [minimal input]
+order = "input"  # AO order of a correlated method: input | curve
 # path: Gaussian-94 basis file; not read here: read only when name is absent
 
 [method]
@@ -149,8 +150,10 @@ scissor = 0.36  # scissor shift, Hartree [minimal input]
 # reference: uhf | rohf; not read here: open-shell gw only
 
 [memory]
+storage = "auto"  # tensor storage: auto | memory | disk | recompute
 # budget_gb: memory budget, GB; unset by default: FERRIC_MEM_BUDGET_GB, else 0.8 x available RAM; machine-dependent, so not written
 # three_index_budget_gb: not read here: deprecated alias of budget_gb
+# scratch_dir: directory for disk-backed tensors; unset by default: FERRIC_SCRATCH_DIR, else $TMPDIR, else /tmp; machine-dependent, so not written
 
 [parallel]
 # blas_threads: OpenBLAS threads of the serial sections; unset by default: FERRIC_BLAS_THREADS, else the rayon thread count; machine-dependent, so not written

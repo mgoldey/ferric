@@ -1,4 +1,6 @@
-//! Operating-system calls of the 3-index spill file, behind one portable face.
+//! Operating-system calls of the scratch files behind [`super::SlabFile`], behind
+//! one portable face. Moved here unchanged from ferric-integrals' 3-index spill,
+//! which is now a client of the store.
 //!
 //! The spill path was written against Linux: `posix_fadvise` page-cache hints,
 //! an `O_DIRECT` re-open through `/proc/self/fd`, positional `pread`s and
@@ -10,10 +12,11 @@
 //! | [`fadvise`] | `posix_fadvise` | no-op (Apple has no `posix_fadvise`) | no-op |
 //! | [`open_direct_handle`] | `O_DIRECT` via `/proc/self/fd` | `None` (buffered reads) | `None` |
 //! | [`read_at`] / [`read_exact_at`] | `pread` (`FileExt`) | `pread` | `seek_read` |
+//! | [`write_all_at`] | `pwrite` (`FileExt`) | `pwrite` | `seek_write` |
 //! | [`free_bytes_at`] | `statvfs` | `statvfs` | `GetDiskFreeSpaceExW` |
 //!
 //! The page-cache hints and direct IO are optimisations (see
-//! `drop_page_cache` and `open_direct` in the parent module), so their absence
+//! `SlabFile::finish_writes` and `SlabFile::open_direct`), so their absence
 //! changes speed and page-cache footprint, never results. A `None` from
 //! [`free_bytes_at`] is the documented "could not measure" outcome: the spill
 //! preflight warns and proceeds unchecked.
@@ -22,7 +25,7 @@ use std::fs::File;
 
 /// Page-cache advice for [`fadvise`].
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Advice {
+pub enum Advice {
     /// The file will be read front to back (`POSIX_FADV_SEQUENTIAL`).
     Sequential,
     /// The range will not be read again; drop its clean pages (`POSIX_FADV_DONTNEED`).
@@ -32,7 +35,7 @@ pub(super) enum Advice {
 /// Advisory page-cache hint on `[off, off + len)` (`len == 0`: to the end of
 /// the file). Errors are ignored: the hint cannot change data. A no-op off
 /// Linux.
-pub(super) fn fadvise(file: &File, off: u64, len: u64, advice: Advice) {
+pub fn fadvise(file: &File, off: u64, len: u64, advice: Advice) {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::io::AsRawFd;
@@ -61,7 +64,7 @@ pub(super) fn fadvise(file: &File, off: u64, len: u64, advice: Advice) {
 /// when the filesystem refuses direct IO. Linux only: it re-opens through
 /// `/proc/self/fd` (the spill file is already unlinked) and `O_DIRECT` is a
 /// Linux flag. Elsewhere always `None`, which selects the buffered reads.
-pub(super) fn open_direct_handle(file: &File) -> Option<File> {
+pub fn open_direct_handle(file: &File) -> Option<File> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -82,7 +85,7 @@ pub(super) fn open_direct_handle(file: &File) -> Option<File> {
 /// One positional read at byte `off`; returns the bytes read (short at the end
 /// of the file). On Windows `seek_read` also moves the handle's cursor; the
 /// spill code never relies on that cursor after a positional read.
-pub(super) fn read_at(file: &File, buf: &mut [u8], off: u64) -> std::io::Result<usize> {
+pub fn read_at(file: &File, buf: &mut [u8], off: u64) -> std::io::Result<usize> {
     #[cfg(unix)]
     {
         std::os::unix::fs::FileExt::read_at(file, buf, off)
@@ -94,7 +97,7 @@ pub(super) fn read_at(file: &File, buf: &mut [u8], off: u64) -> std::io::Result<
 }
 
 /// Fill `buf` from byte `off`, or fail with `UnexpectedEof`.
-pub(super) fn read_exact_at(file: &File, buf: &mut [u8], off: u64) -> std::io::Result<()> {
+pub fn read_exact_at(file: &File, buf: &mut [u8], off: u64) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         std::os::unix::fs::FileExt::read_exact_at(file, buf, off)
@@ -123,6 +126,36 @@ pub(super) fn read_exact_at(file: &File, buf: &mut [u8], off: u64) -> std::io::R
     }
 }
 
+/// Write all of `buf` at byte `off`. Positional: the handle's cursor is not
+/// relied on (Windows `seek_write` moves it; nothing here reads it).
+pub fn write_all_at(file: &File, buf: &[u8], off: u64) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::FileExt::write_all_at(file, buf, off)
+    }
+    #[cfg(windows)]
+    {
+        let (mut buf, mut off) = (buf, off);
+        while !buf.is_empty() {
+            match std::os::windows::fs::FileExt::seek_write(file, buf, off) {
+                Ok(0) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "failed to write whole buffer",
+                    ))
+                }
+                Ok(n) => {
+                    buf = &buf[n..];
+                    off += n as u64;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Free bytes available to an unprivileged process on the filesystem holding
 /// `path`, or `None` if the path cannot be statted.
 ///
@@ -137,7 +170,7 @@ pub(super) fn read_exact_at(file: &File, buf: &mut [u8], off: u64) -> std::io::R
 /// (unchecked) behaviour in that case — but still warns. Windows uses
 /// `GetDiskFreeSpaceExW` (below).
 #[cfg(unix)]
-pub(super) fn free_bytes_at(path: &std::path::Path) -> Option<u64> {
+pub fn free_bytes_at(path: &std::path::Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: `c_path` is a valid NUL-terminated C string that outlives the
@@ -179,7 +212,7 @@ pub(super) fn free_bytes_at(path: &std::path::Path) -> Option<u64> {
 /// Windows: `GetDiskFreeSpaceExW`'s caller-available bytes (quota-aware, the
 /// analogue of `f_bavail`). `None` when the path cannot be queried, as on unix.
 #[cfg(windows)]
-pub(super) fn free_bytes_at(path: &std::path::Path) -> Option<u64> {
+pub fn free_bytes_at(path: &std::path::Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {
@@ -208,7 +241,7 @@ pub(super) fn free_bytes_at(path: &std::path::Path) -> Option<u64> {
 /// No probe on this platform: the spill preflight takes its documented
 /// "could not measure" branch.
 #[cfg(not(any(unix, windows)))]
-pub(super) fn free_bytes_at(path: &std::path::Path) -> Option<u64> {
+pub fn free_bytes_at(path: &std::path::Path) -> Option<u64> {
     let _ = path;
     None
 }

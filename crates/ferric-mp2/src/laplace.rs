@@ -868,10 +868,10 @@ impl LaplaceMp2 {
         let c_occ = c.slice(ndarray::s![.., frozen_core..nocc_total]).to_owned();
         let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
 
-        // 1. Get (P|ia) RI amplitudes. The raw AO 3-index tensor is generated in
-        // budget-sized aux blocks and transformed to MO immediately
-        // (bit-identical to the dense eri3_tensor + transform_3center_ov path),
-        // so the naux·nbas² AO tensor is never materialized here.
+        // 1. Get (P|ia) RI amplitudes. The raw AO 3-index tensor is held within
+        // the eri3 budget (in core, packed, or on scratch disk) and transformed
+        // to MO one block at a time (bit-identical to the dense eri3_tensor +
+        // transform_3center_ov path on every tier).
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
         let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
         let eri3_mo = crate::rimp2::eri3_mo_ov_blocked(
@@ -1085,12 +1085,18 @@ impl LaplaceMp2 {
 
         // MO-basis integrals for K: b_mo[P, i*nvir+a] = (P|ia). Hoisted — constant
         // across quadrature points; only the diagonal τ-scaling depends on t.
-        let eri3_mo = crate::mo_transform::transform_3center_ov(&b_ao, &c_occ, &c_vir);
+        // The one AO→MO pass, undressed mode (b_ao is already dressed in the AO
+        // basis): the same per-row GEMMs as `transform_3center_ov`, same bits.
+        let b_mo_flat = crate::mo_factors::mo_blocks_dense(
+            b_ao.view(),
+            &[crate::mo_factors::MoPair::new(&c_occ, &c_vir)],
+        )
+        .pop()
+        .expect("one pair in, one block out");
         // b_ao's last use is the MO transform above; free the dense (naux, nbas²)
         // tensor now instead of holding it across the whole quadrature loop next
         // to b_sparse (which duplicates its significant entries).
         drop(b_ao);
-        let b_mo_flat = eri3_mo.into_shape_with_order((naux, nocc * nvir)).unwrap();
         let occ_scale: Vec<f64> = (0..nocc).map(|i| eps[frozen_core + i]).collect();
         let vir_scale: Vec<f64> = (0..nvir).map(|a| eps[nocc_total + a]).collect();
 
@@ -1292,8 +1298,7 @@ impl LaplaceMp2 {
         let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
 
         // (P|ia) RI amplitudes, dressed with V^{-1/2} — identical construction
-        // to `compute_mo` (blocked aux generation, never materializing the AO
-        // naux·nbas² tensor).
+        // to `compute_mo` (the AO tensor held within the eri3 budget).
         let v2c = ferric_integrals::threeindex::coulomb_metric_2c(op, dfbs)?;
         let v_inv_sqrt = crate::rimp2::cholesky_inverse_sqrt(&v2c)?;
         let eri3_mo = crate::rimp2::eri3_mo_ov_blocked(

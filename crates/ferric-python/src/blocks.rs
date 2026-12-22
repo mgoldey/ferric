@@ -46,13 +46,29 @@
 //! (`shell_offsets()`), and `jk()` takes the TOTAL density, so the closed-shell
 //! Fock matrix is `hcore() + J - 0.5 * K`.
 
+mod b_full_panels;
 mod cosx_builder;
 mod df_batches;
+mod gemm_batches;
 mod grid_lr;
 mod jk_general;
+mod ladder;
+mod layout;
+mod memory_plan;
+mod mo_factors;
+mod ov_pair;
 mod provenance;
+mod ragged_store;
+mod rpa_panels;
+mod shell_pairs;
+mod sorted_basis;
+mod store;
+mod store_plans;
+mod stored_solvers;
+mod t2_slabs;
 
 use super::{make_err, PyBasisSet, PyMolecule};
+use b_full_panels::{ri_imat_panels, rows_residency};
 use cosx_builder::PyCosxK;
 use df_batches::PyDfMoBatches;
 use ferric_core::basis::BasisSet;
@@ -65,6 +81,7 @@ use ferric_integrals::engine::Engine;
 use ferric_integrals::engine_pool::{eri_precision, for_each_with_engine, EnginePool};
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
+use ferric_integrals::shell_pairs::{ShellPairSet, Triangle};
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex::{coulomb_metric_2c, eri3_tensor};
 use ferric_scf::df_j::{DfJ, RiJPrecision};
@@ -76,9 +93,12 @@ use grid_lr::PyGridLrCoulomb;
 use jk_general::{ao_jk_multi, checked_densities, shaped, sym_part, Hermi};
 use ndarray::{Array2, Array3, Array4, Axis};
 use numpy::{PyArray2, PyArray3, PyArray4, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
+use ov_pair::ri_ov_pair_blocks;
 use provenance::certificate_from_blocks;
 use pyo3::prelude::*;
 use rayon::prelude::*;
+use sorted_basis::PySortedBasis;
+use t2_slabs::mp2_t2_densities;
 
 /// `AoIntegrals.eri3_block`'s result: the block and its aux / left / right
 /// function indices.
@@ -372,9 +392,7 @@ fn half_transformed_pair(
 
 /// Bra shell pairs s1 ≥ s2, in order.
 fn bra_pairs(nsh: usize) -> Vec<(usize, usize)> {
-    (0..nsh)
-        .flat_map(|s1| (0..=s1).map(move |s2| (s1, s2)))
-        .collect()
+    ShellPairSet::all(nsh, Triangle::Lower).to_vec()
 }
 
 /// Σ over bra shell pairs s1 ≥ s2 of n1·n2: the rows the direct path holds.
@@ -810,11 +828,7 @@ impl PyAoIntegrals {
     }
     /// Atom index of each AO.
     fn ao_atoms(&self) -> Vec<usize> {
-        let mut out = Vec::with_capacity(self.prep.nbasis());
-        for (&atom, &dim) in self.prep.shell_to_atom().iter().zip(self.prep.shell_dims()) {
-            out.extend(std::iter::repeat_n(atom, dim));
-        }
-        out
+        self.prep.ao_to_atom()
     }
     /// Overlap S (nao × nao).
     fn overlap<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray2<f64>> {
@@ -4247,10 +4261,26 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDfJk>()?;
     m.add_class::<PySplitRiJ>()?;
     cosx_builder::register_builders(m)?;
+    stored_solvers::register(m)?;
+    gemm_batches::register_gemm_batches(m)?;
+    store_plans::register(m)?;
     m.add_class::<PyDfMoBatches>()?;
+    ragged_store::register(m)?;
     m.add_class::<PyXcFunctional>()?;
     m.add_class::<PyCphf>()?;
     m.add_class::<PyUcphf>()?;
+    layout::register(m)?;
+    shell_pairs::register(m)?;
+    m.add_class::<PySortedBasis>()?;
     m.add_function(wrap_pyfunction!(certificate_from_blocks, m)?)?;
+    m.add_function(wrap_pyfunction!(ri_ov_pair_blocks, m)?)?;
+    m.add_function(wrap_pyfunction!(mp2_t2_densities, m)?)?;
+    m.add_function(wrap_pyfunction!(ri_imat_panels, m)?)?;
+    m.add_function(wrap_pyfunction!(rows_residency, m)?)?;
+    memory_plan::register(m)?;
+    store::register(m)?;
+    mo_factors::register(m)?;
+    ladder::register(m)?;
+    rpa_panels::register(m)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)
 }

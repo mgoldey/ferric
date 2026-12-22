@@ -67,6 +67,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
+use ferric_tensors::store::{decide_all, Tier, VecHistory};
 
 use crate::rimp2::active_occ;
 
@@ -196,9 +197,15 @@ fn build_blocks(
     // Dressed B^P_{pq} = Σ_Q V^{-1/2}_{PQ} (Q|pq); the 4-index blocks are
     // then B·B contractions, so every block is symmetric-fitting consistent.
     let ri = crate::mo_transform::DressedRi::new(op, obs, dfbs)?;
-    let b_ov = ri.flat(&c_occ, &c_vir); // (naux, no*nv)
-    let b_oo = ri.flat(&c_occ, &c_occ); // (naux, no*no)
-    let b_vv = ri.flat(&c_vir, &c_vir); // (naux, nv*nv)
+    // (naux, no*nv), (naux, no*no), (naux, nv*nv) in one pass.
+    let [b_ov, b_oo, b_vv]: [Array2<f64>; 3] = ri
+        .flats(&[
+            crate::mo_factors::MoPair::new(&c_occ, &c_vir),
+            crate::mo_factors::MoPair::new(&c_occ, &c_occ),
+            crate::mo_factors::MoPair::new(&c_vir, &c_vir),
+        ])?
+        .try_into()
+        .expect("three pairs in, three blocks out");
     drop(ri);
 
     let four = |x: &Array2<f64>, y: &Array2<f64>, d: (usize, usize, usize, usize)| -> Array4<f64> {
@@ -379,29 +386,44 @@ fn norm(a: &Array4<f64>) -> f64 {
 /// (module docs), so the symmetric methods have no convergence theory here
 /// and can converge silently to a wrong answer.
 ///
-/// Returns `(x, total_iterations, relres, converged)`.
+/// The Krylov basis is a [`VecHistory`] at `tier` (the plan's decision):
+/// each basis vector is borrowed in place in memory, or read into one buffer
+/// from disk, when the Arnoldi step or the update needs it; the arithmetic is
+/// the same serial loop element for element, so the iterates are the same
+/// bits on either tier (and as the old `Vec<Array4>` basis).
+///
+/// Returns `(x, total_iterations, relres, converged)`; an error only for a
+/// scratch-disk IO failure.
 fn gmres(
     bl: &LccdBlocks,
     d: &Array4<f64>,
     rhs: &Array4<f64>,
     cfg: &LccdConfig,
-) -> (Array4<f64>, usize, f64, bool) {
+    tier: Tier,
+) -> Result<(Array4<f64>, usize, f64, bool), FerricError> {
     let bnorm = norm(rhs);
     if bnorm == 0.0 {
-        return (Array4::zeros(rhs.raw_dim()), 0, 0.0, true);
+        return Ok((Array4::zeros(rhs.raw_dim()), 0, 0.0, true));
     }
     // Right preconditioner M^{-1} y = y / (−D): the diagonal of A, which is
     // exactly the MP2 denominator. Cheap and it is the dominant part of A.
-    let precond = |y: &Array4<f64>| -> Array4<f64> {
-        let mut z = y.clone();
+    let shape = rhs.raw_dim();
+    let precond = |y: &[f64]| -> Array4<f64> {
+        let mut z = Array4::from_shape_vec(shape, y.to_vec()).expect("amplitude shape");
         for (zz, dd) in z.iter_mut().zip(d.iter()) {
             *zz /= -dd;
         }
         z
     };
+    fn flat(a: &Array4<f64>) -> &[f64] {
+        a.as_slice().expect("standard layout")
+    }
 
     let m = cfg.restart.max(1);
-    let mut x = Array4::<f64>::zeros(rhs.raw_dim());
+    let mut v = VecHistory::new(m + 1, rhs.len(), "GMRES Krylov basis", tier)?;
+    // Read buffer for one basis vector on disk (unused in memory).
+    let mut buf = Vec::new();
+    let mut x = Array4::<f64>::zeros(shape);
     let mut total_it = 0usize;
     // Always assigned from the true residual at the top of the loop before
     // any read; declared here only to outlive the loop body.
@@ -414,11 +436,12 @@ fn gmres(
         let beta = norm(&r);
         relres = beta / bnorm;
         if relres < cfg.rtol {
-            return (x, total_it, relres, true);
+            return Ok((x, total_it, relres, true));
         }
 
-        let mut v: Vec<Array4<f64>> = Vec::with_capacity(m + 1);
-        v.push(r.mapv(|z| z / beta));
+        v.clear();
+        r.mapv_inplace(|z| z / beta);
+        v.push(flat(&r))?;
         let mut h = vec![vec![0.0f64; m]; m + 1];
         let mut cs = vec![0.0f64; m];
         let mut sn = vec![0.0f64; m];
@@ -433,17 +456,23 @@ fn gmres(
             total_it += 1;
             k_used = k + 1;
             // Arnoldi step on the RIGHT-preconditioned operator A M^{-1}.
-            let w0 = precond(&v[k]);
+            let w0 = v.with_entry(k, &mut buf, precond)?;
             let mut w = apply_operator(&w0, bl, d);
-            for (i, vi) in v.iter().enumerate().take(k + 1) {
-                h[i][k] = dot(&w, vi);
-                let hik = h[i][k];
-                w.zip_mut_with(vi, |ww, vv| *ww -= hik * vv);
+            let ws = w.as_slice_mut().expect("standard layout");
+            for i in 0..=k {
+                let hik = v.with_entry(i, &mut buf, |vi| {
+                    let hik: f64 = ws.iter().zip(vi).map(|(x, y)| x * y).sum();
+                    ws.iter_mut().zip(vi).for_each(|(ww, vv)| *ww -= hik * vv);
+                    hik
+                })?;
+                h[i][k] = hik;
             }
             h[k + 1][k] = norm(&w);
             let breakdown = h[k + 1][k] <= 1e-14 * beta.max(1.0);
             if !breakdown {
-                v.push(w.mapv(|z| z / h[k + 1][k]));
+                let hk = h[k + 1][k];
+                w.mapv_inplace(|z| z / hk);
+                v.push(flat(&w))?;
             }
 
             // Apply previous Givens rotations, then a new one.
@@ -481,11 +510,11 @@ fn gmres(
                 0.0
             };
         }
-        let mut dx = Array4::<f64>::zeros(rhs.raw_dim());
-        for (i, yi) in y.iter().enumerate().take(v.len()) {
-            dx.zip_mut_with(&v[i], |a, b| *a += yi * b);
-        }
-        x += &precond(&dx);
+        // dx = 0 + y_0 v_0 + y_1 v_1 + ..., element by element in slot order.
+        let slots: Vec<usize> = (0..k_used.min(v.len())).collect();
+        let mut dx = Array4::<f64>::zeros(shape);
+        v.combine(&y, &slots, dx.as_slice_mut().expect("standard layout"))?;
+        x += &precond(flat(&dx));
     }
 
     // Final true residual — the Givens estimate can drift from it.
@@ -494,7 +523,7 @@ fn gmres(
     r -= &ax;
     relres = norm(&r) / bnorm;
     let converged = relres < cfg.rtol;
-    (x, total_it, relres, converged)
+    Ok((x, total_it, relres, converged))
 }
 
 /// `E = Σ_iajb (ia|jb) (2 T_iajb − T_ibja)` — the standard closed-shell
@@ -526,13 +555,14 @@ pub fn lccd(
 ) -> Result<LccdResult, FerricError> {
     // Fail-fast size guard. This module had NO memory accounting at all — no
     // `check_alloc`, no `resolve_budget_bytes`, nothing — which matters most
-    // for the GMRES Krylov basis: `gmres` builds a `Vec<Array4<f64>>` with
-    // capacity `cfg.restart + 1`, each element a full `no²·nv²` tensor. That
+    // for the GMRES Krylov basis: `gmres` holds a `VecHistory` of
+    // `cfg.restart + 1` vectors, each a full `no²·nv²` tensor. That
     // makes `restart` a knob that multiplies peak memory with no budget
     // relationship whatsoever; at the default `restart = 60` the basis alone is
     // 61 amplitude-sized tensors, i.e. it dominates everything else this
     // function allocates, including the `nv⁴` ladder block on small-virtual
-    // systems.
+    // systems. It is therefore the store `decide_all` moves to scratch disk
+    // when the plan does not fit (same bits).
     //
     // Charged here, ahead of `build_blocks`, so an over-sized job is refused
     // before the first large allocation rather than by the OOM killer.
@@ -541,7 +571,7 @@ pub fn lccd(
     // cycles, so it must be charged at full width); `d`, `t_mp2`, `t`, `x`,
     // `rhs`, `w` and the per-iteration `precond`/`apply_operator` outputs are
     // the same `no²·nv²` shape and co-resident, charged as one aggregate.
-    {
+    let krylov_tier = {
         let nocc_total = (mol.nelec() as usize) / 2;
         let no = active_occ(nocc_total, cfg.frozen_core)?;
         let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
@@ -561,17 +591,20 @@ pub fn lccd(
             Lifetime::Resident,
         );
         plan.reserve(
+            "d/t_mp2/t/x/rhs/w amplitude working set (x8), Krylov read buffer",
+            amp.saturating_mul(9),
+            Lifetime::Resident,
+        );
+        // The Krylov basis is the one tensor that can live on scratch disk:
+        // in memory when the plan fits, else read back one vector at a time.
+        let basis = VecHistory::want(
             "GMRES Krylov basis v[0..=restart]",
-            amp.saturating_mul(cfg.restart.max(1).saturating_add(1)),
-            Lifetime::Resident,
+            cfg.restart.max(1) + 1,
+            amp,
+            1,
         );
-        plan.reserve(
-            "d/t_mp2/t/x/rhs/w amplitude working set (x8)",
-            amp.saturating_mul(8),
-            Lifetime::Resident,
-        );
-        plan.check()?;
-    }
+        decide_all(&mut plan, &[basis])?[0].tier
+    };
 
     let bl = build_blocks(mol, obs, dfbs, op, rhf, cfg)?;
     let d = denominators(&bl)?;
@@ -597,7 +630,7 @@ pub fn lccd(
     };
     let e_mp2 = lccd_energy(&t_mp2, &bl);
 
-    let (t, iterations, relres, converged) = gmres(&bl, &d, &bl.j_ovov, cfg);
+    let (t, iterations, relres, converged) = gmres(&bl, &d, &bl.j_ovov, cfg, krylov_tier)?;
     if !converged {
         return Err(FerricError::General(format!(
             "lccd_cepa0: GMRES failed to converge (relres {relres:.2e} after {iterations} \

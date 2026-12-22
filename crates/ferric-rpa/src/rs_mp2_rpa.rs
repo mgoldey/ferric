@@ -501,7 +501,7 @@ fn charge_of(
         crate::energy::panel_width(
             shape.n_keep,
             nov,
-            crate::energy::panel_sizing_workers(shape.n_workers),
+            crate::energy::panel_sizing_workers(),
             panels.drpa,
         )
     } else {
@@ -557,7 +557,7 @@ fn signed_drpa_bytes(
     let width = crate::energy::panel_width(
         2 * first.naux,
         nov,
-        crate::energy::panel_sizing_workers(first.n_workers),
+        crate::energy::panel_sizing_workers(),
         allowance,
     );
     crate::budget::signed_quad_scratch_bytes(first.naux, width, first.n_workers)
@@ -1639,7 +1639,7 @@ fn charge_of_unrestricted(
         crate::energy::unrestricted_panel_width(
             a.n_keep.min(a.naux),
             nov,
-            crate::energy::panel_sizing_workers(a.n_workers),
+            crate::energy::panel_sizing_workers(),
             drpa_allowance_unrestricted((a, b), cfg, panel_budget_of(cfg)),
         )
     } else {
@@ -2264,7 +2264,7 @@ mod tests {
             ..a
         };
         let (m, nov) = (a.naux, (a.nocc * a.nvir).max(b.nocc * b.nvir));
-        let sizing = crate::energy::panel_sizing_workers(a.n_workers);
+        let sizing = crate::energy::panel_sizing_workers();
         let resident = scan_persistent_bytes(a)
             + scan_persistent_bytes(b)
             + unrestricted_static_eigensolve_bytes((a, b));

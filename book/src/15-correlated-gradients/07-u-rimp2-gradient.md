@@ -91,12 +91,12 @@ $$ P^{\alpha}_{ij} = -\tfrac12\sum t^{\alpha\alpha}_{ikab}t^{\alpha\alpha}_{jkab
 and $P^\beta$ likewise; the code stores this symmetric $\tfrac12(p + p^{\mathsf T})$
 form. Section @sec:u-rimp2-gradient-terfc-scs-mp2-2terfc adds spin-component
 weights to the same expressions. On a frozen core, $P^\sigma_{kI} = I^\sigma_{kI}/(\varepsilon_k - \varepsilon_I)$.
-The closed-shell builder `build_imat_ri` carries a factor $-2$ that is the
+The closed-shell builder `build_imat_ri_panels` carries a factor $-2$ that is the
 weight of both spins; one spin's weight is half of it:
 
 <!-- excerpt: ferric-mp2/src/u_rimp2_gradient.rs::u_term_parts -->
 ```rust
-out.push(0.5 * crate::zvector::build_imat_ri(x, &b_full, &spins[s].orb));
+out.push(0.5 * crate::zvector::build_imat_ri_panels(x, &mut b_full, &spins[s].orb)?);
 ```
 
 Why one half? In the closed-shell $I$ of (@eq:rimp2-gradient-2) the factor 2 counts the two

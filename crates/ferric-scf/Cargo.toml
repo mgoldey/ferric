@@ -13,6 +13,7 @@ ferric-core = { path = "../ferric-core" }
 ferric-md = { path = "../ferric-md" }
 ferric-dft = { path = "../ferric-dft" }
 ferric-integrals = { path = "../ferric-integrals" }
+ferric-tensors = { path = "../ferric-tensors" }
 ferric-mm = { path = "../ferric-mm" }
 ferric-pcm = { path = "../ferric-pcm" }
 ferric-quadrature = { path = "../ferric-quadrature" }

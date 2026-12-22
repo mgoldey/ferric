@@ -17,7 +17,6 @@
 
 use ferric_core::linalg::symmetric_sqrt;
 use ferric_core::FerricError;
-use ferric_integrals::basis_bridge::PreparedBasis;
 use ndarray::{Array2, Axis};
 
 /// The spin of a particle-hole pair on an unrestricted reference.
@@ -215,15 +214,6 @@ impl AtomCharacter {
     }
 }
 
-/// AO → atom index, one entry per basis function.
-pub fn ao_atoms(obs: &PreparedBasis) -> Vec<usize> {
-    let mut out = Vec::with_capacity(obs.nbasis());
-    for (&atom, &dim) in obs.shell_to_atom().iter().zip(obs.shell_dims()) {
-        out.extend(std::iter::repeat_n(atom, dim));
-    }
-    out
-}
-
 /// The AO-side half of the atom-resolved character: the metric that defines
 /// the partition and the AO → atom map. Build it once per run and call
 /// [`Self::characters`] with the amplitudes.
@@ -237,7 +227,7 @@ pub struct AtomPartitioner {
 }
 
 impl AtomPartitioner {
-    /// From the AO overlap, the AO → atom map ([`ao_atoms`]) and the atom count.
+    /// From the AO overlap, the AO → atom map ([`ferric_integrals::basis_bridge::PreparedBasis::ao_to_atom`]) and the atom count.
     pub fn new(
         s: &Array2<f64>,
         ao_atoms: Vec<usize>,

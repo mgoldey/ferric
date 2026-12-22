@@ -13,7 +13,8 @@ use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
-use ferric_mp2::rimp2::cholesky_inverse_sqrt;
+use ferric_mp2::metric_factor::MetricFactor;
+use ferric_mp2::mo_factors::{dressed_mo_blocks, MoPair};
 use ferric_scf::{ScfResult, Spin};
 use ndarray::{s, Array2, Array3};
 
@@ -60,7 +61,7 @@ pub struct MoB {
     /// `ferric_integrals::three_index_source::ThreeIndexSource` uses. An evGW
     /// run builds one `MoB` and holds it across every outer iteration, so the
     /// charge must live that long and no longer; a guard released at the end of
-    /// `build_mo_b_from_source` would credit ~12.5 GB back to the pool while
+    /// `build_mo_bs_from_source` would credit ~12.5 GB back to the pool while
     /// the tensor was still resident, and `m_proj` would then be admitted
     /// against bytes that are not there.
     ///
@@ -109,7 +110,7 @@ impl MoB {
     /// charge would make the pool tests measure a different object from the
     /// one production uses.
     ///
-    /// HARD, for the reason `build_mo_b_from_source` documents at length:
+    /// HARD, for the reason `build_mo_bs_from_source` documents at length:
     /// `b_full` has no streamed alternative.
     pub fn from_parts(
         b_full: Array3<f64>,
@@ -348,34 +349,53 @@ fn build_full_b_with_mos(
     memory_budget_bytes: Option<usize>,
     qp_mos: Option<std::ops::Range<usize>>,
 ) -> Result<MoB, FerricError> {
-    let t = crate::timing::Stage::start("gw:mo_b:metric(V^-1/2)");
-    let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    t.end();
-    // Stream the AO 3-index tensor aux-blocked under the SAME budget the
-    // `b_full` guard uses, rather than materializing the dense (naux, nbf, nbf)
-    // tensor (~37 GB at dimer/aTZ). The explicit budget is threaded in
-    // (`resolve_budget_bytes(None)` would discard it).
-    let t = crate::timing::Stage::start("gw:mo_b:ao_source(ERI3)");
-    let mut ao_src = ThreeIndexSource::build(
-        op,
-        obs,
-        dfbs,
-        ferric_core::memory::resolve_budget_bytes(memory_budget_bytes),
-    )?;
-    t.end();
-    build_mo_b_from_source(
+    let (v_inv_sqrt, mut ao_src) = metric_and_source(obs, dfbs, op, memory_budget_bytes)?;
+    let mut built = build_mo_bs_from_source(
         &mut ao_src,
         &v_inv_sqrt,
-        SpinOrbitals {
+        &[SpinOrbitals {
             c,
             eps_full,
             nocc_total,
-        },
+        }],
         frozen_core,
         memory_budget_bytes,
         qp_mos,
-    )
+    )?;
+    Ok(built.pop().expect("one spin in, one MoB out"))
+}
+
+/// The Cholesky dressing `L⁻¹` of `op`'s metric and the aux-blocked AO
+/// source, the two inputs of [`build_mo_bs_from_source`].
+///
+/// Cholesky whatever the operator: `redress_eigenpotentials`
+/// (`crate::w_pdep`) back-substitutes through the triangular factor, and maps
+/// an erf PDEP basis onto it ([`MetricFactor::cholesky`]).
+///
+/// The AO 3-index tensor is streamed aux-blocked under the SAME budget the
+/// `b_full` guard uses, rather than materialized as the dense
+/// `(naux, nbf, nbf)` tensor (~37 GB at dimer/aTZ). The explicit budget is
+/// threaded in (`resolve_budget_bytes(None)` would discard it).
+fn metric_and_source(
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    memory_budget_bytes: Option<usize>,
+) -> Result<(Array2<f64>, ThreeIndexSource), FerricError> {
+    let t = crate::timing::Stage::start("gw:mo_b:metric(V^-1/2)");
+    let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
+    let v_inv_sqrt = MetricFactor::cholesky(&v2c)?.into_matrix()?;
+    t.end();
+    let t = crate::timing::Stage::start("gw:mo_b:ao_source(ERI3)");
+    // Under `storage = "disk"` or `"recompute"` the source takes its spill tier.
+    let budget = ferric_rpa::b_ov_store::ao_source_budget(
+        ferric_core::memory::resolve_budget_bytes(memory_budget_bytes),
+        dfbs.nbasis(),
+        obs.nbasis(),
+    )?;
+    let ao_src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
+    t.end();
+    Ok((v_inv_sqrt, ao_src))
 }
 
 /// One spin channel's orbitals: every MO coefficient column `c`, every
@@ -387,40 +407,28 @@ struct SpinOrbitals<'a> {
     nocc_total: usize,
 }
 
-/// Build MoB from an aux-blocked AO source and V^{-1/2}.
+/// Build one MoB per spin channel of `spins` from an aux-blocked AO source
+/// and V^{-1/2}, in ONE pass over the source.
 ///
-/// Delegates the streamed-transform-and-dress step to the shared canonical
-/// streamer [`ferric_mp2::rimp2::stream_dressed_mo_band`] (promoted from
-/// `oo_rimp2.rs::compute_b_full_mo_with`) with `c_left = c_right = c_act` (the
-/// full active-MO square this function has always computed) and no output-band
-/// restriction. That function's peak footprint is the SAME single dressed
-/// `(naux, n_act, n_act)` tensor `guard_b_full` guards (the transient row-chunk
-/// MO panel it streams through is `(≤256, n_act²)`, smaller than or comparable
-/// to this function's former `(naux, cblk)` column-panel temp at typical
-/// scales — in both cases dwarfed by the one big buffer the guard actually
-/// accounts for) — so the documented peak-memory bound is unchanged.
-fn build_mo_b_from_source(
+/// The streamed transform-and-dress is the shared AO→MO streamer
+/// [`ferric_mp2::mo_factors::dressed_mo_blocks`], one `(c_rows, c_act)` pair
+/// per spin (`c_act` the full active-MO square this function has always
+/// computed, `c_rows` the kept rows of it), in its default aux chunks (the
+/// bits of a separate `stream_dressed_mo_band` per spin). Its peak footprint
+/// is the dressed `(naux, n_rows, n_act)` tensors `guard_b_full_rows` guards
+/// and `charge_b_full` charges (both spins' were co-resident before too, the
+/// caller holds both), plus the transient `(≤256, n_rows·n_act)` MO chunk per
+/// spin, dwarfed by them.
+fn build_mo_bs_from_source(
     ao_src: &mut ThreeIndexSource,
     v_inv_sqrt: &Array2<f64>,
-    orbitals: SpinOrbitals<'_>,
+    spins: &[SpinOrbitals<'_>],
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
     qp_mos: Option<std::ops::Range<usize>>,
-) -> Result<MoB, FerricError> {
-    let SpinOrbitals {
-        c,
-        eps_full,
-        nocc_total,
-    } = orbitals;
+) -> Result<Vec<MoB>, FerricError> {
     let nbas = ao_src.nao();
     let nmo = nbas;
-    if frozen_core > nocc_total {
-        return Err(FerricError::General(
-            "build_full_b: frozen_core exceeds occupied count".into(),
-        ));
-    }
-    let n_act = nmo - frozen_core;
-    let n_occ_act = nocc_total - frozen_core;
     let naux = v_inv_sqrt.nrows();
     if ao_src.naux() != naux {
         return Err(FerricError::General(format!(
@@ -428,18 +436,9 @@ fn build_mo_b_from_source(
             ao_src.naux()
         )));
     }
-
-    // Guard the (single) b_full allocation against the byte budget before we
-    // allocate it. The AO source is already budget-bounded (streamed).
-    //
-    // The ceiling check is kept UNCHANGED and runs first: it is what decides
-    // whether the job is admissible at all, and it is the only gate on the
-    // unbudgeted path, where the pool below is inert. Deleting it in favour of
-    // the pool would RELAX the guard for every caller that does not install a
-    // pool -- which today is every caller except the CLI.
     // The kept rows, as active-MO indices (`None`: all of them).
     let rows = match qp_mos {
-        None => 0..n_act,
+        None => 0..nmo.saturating_sub(frozen_core),
         Some(r) => {
             if r.start < frozen_core {
                 return Err(FerricError::General(format!(
@@ -456,53 +455,73 @@ fn build_mo_b_from_source(
         }
     };
     let n_rows = rows.len();
-    guard_b_full_rows(naux, n_rows, n_act, "build_full_b", memory_budget_bytes)?;
+    let n_act = nmo.saturating_sub(frozen_core);
 
-    // Now debit the SHARED ledger, BEFORE the allocation below (brief rule 5:
-    // answer "does this fit?" before walking into the allocator, not after).
-    // See `charge_b_full` for why it is hard.
+    // Per spin: validate, guard and charge BEFORE the stream allocates.
     //
-    // The AO source's bytes are ALREADY outstanding by the time we get here
-    // (`ThreeIndexSource::build` hard-charges the in-core tensor, at
-    // three_index_source.rs:616) and that source is live across the
-    // `stream_dressed_mo_band` call below -- so `available_bytes()` already
-    // reflects the co-residency and must NOT have the AO bytes subtracted from
-    // it a second time. `build_full_b_both_spins` makes that concrete: it
-    // builds ONE source and streams it twice, so at the beta pass the pool
-    // holds the AO source AND alpha's `b_full`, and a gate that re-subtracted
-    // `ao_source_bytes` there would refuse a job that fits. That is the
-    // orientation difference from the ferric-rpa starvation bug, where the
-    // mandatory integrals plane asked AFTER an optional one; here it asks
-    // FIRST, so the correct action is to subtract nothing.
-    let charge = charge_b_full(naux, n_rows, n_act)?;
-
-    let c_act = c.slice(s![.., frozen_core..nmo]).to_owned();
-    // Left-hand orbitals: the kept rows only. Each kept element is the same
-    // contraction as in the full square (`c_left` narrower, same streaming).
-    let c_rows = c_act.slice(s![.., rows.clone()]).to_owned();
+    // The ceiling check (`guard_b_full_rows`) runs first: it decides whether
+    // the job is admissible at all, and it is the only gate on the unbudgeted
+    // path, where the pool is inert. Deleting it in favour of the pool would
+    // RELAX the guard for every caller that does not install a pool -- which
+    // today is every caller except the CLI.
+    //
+    // Then the SHARED ledger is debited (see `charge_b_full` for why it is
+    // hard). The AO source's bytes are ALREADY outstanding by the time we get
+    // here (`ThreeIndexSource::build` hard-charges the in-core tensor) and the
+    // source is live across the stream below -- so `available_bytes()`
+    // already reflects the co-residency and must NOT have the AO bytes
+    // subtracted from it a second time.
+    let mut charges = Vec::with_capacity(spins.len());
+    let mut c_acts = Vec::with_capacity(spins.len());
+    for sp in spins {
+        if frozen_core > sp.nocc_total {
+            return Err(FerricError::General(
+                "build_full_b: frozen_core exceeds occupied count".into(),
+            ));
+        }
+        guard_b_full_rows(naux, n_rows, n_act, "build_full_b", memory_budget_bytes)?;
+        charges.push(charge_b_full(naux, n_rows, n_act)?);
+        let c_act = sp.c.slice(s![.., frozen_core..nmo]).to_owned();
+        // Left-hand orbitals: the kept rows only. Each kept element is the
+        // same contraction as in the full square (`c_left` narrower).
+        let c_rows = c_act.slice(s![.., rows.clone()]).to_owned();
+        c_acts.push((c_rows, c_act));
+    }
+    let pairs: Vec<MoPair<'_>> = c_acts.iter().map(|(l, r)| MoPair::new(l, r)).collect();
 
     let t = crate::timing::Stage::start("gw:mo_b:transform+dress");
-    let b_flat = with_blas_threads(opt_in_blas_threads(), || {
-        ferric_mp2::rimp2::stream_dressed_mo_band(ao_src, v_inv_sqrt, &c_rows, &c_act, None)
+    let blocks = with_blas_threads(opt_in_blas_threads(), || {
+        dressed_mo_blocks(
+            ao_src,
+            v_inv_sqrt,
+            &pairs,
+            None,
+            ferric_mp2::rimp2::MO_STREAM_CHUNK,
+        )
     })?;
     t.end();
-    let b_full = b_flat
-        .into_shape_with_order((naux, n_rows, n_act))
-        .map_err(|e| FerricError::General(format!("build_full_b reshape: {e}")))?;
 
-    let eps_act = eps_full[frozen_core..nmo].to_vec();
-
-    Ok(MoB {
-        b_full,
-        rows,
-        v_inv_sqrt: v_inv_sqrt.clone(),
-        naux,
-        n_act,
-        first_act: frozen_core,
-        n_occ_act,
-        eps_act,
-        _charge: charge,
-    })
+    spins
+        .iter()
+        .zip(blocks)
+        .zip(charges)
+        .map(|((sp, b_flat), charge)| {
+            let b_full = b_flat
+                .into_shape_with_order((naux, n_rows, n_act))
+                .map_err(|e| FerricError::General(format!("build_full_b reshape: {e}")))?;
+            Ok(MoB {
+                b_full,
+                rows: rows.clone(),
+                v_inv_sqrt: v_inv_sqrt.clone(),
+                naux,
+                n_act,
+                first_act: frozen_core,
+                n_occ_act: sp.nocc_total - frozen_core,
+                eps_act: sp.eps_full[frozen_core..nmo].to_vec(),
+                _charge: charge,
+            })
+        })
+        .collect()
 }
 
 /// Build both α and β MoB in one shot, sharing the AO 3-index build and V^{-1/2}.
@@ -558,49 +577,32 @@ fn build_b_both_spins(
     let nocc_a = ((nelec + two_s) / 2) as usize;
     let nocc_b = ((nelec - two_s) / 2) as usize;
 
-    let t = crate::timing::Stage::start("gw:mo_b:metric(V^-1/2)");
-    let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
-    let v_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-    t.end();
-    // One aux-blocked AO source, streamed twice (α then β) instead of a dense
-    // (naux, nbf, nbf) tensor shared across both channels. Each channel's MoB is
-    // a single dressed (naux, n_act, n_act) buffer; α and β MoBs still co-reside
-    // (the caller holds both), but no separate MO intermediate is co-resident.
-    // The AO source stays budget-bounded across both passes.
-    let t = crate::timing::Stage::start("gw:mo_b:ao_source(ERI3)");
-    let mut ao_src = ThreeIndexSource::build(
-        op,
-        obs,
-        dfbs,
-        ferric_core::memory::resolve_budget_bytes(memory_budget_bytes),
-    )?;
-    t.end();
-
-    let mo_b_a = build_mo_b_from_source(
-        &mut ao_src,
-        &v_inv_sqrt,
+    // One aux-blocked AO source and ONE pass over it for both spins. α and β
+    // MoBs co-reside (the caller holds both); no separate MO intermediate is
+    // co-resident.
+    let (v_inv_sqrt, mut ao_src) = metric_and_source(obs, dfbs, op, memory_budget_bytes)?;
+    let spins = [
         SpinOrbitals {
             c: scf.mos_a(),
             eps_full: scf.eps_a(),
             nocc_total: nocc_a,
         },
-        frozen_core,
-        memory_budget_bytes,
-        qp_mos.clone(),
-    )?;
-    let (mos_b, eps_b_slice) = (scf.mos_b(), scf.eps_b());
-    let mo_b_b = build_mo_b_from_source(
-        &mut ao_src,
-        &v_inv_sqrt,
         SpinOrbitals {
-            c: mos_b,
-            eps_full: eps_b_slice,
+            c: scf.mos_b(),
+            eps_full: scf.eps_b(),
             nocc_total: nocc_b,
         },
+    ];
+    let [mo_b_a, mo_b_b]: [MoB; 2] = build_mo_bs_from_source(
+        &mut ao_src,
+        &v_inv_sqrt,
+        &spins,
         frozen_core,
         memory_budget_bytes,
         qp_mos,
-    )?;
+    )?
+    .try_into()
+    .map_err(|_| FerricError::General("build_b_both_spins: two spins in".into()))?;
     Ok((mo_b_a, mo_b_b))
 }
 
@@ -625,18 +627,19 @@ mod tests {
         (obs, dfbs, Operator::coulomb())
     }
 
-    /// The aux-blocked (spilled, multi-block) transform must reproduce the
-    /// in-core single-block build up to the reassociation of its aux sum
-    /// (bound derived below; the MO transforms agree bitwise). Uses an
-    /// explicit tiny budget for the AO source (no env dependence); the MO
-    /// coefficient matrix is arbitrary — both paths consume the same C so any
-    /// full-rank choice validates equality.
+    /// The aux-blocked (spilled, multi-block) AO source must give the bits of
+    /// the in-core single-block build: the shared streamer places its dressing
+    /// chunks at global aux multiples (`ferric_mp2::mo_factors`), so the
+    /// source's tier never changes the sum order. Both spins of one pass must
+    /// equal their one-spin builds. Uses an explicit tiny budget for the AO
+    /// source (no env dependence); the MO coefficients are arbitrary — both
+    /// paths consume the same C.
     #[test]
     fn blocked_build_matches_incore() {
         let (obs, dfbs, op) = water_setup();
         let nbas = obs.nbasis();
         let v2c = threeindex::coulomb_metric_2c(op, &dfbs).unwrap();
-        let v_inv_sqrt = cholesky_inverse_sqrt(&v2c).unwrap();
+        let v_inv_sqrt = ferric_mp2::rimp2::cholesky_inverse_sqrt(&v2c).unwrap();
 
         // Arbitrary well-conditioned C: identity + small off-diagonal ramp.
         let mut c = Array2::<f64>::eye(nbas);
@@ -645,111 +648,52 @@ mod tests {
                 c[(i, j)] += 0.01 * ((i + 2 * j) % 7) as f64;
             }
         }
+        let c2 = c.mapv(|x| 0.9 * x) + 0.02;
         let eps: Vec<f64> = (0..nbas).map(|k| -1.0 + 0.1 * k as f64).collect();
-        let nocc_total = 5;
+        let spin = |c| SpinOrbitals {
+            c,
+            eps_full: &eps,
+            nocc_total: 5,
+        };
         let frozen_core = 1; // exercise the active-block slicing too
+        let build = |src: &mut ThreeIndexSource, spins: &[SpinOrbitals<'_>]| {
+            build_mo_bs_from_source(src, &v_inv_sqrt, spins, frozen_core, None, Some(2..9)).unwrap()
+        };
 
         // In-core: single aux block.
         let mut src_full = ThreeIndexSource::build(op, &obs, &dfbs, usize::MAX).unwrap();
         assert_eq!(src_full.n_blocks(), 1);
-        let full = build_mo_b_from_source(
-            &mut src_full,
-            &v_inv_sqrt,
-            SpinOrbitals {
-                c: &c,
-                eps_full: &eps,
-                nocc_total,
-            },
-            frozen_core,
-            None,
-            None,
-        )
-        .unwrap();
+        let full = build(&mut src_full, &[spin(&c)]);
+        let full2 = build(&mut src_full, &[spin(&c2)]);
 
-        // Spilled: ~3 aux rows per block.
+        // Spilled: ~3 aux rows per block, both spins in one pass.
         let tiny = nbas * nbas * 8 * 3;
         let mut src_tiny = ThreeIndexSource::build(op, &obs, &dfbs, tiny).unwrap();
         assert!(src_tiny.n_blocks() > 1, "expected multi-block spill");
-        let blocked = build_mo_b_from_source(
-            &mut src_tiny,
-            &v_inv_sqrt,
-            SpinOrbitals {
-                c: &c,
-                eps_full: &eps,
-                nocc_total,
-            },
-            frozen_core,
-            None,
-            None,
-        )
-        .unwrap();
+        let both = build(&mut src_tiny, &[spin(&c), spin(&c2)]);
 
-        assert_eq!(full.b_full.dim(), blocked.b_full.dim());
-
-        // The two builds are the same contraction b[P,mn] = sum_Q
-        // V^{-1/2}[P,Q] (Q|mn)_MO, summed in a different order: the in-core
-        // source dresses all naux rows in one GEMM (k = naux, at most
-        // MO_STREAM_CHUNK per call), the spilled one accumulates (beta = 1)
-        // one GEMM per ~3-row aux block. The MO transform of each aux row is
-        // the same computation in both (checked bitwise below), so the only
-        // difference is floating-point reassociation of a length-naux dot
-        // product. Each order is within gamma_n * sum_Q |V[P,Q]| |(Q|mn)| of
-        // the exact value (Higham, Accuracy and Stability of Numerical
-        // Algorithms, 2nd ed., eq. 3.5: any summation order, FMA or not),
-        // with gamma_n = n u / (1 - n u), u = eps / 2, so they differ by at
-        // most twice that, element by element. A fixed absolute bar (1e-14
-        // here before) is not a property of the algorithm: V^{-1/2} has large
-        // entries of both signs, so |b| <= 0.61 is a cancellation of terms
-        // whose absolute sum reaches 182. Measured (water/cc-pVDZ-RI, naux =
-        // 84, debug build): max |diff| 1.13e-14, at most 1.7% of the bound
-        // anywhere. An indexing error (a wrong block offset or row) moves an
-        // element by O(|b|), orders of magnitude above the largest bound
-        // (2 gamma_84 * 182 = 3.4e-12), so it still fails here.
-        let identity = Array2::<f64>::eye(v_inv_sqrt.nrows());
-        let undressed = |src: &mut ThreeIndexSource| {
-            let c_act = c.slice(s![.., frozen_core..]).to_owned();
-            ferric_mp2::rimp2::stream_dressed_mo_band(src, &identity, &c_act, &c_act, None).unwrap()
+        let same = |a: &MoB, b: &MoB| {
+            a.b_full.dim() == b.b_full.dim()
+                && a.b_full
+                    .iter()
+                    .zip(b.b_full.iter())
+                    .all(|(x, y)| x.to_bits() == y.to_bits())
         };
-        // An identity metric dresses exactly (1*x + 0*y + ... rounds to x).
-        let mo = undressed(&mut src_full);
-        assert_eq!(mo, undressed(&mut src_tiny), "MO transforms differ");
-        let bound = v_inv_sqrt.mapv(f64::abs).dot(&mo.mapv(f64::abs));
-        let n = v_inv_sqrt.nrows() as f64;
-        let u = f64::EPSILON / 2.0;
-        let gamma = n * u / (1.0 - n * u);
-        // Sanity cap: the bound must stay a tight test. If the fixture ever
-        // changed so that the largest tolerance grew past 1e-10 (it is
-        // 3.4e-12 here), an O(|b|) indexing error could start to hide in it.
-        let max_tol = 2.0 * gamma * bound.iter().fold(0.0_f64, |m, v| m.max(*v));
         assert!(
-            max_tol < 1e-10,
-            "reassociation bound too loose to test with: {max_tol:e}"
+            same(&full[0], &both[0]),
+            "spilled alpha differs from in-core"
         );
-        let (b_full_flat, b_blocked_flat) = (
-            full.b_full
-                .view()
-                .into_shape_with_order(bound.dim())
-                .unwrap(),
-            blocked
-                .b_full
-                .view()
-                .into_shape_with_order(bound.dim())
-                .unwrap(),
+        assert!(
+            same(&full2[0], &both[1]),
+            "spilled beta differs from in-core"
         );
-        for ((a, b), bnd) in b_full_flat
-            .iter()
-            .zip(b_blocked_flat.iter())
-            .zip(bound.iter())
-        {
-            let (d, tol) = ((a - b).abs(), 2.0 * gamma * bnd);
-            assert!(
-                d <= tol,
-                "blocked b_full != in-core b_full beyond reassociation: |diff|={d:e} > {tol:e}"
-            );
-        }
-        assert_eq!(full.n_act, blocked.n_act);
-        assert_eq!(full.n_occ_act, blocked.n_occ_act);
-        assert_eq!(full.eps_act, blocked.eps_act);
+        assert!(
+            !same(&both[0], &both[1]),
+            "the two spins must differ (vacuity)"
+        );
+        assert_eq!(both[0].rows, 1..8);
+        assert_eq!(full[0].n_occ_act, 4);
+        assert_eq!(full[0].eps_act, both[0].eps_act);
     }
 
     /// The budget guard must reject a b_full that exceeds the byte budget and

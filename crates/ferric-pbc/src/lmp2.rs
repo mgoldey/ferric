@@ -949,18 +949,6 @@ fn lattice_cross_overlap_with_minimal(
     ))
 }
 
-/// AO index to owning atom index, in the `PreparedBasis` AO order.
-fn ao_to_atom(prep: &PreparedBasis) -> Vec<usize> {
-    let mut out = vec![0usize; prep.nbasis()];
-    for (sh, &ai) in prep.shell_to_atom().iter().enumerate() {
-        let off = prep.shell_offsets()[sh];
-        for f in 0..prep.shell_dims()[sh] {
-            out[off + f] = ai;
-        }
-    }
-    out
-}
-
 /// Upper-triangle symmetric eigendecomposition `(eigenvalues, eigenvectors)`; `who` labels
 /// the LAPACK error.
 fn eigh(m: &Array2<f64>, who: &str) -> Result<(Array1<f64>, Array2<f64>), FerricError> {
@@ -1034,7 +1022,7 @@ fn periodic_vvhv(
         let mut x = Array2::<f64>::eye(nao);
         x -= &c_e.dot(&c_e.t().dot(s));
         let sx = s.dot(&x);
-        let a2a = ao_to_atom(obs);
+        let a2a = obs.ao_to_atom();
         let mut cols = Vec::new();
         for c in 0..nao {
             let nrm2 = x.column(c).dot(&sx.column(c));

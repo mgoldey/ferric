@@ -174,15 +174,61 @@ fn diagonal_max(block: &[f64], n1: usize, n2: usize) -> f64 {
     let mut m = 0.0f64;
     for a in 0..n1 {
         for b in 0..n2 {
-            m = m.max(block[((a * n2 + b) * n1 + a) * n2 + b].abs());
+            // `get`: a short block (never returned by libint2) reads as 0,
+            // as the QQR-3 seed loop always treated it.
+            if let Some(v) = block.get(((a * n2 + b) * n1 + a) * n2 + b) {
+                m = m.max(v.abs());
+            }
         }
     }
     m
 }
 
+/// Which Schwarz-type table a [`ShellBounds`] holds: how the engine is built
+/// and how a diagonal maximum becomes a stored factor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundFlavor {
+    /// The screening table of [`schwarz`] / [`schwarz3_aux`]: engine
+    /// precision `SCHWARZ_TABLE_PRECISION` (prescreening off), terfc factors
+    /// inflated by [`bound_inflation`], every factor floored at
+    /// `SCHWARZ_Q_FLOOR`, a refused table quartet an error, and the operator
+    /// gate of [`schwarz`] applied.
+    Schwarz,
+    /// The QQR-3 seed table ([`crate::qqr3`]): engine precision `1e-30`, no
+    /// inflation, no floor, a refused or screened quartet stored as `0`, no
+    /// operator gate.
+    Tight,
+}
+
+impl BoundFlavor {
+    /// Engine precision the table is built at.
+    fn precision(self) -> f64 {
+        match self {
+            BoundFlavor::Schwarz => SCHWARZ_TABLE_PRECISION,
+            BoundFlavor::Tight => crate::qqr3::QQR3_SEED_PREC,
+        }
+    }
+
+    /// The multiplier applied to `sqrt(max diag)` for `op`.
+    fn scale(self, op: Operator) -> f64 {
+        match self {
+            BoundFlavor::Schwarz => bound_inflation(op),
+            BoundFlavor::Tight => 1.0,
+        }
+    }
+
+    /// The stored factor from `sqrt(max diag) · scale`.
+    fn finish(self, q: f64) -> f64 {
+        match self {
+            BoundFlavor::Schwarz => q.max(SCHWARZ_Q_FLOOR),
+            BoundFlavor::Tight => q,
+        }
+    }
+}
+
 /// Q(i,j) = sqrt(max_{a,b} |(ab|ab)|) over the functions of shell pair (i,j),
-/// from one computed (ij|ij) quartet block, floored at [`SCHWARZ_Q_FLOOR`] so
-/// that the returned bound is never exactly zero.
+/// from one computed (ij|ij) quartet block, times `scale`, finished by the
+/// flavor (the [`BoundFlavor::Schwarz`] floor: never exactly zero).
 ///
 /// Two different "no block" outcomes, handled differently:
 ///  * `Ok(None)`: the engine screened the block to zero (libint2 prescreening;
@@ -191,12 +237,14 @@ fn diagonal_max(block: &[f64], n1: usize, n2: usize) -> f64 {
 ///  * `Err(status)`: a table engine (terf/terfc) REFUSED the quartet (total L
 ///    beyond the table depth, null tables, a caught C++ exception). Nothing is
 ///    known about the block, so storing the floor would silently skip every
-///    triple on this pair; it is an error instead.
+///    triple on this pair; under [`BoundFlavor::Schwarz`] it is an error
+///    instead ([`BoundFlavor::Tight`] stores `0`, as the QQR-3 seed always did).
 fn schwarz_pair(
     eng: &mut Engine,
     prep: &PreparedBasis,
     i: usize,
     j: usize,
+    flavor: BoundFlavor,
     scale: f64,
 ) -> Result<f64, FerricError> {
     let dims = prep.shell_dims();
@@ -204,6 +252,7 @@ fn schwarz_pair(
     let maxv = match eng.compute_quartet_checked(prep, i, j, i, j) {
         Ok(Some(block)) => diagonal_max(block, n1, n2),
         Ok(None) => 0.0,
+        Err(_) if flavor == BoundFlavor::Tight => 0.0,
         Err(status) => {
             return Err(FerricError::Libint(format!(
                 "Schwarz bound: the table engine refused shell quartet ({i}{j}|{i}{j}) \
@@ -213,7 +262,7 @@ fn schwarz_pair(
     };
     // `scale` is exactly 1.0 for every table-free operator (x * 1.0 is
     // bit-identical); see `bound_inflation` for the terfc value.
-    Ok((maxv.sqrt() * scale).max(SCHWARZ_Q_FLOOR))
+    Ok(flavor.finish(maxv.sqrt() * scale))
 }
 
 /// Operator gate of [`schwarz`]; the reasoning for each arm is in the comments.
@@ -327,15 +376,27 @@ fn check_operator_supported(op: Operator, prep: &PreparedBasis) -> Result<(), Fe
 ///    basis whose quartets exceed the table depth is refused up front.
 pub fn schwarz(op: Operator, prep: &PreparedBasis) -> Result<Array2<f64>, FerricError> {
     check_operator_supported(op, prep)?;
+    pair_table(op, prep, BoundFlavor::Schwarz)
+}
+
+/// The shell-pair factor table of `flavor` (no operator gate: [`schwarz`]
+/// applies it for [`BoundFlavor::Schwarz`]). See [`schwarz`] for the parallel
+/// layout; every `(i, j)` is written once, so the table is bit-identical to
+/// the serial loop at any thread count.
+fn pair_table(
+    op: Operator,
+    prep: &PreparedBasis,
+    flavor: BoundFlavor,
+) -> Result<Array2<f64>, FerricError> {
     let nsh = prep.nshells();
-    let scale = bound_inflation(op);
+    let scale = flavor.scale(op);
     let mut qmat = Array2::zeros((nsh, nsh));
 
     if nsh < PAR_SCHWARZ_SHELL_THRESHOLD {
-        let mut eng = Engine::new_2e(op, prep, SCHWARZ_TABLE_PRECISION)?;
+        let mut eng = Engine::new_2e(op, prep, flavor.precision())?;
         for i in 0..nsh {
             for j in 0..=i {
-                let q = schwarz_pair(&mut eng, prep, i, j, scale)?;
+                let q = schwarz_pair(&mut eng, prep, i, j, flavor, scale)?;
                 qmat[(i, j)] = q;
                 qmat[(j, i)] = q;
             }
@@ -347,7 +408,7 @@ pub fn schwarz(op: Operator, prep: &PreparedBasis) -> Result<Array2<f64>, Ferric
 
     // Validate engine construction once up front so worker-side construction
     // can't fail (mirrors schwarz3_aux below).
-    Engine::new_2e(op, prep, SCHWARZ_TABLE_PRECISION)?;
+    Engine::new_2e(op, prep, flavor.precision())?;
 
     // Parallelize over ROW BLOCKS, not individual shell pairs. libint2 engine
     // construction is expensive AND serialized behind a global ctor mutex in the
@@ -378,15 +439,12 @@ pub fn schwarz(op: Operator, prep: &PreparedBasis) -> Result<Array2<f64>, Ferric
     let blocks: Vec<Result<Vec<(usize, usize, f64)>, FerricError>> = row_blocks
         .par_iter()
         .map_init(
-            || {
-                Engine::new_2e(op, prep, SCHWARZ_TABLE_PRECISION)
-                    .expect("2e engine (pre-validated)")
-            },
+            || Engine::new_2e(op, prep, flavor.precision()).expect("2e engine (pre-validated)"),
             |eng, &(i0, i1)| {
                 let mut out = Vec::with_capacity((i1 - i0) * (i1 + 1));
                 for i in i0..i1 {
                     for j in 0..=i {
-                        out.push((i, j, schwarz_pair(eng, prep, i, j, scale)?));
+                        out.push((i, j, schwarz_pair(eng, prep, i, j, flavor, scale)?));
                     }
                 }
                 Ok(out)
@@ -438,53 +496,154 @@ const PAR_AUX_SHELL_THRESHOLD: usize = 64;
 /// disjoint across workers; `into_par_iter().map().collect()` is
 /// order-preserving, giving a `Vec` bit-identical to the serial loop.
 pub fn schwarz3_aux(op: Operator, dfbs: &PreparedBasis) -> Result<Vec<f64>, FerricError> {
+    aux_table(op, dfbs, BoundFlavor::Schwarz)
+}
+
+/// `sqrt(max_a |(P_a|P_a)|)` of one aux shell from its `(P|P)` block, times
+/// `scale`, finished by the flavor.
+fn aux_factor(block: &[f64], np: usize, flavor: BoundFlavor, scale: f64) -> f64 {
+    let mut maxv = 0.0f64;
+    for a in 0..np {
+        let v = block[a * np + a].abs();
+        if v > maxv {
+            maxv = v;
+        }
+    }
+    flavor.finish(maxv.sqrt() * scale)
+}
+
+/// The per-aux-shell factors of `flavor`; see [`schwarz3_aux`] for the
+/// parallel layout (order-preserving, bit-identical to the serial loop).
+fn aux_table(
+    op: Operator,
+    dfbs: &PreparedBasis,
+    flavor: BoundFlavor,
+) -> Result<Vec<f64>, FerricError> {
     let nsh = dfbs.nshells();
     let dims = dfbs.shell_dims();
-    let scale = bound_inflation(op);
+    let scale = flavor.scale(op);
 
     if nsh < PAR_AUX_SHELL_THRESHOLD {
-        let mut eng = Engine::new_2center(op, dfbs, SCHWARZ_TABLE_PRECISION)?;
+        let mut eng = Engine::new_2center(op, dfbs, flavor.precision())?;
         let mut q3 = vec![0.0f64; nsh];
         for p in 0..nsh {
-            let block = eng.compute_eri2(dfbs, p, p);
-            let np = dims[p];
             // (P_a | P_a) lives on the diagonal of the np×np block.
-            let mut maxv = 0.0f64;
-            for a in 0..np {
-                let v = block[a * np + a].abs();
-                if v > maxv {
-                    maxv = v;
-                }
-            }
-            q3[p] = (maxv.sqrt() * scale).max(SCHWARZ_Q_FLOOR);
+            q3[p] = aux_factor(eng.compute_eri2(dfbs, p, p), dims[p], flavor, scale);
         }
         return Ok(q3);
     }
 
     use rayon::prelude::*;
-    Engine::new_2center(op, dfbs, SCHWARZ_TABLE_PRECISION)?;
+    Engine::new_2center(op, dfbs, flavor.precision())?;
     let q3: Vec<f64> = (0..nsh)
         .into_par_iter()
         .map_init(
             || {
-                Engine::new_2center(op, dfbs, SCHWARZ_TABLE_PRECISION)
+                Engine::new_2center(op, dfbs, flavor.precision())
                     .expect("2-center engine (pre-validated)")
             },
-            |eng, p| {
-                let block = eng.compute_eri2(dfbs, p, p);
-                let np = dims[p];
-                let mut maxv = 0.0f64;
-                for a in 0..np {
-                    let v = block[a * np + a].abs();
-                    if v > maxv {
-                        maxv = v;
-                    }
-                }
-                (maxv.sqrt() * scale).max(SCHWARZ_Q_FLOOR)
-            },
+            |eng, p| aux_factor(eng.compute_eri2(dfbs, p, p), dims[p], flavor, scale),
         )
         .collect();
     Ok(q3)
+}
+
+/// The Schwarz-type shell-pair bounds of one operator and basis, computed
+/// once: the `nsh × nsh` factor table `Q` and its per-shell row maxima.
+///
+/// The one builder of these tables: [`BoundFlavor::Schwarz`] is [`schwarz`]
+/// (the direct, DF and LinK screens), [`BoundFlavor::Tight`] the QQR-3 seed.
+/// A bound table that is not a Schwarz diagonal (a LinK `Bound`'s
+/// `sqrt(estimate(i, j, i, j))`) enters through [`Self::from_table`].
+/// [`crate::shell_pairs::ShellPairSet`] is built over [`Self::q`].
+#[derive(Clone, Debug)]
+pub struct ShellBounds {
+    q: Array2<f64>,
+    row_max: Vec<f64>,
+}
+
+impl ShellBounds {
+    /// The table of `flavor` for `op` over `prep`'s shells.
+    pub fn compute(
+        op: Operator,
+        prep: &PreparedBasis,
+        flavor: BoundFlavor,
+    ) -> Result<Self, FerricError> {
+        let q = match flavor {
+            BoundFlavor::Schwarz => schwarz(op, prep)?,
+            BoundFlavor::Tight => pair_table(op, prep, flavor)?,
+        };
+        Ok(Self::from_table(q))
+    }
+
+    /// Wrap an already computed square bound table.
+    ///
+    /// # Panics
+    /// If `q` is not square.
+    pub fn from_table(q: Array2<f64>) -> Self {
+        assert_eq!(
+            q.nrows(),
+            q.ncols(),
+            "ShellBounds: the table must be square"
+        );
+        let row_max = q
+            .rows()
+            .into_iter()
+            .map(|row| row.iter().fold(0.0f64, |m, &x| m.max(x)))
+            .collect();
+        Self { q, row_max }
+    }
+
+    /// The per-aux-shell factors `sqrt(max_a |(P_a|P_a)|)` of `flavor` for
+    /// `op` over the aux basis `dfbs` ([`schwarz3_aux`] for
+    /// [`BoundFlavor::Schwarz`]).
+    pub fn aux(
+        op: Operator,
+        dfbs: &PreparedBasis,
+        flavor: BoundFlavor,
+    ) -> Result<Vec<f64>, FerricError> {
+        aux_table(op, dfbs, flavor)
+    }
+
+    /// The per-aux-shell factors `max_{a ∈ P} sqrt(|v[a, a]|)` read off an
+    /// already built aux metric `v` (no engine call); shell `P` covers
+    /// functions `offs[P]..offs[P] + dims[P]`. Their maximum is
+    /// [`crate::three_index_source::pair_screen::aux_schwarz_max`] of `v`.
+    pub fn aux_from_metric(v: &Array2<f64>, dims: &[usize], offs: &[usize]) -> Vec<f64> {
+        dims.iter()
+            .zip(offs)
+            .map(|(&n, &o)| {
+                (o..o + n)
+                    .map(|a| v[(a, a)].abs().sqrt())
+                    .fold(0.0_f64, f64::max)
+            })
+            .collect()
+    }
+
+    /// The `nsh × nsh` factor table.
+    pub fn q(&self) -> &Array2<f64> {
+        &self.q
+    }
+
+    /// `row_max()[s] = max_t Q[s, t]` (a fold from `0.0`).
+    pub fn row_max(&self) -> &[f64] {
+        &self.row_max
+    }
+
+    /// The largest factor (`0.0` for no shells).
+    pub fn max(&self) -> f64 {
+        self.row_max.iter().fold(0.0f64, |m, &x| m.max(x))
+    }
+
+    /// Number of shells.
+    pub fn nshells(&self) -> usize {
+        self.row_max.len()
+    }
+
+    /// The table and the row maxima, by value.
+    pub fn into_parts(self) -> (Array2<f64>, Vec<f64>) {
+        (self.q, self.row_max)
+    }
 }
 
 #[cfg(test)]
@@ -566,7 +725,15 @@ mod tests {
         let mut qmat = Array2::zeros((nsh, nsh));
         for i in 0..nsh {
             for j in 0..=i {
-                let q = super::schwarz_pair(&mut eng, prep, i, j, bound_inflation(op)).unwrap();
+                let q = super::schwarz_pair(
+                    &mut eng,
+                    prep,
+                    i,
+                    j,
+                    BoundFlavor::Schwarz,
+                    bound_inflation(op),
+                )
+                .unwrap();
                 qmat[(i, j)] = q;
                 qmat[(j, i)] = q;
             }
@@ -812,10 +979,11 @@ mod tests {
         assert!(eng
             .compute_quartet_checked(&prep, shell, shell, shell, shell)
             .is_err());
-        let e = schwarz_pair(&mut eng, &prep, shell, shell, 1.0).expect_err("must not floor");
+        let e = schwarz_pair(&mut eng, &prep, shell, shell, BoundFlavor::Schwarz, 1.0)
+            .expect_err("must not floor");
         assert!(format!("{e:?}").contains("refused"), "{e:?}");
         // a table-free Coulomb block that is genuinely fine is unaffected
         let mut c = Engine::new_2e(Operator::coulomb(), &prep, SCHWARZ_TABLE_PRECISION).unwrap();
-        assert!(schwarz_pair(&mut c, &prep, 0, 0, 1.0).unwrap() > 0.0);
+        assert!(schwarz_pair(&mut c, &prep, 0, 0, BoundFlavor::Schwarz, 1.0).unwrap() > 0.0);
     }
 }

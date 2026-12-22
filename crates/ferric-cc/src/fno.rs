@@ -323,7 +323,7 @@ fn fno_reference_impl(
     // Dressed RI factors B^P_ia, laid out [i][P][a] so each i is a matrix.
     let c_occ = c.slice(s![.., first_occ..nocc_total]).to_owned();
     let c_vir = c.slice(s![.., nocc_total..nocc_total + nv]).to_owned();
-    let b_pia = DressedRi::new(op, obs, dfbs)?.block(&c_occ, &c_vir);
+    let b_pia = DressedRi::new(op, obs, dfbs)?.block(&c_occ, &c_vir)?;
     let b_ipa: Array3<f64> = b_pia
         .view()
         .permuted_axes([1, 0, 2])

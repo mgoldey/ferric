@@ -147,7 +147,7 @@ fn add_back_chunk(cap: Option<usize>, n_disc: usize, nvir: usize) -> Result<usiz
              {n_disc} discarded pairs, budget is {cap} B"
         )));
     }
-    Ok((cap / blk.max(1)).min(n_disc).max(1))
+    Ok(ferric_core::memory::plan::WidthRule::up_to(n_disc).width_within(cap, blk.max(1)))
 }
 
 /// Rotate the occupied index of `b_ov`: `B'^P_{i'a} = sum_i U_{i i'} B^P_{ia}`.

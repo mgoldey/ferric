@@ -794,6 +794,16 @@ spilled to disk, recomputed on demand (the DFT grid AO cache) or refused with
 a `MemoryBudgetError` naming it (for example `run_rimp2` and `run_ccsd`).
 Unset, the budget is `FERRIC_MEM_BUDGET_GB`, else 0.8 × available memory.
 
+`ferric.set_storage(storage=None, scratch_dir=None)` is the process-wide form of
+`[memory] storage` (`"auto"`, `"memory"`, `"disk"` or `"recompute"`) and `[memory] scratch_dir`.
+It applies to every later call; an argument left `None` returns to
+`FERRIC_STORAGE` / `FERRIC_SCRATCH_DIR`, else `auto` and `$TMPDIR`. An unknown
+value or a missing directory raises `ValueError`. `ferric.storage_policy()` and
+`ferric.scratch_dir()` report what is in force. All storage modes give identical
+bits; a disk-backed tensor needs the larger of 2 GB and 2% of the scratch free
+space as headroom, and a run that cannot have it is refused naming
+`scratch_dir`.
+
 For the duration of the call ferric also installs the process-wide ledger the
 CLI uses, with the budget as its capacity, and removes it when the call returns
 or raises. The large allocations reserve their bytes from it, so two of them

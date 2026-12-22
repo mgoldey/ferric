@@ -296,7 +296,6 @@ use crate::dft::{
     build_response_grid, BlochAoHess, BlochPhase, LatticeAoHess, PeriodicDftError, PeriodicGrid,
     PeriodicGridConfig, DEFAULT_AO_THRESHOLD,
 };
-use crate::grad::ao_atoms;
 use crate::hcore::kpoint::PeriodicHcoreK;
 use crate::hcore::PeriodicHcoreConfig;
 use crate::kgrad::{
@@ -1448,7 +1447,7 @@ pub fn kpoint_rks_gradient(
         gga,
         mgga,
         kpts: mesh.kpts().to_vec(),
-        aoat: ao_atoms(prep),
+        aoat: prep.ao_to_atom(),
         grid: &cfg.grid,
         ao_threshold: cfg.ao_threshold,
         max_live_chunks: cfg.max_live_chunks,

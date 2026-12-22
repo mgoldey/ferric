@@ -21,6 +21,7 @@ use crate::screening::SchwarzBounds;
 use ferric_core::memory::pool::{self, Reservation};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::shell_pairs::{PairCut, PairOrder, ShellPairSet, Triangle};
 use ndarray::{Array2, CowArray, Ix2};
 
 // Memory planes of a derivative walk. Every buffer of a walk that grows with
@@ -568,12 +569,12 @@ impl Weight {
 
 /// The screened canonical shell quartets `(s1 s2|s3 s4)`, `s1 ≥ s2`,
 /// `s3 ≥ s4`, `(s3, s4) ≤ (s1, s2)`, of one derivative contraction: a
-/// quartet is kept unless `Q12·Q34·w < cut` ([`Weight`]).
+/// quartet is kept iff `Q12·Q34·w > cut` ([`Weight`]).
 ///
 /// The work list is the canonical shell pairs that can be in a kept quartet
-/// (`Q·max Q·max w ≥ cut`), in canonical order; a bra pair's kets are the
-/// list's prefix up to it, so the quartets come in the order of the
-/// canonical four-fold loop. The bra pairs are split into contiguous groups
+/// (`Q·max Q·max w > cut`, the one shell-pair keep rule), in canonical
+/// order; a bra pair's kets are the list's prefix up to it, so the quartets
+/// come in the order of the canonical four-fold loop. The bra pairs are split into contiguous groups
 /// of about equal candidate count; the groups are a pure function of the
 /// list, so a caller that folds per-group partials in group order gets the
 /// same bits at any thread count.
@@ -582,7 +583,7 @@ pub(crate) struct QuartetWalk<'b> {
     weight: Weight,
     wmax: f64,
     cut: f64,
-    pairs: Vec<(usize, usize)>,
+    pairs: ShellPairSet,
     groups: Vec<std::ops::Range<usize>>,
     /// The `shell-block density bound` and `shell-pair work list` planes,
     /// held for the walk's lifetime.
@@ -590,7 +591,7 @@ pub(crate) struct QuartetWalk<'b> {
 }
 
 impl<'b> QuartetWalk<'b> {
-    /// The walk of `bounds` under `weight`, keeping `Q12·Q34·w ≥ cut`, in at
+    /// The walk of `bounds` under `weight`, keeping `Q12·Q34·w > cut`, in at
     /// most `target_groups` groups; its tables are charged under `plane`
     /// (refused by name when the pool cannot hold them).
     pub(crate) fn new(
@@ -605,23 +606,21 @@ impl<'b> QuartetWalk<'b> {
             weight.bytes(),
         )?;
         let q = &bounds.q;
-        let nsh = q.nrows();
         let wmax = weight.max();
         let qmax = q.iter().cloned().fold(0.0f64, f64::max);
-        let mut pairs = Vec::new();
-        for s1 in 0..nsh {
-            for s2 in 0..=s1 {
-                if q[(s1, s2)] * qmax * wmax >= cut && wmax > 0.0 {
-                    pairs.push((s1, s2));
-                }
-            }
-        }
-        let list_charge = pool::reserve_global(
-            &format!("{plane} shell-pair work list"),
-            pairs
-                .len()
-                .saturating_mul(std::mem::size_of::<(usize, usize)>()),
-        )?;
+        // `Q·max Q·max w > cut`; nothing when the weight is zero.
+        let pairs = if wmax > 0.0 {
+            ShellPairSet::build(
+                q.view(),
+                &PairCut::above(cut, &[qmax, wmax]),
+                Triangle::Lower,
+                PairOrder::RowMajor,
+            )
+        } else {
+            ShellPairSet::all(0, Triangle::Lower)
+        };
+        let list_charge =
+            pool::reserve_global(&format!("{plane} shell-pair work list"), pairs.heap_bytes())?;
         let groups = balanced_groups(pairs.len(), target_groups);
         Ok(QuartetWalk {
             q,
@@ -653,11 +652,11 @@ impl<'b> QuartetWalk<'b> {
         mut f: impl FnMut(usize, usize, usize, usize),
     ) {
         for i in self.groups[g].clone() {
-            let (s1, s2) = self.pairs[i];
+            let (s1, s2) = self.pairs.get(i);
             let q12 = self.q[(s1, s2)];
-            for &(s3, s4) in &self.pairs[..=i] {
+            for (s3, s4) in (0..=i).map(|k| self.pairs.get(k)) {
                 let qq = q12 * self.q[(s3, s4)];
-                if qq * self.wmax < self.cut || qq * self.weight.at(s1, s2, s3, s4) < self.cut {
+                if qq * self.wmax <= self.cut || qq * self.weight.at(s1, s2, s3, s4) <= self.cut {
                     continue;
                 }
                 f(s1, s2, s3, s4);

@@ -53,12 +53,12 @@ pub(crate) fn eri3_checked(
 /// Blocked MO-basis 3-center Coulomb integrals (P|pq), shape
 /// (naux, n_left, n_right), for arbitrary coefficient matrices `c_left` /
 /// `c_right` of shape (n_bf, n_*) — e.g. localized occupieds × canonical
-/// virtuals. Unlike `compute_eri3`, the naux·n_bf² AO tensor is NEVER
-/// materialized: raw aux-row blocks are generated under `memory_budget_gb`
-/// and transformed immediately (`eri3_mo_ov_blocked`, bit-identical to the
-/// dense path). This is what makes C32+/cc-pVDZ domain prototyping possible
-/// from Python — the dense AO tensor is ~13 GB there. ECPs applied first,
-/// matching `run_rhf`.
+/// virtuals. Unlike `compute_eri3`, the naux·n_bf² AO tensor is held only
+/// within `memory_budget_gb`: in core when it fits, packed, or on scratch
+/// disk, and MO-transformed one block at a time (`eri3_mo_ov_blocked`,
+/// bit-identical to the dense path on every tier). This is what makes
+/// C32+/cc-pVDZ domain prototyping possible from Python — the dense AO tensor
+/// is ~13 GB there. ECPs applied first, matching `run_rhf`.
 /// Resolve a low-level operator spec: name + RAW Bohr-native parameters
 /// (unlike the run_* wrappers, which take Angstrom units). omega in Bohr^-1,
 /// r0 in Bohr. "terfc"/"terf" with omega=None use the Dutoi-linked
@@ -608,7 +608,60 @@ pub(crate) fn add_build_identity(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build_info, m)?)?;
     m.add_function(wrap_pyfunction!(_set_libint_max_am_for_test, m)?)?;
     m.add_function(wrap_pyfunction!(set_blas_threads, m)?)?;
-    m.add_function(wrap_pyfunction!(blas_threads, m)?)
+    m.add_function(wrap_pyfunction!(blas_threads, m)?)?;
+    m.add_function(wrap_pyfunction!(set_storage, m)?)?;
+    m.add_function(wrap_pyfunction!(storage_policy, m)?)?;
+    m.add_function(wrap_pyfunction!(scratch_dir, m)?)
+}
+
+/// Set where tensors that do not fit the memory budget live, and the directory
+/// for their scratch files, for the rest of the process (the Python form of
+/// ``[memory] storage`` / ``[memory] scratch_dir``).
+///
+/// ``storage`` is ``"auto"`` (memory when the plan fits, else disk, else
+/// recomputed), ``"memory"`` (never use disk), ``"disk"`` (every movable tensor
+/// on disk) or ``"recompute"`` (every recomputable tensor regenerated per panel,
+/// the rest on disk); all modes give bit-identical results. ``scratch_dir`` must
+/// exist and be a directory. An argument left ``None`` is cleared back to the
+/// ``FERRIC_STORAGE`` / ``FERRIC_SCRATCH_DIR`` env, else the default (``auto``;
+/// ``$TMPDIR``, else ``/tmp``).
+#[pyfunction]
+#[pyo3(signature = (storage=None, scratch_dir=None))]
+pub(crate) fn set_storage(storage: Option<&str>, scratch_dir: Option<&str>) -> PyResult<()> {
+    let policy = storage
+        .map(ferric_cli::parse_storage_policy)
+        .transpose()
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let dir = scratch_dir
+        .map(ferric_cli::check_scratch_dir)
+        .transpose()
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    ferric_tensors::store::set_storage_policy(policy);
+    ferric_tensors::store::set_scratch_dir(dir);
+    Ok(())
+}
+
+/// The storage policy in force (``"auto"``, ``"memory"``, ``"disk"`` or ``"recompute"``): the
+/// :func:`set_storage` value, else ``FERRIC_STORAGE``, else ``"auto"``.
+#[pyfunction]
+pub(crate) fn storage_policy() -> PyResult<&'static str> {
+    use ferric_tensors::store::StoragePolicy;
+    Ok(
+        match ferric_tensors::store::storage_policy().map_err(make_err)? {
+            StoragePolicy::Auto => "auto",
+            StoragePolicy::Memory => "memory",
+            StoragePolicy::Disk => "disk",
+            StoragePolicy::Recompute => "recompute",
+        },
+    )
+}
+
+/// The directory scratch files are created in now (see :func:`set_storage`).
+#[pyfunction]
+pub(crate) fn scratch_dir() -> String {
+    ferric_tensors::store::scratch_dir()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Set the OpenBLAS thread count for serial sections (the per-iteration Fock

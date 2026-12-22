@@ -35,7 +35,6 @@ use crate::w_pdep;
 use crate::{GwConfig, GwResult};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
-use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
 use ferric_rpa::PdepRpaResult;
 use ferric_scf::ScfResult;
 
@@ -267,7 +266,7 @@ impl ScreenedCache {
         m_proj: &ndarray::Array3<f64>,
         inv_diel_freq: &[Array2<f64>],
     ) -> Result<Option<Self>, FerricError> {
-        let (m_modes, n_act) = (m_proj.shape()[0], m_proj.shape()[2]);
+        let n_act = m_proj.shape()[2];
         let n_quad = inv_diel_freq.len();
         let bytes = crate::budget::screened_cache_bytes(rows.len(), n_act, n_quad);
         let what = format!(
@@ -281,10 +280,9 @@ impl ScreenedCache {
                 None => return Ok(None),
             },
         };
-        let gate = charge_qp_sweep_scratch(m_modes, n_act, n_quad, 0);
-        let w_nk = run_qp_sweep(label, rows, &gate, |_, &row| {
-            Ok(screened_elements_timed(row, m_proj, inv_diel_freq))
-        })?;
+        let timer = crate::timing::SweepTimer::start(label);
+        let w_nk = screened_rows_timed(rows, m_proj, inv_diel_freq);
+        timer.end();
         Ok(Some(Self {
             w_nk,
             _charge: charge,
@@ -505,29 +503,86 @@ fn sigma_c_from_screened(
 }
 
 /// Screened matrix elements `W_{mn}(iω_k) = Mᵀ_{mn} · W̃_d(iω_k) · M_{mn}` for
-/// every active `n` and every matrix in `w_tilde` (one GEMM per matrix).
-/// Returns `(n_act, w_tilde.len())`.
+/// every active `n` and every matrix in `w_tilde`: [`screened_elements_rows`]
+/// of the one state `m_idx`. Returns `(n_act, w_tilde.len())`.
 pub(crate) fn screened_elements(
     m_idx: usize,
     m_proj: &ndarray::Array3<f64>,
     w_tilde: &[Array2<f64>],
 ) -> Array2<f64> {
-    // For a fixed m_idx, V = M[:, m_idx, :] is (m_modes × n_act); W̃_d(iω_k)
-    // depends only on k and V only on n, so the per-(n,k) quadratic form
-    // vᵀ·W̃_d·v is one BLAS3 GEMM per frequency:
-    //   WV_k = W̃_d(iω_k) · V ;  W_{n,k} = Σ_α V[α,n] · WV_k[α,n].
-    let v = m_proj.index_axis(ndarray::Axis(1), m_idx); // (m_modes, n_act)
-    let v = v.as_standard_layout(); // ensure contiguous for GEMM
-    let n_act = v.ncols();
-    let mut w_nk = Array2::<f64>::zeros((n_act, w_tilde.len()));
-    // `v` is loop-invariant: materialize the owned copy once.
-    let v_owned = v.to_owned();
-    for (k, wt) in w_tilde.iter().enumerate() {
-        let wv = with_blas_threads(opt_in_blas_threads(), || wt.dot(&v)); // (m_modes, n_act)
-        let col = (&v_owned * &wv).sum_axis(ndarray::Axis(0)); // (n_act,)
-        w_nk.column_mut(k).assign(&col);
+    screened_elements_rows(&[m_idx], m_proj, w_tilde)
+        .pop()
+        .expect("one state in, one out")
+}
+
+/// States per batch of [`screened_elements_rows`]: the most whose gathered
+/// `V` and product `W̃_k·V` (`2·m_modes·n_act` doubles each) fit a quarter
+/// of the memory budget, from the shape and the budget alone. The width only
+/// splits GEMM columns, never the length of a sum.
+pub(crate) fn screened_batch_states(m_modes: usize, n_act: usize, n_states: usize) -> usize {
+    let budget = ferric_core::memory::resolve_budget_bytes(None);
+    ferric_core::memory::plan::WidthRule::up_to(n_states.max(1)).width_within(
+        budget / 4,
+        2usize
+            .saturating_mul(m_modes)
+            .saturating_mul(n_act)
+            .saturating_mul(8)
+            .max(1),
+    )
+}
+
+/// `screened_elements` for the `m_proj` rows `rows` at once, one
+/// `(n_act, w_tilde.len())` per row in order.
+///
+/// `V = [M[:, r, :] for r in rows]` is gathered once as one
+/// `(m_modes, n_rows·n_act)` matrix, and each frequency is ONE GEMM
+/// `WV_k = W̃_d(iω_k)·V` over every state's columns (column-parallel,
+/// [`ferric_core::linalg::par_gemm_into`]), then
+/// `W_{(r,n),k} = Σ_α V[α,(r,n)]·WV_k[α,(r,n)]` column by column, α in
+/// order. So the parallelism is the GEMM's columns, not the number of
+/// states; the rows are taken in batches of `screened_batch_states`.
+///
+/// Exactness: the batch stacks columns (N) only; the sums over `α` and `β`
+/// are the same length either way, so a batched element and a single-state
+/// one are both within the a-priori `γ_{2m}` rounding bound of the exact
+/// sum (`screened_rows_match_a_compensated_reference`); the last bit can
+/// differ between them, as the BLAS kernel may change with N. The batch is
+/// fixed by the shape and the budget, and the GEMM's fixed column blocks
+/// make it independent of the thread count.
+///
+/// Cost: `2·n_quad·m_modes²·n_rows·n_act` FLOPs (unchanged), memory
+/// `2·m_modes·batch·n_act` doubles plus the result.
+pub fn screened_elements_rows(
+    rows: &[usize],
+    m_proj: &ndarray::Array3<f64>,
+    w_tilde: &[Array2<f64>],
+) -> Vec<Array2<f64>> {
+    let (m_modes, n_act) = (m_proj.shape()[0], m_proj.shape()[2]);
+    let n_quad = w_tilde.len();
+    let batch = screened_batch_states(m_modes, n_act, rows.len());
+    let mut out = Vec::with_capacity(rows.len());
+    for chunk in rows.chunks(batch.max(1)) {
+        let ncols = chunk.len() * n_act;
+        let mut v = Array2::<f64>::zeros((m_modes, ncols));
+        for (s, &r) in chunk.iter().enumerate() {
+            v.slice_mut(ndarray::s![.., s * n_act..(s + 1) * n_act])
+                .assign(&m_proj.index_axis(ndarray::Axis(1), r));
+        }
+        let mut w = Array2::<f64>::zeros((ncols, n_quad));
+        let mut wv = Array2::<f64>::zeros((m_modes, ncols));
+        for (k, wt) in w_tilde.iter().enumerate() {
+            ferric_core::linalg::par_gemm_into(1.0, &wt.view(), &v.view(), 0.0, wv.view_mut());
+            let col = (&v * &wv).sum_axis(ndarray::Axis(0));
+            w.column_mut(k).assign(&col);
+        }
+        for s in 0..chunk.len() {
+            out.push(
+                w.slice(ndarray::s![s * n_act..(s + 1) * n_act, ..])
+                    .to_owned(),
+            );
+        }
     }
-    w_nk
+    out
 }
 
 /// `ln(1e6)`: where `n·ln ρ(x0)` exceeds it, [`ProductQuadrature`] uses the
@@ -804,6 +859,19 @@ pub(crate) fn sigma_c_at_nodes(
     )
 }
 
+/// [`screened_elements_rows`] under the QP sweep's `screened_elements` counter.
+pub(crate) fn screened_rows_timed(
+    rows: &[usize],
+    m_proj: &ndarray::Array3<f64>,
+    inv_diel_freq: &[Array2<f64>],
+) -> Vec<Array2<f64>> {
+    use crate::timing::{part_end, part_start, SweepPart};
+    let t = part_start();
+    let w = screened_elements_rows(rows, m_proj, inv_diel_freq);
+    part_end(SweepPart::Screened, t);
+    w
+}
+
 /// [`screened_elements`] under the QP sweep's `screened_elements` counter.
 pub(crate) fn screened_elements_timed(
     m_loc: usize,
@@ -858,6 +926,7 @@ fn sigma_c_at_nodes_from_screened(
 /// HOMO−2: +136, −102, −9.7 meV from the exact-Σc QP at 40, 100, 200
 /// points), the product rule is within 0.004 meV from 40 points on.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(feature = "mpi"), allow(dead_code))]
 pub(crate) fn solve_qp_for_mo(
     m_loc: usize,
     eps_m_mf: f64,
@@ -1336,7 +1405,30 @@ pub fn run_g0w0(
     // is a sequential FP accumulation (`inner += ...`, then `sigma += ...`)
     // feeding a Newton root-find that is fragile near Σc poles, so reordering
     // the summation would perturb eps_qp in a thread-count-dependent way.
-    let solve_one = |_: usize, &mo_abs: &usize| {
+    // Every state's screened elements in one batched pass (one GEMM per
+    // frequency over all states' columns, `screened_elements_rows`), when
+    // every state has a row and the pool holds the elements; otherwise each
+    // state builds its own in the sweep (to rounding: the pool's state picks
+    // the GEMM width, never the sums).
+    let state_rows: Option<Vec<usize>> = mo_indices
+        .iter()
+        .map(|&mo_abs| {
+            mo_abs
+                .checked_sub(first_act)
+                .and_then(|m_loc| mo_b.row_of(m_loc).ok())
+        })
+        .collect();
+    let cache = match &state_rows {
+        Some(rows) => ScreenedCache::build(
+            "gw:screened_cache(G0W0, batched)",
+            rows,
+            &m_proj,
+            inv_diel_freq,
+        )?,
+        None => None,
+    };
+    let product = ProductQuadrature::from_scaled_gauss_legendre(&quad_freqs, &quad_weights);
+    let solve_one = |idx: usize, &mo_abs: &usize| {
         if mo_abs < first_act {
             return Err(FerricError::General(format!(
                 "qp_mos index {mo_abs} is in the frozen-core block"
@@ -1351,19 +1443,25 @@ pub fn run_g0w0(
         let shift = vxc_diag
             .map(|v| sigma_x_all[row] - v[mo_abs])
             .unwrap_or(0.0);
-        let (eps_qp_m, sc_final, z_renorm, converged) = solve_qp_for_mo(
-            row,
-            eps_m,
-            &m_proj,
-            inv_diel_freq,
-            &quad_weights,
-            &quad_freqs,
+        let w_nk_owned;
+        let w_nk = match cache.as_ref() {
+            Some(c) => c.state(idx),
+            None => {
+                w_nk_owned = screened_elements_timed(row, &m_proj, inv_diel_freq);
+                &w_nk_owned
+            }
+        };
+        let (eps_qp_m, sc_final, z_renorm, converged) = solve_qp_from_screened(
+            w_nk,
+            QpLevel {
+                eps_m_mf: eps_m,
+                static_shift: shift,
+            },
+            (&quad_weights, &quad_freqs),
             &mo_b.eps_act,
-            gw_cfg.pade_npts,
-            gw_cfg.qp_newton_damp,
-            ef,
-            shift,
-            contour,
+            (gw_cfg.pade_npts, gw_cfg.qp_newton_damp, ef),
+            product.as_ref(),
+            contour.map(|c| c.state(&m_proj, row)),
         )
         .map_err(|e| name_qp_state(e, mo_abs, eps_m))?;
         note_zero_sigma_c(mo_abs, eps_m, (sc_final, z_renorm));
@@ -1780,23 +1878,42 @@ pub fn run_evgw(
             (&current_pdep.quad_freqs, &current_pdep.quad_weights),
         )?;
         let contour = screen.as_ref().map(|s| s.channel(0));
+        // This iteration's screened elements of every state in one batched
+        // pass (`screened_elements_rows`), or per state in the sweep when
+        // the pool declines them (to rounding, as in G0W0).
+        let cache = ScreenedCache::build(
+            "gw:screened_cache(evGW, per iteration)",
+            &state_rows,
+            &m_proj,
+            inv_diel_freq,
+        )?;
+        let product = ProductQuadrature::from_scaled_gauss_legendre(
+            &current_pdep.quad_freqs,
+            &current_pdep.quad_weights,
+        );
         // Frozen (m_proj, W, eps_prop) snapshot ⇒ independent per-state solves.
         let solve_one = |idx: usize, &mo_abs: &usize| {
             let m_loc = mo_abs - first_act;
             let shift = static_shifts[idx];
-            solve_qp_for_mo(
-                state_rows[idx],
-                mo_b.eps_act[m_loc],
-                &m_proj,
-                inv_diel_freq,
-                &current_pdep.quad_weights,
-                &current_pdep.quad_freqs,
+            let w_nk_owned;
+            let w_nk = match cache.as_ref() {
+                Some(c) => c.state(idx),
+                None => {
+                    w_nk_owned = screened_elements_timed(state_rows[idx], &m_proj, inv_diel_freq);
+                    &w_nk_owned
+                }
+            };
+            solve_qp_from_screened(
+                w_nk,
+                QpLevel {
+                    eps_m_mf: mo_b.eps_act[m_loc],
+                    static_shift: shift,
+                },
+                (&current_pdep.quad_weights, &current_pdep.quad_freqs),
                 &eps_prop,
-                gw_cfg.pade_npts,
-                gw_cfg.qp_newton_damp,
-                ef,
-                shift,
-                contour,
+                (gw_cfg.pade_npts, gw_cfg.qp_newton_damp, ef),
+                product.as_ref(),
+                contour.map(|c| c.state(&m_proj, state_rows[idx])),
             )
         };
         // `downstream_hard = 0` here, and that is a claim about SCOPE, not an
@@ -1866,6 +1983,71 @@ pub fn run_evgw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The batched screened elements (one GEMM per frequency over every
+    /// state's columns, several column blocks wide) and the single-state
+    /// ones are both within the a-priori rounding bound of a compensated
+    /// reference sum `Σ_αβ M_α W_αβ M_β`, element by element; and the batch
+    /// is the same at 1 and 4 threads (fixed column blocks).
+    #[test]
+    fn screened_rows_match_a_compensated_reference() {
+        use ferric_core::linalg::{compensated_sum_with_abs, contraction_tolerance};
+        let (m_modes, n_states, n_act, n_quad) = (97, 6, 53, 4);
+        let mut x = 7u64;
+        let mut next = || {
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((x >> 11) as f64 / (1u64 << 53) as f64) - 0.5
+        };
+        let m_proj = ndarray::Array3::from_shape_fn((m_modes, n_states, n_act), |_| next());
+        let w_tilde: Vec<Array2<f64>> = (0..n_quad)
+            .map(|_| {
+                let a = Array2::from_shape_fn((m_modes, m_modes), |_| next());
+                &a + &a.t()
+            })
+            .collect();
+        let rows = [4usize, 0, 5, 2, 1];
+        assert!(rows.len() * n_act > ferric_core::linalg::PAR_GEMM_COL_BLOCK);
+        let at = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| screened_elements_rows(&rows, &m_proj, &w_tilde))
+        };
+        let batched = at(4);
+        let bits = |v: &[Array2<f64>]| {
+            v.iter()
+                .flat_map(|a| a.iter().map(|x| x.to_bits()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            bits(&batched),
+            bits(&at(1)),
+            "batch depends on the thread count"
+        );
+        let mut worst = 0.0_f64;
+        for (b, &r) in batched.iter().zip(&rows) {
+            let one = screened_elements(r, &m_proj, &w_tilde);
+            assert_eq!(b.dim(), (n_act, n_quad));
+            for n in 0..n_act {
+                for (k, w) in w_tilde.iter().enumerate() {
+                    let (exact, abs) = compensated_sum_with_abs((0..m_modes).flat_map(|al| {
+                        let mp = &m_proj;
+                        (0..m_modes).map(move |be| mp[(al, r, n)] * w[(al, be)] * mp[(be, r, n)])
+                    }));
+                    let tol = contraction_tolerance(2 * m_modes, 2, abs);
+                    for (got, what) in [(b[(n, k)], "batched"), (one[(n, k)], "single")] {
+                        let err = (got - exact).abs();
+                        assert!(err <= tol, "row {r} n {n} k {k} {what}: {err:e} > {tol:e}");
+                        worst = worst.max(err / tol);
+                    }
+                }
+            }
+        }
+        assert!(worst > 0.0, "vacuous: every element exact");
+    }
 
     #[test]
     fn pade_node_indices_matches_pyscf_get_ac_idx() {

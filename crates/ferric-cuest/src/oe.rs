@@ -105,26 +105,29 @@ pub(crate) fn build_session(
     let natoms = mol.atoms.len();
     let shell_params = Params::new(ffi::CUEST_AOSHELL_PARAMETERS)?;
     let mut guard = ShellGuard(Vec::with_capacity(layout.shells.len()));
-    for atom in &mol.atoms {
-        for sh in bs.for_element(atom.z).unwrap_or_default() {
-            let c = convert_shell(sh)
-                .map_err(|e| CuestError::Unsupported(format!("shell conversion: {e}")))?;
-            let mut out = std::ptr::null_mut();
-            // SAFETY: exponent/coefficient slices outlive the call (cuEST copies them).
-            check("cuestAOShellCreate", unsafe {
-                ffi::cuestAOShellCreate(
-                    h.raw(),
-                    i32::from(layout.cuest_pure),
-                    c.l as u64,
-                    c.exponents.len() as u64,
-                    c.exponents.as_ptr(),
-                    c.coefficients.as_ptr(),
-                    shell_params.raw,
-                    &mut out,
-                )
-            })?;
-            guard.0.push(out);
-        }
+    // Shells in the one ferric order (`BasisSet::shells_on`), the order
+    // `layout` was built from.
+    let located = bs
+        .shells_on(mol)
+        .map_err(|e| CuestError::Unsupported(e.to_string()))?;
+    for (_, sh) in located {
+        let c = convert_shell(sh)
+            .map_err(|e| CuestError::Unsupported(format!("shell conversion: {e}")))?;
+        let mut out = std::ptr::null_mut();
+        // SAFETY: exponent/coefficient slices outlive the call (cuEST copies them).
+        check("cuestAOShellCreate", unsafe {
+            ffi::cuestAOShellCreate(
+                h.raw(),
+                i32::from(layout.cuest_pure),
+                c.l as u64,
+                c.exponents.len() as u64,
+                c.exponents.as_ptr(),
+                c.coefficients.as_ptr(),
+                shell_params.raw,
+                &mut out,
+            )
+        })?;
+        guard.0.push(out);
     }
     let per_atom = layout.shells_per_atom(natoms);
 

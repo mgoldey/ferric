@@ -47,8 +47,8 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::mo_transform::DressedRi;
-use ferric_mp2::spinorbital::{asym_oovv, asym_same, ri_b};
+use ferric_mp2::mo_transform::{plan_ao_tensor, DressedRi};
+use ferric_mp2::spinorbital::{asym_oovv, asym_same, ri_bs};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 use ferric_tensors::{einsum, Axis, Tensor};
@@ -254,7 +254,7 @@ pub fn so_linlccd_memory_plan(
         format!("LinLCCD {variant:?} (no={no}, nv={nv} spatial)"),
     );
     plan.reserve(
-        "eri3_ao (P|mn)",
+        ferric_mp2::mo_transform::AO_TENSOR_LABEL,
         naux.saturating_mul(nbas).saturating_mul(nbas),
         Lifetime::Transient,
     );
@@ -302,12 +302,12 @@ pub fn so_linlccd_memory_plan(
             Lifetime::Transient,
         );
     }
-    // The DIIS ring: `Diis::step` clones BOTH arguments into SEPARATE
+    // The DIIS ring: `Diis::step` copies BOTH arguments into SEPARATE
     // histories every call, each one full amplitude tensor, so the steady
     // state holds 2 x diis_subspace copies. Reserved before check(): the ring
     // is filled by the loop, after the gate.
     plan.reserve(
-        "DIIS amplitude + error history (2 x diis_subspace)",
+        crate::DIIS_LABEL,
         crate::diis_history_elems(oovv_elems, diis_subspace),
         Lifetime::Resident,
     );
@@ -351,6 +351,13 @@ pub fn linlccd_spin_orbital(
     if let Some(pool) = ferric_core::memory::pool::global() {
         plan = plan.with_pool(&pool);
     }
+    let ao = plan_ao_tensor(&mut plan, shape.naux, shape.nbas)?;
+    let diis = crate::plan_diis(
+        &mut plan,
+        crate::DIIS_LABEL,
+        (2 * no).pow(2) * (2 * nv).pow(2),
+        cfg.diis_subspace,
+    )?;
     let _charge = plan.commit()?;
 
     let eps = rhf.eps_r();
@@ -361,23 +368,33 @@ pub fn linlccd_spin_orbital(
     let c_vir = c.slice(ndarray::s![.., nocc_total..]).to_owned();
 
     // V^{-1/2} metric and AO 3-center integrals under the requested operator.
-    let ri = DressedRi::new(op, obs, dfbs)?;
-    let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
+    // Every block the variant reads, in one pass over the AO tensor.
+    let ri = DressedRi::with_tier(op, obs, dfbs, ao)?;
+    let mut specs = vec![(&c_occ, &c_vir, Axis::O, Axis::V)];
+    if variant.needs_oooo() {
+        specs.push((&c_occ, &c_occ, Axis::O, Axis::O));
+    }
+    if variant.needs_vvvv() {
+        specs.push((&c_vir, &c_vir, Axis::V, Axis::V));
+    }
+    let mut b = ri_bs(&ri, &specs)?.into_iter();
+    drop(ri);
+    let b_ov = b.next().expect("b_ov was requested");
     let v_oovv = {
         let g_iajb: ArrayD<f64> = einsum!("Pia,Pjb->iajb", &b_ov, &b_ov);
         asym_oovv(&g_iajb, no, nv)
     };
+    drop(b_ov);
     let oooo = variant.needs_oooo().then(|| {
-        let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
+        let b_oo = b.next().expect("b_oo was requested");
         let g_ijkl: ArrayD<f64> = einsum!("Pij,Pkl->ijkl", &b_oo, &b_oo);
         Tensor::new(asym_same(&g_ijkl, no), [Axis::O, Axis::O, Axis::O, Axis::O])
     });
     let vvvv = variant.needs_vvvv().then(|| {
-        let b_vv = ri_b(&ri, &c_vir, &c_vir, Axis::V, Axis::V);
+        let b_vv = b.next().expect("b_vv was requested");
         let g_abcd: ArrayD<f64> = einsum!("Pab,Pcd->abcd", &b_vv, &b_vv);
         Tensor::new(asym_same(&g_abcd, nv), [Axis::V, Axis::V, Axis::V, Axis::V])
     });
-    drop(ri);
     ferric_core::memory::warn_if_rss_over("LinLCCD MO blocks built", plan.budget_bytes(), 1.1);
 
     let eo: Vec<f64> = (first_occ..first_occ + no).map(|i| eps[i]).collect();
@@ -387,6 +404,7 @@ pub fn linlccd_spin_orbital(
         &eo,
         &ev,
         cfg,
+        diis,
         &format!("LinLCCD {variant:?}"),
     )
 }
@@ -404,13 +422,15 @@ pub(crate) struct SoBlocks {
 /// ([`linlccd_spin_orbital`]) and exact-integral
 /// ([`crate::linlccd_exact::linlccd_exact`]) routes: only the provenance of
 /// the blocks differs. `eo_spatial` / `ev_spatial` are the active occupied /
-/// virtual orbital energies (expanded here, even = α, odd = β); `what`
+/// virtual orbital energies (expanded here, even = α, odd = β); `diis` is
+/// the history the driver's plan placed ([`crate::plan_diis`]); `what`
 /// names the route in the non-convergence error.
 pub(crate) fn solve_spin_orbital(
     blocks: SoBlocks,
     eo_spatial: &[f64],
     ev_spatial: &[f64],
     cfg: &CcConfig,
+    mut diis: ferric_scf::diis::Diis,
     what: &str,
 ) -> Result<CcResult, FerricError> {
     let SoBlocks { v_oovv, oooo, vvvv } = blocks;
@@ -432,7 +452,7 @@ pub(crate) fn solve_spin_orbital(
     // MP2 guess: t = <ij||ab> / D. For DriversOnly this is already the exact answer.
     let mut t = &v_oovv / &d;
     let dim = no2 * nv2;
-    let mut diis = ferric_scf::diis::Diis::new(cfg.diis_subspace.max(1));
+
     let mut e_old = 0.0;
     for iter in 0..cfg.max_iter {
         let t_t = Tensor::new(t.clone(), [Axis::O, Axis::O, Axis::V, Axis::V]);
@@ -480,7 +500,7 @@ pub(crate) fn solve_spin_orbital(
             .unwrap()
             .to_owned();
         t = diis
-            .step(&t_flat, &err_flat)
+            .try_step(&t_flat, &err_flat)?
             .into_shape_with_order(IxDyn(&[no2, no2, nv2, nv2]))
             .unwrap();
     }

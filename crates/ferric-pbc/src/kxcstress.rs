@@ -176,7 +176,6 @@ use crate::dft::{
     build_strain_grid, BlochAoStrain, BlochPhase, LatticeAoHess, PeriodicDftError, PeriodicGrid,
     DEFAULT_AO_THRESHOLD,
 };
-use crate::grad::ao_atoms;
 use crate::hcore::kpoint::PeriodicHcoreK;
 use crate::hcore::PeriodicHcoreConfig;
 use crate::kgrad::{check_fock, check_inputs, check_inputs_rsh, jk_build, KGradJk, KSpins};
@@ -512,7 +511,7 @@ impl KXcStressResponse for GridXc<'_> {
             self.ao_threshold,
             &led,
         )?;
-        if ev.nbf() != nbf || ao_atoms(self.prep).len() != nbf {
+        if ev.nbf() != nbf || self.prep.ao_to_atom().len() != nbf {
             return Err(FerricError::General(format!(
                 "k-point XC stress: lattice AO count {} != prepared basis {nbf}",
                 ev.nbf()

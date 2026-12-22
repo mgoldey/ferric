@@ -58,20 +58,28 @@
 //! density-independent, so `E` stays a quadratic form in `D` and `M` is its
 //! exact derivative.
 
+use crate::reduce::{grouped_deterministic_fold_columns, MAX_FOLD_PARTIALS};
+use ferric_core::linalg::compensated_sum_with_abs;
 use ferric_core::memory::pool::{global, reserve_global, MemoryPool, Reservation};
 use ferric_core::memory::{check_alloc, resolve_budget_bytes};
 use ferric_core::special::erf;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::md3c1e;
+use ferric_integrals::shell_pairs::{ShellPairSet, Triangle};
 use ndarray::Array2;
 use rayon::prelude::*;
 use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use rustfft::{Fft, FftPlanner};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 type C64 = Complex<f64>;
+
+/// Most pair groups the density is split into ([`GridLrCoulomb::density_groups`]):
+/// enough for load balance on one node, few enough that folding the group
+/// grids (one grid-length add per group) stays small next to the pair work.
+const DENSITY_GROUPS: usize = 64;
 
 /// Default margin (bohr) added around the outermost nuclei on every side.
 pub const DEFAULT_MARGIN: f64 = 10.0;
@@ -415,17 +423,15 @@ impl GridLrCoulomb {
             budget,
         )?;
         let shells = shells_of(prep)?;
-        let mut pairs = Vec::new();
-        for a in 0..shells.len() {
-            for b in 0..=a {
-                if !prim_pairs(&shells[a], &shells[b], &grid, beta, eps).is_empty() {
-                    pairs.push(ShellPair {
-                        a: a as u32,
-                        b: b as u32,
-                    });
-                }
-            }
-        }
+        let pairs: Vec<ShellPair> = ShellPairSet::from_fn(shells.len(), Triangle::Lower, |a, b| {
+            !prim_pairs(&shells[a], &shells[b], &grid, beta, eps).is_empty()
+        })
+        .iter()
+        .map(|(a, b)| ShellPair {
+            a: a as u32,
+            b: b as u32,
+        })
+        .collect();
         let nuclei = smoothed_nuclei(&atoms, &grid, beta);
         if nuclei.iter().any(|v| !v.is_finite()) {
             return Err(FerricError::General(format!(
@@ -493,14 +499,18 @@ impl GridLrCoulomb {
         8 * (self.nuclei.len() + self.conv.kernel.len())
     }
     /// Peak bytes one [`build`](Self::build) allocates on top of
-    /// [`memory_bytes`](Self::memory_bytes) with `threads` rayon threads: one
-    /// grid per thread plus the source and potential, two complex padded
-    /// arrays, and the AO-matrix assembly (the `nao × nao` result and the
-    /// per-pair blocks, at most another `nao × nao`). Per-worker scratch of
-    /// one primitive pair's box is not counted.
-    pub fn build_bytes(&self, threads: usize) -> usize {
+    /// [`memory_bytes`](Self::memory_bytes): the density accumulator and one
+    /// band of group grids (`density_band`, a shape-only
+    /// count), the source and potential, two complex padded arrays, and the
+    /// AO-matrix assembly (the `nao × nao` result and the per-pair blocks, at
+    /// most another `nao × nao`). Per-worker scratch of one primitive pair's
+    /// box is not counted. Independent of the thread count.
+    pub fn build_bytes(&self) -> usize {
         let [n0, n1, n2] = self.conv.big;
-        let grids = self.grid.len().saturating_mul(threads.saturating_add(2));
+        let grids = self
+            .grid
+            .len()
+            .saturating_mul(self.density_band().saturating_add(2));
         let cplx = (n0 * n1 * (n2 / 2 + 1)).saturating_mul(4);
         let ao = self.nao.saturating_mul(self.nao).saturating_mul(2);
         8usize.saturating_mul(grids.saturating_add(cplx).saturating_add(ao))
@@ -511,8 +521,8 @@ impl GridLrCoulomb {
     /// stored grids are debited too when the installed pool is not the one
     /// construction charged (a Python call opens its own pool per call, so
     /// the construction pool is gone by the time `build` runs).
-    fn admit_build(&self, threads: usize) -> Result<(Reservation, Reservation), FerricError> {
-        let scratch = self.build_bytes(threads);
+    fn admit_build(&self) -> Result<(Reservation, Reservation), FerricError> {
+        let scratch = self.build_bytes();
         let label = "grid long-range Coulomb: build scratch";
         check_alloc(
             label,
@@ -549,16 +559,17 @@ impl GridLrCoulomb {
                 n = self.nao
             )));
         }
-        let threads = rayon::current_num_threads().max(1);
-        let _scratch = self.admit_build(threads)?;
+        let _scratch = self.admit_build()?;
         let rho = self.density_on_grid(d);
         let h3 = self.grid.h.powi(3);
-        let electrons = rho.par_iter().sum::<f64>() * h3;
+        // Compensated serial sums: O(grid) next to the FFTs, a fixed order
+        // (so no thread-count dependence), and error ≈ 2u·Σ|t|.
+        let electrons = compensated_sum_with_abs(rho.iter().copied()).0 * h3;
         let src: Vec<f64> = self.nuclei.iter().zip(&rho).map(|(n, r)| n - r).collect();
         drop(rho);
         let v = self.conv.potential(&src);
-        let energy =
-            0.5 * h3 * src.par_iter().zip(&v).map(|(s, v)| s * v).sum::<f64>() - self.self_energy;
+        let sv = compensated_sum_with_abs(src.iter().zip(&v).map(|(s, v)| s * v)).0;
+        let energy = 0.5 * h3 * sv - self.self_energy;
         let matrix = self.matrix_from_potential(&v);
         Ok(GridLrBuild {
             matrix,
@@ -567,27 +578,47 @@ impl GridLrCoulomb {
         })
     }
 
-    /// `ρ̃(g) = Σ_μν D_μν ρ̃_μν(g)` on the grid.
+    /// Groups the pair list is split into for the density: contiguous runs
+    /// of pairs, each summed serially onto its own grid. A shape-only count,
+    /// so the per-point addition order, and the bits, never depend on the
+    /// thread count or the scheduling.
+    fn density_groups(&self) -> usize {
+        self.pairs.len().div_ceil(self.pairs_per_group())
+    }
+
+    /// Pairs in each density group but the last (shape-only).
+    fn pairs_per_group(&self) -> usize {
+        self.pairs.len().div_ceil(DENSITY_GROUPS).max(1)
+    }
+
+    /// Group grids held at once while folding ([`MAX_FOLD_PARTIALS`] at most;
+    /// shape-only, and it cannot change a result).
+    fn density_band(&self) -> usize {
+        self.density_groups().clamp(1, MAX_FOLD_PARTIALS)
+    }
+
+    /// `ρ̃(g) = Σ_μν D_μν ρ̃_μν(g)` on the grid: the pairs in
+    /// [`density_groups`](Self::density_groups) fixed contiguous groups, each
+    /// summed in pair order onto its own grid, the group grids folded onto
+    /// `ρ̃` in group order ([`grouped_deterministic_fold_columns`]).
     fn density_on_grid(&self, d: &Array2<f64>) -> Vec<f64> {
-        let ng = self.grid.len();
-        let nthreads = rayon::current_num_threads().max(1);
-        let acc: Vec<Mutex<Vec<f64>>> = (0..nthreads).map(|_| Mutex::new(Vec::new())).collect();
-        self.pairs.par_iter().for_each(|pair| {
-            let slot = rayon::current_thread_index().unwrap_or(0) % nthreads;
-            let mut buf = acc[slot].lock().unwrap_or_else(|e| e.into_inner());
-            if buf.is_empty() {
-                buf.resize(ng, 0.0);
-            }
-            self.add_pair_density(*pair, d, &mut buf);
-        });
-        let mut grids = acc
-            .into_iter()
-            .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
-            .filter(|g| !g.is_empty());
-        let mut rho = grids.next().unwrap_or_else(|| vec![0.0; ng]);
-        for g in grids {
-            rho.par_iter_mut().zip(&g).for_each(|(r, x)| *r += x);
-        }
+        let mut rho = vec![0.0; self.grid.len()];
+        let groups = self.density_groups();
+        let per = self.pairs_per_group();
+        let mut scratch = Vec::new();
+        grouped_deterministic_fold_columns(
+            &mut rho,
+            groups,
+            self.density_band(),
+            &mut scratch,
+            |g, y| {
+                y.fill(0.0);
+                let end = ((g + 1) * per).min(self.pairs.len());
+                for &pair in &self.pairs[g * per..end] {
+                    self.add_pair_density(pair, d, y);
+                }
+            },
+        );
         rho
     }
 
@@ -1308,6 +1339,96 @@ mod tests {
             }
         }
         assert!(worst < 1e-13, "worst {worst}");
+    }
+
+    fn ethane_grid(h: f64) -> (GridLrCoulomb, Array2<f64>) {
+        let path = format!(
+            "{}/../../testdata/molecules/alkane_2.xyz",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mol = ferric_core::mol::Molecule::load_xyz(&path).unwrap();
+        let bs = ferric_core::basis::bundled("def2-svp").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let n = prep.nbasis();
+        let d = Array2::from_shape_fn((n, n), |(i, j)| {
+            let x = ((i * 37 + j * 11 + 5) % 23) as f64 / 23.0 - 0.4;
+            let y = ((j * 37 + i * 11 + 5) % 23) as f64 / 23.0 - 0.4;
+            if i == j {
+                0.5 + 0.25 * x
+            } else {
+                0.05 * (x + y) * (-0.1 * (i as f64 - j as f64).abs()).exp()
+            }
+        });
+        let g = GridLrCoulomb::new(&prep, 0.3, h, 10.0, 1e-11, None).unwrap();
+        (g, d)
+    }
+
+    /// A build gives the same bits at 1, 2 and 6 threads: the density's
+    /// per-point addition order is fixed by the pair groups, and the electron
+    /// count and energy are serial compensated sums.
+    #[test]
+    fn a_build_is_independent_of_the_thread_count() {
+        let (g, d) = ethane_grid(1.2);
+        assert!(g.pairs.len() > g.density_groups(), "more pairs than groups");
+        let run = |t: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(t)
+                .build()
+                .unwrap();
+            pool.install(|| g.build(&d).unwrap())
+        };
+        let bits = |b: &GridLrBuild| {
+            let mut v: Vec<u64> = b.matrix.iter().map(|x| x.to_bits()).collect();
+            v.push(b.energy.to_bits());
+            v.push(b.electrons.to_bits());
+            v
+        };
+        let one = bits(&run(1));
+        for t in [2, 6] {
+            assert_eq!(bits(&run(t)), one, "{t} threads");
+        }
+    }
+
+    /// The grouped density against a per-point compensated (Neumaier) sum of
+    /// the pair contributions: within the a-priori bound `γ_n·Σ|t|` of an
+    /// `n`-pair sum at every point. Prints the worst error and its bound.
+    #[test]
+    fn the_grouped_density_is_within_the_rounding_bound() {
+        let (g, d) = ethane_grid(1.5);
+        let ng = g.grid.len();
+        let (mut s, mut c, mut a) = (vec![0.0; ng], vec![0.0; ng], vec![0.0; ng]);
+        let mut t = vec![0.0; ng];
+        for &pair in &g.pairs {
+            t.fill(0.0);
+            g.add_pair_density(pair, &d, &mut t);
+            for i in 0..ng {
+                let (si, ti) = (s[i], t[i]);
+                let u = si + ti;
+                c[i] += if si.abs() >= ti.abs() {
+                    (si - u) + ti
+                } else {
+                    (ti - u) + si
+                };
+                s[i] = u;
+                a[i] += ti.abs();
+            }
+        }
+        let rho = g.density_on_grid(&d);
+        let n = g.pairs.len();
+        let (mut worst, mut worst_bound, mut over) = (0.0_f64, 0.0_f64, 0usize);
+        for i in 0..ng {
+            let err = (rho[i] - (s[i] + c[i])).abs();
+            let bound = ferric_core::linalg::contraction_tolerance(n, 0, a[i]);
+            over += usize::from(err > bound);
+            if err > worst {
+                (worst, worst_bound) = (err, bound);
+            }
+        }
+        eprintln!(
+            "grouped density: worst |err| {worst:.3e} (bound there {worst_bound:.3e}), \
+             {n} pairs, {ng} points"
+        );
+        assert_eq!(over, 0, "points above the rounding bound");
     }
 
     /// The smoothed Hermite functions against their closed forms at t = 0, 1, 2.

@@ -7,7 +7,7 @@
 //! a controllable RI approximation error that is negligible for matched
 //! auxiliary basis sets.
 
-use crate::mo_transform::transform_3center_ov;
+use crate::mo_factors::MoPair;
 pub use crate::omega_ri::RiFit;
 use crate::worker_width::WorkerWidth;
 use ferric_core::mol::Molecule;
@@ -20,7 +20,8 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_integrals::threeindex;
 use ferric_scf::{PreparedAux, ScfResult};
-use ndarray::{Array2, Array3, Axis};
+use ferric_tensors::store::{Panels, Residency, StoreWant, Tier};
+use ndarray::{Array2, Array3, CowArray};
 use ndarray_linalg::{Cholesky, Eigh, UPLO};
 
 /// Configuration for RI-MP2.
@@ -530,11 +531,16 @@ pub fn check_u_mo_side_alloc(
     )
 }
 
-/// Build (P|ia) without materializing the full AO 3-index tensor: raw (P|μν)
-/// is generated in aux-row blocks sized to `budget_bytes` and transformed to
-/// MO immediately. Bit-identical to
-/// `transform_3center_ov(&eri3_tensor(..), ..)`; peak transient memory is one
-/// aux block instead of the naux·nao² tensor.
+/// Build the UNDRESSED (P|ia), shape `(naux, nocc, nvir)`, streaming the raw
+/// (P|μν) in aux blocks of `budget_bytes / (nao² · 8)` rows: each block is
+/// built on the fly, MO-transformed by the one AO→MO pass
+/// ([`crate::mo_factors::mo_blocks_produced`], its undressed mode) and
+/// dropped. One pass, no spill file, and never more than one AO block live
+/// (the whole tensor only when it fits `budget_bytes`, as before).
+///
+/// Bit-identical to `transform_3center_ov(&eri3_tensor(..), ..)` at any block
+/// width: each output row is its own AO row's two GEMMs (occupied side
+/// first), with no sum over aux.
 pub fn eri3_mo_ov_blocked(
     op: Operator,
     obs: &PreparedBasis,
@@ -543,51 +549,22 @@ pub fn eri3_mo_ov_blocked(
     c_vir: &Array2<f64>,
     budget_bytes: usize,
 ) -> Result<Array3<f64>, FerricError> {
+    // One streaming pass: AO aux blocks of `budget / (nao² · 8)` rows are
+    // built on the fly, transformed and dropped -- never a full AO tensor,
+    // never a spill file. Block width depends on (shape, budget) only, and
+    // the transform is per aux row, so any width gives the same bits.
     let nao = obs.nbasis();
     let naux = dfbs.nbasis();
-    let nocc = c_occ.ncols();
-    let nvir = c_vir.ncols();
-    let row_bytes = nao * nao * 8;
-    let block_naux = (budget_bytes / row_bytes.max(1)).clamp(1, naux.max(1));
-    if block_naux >= naux {
-        let eri3_ao = threeindex::eri3_tensor(op, obs, dfbs)?;
-        return Ok(transform_3center_ov(&eri3_ao, c_occ, c_vir));
-    }
-    let mut mo = Array3::<f64>::zeros((naux, nocc, nvir));
-    let mut p0 = 0;
-    while p0 < naux {
-        let p1 = (p0 + block_naux).min(naux);
-        let blk = threeindex::eri3_block(op, obs, dfbs, p0, p1)?;
-        // Parallel over aux P, exactly as the unblocked branch above does via
-        // `transform_3center_ov` (see mo_transform.rs): each P owns a disjoint
-        // output band and reads only its own AO slab, so this is a plain
-        // disjoint-write fan-out needing no reduction.
-        //
-        // This loop USED to be a serial `for (off, p)`, which made the blocked
-        // path single-threaded — and the blocked path is taken exactly when
-        // `block_naux < naux`, i.e. only once the memory budget forces blocking
-        // on LARGE jobs. Small benchmarks take the early return above and never
-        // exercise it, so the serial fallback was invisible to them.
-        //
-        // Per-P GEMM order is unchanged (occupied index first: nao²·nocc, then
-        // nao·nocc·nvir — contracting c_vir first would cost ~nvir/nocc times
-        // more), and each output element is written exactly once, so the result
-        // is bit-identical to the serial loop at any thread count.
-        use rayon::prelude::*;
-        ndarray::Zip::from(
-            mo.slice_mut(ndarray::s![p0..p1, .., ..])
-                .axis_iter_mut(Axis(0)),
-        )
-        .and(blk.axis_iter(Axis(0)))
-        .into_par_iter()
-        .for_each(|(mut mo_p, bp_ao)| {
-            let tmp = c_occ.t().dot(&bp_ao);
-            let bp_mo = tmp.dot(c_vir);
-            mo_p.assign(&bp_mo);
-        });
-        p0 = p1;
-    }
-    Ok(mo)
+    let block_naux = (budget_bytes / (nao * nao * 8).max(1)).clamp(1, naux.max(1));
+    let pairs = [crate::mo_factors::MoPair::new(c_occ, c_vir)];
+    let flat = crate::mo_factors::mo_blocks_produced(naux, block_naux, &pairs, |p0, p1| {
+        threeindex::eri3_block(op, obs, dfbs, p0, p1)
+    })?
+    .pop()
+    .expect("one pair in, one block out");
+    let shape = (naux, c_occ.ncols(), c_vir.ncols());
+    flat.into_shape_with_order(shape)
+        .map_err(|e| FerricError::General(format!("eri3_mo_ov_blocked reshape: {e}")))
 }
 
 /// Build a DRESSED MO 3-index block `B^P_{pq} = Σ_Q V^{-1/2}[P,Q] (c_left^T
@@ -691,7 +668,7 @@ pub(crate) const PAR_MO_TRANSFORM_WORK_THRESHOLD: usize = 200_000;
 /// NOTE the MO-transform loop that fills `mo_blk` is order-INSENSITIVE (each
 /// `q` writes a disjoint output row, no accumulation), so only the dressing
 /// GEMM constrains this value.
-pub(crate) const MO_STREAM_CHUNK: usize = 256;
+pub const MO_STREAM_CHUNK: usize = 256;
 
 /// Bytes of the `mo_blk` chunk an unbudgeted [`stream_dressed_mo_band`] holds
 /// beside its output: at most `MO_STREAM_CHUNK` aux rows of `width` MO pairs
@@ -772,15 +749,17 @@ pub(crate) fn mo_stream_chunk_for(width: usize, budget_bytes: usize) -> usize {
     // Two rows of `width` per chunk row: the MO block being filled, and an
     // allowance. The raw AO slab belongs to the source's block, not to this share.
     let per_row_bytes = width.max(1).saturating_mul(8).saturating_mul(2);
-    let share = budget_bytes / 8;
-    let raw = (share / per_row_bytes.max(1)).max(MO_STREAM_CHUNK_MIN);
     // Never exceed the historical default: a wider chunk buys no accuracy and
     // only enlarges the transient. Keeping the ceiling at MO_STREAM_CHUNK also
     // means an ample budget reproduces the pre-existing numerics EXACTLY, so
-    // only memory-constrained runs see any change at all.
-    let capped = raw.min(MO_STREAM_CHUNK);
-    // Round DOWN to even (see property 2 above); the floor keeps it >= 32.
-    (capped & !1).max(MO_STREAM_CHUNK_MIN)
+    // only memory-constrained runs see any change at all. Even (see property 2
+    // above), never below MO_STREAM_CHUNK_MIN.
+    ferric_core::memory::plan::WidthRule {
+        min: MO_STREAM_CHUNK_MIN,
+        max: MO_STREAM_CHUNK,
+        align: 2,
+    }
+    .width_within(budget_bytes / 8, per_row_bytes)
 }
 
 /// Canonical streamed + dressed MO 3-index tensor builder: `B^P_{pq} = Σ_Q
@@ -902,7 +881,6 @@ pub fn stream_dressed_mo_band_budgeted(
 ) -> Result<Array2<f64>, FerricError> {
     let naux = src.naux();
     let (band_p0, band_p1) = output_band.unwrap_or((0, naux));
-    let band = band_p1 - band_p0;
     let nleft = c_left.ncols();
     let nright = c_right.ncols();
     let width = nleft * nright;
@@ -934,27 +912,17 @@ pub fn stream_dressed_mo_band_budgeted(
             );
         }
     }
-    let dress = DressRows::of(v_inv_sqrt);
-    let mut b_flat: Array2<f64> = ferric_core::memory::zeros_huge_paged((band, width));
-    src.for_each_block(|blk| {
-        let qb = blk.data.shape()[0];
-        let mut q0 = 0;
-        while q0 < qb {
-            let q1 = (q0 + chunk).min(qb);
-            let mo_blk =
-                mo_transform_rows(blk.data.slice(ndarray::s![q0..q1, .., ..]), c_left, c_right);
-            dress.chunk(
-                v_inv_sqrt,
-                (band_p0, band_p1),
-                (blk.p0 + q0, blk.p0 + q1),
-                &mo_blk.view(),
-                &mut b_flat,
-            );
-            q0 = q1;
-        }
-        Ok(())
-    })?;
-    Ok(b_flat)
+    // Chunks sit at global multiples of `chunk` (crate::mo_factors), so the
+    // source's block size, and so its tier, does not change the bits.
+    let pair = [crate::mo_factors::MoPair::new(c_left, c_right)];
+    let mut out = crate::mo_factors::dressed_mo_blocks(
+        src,
+        v_inv_sqrt,
+        &pair,
+        Some((band_p0, band_p1)),
+        chunk,
+    )?;
+    Ok(out.pop().expect("one pair in, one block out"))
 }
 
 /// MO-transform raw AO rows: `mo[q, l·nright + r] = (c_leftᵀ (Q|μν) c_right)[l, r]`
@@ -972,16 +940,7 @@ pub(crate) fn mo_transform_rows(
     c_left: &Array2<f64>,
     c_right: &Array2<f64>,
 ) -> Array2<f64> {
-    let qc = rows.shape()[0];
-    let width = c_left.ncols() * c_right.ncols();
-    // MO-transform this chunk: mo[q, pq] = c_left^T (Q|μν) c_right
-    // (BLAS3 per q). Each q owns a disjoint output row and reads only
-    // its own AO slab, so above the work threshold this fans out over
-    // rayon; BLAS stays at its ambient (serial, OPENBLAS_NUM_THREADS=1)
-    // count inside each closure — never raised under rayon.
-    let mut mo_blk = Array2::<f64>::zeros((qc, width));
-    let mo_transform_row = |q: usize, mut row: ndarray::ArrayViewMut1<f64>| {
-        let bq_ao = rows.slice(ndarray::s![q, .., ..]);
+    mo_transform_rows_with(rows.shape()[0], c_left.ncols(), c_right, |q| {
         // Contract the SMALLER MO index (c_left, typically nocc) first:
         // half = c_left^T (Q|μν) is (nleft, nao), costing nao^2*nleft;
         // then half·c_right is (nleft, nright), costing nao*nleft*nright.
@@ -996,8 +955,64 @@ pub(crate) fn mo_transform_rows(
         // XF3cI_Step12b (q->i before p->a); this is the same
         // occupied-orbital-first pattern already applied to the SCF
         // DF-K exchange build (see df_k.rs's build_from_occ_impl).
-        let half = c_left.t().dot(&bq_ao); // (nleft, nao)
-        let bq_mo = half.dot(c_right); // (nleft, nright)
+        CowArray::from(c_left.t().dot(&rows.slice(ndarray::s![q, .., ..])))
+    })
+}
+
+/// The first half of [`mo_transform_rows`] alone: `half[q] = c_leftᵀ (Q|μν)`
+/// `(qc, nleft, nao)`, for several pairs that share `c_left`
+/// ([`mo_transform_rows_from_half`] finishes each with the same bits).
+pub(crate) fn mo_half_rows(
+    rows: ndarray::ArrayView3<'_, f64>,
+    c_left: &Array2<f64>,
+) -> ndarray::Array3<f64> {
+    let (qc, nao) = (rows.shape()[0], rows.shape()[2]);
+    let mut half = ndarray::Array3::<f64>::zeros((qc, c_left.ncols(), nao));
+    let one = |q: usize, mut h: ndarray::ArrayViewMut2<f64>| {
+        h.assign(&c_left.t().dot(&rows.slice(ndarray::s![q, .., ..])));
+    };
+    if qc * c_left.ncols() * nao < PAR_MO_TRANSFORM_WORK_THRESHOLD {
+        for (q, h) in half.outer_iter_mut().enumerate() {
+            one(q, h);
+        }
+    } else {
+        use rayon::prelude::*;
+        ferric_integrals::blas_threads::with_blas_threads(1, || {
+            half.outer_iter_mut()
+                .into_par_iter()
+                .enumerate()
+                .for_each(|(q, h)| one(q, h));
+        });
+    }
+    half
+}
+
+/// [`mo_transform_rows`] from its first half ([`mo_half_rows`]): the same
+/// second GEMM per row, so the same bits.
+pub(crate) fn mo_transform_rows_from_half(
+    half: ndarray::ArrayView3<'_, f64>,
+    c_right: &Array2<f64>,
+) -> Array2<f64> {
+    mo_transform_rows_with(half.shape()[0], half.shape()[1], c_right, |q| {
+        CowArray::from(half.slice(ndarray::s![q, .., ..]))
+    })
+}
+
+/// The per-row driver of [`mo_transform_rows`]: `mo[q] = half(q) · c_right`,
+/// serial below [`PAR_MO_TRANSFORM_WORK_THRESHOLD`], over rayon above. Each
+/// q owns a disjoint output row and reads only its own AO slab, so a row's
+/// bits do not depend on the fan-out; BLAS stays at its ambient (serial,
+/// OPENBLAS_NUM_THREADS=1) count inside each closure, never raised under rayon.
+fn mo_transform_rows_with<'h>(
+    qc: usize,
+    nleft: usize,
+    c_right: &Array2<f64>,
+    half: impl Fn(usize) -> CowArray<'h, f64, ndarray::Ix2> + Sync,
+) -> Array2<f64> {
+    let width = nleft * c_right.ncols();
+    let mut mo_blk = Array2::<f64>::zeros((qc, width));
+    let mo_transform_row = |q: usize, mut row: ndarray::ArrayViewMut1<f64>| {
+        let bq_mo = half(q).dot(c_right); // (nleft, nright)
         row.assign(&bq_mo.into_shape_with_order(width).unwrap());
     };
     if qc * width < PAR_MO_TRANSFORM_WORK_THRESHOLD {
@@ -1358,217 +1373,449 @@ pub fn ri_mp2_spin_components_fitted(
     config: &RiMp2Config,
     fit: &RiFit,
 ) -> Result<(SpinComponents, Array2<f64>), FerricError> {
-    if !fit.is_coulomb() && config.metric_op.is_some() {
-        return Err(FerricError::General(
-            "RI-MP2: the omega-RI fit and RiMp2Config::metric_op are mutually exclusive".into(),
-        ));
-    }
-    let eps = rhf.eps_r();
-    let ((nocc, nvir, first_occ, nocc_total), c_occ, c_vir) =
-        active_mo_blocks(mol, obs, rhf, config.frozen_core)?;
-
-    // `FERRIC_TIMING` phase table of this route, printed when it returns.
-    let mut acc = PhaseAccumulator::new().report_on_drop("RI-MP2 energy");
-
-    // (P|Q) metric and V^{-1/2}.
-    //
-    // `metric_op` decouples the FITTING metric from the PHYSICAL operator (see
-    // RiMp2Config::metric_op). `None` → `op`, so this is the standard RI
-    // factorization and byte-identical to the pre-spike path. A Cholesky failure
-    // under an attenuated metric is a REAL "this ω_m is unusable" signal (the
-    // metric has lost rank in a Coulomb-optimized aux basis) and must stay loud —
-    // metric_inverse_sqrt routes only erf to regularized eigh and refuses
-    // terf, so an erfc/terfc/Yukawa failure propagates as an error rather
-    // than being silently regularized into a quietly-wrong number.
-    let met_op = config.metric_op.unwrap_or(op);
-    let tok = acc.begin("metric V^-1/2");
-    // `src_op` is the operator of the raw 3-index integrals: `op` for the
-    // standard fit, erfc(ω) for omega-RI (whose dressing is Lᵀ V~^-1).
-    let (src_op, v2c_inv_sqrt) = match fit {
-        RiFit::Coulomb => {
-            let v2c = threeindex::coulomb_metric_2c(met_op, dfbs)?;
-            (op, metric_inverse_sqrt(&v2c, met_op)?)
-        }
-        RiFit::OmegaRi { .. } => crate::omega_ri::fit_dressing(
-            fit,
-            op,
-            dfbs,
-            ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-        )?,
-    };
-    acc.stop(tok);
-
-    // Stream raw (P|mu nu) aux-blocks from a budgeted ThreeIndexSource and
-    // dress each block with V^{-1/2} on the fly via the canonical streamer
-    // (stream_dressed_mo_band, added for oo_rimp2::compute_b_full_mo_with) —
-    // so only ONE (naux, nocc*nvir) output tensor (`b_flat`) is ever resident,
-    // not the old two-tensor peak (a full eri3_mo_ov_blocked MO tensor THEN a
-    // separately-allocated v2c_inv_sqrt.dot(..) dressed copy, co-resident
-    // during the dot). Exactness: same contraction, reordered per aux-block,
-    // not approximated — see stream_dressed_mo_band's doc.
-    let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
+    let budget = eri3_budget_bytes(config.memory_budget_bytes);
     // Gate the MO side BEFORE b_flat allocates: the AO-tensor budget check
-    // inside ThreeIndexSource::build covers naux*nao^2 only, so without this
-    // the peak always exceeded the budget by construction.
-    let width = check_mo_side_alloc("RI-MP2", dfbs.nbasis(), nocc, nvir, false, budget_bytes)?;
-    // QQR-3 distance screen on the 3-index build. `None` -> dense, and the
-    // `build_band_screened(.., None)` call is byte-identical to the old
-    // `ThreeIndexSource::build`. The bound is constructed ONCE and handed to the
-    // source for its whole lifetime, which is what keeps a rebuilt block
-    // bit-identical to the original (see eri3_block_screened's purity note).
-    // Rotated shells for a generally contracted basis (rotated_three_index_basis):
-    // the raw tensor, its screen and the MO transform all live on them.
-    let rotated = rotated_three_index_basis(obs, config.gc_rotation, &[&c_occ, &c_vir])?;
-    let rotated_prep;
-    let (obs, c_occ, c_vir) = match rotated {
-        Some((prep, mut cs)) => {
-            let c_vir = cs.pop().expect("two coefficient blocks");
-            let c_occ = cs.pop().expect("two coefficient blocks");
-            rotated_prep = prep;
-            (&rotated_prep, c_occ, c_vir)
-        }
-        None => (obs, c_occ, c_vir),
-    };
-    let qqr_bounds = match config.eri3_screen_thresh {
-        Some(t) if t > 0.0 => Some(ferric_integrals::qqr3::QqrBounds3::new(
-            src_op, mol, obs, dfbs,
-        )?),
-        _ => None,
-    };
-    let screen = qqr_bounds
-        .as_ref()
-        .map(|b| (b, config.eri3_screen_thresh.unwrap_or(0.0)));
-    let naux_all = dfbs.nbasis();
-    let tok = acc.begin("3c AO (P|mn)");
-    let mut src = ThreeIndexSource::build_band_screened(
-        src_op,
-        obs,
-        dfbs,
-        budget_bytes,
-        0,
-        naux_all,
-        screen,
+    // inside ThreeIndexSource::build covers naux*nao^2 only.
+    let mut prep = RiMp2Prep::new(
+        RiMp2Inputs {
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            config,
+            fit,
+        },
+        |naux, nocc, nvir| check_mo_side_alloc("RI-MP2", naux, nocc, nvir, false, budget),
     )?;
-    acc.stop(tok);
+    let width = prep.admitted;
+    let (nocc, nvir, _, _) = prep.dims;
     // DEBIT the shared pool for b_flat, AFTER `src` has taken its own charge
-    // and WHILE it is still outstanding. That ordering is the whole point:
-    // `check_mo_side_alloc` above compared b_flat against the full ceiling as
-    // if the AO tensor were not resident, and it IS resident -- `src` is a
-    // live local here and its in-core backend holds naux*nao^2*8 bytes until
-    // this function returns. MEASURED on benzene/cc-pVDZ before this line
-    // existed: pool peak 0.0437 GB (the AO tensor alone) while the process
-    // also held b_flat's 0.0066 GB. Now the pool sees the sum.
-    //
-    // The guard lives in THIS scope, which is exactly b_flat's scope: b_flat
-    // is returned to the caller by value, so a guard taken inside
-    // stream_dressed_mo_band_budgeted would credit the bytes back while the
-    // tensor is still alive (the `_charge` lesson from ThreeIndexSource).
-    // `spin_components_from_b_ov_kappa` runs below with both still held, which
-    // is correct -- they ARE both resident there.
-    // SOFT, and this one was MEASURED the hard way. Hard-charging it refuses a
-    // job the pre-migration tree completes, in a narrow but real budget band.
-    // benzene/cc-pVDZ (nao=114, naux=420, nocc=21, nvir=93), sweeping
-    // `budget_gb` with the same binary, no pool installed (= pre-migration,
-    // bit-identity-pinned by mwe_mp2_pool_is_inert_without_a_pool.rs) versus a
-    // pool of the same size:
-    //
-    //   budget   pre-migration   hard-charged migration
-    //    30 MB   OK              OK     (AO tensor spills; sum fits)
-    //    40 MB   OK              OK     (AO tensor spills; sum fits)
-    //    44 MB   OK              REFUSED "b_ov needs 0.007 GB, 0.000 GB free"
-    //    48 MB   OK              REFUSED "b_ov needs 0.007 GB, 0.002 GB free"
-    //    51 MB   OK              OK
-    //   120 MB   OK              OK
-    //
-    // The refusal window is exactly [ao_bytes, ao_bytes + b_ov_bytes) =
-    // [43.67, 50.23] MB: the band where the AO tensor is just large enough to
-    // be kept IN CORE (so `ThreeIndexSource` charges the whole 43.67 MB) but
-    // the pool then has nothing left for b_ov. Below 43.67 MB the AO tensor
-    // spills, holds one block instead, and everything fits.
-    //
-    // The honest fix is not "charge less" -- the process really does hold both
-    // -- it is that the in-core-vs-spill DECISION should see the MO side
-    // coming. That decision lives in `ThreeIndexSource::build_band_screened`
-    // (ferric-integrals) and deliberately reads `budget_bytes` rather than the
-    // pool, because it selects between two code paths with different summation
-    // orders and moving it onto the ledger would make an ENERGY depend on
-    // allocation order. Fixing it properly means passing the MO-side footprint
-    // into that decision, which is a cross-crate change and is reported rather
-    // than made here.
-    //
-    // Until then: SOFT. The fallback is real and already exercised -- the very
-    // same job at a smaller budget spills the AO tensor and completes, so the
-    // None branch is not a lie about a path that does not exist. What we give
-    // up is refusing a genuine over-commit in a ~6 MB-wide band; what we keep
-    // is the standing decision that the migration must not refuse a job the
-    // current tree completes. The intermediates path's b_ov+b_oo+b_vv charge,
-    // which has no such fallback, stays HARD -- see
-    // `mwe_mp2_planes_compose_in_one_pool.rs`.
+    // and WHILE it is still outstanding: the process holds both. SOFT, because
+    // a hard charge refused, in the band [ao_bytes, ao_bytes + b_ov_bytes),
+    // jobs the pre-pool tree completed (benzene/cc-pVDZ, 44-48 MB budgets):
+    // there the AO tensor is just small enough to stay in core. The guard
+    // lives in THIS scope, which is b_flat's (it is returned by value).
     let _b_flat_charge = charge_mo_side_soft(
         "RI-MP2 b_ov B[P,ia]",
-        mo_side_alloc_bytes(dfbs.nbasis(), nocc, nvir, false),
+        mo_side_alloc_bytes(prep.naux, nocc, nvir, false),
     );
-    // Budgeted: on a tight budget this narrows the chunk (and, as documented
-    // on mo_stream_chunk_for, shifts the last digits); at an ample budget it
-    // resolves to the historical 256 and is bit-identical.
-    //
-    // `budget_bytes` -- NOT `pool.available_bytes()`. The chunk k-blocks a
-    // beta=1 accumulation, so sizing it from the LEDGER would make the RI-MP2
-    // energy depend on how many bytes another plane happened to hold, which is
-    // the defect `19ade072` removed from the KS grid batch width. A width may
-    // depend on the BUDGET and the problem; never on the ledger, RSS, or the
-    // thread count.
-    let tok = acc.begin("MO transform B[P,ia]");
+    let tok = prep.acc.begin("MO transform B[P,ia]");
     let b_flat = stream_dressed_mo_band_budgeted(
-        &mut src,
-        &v2c_inv_sqrt,
-        &c_occ,
-        &c_vir,
+        &mut prep.src,
+        &prep.dress,
+        &prep.c_occ,
+        &prep.c_vir,
         None,
-        Some(budget_bytes),
+        Some(prep.budget_bytes),
     )?; // (naux, nocc*nvir)
-    acc.stop(tok);
-
-    // Free the raw AO 3-index source the moment its last reader is done.
-    //
-    // `src` was previously left to fall out of scope at the end of the
-    // function, so the in-core AO tensor (naux*nao^2*8 -- 43.7 MB at
-    // benzene/cc-pVDZ, and the single largest allocation on this path) stayed
-    // resident right through the energy loop below, which never touches it.
-    // That is real memory AND, since the pool migration, a real reservation:
-    // `ThreeIndexSource` holds a pool charge for exactly as long as the value
-    // lives. Dropping it here releases both, so the per-worker `g_i` transient
-    // charged just below is measured against a ledger that no longer counts a
-    // tensor nothing will read again.
+    prep.acc.stop(tok);
+    let RiMp2Prep {
+        src, dims, mut acc, ..
+    } = prep;
+    // Free the raw AO source the moment its last reader is done: the energy
+    // loop below never touches it, and it holds a pool charge while it lives.
     drop(src);
-
-    // The per-worker energy transient, at the width the loop runs at
-    // (`min(admitted width, pool)`, so it never exceeds what the budget
-    // holds). SOFT, as before: the admission above already refused a job
-    // whose one-worker minimum does not fit.
     let _g_i_charge = charge_mo_side_soft(
         "RI-MP2 g_i per-worker energy transient",
         mo_side_worker_bytes(nocc, nvir)
             .saturating_mul(width.run_width(G_I_WIDTH).min(nocc.max(1))),
     );
-
-    if let Some(k) = config.kappa {
-        if !k.is_finite() || k <= 0.0 {
-            return Err(FerricError::General(format!(
-                "RiMp2Config.kappa must be finite and > 0 (got {k}); use None for plain MP2"
-            )));
-        }
-    }
     // The mixed-precision error map covers the Coulomb, erfc and terfc energies
-    // (`mixed_energy_operator`); any other operator or a kappa-regularised run
-    // keeps the device in f64.
-    // omega-RI has no measured mixed-precision error map: keep it in f64.
+    // (`mixed_energy_operator`); any other operator, a kappa-regularised run or
+    // omega-RI keeps the device in f64.
     let mixed_ok = config.kappa.is_none() && fit.is_coulomb() && mixed_energy_operator(op);
-    let dims = (nocc, nvir, first_occ, nocc_total);
     let sc = acc.time("pair energies", || {
-        dispatch_spin_components(&b_flat, eps, dims, config.kappa, mixed_ok, width)
+        dispatch_spin_components(&b_flat, rhf.eps_r(), dims, config.kappa, mixed_ok, width)
     });
     Ok((sc, b_flat))
+}
+
+/// The closed-shell RI-MP2 energy without the dressed factor: [`ri_mp2_spin_components_fitted`]'s
+/// spin components, with `B(P|ia)` held as occupied panels
+/// ([`crate::mo_factors::ov_panels`]) that the memory plan keeps in memory when
+/// they fit, else on scratch disk, else recomputes from the AO source panel
+/// by panel.
+///
+/// # Memory plan
+///
+/// `OvStorePlan`: one pair-loop worker's `g_i` (`nocc·nvir²`, the hard
+/// minimum of [`check_mo_side_alloc`]) and the factor at its tier (all of it
+/// in memory, two panels on disk, one recomputed), plus the panel being
+/// produced when a panel is narrower than `nocc`. The run is refused only when
+/// one panel row does not fit recomputed. Workers beyond the first share what
+/// the plan leaves ([`WorkerWidth`]).
+///
+/// # Cost and bits
+///
+/// Wherever the aux-major route admitted the run (`B(P|ia)` and one worker
+/// fit), the panel is every occupied orbital: one AO pass with the unsliced
+/// coefficients, its output becomes the store, and the pair loop runs one
+/// GEMM `B_iᵀ B[:, i·nvir..]` per `i` on it, the arrays, shapes and order of
+/// [`spin_components_cpu_at_width`], so the bits are those of that route.
+/// Below that, the panel height follows (shape, budget) alone and the tier
+/// changes no bit.
+pub fn ri_mp2_energy_fitted(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    config: &RiMp2Config,
+    fit: &RiFit,
+) -> Result<SpinComponents, FerricError> {
+    if device_in_play() {
+        // The device kernels read the aux-major factor.
+        return Ok(ri_mp2_spin_components_fitted(mol, obs, dfbs, op, rhf, config, fit)?.0);
+    }
+    let budget = eri3_budget_bytes(config.memory_budget_bytes);
+    let prep = RiMp2Prep::new(
+        RiMp2Inputs {
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            config,
+            fit,
+        },
+        |naux, nocc, nvir| OvStorePlan::decide("RI-MP2", &[(naux, nocc, nvir)], budget),
+    )?;
+    let RiMp2Prep {
+        dims,
+        c_occ,
+        c_vir,
+        dress,
+        src,
+        budget_bytes,
+        admitted: plan,
+        mut acc,
+        ..
+    } = prep;
+    let (nocc, nvir, _, _) = dims;
+    let _charge = plan.charge("RI-MP2 B(P|ia), g_i");
+    let chunk = mo_stream_chunk_for(nocc * nvir, budget_bytes);
+    let src = std::cell::RefCell::new(Some(src));
+    let tok = acc.begin("MO transform B(P|ia)");
+    let mut b = crate::mo_factors::ov_panels(
+        &src,
+        &dress,
+        &[MoPair::new(&c_occ, &c_vir)],
+        chunk,
+        &plan.residency,
+        "RI-MP2 B(P|ia) occupied panels",
+    )?
+    .pop()
+    .expect("one factor");
+    acc.stop(tok);
+    // Free the AO source unless the factor is regenerated from it.
+    if b.tier() != Tier::Recompute {
+        drop(src.borrow_mut().take());
+    }
+    // The CPU runs the energy in f64: record it when mixed was allowed.
+    note_mixed_ran_on_cpu(config.kappa.is_none() && fit.is_coulomb() && mixed_energy_operator(op));
+    let wave = plan.wave(&b, G_I_WIDTH);
+    acc.time("pair energies", || {
+        spin_components_from_store(&mut b, rhf.eps_r(), dims, config.kappa, wave)
+    })
+}
+
+/// Whether a GPU energy kernel may run (it reads the aux-major `B(P|ia)`).
+pub(crate) fn device_in_play() -> bool {
+    #[cfg(feature = "gpu")]
+    {
+        ferric_core::gpu::settings().mode != ferric_core::gpu::GpuMode::Off
+            && matches!(
+                ferric_core::gpu::status(),
+                ferric_core::gpu::GpuStatus::Ready(_)
+            )
+    }
+    #[cfg(not(feature = "gpu"))]
+    {
+        false
+    }
+}
+
+/// The decided residency of one or more occupied-panel factors `B(P|ia)`
+/// ([`crate::mo_factors::ov_panels`]; both spins of U-RI-MP2 share one plan)
+/// and the widths that go with it.
+#[derive(Clone, Debug)]
+pub(crate) struct OvStorePlan {
+    /// Per factor, parallel to the shapes it was decided for; the panel height
+    /// (shared) is also the occupied orbitals per AO pass of the build.
+    pub residency: Vec<Residency>,
+    /// Pair-loop workers the plan holds.
+    pub width: WorkerWidth,
+    /// The plan's peak at one worker.
+    pub floor_bytes: usize,
+}
+
+impl OvStorePlan {
+    /// Decide the factors of `shapes` (`(naux, nocc, nvir)` each) against
+    /// `budget`, beside one closed-shell pair-loop worker's `g_i`
+    /// (`nocc·nvir²` of the widest factor).
+    pub(crate) fn decide(
+        label: &str,
+        shapes: &[(usize, usize, usize)],
+        budget: usize,
+    ) -> Result<Self, FerricError> {
+        let per_worker = shapes
+            .iter()
+            .map(|&(_, o, v)| mo_side_worker_bytes(o, v))
+            .max()
+            .unwrap_or(0);
+        Self::decide_with(label, shapes, per_worker, budget)
+    }
+
+    /// [`decide`](Self::decide) with an explicit per-worker `g_i` size.
+    pub(crate) fn decide_with(
+        label: &str,
+        shapes: &[(usize, usize, usize)],
+        per_worker: usize,
+        budget: usize,
+    ) -> Result<Self, FerricError> {
+        use ferric_core::memory::plan::{Lifetime, MemoryPlan, WidthRule};
+        let row = |&(naux, _, v): &(usize, usize, usize)| naux.saturating_mul(v);
+        let whole: usize = shapes
+            .iter()
+            .map(|s| s.1.saturating_mul(row(s)).saturating_mul(8))
+            .fold(0, usize::saturating_add);
+        let nocc_max = shapes.iter().map(|s| s.1).max().unwrap_or(0).max(1);
+        let row_bytes: usize = shapes
+            .iter()
+            .map(|s| row(s).saturating_mul(8))
+            .fold(0, usize::saturating_add)
+            .max(1);
+        let avail = budget.saturating_sub(per_worker);
+        // Panel height, also the build's occupied orbitals per AO pass: all of
+        // them when the factors fit beside one worker (the aux-major route's
+        // admission; the one pass's output is the store), keeping its shapes
+        // and bits; else what fits three panels of every factor (two on disk,
+        // plus the one being produced).
+        let panel_rows = if whole <= avail {
+            nocc_max
+        } else {
+            WidthRule::up_to(nocc_max).width_within(avail, 3 * row_bytes)
+        };
+        let mut plan = MemoryPlan::with_budget_bytes(budget, label);
+        plan.reserve(
+            &format!("{label} pair-loop g_i (one worker)"),
+            per_worker / 8,
+            Lifetime::Resident,
+        );
+        if panel_rows < nocc_max {
+            plan.reserve(
+                &format!("{label} B(P|ia) panel being produced ({panel_rows} occupied)"),
+                panel_rows.saturating_mul(row_bytes) / 8,
+                Lifetime::Transient,
+            );
+        }
+        let wants: Vec<StoreWant> = shapes
+            .iter()
+            .enumerate()
+            .map(|(k, s)| {
+                StoreWant::new(
+                    format!("{label} B(P|ia) occupied panels #{k}"),
+                    s.1,
+                    row(s),
+                    panel_rows,
+                )
+                .recomputable()
+            })
+            .collect();
+        let residency = ferric_tensors::store::decide_all(&mut plan, &wants)?;
+        let resident = plan.peak_bytes().saturating_sub(per_worker);
+        let width = WorkerWidth::admit(
+            &format!("{label} MO-side blocks (B(P|ia) occupied panels)"),
+            resident,
+            per_worker,
+            budget,
+        )?;
+        Ok(Self {
+            residency,
+            floor_bytes: plan.peak_bytes(),
+            width,
+        })
+    }
+
+    /// Debit the process pool for the plan's one-worker peak, SOFT as the
+    /// aux-major lane's `b_ov` charge (a job the budget admits is not refused
+    /// for what the ledger holds elsewhere).
+    pub(crate) fn charge(&self, label: &str) -> ferric_core::memory::pool::Reservation {
+        charge_mo_side_soft(label, self.floor_bytes)
+    }
+
+    /// Occupied orbitals per pair-loop wave: the admitted run width, and off
+    /// memory no more than a panel.
+    pub(crate) fn wave(&self, b: &Panels<'_>, what: &'static str) -> usize {
+        let run = self.width.run_width(what);
+        match b.tier() {
+            Tier::Memory => run,
+            _ => run.min(b.panel_rows()),
+        }
+    }
+}
+
+/// What the closed-shell RI-MP2 energy routes share before the pair loop:
+/// the active (possibly rotated) coefficient blocks, the dressing and the
+/// AO 3-index source, built once.
+struct RiMp2Prep<A> {
+    dims: (usize, usize, usize, usize),
+    naux: usize,
+    c_occ: Array2<f64>,
+    c_vir: Array2<f64>,
+    dress: Array2<f64>,
+    src: ThreeIndexSource,
+    budget_bytes: usize,
+    admitted: A,
+    acc: ferric_core::timing::ReportOnDrop,
+}
+
+/// The molecule, bases, operator, SCF result, settings and fit of one
+/// closed-shell RI-MP2 energy, as `RiMp2Prep::new` takes them.
+#[derive(Clone, Copy)]
+struct RiMp2Inputs<'a> {
+    mol: &'a Molecule,
+    obs: &'a PreparedBasis,
+    dfbs: &'a PreparedBasis,
+    op: Operator,
+    rhf: &'a ScfResult,
+    config: &'a RiMp2Config,
+    fit: &'a RiFit,
+}
+
+impl<A> RiMp2Prep<A> {
+    /// The metric, the admission `admit(naux, nocc, nvir)` (before any MO-side
+    /// allocation) and the AO source.
+    fn new(
+        inputs: RiMp2Inputs<'_>,
+        admit: impl FnOnce(usize, usize, usize) -> Result<A, FerricError>,
+    ) -> Result<Self, FerricError> {
+        let RiMp2Inputs {
+            mol,
+            obs,
+            dfbs,
+            op,
+            rhf,
+            config,
+            fit,
+        } = inputs;
+        if !fit.is_coulomb() && config.metric_op.is_some() {
+            return Err(FerricError::General(
+                "RI-MP2: the omega-RI fit and RiMp2Config::metric_op are mutually exclusive".into(),
+            ));
+        }
+        if let Some(k) = config.kappa {
+            if !k.is_finite() || k <= 0.0 {
+                return Err(FerricError::General(format!(
+                    "RiMp2Config.kappa must be finite and > 0 (got {k}); use None for plain MP2"
+                )));
+            }
+        }
+        let (dims, c_occ, c_vir) = active_mo_blocks(mol, obs, rhf, config.frozen_core)?;
+        let (nocc, nvir, _, _) = dims;
+        // `FERRIC_TIMING` phase table of this route, printed when it returns.
+        let mut acc = PhaseAccumulator::new().report_on_drop("RI-MP2 energy");
+
+        // `metric_op` decouples the FITTING metric from the PHYSICAL operator
+        // (RiMp2Config::metric_op); `None` → `op`. A Cholesky failure under an
+        // attenuated metric is a real "this ω_m is unusable" signal and stays
+        // loud: metric_inverse_sqrt regularizes only erf and refuses terf.
+        let met_op = config.metric_op.unwrap_or(op);
+        let tok = acc.begin("metric V^-1/2");
+        // `src_op` is the operator of the raw 3-index integrals: `op` for the
+        // standard fit, erfc(ω) for omega-RI (whose dressing is Lᵀ V~^-1).
+        let (src_op, dress) = match fit {
+            RiFit::Coulomb => {
+                let v2c = threeindex::coulomb_metric_2c(met_op, dfbs)?;
+                (op, metric_inverse_sqrt(&v2c, met_op)?)
+            }
+            RiFit::OmegaRi { .. } => crate::omega_ri::fit_dressing(
+                fit,
+                op,
+                dfbs,
+                ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
+            )?,
+        };
+        acc.stop(tok);
+
+        let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
+        let naux = dfbs.nbasis();
+        let admitted = admit(naux, nocc, nvir)?;
+        // Rotated shells for a generally contracted basis
+        // (rotated_three_index_basis): the raw tensor, its screen and the MO
+        // transform all live on them.
+        let rotated = rotated_three_index_basis(obs, config.gc_rotation, &[&c_occ, &c_vir])?;
+        let rotated_prep;
+        let (obs, c_occ, c_vir) = match rotated {
+            Some((prep, mut cs)) => {
+                let c_vir = cs.pop().expect("two coefficient blocks");
+                let c_occ = cs.pop().expect("two coefficient blocks");
+                rotated_prep = prep;
+                (&rotated_prep, c_occ, c_vir)
+            }
+            None => (obs, c_occ, c_vir),
+        };
+        // QQR-3 distance screen on the 3-index build (`None` -> dense). The
+        // bound is built ONCE and handed to the source for its lifetime, which
+        // keeps a rebuilt block bit-identical to the original.
+        let qqr_bounds = match config.eri3_screen_thresh {
+            Some(t) if t > 0.0 => Some(ferric_integrals::qqr3::QqrBounds3::new(
+                src_op, mol, obs, dfbs,
+            )?),
+            _ => None,
+        };
+        let screen = qqr_bounds
+            .as_ref()
+            .map(|b| (b, config.eri3_screen_thresh.unwrap_or(0.0)));
+        let tok = acc.begin("3c AO (P|mn)");
+        let src = ThreeIndexSource::build_band_screened(
+            src_op,
+            obs,
+            dfbs,
+            budget_bytes,
+            0,
+            naux,
+            screen,
+        )?;
+        acc.stop(tok);
+        Ok(Self {
+            dims,
+            naux,
+            c_occ,
+            c_vir,
+            dress,
+            src,
+            budget_bytes,
+            admitted,
+            acc,
+        })
+    }
+}
+
+/// The closed-shell spin components from occupied panels of `B(P|ia)`
+/// ([`crate::mo_factors::ov_panels`]): [`spin_components_from_b_ov_kappa_cpu`]'s
+/// pair arithmetic through [`crate::mo_factors::ov_pair_loop`], `wave`
+/// occupied orbitals at a time.
+pub(crate) fn spin_components_from_store(
+    b: &mut Panels<'_>,
+    eps: &[f64],
+    dims: (usize, usize, usize, usize),
+    kappa: Option<f64>,
+    wave: usize,
+) -> Result<SpinComponents, FerricError> {
+    let (nocc, nvir, _, _) = dims;
+    let mut partials = Vec::with_capacity(nocc);
+    crate::mo_factors::ov_pair_loop(
+        b,
+        None,
+        (nvir, nvir),
+        true,
+        wave,
+        |i, g| pair_partial_of_block(&g, eps, dims, kappa, i),
+        |_, p| partials.push(p),
+    )?;
+    Ok(sum_pair_partials(&partials))
 }
 
 /// Whether an RI-MP2 ENERGY under `op` may use the `rimp2-energy` mixed kernel
@@ -1915,12 +2162,30 @@ where
     F: Fn(usize) -> Array2<f64> + Sync,
 {
     let g_i = pair_block(i);
+    pair_partial_of_block(
+        &g_i.view(),
+        eps,
+        (nocc, nvir, first_occ, nocc_total),
+        kappa,
+        i,
+    )
+}
+
+/// The `(e_os_i, e_ss_i)` partial of occupied `i` from its formed block
+/// `g_i[a, (j−i)·nvir + b] = (ia|jb)`, `j ≥ i`: pairs in ascending `j`, the
+/// off-diagonal ones weighted by 2.
+pub(crate) fn pair_partial_of_block(
+    g_i: &ndarray::ArrayView2<'_, f64>,
+    eps: &[f64],
+    (nocc, nvir, first_occ, nocc_total): (usize, usize, usize, usize),
+    kappa: Option<f64>,
+    i: usize,
+) -> (f64, f64) {
     let (mut e_os_i, mut e_ss_i) = (0.0, 0.0);
     for j in i..nocc {
         // Symmetry weight: off-diagonal pairs stand in for their mirror.
         let fac = if i == j { 1.0 } else { 2.0 };
-        let (e_os_ij, e_ss_ij) =
-            pair_energy(&g_i.view(), i, j, nvir, eps, first_occ, nocc_total, kappa);
+        let (e_os_ij, e_ss_ij) = pair_energy(g_i, i, j, nvir, eps, first_occ, nocc_total, kappa);
         e_os_i += fac * e_os_ij;
         e_ss_i += fac * e_ss_ij;
     }
@@ -2037,7 +2302,7 @@ pub fn ri_mp2_fitted(
     fit: &RiFit,
 ) -> Result<RiMp2Result, FerricError> {
     let probe = ferric_core::gpu::provenance::PrecisionProbe::start();
-    let (sc, _) = ri_mp2_spin_components_fitted(mol, obs, dfbs, op, rhf, config, fit)?;
+    let sc = ri_mp2_energy_fitted(mol, obs, dfbs, op, rhf, config, fit)?;
     Ok(RiMp2Result {
         mp2_corr: sc.e_total,
         total_energy: rhf.energy + sc.e_total,
@@ -2094,10 +2359,12 @@ pub fn ri_mp2_fitted_on(
 /// `oo_rimp2_gradient.rs` takes `&Mp2Intermediates`).
 #[derive(Debug)]
 pub struct Mp2Intermediates {
-    /// Closed-shell MP2 amplitudes `t_ij^ab = (ia|jb)/(ε_i+ε_j−ε_a−ε_b)`,
-    /// flat C-order `(nocc·nvir)²` with index `(i·nvir+a)·nocc·nvir + j·nvir+b`
-    /// (active occupieds only).
-    pub t2: Vec<f64>,
+    /// Closed-shell MP2 amplitudes `t_ij^ab = (ia|jb)/(ε_i+ε_j−ε_a−ε_b)`
+    /// (active occupieds only) as occupied slabs in memory, on disk or
+    /// recomputed from `b_ov` ([`T2Slabs`]; read them through
+    /// [`Self::t2_panels`]). Flat, the index is
+    /// `(i·nvir+a)·nocc·nvir + j·nvir+b`.
+    pub t2: T2Slabs,
     /// B^P_{ia}, shape (naux, nocc*nvir), occ-vir block
     pub b_ov: Array2<f64>,
     /// B^P_{ij}, shape (naux, nocc*nocc), occ-occ block. `None` when built via
@@ -2193,7 +2460,7 @@ impl Mp2Intermediates {
         e_mp2: f64,
     ) -> Self {
         Self {
-            t2,
+            t2: T2Slabs::in_memory(t2, space),
             b_ov,
             b_oo,
             b_vv,
@@ -2270,18 +2537,41 @@ impl Mp2Intermediates {
     /// The RI three-index density `x[P, ia]` the Z-vector and the 3c/2c
     /// response contract: the given one, or `Σ_jb T̃_ij^ab B^P_jb` from the
     /// MP2 amplitudes.
-    pub(crate) fn x_ov(&self) -> std::borrow::Cow<'_, Array2<f64>> {
-        match &self.x_ov_given {
+    pub(crate) fn x_ov(&self) -> Result<std::borrow::Cow<'_, Array2<f64>>, FerricError> {
+        Ok(match &self.x_ov_given {
             Some(x) => std::borrow::Cow::Borrowed(x),
-            None => std::borrow::Cow::Owned(crate::zvector::build_x_ov_weighted(
-                &self.t2,
+            None => std::borrow::Cow::Owned(crate::zvector::build_x_ov_weighted_panels(
+                &mut self.t2_panels()?,
                 &self.b_ov,
                 self.nocc,
                 self.nvir,
                 self.naux,
                 self.spin_scaling,
-            )),
-        }
+            )?),
+        })
+    }
+
+    /// The amplitudes as occupied slabs, read in place, from disk, or
+    /// regenerated from `b_ov` panel by panel.
+    pub fn t2_panels(&self) -> Result<Panels<'_>, FerricError> {
+        self.t2.panels(&self.b_ov)
+    }
+
+    /// Bytes these intermediates hold in memory: the `B` blocks, the
+    /// densities and the amplitudes when they are a memory store.
+    pub fn resident_bytes(&self) -> usize {
+        let elems = [
+            Some(self.b_ov.len()),
+            self.b_oo.as_ref().map(Array2::len),
+            self.b_vv.as_ref().map(Array2::len),
+            Some(self.p_oo.len() + self.p_vv.len()),
+            Some(self.t2.memory_elems()),
+        ];
+        elems
+            .into_iter()
+            .flatten()
+            .fold(0usize, usize::saturating_add)
+            .saturating_mul(8)
     }
 
     /// The active occupied/virtual orbital partition for these intermediates.
@@ -2326,12 +2616,127 @@ impl Mp2Intermediates {
             self.p_oo *= c_ss;
             self.p_vv *= c_ss;
         } else {
-            let (os_oo, os_vv) = opposite_spin_density(&self.t2, self.nocc, self.nvir);
+            let (os_oo, os_vv) = crate::oo_rimp2::pair_density_panels(
+                &mut self.t2_panels()?,
+                self.nocc,
+                self.nvir,
+                crate::oo_rimp2::PairDensity::OppositeSpin,
+            )?;
             self.p_oo = c_ss * &self.p_oo + (c_os - c_ss) * &os_oo;
             self.p_vv = c_ss * &self.p_vv + (c_os - c_ss) * &os_vv;
         }
         self.spin_scaling = scaling;
         Ok(())
+    }
+}
+
+/// The closed-shell MP2 amplitudes of [`Mp2Intermediates`] as occupied
+/// slabs (row `i` = the `nvir × nov` slab `t2[(i,·), :]`): a memory or disk
+/// `PanelStore`, or nothing when they are recomputed from `b_ov` per panel
+/// ([`crate::oo_rimp2::t2_panels`]). The struct that owns `b_ov` owns this,
+/// so the recomputing producer borrows `b_ov` only while the panels are read
+/// ([`Self::panels`]).
+#[derive(Debug)]
+pub struct T2Slabs {
+    store: Option<ferric_tensors::store::PanelStore>,
+    residency: Residency,
+    eps: Vec<f64>,
+    space: OrbitalSpace,
+}
+
+impl T2Slabs {
+    /// Decide where the amplitudes live against `budget` beside `resident`
+    /// bytes (the intermediates' `B` blocks) and build them from `b_ov`.
+    ///
+    /// Panel height: every occupied orbital when the whole `nov²` array fits
+    /// (one panel: [`crate::oo_rimp2::compute_t2`]'s bits); else the widest
+    /// height whose three panels fit (two on disk, one being gathered or
+    /// produced). [`decide_all`](ferric_tensors::store::decide_all) then puts
+    /// them in memory, on disk, or recomputed (the want is recomputable: `b_ov`
+    /// stays resident beside them).
+    pub(crate) fn build(
+        b_ov: &Array2<f64>,
+        eps: &[f64],
+        space: OrbitalSpace,
+        resident: usize,
+        budget: usize,
+    ) -> Result<Self, FerricError> {
+        let (nocc, nvir) = (space.nocc, space.nvir);
+        let residency = crate::mo_factors::rows_residency(
+            "RI-MP2 t2 occupied slabs",
+            crate::mo_factors::RowPanelShape {
+                rows: nocc,
+                cols: nvir * nocc * nvir,
+                align: 1,
+                live: 3,
+                recomputable: true,
+            },
+            resident,
+            budget,
+        )?;
+        let store = crate::oo_rimp2::t2_panels(b_ov, eps, space, &residency)?.into_store();
+        Ok(Self {
+            store,
+            residency,
+            eps: eps.to_vec(),
+            space,
+        })
+    }
+
+    /// Flat amplitudes held in memory as one panel (an empty `t2` for
+    /// intermediates that carry none).
+    pub(crate) fn in_memory(t2: Vec<f64>, space: OrbitalSpace) -> Self {
+        let cols = space.nvir * space.nocc * space.nvir;
+        let rows = if t2.is_empty() { 0 } else { space.nocc };
+        let residency = Residency {
+            tier: Tier::Memory,
+            panel_rows: rows.max(1),
+        };
+        let store = ferric_tensors::store::PanelStore::from_vec(rows, cols, rows, "MP2 t2", t2)
+            .expect("t2 is nocc x nvir*nov");
+        Self {
+            store: Some(store),
+            residency,
+            eps: Vec::new(),
+            space,
+        }
+    }
+
+    /// Where the amplitudes live.
+    pub fn tier(&self) -> Tier {
+        self.residency.tier
+    }
+
+    /// f64 held in memory (0 on disk or recomputed).
+    pub fn memory_elems(&self) -> usize {
+        self.store
+            .as_ref()
+            .and_then(ferric_tensors::store::PanelStore::as_memory)
+            .map_or(0, |v| v.len())
+    }
+
+    /// Occupied orbitals per panel.
+    pub fn panel_rows(&self) -> usize {
+        self.residency.panel_rows
+    }
+
+    /// The slabs as [`Panels`], regenerated from `b_ov` when recomputed.
+    pub fn panels<'a>(&'a self, b_ov: &'a Array2<f64>) -> Result<Panels<'a>, FerricError> {
+        match &self.store {
+            Some(st) => Ok(Panels::view(st)),
+            None => crate::oo_rimp2::t2_panels(b_ov, &self.eps, self.space, &self.residency),
+        }
+    }
+
+    /// The flat `nov²` array (a copy; for the dense consumers, CPKS).
+    pub fn to_vec(&self, b_ov: &Array2<f64>) -> Result<Vec<f64>, FerricError> {
+        let mut p = self.panels(b_ov)?;
+        let mut out = Vec::with_capacity(p.rows() * p.cols());
+        p.for_each_panel(|_, v| {
+            out.extend_from_slice(v.as_slice().expect("contiguous"));
+            Ok(())
+        })?;
+        Ok(out)
     }
 }
 
@@ -2402,38 +2807,21 @@ impl SpinScaling {
 /// ```
 ///
 /// the `T̃ = t` member of [`crate::oo_rimp2::build_mp2_density`]'s family
-/// (`T̃ = 2t − t̄`). `t2` is the flat `(nocc·nvir)²` array of
-/// [`Mp2Intermediates::t2`]. Viewed as an `nocc × (nvir·nocc·nvir)` matrix
-/// `R`, `P_oo = −R Rᵀ`; with `A_i` its rows `i·nvir..(i+1)·nvir` as an
-/// `nvir × nocc·nvir` matrix, `P_vv = Σ_i A_i A_iᵀ`. One BLAS thread per
-/// GEMM and the `i` terms added in order, so the result does not depend on
-/// the thread count.
+/// (`T̃ = 2t − t̄`), through the same tasks: `P_vv = Σ_i A_i A_iᵀ` per slab
+/// `A_i = t2[(i,·), :]`, and `P_oo` per `k` over gathered `A_ik` blocks, so it
+/// runs on occupied slabs in memory, on disk or recomputed with the same bits
+/// (`crate::oo_rimp2::pair_density_panels`). One BLAS thread per GEMM and
+/// the terms added in index order: thread-count independent.
 pub fn opposite_spin_density(t2: &[f64], nocc: usize, nvir: usize) -> (Array2<f64>, Array2<f64>) {
-    use ndarray::{s, ArrayView2};
-    use rayon::prelude::*;
     let nov = nocc * nvir;
     assert_eq!(t2.len(), nov * nov, "opposite_spin_density: t2 length");
-    if nov == 0 {
-        return (Array2::zeros((nocc, nocc)), Array2::zeros((nvir, nvir)));
-    }
-    let r = ArrayView2::from_shape((nocc, nvir * nov), t2).expect("t2 is nocc x nvir*nov");
-    let t = ArrayView2::from_shape((nov, nov), t2).expect("t2 is nov x nov");
-    let (p_oo, per_i): (Array2<f64>, Vec<Array2<f64>>) = with_blas_threads(1, || {
-        let p_oo = -r.dot(&r.t());
-        let per_i = (0..nocc)
-            .into_par_iter()
-            .map(|i| {
-                let a_i = t.slice(s![i * nvir..(i + 1) * nvir, ..]);
-                a_i.dot(&a_i.t())
-            })
-            .collect();
-        (p_oo, per_i)
-    });
-    let mut p_vv = Array2::<f64>::zeros((nvir, nvir));
-    for acc in &per_i {
-        p_vv += acc;
-    }
-    (p_oo, p_vv)
+    crate::oo_rimp2::pair_density_slabbed(
+        t2,
+        nocc,
+        nvir,
+        crate::oo_rimp2::MP2_DENSITY_SLAB_ELEMS,
+        crate::oo_rimp2::PairDensity::OppositeSpin,
+    )
 }
 
 /// Compact RI-MO intermediates needed for RPA-family methods.
@@ -2512,22 +2900,27 @@ pub fn compute_rpa_intermediates_spin(
     )
 }
 
-/// [`compute_rpa_intermediates_spin`] with an explicit fitting metric. For
-/// `RiFit::OmegaRi` the returned `v_inv_sqrt` is the omega-RI dressing
-/// `Lᵀ V~^-1`, which maps the ERFC 3-index rows (not the Coulomb ones): no
-/// energy reads it, and the eigenpotential back-transform is not defined for
-/// this fit.
-#[allow(clippy::too_many_arguments)]
-pub fn compute_rpa_intermediates_spin_fitted(
+/// One spin's active occupied and virtual coefficient blocks of an
+/// unrestricted (or ROHF) reference, as [`compute_rpa_intermediates_spin`]
+/// builds them: `nocc_σ = (N ± 2S)/2`, every virtual column (`nbas −
+/// nocc_total_σ`, lindep padding included).
+pub(crate) struct SpinOv {
+    pub c_occ: Array2<f64>,
+    pub c_vir: Array2<f64>,
+    pub nocc: usize,
+    pub nvir: usize,
+    pub nocc_total: usize,
+    pub first_occ: usize,
+}
+
+/// [`SpinOv`] of spin `is_alpha`; an error for a restricted reference.
+pub(crate) fn spin_ov_blocks(
     mol: &Molecule,
     obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-    op: Operator,
     rhf: &ScfResult,
-    config: &RiMp2Config,
+    frozen_core: usize,
     is_alpha: bool,
-    fit: &RiFit,
-) -> Result<RpaIntermediates, FerricError> {
+) -> Result<SpinOv, FerricError> {
     use ferric_scf::Spin;
     if matches!(rhf.spin, Spin::Restricted) {
         return Err(FerricError::General(
@@ -2555,10 +2948,44 @@ pub fn compute_rpa_intermediates_spin_fitted(
     } else {
         rhf.mos_b()
     };
+    let nocc = active_occ(nocc_total, frozen_core)?;
+    let first_occ = frozen_core;
+    Ok(SpinOv {
+        c_occ: c_full
+            .slice(ndarray::s![.., first_occ..first_occ + nocc])
+            .to_owned(),
+        c_vir: c_full.slice(ndarray::s![.., nocc_total..]).to_owned(),
+        nocc,
+        nvir: nbas - nocc_total,
+        nocc_total,
+        first_occ,
+    })
+}
 
-    let nocc = active_occ(nocc_total, config.frozen_core)?;
-    let first_occ = config.frozen_core;
-    let nvir = nbas - nocc_total;
+/// [`compute_rpa_intermediates_spin`] with an explicit fitting metric. For
+/// `RiFit::OmegaRi` the returned `v_inv_sqrt` is the omega-RI dressing
+/// `Lᵀ V~^-1`, which maps the ERFC 3-index rows (not the Coulomb ones): no
+/// energy reads it, and the eigenpotential back-transform is not defined for
+/// this fit.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_rpa_intermediates_spin_fitted(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    dfbs: &PreparedBasis,
+    op: Operator,
+    rhf: &ScfResult,
+    config: &RiMp2Config,
+    is_alpha: bool,
+    fit: &RiFit,
+) -> Result<RpaIntermediates, FerricError> {
+    let SpinOv {
+        c_occ,
+        c_vir,
+        nocc,
+        nvir,
+        nocc_total,
+        first_occ,
+    } = spin_ov_blocks(mol, obs, rhf, config.frozen_core, is_alpha)?;
     let naux = dfbs.nbasis();
 
     // erf metric loses rank numerically in a Coulomb aux basis → regularized
@@ -2566,11 +2993,6 @@ pub fn compute_rpa_intermediates_spin_fitted(
     // omega-RI fit swaps in erfc 3-index integrals and the Lᵀ V~^-1 dressing.
     let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
     let (src_op, v_inv_sqrt) = crate::omega_ri::fit_dressing(fit, op, dfbs, budget_bytes)?;
-
-    let c_occ = c_full
-        .slice(ndarray::s![.., first_occ..first_occ + nocc])
-        .to_owned();
-    let c_vir = c_full.slice(ndarray::s![.., nocc_total..]).to_owned();
 
     // Stream raw (P|mu nu) aux-blocks from a budgeted ThreeIndexSource and
     // dress each block with V^{-1/2} on the fly via the canonical streamer —
@@ -2832,9 +3254,18 @@ fn compute_mp2_intermediates_impl(
     );
     let (e_os, e_ss) = (sc.e_os, sc.e_ss);
 
-    // One nov² buffer: the integrals were returned beside t2 and dropped.
-    let t2 = crate::oo_rimp2::compute_t2(&b_ov, rhf.eps_r(), nocc, nvir, nocc_total, first_occ);
-    let (p_oo, p_vv) = crate::oo_rimp2::build_mp2_density(&t2, nocc, nvir);
+    // The amplitudes as occupied slabs where the plan puts them (in memory as
+    // one nov² buffer when it fits: compute_t2's bits).
+    let space = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
+    let t2 = T2Slabs::build(
+        &b_ov,
+        rhf.eps_r(),
+        space,
+        mo_side_alloc_bytes(naux, nocc, nvir, with_oo_vv),
+        ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
+    )?;
+    let (p_oo, p_vv) =
+        crate::oo_rimp2::build_mp2_density_panels(&mut t2.panels(&b_ov)?, nocc, nvir)?;
 
     Ok(Mp2Intermediates {
         t2,
@@ -3466,7 +3897,7 @@ mod tests {
         let c_vir = c.slice(ndarray::s![.., 5..]).to_owned();
 
         let eri3_ao = threeindex::eri3_tensor(op, &obs, &dfbs).unwrap();
-        let reference = transform_3center_ov(&eri3_ao, &c_occ, &c_vir);
+        let reference = crate::mo_transform::transform_3center_ov(&eri3_ao, &c_occ, &c_vir);
         // 1-byte budget forces single-aux-row blocking (max fragmentation)
         let blocked = eri3_mo_ov_blocked(op, &obs, &dfbs, &c_occ, &c_vir, 1).unwrap();
 
@@ -4108,5 +4539,498 @@ mod tests {
         // The system's own reference still runs.
         let own = ri_mp2_on(&aux_small, &rhf_small, &cfg).unwrap();
         assert!(own.mp2_corr < 0.0);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod store_tests {
+    use super::*;
+    use ferric_core::basis;
+    use ferric_scf::rhf::{solve_rhf, RhfConfig};
+    use ferric_scf::screening::SchwarzBounds;
+    use ferric_tensors::store::{set_storage_policy, StoragePolicy};
+
+    /// Tests that switch the process storage policy run one at a time.
+    pub(crate) static POLICY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// `f` under the storage policy `p`, restored afterwards.
+    pub(crate) fn with_policy<T>(p: StoragePolicy, f: impl FnOnce() -> T) -> T {
+        set_storage_policy(Some(p));
+        let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        set_storage_policy(None);
+        out.unwrap_or_else(|e| std::panic::resume_unwind(e))
+    }
+
+    fn bits(sc: &SpinComponents) -> [u64; 3] {
+        [sc.e_os.to_bits(), sc.e_ss.to_bits(), sc.e_total.to_bits()]
+    }
+
+    /// Narrower panels change the GEMM shapes of the pair loop, so they agree
+    /// with the one-panel (aux-major) energies to rounding, not bit for bit.
+    fn assert_close(a: &SpinComponents, b: &SpinComponents, what: &str) {
+        for (x, y) in [(a.e_os, b.e_os), (a.e_ss, b.e_ss), (a.e_total, b.e_total)] {
+            assert!(
+                (x - y).abs() <= 1e-13 * y.abs().max(1e-3),
+                "{what}: {x} vs {y}"
+            );
+        }
+    }
+
+    /// The occupied-panel pair loop: one panel gives the aux-major loop's
+    /// bits; at any panel height the tier and the wave change no bit.
+    #[test]
+    fn ov_pair_loop_bits_follow_the_panel_height_only() {
+        let (naux, nocc, nvir) = (37, 5, 7);
+        let mut seed = 3u64;
+        let mut r = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64) - 0.5
+        };
+        let b_ov = Array2::from_shape_fn((naux, nocc * nvir), |_| r());
+        let eps: Vec<f64> = (0..nocc + nvir + 1)
+            .map(|k| {
+                if k <= nocc {
+                    -2.0 + 0.1 * k as f64
+                } else {
+                    0.3 * k as f64
+                }
+            })
+            .collect();
+        let dims = (nocc, nvir, 1, nocc + 1);
+        for kappa in [None, Some(0.7)] {
+            let want =
+                spin_components_cpu_at_width(&b_ov, &eps, dims, kappa, WorkerWidth::UNBOUNDED);
+            for panel in [nocc, 2, 1, 3] {
+                let mut first: Option<[u64; 3]> = None;
+                for (tier, wave) in [
+                    (Tier::Memory, 64),
+                    (Tier::Memory, 1),
+                    (Tier::Disk, 3),
+                    (Tier::Recompute, 2),
+                ] {
+                    let r = Residency {
+                        tier,
+                        panel_rows: panel,
+                    };
+                    let mut st = Panels::build(nocc, naux * nvir, "test B", &r, |i0, mut v| {
+                        let n = v.nrows();
+                        let blk = b_ov.slice(ndarray::s![.., i0 * nvir..(i0 + n) * nvir]);
+                        let flat = blk.as_standard_layout();
+                        v.as_slice_mut()
+                            .unwrap()
+                            .copy_from_slice(flat.as_slice().unwrap());
+                        Ok(())
+                    })
+                    .unwrap();
+                    let got = spin_components_from_store(&mut st, &eps, dims, kappa, wave).unwrap();
+                    let what = format!("{tier:?} panel {panel} wave {wave} kappa {kappa:?}");
+                    if panel == nocc {
+                        assert_eq!(bits(&got), bits(&want), "{what}: vs aux-major");
+                    } else {
+                        assert_close(&got, &want, &what);
+                    }
+                    let first = *first.get_or_insert(bits(&got));
+                    assert_eq!(bits(&got), first, "{what}");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn water() -> (Molecule, PreparedBasis, PreparedBasis, ScfResult) {
+        let xyz = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
+        let mol = Molecule::parse_xyz(xyz, 0, 1).unwrap();
+        let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
+        let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let rhf = solve_rhf(
+            &ferric_core::parallel::ParallelContext::default(),
+            &mol,
+            &obs,
+            op,
+            &bounds,
+            &RhfConfig::default().with_energy_conv(1e-10),
+        )
+        .unwrap();
+        (mol, obs, dfbs, rhf)
+    }
+
+    /// RHF RI-MP2 (Coulomb, erfc and, with tables, terfc): the occupied-panel
+    /// route gives the aux-major route's bits in memory, and the same bits on
+    /// disk and recomputed.
+    #[test]
+    fn rimp2_energy_memory_equals_disk_equals_recompute() {
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let (mol, obs, dfbs, rhf) = water();
+        let cfg = RiMp2Config {
+            frozen_core: 1,
+            ..Default::default()
+        };
+        let mut ops = vec![Operator::coulomb(), Operator::erfc(0.4)];
+        if std::env::var("FERRIC_TERF_TABLE_DIR").is_ok() {
+            ops.push(Operator::terfc(1.7));
+        }
+        for op in ops {
+            let fit = RiFit::Coulomb;
+            let aux_major = ri_mp2_spin_components_fitted(&mol, &obs, &dfbs, op, &rhf, &cfg, &fit)
+                .unwrap()
+                .0;
+            let mem = with_policy(StoragePolicy::Memory, || {
+                ri_mp2_energy_fitted(&mol, &obs, &dfbs, op, &rhf, &cfg, &fit).unwrap()
+            });
+            let disk = with_policy(StoragePolicy::Disk, || {
+                ri_mp2_energy_fitted(&mol, &obs, &dfbs, op, &rhf, &cfg, &fit).unwrap()
+            });
+            let recompute = with_policy(StoragePolicy::Recompute, || {
+                ri_mp2_energy_fitted(&mol, &obs, &dfbs, op, &rhf, &cfg, &fit).unwrap()
+            });
+            assert_eq!(bits(&mem), bits(&aux_major), "{op:?}: memory vs aux-major");
+            assert_eq!(bits(&disk), bits(&mem), "{op:?}: disk vs memory");
+            assert_eq!(bits(&recompute), bits(&mem), "{op:?}: recompute vs memory");
+        }
+    }
+
+    /// A budget below `B(P|ia)` + one worker: the factor goes to disk and is
+    /// built a panel of occupied orbitals per pass, where the in-memory route
+    /// would have refused; the energy agrees with the ample run.
+    #[test]
+    fn rimp2_energy_runs_on_disk_below_the_in_memory_floor() {
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let (mol, obs, dfbs, rhf) = water();
+        let op = Operator::coulomb();
+        let ample = ri_mp2(&mol, &obs, &dfbs, op, &rhf, &RiMp2Config::default())
+            .unwrap()
+            .mp2_corr;
+        let (naux, nocc, nvir) = (dfbs.nbasis(), 5, obs.nbasis() - 5);
+        let b_ov = mo_side_alloc_bytes(naux, nocc, nvir, false);
+        let budget = 7 * b_ov / 10 + mo_side_worker_bytes(nocc, nvir);
+        let tight = RiMp2Config::default().with_memory_budget_bytes(budget);
+        assert!(check_mo_side_alloc("t", naux, nocc, nvir, false, budget).is_err());
+        let plan = OvStorePlan::decide("t", &[(naux, nocc, nvir)], budget).unwrap();
+        assert_eq!(plan.residency[0].tier, Tier::Disk);
+        assert!(plan.residency[0].panel_rows < nocc, "{:?}", plan.residency);
+        let got = ri_mp2(&mol, &obs, &dfbs, op, &rhf, &tight)
+            .unwrap()
+            .mp2_corr;
+        assert!((got - ample).abs() < 1e-11, "tight {got} vs ample {ample}");
+    }
+
+    /// The amplitudes as occupied slabs: at every tier the same bits for a
+    /// given panel height; one panel is `compute_t2`'s array; the densities
+    /// (MP2 and opposite-spin) and `x_ov` (MP2 and SCS weights) do not depend
+    /// on the panel height beyond the slabs' own values, and at one panel are
+    /// the flat routines' bits.
+    #[test]
+    fn t2_slabs_density_and_x_ov_bits_follow_the_panel_height_only() {
+        use crate::oo_rimp2::{
+            build_mp2_density, build_mp2_density_panels, compute_t2, pair_density_panels,
+            t2_panels, PairDensity,
+        };
+        let (naux, nocc, nvir) = (17, 4, 5);
+        let mut seed = 5u64;
+        let mut r = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64) - 0.5
+        };
+        let b = Array2::from_shape_fn((naux, nocc * nvir), |_| r());
+        let eps: Vec<f64> = (0..nocc + nvir + 1)
+            .map(|k| {
+                if k <= nocc {
+                    -2.0 + 0.1 * k as f64
+                } else {
+                    0.3 * k as f64
+                }
+            })
+            .collect();
+        let space = OrbitalSpace::new(nocc, nvir, nocc + 1, 1);
+        let scs = SpinScaling {
+            c_os: 1.2,
+            c_ss: 1.0 / 3.0,
+        };
+        let flat = compute_t2(&b, &eps, nocc, nvir, nocc + 1, 1);
+        let bits = |a: &Array2<f64>| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for panel in [nocc, 1, 3] {
+            let mut first: Option<Vec<Vec<u64>>> = None;
+            for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
+                let res = Residency {
+                    tier,
+                    panel_rows: panel,
+                };
+                let mut t = t2_panels(&b, &eps, space, &res).unwrap();
+                let (p_oo, p_vv) = build_mp2_density_panels(&mut t, nocc, nvir).unwrap();
+                let (o_oo, o_vv) =
+                    pair_density_panels(&mut t, nocc, nvir, PairDensity::OppositeSpin).unwrap();
+                let x_mp2 = crate::zvector::build_x_ov_weighted_panels(
+                    &mut t,
+                    &b,
+                    nocc,
+                    nvir,
+                    naux,
+                    SpinScaling::MP2,
+                )
+                .unwrap();
+                let x_scs =
+                    crate::zvector::build_x_ov_weighted_panels(&mut t, &b, nocc, nvir, naux, scs)
+                        .unwrap();
+                let got = vec![
+                    bits(&p_oo),
+                    bits(&p_vv),
+                    bits(&o_oo),
+                    bits(&o_vv),
+                    bits(&x_mp2),
+                    bits(&x_scs),
+                ];
+                if panel == nocc {
+                    let (w_oo, w_vv) = build_mp2_density(&flat, nocc, nvir);
+                    let (v_oo, v_vv) = opposite_spin_density(&flat, nocc, nvir);
+                    let want = vec![
+                        bits(&w_oo),
+                        bits(&w_vv),
+                        bits(&v_oo),
+                        bits(&v_vv),
+                        bits(&crate::zvector::build_x_ov_weighted(
+                            &flat,
+                            &b,
+                            nocc,
+                            nvir,
+                            naux,
+                            SpinScaling::MP2,
+                        )),
+                        bits(&crate::zvector::build_x_ov_weighted(
+                            &flat, &b, nocc, nvir, naux, scs,
+                        )),
+                    ];
+                    assert_eq!(got, want, "{tier:?}: one panel vs the flat routines");
+                    let mut all = Vec::new();
+                    t.for_each_panel(|_, v| {
+                        all.extend(v.iter().map(|x| x.to_bits()));
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert_eq!(all, flat.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
+                }
+                let first = first.get_or_insert_with(|| got.clone());
+                assert_eq!(&got, first, "{tier:?} panel {panel}");
+            }
+        }
+    }
+
+    /// The analytic RI-MP2 and SCS-MP2 gradients with the amplitudes in
+    /// memory, on scratch disk and recomputed from `B(P|ia)`: the same bits.
+    #[test]
+    fn rimp2_gradient_memory_equals_disk_equals_recompute() {
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let (mol, obs, dfbs, rhf) = water();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let cfg = RiMp2Config {
+            frozen_core: 1,
+            ..Default::default()
+        };
+        let scs = crate::scs::ScsMp2Config {
+            frozen_core: 1,
+            ..Default::default()
+        };
+        let run = |p| {
+            with_policy(p, || {
+                let g = crate::gradient::rimp2_gradient_analytical(
+                    &mol, &obs, &dfbs, op, &bounds, &rhf, &cfg, None,
+                )
+                .unwrap();
+                let h = crate::gradient::scs_mp2_gradient_analytical(
+                    &mol, &obs, &dfbs, op, &bounds, &rhf, &scs, None,
+                )
+                .unwrap();
+                g.iter()
+                    .chain(h.iter())
+                    .map(|x| x.to_bits())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let mem = run(StoragePolicy::Memory);
+        assert_eq!(run(StoragePolicy::Disk), mem, "disk vs memory");
+        assert_eq!(run(StoragePolicy::Recompute), mem, "recompute vs memory");
+    }
+
+    /// `b_full` as MO-row panels: one panel in memory is the whole tensor
+    /// ([`crate::oo_rimp2::compute_b_full_mo`]) bit for bit, and Imat and the
+    /// Lagrangian from it are the whole-tensor builds' bits. At any panel
+    /// height the tier changes no bit; the same values in narrower panels
+    /// give the one-panel bits (the consumers never re-associate a sum); the
+    /// narrower transforms agree with the whole one to rounding.
+    #[test]
+    fn b_full_panels_imat_and_lagrangian_bits_follow_the_panel_height_only() {
+        use crate::oo_rimp2::{compute_b_full_mo, BFullSource};
+        use crate::zvector::{build_imat_ri, build_imat_ri_panels, build_lagrangian};
+        use ferric_tensors::store::PanelStore;
+        let (_mol, obs, dfbs, rhf) = water();
+        let op = Operator::coulomb();
+        let c = rhf.mos_r();
+        let nmo = c.ncols();
+        let naux = dfbs.nbasis();
+        let orb = OrbitalSpace::new(4, nmo - 5, 5, 1);
+        let (nocc, nvir) = (orb.nocc, orb.nvir);
+        let nov = nocc * nvir;
+        let mut seed = 11u64;
+        let mut r = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64) / ((1u64 << 53) as f64) - 0.5
+        };
+        let x_ov = Array2::from_shape_fn((naux, nov), |_| r());
+        let t2: Vec<f64> = (0..nov * nov).map(|_| r()).collect();
+        let p_oo = Array2::from_shape_fn((nocc, nocc), |_| r());
+        let p_vv = Array2::from_shape_fn((nvir, nvir), |_| r());
+        let f_mo = Array2::from_shape_fn((nmo, nmo), |_| r());
+        let bits = |a: &Array2<f64>| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let consume = |b: &mut Panels<'_>| {
+            let imat = build_imat_ri_panels(&x_ov, b, &orb).unwrap();
+            let l = build_lagrangian(&f_mo, &t2, &p_oo, &p_vv, &orb, b).unwrap();
+            (imat, l)
+        };
+
+        // The whole tensor, and the same values as memory panels of 8 rows.
+        let whole = compute_b_full_mo(&obs, &dfbs, op, c).unwrap();
+        let want_imat = build_imat_ri(&x_ov, &whole, &orb);
+        let flat: Vec<f64> = whole.iter().copied().collect();
+        // The same values as MO-row panels (each panel aux-major).
+        let copied = |h: usize| {
+            let res = Residency {
+                tier: Tier::Memory,
+                panel_rows: h,
+            };
+            Panels::build(nmo, naux * nmo, "test b_full", &res, |q0, mut v| {
+                let n = v.nrows();
+                let out = v.as_slice_mut().unwrap();
+                for p in 0..naux {
+                    let src = (p * nmo + q0) * nmo;
+                    out[p * n * nmo..(p + 1) * n * nmo].copy_from_slice(&flat[src..src + n * nmo]);
+                }
+                Ok(())
+            })
+            .unwrap()
+        };
+        let (i8_, l8) = consume(&mut copied(8));
+        assert_eq!(
+            bits(&i8_),
+            bits(&want_imat),
+            "Imat: same values, 8-row panels"
+        );
+        let (i1, l1) = consume(&mut Panels::stored(
+            PanelStore::from_vec(nmo, naux * nmo, nmo, "test b_full", flat.clone()).unwrap(),
+        ));
+        assert_eq!(bits(&i1), bits(&want_imat), "Imat: one panel");
+        assert_eq!(
+            bits(&l8),
+            bits(&l1),
+            "Lagrangian: same values, 8-row panels"
+        );
+
+        let source = BFullSource::build(&obs, &dfbs, op, None).unwrap();
+        for h in [nmo, 8, 16] {
+            let mut first: Option<(Vec<u64>, Vec<u64>)> = None;
+            for tier in [Tier::Memory, Tier::Disk, Tier::Recompute] {
+                let res = Residency {
+                    tier,
+                    panel_rows: h,
+                };
+                let mut b = source.panels(c, &res).unwrap();
+                if h == nmo && tier != Tier::Recompute {
+                    let mut got = Vec::new();
+                    b.for_each_panel(|_, v| {
+                        got.extend(v.iter().map(|x| x.to_bits()));
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert_eq!(
+                        got,
+                        flat.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                        "{tier:?}: one panel is compute_b_full_mo"
+                    );
+                }
+                let (imat, l) = consume(&mut b);
+                if h == nmo {
+                    assert_eq!(bits(&imat), bits(&want_imat), "{tier:?}: one-panel Imat");
+                    assert_eq!(bits(&l), bits(&l1), "{tier:?}: one-panel Lagrangian");
+                }
+                for (x, y) in imat
+                    .iter()
+                    .zip(want_imat.iter())
+                    .chain(l.iter().zip(l1.iter()))
+                {
+                    assert!((x - y).abs() <= 1e-11 * y.abs().max(1.0), "{h}: {x} vs {y}");
+                }
+                let got = (bits(&imat), bits(&l));
+                let first = first.get_or_insert_with(|| got.clone());
+                assert_eq!(&got, first, "{tier:?} panel {h}");
+            }
+        }
+    }
+
+    /// OO-RI-MP2 (its macro-iterations read `b_full` panels and t2 slabs)
+    /// and its nuclear gradient under every storage policy: the same bits.
+    #[test]
+    fn oo_rimp2_memory_equals_disk_equals_recompute() {
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let (mol, obs, dfbs, rhf) = water();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let cfg = crate::oo_rimp2::OoRiMp2Config::default();
+        let run = |p| {
+            with_policy(p, || {
+                let r =
+                    crate::oo_rimp2::oo_ri_mp2(&mol, &obs, &dfbs, op, &bounds, &rhf, &cfg, None)
+                        .unwrap();
+                let g = crate::oo_rimp2_gradient::oo_ri_mp2_gradient(
+                    &mol, &obs, &dfbs, op, &bounds, &r, 0, None,
+                )
+                .unwrap();
+                std::iter::once(r.total_energy)
+                    .chain(g.iter().copied())
+                    .map(f64::to_bits)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let mem = run(StoragePolicy::Memory);
+        assert_eq!(run(StoragePolicy::Disk), mem, "disk vs memory");
+        assert_eq!(run(StoragePolicy::Recompute), mem, "recompute vs memory");
+    }
+
+    /// The static relaxed RI-MP2 density (CPKS polarizability; its
+    /// Lagrangian reads `b_full` panels) under every storage policy: the
+    /// same bits.
+    #[test]
+    fn static_relaxed_density_memory_equals_disk_equals_recompute() {
+        let _g = POLICY.lock().unwrap_or_else(|e| e.into_inner());
+        let (mol, obs, dfbs, rhf) = water();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let cfg = RiMp2Config::default();
+        let run = |p| {
+            with_policy(p, || {
+                crate::cpks_polar::static_relaxed_density_ao(
+                    &ferric_core::parallel::ParallelContext::default(),
+                    &mol,
+                    &obs,
+                    &dfbs,
+                    op,
+                    &bounds,
+                    &rhf,
+                    &cfg,
+                )
+                .unwrap()
+                .iter()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>()
+            })
+        };
+        let mem = run(StoragePolicy::Memory);
+        assert_eq!(run(StoragePolicy::Disk), mem, "disk vs memory");
+        assert_eq!(run(StoragePolicy::Recompute), mem, "recompute vs memory");
     }
 }

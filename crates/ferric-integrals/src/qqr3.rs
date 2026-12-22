@@ -36,9 +36,8 @@
 //! comes entirely from the smaller erfc Schwarz factors.
 
 use crate::basis_bridge::PreparedBasis;
-use crate::engine::Engine;
 use crate::operator::Operator;
-use ferric_core::basis::BasisSet;
+use crate::schwarz::{BoundFlavor, ShellBounds};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ndarray::Array2;
@@ -51,7 +50,7 @@ use ndarray::Array2;
 /// integral is ~1e-4 — an invalid bound. Computing the seed self-integrals at
 /// 1e-30 recovers the true tiny value so the Cauchy–Schwarz product stays a
 /// genuine upper bound.
-const QQR3_SEED_PREC: f64 = 1e-30;
+pub(crate) const QQR3_SEED_PREC: f64 = 1e-30;
 
 /// Distance-aware screening for 3-index ERIs.
 ///
@@ -94,25 +93,28 @@ impl std::fmt::Debug for QqrBounds3 {
 
 impl QqrBounds3 {
     /// Build the QQR-3 bounds for an obs/aux basis pair under operator `op`.
+    ///
+    /// Every shell datum comes from `obs` and `aux` in their own shell order;
+    /// `_mol` is unused and kept only so the current callers compile (drop it
+    /// when they next change).
     pub fn new(
         op: Operator,
-        mol: &Molecule,
+        _mol: &Molecule,
         obs: &PreparedBasis,
         aux: &PreparedBasis,
     ) -> Result<Self, FerricError> {
         // Seed Schwarz factors at TIGHT precision so diffuse-pair self-integrals
         // do not underflow to exactly 0 (which would zero the bound and drop a
         // real triple — see QQR3_SEED_PREC).
-        let q3 = q3_aux_tight(op, aux)?;
-        let q_obs = q_obs_tight(op, obs)?;
+        let q3 = ShellBounds::aux(op, aux, BoundFlavor::Tight)?;
+        let (q_obs, _) = ShellBounds::compute(op, obs, BoundFlavor::Tight)?.into_parts();
 
-        // Per-shell minimum exponent and atom center for each basis, mirroring
-        // the construction in ferric_scf::qqr::QqrBounds::new. Basis sets are
-        // recovered from the PreparedBasis (which retains a reference to them).
-        let (obs_min, obs_origin) = collect_min_exponents_and_origins(mol, obs.basis_set());
-        let (aux_min, aux_origin) = collect_min_exponents_and_origins(mol, aux.basis_set());
-        assert_eq!(obs_min.len(), obs.nshells());
-        assert_eq!(aux_min.len(), aux.nshells());
+        // Per-shell minimum exponent and centre for each basis, read from the
+        // PreparedBasis in ITS shell order (as ferric_scf::qqr::QqrBounds
+        // does), never re-enumerated from `mol` × the element templates: that
+        // would pair the wrong shells for a sorted or contraction-rotated basis.
+        let (obs_min, obs_origin) = (obs.shell_min_exponents(), obs.shell_centers());
+        let (aux_min, aux_origin) = (aux.shell_min_exponents(), aux.shell_centers());
         let nsh_obs = obs.nshells();
         let nsh_aux = aux.nshells();
 
@@ -291,148 +293,10 @@ impl QqrBounds3 {
 /// Complementary error function; canonical implementation in [`ferric_core::special::erfc`].
 pub use ferric_core::special::erfc;
 
-/// Below this many shells, run the tight-Schwarz seed loops serially — avoids
-/// rayon/engine-construction overhead for free-atom/tiny-basis jobs.
-const PAR_SEED_SHELL_THRESHOLD: usize = 64;
-
-/// Per-aux-shell Schwarz `Q3[P] = sqrt(max_a |(P_a|P_a)|)` at tight precision.
-///
-/// Same quantity as [`crate::schwarz::schwarz3_aux`] but computed at
-/// [`QQR3_SEED_PREC`] so diffuse self-integrals are not screened to 0.
-///
-/// Parallelized over `p` once `nsh` clears [`PAR_SEED_SHELL_THRESHOLD`]: each
-/// rayon worker builds its own `Engine` via `for_each_init` (never per-item).
-/// Each iteration writes only `q3[p]` — a single distinct index per task — so
-/// the write set is trivially disjoint across workers with no scatter pattern
-/// needed; `into_par_iter().map().collect()` is order-preserving, giving a
-/// `Vec` bit-identical to the serial loop.
-fn q3_aux_tight(op: Operator, dfbs: &PreparedBasis) -> Result<Vec<f64>, FerricError> {
-    let nsh = dfbs.nshells();
-    let dims = dfbs.shell_dims();
-
-    if nsh < PAR_SEED_SHELL_THRESHOLD {
-        let mut eng = Engine::new_2center(op, dfbs, QQR3_SEED_PREC)?;
-        let mut q3 = vec![0.0f64; nsh];
-        for p in 0..nsh {
-            let block = eng.compute_eri2(dfbs, p, p);
-            let np = dims[p];
-            let mut maxv = 0.0f64;
-            for a in 0..np {
-                let v = block[a * np + a].abs();
-                if v > maxv {
-                    maxv = v;
-                }
-            }
-            q3[p] = maxv.sqrt();
-        }
-        return Ok(q3);
-    }
-
-    use rayon::prelude::*;
-    Engine::new_2center(op, dfbs, QQR3_SEED_PREC)?;
-    let q3: Vec<f64> = (0..nsh)
-        .into_par_iter()
-        .map_init(
-            || {
-                Engine::new_2center(op, dfbs, QQR3_SEED_PREC)
-                    .expect("2-center engine (pre-validated)")
-            },
-            |eng, p| {
-                let block = eng.compute_eri2(dfbs, p, p);
-                let np = dims[p];
-                let mut maxv = 0.0f64;
-                for a in 0..np {
-                    let v = block[a * np + a].abs();
-                    if v > maxv {
-                        maxv = v;
-                    }
-                }
-                maxv.sqrt()
-            },
-        )
-        .collect();
-    Ok(q3)
-}
-
-/// Obs-pair Schwarz matrix `Q(s1,s2) = sqrt(max |(s1 s2|s1 s2)|)` at tight
-/// precision, so diffuse pair self-integrals are not screened to 0.
-///
-/// Returns a dense `nsh × nsh` matrix mirroring [`crate::schwarz::schwarz`],
-/// but built from the diagonal `(μν|μν)` elements at [`QQR3_SEED_PREC`].
-///
-/// Parallelized over the outer shell index `s1` (independent row bands) once
-/// `nsh` clears [`PAR_SEED_SHELL_THRESHOLD`] (serial below it), with one
-/// pooled `Engine` per rayon worker (`for_each_with_engine`). Worker `s1`
-/// writes the coordinate pairs `{(s1,s2), (s2,s1) : s2 ≤ s1}` — i.e. every unordered pair `{i,j}` with
-/// `i ≤ j` is written exactly once, by the worker whose `s1` equals the larger
-/// index `j`. Two distinct workers `s1 ≠ s1'` (say `s1 < s1'`) can only
-/// collide if some pair `{s1, s2}` from the first equals some pair
-/// `{s1', s2'}` from the second; since `s1'` is the larger index in every one
-/// of *its* pairs while `s1` is the larger index in every one of *its* own
-/// pairs, and `s1 ≠ s1'`, no such collision exists. So distinct workers'
-/// write sets are disjoint and each `(row, col)` element of `q` is written
-/// exactly once.
-fn q_obs_tight(op: Operator, obs: &PreparedBasis) -> Result<Array2<f64>, FerricError> {
-    let nsh = obs.nshells();
-    let dims = obs.shell_dims();
-    let mut q = Array2::zeros((nsh, nsh));
-    let q_ptr = q.as_mut_ptr() as usize;
-    let stride = nsh;
-    crate::engine_pool::for_each_with_engine(
-        nsh >= PAR_SEED_SHELL_THRESHOLD,
-        nsh,
-        || Engine::new_2e(op, obs, QQR3_SEED_PREC),
-        |eng, s1| -> Result<(), FerricError> {
-            let n1 = dims[s1];
-            for s2 in 0..=s1 {
-                let mut maxv = 0.0f64;
-                if let Some(block) = eng.compute_quartet(obs, s1, s2, s1, s2) {
-                    let n2 = dims[s2];
-                    for i in 0..n1 {
-                        for j in 0..n2 {
-                            let idx = ((i * n2 + j) * n1 + i) * n2 + j;
-                            if idx < block.len() {
-                                let v = block[idx].abs();
-                                if v > maxv {
-                                    maxv = v;
-                                }
-                            }
-                        }
-                    }
-                }
-                let val = maxv.sqrt();
-                // SAFETY: each `s1` (one task) writes its own disjoint
-                // (s1, s2) shell-pair entries; the symmetric write stays
-                // within the same pair (see the doc comment).
-                unsafe {
-                    let base = q_ptr as *mut f64;
-                    *base.add(s1 * stride + s2) = val;
-                    *base.add(s2 * stride + s1) = val;
-                }
-            }
-            Ok(())
-        },
-    )?;
-    Ok(q)
-}
-
-fn collect_min_exponents_and_origins(mol: &Molecule, bs: &BasisSet) -> (Vec<f64>, Vec<[f64; 3]>) {
-    let mut min_exps = Vec::new();
-    let mut origins = Vec::new();
-    for atom in &mol.atoms {
-        let shells = bs.for_element(atom.z).unwrap();
-        for sh in shells {
-            let alpha_min = sh.exponents.iter().cloned().fold(f64::INFINITY, f64::min);
-            min_exps.push(alpha_min);
-            origins.push([atom.x, atom.y, atom.zpos]);
-        }
-    }
-    (min_exps, origins)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::Engine;
     use crate::threeindex::eri3_tensor;
     use ferric_core::basis;
 
@@ -567,6 +431,55 @@ mod tests {
         }
     }
 
+    /// The per-shell tables read from `PreparedBasis` are bitwise the old
+    /// ones re-enumerated from `mol.atoms` × `for_element`, so every bound is
+    /// unchanged for an input-order basis.
+    #[test]
+    fn shell_tables_bitwise_match_atom_enumeration() {
+        fn old(mol: &Molecule, bs: &ferric_core::basis::BasisSet) -> (Vec<u64>, Vec<[u64; 3]>) {
+            let (mut m, mut o) = (Vec::new(), Vec::new());
+            for atom in &mol.atoms {
+                for sh in bs.for_element(atom.z).unwrap() {
+                    let a = sh.exponents.iter().cloned().fold(f64::INFINITY, f64::min);
+                    m.push(a.to_bits());
+                    o.push([atom.x.to_bits(), atom.y.to_bits(), atom.zpos.to_bits()]);
+                }
+            }
+            (m, o)
+        }
+        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        let obs_bs = basis::bundled("cc-pvdz").unwrap();
+        let aux_bs = basis::bundled("cc-pvdz-ri").unwrap();
+        let obs = PreparedBasis::new(&mol, &obs_bs).unwrap();
+        let aux = PreparedBasis::new(&mol, &aux_bs).unwrap();
+        let b = QqrBounds3::new(Operator::erfc(0.4), &mol, &obs, &aux).unwrap();
+        let (aux_m, aux_o) = old(&mol, &aux_bs);
+        let bits3 = |c: [f64; 3]| c.map(f64::to_bits);
+        assert_eq!(
+            b.aux_min_exp
+                .iter()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>(),
+            aux_m
+        );
+        assert_eq!(
+            b.aux_centers.iter().map(|&c| bits3(c)).collect::<Vec<_>>(),
+            aux_o
+        );
+        let (obs_m, obs_o) = old(&mol, &obs_bs);
+        let n = b.nsh_obs;
+        for i in 0..n {
+            for j in 0..n {
+                let (ai, aj) = (f64::from_bits(obs_m[i]), f64::from_bits(obs_m[j]));
+                let (ri, rj) = (obs_o[i].map(f64::from_bits), obs_o[j].map(f64::from_bits));
+                let sum = ai + aj;
+                let c = [0, 1, 2].map(|k| (ai * ri[k] + aj * rj[k]) / sum);
+                assert_eq!(bits3(b.obs_pair_centers[i * n + j]), bits3(c));
+                assert_eq!(b.obs_pair_alpha[i * n + j].to_bits(), sum.to_bits());
+            }
+        }
+    }
+
     #[test]
     fn test_qqr3_erfc_tighter_than_qqr3_coulomb() {
         // Same Schwarz factors, but ErfcCoulomb adds the exp(-ω²R²) decay,
@@ -606,8 +519,9 @@ mod tests {
         );
     }
 
-    /// Serial references for `q3_aux_tight`/`q_obs_tight` (pre-parallelization
-    /// implementations, kept verbatim).
+    /// Serial references for the QQR-3 seed tables (the deleted
+    /// `q3_aux_tight`/`q_obs_tight`, kept verbatim): [`BoundFlavor::Tight`]
+    /// must reproduce them bit for bit.
     fn q3_aux_tight_serial(op: Operator, dfbs: &PreparedBasis) -> Vec<f64> {
         let nsh = dfbs.nshells();
         let dims = dfbs.shell_dims();
@@ -661,7 +575,7 @@ mod tests {
 
     #[test]
     fn test_q3_aux_tight_bitidentical_to_serial() {
-        // alkane_6/cc-pVDZ-RI clears PAR_SEED_SHELL_THRESHOLD (64 aux shells).
+        // alkane_6/cc-pVDZ-RI clears the 64-shell parallel threshold (aux).
         let mol = Molecule::load_xyz("../../testdata/molecules/alkane_6.xyz").unwrap();
         let aux_bs = basis::bundled("cc-pvdz-ri").unwrap();
         let aux = PreparedBasis::new(&mol, &aux_bs).unwrap();
@@ -671,7 +585,7 @@ mod tests {
             aux.nshells()
         );
         for op in [Operator::coulomb(), Operator::erfc(0.222)] {
-            let par = q3_aux_tight(op, &aux).unwrap();
+            let par = ShellBounds::aux(op, &aux, BoundFlavor::Tight).unwrap();
             let ser = q3_aux_tight_serial(op, &aux);
             assert_eq!(par.len(), ser.len());
             let n_diff = par
@@ -688,7 +602,7 @@ mod tests {
 
     #[test]
     fn test_q_obs_tight_bitidentical_to_serial() {
-        // alkane_6/cc-pVDZ clears PAR_SEED_SHELL_THRESHOLD (64 obs shells).
+        // alkane_6/cc-pVDZ clears the 64-shell parallel threshold (obs).
         let mol = Molecule::load_xyz("../../testdata/molecules/alkane_6.xyz").unwrap();
         let obs_bs = basis::bundled("cc-pvdz").unwrap();
         let obs = PreparedBasis::new(&mol, &obs_bs).unwrap();
@@ -698,7 +612,10 @@ mod tests {
             obs.nshells()
         );
         for op in [Operator::coulomb(), Operator::erfc(0.222)] {
-            let par = q_obs_tight(op, &obs).unwrap();
+            let par = ShellBounds::compute(op, &obs, BoundFlavor::Tight)
+                .unwrap()
+                .into_parts()
+                .0;
             let ser = q_obs_tight_serial(op, &obs);
             assert_eq!(par.dim(), ser.dim());
             let n_diff = par

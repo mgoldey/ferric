@@ -10,7 +10,7 @@
 
 use crate::mo_transform::DressedRi;
 use crate::rimp2::active_occ;
-use crate::spinorbital::{asym_oovv, asym_ovvo, asym_same, ri_b, transpose_b};
+use crate::spinorbital::{asym_oovv, asym_ovvo, asym_same, ri_ov_oo_vv, transpose_b};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -222,9 +222,7 @@ pub fn mp3_energy(
     let ri = DressedRi::new(op, obs, dfbs)?;
 
     // Spatial RI 3-index MO blocks.
-    let b_ov = ri_b(&ri, &c_occ, &c_vir, Axis::O, Axis::V);
-    let b_oo = ri_b(&ri, &c_occ, &c_occ, Axis::O, Axis::O);
-    let b_vv = ri_b(&ri, &c_vir, &c_vir, Axis::V, Axis::V);
+    let (b_ov, b_oo, b_vv) = ri_ov_oo_vv(&ri, &c_occ, &c_vir)?;
 
     // The vir-occ ordered RI block B^P_{bj}, needed for the ovvo (kc|bj) integral.
     let b_vo = transpose_b(&b_ov);

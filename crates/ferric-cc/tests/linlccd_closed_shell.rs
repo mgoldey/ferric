@@ -238,10 +238,14 @@ fn full_ri_and_dense_pp_routes_agree() {
     assert!((ri - dense).abs() <= 1e-12, "diff {:+.3e}", ri - dense);
 }
 
-/// A budget with room for only two DIIS vectors runs with two (same energy);
-/// one below the no-history floor is refused, naming the plan.
+/// A budget with room for only two in-memory DIIS vectors keeps the full
+/// depth with the history on scratch disk (bit-identical energy) under the
+/// default policy, and runs with two (same energy to 1e-10) when storage is
+/// pinned to memory; one below the no-history floor is refused, naming the
+/// plan.
 #[test]
 fn diis_depth_shrinks_under_a_tight_budget_and_the_floor_refuses() {
+    use ferric_tensors::store::{set_storage_policy, StoragePolicy};
     let s = setup("water.xyz", "cc-pvdz", "cc-pvdz-ri");
     let (nocc, nbas) = (5, s.obs.nbasis());
     let shape = LinLccdShape {
@@ -258,10 +262,26 @@ fn diis_depth_shrinks_under_a_tight_budget_and_the_floor_refuses() {
         memory_budget_bytes: Some(b),
         ..tight(0)
     };
+    let full = e_cs(&s, &tight(0), LadderVariant::Hh);
+
+    // Default policy: the history moves to disk instead of shrinking (the
+    // process-wide policy is only ever Memory or Auto here, which leaves the
+    // other tests' ample-budget runs in memory either way).
+    set_storage_policy(Some(StoragePolicy::Auto));
+    let plan = cs_linlccd_plan(shape, LadderVariant::Hh, &cfg(budget), budget).unwrap();
+    assert_eq!(plan.diis_subspace, 6);
+    let on_disk = e_cs(&s, &cfg(budget), LadderVariant::Hh);
+    assert_eq!(
+        on_disk.to_bits(),
+        full.to_bits(),
+        "disk DIIS {on_disk:.14} vs {full:.14}"
+    );
+
+    set_storage_policy(Some(StoragePolicy::Memory));
     let plan = cs_linlccd_plan(shape, LadderVariant::Hh, &cfg(budget), budget).unwrap();
     assert_eq!(plan.diis_subspace, 2);
-    let full = e_cs(&s, &tight(0), LadderVariant::Hh);
     let shrunk = e_cs(&s, &cfg(budget), LadderVariant::Hh);
+    set_storage_policy(None);
     eprintln!("hh DIIS 6 {full:.12}  DIIS 2 {shrunk:.12}");
     assert!((full - shrunk).abs() <= 1e-10);
 

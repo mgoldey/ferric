@@ -76,7 +76,6 @@
 //!   the tested translation operator that pass would use.)
 
 use crate::fock::JBuilder;
-use ferric_core::basis::BasisSet;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
@@ -229,53 +228,32 @@ struct ShellData {
     nfunc: usize,
 }
 
-/// Gather per-shell primitive data in the SAME shell order `PreparedBasis`
-/// uses (atom-major, then the basis set's per-element shell order), so shell
-/// index `s` here is the same `s` the ERI engine and `shell_offsets` use.
-fn gather_shells(
-    prep: &PreparedBasis,
-    mol_atom_z: &[i32],
-    bs: &BasisSet,
-) -> Result<Vec<ShellData>, FerricError> {
-    let centers = prep.shell_centers();
-    let mut out = Vec::with_capacity(prep.nshells());
-    let mut s = 0usize;
-    for &z in mol_atom_z.iter() {
-        let tmpls = bs
-            .for_element(z)
-            .ok_or_else(|| FerricError::Basis(format!("CFMM: no basis shells for Z={z}")))?;
-        for sh in tmpls {
-            if s >= prep.nshells() {
-                return Err(FerricError::General(
-                    "CFMM: shell count mismatch vs PreparedBasis".into(),
-                ));
-            }
-            let l = sh.l as usize;
+/// Gather per-shell primitive data from `PreparedBasis`, in its own shell
+/// order, so shell index `s` here is the same `s` the ERI engine and
+/// `shell_offsets` use (also for a sorted or contraction-rotated basis).
+fn gather_shells(prep: &PreparedBasis) -> Result<Vec<ShellData>, FerricError> {
+    let dims = prep.shell_dims();
+    prep.located_shells()
+        .into_iter()
+        .enumerate()
+        .map(|(s, sh)| {
             let nfunc = ferric_core::basis::num_functions(sh.l, sh.pure);
-            if nfunc != prep.shell_dims()[s] {
+            if nfunc != dims[s] {
                 return Err(FerricError::General(format!(
                     "CFMM: shell {s} dim mismatch: basis says {nfunc}, PreparedBasis says {}",
-                    prep.shell_dims()[s]
+                    dims[s]
                 )));
             }
-            out.push(ShellData {
-                l,
+            Ok(ShellData {
+                l: sh.l as usize,
                 pure: sh.pure,
-                center: centers[s],
-                exponents: sh.exponents.clone(),
-                coefficients: sh.coefficients.clone(),
+                center: sh.center,
+                exponents: sh.exponents.to_vec(),
+                coefficients: sh.coefficients.to_vec(),
                 nfunc,
-            });
-            s += 1;
-        }
-    }
-    if s != prep.nshells() {
-        return Err(FerricError::General(format!(
-            "CFMM: gathered {s} shells but PreparedBasis has {}",
-            prep.nshells()
-        )));
-    }
-    Ok(out)
+            })
+        })
+        .collect()
 }
 
 /// Overlap metric of the NORMALIZED Cartesian Gaussian components of a shell
@@ -1069,18 +1047,10 @@ impl std::fmt::Debug for CfmmJ {
 }
 
 impl CfmmJ {
-    /// Build a CFMM Coulomb builder for `mol` × `bs`.
-    ///
-    /// `mol_atom_z` must be the molecule's atomic numbers in the same order
-    /// `PreparedBasis` was constructed from (used to re-derive the primitive
-    /// data the FFI does not hand back).
-    pub fn new(
-        prep: PreparedBasis,
-        bs: BasisSet,
-        mol_atom_z: &[i32],
-        cfg: CfmmConfig,
-    ) -> Result<Self, FerricError> {
-        let shells = gather_shells(&prep, mol_atom_z, &bs)?;
+    /// Build a CFMM Coulomb builder for the basis `prep` (primitive data and
+    /// centres are read from it, in its own shell order).
+    pub fn new(prep: PreparedBasis, cfg: CfmmConfig) -> Result<Self, FerricError> {
+        let shells = gather_shells(&prep)?;
 
         let max_l = shells.iter().map(|s| s.l).max().unwrap_or(0);
         let mut cart_transforms = vec![None; max_l + 1];
@@ -1638,10 +1608,6 @@ mod tests {
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::operator::Operator;
 
-    fn atom_z(mol: &Molecule) -> Vec<i32> {
-        mol.atoms.iter().map(|a| a.z).collect()
-    }
-
     /// Run RHF to convergence and return the density and molecule.
     fn converged_density(mol: &Molecule, basis_name: &str) -> Array2<f64> {
         let bs = basis::bundled(basis_name).unwrap();
@@ -1693,7 +1659,7 @@ mod tests {
         let bs = basis::bundled(basis_name).unwrap();
         let prep = PreparedBasis::new(mol, &bs).unwrap();
         let n = prep.nbasis();
-        let mut cfmm = CfmmJ::new(prep, bs, &atom_z(mol), cfg).unwrap();
+        let mut cfmm = CfmmJ::new(prep, cfg).unwrap();
         let mut j = Array2::zeros((n, n));
         JBuilder::build(&mut cfmm, d, &mut j).unwrap();
         j
@@ -1734,7 +1700,7 @@ mod tests {
             let prep = PreparedBasis::new(&mol, &bs).unwrap();
             let s_ref = ferric_integrals::oneelectron::overlap(&prep);
 
-            let shells = gather_shells(&prep, &atom_z(&mol), &bs).unwrap();
+            let shells = gather_shells(&prep).unwrap();
             let max_l = shells.iter().map(|s| s.l).max().unwrap();
             let mut tf = vec![None; max_l + 1];
             for sh in &shells {
@@ -1775,7 +1741,7 @@ mod tests {
             let origin = [0.3, -0.2, 0.15];
             let dip = ferric_integrals::oneelectron::dipole(&prep, origin).unwrap();
 
-            let shells = gather_shells(&prep, &atom_z(&mol), &bs).unwrap();
+            let shells = gather_shells(&prep).unwrap();
             let max_l = shells.iter().map(|s| s.l).max().unwrap();
             let mut tf = vec![None; max_l + 1];
             for sh in &shells {
@@ -1886,6 +1852,29 @@ mod tests {
         println!("cartesian derivative worst rel err vs FD: {worst:.3e}");
     }
 
+    /// `gather_shells` reads `PreparedBasis` and gives bitwise the shell data
+    /// the old `mol.atoms` × `for_element` walk gave (water/cc-pVDZ).
+    #[test]
+    fn gather_shells_bitwise_matches_atom_enumeration() {
+        let mol = Molecule::load_xyz("../../testdata/molecules/water.xyz").unwrap();
+        let bs = basis::bundled("cc-pvdz").unwrap();
+        let prep = PreparedBasis::new(&mol, &bs).unwrap();
+        let shells = gather_shells(&prep).unwrap();
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let mut s = 0;
+        for atom in &mol.atoms {
+            for sh in bs.for_element(atom.z).unwrap() {
+                let g = &shells[s];
+                assert_eq!((g.l, g.pure), (sh.l as usize, sh.pure));
+                assert_eq!(bits(&g.exponents), bits(&sh.exponents));
+                assert_eq!(bits(&g.coefficients), bits(&sh.coefficients));
+                assert_eq!(bits(&g.center), bits(&[atom.x, atom.y, atom.zpos]));
+                s += 1;
+            }
+        }
+        assert_eq!(s, shells.len());
+    }
+
     /// The multipole expansion of a well-separated pair of charge
     /// distributions must reproduce the exact ERI as l_max grows.
     ///
@@ -1904,7 +1893,7 @@ mod tests {
         .unwrap();
         let bs = basis::bundled("sto-3g").unwrap();
         let prep = PreparedBasis::new(&mol, &bs).unwrap();
-        let shells = gather_shells(&prep, &atom_z(&mol), &bs).unwrap();
+        let shells = gather_shells(&prep).unwrap();
         let tf: Vec<Option<Vec<f64>>> = vec![None; 1];
 
         // Exact (00|22) style: bra pair = shells 0,1 (first H2);
@@ -2052,7 +2041,7 @@ mod tests {
     fn far_pair_fraction(mol: &Molecule, basis_name: &str, cfg: &CfmmConfig) -> (usize, usize) {
         let bs = basis::bundled(basis_name).unwrap();
         let prep = PreparedBasis::new(mol, &bs).unwrap();
-        let cfmm = CfmmJ::new(prep, bs, &atom_z(mol), cfg.clone()).unwrap();
+        let cfmm = CfmmJ::new(prep, cfg.clone()).unwrap();
         let mut leaves: Vec<&CfmmBox> = Vec::new();
         cfmm.root.collect_leaves(&mut leaves);
         let extents = cfmm.leaf_extents(&leaves);

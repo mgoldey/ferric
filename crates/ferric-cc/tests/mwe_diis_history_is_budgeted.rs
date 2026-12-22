@@ -52,6 +52,8 @@
 //! separate, per-driver question.
 
 use ferric_cc::diis_history_elems;
+use ferric_tensors::store::history::HISTORY_CHUNK;
+use ferric_tensors::store::VecHistory;
 
 /// benzene/cc-pVDZ-scale spin-orbital dimensions.
 const NO2: usize = 42;
@@ -69,11 +71,15 @@ fn oovv_elems() -> usize {
 #[test]
 fn the_charge_is_two_tensors_per_subspace_slot() {
     let one = oovv_elems();
-    assert_eq!(
-        diis_history_elems(one, 6),
-        12 * one,
+    // Each slot is one tensor rounded up to whole store chunks (the
+    // VecHistory layout), so the charge is 12 tensors plus under one chunk
+    // of padding per slot.
+    let charge = diis_history_elems(one, 6);
+    assert_eq!(charge, 2 * VecHistory::capacity_elems(6, one));
+    assert!(
+        charge >= 12 * one && charge < 12 * (one + HISTORY_CHUNK),
         "diis_subspace = 6 holds 6 amplitude copies AND 6 error copies — \
-         diis.rs:231-233 pushes both on every step()."
+         Diis::step pushes both on every step(); got {charge} for 12 x {one}"
     );
 }
 
@@ -90,9 +96,10 @@ fn the_charge_scales_with_the_subspace() {
     );
     assert_eq!(
         diis_history_elems(one, 1),
-        2 * one,
+        2 * VecHistory::capacity_elems(1, one),
         "one slot is still two tensors"
     );
+    assert!(diis_history_elems(one, 1) >= 2 * one);
 }
 
 /// CONTRACT 3: a zero subspace is treated as one slot.
@@ -106,7 +113,7 @@ fn a_zero_subspace_still_charges_one_slot() {
     let one = oovv_elems();
     assert_eq!(
         diis_history_elems(one, 0),
-        2 * one,
+        diis_history_elems(one, 1),
         "the drivers build with `.max(1)`, so 0 means one slot, not none"
     );
 }

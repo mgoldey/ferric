@@ -849,7 +849,7 @@ fn kpoint_fit_core(
         mutation,
     )?;
 
-    let aoat = crate::grad::ao_atoms(obs);
+    let aoat = obs.ao_to_atom();
     let mut orb_lr = Array2::<f64>::zeros((natoms, 3));
     for (mu, gv) in acc.lr.orb_ao.iter().enumerate() {
         for x in 0..3 {
@@ -1014,7 +1014,7 @@ fn attenuated_fit_core(
         }
         None => None,
     };
-    let aoat = crate::grad::ao_atoms(obs);
+    let aoat = obs.ao_to_atom();
     let mut orb_lr = Array2::<f64>::zeros((natoms, 3));
     for (mu, gv) in acc.lr.orb_ao.iter().enumerate() {
         for x in 0..3 {
