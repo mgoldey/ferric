@@ -131,7 +131,6 @@ use ferric_core::parallel::ParallelContext;
 use ferric_core::timing::{PhaseAccumulator, PhaseToken};
 use ferric_core::FerricError;
 use ferric_dft::grid::{build_atomic_grid_pruned, AtomicGridConfig};
-use ferric_dft::xc_batch::partition_points;
 use ferric_integrals::ao_grid::AoEvalPlan;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::contraction_rotation::RotatedBasis;
@@ -649,18 +648,6 @@ pub struct CosxConfig {
     /// `fp64_multiplier > 0` is refused. The SCF drivers and the COSX
     /// gradient still refuse anything but Coulomb.
     pub operator: Operator,
-    /// Reorder the grid so that every `COSX_BLOCK_POINTS` block, and every
-    /// kernel sub-batch inside it, is spatially compact (recursive bisection,
-    /// `ferric_dft::xc_batch::partition_points`). `false` (the default) keeps
-    /// the grid's atom order, whose blocks straddle atoms: a compact block
-    /// reaches fewer AOs, so the sparse half transforms and `K` products are
-    /// smaller. Same points and weights, so `K` differs from the atom-ordered
-    /// one by the screens' error (which blocks and sub-batches a shell is
-    /// dropped from) and by rounding. The order depends on the coordinates
-    /// only. Applies to every grid built from this config (SCF, coarse
-    /// schedule, final pass). The COSX gradient builds its own atom-ordered
-    /// grid with owners and weight derivatives and does not read this.
-    pub spatial_blocks: bool,
 }
 
 /// The record of a COSX final-grid pass ([`CosxConfig::final_grid`]).
@@ -935,7 +922,6 @@ impl CosxConfig {
             schedule: None,
             gc_rotation: None,
             operator: Operator::coulomb(),
-            spatial_blocks: false,
         }
     }
 }
@@ -1209,15 +1195,8 @@ impl<'a> CosxK<'a> {
         if grid.is_empty() {
             return Err(FerricError::General("CosxK: empty exchange grid".into()));
         }
-        let mut points: Vec<[f64; 3]> = grid.iter().map(|p| p.xyz).collect();
-        let mut sqrt_w: Vec<f64> = grid.iter().map(|p| p.weight.abs().sqrt()).collect();
-        if cfg.spatial_blocks {
-            // Everything later built per point (`X`, `F`, `G`, the AO cache)
-            // is computed from these two in their order.
-            let order = spatial_order(&points);
-            points = order.iter().map(|&i| points[i as usize]).collect();
-            sqrt_w = order.iter().map(|&i| sqrt_w[i as usize]).collect();
-        }
+        let points: Vec<[f64; 3]> = grid.iter().map(|p| p.xyz).collect();
+        let sqrt_w: Vec<f64> = grid.iter().map(|p| p.weight.abs().sqrt()).collect();
         // The kernel shells are the parent's, rotated or not: same count.
         let bounds_bytes = if screens_pairs(&cfg) {
             CoarseBounds::bytes_for(prep.nshells())
@@ -2898,22 +2877,6 @@ fn note_cosx_precision(f32_blocks: usize, f32_fallbacks: usize) {
     }
 }
 
-/// The grid order of [`CosxConfig::spatial_blocks`]: `points` bisected into
-/// blocks of `COSX_BLOCK_POINTS`, and each block into kernel sub-batches of
-/// `COSX_SUB_BATCH_POINTS`. Every part but the last is full, so the fixed
-/// chunking of the build loops lands exactly on the parts. A function of the
-/// coordinates alone.
-fn spatial_order(points: &[[f64; 3]]) -> Vec<u32> {
-    let mut order = Vec::with_capacity(points.len());
-    for block in partition_points(points, COSX_BLOCK_POINTS) {
-        let xyz: Vec<[f64; 3]> = block.iter().map(|&i| points[i as usize]).collect();
-        for sub in partition_points(&xyz, COSX_SUB_BATCH_POINTS) {
-            order.extend(sub.iter().map(|&k| block[k as usize]));
-        }
-    }
-    order
-}
-
 /// Whether `cfg` screens shell pairs per sub-batch (and so holds pair bounds):
 /// the md3c1e backend with a `screen_thresh`; cosx_a refuses a positive one.
 fn screens_pairs(cfg: &CosxConfig) -> bool {
@@ -3582,37 +3545,6 @@ mod tests {
             ..Default::default()
         };
         assert!(validate_grid(&bad_rad).is_err());
-    }
-
-    /// The reordered grid is the same set of points, and the build loops'
-    /// fixed chunks are the compact parts: far smaller than the input order's.
-    #[test]
-    fn spatial_order_permutes_and_fills_the_fixed_chunks_compactly() {
-        // Two interleaved clouds 40 Bohr apart: any input-order chunk spans both.
-        let pts: Vec<[f64; 3]> = (0..4 * COSX_BLOCK_POINTS)
-            .map(|i| {
-                let t = i as f64;
-                let c = if i % 2 == 0 { 0.0 } else { 40.0 };
-                [
-                    c + 3.0 * (1.7 * t).sin(),
-                    3.0 * (2.3 * t).sin(),
-                    3.0 * (3.1 * t).sin(),
-                ]
-            })
-            .collect();
-        let order = spatial_order(&pts);
-        let mut sorted = order.clone();
-        sorted.sort_unstable();
-        assert!(sorted.iter().copied().eq(0..pts.len() as u32));
-        let q: Vec<[f64; 3]> = order.iter().map(|&i| pts[i as usize]).collect();
-        let mean_radius = |p: &[[f64; 3]], m: usize| {
-            let r: Vec<f64> = p.chunks(m).map(|c| Region::of(c).radius).collect();
-            r.iter().sum::<f64>() / r.len() as f64
-        };
-        for m in [COSX_BLOCK_POINTS, COSX_SUB_BATCH_POINTS] {
-            assert!(mean_radius(&pts, m) > 19.0);
-            assert!(mean_radius(&q, m) < 6.0, "{m}: {}", mean_radius(&q, m));
-        }
     }
 
     #[test]

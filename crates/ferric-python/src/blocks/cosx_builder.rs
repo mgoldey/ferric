@@ -8,7 +8,7 @@ use ferric_core::parallel::ParallelContext;
 use ferric_scf::cosx_k::{CosxConfig, CosxK};
 use ferric_scf::fock::KBuilder;
 use ndarray::Array2;
-use numpy::{PyArray1, PyArrayDyn, PyReadonlyArray2, PyReadonlyArrayDyn};
+use numpy::{PyArrayDyn, PyReadonlyArrayDyn};
 use pyo3::prelude::*;
 use std::sync::Mutex;
 
@@ -185,42 +185,11 @@ pub(super) fn build_one(
     Ok(k)
 }
 
-/// Split grid points into spatially compact batches of at most `max_points`
-/// by recursive bisection along the longest box axis: the batches of the XC
-/// quadrature and of `cosx_builder(spatial_blocks=True)`. `points` is (n, 3);
-/// returns ascending index arrays, each index in exactly one batch and every
-/// batch but the last full. Depends on the coordinates only.
-#[pyfunction]
-fn partition_points<'py>(
-    py: Python<'py>,
-    points: PyReadonlyArray2<'py, f64>,
-    max_points: usize,
-) -> PyResult<Vec<Bound<'py, PyArray1<u32>>>> {
-    let p = points.as_array();
-    if p.ncols() != 3 || p.iter().any(|x| !x.is_finite()) {
-        return Err(crate::errors::input_err(format!(
-            "points must be finite with shape (n, 3), got {:?}",
-            p.dim()
-        )));
-    }
-    if max_points == 0 {
-        return Err(crate::errors::input_err("max_points must be at least 1"));
-    }
-    let xyz: Vec<[f64; 3]> = p.rows().into_iter().map(|r| [r[0], r[1], r[2]]).collect();
-    let parts = py.allow_threads(|| ferric_dft::xc_batch::partition_points(&xyz, max_points));
-    Ok(parts
-        .into_iter()
-        .map(|v| PyArray1::from_vec(py, v))
-        .collect())
-}
-
-/// Register `partition_points`, and `GridLrCoulomb` and `CosxK` (the two
-/// builder objects `AoIntegrals` hands out), so the parent's `register` stays
-/// one call.
+/// Register `GridLrCoulomb` and `CosxK` (the two builder objects `AoIntegrals`
+/// hands out), so the parent's `register` stays one call.
 pub(super) fn register_builders(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGridLrCoulomb>()?;
-    m.add_class::<PyCosxK>()?;
-    m.add_function(wrap_pyfunction!(partition_points, m)?)
+    m.add_class::<PyCosxK>()
 }
 
 /// `cosx_k`'s symmetry check: `max|D - D^T| <= 1e-10 * max(1, max|D|)`.

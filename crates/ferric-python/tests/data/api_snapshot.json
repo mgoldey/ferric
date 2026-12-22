@@ -134,11 +134,6 @@
        "default": "1.0",
        "kind": "KEYWORD_ONLY",
        "name": "cache_gb"
-      },
-      {
-       "default": "False",
-       "kind": "KEYWORD_ONLY",
-       "name": "spatial_blocks"
       }
      ]
     },
@@ -8609,16 +8604,6 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "coupling_cutoff"
-   }
-  ],
-  "partition_points": [
-   {
-    "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "points"
-   },
-   {
-    "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "max_points"
    }
   ],
   "resp_charges": [

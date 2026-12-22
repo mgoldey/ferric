@@ -796,14 +796,11 @@ class AoIntegrals:
         operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
         omega: float | None = None,
         cache_gb: float = 1.0,
-        spatial_blocks: bool = False,
     ) -> CosxK:
         """A reusable COSX exchange builder (same grid / overlap_fit /
         operator / omega as cosx_k): the grid, pair bounds, overlap-fit factor
         and, up to cache_gb, the AO values on the grid are built once, and
-        .k(D) equals cosx_k(D, ...) bit for bit. spatial_blocks=True (opt-in)
-        reorders the grid so each block of points is spatially compact; K then
-        differs by the screening error only. The object keeps this
+        .k(D) equals cosx_k(D, ...) bit for bit. The object keeps this
         AoIntegrals alive."""
         ...
     def kinetic(self) -> NDArray[np.float64]: ...
@@ -1625,15 +1622,6 @@ class ShellPairSet:
     @property
     def order(self) -> Literal["row_major", "bound_descending"]: ...
     def __len__(self) -> int: ...
-
-def partition_points(
-    points: NDArray[np.float64], max_points: int
-) -> list[NDArray[np.uint32]]:
-    """Split grid points (n, 3) into spatially compact batches of at most
-    max_points by recursive bisection along the longest box axis: the batches
-    of the XC quadrature and of cosx_builder(spatial_blocks=True). Ascending index
-    arrays; every batch but the last is full."""
-    ...
 
 def empty_shell_pairs(ints: AoIntegrals, precision: float = ...) -> NDArray[np.bool_]:
     """Shell pairs libint2 returns null for whatever the other side is: no
