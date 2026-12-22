@@ -51,8 +51,8 @@ use crate::{run_pdep_rpa, Chi0Sparsity, PdepRpaConfig, PdepRpaResult};
 ///   underlying machinery needs to rebuild prepared bases at displaced
 ///   geometries.
 /// * `op` — the ERI operator (typically `Operator::coulomb()`).
-/// * `rpa_config` — RPA configuration; truncation threshold and Davidson
-///   parameters are honored at every displaced point.
+/// * `rpa_config` — RPA configuration; truncation threshold and
+///   eigensolver are honored at every displaced point.
 /// * `h` — finite-difference step in Bohr.  Default-recommended: `5e-4`.
 pub fn rpa_correlation_gradient(
     mol: &Molecule,
@@ -503,7 +503,6 @@ mod tests {
         PdepRpaConfig {
             frozen_core: 0,
             trunc_thresh: 1e-4,
-            eigensolver_conv_thresh: 1e-10,
             quadrature: QuadratureConfig {
                 scheme: QuadratureScheme::GaussLegendre,
                 n_points: 16,

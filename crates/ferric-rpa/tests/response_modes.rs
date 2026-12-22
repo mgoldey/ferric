@@ -24,9 +24,8 @@
 //!    κ(ε̃) = λ_max/λ_min ≈ 2.2 agree to ~naux·ε·κ ≈ 4e-14 relative (measured
 //!    max|Δα| 4.4e-15 a.u. on |α| ≈ 4); asserted 1e-10 relative to |α|.
 //! 3. The leading static modes are the PDEP eigenpotentials of
-//!    `run_pdep_rpa` (Lanczos at conv 1e-10): eigenvalues agree to 1e-8 (a
-//!    residual-norm-1e-10 Ritz value is accurate to the residual squared over
-//!    the gap, well below that; 1e-8 also covers its residual itself), and
+//!    `run_pdep_rpa` (one dense `eigh`): eigenvalues agree to 1e-8, far above the rounding of
+//!    two `eigh`s, and
 //!    each column agrees up to sign: `|c_aᵀ V c_b| ≥ 1 − 1e-8`.
 //!
 //! MUTATIONS (run by hand, each fails a test below):
@@ -239,7 +238,6 @@ fn leading_static_modes_are_the_pdep_eigenpotentials() {
     .unwrap();
     let cfg = PdepRpaConfig {
         frozen_core: 0,
-        eigensolver_conv_thresh: 1e-10,
         need_eigenvalues_freq: false,
         ..Default::default()
     };

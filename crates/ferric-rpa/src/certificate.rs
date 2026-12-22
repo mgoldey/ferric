@@ -16,7 +16,7 @@ const EVIDENCE_N_POINTS: [usize; 2] = [6, 40];
 
 /// Whether `cfg` on `reference` is what the PDEP-RPA anchor's evidence runs: an
 /// RHF reference, all electrons correlated, every dielectric mode kept
-/// (`trunc_thresh <= 0`, the dense `eigh` of the Lanczos arm), the dense
+/// (`trunc_thresh <= 0`, the one dense `eigh` of [`Eigensolver::Dense`]), the dense
 /// χ₀, and Gauss-Legendre points at u₀ = 0.5 on the grids of
 /// `EVIDENCE_N_POINTS`.
 fn in_pdep_anchor_scope(reference: &Certificate, cfg: &PdepRpaConfig) -> bool {
@@ -24,7 +24,7 @@ fn in_pdep_anchor_scope(reference: &Certificate, cfg: &PdepRpaConfig) -> bool {
     reference.capability == "rhf"
         && cfg.frozen_core == 0
         && cfg.trunc_thresh <= 0.0
-        && cfg.eigensolver == Eigensolver::Lanczos
+        && cfg.eigensolver == Eigensolver::Dense
         && cfg.chi0_backend == Chi0Backend::Dense
         && cfg.chi0_sparsity == Chi0Sparsity::Dense
         && q.scheme == QuadratureScheme::GaussLegendre
@@ -66,8 +66,8 @@ pub fn pdep_rpa_certificate(
     }
     if !r.eigensolver_converged {
         c.push_warning(
-            "PDEP eigensolver did not fully converge: best-effort Ritz pairs, not verified to \
-             residual tolerance",
+            "PDEP eigensolver was confined to part of the auxiliary space: Ritz pairs of unknown \
+             error",
         );
     }
     c
@@ -124,7 +124,7 @@ fn in_rs_mp2_rpa_anchor_scope(reference: &Certificate, cfg: &RsMp2RpaConfig) -> 
         && cfg.omega == RsMp2RpaConfig::default().omega
         && cfg.frozen_core == 0
         && d.trunc_thresh <= 0.0
-        && d.eigensolver == Eigensolver::Lanczos
+        && d.eigensolver == Eigensolver::Dense
         && d.chi0_backend == Chi0Backend::Dense
         && d.chi0_sparsity == Chi0Sparsity::Dense
         && q.scheme == QuadratureScheme::GaussLegendre
@@ -223,7 +223,7 @@ mod tests {
         let u = pdep_rpa_certificate(&rhf, "a", &full, &result(false));
         assert_eq!(u.approximations.len(), 2, "full rank: no truncation entry");
         assert_eq!(u.warnings.len(), 1);
-        assert!(u.warnings[0].starts_with("PDEP eigensolver did not fully converge"));
+        assert!(u.warnings[0].starts_with("PDEP eigensolver was confined"));
     }
 
     /// The certificate names the route, and the aux-basis route (which runs
@@ -297,7 +297,10 @@ mod tests {
                 "scheme",
                 with(&|c| c.quadrature.scheme = QuadratureScheme::MiniMax),
             ),
-            ("davidson", with(&|c| c.eigensolver = Eigensolver::Davidson)),
+            (
+                "projected",
+                with(&|c| c.eigensolver = Eigensolver::Projected),
+            ),
             (
                 "laplace chi0",
                 with(&|c| c.chi0_backend = Chi0Backend::Laplace { n_quad: 7 }),
@@ -382,8 +385,8 @@ mod tests {
                 with(&|c| c.drpa.quadrature.scheme = QuadratureScheme::MiniMax),
             ),
             (
-                "davidson",
-                with(&|c| c.drpa.eigensolver = Eigensolver::Davidson),
+                "projected",
+                with(&|c| c.drpa.eigensolver = Eigensolver::Projected),
             ),
         ];
         for (what, cfg) in outside {

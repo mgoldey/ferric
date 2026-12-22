@@ -21,7 +21,7 @@ Entry point: `run_u_gw` (ferric-gw lib.rs) with `GwMethod::Cohsex` dispatches to
     convention (e_ia = e_i - e_a, eps = I - Pi); this script builds Pi itself
     and asserts it equals PySCF's function.
   * Static weights: w_alpha = 1/lambda_alpha(0) - 1 (w_pdep.rs:86-87). At
-    trunc_thresh = 0 with the Lanczos solver the PDEP basis is the full aux
+    trunc_thresh = 0 with the dense eigensolver the PDEP basis is the full aux
     space, so sum_alpha w_alpha M_alpha,mn^2 = L_mn^T (eps^-1 - I) L_mn, a
     basis-invariant quadratic form (any square root of the Coulomb metric).
     The script evaluates it BOTH ways (matrix inverse, and eigh + weights as

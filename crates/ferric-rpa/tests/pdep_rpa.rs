@@ -48,7 +48,6 @@ fn pyscf_compat_config(n_quad: usize) -> PdepRpaConfig {
         frozen_core: 0,
         // Disable PDEP truncation: compare full-basis dielectric to PySCF's full RI-RPA.
         trunc_thresh: 0.0,
-        eigensolver_conv_thresh: 1e-10,
         ..Default::default()
     }
 }
@@ -194,7 +193,6 @@ fn h2_sto3g_pdep_rpa_vs_ri_drpa() {
     let (mol, obs, dfbs, op, rhf) = setup("../../testdata/molecules/h2.xyz", "sto-3g", "sto-3g");
     let cfg = PdepRpaConfig {
         trunc_thresh: 0.0,
-        eigensolver_conv_thresh: 1e-10,
         run_diagnostics: true,
         ..Default::default()
     };
@@ -239,7 +237,6 @@ fn h2o_cc_pvdz_pdep_truncation_convergence() {
     for thresh in &[1e-1, 1e-2, 1e-3, 1e-4, 1e-6, 1e-10] {
         let mut cfg = pyscf_compat_config(40);
         cfg.trunc_thresh = *thresh;
-        cfg.eigensolver_conv_thresh = 1e-10;
         let result = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg).unwrap();
         let diff = result.e_rpa - e_ref;
         println!(
@@ -326,11 +323,11 @@ fn benzene_cc_pvdz_timing() {
     );
 }
 
-/// Lanczos-vs-Davidson agreement under PDEP truncation: both eigensolvers
+/// The dense and the projected eigensolver agree under PDEP truncation: both
 /// do a full-rank eigensolve then post-filter by |λ−1| > thresh. The
 /// energies must agree at every truncation threshold.
 #[test]
-fn lanczos_matches_davidson_under_truncation() {
+fn dense_matches_projected_under_truncation() {
     use ferric_rpa::config::Eigensolver;
 
     let (mol, obs, dfbs, op, rhf) = setup(
@@ -342,36 +339,36 @@ fn lanczos_matches_davidson_under_truncation() {
     // Full-rank reference at τ=0 for the vacuousness check.
     let mut cfg_full = pyscf_compat_config(40);
     cfg_full.trunc_thresh = 0.0;
-    cfg_full.eigensolver = Eigensolver::Davidson;
+    cfg_full.eigensolver = Eigensolver::Projected;
     let r_full = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg_full).unwrap();
 
     for &thresh in &[1e-2, 1e-3, 1e-4] {
-        // Davidson reference: full eigensolve + post-filter.
+        // Projected reference: whole space + post-filter.
         let mut cfg_ref = pyscf_compat_config(40);
         cfg_ref.trunc_thresh = thresh;
-        cfg_ref.eigensolver = Eigensolver::Davidson;
+        cfg_ref.eigensolver = Eigensolver::Projected;
         let r_ref = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg_ref).unwrap();
 
-        // Targeted Lanczos (test subject).
-        let mut cfg_targeted = pyscf_compat_config(40);
-        cfg_targeted.trunc_thresh = thresh;
-        cfg_targeted.eigensolver = Eigensolver::Lanczos;
-        let r_targeted = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg_targeted).unwrap();
+        // The default (test subject).
+        let mut cfg_dense = pyscf_compat_config(40);
+        cfg_dense.trunc_thresh = thresh;
+        cfg_dense.eigensolver = Eigensolver::Dense;
+        let r_dense = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg_dense).unwrap();
 
-        let d = (r_targeted.e_rpa - r_ref.e_rpa).abs();
+        let d = (r_dense.e_rpa - r_ref.e_rpa).abs();
         eprintln!(
-            "thresh={thresh:.0e}: Lanczos M={} E={:.10} vs Davidson M={} E={:.10} d={d:.2e}",
-            r_targeted.n_eigenpotentials, r_targeted.e_rpa, r_ref.n_eigenpotentials, r_ref.e_rpa,
+            "thresh={thresh:.0e}: dense M={} E={:.10} vs projected M={} E={:.10} d={d:.2e}",
+            r_dense.n_eigenpotentials, r_dense.e_rpa, r_ref.n_eigenpotentials, r_ref.e_rpa,
         );
         assert_eq!(
-            r_targeted.n_eigenpotentials, r_ref.n_eigenpotentials,
-            "Lanczos kept a different number of modes than Davidson \
+            r_dense.n_eigenpotentials, r_ref.n_eigenpotentials,
+            "Dense kept a different number of modes than Projected \
              at thresh={thresh:.0e}: {} vs {}",
-            r_targeted.n_eigenpotentials, r_ref.n_eigenpotentials,
+            r_dense.n_eigenpotentials, r_ref.n_eigenpotentials,
         );
         assert!(
             d < 1e-7,
-            "Lanczos energy disagrees with Davidson at \
+            "Dense energy disagrees with Projected at \
              thresh={thresh:.0e}: {d:.2e} (> 1e-7)",
         );
     }
@@ -379,7 +376,7 @@ fn lanczos_matches_davidson_under_truncation() {
     // Sanity: truncation must actually discard modes.
     let mut cfg_trunc = pyscf_compat_config(40);
     cfg_trunc.trunc_thresh = 1e-2;
-    cfg_trunc.eigensolver = Eigensolver::Lanczos;
+    cfg_trunc.eigensolver = Eigensolver::Dense;
     let r_trunc = run_pdep_rpa(&mol, &obs, &dfbs, op, &rhf, &cfg_trunc).unwrap();
     assert!(
         r_trunc.n_eigenpotentials < r_full.n_eigenpotentials,
@@ -389,10 +386,13 @@ fn lanczos_matches_davidson_under_truncation() {
 
 fn run_lanczos_eigensolve_benchmark(label: &str, xyz: &str, obs_name: &str, dfbs_name: &str) {
     use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
-    use ferric_rpa::lanczos;
+    use ferric_rpa::static_eigs::operator_static_eigs;
     use ferric_rpa::sternheimer;
+    use ferric_solve::{
+        lanczos, LanczosOptions, MatrixOperator, Outcome, Wanted, DEFAULT_PANEL_BYTES,
+    };
+    use ferric_tensors::store::Tier;
     use ndarray::Array2;
-    use ndarray_linalg::QR;
     use std::time::Instant;
 
     let (mol, obs, dfbs, op, rhf) = setup(xyz, obs_name, dfbs_name);
@@ -419,13 +419,9 @@ fn run_lanczos_eigensolve_benchmark(label: &str, xyz: &str, obs_name: &str, dfbs
     let thresh = 1e-2;
 
     let t0 = Instant::now();
-    let dense = lanczos::run_lanczos_full_rank_budgeted(
-        naux,
-        nocc * nvir,
-        |v: &Array2<f64>| sternheimer::dielectric_apply(v, b_ov, &eps_occ, &eps_vir, 0.0),
-        naux,
-        None,
-    )
+    let dense = operator_static_eigs(naux, 256, |v: &Array2<f64>| {
+        sternheimer::dielectric_apply(v, b_ov, &eps_occ, &eps_vir, 0.0)
+    })
     .unwrap();
     let dt_dense = t0.elapsed();
 
@@ -447,27 +443,36 @@ fn run_lanczos_eigensolve_benchmark(label: &str, xyz: &str, obs_name: &str, dfbs
         if block_size >= naux {
             continue;
         }
-        let mut raw = Array2::<f64>::zeros((naux, block_size));
         let mut state: u64 = 0xDEAD_BEEF_CAFE_BABEu64;
-        for x in raw.iter_mut() {
+        let mut next = || {
             state = state
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
-            *x = (state >> 33) as f64 / (1u64 << 31) as f64 - 1.0;
-        }
-        let (seed, _) = raw.qr().unwrap();
-
-        let max_iter = naux / block_size + 1;
+            (state >> 33) as f64 / (1u64 << 31) as f64 - 1.0
+        };
+        let start: Vec<Vec<f64>> = (0..block_size)
+            .map(|_| (0..naux).map(|_| next()).collect())
+            .collect();
+        let opts = LanczosOptions {
+            wanted: Wanted::Beyond {
+                centre: 1.0,
+                distance: thresh,
+            },
+            conv_tol: 1e-6,
+            max_iter: naux / block_size + 2,
+            tier: Tier::Memory,
+            panel_bytes: DEFAULT_PANEL_BYTES,
+        };
+        let mut op = MatrixOperator::new(|v: &Array2<f64>| {
+            Ok(sternheimer::dielectric_apply(
+                v, b_ov, &eps_occ, &eps_vir, 0.0,
+            ))
+        });
         let t0 = Instant::now();
-        let lz = lanczos::run_lanczos_targeted(
-            seed,
-            |v: &Array2<f64>| sternheimer::dielectric_apply(v, b_ov, &eps_occ, &eps_vir, 0.0),
-            thresh,
-            max_iter,
-            1e-6,
-            false,
-        )
-        .unwrap();
+        let (lz, conv) = match lanczos(&mut op, start, &opts).unwrap() {
+            Outcome::Converged(p, _) => (p, true),
+            Outcome::Unconverged(u) => (u.best, false),
+        };
         let dt_lz = t0.elapsed();
 
         let speedup = dt_dense.as_secs_f64() / dt_lz.as_secs_f64();
@@ -477,8 +482,8 @@ fn run_lanczos_eigensolve_benchmark(label: &str, xyz: &str, obs_name: &str, dfbs
             "targeted m={block_size:3}: {} modes, conv={}, resid={:.1e}, \
              {:.1}ms ({:.2}x vs dense), energy_d={d:.2e}",
             lz.eigenvalues.len(),
-            lz.converged,
-            lz.max_resid,
+            conv,
+            lz.residuals.iter().copied().fold(0.0, f64::max),
             dt_lz.as_secs_f64() * 1e3,
             speedup,
         );

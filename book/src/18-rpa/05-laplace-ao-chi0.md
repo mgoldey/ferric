@@ -122,10 +122,10 @@ closed-shell 4.
 
 **Where it is used.** In `run_pdep_rpa` the Laplace kernel enters the
 frequency loop (`ferric-rpa/src/energy.rs::eval_eigenvalues_at_frequencies_laplace`,
-the eigenvalues of the projected matrix at each node) and the Davidson
-matrix-vector product of the static eigensolve. The default Lanczos static
-eigensolve and the Boys-screened arms build $\tilde{\boldsymbol\varepsilon}(0)$
-with the dense kernel. In `run_u_pdep_rpa` the Laplace kernel enters both the
+the eigenvalues of the projected matrix at each node) and the static
+eigensolve, `Dense` or `Projected`. With the Boys-screened $\chi_0$ the static
+eigensolve builds $\tilde{\boldsymbol\varepsilon}(0)$ from the screened tiles
+instead. In `run_u_pdep_rpa` the Laplace kernel enters both the
 static eigensolve and the frequency loop. The closed-shell inverse-dielectric
 stack is built only on the dense backend.
 

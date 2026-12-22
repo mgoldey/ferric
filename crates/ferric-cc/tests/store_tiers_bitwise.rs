@@ -179,8 +179,8 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
 
     let subspace = [
         AO,
-        ("EOM Davidson subspace V", Tier::Disk),
-        ("EOM Davidson products AV", Tier::Disk),
+        ("nonsymmetric Davidson subspace", Tier::Disk),
+        ("nonsymmetric Davidson products", Tier::Disk),
     ];
     assert_tiers_agree("EOM-CCSD", &subspace, || {
         let ecfg = EomCcsdConfig {

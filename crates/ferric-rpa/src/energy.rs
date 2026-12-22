@@ -609,7 +609,7 @@ pub(crate) fn warn_if_panel_collapsed(width: usize, nov: usize, allowance: Panel
 /// `PdepRpaConfig::memory_budget_bytes` (already resolved via
 /// `ferric_core::memory::resolve_budget_bytes` by the caller — this function
 /// takes the final byte ceiling, not an `Option` needing further resolution,
-/// mirroring `lanczos::run_lanczos_full_rank_budgeted`'s convention of
+/// mirroring `static_eigs::full_rank_static_eigs`'s convention of
 /// accepting the caller's own resolved value rather than re-resolving).
 pub fn eval_eigenvalues_at_frequencies_budgeted(
     eigenvectors: &Array2<f64>,

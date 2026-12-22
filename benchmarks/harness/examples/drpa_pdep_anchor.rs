@@ -71,7 +71,6 @@ fn pdep_cfg(fc: usize, tau: f64, n_quad: usize, need_eig: bool, budget: usize) -
         frozen_core: fc,
         trunc_thresh: tau,
         eigensolver_max_vecs: 0,
-        eigensolver_conv_thresh: 1e-9,
         quadrature: QuadratureConfig {
             scheme: QuadratureScheme::GaussLegendre,
             n_points: n_quad,
@@ -85,7 +84,6 @@ fn pdep_cfg(fc: usize, tau: f64, n_quad: usize, need_eig: bool, budget: usize) -
         memory_budget_bytes: Some(budget),
         need_inv_dielectric_freq: false,
         need_eigenvalues_freq: need_eig,
-        verbose: false,
     }
 }
 

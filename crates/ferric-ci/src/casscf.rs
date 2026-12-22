@@ -414,7 +414,7 @@ impl<'a> CasScfProblem<'a> {
                     "orbital Hessian W and occupied kernel L, Davidson subspace",
                     w.saturating_add(kernel)
                         .saturating_add(
-                            (2 * crate::casscf_newton::AH_MAX_DAVIDSON + 4).saturating_mul(npair),
+                            (2 * crate::casscf_newton::AH_MAX_DAVIDSON + 8).saturating_mul(npair),
                         )
                         .saturating_add(8 * nbas * nbas),
                     Lifetime::Resident,

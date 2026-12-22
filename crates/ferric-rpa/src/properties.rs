@@ -21,7 +21,7 @@
 //! `becke_charges`, `lowdin_charges`, `mulliken_charges`, `chelpg_charges`,
 //! `resp_charges`, `esp_at_points`, and the `RadialProatom`/`ProatomProvider`
 //! proatom machinery) have **no RPA dependency** — they only need an SCF
-//! density, not PDEP eigenpairs, Lanczos, or the screened dielectric — so they
+//! density, not PDEP eigenpairs or the screened dielectric — so they
 //! were moved to [`ferric_scf::properties`] (the lower crate in the dependency
 //! graph) and are re-exported below unchanged. Existing call sites
 //! (`ferric_rpa::properties::hirshfeld_charges` etc.) are unaffected.
@@ -349,7 +349,7 @@ pub fn pdep_polarizability_static(
         eprintln!("[alpha-debug] bare α_iso = {:.6}", bare_iso);
     }
 
-    // Symmetrize (numerically tiny asymmetry from finite-precision Davidson).
+    // Symmetrize (numerically tiny asymmetry from rounding).
     for i in 0..3 {
         for j in (i + 1)..3 {
             let avg = 0.5 * (tensor[i][j] + tensor[j][i]);
@@ -2115,7 +2115,6 @@ mod tests {
                 u0: 0.5,
             },
             trunc_thresh: 0.0,
-            eigensolver_conv_thresh: 1e-9,
             // The PDEP dynamic-α property path reads inv_dielectric_freq (M9 gate).
             need_inv_dielectric_freq: true,
             need_eigenvalues_freq: true,
@@ -2475,7 +2474,6 @@ mod tests {
         let cfg = PdepRpaConfig {
             frozen_core: 0,
             trunc_thresh: 0.0,
-            eigensolver_conv_thresh: 1e-9,
             ..Default::default()
         };
         let r = pdep_polarizability_static(&mol, &obs, &dfbs, &rhf, op, &cfg).unwrap();

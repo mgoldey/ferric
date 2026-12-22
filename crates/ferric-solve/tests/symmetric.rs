@@ -408,6 +408,84 @@ fn the_whole_space_is_exact_and_accepted_only_on_request() {
     }
 }
 
+/// Every root asked for: no iteration, `dim` products, the spectrum of an
+/// independent solve, a start vector inside a block notwithstanding. The
+/// tolerance, the root floor and an operator that is not symmetric are judged
+/// as in an iterated solve; one root less is iterated.
+#[test]
+fn a_request_for_every_root_is_one_dense_solve() {
+    let n = 30;
+    let w = spectrum(n, 0, |_| 0.0, -0.4, 0.17);
+    let a = with_spectrum(&w, 0.4, SEED);
+    let (reference, _) =
+        ferric_core::linalg::eigh_dc(&a, ferric_core::linalg::Uplo::Lower).unwrap();
+    let fl = floor(&w);
+    for n_roots in [n, n + 3] {
+        for count in [1, 4] {
+            let opts = SymmetricOptions {
+                conv_tol: fl,
+                ..options(n_roots)
+            };
+            let Outcome::Converged(p, by) = solve(&a, starts(n, count), &opts) else {
+                panic!("{n_roots} roots from {count}: not converged");
+            };
+            assert_eq!(by, ConvergedBy::FullSpace);
+            assert_eq!((p.iterations, p.products, p.restarts), (1, n, 0));
+            check_pairs("every root", &a, &w, &p, fl);
+            for (e, e0) in p.eigenvalues.iter().zip(&reference) {
+                assert!((e - e0).abs() <= fl, "{e} vs {e0}");
+            }
+        }
+    }
+    let d = Array2::from_diag(&ndarray::Array1::from(w.clone()));
+    let Outcome::Converged(p, _) = solve(&d, vec![unit(n, 0)], &options(n)) else {
+        panic!("not converged from one unit vector");
+    };
+    check_pairs("one unit vector", &d, &w, &p, fl);
+
+    let strict = SymmetricOptions {
+        conv_tol: 0.0,
+        ..options(n)
+    };
+    let Outcome::Unconverged(u) = solve(&a, starts(n, 1), &strict) else {
+        panic!("a tolerance of zero was met");
+    };
+    assert_eq!(u.reason, Stall::NoNewDirection { space: n, dim: n });
+    let accept = SymmetricOptions {
+        accept_full_space: true,
+        ..strict
+    };
+    assert!(matches!(
+        solve(&a, starts(n, 1), &accept),
+        Outcome::Converged(_, ConvergedBy::FullSpace)
+    ));
+    // The averaged matrix is solved, and the residuals are those of `a`.
+    let mut skew = a.clone();
+    skew[(0, n - 1)] += 1e-3;
+    skew[(n - 1, 0)] -= 1e-3;
+    let Outcome::Unconverged(u) = solve(&skew, starts(n, 1), &options(n)) else {
+        panic!("the asymmetry of the operator was hidden");
+    };
+    assert!((u.best.eigenvalues[0] - w[0]).abs() <= fl);
+    assert!(u.best.residuals.iter().any(|&r| r > 1e-5));
+
+    let above = w.iter().filter(|&&x| x > 0.0).count();
+    let floored = SymmetricOptions {
+        root_floor: Some(0.0),
+        ..options(n)
+    };
+    let Outcome::Unconverged(u) = solve(&a, starts(n, 1), &floored) else {
+        panic!("roots below the floor were counted");
+    };
+    let (found, wanted) = (above, n);
+    assert_eq!(u.reason, Stall::TooFewRoots { found, wanted });
+
+    let Outcome::Converged(p, _) = solve(&a, starts(n, 4), &options(n - 1)) else {
+        panic!("not converged");
+    };
+    assert!(p.iterations > 1);
+}
+
 /// Broken operators and start vectors are errors.
 #[test]
 fn broken_input_is_an_error() {

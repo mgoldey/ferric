@@ -210,33 +210,17 @@ impl Chi0Sparsity {
     }
 }
 
-/// Choice of subspace eigensolver for the PDEP dielectric matrix.
-///
-/// Lanczos is the default: it agrees with Davidson to machine precision on the
-/// symmetric dielectric eigenproblem, is ~17% faster on aug-cc-pVTZ, and uses
-/// less memory (a stacked Krylov basis + block-tridiagonal T, rather than a
-/// growing projected dielectric). Davidson is retained for comparison/fallback.
+/// How the static dielectric matrix is diagonalized ([`crate::static_eigs`]).
+/// Neither backend iterates: every PDEP-RPA path asks for all `naux` pairs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Eigensolver {
-    /// Block Lanczos; a full-rank request is one dense `eigh`. Default.
+    /// One dense `eigh` of the assembled matrix. Default.
     #[default]
-    Lanczos,
-    /// Davidson; the only backend that reads `eigensolver_max_vecs` and
-    /// `eigensolver_conv_thresh`.
-    Davidson,
-}
-
-impl Eigensolver {
-    /// Whether this backend reads [`PdepRpaConfig::eigensolver_conv_thresh`]
-    /// and [`PdepRpaConfig::eigensolver_max_vecs`].
-    ///
-    /// `Lanczos` does not: every PDEP-RPA path asks it for all `naux` pairs,
-    /// and a full request is one dense `eigh` (no residual, no iteration
-    /// count). Callers use this to warn instead of silently dropping a user
-    /// setting, as [`QuadratureScheme::honours_u0`] does for `u0`.
-    pub fn honours_iteration_knobs(&self) -> bool {
-        matches!(self, Eigensolver::Davidson)
-    }
+    Dense,
+    /// Rayleigh-Ritz on a seeded subspace of `eigensolver_max_vecs` vectors:
+    /// the matrix is seen only through its projection there. That is
+    /// exact when it holds all `naux` and reported as unconverged otherwise.
+    Projected,
 }
 
 /// Top-level PDEP-RPA configuration.
@@ -248,16 +232,11 @@ pub struct PdepRpaConfig {
     /// below) means full rank: every mode is kept, an exact λ = 1 included
     /// (see [`PdepRpaConfig::n_kept_modes`]).
     pub trunc_thresh: f64,
-    /// Maximum subspace size (Davidson). `0` = `3 · naux`, never less for lack
-    /// of memory; a value below `naux` truncates the PDEP rank. INERT
-    /// under [`Eigensolver::Lanczos`] (the default): every PDEP-RPA path asks
-    /// for all `naux` pairs, which is one dense `eigh`; see
-    /// [`Eigensolver::honours_iteration_knobs`].
+    /// Size of the subspace of [`Eigensolver::Projected`]; `0` is the whole
+    /// space. A smaller one gives a result marked unconverged. The default
+    /// [`Eigensolver::Dense`] always solves the whole matrix and does not
+    /// read it.
     pub eigensolver_max_vecs: usize,
-    /// Eigenvalue convergence threshold for the static dielectric eigenproblem
-    /// (Davidson). INERT under [`Eigensolver::Lanczos`] (the default), for the
-    /// same reason as `eigensolver_max_vecs`.
-    pub eigensolver_conv_thresh: f64,
     /// Imaginary-frequency quadrature for the ω-integral. Default
     /// [`QuadratureConfig::default()`] (Gauss-Legendre, 20 points, u₀ = 0.5).
     pub quadrature: QuadratureConfig,
@@ -272,7 +251,7 @@ pub struct PdepRpaConfig {
     /// χ₀ sparsity strategy. Default `Dense` preserves legacy behavior.
     pub chi0_sparsity: Chi0Sparsity,
     /// Optional resident-bytes ceiling for the RI 3-index transform and the
-    /// Lanczos matvec panel. `None` → resolved via
+    /// static eigensolve's assembly panel. `None` → resolved via
     /// [`ferric_core::memory::resolve_budget_bytes`] (env override > auto
     /// 0.8×RAM > 2 GiB). Threaded into the `RiMp2Config` this driver builds.
     pub memory_budget_bytes: Option<usize>,
@@ -307,14 +286,6 @@ pub struct PdepRpaConfig {
     /// (that one defaults off because its output is huge; this one defaults on
     /// because its output is small and historically always present).
     pub need_eigenvalues_freq: bool,
-    /// Print one line per Lanczos/Davidson outer iteration to stdout while
-    /// the static dielectric eigensolve runs (iteration number, block size,
-    /// worst Ritz residual) — live progress for a long-running job, opt-in
-    /// and additive. Default `false` (unchanged, silent-until-done output).
-    /// Mirrors `ferric_scf::rhf::RhfConfig::verbose`; only the Lanczos path
-    /// (the default `Eigensolver`) currently consumes this — see
-    /// `lanczos::run_lanczos_seeded`.
-    pub verbose: bool,
 }
 
 impl Default for PdepRpaConfig {
@@ -323,11 +294,10 @@ impl Default for PdepRpaConfig {
             frozen_core: 0,
             trunc_thresh: 1e-4,
             eigensolver_max_vecs: 0,
-            eigensolver_conv_thresh: 1e-6,
             quadrature: QuadratureConfig::default(),
             sternheimer: SternheimerConfig::default(),
             run_diagnostics: false,
-            eigensolver: Eigensolver::Lanczos,
+            eigensolver: Eigensolver::Dense,
             chi0_backend: Chi0Backend::Dense,
             chi0_sparsity: Chi0Sparsity::Dense,
             memory_budget_bytes: None,
@@ -337,7 +307,6 @@ impl Default for PdepRpaConfig {
             // not explicitly opt out. Energy-only paths set it false to take
             // the LU log-det fast path.
             need_eigenvalues_freq: true,
-            verbose: false,
         }
     }
 }
@@ -375,12 +344,7 @@ impl PdepRpaConfig {
         self.trunc_thresh = thresh;
         self
     }
-    /// Set the eigensolver convergence threshold.
-    pub fn with_eigensolver_conv_thresh(mut self, thresh: f64) -> Self {
-        self.eigensolver_conv_thresh = thresh;
-        self
-    }
-    /// Set the eigensolver backend (Davidson or Lanczos).
+    /// Set the eigensolver backend (dense or projected).
     pub fn with_eigensolver(mut self, solver: Eigensolver) -> Self {
         self.eigensolver = solver;
         self
@@ -388,11 +352,6 @@ impl PdepRpaConfig {
     /// Set the memory budget in bytes.
     pub fn with_memory_budget_bytes(mut self, bytes: usize) -> Self {
         self.memory_budget_bytes = Some(bytes);
-        self
-    }
-    /// Enable verbose per-iteration eigensolver output.
-    pub fn with_verbose(mut self, verbose: bool) -> Self {
-        self.verbose = verbose;
         self
     }
 }
@@ -549,12 +508,6 @@ mod tests {
 
     /// Full rank keeps an exact λ = 1 mode; a positive threshold still drops
     /// it. Mutation: the old `|λ − 1| > 0` filter returns 2 here, not 3.
-    #[test]
-    fn only_davidson_honours_the_iteration_knobs() {
-        assert!(Eigensolver::Davidson.honours_iteration_knobs());
-        assert!(!Eigensolver::Lanczos.honours_iteration_knobs());
-    }
-
     #[test]
     fn zero_trunc_thresh_keeps_an_exact_unit_mode() {
         let lams = [3.0, 1.5, 1.0];

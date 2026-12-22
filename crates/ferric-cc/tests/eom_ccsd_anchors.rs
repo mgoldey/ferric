@@ -48,7 +48,6 @@
 
 use ferric_cc::ccsd_closed_shell::ccsd_closed_shell;
 use ferric_cc::eom_ccsd::{eom_ccsd_singlets, EomCcsdConfig, EomCcsdOperator};
-use ferric_cc::eom_davidson::dense_eigenvalues;
 use ferric_cc::{CcConfig, CcResult};
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -59,6 +58,7 @@ use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::ScfResult;
 use ndarray::{Array2, Array4};
+use ndarray_linalg::Eig;
 
 const WATER: &str = "3\nwater\nO 0.000000 0.000000 0.117790\nH 0.000000 0.755453 -0.471161\nH 0.000000 -0.755453 -0.471161\n";
 const H2: &str = "2\nH2\nH 0.0 0.0 0.0\nH 0.0 0.0 0.7414\n";
@@ -99,9 +99,18 @@ fn ccsd(c: &Case) -> CcResult {
     ccsd_closed_shell(&c.mol, &c.obs, &c.dfbs, Operator::coulomb(), &c.rhf, &cfg).unwrap()
 }
 
+/// Eigenvalues of `a` with a real part above 1e-10, ascending, as `(re, im)`.
+fn dense_eigenvalues(a: &Array2<f64>) -> Vec<(f64, f64)> {
+    let (w, _) = a.eig().unwrap();
+    let mut out: Vec<(f64, f64)> = w.iter().map(|c| (c.re, c.im)).collect();
+    out.retain(|c| c.0 > 1e-10);
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
 /// Symmetric eigenvalues, ascending.
 fn sym_eigenvalues(m: &Array2<f64>) -> Vec<f64> {
-    let mut v: Vec<f64> = dense_eigenvalues(m).unwrap().iter().map(|p| p.0).collect();
+    let mut v: Vec<f64> = dense_eigenvalues(m).iter().map(|p| p.0).collect();
     v.sort_by(f64::total_cmp);
     v
 }
@@ -180,7 +189,7 @@ fn dense_vs_davidson(c: &Case, n_roots: usize, max_space: Option<usize>) -> usiz
         None,
     )
     .unwrap();
-    let dense = dense_eigenvalues(&opr.dense().unwrap()).unwrap();
+    let dense = dense_eigenvalues(&opr.dense().unwrap());
     for (k, &w) in res.excitation_energies.iter().enumerate() {
         let (re, im) = dense[k];
         println!(

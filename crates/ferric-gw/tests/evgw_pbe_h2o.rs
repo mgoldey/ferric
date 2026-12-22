@@ -54,7 +54,6 @@ fn evgw0_pbe_h2o_homo_ip_is_sane_and_ks_shifted() {
             n_points: 16,
             u0: 0.5,
         },
-        eigensolver_conv_thresh: 1e-7,
         trunc_thresh: 0.0,
         ..Default::default()
     };
@@ -160,7 +159,6 @@ fn evgw_pbe_h2o_homo_ip_is_sane_and_ks_shifted() {
             n_points: 16,
             u0: 0.5,
         },
-        eigensolver_conv_thresh: 1e-7,
         trunc_thresh: 0.0,
         ..Default::default()
     };

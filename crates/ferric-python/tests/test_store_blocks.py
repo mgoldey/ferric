@@ -280,6 +280,7 @@ def test_vec_history_matches_numpy_and_is_the_same_on_disk():
     dim = 3001
     vs = [rng.standard_normal(dim) for _ in range(4)]
     x = rng.standard_normal(dim)
+    block = rng.standard_normal((2, dim))
     out = {}
     for tier in STORED:
         h = ferric.VecHistory(3, dim, tier)
@@ -299,10 +300,21 @@ def test_vec_history_matches_numpy_and_is_the_same_on_disk():
         np.testing.assert_allclose(
             comb, sum(ci * v for ci, v in zip(c, live)), rtol=1e-13, atol=1e-13
         )
-        out[tier] = (dots, comb)
+        proj = [h.project_out(block, panel) for panel in (3, 2)]
+        v = np.array([h.read(s) for s in range(3)])
+        want = block - (block @ v.T) @ v
+        np.testing.assert_allclose(proj[0], want, rtol=0, atol=1e-10 * abs(want).max())
+        # Two panels: the second sees what the first left.
+        want = block - (block @ v[:2].T) @ v[:2]
+        want -= np.outer(want @ v[2], v[2])
+        np.testing.assert_allclose(proj[1], want, rtol=0, atol=1e-10 * abs(want).max())
+        with pytest.raises(ValueError):
+            h.project_out(block[:, :-1], 3)
+        out[tier] = (dots, comb, *proj)
         h.clear()
         with pytest.raises(ValueError):
             h.last_slot()
     assert out["memory"][0] == out["disk"][0]
-    np.testing.assert_array_equal(out["memory"][1], out["disk"][1])
+    for mem, disk in zip(out["memory"][1:], out["disk"][1:]):
+        np.testing.assert_array_equal(mem, disk)
     assert ferric.VecHistory.capacity_elems(3, dim) >= 3 * dim

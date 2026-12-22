@@ -108,7 +108,7 @@ n_quad = 20                     # frequency quadrature points
 quadrature = "gauss-legendre"   # gauss-legendre | minimax | chebyshev-tan
 u0 = 0.5                        # quadrature scale (ignored under minimax)
 trunc_thresh = 1e-4             # PDEP truncation; 0 = full rank
-eigensolver_conv_thresh = 1e-6  # PDEP eigensolver convergence (alias davidson_conv_thresh)
+eigensolver_conv_thresh = 1e-6  # no effect: the static eigensolve does not iterate (alias davidson_conv_thresh)
 chi0_sparsity = "dense"         # dense | boys[:thresh] | auto[:cutoff[:thresh]], optionally @radius
 run_diagnostics = false         # print PDEP diagnostics
 xc = "PBE"                      # Kohn-Sham reference functional [minimal input]

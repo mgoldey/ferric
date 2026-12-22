@@ -181,7 +181,7 @@ the lowest eigenvalues of the similarity-transformed Hamiltonian
 H̄ = e<sup>−T</sup> H e<sup>T</sup> − E<sub>CC</sub> in the space of singly
 and doubly excited singlets, on top of the closed-shell RI-CCSD ground state.
 H̄ is not symmetric, so the roots come from a non-symmetric Davidson solver
-(`ferric_cc::eom_davidson`) that keeps every Ritz pair real, applies an Olsen
+(`ferric_solve::davidson_nonsymmetric`) that keeps every Ritz pair real, applies an Olsen
 correction, and starts from unit vectors with a small dense part, so roots in
 any point-group irrep are reachable. Only right eigenvectors are computed.
 

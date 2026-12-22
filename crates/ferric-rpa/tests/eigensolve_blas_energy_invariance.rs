@@ -5,7 +5,7 @@
 //! The eigensolve's BLAS thread count defaults to 1, and the *only* remaining
 //! reason is bit-reproducibility — the stack-overflow hazard that originally
 //! motivated it was re-verified as stale on 2026-07-26 and is pinned by
-//! `lanczos_blas_raise_no_crash.rs`.
+//! `eigensolve_blas_raise_no_crash.rs`.
 //!
 //! "Bit-reproducibility only" is a much weaker justification than "correctness",
 //! and it is worth holding the line on it explicitly: a threaded reduction

@@ -9,9 +9,9 @@
 # convergence/honesty fixes landed later in the same week -- not re-verified
 # or touched here (ferric-gw internals are out of scope for this CLI-wiring
 # task); if you're chasing that gap, start there, not in this TOML. Also
-# note the CLI's "bse-tda" arm uses Eigensolver::default() (Lanczos) while
-# the reference test explicitly pins Davidson -- documented in this repo as
-# numerically equivalent (~17% faster), but flagging the difference here in
+# note the CLI's "bse-tda" arm uses Eigensolver::default() (Dense) while
+# the reference test explicitly pins Projected -- documented in this repo as
+# numerically equivalent, but flagging the difference here in
 # case it ever needs cross-checking.
 [molecule]
 xyz = "testdata/molecules/water.xyz"

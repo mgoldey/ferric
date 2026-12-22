@@ -171,7 +171,7 @@ trunc_thresh = 0.0             # PDEP truncation; 0 = full rank
 # auxbasis: RI auxiliary basis; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 # frozen_core: as [mp2] frozen_core; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 # gradient: fd | analytic; not read here: pdep-rpa with task = "optimize" or "frequencies" only
-# eigensolver_conv_thresh: PDEP eigensolver convergence (alias davidson_conv_thresh); not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
+# eigensolver_conv_thresh: no effect: the static eigensolve does not iterate (alias davidson_conv_thresh); not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 # chi0_sparsity: dense | boys[:thresh] | auto[:cutoff[:thresh]], optionally @radius; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 # run_diagnostics: print PDEP diagnostics; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 # export_eigpot_prefix: write <prefix>_eigpot_NNN.cube; not read here: pdep-rpa only

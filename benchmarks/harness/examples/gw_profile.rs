@@ -4,7 +4,7 @@
 //!
 //! Mirrors gw100_full.rs's neutral-side GW pipeline for one molecule and prints
 //! per-stage milliseconds, so we can answer: is it ERI3/metric (shareable setup)
-//! or the Davidson eigensolve / quadrature (NOT shareable)?
+//! or the static eigensolve / quadrature (NOT shareable)?
 //!
 //! Run:
 //!   cargo run --release --example gw_profile -p ferric-gw -- <file.xyz> <obs> <ri-aux>
@@ -43,21 +43,19 @@ fn pdep_cfg() -> PdepRpaConfig {
             n_points: 16,
             u0: 0.5,
         },
-        eigensolver_conv_thresh: 1e-7,
         eigensolver_max_vecs: 0,
         trunc_thresh: 0.0,
         run_diagnostics: false,
         frozen_core: 0,
         chi0_backend: Chi0Backend::Dense,
         chi0_sparsity: Chi0Sparsity::Dense,
-        eigensolver: Eigensolver::Davidson,
+        eigensolver: Eigensolver::Projected,
         sternheimer: SternheimerConfig::default(),
         memory_budget_bytes: None,
         // The standalone run below mirrors what each run_gw call rebuilds, and
         // GW Σ_c consumes inv_dielectric_freq — keep the timing apples-to-apples.
         need_inv_dielectric_freq: true,
         need_eigenvalues_freq: true,
-        verbose: false,
     }
 }
 
@@ -132,6 +130,6 @@ fn main() {
     }
     println!("# Reading: if run_gw[G0W0]≈run_gw[COHSEX]≈run_gw[evGW0] and each is");
     println!("# dominated by 'run_pdep_rpa (1x)'-scale setup, sharing W0 across the");
-    println!("# 3 W0-methods saves ~2x that setup. If the Davidson/quadrature inside");
+    println!("# 3 W0-methods saves ~2x that setup. If the eigensolve/quadrature inside");
     println!("# dominates instead, the hoist saves little — measure, don't assume.");
 }

@@ -5,10 +5,11 @@
 
 pub mod certificate;
 pub mod character;
-/// The Casida block Davidson and the response solvers' settings live in
-/// `ferric_core::davidson` (the BSE drivers in `ferric-gw` use them too);
-/// re-exported here under their original path. The Tamm-Dancoff solve is
-/// [`ferric_solve::response::davidson_tda`].
+/// The settings, start vectors and outcome of the response eigensolves
+/// (`ferric_core::davidson`; the BSE drivers in `ferric-gw` use them too),
+/// re-exported here under their original path. The solvers are
+/// [`ferric_solve::response::davidson_tda`] and
+/// [`ferric_solve::casida::davidson_casida`].
 pub use ferric_core::davidson;
 mod matvec;
 mod pcm;

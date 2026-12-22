@@ -13,6 +13,7 @@
 //! everywhere, and tracking more roots than are wanted
 //! ([`SymmetricOptions::n_track`]), are the guards.
 
+use crate::dense::WholeSpace;
 use crate::operator::SymmetricOperator;
 use crate::precond::Preconditioner;
 use crate::subspace::{Ritz, Subspace};
@@ -86,7 +87,8 @@ impl NullDirection {
 /// | `accept_full_space` | no | no | yes |
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SymmetricOptions {
-    /// Eigenpairs returned (at most the dimension).
+    /// Eigenpairs returned (at most the dimension). At the dimension or above
+    /// there is no iteration, see [`davidson_symmetric`].
     pub n_roots: usize,
     /// Ritz pairs followed and converged together, at least `n_roots`. A root
     /// missed below the tracked ones keeps one of their residuals large.
@@ -184,7 +186,8 @@ pub enum ConvergedBy {
     /// Every tracked residual met the tolerance.
     Residual,
     /// The subspace is the whole space
-    /// ([`SymmetricOptions::accept_full_space`]).
+    /// ([`SymmetricOptions::accept_full_space`]), or every pair was asked for and
+    /// one dense solve gave them.
     FullSpace,
 }
 
@@ -372,6 +375,18 @@ fn dimension(start: &[Vec<f64>]) -> Result<usize, FerricError> {
 /// plus, in memory, two vectors per tracked root and one for the projection,
 /// or `keep` vectors during a restart in place of the projection.
 ///
+/// **Every pair.** `n_roots ≥ dim` is not iterated: the matrix is assembled from
+/// `dim` products, as many vectors at once as `start` has, and diagonalized
+/// densely. `start` decides nothing else then, so a symmetry block it misses is
+/// found all the same; the preconditioner and the subspace settings are unused.
+/// The residuals are the true ones and count as in an iterated solve that filled
+/// the space: above the tolerance they are accepted only with
+/// [`accept_full_space`](SymmetricOptions::accept_full_space). Memory:
+/// [`whole_space_peak_elems`](crate::whole_space_peak_elems), at any tier. A
+/// large fraction of the pairs is usually better dense as well
+/// ([`dense_from_operator`](crate::dense_from_operator)); that is the caller's
+/// choice.
+///
 /// # Errors
 ///
 /// A failed or non-finite product, a refusal by
@@ -418,6 +433,36 @@ where
     solve(op, precond, start, opts, Some(extension))
 }
 
+/// All `dim` roots, from one dense solve.
+fn every_root<O: SymmetricOperator + ?Sized>(
+    op: &mut O,
+    dim: usize,
+    block: usize,
+    opts: &SymmetricOptions,
+) -> Result<Outcome, FerricError> {
+    let all = WholeSpace::solve("Davidson", op, dim, block)?;
+    op.check_ritz(&all.values)?;
+    let picks: Vec<usize> = (0..dim)
+        .filter(|&k| opts.root_floor.is_none_or(|f| all.values[k] > f))
+        .collect();
+    let pairs = all.into_pairs(&picks, |t, r| op.residual_norm(t, r));
+    let reason = if picks.len() < dim {
+        Stall::TooFewRoots {
+            found: picks.len(),
+            wanted: dim,
+        }
+    } else if opts.accept_full_space || pairs.residuals.iter().all(|&n| n <= opts.conv_tol) {
+        return Ok(Outcome::Converged(pairs, ConvergedBy::FullSpace));
+    } else {
+        Stall::NoNewDirection { space: dim, dim }
+    };
+    Ok(Outcome::Unconverged(Unconverged {
+        reason,
+        best: pairs,
+        conv_tol: opts.conv_tol,
+    }))
+}
+
 fn solve<O, P>(
     op: &mut O,
     precond: &P,
@@ -430,7 +475,10 @@ where
     P: Preconditioner + ?Sized,
 {
     let dim = dimension(&start)?;
-    let n_roots = opts.n_roots.min(dim);
+    if opts.n_roots >= dim {
+        return every_root(op, dim, start.len(), opts);
+    }
+    let n_roots = opts.n_roots;
     let n_track = opts.n_track.clamp(n_roots, dim);
     let (keep, mut max_space) = opts.sizes(dim);
     let mut max_iter = opts.max_iter;

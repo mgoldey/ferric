@@ -1,12 +1,12 @@
-//! Head-to-head wall-time: Lanczos vs Davidson eigensolver in run_pdep_rpa.
+//! Wall time of `Eigensolver::Dense` against `Eigensolver::Projected` on the
+//! whole space, in run_pdep_rpa.
 //!
-//! Measures both trunc_thresh = 0 (both solvers use the eye seed) and
-//! trunc_thresh > 0 (Davidson uses the atom seed; Lanczos uses eye after the
-//! FD-stability fix). Confirms energies agree, reports the speed ratio.
+//! Measures both trunc_thresh = 0 (unit-vector seed) and
+//! trunc_thresh > 0 (atom seed). Confirms energies agree, reports the speed ratio.
 //!
 //! Run with:
 //!   OPENBLAS_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
-//!     cargo test -p ferric-rpa --release --test lanczos_vs_davidson_bench -- --ignored --nocapture
+//!     cargo test -p ferric-rpa --release --test dense_vs_projected_bench -- --ignored --nocapture
 
 use std::time::Instant;
 
@@ -64,23 +64,15 @@ fn run_case(name: &str, xyz: &str, obs_name: &str, dfbs_name: &str, reps: usize)
             &dfbs,
             op,
             &rhf,
-            Eigensolver::Davidson,
+            Eigensolver::Projected,
             trunc,
             reps,
         );
-        let (tl, el, ml) = time_solver(
-            &mol,
-            &obs,
-            &dfbs,
-            op,
-            &rhf,
-            Eigensolver::Lanczos,
-            trunc,
-            reps,
-        );
+        let (tl, el, ml) =
+            time_solver(&mol, &obs, &dfbs, op, &rhf, Eigensolver::Dense, trunc, reps);
         let de = (ed - el).abs();
         println!(
-            "  trunc={trunc:.0e}: Davidson {:7.1}ms (M={md}, E={ed:.8})  |  Lanczos {:7.1}ms (M={ml}, E={el:.8})  |  Lanczos/Davidson={:.2}x  ΔE={de:.1e}",
+            "  trunc={trunc:.0e}: Projected {:7.1}ms (M={md}, E={ed:.8})  |  Dense {:7.1}ms (M={ml}, E={el:.8})  |  Dense/Projected={:.2}x  ΔE={de:.1e}",
             td * 1e3,
             tl * 1e3,
             tl / td,
@@ -90,8 +82,8 @@ fn run_case(name: &str, xyz: &str, obs_name: &str, dfbs_name: &str, reps: usize)
 
 #[test]
 #[ignore = "benchmark: run with --release --ignored --nocapture"]
-fn lanczos_vs_davidson() {
-    println!("\n=== Lanczos vs Davidson wall-time in run_pdep_rpa ===");
+fn dense_vs_projected() {
+    println!("\n=== Dense vs Projected wall-time in run_pdep_rpa ===");
     run_case(
         "water",
         "3\n\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n",

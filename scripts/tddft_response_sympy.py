@@ -74,7 +74,7 @@ Checked:
           eps = x^T P r / x^T P x has x^T t = 0 (symbolic, and on the port
           for Ritz pairs of a random 40x40 A); the plain P r does not
           (claim olsen).
-      E2  davidson.rs::casida_ritz (eq:response-5): on a 7-vector subspace of
+      E2  casida.rs::casida_ritz (eq:response-5): on a 7-vector subspace of
           a random Casida problem, u = L z / sqrt(Omega), v = M_+ u / Omega
           satisfy M_+ u = Omega v, M_- v = Omega u and u^T v = 1; with V the
           full space, Omega are the positive roots of [[A, B], [-B, -A]]
@@ -274,7 +274,7 @@ def olsen_correction(r, x, theta, diag):
 
 
 def casida_ritz(mp_, mm):
-    """davidson.rs::casida_ritz: L = M_-^1/2, L M_+ L z = Omega^2 z,
+    """casida.rs::casida_ritz: L = M_-^1/2, L M_+ L z = Omega^2 z,
     u = L z / sqrt(Omega), v = M_+ u / Omega."""
     lam, w = np.linalg.eigh(mm)
     l_half = (w * np.sqrt(lam)) @ w.T

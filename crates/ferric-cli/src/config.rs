@@ -3100,11 +3100,9 @@ pub struct RpaCfg {
     /// a truncating `trunc_thresh` or a sparse `chi0_sparsity` is an error.
     /// Unknown values are a hard error.
     pub gradient: Option<String>,
-    /// Convergence threshold for the static dielectric eigensolver. IGNORED
-    /// (with a warning) by the CLI's Lanczos eigensolver, whose full-rank
-    /// solve is one dense eigh. The old name `davidson_conv_thresh` is
-    /// accepted as an alias — it was misleading (it never was Davidson-specific)
-    /// but existing TOML files must not break.
+    /// No effect, and a warning when set: the static dielectric matrix is
+    /// diagonalized by one dense eigh, which has no threshold. Accepted, with
+    /// its older name `davidson_conv_thresh`, so that existing inputs run.
     #[serde(alias = "davidson_conv_thresh")]
     pub eigensolver_conv_thresh: Option<f64>,
     /// χ₀ sparsity strategy. One of:
@@ -3384,20 +3382,16 @@ impl RpaCfg {
         ferric_rpa::config::Chi0Sparsity::parse_config_str(self.chi0_sparsity.as_deref())
     }
 
-    /// `[rpa] eigensolver_conv_thresh`, or `default` when unset, warning if it
-    /// was set: the CLI always runs [`ferric_rpa::Eigensolver::Lanczos`],
-    /// whose full-rank PDEP eigensolve is one dense `eigh` that reads no
-    /// convergence threshold (see `Eigensolver::honours_iteration_knobs`).
-    pub fn eigensolver_conv_thresh_or(&self, default: f64) -> f64 {
-        let solver = ferric_rpa::Eigensolver::default();
-        if self.eigensolver_conv_thresh.is_some() && !solver.honours_iteration_knobs() {
+    /// Warns when `[rpa] eigensolver_conv_thresh` is set: no PDEP eigensolver
+    /// iterates, so nothing reads it.
+    pub fn warn_unused_conv_thresh(&self) {
+        if self.eigensolver_conv_thresh.is_some() {
             eprintln!(
-                "warning: [rpa] eigensolver_conv_thresh is ignored: the Lanczos \
-                 eigensolver solves the full-rank PDEP problem with one dense eigh, \
-                 which has no convergence threshold; remove the key"
+                "warning: [rpa] eigensolver_conv_thresh is ignored: the static dielectric \
+                 matrix is diagonalized by one dense eigh, which has no convergence \
+                 threshold; remove the key"
             );
         }
-        self.eigensolver_conv_thresh.unwrap_or(default)
     }
 
     /// Parse the `[rpa] quadrature` TOML string into a [`ferric_rpa::config::QuadratureScheme`],
