@@ -70,6 +70,7 @@ use std::collections::HashMap;
 
 use ndarray::{Array1, Array2, Array3};
 
+use super::choices;
 use super::pool::{MemoryPool, Reservation as PoolReservation};
 use crate::FerricError;
 
@@ -124,6 +125,12 @@ impl WidthRule {
 /// smaller rounding bound than one long sum.
 pub const SUM_BLOCK: usize = 256;
 
+/// [`SUM_BLOCK`] for a sum whose every term adds a whole occupied index to
+/// the contracted dimension (`Σ_P Σ_j`): 32 terms contract over `32·nocc`, and
+/// the intermediates, which carry a virtual pair per term, stay small enough
+/// for ordinary budgets to hold a whole block.
+pub const PAIR_SUM_BLOCK: usize = 32;
+
 /// How a sum over `0..n` is cut: into blocks of `block` terms at multiples of
 /// `block`, added in order, of which `outer` terms' worth are held at a time.
 ///
@@ -158,6 +165,56 @@ impl SumBlocks {
             block,
             outer: if fit == n { n } else { fit - fit % block },
         }
+    }
+
+    /// [`within`](Self::within) for `site`, from one `share`-th of
+    /// [`numeric_budget`](super::numeric_budget)`(explicit)`, admitted against
+    /// what the process pool has free (the resolved budget without one).
+    ///
+    /// A block the numeric budget does not hold narrows, printed and recorded
+    /// ([`choices::record_narrowed`]). Live memory normally moves `outer` only;
+    /// where not even one block is free the block narrows too, and that is
+    /// recorded as a change ([`choices::record_changed`]).
+    #[must_use]
+    pub fn for_site(
+        site: &'static str,
+        n: usize,
+        block: usize,
+        (explicit, share): (Option<usize>, usize),
+        per_term_bytes: usize,
+    ) -> Self {
+        let budget = super::resolve_numeric_budget(explicit);
+        let mut cut = Self::within(n, block, budget.bytes / share.max(1), per_term_bytes);
+        let text = |b: usize| format!("sum of {n} terms in blocks of {b}");
+        if let Some(nominal) = cut.narrowed_from(n, block) {
+            choices::record_narrowed(
+                site,
+                text(cut.block),
+                budget,
+                format!("a block of {nominal} does not fit"),
+            );
+        } else {
+            choices::record(site, text(cut.block), budget);
+        }
+        let room = super::pool::global_available_bytes()
+            .unwrap_or_else(|| super::resolve_budget_bytes(explicit));
+        let live = Self::within(n, cut.block, room, per_term_bytes);
+        if live.block < cut.block {
+            choices::record_changed(
+                site,
+                text(live.block),
+                budget,
+                format!(
+                    "{:.3} GB free, a block of {} needs {:.3} GB",
+                    room as f64 / 1e9,
+                    cut.block,
+                    cut.block.saturating_mul(per_term_bytes) as f64 / 1e9
+                ),
+            );
+            return live;
+        }
+        cut.outer = cut.outer.min(live.outer);
+        cut
     }
 
     /// The nominal block (`block`, or `n` when that is fewer) if the budget

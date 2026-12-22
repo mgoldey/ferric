@@ -21,6 +21,8 @@ pub struct Choice {
     pub chosen: String,
     /// The budget it was decided from.
     pub budget: BudgetResolution,
+    /// Why that budget is too small for what an ample one chooses.
+    pub narrowed: Option<String>,
     /// Why live memory did not allow what the budget chose; `None` when it did.
     pub changed: Option<String>,
 }
@@ -30,8 +32,12 @@ impl Choice {
     /// change when there was one.
     #[must_use]
     pub fn describe(&self) -> String {
+        let narrowed = self
+            .narrowed
+            .as_ref()
+            .map_or_else(String::new, |why| format!(" ({why})"));
         let budget = format!(
-            "{}; numeric budget {:.2} GiB [{}]",
+            "{}{narrowed}; numeric budget {:.2} GiB [{}]",
             self.chosen,
             self.budget.bytes as f64 / super::GIB_F,
             self.budget.source.label()
@@ -39,6 +45,16 @@ impl Choice {
         match &self.changed {
             None => budget,
             Some(why) => format!("{budget}; CHANGED BY LIVE MEMORY: {why}"),
+        }
+    }
+
+    /// How far this choice is from an ample budget's: a later, better one at
+    /// the same site does not replace it in the record.
+    fn departure(&self) -> u8 {
+        match (&self.changed, &self.narrowed) {
+            (Some(_), _) => 2,
+            (None, Some(_)) => 1,
+            (None, None) => 0,
         }
     }
 }
@@ -49,8 +65,33 @@ pub fn record(site: &'static str, chosen: impl Into<String>, budget: BudgetResol
         site,
         chosen: chosen.into(),
         budget,
+        narrowed: None,
         changed: None,
     });
+}
+
+/// Record and print that `budget` itself is too small for the choice `site`
+/// makes at an ample one, so it took `chosen`, because of `why`. The choice
+/// still repeats at the same budget. Printed once per process for each
+/// `(site, chosen)`.
+pub fn record_narrowed(
+    site: &'static str,
+    chosen: impl Into<String>,
+    budget: BudgetResolution,
+    why: impl Into<String>,
+) {
+    let choice = Choice {
+        site,
+        chosen: chosen.into(),
+        budget,
+        narrowed: Some(why.into()),
+        changed: None,
+    };
+    say_once(
+        &choice,
+        "Runs at a larger budget may differ in the last digits",
+    );
+    keep(choice);
 }
 
 /// Record and print that live memory did not allow what `budget` chose at
@@ -63,36 +104,43 @@ pub fn record_changed(
     budget: BudgetResolution,
     why: impl Into<String>,
 ) {
-    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<(&'static str, String)>>> =
-        std::sync::Mutex::new(None);
     let choice = Choice {
         site,
         chosen: chosen.into(),
         budget,
+        narrowed: None,
         changed: Some(why.into()),
     };
+    say_once(
+        &choice,
+        "The last digits of this run may differ from one with more free memory; set [memory] \
+         budget_gb / FERRIC_MEM_BUDGET_GB to a figure this machine holds to make the choice \
+         repeatable",
+    );
+    keep(choice);
+}
+
+/// Print `c` and what it means, once per process for each site and choice.
+fn say_once(c: &Choice, effect: &str) {
+    static SEEN: std::sync::Mutex<Option<std::collections::HashSet<(&'static str, String)>>> =
+        std::sync::Mutex::new(None);
     let first = SEEN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(Default::default)
-        .insert((site, choice.chosen.clone()));
+        .insert((c.site, c.chosen.clone()));
     if first {
-        eprintln!(
-            "ferric WARNING [{site}]: {}. The last digits of this run may differ from one with \
-             more free memory; set [memory] budget_gb / FERRIC_MEM_BUDGET_GB to a figure this \
-             machine holds to make the choice repeatable",
-            choice.describe()
-        );
+        eprintln!("ferric WARNING [{}]: {}. {effect}", c.site, c.describe());
     }
-    keep(choice);
 }
 
 /// Keep `c` as its site's choice. A site decided again (the next geometry
-/// step) replaces its entry, except that a change by live memory stays.
+/// step, a product on fewer vectors) replaces its entry, except that a
+/// narrowed or changed choice stays.
 fn keep(c: Choice) {
     if let Some(p) = pool::global() {
         p.with_choices(|all| match all.iter_mut().find(|x| x.site == c.site) {
-            Some(old) if old.changed.is_some() && c.changed.is_none() => {}
+            Some(old) if old.departure() > c.departure() => {}
             Some(old) => *old = c,
             None => all.push(c),
         });

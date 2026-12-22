@@ -1917,6 +1917,7 @@ fn response_operator<'a>(
             .map(|(lr, dc)| (lr.tensors(), dc)),
         fxc,
         pcm,
+        budget: None,
     }
 }
 
@@ -1958,7 +1959,8 @@ fn solve_davidson(
             .transpose()
         })
         .map_err(|e| FerricError::General(format!("run_tddft: f_xc operator: {e}")))?;
-    let op = response_operator(space, scf.eps_r(), ri, mix, config.spin, fxc, pcm);
+    let mut op = response_operator(space, scf.eps_r(), ri, mix, config.spin, fxc, pcm);
+    op.budget = config.memory_budget_bytes;
     let s = &config.davidson;
     let out: DavidsonOutcome = match config.method {
         TddftMethod::Tda => davidson_tda(|x| op.apply_a(x, acc), &op.diag, config.n_roots, s)?,
