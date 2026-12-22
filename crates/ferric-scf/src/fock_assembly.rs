@@ -1077,16 +1077,11 @@ pub fn build_rsh_dfk_pair<'a>(
     ooc_budget: usize,
     request: impl Into<RshKRequest>,
 ) -> Result<(DfK<'a>, DfK<'a>), FerricError> {
-    let mut request = request.into().validated()?;
+    let request = request.into().validated()?;
     install_tier_drop_note();
     let dfbs_prep = aux.prepare(mol)?;
     let bases = (prep, &dfbs_prep);
-    if request.local.is_some()
-        && !ctx.reduces()
-        && !pair_tensors_fit(bases, omega, ooc_budget, request)?
-    {
-        request.local = None;
-    }
+    let request = pair_request(ctx, bases, omega, ooc_budget, request)?;
     let sr = rsh_fitter(ctx, mol, bases, Operator::erfc(omega), ooc_budget, request)?;
     // The SR band stays resident for the whole SCF, so the LR fitter is built
     // against what it leaves: the pair never holds more than the budget
@@ -1097,6 +1092,24 @@ pub fn build_rsh_dfk_pair<'a>(
     let lr_budget = budget_beside(ooc_budget, sr.resident_tensor_bytes());
     let lr = rsh_fitter(ctx, mol, bases, Operator::erf(omega), lr_budget, request)?;
     Ok((sr, lr))
+}
+
+/// `request` for both fitters of the pair: the local route dropped when
+/// one rank's two pair-major tensors would not fit ([`pair_tensors_fit`]).
+fn pair_request(
+    ctx: &ParallelContext,
+    bases: (&PreparedBasis, &PreparedBasis),
+    omega: f64,
+    budget: usize,
+    mut request: RshKRequest,
+) -> Result<RshKRequest, FerricError> {
+    if request.local.is_some()
+        && !ctx.reduces()
+        && !pair_tensors_fit(bases, omega, budget, request)?
+    {
+        request.local = None;
+    }
+    Ok(request)
 }
 
 /// Whether the pair-major tensors of both halves fit `budget` and the pool
