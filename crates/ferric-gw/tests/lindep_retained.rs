@@ -5,7 +5,7 @@
 #[path = "../../ferric-scf/tests/lindep_common/mod.rs"]
 mod lindep_common;
 
-use ferric_gw::bse::run_cis_tda;
+use ferric_gw::bse::{run_bse_tda, run_cis_tda};
 use ferric_gw::mo_b::build_full_b;
 use ferric_gw::{run_gw, run_u_gw, GwConfig};
 use ferric_rpa::PdepRpaConfig;
@@ -93,5 +93,26 @@ fn cis_spectrum_has_no_padded_root() {
         let r = run_cis_tda(&c.mol, &c.obs, &c.dfbs, op(), &c.scf, 0).unwrap();
         assert_eq!((r.nocc, r.nvir), (5, 2));
         r.omega
+    });
+}
+
+/// The frozen-core `(ia)` space ends at the last retained orbital: one occupied
+/// orbital fewer, the same virtuals, no quasiparticle for a dropped function.
+#[test]
+fn frozen_core_response_space_has_no_padded_virtual() {
+    let c = pair_with(&water(), "sto-3g", 1, Spin::Restricted, &tight());
+    let pdep = PdepRpaConfig {
+        frozen_core: 1,
+        ..rpa()
+    };
+    same_list("CIS frozen core", &c, 1e-6, |c| {
+        let r = run_cis_tda(&c.mol, &c.obs, &c.dfbs, op(), &c.scf, 1).unwrap();
+        assert_eq!((r.nocc, r.nvir, r.eps_qp.len()), (4, 2, 6));
+        r.omega
+    });
+    same_list("BSE frozen core", &c, 1e-5, |c| {
+        let r = run_bse_tda(&c.mol, &c.obs, &c.dfbs, op(), &c.scf, &pdep, 1).unwrap();
+        assert_eq!((r.nocc, r.nvir, r.eps_qp.len()), (4, 2, 6));
+        r.omega[..3].to_vec()
     });
 }

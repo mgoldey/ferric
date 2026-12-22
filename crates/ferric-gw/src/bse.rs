@@ -58,6 +58,7 @@
 use crate::bse_pcm::{BsePcm, PcmBlock};
 use ferric_core::davidson::{davidson_casida, davidson_tda, DavidsonSettings};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::{ActiveOccupied, OrbitalSpace, Virtuals};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
@@ -285,26 +286,23 @@ impl std::fmt::Display for BseResult {
 /// the 3 AO dipole matrices about an arbitrary common origin (irrelevant —
 /// occ/vir transition dipoles are origin-independent by orbital
 /// orthogonality, also verified numerically). `mo_coeff` is the FULL
-/// nbasis×nmo MO coefficient matrix; `first_act`/`nocc_total` locate the
-/// active occ/vir columns within it.
-#[allow(clippy::too_many_arguments)]
+/// nbasis×nmo MO coefficient matrix, of which `(occ, vir)` are the columns of
+/// the `(ia)` space.
 fn tda_oscillator_strengths(
     evals: &Array1<f64>,
     evecs: &Array2<f64>,
     mu_ao: &[Array2<f64>; 3],
     mo_coeff: &Array2<f64>,
-    first_act: usize,
-    nocc_total: usize,
-    nocc: usize,
-    nvir: usize,
+    (occ, vir): (ActiveOccupied, Virtuals),
 ) -> Vec<f64> {
+    let (nocc, nvir) = (occ.len(), vir.len());
     let n = nocc * nvir;
     debug_assert_eq!(evecs.shape(), &[n, evals.len()]);
 
     // Occ-virt dipole block <i|r|a> for i in the active occ window, a in the
     // active virt window (local indices), one Array2 per Cartesian axis.
-    let orbo = mo_coeff.slice(ndarray::s![.., first_act..nocc_total]);
-    let orbv = mo_coeff.slice(ndarray::s![.., nocc_total..(nocc_total + nvir)]);
+    let orbo = occ.columns(mo_coeff);
+    let orbv = vir.columns(mo_coeff);
     let dip_ia: [Array2<f64>; 3] = std::array::from_fn(|d| orbo.t().dot(&mu_ao[d]).dot(&orbv));
 
     let mut f = Vec::with_capacity(evals.len());
@@ -406,21 +404,12 @@ fn warn_suspect_qp_in_diagonal(label: &str, suspect: &[usize], n_total: usize) {
 ///    window ([`GwConfig::frozen_core`], [`bse_gw_config`]), and
 /// 3. the `(ia)` space of the BSE itself.
 ///
-/// The SCF stays all-electron. Absolute MO `p` is active index `p - first_act`,
+/// The SCF stays all-electron. Absolute MO `p` is active index `p - frozen_core`,
 /// the index of the dressed RI tensor, of its PDEP projection and of
 /// [`BseResult::eps_qp`].
 #[derive(Debug, Clone, Copy)]
 struct ResponseWindow {
-    /// First active MO, equal to the frozen-core count.
-    first_act: usize,
-    /// Occupied MOs, frozen ones included: the absolute index of the LUMO.
-    nocc_total: usize,
-    /// Active occupied orbitals.
-    nocc: usize,
-    /// Virtual orbitals (none is ever frozen).
-    nvir: usize,
-    /// Every MO of the reference.
-    nmo: usize,
+    space: OrbitalSpace,
 }
 
 impl ResponseWindow {
@@ -441,33 +430,25 @@ impl ResponseWindow {
                 pdep_cfg.frozen_core
             )));
         }
-        let nmo = scf.eps_r().len();
-        let nocc_total = (mol.nelec() as usize) / 2;
-        let nocc = ferric_mp2::rimp2::active_occ(nocc_total, frozen_core)?;
-        let nvir = nmo.saturating_sub(nocc_total);
-        if nocc * nvir == 0 {
+        let space = *scf.orbital_spaces(mol, frozen_core)?.closed_shell()?;
+        if space.nov() == 0 {
             return Err(FerricError::General(format!("{who}: empty (ia) space")));
         }
-        Ok(Self {
-            first_act: frozen_core,
-            nocc_total,
-            nocc,
-            nvir,
-            nmo,
-        })
+        Ok(Self { space })
     }
 
     /// Quasiparticle energies by absolute MO index, from a GW run over exactly
     /// the active MOs (an error otherwise). A frozen orbital has none: its
     /// entry is NaN, so reading it by a wrong offset cannot pass for a number.
     fn qp_by_mo(&self, gw: &crate::GwResult) -> Result<Vec<f64>, FerricError> {
-        if !gw.mo_indices.iter().copied().eq(self.first_act..self.nmo) {
+        let active = self.space.frozen_core()..self.space.nmo();
+        if !gw.mo_indices.iter().copied().eq(active.clone()) {
             return Err(FerricError::General(format!(
-                "BSE: GW returned quasiparticle energies for MOs {:?}, not for the active {}..{}",
-                gw.mo_indices, self.first_act, self.nmo
+                "BSE: GW returned quasiparticle energies for MOs {:?}, not for the active {active:?}",
+                gw.mo_indices
             )));
         }
-        let mut eps = vec![f64::NAN; self.first_act];
+        let mut eps = vec![f64::NAN; active.start];
         eps.extend(gw.eps_qp.iter().copied());
         Ok(eps)
     }
@@ -776,14 +757,9 @@ fn run_bse(
     }
     let rhf = &*rhf.retained()?;
     let win = ResponseWindow::new(method.driver(), mol, rhf, pdep_cfg, frozen_core)?;
-    let ResponseWindow {
-        first_act,
-        nocc_total,
-        nocc,
-        nvir,
-        nmo,
-    } = win;
-    let n = nocc * nvir;
+    let space = win.space;
+    let (nocc, nvir, nmo) = (space.nocc, space.nvir, space.nmo());
+    let n = space.nov();
 
     // 1. GW for every active MO, so every (i,a) in the window has a QP energy.
     let gw_cfg = bse_gw_config(nmo, frozen_core, pdep_cfg);
@@ -833,8 +809,8 @@ fn run_bse(
                 p,
                 mol,
                 obs,
-                rhf.mos_r().view(),
-                (first_act, nocc_total, nvir),
+                rhf.mos_r(),
+                (space.active_occupied(), space.virtuals()),
                 pdep_cfg.memory_budget_bytes,
                 matches!(method, BseMethod::Full),
             )?;
@@ -873,16 +849,16 @@ fn run_bse(
             }
         }
         for (i, sg) in sig_occ.iter().enumerate() {
-            eps_qp_full[first_act + i] += z_full[first_act + i] * sg;
+            eps_qp_full[space.occ_mo(i)] += z_full[space.occ_mo(i)] * sg;
         }
         for (a, sg) in sig_vir.iter().enumerate() {
-            eps_qp_full[nocc_total + a] += z_full[nocc_total + a] * sg;
+            eps_qp_full[space.vir_mo(a)] += z_full[space.vir_mo(a)] * sg;
         }
         let ev = 27.211_386_245_988;
         eprintln!(
             "ferric BSE PCM (state-specific): polarisation shift of HOMO {:+.3} eV, LUMO {:+.3} eV",
-            z_full[nocc_total - 1] * sig_occ[nocc - 1] * ev,
-            z_full[nocc_total] * sig_vir[0] * ev
+            z_full[space.occ_mo(nocc - 1)] * sig_occ[nocc - 1] * ev,
+            z_full[space.vir_mo(0)] * sig_vir[0] * ev
         );
     }
 
@@ -910,8 +886,8 @@ fn run_bse(
             .iter()
             .cloned()
             .fold(f64::MIN, f64::max);
-        let homo = eps_qp_full[nocc_total - 1];
-        let lumo = eps_qp_full[nocc_total];
+        let homo = eps_qp_full[space.occ_mo(nocc - 1)];
+        let lumo = eps_qp_full[space.vir_mo(0)];
         eprintln!(
             "ferric BSE diag: λ_max(0)={lmax:.4}  GW gap={:.4} Ha ({:.3} eV)  IP={:.3} eV",
             lumo - homo,
@@ -954,7 +930,7 @@ fn run_bse(
                     for i in 0..nocc {
                         for a in 0..nvir {
                             delta[i * nvir + a] =
-                                rhf.eps_r()[nocc_total + a] - rhf.eps_r()[first_act + i];
+                                rhf.eps_r()[space.vir_mo(a)] - rhf.eps_r()[space.occ_mo(i)];
                         }
                     }
                     if let Err(e) = blk.report_coupled_screening(&b_ov, &delta, &b_oo, &b_vv) {
@@ -972,7 +948,7 @@ fn run_bse(
             method,
             (&mob.b_full, &m_proj, &w_red),
             &eps_qp_full,
-            (first_act, nocc_total, nocc, nvir),
+            &space,
             (*n_roots, settings, pdep_cfg.memory_budget_bytes),
             pcm_block.as_ref(),
         )?;
@@ -983,12 +959,9 @@ fn run_bse(
             &out.vectors,
             &mu_ao,
             rhf.mos_r(),
-            first_act,
-            nocc_total,
-            nocc,
-            nvir,
+            (space.active_occupied(), space.virtuals()),
         );
-        let eps_qp_act: Vec<f64> = eps_qp_full[first_act..].to_vec();
+        let eps_qp_act: Vec<f64> = eps_qp_full[space.frozen_core()..].to_vec();
         return Ok(BseResult {
             method,
             omega,
@@ -1007,8 +980,8 @@ fn run_bse(
     }
 
     // Bare Coulomb (pq|rs) = Σ_P b̃^P_pq b̃^P_rs from the dressed RI tensor.
-    // mob.b_full indices are LOCAL (relative to first_act). Occupied-active local
-    // indices: 0..nocc ; virtual local indices: nocc..n_act.
+    // mob.b_full indices are LOCAL (relative to the first active MO).
+    // Occupied-active local indices: 0..nocc ; virtual local indices: nocc..n_act.
     let b = &mob.b_full; // (naux, n_act, n_act)
     let naux = mob.naux;
     let bare = |p: usize, q: usize, r: usize, s: usize| -> f64 {
@@ -1052,9 +1025,9 @@ fn run_bse(
         let i = ia / nvir;
         let a = ia % nvir;
         let i_loc = i; // occupied-active local index
-        let eps_i = eps_qp_full[first_act + i];
+        let eps_i = eps_qp_full[space.occ_mo(i)];
         let a_loc = nocc + a; // virtual local index in the active block
-        let eps_a = eps_qp_full[nocc_total + a];
+        let eps_a = eps_qp_full[space.vir_mo(a)];
         for j in 0..nocc {
             let j_loc = j;
             for bb in 0..nvir {
@@ -1183,13 +1156,10 @@ fn run_bse(
         &evecs,
         &mu_ao,
         rhf.mos_r(),
-        first_act,
-        nocc_total,
-        nocc,
-        nvir,
+        (space.active_occupied(), space.virtuals()),
     );
 
-    let eps_qp_act: Vec<f64> = eps_qp_full[first_act..].to_vec();
+    let eps_qp_act: Vec<f64> = eps_qp_full[space.frozen_core()..].to_vec();
     Ok(BseResult {
         method,
         omega,
@@ -1492,11 +1462,11 @@ fn bse_davidson(
     method: BseMethod,
     (b, m, w_red): (&Array3<f64>, &Array3<f64>, &[f64]),
     eps_qp_full: &[f64],
-    (first_act, nocc_total, nocc, nvir): (usize, usize, usize, usize),
+    space: &OrbitalSpace,
     (n_roots, settings, budget): (usize, &DavidsonSettings, Option<usize>),
     pcm: Option<&PcmBlock>,
 ) -> Result<ferric_core::davidson::DavidsonOutcome, FerricError> {
-    let n = nocc * nvir;
+    let (nocc, nvir, n) = (space.nocc, space.nvir, space.nov());
     // The subspace blocks as the core solver sizes them (its guess count floor
     // and its cap), not as the request words them: `B`, `A B` (and `A-B` for
     // the full problem) plus the Ritz vectors and residual correction.
@@ -1530,7 +1500,7 @@ fn bse_davidson(
     let mut delta = Array1::<f64>::zeros(n);
     for i in 0..nocc {
         for a in 0..nvir {
-            delta[i * nvir + a] = eps_qp_full[nocc_total + a] - eps_qp_full[first_act + i];
+            delta[i * nvir + a] = eps_qp_full[space.vir_mo(a)] - eps_qp_full[space.occ_mo(i)];
         }
     }
     let mut diag = f.diagonal(&delta);
@@ -1762,14 +1732,9 @@ pub fn run_cis_tda(
         ));
     }
     let rhf = &*rhf.retained()?;
-    let nmo = rhf.eps_r().len();
-    let nocc_total = (mol.nelec() as usize) / 2;
-    let eps = rhf.eps_r().to_vec();
-
-    let first_act = frozen_core;
-    let nocc = ferric_mp2::rimp2::active_occ(nocc_total, frozen_core)?;
-    let nvir = nmo - nocc_total;
-    let n = nocc * nvir;
+    let space = *rhf.orbital_spaces(mol, frozen_core)?.closed_shell()?;
+    let (nocc, nvir, n) = (space.nocc, space.nvir, space.nov());
+    let eps = rhf.eps_r();
     // Fail-fast on the dense TDA matrix a_mat (:243, one n×n f64 buffer). No
     // config budget on this reference path, so resolve from env/auto.
     check_bse_dense_alloc("CIS-TDA", n, 1, None)?;
@@ -1800,9 +1765,9 @@ pub fn run_cis_tda(
     let fill_row = |ia: usize, row: &mut [f64]| {
         let i = ia / nvir;
         let a = ia % nvir;
-        let eps_i = eps[first_act + i];
+        let eps_i = eps[space.occ_mo(i)];
         let a_loc = nocc + a;
-        let eps_a = eps[nocc_total + a];
+        let eps_a = eps[space.vir_mo(a)];
         for j in 0..nocc {
             for bb in 0..nvir {
                 let b_loc = nocc + bb;
@@ -1850,13 +1815,10 @@ pub fn run_cis_tda(
         &evecs,
         &mu_ao,
         rhf.mos_r(),
-        first_act,
-        nocc_total,
-        nocc,
-        nvir,
+        (space.active_occupied(), space.virtuals()),
     );
 
-    let eps_act: Vec<f64> = (first_act..nmo).map(|p| eps[p]).collect();
+    let eps_act = eps[space.frozen_core()..space.nmo()].to_vec();
     Ok(BseResult {
         method: BseMethod::Tda,
         omega,
@@ -1928,14 +1890,9 @@ pub fn run_bse_c6(
     }
     let rhf = &*rhf.retained()?;
     let win = ResponseWindow::new("run_bse_c6", mol, rhf, pdep_cfg, frozen_core)?;
-    let ResponseWindow {
-        first_act,
-        nocc_total,
-        nocc,
-        nvir,
-        nmo,
-    } = win;
-    let n = nocc * nvir;
+    let space = win.space;
+    let (nocc, nvir, nmo) = (space.nocc, space.nvir, space.nmo());
+    let n = space.nov();
     let c = rhf.mos_r();
 
     // GW@HF for every active MO.
@@ -2018,9 +1975,9 @@ pub fn run_bse_c6(
     let fill_row = |ia: usize, apb_row: &mut [f64], amb_row: &mut [f64]| {
         let i = ia / nvir;
         let a = ia % nvir;
-        let eps_i = eps_qp[first_act + i];
+        let eps_i = eps_qp[space.occ_mo(i)];
         let a_loc = nocc + a;
-        let eps_a = eps_qp[nocc_total + a];
+        let eps_a = eps_qp[space.vir_mo(a)];
         for j in 0..nocc {
             for bb in 0..nvir {
                 let b_loc = nocc + bb;
@@ -2072,7 +2029,7 @@ pub fn run_bse_c6(
     for (d, m) in mu.iter_mut().enumerate() {
         for i in 0..nocc {
             for a in 0..nvir {
-                m[i * nvir + a] = r_mo[d][(first_act + i, nocc_total + a)];
+                m[i * nvir + a] = r_mo[d][(space.occ_mo(i), space.vir_mo(a))];
             }
         }
     }
@@ -2171,18 +2128,13 @@ pub fn run_bse_c6_ks(
         ));
     }
     let ks = &*ks.retained()?;
-    let ResponseWindow {
-        first_act,
-        nocc_total,
-        nocc,
-        nvir,
-        nmo,
-    } = ResponseWindow::new("run_bse_c6_ks", mol, ks, pdep_cfg, frozen_core)?;
-    let n = nocc * nvir;
+    let ResponseWindow { space } =
+        ResponseWindow::new("run_bse_c6_ks", mol, ks, pdep_cfg, frozen_core)?;
+    let (nocc, nvir, n) = (space.nocc, space.nvir, space.nov());
     let c = ks.mos_r();
     let mut eps = ks.eps_r().to_vec(); // KS orbital energies, used on the diagonal
-    for p in nocc_total..nmo {
-        eps[p] += scissor; // scissor: shift virtuals up to the GW gap (cheap QP proxy)
+    for e in &mut eps[space.virtuals().range()] {
+        *e += scissor; // scissor: shift virtuals up to the GW gap (cheap QP proxy)
     }
 
     // PDEP screening modes from the KS response.
@@ -2193,8 +2145,8 @@ pub fn run_bse_c6_ks(
             .iter()
             .cloned()
             .fold(f64::MIN, f64::max);
-        let homo = eps[nocc_total - 1];
-        let lumo = eps[nocc_total];
+        let homo = eps[space.occ_mo(nocc - 1)];
+        let lumo = eps[space.vir_mo(0)];
         eprintln!(
             "RPAx@KS diag: λ_max(0)={lmax:.4}  n_modes={}  KS gap={:.3} eV",
             pdep.eigenvalues_static.len(),
@@ -2282,9 +2234,9 @@ pub fn run_bse_c6_ks(
     let fill_row = |ia: usize, apb_row: &mut [f64], amb_row: &mut [f64]| {
         let i = ia / nvir;
         let a = ia % nvir;
-        let eps_i = eps[first_act + i];
+        let eps_i = eps[space.occ_mo(i)];
         let a_loc = nocc + a;
-        let eps_a = eps[nocc_total + a];
+        let eps_a = eps[space.vir_mo(a)];
         for j in 0..nocc {
             for bb in 0..nvir {
                 let b_loc = nocc + bb;
@@ -2335,7 +2287,7 @@ pub fn run_bse_c6_ks(
     for (d, m) in mu.iter_mut().enumerate() {
         for i in 0..nocc {
             for a in 0..nvir {
-                m[i * nvir + a] = r_mo[d][(first_act + i, nocc_total + a)];
+                m[i * nvir + a] = r_mo[d][(space.occ_mo(i), space.vir_mo(a))];
             }
         }
     }
@@ -2668,24 +2620,18 @@ pub fn rpax_static_polarizability_with_screening(
         ));
     }
     let ks = &*ks.retained()?;
-    let ResponseWindow {
-        first_act,
-        nocc_total,
-        nocc,
-        nvir,
-        nmo,
-    } = ResponseWindow::new(
+    let ResponseWindow { space } = ResponseWindow::new(
         "run_rpax_static_polarizability",
         mol,
         ks,
         pdep_cfg,
         frozen_core,
     )?;
-    let n = nocc * nvir;
+    let (nocc, nvir, n) = (space.nocc, space.nvir, space.nov());
     let c = ks.mos_r();
     let mut eps = ks.eps_r().to_vec();
-    for p in nocc_total..nmo {
-        eps[p] += scissor;
+    for e in &mut eps[space.virtuals().range()] {
+        *e += scissor;
     }
 
     // PDEP screening modes from the KS response (same as run_bse_c6_ks).
@@ -2758,9 +2704,9 @@ pub fn rpax_static_polarizability_with_screening(
     let fill_row = |ia: usize, apb_row: &mut [f64], amb_row: &mut [f64]| {
         let i = ia / nvir;
         let a = ia % nvir;
-        let eps_i = eps[first_act + i];
+        let eps_i = eps[space.occ_mo(i)];
         let a_loc = nocc + a;
-        let eps_a = eps[nocc_total + a];
+        let eps_a = eps[space.vir_mo(a)];
         for j in 0..nocc {
             for bb in 0..nvir {
                 let b_loc = nocc + bb;
@@ -2811,7 +2757,7 @@ pub fn rpax_static_polarizability_with_screening(
     for (d, m) in mu.iter_mut().enumerate() {
         for i in 0..nocc {
             for a in 0..nvir {
-                m[i * nvir + a] = r_mo[d][(first_act + i, nocc_total + a)];
+                m[i * nvir + a] = r_mo[d][(space.occ_mo(i), space.vir_mo(a))];
             }
         }
     }

@@ -243,15 +243,14 @@ pub fn bse_planes(
     let budget_bytes = ferric_core::memory::resolve_budget_bytes(pdep_cfg.memory_budget_bytes);
     // The G0W0 step of `run_bse`: every active MO.
     let gw_cfg = crate::bse::bse_gw_config(shape.nbf, frozen_core, pdep_cfg);
-    let occupied = shape.space(frozen_core)?.active_occupied();
-    let rows = crate::sigma_rows(&qp_window(shape, &gw_cfg), occupied, &gw_cfg, pdep_cfg);
+    let space = shape.space(frozen_core)?;
+    let window = qp_window(shape, &gw_cfg);
+    let rows = crate::sigma_rows(&window, space.active_occupied(), &gw_cfg, pdep_cfg);
     check_b_full(who, shape, rows.len(), frozen_core, pdep_cfg, budget_bytes)?;
     if !matches!(opts.solver, BseSolver::Dense) {
         return Ok(());
     }
-    let nocc = shape.nocc.saturating_sub(frozen_core);
-    let nvir = shape.nbf.saturating_sub(shape.nocc);
-    let n = nocc.saturating_mul(nvir);
+    let (nocc, nvir, n) = (space.nocc, space.nvir, space.nov());
     // `check_dense_response_alloc` adds the eigensolver's output to the
     // matrices `dense_matrix_count` counts.
     let n_mats = crate::bse::dense_matrix_count(method, opts) + 1;
