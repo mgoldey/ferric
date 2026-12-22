@@ -9,6 +9,8 @@
 //! * The local K is bit-identical across rayon thread counts and reduction
 //!   budgets.
 //! * The route is off unless a tolerance is set; a bad tolerance is refused.
+//! * Separated fragments with a block-diagonal factor get their own groups,
+//!   so the pair's local K is each fragment's own on its block.
 //! * The cost gate keeps the dense path for one water and takes the local
 //!   route on a water chain with a short-ranged factor.
 //! * With `ri_k_local = 1e-8`, RHF and UHF (doublet cation) Hartree-Fock
@@ -326,6 +328,56 @@ fn the_route_is_off_by_default_and_a_bad_tolerance_is_refused() {
         assert_eq!(got, want, "FERRIC_RI_K_LOCAL={v}");
         assert_eq!(wins, Some(1e-5), "the input setting must win over {v}");
     }
+}
+
+/// Two copies of a three-water chain 60 Å apart, each with 15 factor
+/// columns (not a multiple of the 16-vector group), the density block
+/// diagonal. At a tolerance where the pair takes the copies' truncation step
+/// (its bound is twice theirs), the local route's change to each diagonal
+/// block of K is the copy's own change and nothing reaches the off-diagonal
+/// block. (The dense K itself is not exactly additive: the Coulomb-metric fit
+/// couples the copies at long range, so the changes are compared.) Grouping
+/// the vectors by pivot index alone puts one copy's last vector in a group
+/// with the other's, whose screen then differs from either copy's, and
+/// fails this.
+#[test]
+fn separated_fragments_get_their_own_groups_and_their_own_k() {
+    let one = chain(3);
+    let mut two = String::from("18\ntwo chains\n");
+    for shift in [0.0, 60.0] {
+        for line in one.lines().skip(2) {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let y = f[2].parse::<f64>().unwrap() + shift;
+            two += &format!("{} {} {y:.6} {}\n", f[0], f[1], f[3]);
+        }
+    }
+    let (t1, n) = tensor(&one, "def2-svp", false);
+    let (t2, n2) = tensor(&two, "def2-svp", false);
+    assert_eq!(n2, 2 * n);
+    let c1 = banded_factor(n, 15, 3.0);
+    let mut c2 = Array2::<f64>::zeros((2 * n, 30));
+    c2.slice_mut(ndarray::s![..n, ..15]).assign(&c1);
+    c2.slice_mut(ndarray::s![n.., 15..]).assign(&c1);
+    let tol = 1e-2;
+    let (b1, b2) = {
+        let _f = override_local_force_for_test(true);
+        (
+            t1.local_bound_for_test(&c1, tol).unwrap(),
+            t2.local_bound_for_test(&c2, tol).unwrap(),
+        )
+    };
+    assert!((b2 - 2.0 * b1).abs() <= 1e-7 * b2, "bounds {b1:e} {b2:e}");
+    let d1 = k_with(&t1, &c1, Some(tol), true) - k_with(&t1, &c1, None, false);
+    let d2 = k_with(&t2, &c2, Some(tol), true) - k_with(&t2, &c2, None, false);
+    let scale = max_abs(&d1);
+    assert!(scale > 1e-8, "the step truncates something: {scale:e}");
+    for r in [0, n] {
+        let blk = d2.slice(ndarray::s![r..r + n, r..r + n]).to_owned();
+        let d = max_abs(&(&blk - &d1));
+        assert!(d <= 1e-6 * scale, "block {r}: {d:e} of {scale:e}");
+    }
+    let cross = max_abs(&d2.slice(ndarray::s![..n, n..]).to_owned());
+    assert!(cross <= 1e-6 * scale, "cross block {cross:e} of {scale:e}");
 }
 
 /// The cost gate: one water's supports cover the molecule, so the dense path
