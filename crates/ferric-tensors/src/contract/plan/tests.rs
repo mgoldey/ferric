@@ -30,7 +30,7 @@ impl Heap {
 }
 
 /// Every value of the multi-index over `n`, the last axis fastest.
-fn counter(n: &[usize]) -> Vec<Vec<usize>> {
+pub(in crate::contract) fn counter(n: &[usize]) -> Vec<Vec<usize>> {
     n.iter().fold(vec![Vec::new()], |all, &n| {
         all.iter()
             .flat_map(|v| {
@@ -455,17 +455,17 @@ fn check(job: &Job, all: &[Tried], p: &ContractPlan) -> Result<(), String> {
     }
 }
 
-struct Lcg(u64);
+pub(in crate::contract) struct Lcg(pub u64);
 
 impl Lcg {
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         self.0 = (self.0)
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         ((self.0 >> 33) as usize) % n
     }
 
-    fn of<T: Copy>(&mut self, all: &[T]) -> T {
+    pub fn of<T: Copy>(&mut self, all: &[T]) -> T {
         all[self.below(all.len())]
     }
 }
@@ -494,7 +494,7 @@ const SPECS: [&str; 20] = [
 ];
 
 /// A random small contraction; a k-block of `k_block`.
-fn random_job(r: &mut Lcg, k_block: usize) -> Job {
+pub(in crate::contract) fn random_job(r: &mut Lcg, k_block: usize) -> Job {
     let spec = r.of(&SPECS);
     let (terms, out) = split_spec(spec).unwrap();
     let mut n: HashMap<char, usize> = HashMap::new();

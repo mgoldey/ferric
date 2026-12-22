@@ -16,7 +16,8 @@
 //! every time it is called (true of integral and transform kernels whose
 //! widths follow the shape and budget, never the thread count).
 
-use super::{PanelStore, Residency, Tier};
+use super::panel::shape_err;
+use super::{PanelStore, Residency, Rows, Tier};
 use ferric_core::error::FerricError;
 use ndarray::{ArrayView2, ArrayViewMut2};
 
@@ -41,10 +42,6 @@ pub struct Panels<'p> {
     cols: usize,
     panel_rows: usize,
     kind: Kind<'p>,
-}
-
-fn shape_err(e: ndarray::ShapeError) -> FerricError {
-    FerricError::General(format!("panel shape: {e}"))
 }
 
 impl<'p> Panels<'p> {
@@ -179,6 +176,37 @@ impl<'p> Panels<'p> {
         Ok((r0, self.panel_rows.min(self.rows - r0)))
     }
 
+    /// Rows `[r0, r0+n)` to hold on to: [`PanelStore::load`] when stored, else
+    /// recomputed into one buffer. They must be whole panels, because that is
+    /// what a producer is called on.
+    pub fn load(&mut self, r0: usize, n: usize) -> Result<Rows<'_>, FerricError> {
+        let (cols, step, end) = (self.cols, self.panel_rows, r0.saturating_add(n));
+        if end > self.rows || r0 % step != 0 || (n % step != 0 && end != self.rows) {
+            return Err(FerricError::General(format!(
+                "rows {r0}..{end} of {} are not whole panels of {step}",
+                self.rows
+            )));
+        }
+        match &mut self.kind {
+            Kind::Stored(s) => s.load(r0, n),
+            Kind::Borrowed(s) => s.load(r0, n),
+            Kind::Recompute { produce, .. } => {
+                let mut v = vec![0.0; n * cols];
+                let mut at = 0;
+                while at < n {
+                    let m = step.min(n - at);
+                    let panel = &mut v[at * cols..(at + m) * cols];
+                    produce(
+                        r0 + at,
+                        ArrayViewMut2::from_shape((m, cols), panel).map_err(shape_err)?,
+                    )?;
+                    at += m;
+                }
+                Ok(Rows::Made(v))
+            }
+        }
+    }
+
     /// `f(r0, panel)` on panel `k` (random access). `buf` is reused across
     /// calls for disk reads and recomputation.
     pub fn with_panel<R>(
@@ -289,6 +317,15 @@ mod tests {
                 by_panel = part;
             }
             assert!(p.with_panel(p.npanels(), &mut buf, |_, _| ()).is_err());
+            // Two panels, and the short last one, held as they are streamed.
+            for (r0, n) in [(5, 10), (20, 3), (0, 23)] {
+                let held = p.load(r0, n).unwrap();
+                let held: Vec<u64> = held.as_slice().iter().map(|x| x.to_bits()).collect();
+                assert_eq!(held, streamed[r0 * cols..(r0 + n) * cols]);
+            }
+            for (r0, n) in [(1, 5), (0, 4), (20, 4)] {
+                assert!(p.load(r0, n).is_err());
+            }
             seen.push((streamed, by_panel));
         }
         assert!(seen.iter().all(|s| s.0 == seen[0].0 && s.1 == seen[0].0));

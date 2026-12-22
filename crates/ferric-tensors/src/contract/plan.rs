@@ -1,6 +1,7 @@
 //! A plan for a tensor contraction under a memory budget: which one index to
 //! split, how wide, what is read, and how much is held. Nothing here runs a
-//! contraction; [`plan`] is a pure function of its arguments.
+//! contraction ([`super::execute`] does); [`plan`] is a pure function of its
+//! arguments.
 //!
 //! # Model
 //!
@@ -196,6 +197,11 @@ pub struct PlanStep {
 pub struct ContractPlan {
     /// The spec, without spaces.
     pub spec: String,
+    /// The shape of each operand.
+    pub shapes: Vec<Vec<usize>>,
+    /// Where each tensor was planned to live. [`super::execute::contract`]
+    /// reads as planned here wherever a tensor turns out to be.
+    pub placements: Placements,
     /// The steps, in order.
     pub steps: Vec<PlanStep>,
     /// The split, if any.
@@ -306,30 +312,30 @@ pub fn plan(
 
 /// A tensor stored in panels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stored {
-    index: char,
-    rows: usize,
-    tier: Tier,
+pub(super) struct Stored {
+    pub(super) index: char,
+    pub(super) rows: usize,
+    pub(super) tier: Tier,
 }
 
 /// One operand.
 #[derive(Clone, Debug)]
-struct Operand {
-    term: Vec<char>,
+pub(super) struct Operand {
+    pub(super) term: Vec<char>,
     /// The operand this one is the same tensor as.
-    base: Option<usize>,
-    stored: Option<Stored>,
+    pub(super) base: Option<usize>,
+    pub(super) stored: Option<Stored>,
 }
 
 /// One binary step, terms in execution order.
 #[derive(Clone, Debug)]
-struct Step {
+pub(super) struct Step {
     text: String,
-    spec: Spec,
+    pub(super) spec: Spec,
     left: Vec<char>,
     right: Vec<char>,
-    out: Vec<char>,
-    swapped: bool,
+    pub(super) out: Vec<char>,
+    pub(super) swapped: bool,
     classes: Vec<(char, IndexClass)>,
 }
 
@@ -370,7 +376,7 @@ impl Step {
 
 /// How a split reads one operand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Read {
+pub(super) enum Read {
     /// Dense in memory.
     Dense,
     /// One slice of the split index at a time, each once.
@@ -460,20 +466,21 @@ fn gcd(a: usize, b: usize) -> usize {
 
 /// A validated contraction.
 #[derive(Clone, Debug)]
-struct Job {
+pub(super) struct Job {
     spec: String,
-    operands: Vec<Operand>,
-    out: Vec<char>,
-    output: Option<Stored>,
+    placements: Placements,
+    pub(super) operands: Vec<Operand>,
+    pub(super) out: Vec<char>,
+    pub(super) output: Option<Stored>,
     /// Every index and its extent, in the order the spec first names them.
-    extents: Vec<(char, usize)>,
-    steps: Vec<Step>,
+    pub(super) extents: Vec<(char, usize)>,
+    pub(super) steps: Vec<Step>,
     k_block: usize,
 }
 
 /// What a split costs.
 #[derive(Clone, Debug)]
-struct Cost {
+pub(super) struct Cost {
     resident: Vec<(String, usize)>,
     transient: Vec<usize>,
     streams: Vec<Option<(char, usize)>>,
@@ -509,15 +516,15 @@ impl Cost {
 
 /// An index that may be split.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Candidate {
-    index: char,
+pub(super) struct Candidate {
+    pub(super) index: char,
     class: IndexClass,
     /// Place in the spec.
     at: usize,
     /// Widths are multiples of this.
-    align: usize,
+    pub(super) align: usize,
     /// The most multiples that still give two slices.
-    max: usize,
+    pub(super) max: usize,
 }
 
 /// A candidate at its width, with its cost.
@@ -535,7 +542,7 @@ impl SizedSplit {
 }
 
 impl Job {
-    fn new(
+    pub(super) fn new(
         spec: &str,
         shapes: &[&[usize]],
         placements: &Placements,
@@ -565,6 +572,7 @@ impl Job {
         let steps = chain_steps(&spec, &terms, &out)?;
         let mut job = Job {
             spec,
+            placements: placements.clone(),
             operands: Vec::with_capacity(n),
             out,
             output: None,
@@ -652,12 +660,12 @@ impl Job {
     }
 
     /// The extent of `c`, which some term names.
-    fn extent(&self, c: char) -> usize {
+    pub(super) fn extent(&self, c: char) -> usize {
         let at = self.extents.iter().find(|x| x.0 == c);
         at.expect("every index of the spec has an extent").1
     }
 
-    fn full(&self, term: &[char]) -> Vec<usize> {
+    pub(super) fn full(&self, term: &[char]) -> Vec<usize> {
         term.iter().map(|&c| self.extent(c)).collect()
     }
 
@@ -666,7 +674,7 @@ impl Job {
     }
 
     /// The first and last step that carry `c`.
-    fn carried(&self, c: char) -> (usize, usize) {
+    pub(super) fn carried(&self, c: char) -> (usize, usize) {
         let first = self.steps.iter().position(|s| s.carries(c));
         let last = self.steps.iter().rposition(|s| s.carries(c));
         (
@@ -676,13 +684,13 @@ impl Job {
     }
 
     /// The step that reads operand `k`.
-    fn step_of(k: usize) -> usize {
+    pub(super) fn step_of(k: usize) -> usize {
         k.saturating_sub(1)
     }
 
     /// How each operand is read when `split` is cut, and what each step
     /// streams (see the module notes).
-    fn reads(&self, split: Option<char>) -> (Vec<Read>, Vec<Option<(char, usize)>>) {
+    pub(super) fn reads(&self, split: Option<char>) -> (Vec<Read>, Vec<Option<(char, usize)>>) {
         let mut reads = vec![Read::Dense; self.operands.len()];
         let mut streams = vec![None; self.steps.len()];
         let panel = |k: usize| self.operands[k].stored.map(|s| (s.index, s.rows.max(1)));
@@ -712,7 +720,7 @@ impl Job {
     }
 
     /// What the contraction costs with `split` (index, width).
-    fn cost(&self, split: Option<(char, usize)>) -> Cost {
+    pub(super) fn cost(&self, split: Option<(char, usize)>) -> Cost {
         let index = split.map(|s| s.0);
         let width = split.map_or(1, |s| s.1.max(1));
         let slices = split.map_or(1, |(c, _)| self.extent(c).div_ceil(width));
@@ -904,7 +912,7 @@ impl Job {
     }
 
     /// Every index that can be split, in the order of the spec.
-    fn candidates(&self) -> Vec<Candidate> {
+    pub(super) fn candidates(&self) -> Vec<Candidate> {
         let of = |(at, &(index, n)): (usize, &(char, usize))| {
             if n < 2 {
                 return None;
@@ -1024,7 +1032,7 @@ impl Job {
         }
     }
 
-    fn choose(&self, budget_bytes: usize) -> ContractPlan {
+    pub(super) fn choose(&self, budget_bytes: usize) -> ContractPlan {
         let elems = budget_bytes / F64;
         let whole = self.cost(None);
         if whole.peak() <= elems {
@@ -1054,7 +1062,7 @@ impl Job {
         self.record(Some((o.of, o.width)), o.cost, budget_bytes)
     }
 
-    fn record(
+    pub(super) fn record(
         &self,
         split: Option<(Candidate, usize)>,
         cost: Cost,
@@ -1075,6 +1083,8 @@ impl Job {
         let peak_elems = cost.peak();
         ContractPlan {
             spec: self.spec.clone(),
+            shapes: self.operands.iter().map(|op| self.full(&op.term)).collect(),
+            placements: self.placements.clone(),
             flops: steps.iter().map(|s| s.flops).sum(),
             steps,
             split: split.map(|(c, width)| Split {
@@ -1129,4 +1139,4 @@ fn chain_steps(spec: &str, terms: &[Vec<char>], out: &[char]) -> Result<Vec<Step
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -24,7 +24,7 @@ pub mod sparse;
 pub mod tile_map;
 
 pub use history::{LaneDot, VecHistory};
-pub use panel::PanelStore;
+pub use panel::{PanelStore, Rows};
 pub use panels::{Panels, Producer};
 pub use ragged::{RaggedStore, RowProducer};
 pub use residency::{

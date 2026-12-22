@@ -418,7 +418,7 @@ fn contract_core(
 
 /// `out *= beta` with BLAS semantics: `beta == 0` writes zeros without reading
 /// (NaN-safe), `beta == 1` is a no-op.
-fn scale_buffer(out: &mut [f64], beta: f64) {
+pub(crate) fn scale_buffer(out: &mut [f64], beta: f64) {
     if beta == 0.0 {
         out.fill(0.0);
     } else if beta != 1.0 {
