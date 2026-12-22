@@ -7,14 +7,9 @@
 //! a different variant from a converged one, with its residuals and the reason
 //! it stopped.
 //!
-//! So far: the symmetric block Davidson, [`davidson_symmetric`], and the same
-//! with a second set of limits, [`davidson_symmetric_extended`]. Which settings
-//! reproduce which method's former solver is listed on [`SymmetricOptions`].
-//!
-//! Beside it, on the same pieces:
-//!
 //! | solver | problem | used by |
 //! |---|---|---|
+//! | [`davidson_symmetric`], [`davidson_symmetric_extended`] | a few eigenpairs of a symmetric operator; the second with a second set of limits | CI, SCF stability, TDA, BSE, ADC(2) |
 //! | [`davidson_nonsymmetric`] | lowest right eigenpairs, real non-symmetric | EOM-CCSD |
 //! | [`casida::davidson_casida`] | lowest roots of the Casida pair `A + B`, `A − B` | TDDFT, BSE |
 //! | [`augmented_hessian_step`] | lowest eigenpair of a gradient-bordered Hessian | CASSCF |
@@ -22,9 +17,15 @@
 //! | [`dense_symmetric`], [`dense_from_operator`] | the same from one dense `eigh` | RPA |
 //! | [`rayleigh_ritz`] | an operator known only through `Vᵀ A V` | RPA |
 //! | [`power_lower_bound`] | the largest eigenvalue, from below | LMP2 |
+//! | [`pcg()`], [`pcg_block`] | a symmetric linear system over any [`VectorSpace`], one or several at once | response, Newton steps, Boys |
+//! | [`pcg_with`] | the same on vectors the caller stores ([`CgVectors`]) | local MP2 |
+//! | [`gmres()`] | a non-symmetric linear system | LCCD, COSX gradients |
+//! | [`Diis`] | extrapolation of a fixed-point iteration | SCF, CC, MP2 |
 //!
-//! [`davidson_symmetric`] and [`lanczos()`] do not iterate when every pair is
-//! asked for: both then assemble the matrix and solve it densely.
+//! Which settings of [`davidson_symmetric`] reproduce which method's former
+//! solver is listed on [`SymmetricOptions`]. It and [`lanczos()`] do not iterate
+//! when every pair is asked for: both then assemble the matrix and solve it
+//! densely.
 //!
 //! Widths and block sizes come from the caller's shape and budget. Inner
 //! products are [`LaneDot`](ferric_tensors::store::LaneDot)s, or GEMMs over
@@ -36,14 +37,19 @@ mod basis;
 pub mod casida;
 pub mod davidson;
 mod dense;
+pub mod diis;
+pub mod gmres;
 mod lanczos;
+pub mod linear;
 mod nonsymmetric;
 pub mod operator;
+pub mod pcg;
 mod power;
 pub mod precond;
 mod projected;
 pub mod response;
 mod selection;
+pub mod space;
 mod subspace;
 mod vecops;
 
@@ -53,10 +59,15 @@ pub use davidson::{
     Outcome, Restart, RitzPairs, Stall, SymmetricOptions, Unconverged,
 };
 pub use dense::{dense_from_operator, dense_symmetric, whole_space_peak_elems, DensePairs};
+pub use diis::Diis;
+pub use gmres::{gmres, GmresOptions};
 pub use lanczos::{lanczos, LanczosOptions, DEFAULT_PANEL_BYTES};
+pub use linear::{CgTrace, Halt, LinearOutcome, Solution};
 pub use nonsymmetric::{davidson_nonsymmetric, nonsymmetric_space};
 pub use operator::{BlockOperator, FnOperator, MatrixOperator, SymmetricOperator};
+pub use pcg::{pcg, pcg_block, pcg_with, positive, CgVectors, Residual, Rules, System};
 pub use power::power_lower_bound;
 pub use precond::{Jacobi, Olsen, Preconditioner};
 pub use projected::{rayleigh_ritz, Projected};
 pub use selection::Wanted;
+pub use space::{Blocks, Dense, VectorSpace};

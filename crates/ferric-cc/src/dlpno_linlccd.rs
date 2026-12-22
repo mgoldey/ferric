@@ -433,7 +433,7 @@ pub fn dlpno_linlccd_hh(
     let width = WorkerWidth::of_plan(&plan, widest * widest * F64_BYTES)?;
     let _charge = plan.commit()?;
     let overlaps = PairOverlaps::build_in(&basis, tiers[0].tier)?;
-    let mut diis = ferric_scf::diis::Diis::with_tier(subspace, tiers[1].tier);
+    let mut diis = ferric_solve::Diis::with_tier(subspace, tiers[1].tier);
 
     // `r / D̃` in place, block by block.
     let over_denominators = |r: &mut [f64]| {

@@ -26,10 +26,10 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron;
 use ferric_integrals::operator::Operator;
-use ferric_scf::diis::Diis;
 use ferric_scf::result::{ScfResult, Spin};
 use ferric_scf::rhf::{build_jk, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_solve::diis::Diis;
 
 /// `FERRIC_FF_TRACE` descriptor: finite-field α driver trace (env-only debug toggle).
 static FF_TRACE: ferric_core::config::ConfigVar<bool> = ferric_core::config::ConfigVar {

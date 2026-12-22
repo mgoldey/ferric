@@ -25,10 +25,11 @@
 //!
 //! # The fix
 //!
-//! `solve_linear` scales the B-matrix by its largest entry before elimination,
-//! making the pivot test relative (genuine conditioning) rather than absolute;
-//! and `solve_diis_coeffs` shrinks the subspace from the oldest end and retries
-//! when the system really is rank-deficient, instead of giving up permanently.
+//! The shared solve (`ferric_solve::diis`) scales the B-matrix by its largest
+//! entry before elimination, making the pivot test relative (genuine
+//! conditioning) rather than absolute; and it shrinks the subspace from the
+//! oldest end and retries when the system really is rank-deficient, instead of
+//! giving up permanently.
 
 use ferric_core::{basis, mol::Molecule, parallel::ParallelContext};
 use ferric_integrals::{basis_bridge::PreparedBasis, operator::Operator};

@@ -163,7 +163,12 @@ impl Basis {
     }
 }
 
-fn combine(h: &VecHistory, y: ArrayView2<'_, f64>) -> Result<Vec<Vec<f64>>, FerricError> {
+/// The combinations of the vectors in `h` with the coefficients in the columns
+/// of `y`.
+pub(crate) fn combine(
+    h: &VecHistory,
+    y: ArrayView2<'_, f64>,
+) -> Result<Vec<Vec<f64>>, FerricError> {
     let slots: Vec<usize> = (0..h.len()).collect();
     let mut out = vec![vec![0.0; h.dim()]; y.ncols()];
     h.combine_block(y, &slots, &mut out)?;
@@ -285,7 +290,7 @@ fn check_images(
 ) -> Result<(), FerricError> {
     if images.len() != count || images.iter().any(|a| a.len() != dim) {
         return Err(FerricError::General(format!(
-            "{who}: the operator returned {} products (lengths {:?}) for {count} vectors of {dim}",
+            "{who}: the operator returned {} images (lengths {:?}) for {count} vectors of {dim}",
             images.len(),
             images.iter().map(Vec::len).collect::<Vec<_>>()
         )));

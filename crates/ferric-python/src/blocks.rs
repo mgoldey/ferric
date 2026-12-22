@@ -56,6 +56,7 @@ mod jk_general;
 mod ladder;
 mod laplace_os;
 mod layout;
+mod linear_solvers;
 mod local_pairs;
 mod memory_plan;
 mod mo_factors;
@@ -98,6 +99,8 @@ use ferric_scf::df_k::DfK;
 use ferric_scf::fock::{JBuilder, KBuilder};
 use ferric_scf::screening::{SchwarzBounds, ScreeningKind};
 use ferric_scf::PreparedSystem;
+use ferric_solve::space::{divide_blocks, max_abs_blocks, Blocks};
+use ferric_solve::{pcg, Halt, LinearOutcome, Residual, Rules};
 use grid_lr::PyGridLrCoulomb;
 use jk_general::{ao_jk_multi, checked_densities, shaped, sym_part, Hermi};
 use ndarray::{Array2, Array3, Array4, Axis};
@@ -3179,55 +3182,54 @@ impl Response {
         tol: f64,
         max_iter: usize,
     ) -> Result<(Vec<Array2<f64>>, usize, f64), FerricError> {
-        let dot = |a: &[Array2<f64>], b: &[Array2<f64>]| -> f64 {
-            a.iter().zip(b).map(|(x, y)| (x * y).sum()).sum()
-        };
-        let max_abs = |a: &[Array2<f64>]| {
-            a.iter()
-                .flat_map(|x| x.iter())
-                .fold(0.0f64, |m, v| m.max(v.abs()))
-        };
-        let precond = |r: &[Array2<f64>]| -> Vec<Array2<f64>> {
-            self.frames
-                .iter()
-                .zip(r)
-                .map(|(f, x)| x / &f.denom)
-                .collect()
-        };
-        let mut x: Vec<Array2<f64>> = rhs.iter().map(|b| Array2::zeros(b.dim())).collect();
-        let mut r: Vec<Array2<f64>> = rhs.to_vec();
-        let mut resid = max_abs(&r);
-        if resid < tol {
-            return Ok((x, 0, resid));
-        }
-        let mut z = precond(&r);
-        let mut p = z.clone();
-        let mut rz = dot(&r, &z);
-        for it in 1..=max_iter {
-            let ap = self.apply(&p)?;
-            let pap = dot(&p, &ap);
-            check_curvature(&p, &ap, pap, it, resid, tol)?;
-            let alpha = rz / pap;
-            for k in 0..x.len() {
-                x[k].scaled_add(alpha, &p[k]);
-                r[k].scaled_add(-alpha, &ap[k]);
+        let denom: Vec<&Array2<f64>> = self.frames.iter().map(|f| &f.denom).collect();
+        // The residual and the iteration the curvature rule reports.
+        let at = std::cell::Cell::new((0, 0.0));
+        let mut verdict = Ok(());
+        let outcome = pcg(
+            &Blocks::new(),
+            |p: &Vec<Array2<f64>>, ap: &mut Vec<Array2<f64>>| {
+                *ap = self.apply(p)?;
+                Ok(())
+            },
+            |r: &Vec<Array2<f64>>, z: &mut Vec<Array2<f64>>| divide_blocks(r, &denom, z),
+            rhs.to_vec(),
+            None,
+            Rules {
+                max_iter,
+                stop: |r: &Vec<Array2<f64>>, it| {
+                    let size = max_abs_blocks(r);
+                    at.set((it + 1, size));
+                    Residual {
+                        size,
+                        met: size < tol,
+                    }
+                },
+                curvature: |p: &Vec<Array2<f64>>, ap: &Vec<Array2<f64>>, pap| {
+                    let (it, resid) = at.get();
+                    verdict = check_curvature(p, ap, pap, it, resid, tol);
+                    verdict.is_ok()
+                },
+            },
+        )?;
+        verdict?;
+        let s = match outcome {
+            LinearOutcome::Converged(s) => s,
+            LinearOutcome::Stopped(s, Halt::Breakdown { pap, .. }) => {
+                return Err(FerricError::Convergence(format!(
+                    "CPHF: non-finite curvature p.(A+B)p = {pap} at iteration {}",
+                    s.products
+                )));
             }
-            resid = max_abs(&r);
-            if resid < tol {
-                return Ok((x, it, resid));
+            LinearOutcome::Stopped(s, _) => {
+                return Err(FerricError::Convergence(format!(
+                    "CPHF did not converge in {max_iter} iterations (max |residual| {:.3e} > tol \
+                     {tol:.1e})",
+                    s.residual
+                )));
             }
-            z = precond(&r);
-            let rz_new = dot(&r, &z);
-            let beta = rz_new / rz;
-            rz = rz_new;
-            for k in 0..p.len() {
-                p[k] = &z[k] + &(beta * &p[k]);
-            }
-        }
-        Err(FerricError::Convergence(format!(
-            "CPHF did not converge in {max_iter} iterations (max |residual| {resid:.3e} > tol \
-             {tol:.1e})"
-        )))
+        };
+        Ok((s.x, s.iterations, s.residual))
     }
 }
 
@@ -3326,11 +3328,6 @@ fn check_curvature(
     resid: f64,
     tol: f64,
 ) -> Result<(), FerricError> {
-    if !pap.is_finite() {
-        return Err(FerricError::Convergence(format!(
-            "CPHF: non-finite curvature p.(A+B)p = {pap} at iteration {it}"
-        )));
-    }
     let n_terms = p.iter().map(|x| x.len()).sum::<usize>() as f64;
     let pap_abs: f64 = p
         .iter()
@@ -4270,6 +4267,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyDfJk>()?;
     m.add_class::<PySplitRiJ>()?;
     cosx_builder::register_builders(m)?;
+    linear_solvers::register(m)?;
     stored_solvers::register(m)?;
     eigensolvers::register(m)?;
     gemm_batches::register_gemm_batches(m)?;

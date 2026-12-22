@@ -216,6 +216,8 @@ use ferric_integrals::engine_pool::DF_ERI_PRECISION;
 use ferric_integrals::ffi;
 use ferric_integrals::operator::{Operator, OperatorKind};
 use ferric_integrals::shell_pairs::Triangle;
+use ferric_solve::space::{divide_blocks, max_abs_blocks, Blocks};
+use ferric_solve::{positive, Halt, LinearOutcome, Residual, Rules};
 use ndarray::{s, Array1, Array2, ArrayView2};
 
 mod rohf;
@@ -4507,84 +4509,82 @@ where
         hold(&mut out);
         Ok(out)
     };
-    struct State {
-        x: Array2<f64>,
-        r: Array2<f64>,
-        p: Array2<f64>,
-        rz: f64,
-        res: f64,
-        done: Option<usize>,
-    }
-    let tol = CPHF_TOL;
-    let dot = |a: &Array2<f64>, b: &Array2<f64>| (a * b).sum();
-    let xs: Vec<Array2<f64>> = rhs.iter().zip(precond).map(|(b, m)| b / m).collect();
-    let ax = apply(&xs.iter().collect::<Vec<_>>()).map_err(|e| (0, e))?;
-    let mut st: Vec<State> = xs
-        .into_iter()
-        .zip(ax)
-        .zip(rhs.iter().zip(precond))
-        .map(|((x, ax), (b, m))| {
-            let r = b - &ax;
-            let res = max_abs(&r);
-            let z = &r / m;
-            let rz = dot(&r, &z);
-            State {
-                x,
-                r,
-                p: z,
-                rz,
-                res,
-                done: (res < tol).then_some(0),
-            }
+    let systems = rhs
+        .iter()
+        .zip(precond)
+        .map(|(b, m)| ferric_solve::System {
+            rhs: [b.clone()],
+            start: Some([b / m]),
         })
         .collect();
-    for it in 1..=CPHF_MAX_ITER {
-        let active: Vec<usize> = (0..st.len()).filter(|&i| st[i].done.is_none()).collect();
-        if active.is_empty() {
-            break;
-        }
-        let ps: Vec<&Array2<f64>> = active.iter().map(|&i| &st[i].p).collect();
-        let aps = apply(&ps).map_err(|e| (active[0], e))?;
-        for (&i, ap) in active.iter().zip(aps) {
-            let s = &mut st[i];
-            let pap = dot(&s.p, &ap);
-            if pap.is_nan() || pap <= 0.0 {
-                return Err((
-                    i,
-                    FerricError::Convergence(format!(
-                        "orbital Hessian is not positive definite (pᵀAp = {pap:.3e} at \
-                         iteration {it}); the SCF reference is not a stable minimum"
-                    )),
-                ));
-            }
-            let alpha = s.rz / pap;
-            s.x.scaled_add(alpha, &s.p);
-            s.r.scaled_add(-alpha, &ap);
-            s.res = max_abs(&s.r);
-            if s.res < tol {
-                s.done = Some(it);
-                continue;
-            }
-            let z = &s.r / &precond[i];
-            let rz_new = dot(&s.r, &z);
-            s.p = &z + &(rz_new / s.rz * &s.p);
-            s.rz = rz_new;
-        }
-    }
-    st.into_iter()
+    // The first system of the batch an application failed on.
+    let failed = std::cell::Cell::new(0);
+    let solved = ferric_solve::pcg_block(
+        &Blocks::new(),
+        |ids: &[usize], ps: &[&[Array2<f64>; 1]]| {
+            failed.set(ids[0]);
+            let ps: Vec<&Array2<f64>> = ps.iter().map(|[p]| p).collect();
+            Ok(apply(&ps)?.into_iter().map(|a| [a]).collect())
+        },
+        |i, r, z| divide_blocks(r, &[&precond[i]], z),
+        systems,
+        |_| cphf_rules(CPHF_TOL),
+    )
+    .map_err(|e| (failed.get(), e))?;
+    solved
+        .into_iter()
         .enumerate()
-        .map(|(i, s)| match s.done {
-            Some(it) => Ok((s.x, it, s.res)),
-            None => Err((
-                i,
-                FerricError::Convergence(format!(
-                    "CPHF did not converge in {CPHF_MAX_ITER} iterations (max |residual| \
-                     {:.3e} > {tol:.0e})",
-                    s.res
-                )),
-            )),
-        })
+        .map(|(i, s)| cphf_solution(s, CPHF_TOL).map_err(|e| (i, e)))
         .collect()
+}
+
+/// When a CPHF solve ends: `max |r| < tol`, or a direction along which the
+/// orbital Hessian is not positive.
+fn cphf_rules(
+    tol: f64,
+) -> Rules<
+    impl FnMut(&[Array2<f64>; 1], usize) -> Residual,
+    impl FnMut(&[Array2<f64>; 1], &[Array2<f64>; 1], f64) -> bool,
+> {
+    Rules {
+        max_iter: CPHF_MAX_ITER,
+        stop: move |[r]: &[Array2<f64>; 1], _| {
+            let size = max_abs_blocks(std::slice::from_ref(r));
+            Residual {
+                size,
+                met: size < tol,
+            }
+        },
+        curvature: positive,
+    }
+}
+
+/// `(x, iterations, max |residual|)` of a converged CPHF solve; any other
+/// outcome is an error.
+fn cphf_solution(
+    outcome: LinearOutcome<[Array2<f64>; 1]>,
+    tol: f64,
+) -> Result<(Array2<f64>, usize, f64), FerricError> {
+    let (s, halt) = match outcome {
+        LinearOutcome::Converged(s) => {
+            let [x] = s.x;
+            return Ok((x, s.iterations, s.residual));
+        }
+        LinearOutcome::Stopped(s, halt) => (s, halt),
+    };
+    let (it, res) = (s.products, s.residual);
+    Err(FerricError::Convergence(match halt {
+        Halt::Curvature { pap, .. } => format!(
+            "orbital Hessian is not positive definite (pᵀAp = {pap:.3e} at iteration {it}); the \
+             SCF reference is not a stable minimum"
+        ),
+        Halt::Breakdown { pap, .. } => format!(
+            "CPHF is not finite at iteration {it} (pᵀAp = {pap:.3e}, max |residual| {res:.3e})"
+        ),
+        Halt::MaxIterations => format!(
+            "CPHF did not converge in {it} iterations (max |residual| {res:.3e} > {tol:.0e})"
+        ),
+    }))
 }
 
 /// The RHF/RKS CPHF operator `A·U = Δε ∘ U + G(D¹[U])_vo` on one vo block
@@ -4685,41 +4685,18 @@ fn pcg_to<F>(
 where
     F: FnMut(&Array2<f64>) -> Result<Array2<f64>, FerricError>,
 {
-    let dot = |a: &Array2<f64>, b: &Array2<f64>| (a * b).sum();
-    let mut x = rhs / precond;
-    let mut r = rhs - &apply(&x)?;
-    let mut res = max_abs(&r);
-    if res < tol {
-        return Ok((x, 0, res));
-    }
-    let mut z = &r / precond;
-    let mut p = z.clone();
-    let mut rz = dot(&r, &z);
-    for it in 1..=CPHF_MAX_ITER {
-        let ap = apply(&p)?;
-        let pap = dot(&p, &ap);
-        if pap.is_nan() || pap <= 0.0 {
-            return Err(FerricError::Convergence(format!(
-                "orbital Hessian is not positive definite (pᵀAp = {pap:.3e} at iteration \
-                 {it}); the SCF reference is not a stable minimum"
-            )));
-        }
-        let alpha = rz / pap;
-        x.scaled_add(alpha, &p);
-        r.scaled_add(-alpha, &ap);
-        res = max_abs(&r);
-        if res < tol {
-            return Ok((x, it, res));
-        }
-        z = &r / precond;
-        let rz_new = dot(&r, &z);
-        p = &z + &(rz_new / rz * &p);
-        rz = rz_new;
-    }
-    Err(FerricError::Convergence(format!(
-        "CPHF did not converge in {CPHF_MAX_ITER} iterations (max |residual| {res:.3e} > \
-         {tol:.0e})"
-    )))
+    let outcome = ferric_solve::pcg(
+        &Blocks::new(),
+        |[p]: &[Array2<f64>; 1], [ap]: &mut [Array2<f64>; 1]| {
+            *ap = apply(p)?;
+            Ok(())
+        },
+        |r, z| divide_blocks(r, &[precond], z),
+        [rhs.clone()],
+        Some([rhs / precond]),
+        cphf_rules(tol),
+    )?;
+    cphf_solution(outcome, tol)
 }
 
 /// `R[x, y]` of [`cpks_response_with`] from the per-perturbation solutions of one

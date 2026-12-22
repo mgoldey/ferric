@@ -60,11 +60,11 @@ pub(crate) fn plan_diis(
     label: &str,
     per_tensor_elems: usize,
     subspace: usize,
-) -> Result<ferric_scf::diis::Diis, ferric_core::FerricError> {
+) -> Result<ferric_solve::diis::Diis, ferric_core::FerricError> {
     use ferric_tensors::store::{decide_all, VecHistory};
     let want = VecHistory::want(label, subspace.max(1), per_tensor_elems, 2);
     let tier = decide_all(plan, std::slice::from_ref(&want))?[0].tier;
-    Ok(ferric_scf::diis::Diis::with_tier(subspace.max(1), tier))
+    Ok(ferric_solve::diis::Diis::with_tier(subspace.max(1), tier))
 }
 
 /// Strict ADC(2) singlet excitation energies (closed-shell RHF, RI).

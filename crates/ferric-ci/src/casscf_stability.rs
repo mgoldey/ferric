@@ -64,6 +64,8 @@ use ferric_scf::stability::{
     davidson_lowest_confirmed, unconfirmed_lowest_note, LimitExtension, StabilityConfig,
     StabilityLimits, StabilityVerdict,
 };
+use ferric_solve::space::{Dense, VectorSpace};
+use ferric_solve::{pcg, positive, Halt, LinearOutcome, Residual, Rules};
 use ndarray::{s, Array2, ArrayView2};
 use std::cell::Cell;
 
@@ -532,47 +534,45 @@ fn solve_ci_response(
     if bn == 0.0 {
         return Ok((vec![0.0; n], 0.0));
     }
-    let apply = |p: &[f64]| -> Vec<f64> {
-        let mut hp = direct.apply(p);
-        hp.iter_mut().zip(p).for_each(|(a, b)| *a -= h.theta * b);
-        project_out(&mut hp, &h.c);
-        hp
-    };
-    let precondition = |r: &[f64]| -> Vec<f64> {
-        let mut z: Vec<f64> = r.iter().zip(&h.precond).map(|(a, d)| a / d).collect();
-        project_out(&mut z, &h.c);
-        z
-    };
-    let mut x = vec![0.0; n];
-    let mut r = rhs.to_vec();
-    project_out(&mut r, &h.c);
-    let mut z = precondition(&r);
-    let mut p = z.clone();
-    let mut rz = dot(&r, &z);
-    let mut rel = 1.0;
-    for _ in 0..CI_RESPONSE_MAX_ITER {
-        let ap = apply(&p);
-        let pap = dot(&p, &ap);
-        if !(pap > 0.0) {
+    let mut b = rhs.to_vec();
+    project_out(&mut b, &h.c);
+    let outcome = pcg(
+        &Dense,
+        |p: &Vec<f64>, ap: &mut Vec<f64>| {
+            *ap = direct.apply(p);
+            Dense.axpy(-h.theta, p, ap);
+            project_out(ap, &h.c);
+            Ok(())
+        },
+        |r: &Vec<f64>, z: &mut Vec<f64>| {
+            for ((z, r), d) in z.iter_mut().zip(r).zip(&h.precond) {
+                *z = r / d;
+            }
+            project_out(z, &h.c);
+        },
+        b,
+        None,
+        Rules {
+            max_iter: CI_RESPONSE_MAX_ITER,
+            stop: |r: &Vec<f64>, _| {
+                Residual::at_most(Dense.dot(r, r).sqrt() / bn, CI_RESPONSE_RTOL)
+            },
+            curvature: positive,
+        },
+    )?;
+    let (mut x, rel) = match outcome {
+        LinearOutcome::Converged(s) => (s.x, s.residual),
+        // The residual goes with the solution: a verdict drawn from a capped
+        // response is `Indeterminate` (`CasScfStability::verdict`).
+        LinearOutcome::Stopped(s, Halt::MaxIterations) => (s.x, s.residual),
+        LinearOutcome::Stopped(_, Halt::Curvature { pap, .. } | Halt::Breakdown { pap, .. }) => {
             return Err(FerricError::General(format!(
                 "CASSCF stability: CI response operator H − θ is not positive on the \
                  complement of the root (p·(H − θ)p = {pap:e}); the root is not the lowest \
                  of its sector"
             )));
         }
-        let alpha = rz / pap;
-        x.iter_mut().zip(&p).for_each(|(a, b)| *a += alpha * b);
-        r.iter_mut().zip(&ap).for_each(|(a, b)| *a -= alpha * b);
-        rel = dot(&r, &r).sqrt() / bn;
-        if rel <= CI_RESPONSE_RTOL {
-            break;
-        }
-        z = precondition(&r);
-        let rz_new = dot(&r, &z);
-        let beta = rz_new / rz;
-        rz = rz_new;
-        p.iter_mut().zip(&z).for_each(|(a, b)| *a = b + beta * *a);
-    }
+    };
     project_out(&mut x, &h.c);
     Ok((x, rel))
 }

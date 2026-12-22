@@ -9,6 +9,8 @@
 //! Laplace pseudo-densities P(t) and Q(t).
 
 use ferric_scf::stability::StabilityLimits;
+use ferric_solve::space::Blocks;
+use ferric_solve::{pcg, positive, Halt, LinearOutcome, Residual, Rules};
 use ndarray::{s, Array2};
 
 /// Result of Boys localization.
@@ -883,6 +885,19 @@ const NEWTON_CG_RTOL: f64 = 1e-3;
 /// curvature `h` it leaves a step error `‖r‖/h`, and with `h` ~ 1e-7 (the
 /// S22 benzene B + ghost A in STO-3G) `1e-3 ‖γ‖` is a 1e-6 rad error.
 const NEWTON_CG_RTOL_FINAL: f64 = 1e-12;
+/// Iteration cap of that solve in units of the dimension of the system. In
+/// exact arithmetic one unit suffices; with a soft mode rounding delays the
+/// tight residual past it.
+const NEWTON_FINAL_EFFORT: usize = 10;
+
+/// The outcome of one inner solve of the Newton iteration.
+struct Step {
+    kappa: Array2<f64>,
+    /// Products with `−H` on search directions.
+    cg_iters: usize,
+    /// Whether the residual target was reached.
+    solved: bool,
+}
 
 /// The Newton system `(−H) κ = γ` at one point, with its preconditioner
 /// ([`lambda_boys_neg_hessian_diag`]) and its flat-curvature threshold.
@@ -922,72 +937,79 @@ impl<'a> NewtonSystem<'a> {
     }
 
     /// PCG on `(−H) κ = γ` in the complement of `flat`, to the residual
-    /// 2-norm `r_target`. Negative curvature along a search direction (a
-    /// saddle region) ends it with a step to the cap along that direction
-    /// (Steihaug). Returns `(κ, cg iterations)`.
-    fn pcg(&self, gam: &Array2<f64>, r_target: f64, flat: &[Array2<f64>]) -> (Array2<f64>, usize) {
-        let n = self.f.nrows();
-        let max_cg = (n * n.saturating_sub(1) / 2).max(1);
-        let mut kap = Array2::<f64>::zeros((n, n));
-        let mut r = Self::deflate(gam, flat);
-        if antisym_dot(&r, &r).sqrt() <= r_target {
-            return (kap, 0);
-        }
-        let mut z = Self::deflate(&(&r / &self.prec), flat);
-        let mut p = z.clone();
-        let mut rz = antisym_dot(&r, &z);
-        let mut it = 0;
-        while it < max_cg {
-            let ap = Self::deflate(&self.apply(&p), flat);
-            let curv = antisym_dot(&p, &ap);
-            it += 1;
-            if curv <= 0.0 {
-                // G is convex along p: both signs raise its quadratic part,
-                // the sign of ⟨r, p⟩ raises the linear one. Go to the step
-                // cap (Steihaug); the caller's backtracking bounds the move.
-                let sgn = if antisym_dot(&r, &p) < 0.0 { -1.0 } else { 1.0 };
-                let tau = sgn * NEWTON_MAX_STEP / max_abs(&p).max(f64::MIN_POSITIVE);
-                kap.scaled_add(tau, &p);
-                break;
+    /// 2-norm `r_target` in at most `cap` iterations. Negative curvature along
+    /// a search direction (a saddle region) ends it with a step to the cap
+    /// along that direction (Steihaug).
+    fn pcg(&self, gam: &Array2<f64>, r_target: f64, cap: usize, flat: &[Array2<f64>]) -> Step {
+        let outcome = pcg(
+            &Blocks::new(),
+            |[p]: &[Array2<f64>; 1], [ap]: &mut [Array2<f64>; 1]| {
+                *ap = Self::deflate(&self.apply(p), flat);
+                Ok(())
+            },
+            |[r]: &[Array2<f64>; 1], [z]: &mut [Array2<f64>; 1]| {
+                *z = Self::deflate(&(r / &self.prec), flat);
+            },
+            [Self::deflate(gam, flat)],
+            None,
+            Rules {
+                max_iter: cap,
+                stop: |[r]: &[Array2<f64>; 1], _| {
+                    Residual::at_most(antisym_dot(r, r).sqrt(), r_target)
+                },
+                curvature: positive,
+            },
+        )
+        .expect("the operator returns no error");
+        let (s, solved) = match outcome {
+            LinearOutcome::Converged(s) => (s, true),
+            LinearOutcome::Stopped(mut s, Halt::Curvature { p: [p], .. }) => {
+                // G is convex along p: both signs raise its quadratic part, and
+                // +p the linear one, since ⟨r, p⟩ = ⟨r, z⟩ > 0 in CG. Go to the
+                // step cap (Steihaug); the caller's backtracking bounds the move.
+                let tau = NEWTON_MAX_STEP / max_abs(&p).max(f64::MIN_POSITIVE);
+                s.x[0].scaled_add(tau, &p);
+                (s, false)
             }
-            let alpha = rz / curv;
-            kap.scaled_add(alpha, &p);
-            r.scaled_add(-alpha, &ap);
-            if antisym_dot(&r, &r).sqrt() <= r_target {
-                break;
-            }
-            z = Self::deflate(&(&r / &self.prec), flat);
-            let rz_new = antisym_dot(&r, &z);
-            p = &z + &(&p * (rz_new / rz));
-            rz = rz_new;
+            LinearOutcome::Stopped(s, Halt::MaxIterations | Halt::Breakdown { .. }) => (s, false),
+        };
+        let [kappa] = s.x;
+        Step {
+            kappa,
+            cg_iters: s.products,
+            solved,
         }
-        (kap, it)
     }
 
     /// Inexact Newton step for the maximum, [`Self::pcg`] with flat
     /// directions removed: a step whose curvature `κᵀ(−H)κ / κᵀκ` is below
     /// `h_flat` ([`NEWTON_FLAT_REL`]) lies along an exact symmetry of `G`,
     /// where every point is equally a maximum. Its direction is deflated
-    /// and the solve repeated (at most [`NEWTON_MAX_FLAT`] times). Returns
-    /// `(κ, cg iterations)`.
-    fn step(&self, gam: &Array2<f64>, r_target: f64) -> (Array2<f64>, usize) {
+    /// and the solve repeated (at most [`NEWTON_MAX_FLAT`] times), each solve
+    /// with at most `effort · n(n − 1)/2` iterations, `n(n − 1)/2` the dimension
+    /// of the system.
+    fn step(&self, gam: &Array2<f64>, r_target: f64, effort: usize) -> Step {
+        let n = self.f.nrows();
+        let cap = effort * (n * n.saturating_sub(1) / 2).max(1);
         let mut flat: Vec<Array2<f64>> = Vec::new();
         let mut cg_total = 0;
         loop {
-            let (kap, cg) = self.pcg(gam, r_target, &flat);
-            cg_total += cg;
-            let kk = antisym_dot(&kap, &kap);
+            let mut step = self.pcg(gam, r_target, cap, &flat);
+            cg_total += step.cg_iters;
+            step.cg_iters = cg_total;
+            let kap = &step.kappa;
+            let kk = antisym_dot(kap, kap);
             if kk == 0.0 || flat.len() == NEWTON_MAX_FLAT {
-                return (kap, cg_total);
+                return step;
             }
-            let rayleigh = antisym_dot(&kap, &self.apply(&kap)) / kk;
+            let rayleigh = antisym_dot(kap, &self.apply(kap)) / kk;
             if rayleigh.abs() > self.h_flat {
-                return (kap, cg_total);
+                return step;
             }
-            let v = Self::deflate(&kap, &flat);
+            let v = Self::deflate(kap, &flat);
             let vv = antisym_dot(&v, &v).sqrt();
             if vv == 0.0 {
-                return (kap, cg_total);
+                return step;
             }
             flat.push(v / vv);
         }
@@ -1057,15 +1079,25 @@ pub fn lambda_boys_newton(
             let noise = lambda_boys_grad_noise(x0, f0, lambda, &u, &gam);
             let g2 = antisym_dot(&gam, &gam).sqrt();
             let system = NewtonSystem::new(&x, &f, lambda);
-            let (mut kap, cg) = system.step(&gam, (NEWTON_CG_RTOL * g2).max(noise));
+            // At the iteration cap this is an inexact move, which the
+            // backtracking judges.
+            let target = (NEWTON_CG_RTOL * g2).max(noise);
+            let Step {
+                kappa: mut kap,
+                cg_iters: cg,
+                ..
+            } = system.step(&gam, target, 1);
             cg_iters += cg;
             let mut step = max_abs(&kap);
             if g_max < solver.grad_tol && step < solver.step_tol {
                 // converged if an accurate solve confirms the distance
-                let (k_fine, cg) = system.step(&gam, (NEWTON_CG_RTOL_FINAL * g2).max(noise));
-                cg_iters += cg;
+                let target = (NEWTON_CG_RTOL_FINAL * g2).max(noise);
+                let fine = system.step(&gam, target, NEWTON_FINAL_EFFORT);
+                let k_fine = fine.kappa;
+                cg_iters += fine.cg_iters;
                 step = max_abs(&k_fine);
-                if step < solver.step_tol {
+                // the size of an unfinished solve bounds no distance
+                if fine.solved && step < solver.step_tol {
                     converged = true;
                     break step;
                 }

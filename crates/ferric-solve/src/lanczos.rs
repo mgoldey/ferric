@@ -31,10 +31,11 @@
 //! bits depend on the problem and on `panel_bytes`, not on the tier or the
 //! threads.
 
-use crate::basis::{apply, not_finite, orthonormalize, orthonormalize_block};
+use crate::basis::{apply, combine, not_finite, orthonormalize, orthonormalize_block};
 use crate::davidson::{ConvergedBy, NullDirection, Outcome, RitzPairs, Stall, Unconverged};
 use crate::dense::WholeSpace;
 use crate::operator::{to_columns, BlockOperator};
+use crate::space::max_abs;
 use crate::vecops::norm;
 use crate::Wanted;
 use ferric_core::linalg::{eigh_dc, Uplo};
@@ -99,13 +100,7 @@ impl LanczosOptions {
                  start from more or other vectors"
             ));
         }
-        let worst = u.best.residuals.iter().fold(0.0, |a: f64, &r| {
-            if a.is_nan() || r.is_nan() {
-                f64::NAN
-            } else {
-                a.max(r)
-            }
-        });
+        let worst = max_abs(&u.best.residuals);
         let short = if worst <= tol {
             "the residuals are fine, more iterations are needed for the count"
         } else {
@@ -213,13 +208,7 @@ pub fn lanczos<O: BlockOperator + ?Sized>(
             continue;
         }
         let coefficients: Vec<Vec<f64>> = picks.iter().map(|&k| y.column(k).to_vec()).collect();
-        let slots: Vec<usize> = (0..space).collect();
-        let mut vectors = vec![vec![0.0; dim]; picks.len()];
-        v.combine_block(
-            to_columns(space, &coefficients).view(),
-            &slots,
-            &mut vectors,
-        )?;
+        let vectors = combine(&v, to_columns(space, &coefficients).view())?;
         let pairs = RitzPairs {
             eigenvalues: picks.iter().map(|&k| theta[k]).collect(),
             vectors,

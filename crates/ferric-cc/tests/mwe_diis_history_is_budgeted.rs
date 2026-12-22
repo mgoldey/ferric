@@ -14,7 +14,7 @@
 //! Then, with no further reservation, it builds a DIIS ring:
 //!
 //! ```text
-//! let mut diis = ferric_scf::diis::Diis::new(cfg.diis_subspace.max(1));
+//! let mut diis = ferric_solve::diis::Diis::new(cfg.diis_subspace.max(1));
 //! ...
 //! let t_ext = diis.step(&t_flat, &err_flat);
 //! ```

@@ -518,7 +518,7 @@ pub(crate) fn cs_linlccd(
     }
     let mut diis = match diis_subspace {
         0 => None,
-        n => Some(ferric_scf::diis::Diis::with_tier(n, diis)),
+        n => Some(ferric_solve::Diis::with_tier(n, diis)),
     };
     let _charge = plan.commit()?;
     if variant.needs_vvvv() && diis_subspace < requested {

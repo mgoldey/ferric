@@ -1,7 +1,7 @@
 //! The orthonormal subspace `V` of a symmetric solve, its images `A V` and the
 //! projected matrix `G = Vᵀ A V`.
 
-use crate::basis::orthonormalize;
+use crate::basis::{apply, combine, not_finite, orthonormalize};
 use crate::davidson::NullDirection;
 use crate::operator::BlockOperator;
 use ferric_core::linalg::{eigh_dc, Uplo};
@@ -57,10 +57,6 @@ impl Subspace {
         self.v.len()
     }
 
-    fn slots(&self) -> Vec<usize> {
-        (0..self.len()).collect()
-    }
-
     /// Apply `op` to the orthonormal vectors `new` and append them with their
     /// images.
     pub fn extend<O: BlockOperator + ?Sized>(
@@ -76,18 +72,7 @@ impl Subspace {
                 self.len()
             )));
         }
-        let refs: Vec<&[f64]> = new.iter().map(Vec::as_slice).collect();
-        let images = op.apply(&refs)?;
-        drop(refs);
-        if images.len() != new.len() || images.iter().any(|a| a.len() != self.v.dim()) {
-            return Err(FerricError::General(format!(
-                "Davidson: the operator returned {} images (lengths {:?}) for {} vectors of {}",
-                images.len(),
-                images.iter().map(Vec::len).collect::<Vec<_>>(),
-                new.len(),
-                self.v.dim()
-            )));
-        }
+        let images = apply("Davidson", op, &new)?;
         for (v, av) in new.into_iter().zip(images) {
             self.v.push(&v)?;
             self.project_image(&av)?;
@@ -101,9 +86,7 @@ impl Subspace {
         let upto: Vec<usize> = (0..=self.g.len()).collect();
         let col = self.v.dots_with(&upto, av)?;
         if col.iter().any(|x| !x.is_finite()) {
-            return Err(FerricError::General(
-                "Davidson: the operator returned a vector that is not finite".into(),
-            ));
+            return Err(not_finite("Davidson"));
         }
         self.g.push(col);
         Ok(())
@@ -124,13 +107,7 @@ impl Subspace {
         &self,
         y: ArrayView2<'_, f64>,
     ) -> Result<(Vec<Vec<f64>>, Vec<Vec<f64>>), FerricError> {
-        let slots = self.slots();
-        let of = |h: &VecHistory| -> Result<Vec<Vec<f64>>, FerricError> {
-            let mut out = vec![vec![0.0; h.dim()]; y.ncols()];
-            h.combine_block(y, &slots, &mut out)?;
-            Ok(out)
-        };
-        Ok((of(&self.v)?, of(&self.av)?))
+        Ok((combine(&self.v, y)?, combine(&self.av, y)?))
     }
 
     /// Replace the subspace by its lowest `keep` Ritz vectors (orthonormal,
@@ -138,10 +115,8 @@ impl Subspace {
     /// the stored ones, so this costs no product.
     pub fn collapse(&mut self, ritz: &Ritz, keep: usize) -> Result<(), FerricError> {
         let y = ritz.vectors.slice(s![.., ..keep]);
-        let slots = self.slots();
         for h in [&mut self.v, &mut self.av] {
-            let mut out = vec![vec![0.0; h.dim()]; keep];
-            h.combine_block(y, &slots, &mut out)?;
+            let out = combine(h, y)?;
             h.clear();
             for x in out {
                 h.push(&x)?;

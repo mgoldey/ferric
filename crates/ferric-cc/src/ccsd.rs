@@ -381,7 +381,7 @@ pub(crate) fn solve_spin_orbital(
     eo: &[f64],
     ev: &[f64],
     cfg: &CcConfig,
-    mut diis: ferric_scf::diis::Diis,
+    mut diis: ferric_solve::diis::Diis,
 ) -> Result<CcResult, FerricError> {
     use Axis::{O, V};
     let (no2, nv2) = (eo.len(), ev.len());

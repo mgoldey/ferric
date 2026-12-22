@@ -28,7 +28,9 @@
 //! preconditioner); C ← C·U.
 
 use crate::engine_pool::EnginePool;
+use crate::newton_cg::solve_newton_system;
 use crate::rhf::PooledPass;
+use crate::rhf_newton::{curvature_usable, inexact_step};
 use crate::rohf_newton::FxcResponse;
 use crate::screening::SchwarzBounds;
 use ferric_core::parallel::ParallelContext;
@@ -307,17 +309,15 @@ pub fn uhf_newton_step(
     // (as `rhf_newton_step` does; wiki/notes/scf-second-order-cost-2026-11).
     let gmax = max_abs(&g_a).max(max_abs(&g_b));
     if gmax >= cg_conv {
-        let diag = (&diag_a, &diag_b);
-        pcg_refine(
-            ctx,
-            inp,
-            &pool,
-            (&g_a, &g_b),
-            diag,
-            (&mut k_a, &mut k_b),
-            cg_max_iter,
-            cg_conv,
+        let solved = solve_newton_system(
+            |[a, b]| hessian_matvec(ctx, inp, a, b, &pool).map(|(a, b)| [a, b]),
+            [&g_a, &g_b],
+            [&diag_a, &diag_b],
+            [k_a, k_b],
+            (cg_max_iter, cg_conv),
+            curvature_usable,
         )?;
+        [k_a, k_b] = inexact_step(solved, "UHF")?;
     }
 
     // Trust-radius clip (shared scale so the α/β step stays consistent).
@@ -331,54 +331,6 @@ pub fn uhf_newton_step(
     let c_a_new = crate::cayley::apply_cayley_ov(inp.c_a, &k_a, na, n)?;
     let c_b_new = crate::cayley::apply_cayley_ov(inp.c_b, &k_b, nb, n)?;
     Ok((c_a_new, c_b_new, kmax))
-}
-
-/// Preconditioned conjugate-gradient refinement of `(κ_α, κ_β)` (on entry the
-/// diagonal guess κ⁰) towards the coupled system H·κ = −g.
-#[allow(clippy::too_many_arguments)]
-fn pcg_refine(
-    ctx: &ParallelContext,
-    inp: &UhfNewtonInputs,
-    pool: &EnginePool,
-    (g_a, g_b): (&Array2<f64>, &Array2<f64>),
-    (diag_a, diag_b): (&Array2<f64>, &Array2<f64>),
-    (k_a, k_b): (&mut Array2<f64>, &mut Array2<f64>),
-    cg_max_iter: usize,
-    cg_conv: f64,
-) -> Result<(), FerricError> {
-    let (h0_a, h0_b) = hessian_matvec(ctx, inp, k_a, k_b, pool)?;
-    let mut r_a = &neg(g_a) - &h0_a;
-    let mut r_b = &neg(g_b) - &h0_b;
-    let mut z_a = &r_a / diag_a;
-    let mut z_b = &r_b / diag_b;
-    let mut p_a = z_a.clone();
-    let mut p_b = z_b.clone();
-    let mut rz_old = inner(&r_a, &z_a) + inner(&r_b, &z_b);
-
-    for _it in 0..cg_max_iter {
-        let max_resid = max_abs(&r_a).max(max_abs(&r_b));
-        if max_resid < cg_conv {
-            break;
-        }
-        let (ap_a, ap_b) = hessian_matvec(ctx, inp, &p_a, &p_b, pool)?;
-        let p_ap = inner(&p_a, &ap_a) + inner(&p_b, &ap_b);
-        if p_ap.abs() < 1e-30 {
-            break;
-        }
-        let alpha = rz_old / p_ap;
-        k_a.zip_mut_with(&p_a, |k, &v| *k += alpha * v);
-        k_b.zip_mut_with(&p_b, |k, &v| *k += alpha * v);
-        r_a.zip_mut_with(&ap_a, |r, &v| *r -= alpha * v);
-        r_b.zip_mut_with(&ap_b, |r, &v| *r -= alpha * v);
-        z_a = &r_a / diag_a;
-        z_b = &r_b / diag_b;
-        let rz_new = inner(&r_a, &z_a) + inner(&r_b, &z_b);
-        let beta = rz_new / rz_old;
-        rz_old = rz_new;
-        p_a.zip_mut_with(&z_a, |p, &v| *p = v + beta * *p);
-        p_b.zip_mut_with(&z_b, |p, &v| *p = v + beta * *p);
-    }
-    Ok(())
 }
 
 /// H · (κ_α, κ_β) for the two occ→virt blocks.
@@ -694,15 +646,9 @@ fn build_gap(f_diag: &[f64], nocc: usize, n: usize, shift: f64) -> Array2<f64> {
     out
 }
 
-fn neg(a: &Array2<f64>) -> Array2<f64> {
-    -a
-}
 fn neg_div(num: &Array2<f64>, den: &Array2<f64>) -> Array2<f64> {
     -num / den
 }
 fn max_abs(a: &Array2<f64>) -> f64 {
     a.iter().fold(0.0f64, |m, &v| m.max(v.abs()))
-}
-fn inner(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }

@@ -1,7 +1,7 @@
 //! The Rust iterative-solver pieces whose histories live in the tensor store
 //! (`ferric_tensors::store::VecHistory`), in memory or on scratch disk:
 //!
-//! * `StoreDiis` -- [`ferric_scf::diis::Diis`], the Pulay extrapolation the
+//! * `StoreDiis` -- [`ferric_solve::diis::Diis`], the Pulay extrapolation the
 //!   SCF and coupled-cluster drivers use, with its value and error histories
 //!   at a chosen storage tier;
 //! * `davidson_nonsymmetric` -- [`ferric_solve`]'s block Davidson
@@ -40,7 +40,7 @@ pub(super) fn history_tier(storage: &str) -> PyResult<Tier> {
 /// extrapolated value. The arithmetic is the drivers' (SCF, CCSD, LinLCCD).
 #[pyclass(name = "StoreDiis", unsendable)]
 pub(super) struct PyStoreDiis {
-    inner: ferric_scf::diis::Diis,
+    inner: ferric_solve::diis::Diis,
     max_subspace: usize,
     storage: String,
 }
@@ -54,7 +54,7 @@ impl PyStoreDiis {
             return Err(crate::errors::input_err("max_subspace must be at least 1"));
         }
         Ok(Self {
-            inner: ferric_scf::diis::Diis::with_tier(max_subspace, history_tier(storage)?),
+            inner: ferric_solve::diis::Diis::with_tier(max_subspace, history_tier(storage)?),
             max_subspace,
             storage: storage.to_string(),
         })

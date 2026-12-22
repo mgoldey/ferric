@@ -67,6 +67,7 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
+use ferric_solve::{gmres, GmresOptions, LinearOutcome};
 use ferric_tensors::store::{decide_all, Tier, VecHistory};
 
 use crate::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi};
@@ -375,158 +376,45 @@ fn apply_operator(t: &Array4<f64>, bl: &LccdBlocks, d: &Array4<f64>) -> Array4<f
     out
 }
 
-fn dot(a: &Array4<f64>, b: &Array4<f64>) -> f64 {
-    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
-}
-
-fn norm(a: &Array4<f64>) -> f64 {
-    dot(a, a).sqrt()
-}
-
-/// Restarted GMRES(m) with a Jacobi (diagonal `−D`) right preconditioner.
+/// Solve `A T = rhs` by GMRES with the MP2 denominator, the diagonal `−D` of
+/// `A` and its dominant part, as the preconditioner.
 ///
 /// GMRES specifically, NOT PCG/MINRES: the operator is non-symmetric
 /// (module docs), so the symmetric methods have no convergence theory here
 /// and can converge silently to a wrong answer.
 ///
-/// The Krylov basis is a [`VecHistory`] at `tier` (the plan's decision):
-/// each basis vector is borrowed in place in memory, or read into one buffer
-/// from disk, when the Arnoldi step or the update needs it; the arithmetic is
-/// the same serial loop element for element, so the iterates are the same
-/// bits on either tier (and as the old `Vec<Array4>` basis).
-///
-/// Returns `(x, total_iterations, relres, converged)`; an error only for a
+/// Returns `(x, iterations, relres, converged)`; an error only for a
 /// scratch-disk IO failure.
-fn gmres(
+fn solve_amplitudes(
     bl: &LccdBlocks,
     d: &Array4<f64>,
     rhs: &Array4<f64>,
     cfg: &LccdConfig,
     tier: Tier,
 ) -> Result<(Array4<f64>, usize, f64, bool), FerricError> {
-    let bnorm = norm(rhs);
-    if bnorm == 0.0 {
-        return Ok((Array4::zeros(rhs.raw_dim()), 0, 0.0, true));
-    }
-    // Right preconditioner M^{-1} y = y / (−D): the diagonal of A, which is
-    // exactly the MP2 denominator. Cheap and it is the dominant part of A.
     let shape = rhs.raw_dim();
-    let precond = |y: &[f64]| -> Array4<f64> {
-        let mut z = Array4::from_shape_vec(shape, y.to_vec()).expect("amplitude shape");
-        for (zz, dd) in z.iter_mut().zip(d.iter()) {
-            *zz /= -dd;
-        }
-        z
+    let amplitudes = |v: Vec<f64>| Array4::from_shape_vec(shape, v).expect("amplitude shape");
+    let opts = GmresOptions {
+        rtol: cfg.rtol,
+        restart: cfg.restart,
+        max_iter: cfg.max_iter,
+        tier,
     };
-    fn flat(a: &Array4<f64>) -> &[f64] {
-        a.as_slice().expect("standard layout")
-    }
-
-    let m = cfg.restart.max(1);
-    let mut v = VecHistory::new(m + 1, rhs.len(), "GMRES Krylov basis", tier)?;
-    // Read buffer for one basis vector on disk (unused in memory).
-    let mut buf = Vec::new();
-    let mut x = Array4::<f64>::zeros(shape);
-    let mut total_it = 0usize;
-    // Always assigned from the true residual at the top of the loop before
-    // any read; declared here only to outlive the loop body.
-    let mut relres;
-
-    while total_it < cfg.max_iter {
-        let ax = apply_operator(&x, bl, d);
-        let mut r = rhs.clone();
-        r -= &ax;
-        let beta = norm(&r);
-        relres = beta / bnorm;
-        if relres < cfg.rtol {
-            return Ok((x, total_it, relres, true));
-        }
-
-        v.clear();
-        r.mapv_inplace(|z| z / beta);
-        v.push(flat(&r))?;
-        let mut h = vec![vec![0.0f64; m]; m + 1];
-        let mut cs = vec![0.0f64; m];
-        let mut sn = vec![0.0f64; m];
-        let mut g = vec![0.0f64; m + 1];
-        g[0] = beta;
-        let mut k_used = 0usize;
-
-        for k in 0..m {
-            if total_it >= cfg.max_iter {
-                break;
-            }
-            total_it += 1;
-            k_used = k + 1;
-            // Arnoldi step on the RIGHT-preconditioned operator A M^{-1}.
-            let w0 = v.with_entry(k, &mut buf, precond)?;
-            let mut w = apply_operator(&w0, bl, d);
-            let ws = w.as_slice_mut().expect("standard layout");
-            for i in 0..=k {
-                let hik = v.with_entry(i, &mut buf, |vi| {
-                    let hik: f64 = ws.iter().zip(vi).map(|(x, y)| x * y).sum();
-                    ws.iter_mut().zip(vi).for_each(|(ww, vv)| *ww -= hik * vv);
-                    hik
-                })?;
-                h[i][k] = hik;
-            }
-            h[k + 1][k] = norm(&w);
-            let breakdown = h[k + 1][k] <= 1e-14 * beta.max(1.0);
-            if !breakdown {
-                let hk = h[k + 1][k];
-                w.mapv_inplace(|z| z / hk);
-                v.push(flat(&w))?;
-            }
-
-            // Apply previous Givens rotations, then a new one.
-            for i in 0..k {
-                let t = cs[i] * h[i][k] + sn[i] * h[i + 1][k];
-                h[i + 1][k] = -sn[i] * h[i][k] + cs[i] * h[i + 1][k];
-                h[i][k] = t;
-            }
-            let denom = (h[k][k] * h[k][k] + h[k + 1][k] * h[k + 1][k]).sqrt();
-            if denom > 0.0 {
-                cs[k] = h[k][k] / denom;
-                sn[k] = h[k + 1][k] / denom;
-                h[k][k] = denom;
-                h[k + 1][k] = 0.0;
-                let t = cs[k] * g[k];
-                g[k + 1] = -sn[k] * g[k];
-                g[k] = t;
-            }
-            relres = g[k + 1].abs() / bnorm;
-            if relres < cfg.rtol || breakdown {
-                break;
-            }
-        }
-
-        // Back-substitute for y, then x += M^{-1} V y.
-        let mut y = vec![0.0f64; k_used];
-        for i in (0..k_used).rev() {
-            let mut s = g[i];
-            for j in (i + 1)..k_used {
-                s -= h[i][j] * y[j];
-            }
-            y[i] = if h[i][i].abs() > 0.0 {
-                s / h[i][i]
-            } else {
-                0.0
-            };
-        }
-        // dx = 0 + y_0 v_0 + y_1 v_1 + ..., element by element in slot order.
-        let slots: Vec<usize> = (0..k_used.min(v.len())).collect();
-        let mut dx = Array4::<f64>::zeros(shape);
-        v.combine(&y, &slots, dx.as_slice_mut().expect("standard layout"))?;
-        x += &precond(flat(&dx));
-    }
-
-    // Final true residual — the Givens estimate can drift from it.
-    let ax = apply_operator(&x, bl, d);
-    let mut r = rhs.clone();
-    r -= &ax;
-    relres = norm(&r) / bnorm;
-    let converged = relres < cfg.rtol;
-    Ok((x, total_it, relres, converged))
+    let outcome = gmres(
+        |y| {
+            Ok(apply_operator(&amplitudes(y), bl, d)
+                .into_raw_vec_and_offset()
+                .0)
+        },
+        |y| y.iter_mut().zip(d).for_each(|(y, d)| *y /= -d),
+        rhs.as_slice().expect("standard layout"),
+        &opts,
+    )?;
+    let (s, converged) = match outcome {
+        LinearOutcome::Converged(s) => (s, true),
+        LinearOutcome::Stopped(s, _) => (s, false),
+    };
+    Ok((amplitudes(s.x), s.iterations, s.residual, converged))
 }
 
 /// `E = Σ_iajb (ia|jb) (2 T_iajb − T_ibja)` — the standard closed-shell
@@ -665,7 +553,8 @@ pub fn lccd(
     };
     let e_mp2 = lccd_energy(&t_mp2, &bl);
 
-    let (t, iterations, relres, converged) = gmres(&bl, &d, &bl.j_ovov, cfg, krylov_tier)?;
+    let (t, iterations, relres, converged) =
+        solve_amplitudes(&bl, &d, &bl.j_ovov, cfg, krylov_tier)?;
     if !converged {
         return Err(FerricError::General(format!(
             "lccd_cepa0: GMRES failed to converge (relres {relres:.2e} after {iterations} \

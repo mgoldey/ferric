@@ -1457,15 +1457,23 @@ let noise = lambda_boys_grad_noise(x0, f0, lambda, &u, &gam);
 let g2 = antisym_dot(&gam, &gam).sqrt();
 let system = NewtonSystem::new(&x, &f, lambda);
 // κ = (−H)⁻¹ γ by PCG, preconditioned by 16 a_pq
-let (mut kap, cg) = system.step(&gam, (NEWTON_CG_RTOL * g2).max(noise));
+let target = (NEWTON_CG_RTOL * g2).max(noise);
+let Step {
+    kappa: mut kap,
+    cg_iters: cg,
+    ..
+} = system.step(&gam, target, 1);
 cg_iters += cg;
 let mut step = max_abs(&kap);
 if g_max < solver.grad_tol && step < solver.step_tol {
     // converged if an accurate solve confirms the distance
-    let (k_fine, cg) = system.step(&gam, (NEWTON_CG_RTOL_FINAL * g2).max(noise));
-    cg_iters += cg;
+    let target = (NEWTON_CG_RTOL_FINAL * g2).max(noise);
+    let fine = system.step(&gam, target, NEWTON_FINAL_EFFORT);
+    let k_fine = fine.kappa;
+    cg_iters += fine.cg_iters;
     step = max_abs(&k_fine);
-    if step < solver.step_tol {
+    // the size of an unfinished solve bounds no distance
+    if fine.solved && step < solver.step_tol {
         converged = true;
         break step;
     }
