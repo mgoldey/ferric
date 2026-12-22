@@ -13,6 +13,7 @@ mod cas;
 mod cdft;
 mod config;
 pub mod error;
+mod f12;
 pub mod geom_resume;
 mod gpu_flag;
 mod info_text;
@@ -3608,7 +3609,11 @@ fn run_rimp2(
     );
     println!("  MP2 corr   = {:.10} Hartree", mp2_result.mp2_corr);
     println!("  Total      = {:.10} Hartree", mp2_result.total_energy);
-    let cert = print_certificate(&ferric_mp2::certificate::with_rimp2_envelope(
+    let f12_out = f12::run_if_requested(cfg, mol, bs, result, mp2_config.frozen_core)?;
+    if let Some(o) = &f12_out {
+        o.print(mp2_result.mp2_corr, mp2_result.total_energy);
+    }
+    let cert = ferric_mp2::certificate::with_rimp2_envelope(
         {
             let c = ferric_mp2::certificate::rimp2_certificate(
                 scf_cert,
@@ -3627,17 +3632,22 @@ fn run_rimp2(
         mol,
         bs,
         &aux_bs,
-    ));
+    );
+    let cert = f12::certify(cert, f12_out.as_ref());
+    let cert = print_certificate(&cert);
     if let Some(rl) = ferric_scf::runlog::log() {
         // The ANSWER, not the SCF reference `run_end` carries. `scf_converged`
         // travels with it because an MP2 number built on an unconverged
         // reference must not be quoted -- the warning below says so on stderr,
         // and a machine reading the log needs the same signal.
+        let f12_e = f12_out.as_ref().map_or(0.0, |o| o.result.total());
         rl.result(
             "rimp2",
-            mp2_result.total_energy,
+            mp2_result.total_energy + f12_e,
             serde_json::json!({
-                "e_corr": mp2_result.mp2_corr,
+                "e_corr": mp2_result.mp2_corr + f12_e,
+                "e_mp2_corr": mp2_result.mp2_corr,
+                "f12": f12_out.as_ref().map(f12::F12Outcome::to_json),
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,
                 "local": local_json(None),
