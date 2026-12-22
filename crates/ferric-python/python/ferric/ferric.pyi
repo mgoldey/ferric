@@ -1836,7 +1836,7 @@ class RhfResult:
         ...
 
     def orbital_energies(self) -> NDArray[np.float64]:
-        """Molecular orbital energies (Hartree), ascending order."""
+        """Molecular orbital energies (Hartree): occupied, then virtual, each block ascending."""
         ...
 
     def mo_coefficients(self) -> NDArray[np.float64]:
