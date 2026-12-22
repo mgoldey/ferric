@@ -1756,7 +1756,13 @@ mod tests {
                 |v| {
                     energy_from(|f| {
                         crate::energy::eval_eigenvalues_at_frequencies_laplace(
-                            v, &b, &eo, &ev, f, &q,
+                            v,
+                            &b,
+                            &eo,
+                            &ev,
+                            f,
+                            &q,
+                            crate::energy::PanelAllowance::Unbudgeted,
                         )
                         .unwrap()
                     })
@@ -1796,7 +1802,13 @@ mod tests {
                 |v| {
                     energy_from(|f| {
                         crate::energy::eval_eigenvalues_at_frequencies_laplace_unrestricted(
-                            v, &chan_a, &q, &chan_b, &q_b, f,
+                            v,
+                            &chan_a,
+                            &q,
+                            &chan_b,
+                            &q_b,
+                            f,
+                            crate::energy::PanelAllowance::Unbudgeted,
                         )
                         .unwrap()
                     })

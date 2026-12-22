@@ -409,10 +409,8 @@ impl std::fmt::Display for PdepRpaResult {
 ///   these REFUSE. It is reserved by the preflight.
 /// * `_drpa` covers the dRPA phase, reserved by
 ///   [`RpaPoolCharge::reserve_drpa_phase`] once the intermediates are built:
-///   the static eigensolve planes (hard) and the per-worker
-///   frequency-quadrature scratch (soft), which `energy::quad_panel_width`
-///   already narrows when it does not fit, so a declined soft reservation
-///   means the loop runs panelled.
+///   the static eigensolve planes. The frequency scratch is charged by the loop
+///   that holds it (`energy::frequency_groups`), for the workers it runs.
 ///
 /// The `(naux, nao, nao)` AO tensor is charged by `ThreeIndexSource` itself
 /// for as long as it lives, at the tier the budget admits, and is gone before
@@ -421,8 +419,8 @@ impl std::fmt::Display for PdepRpaResult {
 /// back before a single plane was allocated.
 ///
 /// The panel allowance is what the budget leaves beside the planes resident
-/// through the dRPA phase, or, when the soft scratch was declined, what the
-/// pool actually has left.
+/// through the dRPA phase, or, when the pool has no room for the scratch that
+/// allowance was sized for, what the pool actually has left.
 pub(crate) struct RpaPoolCharge {
     _persistent: ferric_core::memory::pool::Reservation,
     /// The dRPA phase's reservations, taken by [`Self::reserve_drpa_phase`]
@@ -440,11 +438,11 @@ impl RpaPoolCharge {
     fn new(
         _persistent: ferric_core::memory::pool::Reservation,
         label: String,
-        n_workers: usize,
         (charge, allowance): (budget::ScanCharge, energy::PanelAllowance),
     ) -> Self {
-        // `drpa_soft` is one worker's scratch times the workers that hold it.
-        let nominal_scratch = (charge.drpa_soft / energy::frequency_scratch_workers(n_workers))
+        // `drpa_soft` is one worker's scratch.
+        let nominal_scratch = charge
+            .drpa_soft
             .saturating_mul(energy::NOMINAL_PANEL_WORKERS);
         Self {
             _persistent,
@@ -471,17 +469,18 @@ impl RpaPoolCharge {
     /// are never co-resident with it, which is what the phased charge
     /// ([`budget::phased_run_charge`]) assumes.
     ///
-    /// The static eigensolve planes (hard) are reserved; the per-worker
-    /// frequency scratch (soft) is taken when the pool has it, and the loop
-    /// otherwise runs panelled to what the pool has left. Whether it does is
-    /// decided at the nominal worker count, since the panel width moves the
-    /// last bits of the dielectric; only the live workers' scratch is charged.
+    /// The static eigensolve planes (hard) are reserved. The loop keeps its
+    /// allowance when the pool has room for the scratch of the nominal worker
+    /// count, and otherwise runs panelled to what the pool has left: the panel
+    /// width moves the last bits of the dielectric, so the choice reads the
+    /// shape and the budget, never the live workers. The loop itself charges the
+    /// scratch of the workers it runs.
     pub(crate) fn reserve_drpa_phase(&mut self) -> Result<energy::PanelAllowance, FerricError> {
         self.reserve_drpa_phase_in(ferric_core::memory::pool::global())
     }
 
-    /// [`Self::reserve_drpa_phase`] with the soft scratch taken from `scratch`
-    /// (the process pool in production).
+    /// [`Self::reserve_drpa_phase`] with the room for the frequency scratch read
+    /// from `scratch` (the process pool in production).
     fn reserve_drpa_phase_in(
         &mut self,
         scratch: Option<ferric_core::memory::pool::MemoryPool>,
@@ -493,39 +492,25 @@ impl RpaPoolCharge {
                 self.charge.drpa_hard,
             )?);
         }
-        let soft_label = format!("{} [freq scratch]", self.label);
-        match scratch {
-            // Unbudgeted: the pool is inert, the loop sizes itself.
-            None => Ok(self.allowance),
-            Some(p) => match (p.available_bytes() >= self.nominal_scratch)
-                .then(|| p.try_reserve(&soft_label, self.charge.drpa_soft))
-                .flatten()
-            {
-                Some(r) => {
-                    self._drpa.push(r);
-                    Ok(self.allowance)
-                }
-                // Declined: the loop still runs, panelled to what is left.
-                None => {
-                    let rest = p.available_bytes();
-                    ferric_core::memory::choices::record_changed(
-                        "rpa-frequency-panel",
-                        "narrower occupied-virtual panels",
-                        ferric_core::memory::resolve_numeric_budget(None),
-                        format!(
-                            "the panels of the numeric budget need {:.3} GB of scratch, {:.3} GB \
-                             free",
-                            self.nominal_scratch as f64 / 1e9,
-                            rest as f64 / 1e9
-                        ),
-                    );
-                    Ok(match rest {
-                        0 => energy::PanelAllowance::NoRoom,
-                        rest => energy::PanelAllowance::Scratch(rest),
-                    })
-                }
-            },
-        }
+        // Without a pool the loop sizes itself.
+        let rest = match scratch.map(|p| p.available_bytes()) {
+            Some(rest) if rest < self.nominal_scratch => rest,
+            _ => return Ok(self.allowance),
+        };
+        ferric_core::memory::choices::record_changed(
+            "rpa-frequency-panel",
+            "narrower occupied-virtual panels",
+            ferric_core::memory::resolve_numeric_budget(None),
+            format!(
+                "the panels of the numeric budget need {:.3} GB of scratch, {:.3} GB free",
+                self.nominal_scratch as f64 / 1e9,
+                rest as f64 / 1e9
+            ),
+        );
+        Ok(match rest {
+            0 => energy::PanelAllowance::NoRoom,
+            rest => energy::PanelAllowance::Scratch(rest),
+        })
     }
 }
 
@@ -560,14 +545,15 @@ pub(crate) fn closed_shell_charge(
     let nocc_total = (mol.nelec() as usize) / 2;
     let nocc = active_occ(nocc_total, config.frozen_core)?;
     let nvir = nbas.saturating_sub(nocc_total);
-    let n_workers = rayon::current_num_threads().max(1);
     let n_keep = naux; // trunc_thresh unknown pre-eigensolver; conservative upper bound
     let shape = budget::PeakEstimateShape {
         naux,
         nocc,
         nvir,
         n_quad: config.quadrature.n_points,
-        n_workers,
+        // One worker's scratch is the hard minimum; the loop runs as many as
+        // the budget has room for (`energy::frequency_groups`).
+        n_workers: 1,
         n_keep,
         grid: None,
         // The (naux, nao, nao) AO tensor ThreeIndexSource holds while b_ov
@@ -584,7 +570,7 @@ pub(crate) fn closed_shell_charge(
     // through the dRPA phase ([`budget::panel_budget_beside`], as the
     // rs-mp2-rpa scan does): the AO tensor is gone by then. Unbudgeted
     // (auto-detected) runs keep the full width. The Laplace-chi0 loop is
-    // never panelled: full width.
+    // never panelled: full width, and the allowance bounds its workers only.
     let resolved = ferric_core::memory::resolve_budget(config.memory_budget_bytes);
     let (charge, allowance) = closed_shell_charge_of(
         shape,
@@ -608,15 +594,13 @@ pub(crate) fn closed_shell_charge_of(
     let nov = shape.nocc.saturating_mul(shape.nvir);
     let stream = ferric_mp2::rimp2::mo_stream_scratch_bytes(shape.naux, nov);
     let at = |width: usize| budget::phased_run_charge(shape, planes, (budget_bytes, stream), width);
-    let (allowance, panel_width) = if panelled {
-        let floor = at(1);
-        let allowance =
-            budget::panel_budget_beside(explicit, floor.persistent.saturating_add(floor.drpa_hard));
-        let width =
-            energy::panel_width(shape.n_keep, nov, energy::panel_sizing_workers(), allowance);
-        (allowance, width)
+    let floor = at(1);
+    let allowance =
+        budget::panel_budget_beside(explicit, floor.persistent.saturating_add(floor.drpa_hard));
+    let panel_width = if panelled {
+        energy::panel_width(shape.n_keep, nov, energy::panel_sizing_workers(), allowance)
     } else {
-        (energy::PanelAllowance::Unbudgeted, nov.max(1))
+        nov.max(1)
     };
     let mut charge = at(panel_width);
     if !panelled {
@@ -645,16 +629,10 @@ fn closed_shell_ceiling(
     label_prefix: &str,
 ) -> Result<String, FerricError> {
     let budget::PeakEstimateShape {
-        naux,
-        nocc,
-        nvir,
-        n_workers,
-        ..
+        naux, nocc, nvir, ..
     } = shape;
     let budget_bytes = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
-    let label = format!(
-        "{label_prefix} preflight (naux={naux}, nocc={nocc}, nvir={nvir}, n_workers={n_workers})"
-    );
+    let label = format!("{label_prefix} preflight (naux={naux}, nocc={nocc}, nvir={nvir})");
     ferric_core::memory::check_alloc(
         &format!("{label} (AO tensor tier {})", charge.ao_tier.name()),
         charge.total,
@@ -720,12 +698,7 @@ pub(crate) fn preflight_check_closed_shell(
         &format!("{label} [in-core]"),
         charge.persistent,
     )?;
-    Ok(RpaPoolCharge::new(
-        _persistent,
-        label,
-        shape.n_workers,
-        (charge, allowance),
-    ))
+    Ok(RpaPoolCharge::new(_persistent, label, (charge, allowance)))
 }
 
 /// The cap on the static eigensolve's subspace: the user's
@@ -1326,7 +1299,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
                 freq,
             )?,
             // Not panelled: the pre-flights charge this loop at full width
-            // (`frequency_loop_is_panelled`), so `freq` does not apply.
+            // (`frequency_loop_is_panelled`), so `freq` bounds its workers only.
             Some(q) => energy::eval_eigenvalues_at_frequencies_laplace(
                 &eigenvectors,
                 b_ov,
@@ -1334,6 +1307,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
                 &eps_vir,
                 &quad_freqs,
                 q,
+                freq,
             )?,
         }
     };
@@ -1353,6 +1327,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
             &eps_occ,
             &eps_vir,
             &quad_freqs,
+            freq,
         )?),
         (true, Some(_)) => return Err(FerricError::General(
             "PDEP-RPA: need_inv_dielectric_freq cannot be honoured on the Laplace chi0_backend \
@@ -1547,23 +1522,19 @@ pub fn run_pdep_rpa_from_parts(
     }
 
     // Molecular-style ceiling check (no AO tensor on this path).
-    let n_workers = rayon::current_num_threads().max(1);
     let est = budget::estimate_peak_bytes(budget::PeakEstimateShape {
         naux,
         nocc,
         nvir,
         n_quad: config.quadrature.n_points,
-        n_workers,
+        n_workers: 1, // the loops run as many as the budget has room for
         n_keep: naux,
         grid: None,
         nao: 0,
         need_inv_dielectric: config.need_inv_dielectric_freq,
     });
     ferric_core::memory::check_alloc(
-        &format!(
-            "PDEP-RPA (from parts) preflight (naux={naux}, nocc={nocc}, nvir={nvir}, \
-             n_workers={n_workers})"
-        ),
+        &format!("PDEP-RPA (from parts) preflight (naux={naux}, nocc={nocc}, nvir={nvir})"),
         est,
         ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
     )?;
@@ -1615,6 +1586,7 @@ pub fn run_pdep_rpa_from_parts(
             eps_occ,
             eps_vir,
             &quad_freqs,
+            config.memory_budget_bytes.into(),
         )?)
     } else {
         None
@@ -1891,7 +1863,6 @@ fn u_pdep_preflight(
     let nocc_b = ferric_mp2::rimp2::active_occ(nocc_total_b, config.frozen_core)?;
     let nvir_a = nbas.saturating_sub(nocc_total_a);
     let nvir_b = nbas.saturating_sub(nocc_total_b);
-    let n_workers = rayon::current_num_threads().max(1);
     let n_keep = naux;
     // The retained stack is spin-SUMMED, not per-spin: U-GW builds ONE
     // ε̃_U = I + Π_α + Π_β and inverts it, so there is a single n_quad x m^2
@@ -1903,7 +1874,7 @@ fn u_pdep_preflight(
         nocc: nocc_a,
         nvir: nvir_a,
         n_quad: config.quadrature.n_points,
-        n_workers,
+        n_workers: 1, // the loops run as many as the budget has room for
         n_keep,
         grid: None,
         nao: nbas,
@@ -1914,7 +1885,7 @@ fn u_pdep_preflight(
         nocc: nocc_b,
         nvir: nvir_b,
         n_quad: config.quadrature.n_points,
-        n_workers,
+        n_workers: 1,
         n_keep,
         grid: None,
         // The AO tensor is spin-INDEPENDENT (one (naux, nao, nao) source
@@ -1926,7 +1897,7 @@ fn u_pdep_preflight(
     let (bytes, ao_budget, freq) = u_pdep_charge((shape_a, shape_b), config);
     let label = format!(
         "U-PDEP-RPA preflight (naux={naux}, nocc_a={nocc_a}, nvir_a={nvir_a}, \
-         nocc_b={nocc_b}, nvir_b={nvir_b}, n_workers={n_workers})"
+         nocc_b={nocc_b}, nvir_b={nvir_b})"
     );
     Ok(UPdepPreflight {
         bytes,
@@ -1967,11 +1938,16 @@ fn u_pdep_charge(
     (shape_a, shape_b): (budget::PeakEstimateShape, budget::PeakEstimateShape),
     config: &PdepRpaConfig,
 ) -> (usize, usize, energy::PanelAllowance) {
-    let resolved = ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes);
+    let limit = ferric_core::memory::resolve_budget(config.memory_budget_bytes);
+    let (resolved, explicit) = (limit.bytes, limit.explicit_bytes());
     if !frequency_loop_is_panelled(config) {
-        let all = budget::estimate_peak_bytes(shape_a)
-            .saturating_add(budget::estimate_peak_bytes(shape_b));
-        return (all, resolved, energy::PanelAllowance::Unbudgeted);
+        let (all, resident) = every_plane_at_once([shape_a, shape_b]);
+        // The allowance bounds how many frequencies run at once, no panel.
+        return (
+            all,
+            resolved,
+            budget::panel_budget_beside(explicit, resident),
+        );
     }
     // The retained inverse stack: one per run, charged on alpha.
     let stack = budget::estimate_peak_bytes(shape_a).saturating_sub(budget::estimate_peak_bytes(
@@ -1986,7 +1962,6 @@ fn u_pdep_charge(
             shape_a, shape_b,
         )))
         .saturating_add(stack);
-    let explicit = ferric_core::memory::resolve_budget(config.memory_budget_bytes).explicit_bytes();
     let allowance = budget::panel_budget_beside(explicit, resident);
     let nov = |s: budget::PeakEstimateShape| s.nocc.saturating_mul(s.nvir);
     let width = energy::unrestricted_panel_width(
@@ -2006,6 +1981,17 @@ fn u_pdep_charge(
     let drpa = resident.saturating_add(c.drpa_soft);
     let total = drpa.max(c.persistent.saturating_add(build));
     (total, c.ao_budget, allowance)
+}
+
+/// Both spins' planes with nothing released in between
+/// ([`budget::estimate_peak_bytes`] of each), and the part of them that is not
+/// frequency scratch.
+fn every_plane_at_once(shapes: [budget::PeakEstimateShape; 2]) -> (usize, usize) {
+    let sum = |f: &dyn Fn(budget::PeakEstimateShape) -> usize| {
+        shapes.iter().fold(0usize, |t, &s| t.saturating_add(f(s)))
+    };
+    let all = sum(&budget::estimate_peak_bytes);
+    (all, all.saturating_sub(sum(&budget::quad_scratch_bytes)))
 }
 
 /// The part of [`run_u_pdep_rpa`] after the two spin intermediates are built:
@@ -2182,39 +2168,41 @@ pub fn run_u_pdep_rpa_from_parts(
     }
 
     // Molecular-style ceiling check (per-spin sum, no AO tensor on this path).
-    let n_workers = rayon::current_num_threads().max(1);
-    let est = |nocc: usize, nvir: usize, need_inv: bool| {
-        budget::estimate_peak_bytes(budget::PeakEstimateShape {
-            naux,
-            nocc,
-            nvir,
-            n_quad: config.quadrature.n_points,
-            n_workers,
-            n_keep: naux,
-            grid: None,
-            nao: 0,
-            need_inv_dielectric: need_inv,
-        })
+    let shape = |nocc: usize, nvir: usize, need_inv: bool| budget::PeakEstimateShape {
+        naux,
+        nocc,
+        nvir,
+        n_quad: config.quadrature.n_points,
+        n_workers: 1, // the loops run as many as the budget has room for
+        n_keep: naux,
+        grid: None,
+        nao: 0,
+        need_inv_dielectric: need_inv,
     };
-    let total = est(inter_a.nocc, inter_a.nvir, config.need_inv_dielectric_freq)
-        .saturating_add(est(inter_b.nocc, inter_b.nvir, false));
+    let (total, resident) = every_plane_at_once([
+        shape(inter_a.nocc, inter_a.nvir, config.need_inv_dielectric_freq),
+        shape(inter_b.nocc, inter_b.nvir, false),
+    ]);
+    let limit = ferric_core::memory::resolve_budget(config.memory_budget_bytes);
     ferric_core::memory::check_alloc(
         &format!(
             "U-PDEP-RPA (from parts) preflight (naux={naux}, nocc_a={}, nvir_a={}, nocc_b={}, \
-             nvir_b={}, n_workers={n_workers})",
+             nvir_b={})",
             inter_a.nocc, inter_a.nvir, inter_b.nocc, inter_b.nvir
         ),
         total,
-        ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
+        limit.bytes,
     )?;
 
-    // Charged at full width above, so the loop runs at full width.
+    // Under a set budget the loop panels and fans out into what the planes
+    // above leave of it; otherwise it runs at full width.
+    let freq = budget::panel_budget_beside(limit.explicit_bytes(), resident);
     let r = u_pdep_rpa_core(
         inter_a,
         inter_b,
         (eps_occ_a, eps_vir_a),
         (eps_occ_b, eps_vir_b),
-        (config, energy::PanelAllowance::Unbudgeted),
+        (config, freq),
     )?;
     if !r.e_rpa.is_finite() {
         return err(format!("non-finite dRPA energy {}", r.e_rpa));
@@ -2378,6 +2366,7 @@ fn u_pdep_rpa_core(
             &freq_chan_b,
             qb,
             &quad_freqs,
+            freq,
         )?,
     };
 
@@ -2391,6 +2380,7 @@ fn u_pdep_rpa_core(
             &freq_chan_a,
             &freq_chan_b,
             &quad_freqs,
+            freq,
         )?),
         (true, Some(_)) => return Err(FerricError::General(
             "U-PDEP-RPA: need_inv_dielectric_freq cannot be honoured on the Laplace chi0_backend \
@@ -2480,47 +2470,57 @@ mod drpa_phase_tests {
         }
     }
 
-    /// Catches: the panel tier decided by the scratch of the live workers, so
-    /// that a pool with room for two workers' scratch but not eight ran full
-    /// width at two threads and panelled at eight (other last bits of ε̃).
+    /// Catches: the panel tier, or the pre-flight charge, decided by the
+    /// scratch of the live workers, so that a pool with room for two workers'
+    /// scratch but not eight ran full width at two threads and panelled at
+    /// eight (other last bits of ε̃), and a budget admitted at one thread was
+    /// refused at 64.
     #[test]
-    fn the_panel_tier_does_not_read_the_thread_count() {
-        let (naux, nocc, nvir) = (40, 5, 30);
-        let nov = nocc * nvir;
-        let charge = |n_workers: usize| {
-            let shape = budget::PeakEstimateShape {
-                naux,
-                nocc,
-                nvir,
-                n_quad: 16,
-                n_workers,
-                n_keep: naux,
-                grid: None,
-                nao: 0,
-                need_inv_dielectric: false,
-            };
-            let c = closed_shell_charge_of(
-                shape,
-                budget::EnergyRoutePlanes::AuxBasisLogDet,
-                true,
-                (1 << 30, None),
-            );
-            RpaPoolCharge::new(Reservation::inert("planes"), "t".into(), n_workers, c)
+    fn neither_the_charge_nor_the_panel_tier_reads_the_thread_count() {
+        let mol = Molecule::parse_xyz("2\nH2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
+        let prepared = |name: &str| {
+            PreparedBasis::new(&mol, &ferric_core::basis::bundled(name).unwrap()).unwrap()
         };
-        let (two, eight) = (charge(2).charge.drpa_soft, charge(8).charge.drpa_soft);
-        assert_eq!(eight, 4 * two);
-        let allowance = |n_workers: usize, room: usize| {
-            // Its own pool: other tests of this binary read the process one.
-            let pool = MemoryPool::with_capacity_bytes(room);
-            charge(n_workers).reserve_drpa_phase_in(Some(pool)).unwrap()
+        let (obs, dfbs) = (prepared("cc-pvdz"), prepared("cc-pvdz-ri"));
+        let config = PdepRpaConfig {
+            memory_budget_bytes: Some(1 << 30),
+            ..Default::default()
         };
-        let room = 2 * two;
-        assert!(two < room && room < eight, "vacuous budget");
-        let tight = allowance(2, room);
-        assert_eq!(tight, allowance(8, room));
-        let width = energy::panel_width(naux, nov, energy::panel_sizing_workers(), tight);
-        assert!(width < nov, "vacuous: width {width} of {nov}");
-        assert_eq!(allowance(2, eight), energy::PanelAllowance::Unbudgeted);
-        assert_eq!(allowance(8, eight), energy::PanelAllowance::Unbudgeted);
+        let planes = budget::EnergyRoutePlanes::AuxBasisLogDet;
+        let charge = || closed_shell_charge(&mol, &obs, &dfbs, &config, planes).unwrap();
+        let on = |threads: usize, room: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    // Its own pool: other tests of this binary read the process one.
+                    let pool = MemoryPool::with_capacity_bytes(room);
+                    let (_, c, allowance) = charge();
+                    let mut held = RpaPoolCharge::new(
+                        Reservation::inert("planes"),
+                        "t".into(),
+                        (c, allowance),
+                    );
+                    let tier = held.reserve_drpa_phase_in(Some(pool)).unwrap();
+                    (
+                        c.total,
+                        u_pdep_charge_bytes(&mol, &obs, &dfbs, &config).unwrap(),
+                        tier,
+                    )
+                })
+        };
+        let (shape, c, set) = charge();
+        let (naux, nov) = (shape.naux, shape.nocc * shape.nvir);
+        assert_eq!(c.drpa_soft, 8 * naux * (nov + naux), "one worker's scratch");
+        let width = |a| energy::panel_width(naux, nov, energy::panel_sizing_workers(), a);
+        assert_eq!(width(set), nov, "the set budget is ample");
+        for (room, full) in [(2 * c.drpa_soft, false), (8 * c.drpa_soft, true)] {
+            let one = on(1, room);
+            assert_eq!(width(one.2) == nov, full, "room {room}");
+            for threads in [4, 64] {
+                assert_eq!(on(threads, room), one, "{threads} threads, room {room}");
+            }
+        }
     }
 }

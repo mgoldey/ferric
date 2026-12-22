@@ -604,8 +604,8 @@ fn the_smallest_completing_pool_gives_the_same_bits_and_is_worker_independent() 
     // i.e. the first hard plane of the run is the one that does not fit, and
     // every later plane fits beside it or declines. MEASURED 2026-12-06
     // (water/STO-3G + cc-pVDZ-RI, naux = m = 84, nocc = 5, nvir = 2, nov = 10,
-    // n_quad = 8): 873_600 B at 2 workers, 900_480 B at 6, each exactly that
-    // hard charge.
+    // n_quad = 8): 873_600 B at 2 workers, 900_480 B at 6, each exactly the
+    // hard charge that then counted the pool's workers.
     //
     // History: until 8eb6856e9 the floor was that charge PLUS the in-core AO
     // tensor (naux * nao^2 * 8 = 32_928 B): the unpacked (P|mn) tier asked
@@ -616,24 +616,20 @@ fn the_smallest_completing_pool_gives_the_same_bits_and_is_worker_independent() 
     // run completes 32_928 B lower. That is the intended behaviour of that
     // fix, not a lost charge: the recompute tier holds no resident tensor.
     //
-    // The worker-dependent part is ferric-rpa's `clones` term inside
-    // `budget::estimate_peak_bytes`:
-    //
-    //   clones = min(n_quad, n_workers) * m * nov * 8 = 6_720 * min(8, w)
-    //
-    // a mandatory, worker-scaling charge in ferric-rpa's HARD half (only
-    // `quad_scratch_bytes` is split off as soft). What this test asserts is
-    // that ferric-gw adds nothing on top: the floor is exactly ferric-rpa's
-    // hard charge at this width, with NO room for this crate's QP scratch
+    // The `clones` term of `budget::estimate_peak_bytes` once grew the floor
+    // with the pool (min(8, w) copies of the projection). The preflight now
+    // charges ONE worker's copy and the loop runs as many as fit, so the floor
+    // is the same number on any pool. What this test asserts is that ferric-gw
+    // adds nothing on top either: NO room for this crate's QP scratch
     // (59_136 B at 6 workers). If the GW soft gate were greedy, the minimum
     // would have to grow by at least its own scratch.
-    let rpa_hard = |n_workers: usize| {
+    let rpa_hard = {
         let shape = ferric_rpa::budget::PeakEstimateShape {
             naux: RI_NAUX,
             nocc: 5,
             nvir: STO3G_NACT - 5,
             n_quad: n_quad_points(),
-            n_workers,
+            n_workers: 1,
             n_keep: RI_NAUX,
             grid: None,
             nao: STO3G_NACT,
@@ -649,20 +645,12 @@ fn the_smallest_completing_pool_gives_the_same_bits_and_is_worker_independent() 
     };
     assert_eq!(
         min,
-        rpa_hard(workers),
+        rpa_hard,
         "the smallest completing pool at {workers} workers is not ferric-rpa's preflight \
          hard charge. Above it: something else now hard-charges beside that plane (the AO \
          tensor would add {} B; this crate's QP scratch, the greedy-soft-gate signature, \
          {scratch} B). Below it: the preflight's hard plane shrank or stopped being charged.",
         RI_NAUX * STO3G_NACT * STO3G_NACT * 8
-    );
-    let rpa_clone_unit = RI_NAUX * (5 * (STO3G_NACT - 5)) * 8;
-    let rpa_spread = rpa_clone_unit * (n_quad_points().min(workers) - 1);
-    assert_eq!(
-        min - rpa_spread,
-        rpa_hard(1),
-        "the worker-INDEPENDENT floor moved: minimum {min} B at {workers} workers minus \
-         ferric-rpa's `clones` term ({rpa_spread} B) should be the one-worker floor"
     );
 }
 

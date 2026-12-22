@@ -247,6 +247,9 @@ pub enum BudgetSource {
     /// [`NOMINAL_BUDGET_BYTES`]: nothing set, and the figure sizes a numerical
     /// choice ([`resolve_numeric_budget`] only).
     Nominal,
+    /// The GPU's memory, not the host's: `[gpu] memory_gb`, else 80% of the
+    /// card's total (`gpu::pool::DevicePool::planned`).
+    Device,
 }
 
 impl BudgetSource {
@@ -260,6 +263,7 @@ impl BudgetSource {
             BudgetSource::AutoDetected => "auto (0.8 × available RAM)",
             BudgetSource::Fallback => "fallback (2 GiB)",
             BudgetSource::Nominal => "nominal (no budget set)",
+            BudgetSource::Device => "GPU ([gpu] memory_gb, else 80% of the card)",
         }
     }
 }

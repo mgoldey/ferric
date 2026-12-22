@@ -88,6 +88,7 @@ use crate::rimp2::{
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::timing::PhaseAccumulator;
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -465,7 +466,7 @@ pub fn run_mpi_ri_mp2(
 /// which every rank's MO-side panels fit its node share (below it the stage
 /// falls back to the replicated serial one) and `serial` is what the serial
 /// stage's own budget check asks for (below it the stage is refused). Both
-/// in bytes, at the current rayon width.
+/// in bytes, for one worker per rank: neither reads the thread count.
 #[doc(hidden)]
 pub fn mpi_ri_mp2_memory_figures(
     ctx: &ParallelContext,
@@ -478,15 +479,8 @@ pub fn mpi_ri_mp2_memory_figures(
     let nocc_total = mol.nelec() as usize / 2;
     let nocc = crate::rimp2::active_occ(nocc_total, config.frozen_core)?;
     let shape = (dfbs.nbasis(), nocc, nbas - nocc_total);
-    // At the width the stage runs at (its rank pool).
-    let (mine, serial) = on_rank_pool(ctx, || {
-        let workers = rayon::current_num_threads().max(1);
-        let mine = world_peaks(dfbs, shape, ctx.size, workers)[ctx.rank];
-        (
-            mine,
-            crate::rimp2::mo_side_need(shape.0, shape.1, shape.2, false).0,
-        )
-    })?;
+    let mine = world_peaks(dfbs, shape, ctx.size)[ctx.rank];
+    let serial = crate::rimp2::mo_side_need(shape.0, shape.1, shape.2, false).0;
     let local = ferric_core::parallel::local_ranks_per_node().max(1);
     let (full, _) = ctx.all_reduce_extremes(mine.full as f64);
     let (ring, _) = ctx.all_reduce_extremes(mine.ring as f64);
@@ -536,6 +530,9 @@ fn columns_flat(m: &Array2<f64>, (c0, c1): (usize, usize), out: &mut Vec<f64>) {
     }
 }
 
+/// What a narrowed pair loop reports.
+const PAIR_WIDTH: &str = "distributed RI-MP2 pair-energy g workers";
+
 /// The pair energies of one rank's owned occupied range, accumulated one
 /// ring block at a time.
 struct RingPairs<'a> {
@@ -544,6 +541,8 @@ struct RingPairs<'a> {
     eps: &'a [f64],
     first_occ: usize,
     nocc_total: usize,
+    /// Pair blocks live at once.
+    width: WorkerWidth,
 }
 
 impl RingPairs<'_> {
@@ -562,10 +561,10 @@ impl RingPairs<'_> {
         from: (usize, usize),
         partials: &mut [(f64, f64)],
     ) {
-        use rayon::prelude::*;
         let nvir = self.nvir;
         let eps_vir = &self.eps[self.nocc_total..self.nocc_total + nvir];
-        partials.par_iter_mut().enumerate().for_each(|(k, acc)| {
+        let tiles: Vec<_> = partials.iter_mut().enumerate().collect();
+        self.width.for_each_tile(PAIR_WIDTH, tiles, |(k, acc)| {
             let i = self.own.0 + k;
             let j0 = from.0.max(i);
             if j0 >= from.1 {
@@ -670,6 +669,7 @@ impl Tail<'_> {
             dims,
             None,
             own.0..own.1,
+            self.pairs.width,
         );
         acc.stop(tok);
         Ok(partials)
@@ -727,14 +727,29 @@ impl Tail<'_> {
 /// the pair energies, with the exchange buffers live beside it. The AO band
 /// is not here: its source keeps it under the band budget or spills it, as
 /// the serial path's does. Panels are sized with
-/// [`mo_side_alloc_bytes`](crate::rimp2::mo_side_alloc_bytes) and the `g`
-/// transient is counted per worker, as in the serial `check_mo_side_alloc`.
+/// [`mo_side_alloc_bytes`](crate::rimp2::mo_side_alloc_bytes) and ONE pair
+/// worker's `g` is counted, as in the serial `check_mo_side_alloc`: the peaks
+/// pick the route (all-to-all, ring, serial), the routes differ in the last
+/// bits, so no core count may enter. The pair loop then runs as many workers as
+/// fit ([`PanelPeaks::pair_width`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PanelPeaks {
     /// With the one-shot all-to-all tail.
     full: usize,
     /// With the ring tail.
     ring: usize,
+    /// The panels live during the pair energies and one worker's `g`, with the
+    /// all-to-all tail and with the ring.
+    pairs: [(usize, usize); 2],
+}
+
+impl PanelPeaks {
+    /// The pair-loop width a share of `budget` bytes holds on the chosen tail.
+    /// A schedule: every occupied orbital's partial is its own.
+    fn pair_width(&self, ring: bool, budget: usize) -> WorkerWidth {
+        let (resident, per_worker) = self.pairs[usize::from(ring)];
+        WorkerWidth::beside(per_worker, resident, budget)
+    }
 }
 
 /// Rank `rank`'s [`PanelPeaks`] (pure: shapes and ownership only).
@@ -743,7 +758,6 @@ fn panel_peaks(
     rows: usize,
     (dcols, owners): (&[(usize, usize)], &[(usize, usize)]),
     rank: usize,
-    workers: usize,
 ) -> PanelPeaks {
     // `r x c` doubles.
     let p = |r: usize, c: usize| crate::rimp2::mo_side_alloc_bytes(r, 1, c, false);
@@ -771,34 +785,37 @@ fn panel_peaks(
         0
     };
     let recv = p(naux, tail - n.min(tail));
-    let full = [
-        p(naux, w) + lower * p(naux, n) + recv, // dressed + tail send + tail receive
-        p(naux, w) + recv + p(naux, tail),      // ... + the assembled tail
-        p(naux, tail) + workers.saturating_mul(p(nvir, tail)), // tail + g per worker
-    ]
-    .into_iter()
-    .fold(common, usize::max);
     let block = owners[rank + 1..]
         .iter()
         .map(|o| (o.1 - o.0) * nvir)
         .max()
         .unwrap_or(0);
-    let ring = [
-        p(naux, w) + p(naux, n), // dressed + the owned copy
-        p(naux, n) + p(naux, block) + workers.saturating_mul(p(nvir, n.max(block))),
+    let pairs = [
+        (p(naux, tail), p(nvir, tail)),
+        (p(naux, n) + p(naux, block), p(nvir, n.max(block))),
+    ];
+    let full = [
+        p(naux, w) + lower * p(naux, n) + recv, // dressed + tail send + tail receive
+        p(naux, w) + recv + p(naux, tail),      // ... + the assembled tail
+        pairs[0].0 + pairs[0].1,                // tail + one worker's g
     ]
     .into_iter()
     .fold(common, usize::max);
-    PanelPeaks { full, ring }
+    let ring = [
+        p(naux, w) + p(naux, n), // dressed + the owned copy
+        pairs[1].0 + pairs[1].1,
+    ]
+    .into_iter()
+    .fold(common, usize::max);
+    PanelPeaks { full, ring, pairs }
 }
 
-/// Every rank's [`PanelPeaks`] in a world of `size` ranks of `workers`
-/// threads (the partition of [`distributed`]).
+/// Every rank's [`PanelPeaks`] in a world of `size` ranks (the partition of
+/// [`distributed`]).
 fn world_peaks(
     dfbs: &PreparedBasis,
     (naux, nocc, nvir): (usize, usize, usize),
     size: usize,
-    workers: usize,
 ) -> Vec<PanelPeaks> {
     let bands = aux_shell_bands(dfbs, size);
     let owners = occupied_owners(nocc, nvir, naux, size);
@@ -806,7 +823,7 @@ fn world_peaks(
     (0..size)
         .map(|r| {
             let rows = bands[r].1 .1 - bands[r].1 .0;
-            panel_peaks((naux, nocc, nvir), rows, (&dcols, &owners), r, workers)
+            panel_peaks((naux, nocc, nvir), rows, (&dcols, &owners), r)
         })
         .collect()
 }
@@ -881,13 +898,11 @@ fn distributed(
 
     // The panels' plan, agreed before any of them exists. The ring runs when
     // some rank's full tail would pass its share (or a test forces it).
-    let workers = rayon::current_num_threads().max(1);
     let peaks = panel_peaks(
         (naux, nocc, nvir),
         aux_rows.1 - aux_rows.0,
         (&dcols, &owners),
         rank,
-        workers,
     );
     let forced = FORCE_TAIL_RING.load(std::sync::atomic::Ordering::Relaxed);
     let ring = !ctx.all_true(
@@ -897,8 +912,8 @@ fn distributed(
     let need = if ring { peaks.ring } else { peaks.full };
     let (most, _) = ctx.all_reduce_extremes(need as f64);
     if !ctx.all_true(need <= band_budget, "RI-MP2: the ring fit") {
-        // The serial stage's own check, with the largest worker count of any
-        // rank, so every rank returns the same verdict (and message).
+        // The serial stage's own check, with the largest need of any rank, so
+        // every rank returns the same verdict (and message).
         let (serial, workers) = crate::rimp2::mo_side_need(naux, nocc, nvir, false);
         let (serial, _) = ctx.all_reduce_extremes(serial as f64);
         let (workers, _) = ctx.all_reduce_extremes(workers as f64);
@@ -1047,6 +1062,7 @@ fn distributed(
             eps,
             first_occ: dims.2,
             nocc_total: dims.3,
+            width: peaks.pair_width(ring, band_budget),
         },
     };
     let partials = if ring {
@@ -1092,7 +1108,7 @@ fn distributed(
 mod partition_tests {
     use super::{
         contiguous_cost_split, dressing_columns, dressing_columns_all, occupied_owners,
-        panel_peaks, world_peaks,
+        panel_peaks, world_peaks, RingPairs, WorkerWidth,
     };
 
     #[test]
@@ -1154,7 +1170,7 @@ mod partition_tests {
         let owners = occupied_owners(nocc, nvir, naux, 2);
         let dcols = dressing_columns_all(&owners, nvir, nocc * nvir);
         let w0 = dcols[0].1 - dcols[0].0;
-        let p0 = panel_peaks((naux, nocc, nvir), 1250, (&dcols, &owners), 0, 1);
+        let p0 = panel_peaks((naux, nocc, nvir), 1250, (&dcols, &owners), 0);
         let budget = 256usize << 20;
         assert!(
             2 * 8 * naux * w0 > budget,
@@ -1175,14 +1191,14 @@ mod partition_tests {
         let owners = occupied_owners(nocc, nvir, naux, 3);
         assert_eq!(owners[2], (1, 1));
         let dcols = dressing_columns_all(&owners, nvir, nocc * nvir);
-        let p = panel_peaks((naux, nocc, nvir), 28, (&dcols, &owners), 2, 4);
+        let p = panel_peaks((naux, nocc, nvir), 28, (&dcols, &owners), 2);
         let transpose = 8 * 28 * (nocc * nvir + dcols.iter().map(|c| c.1 - c.0).sum::<usize>());
         assert_eq!((p.full, p.ring), (transpose, transpose));
     }
 
     /// Not a check: prints the smallest budget at which C12H26 / cc-pVDZ
-    /// (cc-pVDZ-RI, all electrons) runs distributed at 2 ranks x 3 threads
-    /// and 6 x 1 on one node, and the serial stage's own requirement.
+    /// (cc-pVDZ-RI, all electrons) runs distributed at 2 and at 6 ranks on one
+    /// node, and the serial stage's own requirement.
     #[test]
     #[ignore = "prints memory figures"]
     fn c12_distributed_budget_figures() {
@@ -1201,22 +1217,89 @@ mod partition_tests {
         let (obs, dfbs) = (bs("cc-pvdz"), bs("cc-pvdz-ri"));
         let nocc = mol.nelec() as usize / 2;
         let shape = (dfbs.nbasis(), nocc, obs.nbasis() - nocc);
-        for (ranks, threads) in [(2, 3), (6, 1)] {
-            let peaks = world_peaks(&dfbs, shape, ranks, threads);
+        for ranks in [2, 6] {
+            let peaks = world_peaks(&dfbs, shape, ranks);
             let full = peaks.iter().map(|p| p.full).max().unwrap();
             let ring = peaks.iter().map(|p| p.ring).max().unwrap();
-            let serial = crate::rimp2::mo_side_alloc_bytes(shape.0, shape.1, shape.2, false)
-                + threads * 8 * shape.1 * shape.2 * shape.2;
+            let serial = crate::rimp2::mo_side_need(shape.0, shape.1, shape.2, false).0;
             eprintln!(
-                "C12H26/cc-pVDZ (naux, nocc, nvir) {shape:?} at {ranks}x{threads}: distributed \
+                "C12H26/cc-pVDZ (naux, nocc, nvir) {shape:?} at {ranks} ranks: distributed \
                  from a budget of {:.1} MB (all-to-all tail {:.1} MB, ring {:.1} MB: the \
                  largest rank's peak x {ranks} ranks on the node); the serial stage's check \
-                 ({threads} workers) {:.1} MB",
+                 {:.1} MB",
                 (full.min(ring) * ranks) as f64 / 1e6,
                 (full * ranks) as f64 / 1e6,
                 (ring * ranks) as f64 / 1e6,
                 serial as f64 / 1e6
             );
+        }
+    }
+
+    /// Catches: the tail route decided by the worker count (the peaks charged
+    /// one `g` per thread, so a share that ran the all-to-all at one thread ran
+    /// the ring, or the serial stage, at 64), and a pair width that overruns the
+    /// share or drops below one worker.
+    #[test]
+    fn the_tail_route_and_the_pair_width_come_from_the_share() {
+        let (naux, nocc, nvir) = (300, 12, 40);
+        let owners = occupied_owners(nocc, nvir, naux, 2);
+        let dcols = dressing_columns_all(&owners, nvir, nocc * nvir);
+        let on = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| panel_peaks((naux, nocc, nvir), 150, (&dcols, &owners), 0))
+        };
+        let peaks = on(1);
+        for threads in [4, 64] {
+            assert_eq!(on(threads), peaks, "{threads} threads");
+        }
+        for (ring, need) in [(false, peaks.full), (true, peaks.ring)] {
+            let (resident, g) = peaks.pairs[usize::from(ring)];
+            assert!(g > 0 && resident + g <= need);
+            for budget in [need, resident + 5 * g + g / 2] {
+                let w = peaks.pair_width(ring, budget).width;
+                assert!(w >= 1 && resident + w * g <= budget, "{ring} {budget}: {w}");
+            }
+            assert_eq!(peaks.pair_width(ring, resident + 5 * g + g / 2).width, 5);
+        }
+    }
+
+    /// One ring step gives the same partials at any width and on any pool.
+    #[test]
+    fn ring_pairs_have_the_same_bits_at_any_width() {
+        let (naux, nocc, nvir) = (13usize, 7usize, 5usize);
+        let b = ndarray::Array2::from_shape_fn((naux, nocc * nvir), |(p, c)| {
+            ((p * 31 + c * 17) % 29) as f64 * 0.02 - 0.25
+        });
+        let eps: Vec<f64> = (0..nocc + nvir).map(|k| 0.27 * k as f64 - 2.0).collect();
+        let at = |threads: usize, width: WorkerWidth| {
+            let pairs = RingPairs {
+                own: (0, nocc),
+                nvir,
+                eps: &eps,
+                first_occ: 0,
+                nocc_total: nocc,
+                width,
+            };
+            let mut partials = vec![(0.0, 0.0); nocc];
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| pairs.add(b.view(), b.view(), (0, nocc), &mut partials));
+            partials
+                .iter()
+                .flat_map(|p| [p.0.to_bits(), p.1.to_bits()])
+                .collect::<Vec<u64>>()
+        };
+        let one = at(1, WorkerWidth::UNBOUNDED);
+        assert!(one.iter().any(|&x| f64::from_bits(x).abs() > 1e-6));
+        for threads in [1, 4, 64] {
+            for width in [WorkerWidth::beside(8, 0, 8), WorkerWidth::UNBOUNDED] {
+                assert_eq!(at(threads, width), one, "{threads} threads, {width:?}");
+            }
         }
     }
 

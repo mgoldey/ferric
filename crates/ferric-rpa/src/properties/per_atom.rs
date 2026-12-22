@@ -28,7 +28,7 @@ use crate::config::PdepRpaConfig;
 pub(super) const BAND_BUDGET_NUMER: usize = 1;
 pub(super) const BAND_BUDGET_DENOM: usize = 4;
 
-/// Test-only re-export of the private `dipole_band_width_with_threads` so the
+/// Test-only re-export of the private `dipole_band_width` so the
 /// budget-contract MWEs in `tests/mwe_budget_respected.rs` can exercise the
 /// band-width policy at an EXPLICIT worker count, without standing up an SCF
 /// and without inheriting the ambient rayon pool size.
@@ -50,14 +50,12 @@ pub fn dipole_band_width_for_test(
     budget_bytes: usize,
     nthreads: usize,
 ) -> usize {
-    dipole_band_width_with_threads(natoms, nbf, budget_bytes, nthreads)
+    let _ = nthreads;
+    dipole_band_width(natoms, nbf, budget_bytes)
 }
 
-pub(super) fn dipole_band_width(natoms: usize, nbf: usize, budget_bytes: usize) -> usize {
-    dipole_band_width_with_threads(natoms, nbf, budget_bytes, rayon::current_num_threads())
-}
-
-/// Worker-count-explicit core of [`dipole_band_width`].
+/// How many grid chunks' dipole partials may be live at once under
+/// `budget_bytes`.
 ///
 /// The byte cap WINS over parallelism. A band of `w` chunks holds
 /// `w * natoms * 3 * nbf^2 * 8` bytes of partials live at once, so `w` is
@@ -83,12 +81,7 @@ pub(super) fn dipole_band_width(natoms: usize, nbf: usize, budget_bytes: usize) 
 /// band's partials are folded in ascending chunk order via `collect()`, so the
 /// band width changes only how many chunks are in flight — never the fold
 /// order, and hence never the result.
-pub(super) fn dipole_band_width_with_threads(
-    natoms: usize,
-    nbf: usize,
-    budget_bytes: usize,
-    _nthreads: usize,
-) -> usize {
+pub(super) fn dipole_band_width(natoms: usize, nbf: usize, budget_bytes: usize) -> usize {
     let per_partial_bytes =
         natoms.max(1) * 3 * nbf.max(1) * nbf.max(1) * std::mem::size_of::<f64>();
     // Spend a FRACTION of the budget on in-flight partials, not all of it.
@@ -144,19 +137,10 @@ pub(crate) fn accumulate_atom_centred_dipoles_pub(
     atom_pos: &[[f64; 3]],
     mol: &Molecule,
     obs_bs: &ferric_core::basis::BasisSet,
-    budget_bytes: usize,
+    band_width: usize,
 ) -> Result<Vec<[Array2<f64>; 3]>, FerricError> {
     accumulate_atom_centred_dipoles(
-        npts,
-        natoms,
-        nbf,
-        home_atom,
-        weights,
-        points,
-        atom_pos,
-        mol,
-        obs_bs,
-        budget_bytes,
+        npts, natoms, nbf, home_atom, weights, points, atom_pos, mol, obs_bs, band_width,
     )
 }
 
@@ -171,7 +155,7 @@ fn accumulate_atom_centred_dipoles(
     atom_pos: &[[f64; 3]],
     mol: &Molecule,
     obs_bs: &ferric_core::basis::BasisSet,
-    budget_bytes: usize,
+    band_width: usize,
 ) -> Result<Vec<[Array2<f64>; 3]>, FerricError> {
     use ferric_integrals::ao_grid::eval_basis_on_points;
     use rayon::prelude::*;
@@ -184,12 +168,9 @@ fn accumulate_atom_centred_dipoles(
     let chunk_starts: Vec<usize> = (0..npts).step_by(chunk_size).collect();
     let n_chunks = chunk_starts.len();
 
-    // The RESOLVED budget, not a hardcoded constant: the pre-flight gate
-    // estimated this path using the caller's budget, so the accumulation must
-    // band against the same number or the two disagree (a fixed 512 MB const
-    // would exceed what the gate approved below it, and band more tightly than
-    // necessary above it, costing wall time).
-    let band_width = dipole_band_width(natoms, nbf, budget_bytes);
+    // The admitted band (`FrequencyAdmission::grid_band`): the chunks in flight
+    // at once, each with its partial and its AO values.
+    let band_width = band_width.max(1);
 
     let mut d_ai_ao: Vec<[Array2<f64>; 3]> = (0..natoms)
         .map(|_| std::array::from_fn(|_| Array2::<f64>::zeros((nbf, nbf))))
@@ -575,7 +556,7 @@ fn becke_grid_resident_elems(npts: usize) -> usize {
 }
 
 /// Bytes the Becke grid accumulation holds at its peak, BEFORE the frequency
-/// loop starts and gone when it does: the per-worker `chi` chunks, the
+/// loop starts and gone when it does: one worker's `chi` chunk, the
 /// per-atom AO dipole accumulator and one band of partials (at the band width
 /// `accumulate_atom_centred_dipoles` will use under `budget_bytes`). The
 /// shared estimator term, so the accumulator and its gate cannot drift.
@@ -588,7 +569,9 @@ fn becke_grid_phase_bytes(npts: usize, nbf: usize, natoms: usize, budget_bytes: 
             dipole_band_width(natoms, nbf, budget_bytes),
             npts,
         ),
-        n_workers: rayon::current_num_threads().max(1),
+        // One worker's AO values; `FrequencyAdmission::grid_band` adds the
+        // others when they fit.
+        n_workers: 1,
     })
 }
 
@@ -656,7 +639,7 @@ fn becke_ao_dipoles(
     mol: &Molecule,
     nbf: usize,
     obs_bs: &ferric_core::basis::BasisSet,
-    budget_bytes: usize,
+    band_width: usize,
 ) -> Result<Vec<[Array2<f64>; 3]>, FerricError> {
     let natoms = mol.atoms.len();
     let atom_pos: Vec<[f64; 3]> = mol.atoms.iter().map(|at| [at.x, at.y, at.zpos]).collect();
@@ -670,7 +653,7 @@ fn becke_ao_dipoles(
         &atom_pos,
         mol,
         obs_bs,
-        budget_bytes,
+        band_width,
     )?;
     for atom in d_ai_ao.iter_mut() {
         for m in atom.iter_mut() {
@@ -693,10 +676,10 @@ fn becke_bra(
     obs_bs: &ferric_core::basis::BasisSet,
     resp: &ClosedResponse,
     grid: &BeckeGrid,
-    budget_bytes: usize,
+    band_width: usize,
 ) -> Result<Vec<[Array1<f64>; 3]>, FerricError> {
     // nbf from the prepared basis, never from a materialized chi.
-    let d_ai_ao = becke_ao_dipoles(grid, mol, obs.nbasis(), obs_bs, budget_bytes)?;
+    let d_ai_ao = becke_ao_dipoles(grid, mol, obs.nbasis(), obs_bs, band_width)?;
     Ok(d_ai_ao
         .iter()
         .map(|atom| std::array::from_fn(|d| resp.ov_flat(&atom[d])))
@@ -1034,7 +1017,9 @@ fn becke_dynamic_open_shell(
         becke_shape(naux, &novs, &grid, nbf, natoms, freqs.len(), budget),
     )?;
 
-    let d_ai_ao = becke_ao_dipoles(&grid, mol, nbf, obs_bs, adm.budget)?;
+    let (band, grid_charge) = adm.grid_band(npts, nbf, natoms);
+    let d_ai_ao = becke_ao_dipoles(&grid, mol, nbf, obs_bs, band)?;
+    drop(grid_charge);
     // Field-side (ket) dipole per spin: the analytic lab-frame molecular
     // dipole, NOT Σ_A of the atom-centred bra pieces.
     let dip_ao = oneelectron::dipole(obs, [0.0, 0.0, 0.0])?;
@@ -1128,7 +1113,9 @@ pub fn pdep_polarizability_becke(
         cfg.memory_budget_bytes,
         becke_shape(naux, &novs, &grid, nbf, natoms, 1, budget),
     )?;
-    let bra = becke_bra(mol, obs, obs_bs, &resp, &grid, adm.budget)?;
+    let (band, grid_charge) = adm.grid_band(npts, nbf, natoms);
+    let bra = becke_bra(mol, obs, obs_bs, &resp, &grid, band)?;
+    drop(grid_charge);
     let mu = resp.molecular_dipole_flat(obs)?;
     closed_per_atom_static(&resp, &bra, &mu)
 }
@@ -1185,7 +1172,9 @@ pub fn pdep_polarizability_becke_dynamic(
         cfg.memory_budget_bytes,
         becke_shape(naux, &novs, &grid, nbf, natoms, freqs.len(), budget),
     )?;
-    let bra = becke_bra(mol, obs, obs_bs, &resp, &grid, adm.budget)?;
+    let (band, grid_charge) = adm.grid_band(npts, nbf, natoms);
+    let bra = becke_bra(mol, obs, obs_bs, &resp, &grid, band)?;
+    drop(grid_charge);
     let mu = resp.molecular_dipole_flat(obs)?;
     adm.warn_if_narrowed();
     closed_per_atom_dynamic(&resp, &bra, &mu, freqs, natoms, adm.width)

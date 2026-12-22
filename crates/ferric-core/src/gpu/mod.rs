@@ -352,11 +352,25 @@ fn default_pool_capacity(settings: &GpuSettings, info: &GpuInfo) -> usize {
         .unwrap_or((info.free_bytes as f64 * 0.8) as usize)
 }
 
+/// The ceiling routes and block widths are decided from: `memory_gb` if set,
+/// otherwise 80% of the card's total, so that what other programs hold on the
+/// card does not enter.
+#[cfg(feature = "gpu")]
+fn planned_pool_capacity(settings: &GpuSettings, info: &GpuInfo) -> usize {
+    settings
+        .memory_gb
+        .map(|g| (g * 1e9) as usize)
+        .unwrap_or((info.total_bytes as f64 * 0.8) as usize)
+}
+
 /// Size and install the process-wide pool (first install wins); optionally announce it.
 fn install_default_pool(settings: &GpuSettings, info: &GpuInfo, announce: bool) {
     #[cfg(feature = "gpu")]
     {
-        let p = pool::DevicePool::with_capacity_bytes(default_pool_capacity(settings, info));
+        let p = pool::DevicePool::with_planned_bytes(
+            default_pool_capacity(settings, info),
+            planned_pool_capacity(settings, info),
+        );
         let gb = p.capacity_bytes() as f64 / 1e9;
         if POOL.set(p).is_ok() && announce {
             eprintln!("[ferric] gpu: device pool {gb:.2} GB");

@@ -228,14 +228,18 @@ every worker count because every even band width rounds identically
 (`ferric-tensors/src/einsum.rs`, test `row_banded_gemm_is_thread_count_independent`).
 Section @sec:tensors-reproducibility explains why the width has to be even.
 
-The serial BLAS thread count is the one exception. With
-`blas_threads = 1` results are bit-identical across thread counts. Any other
-value lets OpenBLAS split reductions by thread count, which moves energies at
-the last bit; the user guide puts the size at about $10^{-13}$ Ha. Since the
-default serial count is the rayon pool size (@sec:determinism-and-memory-blas-thread-counts), changing
-`RAYON_NUM_THREADS` alone also changes the serial count. For two runs that
-must agree bit for bit at different `RAYON_NUM_THREADS`, set
-`blas_threads = 1`.
+The serial BLAS thread count is the one exception. OpenBLAS splits a product
+or a factorization by its thread count and does not promise that two splits
+round alike. With `blas_threads = 1` every BLAS call runs on one thread, and
+results have the same bits at any `RAYON_NUM_THREADS` on one machine and one
+build. The row bands above are the only cut that then still follows the thread
+count, and their equality is tested, not documented by OpenBLAS. Any other
+value moves energies at the last bits; the user guide puts the usual size at
+about $10^{-13}$ Ha, which is not a bound, since an iterative solver may stop
+one iteration earlier or later. The default serial count is the rayon pool size
+(@sec:determinism-and-memory-blas-thread-counts), so changing
+`RAYON_NUM_THREADS` changes both. OpenBLAS also chooses its kernels by CPU
+model, so another CPU can change the last bits at any setting.
 
 What "the same" means across machines is weaker. A different BLAS or CPU can
 round differently, so a test that compares to a stored golden energy uses a

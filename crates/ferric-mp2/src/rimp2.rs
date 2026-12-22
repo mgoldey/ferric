@@ -2006,7 +2006,21 @@ pub fn spin_components_from_b_ov(
     first_occ: usize,
     nocc_total: usize,
 ) -> SpinComponents {
-    spin_components_from_b_ov_kappa_f64(b_ov, eps, nocc, nvir, first_occ, nocc_total, None)
+    let dims = (nocc, nvir, first_occ, nocc_total);
+    spin_components_from_b_ov_at_width(b_ov, eps, dims, WorkerWidth::UNBOUNDED)
+}
+
+/// [`spin_components_from_b_ov`] with at most `width` pair blocks live at once
+/// on the CPU, for a caller whose budget holds fewer than the pool's workers.
+/// `dims` is `(nocc, nvir, first_occ, nocc_total)`. The bits do not depend on
+/// the width.
+pub fn spin_components_from_b_ov_at_width(
+    b_ov: &Array2<f64>,
+    eps: &[f64],
+    dims: (usize, usize, usize, usize),
+    width: WorkerWidth,
+) -> SpinComponents {
+    dispatch_spin_components(b_ov, eps, dims, None, false, width)
 }
 
 /// [`spin_components_from_b_ov`] with optional κ-regularization. `None`
@@ -2250,14 +2264,7 @@ fn spin_components_from_blocks<F>(
 where
     F: Fn(usize) -> Array2<f64> + Sync,
 {
-    let n = dims.0;
-    let mut partials = Vec::with_capacity(n);
-    ferric_core::worker_width::ordered_waves(
-        n,
-        width.wave_len(G_I_WIDTH, n),
-        |i| pair_partial(&pair_block, eps, dims, kappa, i),
-        |_, p| partials.push(p),
-    );
+    let partials = pair_partials_from_blocks(pair_block, eps, dims, kappa, 0..dims.0, width);
     sum_pair_partials(&partials)
 }
 
@@ -2283,23 +2290,28 @@ pub(crate) fn sum_pair_partials(partials: &[(f64, f64)]) -> SpinComponents {
 /// for the occupied indices `occ` only (in order), `pair_block(i)` giving
 /// `g_i[a, (j−i)·nvir + b] = (ia|jb)` for `j >= i`. The serial path asks for
 /// `0..nocc`; an MPI rank asks for the occupied range it owns, from its own
-/// copy of the `j >= i` tail (`crate::mpi_rimp2`).
+/// copy of the `j >= i` tail (`crate::mpi_rimp2`). At most `width` blocks are
+/// live at once; the partials do not depend on it.
 pub(crate) fn pair_partials_from_blocks<F>(
     pair_block: F,
     eps: &[f64],
-    (nocc, nvir, first_occ, nocc_total): (usize, usize, usize, usize),
+    dims: (usize, usize, usize, usize),
     kappa: Option<f64>,
     occ: std::ops::Range<usize>,
+    width: WorkerWidth,
 ) -> Vec<(f64, f64)>
 where
     F: Fn(usize) -> Array2<f64> + Sync,
 {
-    use rayon::prelude::*;
-    assert!(occ.end <= nocc, "pair partials: occupied range past nocc");
-    let dims = (nocc, nvir, first_occ, nocc_total);
-    occ.into_par_iter()
-        .map(|i| pair_partial(&pair_block, eps, dims, kappa, i))
-        .collect()
+    assert!(occ.end <= dims.0, "pair partials: occupied range past nocc");
+    let mut partials = Vec::with_capacity(occ.len());
+    ferric_core::worker_width::ordered_waves(
+        occ.len(),
+        width.wave_len(G_I_WIDTH, occ.len()),
+        |k| pair_partial(&pair_block, eps, dims, kappa, occ.start + k),
+        |_, p| partials.push(p),
+    );
+    partials
 }
 
 /// The `(e_os_i, e_ss_i)` partial of occupied `i` from its block
@@ -2390,23 +2402,24 @@ pub fn signed_pair_block(
 
 /// Closed-shell MP2 spin components of a signed factor (see [`SignedBOv`]):
 /// the pair loop of [`spin_components_from_b_ov_kappa_cpu`] with each `g_i`
-/// from [`signed_pair_block`]. CPU only, no κ-regularization.
+/// from [`signed_pair_block`], at most `width` of them live at once (the bits
+/// do not depend on it). CPU only, no κ-regularization. `dims` is
+/// `(nocc, nvir, first_occ, nocc_total)`.
 pub fn spin_components_from_signed_b_ov(
     f: SignedBOv,
     eps: &[f64],
-    nocc: usize,
-    nvir: usize,
-    first_occ: usize,
-    nocc_total: usize,
+    dims: (usize, usize, usize, usize),
+    width: WorkerWidth,
 ) -> SpinComponents {
+    let (nocc, nvir, ..) = dims;
     assert_eq!(f.pos.ncols(), nocc * nvir, "signed factor: pos width");
     assert_eq!(f.neg.ncols(), nocc * nvir, "signed factor: neg width");
     spin_components_from_blocks(
         |i| signed_pair_block(f, i * nvir..(i + 1) * nvir, f, i * nvir..),
         eps,
-        (nocc, nvir, first_occ, nocc_total),
+        dims,
         None,
-        WorkerWidth::UNBOUNDED,
+        width,
     )
 }
 
@@ -2561,6 +2574,9 @@ pub struct Mp2Intermediates {
     /// (the analytic RI-dRPA gradient), whose `t2` is empty. `None` for every
     /// MP2 builder, where `x` is built from `t2` and [`Self::spin_scaling`].
     pub x_ov_given: Option<Array2<f64>>,
+    /// The memory budget the run was given, `None` when unset: the gradient
+    /// loops on these intermediates run as many workers as it leaves room for.
+    pub(crate) memory_budget_bytes: Option<usize>,
     /// RAII charge against the shared [`MemoryPool`](ferric_core::memory::pool::MemoryPool)
     /// for `b_ov` + `b_oo` + `b_vv`, held for as long as those tensors are.
     ///
@@ -2629,6 +2645,7 @@ impl Mp2Intermediates {
             e_mp2,
             spin_scaling: SpinScaling::MP2,
             x_ov_given: None,
+            memory_budget_bytes: None,
             _charge: ferric_core::memory::pool::Reservation::inert(
                 "MP2 intermediates (repackaged, charged by the builder)",
             ),
@@ -2694,14 +2711,19 @@ impl Mp2Intermediates {
     pub(crate) fn x_ov(&self) -> Result<std::borrow::Cow<'_, Array2<f64>>, FerricError> {
         Ok(match &self.x_ov_given {
             Some(x) => std::borrow::Cow::Borrowed(x),
-            None => std::borrow::Cow::Owned(crate::zvector::build_x_ov_weighted_panels(
-                &mut self.t2_panels()?,
-                &self.b_ov,
-                self.nocc,
-                self.nvir,
-                self.naux,
-                self.spin_scaling,
-            )?),
+            None => {
+                use crate::zvector::{build_x_ov_weighted_panels, x_ov_width, X_OV_WIDTH};
+                let width = x_ov_width(self.naux, self.nocc, self.nvir, self.memory_budget_bytes);
+                let _charge = width.charge_soft(X_OV_WIDTH, self.nocc);
+                std::borrow::Cow::Owned(build_x_ov_weighted_panels(
+                    &mut self.t2_panels()?,
+                    &self.b_ov,
+                    (self.nocc, self.nvir),
+                    self.naux,
+                    self.spin_scaling,
+                    width,
+                )?)
+            }
         })
     }
 
@@ -3475,6 +3497,7 @@ fn compute_mp2_intermediates_impl(
         e_mp2: e_os + e_ss,
         spin_scaling: SpinScaling::MP2,
         x_ov_given: None,
+        memory_budget_bytes: config.memory_budget_bytes,
         _charge: blocks_charge,
     })
 }
@@ -5126,15 +5149,21 @@ pub(crate) mod store_tests {
                 let x_mp2 = crate::zvector::build_x_ov_weighted_panels(
                     &mut t,
                     &b,
-                    nocc,
-                    nvir,
+                    (nocc, nvir),
                     naux,
                     SpinScaling::MP2,
+                    WorkerWidth::UNBOUNDED,
                 )
                 .unwrap();
-                let x_scs =
-                    crate::zvector::build_x_ov_weighted_panels(&mut t, &b, nocc, nvir, naux, scs)
-                        .unwrap();
+                let x_scs = crate::zvector::build_x_ov_weighted_panels(
+                    &mut t,
+                    &b,
+                    (nocc, nvir),
+                    naux,
+                    scs,
+                    WorkerWidth::beside(8, 0, 0),
+                )
+                .unwrap();
                 let got = vec![
                     bits(&p_oo),
                     bits(&p_vv),
@@ -5154,13 +5183,18 @@ pub(crate) mod store_tests {
                         bits(&crate::zvector::build_x_ov_weighted(
                             &flat,
                             &b,
-                            nocc,
-                            nvir,
+                            (nocc, nvir),
                             naux,
                             SpinScaling::MP2,
+                            WorkerWidth::UNBOUNDED,
                         )),
                         bits(&crate::zvector::build_x_ov_weighted(
-                            &flat, &b, nocc, nvir, naux, scs,
+                            &flat,
+                            &b,
+                            (nocc, nvir),
+                            naux,
+                            scs,
+                            WorkerWidth::UNBOUNDED,
                         )),
                     ];
                     assert_eq!(got, want, "{tier:?}: one panel vs the flat routines");
@@ -5206,7 +5240,9 @@ pub(crate) mod store_tests {
         };
         let x_ov = Array2::from_shape_fn((naux, nov), |_| r());
         let bits = |a: &Array2<f64>| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        let consume = |b: &mut Panels<'_>| build_imat_ri_panels(&x_ov, b, &orb).unwrap();
+        let consume = |b: &mut Panels<'_>| {
+            build_imat_ri_panels(&x_ov, b, &orb, WorkerWidth::UNBOUNDED).unwrap()
+        };
 
         // The whole tensor, and the same values as memory panels of 8 rows.
         let whole = compute_b_full_mo(&obs, &dfbs, op, c).unwrap();

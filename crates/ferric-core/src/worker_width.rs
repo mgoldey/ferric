@@ -99,6 +99,66 @@ impl WorkerWidth {
         }
     }
 
+    /// The fan-out of a loop that must run whatever is left: as many workers as
+    /// the budget resolved from `explicit` and the process pool leave beside
+    /// `resident_bytes` still to be allocated, at least one. It reads live
+    /// memory, so it may set only how many workers run: hand it to
+    /// [`WorkerWidth::for_each_tile`], [`WorkerWidth::wave_len`] or a wave
+    /// runner, never to a block length.
+    pub fn beside_live(
+        per_worker_bytes: usize,
+        resident_bytes: usize,
+        explicit: Option<usize>,
+    ) -> Self {
+        let free = crate::memory::budget_left_now(explicit)
+            .min(pool::global_available_bytes().unwrap_or(usize::MAX));
+        Self::beside(per_worker_bytes, resident_bytes, free)
+    }
+
+    /// The arithmetic of [`WorkerWidth::beside_live`] at `free_bytes`.
+    #[must_use]
+    pub fn beside(per_worker_bytes: usize, resident_bytes: usize, free_bytes: usize) -> Self {
+        Self {
+            width: usize::MAX,
+            floor_bytes: resident_bytes.saturating_add(per_worker_bytes),
+            per_worker_bytes,
+            budget_bytes: free_bytes,
+        }
+        .within(free_bytes.saturating_sub(resident_bytes))
+    }
+
+    /// [`WorkerWidth::charge`] that records what fits and never refuses: for
+    /// the width of [`WorkerWidth::beside_live`].
+    pub fn charge_soft(&self, what: &'static str, n: usize) -> Reservation {
+        pool::try_reserve_global(what, self.bytes_at(self.live_workers(what, n)))
+            .unwrap_or_else(|| Reservation::inert(what))
+    }
+
+    /// Run `body(tile)` over owned `tiles` at this width ([`tile_waves`] of
+    /// [`WorkerWidth::wave_len`]). Each tile owns its piece of the output, so
+    /// the result does not depend on the width.
+    pub fn for_each_tile<I: Send>(
+        &self,
+        what: &'static str,
+        tiles: Vec<I>,
+        body: impl Fn(I) + Sync + Send,
+    ) {
+        let wave = self.wave_len(what, tiles.len());
+        let done: Result<(), std::convert::Infallible> = tile_waves(
+            tiles,
+            wave,
+            || (),
+            |_, tile| {
+                body(tile);
+                Ok(())
+            },
+        );
+        match done {
+            Ok(()) => (),
+            Err(never) => match never {},
+        }
+    }
+
     /// The workers whose scratch is live at once while `n` tasks run in waves
     /// of [`WorkerWidth::wave_len`].
     pub fn live_workers(&self, what: &'static str, n: usize) -> usize {
@@ -387,6 +447,41 @@ mod tests {
         assert_eq!(run(99), (Ok(()), (0..20).collect()));
         assert_eq!(run(7), (Err(7), (0..6).collect()));
         assert!((1..=3).contains(&most.load(SeqCst)), "{most:?}");
+    }
+
+    /// A loop that must run is never refused, widens with what is free, and
+    /// keeps at most its width of tiles live on a pool of any size.
+    #[test]
+    fn a_width_beside_live_memory_runs_every_tile_at_no_more_than_its_width() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        for (free, width) in [(0, 1), (109, 1), (110, 1), (129, 2), (139, 3)] {
+            assert_eq!(WorkerWidth::beside(10, 100, free).width, width, "{free}");
+        }
+        assert_eq!(WorkerWidth::beside(0, 100, 0).width, usize::MAX);
+        for threads in [1, 4, 64] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            for width in [1, 3] {
+                let (live, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+                let mut out = vec![0usize; 20];
+                pool.install(|| {
+                    WorkerWidth::beside(10, 0, 10 * width).for_each_tile(
+                        "t",
+                        out.iter_mut().enumerate().collect(),
+                        |(i, slot)| {
+                            most.fetch_max(live.fetch_add(1, SeqCst) + 1, SeqCst);
+                            std::thread::sleep(std::time::Duration::from_millis(1));
+                            live.fetch_sub(1, SeqCst);
+                            *slot = i * i;
+                        },
+                    );
+                });
+                assert_eq!(out, (0..20).map(|i| i * i).collect::<Vec<_>>());
+                assert!(most.load(SeqCst) <= width.min(threads), "{most:?}");
+            }
+        }
     }
 
     /// The fan-out of a plan is refused exactly when the plan is, and its
