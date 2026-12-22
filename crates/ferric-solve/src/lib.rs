@@ -23,6 +23,9 @@
 //! | [`rayleigh_ritz`] | an operator known only through `Vᵀ A V` | RPA |
 //! | [`power_lower_bound`] | the largest eigenvalue, from below | LMP2 |
 //!
+//! [`davidson_symmetric`] and [`lanczos()`] do not iterate when every pair is
+//! asked for: both then assemble the matrix and solve it densely.
+//!
 //! Widths and block sizes come from the caller's shape and budget. Inner
 //! products are [`LaneDot`](ferric_tensors::store::LaneDot)s, or GEMMs over
 //! fixed tiles in block Lanczos, so results do not depend on the thread count or
@@ -49,7 +52,7 @@ pub use davidson::{
     davidson_symmetric, davidson_symmetric_extended, ConvergedBy, Expand, Extension, NullDirection,
     Outcome, Restart, RitzPairs, Stall, SymmetricOptions, Unconverged,
 };
-pub use dense::{dense_from_operator, dense_symmetric, DensePairs};
+pub use dense::{dense_from_operator, dense_symmetric, whole_space_peak_elems, DensePairs};
 pub use lanczos::{lanczos, LanczosOptions, DEFAULT_PANEL_BYTES};
 pub use nonsymmetric::{davidson_nonsymmetric, nonsymmetric_space};
 pub use operator::{BlockOperator, FnOperator, MatrixOperator, SymmetricOperator};

@@ -9881,7 +9881,9 @@ def davidson_symmetric(
     ``(n, k)`` block of columns to its ``(n, k)`` products, ``diag`` picks
     the start vectors and is the preconditioner diagonal. Negative
     eigenvalues count. The subspace and its products live in memory or on
-    scratch disk (``storage``; the same bits either way). Returns
+    scratch disk (``storage``; the same bits either way). Asking for all ``n``
+    roots does not iterate: ``n`` products and one dense ``eigh`` in memory.
+    Returns
     ``(eigenvalues, vectors (n, n_roots), residuals, iterations)``;
     RuntimeError when it does not converge."""
     ...
@@ -9952,9 +9954,12 @@ def lanczos(
     """Eigenpairs of a symmetric operator farthest from ``centre``, by block
     Lanczos from the columns of ``start``: an ``int`` ``wanted`` asks for that
     many, a ``float`` for every pair farther than that. Farthest first.
-    ``max_iter`` counts block products. Returns ``(eigenvalues, vectors (n,
-    k), residuals, iterations)``; RuntimeError when it does not converge, or
-    when ``start`` reaches fewer pairs than asked for."""
+    ``max_iter`` counts block products. Asking for all ``n`` pairs does not
+    iterate: ``n`` products, as many columns at once as ``start`` has, and one
+    dense ``eigh`` in memory. A large fraction is usually better through
+    ``dense_from_operator`` too. Returns ``(eigenvalues, vectors (n, k),
+    residuals, iterations)``; RuntimeError when it does not converge, or when
+    ``start`` reaches fewer pairs than asked for."""
     ...
 
 def dense_from_operator(

@@ -99,6 +99,22 @@ def test_lanczos_and_the_dense_solve_give_the_same_pairs():
     )
 
 
+def test_lanczos_for_every_pair_is_one_dense_solve():
+    w, a = _dielectric()
+    products = []
+
+    def matvec(x):
+        products.append(x.shape[1])
+        return a @ x
+
+    start = np.random.default_rng(2).standard_normal((N, 1))
+    e, v, r, it = ferric.lanczos(matvec, start, N, centre=1.0)
+    assert (it, sum(products), max(products)) == (1, N, 1)
+    np.testing.assert_allclose(e, w, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(a @ v, v * np.array(e), atol=1e-12)
+    assert len(r) == N and max(r) < 1e-12
+
+
 def test_lanczos_short_of_the_request_is_an_error():
     _, a = _dielectric()
     start = np.random.default_rng(2).standard_normal((N, 5))

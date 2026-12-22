@@ -187,10 +187,71 @@ fn a_full_space_is_converged() {
     let w: Vec<f64> = (0..n).map(|k| (n + 1 - k) as f64).collect();
     let up: Vec<f64> = w.iter().rev().copied().collect();
     let a = with_spectrum(&up, 1.0, 7);
-    let (got, by) = converged(solve(&a, &start(n, 7), &options(farthest(n), 1e-300, 50)));
+    let (got, by) = converged(solve(
+        &a,
+        &start(n, 7),
+        &options(farthest(n - 1), 1e-300, 50),
+    ));
     assert_eq!(by, ConvergedBy::FullSpace);
     assert_eq!((got.iterations, got.products), (6, n));
     check(&got, &a, &w);
+}
+
+/// Every pair asked for: no iteration, one product per dimension in blocks no
+/// wider than the start, and the spectrum of an independent solve. A single
+/// start vector inside an invariant subspace is no obstacle, and one pair less
+/// is iterated.
+#[test]
+fn a_request_for_every_pair_is_one_dense_solve() {
+    let n = 40;
+    let w: Vec<f64> = (0..n).map(|k| (n + 1 - k) as f64).collect();
+    let up: Vec<f64> = w.iter().rev().copied().collect();
+    let a = with_spectrum(&up, 1.0, 7);
+    let (reference, _) =
+        ferric_core::linalg::eigh_dc(&a, ferric_core::linalg::Uplo::Lower).unwrap();
+    let run = |a: &Array2<f64>, seed: &Array2<f64>, count, tier| {
+        let (mut applied, mut widest) = (0, 0);
+        let mut op = MatrixOperator::new(|x: &Array2<f64>| {
+            applied += x.ncols();
+            widest = widest.max(x.ncols());
+            Ok(a.dot(x))
+        });
+        let opts = LanczosOptions {
+            tier,
+            ..options(farthest(count), 1e-300, 50)
+        };
+        let out = lanczos(&mut op, columns(seed), &opts).unwrap();
+        (out, applied, widest)
+    };
+    for (count, block, tier) in [
+        (n, 1, Tier::Memory),
+        (n, 7, Tier::Disk),
+        (n + 5, 7, Tier::Memory),
+    ] {
+        let (out, applied, widest) = run(&a, &start(n, block), count, tier);
+        let (got, by) = converged(out);
+        assert_eq!(by, ConvergedBy::FullSpace);
+        assert_eq!((got.iterations, got.products), (1, n));
+        assert_eq!((applied, widest), (n, block));
+        assert_eq!((got.eigenvalues.len(), got.residuals.len()), (n, n));
+        check(&got, &a, &w);
+        let rounding = 8.0 * n as f64 * f64::EPSILON * w[0];
+        for (e, e0) in got.eigenvalues.iter().zip(reference.iter().rev()) {
+            assert!((e - e0).abs() <= rounding, "{e} vs {e0}");
+        }
+    }
+    // e_0 is an eigenvector of a diagonal matrix.
+    let d = Array2::from_diag(&ndarray::Array1::from(w.clone()));
+    let e0 = Array2::from_shape_fn((n, 1), |(i, _)| f64::from(u8::from(i == 0)));
+    let (out, ..) = run(&d, &e0, n, Tier::Memory);
+    check(&converged(out).0, &d, &w);
+    let (out, ..) = run(&d, &e0, n - 1, Tier::Memory);
+    assert!(matches!(
+        unconverged(out).reason,
+        Stall::TooFewRoots { found: 1, .. }
+    ));
+    let (out, ..) = run(&a, &start(n, 7), n - 1, Tier::Memory);
+    assert!(converged(out).0.iterations > 1);
 }
 
 /// An invariant subspace smaller than the request is not a converged answer,

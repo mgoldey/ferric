@@ -33,7 +33,9 @@
 
 use crate::basis::{apply, not_finite, orthonormalize, orthonormalize_block};
 use crate::davidson::{ConvergedBy, NullDirection, Outcome, RitzPairs, Stall, Unconverged};
+use crate::dense::WholeSpace;
 use crate::operator::{to_columns, BlockOperator};
+use crate::vecops::norm;
 use crate::Wanted;
 use ferric_core::linalg::{eigh_dc, Uplo};
 use ferric_core::FerricError;
@@ -127,7 +129,17 @@ impl LanczosOptions {
 /// subspace, its pairs are exact too, and holding fewer than were asked for is
 /// [`Stall::TooFewRoots`].
 ///
-/// Memory: [`LanczosOptions::space`] vectors at `opts.tier`, four blocks, and on
+/// **Every pair.** [`Wanted::Farthest`] with `count ≥ dim` is not iterated: the
+/// matrix is assembled from `dim` products, as many vectors at once as `start`
+/// has, and diagonalized densely ([`ConvergedBy::FullSpace`], with the true
+/// residuals). `start` decides nothing else then, so no part of the space can
+/// be missed. Memory: [`whole_space_peak_elems`](crate::whole_space_peak_elems)
+/// at any tier, in place of the basis. For a large fraction of the pairs
+/// [`dense_from_operator`](crate::dense_from_operator) is usually better too:
+/// the basis must hold more vectors than pairs are wanted, each orthogonalized
+/// against all before it. That choice is left to the caller.
+///
+/// Memory otherwise: [`LanczosOptions::space`] vectors at `opts.tier`, four blocks, and on
 /// disk a panel of at most [`LanczosOptions::panel_bytes`] (at least one vector).
 ///
 /// # Errors
@@ -146,6 +158,15 @@ pub fn lanczos<O: BlockOperator + ?Sized>(
             "{WHO}: the start vectors differ in length"
         )));
     }
+    match opts.wanted {
+        Wanted::Farthest { count, .. } if dim > 0 && count >= dim => {
+            let all = WholeSpace::solve(WHO, op, dim, start.len())?;
+            let picks = opts.wanted.pick(&all.values);
+            let pairs = all.into_pairs(&picks, |_, r| norm(r));
+            return Ok(Outcome::Converged(pairs, ConvergedBy::FullSpace));
+        }
+        _ => {}
+    }
     let mut new = orthonormalize(None, start, NULL, dim)?;
     let block = new.len();
     if block == 0 {
@@ -153,15 +174,6 @@ pub fn lanczos<O: BlockOperator + ?Sized>(
             "{WHO}: no start vector, or only zero ones"
         )));
     }
-    let wanted = match opts.wanted {
-        Wanted::Farthest { centre, count } => Wanted::Farthest {
-            centre,
-            count: count.min(dim),
-        },
-        beyond => beyond,
-    };
-    let opts = LanczosOptions { wanted, ..*opts };
-
     let mut v = VecHistory::new(opts.space(block, dim), dim, "Lanczos basis", opts.tier)?;
     let panel = v.panel_entries(opts.panel_bytes);
     let mut t = Array2::<f64>::zeros((0, 0));
