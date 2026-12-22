@@ -1,0 +1,262 @@
+{
+  "_comment": "Reads of the thread count and unordered parallel reductions that are allowed, with their class (see scripts/thread_count_ratchet.py). Counts are only lowered: scripts/thread_count_ratchet.py --update.",
+  "reads": {
+    "crates/ferric-cc/src/ccsd_t_closed_shell.rs": {
+      "count": 1,
+      "class": "T",
+      "reason": "printed by a bench test"
+    },
+    "crates/ferric-ci/src/granularity.rs": {
+      "count": 1,
+      "class": "T",
+      "reason": "test"
+    },
+    "crates/ferric-cli/src/cas.rs": {
+      "count": 1,
+      "class": "R",
+      "reason": "reported value"
+    },
+    "crates/ferric-cli/src/lib.rs": {
+      "count": 2,
+      "class": "R",
+      "reason": "reported value"
+    },
+    "crates/ferric-dft/src/gradient/screened.rs": {
+      "count": 2,
+      "class": "A",
+      "reason": "live tasks over fixed groups, folded in group order"
+    },
+    "crates/ferric-dft/src/lr_kernel.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "fan-out over fixed groups, folded in group order"
+    },
+    "crates/ferric-dft/src/xc_batch.rs": {
+      "count": 3,
+      "class": "ABD",
+      "reason": "soft charge that picks resident or recomputed AO blocks (bitwise equal); fused order (bitwise equal); one-thread branch whose GEMM may use threaded BLAS otherwise (the OpenBLAS partition, a library-wide item)"
+    },
+    "crates/ferric-gw/src/sigma.rs": {
+      "count": 2,
+      "class": "AB",
+      "reason": "sweep width over independent rows, each written once; the charge is soft"
+    },
+    "crates/ferric-integrals/src/three_index_source.rs": {
+      "count": 3,
+      "class": "B",
+      "reason": "in-core or blocked dressing (same GEMMs per tile); a printed note"
+    },
+    "crates/ferric-mp2/src/gradient.rs": {
+      "count": 1,
+      "class": "B",
+      "reason": "soft charge, cannot refuse"
+    },
+    "crates/ferric-mp2/src/gradient_memory.rs": {
+      "count": 2,
+      "class": "C",
+      "reason": "declared peak of the fitted gradient. A one-worker charge needs the width passed into the amplitude, x_ov and 3c-derivative loops, which cannot be narrowed from here"
+    },
+    "crates/ferric-mp2/src/laplace.rs": {
+      "count": 2,
+      "class": "B",
+      "reason": "soft charge and a note; the width uses NOMINAL_TASK_WORKERS"
+    },
+    "crates/ferric-mp2/src/lmp2_direct.rs": {
+      "count": 6,
+      "class": "ABC",
+      "reason": "tasks in flight; a charge that only turns the pair-skip proof off; the disk-tier strip charge, which binds only at eps = 0 and needs a bounded strip reader through stage 5 to shrink"
+    },
+    "crates/ferric-mp2/src/lmp2_direct/factor_reuse.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "tasks in flight; each output has one independent GEMM"
+    },
+    "crates/ferric-mp2/src/mpi_rimp2.rs": {
+      "count": 4,
+      "class": "ACDT",
+      "reason": "sizes the rank pool; figures for a test hook; the panel peaks that select the distributed route (open)"
+    },
+    "crates/ferric-mp2/src/oo_rimp2_gradient.rs": {
+      "count": 1,
+      "class": "B",
+      "reason": "soft charge, cannot refuse"
+    },
+    "crates/ferric-mp2/src/orbital_gradient_gemm.rs": {
+      "count": 1,
+      "class": "B",
+      "reason": "soft charge, cannot refuse"
+    },
+    "crates/ferric-mp2/src/zvector.rs": {
+      "count": 1,
+      "class": "B",
+      "reason": "soft charge, cannot refuse"
+    },
+    "crates/ferric-pbc/src/ecp.rs": {
+      "count": 2,
+      "class": "C",
+      "reason": "check of a few small blocks per task, kilobytes beside the resident integrals: not worth a width"
+    },
+    "crates/ferric-pbc/src/grad.rs": {
+      "count": 2,
+      "class": "A",
+      "reason": "serial or parallel walk with the same bits; live XC chunks on a cloned ledger, folded in order"
+    },
+    "crates/ferric-pbc/src/hcore/kpoint.rs": {
+      "count": 1,
+      "class": "C",
+      "reason": "check of a few small blocks per task, kilobytes beside the resident integrals: not worth a width"
+    },
+    "crates/ferric-pbc/src/kcorr.rs": {
+      "count": 1,
+      "class": "R",
+      "reason": "warning text"
+    },
+    "crates/ferric-pbc/src/kuxcgrad.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "live chunks on a cloned ledger, one chunk checked, folded in order"
+    },
+    "crates/ferric-pbc/src/kuxcstress.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "live chunks on a cloned ledger, one chunk checked, folded in order"
+    },
+    "crates/ferric-pbc/src/kxcgrad.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "live chunks on a cloned ledger, one chunk checked, folded in order"
+    },
+    "crates/ferric-pbc/src/kxcstress.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "live chunks on a cloned ledger, one chunk checked, folded in order"
+    },
+    "crates/ferric-pbc/src/stress.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "live XC chunks on a cloned ledger, folded in order"
+    },
+    "crates/ferric-pbc/src/xc_fold.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "window of live chunks, folded in order"
+    },
+    "crates/ferric-python/src/tensor_plan.rs": {
+      "count": 1,
+      "class": "R",
+      "reason": "reported value"
+    },
+    "crates/ferric-rpa/src/ao_rpa.rs": {
+      "count": 1,
+      "class": "C",
+      "reason": "hard charge of the non-minimax entry's panels per worker (open)"
+    },
+    "crates/ferric-rpa/src/energy.rs": {
+      "count": 2,
+      "class": "T",
+      "reason": "test"
+    },
+    "crates/ferric-rpa/src/lib.rs": {
+      "count": 4,
+      "class": "C",
+      "reason": "hard check on per-frequency scratch for up to 8 workers. One-worker admission needs a live-set width through every frequency loop (open)"
+    },
+    "crates/ferric-rpa/src/properties.rs": {
+      "count": 3,
+      "class": "AC",
+      "reason": "schedule; hard check on per-frequency scratch for up to 8 workers. One-worker admission needs a live-set width through every frequency loop (open)"
+    },
+    "crates/ferric-rpa/src/properties/per_atom.rs": {
+      "count": 2,
+      "class": "AC",
+      "reason": "an unused argument; hard check on per-frequency scratch for up to 8 workers. One-worker admission needs a live-set width through every frequency loop (open)"
+    },
+    "crates/ferric-rpa/src/rs_mp2_rpa.rs": {
+      "count": 1,
+      "class": "C",
+      "reason": "spin-phase scratch per worker in a hard check (open)"
+    },
+    "crates/ferric-scf/src/checkpoint.rs": {
+      "count": 1,
+      "class": "R",
+      "reason": "recorded in the checkpoint"
+    },
+    "crates/ferric-scf/src/checkpoint/tests.rs": {
+      "count": 1,
+      "class": "T",
+      "reason": "test"
+    },
+    "crates/ferric-scf/src/cosx_k.rs": {
+      "count": 3,
+      "class": "AR",
+      "reason": "one slot per worker; blocks per kernel region, folded in block order; timing report"
+    },
+    "crates/ferric-scf/src/df_k.rs": {
+      "count": 6,
+      "class": "AT",
+      "reason": "band and group width, folded in group order; test"
+    },
+    "crates/ferric-scf/src/direct_jk.rs": {
+      "count": 1,
+      "class": "R",
+      "reason": "timing report"
+    },
+    "crates/ferric-scf/src/direct_jk/gc_rotation.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "cache key of an engine pool"
+    },
+    "crates/ferric-scf/src/reduce.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "live accumulators; the fold order is the group order"
+    },
+    "crates/ferric-tensors/src/combine.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "parallel or serial element-wise work"
+    },
+    "crates/ferric-tensors/src/einsum.rs": {
+      "count": 7,
+      "class": "ADT",
+      "reason": "element-wise and per-batch chunks; the one-thread GEMM branches (the OpenBLAS partition, a library-wide item); tests"
+    }
+  },
+  "reductions": {
+    "crates/ferric-dft/src/grid.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "integer sum"
+    },
+    "crates/ferric-dft/src/xc_batch/gpu.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "maximum and a logical and"
+    },
+    "crates/ferric-mp2/src/ladders.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "integer sum"
+    },
+    "crates/ferric-mp2/src/ragged.rs": {
+      "count": 3,
+      "class": "A",
+      "reason": "integer sums"
+    },
+    "crates/ferric-pbc/src/dft.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "maximum"
+    },
+    "crates/ferric-pbc/src/rsgdf/split/deriv.rs": {
+      "count": 1,
+      "class": "T",
+      "reason": "test-only code"
+    },
+    "crates/ferric-scf/src/gradient.rs": {
+      "count": 1,
+      "class": "T",
+      "reason": "test-only reference compared to a tolerance"
+    }
+  }
+}
