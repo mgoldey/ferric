@@ -67,21 +67,16 @@ where
 /// would be strictly worse than none: over-charge it and the pool refuses jobs
 /// that fit; under-charge it and the gate is decoration with extra cost.
 ///
-/// It is left uncharged because it is already BOUNDED by construction and by a
-/// budget-derived cap that composes with the pool today:
+/// It is left uncharged because it is already BOUNDED by construction: the
+/// subspace is grown by orthogonal unit vectors to at most `naux` columns, and
+/// `lib.rs::preflight_check_closed_shell` HARD-charges `2 * naux^2 * 8` for
+/// the assembled dielectric plus its eigenvectors, the same order. A job whose
+/// Davidson subspace would be a problem has been refused at that gate.
 ///
-/// * `max_vecs` comes from `lib.rs::davidson_max_vecs`, which divides a
-///   quarter of the resolved budget by `4 * naux * 8` and then caps at the
-///   historical `3 * naux`. So the subspace can never exceed `3 * naux^2 * 8`
-///   bytes, and on a tight budget it is smaller than that.
-/// * `lib.rs::preflight_check_closed_shell` HARD-charges `2 * naux^2 * 8` for
-///   the assembled dielectric plus its eigenvectors, which is the same order.
-///   A job whose Davidson subspace would be a problem has already been
-///   refused at that gate.
-/// * Shrinking `max_vecs` does NOT change the converged eigenvalues (Davidson
-///   restarts from the current Ritz vectors), so unlike a panel width this
-///   knob is bit-safe to narrow -- which is why the budget-derived cap is a
-///   real fallback rather than a numerics change.
+/// `max_vecs` must not come from the memory budget. A seed narrower than
+/// `n_desired` is widened up to it and the eigenpairs of that subspace are
+/// returned, so a cap below `n_desired` truncates the rank (and with it the
+/// RPA energy). `lib.rs::eigensolver_max_vecs` takes it from the shape.
 ///
 /// If this is ever charged, the charge must be re-taken on each expansion and
 /// released when the solve returns, not held for the caller's lifetime.

@@ -248,7 +248,8 @@ pub struct PdepRpaConfig {
     /// below) means full rank: every mode is kept, an exact λ = 1 included
     /// (see [`PdepRpaConfig::n_kept_modes`]).
     pub trunc_thresh: f64,
-    /// Maximum subspace size before restart (Davidson). `0` = auto. INERT
+    /// Maximum subspace size (Davidson). `0` = `3 · naux`, never less for lack
+    /// of memory; a value below `naux` truncates the PDEP rank. INERT
     /// under [`Eigensolver::Lanczos`] (the default): every PDEP-RPA path asks
     /// for all `naux` pairs, which is one dense `eigh`; see
     /// [`Eigensolver::honours_iteration_knobs`].

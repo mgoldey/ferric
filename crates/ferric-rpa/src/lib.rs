@@ -702,67 +702,19 @@ pub(crate) fn preflight_check_closed_shell(
     ))
 }
 
-/// The Davidson subspace cap: the user's `eigensolver_max_vecs`, else derived
-/// from the numeric budget.
+/// The cap on the static eigensolve's subspace: the user's
+/// `eigensolver_max_vecs`, else `3 · naux`, from the shape alone.
 ///
-/// The basis is `naux × max_vecs` doubles, and the expansion/Ritz/QR buffers
-/// bring roughly 4 co-resident copies, so a quarter of the budget is allotted
-/// and divided by `4 · naux · 8`.
-///
-/// Capped at `3 · naux`, so only memory-constrained runs shrink the
-/// subspace. Floored at a small multiple so Davidson always has room to build a
-/// meaningful subspace — a cap of 1 or 2 would converge nothing.
-///
-/// Shrinking the subspace changes the converged eigenpairs only within
-/// `eigensolver_conv_thresh` (Davidson restarts from the current Ritz vectors
-/// when the basis fills, so the iterates, not the convergence criterion,
-/// depend on the cap); mostly it changes the iteration count. That is the
-/// difference from the MO-stream chunk, which k-blocks an accumulation.
-/// A live memory that holds fewer vectors than the numeric budget is recorded
-/// as a change. The Davidson arms report a cap at its floor
-/// ([`warn_if_davidson_collapsed`]).
-fn davidson_max_vecs(config: &PdepRpaConfig, naux: usize) -> usize {
-    use ferric_core::memory;
-    if config.eigensolver_max_vecs != 0 {
-        return config.eigensolver_max_vecs;
-    }
-    let per_vec = naux.max(1).saturating_mul(8).saturating_mul(4);
-    let max = 3 * naux.max(1);
-    let rule = memory::plan::WidthRule {
-        min: DAVIDSON_MIN_VECS.min(max),
-        max,
-        align: 1,
-    };
-    let budget = memory::resolve_numeric_budget(config.memory_budget_bytes);
-    if config.eigensolver != Eigensolver::Davidson {
-        // Not read by a solver: no choice to record.
-        return rule.width_within(budget.bytes / 4, per_vec);
-    }
-    let live = memory::resolve_budget_bytes(config.memory_budget_bytes) / 4;
-    let share = (budget, budget.bytes / 4);
-    rule.for_site("pdep-davidson", share, live, per_vec, "Davidson vectors")
-}
-
-/// The floor of [`davidson_max_vecs`].
-const DAVIDSON_MIN_VECS: usize = 8;
-
-/// Called by a Davidson eigensolve that runs with the budget-derived cap
-/// `max_vecs` (not a user's `eigensolver_max_vecs`): warns when the budget
-/// forced the floor.
-fn warn_if_davidson_collapsed(config: &PdepRpaConfig, naux: usize, max_vecs: usize) {
-    if config.eigensolver_max_vecs == 0
-        && max_vecs == DAVIDSON_MIN_VECS
-        && 3 * naux > DAVIDSON_MIN_VECS
-    {
-        ferric_core::memory::warn_width_collapsed(
-            "PDEP Davidson subspace",
-            max_vecs,
-            3 * naux,
-            ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
-            "the Davidson subspace restarts at its minimum size; the eigenpairs still \
-             converge to eigensolver_conv_thresh, but can move within that threshold \
-             with the budget (set eigensolver_max_vecs to fix the subspace)",
-        );
+/// The cap decides how many eigenpairs come back when the seed is narrower
+/// than the space ([`davidson::run_davidson_seeded`] returns what it has at the
+/// cap; the seeded Lanczos stops after `cap / block` steps), so a cap below
+/// `naux` is a rank truncation of the RPA energy. Memory must not choose one.
+/// Neither solver holds more than `naux` orthonormal vectors, the order of the
+/// `2 · naux²` doubles the pre-flight check charges.
+fn eigensolver_max_vecs(config: &PdepRpaConfig, naux: usize) -> usize {
+    match config.eigensolver_max_vecs {
+        0 => 3 * naux.max(1),
+        set => set,
     }
 }
 
@@ -936,18 +888,7 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     let eps_vir: Vec<f64> = rhf.eps_r()[nocc_total..nocc_total + nvir].to_vec();
 
     // Step 3: Run Davidson at ω=0.
-    // The default subspace cap was a fixed 3·naux, bounding the Davidson basis
-    // at naux·(3·naux)·8 bytes — 0.21 GB at naux=2976, 0.60 GB at naux=5000,
-    // and ~4x that with the co-resident expansion/Ritz/QR buffers. It grows as
-    // naux², and this file's own note asked for it to be gated on the budget
-    // "if Davidson becomes the hot path at larger naux". Doing that now rather
-    // than waiting: it is the same unguarded-subspace shape as CAS-CI's
-    // Davidson, which crossed a 23 GB box.
-    //
-    // An explicit `eigensolver_max_vecs` still wins outright — a user who names
-    // a subspace size gets it. Only the DEFAULT is budget-derived, and it is
-    // capped at the historical 3·naux so an ample budget is unchanged.
-    let max_vecs = davidson_max_vecs(config, naux);
+    let max_vecs = eigensolver_max_vecs(config, naux);
 
     // NOTE: these are references, not `b_ov.clone()` /
     // `eps_occ.clone()` / `eps_vir.clone()` owned copies moved into the
@@ -1051,7 +992,6 @@ pub(crate) fn run_pdep_rpa_eigensolve(
     let davidson_result = match (config.eigensolver, screened_bov_opt.as_ref()) {
         // --- Sparse Boys-screened path ---
         (Eigensolver::Davidson, Some(sb)) => {
-            warn_if_davidson_collapsed(config, naux, max_vecs);
             // Seed: localized-occupied → aux projection. Columns of the per-
             // orbital tile summed over virtuals and scattered back to full
             // naux via p_lists, then QR-orthonormalized. This is the "Boys
@@ -1107,7 +1047,6 @@ pub(crate) fn run_pdep_rpa_eigensolve(
         }
         // --- Dense legacy path ---
         (Eigensolver::Davidson, None) => {
-            warn_if_davidson_collapsed(config, naux, max_vecs);
             if use_atom_seed {
                 let seed = build_atom_seed(dfbs)?;
                 let laplace_q = laplace_for_davidson.as_ref();
@@ -2197,7 +2136,7 @@ fn u_pdep_rpa_core(
         ));
     }
 
-    let max_vecs = davidson_max_vecs(config, naux);
+    let max_vecs = eigensolver_max_vecs(config, naux);
 
     // Build per-spin Laplace quadratures if the Laplace χ₀ backend is
     // selected. Each spin has its own gap range so we keep two quadratures.
@@ -2277,7 +2216,6 @@ fn u_pdep_rpa_core(
             }
         }
         (Eigensolver::Davidson, lap_opt) => {
-            warn_if_davidson_collapsed(config, naux, max_vecs);
             let lap = lap_opt;
             davidson::run_davidson_static(
                 naux,
@@ -2393,55 +2331,47 @@ mod drpa_phase_tests {
     use super::*;
     use ferric_core::memory::pool::{install_global, MemoryPool, Reservation};
 
-    /// The Davidson subspace is the numeric budget's at two readings of free
-    /// memory that would each have given another size, strictly between the
-    /// floor and the request; a reading that holds fewer vectors takes those
-    /// and says so.
+    /// The static eigensolve finds every eigenpair from a narrow seed whatever
+    /// the budget. Catches: a subspace cap taken from the budget, which at
+    /// 1 MB gave 8 vectors here and so an RPA energy from 8 of the 60 modes.
     #[test]
-    fn the_davidson_subspace_does_not_follow_free_memory() {
-        use ferric_core::memory::{
-            choices, override_available_ram_for_test, pool::clear_global, resolve_budget_bytes,
-            NOMINAL_BUDGET_BYTES,
+    fn the_rank_of_the_static_eigensolve_does_not_follow_the_budget() {
+        use ndarray_linalg::{EigValsh, UPLO};
+        let naux = 60;
+        // 1 + B B^T: symmetric, every eigenvalue at least 1, none degenerate.
+        let b = Array2::from_shape_fn((naux, naux), |(i, j)| {
+            ((i * 7 + j * 13) as f64).sin() / (1.0 + i.abs_diff(j) as f64)
+        });
+        let a = Array2::<f64>::eye(naux) + b.dot(&b.t());
+        let mut want = a.eigvalsh(UPLO::Upper).unwrap().to_vec();
+        want.reverse();
+        let seed =
+            Array2::from_shape_fn((naux, 4), |(i, j)| ((i + 1) * (j + 2)) as f64).mapv(f64::cos);
+        let solve = |cap: usize| {
+            davidson::run_davidson_seeded(
+                seed.clone(),
+                |v: &Array2<f64>, _| v.t().dot(&a.dot(v)),
+                1e-8,
+                cap,
+                naux,
+                false,
+            )
+            .unwrap()
+            .eigenvalues
         };
-        const GIB: usize = 1 << 30;
-        let _env_lock = TEST_BUDGET_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _slot = ferric_testkit::pool::CleanSlot::acquire();
-        let _env = BudgetEnvCleared::new();
-        let config = PdepRpaConfig {
-            eigensolver: Eigensolver::Davidson,
-            ..Default::default()
-        };
-        let naux = 10_000;
-        let per_vec = naux * 8 * 4;
-        // The subspace, what a quarter of the live budget holds, and whether
-        // live memory changed the choice.
-        let at = |available: usize| {
-            override_available_ram_for_test(Some(available));
-            install_global(MemoryPool::with_capacity_bytes(available));
-            let live = resolve_budget_bytes(config.memory_budget_bytes);
-            let vecs = davidson_max_vecs(&config, naux);
-            let mut site = choices::snapshot();
-            site.retain(|c| c.site == "pdep-davidson");
-            clear_global();
-            override_available_ram_for_test(None);
-            assert_eq!(site.len(), 1);
-            (vecs, live / 4 / per_vec, site[0].changed.is_some())
-        };
-        let (lean, roomy) = (at(12 * GIB), at(24 * GIB));
-        assert!(
-            DAVIDSON_MIN_VECS < lean.1 && lean.1 < roomy.1 && roomy.1 < 3 * naux,
-            "vacuous: the readings give {} and {} vectors",
-            lean.1,
-            roomy.1
-        );
-        let nominal = NOMINAL_BUDGET_BYTES / 4 / per_vec;
-        assert_eq!((lean.0, lean.2), (nominal, false));
-        assert_eq!((roomy.0, roomy.2), (nominal, false));
-        let short = at(4 * GIB);
-        assert!(short.1 < nominal);
-        assert_eq!((short.0, short.2), (short.1, true));
+        assert_eq!(solve(8).len(), 8, "vacuous: the cap does not cut the rank");
+        for budget in [None, Some(1 << 20), Some(1 << 40)] {
+            let config = PdepRpaConfig {
+                eigensolver: Eigensolver::Davidson,
+                memory_budget_bytes: budget,
+                ..Default::default()
+            };
+            let got = solve(eigensolver_max_vecs(&config, naux));
+            assert_eq!(got.len(), naux, "{budget:?}");
+            for (g, w) in got.iter().zip(&want) {
+                assert!((g - w).abs() < 1e-10 * want[0], "{budget:?}: {g} vs {w}");
+            }
+        }
     }
 
     /// Catches: the panel tier decided by the scratch of the live workers, so
