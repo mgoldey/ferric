@@ -217,7 +217,7 @@ jobs:
       #     work-area backport (2026-12-20).
       NATIVE_DEPS_CACHE_VERSION: v4
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Persist the BUILT native deps across separate runs (different tag
       # pushes, or a workflow_dispatch rerun days later).
@@ -262,7 +262,7 @@ jobs:
       # nightly runs, this is the first place to look.
       - name: Restore native deps cache
         id: cache-native
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/native-deps-cache
           key: native-deps-${{ env.NATIVE_DEPS_CACHE_VERSION }}-manylinux_2_28-openblas${{ env.OPENBLAS_VERSION }}-threads${{ env.OPENBLAS_MAX_THREADS }}-libxc${{ env.LIBXC_VERSION }}-libint${{ env.LIBINT_SHA256 }}-eigen${{ env.EIGEN_VERSION }}-obpatch${{ hashFiles('scripts/wheels/openblas-patches/**') }}
@@ -552,7 +552,7 @@ jobs:
       # poison every later restore with a tree missing .done or a library.
       - name: Save native deps cache
         if: success() && steps.cache-native.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/native-deps-cache
           key: native-deps-${{ env.NATIVE_DEPS_CACHE_VERSION }}-manylinux_2_28-openblas${{ env.OPENBLAS_VERSION }}-threads${{ env.OPENBLAS_MAX_THREADS }}-libxc${{ env.LIBXC_VERSION }}-libint${{ env.LIBINT_SHA256 }}-eigen${{ env.EIGEN_VERSION }}-obpatch${{ hashFiles('scripts/wheels/openblas-patches/**') }}
@@ -594,7 +594,7 @@ jobs:
       # exactly those four and nothing under share/), so excluding share/
       # entirely costs nothing downstream and removes the only source of
       # asterisk-bearing filenames in this tree.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-deps
           path: |
@@ -624,7 +624,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install conda-forge libint2 2.13.1 (plain SONAME)
         run: |
@@ -682,7 +682,7 @@ jobs:
       # !libint-large/share/**: the same reason native-deps excludes share/
       # (upload-artifact rejects file names with `*`, which libint2's basis
       # library uses). Only lib/ and include/ are read.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: libint-large
           path: |
@@ -693,7 +693,7 @@ jobs:
 
       # Separate and small, so release-check and github-release need not
       # download the ~390 MB library to get two text files.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: libint-licenses
           path: libint-licenses/
@@ -731,7 +731,7 @@ jobs:
         # job, so both variants pass through the identical identity gates.
         variant: [pypi, largeam]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # RELEASING: push a `vX.Y.Z` tag; there is NO VERSION TO COMMIT and no
       # changelog to date (the release notes are GitHub's generated ones, plus
@@ -894,7 +894,7 @@ jobs:
       # ordering to reason about, and a missing artifact is a hard failure
       # here rather than a silent "start the ~75 min build over" cache miss.
       - name: Download native deps
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: native-deps
           path: native-deps-cache
@@ -904,14 +904,14 @@ jobs:
 
       - name: Download the large libint2 (largeam)
         if: matrix.variant == 'largeam'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: libint-large
           path: libint-large
 
       - name: Download the large libint2's licence texts (largeam)
         if: matrix.variant == 'largeam'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: libint-licenses
           path: libint-licenses
@@ -1316,7 +1316,7 @@ jobs:
       # with `wheels-` (same reason as mpi-wheel's `mpi-wheels-` prefix).
       # publish's sanity check also refuses any build-tagged wheel, in case
       # this name is ever "tidied".
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.variant == 'largeam' && 'gh-largeam-wheels' || 'wheels' }}-cp310-abi3
           path: ${{ matrix.variant == 'largeam' && 'dist-largeam/*.whl' || 'dist/*.whl' }}
@@ -1352,10 +1352,10 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download native deps
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: native-deps
           path: native-deps-cache
@@ -1422,7 +1422,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Same stamp as build-wheels' "Stamp the version from the tag" (that step
       # holds the rationale and the fuller verification; keep the two in step).
@@ -1488,7 +1488,7 @@ jobs:
           size=$(stat -c %s "$sdist"); echo "size: $size bytes"
           [ "$size" -lt 104857600 ] || { echo "::error::sdist over PyPI's 100 MiB limit"; exit 1; }
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdist
           path: dist/*.tar.gz
@@ -1517,11 +1517,11 @@ jobs:
         # is the only one that differs.
         variant: [pypi, largeam]
     steps:
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.variant == 'largeam' && 'gh-largeam-wheels' || 'wheels' }}-cp310-abi3
           path: dist
@@ -1796,7 +1796,7 @@ jobs:
       # directory, which also proves the marked examples need no git clone.
       # Blocks opt in with <!-- doctest -->; see the runner's docstring.
       - name: Check out the docs for the snippet check
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: docs-src
           sparse-checkout: |
@@ -1960,7 +1960,7 @@ jobs:
         # repo develops against (see CLAUDE.md's pytest invocation).
         python-version: ["3.11"]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Free runner disk space
         run: |
@@ -1971,7 +1971,7 @@ jobs:
           sudo docker image prune --all --force > /dev/null 2>&1 || true
           echo "--- after"; df -h / | tail -1
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: native-deps
           path: native-deps-cache
@@ -2273,7 +2273,7 @@ jobs:
           fi
           echo "OK: extension DT_NEEDED names libmpi.so.40 (resolves against the system OpenMPI 4.x at load time)"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # `mpi-wheels-`, NOT `wheels-`. The publish job below globs
           # `pattern: wheels-*` with merge-multiple, so a `wheels-`-prefixed
@@ -2318,14 +2318,14 @@ jobs:
       # -- gh-action-pypi-publish uploads everything it finds there in one go.
       # `wheels-*` does NOT match `gh-largeam-wheels-*` (or `mpi-wheels-*`):
       # artifact patterns match the whole name.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheels-*
           path: dist
           merge-multiple: true
 
       # The sdist (build-sdist) goes out in the same upload as the wheels.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdist
           path: dist
@@ -2412,7 +2412,7 @@ jobs:
       # this job needs. Its SHA256SUMS is the record of exactly what it
       # checked: every file about to go to PyPI must be listed there with the
       # same hash, so PyPI gets those bytes and no others.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-meta
           path: release-meta
@@ -2434,7 +2434,7 @@ jobs:
       # SAME commit `release/v1` currently points at. So this is a
       # supply-chain pin only, not a publish-behaviour change: nothing this
       # job does at upload time is different after this pin than before it.
-      - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist/
 
@@ -2465,7 +2465,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -2479,36 +2479,36 @@ jobs:
       # match `gh-largeam-wheels-*`, `mpi-wheels-*` or the macOS/Windows
       # `wheels-<platform>-cp310-abi3` sets (downloaded per platform below):
       # artifact patterns match the whole name.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheels-cp*
           path: dist/pypi
           merge-multiple: true
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheels-macos-arm64-*
           path: dist/macos-arm64
           merge-multiple: true
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheels-windows-x86_64-*
           path: dist/windows-x86_64
           merge-multiple: true
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdist
           path: dist/pypi
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: gh-largeam-wheels-*
           path: dist/largeam
           merge-multiple: true
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: libint-licenses
           path: dist/licenses
@@ -2554,7 +2554,7 @@ jobs:
             cat release-meta/notes.md
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-meta
           path: release-meta/
@@ -2614,24 +2614,24 @@ jobs:
       # No checkout below, so tell gh which repository to act on.
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheels-*
           path: release
           merge-multiple: true
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdist
           path: release
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: gh-largeam-wheels-*
           path: release
           merge-multiple: true
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-meta
           path: release-meta
