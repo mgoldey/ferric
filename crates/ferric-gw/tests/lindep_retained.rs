@@ -66,6 +66,24 @@ fn open_shell_quasiparticles_match() {
     }
 }
 
+/// A frozen core on Kohn-Sham-like orbitals (a v_xc diagonal, so Σ_x with the
+/// core enters the shift) keeps its place beside a dropped function: the
+/// virtuals end at the last retained MO, and the core is orbital 0.
+#[test]
+fn frozen_core_quasiparticles_match_with_a_dropped_function() {
+    let c = pair(&water());
+    let pdep = PdepRpaConfig {
+        frozen_core: 1,
+        ..rpa()
+    };
+    let cfg = GwConfig::default().with_qp_mos(3..7).with_frozen_core(1);
+    same_list("G0W0 frozen core", &c, 1e-5, |c| {
+        let v = Array1::from_elem(c.obs.nbasis(), -0.1);
+        let r = run_gw(&c.mol, &c.obs, &c.dfbs, op(), &c.scf, &pdep, &cfg, Some(&v)).unwrap();
+        r.eps_qp.to_vec()
+    });
+}
+
 /// The full TDA spectrum: with padding it had `nocc` extra roots near 1e6 Ha
 /// per dropped function.
 #[test]
