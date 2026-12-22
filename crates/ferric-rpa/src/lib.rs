@@ -65,6 +65,8 @@ pub mod gradient_analytic;
 pub mod lanczos;
 /// Laplace-separable chi0 kernel for the PDEP dielectric matvec.
 pub mod laplace_chi0;
+/// The distributed auxiliary response matrix and its log-determinant.
+pub mod ring_response;
 /// MPI-distributed PDEP-RPA frequency quadrature.
 #[cfg(feature = "mpi")]
 pub mod mpi_rpa;
