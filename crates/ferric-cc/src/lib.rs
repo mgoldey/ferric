@@ -129,6 +129,9 @@ pub mod u_ccsd_t;
 /// The pp ladder blocks of an unrestricted reference on the tensor store.
 mod u_ladder;
 
+#[cfg(test)]
+mod einsum_exec_two_terms;
+
 pub use ferric_mp2::local_pno as pno;
 /// Local-correlation machinery, re-exported from `ferric-mp2`.
 ///
