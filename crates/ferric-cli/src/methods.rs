@@ -27,6 +27,7 @@ use ferric_core::FerricError;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::double_hybrid::DoubleHybridKind;
 use ferric_mp2::local_memory::LocalMemoryModel;
+use ferric_rpa::properties::RadialProatom;
 use ferric_scf::optimize::OptimizeConfig;
 use ferric_scf::prepared::PreparedSystem;
 use ferric_scf::result::ScfResult;
@@ -109,6 +110,8 @@ pub(crate) struct PostScf<'a> {
     pub result: &'a ScfResult,
     /// The certificate of `result`.
     pub cert: &'a Certificate,
+    /// The free-atom densities of the Hirshfeld properties, in this basis.
+    pub proatom: &'a dyn Fn(i32, i32) -> Option<RadialProatom>,
 }
 
 /// What `optimize` and `frequencies` are given.
@@ -130,8 +133,10 @@ pub(crate) struct GeometryRun<'a> {
 pub(crate) enum Frequencies {
     /// Central differences of a correlated gradient. Returns the surface and
     /// the certificate's name for the gradient.
-    Gradient(fn(GeometryRun<'_>) -> Result<(GradientSurface<'_>, String), CliError>),
+    Gradient(SurfaceOf),
 }
+
+pub(crate) type SurfaceOf = fn(GeometryRun<'_>) -> Result<(GradientSurface<'_>, String), CliError>;
 
 /// The energy and the nuclear gradient at a geometry.
 pub(crate) type GradientSurface<'a> = Box<
@@ -535,6 +540,9 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             ..Keys::NONE
         }),
         logs_result: true,
+        energy: Some(Energy::OnReference(crate::run_pdep_rpa)),
+        optimize: Some(crate::run_optimize_pdep_rpa),
+        frequencies: Some(Frequencies::Gradient(crate::pdep_rpa_surface)),
         ..NONE
     },
     MethodEntry {
@@ -561,6 +569,12 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             ..Keys::NONE
         }),
         logs_result: true,
+        local_memory: Some(|_, model, _, _| {
+            crate::local_drpa_memory(model, ferric_mp2::local_operators::DRPA_DIIS_SUBSPACE)
+        }),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_rs_mp2_rpa(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -585,6 +599,10 @@ pub(crate) static METHODS: &[MethodEntry] = &[
             ]]),
             ..Keys::NONE
         }),
+        before_scf: Some(crate::preflight_gw),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_gw(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -603,6 +621,10 @@ pub(crate) static METHODS: &[MethodEntry] = &[
              match PySCF only at n_quad = 100 and trunc_thresh = 0 (the defaults are \
              coarser).",
         ),
+        before_scf: Some(crate::preflight_bse_tda),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_bse_tda(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -628,6 +650,16 @@ pub(crate) static METHODS: &[MethodEntry] = &[
              instead of returning it, so if the job aborts on an unphysical alpha diagonal, \
              set [gw] scissor to ~0.3-0.4 Ha rather than treating it as a crash.",
         ),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_tdhf_static_polarizability(
+                r.cfg,
+                r.sys,
+                r.bs,
+                r.result,
+                r.budget_bytes,
+                r.cert,
+            )
+        })),
         ..NONE
     },
     MethodEntry {
@@ -684,6 +716,13 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         local: true,
         keys: mp2_keys(&[MP2_COMMON]),
         logs_result: true,
+        preflight: Some(crate::preflight_exact_drpa),
+        local_memory: Some(|_, model, _, _| {
+            crate::local_drpa_memory(model, crate::DRPA_DIIS_SUBSPACE)
+        }),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_drpa(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {
@@ -691,6 +730,10 @@ pub(crate) static METHODS: &[MethodEntry] = &[
         open_shell_hint: Some(UHF_ENERGY_ONLY),
         keys: mp2_keys(&[MP2_COMMON]),
         logs_result: true,
+        preflight: Some(crate::preflight_rpax),
+        energy: Some(Energy::OnReference(|r| {
+            crate::run_rpax(r.cfg, r.sys, r.bs, r.result, r.budget_bytes, r.cert)
+        })),
         ..NONE
     },
     MethodEntry {

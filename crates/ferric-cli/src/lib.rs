@@ -30,6 +30,7 @@ mod thermo_ir;
 use crate::error::CliError;
 use crate::methods::{
     Energy, Frequencies, Functional, GeometryRun, GradientSurface, OpenShellSolve, PostScf,
+    SurfaceOf,
 };
 /// The `[local]` model types, re-exported for the Python bindings, which
 /// apply the SAME rules to their `local=`/`eps=` kwargs.
@@ -46,10 +47,10 @@ use ferric_cc::linlccd::{linlccd_on, LinLccdIntegrals};
 use ferric_cc::CcConfig;
 use ferric_core::basis;
 use ferric_core::basis::BasisSet;
+use ferric_core::capability::GRADIENT_KINDS;
 /// Every `method.kind` the CLI dispatches. The Python bindings read this
 /// list; the method table (`methods`) fails to compile when it differs.
 pub use ferric_core::capability::SUPPORTED_METHOD_KINDS;
-use ferric_core::capability::{CORRELATED_GRADIENT_KINDS, GRADIENT_KINDS};
 use ferric_core::certificate::Certificate;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -254,7 +255,11 @@ fn geometry_df_guess_warning(
     if !matches!(task, "optimize" | "frequencies" | "md") {
         return None;
     }
-    let off_carried = task == "frequencies" && CORRELATED_GRADIENT_KINDS.contains(&method);
+    let off_carried = task == "frequencies"
+        && matches!(
+            methods::entry(method).frequencies,
+            Some(Frequencies::Gradient(_))
+        );
     let key = if cfg.scf.df_guess == Some(false) && !off_carried {
         "[scf] df_guess = false"
     } else if cfg.scf.df_guess_aux.is_some() {
@@ -1745,19 +1750,6 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // polarizability) and by the Python `ferric.hirshfeld_charges` default.
     let proatom = ferric_scf::properties::scf_proatom_provider(ctx, &bs, op, &rhf_config);
 
-    // Snapshot the scalars the terminal log record needs BEFORE the dispatch:
-    // one arm (`run_pdep_rpa_arm`) takes `result` by value. Three `Copy`
-    // fields, so this is free -- cloning the whole `ScfResult` (several dense
-    // nbasis x nbasis matrices) to satisfy the borrow checker would be a real
-    // allocation added by logging, which is exactly what must not happen.
-    let scf_energy = result.energy;
-    let scf_converged = result.converged;
-    let scf_exit = result.exit;
-    let scf_iterations = result.iterations;
-    let cosx_final = result.cosx_final;
-    let rsh_lr = result.rsh_lr;
-    // A few small records (empty for an f64 run), not a matrix: cheap.
-    let scf_precision = result.precision.to_json();
     // `[dft] dispersion` is admitted only on a Kohn-Sham SCF (guarded above),
     // and the closed-shell KS route dispatches as "ksdft". Evaluated ONCE here
     // and shared by the printout and the terminal `run_end` record.
@@ -1782,8 +1774,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         None => scf_cert,
     };
 
-    // Evaluated before the dispatch (one arm takes `result` by value),
-    // printed after the method's own output.
+    // Evaluated before the dispatch, printed after the method's own output.
     let pol_report = polarization::evaluate(mol, prep, scf_cert_config, &result);
 
     if let Some(Energy::OnReference(run)) = methods::entry(method).energy {
@@ -1795,34 +1786,17 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             budget_bytes,
             result: &result,
             cert: &scf_cert,
+            proatom: &proatom,
         })?;
     } else {
         match method {
             "rhf" => run_rhf(&cfg, &bs, prep, &result, &scf_cert),
             "ksdft" => run_ksdft(&cfg, &bs, prep, &result, dispersion.as_ref(), &scf_cert),
-            "rs-mp2-rpa" => run_rs_mp2_rpa(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
             "ccsd" => run_ccsd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
             "linlccd" => run_linlccd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
             "ccd" => run_ccd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
             "ccsd(t)" => run_ccsd_t(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
             "eom-ccsd" => run_eom_ccsd(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-            "drpa" => run_drpa(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-            "rpax" => run_rpax(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-            "pdep-rpa" => run_pdep_rpa_arm(
-                &cfg,
-                &sys,
-                &bs,
-                &rhf_config,
-                result,
-                budget_bytes,
-                &proatom,
-                &scf_cert,
-            )?,
-            "gw" => run_gw(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-            "bse-tda" => run_bse_tda(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?,
-            "tdhf-static-polarizability" => {
-                run_tdhf_static_polarizability(&cfg, &sys, &bs, &result, budget_bytes, &scf_cert)?
-            }
             "tda" | "tddft" => run_tddft_arm(
                 &cfg,
                 &sys,
@@ -1865,7 +1839,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             "method": cfg.method.kind,
             "task": task,
             // Iterations THIS run took: none when the reference was read.
-            "scf_iterations": if reference_read.is_some() { 0 } else { scf_iterations },
+            "scf_iterations": if reference_read.is_some() { 0 } else { result.iterations },
             "energy_is": if entry.is_scf() { "total" } else { "scf_reference_only" },
         });
         // With a dispersion correction, `energy` is the corrected TOTAL (what
@@ -1873,16 +1847,16 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         // are recorded alongside it. Without one, no key is added.
         let energy = match (&dispersion, extra.as_object_mut()) {
             (Some(d), Some(obj)) => {
-                obj.insert("scf_energy".to_string(), serde_json::json!(scf_energy));
+                obj.insert("scf_energy".to_string(), serde_json::json!(result.energy));
                 obj.insert("dispersion".to_string(), d.to_json());
-                scf_energy + d.energy
+                result.energy + d.energy
             }
-            _ => scf_energy,
+            _ => result.energy,
         };
-        if let (Some(f), Some(obj)) = (cosx_final, extra.as_object_mut()) {
+        if let (Some(f), Some(obj)) = (result.cosx_final, extra.as_object_mut()) {
             obj.insert("cosx_final_pass".to_string(), cosx_final_json(&f));
         }
-        if let (Some(r), Some(obj)) = (rsh_lr, extra.as_object_mut()) {
+        if let (Some(r), Some(obj)) = (result.rsh_lr, extra.as_object_mut()) {
             obj.insert("rsh_lr".to_string(), rsh_lr_json(&r));
         }
         // Precision provenance of the WHOLE run (every kernel, every caller:
@@ -1892,12 +1866,17 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
         // `{"precision": "f64", "counter_scope": "process", "kernels": []}`
         // for an all-f64 run.
         extra["precision"] = run_precision_json(&run_probe);
-        extra["scf_precision"] = scf_precision;
+        extra["scf_precision"] = result.precision.to_json();
         add_scf_certificate(&mut extra, method, &scf_cert);
         if let Some((record, _)) = reference_read {
             extra["scf_reference"] = record;
         }
-        rl.run_end(energy, scf_converged, &format!("{scf_exit:?}"), extra);
+        rl.run_end(
+            energy,
+            result.converged,
+            &format!("{:?}", result.exit),
+            extra,
+        );
     }
     Ok(())
 }
@@ -2845,7 +2824,7 @@ fn report_cuest_run(run: ferric_scf::cuest_route::BackendRun) -> ferric_scf::res
 /// mp2-v, all task = "energy").
 ///
 /// pdep-rpa/mp2-v keep the MOM-from-iteration-5 UHF they have always been
-/// given here (both consume this one: `run_pdep_rpa_arm` hands it to the
+/// given here (both consume this one: `run_pdep_rpa` hands it to the
 /// unrestricted PDEP-RPA, mp2-v dispatches on `result.spin`). gw does not come here: its
 /// UHF/ROHF is `gw_open_shell_reference`, which `run_gw` reuses. rimp2/oo-rimp2
 /// get the plain UHF that `kind = "uhf"` runs with the same `[scf]` keys, so
@@ -6130,9 +6109,6 @@ fn preflight_rpax(
     sys: &PreparedSystem,
     budget: Option<usize>,
 ) -> Result<(), CliError> {
-    if cfg.method.kind != "rpax" {
-        return Ok(());
-    }
     let mol = sys.mol();
     let (_, dfbs) = correlation_aux(cfg, sys)?;
     let have = ferric_core::memory::resolve_budget(budget);
@@ -6280,6 +6256,18 @@ fn local_mp2_memory(
     }))
 }
 
+/// The local dRPA of `drpa` / `rs-mp2-rpa` under `model`, at its smallest ε,
+/// with `diis` stored amplitude sets.
+fn local_drpa_memory(
+    model: &config::LocalModel,
+    diis: usize,
+) -> Result<Box<dyn ferric_mp2::local_memory::LocalMemoryModel>, CliError> {
+    Ok(Box::new(ferric_mp2::drpa_amplitude::LocalDrpaMemory {
+        eps: model.smallest_eps(),
+        diis: Some(diis),
+    }))
+}
+
 /// The local method `method` runs under `model`, as the shared early memory
 /// check sees it (`ferric_mp2::local_memory`): the route and solver settings
 /// the run takes after the SCF, at the smallest ε of the run. `None` for a
@@ -6290,20 +6278,11 @@ fn local_memory_model(
     model: &config::LocalModel,
     (frozen_core, budget): (usize, Option<usize>),
 ) -> Result<Option<Box<dyn ferric_mp2::local_memory::LocalMemoryModel>>, CliError> {
-    use ferric_mp2::drpa_amplitude::LocalDrpaMemory;
     if let Some(memory) = methods::entry(method).local_memory {
         return memory(cfg, model, frozen_core, budget).map(Some);
     }
     let eps = model.smallest_eps();
     Ok(Some(match method {
-        "drpa" => Box::new(LocalDrpaMemory {
-            eps,
-            diis: Some(DRPA_DIIS_SUBSPACE),
-        }),
-        "rs-mp2-rpa" => Box::new(LocalDrpaMemory {
-            eps,
-            diis: Some(ferric_mp2::local_operators::DRPA_DIIS_SUBSPACE),
-        }),
         "linlccd" => Box::new(ferric_cc::linlccd_amplitude::LocalLinLccdMemory {
             eps,
             variant: cfg.mp2.linlccd_variant().map_err(CliError::msg)?,
@@ -6364,8 +6343,6 @@ pub(crate) fn preflight_correlation(
     method: &str,
     budget: Option<usize>,
 ) -> Result<(), CliError> {
-    preflight_exact_drpa(cfg, sys, budget)?;
-    preflight_rpax(cfg, sys, budget)?;
     preflight_linlccd(cfg, sys, budget)?;
     preflight_opmp3(cfg, sys, budget)?;
     if let Some(preflight) = methods::entry(method).preflight {
@@ -6474,14 +6451,15 @@ const EXACT_DRPA_MEMORY_HINT: &str =
 
 /// Refuse an EXACT `drpa` run whose frequency route cannot fit the memory
 /// budget, BEFORE the SCF: the same charge `run_pdep_rpa_energy`'s preflight
-/// makes after it (`ferric_rpa::aux_route_charge_bytes`).
+/// makes after it (`ferric_rpa::aux_route_charge_bytes`). A `[local]` run has
+/// its own check ([`preflight_local`]).
 fn preflight_exact_drpa(
     cfg: &Config,
     sys: &PreparedSystem,
     budget: Option<usize>,
 ) -> Result<(), CliError> {
     let mol = sys.mol();
-    if cfg.method.kind != "drpa" || !matches!(cfg.local_model(), Ok(None)) {
+    if !matches!(cfg.local_model(), Ok(None)) {
         return Ok(());
     }
     let (_, dfbs) = correlation_aux(cfg, sys)?;
@@ -7189,22 +7167,18 @@ fn run_laplace_sos_mp2(
     Ok(())
 }
 
-/// `method.kind = "pdep-rpa"`. Extracted verbatim from the former `main()`
-/// `"pdep-rpa" => { ... }` match arm (body unchanged; only the surrounding
-/// `&x` -> `x` reference-vs-value adjustments needed for the new parameter
-/// list, and `Some(&proatom)` -> `Some(proatom)` since `proatom` is now
-/// itself the `&dyn Fn` reference).
-#[allow(clippy::too_many_arguments)]
-fn run_pdep_rpa_arm(
-    cfg: &Config,
-    sys: &PreparedSystem,
-    bs: &BasisSet,
-    rhf_config: &RhfConfig,
-    result: ferric_scf::result::ScfResult,
-    budget_bytes: Option<usize>,
-    proatom: &dyn Fn(i32, i32) -> Option<ferric_rpa::properties::RadialProatom>,
-    scf_cert: &Certificate,
-) -> Result<(), CliError> {
+/// `method.kind = "pdep-rpa"`, `task = "energy"`, with its NPZ property export.
+fn run_pdep_rpa(run: PostScf<'_>) -> Result<(), CliError> {
+    let PostScf {
+        cfg,
+        sys,
+        bs,
+        rhf_config,
+        budget_bytes,
+        result,
+        cert: scf_cert,
+        proatom,
+    } = run;
     let (mol, prep) = (sys.mol(), sys.basis());
     let aux_name = cfg
         .rpa
@@ -7259,19 +7233,19 @@ fn run_pdep_rpa_arm(
     // `read_reference` file): dispatch to the unrestricted RPA on it.
     let (rpa_result, ref_label) = if mol.multiplicity > 1 {
         let rr = if exports {
-            ferric_rpa::run_u_pdep_rpa_fitted_on(&dfbs, &result, &rpa_cfg, &fit)
+            ferric_rpa::run_u_pdep_rpa_fitted_on(&dfbs, result, &rpa_cfg, &fit)
         } else {
-            ferric_rpa::run_u_pdep_rpa_energy_on(&dfbs, &result, &rpa_cfg, &fit)
+            ferric_rpa::run_u_pdep_rpa_energy_on(&dfbs, result, &rpa_cfg, &fit)
         }
         .map_err(|e| CliError::verbatim(format!("error (U-PDEP-RPA): {e}")))?;
-        (rr, reference_name(&result))
+        (rr, reference_name(result))
     } else {
         let rr = if !fit.is_coulomb() {
-            ferric_rpa::run_pdep_rpa_fitted_on(&dfbs, &result, &rpa_cfg, &fit)
+            ferric_rpa::run_pdep_rpa_fitted_on(&dfbs, result, &rpa_cfg, &fit)
         } else if exports {
-            ferric_rpa::run_pdep_rpa_on(&dfbs, &result, &rpa_cfg)
+            ferric_rpa::run_pdep_rpa_on(&dfbs, result, &rpa_cfg)
         } else {
-            ferric_rpa::run_pdep_rpa_energy_on(&dfbs, &result, &rpa_cfg)
+            ferric_rpa::run_pdep_rpa_energy_on(&dfbs, result, &rpa_cfg)
         }?;
         (rr, "RHF")
     };
@@ -7353,7 +7327,7 @@ fn run_pdep_rpa_arm(
     if let Some(npz_path) = cfg.rpa.export_npz.as_deref() {
         let inputs = ferric_rpa::property_bundle::PropertyInputs {
             aux: &dfbs,
-            result: &result,
+            result,
             rpa_cfg: &rpa_cfg,
             rhf_config,
             proatom,
@@ -7563,7 +7537,7 @@ fn gw_vxc_diagonal(
 }
 
 /// The PDEP (`W`) and GW configs of the `"gw"` arm, from the config alone,
-/// so [`preflight_gw_bse`] sizes the run with the very configs the arm uses.
+/// so [`preflight_gw`] sizes the run with the very configs the arm uses.
 fn gw_configs(
     cfg: &Config,
     mol: &Molecule,
@@ -7687,8 +7661,7 @@ fn bse_tda_pdep_config(
 
 /// The refusals `try_run` makes once the system is prepared and the memory
 /// budget resolved, before the reference SCF: a TDDFT functional with no
-/// kernel ([`refuse_tddft_xc_without_kernel`]), what the kind's row refuses,
-/// and the GW / BSE memory pre-flight ([`preflight_gw_bse`]).
+/// kernel ([`refuse_tddft_xc_without_kernel`]) and what the kind's row refuses.
 fn refuse_before_scf(
     cfg: &Config,
     sys: &PreparedSystem,
@@ -7700,7 +7673,7 @@ fn refuse_before_scf(
     if let Some(refuse) = methods::entry(method).before_scf {
         refuse(cfg, sys, bs, budget_bytes)?;
     }
-    preflight_gw_bse(cfg, sys, method, budget_bytes)
+    Ok(())
 }
 
 /// SCS-MP2(2terfc) on a basis with no fitted parameters and no `r0`: the run
@@ -7722,40 +7695,49 @@ fn refuse_2terfc_without_parameters(
     .map_err(|e| CliError::verbatim(format!("config error: [mp2] {e}")))
 }
 
-/// The closed-shell `"gw"` / `"bse-tda"` memory pre-flight
-/// (`ferric_gw::preflight`), before the reference SCF: the planes the arms'
-/// own guards check only after the SCF and the screening (and, for BSE, an
-/// all-MO G0W0). Open-shell GW keeps its late guards.
-fn preflight_gw_bse(
+/// The closed-shell `gw` memory pre-flight (`ferric_gw::preflight::gw`),
+/// before the reference SCF: the planes `run_gw`'s own guards check only after
+/// the SCF and the screening. Open-shell GW keeps its late guards.
+fn preflight_gw(
     cfg: &Config,
     sys: &PreparedSystem,
-    method: &str,
-    budget_bytes: Option<usize>,
+    _bs: &BasisSet,
+    budget: Option<usize>,
 ) -> Result<(), CliError> {
-    if !matches!(method, "gw" | "bse-tda") || sys.mol().multiplicity > 1 {
+    let mol = sys.mol();
+    if mol.multiplicity > 1 {
         return Ok(());
     }
-    let mol = sys.mol();
-    let aux_name = cfg
-        .rpa
-        .auxbasis
-        .as_deref()
-        .unwrap_or(config::DEFAULT_CORRELATION_AUX);
-    let aux_bs = basis::bundled(aux_name)?;
+    let aux_bs = correlation_aux_set(cfg.rpa.auxbasis.as_deref())?;
     let dfbs = sys.prepare_aux(&aux_bs)?;
-    if method == "gw" {
-        let (rpa_cfg, gw_cfg) = gw_configs(cfg, mol, budget_bytes)?;
-        ferric_gw::preflight::gw(&dfbs, &rpa_cfg, &gw_cfg)?;
-    } else {
-        let (rpa_cfg, frozen_core) = bse_tda_pdep_config(cfg, mol, budget_bytes)?;
-        ferric_gw::preflight::bse(
-            &dfbs,
-            &rpa_cfg,
-            frozen_core,
-            ferric_gw::bse::BseMethod::Tda,
-            &ferric_gw::bse::BseOptions::default(),
-        )?;
+    let (rpa_cfg, gw_cfg) = gw_configs(cfg, mol, budget)?;
+    ferric_gw::preflight::gw(&dfbs, &rpa_cfg, &gw_cfg)?;
+    Ok(())
+}
+
+/// The closed-shell `bse-tda` memory pre-flight (`ferric_gw::preflight::bse`),
+/// before the reference SCF and the all-MO G0W0. An open-shell molecule is
+/// left to the refusal of the run.
+fn preflight_bse_tda(
+    cfg: &Config,
+    sys: &PreparedSystem,
+    _bs: &BasisSet,
+    budget: Option<usize>,
+) -> Result<(), CliError> {
+    let mol = sys.mol();
+    if mol.multiplicity > 1 {
+        return Ok(());
     }
+    let aux_bs = correlation_aux_set(cfg.rpa.auxbasis.as_deref())?;
+    let dfbs = sys.prepare_aux(&aux_bs)?;
+    let (rpa_cfg, frozen_core) = bse_tda_pdep_config(cfg, mol, budget)?;
+    ferric_gw::preflight::bse(
+        &dfbs,
+        &rpa_cfg,
+        frozen_core,
+        ferric_gw::bse::BseMethod::Tda,
+        &ferric_gw::bse::BseOptions::default(),
+    )?;
     Ok(())
 }
 
@@ -8339,6 +8321,34 @@ fn correlation_aux_set(name: Option<&str>) -> Result<BasisSet, CliError> {
     )?)
 }
 
+/// The RHF + dRPA gradient surface, on the route of its optimization.
+fn pdep_rpa_surface(run: GeometryRun<'_>) -> Result<(GradientSurface<'_>, String), CliError> {
+    let GeometryRun {
+        cfg,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        budget_bytes,
+        ..
+    } = run;
+    let (aux_bs, rpa_cfg, gradient, fallback) =
+        rpa_gradient_setup(cfg, mol, op, rhf_config, budget_bytes)?;
+    let label = gradient.method.certificate_label_with(fallback.as_deref());
+    let surface: GradientSurface<'_> = Box::new(move |m, warm| {
+        ferric_rpa::gradient::total_rpa_gradient_by(
+            m,
+            bs,
+            &aux_bs,
+            op,
+            &rpa_cfg,
+            gradient.clone(),
+            warm,
+        )
+    });
+    Ok((surface, label))
+}
+
 /// The RI-MP2 gradient surface, on the reference and settings of its
 /// optimization.
 fn rimp2_surface(run: GeometryRun<'_>) -> Result<(GradientSurface<'_>, String), CliError> {
@@ -8548,13 +8558,14 @@ fn oo_rimp2_surface(run: GeometryRun<'_>) -> Result<(GradientSurface<'_>, String
 }
 
 /// `task = "frequencies"` for a correlated `method.kind`
-/// ([`CORRELATED_GRADIENT_KINDS`]): central differences (`[frequencies]
+/// ([`Frequencies::Gradient`]): central differences (`[frequencies]
 /// delta`, the SCF default otherwise) of the same analytic gradient
 /// `task = "optimize"` follows, `6 N_atoms` gradients, through the shared
 /// symmetrization, mass-weighting and translation/rotation projection of
 /// `harmonic_frequencies_from_gradient`. The certificate names the gradient.
 fn run_frequencies_correlated(
     run: GeometryRun<'_>,
+    surface: SurfaceOf,
     fd_resume: Option<ferric_scf::geom_restart::ResumeSpec>,
 ) -> Result<(), CliError> {
     use ferric_scf::frequencies::{harmonic_frequencies_from_gradient_resumable, FrequencyConfig};
@@ -8568,7 +8579,7 @@ fn run_frequencies_correlated(
         bs,
         op,
         rhf_config,
-        budget_bytes,
+        ..
     } = run;
 
     if let Some(h) = cfg.frequencies.hessian.as_deref() {
@@ -8599,29 +8610,7 @@ fn run_frequencies_correlated(
     fcfg.scf_warm_start = cfg.frequencies.scf_warm_start.unwrap_or(false);
 
     // (E, dE/dR) at a geometry, and the certificate's gradient label.
-    let (mut surface, label): (GradientSurface<'_>, String) =
-        match methods::entry(method).frequencies {
-            Some(Frequencies::Gradient(surface)) => surface(run)?,
-            None => {
-                let (aux_bs, rpa_cfg, gradient, fallback) =
-                    rpa_gradient_setup(cfg, mol, op, rhf_config, budget_bytes)?;
-                let label = gradient.method.certificate_label_with(fallback.as_deref());
-                (
-                    Box::new(move |m, warm| {
-                        ferric_rpa::gradient::total_rpa_gradient_by(
-                            m,
-                            bs,
-                            &aux_bs,
-                            op,
-                            &rpa_cfg,
-                            gradient.clone(),
-                            warm,
-                        )
-                    }),
-                    label,
-                )
-            }
-        };
+    let (mut surface, label) = surface(run)?;
 
     // Refuse a bad thermochemistry key or an IR request before any SCF.
     thermo_ir::thermo_config(cfg)?;
@@ -8706,7 +8695,7 @@ fn run_frequencies(
         rhf_config,
     };
     let fd_resume = geom_resume::frequencies_resume(cfg, toml_path, ctx, resume_scf)?;
-    if CORRELATED_GRADIENT_KINDS.contains(&method) {
+    if let Some(Frequencies::Gradient(surface)) = methods::entry(method).frequencies {
         let run = GeometryRun {
             method,
             cfg,
@@ -8717,7 +8706,7 @@ fn run_frequencies(
             rhf_config,
             budget_bytes,
         };
-        return run_frequencies_correlated(run, fd_resume);
+        return run_frequencies_correlated(run, surface, fd_resume);
     }
     let reference = match method {
         "rhf" | "ksdft" => FrequencyReference::Rhf,
@@ -9528,48 +9517,6 @@ fn run_optimize(
                 "analytic",
             )?;
         }
-        "pdep-rpa" => {
-            let (aux_bs, rpa_cfg, gradient, fallback) =
-                rpa_gradient_setup(cfg, mol, op, rhf_config, budget_bytes)?;
-            let opt_result = ferric_rpa::optimize::optimize_geometry_rpa(
-                mol,
-                bs,
-                &aux_bs,
-                op,
-                &rpa_cfg,
-                &opt_config,
-                gradient.clone(),
-            )
-            .map_err(|e| CliError::verbatim(format!("error during RPA optimization: {e}")))?;
-            println!("\nFinal Optimized Geometry (Bohr):");
-            for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
-                println!(
-                    "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
-                    i, atom.symbol, atom.x, atom.y, atom.zpos
-                );
-            }
-            println!("\nRPA Optimization Result:");
-            println!("  converged  = {}", opt_result.converged);
-            println!("  steps      = {}", opt_result.steps);
-            println!(
-                "  final E    = {:.10} Hartree (RHF + RPA)",
-                opt_result.energy
-            );
-            certify_optimization(
-                method,
-                cfg,
-                ctx,
-                bs,
-                op,
-                rhf_config,
-                &opt_config,
-                &opt_result.mol,
-                None,
-                (opt_result.converged, opt_result.steps, opt_result.energy),
-                opt_result.search,
-                &gradient.method.certificate_label_with(fallback.as_deref()),
-            )?;
-        }
         "uhf" => {
             // UKS when `rhf_config.xc` is set (`kind = "uhf"` + functional, or
             // `ksdft` on an open-shell molecule): `optimize_geometry_uhf_with_scf_correction` then
@@ -9703,6 +9650,65 @@ fn run_optimize(
             )));
         }
     }
+    Ok(())
+}
+
+/// `task = "optimize"`, `kind = "pdep-rpa"`: the RHF + dRPA surface on the
+/// analytic RPA gradient.
+fn run_optimize_pdep_rpa(
+    run: GeometryRun<'_>,
+    opt_config: &OptimizeConfig,
+) -> Result<(), CliError> {
+    let GeometryRun {
+        method,
+        cfg,
+        ctx,
+        mol,
+        bs,
+        op,
+        rhf_config,
+        budget_bytes,
+    } = run;
+    let (aux_bs, rpa_cfg, gradient, fallback) =
+        rpa_gradient_setup(cfg, mol, op, rhf_config, budget_bytes)?;
+    let opt_result = ferric_rpa::optimize::optimize_geometry_rpa(
+        mol,
+        bs,
+        &aux_bs,
+        op,
+        &rpa_cfg,
+        opt_config,
+        gradient.clone(),
+    )
+    .map_err(|e| CliError::verbatim(format!("error during RPA optimization: {e}")))?;
+    println!("\nFinal Optimized Geometry (Bohr):");
+    for (i, atom) in opt_result.mol.atoms.iter().enumerate() {
+        println!(
+            "  {:2} {:2} {:12.8} {:12.8} {:12.8}",
+            i, atom.symbol, atom.x, atom.y, atom.zpos
+        );
+    }
+    println!("\nRPA Optimization Result:");
+    println!("  converged  = {}", opt_result.converged);
+    println!("  steps      = {}", opt_result.steps);
+    println!(
+        "  final E    = {:.10} Hartree (RHF + RPA)",
+        opt_result.energy
+    );
+    certify_optimization(
+        method,
+        cfg,
+        ctx,
+        bs,
+        op,
+        rhf_config,
+        opt_config,
+        &opt_result.mol,
+        None,
+        (opt_result.converged, opt_result.steps, opt_result.energy),
+        opt_result.search,
+        &gradient.method.certificate_label_with(fallback.as_deref()),
+    )?;
     Ok(())
 }
 
