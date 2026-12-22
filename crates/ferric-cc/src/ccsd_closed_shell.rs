@@ -96,6 +96,7 @@ use ferric_scf::{PreparedAux, ScfResult};
 use ferric_tensors::contract::ladder::{
     packed_dense_ladder, packed_ladder_scratch_elems, packed_vacbd, packed_w_elems,
 };
+use ferric_tensors::contract::spin_ladder::add_hole_ladder;
 use ferric_tensors::store::{
     decide_all, storage_policy, PanelStore, Residency, StoragePolicy, StoreWant, Tier, VecHistory,
 };
@@ -1569,12 +1570,10 @@ pub(crate) fn solve(
         {
             // + einsum('klij,klab->ijab', Woooo, tau): legal.
             let tok = phases.begin("iter: T2 hh ladder (Woooo)");
-            let a1: ArrayD<f64> = einsum!("klij,klab->ijab", &woooo, &tau);
+            add_hole_ladder(&woooo, &tau, &mut r2)?;
             phases.stop(tok);
             // + einsum('abcd,ijcd->ijab', Wvvvv, tau): the pp ladder.
             let tok = phases.begin("iter: T2 pp ladder");
-            combine4_into(&mut r2, &[PermSrc::id(&a1)], |r, v| r + v[0]);
-            drop(a1);
             add_ladder(&ladder, &b_vv, &ovvv_y, (&t1, &tau), &mut r2)?;
             phases.stop(tok);
         }

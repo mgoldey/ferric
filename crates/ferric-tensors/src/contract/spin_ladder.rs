@@ -14,17 +14,24 @@
 //! [`super::ladder`]); each is contracted with the amplitudes a panel of
 //! occupied pairs at a time. Those are the columns of the product, so nothing
 //! is summed across the amplitude panels, and neither tensor is ever whole in
-//! memory unless its store is.
+//! memory unless its store is. That is [`spin_ladder`], for amplitudes on a
+//! store and a ladder formed once.
+//!
+//! A solver that contracts the same `W` every iteration keeps its rows as
+//! [`Panels`] ([`spin_rows_into`] is their producer: in memory, on disk, or
+//! formed again on every pass) and calls [`stored_spin_ladder`], one large GEMM
+//! per panel. Both take the amplitudes in the one order above.
 
 use super::ladder::{
-    for_w_blocks, npair_strict, pack_antisymmetric_rows, split_job_rows, strict_start, PairRows,
-    VvSource, PP_BLOCK_JOBS,
+    antisymmetric_row, for_w_blocks, npair_strict, pack_antisymmetric_rows, split_job_rows,
+    strict_start, tri_strict, w_block, PairRows, VvSource, PP_BLOCK_JOBS,
 };
-use super::panels::gemm_acc;
-use crate::store::{placed, PanelStore, Residency, Tier};
+use super::panels::{gemm_acc, row_panels_gemm_acc};
+use crate::einsum_dyn_into;
+use crate::store::{placed, PanelStore, Panels, Residency, Tier};
 use ferric_core::blas_threads::with_blas_threads;
 use ferric_core::FerricError;
-use ndarray::{s, Array2, ArrayView2, ArrayViewMut2};
+use ndarray::{s, Array2, ArrayD, ArrayView2, ArrayViewMut2};
 use rayon::prelude::*;
 
 /// One spin block of doubles amplitudes and its storage (see the module
@@ -47,7 +54,22 @@ pub enum SpinPair {
     },
 }
 
+fn bad(what: String) -> FerricError {
+    FerricError::General(format!("spin ladder: {what}"))
+}
+
 impl SpinPair {
+    /// The whole `(i,j)` × `(a,b)` block of one set of orbitals, nothing
+    /// assumed about its symmetry: the layout of closed-shell amplitudes, for
+    /// their hole–hole ladder. Their particle–particle ladder is the packed
+    /// one of [`super::ladder`].
+    pub fn whole(no: usize, nv: usize) -> Self {
+        SpinPair::Mixed {
+            no: [no; 2],
+            nv: [nv; 2],
+        }
+    }
+
     /// Occupied pairs: rows of the store.
     pub fn rows(self) -> usize {
         match self {
@@ -211,9 +233,9 @@ pub fn spin_ladder(
     })
 }
 
-/// Add the ladder rows `z` (from row `p0`) of the occupied pairs from `ij0`
-/// on into `out`, whole amplitude rows of those pairs.
-fn add_ladder_rows(
+/// Add the ladder rows `z[p, (ij)]` (from row `p0`) of the occupied pairs from
+/// `ij0` on into `out`, whole amplitude rows of those pairs.
+pub fn add_ladder_rows(
     pair: SpinPair,
     (p0, ij0): (usize, usize),
     z: ArrayView2<'_, f64>,
@@ -338,43 +360,285 @@ fn first_indices(nv: usize, rows: usize) -> usize {
     (k + 1).min(nv)
 }
 
-/// `img[(p,q),(r,s)]` (`(d0·d1, d2·d3)`, as a GEMM of two factors leaves it)
-/// copied to `[(p,r),(q,s)]`.
-fn swap_middle(img: ArrayView2<'_, f64>, (n1, n2): (usize, usize)) -> Array2<f64> {
-    img.into_shape_with_order((n1, n1, n2, n2))
-        .expect("the GEMM image is (n1², n2²)")
-        .permuted_axes([0, 2, 1, 3])
-        .as_standard_layout()
-        .into_owned()
-        .into_shape_with_order((n1 * n2, n1 * n2))
-        .expect("fresh copy")
+/// f64 [`spin_rows_into`] holds beside its output of `rows` rows.
+pub fn spin_rows_scratch_elems(pair: SpinPair, rows: usize) -> usize {
+    match pair {
+        SpinPair::Same { .. } => rows.saturating_mul(pair.w_width()),
+        SpinPair::Mixed { .. } => 0,
+    }
 }
 
-/// The hole–hole matrix `V[(i,j),(k,l)] = (ik|jl)` from its image
-/// `[(i,k),(j,l)]`, `i, k` in the first occupied space and `j, l` in the
-/// second. The hh ladder is `V T`, rows of `T` the pairs `(k,l)`
-/// ([`super::panels::row_panels_gemm_acc`]).
-pub fn hole_matrix(img: ArrayView2<'_, f64>, no: (usize, usize)) -> Array2<f64> {
-    swap_middle(img, no)
+/// The `W` rows of the virtual pairs from `p0` on, written into `out`
+/// (`rows × pair.cols()`): the operand of [`stored_spin_ladder`], `pair.cols()`
+/// rows in all. Columns are the amplitudes' virtual pairs. Rows `p` are those
+/// pairs too for a same-spin pair, where the element is `(ac|bd) − (ad|bc)`;
+/// for a mixed one they run over `(B, a)`, the second spin outermost, and the
+/// element is `(ac|BD)`.
+///
+/// A producer for [`Panels`]: its bits depend on the rows asked for and on the
+/// factors' panel width only. Holds [`spin_rows_scratch_elems`] more.
+pub fn spin_rows_into(
+    mut vv: VvSource<'_, '_>,
+    pair: SpinPair,
+    p0: usize,
+    mut out: ArrayViewMut2<'_, f64>,
+) -> Result<(), FerricError> {
+    let (rows, cols) = out.dim();
+    if cols != pair.cols() || p0 + rows > pair.cols() {
+        return Err(bad(format!(
+            "W rows {p0}..{} by {cols} of {pair:?}",
+            p0 + rows
+        )));
+    }
+    if rows * cols == 0 {
+        return Ok(());
+    }
+    let out = out
+        .as_slice_mut()
+        .ok_or_else(|| bad("output rows not contiguous".into()))?;
+    let (pairs, dims) = (pair.w_pairs(), pair.w_dims());
+    match pair {
+        SpinPair::Same { nv, .. } => {
+            let mut w = vec![0.0; spin_rows_scratch_elems(pair, rows)];
+            w_block(&mut vv, pairs, dims, (p0, rows), &mut w)?;
+            out.par_chunks_mut(cols)
+                .zip(w.par_chunks(pair.w_width()))
+                .for_each(|(o, w)| antisymmetric_row(nv, w, o));
+        }
+        // Formed in place.
+        SpinPair::Mixed { .. } => {
+            w_block(&mut vv, pairs, dims, (p0, rows), out)?;
+        }
+    }
+    Ok(())
 }
 
-/// [`hole_matrix`] for amplitudes stored as strict pairs:
-/// `V[(i<j),(k<l)] = (ik|jl) − (il|jk)`.
-pub fn strict_hole_matrix(img: ArrayView2<'_, f64>, no: usize) -> Array2<f64> {
-    let pairs: Vec<(usize, usize)> = (0..no)
-        .flat_map(|i| (i + 1..no).map(move |j| (i, j)))
+/// The ladder rows `Z[p, (ij)] = Σ_x W[p, x] T[(ij), x]` over the kept `W`
+/// rows of [`spin_rows_into`], one GEMM per panel of `w`. `t` is the whole
+/// amplitude block, one occupied pair per row. [`add_ladder_rows`] adds the
+/// result into a block in the amplitudes' layout.
+pub fn stored_spin_ladder(
+    w: &mut Panels<'_>,
+    pair: SpinPair,
+    t: ArrayView2<'_, f64>,
+) -> Result<Array2<f64>, FerricError> {
+    let n = pair.cols();
+    if (w.rows(), w.cols()) != (n, n) || t.dim() != (pair.rows(), n) {
+        return Err(bad(format!(
+            "{}×{} W rows and {:?} amplitudes for {pair:?}",
+            w.rows(),
+            w.cols(),
+            t.dim()
+        )));
+    }
+    let mut z = Array2::<f64>::zeros((n, pair.rows()));
+    if z.is_empty() {
+        return Ok(z);
+    }
+    w.for_each_panel(|p0, panel| {
+        let rows = z.slice_mut(s![p0..p0 + panel.nrows(), ..]);
+        product_into("rx,nx->rn", panel, t, rows)
+    })?;
+    Ok(z)
+}
+
+/// `out += x · y` under `spec`.
+fn product_into(
+    spec: &str,
+    x: ArrayView2<'_, f64>,
+    y: ArrayView2<'_, f64>,
+    out: ArrayViewMut2<'_, f64>,
+) -> Result<(), FerricError> {
+    if out.is_empty() || x.is_empty() || y.is_empty() {
+        return Ok(());
+    }
+    einsum_dyn_into(spec, x.into_dyn(), y.into_dyn(), out.into_dyn(), 1.0, 1.0)
+        .map_err(|e| bad(format!("{spec}: {e}")))
+}
+
+/// `[i,j,a,b]` antisymmetric in each pair: `(no, nv)`.
+fn strict_dims(x: &ArrayD<f64>) -> Result<(usize, usize), FerricError> {
+    match *x.shape() {
+        [no, no2, nv, nv2] if no == no2 && nv == nv2 => Ok((no, nv)),
+        _ => Err(bad(format!(
+            "same-spin amplitudes of shape {:?}",
+            x.shape()
+        ))),
+    }
+}
+
+/// `T[(i<j), (a<b)]`, the [`SpinPair::Same`] block of `t[i,j,a,b]`
+/// antisymmetric in each pair.
+pub fn pack_strict(t: &ArrayD<f64>) -> Result<Array2<f64>, FerricError> {
+    let (no, nv) = strict_dims(t)?;
+    let t = t
+        .as_slice()
+        .ok_or_else(|| bad("amplitudes not contiguous".into()))?;
+    let cols = npair_strict(nv);
+    let mut out = Array2::<f64>::zeros((npair_strict(no), cols));
+    if cols == 0 {
+        return Ok(out);
+    }
+    let ij: Vec<usize> = (0..no)
+        .flat_map(|i| (i + 1..no).map(move |j| i * no + j))
         .collect();
-    Array2::from_shape_fn((pairs.len(), pairs.len()), |(p, q)| {
-        let ((i, j), (k, l)) = (pairs[p], pairs[q]);
-        img[[i * no + k, j * no + l]] - img[[i * no + l, j * no + k]]
-    })
+    out.as_slice_mut()
+        .expect("fresh array")
+        .par_chunks_mut(cols)
+        .zip(&ij)
+        .for_each(|(o, &ij)| {
+            let block = &t[ij * nv * nv..(ij + 1) * nv * nv];
+            let mut k = 0;
+            for a in 0..nv {
+                let row = &block[a * nv + a + 1..(a + 1) * nv];
+                o[k..k + row.len()].copy_from_slice(row);
+                k += row.len();
+            }
+        });
+    Ok(out)
+}
+
+/// `out[i,j,a,b] += Z` from the same-spin ladder rows `z[(a<b), (i<j)]`, with
+/// the signs of an antisymmetric tensor on the other three images.
+pub fn add_strict_ladder(z: ArrayView2<'_, f64>, out: &mut ArrayD<f64>) -> Result<(), FerricError> {
+    let (no, nv) = strict_dims(out)?;
+    let nij = npair_strict(no);
+    if z.dim() != (npair_strict(nv), nij) {
+        return Err(bad(format!(
+            "ladder rows {:?} do not match an output of shape {:?}",
+            z.dim(),
+            out.shape()
+        )));
+    }
+    if z.is_empty() {
+        return Ok(());
+    }
+    let z = z
+        .to_slice()
+        .ok_or_else(|| bad("ladder rows not contiguous".into()))?;
+    out.as_slice_mut()
+        .ok_or_else(|| bad("output not contiguous".into()))?
+        .par_chunks_mut(nv * nv)
+        .enumerate()
+        .for_each(|(ij, block)| {
+            let (i, j) = (ij / no, ij % no);
+            if i == j {
+                return;
+            }
+            let (sign, lo, hi) = if i < j { (1.0, i, j) } else { (-1.0, j, i) };
+            let mut k = tri_strict(lo, hi, no);
+            for a in 0..nv {
+                for b in a + 1..nv {
+                    let v = sign * z[k];
+                    block[a * nv + b] += v;
+                    block[b * nv + a] -= v;
+                    k += nij;
+                }
+            }
+        });
+    Ok(())
+}
+
+/// The hole–hole matrix of a spin block, from the integrals
+/// `img[(i,k),(j,l)] = (ik|jl)` a GEMM of two factors leaves, `i, k` in the
+/// first occupied space and `j, l` in the second: `V[(i,J),(k,L)] = (ik|JL)`,
+/// or `V[(i<j),(k<l)] = (ik|jl) − (il|jk)` for a same-spin pair. The hh ladder
+/// is `V T`, over the rows of the block ([`hole_ladder_into`],
+/// [`hole_ladder_panel_into`]).
+pub fn hole_matrix(pair: SpinPair, img: ArrayView2<'_, f64>) -> Array2<f64> {
+    match pair {
+        SpinPair::Mixed { no: [n1, n2], .. } => img
+            .into_shape_with_order((n1, n1, n2, n2))
+            .expect("the GEMM image is (n1², n2²)")
+            .permuted_axes([0, 2, 1, 3])
+            .as_standard_layout()
+            .into_owned()
+            .into_shape_with_order((n1 * n2, n1 * n2))
+            .expect("fresh copy"),
+        SpinPair::Same { no, .. } => {
+            let pairs: Vec<(usize, usize)> = (0..no)
+                .flat_map(|i| (i + 1..no).map(move |j| (i, j)))
+                .collect();
+            Array2::from_shape_fn((pairs.len(), pairs.len()), |(p, q)| {
+                let ((i, j), (k, l)) = (pairs[p], pairs[q]);
+                img[[i * no + k, j * no + l]] - img[[i * no + l, j * no + k]]
+            })
+        }
+    }
+}
+
+/// The hh ladder `out[(ij), x] += Σ_kl V[(ij),(kl)] T[(kl), x]` of amplitudes
+/// held in memory, `V` from [`hole_matrix`].
+pub fn hole_ladder_into(
+    v: ArrayView2<'_, f64>,
+    t: ArrayView2<'_, f64>,
+    out: ArrayViewMut2<'_, f64>,
+) -> Result<(), FerricError> {
+    product_into("pq,qx->px", v, t, out)
+}
+
+/// [`hole_ladder_into`] added into ladder rows `z[x, (ij)]`, the layout
+/// [`stored_spin_ladder`] leaves.
+pub fn hole_ladder_rows_into(
+    v: ArrayView2<'_, f64>,
+    t: ArrayView2<'_, f64>,
+    z: ArrayViewMut2<'_, f64>,
+) -> Result<(), FerricError> {
+    product_into("qx,pq->xp", t, v, z)
+}
+
+/// `x[p,q,r,s]` as the matrix `[(p,q), (r,s)]`.
+pub fn pair_matrix(x: &ArrayD<f64>) -> Result<ArrayView2<'_, f64>, FerricError> {
+    let &[p, q, r, s] = x.shape() else {
+        return Err(bad(format!("rank-4 tensor expected, got {:?}", x.shape())));
+    };
+    x.view()
+        .into_shape_with_order((p * q, r * s))
+        .map_err(|e| bad(format!("pair matrix: {e}")))
+}
+
+/// [`hole_ladder_into`] on whole four-index blocks, with an intermediate in
+/// the usual order of the coupled-cluster equations: `out[i,j,a,b] +=
+/// Σ_kl w[k,l,i,j] t[k,l,a,b]`. All are in standard layout.
+pub fn add_hole_ladder(
+    w: &ArrayD<f64>,
+    t: &ArrayD<f64>,
+    out: &mut ArrayD<f64>,
+) -> Result<(), FerricError> {
+    let (w, t) = (pair_matrix(w)?, pair_matrix(t)?);
+    let dims = (w.ncols(), t.ncols());
+    let out = out
+        .view_mut()
+        .into_shape_with_order(dims)
+        .map_err(|e| bad(format!("hh ladder output: {e}")))?;
+    hole_ladder_into(w.t(), t, out)
+}
+
+/// The hh ladder of a residual panel, the block's rows from `r0` on (`out`,
+/// whole rows), with the amplitudes on a store: one GEMM per block of `t`
+/// ([`row_panels_gemm_acc`]).
+pub fn hole_ladder_panel_into(
+    v: ArrayView2<'_, f64>,
+    t: &PanelStore,
+    r0: usize,
+    out: &mut [f64],
+) -> Result<(), FerricError> {
+    let cols = t.cols();
+    if out.is_empty() {
+        return Ok(());
+    }
+    let n = out.len() / cols;
+    if r0 + n > v.nrows() {
+        return Err(bad(format!("hh rows {r0}..{} of {}", r0 + n, v.nrows())));
+    }
+    let mut out = ArrayViewMut2::from_shape((n, cols), out)
+        .map_err(|e| bad(format!("hh ladder panel: {e}")))?;
+    row_panels_gemm_acc(v.slice(s![r0..r0 + n, ..]), t, &mut out)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::panels::row_panels_gemm_acc;
     use super::*;
-    use crate::store::Panels;
 
     fn f(x: usize) -> f64 {
         (x as f64 * 0.731_058_5).sin()
@@ -570,11 +834,7 @@ mod tests {
             let (same, no, nv) = spaces(pair);
             let img = Array2::from_shape_fn((no[0] * no[0], no[1] * no[1]), |(x, y)| f(x * 7 + y));
             let t = Array2::from_shape_fn((pair.rows(), pair.cols()), |(r, c)| f(r * 31 + c));
-            let v = if same {
-                strict_hole_matrix(img.view(), no[0])
-            } else {
-                hole_matrix(img.view(), (no[0], no[1]))
-            };
+            let v = hole_matrix(pair, img.view());
             let flat = t.iter().copied().collect();
             let ts = PanelStore::from_vec(pair.rows(), pair.cols(), 2, "test T", flat).unwrap();
             let mut got = Array2::<f64>::zeros(t.raw_dim());

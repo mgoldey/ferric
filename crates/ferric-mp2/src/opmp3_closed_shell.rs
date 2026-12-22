@@ -110,15 +110,13 @@ use ferric_tensors::contract::ladder::{
     ladder_block_elems, npair, pack_tau_store, packed_tau_elems, ri_ladder_overlap,
     ri_ladder_store_rows_into, PackedLadder,
 };
-use ferric_tensors::contract::panels::{
-    form_rows, gemm_acc, row_panels_gemm_acc, with_pair_slab, write_pair_column,
-};
+use ferric_tensors::contract::panels::{form_rows, gemm_acc, with_pair_slab, write_pair_column};
 use ferric_tensors::contract::rings::{last_first, Fixed, SlabPanel};
-use ferric_tensors::contract::spin_ladder::hole_matrix;
+use ferric_tensors::contract::spin_ladder::{hole_ladder_panel_into, hole_matrix, SpinPair};
 use ferric_tensors::store::{
     placed, scratch_dir, storage_policy, PanelStore, Residency, StoragePolicy, StoreWant, Tier,
 };
-use ndarray::{s, Array2, Array4, ArrayView2, ArrayViewMut2};
+use ndarray::{s, Array2, Array4, ArrayView2};
 use rayon::prelude::*;
 
 /// Orbital and basis counts of a closed-shell RI OP-MP3 run.
@@ -840,11 +838,8 @@ fn hole_ladder(
     r: &mut SlabPanel<'_>,
 ) -> Result<(), FerricError> {
     let (no, nv) = ints.dims(0);
-    let w = hole_matrix(ints.oo_oo(0, 0).view(), (no, no));
-    let (r0, r1) = (r.range.0 * no, r.range.1 * no);
-    let mut rm = ArrayViewMut2::from_shape((r1 - r0, nv * nv), &mut *r.data)
-        .map_err(|e| FerricError::General(format!("hh ladder panel: {e}")))?;
-    row_panels_gemm_acc(w.slice(s![r0..r1, ..]), t1, &mut rm)
+    let v = hole_matrix(SpinPair::whole(no, nv), ints.oo_oo(0, 0).view());
+    hole_ladder_panel_into(v.view(), t1, r.range.0 * no, r.data)
 }
 
 /// The slabs `R[i, j]` of the first indices `range` of an `(no, nv)` closed

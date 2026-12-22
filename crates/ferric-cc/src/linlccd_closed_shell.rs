@@ -84,16 +84,14 @@ use ferric_tensors::contract::ladder::{
     packed_dense_ladder_into, packed_ladder_scratch_elems, packed_vacbd, packed_w_elems,
     ri_ladder_undressed_into, ri_ladder_undressed_scratch_elems,
 };
+use ferric_tensors::contract::spin_ladder::{hole_ladder_into, hole_matrix, pair_matrix, SpinPair};
 use ferric_tensors::store::{
     decide_all, placed, storage_policy, PanelStore, Panels, Residency, StoragePolicy, StoreWant,
     Tier, VecHistory,
 };
-use ferric_tensors::{einsum, einsum_dyn_into, permute_to_owned, Axis};
+use ferric_tensors::{einsum, einsum_dyn_into, Axis};
 use ndarray::{s, Array2, ArrayD, ArrayViewMutD, IxDyn};
 use rayon::prelude::*;
-
-/// `[p,q,r,s] -> [p,r,q,s]`: a `[i,a,j,b]` GEMM image to `[i,j,a,b]`.
-const IAJB_TO_IJAB: [usize; 4] = [0, 2, 1, 3];
 
 /// The route and DIIS depth a closed-shell RI LinLCCD run takes, with its
 /// (unchecked) whole-run plan.
@@ -574,9 +572,10 @@ pub(crate) fn cs_linlccd(
     let drivers = drivers.ok_or_else(|| FerricError::General("LinLCCD: no plan".into()))?;
     let v = driver_store(&b_ov.into_inner(), (no, nv), drivers)?;
     // W[i,j,k,l] = (ik|jl): R[(ij),(ab)] += W[(ij),(kl)] T[(kl),(ab)].
-    let w_hh: Option<ArrayD<f64>> = b_oo.map(|b| {
+    let w_hh: Option<Array2<f64>> = b_oo.map(|b| {
         let g: ArrayD<f64> = einsum!("Pik,Pjl->ikjl", &b, &b);
-        permute_to_owned(g.view().permuted_axes(IxDyn(&IAJB_TO_IJAB)))
+        let img = g.view().into_shape_with_order((no * no, no * no));
+        hole_matrix(SpinPair::whole(no, nv), img.expect("fresh product"))
     });
     let pp = match (pp_route, b_vv) {
         (Some(LadderRoute::Dense), Some(b)) => Some(PpOperand::Packed(packed_vacbd(&b)?)),
@@ -744,29 +743,16 @@ enum PpOperand {
 /// `T ← R / D`.
 fn add_ladders(
     t: &ArrayD<f64>,
-    w_hh: Option<&ArrayD<f64>>,
+    w_hh: Option<&Array2<f64>>,
     pp: Option<&PpOperand>,
     r: &mut ArrayD<f64>,
 ) -> Result<(), FerricError> {
     let (no, nv) = (t.shape()[0], t.shape()[2]);
     if let Some(w) = w_hh {
-        let (o2, v2) = (no * no, nv * nv);
-        let reshape = |e: ndarray::ShapeError| FerricError::General(format!("LinLCCD hh: {e}"));
-        let w2 = w.view().into_shape_with_order((o2, o2)).map_err(reshape)?;
-        let t2 = t.view().into_shape_with_order((o2, v2)).map_err(reshape)?;
-        let r2 = r
-            .view_mut()
-            .into_shape_with_order((o2, v2))
-            .map_err(reshape)?;
-        einsum_dyn_into(
-            "pq,qr->pr",
-            w2.into_dyn(),
-            t2.into_dyn(),
-            r2.into_dyn(),
-            1.0,
-            1.0,
-        )
-        .map_err(|e| FerricError::General(format!("LinLCCD hh GEMM: {e}")))?;
+        let dims = (no * no, nv * nv);
+        let r2 = r.view_mut().into_shape_with_order(dims);
+        let r2 = r2.map_err(|e| FerricError::General(format!("LinLCCD hh: {e}")))?;
+        hole_ladder_into(w.view(), pair_matrix(t)?, r2)?;
     }
     match pp {
         Some(PpOperand::Packed(c)) => packed_dense_ladder_into(c, t, None, r),

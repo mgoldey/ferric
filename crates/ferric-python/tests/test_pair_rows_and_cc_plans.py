@@ -76,6 +76,32 @@ def test_two_set_ladder():
         ferric.pair_rows_ladder(rows, tau[..., :-1], False)
 
 
+def test_closed_shell_ladder():
+    rng = np.random.default_rng(4)
+    no, nv = 3, 7
+    b = _factor(rng, nv)
+    tau = rng.standard_normal((no, no, nv, nv))
+    tau = tau + tau.transpose(1, 0, 3, 2)
+    want = np.einsum("Pac,Pbd,ijcd->ijab", b, b, tau, optimize=True)
+    store, n = _store(b), nv * (nv + 1) // 2
+    got = []
+    for tier in TIERS:
+        rows = ferric.Panels(
+            n,
+            nv * nv,
+            lambda r0, p: ferric.packed_ladder_rows(store, nv, r0, p.shape[0]),
+            tier,
+            panel_rows=5,
+        )
+        got.append(ferric.stored_ladder(rows, tau))
+    np.testing.assert_allclose(got[0], want, atol=1e-11)
+    assert np.array_equal(got[0], got[1]) and np.array_equal(got[0], got[2])
+    with pytest.raises(ValueError, match="pair rows"):
+        ferric.packed_ladder_rows(store, nv, n - 1, 2)
+    with pytest.raises(ValueError, match="virtuals"):
+        ferric.stored_ladder(rows, tau[:, :, :-1, :-1])
+
+
 def test_sweep():
     rng = np.random.default_rng(3)
     na, nk, nd, nc = 6, 3, 4, 5

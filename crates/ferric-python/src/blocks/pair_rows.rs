@@ -1,13 +1,15 @@
 //! Four-index tensors in pair rows as prototyping blocks
-//! (`ferric_tensors::contract::{pair_ladder, pair_rows}`): the row builders,
+//! (`ferric_tensors::contract::{spin_ladder, pair_rows}`): the row builders,
 //! which serve as `Panels` producers, the pair-row ladder and the one-pass
 //! sweep.
 
-use super::make_err;
 use super::store::{lift, PyPanelStore, PyPanels};
 use crate::errors::input_err;
 use ferric_core::FerricError;
-use ferric_tensors::contract::{ladder::npair_strict, pair_ladder as pl, pair_rows as pr};
+use ferric_tensors::contract::ladder::{self, VvSource};
+use ferric_tensors::contract::pair_rows as pr;
+use ferric_tensors::contract::spin_ladder::{self as sl, SpinPair};
+use ferric_tensors::store::Panels;
 use ndarray::{Array2, ArrayD, ArrayViewMut2, IxDyn};
 use numpy::{PyArray2, PyArrayDyn, PyReadonlyArrayDyn};
 use pyo3::prelude::*;
@@ -41,7 +43,7 @@ fn check_rows(r0: usize, rows: usize, total: usize) -> PyResult<()> {
 
 /// Rows `r0 .. r0 + rows` of `C[a<b][c<d] = (ac|bd) - (ad|bc)`, with
 /// `(pq|rs) = sum_P b[P, p*n + q] b[P, r*n + s]` and `b` a `PanelStore`
-/// `(naux, n*n)` (`ferric_tensors::contract::pair_ladder::antisym_rows_into`).
+/// `(naux, n*n)` (`ferric_tensors::contract::spin_ladder::spin_rows_into`).
 #[pyfunction]
 fn antisym_pair_rows<'py>(
     py: Python<'py>,
@@ -50,15 +52,18 @@ fn antisym_pair_rows<'py>(
     r0: usize,
     rows: usize,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    let cols = npair_strict(n);
-    check_rows(r0, rows, cols)?;
+    let pair = SpinPair::Same { no: 0, nv: n };
+    check_rows(r0, rows, pair.cols())?;
     let b = &b.inner;
-    formed(py, rows, cols, |out| pl::antisym_rows_into(b, n, r0, out))
+    formed(py, rows, pair.cols(), |out| {
+        sl::spin_rows_into(VvSource::Same(&mut Panels::view(b)), pair, r0, out)
+    })
 }
 
-/// Rows `r0 .. r0 + rows` of `C[(a,b)][(d,c)] = sum_P x[P, a*nx + c]
+/// Rows `r0 .. r0 + rows` of `C[(b,a)][(c,d)] = sum_P x[P, a*nx + c]
 /// y[P, b*ny + d]`, `x` and `y` `PanelStore`s `(naux, nx*nx)` and
-/// `(naux, ny*ny)` (`ferric_tensors::contract::pair_ladder::mixed_rows_into`).
+/// `(naux, ny*ny)` with the same rows per panel
+/// (`ferric_tensors::contract::spin_ladder::spin_rows_into`).
 #[pyfunction]
 fn mixed_pair_rows<'py>(
     py: Python<'py>,
@@ -69,17 +74,25 @@ fn mixed_pair_rows<'py>(
     r0: usize,
     rows: usize,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    check_rows(r0, rows, nx * ny)?;
+    let pair = SpinPair::Mixed {
+        no: [0; 2],
+        nv: [nx, ny],
+    };
+    check_rows(r0, rows, pair.cols())?;
     let (x, y) = (&x.inner, &y.inner);
-    formed(py, rows, nx * ny, |out| {
-        pl::mixed_rows_into((x, nx), (y, ny), r0, out)
+    formed(py, rows, pair.cols(), |out| {
+        let vv = VvSource::Mixed {
+            outer: &mut Panels::view(y),
+            inner: &mut Panels::view(x),
+        };
+        sl::spin_rows_into(vv, pair, r0, out)
     })
 }
 
 /// The ladder `Z[i,j,a,b] = sum_cd (ac|bd) tau[i,j,c,d]` from `Panels` of pair
 /// rows: those of `antisym_pair_rows` when `same_set` (`tau` antisymmetric in
 /// each pair, only `i<j`, `c<d` is read), else those of `mixed_pair_rows`
-/// (`ferric_tensors::contract::pair_ladder::contract_rows`).
+/// (`ferric_tensors::contract::spin_ladder::stored_spin_ladder`).
 #[pyfunction]
 fn pair_rows_ladder<'py>(
     py: Python<'py>,
@@ -88,28 +101,84 @@ fn pair_rows_ladder<'py>(
     same_set: bool,
 ) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
     let tau = owned(&tau);
-    let packed = if same_set {
-        pl::pack_antisym(&tau)
-    } else {
-        pl::pack_mixed(&tau)
-    }
-    .map_err(input_err)?;
-    if packed.ncols() != c.inner.cols() {
+    let &[n1, n2, na, nb] = tau.shape() else {
+        return Err(input_err("tau must have four axes"));
+    };
+    let strict = same_set.then(|| sl::pack_strict(&tau)).transpose();
+    let strict = strict.map_err(input_err)?;
+    let (pair, t) = match &strict {
+        Some(t) => (SpinPair::Same { no: n1, nv: na }, t.view()),
+        None => {
+            let (no, nv) = ([n1, n2], [na, nb]);
+            let t = sl::pair_matrix(&tau).map_err(input_err)?;
+            (SpinPair::Mixed { no, nv }, t)
+        }
+    };
+    if pair.cols() != c.inner.cols() || pair.cols() != c.inner.rows() {
         return Err(input_err(format!(
             "tau has {} pairs (c, d), the pair rows {}",
-            packed.ncols(),
+            pair.cols(),
             c.inner.cols()
         )));
     }
     let p = &mut *c;
-    let z = pl::contract_rows(&mut p.inner, packed.view()).map_err(|e| lift(&p.err, e))?;
+    let z = sl::stored_spin_ladder(&mut p.inner, pair, t).map_err(|e| lift(&p.err, e))?;
     let mut out = ArrayD::<f64>::zeros(IxDyn(tau.shape()));
     if same_set {
-        pl::add_antisym(&z, &mut out)
+        sl::add_strict_ladder(z.view(), &mut out).map_err(input_err)?;
     } else {
-        pl::add_mixed(&z, &mut out)
+        let out = out.as_slice_mut().expect("fresh");
+        sl::add_ladder_rows(pair, (0, 0), z.view(), out);
     }
-    .map_err(make_err)?;
+    Ok(PyArrayDyn::from_owned_array(py, out))
+}
+
+/// Rows `r0 .. r0 + rows` of the pair-packed `(ac|bd)` of the closed-shell
+/// ladder, one per pair `(a, b >= a)`: `W_abcd + W_abdc` over `c < d` (`W_abcc`
+/// at `c = d`), then `W_abcd - W_abdc` over `c < d`, `nv*nv` in all, from `b_vv`
+/// a `PanelStore` `(naux, nv*nv)`
+/// (`ferric_tensors::contract::ladder::packed_rows_into`).
+#[pyfunction]
+fn packed_ladder_rows<'py>(
+    py: Python<'py>,
+    b_vv: PyRef<'py, PyPanelStore>,
+    nv: usize,
+    r0: usize,
+    rows: usize,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    check_rows(r0, rows, ladder::npair(nv))?;
+    let b = &b_vv.inner;
+    formed(py, rows, nv * nv, |out| {
+        ladder::packed_rows_into(&mut Panels::view(b), nv, r0, out)
+    })
+}
+
+/// The closed-shell ladder `Z[i,j,a,b] = sum_cd (ac|bd) tau[i,j,c,d]` from
+/// `Panels` of the rows of `packed_ladder_rows`; `tau` must have the pair
+/// symmetry `tau_ijcd = tau_jidc` (only `i <= j` is read)
+/// (`ferric_tensors::contract::ladder::stored_ladder_into`).
+#[pyfunction]
+fn stored_ladder<'py>(
+    py: Python<'py>,
+    mut c: PyRefMut<'py, PyPanels>,
+    tau: PyReadonlyArrayDyn<'py, f64>,
+) -> PyResult<Bound<'py, PyArrayDyn<f64>>> {
+    let tau = owned(&tau);
+    let (no, nv) = super::ladder::tau_dims(tau.shape())?;
+    if (c.inner.rows(), c.inner.cols()) != (ladder::npair(nv), nv * nv) {
+        return Err(input_err(format!(
+            "tau has {nv} virtuals, the pair rows are {}x{}",
+            c.inner.rows(),
+            c.inner.cols()
+        )));
+    }
+    let mut out = ArrayD::<f64>::zeros(IxDyn(tau.shape()));
+    let (t, z) = (
+        tau.as_slice().expect("standard layout"),
+        out.as_slice_mut().expect("fresh"),
+    );
+    let p = &mut *c;
+    ladder::stored_ladder_into(&mut p.inner, (no, nv), t, z).map_err(|e| lift(&p.err, e))?;
     Ok(PyArrayDyn::from_owned_array(py, out))
 }
 
@@ -182,6 +251,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(antisym_pair_rows, m)?)?;
     m.add_function(wrap_pyfunction!(mixed_pair_rows, m)?)?;
     m.add_function(wrap_pyfunction!(pair_rows_ladder, m)?)?;
+    m.add_function(wrap_pyfunction!(packed_ladder_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(stored_ladder, m)?)?;
     m.add_function(wrap_pyfunction!(factor_pair_rows, m)?)?;
     m.add_function(wrap_pyfunction!(pair_row_sweep, m)?)
 }

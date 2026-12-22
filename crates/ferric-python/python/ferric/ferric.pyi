@@ -9771,8 +9771,10 @@ def antisym_pair_rows(b: PanelStore, n: int, r0: int, rows: int) -> NDArray[np.f
 def mixed_pair_rows(
     x: PanelStore, nx: int, y: PanelStore, ny: int, r0: int, rows: int
 ) -> NDArray[np.float64]:
-    """Rows ``r0 .. r0 + rows`` of ``C[(a,b)][(d,c)] = sum_P x[P, a*nx + c]
-    y[P, b*ny + d]``, from ``x`` ``(naux, nx*nx)`` and ``y`` ``(naux, ny*ny)``."""
+    """Rows ``r0 .. r0 + rows`` of ``C[(b,a)][(c,d)] = sum_P x[P, a*nx + c]
+    y[P, b*ny + d]``, from ``x`` ``(naux, nx*nx)`` and ``y`` ``(naux, ny*ny)``
+    with the same rows per panel. The columns are in the order of the
+    amplitudes ``tau[i,j,c,d]``."""
     ...
 
 def pair_rows_ladder(
@@ -9782,6 +9784,22 @@ def pair_rows_ladder(
     :func:`antisym_pair_rows` when ``same_set`` (``tau`` antisymmetric in each
     pair; only ``i<j``, ``c<d`` is read), else of :func:`mixed_pair_rows`.
     One GEMM per panel."""
+    ...
+
+def packed_ladder_rows(
+    b_vv: PanelStore, nv: int, r0: int, rows: int
+) -> NDArray[np.float64]:
+    """Rows ``r0 .. r0 + rows`` of the pair-packed ``W_abcd = (ac|bd)`` of the
+    closed-shell ladder, one per pair ``(a, b >= a)``: ``W_abcd + W_abdc`` over
+    ``c < d`` (``W_abcc`` at ``c = d``), then ``W_abcd - W_abdc`` over ``c < d``,
+    ``nv*nv`` in all. ``b_vv`` is ``(naux, nv*nv)``. A producer for
+    :class:`Panels`."""
+    ...
+
+def stored_ladder(c: Panels, tau: NDArray[np.float64]) -> NDArray[np.float64]:
+    """``Z[i,j,a,b] = sum_cd (ac|bd) tau[i,j,c,d]`` from the rows of
+    :func:`packed_ladder_rows`, two GEMMs per panel. ``tau`` must have the pair
+    symmetry ``tau_ijcd = tau_jidc``: only ``i <= j`` is read."""
     ...
 
 def factor_pair_rows(

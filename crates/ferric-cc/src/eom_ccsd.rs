@@ -29,9 +29,10 @@
 //!
 //! Integrals are the RI chemist blocks `(pq|rs) = Σ_P B^P_pq B^P_rs` of
 //! [`crate::ccsd_closed_shell`], from the same auxiliary basis. The
-//! particle-particle ladder `Σ_ef τ_ijef (ae|bf)` takes the dense `nv⁴`
-//! block when its memory plan fits and otherwise rebuilds `(ae|bf)` from the
-//! RI factors in `blk·nv³` panels each product; both routes are the same sum.
+//! particle-particle ladder `Σ_ef τ_ijef (ae|bf)` holds the packed
+//! `(ae|bf)` rows (`nv⁴/2`) when its memory plan fits and otherwise rebuilds
+//! them from the RI factors in panels each product; both routes are the same
+//! sum, by the packed kernels of [`ferric_tensors::contract::ladder`].
 //!
 //! # Anchors (tests)
 //!
@@ -47,7 +48,7 @@
 //! EOM properties. Singlets only (no triplets, no spin flip). Closed-shell
 //! RHF reference only.
 
-use crate::ccsd_closed_shell::LadderRoute;
+use crate::ccsd_closed_shell::{aux_store, LadderRoute};
 use crate::eom_davidson::{davidson_nonsymmetric, NonsymDavidsonSettings};
 use crate::CcResult;
 
@@ -63,7 +64,11 @@ use ferric_mp2::rimp2::active_occ;
 use ferric_mp2::spinorbital::ri_ov_oo_vv;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
-use ferric_tensors::store::{decide_all, Tier, VecHistory};
+use ferric_tensors::contract::ladder::{
+    packed_dense_ladder, packed_vacbd, packed_w_elems, ri_ladder_undressed_into, ri_panel_elems,
+};
+use ferric_tensors::contract::spin_ladder::add_hole_ladder;
+use ferric_tensors::store::{decide_all, PanelStore, Tier, VecHistory};
 use ferric_tensors::{einsum_dyn, permute_to_owned};
 use ndarray::{s, Array1, Array2, Array4, ArrayD, Ix2, Ix4, IxDyn};
 
@@ -152,11 +157,11 @@ impl EomShape {
 /// The EOM-CCSD memory plan for `shape` and `route`.
 ///
 /// Resident: the RI blocks, the chemist blocks (`ovvv` is the `no·nv³`
-/// term), the dense `(ae|bf)` block on the dense route, the EE intermediates
-/// (`W_vovv` is `no·nv³`), the amplitudes, and the Davidson vectors and
+/// term), the packed `(ae|bf)` rows (`nv⁴/2`) on the dense route, the EE
+/// intermediates (`W_vovv` is `no·nv³`), the amplitudes, and the Davidson vectors and
 /// products (`2·max_space·dim`). Transient: the AO 3-index tensor, the
 /// intermediate build (`3·no·nv³ + 6·no²nv²`) and one product's working set
-/// (`10·no²nv²`, an `no³nv` panel, and the RI ladder panel `blk·nv³`).
+/// (`10·no²nv²`, an `no³nv` panel, and the RI ladder panel, at most `blk·nv³`).
 pub fn eom_memory_plan(shape: EomShape, route: LadderRoute, budget_bytes: usize) -> MemoryPlan {
     let EomShape {
         no,
@@ -222,13 +227,14 @@ pub fn eom_memory_plan(shape: EomShape, route: LadderRoute, budget_bytes: usize)
     let ladder_panel = match route {
         LadderRoute::Dense => {
             plan.reserve(
-                "(ae|bf) dense ladder block",
-                nv.saturating_pow(4),
+                "(ae|bf) packed ladder rows",
+                packed_w_elems(nv),
                 Lifetime::Resident,
             );
             0
         }
-        LadderRoute::Ri { block } => block.saturating_mul(nv3),
+        // The packed tau and result rows are among the `10 no^2 nv^2`.
+        LadderRoute::Ri { block } => ri_panel_elems(nv, block),
     };
     plan.reserve(
         "one product: 10 no^2 nv^2 + no^3 nv panel + ladder panel",
@@ -338,7 +344,7 @@ pub(crate) fn theta_of(x: &ArrayD<f64>) -> ArrayD<f64> {
 /// Chemist MO blocks over the active space, PySCF `eris` layout:
 /// `oooo[i,j,k,l] = (ij|kl)`, `ovoo[i,a,j,k] = (ia|jk)`, `ovov = (ia|jb)`,
 /// `oovv[i,j,a,b] = (ij|ab)`, `ovvo[i,a,b,j] = (ia|bj)`, `ovvv[i,a,b,c] =
-/// (ia|bc)`; the ladder holds `(ae|bf)` densely or the RI factor `B_vv`.
+/// (ia|bc)`; the ladder holds the packed `(ae|bf)` or the RI factor `B_vv`.
 struct Blocks {
     oooo: ArrayD<f64>,
     ovoo: ArrayD<f64>,
@@ -351,29 +357,20 @@ struct Blocks {
 
 /// The particle-particle ladder `Z_ijab = Σ_ef τ_ijef (ae|bf)`.
 enum Ladder {
-    /// `vvvv[a,e,b,f] = (ae|bf)`.
-    Dense(ArrayD<f64>),
+    /// The pair-packed rows of `(ae|bf)` ([`packed_vacbd`]).
+    Dense(Array2<f64>),
     /// `B^P_ae` and the `a`-panel width.
-    Ri { b_vv: ArrayD<f64>, block: usize },
+    Ri { b_vv: PanelStore, block: usize },
 }
 
 impl Ladder {
+    /// `tau` has the pair symmetry `tau_ijef = tau_jife`.
     fn apply(&self, tau: &ArrayD<f64>) -> Result<ArrayD<f64>, FerricError> {
         match self {
-            Ladder::Dense(vvvv) => ein("ijef,aebf->ijab", tau, vvvv),
+            Ladder::Dense(rows) => packed_dense_ladder(rows, tau, None),
             Ladder::Ri { b_vv, block } => {
-                let sh = tau.shape();
-                let (no, nv) = (sh[0], sh[2]);
-                let mut z = ArrayD::<f64>::zeros(IxDyn(&[no, no, nv, nv]));
-                let mut a0 = 0;
-                while a0 < nv {
-                    let a1 = (a0 + block).min(nv);
-                    let b_a = b_vv.slice(s![.., a0..a1, ..]).to_owned().into_dyn();
-                    let panel = ein("Pae,Pbf->aebf", &b_a, b_vv)?;
-                    let part = ein("ijef,aebf->ijab", tau, &panel)?;
-                    z.slice_mut(s![.., .., a0..a1, ..]).assign(&part);
-                    a0 = a1;
-                }
+                let mut z = ArrayD::<f64>::zeros(tau.raw_dim());
+                ri_ladder_undressed_into(b_vv, tau, *block, &mut z)?;
                 Ok(z)
             }
         }
@@ -394,13 +391,6 @@ fn build_blocks(
     let (b_ov, b_oo, b_vv) = (b_ov.into_inner(), b_oo.into_inner(), b_vv.into_inner());
     drop(ri);
     let b_vo = perm(&b_ov, &[0, 2, 1]);
-    let ladder = match route {
-        LadderRoute::Dense => Ladder::Dense(ein("Pae,Pbf->aebf", &b_vv, &b_vv)?),
-        LadderRoute::Ri { block } => Ladder::Ri {
-            b_vv: b_vv.clone(),
-            block,
-        },
-    };
     Ok(Blocks {
         oooo: ein("Pij,Pkl->ijkl", &b_oo, &b_oo)?,
         ovoo: ein("Pia,Pjk->iajk", &b_ov, &b_oo)?,
@@ -408,7 +398,13 @@ fn build_blocks(
         oovv: ein("Pij,Pab->ijab", &b_oo, &b_vv)?,
         ovvo: ein("Pia,Pbj->iabj", &b_ov, &b_vo)?,
         ovvv: ein("Pia,Pbc->iabc", &b_ov, &b_vv)?,
-        ladder,
+        ladder: match route {
+            LadderRoute::Dense => Ladder::Dense(packed_vacbd(&b_vv)?),
+            LadderRoute::Ri { block } => Ladder::Ri {
+                b_vv: aux_store(b_vv)?,
+                block,
+            },
+        },
     })
 }
 
@@ -535,7 +531,7 @@ fn sigma(
 
     let tau2 = make_tau(r2, r1, t1, 2.0)?;
     let mut hr2 = g.ladder.apply(&tau2)?;
-    hr2 = &hr2 + &ein("mnij,mnab->ijab", &im.w_oooo, r2)?;
+    add_hole_ladder(&im.w_oooo, r2, &mut hr2)?;
     hr2 *= 0.5;
     hr2 = &hr2 + &ein("be,ijae->ijab", &im.f_vv, r2)?;
     hr2 = &hr2 - &ein("mj,imab->ijab", &im.f_oo, r2)?;
@@ -572,7 +568,7 @@ fn sigma(
 
     let tmp = ein("menf,ijef->mnij", ovov, &tau2)?;
     let tau = 0.5 * &make_tau(t2, t1, t1, 1.0)?;
-    hr2 = &hr2 + &ein("mnij,mnab->ijab", &tmp, &tau)?;
+    add_hole_ladder(&tmp, &tau, &mut hr2)?;
 
     let hr2 = &hr2 + &perm(&hr2, &[1, 0, 3, 2]);
     Ok((hr1, hr2))
