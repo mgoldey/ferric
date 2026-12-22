@@ -259,6 +259,8 @@ fn check_closed_reference(
     config: &RiMp2Config,
 ) -> Result<(), FerricError> {
     ferric_scf::semicanonical::require_hf_stationary(rhf, "RI-MP2 analytic gradient")?;
+    // The Z-vector equation is solved with the orbital-energy gaps as its diagonal.
+    ferric_scf::occupations::require_gap(mol, rhf, "RI-MP2 analytic gradient")?;
     let nocc_total = (mol.nelec() / 2) as usize;
     crate::zvector::check_frozen_core_split(&rhf.eps_alpha, config.frozen_core, nocc_total)
 }

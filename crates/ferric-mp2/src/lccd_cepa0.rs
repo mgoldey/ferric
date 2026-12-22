@@ -556,6 +556,12 @@ pub fn lccd(
     rhf: &ScfResult,
     cfg: &LccdConfig,
 ) -> Result<LccdResult, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(
+        mol,
+        rhf,
+        cfg.frozen_core,
+        "LCCD/CEPA(0)",
+    )?;
     // Fail-fast size guard. This module had NO memory accounting at all — no
     // `check_alloc`, no `resolve_budget_bytes`, nothing — which matters most
     // for the GMRES Krylov basis: `gmres` holds a `VecHistory` of

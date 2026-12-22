@@ -88,6 +88,7 @@ pub fn mp3_energy(
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
 ) -> Result<Mp3Result, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, frozen_core, "MP3")?;
     let nocc = mol.nelec() as usize / 2;
     active_occ(nocc, frozen_core)?;
     let c = rhf.mos_r();

@@ -248,6 +248,7 @@ pub fn canonical_mp2(
     rhf: &ScfResult,
     frozen_core: usize,
 ) -> Result<f64, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, frozen_core, "canonical MP2")?;
     let nbas = prep.nbasis();
     let nelec = mol.nelec() as usize;
     let nocc_total = nelec / 2;

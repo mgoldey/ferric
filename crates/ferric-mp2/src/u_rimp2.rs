@@ -230,6 +230,12 @@ pub fn u_ri_mp2(
             "u_ri_mp2: requires UHF or ROHF reference".into(),
         ));
     }
+    ferric_scf::occupations::check_perturbative_reference(
+        mol,
+        scf,
+        config.frozen_core,
+        "U-RI-MP2",
+    )?;
     let e_singles = rohf_singles_energy(mol, scf, config.frozen_core)?;
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;

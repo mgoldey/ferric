@@ -221,8 +221,9 @@ fn check_reference(
             "U-RI-MP2 gradient: no alpha virtual orbital".into(),
         ));
     }
-    // The Lagrangian assumes D_σ = C_occ C_occᵀ of the first nocc_σ MOs (an
-    // aufbau UHF); a MOM / non-aufbau reference has another occupied set.
+    // The Lagrangian assumes D_σ = C_occ C_occᵀ of the first nocc_σ MOs, more
+    // tightly than the energy does, and the Z-vector solve positive gaps.
+    ferric_scf::occupations::require_gap(mol, uhf, "U-RI-MP2 analytic gradient")?;
     let db = uhf
         .density_beta
         .as_ref()
@@ -231,14 +232,11 @@ fn check_reference(
         ("alpha", uhf.mos_a(), &uhf.density_alpha, nocc_a),
         ("beta", uhf.mos_b(), db, nocc_b),
     ] {
-        let co = c.slice(s![.., ..n]);
-        let proj = co.dot(&co.t());
-        let dev = max_abs(&(&proj - d));
+        let dev = ferric_scf::occupations::occupied_density_deviation(c, d, n);
         if dev > 1e-6 * max_abs(d).max(1.0) {
             return Err(FerricError::General(format!(
-                "U-RI-MP2 gradient: the {label} density is not the projector onto the first \
-                 {n} {label} MOs (max|D - C_occ C_occ^T| = {dev:.3e}); a non-aufbau (MOM) \
-                 reference is not supported"
+                "U-RI-MP2 gradient: the {label} density differs from that of the first {n} \
+                 {label} MOs by {dev:.3e}; converge the SCF further (density_conv)"
             )));
         }
     }

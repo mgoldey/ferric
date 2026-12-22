@@ -289,6 +289,7 @@ fn reference_orbitals(
     scf: &ScfResult,
     frozen_core: usize,
 ) -> Result<[SpinOrbitals; 2], FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, scf, frozen_core, "MP3")?;
     let (na, nb) = occupations(mol)?;
     if matches!(scf.spin, Spin::Restricted) {
         if na != nb {

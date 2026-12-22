@@ -181,6 +181,7 @@ pub fn linlccd_exact(
     cfg: &CcConfig,
     variant: LadderVariant,
 ) -> Result<CcResult, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, cfg.frozen_core, "LinLCCD")?;
     if !rhf.converged {
         return Err(FerricError::ScfConvergence {
             iterations: rhf.iterations,

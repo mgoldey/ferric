@@ -1084,6 +1084,7 @@ pub fn ri_mp2_robust_attenuated_metric(
     rhf: &ScfResult,
     config: &RiMp2Config,
 ) -> Result<SpinComponents, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, config.frozen_core, "RI-MP2")?;
     let nelec = mol.nelec() as usize;
     let nocc_total = nelec / 2;
     let nocc = active_occ(nocc_total, config.frozen_core)?;
@@ -1840,6 +1841,12 @@ impl<A> RiMp2Prep<A> {
                 )));
             }
         }
+        ferric_scf::occupations::check_perturbative_reference(
+            mol,
+            rhf,
+            config.frozen_core,
+            "RI-MP2",
+        )?;
         let (dims, c_occ, c_vir) = active_mo_blocks(mol, obs, rhf, config.frozen_core)?;
         let (nocc, nvir, _, _) = dims;
         // `FERRIC_TIMING` phase table of this route, printed when it returns.
@@ -3627,6 +3634,7 @@ pub fn ri_mp2_einsum(
     use ferric_tensors::{einsum, permute_to_owned, Axis, Tensor};
     use ndarray::IxDyn;
 
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, config.frozen_core, "RI-MP2")?;
     let nelec = mol.nelec() as usize;
     let nocc_total = nelec / 2;
     let nocc = active_occ(nocc_total, config.frozen_core)?;
