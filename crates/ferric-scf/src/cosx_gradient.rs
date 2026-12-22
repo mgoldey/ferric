@@ -123,6 +123,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi::{self, CAtom};
 use ferric_integrals::shell_pairs::Triangle;
+use ferric_solve::{gmres, GmresOptions, LinearOutcome};
+use ferric_tensors::store::Tier;
 use ndarray::Array2;
 use ndarray_linalg::{Cholesky, Diag, SolveTriangular, UPLO};
 use rayon::prelude::*;
@@ -1154,7 +1156,7 @@ pub fn fitted_exchange_response_routed(
         Ok(out)
     };
 
-    let (zvec, iterations, rel_residual) = gmres(&mut apply, &rhs, &diag)?;
+    let (zvec, iterations, rel_residual) = solve_zvector(&mut apply, &rhs, &diag)?;
 
     let zz = unpack(&zvec);
     let zs = zsym(&zz);
@@ -1184,27 +1186,17 @@ pub fn fitted_exchange_response_routed(
     })
 }
 
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-
-fn norm(a: &[f64]) -> f64 {
-    dot(a, a).sqrt()
-}
-
-/// Restarted GMRES(`ZVEC_RESTART`) for `A x = b`, right-preconditioned with
-/// `diag` (the orbital-energy gaps). Hard error if `ZVEC_RTOL` is not reached
-/// in `ZVEC_MAX_ITER` iterations — an unconverged Z-vector is an inexact
-/// gradient. Returns `(x, iterations, relative residual)`.
-fn gmres(
-    apply: &mut dyn FnMut(&[f64]) -> Result<Vec<f64>, FerricError>,
+/// GMRES for `A x = b`, right-preconditioned with `diag` (the orbital-energy
+/// gaps). Hard error if `ZVEC_RTOL` is not reached in `ZVEC_MAX_ITER`
+/// iterations: an unconverged Z-vector is an inexact gradient. Returns
+/// `(x, iterations, relative residual)`.
+fn solve_zvector(
+    mut apply: impl FnMut(&[f64]) -> Result<Vec<f64>, FerricError>,
     b: &[f64],
     diag: &[f64],
 ) -> Result<(Vec<f64>, usize, f64), FerricError> {
-    let n = b.len();
-    let bnorm = norm(b);
-    if bnorm == 0.0 {
-        return Ok((vec![0.0; n], 0, 0.0));
+    if b.iter().all(|&v| v == 0.0) {
+        return Ok((vec![0.0; b.len()], 0, 0.0));
     }
     // Padded (lindep-removed) columns carry a sentinel gap; any non-positive
     // gap would mean an unconverged or non-aufbau reference.
@@ -1214,85 +1206,19 @@ fn gmres(
              unconverged reference)"
         )));
     }
-    let precond = |y: &[f64]| -> Vec<f64> { y.iter().zip(diag).map(|(v, d)| v / d).collect() };
-    let m = ZVEC_RESTART;
-    let mut x = vec![0.0; n];
-    let mut total = 0usize;
-    loop {
-        let ax = apply(&x)?;
-        let r: Vec<f64> = b.iter().zip(&ax).map(|(bi, ai)| bi - ai).collect();
-        let beta = norm(&r);
-        let relres = beta / bnorm;
-        if relres < ZVEC_RTOL {
-            return Ok((x, total, relres));
-        }
-        if total >= ZVEC_MAX_ITER {
-            return Err(FerricError::General(format!(
-                "COSX fitted-gradient Z-vector did not converge: relative residual {relres:.3e} \
-                 after {total} GMRES iterations (target {ZVEC_RTOL:e})"
-            )));
-        }
-        let mut v: Vec<Vec<f64>> = vec![r.iter().map(|ri| ri / beta).collect()];
-        let mut h = vec![vec![0.0_f64; m]; m + 1];
-        let (mut cs, mut sn) = (vec![0.0_f64; m], vec![0.0_f64; m]);
-        let mut g = vec![0.0_f64; m + 1];
-        g[0] = beta;
-        let mut used = 0usize;
-        for k in 0..m {
-            if total >= ZVEC_MAX_ITER {
-                break;
-            }
-            total += 1;
-            used = k + 1;
-            let mut w = apply(&precond(&v[k]))?;
-            for i in 0..=k {
-                h[i][k] = dot(&w, &v[i]);
-                let hik = h[i][k];
-                for (wj, vj) in w.iter_mut().zip(&v[i]) {
-                    *wj -= hik * vj;
-                }
-            }
-            h[k + 1][k] = norm(&w);
-            let breakdown = h[k + 1][k] <= 1e-14 * beta;
-            if !breakdown {
-                let inv = 1.0 / h[k + 1][k];
-                v.push(w.iter().map(|wj| wj * inv).collect());
-            }
-            for i in 0..k {
-                let t = cs[i] * h[i][k] + sn[i] * h[i + 1][k];
-                h[i + 1][k] = -sn[i] * h[i][k] + cs[i] * h[i + 1][k];
-                h[i][k] = t;
-            }
-            let den = (h[k][k] * h[k][k] + h[k + 1][k] * h[k + 1][k]).sqrt();
-            if den > 0.0 {
-                cs[k] = h[k][k] / den;
-                sn[k] = h[k + 1][k] / den;
-                h[k][k] = den;
-                h[k + 1][k] = 0.0;
-                g[k + 1] = -sn[k] * g[k];
-                g[k] *= cs[k];
-            }
-            if g[k + 1].abs() / bnorm < ZVEC_RTOL || breakdown {
-                break;
-            }
-        }
-        // Back-substitute H y = g, then x += M^{-1} V y.
-        let mut y = vec![0.0_f64; used];
-        for i in (0..used).rev() {
-            let mut s = g[i];
-            for j in i + 1..used {
-                s -= h[i][j] * y[j];
-            }
-            y[i] = if h[i][i] != 0.0 { s / h[i][i] } else { 0.0 };
-        }
-        let mut upd = vec![0.0_f64; n];
-        for (yi, vi) in y.iter().zip(&v) {
-            for (u, vv) in upd.iter_mut().zip(vi) {
-                *u += yi * vv;
-            }
-        }
-        for (xi, ui) in x.iter_mut().zip(precond(&upd)) {
-            *xi += ui;
-        }
+    let opts = GmresOptions {
+        rtol: ZVEC_RTOL,
+        restart: ZVEC_RESTART,
+        max_iter: ZVEC_MAX_ITER,
+        tier: Tier::Memory,
+    };
+    let precond = |y: &mut [f64]| y.iter_mut().zip(diag).for_each(|(v, d)| *v /= d);
+    match gmres(|y| apply(&y), precond, b, &opts)? {
+        LinearOutcome::Converged(s) => Ok((s.x, s.iterations, s.residual)),
+        LinearOutcome::Stopped(s, _) => Err(FerricError::General(format!(
+            "COSX fitted-gradient Z-vector did not converge: relative residual {:.3e} after {} \
+             GMRES iterations (target {ZVEC_RTOL:e})",
+            s.residual, s.iterations
+        ))),
     }
 }

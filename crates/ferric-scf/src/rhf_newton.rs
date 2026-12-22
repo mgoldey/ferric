@@ -49,12 +49,14 @@
 use crate::df_k::DfK;
 use crate::engine_pool::EnginePool;
 use crate::fock::{JBuilder, KBuilder};
+use crate::newton_cg::solve_newton_system;
 use crate::rhf::build_jk_with_pool_homogeneous;
 use crate::rohf_newton::FxcResponse;
 use crate::screening::SchwarzBounds;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_solve::{Halt, LinearOutcome};
 use ndarray::Array2;
 use std::cell::{Cell, RefCell};
 
@@ -331,7 +333,15 @@ pub fn rhf_newton_step(
     // this is the common case (wiki/notes/scf-second-order-cost-2026-11).
     let gmax = max_abs(&g);
     if gmax >= cg_conv {
-        pcg_refine(ctx, inp, jk, &pool, &g, &diag, &mut k, cg_max_iter, cg_conv)?;
+        let solved = solve_newton_system(
+            |[p]| Ok([hessian_matvec_jk(ctx, inp, p, &pool, jk)?]),
+            [&g],
+            [&diag],
+            [k],
+            (cg_max_iter, cg_conv),
+            curvature_usable,
+        )?;
+        [k] = inexact_step(solved, "RHF")?;
     }
 
     // Trust-radius clip.
@@ -345,45 +355,33 @@ pub fn rhf_newton_step(
     Ok((c_new, kmax))
 }
 
-/// Preconditioned conjugate-gradient refinement of `k` (on entry the diagonal
-/// guess κ⁰) towards H·κ = −g.
-#[allow(clippy::too_many_arguments)]
-fn pcg_refine(
-    ctx: &ParallelContext,
-    inp: &RhfNewtonInputs,
-    jk: Option<&ScfJkResponse<'_, '_>>,
-    pool: &EnginePool,
-    g: &Array2<f64>,
-    diag: &Array2<f64>,
-    k: &mut Array2<f64>,
-    cg_max_iter: usize,
-    cg_conv: f64,
-) -> Result<(), FerricError> {
-    let h0 = hessian_matvec_jk(ctx, inp, k, pool, jk)?;
-    let mut r = &neg(g) - &h0;
-    let mut z = &r / diag;
-    let mut p = z.clone();
-    let mut rz_old = inner(&r, &z);
-
-    for _it in 0..cg_max_iter {
-        if max_abs(&r) < cg_conv {
-            break;
+/// The iterate an RHF/UHF Newton step uses. Convergence, the iteration cap and
+/// a vanishing curvature all leave a usable inexact step. A negative curvature
+/// is not refused by these solvers (`curvature_usable`): the step then goes to
+/// the stationary point of the model along `p`.
+///
+/// # Errors
+///
+/// A non-finite solve.
+pub(crate) fn inexact_step<const N: usize>(
+    outcome: LinearOutcome<[Array2<f64>; N]>,
+    who: &str,
+) -> Result<[Array2<f64>; N], FerricError> {
+    match outcome {
+        LinearOutcome::Converged(s)
+        | LinearOutcome::Stopped(s, Halt::MaxIterations | Halt::Curvature { .. }) => Ok(s.x),
+        LinearOutcome::Stopped(s, Halt::Breakdown { pap, rz }) => {
+            Err(FerricError::General(format!(
+                "{who} Newton PCG: not finite after {} steps (rᵀz {rz:.3e}, pᵀAp {pap:.3e})",
+                s.iterations
+            )))
         }
-        let ap = hessian_matvec_jk(ctx, inp, &p, pool, jk)?;
-        let p_ap = inner(&p, &ap);
-        if p_ap.abs() < 1e-30 {
-            break;
-        }
-        let alpha = rz_old / p_ap;
-        k.zip_mut_with(&p, |k, &v| *k += alpha * v);
-        r.zip_mut_with(&ap, |r, &v| *r -= alpha * v);
-        z = &r / diag;
-        let rz_new = inner(&r, &z);
-        let beta = rz_new / rz_old;
-        rz_old = rz_new;
-        p.zip_mut_with(&z, |p, &v| *p = v + beta * *p);
     }
-    Ok(())
+}
+
+/// `pᵀ H p` is large enough to divide by.
+pub(crate) fn curvature_usable(php: f64) -> bool {
+    php.abs() >= 1e-30
 }
 
 /// H · κ for the occ→virt block, with the response J and K built directly.
@@ -868,15 +866,9 @@ fn build_gap(f_diag: &[f64], nocc: usize, n: usize, shift: f64) -> Array2<f64> {
     out
 }
 
-fn neg(a: &Array2<f64>) -> Array2<f64> {
-    -a
-}
 fn neg_div(num: &Array2<f64>, den: &Array2<f64>) -> Array2<f64> {
     -num / den
 }
 fn max_abs(a: &Array2<f64>) -> f64 {
     a.iter().fold(0.0f64, |m, &v| m.max(v.abs()))
-}
-fn inner(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }

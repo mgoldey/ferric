@@ -5,7 +5,9 @@
 //! solver are documented there and in wiki/amplitude-threshold-lmp2.md.
 
 use crate::ragged_transport::position_map;
-use ndarray::Array2;
+use ferric_solve::space::VectorSpace;
+use ferric_solve::{pcg, CgTrace, LinearOutcome, Residual, Rules, Solution};
+use ndarray::{Array2, Zip};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -731,19 +733,6 @@ where
     (s.t, s.iterations, s.relres, s.converged, s.flops_per_matvec)
 }
 
-/// The CG step coefficients of one ragged PCG solve: `alphas[k]` is the
-/// step length of iteration k, `betas[k]` the direction update that
-/// followed it (absent after the converging step). These are the Lanczos
-/// coefficients of the PRECONDITIONED operator, so they give its Ritz
-/// spectrum for free (see [`lanczos_kappa`]).
-#[derive(Debug, Clone, Default)]
-pub struct CgTrace {
-    /// Step length `α_k` of each iteration, in order.
-    pub alphas: Vec<f64>,
-    /// Direction-update coefficient `β_k` applied before iteration `k+1`.
-    pub betas: Vec<f64>,
-}
-
 /// Everything one ragged PCG solve returns.
 #[derive(Debug, Clone)]
 pub struct RaggedSolve {
@@ -1072,7 +1061,7 @@ pub fn lanczos_kappa(trace: &CgTrace) -> f64 {
     }
 }
 
-/// The PCG loop behind every ragged solve, recording the CG coefficients.
+/// The amplitude solve through a caller's allocating `matvec`.
 pub fn solve_ragged_with_trace<F>(rg: &Ragged, rtol: f64, max_iter: usize, matvec: F) -> RaggedSolve
 where
     F: Fn(&[Array2<f64>], &mut u64) -> Vec<Array2<f64>>,
@@ -1084,13 +1073,74 @@ where
     })
 }
 
-/// The shared PCG loop on the fixed pattern, solving `P A P t = −P J` with
-/// the diagonal (denominator) preconditioner. `matvec_into(p, ap, flops)`
-/// overwrites every block of `ap` with `A·p`. The iteration vectors `z`,
-/// `p`, `ap` are allocated once and updated in place; every update keeps
-/// the per-element expression of the original allocating loop
-/// (`z = r / denom`, `p = z + β·p`), and the reductions still go through
-/// [`dot_blocks`], so the iterates are bitwise those of that loop.
+/// Block vectors on the fixed pattern. Dot products are summed over the ranks
+/// that share the pairs, and updates touch the blocks this rank owns. The
+/// search direction is the one vector every rank holds whole, since the matvec
+/// reads the other ranks' blocks of it: `xpby`, which forms it, spreads it.
+///
+/// Updates run in parallel over blocks, each block with the per-element
+/// expression of the serial loop, so they are bitwise that loop (measured
+/// 2026-11: serial, they were ~1/3 of the C16 solve).
+struct RaggedSpace<'a>(&'a Ragged);
+
+impl RaggedSpace<'_> {
+    fn update(
+        &self,
+        x: &[Array2<f64>],
+        y: &mut [Array2<f64>],
+        f: impl Fn(&mut f64, f64) + Send + Sync,
+    ) {
+        y.par_iter_mut()
+            .zip(x.par_iter())
+            .enumerate()
+            .filter(|(k, _)| self.0.owns(*k))
+            .for_each(|(_, (yk, xk))| Zip::from(yk).and(xk).for_each(|yv, &xv| f(yv, xv)));
+    }
+}
+
+impl VectorSpace for RaggedSpace<'_> {
+    type Vector = Vec<Array2<f64>>;
+
+    fn zeros_like(&self, _: &Self::Vector) -> Self::Vector {
+        self.0.owned_zeros()
+    }
+
+    fn dot(&self, x: &Self::Vector, y: &Self::Vector) -> f64 {
+        self.0.dot(x, y)
+    }
+
+    fn axpy(&self, alpha: f64, x: &Self::Vector, y: &mut Self::Vector) {
+        self.update(x, y, |y, x| *y += alpha * x);
+    }
+
+    fn xpby(&self, x: &Self::Vector, beta: f64, y: &mut Self::Vector) {
+        self.update(x, y, |y, x| *y = x + beta * *y);
+        self.0.spread(y);
+    }
+
+    fn step(
+        &self,
+        alpha: f64,
+        p: &Self::Vector,
+        ap: &Self::Vector,
+        x: &mut Self::Vector,
+        r: &mut Self::Vector,
+    ) {
+        x.par_iter_mut()
+            .zip(r.par_iter_mut())
+            .zip(p.par_iter().zip(ap.par_iter()))
+            .enumerate()
+            .filter(|(k, _)| self.0.owns(*k))
+            .for_each(|(_, ((xk, rk), (pk, apk)))| {
+                xk.scaled_add(alpha, pk);
+                rk.scaled_add(-alpha, apk);
+            });
+    }
+}
+
+/// Conjugate gradients on the fixed pattern, solving `P A P t = −P J` with the
+/// diagonal (denominator) preconditioner. `matvec_into(p, ap, flops)`
+/// overwrites every block of `ap` with `A·p`.
 fn pcg_core<F>(rg: &Ragged, rtol: f64, max_iter: usize, matvec_into: F) -> RaggedSolve
 where
     F: FnMut(&[Array2<f64>], &mut [Array2<f64>], &mut u64),
@@ -1127,8 +1177,6 @@ where
     F: FnMut(&[Array2<f64>], &mut [Array2<f64>], &mut u64),
     S: FnMut(f64) -> Option<f64>,
 {
-    use ndarray::Zip;
-    let zeros = rg.owned_zeros();
     assert_eq!(
         rhs.len(),
         rg.pairs.len(),
@@ -1147,9 +1195,8 @@ where
         apply_pattern(b, &pb.pat, pb.db.len());
     }
     let bnorm = rg.dot(&r, &r).sqrt();
-    let mut trace = CgTrace::default();
     if bnorm == 0.0 {
-        let mut t = zeros;
+        let mut t = rg.owned_zeros();
         rg.spread(&mut t);
         return RaggedSolve {
             t,
@@ -1157,85 +1204,69 @@ where
             relres: 0.0,
             converged: true,
             flops_per_matvec: 0,
-            trace,
+            trace: CgTrace::default(),
         };
     }
-    // The vector updates below run in parallel over blocks, each block with
-    // the per-element expression of the serial loop, so they are bitwise
-    // that loop (measured 2026-11: serial, they were ~1/3 of the C16 solve).
-    let precond_into = |r: &[Array2<f64>], z: &mut [Array2<f64>]| {
-        z.par_iter_mut()
-            .zip(r.par_iter())
-            .zip(rg.pairs.par_iter())
-            .for_each(|((zb, rb), pb)| {
-                Zip::from(zb)
-                    .and(rb)
-                    .and(&pb.denom)
-                    .for_each(|zv, &rv, &dv| *zv = rv / dv);
-            });
-    };
     let mut flops_total = 0u64;
-    let mut t = zeros.clone();
-    let mut z = zeros.clone();
-    precond_into(&r, &mut z);
-    // Under a share `p` is the one vector every rank holds whole: the
-    // matvec reads the other ranks' blocks of it.
-    let mut p = z.clone();
-    rg.spread(&mut p);
-    let mut ap = zeros;
-    let mut rz = rg.dot(&r, &z);
-    let (mut it, mut relres) = (0, 1.0);
     let mut target = rtol;
-    let converged = loop {
-        let mut reached = false;
-        while it < max_iter {
-            if it > 0 {
-                precond_into(&r, &mut z);
-                let rz_new = rg.dot(&r, &z);
-                let beta = rz_new / rz;
-                trace.betas.push(beta);
-                p.par_iter_mut()
-                    .zip(z.par_iter())
-                    .enumerate()
-                    .filter(|(k, _)| rg.owns(*k))
-                    .for_each(|(_, (pk, zk))| {
-                        Zip::from(pk)
-                            .and(zk)
-                            .for_each(|pv, &zv| *pv = zv + beta * *pv);
-                    });
-                rg.spread(&mut p);
-                rz = rz_new;
-            }
-            it += 1;
-            matvec_into(&p, &mut ap, &mut flops_total);
-            let alpha = rz / rg.dot(&p, &ap);
-            trace.alphas.push(alpha);
-            t.par_iter_mut()
-                .zip(r.par_iter_mut())
-                .zip(p.par_iter().zip(ap.par_iter()))
-                .enumerate()
-                .filter(|(k, _)| rg.owns(*k))
-                .for_each(|(_, ((tk, rk), (pk, apk)))| {
-                    tk.scaled_add(alpha, pk);
-                    rk.scaled_add(-alpha, apk);
+    let outcome = pcg(
+        &RaggedSpace(rg),
+        |p: &Vec<Array2<f64>>, ap: &mut Vec<Array2<f64>>| {
+            matvec_into(p, ap, &mut flops_total);
+            Ok(())
+        },
+        |r: &Vec<Array2<f64>>, z: &mut Vec<Array2<f64>>| {
+            z.par_iter_mut()
+                .zip(r.par_iter())
+                .zip(rg.pairs.par_iter())
+                .for_each(|((zb, rb), pb)| {
+                    Zip::from(zb)
+                        .and(rb)
+                        .and(&pb.denom)
+                        .for_each(|zv, &rv, &dv| *zv = rv / dv);
                 });
-            relres = rg.dot(&r, &r).sqrt() / bnorm;
-            if relres < target {
-                reached = true;
-                break;
-            }
-        }
-        if !reached {
-            break false;
-        }
-        match steer(relres) {
-            Some(tighter) if relres >= tighter => target = tighter,
-            _ => break true,
-        }
+        },
+        r,
+        None,
+        Rules {
+            max_iter,
+            stop: |r: &Vec<Array2<f64>>, it| {
+                if it == 0 {
+                    return Residual {
+                        size: 1.0,
+                        met: false,
+                    };
+                }
+                let relres = rg.dot(r, r).sqrt() / bnorm;
+                let met = relres < target
+                    && match steer(relres) {
+                        Some(tighter) if relres >= tighter => {
+                            target = tighter;
+                            false
+                        }
+                        _ => true,
+                    };
+                Residual { size: relres, met }
+            },
+            // The sign of the curvature is not tested: an operator that is not
+            // positive shows in the residual and in `lanczos_kappa` (NaN).
+            curvature: |_: &Vec<Array2<f64>>, _: &Vec<Array2<f64>>, _| true,
+        },
+    )
+    .expect("the product returns no error");
+    let (s, converged) = match outcome {
+        LinearOutcome::Converged(s) => (s, true),
+        LinearOutcome::Stopped(s, _) => (s, false),
     };
-    let flops_per_mv = if it > 0 { flops_total / it as u64 } else { 0 };
+    let Solution {
+        x: mut t,
+        iterations: it,
+        products,
+        residual: relres,
+        trace,
+    } = s;
+    let flops_per_mv = flops_total / products.max(1) as u64;
     // The energy's matvec reads every block of the amplitudes.
-    drop((r, z, ap, p));
     rg.spread(&mut t);
     RaggedSolve {
         t,

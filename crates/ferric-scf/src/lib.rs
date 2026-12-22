@@ -8,7 +8,7 @@
 //!   [`direct_jk`]), LinK ([`link_k`]), density fitting ([`df_j`], [`df_k`]),
 //!   split-RI-J ([`split_rij`]) and COSX ([`cosx_k`]), behind the
 //!   [`fock::JBuilder`] / [`fock::KBuilder`] traits.
-//! - **Convergence**: DIIS ([`diis::Diis`]), MOM ([`mom`]), level shifts,
+//! - **Convergence**: DIIS ([`ferric_solve::diis::Diis`], [`diis`]), MOM ([`mom`]), level shifts,
 //!   second-order Newton and TRAH solvers, and SCF stability analysis ([`stability`]).
 //! - **Derivatives**: nuclear gradients ([`gradient::rhf_gradient`] and the
 //!   open-shell/KS variants), analytic Hessians and harmonic frequencies
@@ -247,6 +247,7 @@ pub mod df_gradient;
 pub mod gradient;
 /// Maximum Overlap Method for tracking orbital character across SCF iterations.
 pub mod mom;
+mod newton_cg;
 /// Augmented Hessian (AH) ROHF solver for difficult convergence cases.
 pub mod rohf_ah;
 /// Newton-step ROHF solver with f_xc kernel acceleration.

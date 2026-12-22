@@ -31,6 +31,8 @@ fn cpks_trace() -> bool {
 }
 
 use ferric_scf::screening::SchwarzBounds;
+use ferric_solve::space::{max_abs_blocks, Blocks};
+use ferric_solve::{pcg, LinearOutcome, Residual, Rules};
 use ndarray::Array2;
 
 use crate::ff_polar::{eig3_sym_pub as eig3_sym, Mp2Polarizability};
@@ -55,7 +57,8 @@ pub fn mp2_polarizability_analytic(
 /// Solve `(Δε + ½·compute_az_product) X = rhs` by Jacobi-preconditioned CG.
 /// The operator is the (A+B) orbital Hessian, the one `solve_zvector`
 /// (`0.5 * compute_az_product`) uses. `rhs` and the
-/// return are shape (nvir, nocc). Returns (X, final_residual, iters, converged).
+/// return are shape (nvir, nocc). Returns (X, final_residual, iters, converged),
+/// `iters` the residuals tested (one more than the CG steps).
 ///
 /// `budget_bytes` is the caller-resolved memory ceiling threaded into every
 /// `compute_az_product` call in the CG loop below (up to `max_iter=200`
@@ -78,6 +81,8 @@ pub(crate) fn solve_cphf_cg(
 
 /// Max-abs residual at which [`solve_cphf_cg`] stops.
 const CPHF_CG_TOL: f64 = 1e-10;
+/// Iteration cap of [`solve_cphf_cg`]; callers must read its convergence flag.
+const CPHF_CG_MAX_ITER: usize = 200;
 
 /// [`solve_cphf_cg`] at an explicit max-abs residual tolerance `tol`.
 #[allow(clippy::too_many_arguments)]
@@ -118,72 +123,48 @@ fn solve_cphf_cg_to(
         }
         Ok(mz)
     };
-    let dot = |x: &Array2<f64>, y: &Array2<f64>| -> f64 {
-        let mut s = 0.0;
-        for a in 0..nvir {
-            for i in 0..nocc {
-                s += x[(a, i)] * y[(a, i)];
-            }
+    let precond = |[r]: &[Array2<f64>; 1], [z]: &mut [Array2<f64>; 1]| {
+        for ((a, i), z) in z.indexed_iter_mut() {
+            let d = de(a, i);
+            *z = if d.abs() > 1e-12 { r[(a, i)] / d } else { 0.0 };
         }
-        s
-    };
-    let precond = |r: &Array2<f64>| -> Array2<f64> {
-        let mut z = Array2::<f64>::zeros((nvir, nocc));
-        for a in 0..nvir {
-            for i in 0..nocc {
-                let d = de(a, i);
-                if d.abs() > 1e-12 {
-                    z[(a, i)] = r[(a, i)] / d;
-                }
-            }
-        }
-        z
     };
 
-    let mut x = precond(rhs);
-    let mut r = rhs - &apply(&x)?;
-    let mut z_pc = precond(&r);
-    let mut p = z_pc.clone();
-    let mut rz_old = dot(&r, &z_pc);
-
-    let max_iter = 200;
     let trace = cpks_trace();
-    let mut resid_max = r.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-    let mut converged = false;
-    let mut it_done = 0;
-    for it in 0..max_iter {
-        it_done = it;
-        resid_max = r.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-        if trace {
-            eprintln!("  [cpks-cg] iter={it:3} max_resid={resid_max:.3e}");
-        }
-        if resid_max < tol {
-            converged = true;
-            break;
-        }
-        let mp = apply(&p)?;
-        let denom = dot(&p, &mp);
-        if denom.abs() < 1e-30 {
-            break;
-        }
-        let alpha = rz_old / denom;
-        for a in 0..nvir {
-            for i in 0..nocc {
-                x[(a, i)] += alpha * p[(a, i)];
-                r[(a, i)] -= alpha * mp[(a, i)];
-            }
-        }
-        z_pc = precond(&r);
-        let rz_new = dot(&r, &z_pc);
-        let beta = rz_new / rz_old;
-        for a in 0..nvir {
-            for i in 0..nocc {
-                p[(a, i)] = z_pc[(a, i)] + beta * p[(a, i)];
-            }
-        }
-        rz_old = rz_new;
-    }
-    Ok((x, resid_max, it_done + 1, converged))
+    let mut x0 = [Array2::<f64>::zeros((nvir, nocc))];
+    precond(std::array::from_ref(rhs), &mut x0);
+    let outcome = pcg(
+        &Blocks::new(),
+        |[p]: &[Array2<f64>; 1], [ap]: &mut [Array2<f64>; 1]| {
+            *ap = apply(p)?;
+            Ok(())
+        },
+        precond,
+        [rhs.clone()],
+        Some(x0),
+        Rules {
+            max_iter: CPHF_CG_MAX_ITER,
+            stop: |r: &[Array2<f64>; 1], it| {
+                let size = max_abs_blocks(r);
+                if trace {
+                    eprintln!("  [cpks-cg] iter={it:3} max_resid={size:.3e}");
+                }
+                Residual {
+                    size,
+                    met: size < tol,
+                }
+            },
+            // The caller hands over a stable reference; a direction is refused
+            // only when its curvature is too small to divide by.
+            curvature: |_: &[Array2<f64>; 1], _: &[Array2<f64>; 1], pap: f64| pap.abs() >= 1e-30,
+        },
+    )?;
+    let (s, converged) = match outcome {
+        LinearOutcome::Converged(s) => (s, true),
+        LinearOutcome::Stopped(s, _) => (s, false),
+    };
+    let [x] = s.x;
+    Ok((x, s.residual, s.iterations + 1, converged))
 }
 
 /// MO-basis dipole ov blocks μ^d_{ia} = (C_occ^T D^d_AO C_vir), d∈{x,y,z},
@@ -314,7 +295,13 @@ pub fn debug_dd_norms(
     // analytic ∂D from U
     let mu_oc = dipole_ov_mo(obs, c, &orb)?;
     let mu_vo = mu_oc[axis].t().to_owned();
-    let (u, _r, _it, _cv) = solve_cphf_cg(c, &(-&mu_vo), obs, bounds, &orb, eps, budget_bytes)?;
+    let (u, resid, iters, conv) =
+        solve_cphf_cg(c, &(-&mu_vo), obs, bounds, &orb, eps, budget_bytes)?;
+    if !conv {
+        return Err(FerricError::General(format!(
+            "debug_dd_norms: CPHF not converged (resid={resid:.2e}, iters={iters})"
+        )));
+    }
     let c_occ = c.slice(ndarray::s![.., 0..nocc]).to_owned();
     let c_vir = c.slice(ndarray::s![.., nocc..]).to_owned();
     let mut dd = Array2::<f64>::zeros((nbas, nbas));
@@ -382,7 +369,13 @@ pub fn debug_dd_traces(
     let budget_bytes = ferric_core::memory::resolve_budget_bytes(None);
     let mu_oc = dipole_ov_mo(obs, c, &orb)?;
     let mu_vo = mu_oc[axis].t().to_owned();
-    let (u, _r, _it, _cv) = solve_cphf_cg(c, &(-&mu_vo), obs, bounds, &orb, eps, budget_bytes)?;
+    let (u, resid, iters, conv) =
+        solve_cphf_cg(c, &(-&mu_vo), obs, bounds, &orb, eps, budget_bytes)?;
+    if !conv {
+        return Err(FerricError::General(format!(
+            "debug_dd_traces: CPHF not converged (resid={resid:.2e}, iters={iters})"
+        )));
+    }
     let c_occ = c.slice(ndarray::s![.., 0..nocc]).to_owned();
     let c_vir = c.slice(ndarray::s![.., nocc..]).to_owned();
     let mut dd = Array2::<f64>::zeros((nbas, nbas));
