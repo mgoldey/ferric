@@ -11321,6 +11321,7 @@ def execute_contraction(
     out: NDArray[np.float64] | PanelStore | None = None,
     scale: float = 1.0,
     beta: float = 0.0,
+    over_budget: bool = False,
 ) -> tuple[Any, dict[str, int]]:
     """Run a plan of ``plan_contraction``: ``out = scale * contraction + beta *
     out``, sliced and streamed as the plan lists it.
@@ -11338,7 +11339,12 @@ def execute_contraction(
     output planned as panels, a ``PanelStore`` over its first index; one on disk
     needs ``beta=0``. Returns ``(out, moved)`` with ``bytes_read``,
     ``bytes_recomputed`` and ``bytes_written``. ValueError when an operand is not
-    as planned or the plan was edited; an exception of a producer propagates."""
+    as planned or the plan was edited; an exception of a producer propagates.
+
+    MemoryBudgetError when the peak, with the copies of arrays that are not
+    C-contiguous, is over the plan's ``budget_bytes``; ``over_budget=True`` runs
+    it anyway. The peak is reserved in the process's memory pool either way, and
+    refused when the pool cannot hold it."""
     ...
 
 def widest_fitting(max: int, fits: Callable[[int], bool]) -> int:

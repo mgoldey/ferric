@@ -76,13 +76,17 @@ def test_out_scale_and_beta(tensors):
     b, t = tensors
     plan = ferric.plan_contraction(SPEC, SHAPES, 1000)
     out = np.ones((NO, NO, NV, NV))
-    got, _ = ferric.execute_contraction(plan, [b, b, t], out=out, scale=-0.5, beta=2)
+    got, _ = ferric.execute_contraction(
+        plan, [b, b, t], out=out, scale=-0.5, beta=2, over_budget=True
+    )
     assert got is out
     want = 2 - 0.5 * np.einsum(SPEC, b, b, t)
     assert np.all(abs(out - want) <= bar(b, t) + 1e-15)
     # An array in another order is copied, not refused.
-    again, _ = ferric.execute_contraction(plan, [b, b, np.asfortranarray(t)])
-    plain, _ = ferric.execute_contraction(plan, [b, b, t])
+    again, _ = ferric.execute_contraction(
+        plan, [b, b, np.asfortranarray(t)], over_budget=True
+    )
+    plain, _ = ferric.execute_contraction(plan, [b, b, t], over_budget=True)
     assert again.tobytes() == plain.tobytes()
 
 
@@ -90,13 +94,52 @@ def test_an_output_on_disk(tensors):
     b, t = tensors
     out = ferric.PanelStore(NO, NO * NV**2, "disk")
     plan = ferric.plan_contraction(SPEC, SHAPES, 1000, output=("i", 1, "disk"))
-    got, moved = ferric.execute_contraction(plan, [b, b, t], out=out)
+    got, moved = ferric.execute_contraction(plan, [b, b, t], out=out, over_budget=True)
     assert got is out
     assert moved["bytes_written"] == plan["bytes_written"] == 8 * NO**2 * NV**2
-    dense, _ = ferric.execute_contraction(plan, [b, b, t])
+    dense, _ = ferric.execute_contraction(plan, [b, b, t], over_budget=True)
     assert out.read_rows(0, NO).tobytes() == dense.tobytes()
     with pytest.raises(ValueError, match="beta"):
-        ferric.execute_contraction(plan, [b, b, t], out=out, beta=1.0)
+        ferric.execute_contraction(plan, [b, b, t], out=out, beta=1.0, over_budget=True)
+
+
+def test_a_plan_over_its_budget_is_refused(tensors):
+    b, t = tensors
+    plan = ferric.plan_contraction(SPEC, SHAPES, 1000)
+    assert not plan["fits"]
+    with pytest.raises(ferric.MemoryBudgetError, match="over_budget=True"):
+        ferric.execute_contraction(plan, [b, b, t])
+    ferric.execute_contraction(plan, [b, b, t], over_budget=True)
+
+
+def test_the_copy_of_an_operand_counts(tensors):
+    b, t = tensors
+    peak = ferric.plan_contraction(SPEC, SHAPES, 10**9)["peak_bytes"]
+    turned = np.asfortranarray(t)
+    for extra, fits in ((t.nbytes - 1, False), (t.nbytes, True)):
+        plan = ferric.plan_contraction(SPEC, SHAPES, peak + extra)
+        assert plan["fits"] and plan["peak_bytes"] == peak
+        ferric.execute_contraction(plan, [b, b, t])
+        if fits:
+            ferric.execute_contraction(plan, [b, b, turned])
+        else:
+            with pytest.raises(ferric.MemoryBudgetError, match="operand 2"):
+                ferric.execute_contraction(plan, [b, b, turned])
+
+
+def test_the_peak_is_reserved_in_the_pool(tensors):
+    _, t = tensors
+    plan = sliced_plan("recompute")
+    rows = tensors[0].reshape(NAUX, -1)
+    held = []
+
+    def producer(r0, panel):
+        held.append(ferric.ferric._memory_pool_state()["outstanding_bytes"])
+        return rows[r0 : r0 + len(panel)]
+
+    ferric.execute_contraction(plan, [producer, 0, t])
+    assert min(held) >= plan["peak_bytes"]
+    assert not ferric.ferric._memory_pool_state()["installed"]
 
 
 def test_a_producer_exception_propagates(tensors):

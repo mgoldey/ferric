@@ -7,6 +7,9 @@ use super::memory_plan::PyMemoryPlan;
 use super::store::{parse_tier, py_producer, ErrSlot, PyPanelStore, PyPanels};
 use super::{make_err, out_array};
 use crate::errors::input_err;
+use ferric_core::memory::plan::{Lifetime, MemoryPlan};
+use ferric_core::memory::pool::reserve_global;
+use ferric_core::FerricError;
 use ferric_tensors::contract::execute::{contract, Dest, Source};
 use ferric_tensors::contract::plan::{plan, ContractPlan, Placement, Placements};
 use ferric_tensors::store::{Panels, Residency, Tier};
@@ -217,11 +220,35 @@ impl<'py> Given<'py> {
     }
 }
 
+/// What a run of `p` on `operands` holds: the plan's terms and the copies of
+/// the arrays that are not C-contiguous.
+fn run_memory(p: &ContractPlan, operands: &[Bound<'_, PyAny>]) -> PyResult<MemoryPlan> {
+    let mut m = p.memory_plan();
+    for (k, x) in operands.iter().enumerate() {
+        let Ok(x) = x.downcast::<PyArrayDyn<f64>>() else {
+            continue;
+        };
+        if !x.is_c_contiguous() {
+            // Before the copy is made, not after.
+            let planned = p.shapes.get(k).map(Vec::as_slice).unwrap_or_default();
+            if x.shape() != planned {
+                return Err(input_err(format!(
+                    "operand {k} has shape {:?}, planned {planned:?}",
+                    x.shape()
+                )));
+            }
+            let label = format!("copy of operand {k}, which is not C-contiguous");
+            m.reserve(&label, x.len(), Lifetime::Resident);
+        }
+    }
+    Ok(m)
+}
+
 /// `out = scale * contraction + beta * out` as `plan` (of `plan_contraction`)
 /// lists it (`ferric_tensors::contract::execute::contract`); `(out, moved)`
 /// with the bytes read, recomputed and written. See the stub.
 #[pyfunction]
-#[pyo3(signature = (plan, operands, out=None, scale=1.0, beta=0.0))]
+#[pyo3(signature = (plan, operands, out=None, scale=1.0, beta=0.0, over_budget=false))]
 fn execute_contraction<'py>(
     py: Python<'py>,
     plan: &Bound<'py, PyDict>,
@@ -229,6 +256,7 @@ fn execute_contraction<'py>(
     out: Option<Bound<'py, PyAny>>,
     scale: f64,
     beta: f64,
+    over_budget: bool,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyDict>)> {
     let p = plan_of(plan)?;
     let text = plan.get_item("text")?.map(|t| t.extract::<String>());
@@ -240,6 +268,18 @@ fn execute_contraction<'py>(
     if out.is_none() && beta != 0.0 {
         return Err(input_err("beta needs out= (it scales the old contents)"));
     }
+    let memory = run_memory(&p, &operands)?;
+    if !over_budget {
+        memory.check().map_err(|e| {
+            make_err(FerricError::MemoryExhausted(format!(
+                "execute_contraction: over the plan's budget_bytes; plan with a larger one, or \
+                 pass over_budget=True to run it anyway\n{e}"
+            )))
+        })?;
+    }
+    // Also with over_budget: the memory must be there.
+    let _pool = crate::memory_scope::enter(None);
+    let _charge = reserve_global(memory.label(), memory.peak_bytes()).map_err(make_err)?;
     let mut errors = Vec::new();
     let mut given = (operands.iter().enumerate())
         .map(|(k, x)| Given::new(&p, k, x, &mut errors))
