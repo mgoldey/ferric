@@ -63,6 +63,7 @@ impl PyGwResult {
     fn eps_qp<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.eps_qp)
     }
+    /// Exchange self-energy (Ha), over every occupied orbital, frozen ones included.
     #[getter]
     fn sigma_x<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.sigma_x)
@@ -499,6 +500,7 @@ impl PyUGwResult {
     fn eps_qp_a<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.eps_qp_a)
     }
+    /// Alpha exchange self-energy (Ha), over every occupied orbital, frozen ones included.
     #[getter]
     fn sigma_x_a<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.sigma_x_a)
@@ -519,6 +521,7 @@ impl PyUGwResult {
     fn eps_qp_b<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.eps_qp_b)
     }
+    /// Beta exchange self-energy (Ha), over every occupied orbital, frozen ones included.
     #[getter]
     fn sigma_x_b<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.sigma_x_b)
@@ -1059,8 +1062,6 @@ macro_rules! bse_pyfunction {
             let _pool = crate::memory_scope::enter(memory_budget_gb);
 
             let fc = frozen_core.unwrap_or(0);
-            ferric_gw::bse::refuse_ks_frozen_core($method, xc.is_some(), fc)
-                .map_err(make_err)?;
             let pdep_cfg = PdepArgs {
                 frozen_core: fc,
                 n_quad,
@@ -1195,8 +1196,8 @@ threaded to both the PDEP (W) build and the internal GW self-energy build
 for consistency, exactly like the CLI's `"bse-tda"` dispatch arm.
 A frozen orbital is absent from W, from the sum over states of the self-energy and
 from the `(ia)` space; it gets no quasiparticle energy, so `result.eps_qp[p]` is MO
-`frozen_core + p`. The reference SCF stays all-electron. `frozen_core > 0` with `xc`
-is refused: the shift Sigma_x - v_xc would lack the exchange with the frozen orbitals.
+`frozen_core + p`. The reference SCF stays all-electron, and so does the exchange
+self-energy, whose difference from v_xc shifts the quasiparticle energies with `xc`.
 
 `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 with the names and meaning of `run_rhf` (defaults unchanged when omitted).

@@ -287,7 +287,7 @@ solver to fall back to.
 
 | Option | Effect |
 |---|---|
-| `frozen_core` (`[gw]`) | removes the lowest occupied orbitals from the $(ia)$ space, from $W(0)$ and from the sum over states of $\Sigma^c$; `eps_qp` starts at the first active orbital. Refused on a Kohn–Sham reference, where the shift $\Sigma^x - v^{xc}$ would lack the exchange with the frozen orbitals |
+| `frozen_core` (`[gw]`) | removes the lowest occupied orbitals from the $(ia)$ space, from $W(0)$ and from the sum over states of $\Sigma^c$; $\Sigma^x$ keeps them. `eps_qp` starts at the first active orbital |
 | `[rpa] n_quad`, `trunc_thresh` | the GW and PDEP settings of the QP energies and of $W(0)$ |
 
 The CLI refuses multiplicity above 1 (closed-shell RHF only). With $W\to v$

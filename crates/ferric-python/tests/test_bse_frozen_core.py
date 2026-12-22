@@ -1,7 +1,8 @@
-"""``frozen_core=`` of ``run_bse_tda`` and ``run_bse_full``: it runs, ``eps_qp`` starts at the
-first active orbital, and a frozen core on a Kohn-Sham reference is refused before the SCF.
-The numbers are compared with an independent reference in
-``crates/ferric-gw/tests/validation_bse_full.rs``."""
+"""``frozen_core=`` of ``run_bse_tda``, ``run_bse_full`` and ``run_gw``: ``eps_qp`` starts at
+the first active orbital, and the core stays in the exchange self-energy, so that freezing it
+hardly moves anything on a Kohn-Sham reference either. The numbers are compared with
+independent references in ``validation_bse_full.rs``, ``validation_bse_ks.rs`` and
+``validation_gw.rs`` (``crates/ferric-gw/tests``)."""
 
 import ferric
 import numpy as np
@@ -53,7 +54,33 @@ def test_eps_qp_starts_at_the_first_active_orbital(system, fn):
 
 
 @pytest.mark.parametrize("fn", ["run_bse_tda", "run_bse_full"])
-def test_a_frozen_core_on_a_kohn_sham_reference_is_refused(system, fn):
+def test_a_frozen_core_barely_moves_the_bse_on_pbe(system, fn):
     mol, bs, aux = system
-    with pytest.raises(ferric.UnsupportedError, match="Kohn-Sham reference"):
-        getattr(ferric, fn)(mol, bs, aux, xc="pbe0", frozen_core=1)
+    run = getattr(ferric, fn)
+    every = run(mol, bs, aux, xc="pbe", **SETTINGS)
+    fc = run(mol, bs, aux, xc="pbe", frozen_core=1, **SETTINGS)
+    # Without the core in Sigma_x the gap would close by about 0.013 Ha.
+    assert 1e-6 < abs(fc.omega[0] - every.omega[0]) < 2e-3
+
+
+@pytest.mark.parametrize("method", ["g0w0", "cohsex"])
+def test_sigma_x_keeps_the_frozen_core(system, method):
+    mol, bs, aux = system
+    every, fc = (
+        ferric.run_gw(
+            mol,
+            bs,
+            aux,
+            xc="pbe",
+            method=method,
+            qp_mos=(4, 6),
+            qp_continuation="pade",
+            frozen_core=n,
+            **SETTINGS,
+        )
+        for n in (0, 1)
+    )
+    np.testing.assert_allclose(fc.sigma_x, every.sigma_x, atol=1e-8, rtol=0)
+    # The exchange with the O 1s is 0.03 Ha on the HOMO; the core moves W and
+    # Sigma_c by less than 3e-3 Ha.
+    assert np.max(np.abs(fc.eps_qp - every.eps_qp)) < 5e-3

@@ -34,6 +34,8 @@ Run (one heavy op at a time):
     box-lease run --label gw-hybrid -- uv run --no-sync python \
         scripts/validation/gen_gw_hybrid.py
 -> testdata/reference/validation/gw_hybrid/h2o_cc-pvdz.json
+Only the frozen-core block `g0w0_pbe0_fc1` (gen_gw.closed_frozen_ks_blocks),
+leaving the others untouched: gen_gw_hybrid.py --frozen-core-only
 """
 
 from __future__ import annotations
@@ -131,7 +133,37 @@ def hybrid_block(mol, aux, orbs, xc):
     return blk
 
 
+def gen_frozen_core_only():
+    import json
+
+    path = common.reference_path(ROW, SYSTEM, BASIS)
+    payload = json.loads(path.read_text())
+    mol, symbols, _c, _ll = G.mol_and_prov_base(common.MOL_DIR / f"{SYSTEM}.xyz", BASIS)
+    aux = G.aux_dict(G.AUX_FOR[BASIS], symbols)
+    stored = payload["g0w0_pbe0"]
+    blk, _cohsex = G.closed_frozen_ks_blocks(
+        mol, rks_exact(mol, stored["xc"]), aux, stored, 1
+    )
+    x = blk["exact"]
+    G._print_defect(
+        "h2o G0W0@PBE0 fc1", blk["orbs"], x["eps_qp"], x["eps_qp_active_only_exchange"]
+    )
+    prov = payload.pop("provenance")
+    payload["g0w0_pbe0_fc1"] = blk
+    if "g0w0_pbe0_fc1" not in prov["blocks"]:
+        prov["blocks"].append("g0w0_pbe0_fc1")
+    prov["frozen_core_generated"] = {
+        "git_head": common.git_head(),
+        "mode": "gen_gw_hybrid.py --frozen-core-only (other blocks untouched)",
+    }
+    payload["provenance"] = prov
+    common.write_reference(ROW, SYSTEM, BASIS, payload)
+
+
 def main():
+    if "--frozen-core-only" in sys.argv[1:]:
+        gen_frozen_core_only()
+        return
     xyz = common.MOL_DIR / f"{SYSTEM}.xyz"
     aux_name = G.AUX_FOR[BASIS]
     mol, symbols, coords, ll = G.mol_and_prov_base(xyz, BASIS)

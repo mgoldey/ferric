@@ -1,5 +1,6 @@
-//! VALIDATION tier — BSE on a Kohn–Sham starting point (G0W0@PBE0 -> BSE),
-//! `run_bse_full_ks_on` / `run_bse_tda_ks_on`.
+//! VALIDATION tier — BSE on a Kohn–Sham starting point (G0W0@PBE0 -> BSE, and
+//! G0W0@PBE -> BSE with the O 1s frozen), `run_bse_full_ks_on` /
+//! `run_bse_tda_ks_on`.
 //!
 //! ```text
 //! OPENBLAS_NUM_THREADS=1 cargo test -p ferric-gw --release --test validation_bse_ks \
@@ -23,12 +24,22 @@
 //! against the PySCF `gw_ac` reference of `gw_hybrid_reference.rs` (grid-free
 //! `exact` block, HOMO-2 .. LUMO+2).
 //!
+//! # Frozen core
+//!
+//! `h2o_cc-pvdz_pbe_fc1.json` is the same construction on PBE orbitals over the
+//! active orbitals: the O 1s is absent from W, from the self-energy sum and from
+//! the (ia) space, and present in Sigma_x, because v_xc is that of the whole
+//! density. Its quasiparticle energies are the grid-free `g0w0_pbe_fc1` block of
+//! `gw/h2o_cc-pvdz.json`. The bars are the all-electron ones: freezing removes
+//! terms from the sums on both sides and adds no approximation to the comparison.
+//!
 //! # NOT validated
 //!
 //! * Against a published BSE code (MOLGW, BerkeleyGW, Turbomole): none was
 //!   available. Absolute BSE@PBE0 numbers are a method choice, not a graded row.
 //! * Systems beyond water; basis sets beyond cc-pVDZ; range-separated hybrids
-//!   (their SCF exchange is RI-K only in ferric); frozen core > 0; open shell.
+//!   (their SCF exchange is RI-K only in ferric); more than one frozen orbital;
+//!   open shell.
 //!
 //! # Negative controls
 //!
@@ -93,10 +104,8 @@ fn workspace_root() -> PathBuf {
 }
 
 /// Load a reference JSON. Missing or unparsable is a HARD failure.
-fn reference(system: &str, basis_name: &str) -> Value {
-    let path = workspace_root()
-        .join(ROW_DIR)
-        .join(format!("{system}_{basis_name}.json"));
+fn reference(file: &str) -> Value {
+    let path = workspace_root().join(ROW_DIR).join(file);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
         panic!(
             "missing validation reference {} ({e}); regenerate with \
@@ -235,9 +244,9 @@ fn check_vec(ctx: &str, what: &str, got: &[f64], want: &[f64], tol: f64) -> f64 
 }
 
 /// The G0W0 row's like-for-like PDEP settings: full rank, 100-point GL.
-fn pdep_cfg() -> PdepRpaConfig {
+fn pdep_cfg(frozen_core: usize) -> PdepRpaConfig {
     PdepRpaConfig {
-        frozen_core: 0,
+        frozen_core,
         trunc_thresh: 0.0,
         eigensolver: Eigensolver::Lanczos,
         quadrature: QuadratureConfig {
@@ -337,10 +346,12 @@ fn ks_config(xc: &str) -> RhfConfig {
     c
 }
 
-fn load_system() -> Sys {
+/// Water / cc-pVDZ on the functional reference `file` names.
+fn load_system(file: &str) -> Sys {
     let (system, basis_name) = ("h2o", "cc-pvdz");
-    let r = reference(system, basis_name);
-    let label = format!("{system}/{basis_name}@PBE0");
+    let r = reference(file);
+    let xc = r["xc"].as_str().expect("xc").to_string();
+    let label = format!("{system}/{basis_name}@{}", xc.to_uppercase());
     let xyz = workspace_root().join(MOL_DIR).join(format!("{system}.xyz"));
     let mol = Molecule::load_xyz_with_charge(xyz.to_str().unwrap(), 0, 1)
         .unwrap_or_else(|e| panic!("{}: {e:?}", xyz.display()));
@@ -356,7 +367,6 @@ fn load_system() -> Sys {
     let aux_bs = basis::bundled(&aux_name).unwrap();
     let obs = PreparedBasis::new(&mol, &obs_bs).unwrap();
     let bounds = SchwarzBounds::compute(Operator::coulomb(), &obs).unwrap();
-    let xc = r["xc"].as_str().expect("xc").to_string();
     let scf = solve_rhf(
         &ParallelContext::default(),
         &mol,
@@ -406,11 +416,12 @@ fn load_system() -> Sys {
     }
 }
 
-fn run_ks(sys: &Sys, method: BseMethod) -> BseResult {
+fn run_ks(sys: &Sys, method: BseMethod, frozen_core: usize) -> BseResult {
+    let cfg = pdep_cfg(frozen_core);
     let aux = sys.psys.prepare_aux(&sys.aux_bs).unwrap();
     match method {
-        BseMethod::Full => run_bse_full_ks_on(&aux, &sys.scf, &sys.vxc, &pdep_cfg(), 0),
-        BseMethod::Tda => run_bse_tda_ks_on(&aux, &sys.scf, &sys.vxc, &pdep_cfg(), 0),
+        BseMethod::Full => run_bse_full_ks_on(&aux, &sys.scf, &sys.vxc, &cfg, frozen_core),
+        BseMethod::Tda => run_bse_tda_ks_on(&aux, &sys.scf, &sys.vxc, &cfg, frozen_core),
     }
     .unwrap_or_else(|e| panic!("{}: KS-reference BSE failed: {e:?}", sys.label))
 }
@@ -418,7 +429,7 @@ fn run_ks(sys: &Sys, method: BseMethod) -> BseResult {
 #[test]
 #[ignore = "validation: BSE on a KS reference"]
 fn h2o_cc_pvdz_pbe0() {
-    let sys = load_system();
+    let sys = load_system("h2o_cc-pvdz.json");
     let ctx = format!("{} BSE-full", sys.label);
     let r = &sys.r;
     let nocc = r["nocc"].as_u64().unwrap() as usize;
@@ -443,7 +454,7 @@ fn h2o_cc_pvdz_pbe0() {
         1e-10,
     );
 
-    let full = run_ks(&sys, BseMethod::Full);
+    let full = run_ks(&sys, BseMethod::Full, 0);
     assert_eq!(full.method, BseMethod::Full);
     assert_eq!((full.nocc, full.nvir), (nocc, nvir), "{ctx}: window");
     assert!(full.omega.len() >= n, "{ctx}: too few states");
@@ -493,10 +504,10 @@ fn h2o_cc_pvdz_pbe0() {
     // the QP energies, and with them Omega, must move by far more than the bar.
     // (TDA, which needs no stable A-B; the full problem on those QP energies is
     // refused as unstable, which is the same defect seen from the other side.)
-    let tda = run_ks(&sys, BseMethod::Tda);
+    let tda = run_ks(&sys, BseMethod::Tda, 0);
     let no_shift = {
         let aux = sys.psys.prepare_aux(&sys.aux_bs).unwrap();
-        run_bse_tda_on(&aux, &sys.scf, &pdep_cfg(), 0).unwrap()
+        run_bse_tda_on(&aux, &sys.scf, &pdep_cfg(0), 0).unwrap()
     };
     let d_qp = max_diff(&tda.eps_qp, &no_shift.eps_qp);
     eprintln!("{ctx}: control no Sigma_x - v_mf: max |d eps_qp| {d_qp:.3e} Ha");
@@ -530,6 +541,74 @@ fn h2o_cc_pvdz_pbe0() {
         full.omega[0] * HA_TO_EV,
         tda.omega[0] * HA_TO_EV,
         no_shift.omega[0] * HA_TO_EV
+    );
+}
+
+#[test]
+#[ignore = "validation: BSE on a KS reference"]
+fn h2o_cc_pvdz_pbe_frozen_core() {
+    let sys = load_system("h2o_cc-pvdz_pbe_fc1.json");
+    let r = &sys.r;
+    let (nocc, nvir) = (4, 19);
+    let ka = kernel(r, "kernel_a", nocc * nvir, &sys.label);
+    let kb = kernel(r, "kernel_b", nocc * nvir, &sys.label);
+    let none = Array2::<f64>::zeros(kb.raw_dim());
+    let mut lowest = Vec::new();
+    for (method, block, b) in [
+        (BseMethod::Full, "bse_full", &kb),
+        (BseMethod::Tda, "bse_tda", &none),
+    ] {
+        let ctx = format!("{} frozen core 1, {block}", sys.label);
+        let om_ref = vec_f64(r, &format!("/{block}/omega"), &ctx);
+        let n = om_ref.len();
+        let gs = groups(r, &format!("/{block}/groups"), &ctx);
+
+        // Anchor: the stored kernels on the stored quasiparticle energies.
+        let eps_ref = vec_f64(r, "/g0w0_all_active/eps_qp", &ctx);
+        assert_eq!(eps_ref.len(), nocc + nvir, "{ctx}: active orbitals");
+        let (om_back, _) = reference_spectrum(&sys, &ka, b, &eps_ref, n);
+        check_vec(&ctx, "kernel read-back Omega", &om_back, &om_ref, 1e-10);
+
+        let res = run_ks(&sys, method, 1);
+        assert_eq!((res.nocc, res.nvir), (nocc, nvir), "{ctx}: window");
+        assert_eq!(res.eps_qp.len(), nocc + nvir, "{ctx}: eps_qp");
+        // eps_qp[p] is orbital p + 1; the reference window is absolute.
+        let want = vec_f64(r, "/g0w0/eps_qp", &ctx);
+        let got: Vec<f64> = r["g0w0"]["orbs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| res.eps_qp[p.as_u64().unwrap() as usize - 1])
+            .collect();
+        check_vec(&ctx, "G0W0@PBE eps_qp (window)", &got, &want, TOL_QP);
+
+        let (om_k, f_k) = reference_spectrum(&sys, &ka, b, &res.eps_qp, n);
+        check_vec(
+            &ctx,
+            "Omega (ferric QP on the diagonal)",
+            &res.omega[..n],
+            &om_k,
+            TOL_OMEGA,
+        );
+        check_vec(
+            &ctx,
+            "f (groups, ferric QP on the diagonal)",
+            &group_sums(&res.oscillator_strength[..n], &gs),
+            &group_sums(&f_k, &gs),
+            TOL_F,
+        );
+        // MEASURE: each side on its own quasiparticle energies.
+        eprintln!(
+            "{ctx}: MEASURE Omega, own QP energies: max |d| {:.3e} Ha",
+            max_diff(&res.omega[..n], &om_ref)
+        );
+        lowest.push(res.omega[0]);
+    }
+    assert!(
+        lowest[1] - lowest[0] > MUST_MISS_FACTOR * TOL_OMEGA,
+        "B must lower the lowest root: full {:.8}, TDA {:.8}",
+        lowest[0],
+        lowest[1]
     );
 }
 

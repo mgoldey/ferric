@@ -119,6 +119,35 @@ fn g0w0_qp_energies_are_the_same_bits_with_the_ao_source_out_of_memory() {
     assert!(shift > 1e-3, "trivial QP correction {shift:e}");
 }
 
+/// With a frozen core the same pass over the AO source also feeds the core's
+/// part of Σ_x, which a Kohn–Sham reference brings into the QP energies. The
+/// v_xc here is a constant: only the bits are compared.
+#[test]
+fn frozen_core_exchange_is_the_same_bits_with_the_ao_source_out_of_memory() {
+    let s = system(Ref::Rhf, "6-31g");
+    let vxc = ndarray::Array1::from_elem(s.scf.eps_r().len(), -0.4);
+    let run = |frozen_core: usize| {
+        let pdep = PdepRpaConfig {
+            frozen_core,
+            ..pdep_cfg()
+        };
+        let gw = GwConfig {
+            frozen_core,
+            ..g0w0()
+        };
+        let op = Operator::coulomb();
+        run_gw(&s.mol, &s.obs, &s.dfbs, op, &s.scf, &pdep, &gw, Some(&vxc)).unwrap()
+    };
+    let got = assert_tiers_agree("G0W0, frozen core 1", AO_SOURCE, || {
+        let r = run(1);
+        r.eps_qp.iter().chain(&r.sigma_x).copied().collect()
+    });
+    // Freezing the core leaves Σ_x where it was.
+    for (x, all) in got[2..].iter().zip(&run(0).sigma_x) {
+        assert!((x - all).abs() < 1e-11, "Σx {x} vs all-electron {all}");
+    }
+}
+
 #[test]
 fn u_g0w0_qp_energies_are_the_same_bits_with_the_ao_source_out_of_memory() {
     let op = Operator::coulomb();

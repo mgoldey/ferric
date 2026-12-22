@@ -96,8 +96,9 @@ fn gb(bytes: usize) -> f64 {
 const RAISE: &str = "raise the budget (memory_budget_gb= in Python, [memory] budget_gb in the \
                      CLI, or FERRIC_MEM_BUDGET_GB)";
 
-/// `b_full` (window rows x active MOs) beside the full-rank stack, against the
-/// budget: the inequality `mo_b::build_window_b` checks after the screening.
+/// `b_full` (window rows x active MOs), with a frozen core the narrowest panel
+/// of its exchange block, and the full-rank stack against the budget: the
+/// inequality `mo_b::build_window_b` checks after the screening.
 fn check_b_full(
     who: &str,
     shape: &Shape,
@@ -109,10 +110,19 @@ fn check_b_full(
     let n_act = shape.nbf.saturating_sub(frozen_core);
     let b_full = budget::b_full_rows_bytes(shape.naux, rows, n_act);
     let stack = full_rank_stack_bytes(shape, pdep_cfg);
-    let need = b_full.saturating_add(stack);
+    let core = budget::core_exchange_bytes(shape.naux, rows, frozen_core.min(1), 1);
+    let need = b_full.saturating_add(stack).saturating_add(core);
     if need <= budget_bytes {
         return Ok(());
     }
+    let core_note = if core > 0 {
+        format!(
+            " plus one frozen orbital's exchange block ({:.2} GB)",
+            gb(core)
+        )
+    } else {
+        String::new()
+    };
     let stack_note = if stack > 0 {
         format!(
             " plus the full-rank inverse-dielectric stack ({} x {n}x{n} = {:.2} GB; \
@@ -126,7 +136,7 @@ fn check_b_full(
     };
     Err(FerricError::MemoryExhausted(format!(
         "{who}: refused before the reference SCF: the dressed MO tensor b_full \
-         ({}x{rows}x{n_act} f64 = {:.2} GB){stack_note} needs {:.2} GB, but the memory budget \
+         ({}x{rows}x{n_act} f64 = {:.2} GB){core_note}{stack_note} needs {:.2} GB, but the memory budget \
          is {:.2} GB (estimated with nbf = {} in place of the MO count). To fit: a larger \
          frozen_core, a smaller orbital or auxiliary basis, or {RAISE}.",
         shape.naux,
@@ -358,7 +368,9 @@ mod tests {
             },
             pcm: None,
         };
-        let at = budget::b_full_rows_bytes(400, 96, 96);
+        // Beside it, one frozen orbital's column of the exchange block.
+        let at =
+            budget::b_full_rows_bytes(400, 96, 96) + budget::core_exchange_bytes(400, 96, 1, 1);
         assert!(at < budget::b_full_rows_bytes(400, 100, 96));
         let fits =
             |budget, fc| bse_planes(&s, &pdep(1e-4, budget), fc, BseMethod::Tda, &davidson).is_ok();
