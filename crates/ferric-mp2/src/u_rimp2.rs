@@ -1594,7 +1594,8 @@ pub fn compute_u_mp2_orbital_gradient(
     b_full_a: &Array3<f64>,
     b_full_b: &Array3<f64>,
 ) -> (Array2<f64>, Array2<f64>) {
-    compute_u_mp2_orbital_gradient_timed(amps, b_full_a, b_full_b, &mut PhaseAccumulator::new())
+    let bl = compute_u_mp2_orbital_gradient_blocks(amps, b_full_a, b_full_b);
+    (&bl.same_a + &bl.ab_a, &bl.same_b + &bl.ab_b)
 }
 
 /// The per-block parts of [`compute_u_mp2_orbital_gradient`].
@@ -1603,42 +1604,13 @@ pub fn compute_u_mp2_orbital_gradient_blocks(
     b_full_a: &Array3<f64>,
     b_full_b: &Array3<f64>,
 ) -> UMp2GradientBlocks {
-    compute_u_mp2_orbital_gradient_blocks_timed(
-        amps,
-        b_full_a,
-        b_full_b,
-        &mut PhaseAccumulator::new(),
-    )
-}
-
-/// [`compute_u_mp2_orbital_gradient`] with its sub-phases recorded in `acc` as
-/// nested rows (inert unless `FERRIC_TIMING` is set; the arithmetic is the same
-/// either way).
-pub(crate) fn compute_u_mp2_orbital_gradient_timed(
-    amps: &UMp2Amplitudes,
-    b_full_a: &Array3<f64>,
-    b_full_b: &Array3<f64>,
-    acc: &mut PhaseAccumulator,
-) -> (Array2<f64>, Array2<f64>) {
-    let bl = compute_u_mp2_orbital_gradient_blocks_timed(amps, b_full_a, b_full_b, acc);
-    (&bl.same_a + &bl.ab_a, &bl.same_b + &bl.ab_b)
-}
-
-fn compute_u_mp2_orbital_gradient_blocks_timed(
-    amps: &UMp2Amplitudes,
-    b_full_a: &Array3<f64>,
-    b_full_b: &Array3<f64>,
-    acc: &mut PhaseAccumulator,
-) -> UMp2GradientBlocks {
     use crate::orbital_gradient_gemm::{GradientB, VV_CONTRACT_AUX_SLAB};
     let (nocc_a, _, nvir_a, _) = amps.t_aa.dim();
     let (nocc_b, _, nvir_b, _) = amps.t_bb.dim();
     debug_assert_eq!(b_full_a.shape()[0], b_full_b.shape()[0]);
-    let tok = acc.begin("  U-MP2 grad: B block extraction");
     let (ia, ib) = (&amps.inter_a, &amps.inter_b);
     let ba = GradientB::extract(b_full_a, nocc_a, nvir_a, ia.first_occ, ia.nocc_total);
     let bb = GradientB::extract(b_full_b, nocc_b, nvir_b, ib.first_occ, ib.nocc_total);
-    acc.stop_nested(tok);
     u_mp2_orbital_gradient_kernel(
         amps.t_aa.view(),
         amps.t_bb.view(),
@@ -1646,8 +1618,29 @@ fn compute_u_mp2_orbital_gradient_blocks_timed(
         &ba,
         &bb,
         VV_CONTRACT_AUX_SLAB,
-        acc,
+        &mut PhaseAccumulator::new(),
     )
+}
+
+/// [`compute_u_mp2_orbital_gradient`] from both spins' B blocks, with its
+/// sub-phases recorded in `acc` as nested rows (inert unless `FERRIC_TIMING`
+/// is set; the arithmetic is the same either way).
+pub(crate) fn compute_u_mp2_orbital_gradient_timed(
+    amps: &UMp2Amplitudes,
+    ba: &crate::orbital_gradient_gemm::GradientB,
+    bb: &crate::orbital_gradient_gemm::GradientB,
+    acc: &mut PhaseAccumulator,
+) -> (Array2<f64>, Array2<f64>) {
+    let bl = u_mp2_orbital_gradient_kernel(
+        amps.t_aa.view(),
+        amps.t_bb.view(),
+        amps.t_ab.view(),
+        ba,
+        bb,
+        crate::orbital_gradient_gemm::VV_CONTRACT_AUX_SLAB,
+        acc,
+    );
+    (&bl.same_a + &bl.ab_a, &bl.same_b + &bl.ab_b)
 }
 
 /// Element count of the dense intermediates [`compute_u_mp2_orbital_gradient`]

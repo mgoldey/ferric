@@ -27,8 +27,10 @@
 
 use crate::oo_rimp2::rijk_route;
 use crate::oo_rimp2::{
-    compute_b_full_mo_with, lowdin_orthonormalize, semicanonical_rotation, OoRiMp2AoTensors,
+    b_full_least_bytes, gradient_b_blocks, lowdin_orthonormalize, semicanonical_rotation,
+    split_b_full, OoRiMp2AoTensors,
 };
+use crate::orbital_gradient_gemm::GradientB;
 use crate::orbital_rotation::cayley_rotation;
 use crate::rimp2::active_occ;
 use crate::u_rimp2::{
@@ -37,6 +39,7 @@ use crate::u_rimp2::{
 };
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
@@ -86,8 +89,8 @@ pub struct UOoRiMp2Config {
     pub verbose: bool,
     /// Optional resident-bytes ceiling for the AO-side 3-index tensor AND the
     /// per-iteration fail-fast guards on the t_aa/t_bb/t_ab amplitude trio and
-    /// the b_full_a/b_full_b full-MO B tensors (all co-resident during the
-    /// gradient step — see the "MEMORY NOTE" on [`u_oo_ri_mp2`]). `None` →
+    /// both spins' gradient B blocks (all co-resident during the gradient
+    /// step — see the "MEMORY NOTE" on [`u_oo_ri_mp2`]). `None` →
     /// resolved via [`ferric_core::memory::resolve_budget_bytes`]. Same
     /// field name/doc convention as `OoRiMp2Config::memory_budget_bytes` and
     /// `RiMp2Config::memory_budget_bytes` (ferric-rpa's `PdepRpaConfig` also
@@ -404,28 +407,43 @@ fn u_amplitude_bytes(nocc_a: usize, nvir_a: usize, nocc_b: usize, nvir_b: usize)
 }
 
 /// The budget to build [`u_oo_ri_mp2`]'s AO source at. It lives across the
-/// whole optimization, beside the point's amplitudes and `b_ov` and, in the
-/// gradient, both spins' `b_full`, the MO chunk that fills them and the
-/// gradient's intermediates; or beside a second point's amplitudes while a
-/// step is tried. Those have no smaller tier, and the source spills.
+/// whole optimization, beside the point's amplitudes and `b_ov` and the
+/// largest of: one spin's `b_full` streamed out of it with both spins' B
+/// blocks ([`split_b_full`]); the gradient's intermediates; a second point's
+/// amplitudes while a step is tried.
 fn u_oo_source_budget((naux, nao): (usize, usize), sp: &USpaces, budget: usize) -> usize {
     let ov = sp
         .nocc_a
         .saturating_mul(sp.nvir_a)
         .saturating_add(sp.nocc_b.saturating_mul(sp.nvir_b));
-    let point = u_amplitude_bytes(sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b)
-        .saturating_add(naux.saturating_mul(ov).saturating_mul(8));
-    let square = nao.saturating_mul(nao);
-    let gradient = naux
-        .saturating_mul(square)
-        .saturating_mul(2)
-        .saturating_add(crate::u_rimp2::u_gradient_intermediate_elems(
-            naux, sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b,
-        ))
-        .saturating_mul(8);
-    let beside = point.saturating_add(gradient.max(point));
-    let left = crate::mo_factors::ao_source_budget_beside(budget, beside, naux, square);
-    crate::mo_factors::usable_source_budget(left, (naux, nao), budget)
+    let point = u_point_bytes(naux, sp);
+    let kernel = crate::u_rimp2::u_gradient_intermediate_elems(
+        naux, sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b,
+    )
+    .saturating_mul(8);
+    let beside = point.saturating_add(kernel.max(point));
+    let left = crate::mo_factors::ao_source_budget_beside(budget, beside, naux, ov);
+    let nmo = sp.nocc_total_a + sp.nvir_a;
+    let b_stage = point.saturating_add(u_gradient_b_bytes(naux, sp));
+    let b_full = split_b_full((naux, nao, nmo), b_stage, budget).source_budget;
+    crate::mo_factors::usable_source_budget(left.min(b_full), (naux, nao), budget)
+}
+
+/// Bytes an evaluated point keeps: its amplitudes and both spins' `b_ov`.
+fn u_point_bytes(naux: usize, sp: &USpaces) -> usize {
+    let ov = sp
+        .nocc_a
+        .saturating_mul(sp.nvir_a)
+        .saturating_add(sp.nocc_b.saturating_mul(sp.nvir_b));
+    u_amplitude_bytes(sp.nocc_a, sp.nvir_a, sp.nocc_b, sp.nvir_b)
+        .saturating_add(naux.saturating_mul(ov).saturating_mul(8))
+}
+
+/// Bytes of both spins' gradient B blocks.
+fn u_gradient_b_bytes(naux: usize, sp: &USpaces) -> usize {
+    GradientB::elems(naux, sp.nocc_a, sp.nvir_a)
+        .saturating_add(GradientB::elems(naux, sp.nocc_b, sp.nvir_b))
+        .saturating_mul(8)
 }
 
 /// Fail-fast pre-flight guard for the amplitude trio `t_aa`/`t_bb`/`t_ab` that
@@ -454,20 +472,18 @@ fn check_u_amplitude_alloc(
     )
 }
 
-/// Fail-fast pre-flight guard for the `b_full_a`/`b_full_b` full-MO B tensors
-/// held simultaneously every gradient step in [`u_oo_ri_mp2`]'s main loop
-/// (each `(naux, nmo, nmo)` f64 — see the "MEMORY NOTE" on that function).
-fn check_u_bfull_alloc(
+/// Fail-fast pre-flight guard for both spins' gradient B blocks (ov, oo, vv),
+/// in memory together every gradient step in [`u_oo_ri_mp2`]'s main loop. The
+/// `b_full` they are copied from is on the store.
+fn check_u_gradient_b_alloc(
     label: &str,
     naux: usize,
-    nmo: usize,
+    sp: &USpaces,
     budget_bytes: usize,
 ) -> Result<(), FerricError> {
-    let per_tensor = naux.saturating_mul(nmo).saturating_mul(nmo);
-    let peak = per_tensor.saturating_mul(2).saturating_mul(8);
     ferric_core::memory::check_alloc(
-        &format!("{label} (naux={naux}, nmo={nmo}; co-resident b_full_a+b_full_b)"),
-        peak,
+        &format!("{label} (naux={naux}; co-resident B_ov+B_oo+B_vv of both spins)"),
+        u_gradient_b_bytes(naux, sp),
         budget_bytes,
     )
 }
@@ -676,34 +692,43 @@ fn u_gradient_solver_frame(
         nocc_total_b,
         nocc_a,
         nocc_b,
+        nvir_a,
         nvir_b,
         first_occ,
-        ..
     } = *sp;
-    // Fail-fast guard: b_full_a and b_full_b (each (naux, nmo, nmo)) are both
-    // resident simultaneously for the gradient contraction just below.
-    check_u_bfull_alloc(label, ao.naux(), nmo, budget_bytes)?;
+    let naux = ao.naux();
+    check_u_gradient_b_alloc(label, naux, sp, budget_bytes)?;
     let (g_mp2_a, g_mp2_b) = {
-        let tok = acc.begin("gradient: b_full_a/b_full_b");
-        let b_full_a = compute_b_full_mo_with(ao, &p.c_a_sc)?;
-        let b_full_b = compute_b_full_mo_with(ao, &p.c_b_sc)?;
+        let tok = acc.begin("gradient: b_full and its B blocks, both spins");
+        // The B blocks and then the rest of the gradient's intermediates (the
+        // OOOV-type blocks and the Γ row stacks) have no blocked fallback, so
+        // their charges are hard.
+        let b_bytes = u_gradient_b_bytes(naux, sp);
+        let _b_charge = crate::rimp2::charge_mo_side("U-OO-RI-MP2 gradient B blocks", b_bytes)?;
+        // One spin's `b_full` at a time, placed beside the point and both
+        // spins' blocks. The amplitudes and the blocks passed their own
+        // checks: `b_full` takes its smallest form, not a refusal, when they
+        // leave it less than that.
+        let beside = u_point_bytes(naux, sp).saturating_add(b_bytes).min(
+            budget_bytes
+                .saturating_sub(ao.source_bytes())
+                .saturating_sub(b_full_least_bytes(naux, nmo)?),
+        );
+        let spin_b = |c: &Array2<f64>, nocc: usize, nvir: usize, nocc_total: usize| {
+            let orb = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
+            gradient_b_blocks(ao, c, &orb, beside, budget_bytes, false)
+        };
+        let ba = spin_b(&p.c_a_sc, nocc_a, nvir_a, nocc_total_a)?;
+        let bb = spin_b(&p.c_b_sc, nocc_b, nvir_b, nocc_total_b)?;
         acc.stop(tok);
-        // The gradient's dense intermediates (both spins' B blocks, the
-        // OOOV-type blocks and the Γ row stacks) are held for the call; they
-        // have no blocked fallback, so the charge is hard.
         let _grad_charge = crate::rimp2::charge_mo_side(
-            "U-OO-RI-MP2 gradient intermediates (B blocks + ooov + Γ)",
-            crate::u_rimp2::u_gradient_intermediate_elems(
-                ao.naux(),
-                nocc_a,
-                nmo - nocc_total_a,
-                nocc_b,
-                nvir_b,
-            )
-            .saturating_mul(8),
+            "U-OO-RI-MP2 gradient intermediates (ooov + Γ)",
+            crate::u_rimp2::u_gradient_intermediate_elems(naux, nocc_a, nvir_a, nocc_b, nvir_b)
+                .saturating_mul(8)
+                .saturating_sub(b_bytes),
         )?;
         let tok = acc.begin("gradient: U-MP2 integral response");
-        let g = compute_u_mp2_orbital_gradient_timed(&p.amps, &b_full_a, &b_full_b, acc);
+        let g = compute_u_mp2_orbital_gradient_timed(&p.amps, &ba, &bb, acc);
         acc.stop(tok);
         g
     };
@@ -928,13 +953,12 @@ pub fn u_oo_ri_mp2(
     // (naux, nao, nao) AO tensor is no longer held resident across the whole
     // orbital-optimization loop when it exceeds the budget.
     //
-    // MEMORY NOTE (deliberately not restructured in the M3 lane): `amps` keeps
-    // the t_aa/t_bb/t_ab amplitude trio (nocc²·nvir² each) resident across
-    // iterations, and the gradient step holds b_full_a AND b_full_b
-    // (naux·nmo² each) simultaneously — the remaining O(N⁴) residents here.
-    // Both are guarded by `check_u_amplitude_alloc`/`check_u_bfull_alloc`
-    // rather than left as an unchecked O(N⁴) allocation, and the AO source is
-    // built at what they leave (`u_oo_source_budget`).
+    // MEMORY NOTE: `amps` keeps the t_aa/t_bb/t_ab amplitude trio
+    // (nocc²·nvir² each) resident across iterations, and the gradient step
+    // holds both spins' B blocks beside it. Both are guarded by
+    // `check_u_amplitude_alloc`/`check_u_gradient_b_alloc`. Each spin's
+    // `b_full` (naux·nmo²) is on the store, one at a time, and the AO source
+    // is built at what they leave (`u_oo_source_budget`).
     let source_budget = u_oo_source_budget((dfbs.nbasis(), nbas), &sp, budget_bytes);
     let ao = OoRiMp2AoTensors::build_with_budget(obs, dfbs, op, source_budget)?;
     let jk = UOoJk::for_reference(&ctx, mol, obs, bounds, uhf, budget_bytes)?;
@@ -1007,7 +1031,7 @@ pub fn u_oo_ri_mp2(
             &point,
             &sp,
             budget_bytes,
-            &format!("U-OO-RI-MP2 b_full_a/b_full_b (iter {iter})"),
+            &format!("U-OO-RI-MP2 gradient B blocks (iter {iter})"),
             &mut acc,
         )?;
 
@@ -1257,14 +1281,24 @@ mod tests {
         .is_ok());
     }
 
-    /// `check_u_bfull_alloc` must likewise fire at a large (naux, nmo) scale
+    /// `check_u_gradient_b_alloc` must likewise fire at a large scale
     /// and pass at small scale, with both estimate and budget named.
     #[test]
-    fn check_u_bfull_alloc_rejects_large_and_accepts_small_scale() {
-        // Large scale: naux~3000, nmo~1000 -> per tensor 3e9 elems * 8 B = 24 GB,
-        // *2 (a+b) = 48 GB -- clearly over a 1 GiB budget.
+    fn check_u_gradient_b_alloc_rejects_large_and_accepts_small_scale() {
+        let spaces = |nocc: usize, nvir: usize| USpaces {
+            nocc_total_a: nocc,
+            nocc_total_b: nocc,
+            nocc_a: nocc,
+            nocc_b: nocc,
+            nvir_a: nvir,
+            nvir_b: nvir,
+            first_occ: 0,
+        };
+        // Large scale: naux 3000, 100 + 900 orbitals: 2 x 3000 x (900 + 100) x
+        // 900 + 2 x 3000 x 100^2 elements, 44 GB, over a 1 GiB budget.
         let budget_bytes = ferric_core::memory::gib_to_bytes(1.0);
-        let err = check_u_bfull_alloc("test large b_full", 3000, 1000, budget_bytes).unwrap_err();
+        let err = check_u_gradient_b_alloc("test large", 3000, &spaces(100, 900), budget_bytes)
+            .unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("GB"),
@@ -1276,11 +1310,10 @@ mod tests {
         );
 
         // Small scale (water/cc-pVDZ-ish: naux~116, nmo~24) must pass.
-        assert!(check_u_bfull_alloc("test small b_full", 116, 24, budget_bytes).is_ok());
         let auto_budget = ferric_core::memory::resolve_budget_bytes(None);
-        assert!(
-            check_u_bfull_alloc("test small b_full (auto budget)", 116, 24, auto_budget).is_ok()
-        );
+        for budget in [budget_bytes, auto_budget] {
+            assert!(check_u_gradient_b_alloc("test small", 116, &spaces(5, 19), budget).is_ok());
+        }
     }
 
     /// On a closed-shell singlet (H2 in cc-pVDZ), U-OO-RI-MP2 from a UHF
@@ -1428,7 +1461,7 @@ mod tests {
         let ao = naux * nao * nao * 8;
         assert!(u_oo_source_budget((naux, nao), &sp, 200_000_000_000) >= ao);
         let least = 64 * nao * nao * 8;
-        // Room for `b_full_a + b_full_b` alone: admitted, and all of it taken.
+        // Less than the amplitudes alone: the smallest usable source.
         assert_eq!(u_oo_source_budget((naux, nao), &sp, 2 * ao), least);
         assert_eq!(u_oo_source_budget((naux, nao), &sp, 1000), 1000);
     }
