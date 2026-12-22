@@ -243,7 +243,7 @@ fn build_blocks(
     let nocc_total = (mol.nelec() as usize) / 2;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
     let first = cfg.frozen_core;
-    let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+    let nv = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
 
     let c_occ = rhf.mos_r().slice(s![.., first..nocc_total]).to_owned();
     let c_vir = rhf
@@ -626,13 +626,19 @@ pub fn lccd(
     rhf: &ScfResult,
     cfg: &LccdConfig,
 ) -> Result<LccdResult, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(
+        mol,
+        rhf,
+        cfg.frozen_core,
+        "LCCD/CEPA(0)",
+    )?;
     // Fail-fast size guard: an over-sized job is refused before the first large
     // allocation. Soft: the plan is the gate, the pool records what this run
     // holds.
     let nocc_total = (mol.nelec() as usize) / 2;
     let dims = (
         active_occ(nocc_total, cfg.frozen_core)?,
-        crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?,
+        ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?,
     );
     let at = lccd_plan(dims, (obs.nbasis(), dfbs.nbasis()), cfg)?;
     let _charge =

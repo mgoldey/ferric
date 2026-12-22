@@ -11,12 +11,13 @@
 //! at aug-cc-pVQZ, so an N-point scan reusing one SCF is roughly N times
 //! cheaper than N runs.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[path = "support/cli_bin.rs"]
 mod cli_bin;
 use cli_bin::ferric_cli_bin;
+use ferric_testkit::paths::use_terf_tables;
 
 /// Workspace root, resolved at RUN TIME.
 ///
@@ -51,18 +52,7 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// terf needs the interpolation tables; skip cleanly when they are absent
-/// rather than failing on an unrelated machine.
-fn terf_dir() -> Option<String> {
-    let d = std::env::var("FERRIC_TERF_TABLE_DIR").ok()?;
-    if !d.is_empty() && PathBuf::from(&d).join("16_4_2.bin").exists() {
-        Some(d)
-    } else {
-        None
-    }
-}
-
-fn run(body: &str, name: &str, tdir: &str) -> String {
+fn run(body: &str, name: &str, tdir: &Path) -> String {
     let root = workspace_root();
     let path = root
         .join("target")
@@ -125,10 +115,7 @@ frozen_core = 1
 
 #[test]
 fn r0_sweep_matches_separate_single_r0_runs() {
-    let Some(tdir) = terf_dir() else {
-        eprintln!("skipping: terf interpolation tables not found");
-        return;
-    };
+    let tdir = use_terf_tables();
 
     let out = run(&toml_for("r0_sweep = [0.75, 1.0]"), "sweep", &tdir);
     let swept = corr_energies(&out);
@@ -168,10 +155,7 @@ fn r0_sweep_matches_separate_single_r0_runs() {
 /// separate single-point run with that r0 and formulation.
 #[test]
 fn r0_sweep_with_formulations_matches_single_points() {
-    let Some(tdir) = terf_dir() else {
-        eprintln!("skipping: terf interpolation tables not found");
-        return;
-    };
+    let tdir = use_terf_tables();
     let both = "formulations = [\"delta-lr\", \"coupled-rings\"]";
     let out = run(
         &toml_with("r0_sweep = [0.75, 1.0]", both),
@@ -211,7 +195,7 @@ fn r0_sweep_with_formulations_matches_single_points() {
 
 #[test]
 fn r0_sweep_rejects_erf_and_empty() {
-    let Some(tdir) = terf_dir() else { return };
+    let tdir = use_terf_tables();
     let root = workspace_root();
 
     for (name, body, want) in [

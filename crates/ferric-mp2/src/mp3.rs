@@ -12,9 +12,10 @@
 //! dense spin-orbital contraction (`tests/common/spin_orbital_mp3.rs`).
 
 use crate::opmp3_closed_shell::cs_mp3_energies;
-use crate::rimp2::{active_occ, active_vir};
+use crate::rimp2::active_occ;
 use crate::u_mp3::UMp3SpinReference;
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::active_vir;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -88,6 +89,7 @@ pub fn mp3_energy(
     frozen_core: usize,
     memory_budget_bytes: Option<usize>,
 ) -> Result<Mp3Result, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, frozen_core, "MP3")?;
     let nocc = mol.nelec() as usize / 2;
     active_occ(nocc, frozen_core)?;
     let c = rhf.mos_r();

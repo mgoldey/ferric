@@ -17,16 +17,14 @@
 //! If this fails, the port stops: every later step assumes this mapping.
 
 use ferric_integrals::ffi;
+use ferric_testkit::paths::use_terf_tables;
 use std::ffi::CString;
 use std::os::raw::{c_char, c_double, c_int};
 
 #[test]
 fn terf_gm_eval_reproduces_terf_aux_bit_for_bit() {
-    let Ok(dir) = std::env::var("FERRIC_TERF_TABLE_DIR") else {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    };
-    let cdir = CString::new(dir).unwrap();
+    let dir = use_terf_tables();
+    let cdir = CString::new(dir.to_string_lossy().as_ref()).unwrap();
     let mut mismatches: c_int = -1;
     let mut worst: c_double = -1.0;
     // SAFETY: valid NUL-terminated dir, two live out-params. The shim wraps its

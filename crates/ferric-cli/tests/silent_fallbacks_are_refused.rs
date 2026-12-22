@@ -635,7 +635,7 @@ fn oo_rimp2_on_a_doublet_runs_unrestricted_orbital_optimization() {
 /// What stays refused on the open-shell MP2 route, each for a stated
 /// reason: no unrestricted OO-MP2 nuclear gradient (oo-rimp2 optimize),
 /// kappa-MP2 is closed-shell only, and kinds with no open-shell variant
-/// (mp3). Dropping any of these guards makes the corresponding run go
+/// (ccd). Dropping any of these guards makes the corresponding run go
 /// ahead. Open-shell rimp2 optimize is NOT refused: it runs on the
 /// unrestricted RI-MP2 gradient (`open_shell_rimp2_optimize_runs`).
 #[test]
@@ -668,8 +668,8 @@ fn open_shell_mp2_refuses_what_it_cannot_honour() {
     );
     assert_refused(
         &run_toml(
-            "mp3_triplet",
-            &body_at(water, 3, "sto-3g", "mp3", "energy", mp2),
+            "ccd_triplet",
+            &body_at(water, 3, "sto-3g", "ccd", "energy", mp2),
         ),
         &["multiplicity = 3", "closed-shell"],
     );
@@ -1242,4 +1242,200 @@ fn correlated_reference_runs_the_df_guess_pre_stage_without_a_blocker() {
         assert_eq!(note["run"], true, "{tag}: {note}");
         assert_eq!(note["reason"], serde_json::Value::Null, "{tag}: {note}");
     }
+}
+
+/// Water / STO-3G inputs whose settings the run used to ignore, or whose
+/// reference SCF did not converge: each must exit 1. Every one exited 0 with a
+/// normal-looking result before the key table (`src/key_table.rs`).
+#[test]
+fn ignored_settings_and_unconverged_references_exit_one() {
+    let charge = "[external_potential]\npoint_charges = [{ q = 1.0, x = 0.0, y = 0.0, z = 8.0 }]\n";
+    let qmmm = "[qmmm]\npqr = \"testdata/molecules/water_na.pqr\"\nqm_indices = [0, 1, 2]\n";
+    let one_step = "[scf]\nmax_iter = 1\ndf_guess = false\n";
+    for (tag, kind, task, extra, needles) in [
+        (
+            "rpa_opt_charge",
+            "pdep-rpa",
+            "optimize",
+            charge,
+            ["[external_potential]", "pdep-rpa"],
+        ),
+        (
+            "rpa_freq_charge",
+            "pdep-rpa",
+            "frequencies",
+            charge,
+            ["[external_potential]", "pdep-rpa"],
+        ),
+        (
+            "rpa_opt_qmmm",
+            "pdep-rpa",
+            "optimize",
+            qmmm,
+            ["[qmmm]", "pdep-rpa"],
+        ),
+        (
+            "rpa_freq_qmmm",
+            "pdep-rpa",
+            "frequencies",
+            qmmm,
+            ["[qmmm]", "pdep-rpa"],
+        ),
+        (
+            "mp2_scaled",
+            "rimp2",
+            "energy",
+            "[mp2]\nc_os = 1.2\nc_ss = 0.33\n",
+            ["c_os", "scs-mp2"],
+        ),
+        (
+            "mp2_opt_kappa",
+            "rimp2",
+            "optimize",
+            "[mp2]\nkappa = 1.1\n",
+            ["kappa", "optimize"],
+        ),
+        (
+            "mp2_freq_kappa",
+            "rimp2",
+            "frequencies",
+            "[mp2]\nkappa = 1.1\n",
+            ["kappa", "frequencies"],
+        ),
+        (
+            "mp2_opt_smeared",
+            "rimp2",
+            "optimize",
+            "[scf]\nsmearing_sigma = 0.01\n",
+            ["smearing_sigma", "occup"],
+        ),
+        (
+            "rpa_freq_mom",
+            "pdep-rpa",
+            "frequencies",
+            "[scf]\nmom_after_iter = 2\n",
+            ["mom_after_iter", "occup"],
+        ),
+        (
+            "ccsd_t_unconverged",
+            "ccsd(t)",
+            "energy",
+            one_step,
+            ["ccsd(t)", "converge"],
+        ),
+        (
+            "rimp2_unconverged",
+            "rimp2",
+            "energy",
+            one_step,
+            ["rimp2", "converge"],
+        ),
+        (
+            "rhf_opt_smeared",
+            "rhf",
+            "optimize",
+            "[scf]\nsmearing_sigma = 0.01\n",
+            ["smearing", "gradient"],
+        ),
+        (
+            "rhf_opt_mom",
+            "rhf",
+            "optimize",
+            "[scf]\nmom_after_iter = 2\n",
+            ["mom_after_iter", "gradient"],
+        ),
+    ] {
+        let out = run_toml(tag, &body("water.xyz", 1, kind, task, extra));
+        assert_eq!(out.status.code(), Some(1), "{tag}");
+        assert_refused(&out, &needles);
+    }
+}
+
+/// Kinds whose gradient solves its own reference SCF at each geometry.
+/// `scs-mp2-2terfc`, the fifth, needs explicit r0 values here and the terf
+/// tables; its driver is covered in ferric-mp2's
+/// `gradient_reference_settings` and its lowering in the CLI's unit tests.
+const RE_SOLVING: [&str; 4] = ["rimp2", "scs-mp2", "att-rimp2", "pdep-rpa"];
+
+/// `[scf] max_iter = 2` reaches the reference SCF of every correlated
+/// gradient, so the run ends with the SCF error. The key was accepted there
+/// and ignored before the key table, so each of these exited 0.
+#[test]
+fn an_unconverged_gradient_reference_exits_one() {
+    for kind in RE_SOLVING {
+        for task in ["optimize", "frequencies"] {
+            let tag = format!("two_iter_{kind}_{task}");
+            let out = run_toml(
+                &tag,
+                &body("water.xyz", 1, kind, task, "[scf]\nmax_iter = 2\n"),
+            );
+            assert_eq!(out.status.code(), Some(1), "{tag}");
+            assert_refused(&out, &["SCF did not converge"]);
+        }
+    }
+}
+
+/// The last iteration record of every SCF of the run, from its log.
+fn final_dp_rms(log: &[serde_json::Value]) -> Vec<f64> {
+    let iters: Vec<_> = log.iter().filter(|r| r["record"] == "scf_iter").collect();
+    let last = |i: usize| {
+        iters
+            .get(i + 1)
+            .is_none_or(|next| next["iter"].as_u64() <= iters[i]["iter"].as_u64())
+    };
+    (0..iters.len())
+        .filter(|&i| last(i))
+        .map(|i| iters[i]["dp_rms"].as_f64().expect("dp_rms"))
+        .collect()
+}
+
+/// An explicit `density_conv` sets the convergence every reference SCF of the
+/// optimization reaches, a loose one warns, and the default written out
+/// changes nothing.
+#[test]
+fn density_conv_reaches_the_gradient_reference() {
+    let run = |tag: &str, scf: &str| {
+        let extra = format!("[scf]\n{scf}[optimize]\nmax_steps = 2\n");
+        let (out, log) = run_toml_logged(tag, &body("water.xyz", 1, "rimp2", "optimize", &extra));
+        assert_runs(&out, tag);
+        let warned = String::from_utf8_lossy(&out.stderr).contains("forces lose accuracy");
+        let energies: Vec<u64> = log
+            .iter()
+            .filter(|r| r["record"] == "scf_iter")
+            .map(|r| r["energy"].as_f64().unwrap().to_bits())
+            .collect();
+        assert!(!energies.is_empty(), "{tag}");
+        let start = log.iter().find(|r| r["record"] == "run_start").unwrap();
+        let conv = start["config"]["density_conv"].as_f64().unwrap();
+        (final_dp_rms(&log), energies, warned, conv)
+    };
+    let default = run("dconv_default", "");
+    let written = run("dconv_written", "density_conv = 1e-9\n");
+    let tight = run("dconv_tight", "density_conv = 1e-11\n");
+    let loose = run("dconv_loose", "density_conv = 1e-4\n");
+    assert_eq!(default, written);
+    let worst = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
+    for (r, conv, warns) in [
+        (&default, 1e-9, false),
+        (&tight, 1e-11, false),
+        (&loose, 1e-4, true),
+    ] {
+        assert_eq!((r.2, r.3), (warns, conv));
+        assert!(worst(&r.0) < conv, "{:e} at {conv:e}", worst(&r.0));
+    }
+    assert!(worst(&loose.0) > 1e-9, "{:e}", worst(&loose.0));
+    assert!(tight.1.len() > default.1.len() && default.1.len() > loose.1.len());
+}
+
+/// The OO-MP2 run log says whether the orbital optimization converged, on the
+/// closed-shell route as on the open-shell one.
+#[test]
+fn closed_shell_oo_rimp2_logs_its_convergence() {
+    let (out, log) = run_toml_logged("oo_conv", &body("water.xyz", 1, "oo-rimp2", "energy", ""));
+    assert_runs(&out, "oo-rimp2");
+    let r = log
+        .iter()
+        .find(|r| r["record"] == "result" && r["kind"] == "oo-rimp2")
+        .expect("an oo-rimp2 result record");
+    assert_eq!(r["components"]["oo_converged"], true, "{r}");
 }

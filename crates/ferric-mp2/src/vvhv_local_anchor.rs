@@ -150,7 +150,7 @@ pub(crate) fn occupied_leak(su: &Su, c_v: &Array2<f64>) -> f64 {
 
 /// The dense build of `su` with its hard-virtual trace.
 pub(crate) fn dense(su: &Su) -> (VvHv, Vec<usize>) {
-    build_vvhv_traced_dense(&su.mol, &su.obs, &su.obs_bs, &su.rhf).unwrap()
+    build_vvhv_traced_dense(&su.mol, &su.obs, &su.obs_bs, &su.rhf, su.rhf.fock_r()).unwrap()
 }
 
 /// Compare a local build against the dense build on `su`; energies at each

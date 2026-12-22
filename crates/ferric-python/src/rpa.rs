@@ -409,7 +409,7 @@ pub(crate) fn run_rs_mp2_rpa(
     // omega is supplied in Å⁻¹; convert to Bohr⁻¹ for the operator. r0 is
     // supplied in Å and converted to Bohr for RsMp2RpaConfig (Bohr-native).
     const ANG2BOHR_R0: f64 = ANGSTROM_TO_BOHR;
-    let to_bohr = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+    let to_bohr = ferric_core::units::BOHR_INV_PER_ANG_INV;
     let mut cfg = ferric_rpa::RsMp2RpaConfig {
         omega: omegas.as_ref().map_or(0.420, |v| v[0]) * to_bohr,
         attenuator: atten,
@@ -810,6 +810,15 @@ impl PyPdepRpaResult {
     #[getter]
     fn hirshfeld_charges<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
         prop_array!(self, py, hirshfeld, |v| v.clone(), [v.len()])
+    }
+    /// Atoms (ascending indices) whose Hirshfeld proatom was the crude
+    /// single-Slater model because their free-atom SCF failed; `[]` when none
+    /// did, `None` when the Hirshfeld charges were not computed.
+    #[getter]
+    fn hirshfeld_fallback_atoms(&self) -> Option<Vec<usize>> {
+        self.props
+            .as_ref()
+            .and_then(|p| p.hirshfeld_fallback_atoms.clone())
     }
     /// Mulliken charges, shape (N,).
     #[getter]
@@ -1221,7 +1230,7 @@ pub(crate) fn run_pdep_rpa(
     } else {
         None
     };
-    let certificate_data = ferric_mp2::certificate::with_anchor_envelope(
+    let certificate_data = ferric_core::certificate::with_anchor_envelope(
         ferric_rpa::certificate::pdep_rpa_certificate(
             &with_read_route(
                 reference_certificate(mol, &rhf, &scf_config, &basis_set.inner),
@@ -1573,12 +1582,26 @@ pub(crate) fn run_rpax(
     let r = py
         .allow_threads(|| ferric_rpa::run_rpax(sys.mol(), sys.basis(), ints, op, &scf, fc, None))
         .map_err(make_err)?;
+    let certificate =
+        ferric_rpa::certificate::rpax_certificate(&rhf.certificate_data, &aux_label, fc, &op);
+    rpax_dict(py, &r, (route, "rhf_energy"), &certificate)
+}
+
+/// The dict of [`run_rpax`] and [`run_u_rpax`]: `e_corr` and `total_energy` (None when a channel
+/// is unstable), the reference energy under `energy_key`, `second_order`, `mp2`, `route`,
+/// `stable`, `channels` and `certificate`.
+fn rpax_dict(
+    py: Python<'_>,
+    r: &ferric_rpa::RpaxResult,
+    (route, energy_key): (&str, &str),
+    certificate: &ferric_core::certificate::Certificate,
+) -> PyResult<Py<pyo3::types::PyDict>> {
     let d = pyo3::types::PyDict::new(py);
     let e_corr = r.e_corr;
     d.set_item("e_corr", e_corr)?;
     d.set_item("e_singles", r.e_singles)?;
     d.set_item("total_energy", r.total_energy())?;
-    d.set_item("rhf_energy", r.reference_energy)?;
+    d.set_item(energy_key, r.reference_energy)?;
     d.set_item("second_order", r.second_order)?;
     d.set_item("mp2", r.mp2)?;
     d.set_item("route", route)?;
@@ -1597,8 +1620,95 @@ pub(crate) fn run_rpax(
         channels.append(cd)?;
     }
     d.set_item("channels", channels)?;
-    let certificate =
-        ferric_rpa::certificate::rpax_certificate(&rhf.certificate_data, &aux_label, fc, &op);
-    d.set_item("certificate", certificate_dict(py, &certificate)?)?;
+    d.set_item("certificate", certificate_dict(py, certificate)?)?;
     Ok(d.unbind())
+}
+
+/// Open-shell RPAx (TDHF kernel) correlation energy on a UHF reference it solves itself: the
+/// sibling of [`run_rpax`], which takes a pre-solved closed-shell `RhfResult`. The plasmon
+/// energies of the spin-conserving and spin-flip exchange channels, `ferric_rpa::rpax_on_uhf`
+/// (RI integrals in `auxbasis`; the exact-integral route is closed-shell only). A closed-shell
+/// molecule is solved as UHF.
+///
+/// The reference is always a converged UHF result: ROHF and Kohn-Sham orbitals are refused by
+/// name (`ferric_scf::semicanonical::require_converged_uhf`), and the dense `(n_o n_v)^2`
+/// channel memory is checked against the budget before the SCF. `operator=` is `run_rpax`'s.
+///
+/// Returns `run_rpax`'s dict with `uhf_energy` in place of `rhf_energy` and `route = "ri"`.
+#[pyfunction]
+#[pyo3(signature = (
+    mol, basis_set, auxbasis, frozen_core=None, operator=None,
+    k_builder=None, memory_budget_gb=None,
+    scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_df_guess=None,
+    save_reference=None, read_reference=None, reference_file=None,
+    read_reference_other_build=false,
+))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_u_rpax(
+    py: Python<'_>,
+    mol: &PyMolecule,
+    basis_set: &PyBasisSet,
+    auxbasis: &PyBasisSet,
+    frozen_core: Option<FrozenCoreArg>,
+    operator: Option<OperatorSpec>,
+    k_builder: Option<&str>,
+    memory_budget_gb: Option<f64>,
+    scf_max_iter: Option<usize>,
+    scf_energy_conv: Option<f64>,
+    scf_density_conv: Option<f64>,
+    scf_df_guess: Option<bool>,
+    save_reference: Option<String>,
+    read_reference: Option<String>,
+    reference_file: Option<String>,
+    read_reference_other_build: bool,
+) -> PyResult<Py<pyo3::types::PyDict>> {
+    const WHO: &str = "run_u_rpax";
+    // Every keyword is checked before the SCF.
+    let fc = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?.unwrap_or(0);
+    let op = match &operator {
+        Some(spec) => spec.resolve()?,
+        None => Operator::coulomb(),
+    };
+    let reference_file = ReferenceFile::new(
+        WHO,
+        save_reference,
+        read_reference,
+        reference_file,
+        read_reference_other_build,
+    )?;
+    let _pool = crate::memory_scope::enter(memory_budget_gb);
+    let sys = prepare(py, mol, basis_set)?;
+    let dfbs = prepare_aux(py, &sys, auxbasis)?;
+    ferric_rpa::rpax_preflight_uhf(
+        sys.mol(),
+        sys.basis().nbasis(),
+        dfbs.basis().nbasis(),
+        fc,
+        op,
+        ferric_core::memory::resolve_budget_bytes(budget_bytes_from_gb(memory_budget_gb)),
+    )
+    .map_err(make_err)?;
+    let (uhf, scf_config, read_from) = crate::mp2::uhf_reference(
+        &sys,
+        k_builder,
+        memory_budget_gb,
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        (WHO, scf_df_guess),
+        reference_file.as_ref(),
+    )?;
+    let r = py
+        .allow_threads(|| {
+            ferric_rpa::rpax_on_uhf(&dfbs, op, &uhf, fc, budget_bytes_from_gb(memory_budget_gb))
+        })
+        .map_err(make_err)?;
+    let certificate = ferric_rpa::certificate::rpax_certificate(
+        &with_read_route(
+            reference_certificate(sys.mol(), &uhf, &scf_config, &basis_set.inner),
+            read_from,
+        ),
+        &auxbasis.inner.name,
+        fc,
+        &op,
+    );
+    rpax_dict(py, &r, ("ri", "uhf_energy"), &certificate)
 }

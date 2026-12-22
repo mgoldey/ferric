@@ -599,6 +599,9 @@ def run_qmmm(
 
     xc is required for "rks"/"uks" and rejected for "rhf"/"uhf".
 
+    An SCF that does not converge within max_iter raises ConvergenceError, for all four
+    methods; no energy or forces are returned from it.
+
     mm_topology, if given, adds ferric-mm's AMBER-form force field under the additive QM/MM
     convention (MM-MM bonded/nonbonded + QM-MM Lennard-Jones; no QM-MM Coulomb, already inside
     the embedding). QM-MM Lennard-Jones follows the topology's own exclusion rules across the
@@ -1729,6 +1732,20 @@ class RhfResult:
     """Result of a closed-shell RHF (or run_ksdft KS-DFT) calculation."""
 
     @property
+    def n_retained(self) -> int:
+        """Molecular orbitals the SCF kept. Below the number of basis functions
+        when the basis is nearly linearly dependent; the MO columns after these
+        are zero and carry the placeholder energy 1e6."""
+        ...
+
+    @property
+    def n_dropped(self) -> int:
+        """Basis functions the SCF dropped as linearly dependent (0 for a
+        well-conditioned basis). When it is not 0 the certificate's ``lindep``
+        entry gives the cutoff and the smallest overlap eigenvalue kept."""
+        ...
+
+    @property
     def ri_j_precision(self) -> str | None:
         """Storage precision of the RI-J tensor the SCF actually used:
         ``"f32"`` (f64 accumulation; the default with RI-J alone) or
@@ -1862,7 +1879,7 @@ class RhfResult:
         ...
 
     def orbital_energies(self) -> NDArray[np.float64]:
-        """Molecular orbital energies (Hartree), ascending order."""
+        """Molecular orbital energies (Hartree): occupied, then virtual, each block ascending."""
         ...
 
     def mo_coefficients(self) -> NDArray[np.float64]:
@@ -1915,6 +1932,20 @@ class UhfResult:
     ROHF has one MO set: the beta coefficients and energies are the alpha
     ones (energies of the Roothaan effective Fock), and only the occupations
     differ. AOs are in ferric's shell order (see ``AoIntegrals``)."""
+
+    @property
+    def n_retained(self) -> int:
+        """Molecular orbitals the SCF kept. Below the number of basis functions
+        when the basis is nearly linearly dependent; the MO columns after these
+        are zero and carry the placeholder energy 1e6."""
+        ...
+
+    @property
+    def n_dropped(self) -> int:
+        """Basis functions the SCF dropped as linearly dependent (0 for a
+        well-conditioned basis). When it is not 0 the certificate's ``lindep``
+        entry gives the cutoff and the smallest overlap eigenvalue kept."""
+        ...
 
     @property
     def precision(self) -> dict[str, Any]:
@@ -3244,6 +3275,20 @@ class DftResult:
     """Result of a KS-DFT calculation."""
 
     @property
+    def n_retained(self) -> int:
+        """Molecular orbitals the SCF kept. Below the number of basis functions
+        when the basis is nearly linearly dependent; the MO columns after these
+        are zero and carry the placeholder energy 1e6."""
+        ...
+
+    @property
+    def n_dropped(self) -> int:
+        """Basis functions the SCF dropped as linearly dependent (0 for a
+        well-conditioned basis). When it is not 0 the certificate's ``lindep``
+        entry gives the cutoff and the smallest overlap eigenvalue kept."""
+        ...
+
+    @property
     def ri_j_precision(self) -> str | None:
         """Storage precision of the RI-J tensor the SCF actually used:
         ``"f32"`` (f64 accumulation; the default with RI-J alone) or
@@ -3695,6 +3740,14 @@ class PdepRpaResult:
     @property
     def hirshfeld_charges(self) -> NDArray[np.float64] | None:
         """Hirshfeld charges from same-basis free-atom SCF proatoms."""
+        ...
+
+    @property
+    def hirshfeld_fallback_atoms(self) -> list[int] | None:
+        """Atoms (ascending indices) whose Hirshfeld proatom was the crude
+        single-Slater model because their free-atom SCF failed; `[]` when none
+        did, None when the Hirshfeld charges were not computed. A non-empty
+        list is also a RuntimeWarning (see property_warnings)."""
         ...
 
     @property
@@ -6231,8 +6284,9 @@ def run_optimize(
     - "pdep-rpa": closed-shell RHF + RI-dRPA (Coulomb), the CLI's `[rpa]` optimize
       route. Needs `auxbasis`; `frozen_core`, `memory_budget_gb`, `n_quad` (default 16),
       `quadrature` (default "gauss-legendre") as in `run_pdep_rpa`. The reference RHF is
-      exact four-centre, solved at density_conv 1e-9, so the `scf_*`, `scf_jk`,
-      `point_charges` and `external_field` kwargs raise. `rpa_gradient` picks the gradient:
+      exact four-centre and follows `scf_max_iter`, `scf_energy_conv`,
+      `scf_density_conv` (default 1e-9) and `scf_eri`; `scf_jk`, the RI precisions,
+      `point_charges` and `external_field` raise. `rpa_gradient` picks the gradient:
       "analytic" is the RI-dRPA Z-vector gradient (full-rank PDEP basis, dense chi0,
       Coulomb only; with a nonzero `trunc_thresh` it raises); "fd" is the 3-point central
       difference of RHF + RPA at h = 5e-4 Bohr (6 N_atoms energies). Unset, the analytic
@@ -6253,7 +6307,9 @@ def run_optimize(
 
     `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the SCF run at
     every geometry (names and defaults of `run_rhf`'s `max_iter`, `energy_conv`,
-    `density_conv`). `max_steps` / `e_conv` are the geometry steps and energy criterion.
+    `density_conv`). For "rimp2", "scs-mp2", "att-rimp2", "scs-mp2-2terfc" and
+    "pdep-rpa" the `scf_density_conv` default is 1e-9; a looser value warns, since the
+    forces lose accuracy. `max_steps` / `e_conv` are the geometry steps and energy criterion.
 
     `scf_warm_start` (default True): start each geometry's SCF from the previous
     geometry's converged orbitals, re-orthonormalized in the new overlap, instead of the
@@ -6498,8 +6554,9 @@ def run_frequencies(
     `rpa_gradient`, `n_quad`, `quadrature` and `trunc_thresh` are as in
     `run_optimize(method="pdep-rpa")`, including the default that runs the analytic
     gradient wherever it applies. Every SCF-route kwarg (`reference`, `xc`, `hessian`,
-    `dispersion`, `multiplicity`, `point_charges`, `external_field`, the SCF controls and
-    the density-fitting kwargs) raises. The RPA kwargs raise for `method="scf"`.
+    `dispersion`, `multiplicity`, `point_charges`, `external_field` and
+    the density-fitting kwargs) raises; `scf_max_iter`, `scf_energy_conv`,
+    `scf_density_conv` and `scf_eri` control the reference RHF. The RPA kwargs raise for `method="scf"`.
 
     `method="att-rimp2"`: RHF (UHF when the molecule's multiplicity is above 1) + attenuated RI-MP2
     (erfc(omega r)/r correlation) frequencies, central differences of its analytic nuclear gradient
@@ -6508,8 +6565,8 @@ def run_frequencies(
     (inverse Angstrom, default 0.420), `scf_jk` ("exact" or "rijk"; unset is RI-JK
     on the matched JK-fit basis, or four-centre with `scf_eri`), `jk_auxbasis` and
     `memory_budget_gb` are as in `run_optimize(method="att-rimp2")`, and so are
-    `att_operator` / `r0` (`"terfc"` on an RHF or UHF). The SCF-route
-    kwargs raise, `omega`, `att_operator`, `r0`, `scf_jk`, `jk_auxbasis` and
+    `att_operator` / `r0` (`"terfc"` on an RHF or UHF). The SCF
+    controls are as in `run_optimize`; the other SCF-route kwargs raise, `omega`, `att_operator`, `r0`, `scf_jk`, `jk_auxbasis` and
     `memory_budget_gb` raise for the other methods; `reference="rohf"` raises. No IR
     intensities.
 
@@ -6527,12 +6584,14 @@ def run_frequencies(
     molecule's multiplicity picks it; `reference="rohf"` raises); `"oo-rimp2"` is
     closed shell only. The SCF-route kwargs
     (`xc`, `hessian`, `dispersion`, `multiplicity`, `point_charges`, `external_field`,
-    the SCF controls, `scf_eri` and the density-fitting kwargs) and the other methods'
-    kwargs raise. No IR intensities.
+    `df_j_aux`, `df_k_aux`) and the other methods' kwargs raise, and so do the SCF
+    controls (`scf_max_iter`, `scf_energy_conv`, `scf_density_conv`, `scf_eri`, the RI
+    precisions) for `"oo-rimp2"`; the others read them as `run_optimize` does. No IR intensities.
 
     `scf_max_iter`, `scf_energy_conv`, `scf_density_conv` control every SCF of the run
     (`run_rhf`'s `max_iter`, `energy_conv`, `density_conv`); the bare spellings are
-    deprecated aliases that warn.
+    deprecated aliases that warn. The correlated methods default `scf_density_conv` to
+    1e-9 and warn on a looser value.
 
     `scf_ri_j_precision`: RI-J tensor storage, "f32" or "f64"; unset is "f64" here
     (frequency task: the f32 surface jitters between nearby geometries, which a
@@ -7032,6 +7091,11 @@ def run_mp3(
     read_reference_other_build: bool = False,
 ) -> Mp3Result:
     """Spin-orbital MP3 via einsum.
+
+    An open-shell molecule (multiplicity > 1) runs the spin-blocked RI U-MP3 on a UHF
+    reference (``e_hf`` is then the UHF energy; ``e_mp2`` and ``e_mp3`` are the second-
+    and third-order terms). Its memory plan is checked before the SCF, and a reference
+    that is not converged UHF (ROHF, Kohn-Sham orbitals) is refused by name.
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
@@ -9430,6 +9494,45 @@ def run_rpax(
     """
     ...
 
+def run_u_rpax(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet,
+    frozen_core: int | str | None = None,
+    operator: str
+    | tuple[str, float]
+    | tuple[str, float | None, float | None]
+    | None = None,
+    k_builder: str | None = None,
+    memory_budget_gb: float | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
+    save_reference: str | None = None,
+    read_reference: str | None = None,
+    reference_file: str | None = None,
+    read_reference_other_build: bool = False,
+) -> dict[str, object]:
+    """Open-shell RPAx (TDHF kernel) correlation energy on a UHF reference.
+
+    The open-shell sibling of ``run_rpax`` (which takes a pre-solved closed-shell
+    ``RhfResult``): this function solves its own UHF reference (multiplicity > 1, or a
+    closed shell treated as UHF), then sums the plasmon energies of the
+    spin-conserving and spin-flip exchange channels, ``ferric_rpa::rpax_on_uhf``. The
+    reference is always converged UHF: ROHF and Kohn-Sham orbitals are refused by name,
+    and the dense (no*nv)^2 memory plan is checked before the SCF.
+
+    ``operator``, the dict keys and the channel records are ``run_rpax``'s, with the
+    channels named ``spin-conserving-exchange`` and ``spin-flip-exchange``;
+    ``uhf_energy`` replaces ``rhf_energy`` and ``route`` is always ``"ri"``.
+
+    ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
+    ``read_reference_other_build=``: the reference SCF through a file, as on
+    run_rimp2. ``scf_df_guess``: run_rimp2's (blocked on an open shell).
+    """
+    ...
+
 def run_linlccd(
     mol: Molecule,
     basis_set: BasisSet,
@@ -9450,7 +9553,7 @@ def run_linlccd(
     reference_file: str | None = None,
     read_reference_other_build: bool = False,
 ) -> dict[str, object]:
-    """Linearized ladder CCD, closed-shell. variant: "hh" (default),
+    """Linearized ladder CCD, closed-shell RHF or open-shell UHF. variant: "hh" (default),
 
     ``save_reference=`` / ``read_reference=`` / ``reference_file=`` /
     ``read_reference_other_build=``: the reference SCF through a file, as on
@@ -9460,6 +9563,12 @@ def run_linlccd(
     with eps (required) runs the local approximation (compute_reference adds
     the exact energy as local["e_corr_exact"]). The dict carries "local" and
     "certificate" (capability "linlccd"; schema of ``RhfResult.certificate``).
+
+    An open-shell molecule (multiplicity > 1) runs the spin-blocked RI solver on a UHF
+    reference: variant "hh" or "drivers-only" (the two with an independent reference
+    test; "full" is refused), canonical RI only (``local=`` is refused), the memory plan
+    checked before the SCF; a reference that is not converged UHF is refused by name.
+    "rhf_energy" is then the UHF energy; the dict's "reference" is "rhf" or "uhf".
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.
@@ -9530,6 +9639,22 @@ def certificate_from_blocks(
     ``scf ``), then ``approximations``; ``warnings`` adds to those raised
     (records from different builds raise one). ValueError on no records or
     a malformed record or reference."""
+    ...
+
+def orbital_spaces(
+    mol: Molecule,
+    mo_coeff: NDArray[np.float64],
+    mo_coeff_beta: NDArray[np.float64] | None = None,
+    frozen_core: int = 0,
+) -> list[dict[str, tuple[int, int]]]:
+    """The orbital windows every correlated method starts from, one dict per
+    spin (a single one for a closed shell; give ``mo_coeff_beta`` for an open
+    one). Each maps ``"frozen"``, ``"active_occupied"`` (the correlated
+    orbitals), ``"all_occupied"`` (exchange, v_xc and other density-like
+    quantities) and ``"virtuals"`` to ``(start, stop)`` MO indices. The
+    virtuals stop at the orbitals the SCF retained, not at the number of basis
+    functions. ValueError when the electron count does not fit the reference or
+    ``frozen_core`` leaves nothing to correlate."""
     ...
 
 def mp2_t2_densities(
@@ -10487,7 +10612,8 @@ def hirshfeld_charges(
     solved with the same SCF settings as `result` -- the proatom the CLI's
     `[rpa] compute_hirshfeld_charges` uses. proatom="slater": a
     single-exponential Slater proatom (qualitative; warns). Any other value
-    raises ValueError.
+    raises ValueError. With "scf", atoms whose free-atom SCF fails use the
+    Slater proatom and a RuntimeWarning names them.
     """
     ...
 

@@ -259,12 +259,7 @@ fn identity(
         op,
         rhf_config,
     } = scf;
-    let spin = match method {
-        "uhf" => ferric_scf::Spin::Unrestricted,
-        "rohf" => ferric_scf::Spin::RestrictedOpen,
-        _ if mol.multiplicity > 1 => ferric_scf::Spin::Unrestricted,
-        _ => ferric_scf::Spin::Restricted,
-    };
+    let spin = crate::methods::entry(method).spin(mol.multiplicity);
     let scf = ScfIdentity::new(mol, bs, spin, &op, rhf_config)
         .map_err(|e| CliError::msg(format!("resume identity: {e}")))?;
     let mut fields = scf.fields;

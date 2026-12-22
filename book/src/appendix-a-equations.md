@@ -233,6 +233,7 @@ The Claim column is the one claim of the script that the box binds and the check
 | `rpa.pdep.projection` | 18.3 | `scripts/rpa_drpa_pdep_sympy.py` | pdep-full-rank | pdep-rpa |
 | `rpa.updep.spin-summed` | 18.4 | `scripts/rpa_drpa_pdep_sympy.py` | u-freq-vs-definition | u-pdep-rpa |
 | `rpa.chi0.laplace` | 18.5 | `scripts/rpa_laplace_chi0_sympy.py` | L3 | pdep-rpa |
+| `rpa.rpax.open-shell-second-order` | 18.7 | `scripts/rpax_plasmon_sympy.py` | u-e2-identity | u-rpax |
 | `rpa.rpax.second-order` | 18.7 | `scripts/rpax_plasmon_sympy.py` | e2-identity | rpax |
 | `td.casida.reduction` | 19.1 | `scripts/tddft_response_sympy.py` | B4 | tddft |
 | `td.davidson.casida-ritz` | 19.1 | `scripts/tddft_response_sympy.py` | casidaritz | tddft |
@@ -459,7 +460,7 @@ The Claim column is the one claim of the script that the box binds and the check
 | `scripts/rpa_response_modes_sympy.py` | 3 | 21.1 |
 | `scripts/rpa_rs_mp2_rpa_sympy.py` | 5 | 26.1, 26.4 |
 | `scripts/rpa_terf_signed_fit_sympy.py` | 1 | 6.1 |
-| `scripts/rpax_plasmon_sympy.py` | 1 | 18.7 |
+| `scripts/rpax_plasmon_sympy.py` | 2 | 18.7 |
 | `scripts/rrho_thermo_sympy.py` | 1 | 14.6 |
 | `scripts/rs_mp2_rpa_matched_local_sympy.py` | 5 | 26.8 |
 | `scripts/scf_diis_sympy.py` | 4 | 8.1, 8.2 |
@@ -582,6 +583,7 @@ The Claim column is the one claim of the script that the box binds and the check
 | u-pdep-rpa | 18.4 | `scripts/rpa_drpa_pdep_sympy.py`, `scripts/rpa_quadrature_sympy.py`, `scripts/rpa_laplace_chi0_sympy.py` |
 | u-ri-mp2 | 10.2 | `scripts/mp2_variant_identities.py`, `scripts/mp2_family_sympy.py`, `scripts/rohf_singles_sympy.py` |
 | u-ri-mp2-gradient | 15.7, 27.6 | `scripts/u_rimp2_gradient_sympy.py`, `scripts/zvector_factored_k_sympy.py` |
+| u-rpax | 18.7 | `scripts/rpax_plasmon_sympy.py` |
 | u-rs-mp2-rpa | 6.1, 26.4 | `scripts/u_attenuated_sympy.py`, `scripts/rpa_terf_signed_fit_sympy.py`, `scripts/terf_kernel_sign_sympy.py` |
 | uhf | 7.1, 7.3, 7.4, 7.5, 8.1, 8.2, 8.3, 8.4, 8.5 | `scripts/hf_energy_sympy.py`, `scripts/scf_jk_builders_sympy.py`, `scripts/scf_diis_sympy.py`, `scripts/scf_orbital_hessian_sympy.py` |
 | vv10-gradient | 14.3 | `scripts/dft_vv10_gradient_sympy.py`, `scripts/dft_vv10_potential_sympy.py` |

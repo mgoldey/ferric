@@ -355,6 +355,11 @@ energy's finite difference to the stencil's h² error (3.1e-7 at h = 1e-3,
 
 **MP3** (`mp3`, `examples/water-mp3.toml`, `run_mp3`): spin-orbital
 third-order Møller–Plesset through the `einsum!` framework. Proven.
+An open-shell molecule (`multiplicity > 1`, energy only) runs the spin-blocked
+RI U-MP3 (`ferric_mp2::u_mp3::u_mp3_on`, `examples/full/mp3-open-shell.toml`)
+on a converged UHF reference, held against PySCF per spin channel in
+`crates/ferric-mp2/tests/u_mp3.rs`; ROHF and Kohn-Sham orbitals are refused by
+name, and the memory plan is checked before the SCF.
 
 ## OP-MP3
 

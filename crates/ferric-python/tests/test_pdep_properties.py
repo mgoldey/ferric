@@ -336,3 +336,30 @@ def test_a_failed_property_is_a_gap_a_warning_and_fails_the_export(tmp_path):
     assert len(r.property_gaps) == 1 and "esp_surface" in r.property_gaps[0]
     assert r.esp_surface is None and r.esp_atoms is not None
     assert any("esp_on_surface" in w for w in r.property_warnings)
+
+
+def test_hirshfeld_fallback_atoms_is_empty_when_every_proatom_converged():
+    """`hirshfeld_fallback_atoms` is the list of atoms that used the crude
+    Slater proatom: `[]` here (water's free-atom SCFs all converge), None when
+    the charges were not asked for. The attribute does not exist on the base."""
+    switches_off = dict(
+        compute_esp=False,
+        compute_esp_surface=False,
+        compute_electric_field=False,
+        compute_polarizability=False,
+        compute_alpha_atomic=False,
+        compute_c6=False,
+        compute_chelpg_charges=False,
+        compute_resp_charges=False,
+        **SCF_PY,
+    )
+    r = ferric.run_pdep_rpa(
+        *_water(), properties=True, compute_hirshfeld_charges=True, **switches_off
+    )
+    assert r.hirshfeld_charges is not None
+    assert r.hirshfeld_fallback_atoms == []
+    assert r.property_warnings == []
+    off = ferric.run_pdep_rpa(
+        *_water(), properties=True, compute_hirshfeld_charges=False, **switches_off
+    )
+    assert off.hirshfeld_charges is None and off.hirshfeld_fallback_atoms is None

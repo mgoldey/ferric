@@ -71,10 +71,7 @@ use ferric_core::{basis, mol::Molecule};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::qqr3::QqrBounds3;
-
-fn tables_available() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR").is_ok()
-}
+use ferric_testkit::paths::use_terf_tables;
 
 struct Sys {
     mol: Molecule,
@@ -115,10 +112,7 @@ fn kept_fraction(op: Operator, s: &Sys, thresh: f64) -> Result<(usize, usize), S
 
 #[test]
 fn qqr3_accepts_terfc_now_that_new_2e_supports_it() {
-    if !tables_available() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    }
+    use_terf_tables();
     let s = load("water");
     // The point of the assertion: QqrBounds3 seeds via Engine::new_2center and
     // Engine::new_2e. Before terfc was wired into new_2e this construction
@@ -156,10 +150,7 @@ fn qqr3_accepts_terfc_now_that_new_2e_supports_it() {
 #[test]
 #[ignore = "multi-minute sweep; run with --ignored to reproduce"]
 fn qqr3_terfc_vs_coulomb_screening_sweep() {
-    if !tables_available() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    }
+    use_terf_tables();
     // decane: long enough that distance screening has far pairs to bite on.
     // A compact molecule is below the onset and would show ~nothing for any
     // operator, which is a vacuous comparison rather than a negative result.

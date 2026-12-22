@@ -110,6 +110,8 @@ pub mod blas_probe {
 /// Validation certificate of an SCF / KS-DFT result.
 pub mod certificate;
 pub mod checkpoint;
+// Documented by the module's own `//!` docs.
+pub mod lindep;
 /// SCF convergence result types and spin-channel descriptor.
 pub mod result;
 pub use result::{DfJkRoute, ScfResult, Spin};
@@ -149,6 +151,9 @@ pub use fock_assembly::{dress_first_count_for_test, rsh_dress_first_count_for_te
 pub use fock_assembly::{resolve_jk_route, JkExchange, JkRoute};
 #[cfg(test)]
 mod ks_vxc_tests;
+/// Which orbitals of an SCF result are occupied: the checks a correlated method
+/// makes on its reference.
+pub mod occupations;
 /// Range-separated hybrid ω-tuning via the IP (ΔSCF Koopmans) condition.
 pub mod omega_tuning;
 /// Significant and density-screened shell-pair lists.

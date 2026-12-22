@@ -44,7 +44,7 @@
 //!   `sigma_x_*` (`cohsex.rs` `sigma_x_diag`: −Σ_{P,i occ σ} B̃^P_{mi}²) and
 //!   `sigma_c_*` is ΔΣ_SEX + Σ_COH. Z = 1, no Newton solve.
 //! * Frozen core 0; QP window HOMO−2 … LUMO+2 of the majority spin
-//!   (`default_u_qp_range`), same MO indices for both spins.
+//!   (`default_qp_range`), same MO indices for both spins.
 //! * COHSEX reads only the static eigenpairs, never the frequency stack, so
 //!   the W quadrature is irrelevant; this file runs a small grid
 //!   (`COHSEX_N_QUAD`) and the anchor test proves the independence by running

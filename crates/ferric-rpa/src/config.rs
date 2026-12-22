@@ -253,7 +253,7 @@ pub struct PdepRpaConfig {
     /// Optional resident-bytes ceiling for the RI 3-index transform and the
     /// static eigensolve's assembly panel. `None` → resolved via
     /// [`ferric_core::memory::resolve_budget_bytes`] (env override > auto
-    /// 0.8×RAM > 2 GiB). Threaded into the `RiMp2Config` this driver builds.
+    /// 0.8×RAM > 2 GiB). Passed on to the `B(P|ia)` builders.
     pub memory_budget_bytes: Option<usize>,
     /// If true, materialize the per-frequency full inverse-dielectric matrices
     /// `PdepRpaResult.inv_dielectric_freq` (nquad × M² dense stack, up to ~1.85 GB

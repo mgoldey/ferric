@@ -13,7 +13,7 @@ use ferric_core::rank_agree::inject_fault_for_test;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
+use ferric_mp2::rimp2::compute_rpa_intermediates;
 use ferric_rpa::dist_rpa::{
     ring_drpa_energy, run_pdep_rpa_energy_mpi, DistRpaEnergy, RingRun, BUILD_VOTE, PLAN_VOTE,
 };
@@ -140,11 +140,8 @@ fn a_signed_operator_gives_the_signed_energy() {
     let w = Water::new();
     let config = exact_drpa_config(1, None);
     let (r0, omega) = (2.0, 0.35);
-    let ri = RiMp2Config {
-        frozen_core: 1,
-        ..Default::default()
-    };
-    let build = |op| compute_rpa_intermediates(&w.mol, &w.obs, &w.dfbs, op, &w.rhf, &ri).unwrap();
+    let spaces = w.rhf.orbital_spaces(&w.mol, 1).unwrap();
+    let build = |op| compute_rpa_intermediates(&w.obs, &w.dfbs, op, &w.rhf, &spaces, None).unwrap();
     let pos = build(Operator::coulomb());
     let neg = build(Operator::terfc_with_omega(r0, omega));
     let e = w.rhf.eps_r();

@@ -17,10 +17,7 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::rimp2::{ri_mp2, RiMp2Config};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
-
-fn tables_available() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR").is_ok()
-}
+use ferric_testkit::paths::use_terf_tables;
 
 struct Sys {
     mol: Molecule,
@@ -77,10 +74,7 @@ fn zero_threshold_is_bit_identical_to_dense() {
 /// The anchor for the operator that motivated this work.
 #[test]
 fn zero_threshold_is_bit_identical_to_dense_for_terfc() {
-    if !tables_available() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    }
+    use_terf_tables();
     let s = setup("water");
     let op = Operator::terfc(2.0);
     let dense = energy(&s, op, None);

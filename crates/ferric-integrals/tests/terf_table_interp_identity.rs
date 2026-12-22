@@ -29,19 +29,13 @@
 use ferric_core::{basis, mol::Molecule};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
-
-fn tables_available() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR").is_ok()
-}
+use ferric_testkit::paths::use_terf_tables;
 
 /// Reference values captured from the PRE-optimization build. If the
 /// interpolation ever changes arithmetically, these move.
 #[test]
 fn terf_three_index_block_is_unchanged_by_the_hoist() {
-    if !tables_available() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    }
+    use_terf_tables();
     let mol = Molecule::load_xyz(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../testdata/molecules/water.xyz"

@@ -326,7 +326,7 @@ shape.
 | 3 | MP2 guess $t_2 = \langle ij\|ab\rangle/(-\Delta)$, $t_1 = 0$ | | |
 | 4 | residual $r$ by `einsum!` GEMMs; the pp ladder dominates | $(2n_o)^2(2n_v)^4$ per iteration | |
 | 5 | $t \leftarrow r/(-\Delta)$; DIIS on $t_2$, error = increment | | `ferric_solve::diis::Diis` |
-| 6 | stop when the energy changes by less than $10^{-10}$ (CCD) or $\min(\texttt{energy\_conv}, 10^{-9})$ (CCSD) | | |
+| 6 | stop when the energy changes by less than $10^{-10}$ and no amplitude increment exceeds $10^{-8}$ (CCD, `ccd_spinorbital`), or when the energy changes by less than $\min(\texttt{energy\_conv}, 10^{-9})$ (CCSD) | | |
 
 Each residual term is one or two `einsum!` contractions, and the
 antisymmetrizers act after the contraction. The ring term of CCD, with its

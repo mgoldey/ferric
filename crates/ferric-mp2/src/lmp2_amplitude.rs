@@ -75,8 +75,10 @@ use std::collections::HashMap;
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
+use ferric_core::linalg::max_or_nan;
 use ferric_core::memory::trace;
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::retained_mos;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::oneelectron::{dipole, overlap, r2_moment};
 use ferric_integrals::operator::Operator;
@@ -1100,31 +1102,42 @@ fn build_vvhv_with(
 /// [`build_vvhv_with`] that also returns the AO index of every selected
 /// hard-virtual candidate, in pivot order (the hard-virtual SUBSET, which
 /// tests compare across solvers).
-/// The dense build with its hard-virtual trace (the oracle of the local
-/// build's anchor tests, [`crate::vvhv_local`]).
-#[cfg(test)]
+/// The dense build with its hard-virtual trace: the oracle of the local
+/// build's anchor tests, and what the local build runs when the SCF dropped
+/// linearly dependent functions ([`crate::vvhv_local`]).
 pub(crate) fn build_vvhv_traced_dense(
     mol: &Molecule,
     obs: &PreparedBasis,
     obs_bs: &BasisSet,
     rhf: &ScfResult,
+    f_ao: &Array2<f64>,
 ) -> Result<(VvHv, Vec<usize>), FerricError> {
-    build_vvhv_traced(mol, obs, obs_bs, rhf, rhf.fock_r(), solve_spd)
+    build_vvhv_traced(mol, obs, obs_bs, rhf, f_ao, solve_spd)
 }
 
 /// The orthonormal valence virtuals before their Boys localization,
 /// (nao, `n_min − n_occ`): the STO-3G functions projected into the working
-/// basis (`S⁻¹ S_x`), minus the span of all occupieds `c_occ`, canonically
-/// orthonormalized in the overlap `s`.
+/// basis (`S⁻¹ S_x`), minus the span of the first `nocc_total` orbitals of
+/// `c_all`, canonically orthonormalized in the overlap `s`.
+///
+/// `c_all` holds the retained MOs. `C Cᵀ = S⁻¹` when no function was dropped.
+/// With a dropped function `S⁻¹` is (nearly) singular and reaches outside the
+/// space the virtuals span, so `C Cᵀ` replaces it.
 fn valence_virtual_start(
     (mol, obs, obs_bs): (&Molecule, &PreparedBasis, &BasisSet),
-    c_occ: &Array2<f64>,
+    c_all: &Array2<f64>,
+    nocc_total: usize,
     s: &Array2<f64>,
     solve: SpdSolve,
 ) -> Result<Array2<f64>, FerricError> {
-    let nocc_total = c_occ.ncols();
+    let c_occ = c_all.slice(s![.., ..nocc_total]);
     let (s_x, nmin) = cross_overlap_with_minimal(mol, obs, obs_bs)?;
-    let t = solve(s, &s_x)?; // S⁻¹ S_x : projected minimal in obs AO space
+    // S⁻¹ S_x : projected minimal in obs AO space
+    let t = if c_all.ncols() < s.nrows() {
+        c_all.dot(&c_all.t().dot(&s_x))
+    } else {
+        solve(s, &s_x)?
+    };
     let q_occ = c_occ.dot(&c_occ.t().dot(s));
     let tv = &t - &q_occ.dot(&t);
     let n_l = nmin.checked_sub(nocc_total).ok_or_else(|| {
@@ -1152,7 +1165,12 @@ fn build_vvhv_traced(
     let c_occ_all = rhf.mos_r().slice(s![.., ..nocc_total]).to_owned();
 
     // valence virtuals: projected STO-3G minus the occupied span
-    let cl = valence_virtual_start((mol, obs, obs_bs), &c_occ_all, &s, solve)?;
+    // The retained orbital space: with a dropped function its projector C Cᵀ
+    // replaces S⁻¹ here and in the hard-virtual candidates.
+    let c_all = retained_mos(rhf.mos_r())?;
+    let nmo = c_all.ncols();
+    let dropped = nmo < nao;
+    let cl = valence_virtual_start((mol, obs, obs_bs), &c_all, nocc_total, &s, solve)?;
     let n_l = cl.ncols();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
     let (c_l, maximum_unconfirmed) = if n_l > 0 {
@@ -1165,7 +1183,12 @@ fn build_vvhv_traced(
 
     // hard virtuals: project occ+valence out of each AO, select by pivoted
     // Cholesky, Löwdin, per-atom pseudo-canonicalize
-    let n_h = nao - nocc_total - n_l;
+    let n_h = nmo.checked_sub(nocc_total + n_l).ok_or_else(|| {
+        FerricError::General(format!(
+            "lmp2_amplitude: {nmo} retained orbitals do not hold the {nocc_total} occupied and \
+             {n_l} valence virtual ones"
+        ))
+    })?;
     let mut hard_aos = Vec::with_capacity(n_h);
     let c_h = if n_h > 0 {
         let mut c_e = Array2::<f64>::zeros((nao, nocc_total + n_l));
@@ -1173,7 +1196,11 @@ fn build_vvhv_traced(
         c_e.slice_mut(s![.., nocc_total..]).assign(&c_l);
         let proj = c_e.dot(&c_e.t().dot(&s));
         // candidates: unit vectors minus their occ+valence projection
-        let mut x = Array2::<f64>::eye(nao);
+        let mut x = if dropped {
+            c_all.dot(&c_all.t().dot(&s))
+        } else {
+            Array2::<f64>::eye(nao)
+        };
         x -= &proj; // columns are the projected AOs
         let sx = s.dot(&x);
         let mut keep_cols = Vec::new();
@@ -1301,17 +1328,6 @@ fn column_dots(a: &Array2<f64>, b: &Array2<f64>) -> Vec<f64> {
 /// summation order differs (rounding level).
 pub(crate) fn column_expectations(m: &Array2<f64>, c: &Array2<f64>) -> Vec<f64> {
     column_dots(c, &m.dot(c))
-}
-
-/// `a.max(b)` that PROPAGATES NaN. `f64::max` returns the non-NaN operand,
-/// so a deviation reduced with it hides a NaN element and a construction
-/// check fed a NaN space reports a finite (passing) deviation.
-fn max_or_nan(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else {
-        a.max(b)
-    }
 }
 
 /// Orthonormality + span check against the canonical virtuals (the
@@ -1678,6 +1694,7 @@ pub fn verify_vvhv(
     full: bool,
     who: &str,
 ) -> Result<(), FerricError> {
+    let rhf = &*rhf.retained()?;
     let (dev_orth, dev_span, kind) = if full {
         let (o, s) = check_vvhv(obs, rhf, nocc_total, c_vloc);
         (o, s, "full")
@@ -1873,6 +1890,8 @@ pub(crate) fn localized_spaces_capped(
     boys_max_sweeps: usize,
     lambda_boys: crate::boys::LambdaBoysSpec,
 ) -> Result<LocalizedSpaces, FerricError> {
+    // The conjugate-gradient solves need a positive orbital-energy operator.
+    ferric_scf::occupations::require_gap(mol, rhf, "local correlation")?;
     let nocc_total = (mol.nelec() as usize) / 2;
     let no = active_occ(nocc_total, frozen_core)?;
     let first_occ = frozen_core;
@@ -3503,8 +3522,8 @@ H 4.65332561 1.15247121 -2.06186400
         let rhf = solve_rhf(&ParallelContext::default(), mol, &obs, op, &bounds, cfg).unwrap();
         let nocc = (mol.nelec() as usize) / 2;
         let s_ao = overlap(&obs);
-        let c_occ = rhf.mos_r().slice(s![.., ..nocc]).to_owned();
-        let start = valence_virtual_start((mol, &obs, bs), &c_occ, &s_ao, solve_spd).unwrap();
+        let c_all = retained_mos(rhf.mos_r()).unwrap();
+        let start = valence_virtual_start((mol, &obs, bs), &c_all, nocc, &s_ao, solve_spd).unwrap();
         let dip = dipole(&obs, [0.0; 3]).unwrap();
         (obs, rhf, s_ao, dip, start)
     }
@@ -3581,9 +3600,10 @@ H 4.65332561 1.15247121 -2.06186400
     fn converged_valence_virtuals_are_the_plain_sweeps_bit_for_bit() {
         let (mol, obs, bs, rhf) = rhf_631g("benzene.xyz");
         let nocc = (mol.nelec() as usize) / 2;
-        let c_occ = rhf.mos_r().slice(s![.., ..nocc]).to_owned();
+        let c_all = retained_mos(rhf.mos_r()).unwrap();
         let s_ao = overlap(&obs);
-        let start = valence_virtual_start((&mol, &obs, &bs), &c_occ, &s_ao, solve_spd).unwrap();
+        let start =
+            valence_virtual_start((&mol, &obs, &bs), &c_all, nocc, &s_ao, solve_spd).unwrap();
         let dip = dipole(&obs, [0.0; 3]).unwrap();
         let plain = boys_column_oracle(&start, &dip, LMP2_BOYS_MAX_SWEEPS);
         assert!(plain.converged && plain.iterations > 1);

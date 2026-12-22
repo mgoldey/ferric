@@ -1,6 +1,7 @@
 //! The vectors a linear solver works on.
 
 use crate::vecops::{axpy, zip_apply};
+pub use ferric_core::linalg::max_abs_or_nan as max_abs;
 use ferric_tensors::store::LaneDot;
 use ndarray::{Array2, Zip};
 use std::marker::PhantomData;
@@ -137,19 +138,6 @@ pub fn divide_blocks(r: &[Array2<f64>], diag: &[&Array2<f64>], out: &mut [Array2
     for ((o, r), d) in out.iter_mut().zip(r).zip(diag) {
         Zip::from(o).and(r).and(*d).for_each(|o, &r, &d| *o = r / d);
     }
-}
-
-/// `max |x_i|`; NaN if any element is, so that a broken vector cannot pass for
-/// a small one.
-pub fn max_abs<'a>(x: impl IntoIterator<Item = &'a f64>) -> f64 {
-    x.into_iter().fold(0.0, |m, v| {
-        let a = v.abs();
-        if a > m || a.is_nan() {
-            a
-        } else {
-            m
-        }
-    })
 }
 
 /// [`max_abs`] over the matrices of a blocked vector.

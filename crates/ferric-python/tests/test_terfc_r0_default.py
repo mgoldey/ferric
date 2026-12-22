@@ -9,21 +9,11 @@ basis stops raising ValueError.
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import pytest
 
 ferric = pytest.importorskip("ferric")
 
 H2 = "2\nh2\nH 0 0 0\nH 0 0 0.74\n"
-needs_terf = pytest.mark.skipif(
-    not (
-        os.environ.get("FERRIC_TERF_TABLE_DIR")
-        and (Path(os.environ["FERRIC_TERF_TABLE_DIR"]) / "16_4_2.bin").is_file()
-    ),
-    reason="terfc interpolation tables absent (set FERRIC_TERF_TABLE_DIR)",
-)
 
 
 def _sys(basis, aux):
@@ -34,7 +24,6 @@ def _sys(basis, aux):
     )
 
 
-@needs_terf
 def test_default_r0_is_the_table_value_and_explicit_wins():
     args = _sys("cc-pvdz", "cc-pvdz-ri")
     default = ferric.run_terfc_rimp2(*args).total_energy

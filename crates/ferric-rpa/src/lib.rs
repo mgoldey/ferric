@@ -119,7 +119,8 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::omega_ri::RiFit;
-use ferric_mp2::rimp2::{compute_rpa_intermediates_fitted, RiMp2Config};
+use ferric_mp2::rimp2::compute_rpa_intermediates_fitted;
+use ferric_scf::occupations::{refuse_ungapped, ungapped};
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{Array1, Array2};
 
@@ -129,8 +130,9 @@ pub use dispersion::{
     DispersionPartition, DynamicPolarizability,
 };
 pub use exchange_variants::{
-    rpax_peak_bytes, run_rpa_variants, run_rpax, ChannelStability, RingIntegrals, RingProblem,
-    RpaVariant, RpaVariantsConfig, RpaVariantsResult, RpaxChannel, RpaxResult, VariantOutcome,
+    rpax_on_uhf, rpax_peak_bytes, rpax_peak_bytes_dims, rpax_preflight_uhf, run_rpa_variants,
+    run_rpax, ChannelStability, RingIntegrals, RingProblem, RpaVariant, RpaVariantsConfig,
+    RpaVariantsResult, RpaxChannel, RpaxResult, VariantOutcome,
 };
 pub use screen::{build_screened_bov, build_screened_bov_boys, ScreenedBov};
 pub use static_eigs::{
@@ -461,7 +463,7 @@ impl RpaPoolCharge {
 
     /// The budget the AO tier is chosen at: what the run's budget leaves
     /// after the persistent planes and the stream chunk. Hand it to
-    /// `ThreeIndexSource::build` through `RiMp2Config::memory_budget_bytes`
+    /// `ThreeIndexSource::build` through the builders' `memory_budget_bytes`
     /// (never 0, which reads as unset), so the tier built is the tier
     /// charged.
     pub(crate) fn ao_budget(&self) -> usize {
@@ -530,9 +532,14 @@ impl RpaPoolCharge {
 /// the tier the budget admits, plus the stream chunk) and the dRPA phase.
 /// That is the rs-mp2-rpa scan's Coulomb stage without its spin phase, so a
 /// standalone dRPA is admitted wherever the scan is.
+///
+/// `nmo` is the orbitals the reference retained
+/// ([`ferric_core::orbitals::retained_mo_count`]), or before the SCF the
+/// basis size, their upper bound.
 pub(crate) fn closed_shell_charge(
     mol: &Molecule,
     obs: &PreparedBasis,
+    nmo: usize,
     dfbs: &PreparedBasis,
     config: &PdepRpaConfig,
     planes: budget::EnergyRoutePlanes,
@@ -549,7 +556,7 @@ pub(crate) fn closed_shell_charge(
     let nbas = obs.nbasis();
     let nocc_total = (mol.nelec() as usize) / 2;
     let nocc = active_occ(nocc_total, config.frozen_core)?;
-    let nvir = nbas.saturating_sub(nocc_total);
+    let nvir = nmo.saturating_sub(nocc_total);
     let n_keep = naux; // trunc_thresh unknown pre-eigensolver; conservative upper bound
     let shape = budget::PeakEstimateShape {
         naux,
@@ -662,6 +669,7 @@ pub fn preflight_ceiling_closed_shell(
     let (shape, charge, _) = closed_shell_charge(
         mol,
         obs,
+        obs.nbasis(),
         dfbs,
         config,
         budget::EnergyRoutePlanes::StaticEigenbasis,
@@ -690,12 +698,13 @@ pub fn preflight_ceiling_closed_shell(
 pub(crate) fn preflight_check_closed_shell(
     mol: &Molecule,
     obs: &PreparedBasis,
+    nmo: usize,
     dfbs: &PreparedBasis,
     config: &PdepRpaConfig,
     label_prefix: &str,
     planes: budget::EnergyRoutePlanes,
 ) -> Result<RpaPoolCharge, FerricError> {
-    let (shape, charge, allowance) = closed_shell_charge(mol, obs, dfbs, config, planes)?;
+    let (shape, charge, allowance) = closed_shell_charge(mol, obs, nmo, dfbs, config, planes)?;
     // The ceiling check decides whether the job is admissible AT ALL; it also
     // gates the unbudgeted path, where the pool is inert.
     let label = closed_shell_ceiling(shape, &charge, config, label_prefix)?;
@@ -811,6 +820,7 @@ pub fn run_pdep_rpa_fitted(
     config: &PdepRpaConfig,
     fit: &RiFit,
 ) -> Result<PdepRpaResult, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
     check_fit_supported(fit, config, mol.atoms.len(), "PDEP-RPA")?;
     // Bound at FUNCTION scope: the planes stay resident through
     // `compute_rpa_intermediates` and the whole
@@ -818,6 +828,7 @@ pub fn run_pdep_rpa_fitted(
     let mut pool_charge = preflight_check_closed_shell(
         mol,
         obs,
+        ferric_core::orbitals::retained_mo_count(rhf.mos_r())?,
         dfbs,
         config,
         "PDEP-RPA",
@@ -826,19 +837,20 @@ pub fn run_pdep_rpa_fitted(
     // Step 1: Build RI-MO B^P_ia tensor and V^{-1/2}. RPA only needs the
     // occ-vir block; skip the full-MP2 amplitudes/density that the gradient
     // path requires.
-    let mp2_cfg = RiMp2Config {
-        frozen_core: config.frozen_core,
-        // The AO tier's budget (what the persistent planes leave), out of
-        // memory under `storage = "disk"` / `"recompute"`.
-        memory_budget_bytes: Some(b_ov_store::ao_source_budget(
-            pool_charge.ao_budget(),
-            dfbs.nbasis(),
-            obs.nbasis(),
-        )?),
-        ..Default::default()
-    };
+    // The AO tier's budget (what the persistent planes leave), out of
+    // memory under `storage = "disk"` / `"recompute"`.
+    let ao_budget =
+        b_ov_store::ao_source_budget(pool_charge.ao_budget(), dfbs.nbasis(), obs.nbasis())?;
     let _t_setup = crate::timing::Stage::start("pdep:rpa_intermediates(ERI3+metric+MOtransform)");
-    let inter = compute_rpa_intermediates_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, fit)?;
+    let inter = compute_rpa_intermediates_fitted(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &rhf.orbital_spaces(mol, config.frozen_core)?,
+        Some(ao_budget),
+        fit,
+    )?;
     _t_setup.end();
     let freq = pool_charge.reserve_drpa_phase()?;
     run_pdep_rpa_from_intermediates_panelled(&inter, mol, obs, dfbs, op, rhf, (config, freq))
@@ -1081,7 +1093,7 @@ pub(crate) fn run_pdep_rpa_eigensolve(
 /// test can catch it — there is nothing to catch. This was found 2026-07-26 by
 /// mutation testing: two seeded mutations (wrong `op`, zeroed `frozen_core`)
 /// escaped every test, while their harmful siblings — wrong *intermediates*,
-/// and `frozen_core` dropped from the `RiMp2Config` that BUILDS the
+/// and `frozen_core` dropped from the `OrbitalSpaces` that BUILD the
 /// intermediates — were caught immediately.
 ///
 /// **Callers must keep `op` consistent with the operator used to build `inter`
@@ -1124,6 +1136,7 @@ pub(crate) fn run_pdep_rpa_from_intermediates_panelled(
     rhf: &ScfResult,
     (config, freq): (&PdepRpaConfig, energy::PanelAllowance),
 ) -> Result<PdepRpaResult, FerricError> {
+    ferric_scf::occupations::require_gap(mol, rhf, "PDEP-RPA")?;
     let b_ov = &inter.b_ov;
     let nocc = inter.nocc;
     let nvir = inter.nvir;
@@ -1506,17 +1519,6 @@ pub fn run_pdep_rpa_from_parts(
     })
 }
 
-/// `Some((HOMO, LUMO))` when the occupied/virtual energies do not have a
-/// finite, positive gap (every χ₀ denominator e_ia = ε_a − ε_i must be > 0).
-fn ungapped(eps_occ: &[f64], eps_vir: &[f64]) -> Option<(f64, f64)> {
-    let homo = eps_occ.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let lumo = eps_vir.iter().copied().fold(f64::INFINITY, f64::min);
-    // f64::max/min skip a NaN, so check every energy, not just the extremes.
-    let finite = eps_occ.iter().chain(eps_vir).all(|e| e.is_finite());
-    let gapped = finite && homo.is_finite() && lumo.is_finite() && lumo - homo > 0.0;
-    (!gapped).then_some((homo, lumo))
-}
-
 /// Refuse a spin channel (alpha, beta: occupied and virtual energies) without a
 /// finite, positive gap. An empty channel passes.
 pub(crate) fn refuse_ungapped_spins(spins: [(&[f64], &[f64]); 2]) -> Result<(), FerricError> {
@@ -1530,16 +1532,7 @@ pub(crate) fn refuse_ungapped_spins(spins: [(&[f64], &[f64]); 2]) -> Result<(), 
         if eo.is_empty() || ev.is_empty() {
             continue;
         }
-        if let Some((homo, lumo)) = ungapped(eo, ev) {
-            return Err(FerricError::General(format!(
-                "run_u_pdep_rpa: {label} orbital energies are not gapped (HOMO {homo}, LUMO \
-                 {lumo}, gap {}); every e_ia = ε_a − ε_i must be finite and > 0 for χ₀. On a \
-                 ROHF/ROKS reference these are the semi-canonical energies of the SCF's own \
-                 spin Fock, so a negative gap means the reference's occupied block is not \
-                 the lowest of its spin Fock (a non-aufbau state)",
-                lumo - homo
-            )));
-        }
+        refuse_ungapped(eo, ev, label, "run_u_pdep_rpa")?;
     }
     Ok(())
 }
@@ -1663,39 +1656,56 @@ pub fn run_u_pdep_rpa_fitted(
     let rhf_view = ferric_scf::semicanonical::unrestricted_reference(mol, rhf)?;
     let rhf: &ScfResult = &rhf_view;
 
+    let nmo = [
+        ferric_core::orbitals::retained_mo_count(rhf.mos_a())?,
+        ferric_core::orbitals::retained_mo_count(rhf.mos_b())?,
+    ];
     let UPdepPreflight {
         bytes,
         ao_budget,
         freq,
         label,
-    } = u_pdep_preflight(mol, obs, dfbs, config)?;
+    } = u_pdep_preflight(mol, obs, nmo, dfbs, config)?;
     ferric_core::memory::check_alloc(
         &label,
         bytes,
         ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes),
     )?;
 
-    let mp2_cfg = RiMp2Config {
-        frozen_core: config.frozen_core,
-        // The AO tier's budget (what both spins' planes leave), out of memory
-        // under `storage = "disk"` / `"recompute"`. An omega-RI fit gates its
-        // own planes on this field and keeps the whole budget.
-        memory_budget_bytes: Some(b_ov_store::ao_source_budget(
-            if fit.is_coulomb() {
-                ao_budget.max(1)
-            } else {
-                ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes)
-            },
-            dfbs.nbasis(),
-            obs.nbasis(),
-        )?),
-        ..Default::default()
-    };
+    // The AO tier's budget (what both spins' planes leave), out of memory
+    // under `storage = "disk"` / `"recompute"`. An omega-RI fit gates its
+    // own planes on this budget and keeps the whole of it.
+    let ao_budget = b_ov_store::ao_source_budget(
+        if fit.is_coulomb() {
+            ao_budget.max(1)
+        } else {
+            ferric_core::memory::resolve_budget_bytes(config.memory_budget_bytes)
+        },
+        dfbs.nbasis(),
+        obs.nbasis(),
+    )?;
     let _t_setup = crate::timing::Stage::start("updep:rpa_intermediates(ERI3+metric+MOtransform)");
-    let inter_a =
-        compute_rpa_intermediates_spin_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, true, fit)?;
-    let inter_b =
-        compute_rpa_intermediates_spin_fitted(mol, obs, dfbs, op, rhf, &mp2_cfg, false, fit)?;
+    let spaces = rhf.orbital_spaces(mol, config.frozen_core)?;
+    let inter_a = compute_rpa_intermediates_spin_fitted(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &spaces,
+        Some(ao_budget),
+        true,
+        fit,
+    )?;
+    let inter_b = compute_rpa_intermediates_spin_fitted(
+        obs,
+        dfbs,
+        op,
+        rhf,
+        &spaces,
+        Some(ao_budget),
+        false,
+        fit,
+    )?;
     _t_setup.end();
     debug_assert_eq!(inter_a.naux, inter_b.naux);
     let r = u_pdep_rpa_from_intermediates(&inter_a, &inter_b, rhf, (config, freq))?;
@@ -1725,9 +1735,12 @@ struct UPdepPreflight {
     label: String,
 }
 
+/// [`UPdepPreflight`] of a run. `nmo` is `[α, β]`: the orbitals the reference
+/// retained, or before the SCF the basis size, their upper bound.
 fn u_pdep_preflight(
     mol: &Molecule,
     obs: &PreparedBasis,
+    nmo: [usize; 2],
     dfbs: &PreparedBasis,
     config: &PdepRpaConfig,
 ) -> Result<UPdepPreflight, FerricError> {
@@ -1744,8 +1757,8 @@ fn u_pdep_preflight(
     let nocc_total_b = ((nelec_total as i32 - two_s) / 2) as usize;
     let nocc_a = ferric_mp2::rimp2::active_occ(nocc_total_a, config.frozen_core)?;
     let nocc_b = ferric_mp2::rimp2::active_occ(nocc_total_b, config.frozen_core)?;
-    let nvir_a = nbas.saturating_sub(nocc_total_a);
-    let nvir_b = nbas.saturating_sub(nocc_total_b);
+    let nvir_a = nmo[0].saturating_sub(nocc_total_a);
+    let nvir_b = nmo[1].saturating_sub(nocc_total_b);
     let n_keep = naux;
     // The retained stack is spin-SUMMED, not per-spin: U-GW builds ONE
     // ε̃_U = I + Π_α + Π_β and inverts it, so there is a single n_quad x m^2
@@ -1799,7 +1812,7 @@ pub fn u_pdep_charge_bytes(
     dfbs: &PreparedBasis,
     config: &PdepRpaConfig,
 ) -> Result<usize, FerricError> {
-    Ok(u_pdep_preflight(mol, obs, dfbs, config)?.bytes)
+    Ok(u_pdep_preflight(mol, obs, [obs.nbasis(); 2], dfbs, config)?.bytes)
 }
 
 /// The U-PDEP-RPA ceiling-check figure, the AO source's budget and the
@@ -2321,7 +2334,8 @@ mod drpa_phase_tests {
             ..Default::default()
         };
         let planes = budget::EnergyRoutePlanes::AuxBasisLogDet;
-        let charge = || closed_shell_charge(&mol, &obs, &dfbs, &config, planes).unwrap();
+        let charge =
+            || closed_shell_charge(&mol, &obs, obs.nbasis(), &dfbs, &config, planes).unwrap();
         let on = |threads: usize, room: usize| {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)

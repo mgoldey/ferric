@@ -1,3 +1,5 @@
+use crate::key_table;
+use crate::methods::{self, Functional, GradientReference, OmittedJkRule};
 use ferric_core::mol::Molecule;
 // The method-kind route lists live in `ferric_core::capability`, the one
 // table the CLI's checks and the Python bindings both read.
@@ -7,6 +9,7 @@ use ferric_core::capability::{
     OPEN_SHELL_SCF_KINDS, PCM_KINDS, PCM_OPTIMIZE_KINDS,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Correlation (RI) auxiliary basis used when `[mp2] auxbasis` / `[rpa]
 /// auxbasis` is omitted. Named here, not as a literal at each use site, so
@@ -144,6 +147,10 @@ pub struct Config {
     /// `[dft] functional`) of Python `run_cdft`.
     #[serde(default)]
     pub cdft: Option<crate::cdft::CdftCfg>,
+    /// The keys the input file writes, by section, for the refusal of keys
+    /// the run does not read (`crate::key_table`). Filled by [`load_config`].
+    #[serde(skip)]
+    pub(crate) written_keys: BTreeMap<String, Vec<String>>,
 }
 
 impl Config {
@@ -1182,10 +1189,6 @@ pub struct MdCfg {
     pub energies: Option<String>,
 }
 
-/// The `method.kind`s `task = "md"` runs: the SCF surfaces with an analytic
-/// gradient (`ferric_scf::run_aimd`).
-pub const MD_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft"];
-
 impl MdCfg {
     /// The `ferric_md::MdConfig` these keys describe, validated (thermostat
     /// parameters, temperatures, time step, stride).
@@ -1244,7 +1247,7 @@ impl MdCfg {
 impl Config {
     /// The `[md]` / `task = "md"` rules, checked at load time: the section
     /// and the task go together, `n_steps` is set, the kind has an analytic
-    /// SCF gradient ([`MD_KINDS`]), the keys are consistent
+    /// SCF gradient (`crate::methods`), the keys are consistent
     /// ([`MdCfg::md_config`]), and no feature the AIMD driver does not
     /// differentiate is present.
     pub fn validate_md(&self) -> Result<(), String> {
@@ -1264,15 +1267,11 @@ impl Config {
                 _ => Ok(()),
             };
         };
-        if !MD_KINDS.contains(&kind) {
+        if !methods::entry(kind).md {
             return Err(format!(
                 "method.task = \"md\" is supported for method.kind = {} only (got \"{kind}\"): \
                  molecular dynamics follows the analytic SCF gradient",
-                MD_KINDS
-                    .iter()
-                    .map(|k| format!("\"{k}\""))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                methods::quoted(|m| m.md)
             ));
         }
         let refused = [
@@ -1556,12 +1555,6 @@ impl<'de> Deserialize<'de> for FrozenCore {
     }
 }
 
-/// The `method.kind`s whose correlation can be run under a local
-/// approximation (`[local]`). The kind names the METHOD; `[local]` says
-/// whether and how its amplitudes are truncated.
-/// The kinds that read an `[ri]` section.
-pub const RI_KINDS: &[&str] = &["rimp2", "laplace-mp2", "laplace-sos-mp2", "pdep-rpa"];
-
 /// Optional `[ri]` section: the fitting metric of the RI (density-fitting)
 /// factorization of the correlation step.
 ///
@@ -1589,44 +1582,6 @@ impl RiCfg {
     pub fn fit(&self) -> Result<ferric_mp2::omega_ri::RiFit, String> {
         ferric_mp2::omega_ri::RiFit::parse_config(self.metric.as_deref(), self.omega_bohr)
             .map_err(|e| format!("[ri] {e}"))
-    }
-}
-
-pub const LOCAL_KINDS: &[&str] = &[
-    "rimp2",
-    "att-rimp2",
-    "drpa",
-    "linlccd",
-    "opmp3",
-    "rs-mp2-rpa",
-];
-
-/// The `[mp2]` keys `kind` reads beyond `frozen_core` when it reads a closed
-/// list (`None`: the kind's own validation covers its keys), and the phrase
-/// [`Config::validate_local`] names them by. `local`: a `[local]` run;
-/// `exact_linlccd`: `linlccd_integrals = "exact"`, which fits no aux basis.
-fn mp2_reads(
-    kind: &str,
-    local: bool,
-    exact_linlccd: bool,
-) -> Option<(&'static [&'static str], &'static str)> {
-    const AUX: (&[&str], &str) = (&["auxbasis"], "auxbasis and frozen_core");
-    match (kind, local) {
-        ("drpa" | "rpax", _) | ("rimp2", true) => Some(AUX),
-        ("linlccd", _) if exact_linlccd => Some((
-            &["linlccd_variant", "linlccd_integrals"],
-            "frozen_core, linlccd_variant and linlccd_integrals (the exact route fits no \
-             aux basis)",
-        )),
-        ("linlccd", _) => Some((
-            &["auxbasis", "linlccd_variant", "linlccd_integrals"],
-            "auxbasis, frozen_core, linlccd_variant and linlccd_integrals",
-        )),
-        ("att-rimp2", true) => Some((
-            &["auxbasis", "omega", "att_operator", "att_r0", "att_omega"],
-            "auxbasis and frozen_core",
-        )),
-        _ => None,
     }
 }
 
@@ -1881,6 +1836,11 @@ pub struct LocalModel {
 }
 
 impl LocalModel {
+    /// The tightest ε of the run, whose local run is the largest.
+    pub(crate) fn smallest_eps(&self) -> f64 {
+        self.eps.iter().copied().fold(f64::INFINITY, f64::min)
+    }
+
     /// The amplitude-pattern config shared by the local MP2 and local OP-MP3
     /// runs (CLI and Python): the first ε, the frozen core, the 3-index
     /// budget, and the maps (`fock_screen`, `lambda_boys`, `virtual_space`)
@@ -3025,7 +2985,7 @@ impl Mp2Cfg {
             }
             // Å⁻¹ at the TOML boundary (like `omega`/`terf_omega` elsewhere),
             // Bohr⁻¹ internally.
-            cfg.omega = Some(w_ang * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV);
+            cfg.omega = Some(w_ang * ferric_core::units::BOHR_INV_PER_ANG_INV);
         }
 
         let n_radial = self.mp2v_nlc_n_radial.unwrap_or(cfg.nlc_grid.n_radial);
@@ -3059,10 +3019,6 @@ fn section_keys_set<T: Serialize>(section: &T) -> Vec<String> {
         _ => Vec::new(),
     }
 }
-
-/// The `[rpa]` keys `method.kind = "rs-mp2-rpa"` reads, on every route but
-/// `[local]` (whose rings come from a Riccati solve with no frequency grid).
-pub(crate) const RS_MP2_RPA_RPA_KEYS: [&str; 4] = ["n_quad", "quadrature", "trunc_thresh", "u0"];
 
 #[derive(Deserialize, Serialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -3293,33 +3249,9 @@ impl RpaCfg {
         keys
     }
 
-    /// `method.kind = "rs-mp2-rpa"`: refuse every `[rpa]` key the run would
-    /// ignore.
-    fn validate_rs_mp2_rpa_keys(&self, local: bool) -> Result<(), String> {
-        let reads: &[&str] = if local { &[] } else { &RS_MP2_RPA_RPA_KEYS };
-        let stray: Vec<String> = self
-            .set_keys()
-            .into_iter()
-            .filter(|k| !reads.contains(&k.as_str()))
-            .collect();
-        if stray.is_empty() {
-            return Ok(());
-        }
-        Err(format!(
-            "[rpa] {} not read by method.kind = \"rs-mp2-rpa\"{}; the run would silently ignore \
-             it. Its basis and frozen core are [mp2] auxbasis and [mp2] frozen_core",
-            stray.join(", "),
-            if local {
-                " under [local], which has no frequency grid and no PDEP truncation".to_string()
-            } else {
-                format!(", which reads only [rpa] {}", reads.join(", "))
-            }
-        ))
-    }
-
     /// The dRPA configuration of every rs-mp2-rpa route: the library's
-    /// defaults (20 Gauss-Legendre points, full rank) with the keys of
-    /// [`RS_MP2_RPA_RPA_KEYS`] applied.
+    /// defaults (20 Gauss-Legendre points, full rank) with the `[rpa]` keys
+    /// that kind reads applied.
     pub fn rs_mp2_rpa_drpa(
         &self,
         memory_budget_bytes: Option<usize>,
@@ -4062,7 +3994,7 @@ pub struct ScfCfg {
     pub df_j_aux: Option<String>,
     /// As `df_j_aux`, for exchange (RI-K).
     pub df_k_aux: Option<String>,
-    /// MP2-family kinds ([`SCF_JK_KINDS`]) with task = "energy", and
+    /// MP2-family kinds (`scf_jk` in `crate::methods`) with task = "energy", and
     /// rimp2 / oo-rimp2 with task = "optimize": how the reference SCF builds
     /// J/K, `"exact"`, `"rijk"` (RI-J + RI-K) or
     /// `"rijcosx"` (RI-J + COSX K). The same rule as the Python `scf_jk`
@@ -4378,7 +4310,7 @@ impl Config {
         let kind = self.method.kind.as_str();
         let task = self.method.task.as_str();
         let refuse = |why: String| Err(format!("[scf] symmetry = true: {why}"));
-        if kind != "rhf" && kind != "ksdft" {
+        if !methods::entry(kind).is_laddered() {
             return refuse(format!(
                 "wired for method.kind = \"rhf\" (Hartree-Fock, or RKS with [dft] functional) and \
                  \"ksdft\" only; got kind = \"{kind}\". Post-HF, double-hybrid and open-shell \
@@ -4437,30 +4369,27 @@ impl Config {
     }
 }
 
-/// The kinds whose `task = "optimize"` runs the analytic relaxed RI-MP2
-/// gradient (`ferric_mp2::gradient::total_rimp2_gradient_on` /
-/// `total_scs_mp2_gradient_on` /
-/// `ferric_mp2::att_rimp2_gradient::total_att_rimp2_gradient_on` /
-/// `ferric_mp2::scs_2terfc_gradient::total_scs_mp2_2terfc_gradient_on`) on an
-/// exact or an RI-JK reference.
-pub const MP2_GRADIENT_OPTIMIZE_KINDS: &[&str] =
-    &["rimp2", "scs-mp2", "att-rimp2", "scs-mp2-2terfc"];
-
 /// The tasks that differentiate the analytic correlated gradient: the
 /// optimizer follows it, a frequency run central-differences it.
-fn is_gradient_task(task: &str) -> bool {
+pub(crate) fn is_gradient_task(task: &str) -> bool {
     matches!(task, "optimize" | "frequencies")
 }
 
+/// Whether `kind` / `task` differentiates the RI-MP2-family gradient on an
+/// exact or an RI-JK reference that it solves at each geometry.
+fn is_mp2_gradient(kind: &str, task: &str) -> bool {
+    methods::entry(kind).gradient_reference == GradientReference::ExactOrRiJk
+        && is_gradient_task(task)
+}
+
 /// Whether `[scf] jk` governs the reference SCF of `kind` / `task`: the
-/// [`SCF_JK_KINDS`] energies, the [`MP2_GRADIENT_OPTIMIZE_KINDS`]
-/// optimizations and the OO-RI-MP2 optimize, whose analytic gradients
-/// differentiate an exact or an RI-JK reference
+/// energies of the kinds that read it, and the MP2 and OO-RI-MP2 gradients,
+/// which differentiate an exact or an RI-JK reference
 /// (`ferric_mp2::oo_rimp2_gradient::oo_ri_mp2_gradient` for OO-RI-MP2).
 pub(crate) fn scf_jk_governs(kind: &str, task: &str) -> bool {
-    let mp2_optimize = (MP2_GRADIENT_OPTIMIZE_KINDS.contains(&kind) || kind == "oo-rimp2")
-        && is_gradient_task(task);
-    SCF_JK_KINDS.contains(&kind) && (task == "energy" || mp2_optimize)
+    let m = methods::entry(kind);
+    let gradient = m.gradient_takes_scf_jk() && is_gradient_task(task);
+    m.scf_jk.is_some() && (task == "energy" || gradient)
 }
 
 /// The resolved `jk` routes a method refuses: OO-RI-MP2 has no COSX route
@@ -4472,13 +4401,10 @@ fn refuse_scf_jk_for_kind(
     jk: &ferric_scf::scf_jk::ScfJk,
 ) -> Result<(), String> {
     use ferric_scf::scf_jk::{ScfJkKeys, ScfJkMode, OO_BUILDS_EXACT_OR_RIJK};
-    if kind == "oo-rimp2" {
+    if methods::entry(kind).gradient_reference == GradientReference::Optimized {
         jk.require_exact_or_rijk(ScfJkKeys::CLI, OO_BUILDS_EXACT_OR_RIJK)?;
     }
-    if MP2_GRADIENT_OPTIMIZE_KINDS.contains(&kind)
-        && is_gradient_task(task)
-        && jk.mode == ScfJkMode::RiJCosx
-    {
+    if is_mp2_gradient(kind, task) && jk.mode == ScfJkMode::RiJCosx {
         return Err(format!(
             "[scf] jk = \"rijcosx\" is refused for method.kind = \"{kind}\", task = \
              \"{task}\": the RI-MP2 gradient has no COSX exchange response. Use [scf] \
@@ -4519,75 +4445,37 @@ impl OmittedJk {
     }
 }
 
-/// The kinds whose `optimize` / `frequencies` gradient re-solves its
-/// reference SCF at each geometry from reduced settings (the J/K route,
-/// `[scf] jk_digest` and `[scf] gc_kernel`; `ferric_mp2::gradient::solve_rhf_reference`,
+/// Whether the gradient of `kind` / `task` solves its own reference SCF at
+/// each geometry, on the run's `[scf]` settings
+/// (`ferric_scf::scf_jk::ReferenceScf`, carried by `ScfJk` and
 /// `ferric_rpa::gradient::RpaGradientRoute`).
-pub const RESOLVING_GRADIENT_KINDS: [&str; 5] = [
-    "rimp2",
-    "scs-mp2",
-    "att-rimp2",
-    "scs-mp2-2terfc",
-    "pdep-rpa",
-];
+pub(crate) fn re_solves_reference(kind: &str, task: &str) -> bool {
+    methods::entry(kind).gradient_solves_reference() && is_gradient_task(task)
+}
 
 impl Config {
-    /// The `[scf]` J/K keys this run sets explicitly that its per-geometry
-    /// gradient reference does not carry: on a [`RESOLVING_GRADIENT_KINDS`]
-    /// `optimize` / `frequencies` run, each of `gc_rotation`, `k_builder`,
-    /// `screening`, `eri` (set) and `integral_thresh` (other than the
-    /// default; an explicit default value is indistinguishable and harmless).
-    /// These runs solve no shared SCF before the gradient loop: the
-    /// SCFs the gradient solves at each geometry run without these keys, so
-    /// the energies, gradients and frequencies do not see them; only the
-    /// reference SCF the certificate solves at the final (or, for
-    /// frequencies, the input) geometry does. Empty on every other run.
-    pub fn uncarried_gradient_scf_keys(&self) -> Vec<&'static str> {
-        if !RESOLVING_GRADIENT_KINDS.contains(&self.method.kind.as_str())
-            || !is_gradient_task(&self.method.task)
-        {
-            return Vec::new();
-        }
-        let s = &self.scf;
-        [
-            ("gc_rotation", s.gc_rotation.is_some()),
-            ("k_builder", s.k_builder.is_some()),
-            ("screening", s.screening.is_some()),
-            ("eri", s.eri.is_some()),
-            (
-                "integral_thresh",
-                s.integral_thresh != default_integral_thresh(),
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(key, set)| set.then_some(key))
-        .collect()
+    /// `[scf] density_conv` when the input sets it, `None` when it is left to
+    /// the run's default. A config with no raw text (not from
+    /// [`load_config`]) counts any value but the default as set.
+    pub(crate) fn written_density_conv(&self) -> Option<f64> {
+        let written = self
+            .written_keys
+            .get("scf")
+            .is_some_and(|keys| keys.iter().any(|k| k == "density_conv"));
+        let value = self.scf.density_conv;
+        (written || value != default_density_conv()).then_some(value)
     }
 
-    /// The warning for [`Self::uncarried_gradient_scf_keys`], `None` when
-    /// there is nothing to say.
-    pub fn uncarried_gradient_scf_warning(&self) -> Option<String> {
-        let keys = self.uncarried_gradient_scf_keys();
-        if keys.is_empty() {
+    /// The warning for an explicit `[scf] density_conv` looser than the
+    /// reference SCF of an analytic correlated gradient takes by default.
+    pub(crate) fn loose_gradient_density_conv_warning(&self) -> Option<String> {
+        if !re_solves_reference(&self.method.kind, &self.method.task) {
             return None;
         }
-        let list = keys
-            .iter()
-            .map(|k| format!("[scf] {k}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        Some(format!(
-            "{list} {} not reach the SCFs of method.kind = \"{}\" with task = \"{}\": its \
-             gradient re-solves the reference SCF at each geometry from the J/K route \
-             ([scf] jk / jk_aux), [scf] jk_digest and [scf] gc_kernel alone, so the energies \
-             and gradients run \
-             with the defaults; only the certificate's reference SCF (final or input geometry) \
-             reads {}",
-            if keys.len() == 1 { "does" } else { "do" },
-            self.method.kind,
-            self.method.task,
-            if keys.len() == 1 { "it" } else { "them" },
-        ))
+        ferric_scf::scf_jk::ReferenceScf::loose_density_conv_warning(
+            "[scf] density_conv",
+            self.written_density_conv()?,
+        )
     }
 }
 
@@ -4702,13 +4590,13 @@ impl ScfCfg {
 
     /// `[scf] jk` / `jk_aux` resolved by the shared `ferric_scf::scf_jk`
     /// rule, with `omitted` ([`Config::omitted_scf_jk`]) standing in for an
-    /// omitted `jk`, or `None` when the rule does not govern this run: a kind
-    /// outside [`SCF_JK_KINDS`], a task other than "energy" (or the MP2
+    /// omitted `jk`, or `None` when the rule does not govern this run
+    /// ([`scf_jk_governs`]): a kind that does not read it, a task other than "energy" (or the MP2
     /// optimizations), or the explicit `df_j_aux` / `df_k_aux` spelling (the
     /// run is then unchanged).
     ///
-    /// Hard errors: `jk_aux` without `jk`; `jk` on a kind outside
-    /// [`SCF_JK_KINDS`] or a task other than "energy"; `jk` together with
+    /// Hard errors: `jk_aux` without `jk`; `jk` on a kind that does
+    /// not read it or a task other than "energy"; `jk` together with
     /// `df_j_aux` / `df_k_aux` (two spellings of the same fields); every
     /// conflict the shared rule refuses (unknown value, `jk_aux` with
     /// "exact", a `k_builder` the mode would override, which also catches
@@ -4737,7 +4625,7 @@ impl ScfCfg {
                      \"frequencies\" only; got \
                      kind = \"{kind}\", task = \"{task}\". Use [scf] df_j_aux / df_k_aux / \
                      k_builder there",
-                    SCF_JK_KINDS.join(", ")
+                    methods::kinds(|m| m.scf_jk.is_some()).join(", ")
                 ));
             }
             return Ok(None);
@@ -4761,7 +4649,8 @@ impl ScfCfg {
             }
             let (j, k) = self.df_aux_resolved()?;
             let fitted = [j, k].iter().flatten().any(|a| a.fit().is_some());
-            if kind == "oo-rimp2" && fitted {
+            let optimized = methods::entry(kind).gradient_reference == GradientReference::Optimized;
+            if optimized && fitted {
                 return Err(
                     "[scf] df_j_aux / df_k_aux are refused for method.kind = \"oo-rimp2\": \
                      its orbital steps rebuild J/K on a four-centre or RI-JK route only, and \
@@ -5416,44 +5305,6 @@ fn open_shell_kinds(task: &str) -> &'static [&'static str] {
     }
 }
 
-/// `method.kind`s whose Kohn-Sham reference is chosen by `[rpa] xc` (the same
-/// list `run()` uses to turn `[rpa] xc` into the SCF functional).
-const RPA_XC_KINDS: &[&str] = &["pdep-rpa", "gw", "tdhf-static-polarizability"];
-
-/// `method.kind`s whose HF reference defaults to RI-JK on the default SCF JK
-/// aux when no functional selects a Kohn-Sham reference.
-const RESPONSE_JK_AUX_KINDS: &[&str] = &[
-    "pdep-rpa",
-    "rs-mp2-rpa",
-    "gw",
-    "bse-tda",
-    "tdhf-static-polarizability",
-];
-
-/// The SCF-only kinds. A `[dft] functional` promotes each to Kohn-Sham:
-/// `rhf` -> RKS, `uhf` -> UKS, `rohf` -> ROKS; `ksdft` is KS by definition
-/// (LDA when no functional is named). See [`Config::ks_functional`].
-const SCF_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft"];
-
-/// Kinds whose reference SCF `[scf] jk` / `jk_aux` select: the MP2 family
-/// (the CLI twins of the Python entry points that take `scf_jk`).
-pub const SCF_JK_KINDS: &[&str] = &[
-    "rimp2",
-    "oo-rimp2",
-    "att-rimp2",
-    "mp2-v",
-    "scs-mp2",
-    "scs-mp2-2terfc",
-    "laplace-mp2",
-    "laplace-sos-mp2",
-    "rs-mp2-rpa",
-];
-
-/// The double hybrids: they carry their own functional and WARN when `[dft]
-/// functional` differs (a user naming a functional there has at least asked
-/// for DFT).
-const DOUBLE_HYBRID_KINDS: &[&str] = &["wb97x-l-v", "b2plyp", "dsd-pbep86"];
-
 impl Config {
     /// Whether `[dft] dispersion` asks an MP2-based double hybrid
     /// (`b2plyp`, `dsd-pbep86`) for its D3(BJ) set.
@@ -5494,19 +5345,18 @@ impl Config {
     pub fn omitted_scf_jk(&self) -> OmittedJk {
         use ferric_scf::scf_jk::{matched_jk_aux, ScfJkMode};
         let kind = self.method.kind.as_str();
-        if kind == "rs-mp2-rpa" {
+        if methods::entry(kind).scf_jk == Some(OmittedJkRule::RiJk) {
             return OmittedJk {
                 mode: ScfJkMode::RiJk,
                 aux: None,
-                why: "the rs-mp2-rpa default".into(),
+                why: format!("the {kind} default"),
             };
         }
         // The open-shell rimp2, scs-mp2, att-rimp2 and scs-mp2-2terfc gradient tasks
         // are the open-shell runs with a fitted default: their UHF, Z-vector
         // and two-electron derivative all share the RI-JK route, as the
         // closed-shell MP2 optimizations do.
-        let open_rimp2_opt =
-            MP2_GRADIENT_OPTIMIZE_KINDS.contains(&kind) && is_gradient_task(&self.method.task);
+        let open_rimp2_opt = is_mp2_gradient(kind, &self.method.task);
         if self.molecule.multiplicity > 1 && !open_rimp2_opt {
             return OmittedJk::exact("open-shell reference".into());
         }
@@ -5539,9 +5389,12 @@ impl Config {
     /// (their KS reference, if any, comes from `[rpa] xc` / `[tddft] xc` or
     /// is baked into the double hybrid).
     pub fn ks_functional(&self) -> Option<String> {
-        match self.method.kind.as_str() {
-            "ksdft" => Some(self.dft.functional.clone().unwrap_or_else(|| "LDA".into())),
-            "rhf" | "uhf" | "rohf" => self.dft.functional.clone(),
+        match methods::entry(&self.method.kind).functional {
+            Functional::Dft(default) => self
+                .dft
+                .functional
+                .clone()
+                .or_else(|| default.map(str::to_string)),
             _ => None,
         }
     }
@@ -5558,7 +5411,7 @@ impl Config {
     /// * RPA/GW/RPAx on a KS reference (`[rpa] xc`): run the KS solver for
     ///   the reference orbitals, RI-JK as above. BSE-TDA is closed-shell
     ///   (RHF) only and does not expose a KS-reference switch, so it is
-    ///   intentionally excluded from `RPA_XC_KINDS`. `tdhf-static-
+    ///   not a `Functional::Rpa` kind. `tdhf-static-
     ///   polarizability` REQUIRES a KS reference: its own dispatch arm
     ///   hard-errors if `[rpa] xc` is unset (the path is wired and checked for
     ///   a KS reference only; at the physical scissor, 0.36 Ha, water/cc-pVDZ/
@@ -5568,7 +5421,8 @@ impl Config {
     ///   RI-JK too. Exact 4-index J/K per iteration makes the HF reference
     ///   10-20x slower than the RI-JK PBE reference (hcl/aug-cc-pVTZ: 505 s vs
     ///   25 s) for no benefit -- the RI-JK fitting error (~uHa) is far below
-    ///   the C6 differences studied. The SCF aux stays separate from the RPA
+    ///   the C6 differences studied. Not the `pdep-rpa` gradient, whose
+    ///   reference is four-centre. The SCF aux stays separate from the RPA
     ///   correlation aux (see ferric-jk-aux-convention).
     /// * TDA/TDDFT: `[tddft] xc` (None = HF), RI-JK.
     /// * Everything else (plain HF, the MP2/CC family): no functional, no DF
@@ -5581,14 +5435,15 @@ impl Config {
         Option<ferric_scf::options::AuxBasis>,
     ) {
         let kind = self.method.kind.as_str();
+        let m = methods::entry(kind);
         let jk = || Some(ferric_scf::options::AuxBasis::default_jk());
         if let Some(functional) = self.ks_functional() {
             (Some(functional), jk(), jk())
-        } else if RPA_XC_KINDS.contains(&kind) && self.rpa.xc.is_some() {
+        } else if matches!(m.functional, Functional::Rpa) && self.rpa.xc.is_some() {
             (self.rpa.xc.clone(), jk(), jk())
-        } else if RESPONSE_JK_AUX_KINDS.contains(&kind) {
+        } else if m.fitted_hf_reference && !re_solves_reference(kind, &self.method.task) {
             (None, jk(), jk())
-        } else if matches!(kind, "tda" | "tddft") {
+        } else if m.is_tddft() {
             (self.tddft.xc.clone(), jk(), jk())
         } else {
             (None, None, None)
@@ -5620,11 +5475,13 @@ impl Config {
     /// Does this run build a Kohn-Sham integration grid at all? `[dft]
     /// grid_prune` only means something when it does.
     fn runs_a_ks_grid(&self) -> bool {
-        let kind = self.method.kind.as_str();
-        self.ks_functional().is_some()
-            || DOUBLE_HYBRID_KINDS.contains(&kind)
-            || (RPA_XC_KINDS.contains(&kind) && self.rpa.xc.is_some())
-            || (matches!(kind, "tda" | "tddft") && self.tddft.xc.is_some())
+        match methods::entry(&self.method.kind).functional {
+            Functional::HartreeFock => false,
+            Functional::Dft(_) => self.ks_functional().is_some(),
+            Functional::Rpa => self.rpa.xc.is_some(),
+            Functional::Tddft => self.tddft.xc.is_some(),
+            Functional::DoubleHybrid { .. } => true,
+        }
     }
 
     /// The run's main KS grid (`RhfConfig::dft_grid`): the `[dft]` grid keys
@@ -5637,7 +5494,7 @@ impl Config {
         prune: Option<ferric_dft::prune::PruneScheme>,
     ) -> Result<Option<ferric_dft::grid::AtomicGridConfig>, String> {
         let explicit = self.dft.grid_config(prune)?;
-        if explicit.is_some() || !matches!(self.method.kind.as_str(), "tda" | "tddft") {
+        if explicit.is_some() || !methods::entry(&self.method.kind).is_tddft() {
             return Ok(explicit);
         }
         Ok(ferric_dft::grid::response_default_grid(
@@ -5662,14 +5519,20 @@ impl Config {
     pub fn validate_dft_section(&self) -> Result<(), String> {
         let kind = self.method.kind.as_str();
         if let Some(f) = self.dft.functional.as_deref() {
-            if !SCF_KINDS.contains(&kind) && !DOUBLE_HYBRID_KINDS.contains(&kind) {
-                let hint = match kind {
-                    k if RPA_XC_KINDS.contains(&k) => {
-                        "this method's Kohn-Sham reference is selected by [rpa] xc".to_string()
-                    }
-                    "tda" | "tddft" => "the TDDFT functional is selected by [tddft] xc".to_string(),
-                    _ => format!("kind = \"{kind}\" runs on a Hartree-Fock reference"),
-                };
+            // The double hybrids warn when it is not their own.
+            let hint = match methods::entry(kind).functional {
+                Functional::Dft(_) | Functional::DoubleHybrid { .. } => None,
+                Functional::Rpa => {
+                    Some("this method's Kohn-Sham reference is selected by [rpa] xc".to_string())
+                }
+                Functional::Tddft => {
+                    Some("the TDDFT functional is selected by [tddft] xc".to_string())
+                }
+                Functional::HartreeFock => Some(format!(
+                    "kind = \"{kind}\" runs on a Hartree-Fock reference"
+                )),
+            };
+            if let Some(hint) = hint {
                 return Err(format!(
                     "[dft] functional = \"{f}\" is not used by method.kind = \"{kind}\"; the run \
                      would silently ignore it and report a result without that functional -- \
@@ -5797,51 +5660,9 @@ impl Config {
         if multiplicity <= 1 || open_shell_kinds(task).contains(&kind) {
             return Ok(());
         }
-        let hint = match kind {
-            "rhf" => "use kind = \"uhf\" or \"rohf\" for an open-shell Hartree-Fock reference \
-                      (with [dft] functional for UKS/ROKS)"
-                .to_string(),
-            "pdep-rpa" => format!(
-                "kind = \"{kind}\" accepts an open-shell molecule for task = \"energy\" only; \
-                 its task = \"{task}\" path builds an RHF reference"
-            ),
-            "gw" | "mp2-v" | "opmp3" => format!(
-                "kind = \"{kind}\" accepts an open-shell molecule, but for task = \"energy\" \
-                 only: it has no nuclear gradient, for a closed shell either"
-            ),
-            "rimp2" => format!(
-                "kind = \"rimp2\" accepts an open-shell molecule (on a UHF reference) for \
-                 task = \"energy\", \"optimize\" and \"frequencies\" only; task = \"{task}\" \
-                 has no unrestricted path"
-            ),
-            "oo-rimp2" => format!(
-                "kind = \"{kind}\" accepts an open-shell molecule (on a UHF reference) for \
-                 task = \"energy\" only; there is no unrestricted OO-MP2 nuclear gradient"
-            ),
-            "linlccd" => "open-shell LinLCCD is library-only (ferric_cc::linlccd_u::u_linlccd); \
-                 both [mp2] linlccd_integrals routes (the closed-shell RI default and \
-                 \"exact\") need a closed-shell RHF reference"
-                .to_string(),
-            "ccsd" | "ccsd(t)" => format!(
-                "kind = \"{kind}\" accepts an open-shell molecule (on a UHF reference) for \
-                 task = \"energy\" only; there is no UCCSD nuclear gradient"
-            ),
-            "ccd" | "eom-ccsd" => format!(
-                "no open-shell {} exists in ferric; for an open-shell molecule use \
-                 kind = \"ccsd\" or \"ccsd(t)\" (spin-blocked UCCSD on a UHF reference)",
-                if kind == "ccd" { "CCD" } else { "EOM-CCSD" }
-            ),
-            "rpax" => "RPAx runs on a closed-shell RHF reference only (library: \
-                       ferric_rpa::run_rpax also takes a UHF reference)"
-                .to_string(),
-            "drpa" => "dRPA (exact or local) runs on a single restricted occupied space; \
-                       no open-shell variant exists in the CLI (open-shell RPA is \
-                       kind = \"pdep-rpa\")"
-                .to_string(),
-            "wb97x-l-v" => "open-shell wB97X-L-V is library-only \
-                            (ferric_cc::double_hybrid::u_solve_wb97x_l_v)"
-                .to_string(),
-            _ => format!("no open-shell variant of kind = \"{kind}\" is available from the CLI"),
+        let hint = match methods::entry(kind).open_shell_hint {
+            Some(hint) => hint.replace("{kind}", kind).replace("{task}", task),
+            None => format!("no open-shell variant of kind = \"{kind}\" is available from the CLI"),
         };
         Err(format!(
             "method.kind = \"{kind}\" (task = \"{task}\") requires a closed-shell (restricted) \
@@ -5865,7 +5686,7 @@ impl Config {
     /// the fractional-occupation density are not one-line wire-ups there).
     pub fn validate_open_shell_scf_keys(&self, multiplicity: usize) -> Result<(), String> {
         let kind = self.method.kind.as_str();
-        if multiplicity <= 1 && !matches!(kind, "uhf" | "rohf") {
+        if multiplicity <= 1 && methods::entry(kind).solver.is_none() {
             return Ok(());
         }
         let what = if multiplicity > 1 {
@@ -5940,8 +5761,8 @@ impl Config {
     ///
     /// * `[scf] k_builder = "cosx"` + a gradient task on a kind whose
     ///   gradient does not differentiate COSX (everything except
-    ///   [`COSX_GRADIENT_KINDS`]: the RI-MP2/RPA optimizers ignore
-    ///   `k_builder`). Pairing COSX energies with an exact-exchange gradient
+    ///   [`COSX_GRADIENT_KINDS`]: the RI-MP2 and RPA gradients
+    ///   have no COSX exchange response). Pairing COSX energies with an exact-exchange gradient
     ///   steers the optimizer to the exact-exchange stationary point while its
     ///   energies come from COSX (measured on water by central FD: -8.9e-6
     ///   Ha/Bohr at STO-3G, -1.4e-5 at cc-pVDZ). RHF/RKS, UHF/UKS and
@@ -5988,13 +5809,13 @@ impl Config {
         {
             return Err(format!(
                 "[scf] k_builder = \"cosx\" is not supported with method.kind = \"{kind}\", \
-                 task = \"{task}\": this method's gradient is built from exact exchange (or \
-                 ignores k_builder), so it would not be the derivative of the COSX energy. \
+                 task = \"{task}\": this method's gradient is built from exact exchange, so it would not be the derivative of the COSX energy. \
                  COSX gradients exist for kind = \"rhf\" / \"uhf\" / \"rohf\" / \"ksdft\"; \
                  use k_builder = \"direct\" or \"link\" here, or task = \"energy\"."
             ));
         }
-        Ok(())
+        // Last, so a refusal above that says more comes first.
+        key_table::check(self)
     }
 }
 
@@ -6266,11 +6087,7 @@ impl Config {
     }
 
     /// `[scf] guess_basis` / `guess_projection`: strict parse, and refused
-    /// for a periodic `[cell]` system (the secondary-basis guess is molecular)
-    /// and for the correlated optimizers. `run_optimize` hands
-    /// `optimize_geometry_rimp2` only `rhf_config.external_potential` and
-    /// `optimize_geometry_rpa` no `RhfConfig` at all, so their per-geometry
-    /// RHF solves would never see the secondary basis.
+    /// for a periodic `[cell]` system (the secondary-basis guess is molecular).
     fn validate_guess_basis_keys(&self) -> Result<(), String> {
         self.scf.guess_basis_config()?;
         if self.scf.guess_basis.is_none() {
@@ -6282,16 +6099,6 @@ impl Config {
                         the secondary-basis guess is molecular only"
                     .into(),
             );
-        }
-        let kind = self.method.kind.as_str();
-        if is_gradient_task(&self.method.task) && matches!(kind, "rimp2" | "scs-mp2" | "pdep-rpa") {
-            return Err(format!(
-                "[scf] guess_basis is not supported with method.kind = \"{kind}\", task = \
-                 \"{}\": that gradient run builds its own RHF reference at each \
-                 geometry and never reads guess_basis, so it would be silently ignored. Remove \
-                 it, or use task = \"energy\"",
-                self.method.task
-            ));
         }
         Ok(())
     }
@@ -6411,13 +6218,15 @@ impl Config {
                      steps, so the surface being followed would not be one surface."
                 ));
             }
-            if !matches!(kind, "rhf" | "uhf" | "ksdft") {
-                let why = match kind {
-                    "rohf" => "ROHF/ROKS has no implemented orbital Hessian (the Roothaan \
-                               open-shell Hessian is a third operator), so there is no \
-                               descent to follow"
-                        .to_string(),
-                    _ => format!("kind = \"{kind}\" does not run the descent-capable SCF"),
+            let m = methods::entry(kind);
+            if !m.is_rhf_or_uhf_solver() {
+                let why = if m.is_scf() {
+                    "ROHF/ROKS has no implemented orbital Hessian (the Roothaan \
+                     open-shell Hessian is a third operator), so there is no \
+                     descent to follow"
+                        .to_string()
+                } else {
+                    format!("kind = \"{kind}\" does not run the descent-capable SCF")
                 };
                 return Err(format!(
                     "[scf] stability_descent is honoured by kind = \"rhf\", \"uhf\" and \
@@ -6454,18 +6263,20 @@ impl Config {
             ));
         }
         let kind = self.dispatch_kind(self.molecule.multiplicity);
-        let why = match kind {
-            "rhf" | "ksdft" | "uhf" | "rohf" => Some(
+        let m = methods::entry(kind);
+        let why = if m.is_scf() {
+            Some(
                 "an SCF kind converges through its own route (the rhf/ksdft convergence \
                  ladder, or the UHF/ROHF driver), which the correlated kinds do not take, \
                  so its reference would be refused by every correlated run; save the \
                  reference from the first correlated run instead",
-            ),
-            "wb97x-l-v" | "b2plyp" | "dsd-pbep86" => {
-                Some("a double hybrid converges its own Kohn-Sham reference")
-            }
-            "casscf" | "nevpt2" | "opmp3" => Some("this kind runs its own reference SCF"),
-            _ => None,
+            )
+        } else if m.is_double_hybrid() {
+            Some("a double hybrid converges its own Kohn-Sham reference")
+        } else if m.keys.is_none() {
+            Some("this kind runs its own reference SCF")
+        } else {
+            None
         };
         if let Some(why) = why {
             return Err(format!(
@@ -6508,7 +6319,8 @@ impl Config {
         // A solvated reference under linear response needs the solvent's own
         // response term; it is built for IEF-PCM (`[pcm]`), not for COSMO.
         // Fixed charges (`[external_potential]`, `[qmmm]`) need none.
-        if self.cosmo.is_some() && matches!(kind, "tda" | "tddft") {
+        let td = methods::entry(kind).is_tddft();
+        if self.cosmo.is_some() && td {
             return Err(format!(
                 "[cosmo] is not supported with method.kind = \"{kind}\": the roots would come \
                  from a solvated reference with no solvent response term in the linear-response \
@@ -6516,7 +6328,6 @@ impl Config {
                  [external_potential] or [qmmm] are supported too."
             ));
         }
-        let td = matches!(kind, "tda" | "tddft");
         if self.pcm.as_ref().is_some_and(|p| p.eps_optical.is_some()) && !td {
             return Err(format!(
                 "[pcm] eps_optical is the optical dielectric of the TDDFT response and is read \
@@ -6558,8 +6369,8 @@ impl Config {
         }
 
         if kind == "rs-mp2-rpa" {
-            self.rpa
-                .validate_rs_mp2_rpa_keys(self.local_model()?.is_some())?;
+            self.local_model()?;
+            key_table::check_section(self, "rpa")?;
         }
         self.mp2.validate_rs_scan_keys(kind)?;
         self.mp2.validate_rs_rings(kind)?;
@@ -6693,7 +6504,7 @@ impl Config {
                  polarized energy. Python run_qmmm carries the polarizable gradient."
             ));
         }
-        if !matches!(kind, "rhf" | "uhf" | "ksdft") {
+        if !methods::entry(kind).is_rhf_or_uhf_solver() {
             return Err(format!(
                 "[qmmm] polarizabilities_angstrom3 is wired for method.kind = \"rhf\", \
                  \"uhf\" and \"ksdft\" (with [dft] functional for KS) only; kind = \"{kind}\" \
@@ -6746,7 +6557,7 @@ impl Config {
 
     /// The rules of `[ri]` and `[mp2] cdd_*`. Each refusal is a key a run
     /// would otherwise silently ignore, or a combination no code path
-    /// implements: `[ri]` outside [`RI_KINDS`]; and, for the erfc fit,
+    /// implements: `[ri]` on a kind without a fit choice; and, for the erfc fit,
     /// `task != "energy"` (no omega-RI gradient), a local `[local]` scheme,
     /// open-shell `rimp2` /
     /// `laplace-*` (closed-shell drivers only), or on `pdep-rpa` with an NPZ
@@ -6810,15 +6621,11 @@ impl Config {
         let Some(ri) = &self.ri else {
             return Ok(());
         };
-        if !RI_KINDS.contains(&kind) {
+        if !methods::entry(kind).ri {
             return Err(format!(
                 "[ri] applies to method.kind = {} only; kind = \"{kind}\" would silently \
                  ignore it. Remove [ri].",
-                RI_KINDS
-                    .iter()
-                    .map(|k| format!("\"{k}\""))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                methods::quoted(|m| m.ri)
             ));
         }
         if ri.fit()?.is_coulomb() {
@@ -6881,6 +6688,21 @@ impl Config {
                     .to_string(),
             );
         }
+        if kind == "linlccd" && self.molecule.multiplicity > 1 {
+            // The open-shell route is `ferric_cc::linlccd_u`: RI integrals, and
+            // the variants with an independent (PySCF + numpy) reference test.
+            if exact {
+                return Err(
+                    "[mp2] linlccd_integrals = \"exact\" is closed-shell only (the open-shell \
+                     LinLCCD, ferric_cc::linlccd_u, runs on RI integrals); the molecule has \
+                     multiplicity > 1"
+                        .to_string(),
+                );
+            }
+            ferric_cc::linlccd_u::check_exposed_variant(self.mp2.linlccd_variant()?).map_err(
+                |e| format!("[mp2] linlccd_variant: {e} (the molecule has multiplicity > 1)"),
+            )?;
+        }
         Ok(exact)
     }
 
@@ -6889,7 +6711,7 @@ impl Config {
     /// would otherwise silently ignore, or a combination no code path
     /// implements:
     ///
-    /// * `[local]` on a kind outside [`LOCAL_KINDS`];
+    /// * `[local]` on a kind without a local approximation;
     /// * `eps_sweep` on anything but `drpa`, `integral_direct` on anything but
     ///   `rimp2`;
     /// * a local run with `task != "energy"` (no local gradient exists) or an
@@ -6897,54 +6719,23 @@ impl Config {
     ///   occupied space);
     /// * `[mp2] linlccd_variant` or `linlccd_integrals` on any kind but
     ///   `linlccd`, and `linlccd_integrals = "exact"` with `[local]`;
-    /// * any other `[mp2]` key on `drpa`, `rpax`, `linlccd` or a local `rimp2`, which
-    ///   read only `auxbasis` and `frozen_core` (plus `linlccd_variant` and
-    ///   `linlccd_integrals` for `linlccd`, and no `auxbasis` on its exact
-    ///   route; [`mp2_reads`]). The set of keys a file wrote comes from serde
-    ///   ([`Mp2Cfg::set_keys`]), so a new `[mp2]` field is covered without
-    ///   touching this list.
+    /// * an `[mp2]` key the local method or the exact LinLCCD does not read
+    ///   (`crate::key_table`; other runs are checked by
+    ///   [`Config::validate_task_compat`]).
     pub fn validate_local(&self) -> Result<(), String> {
         let kind = self.method.kind.as_str();
         let task = self.method.task.as_str();
-        if self.local.is_some() && !LOCAL_KINDS.contains(&kind) {
+        if self.local.is_some() && !methods::entry(kind).local {
             return Err(format!(
                 "[local] applies to method.kind = {} only; kind = \"{kind}\" has no local \
                  approximation, so the section would be silently ignored. Remove [local].",
-                LOCAL_KINDS
-                    .iter()
-                    .map(|k| format!("\"{k}\""))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                methods::quoted(|m| m.local)
             ));
         }
         let model = self.local_model()?;
         let exact_linlccd = self.linlccd_key_scope(kind, model.is_some())?;
-        if let Some((read, reads_phrase)) = mp2_reads(kind, model.is_some(), exact_linlccd) {
-            let stray: Vec<String> = self
-                .mp2
-                .set_keys()
-                .into_iter()
-                .filter(|k| !read.contains(&k.as_str()))
-                .collect();
-            if !stray.is_empty() {
-                let what = match (kind, &model) {
-                    (_, Some(_)) => format!("the local (amplitude-threshold) {kind}"),
-                    _ => format!("kind = \"{kind}\""),
-                };
-                let kappa_hint = if kind == "rimp2" && stray.iter().any(|k| k == "kappa") {
-                    " (kappa-regularized MP2 exists for the exact rimp2 only)"
-                } else {
-                    ""
-                };
-                return Err(format!(
-                    "[mp2] {} {} not read by {what}, which reads only [mp2] {}; the run \
-                     would silently ignore {}{kappa_hint}",
-                    stray.join(", "),
-                    if stray.len() == 1 { "is" } else { "are" },
-                    reads_phrase,
-                    if stray.len() == 1 { "it" } else { "them" },
-                ));
-            }
+        if model.is_some() || exact_linlccd {
+            key_table::check_section(self, "mp2")?;
         }
         let Some(model) = model else {
             return Ok(());
@@ -7059,7 +6850,7 @@ mod compat_guard_tests {
 
     /// The kinds with an open-shell route for `task = "energy"`, spelled out
     /// here independently of `OPEN_SHELL_ENERGY_KINDS`.
-    const OPEN_SHELL_ENERGY_EXPECTED: [&str; 20] = [
+    const OPEN_SHELL_ENERGY_EXPECTED: [&str; 23] = [
         "uhf",
         "rohf",
         "ksdft",
@@ -7080,6 +6871,9 @@ mod compat_guard_tests {
         "ccsd",
         "ccsd(t)",
         "opmp3",
+        "mp3",
+        "linlccd",
+        "rpax",
     ];
 
     fn cfg(kind: &str, task: &str, extra: &str) -> Config {
@@ -7129,6 +6923,11 @@ mod compat_guard_tests {
         for (kind, extra, want) in cases {
             let got = cfg(kind, "energy", extra).scf_xc_and_aux_defaults();
             assert_eq!(got, want, "{kind} with {extra:?}");
+        }
+        // RI-JK for the energy; the gradient's own reference is four-centre.
+        for (task, aux) in [("energy", jk()), ("optimize", None), ("frequencies", None)] {
+            let got = cfg("pdep-rpa", task, "").scf_xc_and_aux_defaults();
+            assert_eq!(got, (None, aux.clone(), aux), "pdep-rpa {task}");
         }
     }
 
@@ -7226,7 +7025,7 @@ mod compat_guard_tests {
     /// Pre-fix, every one of these ran and reported a result WITHOUT the key
     /// (e.g. `rimp2` + PBE printed the RHF-based RI-MP2 energy). If
     /// `validate_dft_section` is reverted to `Ok(())`, every `expect_err`
-    /// below panics; if `SCF_KINDS` grew to include a correlated kind, that
+    /// below panics; if a correlated kind became an SCF kind in the table, that
     /// kind's `expect_err` panics.
     #[test]
     fn dft_keys_a_kind_never_reads_are_refused() {
@@ -7500,11 +7299,9 @@ mod compat_guard_tests {
     fn closed_shell_kinds_refuse_an_open_shell_molecule() {
         for kind in [
             "rhf",
-            "mp3",
             "ccd",
             "eom-ccsd",
             "drpa",
-            "linlccd",
             "laplace-mp2",
             "bse-tda",
             "wb97x-l-v",
@@ -7674,6 +7471,45 @@ mod compat_guard_tests {
                 assert!(e.contains(kind) && e.contains("d3bj"), "{spec}: {e}");
             }
         }
+    }
+
+    /// mp3, linlccd and rpax take an open-shell molecule for the energy task
+    /// only (no gradient), and the open-shell LinLCCD refuses what has no
+    /// independent reference: `full`, the exact-integral route and `[local]`.
+    #[test]
+    fn open_shell_mp3_linlccd_rpax_are_energy_only_and_linlccd_refuses_full() {
+        for kind in ["mp3", "linlccd", "rpax"] {
+            assert!(cfg(kind, "energy", "").validate_multiplicity(2).is_ok());
+            for task in ["optimize", "frequencies"] {
+                let e = cfg(kind, task, "").validate_multiplicity(2).unwrap_err();
+                assert!(e.contains("task = \"energy\" only"), "{kind}/{task}: {e}");
+            }
+        }
+        let open = |extra: &str| {
+            let mut c = cfg("linlccd", "energy", extra);
+            c.molecule.multiplicity = 2;
+            c.validate_local()
+        };
+        assert!(open("").is_ok());
+        assert!(open("[mp2]\nlinlccd_variant = \"hh\"\n").is_ok());
+        assert!(open("[mp2]\nlinlccd_variant = \"drivers-only\"\n").is_ok());
+        for (extra, what) in [
+            ("[mp2]\nlinlccd_variant = \"full\"\n", "full"),
+            ("[mp2]\nlinlccd_integrals = \"exact\"\n", "exact"),
+            (
+                "[local]\nscheme = \"amplitude-threshold\"\neps = 1e-4\n",
+                "multiplicity",
+            ),
+        ] {
+            let e = open(extra).unwrap_err();
+            assert!(e.contains(what), "{extra}: {e}");
+        }
+        // Closed-shell keeps both.
+        assert!(
+            cfg("linlccd", "energy", "[mp2]\nlinlccd_variant = \"full\"\n")
+                .validate_local()
+                .is_ok()
+        );
     }
 
     /// rimp2, scs-mp2, att-rimp2 and scs-mp2-2terfc optimize an open shell on
@@ -9009,7 +8845,7 @@ mod compat_guard_tests {
         );
         // [mp2] keys the local rimp2 does not read
         let e = ok("rimp2", &format!("{at}[mp2]\nkappa = 1.45\n")).unwrap_err();
-        assert!(e.contains("kappa") && e.contains("exact rimp2 only"), "{e}");
+        assert!(e.contains("kappa") && e.contains("without [local]"), "{e}");
         assert_eq!(ok("rimp2", "[mp2]\nkappa = 1.45\n"), Ok(()));
         let e = ok("rimp2", &format!("{at}[mp2]\nc_os = 1.2\n")).unwrap_err();
         assert!(e.contains("c_os"), "{e}");
@@ -9093,9 +8929,21 @@ fn scf_energy_conv_written(text: &str) -> bool {
         .is_some_and(|raw| raw_keys(&raw, "scf").contains(&"energy_conv"))
 }
 
+/// The keys the raw TOML text writes in each of its tables.
+pub(crate) fn written_keys(text: &str) -> BTreeMap<String, Vec<String>> {
+    let raw: toml::Table = toml::from_str(text).unwrap_or_default();
+    raw.into_iter()
+        .filter_map(|(section, v)| match v {
+            toml::Value::Table(t) => Some((section, t.into_iter().map(|(k, _)| k).collect())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The post-parse checks of [`load_config`], and the `[cell]` and `[cas]`
 /// plans (which need the raw TOML to see which keys were actually written).
 fn validate_loaded(cfg: &mut Config, text: &str) -> Result<(), String> {
+    cfg.written_keys = written_keys(text);
     cfg.validate_loaded_values()?;
     cfg.scf.energy_conv_set = scf_energy_conv_written(text);
     if cfg.cell.is_some() {
@@ -9523,9 +9371,6 @@ pub struct PeriodicPlan {
     pub stress: bool,
 }
 
-/// The method kinds `[cell]` accepts.
-pub const PERIODIC_METHOD_KINDS: &[&str] = &["rhf", "uhf", "rohf", "ksdft", "rimp2", "pdep-rpa"];
-
 /// `method.kind` (+ `[dft] functional`, multiplicity) -> periodic route,
 /// mirroring the molecular `Config::dispatch_kind`: `rhf`/`uhf`/`rohf` with a
 /// functional are RKS/UKS/ROKS, `ksdft` is RKS (UKS for an open shell),
@@ -9535,44 +9380,32 @@ fn periodic_route(
     functional: Option<&str>,
     multiplicity: usize,
 ) -> Result<(PeriodicRoute, Option<String>), String> {
-    let f = functional.map(str::to_string);
-    let route = match kind {
-        "rhf" if f.is_some() => PeriodicRoute::Rks,
-        "rhf" => PeriodicRoute::Rhf,
-        "uhf" if f.is_some() => PeriodicRoute::Uks,
-        "uhf" => PeriodicRoute::Uhf,
-        "rohf" if f.is_some() => PeriodicRoute::Roks,
-        "rohf" => PeriodicRoute::Rohf,
-        "ksdft" => {
-            let f = Some(f.unwrap_or_else(|| "LDA".into()));
-            let r = if multiplicity > 1 {
-                PeriodicRoute::Uks
-            } else {
-                PeriodicRoute::Rks
-            };
-            return Ok((r, f));
-        }
-        "rimp2" | "pdep-rpa" if f.is_some() => {
+    let m = methods::entry(kind);
+    let Some(routes) = m.periodic else {
+        return Err(format!(
+            "method.kind = \"{kind}\" is not implemented for periodic systems ([cell] is \
+             present). Periodic kinds: {}",
+            methods::quoted(|m| m.periodic.is_some())
+        ));
+    };
+    let default = match m.functional {
+        Functional::Dft(default) => default,
+        _ => None,
+    };
+    let functional = functional.or(default).map(str::to_string);
+    let route = match (&functional, routes.ks) {
+        (None, _) => routes.hf,
+        (Some(_), None) => {
             return Err(format!(
                 "[dft] functional is not read by periodic method.kind = \"{kind}\" (its \
                  reference is periodic RHF); remove it"
             ))
         }
-        "rimp2" => PeriodicRoute::Mp2,
-        "pdep-rpa" => PeriodicRoute::Drpa,
-        other => {
-            return Err(format!(
-                "method.kind = \"{other}\" is not implemented for periodic systems ([cell] is \
-                 present). Periodic kinds: {}",
-                PERIODIC_METHOD_KINDS
-                    .iter()
-                    .map(|k| format!("\"{k}\""))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))
-        }
+        // `ksdft` picks its shell from the multiplicity.
+        (Some(_), Some(_)) if default.is_some() && multiplicity > 1 => PeriodicRoute::Uks,
+        (Some(_), Some(ks)) => ks,
     };
-    Ok((route, f))
+    Ok((route, functional))
 }
 
 /// The keys written in the raw TOML table `section` (empty if absent).
@@ -13169,86 +13002,45 @@ json = [1, 2]
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `[scf] guess_basis` with the correlated optimizers is refused: the
-    /// RI-MP2 and PDEP-RPA geometry optimizers build their own RHF at each
-    /// geometry without the caller's `RhfConfig`, so the key would be
-    /// silently ignored. The same kinds with `task = "energy"`, and the SCF
-    /// kinds with `task = "optimize"`, still accept it.
+    /// `[scf] guess_basis` passes on every molecular run, the correlated
+    /// gradients included: they solve their reference on the run's settings.
     #[test]
-    fn guess_basis_is_refused_by_the_correlated_optimizers() {
-        let cfg = |kind: &str, task: &str| {
-            let src = format!(
+    fn guess_basis_is_accepted_by_the_optimizers() {
+        for kind in ["rhf", "ksdft", "uhf", "rohf", "rimp2", "pdep-rpa"] {
+            let c: Config = toml::from_str(&format!(
                 "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n[basis]\nname = \"sto-3g\"\n\
-                 [method]\nkind = \"{kind}\"\ntask = \"{task}\"\n[scf]\nguess_basis = \"sto-3g\"\n"
-            );
-            toml::from_str::<Config>(&src).expect("test config must parse")
-        };
-        for kind in ["rimp2", "pdep-rpa"] {
-            let e = cfg(kind, "optimize")
-                .validate_guess_basis_keys()
-                .expect_err("guess_basis must be refused on this optimizer");
-            assert!(
-                e.contains("[scf] guess_basis") && e.contains(kind) && e.contains("optimize"),
-                "{e}"
-            );
-            assert_eq!(cfg(kind, "energy").validate_guess_basis_keys(), Ok(()));
-        }
-        for kind in ["rhf", "ksdft", "uhf", "rohf"] {
-            assert_eq!(cfg(kind, "optimize").validate_guess_basis_keys(), Ok(()));
+                 [method]\nkind = \"{kind}\"\ntask = \"optimize\"\n[scf]\nguess_basis = \"sto-3g\"\n"
+            ))
+            .expect("test config must parse");
+            assert_eq!(c.validate_guess_basis_keys(), Ok(()), "{kind}");
         }
     }
 
-    /// The `[scf]` J/K keys the re-solving gradient routes do not carry are
-    /// named (in a fixed order) on their `optimize` / `frequencies` runs
-    /// only; `jk_digest`, an unset key and a default `integral_thresh` are
-    /// not, and nothing is said for the energy or for other kinds.
+    /// The correlated gradients warn about an explicit `density_conv` looser
+    /// than their default, and about nothing else.
     #[test]
-    fn uncarried_gradient_scf_keys_are_named_on_the_resolving_gradient_runs() {
-        let cfg = |kind: &str, task: &str, scf: &str| {
-            let src = format!(
+    fn a_loose_gradient_density_conv_warns() {
+        let warning = |kind: &str, task: &str, scf: &str| {
+            let text = format!(
                 "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n[basis]\nname = \"sto-3g\"\n\
                  [method]\nkind = \"{kind}\"\ntask = \"{task}\"\n[scf]\n{scf}"
             );
-            toml::from_str::<Config>(&src).expect("test config must parse")
+            let mut c: Config = toml::from_str(&text).expect("test config must parse");
+            c.written_keys = written_keys(&text);
+            c.loose_gradient_density_conv_warning()
         };
-        let all = "gc_rotation = \"off\"\nk_builder = \"link\"\nscreening = \"csam\"\n\
-                   eri = \"direct\"\nintegral_thresh = 1e-11\njk_digest = \"legacy\"\n";
-        let named = [
-            "gc_rotation",
-            "k_builder",
-            "screening",
-            "eri",
-            "integral_thresh",
-        ];
-        for kind in RESOLVING_GRADIENT_KINDS {
+        for kind in methods::kinds(|m| re_solves_reference(m.kind, "optimize")) {
             for task in ["optimize", "frequencies"] {
-                let c = cfg(kind, task, all);
-                assert_eq!(c.uncarried_gradient_scf_keys(), named, "{kind} {task}");
-                let w = c.uncarried_gradient_scf_warning().unwrap();
-                for key in named {
-                    assert!(w.contains(&format!("[scf] {key}")), "{w}");
+                // The energy default, written out, is an explicit value here.
+                let w = warning(kind, task, "density_conv = 1e-6\n").expect(kind);
+                assert!(w.contains("[scf] density_conv"), "{w}");
+                for quiet in ["", "density_conv = 1e-9\n", "density_conv = 1e-10\n"] {
+                    assert_eq!(warning(kind, task, quiet), None, "{kind} {task} {quiet}");
                 }
-                assert!(!w.contains("[scf] jk_digest,"), "{w}");
-                assert!(w.contains(kind) && w.contains(task), "{w}");
-                let one = cfg(kind, task, "eri = \"direct\"\n");
-                assert_eq!(one.uncarried_gradient_scf_keys(), ["eri"]);
-                assert!(one
-                    .uncarried_gradient_scf_warning()
-                    .unwrap()
-                    .starts_with("[scf] eri does not reach the SCFs"));
-                let quiet = cfg(kind, task, "jk_digest = \"pair\"\n");
-                assert!(quiet.uncarried_gradient_scf_keys().is_empty());
-                assert_eq!(quiet.uncarried_gradient_scf_warning(), None);
             }
-            assert!(cfg(kind, "energy", all)
-                .uncarried_gradient_scf_keys()
-                .is_empty());
+            assert_eq!(warning(kind, "energy", "density_conv = 1e-5\n"), None);
         }
-        for kind in ["rhf", "oo-rimp2", "uhf"] {
-            assert!(cfg(kind, "optimize", all)
-                .uncarried_gradient_scf_keys()
-                .is_empty());
-        }
+        assert_eq!(warning("rhf", "optimize", "density_conv = 1e-5\n"), None);
     }
 
     /// `[scf] jk_digest` passes validation on every geometry run that
@@ -13995,7 +13787,7 @@ mp2v_vv10_damping = "terfc"
             ..Mp2Cfg::default()
         };
         let att = mp2.build_att_vv10_config(&water(), None).unwrap();
-        let expect_bohr_inv = 4.0 * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+        let expect_bohr_inv = 4.0 * ferric_core::units::BOHR_INV_PER_ANG_INV;
         assert_eq!(att.omega, Some(expect_bohr_inv));
         // ~2.117 Bohr⁻¹; 7.56 would mean the conversion inverted.
         assert!(
@@ -17294,42 +17086,6 @@ mod cli_wired_keys_tests {
             &cfg("pdep-rpa", "energy", 2, "[gw]\nreference = \"rohf\"\n"),
             "\"gw\" only",
         );
-    }
-
-    /// Every kind defaulting to RI-JK for its HF reference is a kind `run()`
-    /// accepts; a name outside `SUPPORTED_METHOD_KINDS` would be a dead entry.
-    #[test]
-    fn response_jk_aux_kinds_are_all_supported_method_kinds() {
-        for kind in RESPONSE_JK_AUX_KINDS {
-            assert!(
-                crate::SUPPORTED_METHOD_KINDS.contains(kind),
-                "RESPONSE_JK_AUX_KINDS lists \"{kind}\", which is not a supported method.kind"
-            );
-        }
-    }
-
-    /// Every kind whose `[scf] jk` / `jk_aux` select the reference SCF is a
-    /// kind `run()` accepts.
-    #[test]
-    fn scf_jk_kinds_are_all_supported_method_kinds() {
-        for kind in SCF_JK_KINDS {
-            assert!(
-                crate::SUPPORTED_METHOD_KINDS.contains(kind),
-                "SCF_JK_KINDS lists \"{kind}\", which is not a supported method.kind"
-            );
-        }
-    }
-
-    /// Every kind whose reference `[rpa] xc` selects is a kind `run()`
-    /// accepts; a name outside `SUPPORTED_METHOD_KINDS` would be a dead entry.
-    #[test]
-    fn rpa_xc_kinds_are_all_supported_method_kinds() {
-        for kind in RPA_XC_KINDS {
-            assert!(
-                crate::SUPPORTED_METHOD_KINDS.contains(kind),
-                "RPA_XC_KINDS lists \"{kind}\", which is not a supported method.kind"
-            );
-        }
     }
 }
 

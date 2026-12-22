@@ -1126,7 +1126,9 @@ pub fn run_casscf(
             "CASSCF requires a restricted (closed-shell) RHF reference".to_string(),
         ));
     }
-    let c0 = rhf.mos_r().clone();
+    // A lindep-padded zero column is not an orbital: rotating an occupied or
+    // active orbital into it only shrinks that orbital's norm.
+    let c0 = ferric_core::orbitals::retained_mos(rhf.mos_r())?.into_owned();
     let problem = CasScfProblem::new(mol, prep, c0.ncols(), config)?;
     optimize(&problem, c0, config)
 }

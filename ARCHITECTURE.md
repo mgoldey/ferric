@@ -1066,9 +1066,13 @@ Done:
    `impl Into<RpaGradientRoute>`, so a bare `RpaGradientMethod` still
    means "unset"; the reference, every displaced finite-difference RHF and
    the analytic Z-vector follow it). The CLI fills both from
-   `[scf] jk_digest` (PR #717 refused the key there) and warns about the
-   `[scf]` keys those routes do not carry (`uncarried_gradient_scf_keys`,
-   see 16 under Next); Python leaves them unset. Neither `jk_digest` nor
+   `[scf] jk_digest` (PR #717 refused the key there), with every other
+   setting of the reference SCF (`ReferenceScf`, carried by both
+   `ScfJk::with_reference` and `RpaGradientRoute::with_reference`; the
+   config is the one `try_scf_config` lowers for the energy and the
+   certificate). What the gradients do not differentiate (smearing, MOM,
+   a functional, COSX, ...) is refused by
+   `refuse_unsupported_correlated_reference`. Neither `jk_digest` nor
    `gc_rotation` is an `exact_route_key` any more: they no longer move an
    omitted `[scf] jk` off the RI-JK default (#714 and #717 had added
    them), so they change only the last bits of whatever four-centre builds
@@ -1418,38 +1422,11 @@ Next, each as its own PR following the patterns above:
       `stability_descent`); typing them needs an overload per refusal or
       `None`-typed parameters, checked against the binding.
 
-16. The rest of `[scf]` on the two re-solving gradient routes. The
-    RI-MP2-family (`rimp2`, `scs-mp2`, `att-rimp2`, `scs-mp2-2terfc`) and
-    `pdep-rpa` `optimize` / `frequencies` gradients re-solve their
-    reference at each geometry from `RhfConfig::gradient_reference` plus
-    the J/K route (`jk` / `jk_aux` for the RI-MP2 family; `pdep-rpa` is
-    always four-centre), `jk_digest` and `gc_kernel`. These runs solve no shared SCF
-    before the gradient loop (`try_run` dispatches to `run_optimize` /
-    `run_frequencies` first), so `gc_rotation`, `k_builder`, `screening`,
-    `eri` and `integral_thresh` reach only the certificate's reference SCF
-    at the final geometry (`task_reference_certificate`), never the
-    energies and gradients; so do the
-    convergence and stabilisation settings (`max_iter`, `energy_conv`,
-    `level_shift`, DIIS and guess options; `density_conv` is the fixed
-    1e-9 of the gradient reference). Today the CLI warns about
-    the five J/K keys (`uncarried_gradient_scf_keys`). Carrying them means
-    replacing `ScfJk::{jk_digest, gc_kernel}` and `RpaGradientRoute`'s two (`ReferenceJk`) by one
-    reference-settings bundle (say `ReferenceScf { gc_rotation, k_builder,
-    screening, eri, integral_thresh, jk_digest, gc_kernel, .. }`, applied to the
-    per-geometry `RhfConfig` by one method, the same bundle in both
-    crates) and checking each key's consumers on these routes:
-    `screening` must reach `SchwarzBounds::compute_for_screening` where the
-    drivers now call `compute`, which also changes the response and the
-    two-electron derivative terms that reuse those bounds; `k_builder`
-    needs a decision per builder (COSX is already refused on these
-    gradient tasks; a LinK reference would meet the four-centre
-    `ResponseJk`, equal only to LinK's screening threshold, so it needs its
-    own consistency bar or a refusal); `gc_rotation` reaches the response
-    through `GcSlot` once the SCF records it; `eri = "incore"` needs the
-    store's budget, which the exact route takes from the environment, not
-    `[memory]`; `integral_thresh` changes the response's screening too.
-    Each carried key wants a config-vs-variable bitwise test like the
-    digest's, and the warning goes once every key is carried (or refused).
+16. The DF-guess switch on the geometry drivers. `[scf] df_guess = false`
+    and `df_guess_aux` do not reach the per-geometry SCFs of the
+    optimizers (`geometry_df_guess_warning`); the converged SCF is the
+    same, only the iteration count differs. Give `ScfWarmStart` both
+    settings in every driver and drop the warning.
 
 17. `[scf] gc_kernel` defaults to `auto` since 2026-12-06 (the
     shared-primitive `(ss|ss)` / `(ss|sp)` kernel of the rotated direct

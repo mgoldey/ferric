@@ -8,19 +8,14 @@
 //! last bits that agree to roundoff.
 //!
 //! The four-centre reference of a small molecule normally runs on the
-//! in-core ERI store, which no digest reaches, so every run gets a memory
-//! budget (`FERRIC_MEM_BUDGET_GB`, about 107 kB) whose quarter the store of
-//! water / 6-31G (33 kB) exceeds, and `eri = "auto"` builds J/K direct.
-//! This couples the test to the auto rule's budget fraction
-//! (`incore_jk::AUTO_BUDGET_DIVISOR`) and to that store size: should either
-//! change so the store fits, the pair and legacy runs would become bitwise
-//! one and the "config pair is bitwise legacy" assert would say so.
-//! `[memory] budget_gb` gives the correlation part its own budget.
+//! in-core ERI store, which no digest reaches, so the runs set `eri =
+//! "direct"`, which the per-geometry references follow too. Should they not,
+//! the pair and legacy runs become bitwise one and the "config pair is
+//! bitwise legacy" assert says so.
 //!
 //! The same holds for `[scf] gc_kernel` (`ScfJk::gc_kernel`,
 //! `RpaGradientRoute::gc_kernel`), checked in cc-pVDZ, whose reference runs
-//! the contraction-rotated walk the kernel acts on (water / cc-pVDZ's store,
-//! 361 kB, also exceeds the budget's quarter).
+//! the contraction-rotated walk the kernel acts on.
 //!
 //! `rimp2` names `jk = "exact"` so its gradient route is four-centre (an
 //! omitted `jk` is RI-JK, on which the digest is inert); the last test
@@ -104,7 +99,6 @@ fn run_env(tag: &str, body: &str, envs: &[(&str, &str)]) -> Vec<serde_json::Valu
         .current_dir(&root)
         .env("OPENBLAS_NUM_THREADS", "1")
         .env("RAYON_NUM_THREADS", "2")
-        .env("FERRIC_MEM_BUDGET_GB", "0.0001")
         .env_remove("FERRIC_JK_DIGEST")
         .env_remove("FERRIC_GC_KERNEL");
     for (k, v) in envs {
@@ -234,22 +228,22 @@ fn check_kernel(kind: &str, exact: &str) {
 
 #[test]
 fn gc_kernel_reaches_the_rimp2_optimize_scfs() {
-    check_kernel("rimp2", "jk = \"exact\"\n");
+    check_kernel("rimp2", "jk = \"exact\"\neri = \"direct\"\n");
 }
 
 #[test]
 fn gc_kernel_reaches_the_pdep_rpa_optimize_scfs() {
-    check_kernel("pdep-rpa", "");
+    check_kernel("pdep-rpa", "eri = \"direct\"\n");
 }
 
 #[test]
 fn jk_digest_reaches_the_rimp2_optimize_scfs() {
-    check("rimp2", "jk = \"exact\"\n");
+    check("rimp2", "jk = \"exact\"\neri = \"direct\"\n");
 }
 
 #[test]
 fn jk_digest_reaches_the_pdep_rpa_optimize_scfs() {
-    check("pdep-rpa", "");
+    check("pdep-rpa", "eri = \"direct\"\n");
 }
 
 /// `jk_digest` does not change the J/K route: an `rimp2` optimize with `jk`

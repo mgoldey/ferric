@@ -42,7 +42,7 @@ pub struct RpaOptimizeResult {
 /// Optimize a molecular geometry on the RPA PES, the gradient from
 /// `gradient` (a central finite difference of the total RPA energy with a
 /// fresh RHF + PDEP-RPA at every displaced point, or the analytic gradient;
-/// an [`RpaGradientRoute`] also carries the reference RHF's J/K digest).
+/// an [`RpaGradientRoute`] also carries the reference RHF's settings).
 ///
 /// The search is [`ferric_scf::optimize::optimize_geometry_with_energy_gradient`]:
 /// the energy and gradient at a geometry are the closure below, and
@@ -63,7 +63,15 @@ pub fn optimize_geometry_rpa(
     // (`opt_config.scf_warm_start`, see `ferric_scf::warm_start`).
     let mut warm = ScfWarmStart::new(opt_config.scf_warm_start);
     let out = optimize_geometry_with_energy_gradient(mol, opt_config, |m| {
-        total_rpa_gradient_by(m, obs_basis, aux_basis, op, rpa_config, gradient, &mut warm)
+        total_rpa_gradient_by(
+            m,
+            obs_basis,
+            aux_basis,
+            op,
+            rpa_config,
+            gradient.clone(),
+            &mut warm,
+        )
     })?;
     if let Some(line) = warm.summary() {
         println!("{line}");

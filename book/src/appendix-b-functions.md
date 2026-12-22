@@ -238,11 +238,14 @@ The text also has 2160 distinct backticked snake_case names that are not in this
 | `ferric-core/src/mol.rs::nuclear_repulsion` | function | [2.1](02-molecules-and-numerics/01-molecule.md) |
 | `ferric-core/src/mol.rs::parse_xyz` | function | [2.1](02-molecules-and-numerics/01-molecule.md) |
 | `ferric-core/src/mol.rs::validate_electron_multiplicity_parity` | function | [2.1](02-molecules-and-numerics/01-molecule.md) |
+| `ferric-core/src/orbitals.rs::active_occ` | function | [Notation](00-notation.md), [2.1](02-molecules-and-numerics/01-molecule.md), [10.1](10-mp2/01-closed-shell-ri-mp2.md) |
+| `ferric-core/src/orbitals.rs::active_vir` | function | [Notation](00-notation.md) |
 | `ferric-core/src/parallel.rs::aux_band` | function | [11.7](11-rimp2-algorithms/07-distributed-rimp2.md) |
 | `ferric-core/src/parallel.rs::aux_band_for` | function | [11.7](11-rimp2-algorithms/07-distributed-rimp2.md) |
 | `ferric-core/src/parallel.rs::threads_per_rank` | function | [11.7](11-rimp2-algorithms/07-distributed-rimp2.md) |
 | `ferric-core/src/special.rs::erf` | function | [25.3](25-dispersion/03-mbd.md) |
 | `ferric-core/src/units.rs::ANGSTROM_TO_BOHR` | constant | [2.1](02-molecules-and-numerics/01-molecule.md) |
+| `ferric-core/src/units.rs::BOHR_INV_PER_ANG_INV` | constant | [Notation](00-notation.md) |
 | `ferric-core/src/units.rs::BOHR_RADIUS_ANGSTROM` | constant | [Notation](00-notation.md), [2.1](02-molecules-and-numerics/01-molecule.md) |
 | `ferric-core/src/units.rs::BOHR_TO_ANGSTROM` | constant | [Notation](00-notation.md), [2.1](02-molecules-and-numerics/01-molecule.md) |
 | `ferric-core/src/units.rs::HARTREE_JOULE` | constant | [Notation](00-notation.md) |
@@ -633,7 +636,6 @@ The text also has 2160 distinct backticked snake_case names that are not in this
 | `ferric-mp2/src/att_vv10.rs::mp2_operator` | function | [10.8](10-mp2/08-mp2-v.md) |
 | `ferric-mp2/src/att_vv10.rs::u_att_mp2_vv10` | function | [10.8](10-mp2/08-mp2-v.md) |
 | `ferric-mp2/src/attenuated.rs::AttenuatedMp2Config` | type | [Notation](00-notation.md) |
-| `ferric-mp2/src/attenuated.rs::BOHR_INV_PER_ANG_INV` | constant | [Notation](00-notation.md) |
 | `ferric-mp2/src/attenuated.rs::attenuated_ri_mp2` | function | [10.4](10-mp2/04-attenuated-mp2.md) |
 | `ferric-mp2/src/attenuated.rs::attenuated_ri_mp2_long_range` | function | [10.7](10-mp2/07-range-split-cross-term.md) |
 | `ferric-mp2/src/attenuated.rs::rs_mp2_decomposition` | function | [10.7](10-mp2/07-range-split-cross-term.md) |
@@ -859,8 +861,6 @@ The text also has 2160 distinct backticked snake_case names that are not in this
 | `ferric-mp2/src/rimp2.rs::RpaIntermediates` | type | [26.6](26-rs-mp2-rpa/06-shared-intermediates.md) |
 | `ferric-mp2/src/rimp2.rs::SpinComponents` | type | [10.1](10-mp2/01-closed-shell-ri-mp2.md) |
 | `ferric-mp2/src/rimp2.rs::active_mo_blocks` | function | [Notation](00-notation.md) |
-| `ferric-mp2/src/rimp2.rs::active_occ` | function | [Notation](00-notation.md), [2.1](02-molecules-and-numerics/01-molecule.md), [10.1](10-mp2/01-closed-shell-ri-mp2.md) |
-| `ferric-mp2/src/rimp2.rs::active_vir` | function | [Notation](00-notation.md) |
 | `ferric-mp2/src/rimp2.rs::apply_spin_scaling` | function | [15.2](15-correlated-gradients/02-rimp2-gradient.md) |
 | `ferric-mp2/src/rimp2.rs::charge_mo_side` | function | [11.4](11-rimp2-algorithms/04-memory-budget.md) |
 | `ferric-mp2/src/rimp2.rs::charge_mo_side_soft` | function | [11.4](11-rimp2-algorithms/04-memory-budget.md) |
@@ -1230,9 +1230,11 @@ The text also has 2160 distinct backticked snake_case names that are not in this
 | `ferric-rpa/src/exchange_variants.rs::RingProblem` | type | [18.7](18-rpa/07-rpax-plasmon.md) |
 | `ferric-rpa/src/exchange_variants.rs::RingProblem::restricted` | function | [18.7](18-rpa/07-rpax-plasmon.md) |
 | `ferric-rpa/src/exchange_variants.rs::channel_second_order` | function | [18.7](18-rpa/07-rpax-plasmon.md) |
+| `ferric-rpa/src/exchange_variants.rs::rpax_on_uhf` | function | [18.7](18-rpa/07-rpax-plasmon.md) |
 | `ferric-rpa/src/exchange_variants.rs::rpax_peak_bytes` | function | [18.7](18-rpa/07-rpax-plasmon.md) |
 | `ferric-rpa/src/exchange_variants.rs::rpax_second_order_is_mp2` | test | [18.7](18-rpa/07-rpax-plasmon.md) |
 | `ferric-rpa/src/exchange_variants.rs::run_rpax` | function | [18.7](18-rpa/07-rpax-plasmon.md) |
+| `ferric-rpa/src/exchange_variants.rs::unrestricted_matches_brute_force_spin_orbitals` | test | [18.7](18-rpa/07-rpax-plasmon.md) |
 | `ferric-rpa/src/gradient.rs::total_rpa_gradient` | function | [27.6](27-ml/06-training-labels.md) |
 | `ferric-rpa/src/gradient_analytic.rs::frequency_response` | function | [15.5](15-correlated-gradients/05-rpa-gradient.md) |
 | `ferric-rpa/src/gradient_analytic.rs::g_divided_difference` | function | [15.5](15-correlated-gradients/05-rpa-gradient.md) |
@@ -1604,6 +1606,7 @@ The text also has 2160 distinct backticked snake_case names that are not in this
 | `ferric-scf/src/properties.rs::solve_resp_restrained` | function | [21.2](21-polarizabilities/02-atomic-partitions.md) |
 | `ferric-scf/src/properties/hirshfeld_grid.rs::atomic_effective_volumes_hirshfeld_on_grid` | function | [25.3](25-dispersion/03-mbd.md) |
 | `ferric-scf/src/properties/hirshfeld_grid.rs::hirshfeld_charges` | function | [21.2](21-polarizabilities/02-atomic-partitions.md), [27.2](27-ml/02-electrostatics-and-charges.md) |
+| `ferric-scf/src/properties/hirshfeld_grid.rs::hirshfeld_charges_report` | function | [21.2](21-polarizabilities/02-atomic-partitions.md) |
 | `ferric-scf/src/properties/hirshfeld_grid.rs::hirshfeld_volume_density_derivative` | function | [25.3](25-dispersion/03-mbd.md) |
 | `ferric-scf/src/properties/hirshfeld_grid.rs::hirshfeld_volume_gradient` | function | [25.3](25-dispersion/03-mbd.md) |
 | `ferric-scf/src/properties/hirshfeld_grid.rs::mbd_volume_grid` | function | [25.3](25-dispersion/03-mbd.md) |

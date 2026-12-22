@@ -30,8 +30,7 @@
 use crate::casscf::{CasScfIntegrals, CasScfStability};
 use crate::driver::Nevpt2On;
 use crate::{CasScfConfig, CasScfResult};
-use ferric_core::certificate::{Certificate, Grade};
-use ferric_mp2::certificate::with_anchor_in_scope;
+use ferric_core::certificate::{with_anchor_in_scope, Certificate, Grade};
 use ferric_scf::stability::StabilityVerdict;
 
 /// `CAS(n_el, n_act)` with the sector and the core count.

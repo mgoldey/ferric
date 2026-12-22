@@ -62,6 +62,7 @@ mod linear_solvers;
 mod local_pairs;
 mod memory_plan;
 mod mo_factors;
+mod orbital_spaces;
 mod ov_pair;
 mod pair_domains;
 mod pair_rows;
@@ -1056,7 +1057,7 @@ impl PyAoIntegrals {
     /// The rows `row_start..row_stop` of `eri()` over its first index, shape
     /// (row_stop - row_start, nao, nao, nao): the producer behind the AO
     /// tensor CASSCF and SC-NEVPT2 keep in memory, on disk or recomputed
-    /// (`ferric_mp2::ao_eri::AoEriRows`). Only the shell quartets that touch
+    /// (`ferric_integrals::dense_eri::AoEriRows`). Only the shell quartets that touch
     /// the rows are computed, and a row has the same bits in every range.
     /// With `Panels` it makes the tensor a stored or recomputed one.
     #[pyo3(signature = (row_start, row_stop, operator="coulomb", omega=None))]
@@ -1079,7 +1080,8 @@ impl PyAoIntegrals {
         let rows = py
             .allow_threads(|| -> Result<Array4<f64>, FerricError> {
                 let mut out = Array2::<f64>::zeros((w, n.pow(3)));
-                ferric_mp2::ao_eri::AoEriRows::new(prep, op)?.fill(row_start, out.view_mut())?;
+                ferric_integrals::dense_eri::AoEriRows::new(prep, op)?
+                    .fill(row_start, out.view_mut())?;
                 out.into_shape_with_order((w, n, n, n))
                     .map_err(|e| FerricError::General(format!("AO integral rows: {e}")))
             })
@@ -3128,10 +3130,13 @@ struct SpinFrame {
 
 impl SpinFrame {
     fn new(c: &Array2<f64>, e: &[f64], nocc: usize, what: &str) -> PyResult<Self> {
-        let nmo = c.ncols();
-        if e.len() != nmo || nocc == 0 || nocc >= nmo {
+        let given = c.ncols();
+        // A lindep-padded zero column is not a virtual orbital.
+        let nmo = ferric_core::orbitals::retained_mo_count(c)
+            .map_err(|e| crate::errors::input_err(format!("{what}: {e}")))?;
+        if e.len() != given || nocc == 0 || nocc >= nmo {
             return Err(crate::errors::input_err(format!(
-                "{what}: need mo_energy of length {nmo} (got {}) and 0 < nocc < {nmo} (got {nocc})",
+                "{what}: need mo_energy of length {given} (got {}) and 0 < nocc < {nmo} (got {nocc})",
                 e.len()
             )));
         }
@@ -3144,7 +3149,7 @@ impl SpinFrame {
         }
         Ok(SpinFrame {
             c_occ: c.slice(ndarray::s![.., ..nocc]).to_owned(),
-            c_vir: c.slice(ndarray::s![.., nocc..]).to_owned(),
+            c_vir: c.slice(ndarray::s![.., nocc..nmo]).to_owned(),
             denom,
         })
     }
@@ -4326,6 +4331,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyCphf>()?;
     m.add_class::<PyUcphf>()?;
     layout::register(m)?;
+    orbital_spaces::register(m)?;
     shell_pairs::register(m)?;
     pair_domains::register(m)?;
     singles::register(m)?;

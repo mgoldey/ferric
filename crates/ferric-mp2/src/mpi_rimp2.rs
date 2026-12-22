@@ -956,6 +956,7 @@ fn distributed(
     rhf: &ScfResult,
     config: &RiMp2Config,
 ) -> Result<Route, FerricError> {
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, config.frozen_core, "RI-MP2")?;
     let (rank, size) = (ctx.rank, ctx.size);
     // `on_rank_pool` may run this as the serial body of an installed pool.
     let driver = Driver::enter_installed(ctx)?;

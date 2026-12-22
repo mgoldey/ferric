@@ -40,7 +40,7 @@ use ferric_integrals::operator::Operator;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_mp2::metric_factor::{signed_split, MetricFactor};
 use ferric_mp2::mpi_rimp2::{on_rank_pool, share_reference};
-use ferric_mp2::rimp2::{active_occ, mo_stream_scratch_bytes, stream_dressed_mo_band};
+use ferric_mp2::rimp2::{mo_stream_scratch_bytes, stream_dressed_mo_band};
 use ferric_scf::ScfResult;
 use ferric_tensors::dist::{Comm, Driver};
 use ferric_tensors::store::{decide_all, Tier};
@@ -177,12 +177,12 @@ pub fn ring_drpa_energy(
     let (me, size) = (driver.rank(), driver.size());
     // The same verdict on every rank: shared input only.
     let fc = config.frozen_core;
-    let nocc_total = mol.nelec() as usize / 2;
-    let nocc = active_occ(nocc_total, fc)?;
-    let c = rhf.mos_r();
-    let nvir = c.ncols().saturating_sub(nocc_total);
+    let spaces = rhf.orbital_spaces(mol, fc)?;
+    let space = spaces.closed_shell()?;
+    let (nocc, nvir) = (space.nocc, space.nvir);
     let e = rhf.eps_r();
-    let (eps_occ, eps_vir) = (&e[fc..fc + nocc], &e[nocc_total..nocc_total + nvir]);
+    let eps_occ = space.active_occupied().energies(e);
+    let eps_vir = space.virtuals().energies(e);
     let homo = eps_occ.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let lumo = eps_vir.iter().copied().fold(f64::INFINITY, f64::min);
     let gap = lumo - homo;
@@ -192,10 +192,7 @@ pub fn ring_drpa_energy(
              virtual orbitals ({gap:.3e} Eh)"
         )));
     }
-    let (c_occ, c_vir) = (
-        c.slice(s![.., fc..fc + nocc]).to_owned(),
-        c.slice(s![.., nocc_total..]).to_owned(),
-    );
+    let (c_occ, c_vir) = space.active_blocks(rhf.mos_r())?;
     let (naux, nov) = (dfbs.nbasis(), nocc * nvir);
     let (ops, finish) = match signed_split(op) {
         Some((pos, neg)) => (vec![pos, neg], Finish::Signed { n_pos: naux }),

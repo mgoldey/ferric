@@ -310,6 +310,12 @@ jobs:
       - name: ferric-testkit is dev-only
         run: python3 scripts/check_testkit_dev_only.py
 
+      # A terf/terfc test that returns when the tables are missing passes
+      # without running (finding 12 of the 2026-12-22 audit). They are in the
+      # repository; a test finds them with ferric_testkit::paths::use_terf_tables().
+      - name: terf tests never skip
+        run: python3 scripts/check_terf_tests_never_skip.py
+
       - name: Check (all targets)
         timeout-minutes: 60
         # --locked from here on every cargo invocation in this workflow.
@@ -666,7 +672,11 @@ jobs:
           # into the archive and errors if it is absent.
           # (Its JSON stream joins the debug-info guard's binary list below:
           # the probe is archived, so it must be checked too.)
-          cargo build -p ferric-scf --example runlog_probe --locked \
+          # ferric-rpa's `hirshfeld_fallback_warning` reads the warning text of
+          # examples/hirshfeld_warning_probe the same way and FAILS when the
+          # binary is missing, so it is built, and archived, with the other.
+          cargo build -p ferric-scf -p ferric-rpa \
+            --example runlog_probe --example hirshfeld_warning_probe --locked \
             --message-format=json-render-diagnostics > /tmp/probe-artifacts.json
           # Build the test binaries FIRST, with the same target selection and
           # profile `nextest archive` uses (it runs `cargo test --no-run` with

@@ -124,15 +124,15 @@ fn run_case(case: &str) {
              frozen_core = {fc}\n"
         ),
     };
-    // `[scf] jk` is read by the MP2 kinds only; pdep-rpa is always four-centre.
+    // The fit keys are read by the MP2 kinds only; pdep-rpa is always four-centre.
     let jk = if kind == "pdep-rpa" {
         ""
     } else {
-        "jk = \"exact\"\n"
+        "ri_j_precision = \"f64\"\njk = \"exact\"\n"
     };
     let toml = format!(
         "[molecule]\nxyz = \"{}\"\nmultiplicity = {mult}\n[basis]\nname = \"{basis}\"\n{method}\
-         [scf]\nenergy_conv = 1e-12\ndensity_conv = 1e-10\nri_j_precision = \"f64\"\n{jk}",
+         [scf]\nenergy_conv = 1e-12\ndensity_conv = 1e-10\n{jk}",
         xyz.display()
     );
     let toml_path = dir.join(format!("{case}.toml"));

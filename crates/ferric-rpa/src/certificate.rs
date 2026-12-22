@@ -3,8 +3,7 @@
 //! folded with the SCF reference ([`Certificate::for_post_scf`](ferric_core::certificate::Certificate::for_post_scf)), plus the
 //! settings of the run. The build stamp comes from the reference.
 
-use ferric_core::certificate::Certificate;
-use ferric_mp2::certificate::with_anchor_in_scope;
+use ferric_core::certificate::{with_anchor_in_scope, Certificate};
 
 use crate::config::{Chi0Backend, Chi0Sparsity, Eigensolver, PdepRpaConfig, QuadratureScheme};
 use crate::rs_mp2_rpa::Attenuator;
@@ -83,7 +82,7 @@ pub fn rpax_certificate(
     frozen_core: usize,
     op: &ferric_integrals::operator::Operator,
 ) -> Certificate {
-    ferric_mp2::certificate::ri_correlation_certificate("rpax", reference, aux, frozen_core, op)
+    ferric_scf::certificate::ri_correlation_certificate("rpax", reference, aux, frozen_core, op)
         .with_route(
             "rpa-energy",
             "dense plasmon formula, 1/2 [E_pl(singlet) + 3 E_pl(triplet)]",
@@ -101,7 +100,7 @@ pub fn exact_drpa_certificate(
     r: &PdepRpaResult,
 ) -> Certificate {
     let q = &cfg.quadrature;
-    ferric_mp2::certificate::ri_correlation_certificate("drpa", reference, aux, cfg.frozen_core, op)
+    ferric_scf::certificate::ri_correlation_certificate("drpa", reference, aux, cfg.frozen_core, op)
         .with_approximation(
             "frequency-quadrature",
             format!("{:?}, {} points, u0 = {}", q.scheme, q.n_points, q.u0).to_lowercase(),

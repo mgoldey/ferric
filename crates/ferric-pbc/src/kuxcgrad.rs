@@ -245,6 +245,7 @@ use crate::kxcgrad::{
 };
 use crate::lattice::Cell;
 use crate::rsh::RshParams;
+use ferric_core::linalg::max_or_nan;
 use ferric_core::FerricError;
 use ferric_dft::density_on_grid::UksDensityGrid;
 use ferric_dft::grid::GridPoint;
@@ -460,15 +461,6 @@ fn spectral_norm(g: &Array2<C64>) -> f64 {
     }
 }
 
-/// `NaN`-propagating maximum (`f64::max` swallows NaN).
-fn max_nan(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else {
-        a.max(b)
-    }
-}
-
 /// The ROHF orbital gradient at k (max over k; module doc "ROHF / ROKS").
 ///
 /// BASIS-INDEPENDENT form: `mos` serve only as an `S`-orthonormal basis of
@@ -545,10 +537,10 @@ pub(crate) fn ro_orbital_gradient_with(
         let dev = |a: &Array2<C64>, b: &Array2<C64>| {
             a.iter()
                 .zip(b)
-                .fold(0.0_f64, |w, (x, y)| max_nan(w, (x - y).norm()))
+                .fold(0.0_f64, |w, (x, y)| max_or_nan(w, (x - y).norm()))
         };
-        let bad = max_nan(
-            max_nan(dev(&dao.dot(&dao), &dao), dev(&dbo.dot(&dbo), &dbo)),
+        let bad = max_or_nan(
+            max_or_nan(dev(&dao.dot(&dao), &dao), dev(&dbo.dot(&dbo), &dbo)),
             dev(&dbo.dot(&dao), &dbo),
         );
         if bad.is_nan() || bad > PROJECTOR_TOL {
@@ -568,13 +560,13 @@ pub(crate) fn ro_orbital_gradient_with(
         let g_cv = pc.dot(&fcv).dot(&pv);
         let mut w = worst;
         if mutation != Some(GateMutation::DropClosedOpen) {
-            w = max_nan(w, spectral_norm(&g_co));
+            w = max_or_nan(w, spectral_norm(&g_co));
         }
         if mutation != Some(GateMutation::DropOpenVirtual) {
-            w = max_nan(w, spectral_norm(&g_ov));
+            w = max_or_nan(w, spectral_norm(&g_ov));
         }
         if mutation != Some(GateMutation::DropClosedVirtual) {
-            w = max_nan(w, spectral_norm(&g_cv));
+            w = max_or_nan(w, spectral_norm(&g_cv));
         }
         worst = w;
     }

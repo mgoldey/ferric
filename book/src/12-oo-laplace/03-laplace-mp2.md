@@ -513,10 +513,12 @@ Pairs $i<j$ count twice. The occupied orbitals are added in ascending order,
 so the energy has the same bits on any number of threads.
 
 The SOS energy, `ferric-mp2/src/laplace_os.rs::opposite_spin_energy`, has no exchange
-term, so nothing needs all of $B(t)$ at once. It reads the factors a panel of
-occupied orbitals at a time and adds each panel to $J^\sigma(t_k)$ of every point
-in flight. The core of `accumulate_j` is `add_gram_lower`, one GEMM per block of
-128 columns, rows on and below the diagonal only:
+term and keeps the factorized form, so nothing needs all of $B(t)$ at once. It reads the
+factors a panel of occupied orbitals at a time and adds each panel to $J^\sigma(t_k)$ of
+every point in flight. The per-point terms are added on one thread in point order, for
+the reason of section @sec:pair-kernel-parallel-loop-fixed-summation. The core of
+`accumulate_j` is `add_gram_lower`, one GEMM per block of 128 columns, rows on and below
+the diagonal only:
 
 ```rust
 general_mat_mul(
@@ -552,9 +554,9 @@ Three points about it:
   and a per-virtual vector. Each $J$ element is a product of two $B(t)$, so
   the halves recombine into $e^{-t(\varepsilon_a - \varepsilon_i)}$. The
   negative control of verified equation @eq:laplace-identity changes this $\tfrac12$ to 1.
-- **The symmetric $J$.** `add_gram_lower` forms only the lower triangle
-  of $J = B(t)B(t)^{\mathsf T}$, and `lower_dot` counts each off-diagonal
-  product twice.
+- **The symmetric $J$.** `add_gram_lower` forms only the lower triangle of
+  $J^\sigma = B^\sigma(t)B^\sigma(t)^{\mathsf T}$, and `lower_dot` counts each
+  off-diagonal product of $J^\alpha$ and $J^\beta$ twice.
 - **The exchange blocks.** `laplace_exchange_energy` reads `b_t` as an
   $(N_{\mathrm{aux}}n_o)\times n_v$ matrix $X$. It forms
   $Y = X_{\mathrm{blk}}X^{\mathsf T}$ in blocks of whole auxiliary indices $P$,

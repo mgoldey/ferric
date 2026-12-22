@@ -1429,7 +1429,9 @@ fn closed_shell_nocc(mol: &Molecule, scf: &ScfResult) -> Result<usize, FerricErr
             "run_tddft: closed-shell references only; {nelec} electrons is odd"
         )));
     }
-    Ok(nelec / 2)
+    // The response takes the first `nocc` orbitals as occupied and every
+    // `e_a - e_i` as an excitation.
+    Ok(ferric_scf::occupations::require_gap(mol, scf, "run_tddft")?.0)
 }
 
 /// The f_xc kernel for a KS reference (`None` for HF), on `grid` — which must
@@ -1718,8 +1720,6 @@ impl OvSpace {
 
     /// The space of `nocc` occupied and `nmo − nocc` virtual columns of `c`.
     pub(crate) fn from_mos(c: &Array2<f64>, nmo: usize, nocc: usize) -> Result<Self, FerricError> {
-        // nmo, not nbasis: the SCF may have dropped near-linearly-dependent
-        // combinations, and the virtual space is what the MOs span.
         let nvir = nmo.saturating_sub(nocc);
         if nocc * nvir == 0 {
             return Err(FerricError::General(
@@ -2209,6 +2209,8 @@ pub fn run_tddft(
     if let Some(p) = config.pcm.as_ref() {
         check_reference_solvent(scf, p)?;
     }
+    // The (ia) space is what the retained MOs span.
+    let scf = &*scf.retained()?;
     match scf.spin {
         ferric_scf::Spin::Unrestricted => {
             if ferric_scf::semicanonical::is_semicanonicalized(scf) {

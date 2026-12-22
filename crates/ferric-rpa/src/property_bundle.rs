@@ -32,9 +32,9 @@ use crate::dispersion::{
 };
 use crate::properties::{
     atomic_effective_volumes_hirshfeld, chelpg_and_resp_charges, chelpg_charges,
-    electric_field_at_atoms, esp_at_atoms, hirshfeld_charges, lowdin_charges, mulliken_charges,
-    pdep_polarizability_becke, pdep_polarizability_hirshfeld, pdep_polarizability_static,
-    resp_charges, RadialProatom,
+    electric_field_at_atoms, esp_at_atoms, hirshfeld_charges_report, lowdin_charges,
+    mulliken_charges, pdep_polarizability_becke, pdep_polarizability_hirshfeld,
+    pdep_polarizability_static, resp_charges, RadialProatom,
 };
 use crate::quadrature::build_quadrature;
 use crate::PdepRpaResult;
@@ -226,6 +226,10 @@ pub struct PdepProperties {
     pub lowdin: Option<Vec<f64>>,
     /// Hirshfeld charges.
     pub hirshfeld: Option<Vec<f64>>,
+    /// Atoms whose Hirshfeld proatom was the crude single-Slater model (their
+    /// free-atom SCF failed), ascending. `Some(empty)` when every atom used
+    /// its SCF proatom; `None` when the charges were not computed.
+    pub hirshfeld_fallback_atoms: Option<Vec<usize>>,
     /// Mulliken charges.
     pub mulliken: Option<Vec<f64>>,
     /// CHELPG charges.
@@ -389,6 +393,19 @@ fn charge_scheme(
     }
 }
 
+/// The warning for Hirshfeld charges whose proatom provider was asked for
+/// every atom (the bundle always supplies one): `None` when no atom fell
+/// back to the crude single-Slater model.
+pub fn hirshfeld_fallback_warning(fallback_atoms: &[usize]) -> Option<String> {
+    (!fallback_atoms.is_empty()).then(|| {
+        format!(
+            "warning: Hirshfeld charges: atoms {fallback_atoms:?} had no free-atom SCF proatom \
+             and used a crude single-Slater model (listed in hirshfeld_fallback_atoms); the \
+             partition mixes two proatom sources"
+        )
+    })
+}
+
 /// Dipole and the Löwdin / Hirshfeld / Mulliken / CHELPG / RESP charges.
 fn compute_charges_and_dipole(
     inp: &PropertyInputs,
@@ -421,11 +438,14 @@ fn compute_charges_and_dipole(
         out.lowdin = charge_scheme("Löwdin", lowdin_charges(mol, prep, d), rep);
     }
     if req.hirshfeld {
-        out.hirshfeld = charge_scheme(
-            "Hirshfeld",
-            hirshfeld_charges(mol, inp.bs(), d, Some(inp.proatom)),
-            rep,
-        );
+        let report = hirshfeld_charges_report(mol, inp.bs(), d, Some(inp.proatom));
+        if let Ok(h) = &report {
+            if let Some(w) = hirshfeld_fallback_warning(&h.fallback_atoms) {
+                rep.warn(&w);
+            }
+            out.hirshfeld_fallback_atoms = Some(h.fallback_atoms.clone());
+        }
+        out.hirshfeld = charge_scheme("Hirshfeld", report.map(|h| h.charges), rep);
     }
     if req.mulliken {
         out.mulliken = charge_scheme("Mulliken", mulliken_charges(mol, prep, d), rep);
@@ -798,4 +818,17 @@ pub fn compute_pdep_properties(
     }
     compute_moments(inp, req, &mut out);
     Ok(out)
+}
+
+#[cfg(test)]
+mod hirshfeld_fallback_tests {
+    use super::hirshfeld_fallback_warning;
+
+    #[test]
+    fn the_warning_names_the_atoms_and_is_silent_without_fallbacks() {
+        assert_eq!(hirshfeld_fallback_warning(&[]), None);
+        let w = hirshfeld_fallback_warning(&[1, 2]).expect("two atoms fell back");
+        assert!(w.starts_with("warning: "), "{w}");
+        assert!(w.contains("[1, 2]"), "{w}");
+    }
 }

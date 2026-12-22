@@ -485,6 +485,8 @@ pub fn run_cas(cfg: &Config, gpu_flag: bool) -> Result<(), CliError> {
         );
     }
     let rhf = rhf_start(&sys, plan.scf, cas.memory_budget_bytes).map_err(CliError::msg)?;
+    crate::report_lindep(&rhf);
+    let certified = |c| ferric_scf::certificate::with_lindep(c, &rhf).with_build(build_stamp());
     let (na, nb) = cas.n_elec_active;
     let header = |name: &str| {
         println!("{name}/{} on {}", bs.name, cfg.molecule.xyz);
@@ -500,8 +502,8 @@ pub fn run_cas(cfg: &Config, gpu_flag: bool) -> Result<(), CliError> {
     let (energy, converged) = match plan.nevpt2 {
         None => {
             let r = casscf_on(&sys, &rhf, &cas).map_err(CliError::msg)?;
-            let cert = ferric_mp2::certificate::with_anchor_envelope(
-                ferric_ci::certificate::casscf_certificate(&r, &cas).with_build(build_stamp()),
+            let cert = ferric_core::certificate::with_anchor_envelope(
+                certified(ferric_ci::certificate::casscf_certificate(&r, &cas)),
                 "CASSCF",
                 mol,
                 &bs,
@@ -547,13 +549,12 @@ pub fn run_cas(cfg: &Config, gpu_flag: bool) -> Result<(), CliError> {
         }
         Some(on) => {
             let run = nevpt2_on(&sys, &rhf, on, &cas).map_err(CliError::msg)?;
-            let cert = ferric_mp2::certificate::with_anchor_envelope(
-                ferric_ci::certificate::nevpt2_certificate(
+            let cert = ferric_core::certificate::with_anchor_envelope(
+                certified(ferric_ci::certificate::nevpt2_certificate(
                     on,
                     &cas,
                     run.reference_stability.as_ref(),
-                )
-                .with_build(build_stamp()),
+                )),
                 "SC-NEVPT2",
                 mol,
                 &bs,

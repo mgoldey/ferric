@@ -168,9 +168,7 @@ pub fn build_screened_bov(
     thresh: f64,
     dist_cutoff: f64,
 ) -> Result<ScreenedBov, FerricError> {
-    let nbas = obs.nbasis();
     let naux = dfbs.nbasis();
-    let nvir = nbas - nocc_total;
     let nocc_loc = c_occ_loc.ncols();
     assert_eq!(
         nocc_loc, nocc_active,
@@ -187,7 +185,8 @@ pub fn build_screened_bov(
 
     // Active virtual block.
     let c = rhf.mos_r();
-    let c_vir = c.slice(s![.., nocc_total..]).to_owned();
+    let nvir = ferric_core::orbitals::active_vir(c, nocc_total)?;
+    let c_vir = c.slice(s![.., nocc_total..nocc_total + nvir]).to_owned();
 
     // SEMICANONICALIZE the localized occupied block.
     //

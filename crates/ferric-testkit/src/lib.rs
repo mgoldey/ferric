@@ -27,10 +27,13 @@
 //!   `testdata/reference`.
 //! * [`paths`]: the workspace root and `testdata` locations.
 //! * [`molecules`]: the standard molecules loaded from `testdata/molecules`.
+//! * [`lindep`]: exactly linearly dependent basis sets and the molecules they
+//!   are used on.
 //! * [`tiers`]: a result is bitwise the same with its tensors in memory, on
 //!   scratch disk and recomputed, and the stores really moved.
 
 pub mod compare;
+pub mod lindep;
 pub mod matrices;
 pub mod molecules;
 pub mod paths;

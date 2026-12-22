@@ -438,7 +438,7 @@ fn run_casscf(
         .allow_threads(|| ferric_ci::driver::casscf_on(&sys, &rhf, &cfg))
         .map_err(make_err)?;
 
-    let cert = ferric_mp2::certificate::with_anchor_envelope(
+    let cert = ferric_core::certificate::with_anchor_envelope(
         ferric_ci::certificate::casscf_certificate_prefixed(&r, &cfg, "casscf_")
             .with_build(build_stamp()),
         "CASSCF",
@@ -681,7 +681,7 @@ fn run_nevpt2(
     let run = py
         .allow_threads(|| ferric_ci::driver::nevpt2_on(&sys, &rhf, on, &cfg))
         .map_err(make_err)?;
-    let cert = ferric_mp2::certificate::with_anchor_envelope(
+    let cert = ferric_core::certificate::with_anchor_envelope(
         ferric_ci::certificate::nevpt2_certificate(on, &cfg, run.reference_stability.as_ref())
             .with_build(build_stamp()),
         "SC-NEVPT2",

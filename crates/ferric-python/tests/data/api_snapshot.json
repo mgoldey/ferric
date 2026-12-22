@@ -2406,6 +2406,12 @@
       }
      ]
     },
+    "n_dropped": {
+     "kind": "attribute"
+    },
+    "n_retained": {
+     "kind": "attribute"
+    },
     "one_step_energy_drop": {
      "kind": "attribute"
     },
@@ -5485,6 +5491,9 @@
     "hirshfeld_charges": {
      "kind": "attribute"
     },
+    "hirshfeld_fallback_atoms": {
+     "kind": "attribute"
+    },
     "inv_dielectric_freq": {
      "kind": "attribute"
     },
@@ -6286,6 +6295,12 @@
        "name": "self"
       }
      ]
+    },
+    "n_dropped": {
+     "kind": "attribute"
+    },
+    "n_retained": {
+     "kind": "attribute"
     },
     "one_step_energy_drop": {
      "kind": "attribute"
@@ -7637,6 +7652,12 @@
        "name": "self"
       }
      ]
+    },
+    "n_dropped": {
+     "kind": "attribute"
+    },
+    "n_retained": {
+     "kind": "attribute"
     },
     "occupations_alpha": {
      "kind": "method",

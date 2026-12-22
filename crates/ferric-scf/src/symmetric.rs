@@ -403,7 +403,7 @@ impl<'a> BlockedDiag<'a> {
                 )));
             }
         }
-        let mut eps = vec![1e6; nao];
+        let mut eps = vec![ferric_core::orbitals::PADDED_ORBITAL_ENERGY; nao];
         let mut c = Array2::<f64>::zeros((nao, nao));
         let mut labels = vec![PAD_IRREP; nao];
         for (col, &i) in order.iter().enumerate() {

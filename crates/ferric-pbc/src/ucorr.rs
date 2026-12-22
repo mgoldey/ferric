@@ -629,6 +629,7 @@ pub fn gamma_ump2(
     ints: GammaMp2Integrals<'_>,
     cfg: &GammaMp2Config,
 ) -> Result<GammaUmp2Result, FerricError> {
+    let uhf = &*uhf.retained()?;
     let sp = spaces(
         "gamma_ump2",
         cell,
@@ -741,6 +742,7 @@ pub fn gamma_urpa(
     cfg: &GammaDrpaConfig,
 ) -> Result<GammaUrpaResult, FerricError> {
     validate_quad_points(cfg.quad_points)?;
+    let uhf = &*uhf.retained()?;
     let sp = spaces(
         "gamma_urpa",
         cell,

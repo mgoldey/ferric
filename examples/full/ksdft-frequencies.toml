@@ -96,7 +96,7 @@ check_stability = false            # diagnostic orbital-Hessian check of the con
 # read_reference: read the reference SCF from a save_reference file instead of solving it; not read here: correlated kinds with task = "energy" only
 # read_reference_other_build: accept a read_reference / reference_file file written by another build; not read here: only with read_reference or reference_file
 # reference_file: read the reference SCF from this file when it exists, else solve it and save it there; not read here: correlated kinds with task = "energy" only
-# ladder: [[scf.ladder]] convergence-ladder rungs; unset by default: the built-in ladder; [[scf.ladder]] rungs replace it
+# ladder: [[scf.ladder]] convergence-ladder rungs; not read here: refused: this run does not read it
 
 [dft]
 functional = "LDA"            # XC functional name (LDA, PBE, B3LYP, ...) or libxc name

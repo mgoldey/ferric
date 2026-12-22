@@ -97,9 +97,9 @@ fn all_fallback_and_mixed_are_different_code_paths() {
 /// NOTE `cargo test --examples` does NOT link an example binary -- it compiles
 /// examples as test targets hunting for `#[test]` and leaves .rmeta behind --
 /// so the probe must be built with `cargo build --example`. CI's `build-tests`
-/// job does that for `runlog_probe` already; here the test SKIPS with an
-/// actionable message rather than failing when the binary is absent, because a
-/// missing build artefact is not a defect in the code under test.
+/// job builds it (with `runlog_probe`) and packs it into the nextest archive.
+/// A missing probe FAILS the test, with the command that builds it: a skip
+/// here reads as a pass in CI and checks nothing.
 #[test]
 fn the_two_warnings_say_different_things() {
     use std::path::PathBuf;
@@ -116,14 +116,11 @@ fn the_two_warnings_say_different_things() {
             .map(|d| d.join("examples").join("hirshfeld_warning_probe"))
             .find(|p| p.is_file())
     });
-    let Some(probe) = probe else {
-        eprintln!(
-            "SKIP: examples/hirshfeld_warning_probe not built. \
-             Run `cargo build -p ferric-rpa --example hirshfeld_warning_probe` \
-             (`cargo test --examples` does not link it)."
-        );
-        return;
-    };
+    let probe = probe.expect(
+        "examples/hirshfeld_warning_probe not built. Run \
+         `cargo build -p ferric-rpa --example hirshfeld_warning_probe` \
+         (`cargo test --examples` does not link it)",
+    );
 
     let stderr_of = |arg: &str| -> String {
         let out = Command::new(&probe)

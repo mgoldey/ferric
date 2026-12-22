@@ -5,13 +5,14 @@ use std::collections::BTreeSet;
 
 use ferric_core::memory::pool::{self, Reservation};
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::OrbitalSpaces;
 use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_mp2::rimp2::{
     compute_rpa_intermediates, spin_components_from_b_ov_at_width,
-    spin_components_from_signed_b_ov, RiMp2Config, RpaIntermediates, SignedBOv,
+    spin_components_from_signed_b_ov, RpaIntermediates, SignedBOv,
 };
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
@@ -218,7 +219,7 @@ pub struct RsMp2RpaConfig {
 impl Default for RsMp2RpaConfig {
     fn default() -> Self {
         Self {
-            omega: 0.420 * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
+            omega: 0.420 * ferric_core::units::BOHR_INV_PER_ANG_INV,
             attenuator: Attenuator::Erf,
             r0: 3.18,
             terf_omega: None,
@@ -383,17 +384,19 @@ pub fn scan_charge_for(
     dfbs: &PreparedBasis,
     cfg: &RsMp2RpaConfig,
 ) -> Result<(crate::budget::PeakEstimateShape, crate::budget::ScanCharge), FerricError> {
-    let shape = scan_shape(mol, obs, dfbs, cfg)?;
+    let shape = scan_shape(mol, obs, obs.nbasis(), dfbs, cfg)?;
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.drpa.memory_budget_bytes);
     let planes = scan_drpa_planes(cfg, mol.atoms.len());
     Ok((shape, charge_of(shape, cfg, budget, planes)))
 }
 
 /// The closed-shell preflight shape (the formula `compute_rpa_intermediates`
-/// uses for nocc/nvir). Cheap shape values only.
+/// uses for nocc/nvir). Cheap shape values only. `nmo` is the orbitals the
+/// reference retained, or before the SCF the basis size, their upper bound.
 fn scan_shape(
     mol: &Molecule,
     obs: &PreparedBasis,
+    nmo: usize,
     dfbs: &PreparedBasis,
     cfg: &RsMp2RpaConfig,
 ) -> Result<crate::budget::PeakEstimateShape, FerricError> {
@@ -404,7 +407,7 @@ fn scan_shape(
     Ok(crate::budget::PeakEstimateShape {
         naux,
         nocc,
-        nvir: nbas.saturating_sub(nocc_total),
+        nvir: nmo.saturating_sub(nocc_total),
         n_quad: cfg.drpa.quadrature.n_points,
         // One worker's scratch is the hard minimum of the spin and dRPA
         // phases; both run as many as the budget has room for.
@@ -1028,6 +1031,7 @@ fn scan_impl(
             )));
         }
     }
+    ferric_scf::occupations::require_gap(mol, rhf, "rs-mp2-rpa")?;
     if !matches!(rhf.spin, ferric_scf::Spin::Restricted) {
         return scan_impl_unrestricted(mol, obs, dfbs, rhf, cfg, ops, formulations);
     }
@@ -1051,7 +1055,7 @@ fn scan_impl(
     // when b_ov is built. The ceiling check charges the largest phase, with
     // the AO tensor at the tier `ThreeIndexSource::build` takes under the
     // budget left after the persistent planes and the stream chunk. That
-    // budget is handed to the build (`ri_cfg` below), so the tier charged is
+    // budget is handed to the build (`ScanCtx::ao_budget`), so the tier charged is
     // the tier taken: in core, packed, or spilled.
     //
     // Pool. The persistent planes are reserved for the whole call, and first,
@@ -1059,7 +1063,8 @@ fn scan_impl(
     // tensor is charged by `ThreeIndexSource` itself for as long as it lives.
     // The dRPA planes are reserved around each dRPA call and the spin scratch
     // around each spin-component call, so no phase holds another's bytes.
-    let shape = scan_shape(mol, obs, dfbs, cfg)?;
+    let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
+    let shape = scan_shape(mol, obs, nmo, dfbs, cfg)?;
     let label = format!(
         "RS-MP2-RPA preflight (naux={}, nocc={}, nvir={}, points={}, \
          formulations={formulations:?})",
@@ -1095,19 +1100,13 @@ fn scan_impl(
         resolved_budget_bytes,
     )?;
 
-    let ri_cfg = RiMp2Config {
-        frozen_core: cfg.frozen_core,
-        memory_budget_bytes: Some(ao_budget_under_policy(&charge, obs, dfbs)?),
-        ..Default::default()
-    };
-
     let case = ClosedCase {
         ctx: ScanCtx {
             mol,
             obs,
             dfbs,
             cfg,
-            ri_cfg,
+            spaces: rhf.orbital_spaces(mol, cfg.frozen_core)?,
             budget_bytes: resolved_budget_bytes,
             label,
             charge,
@@ -1127,17 +1126,6 @@ fn scan_impl(
     )
 }
 
-/// The AO tier's budget of `charge`, out of memory under
-/// `storage = "disk"` / `"recompute"`; never 0, which would read as unset.
-fn ao_budget_under_policy(
-    charge: &crate::budget::ScanCharge,
-    obs: &PreparedBasis,
-    dfbs: &PreparedBasis,
-) -> Result<usize, FerricError> {
-    let budget = charge.ao_budget.max(1);
-    Ok(crate::b_ov_store::ao_source_budget(budget, dfbs.nbasis(), obs.nbasis())?.max(1))
-}
-
 /// Everything the closed- and open-shell scans share: the system, the
 /// configuration, the memory plan ([`crate::budget::ScanCharge`], panel
 /// allowances, the label of the preflight) and the pool reservations a phase
@@ -1147,7 +1135,7 @@ struct ScanCtx<'a> {
     obs: &'a PreparedBasis,
     dfbs: &'a PreparedBasis,
     cfg: &'a RsMp2RpaConfig,
-    ri_cfg: RiMp2Config,
+    spaces: OrbitalSpaces,
     /// Resolved ONCE: the preflight budget check and the stage-seam RSS
     /// checks compare against the same configured ceiling.
     budget_bytes: usize,
@@ -1158,6 +1146,16 @@ struct ScanCtx<'a> {
 }
 
 impl ScanCtx<'_> {
+    /// The AO tier's budget, out of memory under `storage = "disk"` /
+    /// `"recompute"`; never 0, which would read as unset.
+    fn ao_budget(&self) -> Result<Option<usize>, FerricError> {
+        let budget = self.charge.ao_budget.max(1);
+        let (naux, nbf) = (self.dfbs.nbasis(), self.obs.nbasis());
+        Ok(Some(
+            crate::b_ov_store::ao_source_budget(budget, naux, nbf)?.max(1),
+        ))
+    }
+
     /// Stage-seam RSS observability: a stderr line, never an error.
     fn warn_rss(&self, what: &str, op: Operator) {
         ferric_core::memory::warn_if_rss_over(
@@ -1324,7 +1322,7 @@ impl SpinCase for ClosedCase<'_> {
 
     fn build(&self, op: Operator, _held: bool) -> Result<Self::Inter, FerricError> {
         let c = &self.ctx;
-        let it = compute_rpa_intermediates(c.mol, c.obs, c.dfbs, op, self.rhf, &c.ri_cfg)?;
+        let it = compute_rpa_intermediates(c.obs, c.dfbs, op, self.rhf, &c.spaces, c.ao_budget()?)?;
         c.warn_rss("RS-MP2-RPA RpaIntermediates build", op);
         Ok(it)
     }
@@ -1614,6 +1612,7 @@ fn open_shell_signed_parts(
 fn scan_shapes_unrestricted(
     mol: &Molecule,
     obs: &PreparedBasis,
+    nmo: [usize; 2],
     dfbs: &PreparedBasis,
     cfg: &RsMp2RpaConfig,
 ) -> Result<
@@ -1623,22 +1622,21 @@ fn scan_shapes_unrestricted(
     ),
     FerricError,
 > {
-    let closed = scan_shape(mol, obs, dfbs, cfg)?;
-    let nbas = obs.nbasis();
+    let closed = scan_shape(mol, obs, nmo[0], dfbs, cfg)?;
     let nelec = mol.nelec() as i64;
     let two_s = mol.multiplicity as i64 - 1;
-    let shape_for = |nocc_total: usize| -> Result<_, FerricError> {
+    let shape_for = |nocc_total: usize, nmo: usize| -> Result<_, FerricError> {
         Ok(crate::budget::PeakEstimateShape {
             nocc: ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?,
-            nvir: nbas.saturating_sub(nocc_total),
+            nvir: nmo.saturating_sub(nocc_total),
             ..closed
         })
     };
-    let a = shape_for(((nelec + two_s) / 2) as usize)?;
+    let a = shape_for(((nelec + two_s) / 2) as usize, nmo[0])?;
     // The AO tensor is spin-independent and charged once, on alpha.
     let b = crate::budget::PeakEstimateShape {
         nao: 0,
-        ..shape_for(((nelec - two_s) / 2) as usize)?
+        ..shape_for(((nelec - two_s) / 2) as usize, nmo[1])?
     };
     Ok((a, b))
 }
@@ -1812,7 +1810,11 @@ fn scan_impl_unrestricted(
         };
         return scan_points(&case, ops, &terf_flags, &need, formulations, reference);
     }
-    let shapes = scan_shapes_unrestricted(mol, obs, dfbs, cfg)?;
+    let nmo = [
+        ferric_core::orbitals::retained_mo_count(uhf.mos_a())?,
+        ferric_core::orbitals::retained_mo_count(uhf.mos_b())?,
+    ];
+    let shapes = scan_shapes_unrestricted(mol, obs, nmo, dfbs, cfg)?;
     let label = format!(
         "U-RS-MP2-RPA preflight (naux={}, nocc_a={}, nvir_a={}, nocc_b={}, nvir_b={}, \
          points={}, formulations={formulations:?})",
@@ -1854,11 +1856,6 @@ fn scan_impl_unrestricted(
         charge.total,
         resolved_budget_bytes,
     )?;
-    let ri_cfg = RiMp2Config {
-        frozen_core: cfg.frozen_core,
-        memory_budget_bytes: Some(ao_budget_under_policy(&charge, obs, dfbs)?),
-        ..Default::default()
-    };
 
     let case = OpenCase {
         ctx: ScanCtx {
@@ -1866,7 +1863,7 @@ fn scan_impl_unrestricted(
             obs,
             dfbs,
             cfg,
-            ri_cfg,
+            spaces: uhf.orbital_spaces(mol, cfg.frozen_core)?,
             budget_bytes: resolved_budget_bytes,
             label,
             charge,
@@ -1912,6 +1909,7 @@ pub fn open_scan_plan(
     }
     let shape = crate::u_b_ov_store::u_store_shape(
         (mol, obs, dfbs),
+        [obs.nbasis(); 2],
         cfg.frozen_core,
         cfg.drpa.quadrature.n_points,
     )?;
@@ -2004,10 +2002,24 @@ impl SpinCase for OpenCase<'_> {
     fn build(&self, op: Operator, _held: bool) -> Result<SpinPair, FerricError> {
         use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
         let c = &self.ctx;
-        let a =
-            compute_rpa_intermediates_spin(c.mol, c.obs, c.dfbs, op, self.uhf, &c.ri_cfg, true)?;
-        let b =
-            compute_rpa_intermediates_spin(c.mol, c.obs, c.dfbs, op, self.uhf, &c.ri_cfg, false)?;
+        let a = compute_rpa_intermediates_spin(
+            c.obs,
+            c.dfbs,
+            op,
+            self.uhf,
+            &c.spaces,
+            c.ao_budget()?,
+            true,
+        )?;
+        let b = compute_rpa_intermediates_spin(
+            c.obs,
+            c.dfbs,
+            op,
+            self.uhf,
+            &c.spaces,
+            c.ao_budget()?,
+            false,
+        )?;
         c.warn_rss("U-RS-MP2-RPA spin intermediates", op);
         Ok((a, b))
     }
@@ -2073,7 +2085,7 @@ mod tests {
     use ferric_core::parallel::ParallelContext;
     use ferric_integrals::basis_bridge::PreparedBasis;
     use ferric_integrals::operator::Operator;
-    use ferric_mp2::rimp2::ri_mp2_spin_components;
+    use ferric_mp2::rimp2::{ri_mp2_spin_components, RiMp2Config};
     use ferric_scf::rhf::{solve_rhf, RhfConfig};
     use ferric_scf::screening::SchwarzBounds;
     use ferric_scf::ScfResult;
@@ -2356,7 +2368,7 @@ mod tests {
 
     fn scan_shape_for_test() -> crate::budget::PeakEstimateShape {
         let (mol, obs, dfbs, _) = setup_h2();
-        scan_shape(&mol, &obs, &dfbs, &RsMp2RpaConfig::default()).unwrap()
+        scan_shape(&mol, &obs, obs.nbasis(), &dfbs, &RsMp2RpaConfig::default()).unwrap()
     }
 
     /// The Laplace-chi0 frequency loop is not panelled, so the scan charges
@@ -2760,29 +2772,14 @@ mod tests {
     // SAME exact limits as erf/erfc — but the mapping to r0 is INVERTED vs ω:
     //   large r0 ⇒ ω=1/(r0√2)→0 ⇒ terfc→Coulomb, terf→0  ⇒ plain MP2
     //   small r0 ⇒ ω→∞          ⇒ terfc→0, terf→Coulomb  ⇒ MP2 + ΔdRPA[Coulomb]
-    // These tests need the interpolation tables. They resolve FERRIC_TERF_TABLE_DIR
-    // (or the main-repo `terf-tables/` — the worktree copy is generators-only, the
-    // .bin tables are uncommitted), and SKIP with a note if absent, matching
-    // crates/ferric-integrals/tests/terfc_base_validation.rs.
-
-    /// Locate the terf .bin tables; None (→ skip) if not found.
-    fn terf_tables_available() -> bool {
-        if let Ok(d) = std::env::var("FERRIC_TERF_TABLE_DIR") {
-            if std::path::Path::new(&d).join("16_4_2.bin").exists() {
-                return true;
-            }
-        }
-        false
-    }
+    // These tests need the interpolation tables: the repository's committed
+    // `terf-tables/`, or those of FERRIC_TERF_TABLE_DIR. They fail without them.
 
     /// terf, large r0 (ω→0): terf→0 ⇒ both DeltaLr and CoupledRings reduce to
     /// plain RI-MP2. r0=20 Bohr ⇒ ω≈0.035 Bohr⁻¹.
     #[test]
     fn terf_large_r0_reduces_to_mp2() {
-        if !terf_tables_available() {
-            eprintln!("SKIP terf_large_r0_reduces_to_mp2: terf tables absent");
-            return;
-        }
+        ferric_testkit::paths::use_terf_tables();
         let (mol, obs, dfbs, rhf) = setup_h2();
         let full = ferric_mp2::rimp2::ri_mp2(
             &mol,
@@ -2831,10 +2828,7 @@ mod tests {
     /// equality — pushing r0 smaller runs off the terf table domain.
     #[test]
     fn terf_small_r0_is_mp2_plus_delta_drpa() {
-        if !terf_tables_available() {
-            eprintln!("SKIP terf_small_r0_is_mp2_plus_delta_drpa: terf tables absent");
-            return;
-        }
+        ferric_testkit::paths::use_terf_tables();
         let (mol, obs, dfbs, rhf) = setup_h2();
         let ri_cfg = RiMp2Config::default();
         let (sc, _) =
@@ -3060,10 +3054,11 @@ mod tests {
     fn unrestricted_dmp2_is_the_second_order_of_the_udrpa() {
         use ferric_mp2::rimp2::compute_rpa_intermediates_spin;
         let (mol, obs, dfbs, uhf) = setup_oh_uhf();
-        let ri = RiMp2Config::default();
         let op = Operator::coulomb();
-        let a = compute_rpa_intermediates_spin(&mol, &obs, &dfbs, op, &uhf, &ri, true).unwrap();
-        let b = compute_rpa_intermediates_spin(&mol, &obs, &dfbs, op, &uhf, &ri, false).unwrap();
+        let spaces = uhf.orbital_spaces(&mol, 0).unwrap();
+        let a = compute_rpa_intermediates_spin(&obs, &dfbs, op, &uhf, &spaces, None, true).unwrap();
+        let b =
+            compute_rpa_intermediates_spin(&obs, &dfbs, op, &uhf, &spaces, None, false).unwrap();
         let parts =
             open_shell_parts(&a, &b, uhf.eps_a(), uhf.eps_b(), WorkerWidth::UNBOUNDED).unwrap();
         let comps =
@@ -3127,8 +3122,27 @@ mod tests {
             .unwrap()
             .e_rpa;
         let op = Operator::coulomb();
-        let a = compute_rpa_intermediates_spin(&mol, &obs, &dfbs, op, &uhf, &ri, true).unwrap();
-        let b = compute_rpa_intermediates_spin(&mol, &obs, &dfbs, op, &uhf, &ri, false).unwrap();
+        let spaces = uhf.orbital_spaces(&mol, ri.frozen_core).unwrap();
+        let a = compute_rpa_intermediates_spin(
+            &obs,
+            &dfbs,
+            op,
+            &uhf,
+            &spaces,
+            ri.memory_budget_bytes,
+            true,
+        )
+        .unwrap();
+        let b = compute_rpa_intermediates_spin(
+            &obs,
+            &dfbs,
+            op,
+            &uhf,
+            &spaces,
+            ri.memory_budget_bytes,
+            false,
+        )
+        .unwrap();
         let d_c = open_shell_parts(&a, &b, uhf.eps_a(), uhf.eps_b(), WorkerWidth::UNBOUNDED)
             .unwrap()
             .dmp2;

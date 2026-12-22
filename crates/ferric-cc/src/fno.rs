@@ -382,6 +382,7 @@ fn fno_reference_impl(
     check_config(fno)?;
     #[cfg(not(test))]
     let _ = fault;
+    ferric_scf::occupations::check_perturbative_reference(mol, rhf, cfg.frozen_core, "FNO-CCSD")?;
     let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
     let nv = nmo - nocc_total;

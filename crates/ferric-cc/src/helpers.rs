@@ -23,8 +23,10 @@ use ndarray::{ArrayD, IxDyn};
 ///
 /// # Errors
 ///
-/// An odd or negative electron count (not a closed shell), padding columns
-/// that are not trailing, or more occupied orbitals than retained MOs.
+/// An odd or negative electron count (not a closed shell), a density that is
+/// not made of the first `nocc` orbitals
+/// ([`ferric_scf::occupations::require_occupied_first`]), padding columns that
+/// are not trailing, or more occupied orbitals than retained MOs.
 pub fn closed_shell_counts(mol: &Molecule, rhf: &ScfResult) -> Result<(usize, usize), FerricError> {
     let nelec = mol.nelec();
     if nelec < 0 || nelec % 2 != 0 {
@@ -32,8 +34,9 @@ pub fn closed_shell_counts(mol: &Molecule, rhf: &ScfResult) -> Result<(usize, us
             "closed-shell CC needs an even, non-negative electron count; this molecule has {nelec}"
         )));
     }
+    ferric_scf::occupations::require_occupied_first(mol, rhf, "coupled cluster")?;
     let nocc = (nelec / 2) as usize;
-    let nmo = ferric_mp2::rimp2::retained_mo_count(rhf.mos_r())?;
+    let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
     if nocc > nmo {
         return Err(FerricError::General(format!(
             "{nelec} electrons need {nocc} occupied orbitals but the RHF reference retains \

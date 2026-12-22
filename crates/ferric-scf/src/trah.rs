@@ -1350,6 +1350,7 @@ impl TrahState {
 // ─────────────────────────────────────────────────────────────────────────────
 
 use crate::engine_pool::EnginePool;
+use ferric_core::orbitals::{pad_mo_columns, retained_mo_count};
 use ferric_core::parallel::ParallelContext;
 use ndarray::Array2;
 
@@ -1464,7 +1465,10 @@ pub fn rhf_trah_step(
     radius: f64,
     cfg: &TrahConfig,
 ) -> Result<(Array2<f64>, TrahStep), FerricError> {
-    let n = inp.c.nrows();
+    let padded_to = inp.c.ncols();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c.ncols();
     let no = inp.nocc;
     let nv = n - no;
 
@@ -1500,7 +1504,7 @@ pub fn rhf_trah_step(
     let k = Array2::from_shape_vec((nv, no), step.kappa.clone())
         .map_err(|e| FerricError::General(format!("TRAH RHF step reshape: {e}")))?;
     let c_new = crate::cayley::apply_cayley_ov(inp.c, &k, no, n)?;
-    Ok((c_new, step))
+    Ok((pad_mo_columns(c_new, padded_to), step))
 }
 
 /// Ratio between AURORA's base curvature operator and TRAH's Hessian matvec.
@@ -1564,7 +1568,10 @@ pub fn rhf_trah_step_aux(
     radius: f64,
     cfg: &TrahConfig,
 ) -> Result<(Array2<f64>, TrahStep), FerricError> {
-    let n = inp.c.nrows();
+    let padded_to = inp.c.ncols();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c.ncols();
     let no = inp.nocc;
     let nv = n - no;
 
@@ -1608,7 +1615,7 @@ pub fn rhf_trah_step_aux(
     let k = Array2::from_shape_vec((nv, no), step.kappa.clone())
         .map_err(|e| FerricError::General(format!("TRAH aux step reshape: {e}")))?;
     let c_new = crate::cayley::apply_cayley_ov(inp.c, &k, no, n)?;
-    Ok((c_new, step))
+    Ok((pad_mo_columns(c_new, padded_to), step))
 }
 
 /// One closed-shell TRAH step: exact curvature, or (opt-in
@@ -1660,6 +1667,9 @@ pub fn rhf_trah_step_aux_cached(
     radius: f64,
 ) -> Result<(Array2<f64>, TrahStep), FerricError> {
     let (mol, prep, c, nocc, ax) = geom;
+    // The model curvature lives on the retained orbitals, as the step does.
+    let nmo = retained_mo_count(inp.c)?;
+    let c = c.slice_move(ndarray::s![.., ..nmo]);
     if slot.is_none() {
         *slot = Some(crate::aurora::AuxCurvature::new(
             mol,
@@ -1708,7 +1718,10 @@ pub fn uhf_trah_step(
     radius: f64,
     cfg: &TrahConfig,
 ) -> Result<(Array2<f64>, Array2<f64>, TrahStep), FerricError> {
-    let n = inp.c_a.nrows();
+    let padded_to = inp.c_a.ncols();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c_a.ncols();
     let na = inp.nocc_a;
     let nb = inp.nocc_b;
     let nva = n - na;
@@ -1755,7 +1768,11 @@ pub fn uhf_trah_step(
         .map_err(|e| FerricError::General(format!("TRAH UHF β step reshape: {e}")))?;
     let ca = crate::cayley::apply_cayley_ov(inp.c_a, &ka, na, n)?;
     let cb = crate::cayley::apply_cayley_ov(inp.c_b, &kb, nb, n)?;
-    Ok((ca, cb, step))
+    Ok((
+        pad_mo_columns(ca, padded_to),
+        pad_mo_columns(cb, padded_to),
+        step,
+    ))
 }
 
 #[cfg(test)]

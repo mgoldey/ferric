@@ -3,7 +3,7 @@
 //! Grades live in ONE table, [`ferric_core::certificate::METHOD_KIND_GRADES`]
 //! (a ferric-core unit test keeps it equal to the Grade column of the
 //! `method.kind` matrix on `site/src/reference/validation.md`). The CLI holds
-//! only warning TEXT in [`ferric_cli::EPISTEMIC_WARNINGS`]; a kind graded Smoke,
+//! only warning TEXT, read with [`ferric_cli::epistemic_warning`]; a kind graded Smoke,
 //! Spike or Stub must have a warning, and no other kind may.
 //!
 //! MUTATIONS this catches:
@@ -58,9 +58,10 @@ fn cli_warnings_match_the_grade_table() {
         .iter()
         .any(|(_, g)| *g >= Grade::ProvenNarrow));
 
-    let warned: Vec<&str> = ferric_cli::EPISTEMIC_WARNINGS
+    let warned: Vec<&str> = ferric_cli::SUPPORTED_METHOD_KINDS
         .iter()
-        .map(|(k, _)| *k)
+        .copied()
+        .filter(|k| ferric_cli::epistemic_warning(k).is_some())
         .collect();
     let bad = disagreements(
         METHOD_KIND_GRADES,
@@ -69,7 +70,7 @@ fn cli_warnings_match_the_grade_table() {
     );
     assert!(
         bad.is_empty(),
-        "METHOD_KIND_GRADES and the CLI's EPISTEMIC_WARNINGS disagree:\n  {}",
+        "METHOD_KIND_GRADES and the CLI's warnings disagree:\n  {}",
         bad.join("\n  ")
     );
 }

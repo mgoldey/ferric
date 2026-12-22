@@ -304,22 +304,6 @@ impl OsSpin {
     }
 }
 
-/// `c` and `eps` without the zero columns of a basis with dropped linear
-/// dependences. The semi-canonical rotation of an ROHF reference can move them
-/// off the end, so they are found by value: a normalized orbital has a
-/// coefficient far above `1e-10` in any usable basis, and a dropped column is
-/// zero to round-off.
-fn retained(c: Array2<f64>, eps: &[f64]) -> (Array2<f64>, Vec<f64>) {
-    let keep: Vec<usize> = (0..c.ncols())
-        .filter(|&a| c.column(a).iter().any(|x| x.abs() > 1e-10))
-        .collect();
-    if keep.len() == c.ncols() {
-        return (c, eps.to_vec());
-    }
-    let kept = Array2::from_shape_fn((c.nrows(), keep.len()), |(m, a)| c[[m, keep[a]]]);
-    (kept, keep.iter().map(|&a| eps[a]).collect())
-}
-
 /// The spin list of `scf`: one entry for a restricted reference, alpha and
 /// beta for a UHF-shaped one.
 fn spin_list(
@@ -340,18 +324,20 @@ fn spin_list(
             eps_vir: eps[nocc_total..nocc_total + nvir].to_vec(),
         }]);
     }
+    let spaces = scf.orbital_spaces(mol, frozen_core)?;
     [true, false]
         .into_iter()
         .map(|alpha| {
-            let ov = crate::rimp2::spin_ov_blocks(mol, obs, scf, frozen_core, alpha)?;
+            // The retained virtuals only, and as many energies: the padded ones
+            // (1e6) would stretch the quadrature range.
+            let ov = crate::rimp2::spin_ov_blocks(scf, &spaces, alpha)?;
             let eps = if alpha { scf.eps_a() } else { scf.eps_b() };
-            let (c_vir, eps_vir) = retained(ov.c_vir, &eps[ov.nocc_total..]);
             Ok(OsSpin {
                 c_occ: ov.c_occ,
-                c_vir,
+                c_vir: ov.c_vir,
                 eps_occ_all: eps[..ov.nocc_total].to_vec(),
                 frozen_core,
-                eps_vir,
+                eps_vir: eps[ov.nocc_total..ov.nocc_total + ov.nvir].to_vec(),
             })
         })
         .collect()
@@ -461,6 +447,14 @@ pub(crate) fn reference_energy(
     frozen_core: usize,
     settings: &LaplaceMp2,
 ) -> Result<(f64, Option<LaplaceQuadrature>), FerricError> {
+    // Only opposite-spin denominators enter; `opposite_spin_range` refuses the
+    // non-positive ones.
+    ferric_scf::occupations::check_perturbative_reference(
+        mol,
+        scf,
+        frozen_core,
+        "Laplace SOS-MP2",
+    )?;
     let semi = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
     let spins = spin_list(mol, obs, &semi, frozen_core)?;
     if spins.iter().any(OsSpin::is_empty) {

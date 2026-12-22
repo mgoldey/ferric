@@ -8,7 +8,7 @@
 //! plus an effective one-electron potential folded into `h_pq`.
 //!
 //! The AO ERIs `(mu nu|la sg)` are read once, so they are never stored: a
-//! panel of rows `mu` at a time ([`ferric_mp2::ao_eri::AoEriRows`]) is
+//! panel of rows `mu` at a time ([`ferric_integrals::dense_eri::AoEriRows`]) is
 //! computed and transformed to MOs `0 .. active_start + n_active` (the
 //! inactive block is needed for the core energy and the effective potential)
 //! by four BLAS3 quarter transforms, O(n_needed·nbas^4) flops for the first.
@@ -21,9 +21,9 @@ use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::dense_eri::AoEriRows;
 use ferric_integrals::oneelectron::hcore_ecp;
 use ferric_integrals::operator::Operator;
-use ferric_mp2::ao_eri::AoEriRows;
 use ferric_scf::ScfResult;
 use ferric_tensors::store::Panels;
 use ndarray::linalg::general_mat_mul;
@@ -364,7 +364,7 @@ pub fn build_active_space_integrals(
 ) -> Result<ActiveSpaceIntegrals, FerricError> {
     let nbas = prep.nbasis();
     let c = rhf.mos_r();
-    let nmo = c.ncols();
+    let nmo = ferric_core::orbitals::retained_mo_count(c)?;
 
     // ---- Up-front validation (no panics past this point) ---------------
     if n_active == 0 {
@@ -509,7 +509,7 @@ pub(crate) fn one_panel(eri: Vec<f64>, nbas: usize) -> Panels<'static> {
 /// The dense AO tensor of `prep`.
 #[cfg(test)]
 pub(crate) fn dense_ao_eri(prep: &PreparedBasis) -> Result<Vec<f64>, FerricError> {
-    ferric_mp2::ao_eri::dense_ao_eri(prep, Operator::coulomb())
+    ferric_integrals::dense_eri::dense_ao_eri(prep, Operator::coulomb())
 }
 
 #[cfg(test)]
