@@ -212,7 +212,9 @@ string and grouped by pair $rs$ for $\sigma_3$.
 
 ## The Davidson solver {#direct-sigma-davidson-davidson-solver}
 
-`davidson_lowest` is a block-size-1 Davidson for the lowest root.
+`davidson_lowest` runs the workspace's symmetric Davidson
+(`ferric-solve/src/davidson.rs::davidson_symmetric`) with one root and one
+correction per iteration.
 
 **Where the correction comes from.** Suppose the subspace gives a Ritz pair
 $(\theta, x)$ with residual $r = Hx - \theta x$. We want a correction $t$
@@ -227,20 +229,11 @@ $$
 The code computes $t_i = r_i/(H_{ii} - \theta)$, without the minus. The
 subspace spanned by $t$ is the same either way, and Rayleigh–Ritz picks the
 coefficient. A denominator near zero (a determinant whose diagonal energy is
-close to $\theta$) is held at magnitude $10^{-8}$:
+close to $\theta$) is held at magnitude $10^{-8}$
+(`ferric-solve/src/precond.rs::Jacobi`):
 
 ```rust
-let denom = diag[i] - theta;                  // H_ii − θ
-let denom = if denom.abs() < 1e-8 {
-    if denom < 0.0 {
-        -1e-8
-    } else {
-        1e-8
-    }
-} else {
-    denom
-};
-t[i] = resid[i] / denom;                      // t_i = r_i / (H_ii − θ)
+zip_apply(r, self.0, |t, d| *t /= floored(d - theta)); // t_i = r_i / (H_ii − θ)
 ```
 
 The steps:

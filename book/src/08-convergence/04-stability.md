@@ -149,7 +149,8 @@ Two points about it:
 
 ### Finding the lowest eigenvalues
 
-The lowest eigenvalues come from a block Davidson (`davidson_lowest`) with
+The lowest eigenvalues come from a block Davidson (`davidson_lowest`, on
+`ferric-solve/src/davidson.rs::davidson_symmetric`) with
 the `StabilityConfig` defaults: 8 seed vectors, blocks of 6, a subspace of
 at most 40, residual $10^{-6}$, and the diagonal preconditioner
 $\varepsilon_a - \varepsilon_i$. Why a block? The orbital Hessian is block
