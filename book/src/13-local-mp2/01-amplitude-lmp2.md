@@ -83,12 +83,12 @@ $F_{aa} + F_{bb} - f_{ii} - f_{jj} = \Delta_{ij}^{ab}$, and $R = 0$ gives back
 $t = -J/\Delta$ and the energy of equation (@eq:closed-shell-ri-mp2-3).
 
 The code applies $\mathcal A$ without ever forming it.
-`ferric-mp2/src/ragged.rs::matvec_indexed_into` runs a closure in parallel
+`ferric-mp2/src/ragged.rs::matvec_indexed_from` runs a closure in parallel
 over output pairs $p = (i,j)$. The closure body, copied unchanged,
 with the flop-count setup before it and the write into the output slot
 after it removed:
 
-<!-- excerpt: ferric-mp2/src/ragged.rs::matvec_indexed_into -->
+<!-- excerpt: ferric-mp2/src/ragged.rs::matvec_indexed_from -->
 ```rust
 let mut r = pb.fvv_aa.dot(&t[p_idx]);
 r += &t[p_idx].dot(&pb.fvv_bb);
