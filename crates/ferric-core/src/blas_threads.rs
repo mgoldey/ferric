@@ -280,7 +280,8 @@ pub fn init_threading_with(rayon_threads: Option<usize>) {
         .stack_size(stack)
         .build_global();
 
-    let _ = env_serial_blas_threads_with(|k| std::env::var(k).ok()).map(user_request);
+    // Says at startup when the variable is not followed.
+    let _ = env_serial_blas_threads_with(|k| std::env::var(k).ok());
 
     // Respect an explicit user override (any value, including >1 for a caller
     // who deliberately wants multi-threaded BLAS inside rayon regions).
@@ -420,6 +421,7 @@ pub fn env_serial_blas_threads_with(get: impl Fn(&str) -> Option<String>) -> Opt
         .ok()
         .map(|r| r.value)
         .filter(|&n| n > 0)
+        .map(user_request)
 }
 
 /// The OpenBLAS thread count in effect right now (process-global).
@@ -516,16 +518,15 @@ pub const WORKER_TIMEOUT_LOG2: u32 = 18;
 /// `dladdr`) workers keep OpenBLAS's default timeout: slower, equally correct.
 fn shorten_worker_timeout() {
     const VAR: &str = "OPENBLAS_THREAD_TIMEOUT";
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
+    TIMEOUT_SHORTENED.get_or_init(|| {
         if std::env::var_os(VAR).is_some() {
-            return;
+            return false;
         }
         let (Some(read_env), Some(shutdown)) = (
             openblas_symbol(c"openblas_read_env"),
             openblas_symbol(c"blas_thread_shutdown_"),
         ) else {
-            return;
+            return false;
         };
         std::env::set_var(VAR, WORKER_TIMEOUT_LOG2.to_string());
         // SAFETY: the addresses of OpenBLAS's `void openblas_read_env(void)`
@@ -535,7 +536,18 @@ fn shorten_worker_timeout() {
             std::mem::transmute::<usize, unsafe extern "C" fn() -> c_int>(shutdown)();
         }
         std::env::remove_var(VAR);
+        true
     });
+}
+
+static TIMEOUT_SHORTENED: OnceLock<bool> = OnceLock::new();
+
+/// Whether [`init_threading`] shortened the time idle OpenBLAS workers poll:
+/// not when the user set the timeout, raised the baseline, or runs an OpenBLAS
+/// that does not export the two functions it takes.
+#[doc(hidden)]
+pub fn worker_timeout_shortened() -> bool {
+    TIMEOUT_SHORTENED.get().copied().unwrap_or(false)
 }
 
 /// The address of `name` in the OpenBLAS this crate calls: the object (shared

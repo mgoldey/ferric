@@ -193,10 +193,13 @@ fn cpu_seconds() -> f64 {
 fn idle_workers_stop_using_the_cpu_after_a_serial_section() {
     let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     init_threading();
-    if std::env::var_os("OPENBLAS_THREAD_TIMEOUT").is_some()
+    if !ferric_core::blas_threads::worker_timeout_shortened()
         || ferric_core::blas_threads::current_blas_threads() > 1
     {
-        eprintln!("skipped: the user's own OpenBLAS timeout or baseline is in effect");
+        eprintln!(
+            "skipped: the worker timeout is not ferric's (set by the user, a raised \
+             baseline, or an OpenBLAS that cannot change it)"
+        );
         return;
     }
     let a = matrix(400);

@@ -40,7 +40,8 @@ XC quadrature). OpenBLAS runs there at one thread. That count is the process
 baseline: `ferric-core/src/blas_threads.rs::init_threading` sets it to one
 unless the user set `OPENBLAS_NUM_THREADS`. A larger value multiplies rayon
 threads by BLAS threads and oversubscribes the machine. That is a user
-choice, and the code does not work around it.
+choice, and the code does not work around it. On Windows the baseline is always
+one, and a larger value gets a warning.
 
 Serial sections run outside any rayon region, where the cores would otherwise
 idle: the per-iteration Fock diagonalization, the DIIS commutator and the
@@ -365,7 +366,8 @@ Checked 2026-12-06.
 - A Rust library caller that opens no `PoolScope` has no pool, so each check
   there compares its own allocation with the whole budget. The Python entry
   points each open a scoped pool for the call.
-- `OPENBLAS_NUM_THREADS` above 1 is honored and oversubscribes rayon regions.
+- `OPENBLAS_NUM_THREADS` above 1 is honored and oversubscribes rayon regions,
+  except on Windows, where the count stays 1.
 
 ## Sources
 
