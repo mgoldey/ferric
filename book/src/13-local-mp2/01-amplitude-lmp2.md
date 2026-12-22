@@ -626,7 +626,7 @@ block.
 The mask is the first loop of the block construction. The excerpt is
 copied unchanged:
 
-<!-- excerpt: ferric-mp2/src/ragged.rs::pair_block_from_g_cand_gated -->
+<!-- excerpt: ferric-mp2/src/ragged.rs::masked_pair_block -->
 ```rust
 if eps == 0.0 || jd > eps || kd > eps {
     any_a[a] = true;
