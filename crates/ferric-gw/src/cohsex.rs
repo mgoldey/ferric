@@ -574,6 +574,7 @@ mod tests {
         let mol = Molecule::parse_xyz("2\nH2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
         let rhf_stub_pdep = || PdepRpaResult {
             e_rpa: 0.0,
+            e_singles: None,
             n_eigenpotentials: naux,
             eigenvalues_static: eigenvalues_static.clone(),
             eigenpotentials: Array2::<f64>::eye(naux),

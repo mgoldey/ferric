@@ -12,10 +12,10 @@
 //!   ε̃(0) was withdrawn in dbc5e9ace).
 //! * closed-shell scan, default configuration: the persistent planes plus the
 //!   dRPA phase, which on the log-det route is the per-worker scratch alone.
-//! * open-shell scan (UHF): both spins' persistent planes plus the
-//!   spin-summed dRPA: ONE `ε̃(0)` and its eigenvectors (`2 naux²`), one set
-//!   of outputs (`2 naux·m`), both projections `y_σ` (`m·nov_σ`), and the
-//!   loop's per-worker `(naux, nov_max) + 2 naux²`.
+//! * open-shell scan (UHF): the store plan (`u_b_ov_store::UStorePlan`), both
+//!   spins' `b_ov` for the run plus its largest stage, the dRPA: one set of
+//!   spin-summed `ε̃` for a batch of eight of the 20 frequencies (`8 naux²`)
+//!   and eight scaled panels (`8 naux·nov_max`), at any thread count.
 //!
 //! Water/STO-3G with cc-pVTZ-RI: the aux basis is wide against the orbital
 //! basis, so the dRPA planes dominate the AO-tensor build phase in both scans
@@ -26,7 +26,7 @@
 //!
 //! Mutations this catches: the route-level `naux²` re-added to the log-det
 //! charge; the scan's dRPA charged for the static route; the open-shell
-//! eigensolve planes summed per spin (`2 naux² + 2 naux·m` too many).
+//! dielectrics charged per spin.
 //!
 //! ONE test: the pool is process-global.
 
@@ -198,17 +198,17 @@ fn rpa_energy_routes_charge_exactly_their_plans() {
 
     // Item 2, open shell.
     let (nov_a, nov_b) = (5 * 2, 4 * 3);
-    let persistent = (3 * n * n + n * nov_a + 3 * n * n + n * nov_b) * F64;
-    let eigensolve = (2 * n * n + 2 * n * n + n * nov_a + n * nov_b) * F64;
-    let scratch = THREADS * (n * nov_a.max(nov_b) + 2 * n * n) * F64;
+    let factors = n * (nov_a + nov_b) * F64;
+    let ring = (8 * n * n + 8 * n * nov_a.max(nov_b)) * F64;
+    // The fill: metric and its factor, one MO chunk, the AO tensor.
+    let fill = (2 * n * n + n * (nov_a + nov_b)) * F64 + ao;
     assert!(
-        eigensolve + scratch > ao,
-        "fixture: the open-shell dRPA phase must dominate the AO build"
+        ring > fill,
+        "fixture: the open-shell dRPA phase must dominate the fill"
     );
     assert_eq!(
         m.open_scan,
-        persistent + eigensolve + scratch,
-        "open-shell scan: persistent {persistent} + one spin-summed eigensolve \
-         {eigensolve} + scratch {scratch}"
+        factors + ring,
+        "open-shell scan: factors {factors} + dRPA batch {ring}"
     );
 }

@@ -162,16 +162,16 @@ scheme = "none"  # none | amplitude-threshold
 # cg_energy_target: stop of the amplitude PCG: energy-error target, Ha (default 1e-7), or "strict" (relres 1e-6 tightened to a 1e-10 Ha bound); not read here: only with scheme = "amplitude-threshold" (rimp2, att-rimp2)
 
 [rpa]
-trunc_thresh = 0.0  # PDEP truncation; 0 = full rank
-# auxbasis: RI auxiliary basis; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
-# frozen_core: as [mp2] frozen_core; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
-# n_quad: frequency quadrature points; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
-# quadrature: gauss-legendre | minimax | chebyshev-tan; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
-# u0: quadrature scale (ignored under minimax); not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
+n_quad = 20                    # frequency quadrature points
+quadrature = "gauss-legendre"  # gauss-legendre | minimax | chebyshev-tan
+u0 = 0.5                       # quadrature scale (ignored under minimax)
+trunc_thresh = 0.0             # PDEP truncation; 0 = full rank
+# auxbasis: RI auxiliary basis; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
+# frozen_core: as [mp2] frozen_core; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 # gradient: fd | analytic; not read here: pdep-rpa with task = "optimize" or "frequencies" only
-# eigensolver_conv_thresh: PDEP eigensolver convergence (alias davidson_conv_thresh); not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
-# chi0_sparsity: dense | boys[:thresh] | auto[:cutoff[:thresh]], optionally @radius; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
-# run_diagnostics: print PDEP diagnostics; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
+# eigensolver_conv_thresh: PDEP eigensolver convergence (alias davidson_conv_thresh); not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
+# chi0_sparsity: dense | boys[:thresh] | auto[:cutoff[:thresh]], optionally @radius; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
+# run_diagnostics: print PDEP diagnostics; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 # export_eigpot_prefix: write <prefix>_eigpot_NNN.cube; not read here: pdep-rpa only
 # export_eigpot_count: not read here: only with export_eigpot_prefix (default 10)
 # cube_spacing: not read here: only with export_eigpot_prefix (default 0.2 Bohr)
@@ -195,7 +195,7 @@ trunc_thresh = 0.0  # PDEP truncation; 0 = full rank
 # allow_partial_npz: not read here: only with export_npz
 # c6_source: not read here: only with export_npz (default "ts")
 # c6_partition: not read here: only with export_npz
-# xc: Kohn-Sham reference functional; not read here: rs-mp2-rpa reads only trunc_thresh from [rpa]
+# xc: Kohn-Sham reference functional; not read here: rs-mp2-rpa reads only n_quad, quadrature, trunc_thresh and u0 from [rpa]
 
 [memory]
 storage = "auto"  # tensor storage: auto | memory | disk | recompute

@@ -4267,7 +4267,7 @@ fn run_rs_mp2_rpa(
         eprintln!("warning: [mp2] omega is ignored when attenuator = \"terf\" (ω is derived from r0 = {r0_ang} Å = {r0:.4} Bohr as ω = 1/(r0·√2))");
     }
 
-    let mut rs_cfg = ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig {
+    let rs_cfg = ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig {
         omega: omega_ang_inv * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
         attenuator,
         r0,
@@ -4280,15 +4280,13 @@ fn run_rs_mp2_rpa(
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         formulation,
         rings: cfg.mp2.rs_rings(),
-        ..Default::default()
+        // [rpa] n_quad, quadrature, u0 and trunc_thresh (PDEP truncation of
+        // the dRPA solves; unset = 0, full rank).
+        drpa: cfg
+            .rpa
+            .rs_mp2_rpa_drpa(budget_bytes)
+            .map_err(CliError::msg)?,
     };
-    // [rpa] trunc_thresh opts into PDEP truncation for the dRPA solves
-    // (default 0.0 = full rank; production-size opt-in, validate vs
-    // full-rank per system class before trusting).
-    if let Some(t) = cfg.rpa.trunc_thresh {
-        rs_cfg.drpa.trunc_thresh = t;
-    }
-    rs_cfg.drpa.memory_budget_bytes = budget_bytes;
     for line in rs_mp2_rpa_notices(matches!(
         attenuator,
         ferric_rpa::rs_mp2_rpa::Attenuator::Terf
@@ -4432,6 +4430,13 @@ fn print_rs_mp2_rpa_block(
             println!("  E_corr coupled (T)   = {:>16.10} Hartree", r.e_corr);
         }
     }
+    if let Some(e) = r.e_singles {
+        println!("  E(singles, ROHF)     = {e:>16.10} Hartree");
+        println!(
+            "  E_corr + singles     = {:>16.10} Hartree",
+            r.e_corr_total()
+        );
+    }
     println!("  Total energy         = {:>16.10} Hartree", r.total_energy);
     let mut cert = ferric_rpa::certificate::rs_mp2_rpa_certificate(scf_cert, aux_name, rs_cfg);
     if let Some(eps) = r.local_eps {
@@ -4444,6 +4449,7 @@ fn print_rs_mp2_rpa_block(
             "e_mp2_full": r.e_mp2_full,
             "e_sr_mp2": r.e_sr_mp2,
             "e_lr_mp2": r.e_lr_mp2,
+            "e_singles": r.e_singles,
             "ranges": {
                 "full": range_terms_json(&r.full),
                 "lr": range_terms_json(&r.lr),
@@ -4760,17 +4766,17 @@ fn run_rs_mp2_rpa_scan(ctx: &RsScanCtx<'_>) -> Result<(), CliError> {
         .mp2
         .r0
         .unwrap_or(3.18 / ferric_core::units::ANGSTROM_TO_BOHR);
-    let mut rs_cfg = ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig {
+    let rs_cfg = ferric_rpa::rs_mp2_rpa::RsMp2RpaConfig {
         attenuator,
         r0: r0_ang * ferric_core::units::ANGSTROM_TO_BOHR,
         frozen_core: cfg.mp2.frozen_core.resolve(mol),
         rings: cfg.mp2.rs_rings(),
+        drpa: cfg
+            .rpa
+            .rs_mp2_rpa_drpa(ctx.budget_bytes)
+            .map_err(CliError::msg)?,
         ..Default::default()
     };
-    if let Some(t) = cfg.rpa.trunc_thresh {
-        rs_cfg.drpa.trunc_thresh = t;
-    }
-    rs_cfg.drpa.memory_budget_bytes = ctx.budget_bytes;
     for line in rs_mp2_rpa_notices(matches!(attenuator, Attenuator::Terf)) {
         eprintln!("[warning] {line}");
     }
@@ -7089,24 +7095,23 @@ fn run_pdep_rpa_arm(
         need_eigenvalues_freq: false,
         verbose: cfg.scf.verbose,
     };
+    // The cube and NPZ exports read the static eigenpotentials; an energy-only
+    // run lets the library skip the eigensolve when `trunc_thresh = 0`
+    // (`ferric_rpa::energy_route`).
+    let exports = cfg.rpa.export_eigpot_prefix.is_some() || cfg.rpa.export_npz.is_some();
+    let fit = cfg.ri_fit().map_err(CliError::msg)?;
     // For open-shell molecules (multiplicity > 1) `result` is the shared
     // UHF + MOM reference (`solve_open_shell_reference`, or the
     // `read_reference` file): dispatch to the unrestricted RPA on it.
     let (rpa_result, ref_label) = if mol.multiplicity > 1 {
-        let rr = ferric_rpa::run_u_pdep_rpa_fitted_on(
-            &dfbs,
-            &result,
-            &rpa_cfg,
-            &cfg.ri_fit().map_err(CliError::msg)?,
-        )
+        let rr = if exports {
+            ferric_rpa::run_u_pdep_rpa_fitted_on(&dfbs, &result, &rpa_cfg, &fit)
+        } else {
+            ferric_rpa::run_u_pdep_rpa_energy_on(&dfbs, &result, &rpa_cfg, &fit)
+        }
         .map_err(|e| CliError::verbatim(format!("error (U-PDEP-RPA): {e}")))?;
-        (rr, "UHF")
+        (rr, reference_name(&result))
     } else {
-        // The cube and NPZ exports read the static eigenpotentials; an
-        // energy-only run lets the library skip the eigensolve when
-        // `trunc_thresh = 0` (`ferric_rpa::energy_route`).
-        let exports = cfg.rpa.export_eigpot_prefix.is_some() || cfg.rpa.export_npz.is_some();
-        let fit = cfg.ri_fit().map_err(CliError::msg)?;
         let rr = if !fit.is_coulomb() {
             ferric_rpa::run_pdep_rpa_fitted_on(&dfbs, &result, &rpa_cfg, &fit)
         } else if exports {
@@ -7137,10 +7142,15 @@ fn run_pdep_rpa_arm(
         result.energy
     );
     println!("RPA correlation:       {:>20.10} Hartree", rpa_result.e_rpa);
-    println!(
-        "Total ({ref_label}+RPA):       {:>20.10} Hartree",
-        result.energy + rpa_result.e_rpa
-    );
+    if let Some(e) = rpa_result.e_singles {
+        println!("Singles (ROHF):        {e:>20.10} Hartree");
+        println!(
+            "RPA + singles:         {:>20.10} Hartree",
+            rpa_result.e_corr_total()
+        );
+    }
+    let total = result.energy + rpa_result.e_corr_total();
+    println!("Total ({ref_label}+RPA):       {total:>20.10} Hartree");
     print_pdep_route_and_modes(&rpa_result);
     if let Some(e_diag) = rpa_result.e_rpa_dft_diag {
         println!("RI-dRPA check:         {:>20.10} Hartree", e_diag);
@@ -7156,9 +7166,11 @@ fn run_pdep_rpa_arm(
     if let Some(rl) = ferric_scf::runlog::log() {
         rl.result(
             "pdep-rpa",
-            result.energy + rpa_result.e_rpa,
+            total,
             serde_json::json!({
                 "e_corr": rpa_result.e_rpa,
+                "e_singles": rpa_result.e_singles,
+                "e_corr_total": rpa_result.e_corr_total(),
                 "reference": ref_label,
                 "e_scf_reference": result.energy,
                 "scf_converged": result.converged,

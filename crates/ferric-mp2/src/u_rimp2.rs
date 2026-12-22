@@ -21,7 +21,7 @@
 //! [`ri_mp2_spin_components_any`] are doubles only. A UHF reference has no such
 //! term, and a Kohn-Sham one (UKS, ROKS) gets none.
 
-use crate::rimp2::{compute_rpa_intermediates_spin, RiMp2Config, RpaIntermediates};
+use crate::rimp2::{compute_rpa_intermediates_spin, RiMp2Config, RpaIntermediates, SpinOv};
 use crate::worker_width::{ordered_waves, slab_waves, WorkerWidth};
 use ferric_core::mol::Molecule;
 use ferric_core::timing::PhaseAccumulator;
@@ -30,6 +30,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::singles::{rohf_singles_energy, SinglesEnergy};
 use ferric_scf::{PreparedAux, ScfResult, Spin};
+use ferric_tensors::store::{Panels, Residency};
 use ndarray::{Array2, Array3, Array4, ArrayView2};
 
 /// Components of the U-RI-MP2 correlation energy.
@@ -392,9 +393,7 @@ fn u_energy_stored(
     config: &RiMp2Config,
     (naux, no_a, nv_a, no_b, nv_b): (usize, usize, usize, usize, usize),
 ) -> Result<(f64, f64, f64), FerricError> {
-    use crate::mo_factors::{ov_pair_loop, ov_panels, MoPair};
-    use crate::rimp2::{spin_ov_blocks, OvSource, OvStorePlan, MO_STREAM_CHUNK};
-    use ferric_tensors::store::Tier;
+    use crate::rimp2::{OvSource, OvStorePlan, MO_STREAM_CHUNK};
     let budget = crate::rimp2::eri3_budget_bytes(config.memory_budget_bytes);
     let (plan, source_budget) = OvStorePlan::decide_with(
         "U-RI-MP2",
@@ -416,77 +415,207 @@ fn u_energy_stored(
     for _ in 0..3 {
         crate::rimp2::note_mixed_ran_on_cpu(mixed_ok);
     }
-    let sa = spin_ov_blocks(mol, obs, scf, config.frozen_core, true)?;
-    let sb = spin_ov_blocks(mol, obs, scf, config.frozen_core, false)?;
-    let (src_op, v_inv_sqrt) =
-        crate::omega_ri::fit_dressing(&crate::rimp2::RiFit::Coulomb, op, dfbs, budget)?;
-    let src = std::cell::RefCell::new(Some(
-        ferric_integrals::three_index_source::ThreeIndexSource::build(
-            src_op,
-            obs,
-            dfbs,
-            source_budget,
-        )?,
-    ));
-    let mut both = ov_panels(
-        &src,
-        &v_inv_sqrt,
-        &[
-            MoPair::new(&sa.c_occ, &sa.c_vir),
-            MoPair::new(&sb.c_occ, &sb.c_vir),
-        ],
-        MO_STREAM_CHUNK,
+    let spins = both_spin_ov_blocks(mol, obs, scf, config.frozen_core)?;
+    let [mut b_a, mut b_b] = u_ov_panels(
+        (obs, dfbs, op),
+        &spins,
         &plan.residency,
+        source_budget,
+        budget,
         "U-RI-MP2 B(P|ia) occupied panels",
     )?;
-    let mut b_b = both.pop().expect("beta");
-    let mut b_a = both.pop().expect("alpha");
-    if b_a.tier() != Tier::Recompute && b_b.tier() != Tier::Recompute {
-        drop(src.borrow_mut().take());
-    }
-    // The block energies read the channel's shape and energies, not its `b`.
     let none = Array2::zeros((0, 0));
-    let ch = |s: &crate::rimp2::SpinOv, eps| SpinChannel {
-        b: &none,
-        eps,
-        nocc: s.nocc,
-        nvir: s.nvir,
-        first_occ: s.first_occ,
-        nocc_total: s.nocc_total,
-    };
-    let (ch_a, ch_b) = (ch(&sa, scf.eps_a()), ch(&sb, scf.eps_b()));
-    let same =
-        |b: &mut ferric_tensors::store::Panels<'_>, c: SpinChannel| -> Result<f64, FerricError> {
-            let mut parts: Vec<f64> = Vec::with_capacity(c.nocc);
-            let wave = plan.wave(b, U_G_I_WIDTH);
-            ov_pair_loop(
-                b,
+    let chans = (
+        spins[0].channel(&none, scf.eps_a()),
+        spins[1].channel(&none, scf.eps_b()),
+    );
+    let (wa, wb) = (plan.wave(&b_a, U_G_I_WIDTH), plan.wave(&b_b, U_G_I_WIDTH));
+    let (c, _) = u_pair_energies_from_panels(
+        SpinPanels {
+            pos: &mut b_a,
+            neg: None,
+        },
+        SpinPanels {
+            pos: &mut b_b,
+            neg: None,
+        },
+        chans,
+        [wa, wb],
+        false,
+    )?;
+    Ok((c.e_aa, c.e_bb, c.e_ab))
+}
+
+/// Both spins' [`SpinOv`] of a UHF-shaped reference, alpha first.
+pub fn both_spin_ov_blocks(
+    mol: &Molecule,
+    obs: &PreparedBasis,
+    scf: &ScfResult,
+    frozen_core: usize,
+) -> Result<[SpinOv; 2], FerricError> {
+    Ok([
+        crate::rimp2::spin_ov_blocks(mol, obs, scf, frozen_core, true)?,
+        crate::rimp2::spin_ov_blocks(mol, obs, scf, frozen_core, false)?,
+    ])
+}
+
+/// `B_σ(P|ia)` of both spins under `op` in occupied panels
+/// ([`crate::mo_factors::ov_panels`]), Coulomb-fitted: one metric
+/// factorization (at `metric_budget` bytes) and one AO source (built at
+/// `source_budget`) for the two spins, and one AO pass where both are stored
+/// whole. The source and the metric factor are freed on return unless a factor
+/// is recomputed, which keeps them for its producer.
+pub fn u_ov_panels<'p>(
+    (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
+    spins: &'p [SpinOv; 2],
+    residency: &[Residency],
+    source_budget: usize,
+    metric_budget: usize,
+    what: &str,
+) -> Result<[Panels<'p>; 2], FerricError> {
+    use crate::mo_factors::{dressed_mo_blocks, ov_panels_by, MoPair};
+    let (src_op, m) =
+        crate::omega_ri::fit_dressing(&crate::rimp2::RiFit::Coulomb, op, dfbs, metric_budget)?;
+    let src = ferric_integrals::three_index_source::ThreeIndexSource::build(
+        src_op,
+        obs,
+        dfbs,
+        source_budget,
+    )?;
+    let naux = m.nrows();
+    let held = std::rc::Rc::new((std::cell::RefCell::new(src), m));
+    let both = ov_panels_by(
+        move |pairs: &[MoPair<'_>]| {
+            let (src, m) = &*held;
+            dressed_mo_blocks(
+                &mut src.borrow_mut(),
+                m,
+                pairs,
                 None,
-                (c.nvir, c.nvir),
-                true,
-                wave,
-                |i, g| same_spin_block_energy(&g, i, c),
-                |_, e| parts.push(e),
-            )?;
-            Ok(parts.into_iter().sum())
-        };
-    let e_aa = same(&mut b_a, ch_a)?;
-    let e_bb = same(&mut b_b, ch_b)?;
+                crate::rimp2::MO_STREAM_CHUNK,
+            )
+        },
+        naux,
+        &[
+            MoPair::new(&spins[0].c_occ, &spins[0].c_vir),
+            MoPair::new(&spins[1].c_occ, &spins[1].c_vir),
+        ],
+        residency,
+        what,
+    )?;
+    let n = both.len();
+    both.try_into()
+        .map_err(|_| FerricError::General(format!("{what}: {n} factors for two spins")))
+}
+
+/// One spin's `B(P|ia)` in occupied panels, and the factor entering with `−1`
+/// when the interaction is signed ([`crate::rimp2::SignedBOv`]).
+pub struct SpinPanels<'b, 'p> {
+    /// Factor entering with `+1`.
+    pub pos: &'b mut Panels<'p>,
+    /// Factor entering with `−1`.
+    pub neg: Option<&'b mut Panels<'p>>,
+}
+
+/// The U-MP2 blocks from both spins' occupied panels, `waves = [alpha, beta]`
+/// occupied orbitals at a time (the opposite-spin loop takes the smaller), and,
+/// with `direct`, the same-spin direct sums
+/// `D_σσ = Σ_{ijab∈σ} (ia|jb)²/Δ` from the same blocks (zeros otherwise).
+/// `chans` give each spin's shape and energies; their `b` is not read.
+///
+/// The pair arithmetic is [`u_ri_mp2_from_parts`]' on the blocks of
+/// [`crate::mo_factors::ov_pair_loop_signed`].
+pub fn u_pair_energies_from_panels<'p>(
+    mut a: SpinPanels<'_, 'p>,
+    mut b: SpinPanels<'_, 'p>,
+    (ch_a, ch_b): (SpinChannel, SpinChannel),
+    waves: [usize; 2],
+    direct: bool,
+) -> Result<(URiMp2Components, [f64; 2]), FerricError> {
+    let (e_aa, d_aa) = same_spin_from_panels(&mut a, ch_a, waves[0], direct)?;
+    let (e_bb, d_bb) = same_spin_from_panels(&mut b, ch_b, waves[1], direct)?;
+    let e_ab = opposite_spin_from_panels(a, b, (ch_a, ch_b), waves[0].min(waves[1]))?;
+    let c = URiMp2Components {
+        e_aa,
+        e_bb,
+        e_ab,
+        e_total: e_aa + e_bb + e_ab,
+    };
+    Ok((c, [d_aa, d_bb]))
+}
+
+/// `(E_σσ, D_σσ)` of [`u_pair_energies_from_panels`].
+fn same_spin_from_panels(
+    f: &mut SpinPanels<'_, '_>,
+    c: SpinChannel,
+    wave: usize,
+    direct: bool,
+) -> Result<(f64, f64), FerricError> {
+    use crate::mo_factors::{ov_pair_loop_signed, PairFactors};
+    let dims = (c.nocc, c.nvir, c.first_occ, c.nocc_total);
+    let mut parts: Vec<f64> = Vec::with_capacity(c.nocc);
+    let mut partials = Vec::new();
+    ov_pair_loop_signed(
+        PairFactors {
+            left: &mut *f.pos,
+            right: None,
+        },
+        f.neg.as_deref_mut().map(|n| PairFactors {
+            left: n,
+            right: None,
+        }),
+        (c.nvir, c.nvir),
+        true,
+        wave,
+        |i, g| {
+            let d = direct.then(|| crate::rimp2::pair_partial_of_block(&g, c.eps, dims, None, i));
+            (same_spin_block_energy(&g, i, c), d)
+        },
+        |_, (e, d)| {
+            parts.push(e);
+            partials.extend(d);
+        },
+    )?;
+    Ok((
+        parts.into_iter().sum(),
+        crate::rimp2::sum_pair_partials(&partials).e_os,
+    ))
+}
+
+/// `E_αβ` of [`u_pair_energies_from_panels`].
+fn opposite_spin_from_panels<'p>(
+    a: SpinPanels<'_, 'p>,
+    b: SpinPanels<'_, 'p>,
+    (ch_a, ch_b): (SpinChannel, SpinChannel),
+    wave: usize,
+) -> Result<f64, FerricError> {
+    use crate::mo_factors::{ov_pair_loop_signed, PairFactors};
+    let neg = match (a.neg, b.neg) {
+        (Some(na), Some(nb)) => Some(PairFactors {
+            left: na,
+            right: Some(nb),
+        }),
+        (None, None) => None,
+        _ => {
+            return Err(FerricError::General(
+                "U-MP2 pair loop: only one spin has a minus factor".into(),
+            ))
+        }
+    };
     let mut parts: Vec<f64> = Vec::with_capacity(ch_a.nocc);
-    let wave = plan
-        .wave(&b_a, U_G_I_WIDTH)
-        .min(plan.wave(&b_b, U_G_I_WIDTH));
-    ov_pair_loop(
-        &mut b_a,
-        Some(&mut b_b),
+    ov_pair_loop_signed(
+        PairFactors {
+            left: a.pos,
+            right: Some(b.pos),
+        },
+        neg,
         (ch_a.nvir, ch_b.nvir),
         false,
         wave,
         |i, g| opposite_spin_block_energy(&g, i, ch_a, ch_b),
         |_, e| parts.push(e),
     )?;
-    let e_ab = parts.into_iter().sum();
-    Ok((e_aa, e_bb, e_ab))
+    Ok(parts.into_iter().sum())
 }
 
 /// [`u_ri_mp2`] on the system `aux` was prepared on; see [`PreparedAux`] for

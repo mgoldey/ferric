@@ -112,7 +112,7 @@ pub fn rs_mp2_lr_rpa_local_on(
         for &f in formulations {
             out.push(RsMp2RpaResult {
                 local_eps: Some(local.eps),
-                ..rings.assemble(f, rhf.energy)
+                ..rings.assemble(f, (rhf.energy, None))
             });
         }
     }

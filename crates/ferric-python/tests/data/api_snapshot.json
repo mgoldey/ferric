@@ -5019,6 +5019,9 @@
     "e_rpa_dft_diag": {
      "kind": "attribute"
     },
+    "e_singles": {
+     "kind": "attribute"
+    },
     "eigenpotentials": {
      "kind": "attribute"
     },
@@ -5967,6 +5970,9 @@
      "kind": "attribute"
     },
     "e_mp2_full": {
+     "kind": "attribute"
+    },
+    "e_singles": {
      "kind": "attribute"
     },
     "e_sr_mp2": {
@@ -8109,6 +8115,17 @@
     "name": "grid_partition"
    }
   ],
+  "dielectrics_over_channels": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "channels"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "width"
+   }
+  ],
   "dielectrics_over_panels": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -8976,6 +8993,16 @@
     "default": "1",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "wave"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "minus_left"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "minus_right"
    }
   ],
   "ri_store_pack_elems": [
@@ -15307,6 +15334,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "rings"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "n_quad"
    }
   ],
   "run_saddle": [
@@ -16214,6 +16246,11 @@
     "default": "False",
     "kind": "KEYWORD_ONLY",
     "name": "read_reference_other_build"
+   },
+   {
+    "default": "False",
+    "kind": "KEYWORD_ONLY",
+    "name": "energy_only"
    }
   ],
   "run_uhf": [
@@ -17507,6 +17544,31 @@
     "name": "memory_budget_gb"
    }
   ],
+  "u_b_ov_store_plan": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shape"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pairs"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "held"
+   },
+   {
+    "default": "False",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "signed_ring"
+   }
+  ],
   "u_ccsd_plan": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -17550,6 +17612,45 @@
     "default": "6",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "diis_subspace"
+   }
+  ],
+  "u_rpa_trace_log_summands": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "energies"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "freqs"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "minus"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "panel_rows"
+   },
+   {
+    "default": "'memory'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "storage"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "width"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "batch"
    }
   ],
   "weighted_stats": [
