@@ -363,17 +363,19 @@ pub fn scan_charge_for(
     dfbs: &PreparedBasis,
     cfg: &RsMp2RpaConfig,
 ) -> Result<(crate::budget::PeakEstimateShape, crate::budget::ScanCharge), FerricError> {
-    let shape = scan_shape(mol, obs, dfbs, cfg)?;
+    let shape = scan_shape(mol, obs, obs.nbasis(), dfbs, cfg)?;
     let budget = ferric_core::memory::resolve_budget_bytes(cfg.drpa.memory_budget_bytes);
     let planes = scan_drpa_planes(cfg, mol.atoms.len());
     Ok((shape, charge_of(shape, cfg, budget, planes)))
 }
 
 /// The closed-shell preflight shape (the formula `compute_rpa_intermediates`
-/// uses for nocc/nvir). Cheap shape values only.
+/// uses for nocc/nvir). Cheap shape values only. `nmo` is the orbitals the
+/// reference retained, or before the SCF the basis size, their upper bound.
 fn scan_shape(
     mol: &Molecule,
     obs: &PreparedBasis,
+    nmo: usize,
     dfbs: &PreparedBasis,
     cfg: &RsMp2RpaConfig,
 ) -> Result<crate::budget::PeakEstimateShape, FerricError> {
@@ -384,7 +386,7 @@ fn scan_shape(
     Ok(crate::budget::PeakEstimateShape {
         naux,
         nocc,
-        nvir: nbas.saturating_sub(nocc_total),
+        nvir: nmo.saturating_sub(nocc_total),
         n_quad: cfg.drpa.quadrature.n_points,
         n_workers: rayon::current_num_threads().max(1),
         // trunc_thresh is unknown pre-eigensolve; the default is 0.0 (keep-all).
@@ -1044,7 +1046,8 @@ fn scan_impl(
     // tensor is charged by `ThreeIndexSource` itself for as long as it lives.
     // The dRPA planes are reserved around each dRPA call and the spin scratch
     // around each spin-component call, so no phase holds another's bytes.
-    let shape = scan_shape(mol, obs, dfbs, cfg)?;
+    let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
+    let shape = scan_shape(mol, obs, nmo, dfbs, cfg)?;
     let label = format!(
         "RS-MP2-RPA preflight (naux={}, nocc={}, nvir={}, n_workers={}, points={}, \
          formulations={formulations:?})",
@@ -1590,6 +1593,7 @@ fn open_shell_signed_parts(
 fn scan_shapes_unrestricted(
     mol: &Molecule,
     obs: &PreparedBasis,
+    nmo: [usize; 2],
     dfbs: &PreparedBasis,
     cfg: &RsMp2RpaConfig,
 ) -> Result<
@@ -1599,22 +1603,21 @@ fn scan_shapes_unrestricted(
     ),
     FerricError,
 > {
-    let closed = scan_shape(mol, obs, dfbs, cfg)?;
-    let nbas = obs.nbasis();
+    let closed = scan_shape(mol, obs, nmo[0], dfbs, cfg)?;
     let nelec = mol.nelec() as i64;
     let two_s = mol.multiplicity as i64 - 1;
-    let shape_for = |nocc_total: usize| -> Result<_, FerricError> {
+    let shape_for = |nocc_total: usize, nmo: usize| -> Result<_, FerricError> {
         Ok(crate::budget::PeakEstimateShape {
             nocc: ferric_mp2::rimp2::active_occ(nocc_total, cfg.frozen_core)?,
-            nvir: nbas.saturating_sub(nocc_total),
+            nvir: nmo.saturating_sub(nocc_total),
             ..closed
         })
     };
-    let a = shape_for(((nelec + two_s) / 2) as usize)?;
+    let a = shape_for(((nelec + two_s) / 2) as usize, nmo[0])?;
     // The AO tensor is spin-independent and charged once, on alpha.
     let b = crate::budget::PeakEstimateShape {
         nao: 0,
-        ..shape_for(((nelec - two_s) / 2) as usize)?
+        ..shape_for(((nelec - two_s) / 2) as usize, nmo[1])?
     };
     Ok((a, b))
 }
@@ -1760,7 +1763,11 @@ fn scan_impl_unrestricted(
 
     let resolved_budget_bytes =
         ferric_core::memory::resolve_budget_bytes(cfg.drpa.memory_budget_bytes);
-    let shapes = scan_shapes_unrestricted(mol, obs, dfbs, cfg)?;
+    let nmo = [
+        ferric_core::orbitals::retained_mo_count(uhf.mos_a())?,
+        ferric_core::orbitals::retained_mo_count(uhf.mos_b())?,
+    ];
+    let shapes = scan_shapes_unrestricted(mol, obs, nmo, dfbs, cfg)?;
     let label = format!(
         "U-RS-MP2-RPA preflight (naux={}, nocc_a={}, nvir_a={}, nocc_b={}, nvir_b={}, \
          n_workers={}, points={}, formulations={formulations:?})",
@@ -2130,7 +2137,7 @@ mod tests {
 
     fn scan_shape_for_test() -> crate::budget::PeakEstimateShape {
         let (mol, obs, dfbs, _) = setup_h2();
-        scan_shape(&mol, &obs, &dfbs, &RsMp2RpaConfig::default()).unwrap()
+        scan_shape(&mol, &obs, obs.nbasis(), &dfbs, &RsMp2RpaConfig::default()).unwrap()
     }
 
     /// The Laplace-chi0 frequency loop is not panelled, so the scan charges

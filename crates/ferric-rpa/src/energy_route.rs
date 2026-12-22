@@ -111,7 +111,7 @@ pub fn aux_route_charge(
     config: &PdepRpaConfig,
 ) -> Result<crate::budget::ScanCharge, FerricError> {
     let planes = crate::budget::EnergyRoutePlanes::AuxBasisLogDet;
-    Ok(crate::closed_shell_charge(mol, obs, dfbs, config, planes)?.1)
+    Ok(crate::closed_shell_charge(mol, obs, obs.nbasis(), dfbs, config, planes)?.1)
 }
 
 /// [`aux_route_charge`] on the system `aux` was prepared on.
@@ -217,7 +217,8 @@ pub fn run_pdep_rpa_energy(
     }
     // B(P|ia) on the tensor store when the in-core plan does not fit (or
     // under `storage = "disk"`): see `crate::b_ov_store`.
-    if let Some(plan) = crate::b_ov_store::plan_stored_route(mol, obs, dfbs, config)? {
+    let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
+    if let Some(plan) = crate::b_ov_store::plan_stored_route(mol, obs, nmo, dfbs, config)? {
         let (summands, naux) =
             crate::b_ov_store::stored_aux_summands((mol, obs, dfbs, op, rhf), config, &plan)?;
         let (quad_freqs, quad_weights) = quadrature::build_quadrature(&config.quadrature);
@@ -232,6 +233,7 @@ pub fn run_pdep_rpa_energy(
     let mut pool_charge = crate::preflight_check_closed_shell(
         mol,
         obs,
+        nmo,
         dfbs,
         config,
         "PDEP-RPA",

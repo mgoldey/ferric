@@ -1533,6 +1533,9 @@ pub fn build_ring_problem(
     memory_budget_bytes: Option<usize>,
 ) -> Result<RingProblem, FerricError> {
     let budget = ferric_core::memory::resolve_budget_bytes(memory_budget_bytes);
+    // The retained MOs only: the virtual block is re-diagonalized below, where
+    // a padded column would come back as a virtual at 0 Ha.
+    let scf = &*scf.retained()?;
     // Refuse the dense blocks before any integral is formed.
     {
         let nmo = scf.mos_a().ncols();

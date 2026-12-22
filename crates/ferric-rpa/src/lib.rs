@@ -514,9 +514,14 @@ impl RpaPoolCharge {
 /// the tier the budget admits, plus the stream chunk) and the dRPA phase.
 /// That is the rs-mp2-rpa scan's Coulomb stage without its spin phase, so a
 /// standalone dRPA is admitted wherever the scan is.
+///
+/// `nmo` is the orbitals the reference retained
+/// ([`ferric_core::orbitals::retained_mo_count`]), or before the SCF the
+/// basis size, their upper bound.
 pub(crate) fn closed_shell_charge(
     mol: &Molecule,
     obs: &PreparedBasis,
+    nmo: usize,
     dfbs: &PreparedBasis,
     config: &PdepRpaConfig,
     planes: budget::EnergyRoutePlanes,
@@ -533,7 +538,7 @@ pub(crate) fn closed_shell_charge(
     let nbas = obs.nbasis();
     let nocc_total = (mol.nelec() as usize) / 2;
     let nocc = active_occ(nocc_total, config.frozen_core)?;
-    let nvir = nbas.saturating_sub(nocc_total);
+    let nvir = nmo.saturating_sub(nocc_total);
     let n_workers = rayon::current_num_threads().max(1);
     let n_keep = naux; // trunc_thresh unknown pre-eigensolver; conservative upper bound
     let shape = budget::PeakEstimateShape {
@@ -653,6 +658,7 @@ pub fn preflight_ceiling_closed_shell(
     let (shape, charge, _) = closed_shell_charge(
         mol,
         obs,
+        obs.nbasis(),
         dfbs,
         config,
         budget::EnergyRoutePlanes::StaticEigenbasis,
@@ -681,12 +687,13 @@ pub fn preflight_ceiling_closed_shell(
 pub(crate) fn preflight_check_closed_shell(
     mol: &Molecule,
     obs: &PreparedBasis,
+    nmo: usize,
     dfbs: &PreparedBasis,
     config: &PdepRpaConfig,
     label_prefix: &str,
     planes: budget::EnergyRoutePlanes,
 ) -> Result<RpaPoolCharge, FerricError> {
-    let (shape, charge, allowance) = closed_shell_charge(mol, obs, dfbs, config, planes)?;
+    let (shape, charge, allowance) = closed_shell_charge(mol, obs, nmo, dfbs, config, planes)?;
     // The ceiling check decides whether the job is admissible AT ALL; it also
     // gates the unbudgeted path, where the pool is inert.
     let label = closed_shell_ceiling(shape, &charge, config, label_prefix)?;
@@ -820,6 +827,7 @@ pub fn run_pdep_rpa_fitted(
     let mut pool_charge = preflight_check_closed_shell(
         mol,
         obs,
+        ferric_core::orbitals::retained_mo_count(rhf.mos_r())?,
         dfbs,
         config,
         "PDEP-RPA",
@@ -1735,7 +1743,11 @@ pub fn run_u_pdep_rpa_fitted(
     let rhf_view = ferric_scf::semicanonical::unrestricted_reference(mol, rhf)?;
     let rhf: &ScfResult = &rhf_view;
 
-    let (est, freq, label) = u_pdep_preflight(mol, obs, dfbs, config)?;
+    let nmo = [
+        ferric_core::orbitals::retained_mo_count(rhf.mos_a())?,
+        ferric_core::orbitals::retained_mo_count(rhf.mos_b())?,
+    ];
+    let (est, freq, label) = u_pdep_preflight(mol, obs, nmo, dfbs, config)?;
     ferric_core::memory::check_alloc(
         &label,
         est,
@@ -1759,9 +1771,13 @@ pub fn run_u_pdep_rpa_fitted(
 
 /// The U-PDEP-RPA pre-flight figure, the frequency loop's panel allowance
 /// and the check's label, from cheap shape values only.
+///
+/// `nmo` is `[α, β]`: the orbitals the reference retained, or before the SCF
+/// the basis size, their upper bound.
 fn u_pdep_preflight(
     mol: &Molecule,
     obs: &PreparedBasis,
+    nmo: [usize; 2],
     dfbs: &PreparedBasis,
     config: &PdepRpaConfig,
 ) -> Result<(usize, energy::PanelAllowance, String), FerricError> {
@@ -1780,8 +1796,8 @@ fn u_pdep_preflight(
     let nocc_total_b = ((nelec_total as i32 - two_s) / 2) as usize;
     let nocc_a = ferric_mp2::rimp2::active_occ(nocc_total_a, config.frozen_core)?;
     let nocc_b = ferric_mp2::rimp2::active_occ(nocc_total_b, config.frozen_core)?;
-    let nvir_a = nbas.saturating_sub(nocc_total_a);
-    let nvir_b = nbas.saturating_sub(nocc_total_b);
+    let nvir_a = nmo[0].saturating_sub(nocc_total_a);
+    let nvir_b = nmo[1].saturating_sub(nocc_total_b);
     let n_workers = rayon::current_num_threads().max(1);
     let n_keep = naux;
     // The retained stack is spin-SUMMED, not per-spin: U-GW builds ONE
@@ -1833,7 +1849,7 @@ pub fn u_pdep_charge_bytes(
     dfbs: &PreparedBasis,
     config: &PdepRpaConfig,
 ) -> Result<usize, FerricError> {
-    Ok(u_pdep_preflight(mol, obs, dfbs, config)?.0)
+    Ok(u_pdep_preflight(mol, obs, [obs.nbasis(); 2], dfbs, config)?.0)
 }
 
 /// The U-PDEP-RPA ceiling-check figure and the frequency loop's panel

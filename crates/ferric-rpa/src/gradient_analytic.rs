@@ -483,7 +483,7 @@ pub fn rpa_analytic_gradient_from_rhf(
         rpa_ri_densities(
             &ri.b_ov,
             &eps[first..nocc_total],
-            &eps[nocc_total..],
+            &eps[nocc_total..nocc_total + ri.nvir],
             &freqs,
             &weights,
             order,
