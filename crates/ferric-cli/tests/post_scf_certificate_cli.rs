@@ -185,6 +185,27 @@ fn gw_logs_a_certificate_record_with_the_calibrated_envelope_caveat() {
     assert!(warned, "{c}");
 }
 
+/// `[gw] frozen_core` reaches the BSE: the run completes, the `(ia)` space
+/// loses the O 1s, and the certificate records it.
+#[test]
+fn bse_tda_runs_with_a_frozen_core() {
+    let (stdout, records) = run(
+        "bse_tda_fc",
+        &format!(
+            "{WATER}[method]\nkind = \"bse-tda\"\n[rpa]\nauxbasis = \"cc-pvdz-ri\"\n\
+             n_quad = 16\n[gw]\nfrozen_core = 1\n"
+        ),
+    );
+    assert!(stdout.contains("  nocc = 4  nvir = "), "{stdout}");
+    assert!(stdout.contains("  frozen core = 1 ("), "{stdout}");
+    let c = records
+        .iter()
+        .find(|r| r["record"] == "certificate")
+        .unwrap_or_else(|| panic!("no certificate record in {records:?}"));
+    assert_eq!(c["capability"], "bse-tda");
+    assert!(names(c).contains(&"frozen-core".to_string()), "{c}");
+}
+
 fn example(name: &str) -> String {
     std::fs::read_to_string(workspace_root().join("examples").join(name))
         .unwrap_or_else(|e| panic!("read examples/{name}: {e}"))

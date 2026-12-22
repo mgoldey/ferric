@@ -259,7 +259,7 @@ certificate warnings: []
 
 | Step | Quantity | Cost | Function |
 |---|---|---|---|
-| 1 | G0W0@HF for **all** active MOs (`qp_mos = 0..nmo`) | section @sec:correlation-self-energy for every state | `run_gw` |
+| 1 | G0W0@HF for **all** active MOs (`qp_mos = frozen_core..nmo`) | section @sec:correlation-self-energy for every state | `run_gw` |
 | 2 | flag the states whose QP solve is poorly determined, among those on the diagonal | $O(n_{\rm act})$ | `flag_suspect_qp` |
 | 3 | $B$, redressed PDEP modes, $B^\xi$ | section @sec:screened-interaction | `build_full_b`, `redress_with_check`, `project_b_into_pdep` |
 | 4 | the dense matrix $\mathbf A$, $n = n_on_v$ | $n^2$ entries, each a contraction over $N_{\rm aux}$ and $N_{\rm pdep}$ | `run_bse_tda` |
@@ -287,7 +287,7 @@ solver to fall back to.
 
 | Option | Effect |
 |---|---|
-| `frozen_core` (`[gw]`) | removes the lowest occupied orbitals from the $(ia)$ space and from GW |
+| `frozen_core` (`[gw]`) | removes the lowest occupied orbitals from the $(ia)$ space, from $W(0)$ and from the sum over states of $\Sigma^c$; `eps_qp` starts at the first active orbital. Refused on a Kohn–Sham reference, where the shift $\Sigma^x - v^{xc}$ would lack the exchange with the frozen orbitals |
 | `[rpa] n_quad`, `trunc_thresh` | the GW and PDEP settings of the QP energies and of $W(0)$ |
 
 The CLI refuses multiplicity above 1 (closed-shell RHF only). With $W\to v$

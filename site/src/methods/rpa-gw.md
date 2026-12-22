@@ -403,6 +403,15 @@ defaults are coarser. The core and high-virtual quasiparticle energies are
 ill-conditioned, which moves the lowest five excitations by at most
 2.2e-7 Ha.
 
+**Frozen core.** `[gw] frozen_core` (Python `frozen_core=`) removes the lowest
+occupied orbitals from the polarizability behind W, from the sum over states
+of the self-energy and from the particle–hole space; the SCF stays
+all-electron. A frozen orbital gets no quasiparticle energy, so `eps_qp[p]` is
+orbital `frozen_core + p`. Freezing the O 1s of water / cc-pVDZ raises the
+lowest five singlets by 0.08 to 0.10 mHa in the reference calculation. The
+test covers that one system, with one frozen orbital. In Python, `xc=` with a
+frozen core is refused.
+
 ## TDDFT and TDA
 
 **What it is.** Linear-response excitations in the Tamm–Dancoff approximation

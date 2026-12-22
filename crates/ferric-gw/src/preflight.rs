@@ -37,7 +37,7 @@ use ferric_rpa::PdepRpaConfig;
 use ferric_scf::PreparedAux;
 
 use crate::bse::{BseMethod, BseOptions, BseSolver};
-use crate::{budget, GwConfig, GwMethod, QpContinuation};
+use crate::{budget, GwConfig};
 
 /// The sizes a pre-flight reads, taken from the prepared bases and the
 /// molecule (ECP applied) before any SCF.
@@ -211,7 +211,7 @@ pub fn gw_planes(
     )
 }
 
-/// The plane checks of [`bse`], on a [`Shape`]: the all-MO `b_full` its G0W0
+/// The plane checks of [`bse`], on a [`Shape`]: the all-active-MO `b_full` its G0W0
 /// step builds (beside the full-rank stack), and with the dense solver the
 /// `(ia)` matrices `check_bse_dense_alloc` counts.
 pub fn bse_planes(
@@ -223,15 +223,9 @@ pub fn bse_planes(
 ) -> Result<(), FerricError> {
     let who = method.driver();
     let budget_bytes = ferric_core::memory::resolve_budget_bytes(pdep_cfg.memory_budget_bytes);
-    // The G0W0 step of `run_bse`: every MO, Padé continuation.
-    let gw_cfg = GwConfig {
-        method: GwMethod::G0W0,
-        qp_mos: Some(0..shape.nbf),
-        qp_continuation: QpContinuation::Pade,
-        frozen_core,
-        ..Default::default()
-    };
-    let rows = crate::sigma_rows(&(0..shape.nbf), shape.nocc, &gw_cfg, pdep_cfg);
+    // The G0W0 step of `run_bse`: every active MO.
+    let gw_cfg = crate::bse::bse_gw_config(shape.nbf, frozen_core, pdep_cfg);
+    let rows = crate::sigma_rows(&qp_window(shape, &gw_cfg), shape.nocc, &gw_cfg, pdep_cfg);
     check_b_full(who, shape, rows.len(), frozen_core, pdep_cfg, budget_bytes)?;
     if !matches!(opts.solver, BseSolver::Dense) {
         return Ok(());
@@ -346,6 +340,31 @@ mod tests {
             &BseOptions::default()
         )
         .is_err());
+    }
+
+    /// The BSE `b_full` is square in the active MOs: a frozen core shrinks
+    /// both of its orbital axes, and the bar moves with it.
+    #[test]
+    fn a_frozen_core_shrinks_both_axes_of_the_bse_b_full() {
+        let s = Shape {
+            nbf: 100,
+            naux: 400,
+            nocc: 10,
+        };
+        let davidson = BseOptions {
+            solver: BseSolver::Davidson {
+                n_roots: 4,
+                settings: Default::default(),
+            },
+            pcm: None,
+        };
+        let at = budget::b_full_rows_bytes(400, 96, 96);
+        assert!(at < budget::b_full_rows_bytes(400, 100, 96));
+        let fits =
+            |budget, fc| bse_planes(&s, &pdep(1e-4, budget), fc, BseMethod::Tda, &davidson).is_ok();
+        assert!(fits(at, 4));
+        assert!(!fits(at - 1, 4));
+        assert!(!fits(at, 0));
     }
 
     #[test]

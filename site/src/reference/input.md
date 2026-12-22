@@ -427,7 +427,9 @@ Read by `pdep-rpa`, `gw`, `bse-tda`, `tdhf-static-polarizability`, and, for
 
 ## `[gw]`
 
-Read by `gw`. `bse-tda` and `tdhf-static-polarizability` read `frozen_core`,
+Read by `gw`. `bse-tda` and `tdhf-static-polarizability` read `frozen_core`
+(the frozen orbitals are absent from W, from the self-energy sum of `bse-tda`
+and from the particle–hole space),
 and `tdhf-static-polarizability` also reads `scissor`. The `[rpa]` section
 supplies the screened interaction.
 
