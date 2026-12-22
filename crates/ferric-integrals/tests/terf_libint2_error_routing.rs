@@ -8,11 +8,11 @@ use ferric_core::{basis, mol::Molecule};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::{Engine, TerfLibint2Braket};
 use ferric_integrals::ffi;
+use ferric_testkit::paths::use_terf_tables;
 
 #[test]
 fn hook_refusal_is_err_not_panic() {
-    let dir = std::env::var("FERRIC_TERF_TABLE_DIR")
-        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../terf-tables").to_string());
+    let dir = use_terf_tables().display().to_string();
     let mol = Molecule::load_xyz(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../testdata/molecules/water.xyz"

@@ -1,0 +1,59 @@
+# ferric-terf-tables: the terf/terfc interpolation tables as a pure-data wheel.
+# `pip install "ferric[terf]"` installs it next to ferric.
+#
+# The project root is terf-tables/ itself, so the four .bin files have one copy
+# in git and the wheel, the sdist and a wheel built from the sdist all read the
+# same relative paths.
+[build-system]
+requires = ["hatchling>=1.26,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ferric-terf-tables"
+# The version of the TABLES, not of ferric. Releases of ferric leave it alone.
+#   major: a change an existing reader cannot use (file names, header, grid,
+#          stored depth). ferric's `terf` extra pins the major version.
+#   minor: other values on the same grid and layout.
+#   patch: packaging only, tables byte-identical.
+version = "1.0.0"
+description = "Interpolation tables for ferric's terf and terfc attenuated Coulomb integrals"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+authors = [{ name = "Matthew Goldey" }]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Homepage = "https://matthew.thegoldeys.com/ferric/"
+Source = "https://github.com/mgoldey/ferric/tree/main/terf-tables"
+Issues = "https://github.com/mgoldey/ferric/issues"
+
+[tool.hatch.build]
+# What goes in is listed below, not derived from .gitignore. (hatchling still
+# packs the nearest .gitignore into the sdist: the one in this directory.)
+ignore-vcs = true
+
+[tool.hatch.build.targets.wheel]
+core-metadata-version = "2.4"
+packages = ["ferric_terf_tables"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"16_4_2.bin" = "ferric_terf_tables/16_4_2.bin"
+"8_10_5.bin" = "ferric_terf_tables/8_10_5.bin"
+"4_20_20.bin" = "ferric_terf_tables/4_20_20.bin"
+"2_20_80.bin" = "ferric_terf_tables/2_20_80.bin"
+
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
+only-include = [
+    "16_4_2.bin",
+    "8_10_5.bin",
+    "4_20_20.bin",
+    "2_20_80.bin",
+    "ferric_terf_tables",
+    "generate_tables.py",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+]

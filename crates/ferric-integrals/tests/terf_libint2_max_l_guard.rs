@@ -14,6 +14,7 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::{Engine, TerfLibint2Braket};
 use ferric_integrals::ffi;
 use ferric_integrals::operator::Operator;
+use ferric_testkit::paths::use_terf_tables;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::os::raw::c_int;
@@ -27,20 +28,10 @@ const BRAKETS: [TerfLibint2Braket; 3] = [
     TerfLibint2Braket::XxXx,
 ];
 
-/// The terf tables: FERRIC_TERF_TABLE_DIR, else the repo's terf-tables/.
-/// Exported once (every test calls this first) so the MD engine, which only
-/// reads the env var, finds the same tables without a racing set_var.
+/// The terf tables. Every test calls this first, so the MD engine finds the
+/// same tables without a racing set_var.
 fn table_dir() -> String {
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-            std::env::set_var(
-                "FERRIC_TERF_TABLE_DIR",
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../terf-tables"),
-            );
-        }
-    });
-    std::env::var("FERRIC_TERF_TABLE_DIR").unwrap()
+    use_terf_tables().display().to_string()
 }
 
 #[test]

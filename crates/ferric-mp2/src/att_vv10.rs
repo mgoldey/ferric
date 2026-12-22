@@ -192,7 +192,7 @@ pub const BOHR_PER_ANG: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
 pub enum AttVv10Attenuator {
     /// `terfc(r₁₂, r₀)/r₁₂` — the operator the paper fits. Exact, via ferric's
     /// Dutoi/Goldey 2D interpolation tables, which must be present at runtime
-    /// (`FERRIC_TERF_TABLE_DIR`, or the manifest-relative `terf-tables/`).
+    /// (found as `ferric_integrals::terf_tables` describes).
     Terfc,
     /// `erfc(ω r₁₂)/r₁₂` with `ω = 1/(r₀√2)` (the same curvature constraint
     /// `Operator::terfc` uses to derive its ω from r₀).

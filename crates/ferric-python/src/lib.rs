@@ -2268,6 +2268,8 @@ fn register_configure(m: &Bound<'_, PyModule>) -> PyResult<()> {
 fn register_device_and_geometry(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(shell_info, m)?)?;
     m.add_function(wrap_pyfunction!(gpu_status, m)?)?;
+    m.add_function(wrap_pyfunction!(terf_table_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(set_default_terf_table_dir, m)?)?;
     register_configure(m)?;
     // `AoIntegrals` + `einsum`: the building blocks for writing a method in
     // Python (see blocks.rs).

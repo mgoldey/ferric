@@ -452,10 +452,10 @@ extern "C" {
     /// Creates an engine for exact terfc(r, r0)/r 3-centre integrals, evaluated
     /// by the shim's own McMurchie-Davidson code from the G_{m,n}(S,s)
     /// interpolation tables (Dutoi/Goldey). `table_dir` is a NUL-terminated
-    /// directory, or null/empty to use `FERRIC_TERF_TABLE_DIR`; the loaded table
-    /// set is cached per process. `max_nprim` is unused. `shim.h` states the
-    /// curvature constraint `r0 * omega = 1/sqrt(2)`. Returns NULL if no table
-    /// directory resolves, the tables fail to load, or on an exception.
+    /// directory (UTF-8 on Windows), normally the one [`crate::terf_tables`]
+    /// finds; the loaded table set is cached per process. `max_nprim` is unused. `shim.h` states the
+    /// curvature constraint `r0 * omega = 1/sqrt(2)`. Returns NULL for a null
+    /// or empty `table_dir`, if the tables fail to load, or on an exception.
     pub fn scf_engine_create_terfc_3center(
         r0: c_double,
         omega: c_double,

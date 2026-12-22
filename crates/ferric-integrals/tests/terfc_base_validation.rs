@@ -18,16 +18,16 @@
 //!        oracle ratio (normalisation-independent), to ~1e-9.
 //!   LIM terfc(r0=100) approaches Coulomb to O(1/r0) (~1e-3, NOT 1e-8).
 //!
-//! Only runs when the terfc tables are present (env FERRIC_TERF_TABLE_DIR or the
-//! repo `terf-tables/` dir). Absent -> skipped with a note.
+//! The tables are those of FERRIC_TERF_TABLE_DIR, else the repo's
+//! `terf-tables/`; a directory without tables is a failure.
 
 use std::os::raw::{c_char, c_double, c_int, c_void};
-use std::path::PathBuf;
 
 use ferric_core::basis;
 use ferric_core::basis::{BasisSet, Shell};
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_testkit::paths::use_terf_tables;
 use std::collections::HashMap;
 
 extern "C" {
@@ -113,21 +113,6 @@ extern "C" {
     ) -> c_int;
 }
 
-fn table_dir() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("FERRIC_TERF_TABLE_DIR") {
-        let p = PathBuf::from(d);
-        if p.join("16_4_2.bin").exists() {
-            return Some(p);
-        }
-    }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo = manifest.parent()?.parent()?.join("terf-tables");
-    if repo.join("16_4_2.bin").exists() {
-        return Some(repo);
-    }
-    None
-}
-
 fn water() -> Molecule {
     Molecule::parse_xyz(
         "3\nwater\nO 0.0000 0.0000 0.1173\nH 0.0000 0.7572 -0.4692\nH 0.0000 -0.7572 -0.4692\n",
@@ -143,13 +128,7 @@ fn water() -> Molecule {
 // ---------------------------------------------------------------------------
 #[test]
 fn m1_interp_g_matches_python_reference() {
-    let dir = match table_dir() {
-        Some(d) => d,
-        None => {
-            eprintln!("SKIP m1_interp_g: no terf tables");
-            return;
-        }
-    };
+    let dir = use_terf_tables();
     let cdir = std::ffi::CString::new(dir.to_string_lossy().as_ref()).unwrap();
     // (S, s, m, n, python_value)
     let cases: &[(f64, f64, i32, i32, f64)] = &[
@@ -188,10 +167,6 @@ fn m1_interp_g_matches_python_reference() {
 // ---------------------------------------------------------------------------
 #[test]
 fn machinery_md_coulomb_matches_libint() {
-    if table_dir().is_none() {
-        eprintln!("SKIP machinery: no terf tables");
-        return;
-    }
     unsafe { scf_libint_init() };
     let mol = water();
     let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
@@ -300,13 +275,7 @@ fn machinery_md_coulomb_matches_libint() {
 // ---------------------------------------------------------------------------
 #[test]
 fn m2_terfc_over_coulomb_ratio_matches_oracle() {
-    let dir = match table_dir() {
-        Some(d) => d,
-        None => {
-            eprintln!("SKIP m2: no terf tables");
-            return;
-        }
-    };
+    let dir = use_terf_tables();
     unsafe { scf_libint_init() };
     let mol = water();
     let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
@@ -430,13 +399,7 @@ fn atom(sym: &str, z: i32, x: f64, y: f64, zpos: f64) -> ferric_core::mol::Atom 
 
 #[test]
 fn m2_abs_controlled_triple_matches_oracle() {
-    let dir = match table_dir() {
-        Some(d) => d,
-        None => {
-            eprintln!("SKIP m2_abs: no terf tables");
-            return;
-        }
-    };
+    let dir = use_terf_tables();
     unsafe { scf_libint_init() };
 
     // Controlled molecule (coords already in Bohr).
@@ -571,13 +534,7 @@ fn m2_abs_controlled_triple_matches_oracle() {
 // ---------------------------------------------------------------------------
 #[test]
 fn m3_p_and_d_aux_terfc_consistent_with_fd() {
-    let dir = match table_dir() {
-        Some(d) => d,
-        None => {
-            eprintln!("SKIP m3: no terf tables");
-            return;
-        }
-    };
+    let dir = use_terf_tables();
     unsafe { scf_libint_init() };
 
     // Geometry: aux center P at origin; two obs s-prims off-axis so the p/d
@@ -830,13 +787,7 @@ fn m3_p_and_d_aux_terfc_consistent_with_fd() {
 // ---------------------------------------------------------------------------
 #[test]
 fn m4_two_center_terfc_matches_oracle() {
-    let dir = match table_dir() {
-        Some(d) => d,
-        None => {
-            eprintln!("SKIP m4: no terf tables");
-            return;
-        }
-    };
+    let dir = use_terf_tables();
     unsafe { scf_libint_init() };
     // Two aux centers only; obs unused for 2-center. Both atoms carry a single
     // s-prim aux shell.
@@ -961,13 +912,7 @@ fn ffi_error_paths_return_negative() {
 // ---------------------------------------------------------------------------
 #[test]
 fn limit_terfc_approaches_coulomb_as_r0_grows() {
-    let dir = match table_dir() {
-        Some(d) => d,
-        None => {
-            eprintln!("SKIP limit: no terf tables");
-            return;
-        }
-    };
+    let dir = use_terf_tables();
     unsafe { scf_libint_init() };
     let mol = water();
     let obs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz").unwrap()).unwrap();
@@ -1061,21 +1006,10 @@ fn limit_terfc_approaches_coulomb_as_r0_grows() {
 /// decoupled constructors must reproduce the Coulomb 2-center metric at any
 /// r0*omega — including far past the curvature-linked 1/sqrt(2) and the
 /// Dutoi hard bound 2.07. Also pins terfc(r0) == terfc_with_omega(r0, linked)
-/// bit-identically. Requires FERRIC_TERF_TABLE_DIR.
+/// bit-identically.
 #[test]
 fn free_omega_terf_plus_terfc_is_coulomb() {
-    // This test exercises the PRODUCTION engine path, which reads only the
-    // env var (no repo terf-tables/ fallback like this file's table_dir()
-    // helper) — so honour the file's documented contract and SKIP with a
-    // note instead of unwrap-aborting the whole workspace gate when the
-    // env is absent (it was the only test in the file that hard-failed).
-    if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-        eprintln!(
-            "skip: FERRIC_TERF_TABLE_DIR not set (repo terf-tables/ exists but \
-             the engine reads only the env var — export it to run this test)"
-        );
-        return;
-    }
+    use_terf_tables();
     use ferric_core::basis;
     use ferric_core::mol::Molecule;
     use ferric_integrals::basis_bridge::PreparedBasis;
@@ -1147,13 +1081,7 @@ fn free_omega_terf_plus_terfc_is_coulomb() {
 // values were generated at; substituting FRAC_1_SQRT_2 would change omega by ~5e-13.
 #[allow(clippy::approx_constant)]
 fn m4b_decoupled_omega_two_center_matches_oracle_near_and_far_field() {
-    let dir = match table_dir() {
-        Some(d) => d,
-        None => {
-            eprintln!("SKIP m4b: no terf tables");
-            return;
-        }
-    };
+    let dir = use_terf_tables();
     unsafe { scf_libint_init() };
     // (r0 Angstrom, r0*omega, D Bohr, oracle terfc/coulomb)
     let cases: &[(f64, f64, f64, f64)] = &[
@@ -1243,13 +1171,7 @@ fn m4b_decoupled_omega_two_center_matches_oracle_near_and_far_field() {
 // ---------------------------------------------------------------------------
 #[test]
 fn m4c_sharper_omega_two_center_matches_oracle() {
-    let dir = match table_dir() {
-        Some(d) => d,
-        None => {
-            eprintln!("SKIP m4c: no terf tables");
-            return;
-        }
-    };
+    let dir = use_terf_tables();
     unsafe { scf_libint_init() };
     let cases: &[(f64, f64, f64, f64, f64, f64)] = &[
         (1.3, 0.8, 1.0, 8.0, 0.4, 0.8076950762322024),

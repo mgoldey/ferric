@@ -805,6 +805,11 @@ bits; a disk-backed tensor needs the larger of 2 GB and 2% of the scratch free
 space as headroom, and a run that cannot have it is refused naming
 `scratch_dir`.
 
+`ferric.terf_table_dir()` returns the directory the
+[terf and terfc tables](./installation.md#the-terf-and-terfc-tables) are read
+from, or `None`. `ferric.set_default_terf_table_dir(path)` names another one for
+the process; `FERRIC_TERF_TABLE_DIR` takes precedence over it.
+
 For the duration of the call ferric also installs the process-wide ledger the
 CLI uses, with the budget as its capacity, and removes it when the call returns
 or raises. The large allocations reserve their bytes from it, so two of them

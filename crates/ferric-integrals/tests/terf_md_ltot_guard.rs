@@ -11,20 +11,9 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi;
 use ferric_integrals::operator::Operator;
+use ferric_testkit::paths::use_terf_tables;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-
-fn ensure_tables() {
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-            std::env::set_var(
-                "FERRIC_TERF_TABLE_DIR",
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../terf-tables"),
-            );
-        }
-    });
-}
 
 /// One single-primitive pure shell per listed l on each of two H atoms 1 A
 /// apart (two centres: a one-centre block of odd total l vanishes by parity).
@@ -59,7 +48,7 @@ fn ops() -> [Operator; 2] {
 
 #[test]
 fn eri3_refuses_total_l_at_the_table_depth() {
-    ensure_tables();
+    use_terf_tables();
     let obs = basis_with(&[7, 8], true); // atom 0: shells 0 (l=7), 1 (l=8); atom 1: 2, 3
     for op in ops() {
         let mut eng = Engine::new_3center(op, &obs, &obs, 0.0).unwrap();
@@ -96,7 +85,7 @@ fn eri3_refuses_total_l_at_the_table_depth() {
 /// (it asserts), and the guard is about total l, not the pure transform.
 #[test]
 fn eri2_refuses_total_l_at_the_table_depth() {
-    ensure_tables();
+    use_terf_tables();
     let dfbs = basis_with(&[11, 12], false); // atom 0: shells 0 (l=11), 1 (l=12); atom 1: 2, 3
     for op in ops() {
         let mut eng = Engine::new_2center(op, &dfbs, 0.0).unwrap();

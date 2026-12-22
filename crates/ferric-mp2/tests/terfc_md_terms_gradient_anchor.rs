@@ -48,6 +48,7 @@ use ferric_mp2::scs_2terfc_gradient::total_scs_mp2_2terfc_gradient_on;
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::scf_jk::ScfJk;
 use ferric_scf::warm_start::ScfWarmStart;
+use ferric_testkit::paths::use_terf_tables;
 use ndarray::Array2;
 use std::path::Path;
 
@@ -58,27 +59,6 @@ const R0: f64 = 1.05 / 0.529_177_210_92;
 const WATER: &str = "3\nwater, off C2v\nO 0.02 -0.01 0.117790\nH 0.0 0.785453 -0.451161\nH 0.03 -0.735453 -0.491161\n";
 const CH3F: &str = "5\nfluoromethane, distorted\nC 0.00 0.01 -0.63\nF 0.02 0.00 0.75\nH 1.03 0.02 -0.99\nH -0.52 0.90 -0.97\nH -0.50 -0.88 -1.01\n";
 const OH: &str = "2\nOH\nO 0 0 0\nH 0 0 0.97\n";
-
-fn ensure_tables() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let probe = "16_4_2.bin";
-        if let Ok(d) = std::env::var("FERRIC_TERF_TABLE_DIR") {
-            assert!(
-                Path::new(&d).join(probe).is_file(),
-                "FERRIC_TERF_TABLE_DIR={d} has no {probe}"
-            );
-            return;
-        }
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../terf-tables");
-        assert!(
-            repo.join(probe).is_file(),
-            "terfc tables not found at {}",
-            repo.display()
-        );
-        std::env::set_var("FERRIC_TERF_TABLE_DIR", &repo);
-    });
-}
 
 fn exact() -> ScfJk {
     ScfJk::exact()
@@ -142,7 +122,7 @@ fn compare(label: &str, eval: &dyn Fn() -> (f64, Array2<f64>)) {
 
 #[test]
 fn terfc_gradients_on_term_list_kernels_match_the_reference_kernels() {
-    ensure_tables();
+    use_terf_tables();
     let benzene = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/molecules/benzene.xyz"),
     )

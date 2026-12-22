@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from os import PathLike
 from typing import Any, Callable, Literal, NoReturn, Sequence, TypedDict, overload
 
 import numpy as np
@@ -161,6 +162,18 @@ def storage_policy() -> str:
 
 def scratch_dir() -> str:
     """The directory scratch files are created in now."""
+
+def terf_table_dir() -> str | None:
+    """The directory the terf / terfc interpolation tables are read from, or
+    ``None``: ``FERRIC_TERF_TABLE_DIR`` if set, else the one given to
+    ``set_default_terf_table_dir``. ``import ferric`` sets that to the
+    ``ferric-terf-tables`` package when it is installed
+    (``pip install "ferric[terf]"``). The directory is not checked."""
+
+def set_default_terf_table_dir(path: str | PathLike[str] | None) -> None:
+    """Set the terf / terfc table directory used when ``FERRIC_TERF_TABLE_DIR``
+    is not set; ``None`` clears it. Process-wide. No file is read, and the
+    environment is not changed."""
 
 def blas_threads() -> int:
     """The OpenBLAS thread count serial sections use now: the requested count
@@ -6822,7 +6835,7 @@ def run_rimp2(
     keys of the same names: `omega` (1/Angstrom, erfc, default 0.420),
     `att_r0` (Angstrom, terfc, default: the basis-aware table of ``ferric_mp2::terfc_r0``, ValueError for an untabulated basis) and `att_omega` (1/Angstrom,
     terfc only: the decoupled seam sharpness; omitted = the linked
-    1/(r0*sqrt(2))). terfc needs `FERRIC_TERF_TABLE_DIR`; with
+    1/(r0*sqrt(2))). terfc needs the terf tables (``pip install "ferric[terf]"``); with
     `integral_direct=True` it takes the same `schwarz_skip` cut as the other
     operators (`schwarz_skip=0.0` evaluates every triple). These four are a ValueError on the exact
     method (use `run_terfc_rimp2` / `run_attenuated_rimp2` there).

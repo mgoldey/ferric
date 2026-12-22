@@ -56,7 +56,6 @@
 //! A missing JSON or a missing table directory is a HARD failure.
 
 use std::path::{Path, PathBuf};
-use std::sync::Once;
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -68,6 +67,7 @@ use ferric_mp2::scs::{scs_mp2_2terfc, ScsMp2TerfcConfig};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::ScfResult;
+use ferric_testkit::paths::use_terf_tables_in;
 use ferric_testkit::reference::num_ctx;
 use serde_json::Value;
 
@@ -107,31 +107,6 @@ fn workspace_root() -> PathBuf {
         .and_then(|p| p.parent())
         .expect("manifest dir should be <root>/crates/ferric-mp2")
         .to_path_buf()
-}
-
-static TABLES: Once = Once::new();
-
-/// The table engine reads `FERRIC_TERF_TABLE_DIR` only. Point it at the
-/// committed `terf-tables/` when unset (the CI validation job does not set
-/// it), and FAIL — never skip — when no table set can be found.
-fn ensure_tables() {
-    TABLES.call_once(|| {
-        let probe = "16_4_2.bin";
-        if let Ok(d) = std::env::var("FERRIC_TERF_TABLE_DIR") {
-            assert!(
-                Path::new(&d).join(probe).is_file(),
-                "FERRIC_TERF_TABLE_DIR={d} has no {probe}; a validation row never skips"
-            );
-            return;
-        }
-        let repo = workspace_root().join("terf-tables");
-        assert!(
-            repo.join(probe).is_file(),
-            "terfc tables not found: FERRIC_TERF_TABLE_DIR is unset and {} has no {probe}",
-            repo.display()
-        );
-        std::env::set_var("FERRIC_TERF_TABLE_DIR", &repo);
-    });
 }
 
 fn reference(system: &str, basis_name: &str) -> Value {
@@ -176,7 +151,7 @@ struct System {
 }
 
 fn load_system(system: &str, basis_name: &str, auxbasis: &str) -> System {
-    ensure_tables();
+    use_terf_tables_in(&workspace_root());
     let r = reference(system, basis_name);
     let ctx = format!("{system}/{basis_name}");
     let xyz = workspace_root().join(MOL_DIR).join(format!("{system}.xyz"));

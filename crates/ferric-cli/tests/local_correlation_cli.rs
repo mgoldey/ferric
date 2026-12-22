@@ -16,6 +16,7 @@
 //!
 //! Water/6-31G with cc-pVDZ-RI: seconds per run.
 
+use ferric_testkit::paths::use_terf_tables_in;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -86,11 +87,7 @@ fn run_basis(tag: &str, molecule: &str, basis: &str, kind: &str, extra: &str) ->
         .current_dir(&root)
         .env("OPENBLAS_NUM_THREADS", "1")
         .env("RAYON_NUM_THREADS", "2")
-        .env(
-            "FERRIC_TERF_TABLE_DIR",
-            std::env::var("FERRIC_TERF_TABLE_DIR")
-                .unwrap_or_else(|_| root.join("terf-tables").display().to_string()),
-        )
+        .env("FERRIC_TERF_TABLE_DIR", use_terf_tables_in(&root))
         .output()
         .expect("failed to run ferric-cli binary");
     let records: Vec<serde_json::Value> = std::fs::read_to_string(&log_path)

@@ -66,6 +66,7 @@ use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
+use ferric_testkit::paths::use_terf_tables;
 use std::collections::{BTreeMap, HashMap};
 
 const WATER: &str = "3\nwater, off C2v\nO 0.02 -0.01 0.117790\nH 0.0 0.785453 -0.451161\nH 0.03 -0.735453 -0.491161\n";
@@ -80,29 +81,8 @@ const REL_TOL: f64 = 1e-13;
 /// Engine precision of the comparisons with the reference kernels.
 const PRECISION: f64 = 1e-15;
 
-fn tables() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let probe = "16_4_2.bin";
-        if let Ok(d) = std::env::var("FERRIC_TERF_TABLE_DIR") {
-            assert!(
-                std::path::Path::new(&d).join(probe).is_file(),
-                "FERRIC_TERF_TABLE_DIR={d} has no {probe}"
-            );
-            return;
-        }
-        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../terf-tables");
-        assert!(
-            repo.join(probe).is_file(),
-            "terfc tables not found at {}",
-            repo.display()
-        );
-        std::env::set_var("FERRIC_TERF_TABLE_DIR", &repo);
-    });
-}
-
 fn bases(obs: &str, aux: &str) -> (PreparedBasis, PreparedBasis) {
-    tables();
+    use_terf_tables();
     let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
     let o = PreparedBasis::new(&mol, &basis::bundled(obs).unwrap()).unwrap();
     let d = PreparedBasis::new(&mol, &basis::bundled(aux).unwrap()).unwrap();
@@ -205,7 +185,7 @@ fn terfc_derivatives_match_the_reference_kernel() {
 /// `shells` on each of two H atoms `d` Ångström apart; shell index = atom *
 /// shells.len() + position.
 fn two_centres(d: f64, shells: Vec<Shell>) -> PreparedBasis {
-    tables();
+    use_terf_tables();
     let mol = Molecule::parse_xyz(&format!("2\n\nH 0 0 0\nH 0.3 -0.2 {d}\n"), 0, 1).unwrap();
     let set = BasisSet {
         name: "screen-test".into(),
@@ -399,7 +379,7 @@ fn the_primitive_screen_stays_within_the_precision() {
 #[test]
 #[ignore = "timing measurement; run with --ignored --nocapture"]
 fn time_the_primitive_screen() {
-    tables();
+    use_terf_tables();
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
     let xyz = std::fs::read_to_string(var("TERF_SCREEN_XYZ")).unwrap();
     let mol = Molecule::parse_xyz(&xyz, 0, 1).unwrap();
@@ -456,7 +436,7 @@ fn time_the_primitive_screen() {
 #[test]
 #[ignore = "timing measurement (~1 min); run with --ignored --nocapture"]
 fn time_md_terms_against_reference_on_benzene() {
-    tables();
+    use_terf_tables();
     let xyz = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata/molecules/benzene.xyz"),

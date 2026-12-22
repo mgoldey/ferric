@@ -17,8 +17,8 @@
 // debug hooks); this test calls the C hooks directly.
 use ferric_integrals as _;
 
+use ferric_testkit::paths::use_terf_tables;
 use std::os::raw::{c_char, c_double, c_int};
-use std::path::PathBuf;
 
 extern "C" {
     fn scf_terfc_debug_series_G(s_big: c_double, s_small: c_double, m: c_int) -> c_double;
@@ -29,23 +29,6 @@ extern "C" {
         m: c_int,
         n: c_int,
     ) -> c_double;
-}
-
-/// Same table-dir gating as terfc_base_validation.rs: env var first, then the
-/// in-repo terf-tables/ directory; skip (return None) when tables are absent.
-fn table_dir() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("FERRIC_TERF_TABLE_DIR") {
-        let p = PathBuf::from(d);
-        if p.join("16_4_2.bin").exists() {
-            return Some(p);
-        }
-    }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo = manifest.parent()?.parent()?.join("terf-tables");
-    if repo.join("16_4_2.bin").exists() {
-        return Some(repo);
-    }
-    None
 }
 
 fn rel_diff(a: f64, b: f64) -> f64 {
@@ -140,13 +123,9 @@ fn series_g_matches_mpmath_anchors() {
 /// (measured: m=8 at S=19.5 agrees to 3e-15 ABSOLUTE = 4e-8 relative on a
 /// 7.5e-8 value — table-data noise, not a seam artifact; the historical
 /// far-field bug this guards against produced ~1e-1 absolute errors).
-/// Requires tables (interp side) — gated like terfc_base_validation.rs.
 #[test]
 fn series_matches_table_interp_at_seam() {
-    let Some(dir) = table_dir() else {
-        eprintln!("skipping: terfc tables not found (set FERRIC_TERF_TABLE_DIR)");
-        return;
-    };
+    let dir = use_terf_tables();
     let cdir = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
     for &s_big in &[19.5_f64, 19.99] {
         for &s_small in &[0.1_f64, 0.45] {

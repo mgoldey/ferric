@@ -4,7 +4,8 @@
 # aDZ-optimal value, which is also the table default for aug-cc-pVDZ (omit
 # att_r0 to use the basis-aware default; an untabulated basis is an error). `omega` is an error with terfc, and the
 # rs-mp2-rpa keys `attenuator`/`r0` are an error on att-rimp2.
-# Needs the terf interpolation tables (FERRIC_TERF_TABLE_DIR).
+# Needs the terf interpolation tables (`pip install "ferric[terf]"`, or for a
+# cargo build FERRIC_TERF_TABLE_DIR=$PWD/terf-tables).
 [molecule]
 xyz = "testdata/molecules/water.xyz"
 

@@ -19,22 +19,9 @@ use ferric_mp2::lmp2_amplitude::AmplitudeLmp2Config;
 use ferric_mp2::lmp2_direct::{amplitude_lmp2_direct, DirectConfig, DirectStats};
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
-use std::sync::Once;
+use ferric_testkit::paths::use_terf_tables;
 
 const ANG: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
-
-fn ensure_tables() -> bool {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-            let d = concat!(env!("CARGO_MANIFEST_DIR"), "/../../terf-tables");
-            if std::path::Path::new(d).is_dir() {
-                std::env::set_var("FERRIC_TERF_TABLE_DIR", d);
-            }
-        }
-    });
-    std::env::var("FERRIC_TERF_TABLE_DIR").is_ok()
-}
 
 struct Setup {
     mol: Molecule,
@@ -120,10 +107,7 @@ fn ops() -> [(&'static str, Operator); 2] {
 }
 
 fn check(xyz: &str, nc: usize, min_frac: f64, which: &[usize]) {
-    if !ensure_tables() {
-        eprintln!("SKIPPED: no terf tables");
-        return;
-    }
+    use_terf_tables();
     let su = setup(xyz, nc);
     for &i in which {
         let (name, op) = ops()[i];
@@ -193,9 +177,7 @@ fn terfc_schwarz_trivial_limit_and_mutant_c8() {
 #[test]
 #[ignore = "benchmark"]
 fn bench_terfc_schwarz_ab() {
-    if !ensure_tables() {
-        return;
-    }
+    use_terf_tables();
     let envf = |k: &str| std::env::var(k).ok();
     let nc: usize = envf("FERRIC_BENCH_C")
         .and_then(|v| v.parse().ok())

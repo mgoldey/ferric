@@ -76,8 +76,8 @@ use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::warm_start::ScfWarmStart;
 use ferric_scf::ScfResult;
 use ferric_testkit::compare::max_abs;
+use ferric_testkit::paths::use_terf_tables;
 use ndarray::Array2;
-use std::path::Path;
 
 const H: f64 = 2e-3;
 const DELTA_E: f64 = 1e-11;
@@ -92,30 +92,6 @@ const R0: f64 = 1.05 / 0.529_177_210_92;
 const WATER: &str = "3\nwater, off C2v\nO 0.02 -0.01 0.117790\nH 0.0 0.785453 -0.451161\nH 0.03 -0.735453 -0.491161\n";
 const CH3F: &str = "5\nfluoromethane, distorted\nC 0.00 0.01 -0.63\nF 0.02 0.00 0.75\nH 1.03 0.02 -0.99\nH -0.52 0.90 -0.97\nH -0.50 -0.88 -1.01\n";
 const ACETALDEHYDE: &str = "7\nacetaldehyde\nC 0.000 0.000 0.000\nC 1.500 0.000 0.000\nO 2.190 1.020 0.010\nH 1.980 -1.000 -0.020\nH -0.380 1.030 0.020\nH -0.390 -0.520 0.880\nH -0.370 -0.540 -0.870\n";
-
-static TABLES: std::sync::Once = std::sync::Once::new();
-
-/// The terfc table engine reads `FERRIC_TERF_TABLE_DIR` only. Point it at the
-/// committed `terf-tables/` when unset and FAIL (never skip) when absent.
-fn ensure_tables() {
-    TABLES.call_once(|| {
-        let probe = "16_4_2.bin";
-        if let Ok(d) = std::env::var("FERRIC_TERF_TABLE_DIR") {
-            assert!(
-                Path::new(&d).join(probe).is_file(),
-                "FERRIC_TERF_TABLE_DIR={d} has no {probe}"
-            );
-            return;
-        }
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../terf-tables");
-        assert!(
-            repo.join(probe).is_file(),
-            "terfc tables not found at {}",
-            repo.display()
-        );
-        std::env::set_var("FERRIC_TERF_TABLE_DIR", &repo);
-    });
-}
 
 fn ri(frozen_core: usize) -> RiMp2Config {
     RiMp2Config {
@@ -137,7 +113,7 @@ struct Point {
 }
 
 fn point(mol: &Molecule, obs: &BasisSet, aux: &BasisSet, jk: Option<&ScfJk>) -> Point {
-    ensure_tables();
+    use_terf_tables();
     let op = Operator::coulomb();
     let prep = PreparedBasis::new(mol, obs).unwrap();
     let dfbs = PreparedBasis::new(mol, aux).unwrap();
@@ -216,7 +192,7 @@ impl Case {
                 .unwrap()
             }
             Some(jk) => {
-                ensure_tables();
+                use_terf_tables();
                 total_terfc_rimp2_gradient_on(
                     &self.mol,
                     &self.obs,
@@ -337,7 +313,7 @@ fn terfc_gradient_matches_erfc_in_the_r0_to_zero_limit() {
 #[test]
 fn terfc_driver_energy_is_the_terfc_energy() {
     let case = Case::new("H2O/cc-pVDZ", WATER, "cc-pvdz", Operator::terfc(R0), 0);
-    ensure_tables();
+    use_terf_tables();
     let (e_drv, _) = total_terfc_rimp2_gradient_on(
         &case.mol,
         &case.obs,

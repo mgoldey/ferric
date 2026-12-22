@@ -64,38 +64,14 @@ use ferric_scf::rhf::RhfConfig;
 use ferric_scf::scf_jk::ScfJk;
 use ferric_scf::warm_start::ScfWarmStart;
 use ferric_scf::ScfResult;
+use ferric_testkit::paths::use_terf_tables;
 use ndarray::Array2;
-use std::path::Path;
 
 const H: f64 = 2e-3;
 const DELTA_E: f64 = 1e-11;
 const ANALYTIC: f64 = 2e-7;
 const ERR_MAX: f64 = 1e-9;
 const TRANSLATION_BAR: f64 = 1e-9;
-
-static TABLES: std::sync::Once = std::sync::Once::new();
-
-/// Point the terfc table engine at the committed tables when
-/// `FERRIC_TERF_TABLE_DIR` is unset; fail (never skip) when absent.
-fn ensure_tables() {
-    TABLES.call_once(|| {
-        let probe = "16_4_2.bin";
-        if let Ok(d) = std::env::var("FERRIC_TERF_TABLE_DIR") {
-            assert!(
-                Path::new(&d).join(probe).is_file(),
-                "FERRIC_TERF_TABLE_DIR={d} has no {probe}"
-            );
-            return;
-        }
-        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../terf-tables");
-        assert!(
-            repo.join(probe).is_file(),
-            "terfc tables not found at {}",
-            repo.display()
-        );
-        std::env::set_var("FERRIC_TERF_TABLE_DIR", &repo);
-    });
-}
 
 fn tight() -> RhfConfig {
     RhfConfig::default()
@@ -130,7 +106,7 @@ struct Case {
 
 impl Case {
     fn new(xyz: &str, fit: bool, method: Method, frozen_core: usize) -> Self {
-        ensure_tables();
+        use_terf_tables();
         Self {
             mol: Molecule::parse_xyz(xyz, 0, 2).unwrap(),
             obs: basis::bundled("6-31g").unwrap(),

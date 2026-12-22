@@ -136,7 +136,7 @@ pub enum Attenuator {
     /// Tempered (Dutoi/Goldey) split: LR = terf(r,r0)/r, SR = terfc(r,r0)/r,
     /// with terf + terfc = Coulomb exactly. Parameterized by r0 (Bohr); the
     /// curvature ω = 1/(r0·√2) is derived unless `terf_omega` overrides it.
-    /// Exact via 2D interpolation tables (needs FERRIC_TERF_TABLE_DIR).
+    /// Exact via 2D interpolation tables (directory: `ferric_integrals::terf_tables`).
     ///
     /// The terf kernel is not positive definite, so it is never fitted in its
     /// own metric: the long-range integrals are Coulomb RI minus terfc RI (the
