@@ -541,6 +541,15 @@ fn outer_into(l3: &ArrayView3<f64>, r3: &ArrayView3<f64>, out: &mut [f64], alpha
     }
 }
 
+/// Whether a batched dot of `(nb, k)` operands with these `(batch, k)` strides
+/// adds whole batch rows, one per `k` (both batch axes unit-stride, and not
+/// both `k` axes), instead of a dot product per batch element.
+fn dot_adds_batch_rows((nb, k): (usize, usize), l: (isize, isize), r: (isize, isize)) -> bool {
+    let unit_k = |s: (isize, isize)| s.1 == 1 || k == 1;
+    let unit_b = |s: (isize, isize)| s.0 == 1 || nb == 1;
+    nb >= 64 && !(unit_k(l) && unit_k(r)) && unit_b(l) && unit_b(r)
+}
+
 /// `out[b] = alpha * sum_k l[b, k] * r[b, k] + beta * out[b]`: a batch of dot
 /// products (`ijab,ijab->ij`, `kij,kij->ij`), the contraction with no free
 /// extent on either side.
@@ -571,10 +580,10 @@ fn batched_dot_into(
     let r2 = r3.index_axis(Axis(2), 0); // (nb, k)
     let (nb, k) = l2.dim();
     let unit_k = |v: &ndarray::ArrayView2<f64>| v.strides()[1] == 1 || k == 1;
-    let unit_b = |v: &ndarray::ArrayView2<f64>| v.strides()[0] == 1 || nb == 1;
+    let strides = |v: &ndarray::ArrayView2<f64>| (v.strides()[0], v.strides()[1]);
     let parallel = par_ok(nb.saturating_mul(k));
 
-    if nb >= 64 && !(unit_k(&l2) && unit_k(&r2)) && unit_b(&l2) && unit_b(&r2) {
+    if dot_adds_batch_rows((nb, k), strides(&l2), strides(&r2)) {
         // (k, nb) with the batch unit-stride: add whole rows.
         let (lt, rt) = (l2.t(), r2.t());
         let chunk = if parallel {
@@ -1307,9 +1316,80 @@ fn blas_matrix(d1: usize, s1: isize, d2: usize, s2: isize) -> Option<(isize, isi
     (c_like || f_like).then_some((s1, s2))
 }
 
-/// `op` as a `(group0, group1, group2)` view without copying, when each group
-/// merges into one stride (see [`merge_group`]) and, if `blas`, the trailing
-/// two dimensions form a matrix BLAS accepts (see [`blas_matrix`]).
+/// Extents and strides of an array of `shape` and `strides` read as
+/// `(group0, group1, group2)` in place, when each group merges into one stride
+/// (see [`merge_group`]) and, if `blas`, the trailing two dimensions form a
+/// matrix BLAS accepts (see [`blas_matrix`]).
+fn merged_layout(
+    shape: &[usize],
+    strides: &[isize],
+    groups: [&[usize]; 3],
+    blas: bool,
+) -> Option<([usize; 3], [isize; 3])> {
+    let (n0, s0) = merge_group(shape, strides, groups[0])?;
+    let (n1, s1) = merge_group(shape, strides, groups[1])?;
+    let (n2, s2) = merge_group(shape, strides, groups[2])?;
+    let (s1, s2) = if blas {
+        blas_matrix(n1, s1, n2, s2)?
+    } else {
+        (s1, s2)
+    };
+    Some(([n0, n1, n2], [s0, s1, s2]))
+}
+
+/// Whether an array of `shape` and `strides` is one contiguous run in its axis
+/// order, which is what [`einsum_dyn_into`] asks of its output.
+pub(crate) fn is_contiguous(shape: &[usize], strides: &[isize]) -> bool {
+    let axes: Vec<usize> = (0..shape.len()).collect();
+    merge_group(shape, strides, &axes).is_some_and(|(_, inner)| inner == 1)
+}
+
+/// Elements the engine copies to make the operands of `s` readable: the
+/// gathers of [`operand3`] and of [`batched_dot_into`], both operands' live at
+/// once. Operands are `(shape, strides)`; the branches are those of
+/// [`contract_core`].
+pub(crate) fn gathered_elems(
+    s: &Spec,
+    left: (&[usize], &[isize]),
+    right: (&[usize], &[isize]),
+) -> usize {
+    let extent = |shape: &[usize], axes: &[usize]| axes.iter().map(|&a| shape[a]).product();
+    let nb: usize = extent(left.0, &s.left_batch);
+    let k: usize = extent(left.0, &s.left_contr);
+    let lf: usize = extent(left.0, &s.left_free);
+    let rf: usize = extent(right.0, &s.right_free);
+    let dot = lf == 1 && rf == 1 && nb > 1 && k != 1;
+    let blas = k != 1 && !dot;
+    let mut copied = 0;
+    // The (batch, contracted) strides of each operand once it is readable; a
+    // gathered copy is (batch, k) in standard layout.
+    let mut sides = [(k as isize, 1isize); 2];
+    let groups = [
+        (
+            left,
+            [&s.left_batch[..], &s.left_free[..], &s.left_contr[..]],
+            2,
+        ),
+        (
+            right,
+            [&s.right_batch[..], &s.right_contr[..], &s.right_free[..]],
+            1,
+        ),
+    ];
+    for (side, ((shape, strides), g, k_at)) in sides.iter_mut().zip(groups) {
+        match merged_layout(shape, strides, g, blas) {
+            Some((_, st)) => *side = (st[0], st[k_at]),
+            None => copied += shape.iter().product::<usize>(),
+        }
+    }
+    if dot && !dot_adds_batch_rows((nb, k), sides[0], sides[1]) {
+        copied += sides.iter().filter(|side| side.1 != 1).count() * nb * k;
+    }
+    copied
+}
+
+/// `op` as a `(group0, group1, group2)` view without copying, when its layout
+/// allows it ([`merged_layout`]).
 fn strided_view3<'a>(
     op: &ArrayViewD<'a, f64>,
     g0: &[usize],
@@ -1318,15 +1398,7 @@ fn strided_view3<'a>(
     blas: bool,
 ) -> Option<ArrayView3<'a, f64>> {
     use ndarray::ShapeBuilder;
-    let (shape, strides) = (op.shape(), op.strides());
-    let (n0, s0) = merge_group(shape, strides, g0)?;
-    let (n1, s1) = merge_group(shape, strides, g1)?;
-    let (n2, s2) = merge_group(shape, strides, g2)?;
-    let (s1, s2) = if blas {
-        blas_matrix(n1, s1, n2, s2)?
-    } else {
-        (s1, s2)
-    };
+    let ([n0, n1, n2], [s0, s1, s2]) = merged_layout(op.shape(), op.strides(), [g0, g1, g2], blas)?;
     // SAFETY: every axis of `op` is walked by at most the merged groups above,
     // each of which spans exactly the memory its axes span in `op` (strides
     // are positive, so `op.as_ptr()` is the lowest address and the largest
