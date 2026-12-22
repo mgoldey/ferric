@@ -449,7 +449,7 @@ pub fn ccsd_t(
         .as_ref()
         .ok_or_else(|| FerricError::General("CCSD(T) requires T1 amplitudes".into()))?;
 
-    crate::helpers::require_converged_reference(rhf)?;
+    crate::helpers::require_hf_reference(rhf, "spin-orbital CCSD(T) (run solve_rhf)")?;
     let (nocc_total, nmo) = crate::helpers::closed_shell_counts(mol, rhf)?;
     let first_occ = cfg.frozen_core;
     let no = active_occ(nocc_total, first_occ)?;

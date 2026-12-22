@@ -215,3 +215,22 @@ fn closed_shell_ccsd_refuses_an_unconverged_scf() {
     assert!(stderr.contains("SCF did not converge"), "stderr:\n{stderr}");
     assert!(!stdout.contains("CCSD corr"), "stdout:\n{stdout}");
 }
+
+/// The same for the closed-shell LinLCCD kind (RI route), which printed an
+/// energy on an unconverged SCF without a word on stderr.
+#[test]
+fn closed_shell_linlccd_refuses_an_unconverged_scf() {
+    let out = run_toml(
+        "[molecule]\nxyz = \"testdata/molecules/water.xyz\"\n\n[basis]\nname = \"sto-3g\"\n\n\
+         [scf]\nmax_iter = 2\n\n[method]\nkind = \"linlccd\"\n\n[mp2]\nauxbasis = \"cc-pvdz-ri\"\n",
+    );
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        !out.status.success(),
+        "an unconverged SCF must not give a LinLCCD run:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stderr.contains("SCF did not converge"), "stderr:\n{stderr}");
+}

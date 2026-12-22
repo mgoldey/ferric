@@ -94,6 +94,11 @@ fn closed_shell_cc_refuses_an_unconverged_or_kohn_sham_reference() {
             "CCSD(T)",
             ccsd_t_closed_shell(&mol, &obs, &dfbs, op, &rks, &cc, &cfg).err(),
         ),
+        ("CCSD spin-orbital", ccsd(&mol, &obs, &dfbs, op, &rks, &cfg).err()),
+        (
+            "CCSD(T) spin-orbital",
+            ccsd_t(&mol, &obs, &dfbs, op, &rks, &cc, &cfg).err(),
+        ),
         (
             "EOM-CCSD",
             eom_ccsd_singlets(&mol, &obs, &dfbs, op, &rks, &cc, 0, &eom_cfg).err(),
