@@ -251,7 +251,8 @@ pub struct GwResult {
     pub eps_mf: Array1<f64>,
     /// QP energies (final), Ha.
     pub eps_qp: Array1<f64>,
-    /// Exchange self-energy Σ_x (diagonal MO), Ha.
+    /// Exchange self-energy Σ_x (diagonal MO), Ha: every occupied orbital, a
+    /// frozen core included (it is frozen in W and Σ_c only).
     pub sigma_x: Array1<f64>,
     /// Correlation self-energy Σ_c, Ha: evaluated at the final QP energy for
     /// the Newton-solved methods; the static ΔΣ_SEX + Σ_COH for COHSEX.
