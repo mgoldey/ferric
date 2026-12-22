@@ -941,7 +941,7 @@ pub(crate) fn parse_relativistic(
     fock_hook=None,
     guess_basis=None, guess_projection=None, ri_j_precision=None, dm0=None,
     with_gradient=false, eri=None, relativistic=None, fock_hook_grad=None,
-    gc_rotation=None, gc_kernel=None, ri_k_local=None, df_guess=None,
+    gc_rotation=None, gc_kernel=None, df_guess=None, ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rhf(
@@ -989,8 +989,8 @@ pub(crate) fn run_rhf(
     fock_hook_grad: Option<&Bound<'_, PyAny>>,
     gc_rotation: Option<&str>,
     gc_kernel: Option<&str>,
-    ri_k_local: Option<f64>,
     df_guess: Option<bool>,
+    ri_k_local: Option<f64>,
 ) -> PyResult<PyObject> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     refuse_dm0_with_guess("run_rhf", dm0.is_some(), guess, guess_basis)?;

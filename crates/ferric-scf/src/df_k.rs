@@ -2022,13 +2022,29 @@ impl DfK<'_> {
     ) -> Result<usize, FerricError> {
         match density_factor(d) {
             Some((x_pos, x_neg)) => {
-                self.build_from_occ_impl(&x_pos, k)?;
-                if x_neg.ncols() > 0 {
-                    let mut k_neg = Array2::<f64>::zeros(k.raw_dim());
-                    self.build_from_occ_impl(&x_neg, &mut k_neg)?;
-                    *k -= &k_neg;
+                // A signed density: the local RI-K route bounds each half's
+                // error against that half's own density, tr(P± ΔK±), not
+                // against D, so its tolerance would not cover tr(D ΔK). Both
+                // halves take the dense build; a positive semidefinite D (no
+                // negative part) keeps the route, whose bound is then on D.
+                let held = if x_neg.ncols() > 0 {
+                    self.local_tol.take()
+                } else {
+                    None
+                };
+                let built = (|| {
+                    self.build_from_occ_impl(&x_pos, k)?;
+                    if x_neg.ncols() > 0 {
+                        let mut k_neg = Array2::<f64>::zeros(k.raw_dim());
+                        self.build_from_occ_impl(&x_neg, &mut k_neg)?;
+                        *k -= &k_neg;
+                    }
+                    Ok(0)
+                })();
+                if held.is_some() {
+                    self.local_tol = held;
                 }
-                Ok(0)
+                built
             }
             None => self.build_impl(d, k),
         }

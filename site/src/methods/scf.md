@@ -376,7 +376,14 @@ SCF energy moves by the same amount to first order, which is an empirical
 statement, not a proven one. Newton steps and orbital stability analysis
 that reuse the SCF's exchange builder see the same local K; the bound is on
 the exchange energy, not on their Hessian eigenvalues, so check a marginal
-stability verdict with the key unset. On several MPI ranks each rank holds its share
+stability verdict with both the key and `FERRIC_RI_K_LOCAL`
+unset. Analytic SCF gradients (`with_gradient=True`, and the SCF
+`optimize` and `frequencies` runs) differentiate the dense fitted exchange at
+the local SCF's density, so they match the local energy only to the size of
+its error; the bound says nothing about forces. Leave the key unset for a
+tight optimization. A signed density (a guess or projector density split
+into positive and negative parts) takes the dense K, since each part's bound
+would be against that part, not the whole. On several MPI ranks each rank holds its share
 of `tol` by its share of the auxiliary rows.
 
 The bound is loose: the measured errors below sit four to six orders of

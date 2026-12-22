@@ -5454,8 +5454,8 @@ def run_rhf(
     fock_hook_grad: FockHookGrad | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
-    ri_k_local: float | None = None,
     df_guess: bool | None = None,
+    ri_k_local: float | None = None,
 ) -> RhfResult:
     """Closed-shell Restricted Hartree-Fock.
 
@@ -5701,8 +5701,8 @@ def run_rhf(
     fock_hook_grad: None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
-    ri_k_local: float | None = None,
     df_guess: Literal[False] | None = None,
+    ri_k_local: float | None = None,
 ) -> SymmetricRhfResult:
     """Closed-shell RHF on the symmetrized geometry (symmetry=True)."""
     ...
@@ -5908,8 +5908,8 @@ def run_uks(
     fock_hook_grad: SpinFockHookGrad | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
-    ri_k_local: float | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    ri_k_local: float | None = None,
 ) -> UhfResult:
     """Unrestricted Kohn-Sham (open-shell DFT): solve_uhf with RhfConfig.xc set,
     the route the CLI takes for kind="ksdft" on an open-shell molecule.
@@ -5985,8 +5985,8 @@ def run_roks(
     fock_hook_grad: SpinFockHookGrad | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
-    ri_k_local: float | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    ri_k_local: float | None = None,
 ) -> UhfResult:
     """Restricted open-shell Kohn-Sham: solve_rohf with RhfConfig.xc set, the
     route the CLI takes for kind="rohf" with [dft] functional.
@@ -7581,7 +7581,6 @@ def run_dft(
     trah_trigger: float | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
-    ri_k_local: float | None = None,
     df_guess: bool | None = None,
     rsh_sr_exchange: Literal["fitted", "link"] | None = None,
     screening: Literal["schwarz", "csb", "csam"] | None = None,
@@ -7590,6 +7589,7 @@ def run_dft(
     rsh_lr_anchor_threshold: float | None = None,
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    ri_k_local: float | None = None,
 ) -> DftResult:
     """Kohn-Sham DFT (closed-shell).
 
@@ -7816,7 +7816,6 @@ def run_dft(
     trah_trigger: float | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
-    ri_k_local: float | None = None,
     df_guess: Literal[False] | None = None,
     rsh_sr_exchange: Literal["fitted", "link"] | None = None,
     screening: Literal["schwarz", "csb", "csam"] | None = None,
@@ -7825,6 +7824,7 @@ def run_dft(
     rsh_lr_anchor_threshold: float | None = None,
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    ri_k_local: float | None = None,
 ) -> SymmetricRhfResult:
     """Point-group-blocked closed-shell RKS (see the ``symmetry=True``
     paragraph of the DftResult overload). Same density-fitting defaults:
@@ -7915,7 +7915,6 @@ def run_dft(
     trah_trigger: float | None = None,
     gc_rotation: Literal["auto", "rot1", "off"] | None = None,
     gc_kernel: Literal["auto", "off"] | None = None,
-    ri_k_local: float | None = None,
     df_guess: bool | None = None,
     rsh_sr_exchange: Literal["fitted", "link"] | None = None,
     screening: Literal["schwarz", "csb", "csam"] | None = None,
@@ -7924,6 +7923,7 @@ def run_dft(
     rsh_lr_anchor_threshold: float | None = None,
     rsh_sr_ace: int | None = None,
     grid_partition: Literal["ssf", "becke"] | None = None,
+    ri_k_local: float | None = None,
 ) -> DftResult | SymmetricRhfResult:
     """Closed-shell Kohn-Sham DFT on the symmetrized geometry (symmetry=True)."""
     ...

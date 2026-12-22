@@ -9782,11 +9782,6 @@
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "ri_k_local"
-   },
-   {
-    "default": "None",
-    "kind": "POSITIONAL_OR_KEYWORD",
     "name": "df_guess"
    },
    {
@@ -9823,6 +9818,11 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "grid_partition"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_k_local"
    }
   ],
   "run_double_hybrid": [
@@ -13170,12 +13170,12 @@
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "ri_k_local"
+    "name": "df_guess"
    },
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "df_guess"
+    "name": "ri_k_local"
    }
   ],
   "run_rhf_gamma": [
@@ -14372,12 +14372,12 @@
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "ri_k_local"
+    "name": "grid_partition"
    },
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "grid_partition"
+    "name": "ri_k_local"
    }
   ],
   "run_roks_gamma": [
@@ -16302,12 +16302,12 @@
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "ri_k_local"
+    "name": "grid_partition"
    },
    {
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "grid_partition"
+    "name": "ri_k_local"
    }
   ],
   "run_uks_gamma": [
