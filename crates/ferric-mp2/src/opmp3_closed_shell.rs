@@ -450,6 +450,12 @@ impl ThirdOrderJob for CsJob {
     }
 }
 
+/// The OP-MP3 job of `shape`, for the planner's own tests.
+#[cfg(test)]
+pub(crate) fn w_job(shape: CsOpmp3Shape) -> impl ThirdOrderJob {
+    CsJob::w(shape)
+}
+
 /// The OP-MP3 plan at `widths` with its stores decided under `policy`
 /// (silently, [`decide_third_order`]) and their tiers, or the refusal.
 /// `disk_free`: free scratch bytes (`None`: assumed ample).
