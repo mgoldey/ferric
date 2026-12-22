@@ -39,7 +39,7 @@ use ndarray::{ArrayD, IxDyn};
 const SLACK: usize = 1 << 20;
 
 /// A pool of `n` threads, all started. Build it before `charged_run`: the pool's
-/// own bookkeeping (about 25 kB for four threads) is not the calculation's.
+/// own bookkeeping is not the calculation's.
 fn started_pool(n: usize) -> rayon::ThreadPool {
     let pool = rayon::ThreadPoolBuilder::new().num_threads(n).build();
     let pool = pool.unwrap();
@@ -119,7 +119,9 @@ fn eom_charge_covers_the_heap() {
 /// The ladder alone: its scratch without any packing row, plus one row for each
 /// worker let in, covers the heap to half a row; without them it does not.
 fn ladder_holds_one_packing_row_per_worker() {
-    let (no, nv, naux) = (2, 120, 20);
+    // Three occupied orbitals, not two: with one strict pair ndarray cannot hand
+    // the one-column product to BLAS, and its fallback packs 12 kB per worker.
+    let (no, nv, naux) = (3, 120, 20);
     let f = |x: usize| (x as f64 * 0.731).sin();
     let b = (0..naux * nv * nv).map(f).collect();
     let b = PanelStore::from_vec(naux, nv * nv, naux, "B_vv", b).unwrap();
@@ -140,7 +142,18 @@ fn ladder_holds_one_packing_row_per_worker() {
         };
         let what = format!("RI ladder on {width} of {threads}");
         let pool = started_pool(threads);
-        let (_, high) = charged_run(&what, StoragePolicy::Memory, 1 << 30, row / 2, || {
+        // `install` builds a pool of its own when it narrows, and that is not in
+        // the charge: rayon's bookkeeping, whose size follows its version. The
+        // least of a few empty runs is taken off, so the correction can only be
+        // too small.
+        let empty = || {
+            let idle = format!("empty pool, {width} of {threads}");
+            let run = || pool.install(|| workers.install("test ladder", || ()).unwrap());
+            charged_run(&idle, StoragePolicy::Memory, 1 << 30, row / 2, run).1
+        };
+        let own = (0..5).map(|_| empty()).min().unwrap();
+        let slack = row / 2 + own;
+        let (_, high) = charged_run(&what, StoragePolicy::Memory, 1 << 30, slack, || {
             pool.install(|| {
                 let rows = workers.live_workers("test ladder", jobs) * row;
                 let _charge = reserve_global("test ladder", bare + rows).unwrap();
@@ -153,7 +166,7 @@ fn ladder_holds_one_packing_row_per_worker() {
             })
         });
         assert!(
-            high > bare + row / 2,
+            high - own > bare + row / 2,
             "vacuous: {what} held {high} B, {bare} B without packing rows"
         );
     }
