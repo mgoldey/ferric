@@ -1084,7 +1084,8 @@ impl PyAoIntegrals {
                     .map_err(|e| FerricError::General(format!("AO integral rows: {e}")))
             })
             .map_err(make_err)?;
-        self.log.note(self.op_use("eri_rows", operator, omega, None));
+        self.log
+            .note(self.op_use("eri_rows", operator, omega, None));
         Ok(PyArray4::from_owned_array(py, rows))
     }
     /// 3-index ERIs (P|μν) against the auxiliary basis `aux`, shape
