@@ -274,7 +274,7 @@ them, and the Python `hirshfeld_charges(proatom="scf")` raises the same
 warning. The NPZ bundle does not carry the list; the CLI prints it as a
 `warning:` line.
 
-<!-- excerpt: ferric-scf/src/properties/hirshfeld_grid.rs::hirshfeld_charges -->
+<!-- excerpt: ferric-scf/src/properties/hirshfeld_grid.rs::hirshfeld_charges_report -->
 ```rust
     for a in 0..natoms {
         let mut acc = 0.0;
