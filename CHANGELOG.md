@@ -369,6 +369,13 @@ the files only.
 
 ### Fixed
 
+- **Local correlation on π systems: Boys localization no longer stops at 200
+  sweeps.** Local MP2, OP-MP3, dRPA and LinLCCD failed with "Boys
+  localization did not converge in 200 sweeps" when a soft direction made the
+  Jacobi sweeps creep (valence virtuals of the pyrazine dimer, aug-cc-pVDZ).
+  Runs that miss the sweep limit are now finished by the second-order solver
+  the λ-Boys occupieds use, and the result is checked to be a maximum. Runs
+  whose sweeps converge are unchanged bit for bit.
 - **Open-shell SCF that stalls under DIIS now turns on a level shift.** A
   default UHF/UKS run whose DIIS error stops falling (the running minimum of
   `err_max` over five iterations not below 0.9x that of the five before)

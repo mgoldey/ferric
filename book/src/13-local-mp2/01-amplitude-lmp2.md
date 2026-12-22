@@ -355,7 +355,14 @@ of its directions are virtual. The code builds them in four operations:
    $P_{\mathrm{occ}} = C_{\mathrm{occ}}C_{\mathrm{occ}}^{\mathsf T}S$ over
    all $n_{\mathrm{occ}}$ occupied orbitals: $T_v = (1 - P_{\mathrm{occ}})\,T$.
 3. Orthonormalize $T_v$ canonically, keeping $n_{\mathrm{val}}$ columns.
-4. Boys-localize them.
+4. Boys-localize them: at most 200 Jacobi sweeps, and if those do not
+   converge, the Newton stage of section
+   @sec:amplitude-lmp2-lambda-boys-newton at $\lambda = 0$ from the last
+   sweep (`ferric-mp2/src/boys.rs::boys_localize_with`). The valence
+   virtuals of a $\pi$ system have the same soft directions as its
+   occupieds, on which the sweeps creep. The result is accepted only as a
+   maximum: a negative lowest curvature of $-H$ is a saddle, which is left
+   along that direction. Sweeps that converge are kept bit for bit.
 
 The count $n_{\mathrm{min}} - n_{\mathrm{occ}}$ uses an all-electron
 minimal basis, so it is wrong on an atom whose core is an ECP. The code

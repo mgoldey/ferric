@@ -1036,6 +1036,32 @@ pub(crate) fn build_vvhv_traced_dense(
     build_vvhv_traced(mol, obs, obs_bs, rhf, rhf.fock_r(), solve_spd)
 }
 
+/// The orthonormal valence virtuals before their Boys localization,
+/// (nao, `n_min − n_occ`): the STO-3G functions projected into the working
+/// basis (`S⁻¹ S_x`), minus the span of all occupieds `c_occ`, canonically
+/// orthonormalized in the overlap `s`.
+fn valence_virtual_start(
+    (mol, obs, obs_bs): (&Molecule, &PreparedBasis, &BasisSet),
+    c_occ: &Array2<f64>,
+    s: &Array2<f64>,
+    solve: SpdSolve,
+) -> Result<Array2<f64>, FerricError> {
+    let nocc_total = c_occ.ncols();
+    let (s_x, nmin) = cross_overlap_with_minimal(mol, obs, obs_bs)?;
+    let t = solve(s, &s_x)?; // S⁻¹ S_x : projected minimal in obs AO space
+    let q_occ = c_occ.dot(&c_occ.t().dot(s));
+    let tv = &t - &q_occ.dot(&t);
+    let n_l = nmin.checked_sub(nocc_total).ok_or_else(|| {
+        FerricError::General(format!(
+            "lmp2_amplitude: minimal basis ({nmin}) smaller than nocc ({nocc_total})"
+        ))
+    })?;
+    if n_l == 0 {
+        return Ok(Array2::<f64>::zeros((s.nrows(), 0)));
+    }
+    canonical_orth(&tv, s, n_l)
+}
+
 fn build_vvhv_traced(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -1050,18 +1076,10 @@ fn build_vvhv_traced(
     let c_occ_all = rhf.mos_r().slice(s![.., ..nocc_total]).to_owned();
 
     // valence virtuals: projected STO-3G minus the occupied span
-    let (s_x, nmin) = cross_overlap_with_minimal(mol, obs, obs_bs)?;
-    let t = solve(&s, &s_x)?; // S⁻¹ S_x : projected minimal in obs AO space
-    let q_occ = c_occ_all.dot(&c_occ_all.t().dot(&s));
-    let tv = &t - &q_occ.dot(&t);
-    let n_l = nmin.checked_sub(nocc_total).ok_or_else(|| {
-        FerricError::General(format!(
-            "lmp2_amplitude: minimal basis ({nmin}) smaller than nocc ({nocc_total})"
-        ))
-    })?;
+    let cl = valence_virtual_start((mol, obs, obs_bs), &c_occ_all, &s, solve)?;
+    let n_l = cl.ncols();
     let dip = dipole(obs, [0.0, 0.0, 0.0])?;
     let c_l = if n_l > 0 {
-        let cl = canonical_orth(&tv, &s, n_l)?;
         boys_localize_checked(&cl, &dip, LMP2_BOYS_MAX_SWEEPS)
             .map_err(|e| boys_error("valence virtuals", e))?
             .c_loc
@@ -1761,7 +1779,7 @@ pub(crate) const LMP2_BOYS_MAX_SWEEPS: usize = 200;
 /// unchanged, but every locality map (pair gate, aux/virtual domains, AO
 /// supports, integral batches) is built from their centroids and supports,
 /// so a localization stopped short silently changes the truncation.
-fn boys_error(what: &str, e: FerricError) -> FerricError {
+pub(crate) fn boys_error(what: &str, e: FerricError) -> FerricError {
     FerricError::Convergence(format!("amplitude LMP2 ({what}): {e}"))
 }
 
@@ -3259,15 +3277,23 @@ mod tests {
     }
 
     /// Solver honesty: an occupied Boys localization that hits its sweep cap
-    /// is an error, not a silently used half-localized basis. C4/6-31G with a
-    /// one-sweep cap must refuse (the occupieds need many sweeps from the
-    /// canonical start); the production cap must succeed on the same system,
-    /// so the refusal is the cap and not something else.
+    /// and has no Newton iterations to finish it is an error, not a silently
+    /// used half-localized basis. C4/6-31G with a one-sweep cap must refuse
+    /// (the occupieds need many sweeps from the canonical start); the
+    /// production cap must succeed on the same system, so the refusal is the
+    /// cap and not something else.
     #[test]
     fn unconverged_occupied_boys_is_an_error() {
         let (mol, obs, bs, rhf) = c4_631g();
         let vvhv = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
-        let err = localized_spaces_capped(&mol, &obs, &rhf, rhf.fock_r(), 4, &vvhv, 1, 0.0.into())
+        let no_newton = crate::boys::LambdaBoysSpec {
+            lambda: 0.0,
+            solver: crate::boys::LambdaBoysSolver {
+                newton_iters: 0,
+                ..crate::boys::LAMBDA_BOYS_SOLVER
+            },
+        };
+        let err = localized_spaces_capped(&mol, &obs, &rhf, rhf.fock_r(), 4, &vvhv, 1, no_newton)
             .expect_err("a one-sweep Boys localization must be refused");
         let msg = err.to_string();
         assert!(
@@ -3282,9 +3308,180 @@ mod tests {
             4,
             &vvhv,
             LMP2_BOYS_MAX_SWEEPS,
-            0.0.into()
+            no_newton
         )
         .is_ok());
+    }
+
+    /// The second pyrazine of the S22x5 pyrazine dimer at 1.2 times the
+    /// equilibrium distance, with the first as ghosts (Å).
+    const PYRAZINE_B_GHOST_A: &str = "20
+pyrazine B + ghost A
+@C 0.39565304 1.05943214 -0.69613900
+@C 0.39565304 1.05943214 0.69613900
+@N -0.00326336 0.00022738 1.41448000
+@C -0.39184736 -1.05969731 0.69672900
+@C -0.39184736 -1.05969731 -0.69672900
+@N -0.00326336 0.00022738 -1.41448000
+@H 0.71898338 1.93337025 -1.24728000
+@H 0.71898338 1.93337025 1.24728000
+@H -0.71315225 -1.93436275 1.24756000
+@H -0.71315225 -1.93436275 -1.24756000
+C 4.44236747 0.64313200 1.13004500
+C 3.90662250 -0.64268943 1.13063100
+N 3.63360143 -1.30673885 0.00000000
+C 3.90662250 -0.64268943 -1.13063100
+C 4.44236747 0.64313200 -1.13004500
+N 4.71985240 1.30597985 0.00000000
+H 4.65332561 1.15247121 2.06186400
+H 3.68688698 -1.14774434 2.06239900
+H 3.68688698 -1.14774434 -2.06239900
+H 4.65332561 1.15247121 -2.06186400
+";
+
+    /// RHF of `mol`, its overlap, dipoles and valence virtuals before the
+    /// Boys localization.
+    type ValenceStart = (
+        PreparedBasis,
+        ScfResult,
+        Array2<f64>,
+        [Array2<f64>; 3],
+        Array2<f64>,
+    );
+    fn valence_start_of(mol: &Molecule, bs: &BasisSet, cfg: &RhfConfig) -> ValenceStart {
+        let obs = PreparedBasis::new(mol, bs).unwrap();
+        let op = Operator::coulomb();
+        let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+        let rhf = solve_rhf(&ParallelContext::default(), mol, &obs, op, &bounds, cfg).unwrap();
+        let nocc = (mol.nelec() as usize) / 2;
+        let s_ao = overlap(&obs);
+        let c_occ = rhf.mos_r().slice(s![.., ..nocc]).to_owned();
+        let start = valence_virtual_start((mol, &obs, bs), &c_occ, &s_ao, solve_spd).unwrap();
+        let dip = dipole(&obs, [0.0; 3]).unwrap();
+        (obs, rhf, s_ao, dip, start)
+    }
+
+    /// Largest coefficient difference between two sets of localized orbitals,
+    /// each column of `a` matched to the column of `b` it overlaps most, up to
+    /// sign (a difference linear in the rotation angle).
+    fn worst_matched_column(a: &Array2<f64>, b: &Array2<f64>, s_ao: &Array2<f64>) -> f64 {
+        let o = a.t().dot(&s_ao.dot(b));
+        let mut worst = 0.0f64;
+        for i in 0..o.nrows() {
+            let j = (0..o.ncols())
+                .max_by(|&p, &q| o[(i, p)].abs().total_cmp(&o[(i, q)].abs()))
+                .unwrap();
+            let sg = o[(i, j)].signum();
+            for (x, y) in a.column(i).iter().zip(b.column(j)) {
+                worst = worst.max((x - sg * y).abs());
+            }
+        }
+        worst
+    }
+
+    /// The Newton stage reaches the maximum the sweeps go to: pyrazine's
+    /// valence virtuals (6-31G, no ghosts) with the sweeps cut at three
+    /// quarters of what they need, against sweeps run to convergence. The
+    /// production build agrees with one or the other.
+    ///
+    /// Bar: the sweeps stop at a rotation of 1e-8 rad per sweep with the
+    /// error falling by a factor ρ per sweep, so they are within about
+    /// 1e-8/(1 − ρ) of the maximum, and N sweeps to fall from order 1 to
+    /// 1e-8 give 1/(1 − ρ) ≈ N/18; `1e-8 N` leaves a factor of 18.
+    #[test]
+    fn newton_stage_reaches_the_jacobi_maximum_of_pyrazine_valence_virtuals() {
+        let monomer: String = format!(
+            "10\npyrazine B\n{}\n",
+            PYRAZINE_B_GHOST_A
+                .lines()
+                .skip(12)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let mol = Molecule::parse_xyz(&monomer, 0, 1).unwrap();
+        let bs = ferric_core::basis::bundled("6-31g").unwrap();
+        let cfg = RhfConfig::default().with_energy_conv(1e-10);
+        let (obs, rhf, s_ao, dip, start) = valence_start_of(&mol, &bs, &cfg);
+        assert_eq!(start.ncols(), 13, "10 sigma* and 3 pi* orbitals");
+        let full = crate::boys::boys_localize(&start, &dip, 20_000);
+        assert!(
+            full.converged && full.iterations >= 8,
+            "{}",
+            full.iterations
+        );
+        let cut = full.iterations - full.iterations / 4;
+        assert!(!crate::boys::boys_localize(&start, &dip, cut).converged);
+        let newton = boys_localize_checked(&start, &dip, cut).unwrap();
+        let dev = worst_matched_column(&newton.c_loc, &full.c_loc, &s_ao);
+        let rel = boys_functional(&newton.c_loc, &dip) / boys_functional(&full.c_loc, &dip) - 1.0;
+        eprintln!(
+            "pyrazine VV: {} sweeps, or {cut} + {} Newton; orbitals {dev:.2e}, functional {rel:+.2e}",
+            full.iterations, newton.newton_iters
+        );
+        assert!(newton.newton_iters > 0);
+        assert!(rel.abs() < 1e-12, "functional differs by {rel:+.2e}");
+        assert!(dev < 1e-8 * full.iterations.max(100) as f64, "{dev:.2e}");
+        let vv = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
+        let built = vv.c_vloc.slice(s![.., ..13]).to_owned();
+        assert!(boys_functional(&built, &dip) >= boys_functional(&full.c_loc, &dip) - 1e-9);
+    }
+
+    /// Valence virtuals whose sweeps converge are the plain sweeps' bit for
+    /// bit (benzene, against the frozen column sweep), through the production
+    /// build.
+    #[test]
+    fn converged_valence_virtuals_are_the_plain_sweeps_bit_for_bit() {
+        let (mol, obs, bs, rhf) = rhf_631g("benzene.xyz");
+        let nocc = (mol.nelec() as usize) / 2;
+        let c_occ = rhf.mos_r().slice(s![.., ..nocc]).to_owned();
+        let s_ao = overlap(&obs);
+        let start = valence_virtual_start((&mol, &obs, &bs), &c_occ, &s_ao, solve_spd).unwrap();
+        let dip = dipole(&obs, [0.0; 3]).unwrap();
+        let plain = boys_column_oracle(&start, &dip, LMP2_BOYS_MAX_SWEEPS);
+        assert!(plain.converged && plain.iterations > 1);
+        let vv = build_vvhv(&mol, &obs, &bs, &rhf).unwrap();
+        let built = vv.c_vloc.slice(s![.., ..vv.n_valence]).to_owned();
+        assert_eq!(bits(&built), bits(&plain.c_loc));
+    }
+
+    /// The reported failure: pyrazine B with ghost A, aug-cc-pVDZ, RI-JK. The
+    /// sweeps do not converge in 200; the Newton stage does, to a stationary
+    /// point at least as high, reproducibly, in the same span.
+    #[ignore = "tier slow (>=60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+    #[test]
+    fn stalled_pyrazine_valence_virtuals_converge_through_the_newton_stage() {
+        let mol = Molecule::parse_xyz(PYRAZINE_B_GHOST_A, 0, 1).unwrap();
+        let bs = ferric_core::basis::bundled("aug-cc-pvdz").unwrap();
+        let jk = || ferric_scf::options::AuxBasis::parse("def2-universal-jkfit").unwrap();
+        let cfg = RhfConfig::default()
+            .with_df_j_aux(jk())
+            .with_df_k_aux(jk())
+            .with_max_iter(400)
+            .with_density_conv(1e-9);
+        let (_obs, _rhf, s_ao, dip, start) = valence_start_of(&mol, &bs, &cfg);
+        let plain = crate::boys::boys_localize(&start, &dip, LMP2_BOYS_MAX_SWEEPS);
+        assert!(!plain.converged, "the sweeps converge: nothing is tested");
+        let r = boys_localize_checked(&start, &dip, LMP2_BOYS_MAX_SWEEPS).unwrap();
+        let gain = boys_functional(&r.c_loc, &dip) - boys_functional(&plain.c_loc, &dip);
+        let moved = worst_matched_column(&plain.c_loc, &r.c_loc, &s_ao);
+        eprintln!(
+            "pyrazine B + ghost A: {} valence virtuals, {} Newton iterations, functional \
+             {gain:+.3e} Bohr^2 above the last sweep, orbitals moved {moved:.2e}",
+            start.ncols(),
+            r.newton_iters
+        );
+        assert!(r.newton_iters > 0 && gain > -1e-9);
+        // same input, same bits
+        let again = boys_localize_checked(&start, &dip, LMP2_BOYS_MAX_SWEEPS).unwrap();
+        assert_eq!(bits(&r.c_loc), bits(&again.c_loc));
+        // a stationary point: more sweeps from it have nothing to do
+        let polish = crate::boys::boys_localize(&r.c_loc, &dip, 1);
+        let dev = worst_matched_column(&polish.c_loc, &r.c_loc, &s_ao);
+        assert!(dev < 1e-7, "one more sweep moves the orbitals by {dev:.2e}");
+        // still orthonormal, in the span of the start
+        let p = start.t().dot(&s_ao.dot(&r.c_loc));
+        let ptp = p.t().dot(&p) - Array2::<f64>::eye(start.ncols());
+        assert!(ptp.iter().all(|v| v.abs() < 1e-10));
     }
 
     /// λ-Boys exactness anchors on C4/6-31G (frozen core 4, cc-pvdz-ri):
@@ -3603,6 +3800,7 @@ mod tests {
             centers,
             iterations,
             converged,
+            newton_iters: 0,
         }
     }
 
