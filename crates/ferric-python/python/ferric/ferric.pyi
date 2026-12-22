@@ -3842,7 +3842,9 @@ class BseResult:
 
     @property
     def eps_qp(self) -> NDArray[np.float64]:
-        """GW quasiparticle energies used for the diagonal (Ha)."""
+        """GW quasiparticle energies used for the diagonal (Ha), active orbitals only:
+        ``eps_qp[p]`` is MO ``frozen_core + p``, the HOMO is ``eps_qp[nocc - 1]``.
+        A frozen orbital has no entry."""
         ...
 
     @property

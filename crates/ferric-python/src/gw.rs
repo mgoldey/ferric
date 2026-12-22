@@ -805,7 +805,8 @@ pub(crate) struct PyBseResult {
     pub(crate) nvir: usize,
     /// Singlet excitation energies Ω_n (Hartree), ascending.
     pub(crate) omega: Vec<f64>,
-    /// GW quasiparticle energies used for the diagonal (active block, Ha).
+    /// GW quasiparticle energies used for the diagonal (Ha), active orbitals
+    /// only: entry `p` is MO `frozen_core + p`, the HOMO is `nocc - 1`.
     pub(crate) eps_qp: Vec<f64>,
     /// The eigenproblem solved: `"tda"` (`run_bse_tda`) or `"full"`
     /// (`run_bse_full`, the coupled A/B problem).
@@ -863,6 +864,9 @@ impl PyBseResult {
     fn omega<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.omega)
     }
+    /// GW quasiparticle energies used for the diagonal (Ha), active orbitals
+    /// only: `eps_qp[p]` is MO `frozen_core + p`, the HOMO is `eps_qp[nocc - 1]`
+    /// and the LUMO `eps_qp[nocc]`. A frozen orbital has no entry.
     #[getter]
     fn eps_qp<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<f64>> {
         PyArray1::from_slice(py, &self.eps_qp)
@@ -1055,6 +1059,8 @@ macro_rules! bse_pyfunction {
             let _pool = crate::memory_scope::enter(memory_budget_gb);
 
             let fc = frozen_core.unwrap_or(0);
+            ferric_gw::bse::refuse_ks_frozen_core($method, xc.is_some(), fc)
+                .map_err(make_err)?;
             let pdep_cfg = PdepArgs {
                 frozen_core: fc,
                 n_quad,
@@ -1073,7 +1079,7 @@ macro_rules! bse_pyfunction {
 
             let sys = prepare(py, mol, basis_set)?;
             let dfbs = prepare_aux(py, &sys, auxbasis)?;
-            // The all-MO b_full of the G0W0 step, with the dense solver the
+            // The all-active-MO b_full of the G0W0 step, with the dense solver the
             // (ia) matrices, and the screening's entry check, sized before
             // the reference SCF.
             ferric_gw::preflight::bse(
@@ -1177,7 +1183,7 @@ bse_pyfunction!(
     "run_bse_tda",
     r#"BSE-TDA singlet excitation energies on a closed-shell (RHF) reference.
 
-Computes G0W0@HF quasiparticle energies internally for every MO (so every
+Computes G0W0@HF quasiparticle energies internally for every active MO (so every
 particle–hole pair in the active window has a real QP energy), builds the
 static-screened TDA matrix, and returns its eigenvalues. Closed-shell
 only — `ferric_gw::bse::run_bse_tda` hard-errors on a non-restricted
@@ -1187,6 +1193,10 @@ shape (n_quad/quadrature/u0/trunc_thresh/eigensolver_conv_thresh/
 k_builder/chi0_sparsity/memory_budget_gb) plus `frozen_core`, which is
 threaded to both the PDEP (W) build and the internal GW self-energy build
 for consistency, exactly like the CLI's `"bse-tda"` dispatch arm.
+A frozen orbital is absent from W, from the sum over states of the self-energy and
+from the `(ia)` space; it gets no quasiparticle energy, so `result.eps_qp[p]` is MO
+`frozen_core + p`. The reference SCF stays all-electron. `frozen_core > 0` with `xc`
+is refused: the shift Sigma_x - v_xc would lack the exchange with the frozen orbitals.
 
 `scf_max_iter`, `scf_energy_conv`, `scf_density_conv`: controls of the internal reference SCF,
 with the names and meaning of `run_rhf` (defaults unchanged when omitted).

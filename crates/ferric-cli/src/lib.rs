@@ -7834,6 +7834,11 @@ fn run_bse_tda(
         bse.nvir,
         bse.omega.len()
     );
+    if bse_frozen_core > 0 {
+        println!(
+            "  frozen core = {bse_frozen_core} (absent from W, the self-energy sum and the (ia) space)"
+        );
+    }
     println!("  {:>4} {:>12} {:>10}", "n", "Omega (eV)", "f_osc");
     for (n, (&om, &f)) in bse
         .omega
