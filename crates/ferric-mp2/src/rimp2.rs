@@ -727,11 +727,9 @@ static MO_STREAM_TRACE: ferric_core::config::ConfigVar<bool> = ferric_core::conf
 ///
 /// Two properties keep that safe to depend on a budget:
 ///
-/// 1. **Deterministic.** The width is a pure function of `(width, budget)` —
-///    never of `rayon::current_num_threads()`, free memory at call time, or
-///    anything else ambient. Pin `[memory] budget_gb` and the numerics are
-///    pinned with it. This is why the budget must be resolved once, up front,
-///    and passed down rather than re-resolved here.
+/// 1. **Deterministic.** The width is a pure function of `(width, budget)`,
+///    and the drivers pass the numeric budget ([`mo_stream_budget`]): the set
+///    one, else the fixed nominal one, never live memory or the thread count.
 /// 2. **Even.** Rounded down to a multiple of 2, floored at
 ///    [`MO_STREAM_CHUNK_MIN`]. Odd splits perturb a GEMM on this hardware via a
 ///    2-wide SIMD accumulation effect (measured in `DRESS_ROW_BLOCK`'s doc:
@@ -752,6 +750,28 @@ pub fn mo_stream_chunk_for_test(width: usize, budget_bytes: usize) -> usize {
 /// below the width an ample budget gives for `naux` aux rows.
 pub(crate) fn mo_stream_chunk_collapsed(chunk: usize, naux: usize) -> bool {
     chunk <= MO_STREAM_CHUNK_MIN && chunk < MO_STREAM_CHUNK.min(naux)
+}
+
+/// The budget the aux chunk of a run's MO stream is sized from: the numeric
+/// one of `explicit`, with the chunk it gives `naux` rows of `width` MO pairs
+/// recorded ([`ferric_core::memory::choices`]). What is live does not enter:
+/// the chunk is a transient of at most [`MO_STREAM_CHUNK`] rows, beside a
+/// factor that the run's admission has already checked.
+pub(crate) fn mo_stream_budget(explicit: Option<usize>, naux: usize, width: usize) -> usize {
+    use ferric_core::memory::choices;
+    const SITE: &str = "mo-stream-chunk";
+    let budget = ferric_core::memory::resolve_numeric_budget(explicit);
+    let (chunk, full) = (
+        mo_stream_chunk_for(width, budget.bytes).min(naux),
+        MO_STREAM_CHUNK.min(naux),
+    );
+    let chosen = format!("{naux} aux rows dressed {chunk} at a time");
+    if chunk < full {
+        choices::record_narrowed(SITE, chosen, budget, format!("{full} do not fit"));
+    } else {
+        choices::record(SITE, chosen, budget);
+    }
+    budget.bytes
 }
 
 pub(crate) fn mo_stream_chunk_for(width: usize, budget_bytes: usize) -> usize {
@@ -1429,7 +1449,7 @@ pub fn ri_mp2_spin_components_fitted(
         &prep.c_occ,
         &prep.c_vir,
         None,
-        Some(prep.budget_bytes),
+        Some(prep.stream_budget),
     )?; // (naux, nocc*nvir)
     prep.acc.stop(tok);
     let RiMp2Prep {
@@ -1507,7 +1527,10 @@ pub fn ri_mp2_energy_fitted(
             let src = OvSource {
                 naux,
                 nao: obs.nbasis(),
-                chunk: mo_stream_chunk_for(nocc * nvir, budget),
+                chunk: mo_stream_chunk_for(
+                    nocc * nvir,
+                    mo_stream_budget(config.memory_budget_bytes, naux, nocc * nvir),
+                ),
             };
             OvStorePlan::decide("RI-MP2", &[(naux, nocc, nvir)], budget)?.beside_source(src, budget)
         },
@@ -1518,14 +1541,14 @@ pub fn ri_mp2_energy_fitted(
         c_vir,
         dress,
         src,
-        budget_bytes,
+        stream_budget,
         admitted: plan,
         mut acc,
         ..
     } = prep;
     let (nocc, nvir, _, _) = dims;
     let _charge = plan.charge("RI-MP2 B(P|ia), g_i");
-    let chunk = mo_stream_chunk_for(nocc * nvir, budget_bytes);
+    let chunk = mo_stream_chunk_for(nocc * nvir, stream_budget);
     let src = std::cell::RefCell::new(Some(src));
     let tok = acc.begin("MO transform B(P|ia)");
     let mut b = crate::mo_factors::ov_panels(
@@ -1809,7 +1832,8 @@ struct RiMp2Prep<A> {
     c_vir: Array2<f64>,
     dress: Array2<f64>,
     src: ThreeIndexSource,
-    budget_bytes: usize,
+    /// The budget of the MO stream's aux chunk ([`mo_stream_budget`]).
+    stream_budget: usize,
     admitted: A,
     acc: ferric_core::timing::ReportOnDrop,
 }
@@ -1883,8 +1907,8 @@ impl<A> RiMp2Prep<A> {
         };
         acc.stop(tok);
 
-        let budget_bytes = eri3_budget_bytes(config.memory_budget_bytes);
         let naux = dfbs.nbasis();
+        let stream_budget = mo_stream_budget(config.memory_budget_bytes, naux, nocc * nvir);
         let (admitted, source_budget) = admit(naux, nocc, nvir)?;
         // Rotated shells for a generally contracted basis
         // (rotated_three_index_basis): the raw tensor, its screen and the MO
@@ -1930,7 +1954,7 @@ impl<A> RiMp2Prep<A> {
             c_vir,
             dress,
             src,
-            budget_bytes,
+            stream_budget,
             admitted,
             acc,
         })
@@ -3694,6 +3718,25 @@ pub fn ri_mp2_einsum(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The chunk of a run follows the set budget, and without one the nominal
+    /// figure whatever memory is free. The two readings straddle the decision:
+    /// fed to the width directly they give different chunks.
+    #[test]
+    fn mo_stream_chunk_reads_the_numeric_budget_not_free_memory() {
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let (naux, width) = (1000, 50 * 300);
+        let (lean, ample) = (200usize << 20, 64usize << 30);
+        assert!(mo_stream_chunk_for(width, lean) < mo_stream_chunk_for(width, ample));
+        let at = |avail: usize| {
+            ferric_core::memory::override_available_ram_for_test(Some(avail));
+            let chunk = mo_stream_chunk_for(width, mo_stream_budget(None, naux, width));
+            ferric_core::memory::override_available_ram_for_test(None);
+            chunk
+        };
+        assert_eq!((at(lean), at(ample)), (MO_STREAM_CHUNK, MO_STREAM_CHUNK));
+        assert_eq!(mo_stream_budget(Some(lean), naux, width), lean);
+    }
 
     /// The MO-stream collapse report fires exactly when a tight budget pins
     /// the chunk at its floor below what an ample budget gives, never when

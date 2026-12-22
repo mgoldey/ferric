@@ -57,7 +57,9 @@
 //! `cdd_tol` drops and which entries the Schwarz screens drop.
 
 use crate::omega_ri::RiFit;
-use crate::rimp2::{active_occ, eri3_budget_bytes, stream_dressed_mo_band_budgeted};
+use crate::rimp2::{
+    active_occ, eri3_budget_bytes, mo_stream_budget, stream_dressed_mo_band_budgeted,
+};
 use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -613,7 +615,8 @@ pub fn omega_ri_cdd_mp2(
     let t0 = clock();
     let b_ov = {
         let mut src = ThreeIndexSource::build(src_op, obs, dfbs, eri_budget)?;
-        stream_dressed_mo_band_budgeted(&mut src, &dress, &c_occ, &c_vir, None, Some(eri_budget))?
+        let stream = mo_stream_budget(config.memory_budget_bytes, naux, nocc * nvir);
+        stream_dressed_mo_band_budgeted(&mut src, &dress, &c_occ, &c_vir, None, Some(stream))?
     };
     drop(dress);
     tm.b_ov = t0.elapsed().as_secs_f64();

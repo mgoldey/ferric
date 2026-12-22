@@ -80,9 +80,10 @@
 //! others blocking in an exchange.
 
 use crate::rimp2::{
-    active_mo_blocks, eri3_budget_bytes, metric_inverse_sqrt, mo_stream_chunk_for,
-    mo_transform_rows, pair_energy_of_block, pair_partials_from_blocks, ri_mp2_energy_fitted,
-    rotated_three_index_basis, sum_pair_partials, RiFit, RiMp2Config, MO_STREAM_CHUNK,
+    active_mo_blocks, eri3_budget_bytes, metric_inverse_sqrt, mo_stream_budget,
+    mo_stream_chunk_for, mo_transform_rows, pair_energy_of_block, pair_partials_from_blocks,
+    ri_mp2_energy_fitted, rotated_three_index_basis, sum_pair_partials, RiFit, RiMp2Config,
+    MO_STREAM_CHUNK,
 };
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
@@ -824,8 +825,8 @@ fn dressing_columns_all(
 }
 
 /// The budget every rank plans with: the SMALLEST rank's resolved budget
-/// (an automatic one is a fraction of each node's memory), so the dressing
-/// k-chunk it fixes, and with it the bits, are the same on every rank.
+/// (an automatic one is a fraction of each node's memory), so every rank makes
+/// the same route decision.
 /// Collective.
 fn agreed_budget(ctx: &ParallelContext, config: &RiMp2Config) -> usize {
     let mine = match RANK_BUDGET_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -865,10 +866,12 @@ fn distributed(
     let naux = dfbs.nbasis();
     let width = nocc * nvir;
 
-    // The serial path's budget fixes the dressing k-chunk; the AO band and
-    // the MO panels are budgeted per node-local rank (every rank of the node
-    // holds its own).
+    // The numeric budget fixes the dressing k-chunk, as on the serial path,
+    // and is agreed for the same reason; the AO band and the MO panels are
+    // budgeted per node-local rank (every rank of the node holds its own).
     let budget_bytes = agreed_budget(ctx, config);
+    let stream = mo_stream_budget(config.memory_budget_bytes, naux, width);
+    let (_, stream) = ctx.all_reduce_extremes(stream.min(1 << 52) as f64);
     let band_budget = budget_bytes / ferric_core::parallel::local_ranks_per_node().max(1);
     let bands = aux_shell_bands(dfbs, size);
     let (aux_shells, aux_rows) = bands[rank];
@@ -1011,7 +1014,7 @@ fn distributed(
 
     // Dress the owned columns with the serial k-chunks.
     let tok = acc.begin("dress B[P,ia]");
-    let chunk = mo_stream_chunk_for(width, budget_bytes);
+    let chunk = mo_stream_chunk_for(width, stream as usize);
     let b_loc: Array2<f64> = if wloc > 0 {
         crate::mo_factors::dress_mo_rows(&linv, raw.view(), chunk)
     } else {
