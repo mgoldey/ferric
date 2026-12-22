@@ -74,7 +74,12 @@ pub(super) fn ri_imat_panels<'py>(
                 }
                 Ok(())
             })?;
-            ferric_mp2::zvector::build_imat_ri_panels(&x, &mut panels, &orb)
+            ferric_mp2::zvector::build_imat_ri_panels(
+                &x,
+                &mut panels,
+                &orb,
+                ferric_core::worker_width::WorkerWidth::UNBOUNDED,
+            )
         })
         .map_err(make_err)?;
     Ok(PyArray2::from_owned_array(py, imat))

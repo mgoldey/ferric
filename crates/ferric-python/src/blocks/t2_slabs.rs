@@ -84,7 +84,12 @@ pub(super) fn mp2_t2_densities<'py>(
             let mut t2 = ferric_mp2::oo_rimp2::t2_panels(&b, &eps, space, &res)?;
             let (p_oo, p_vv) = ferric_mp2::oo_rimp2::build_mp2_density_panels(&mut t2, nocc, nvir)?;
             let x_ov = ferric_mp2::zvector::build_x_ov_weighted_panels(
-                &mut t2, &b, nocc, nvir, naux, scaling,
+                &mut t2,
+                &b,
+                (nocc, nvir),
+                naux,
+                scaling,
+                ferric_core::worker_width::WorkerWidth::UNBOUNDED,
             )?;
             Ok::<_, ferric_core::FerricError>((p_oo, p_vv, x_ov))
         })

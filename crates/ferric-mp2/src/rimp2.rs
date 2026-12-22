@@ -2577,6 +2577,9 @@ pub struct Mp2Intermediates {
     /// (the analytic RI-dRPA gradient), whose `t2` is empty. `None` for every
     /// MP2 builder, where `x` is built from `t2` and [`Self::spin_scaling`].
     pub x_ov_given: Option<Array2<f64>>,
+    /// The memory budget the run was given, `None` when unset: the gradient
+    /// loops on these intermediates run as many workers as it leaves room for.
+    pub(crate) memory_budget_bytes: Option<usize>,
     /// RAII charge against the shared [`MemoryPool`](ferric_core::memory::pool::MemoryPool)
     /// for `b_ov` + `b_oo` + `b_vv`, held for as long as those tensors are.
     ///
@@ -2645,6 +2648,7 @@ impl Mp2Intermediates {
             e_mp2,
             spin_scaling: SpinScaling::MP2,
             x_ov_given: None,
+            memory_budget_bytes: None,
             _charge: ferric_core::memory::pool::Reservation::inert(
                 "MP2 intermediates (repackaged, charged by the builder)",
             ),
@@ -2710,14 +2714,19 @@ impl Mp2Intermediates {
     pub(crate) fn x_ov(&self) -> Result<std::borrow::Cow<'_, Array2<f64>>, FerricError> {
         Ok(match &self.x_ov_given {
             Some(x) => std::borrow::Cow::Borrowed(x),
-            None => std::borrow::Cow::Owned(crate::zvector::build_x_ov_weighted_panels(
-                &mut self.t2_panels()?,
-                &self.b_ov,
-                self.nocc,
-                self.nvir,
-                self.naux,
-                self.spin_scaling,
-            )?),
+            None => {
+                use crate::zvector::{build_x_ov_weighted_panels, x_ov_width, X_OV_WIDTH};
+                let width = x_ov_width(self.naux, self.nocc, self.nvir, self.memory_budget_bytes);
+                let _charge = width.charge_soft(X_OV_WIDTH, self.nocc);
+                std::borrow::Cow::Owned(build_x_ov_weighted_panels(
+                    &mut self.t2_panels()?,
+                    &self.b_ov,
+                    (self.nocc, self.nvir),
+                    self.naux,
+                    self.spin_scaling,
+                    width,
+                )?)
+            }
         })
     }
 
@@ -3490,6 +3499,7 @@ fn compute_mp2_intermediates_impl(
         e_mp2: e_os + e_ss,
         spin_scaling: SpinScaling::MP2,
         x_ov_given: None,
+        memory_budget_bytes: config.memory_budget_bytes,
         _charge: blocks_charge,
     })
 }
@@ -5138,15 +5148,21 @@ pub(crate) mod store_tests {
                 let x_mp2 = crate::zvector::build_x_ov_weighted_panels(
                     &mut t,
                     &b,
-                    nocc,
-                    nvir,
+                    (nocc, nvir),
                     naux,
                     SpinScaling::MP2,
+                    WorkerWidth::UNBOUNDED,
                 )
                 .unwrap();
-                let x_scs =
-                    crate::zvector::build_x_ov_weighted_panels(&mut t, &b, nocc, nvir, naux, scs)
-                        .unwrap();
+                let x_scs = crate::zvector::build_x_ov_weighted_panels(
+                    &mut t,
+                    &b,
+                    (nocc, nvir),
+                    naux,
+                    scs,
+                    WorkerWidth::beside(8, 0, 0),
+                )
+                .unwrap();
                 let got = vec![
                     bits(&p_oo),
                     bits(&p_vv),
@@ -5166,13 +5182,18 @@ pub(crate) mod store_tests {
                         bits(&crate::zvector::build_x_ov_weighted(
                             &flat,
                             &b,
-                            nocc,
-                            nvir,
+                            (nocc, nvir),
                             naux,
                             SpinScaling::MP2,
+                            WorkerWidth::UNBOUNDED,
                         )),
                         bits(&crate::zvector::build_x_ov_weighted(
-                            &flat, &b, nocc, nvir, naux, scs,
+                            &flat,
+                            &b,
+                            (nocc, nvir),
+                            naux,
+                            scs,
+                            WorkerWidth::UNBOUNDED,
                         )),
                     ];
                     assert_eq!(got, want, "{tier:?}: one panel vs the flat routines");
@@ -5223,7 +5244,7 @@ pub(crate) mod store_tests {
         let f_mo = Array2::from_shape_fn((nmo, nmo), |_| r());
         let bits = |a: &Array2<f64>| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         let consume = |b: &mut Panels<'_>| {
-            let imat = build_imat_ri_panels(&x_ov, b, &orb).unwrap();
+            let imat = build_imat_ri_panels(&x_ov, b, &orb, WorkerWidth::UNBOUNDED).unwrap();
             let l = build_lagrangian(&f_mo, &t2, &p_oo, &p_vv, &orb, b).unwrap();
             (imat, l)
         };
