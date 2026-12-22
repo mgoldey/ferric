@@ -819,6 +819,19 @@ class AoIntegrals:
         omega: float | None = None,
         max_gb: float = 2.0,
     ) -> NDArray[np.float64]: ...
+    def eri_rows(
+        self,
+        row_start: int,
+        row_stop: int,
+        operator: Literal["coulomb", "erf", "erfc"] = "coulomb",
+        omega: float | None = None,
+    ) -> NDArray[np.float64]:
+        """Rows ``row_start:row_stop`` of ``eri()`` over its first index,
+        shape ``(row_stop - row_start, nao, nao, nao)``, from the shell
+        quartets that touch them only. A row has the same bits in every
+        range. Give it to :class:`Panels` to keep the tensor in memory, on
+        disk or recomputed. ValueError on an empty or out-of-range slice."""
+        ...
     def eri3(
         self,
         aux: BasisSet,
