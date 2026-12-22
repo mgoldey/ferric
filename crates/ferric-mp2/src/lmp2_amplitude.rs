@@ -272,6 +272,18 @@ pub struct AmplitudeLmp2Config {
     /// [`crate::boys::LambdaBoysSolver`]). Default and production:
     /// [`crate::boys::LAMBDA_BOYS_SOLVER`]. Unused at `lambda_boys = 0`.
     pub lambda_boys_solver: crate::boys::LambdaBoysSolver,
+    /// Compute the Hylleraas mask certificate
+    /// ([`crate::lmp2_mask_certificate`]) after the solve: an interval
+    /// on the error of the amplitude mask for the integrals solved. In-core
+    /// global-metric path only (`fit_radius_bohr` and `aux_tail_frac` unset);
+    /// the integral-direct driver refuses it. Default false.
+    pub mask_certificate: bool,
+    /// Near-set threshold τ of the mask certificate (library only; the CLI
+    /// and Python use the default). `None` (default) is τ = `eps`. The
+    /// bounds hold for every τ ≥ 0: a larger τ moves dropped
+    /// amplitudes from the near set into the far term (cheaper, looser);
+    /// `f64::INFINITY` leaves the near set empty and the far term alone.
+    pub mask_certificate_tau: Option<f64>,
 }
 
 /// κ of the Fock-propagated screen ([`AmplitudeLmp2Config::fock_screen`])
@@ -317,6 +329,8 @@ impl Default for AmplitudeLmp2Config {
             fock_screen: None,
             lambda_boys: crate::boys::LAMBDA_BOYS_DEFAULT,
             lambda_boys_solver: crate::boys::LAMBDA_BOYS_SOLVER,
+            mask_certificate: false,
+            mask_certificate_tau: None,
         }
     }
 }
@@ -479,6 +493,9 @@ pub struct AmplitudeLmp2Result {
     pub virtual_space: crate::vvhv_local::VirtualSpaceReport,
     /// The occupied localization: λ, sweeps, final gradient, wall time.
     pub lambda_boys: crate::boys::LambdaBoysReport,
+    /// The Hylleraas mask certificate, when
+    /// [`AmplitudeLmp2Config::mask_certificate`] was set.
+    pub mask_certificate: Option<crate::lmp2_mask_certificate::MaskCertificate>,
 }
 
 /// Where a solve's PCG tolerance came from.
@@ -1286,6 +1303,7 @@ pub fn amplitude_lmp2(
     cfg: &AmplitudeLmp2Config,
 ) -> Result<AmplitudeLmp2Result, FerricError> {
     require_hf_reference(rhf, "lmp2_amplitude")?;
+    refuse_certificate_with_local_fit(cfg)?;
     lmp2_memory_check((mol, dfbs, rhf), cfg, LocalMp2Memory::in_core(cfg))?;
     let (vvhv, t_spaces_s, report) =
         checked_vvhv_with(mol, obs, obs_bs, rhf, "lmp2_amplitude", &cfg.virtual_space)?;
@@ -1311,6 +1329,8 @@ pub struct LocalMp2Memory {
     pub eps: f64,
     /// The shared integral planes of the route.
     pub route: crate::local_memory::LocalRoute,
+    /// The run also computes the mask certificate.
+    pub mask_certificate: bool,
 }
 
 impl LocalMp2Memory {
@@ -1323,6 +1343,7 @@ impl LocalMp2Memory {
                 None => LocalRoute::GlobalFactor,
                 Some(_) => LocalRoute::GlobalFactorDomainFits,
             },
+            mask_certificate: cfg.mask_certificate,
         }
     }
 
@@ -1331,6 +1352,7 @@ impl LocalMp2Memory {
         Self {
             eps,
             route: crate::local_memory::LocalRoute::OwnIntegrals,
+            mask_certificate: false,
         }
     }
 }
@@ -1362,8 +1384,26 @@ impl crate::local_memory::LocalMemoryModel for LocalMp2Memory {
             crate::ragged::PCG_RESIDENT_VECTORS.saturating_mul(amplitudes),
             ferric_core::memory::plan::Lifetime::Transient,
         );
+        if self.mask_certificate {
+            reserve_exact_certificate(s, plan);
+        }
         "exact (eps = 0) plan-free PCG".into()
     }
+}
+
+/// The mask certificate's arrays at ε = 0, after the PCG: the whitened factor,
+/// the amplitudes and one three-word entry per amplitude. At ε > 0 the pattern
+/// is not known before the solve, and the certificate charges them itself.
+fn reserve_exact_certificate(
+    s: &crate::local_memory::LocalShapes,
+    plan: &mut ferric_core::memory::plan::MemoryPlan,
+) {
+    let ov = s.no.saturating_mul(s.nv);
+    plan.reserve(
+        "mask certificate (whitened RI factor, amplitudes, entries)",
+        ov.saturating_mul(s.naux.saturating_add(ov.saturating_mul(4))),
+        ferric_core::memory::plan::Lifetime::Transient,
+    );
 }
 
 /// The early memory check of a local MP2 run on the reference `rhf`
@@ -2865,6 +2905,61 @@ pub fn assemble_ragged_direct_aux(
     ))
 }
 
+/// The Hylleraas mask certificate of the in-core solve when
+/// [`AmplitudeLmp2Config::mask_certificate`] is set (τ =
+/// `mask_certificate_tau`, default `eps`), else `None`. `B̃` and the retained
+/// amplitudes `t` are charged to the pool for the stage; the certificate
+/// charges its own arrays. Its `t_s` counts the whitening.
+fn mask_certificate_if_requested(
+    cfg: &AmplitudeLmp2Config,
+    lb: &LocalizedBasis,
+    rg: &Ragged,
+    t: &[Array2<f64>],
+    op: Operator,
+    e_corr: f64,
+) -> Result<Option<crate::lmp2_mask_certificate::MaskCertificate>, FerricError> {
+    if !cfg.mask_certificate {
+        return Ok(None);
+    }
+    let t0 = std::time::Instant::now();
+    let held = lb.b_flat.len() + t.iter().map(Array2::len).sum::<usize>();
+    let _charge = crate::rimp2::charge_mo_side(
+        "mask certificate inputs (whitened RI factor and amplitudes)",
+        held * std::mem::size_of::<f64>(),
+    )?;
+    let btilde = whiten_b(&lb.v2c, &lb.b_flat, op)?;
+    let mut cert = crate::lmp2_mask_certificate::mask_certificate(
+        &crate::lmp2_mask_certificate::MaskCertificateInputs {
+            rg,
+            t,
+            f_oo: &lb.f_oo,
+            f_vv: &lb.f_vv,
+            btilde: &btilde,
+            tau: cfg.mask_certificate_tau.unwrap_or(cfg.eps),
+            e_corr,
+        },
+    )?;
+    cert.t_s = t0.elapsed().as_secs_f64();
+    Ok(Some(cert))
+}
+
+/// The mask certificate needs `g = B̃ᵀB̃` on the whole amplitude space, the
+/// integrals the solve used on the kept set; the pair-local fit and the aux
+/// truncation change `g` pair by pair, so they are refused.
+pub(crate) fn refuse_certificate_with_local_fit(
+    cfg: &AmplitudeLmp2Config,
+) -> Result<(), FerricError> {
+    if cfg.mask_certificate && (cfg.fit_radius_bohr.is_some() || cfg.aux_tail_frac.is_some()) {
+        return Err(FerricError::General(
+            "lmp2_amplitude: mask_certificate needs the global-metric RI integrals \
+             (fit_radius_bohr and aux_tail_frac unset): the pair-local fit changes the \
+             integrals pair by pair, and the certificate would not bound that error"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Same as [`amplitude_lmp2`], with a caller-supplied virtual space — the
 /// mutation-test entry point (a deliberately broken space must fail the
 /// ε=0 anchor).
@@ -2878,6 +2973,7 @@ pub fn amplitude_lmp2_with_virtuals(
     vvhv: &VvHv,
 ) -> Result<AmplitudeLmp2Result, FerricError> {
     require_hf_reference(rhf, "lmp2_amplitude")?;
+    refuse_certificate_with_local_fit(cfg)?;
     if trace::trace_enabled() {
         eprintln!(
             "[ferric-mem] lmp2-amplitude entry rss={}",
@@ -2904,6 +3000,7 @@ pub fn amplitude_lmp2_from_basis(
     t_start: std::time::Instant,
 ) -> Result<AmplitudeLmp2Result, FerricError> {
     check_eps("amplitude LMP2: eps", cfg.eps).map_err(FerricError::General)?;
+    refuse_certificate_with_local_fit(cfg)?;
     let t0 = t_start;
     let (no, nv) = (lb.no, lb.nv);
     let f_oo = &lb.f_oo;
@@ -2950,17 +3047,18 @@ pub fn amplitude_lmp2_from_basis(
 
     // ---- ragged solve ----
     let t0 = std::time::Instant::now();
-    let mut r = solve_and_count(
+    let (mut r, t) = solve_count_keep(
         &rg,
-        f_oo,
-        &lb.f_vv,
+        (f_oo, &lb.f_vv),
         rhf.energy,
         cfg,
         vvhv,
-        no,
-        nv,
+        (no, nv),
         "lmp2_amplitude",
     )?;
+    let t_solve_s = t0.elapsed().as_secs_f64();
+    r.mask_certificate = mask_certificate_if_requested(cfg, lb, &rg, &t, op, r.e_corr)?;
+    drop(t);
     r.e_corr_canonical_ri = e_ref;
     r.n_pairs_gated = n_pairs_gated;
     r.aux_dom_mean = aux_dom_mean;
@@ -2970,7 +3068,7 @@ pub fn amplitude_lmp2_from_basis(
         t_spaces_s: 0.0,
         t_loc_s: lb.t_loc_s,
         t_assembly_s,
-        t_solve_s: t0.elapsed().as_secs_f64(),
+        t_solve_s,
         t_reference_s,
     };
     Ok(r)
@@ -2991,6 +3089,20 @@ pub(crate) fn solve_and_count(
     nv: usize,
     who: &str,
 ) -> Result<AmplitudeLmp2Result, FerricError> {
+    solve_count_keep(rg, (f_oo, f_vv), e_scf, cfg, vvhv, (no, nv), who).map(|(r, _)| r)
+}
+
+/// [`solve_and_count`] that also returns the masked amplitudes `t_P`, one
+/// block per pair of `rg` (the mask certificate reads them).
+fn solve_count_keep(
+    rg: &Ragged,
+    (f_oo, f_vv): (&Array2<f64>, &Array2<f64>),
+    e_scf: f64,
+    cfg: &AmplitudeLmp2Config,
+    vvhv: &VvHv,
+    (no, nv): (usize, usize),
+    who: &str,
+) -> Result<(AmplitudeLmp2Result, Vec<Array2<f64>>), FerricError> {
     validate_fvv_sparse_rho(cfg.fvv_sparse_rho)?;
     cfg.cg_energy_target.validate().map_err(|e| match e {
         FerricError::General(m) => FerricError::General(format!("{who}: {m}")),
@@ -3035,7 +3147,7 @@ pub(crate) fn solve_and_count(
         );
     }
     let c = RaggedCounters::new(rg, no, nv);
-    Ok(AmplitudeLmp2Result {
+    let res = AmplitudeLmp2Result {
         e_corr,
         e_total: e_scf + e_corr,
         e_corr_canonical_ri: f64::NAN,
@@ -3067,7 +3179,9 @@ pub(crate) fn solve_and_count(
         timings: StageTimings::default(),
         virtual_space: crate::vvhv_local::VirtualSpaceReport::CallerSupplied,
         lambda_boys: crate::boys::LambdaBoysReport::default(),
-    })
+        mask_certificate: None,
+    };
+    Ok((res, b.solve.t))
 }
 
 #[cfg(test)]

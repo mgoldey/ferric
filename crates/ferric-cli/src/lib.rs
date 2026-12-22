@@ -3282,6 +3282,86 @@ fn print_lmp2_certificate(cert: &ferric_mp2::lmp2_certificate::Lmp2Certificate) 
     for w in &cert.solver_warnings {
         println!("  PCG solver warning: {w}");
     }
+    if let Some(m) = &cert.mask_certificate {
+        for line in mask_certificate_lines(m) {
+            println!("{line}");
+        }
+    }
+}
+
+/// `x` printed by `fmt` (nearest) and moved one `unit` of the last printed
+/// digit outward when that rounded inward: the printed number is `>= x` for
+/// `up`, `<= x` otherwise. `unit` reads the printed text, whose exponent sets
+/// the last digit in `e` notation.
+fn round_outward(
+    x: f64,
+    up: bool,
+    fmt: impl Fn(f64) -> String,
+    unit: impl Fn(&str) -> f64,
+) -> String {
+    let text = fmt(x);
+    let shown: f64 = text.parse().unwrap_or(f64::NAN);
+    if up && shown < x {
+        fmt(shown + unit(&text))
+    } else if !up && shown > x {
+        fmt(shown - unit(&text))
+    } else {
+        text
+    }
+}
+
+/// [`round_outward`] in `e` notation with `digits` decimals.
+fn sci_outward(x: f64, digits: usize, up: bool) -> String {
+    round_outward(
+        x,
+        up,
+        |v| format!("{v:.digits$e}"),
+        |text| {
+            let exp = text.split_once('e').map_or("0", |(_, e)| e);
+            format!("1e{}", exp.parse::<i32>().unwrap_or(0) - digits as i32)
+                .parse()
+                .unwrap_or(0.0)
+        },
+    )
+}
+
+/// [`round_outward`] with ten decimals (energies, Ha).
+fn energy_outward(x: f64, up: bool) -> String {
+    round_outward(x, up, |v| format!("{v:.10}"), |_| 1e-10)
+}
+
+/// The printout lines of a Hylleraas mask certificate: the bounds and the
+/// interval on the unmasked energy (rounded outward), the corrected energy,
+/// the near set and the cost, and what the interval does and does not cover.
+fn mask_certificate_lines(m: &ferric_mp2::lmp2_mask_certificate::MaskCertificate) -> Vec<String> {
+    vec![
+        format!(
+            "  mask certificate      = error in [{}, {}] Ha, estimate {:.3e} Ha",
+            sci_outward(m.lower_bound, 3, false),
+            sci_outward(m.upper_bound, 3, true),
+            m.error_estimate
+        ),
+        format!(
+            "  unmasked E_corr*      = [{}, {}] Ha; E_corr - estimate = {:.10} Ha",
+            energy_outward(m.e_corr_interval[0], false),
+            energy_outward(m.e_corr_interval[1], true),
+            m.e_corr_corrected
+        ),
+        format!(
+            "  certificate cost      = {:.3} s; near set {} of {} dropped ({} kept); \
+             near/far bound {}/{} Ha",
+            m.t_s,
+            m.n_near,
+            m.n_near + m.n_far,
+            m.n_kept,
+            sci_outward(m.near_upper, 2, true),
+            sci_outward(m.far_upper, 2, true)
+        ),
+        format!(
+            "  certificate bounds    = {}",
+            ferric_mp2::lmp2_mask_certificate::SCOPE
+        ),
+    ]
 }
 
 /// `method.kind = "rimp2"` with `[local] scheme = "amplitude-threshold"`:
@@ -10211,7 +10291,32 @@ fn run_tddft_arm(
 
 #[cfg(test)]
 mod local_printout_tests {
-    use super::{local_json, local_reference_lines, model_label, LocalPrint};
+    use super::{
+        energy_outward, local_json, local_reference_lines, model_label, sci_outward, LocalPrint,
+    };
+
+    /// A printed bound must still be one: nearest rounding prints the upper
+    /// bound 1.2344e-4 as 1.234e-4, below it.
+    #[test]
+    fn mask_certificate_bounds_print_rounded_outward() {
+        assert_eq!(sci_outward(1.2344e-4, 3, true), "1.235e-4");
+        assert_eq!(sci_outward(1.2346e-4, 3, false), "1.234e-4");
+        assert_eq!(sci_outward(9.9991e-4, 3, true), "1.000e-3");
+        assert_eq!(sci_outward(0.0, 3, false), "0.000e0");
+        assert_eq!(energy_outward(-0.203_456_789_04, true), "-0.2034567890");
+        assert_eq!(energy_outward(-0.203_456_789_04, false), "-0.2034567891");
+        assert_eq!(energy_outward(-0.203_456_789_06, true), "-0.2034567890");
+        for k in 1..2000 {
+            let x = (f64::from(k) * 0.618_033_988_75).fract() * 10f64.powi(k % 13 - 11);
+            for (x, up) in [(x, true), (x, false), (-x, true), (-x, false)] {
+                for text in [sci_outward(x, 3, up), energy_outward(x, up)] {
+                    let shown: f64 = text.parse().unwrap();
+                    let ok = if up { shown >= x } else { shown <= x };
+                    assert!(ok, "{x:e} printed {text} (up = {up})");
+                }
+            }
+        }
+    }
 
     /// With the opt-in reference OFF the printout must say so and must never
     /// show the library's NaN sentinel or a NaN difference.
@@ -10533,6 +10638,7 @@ mod local_printout_tests {
             eps_trust: "measured ...".into(),
             warnings: vec!["w1".into(), "w2".into()],
             solver_warnings: vec!["s1".into()],
+            mask_certificate: None,
         };
         let local = LocalPrint {
             eps: 1e-4,
@@ -10557,7 +10663,7 @@ mod local_printout_tests {
             }
         }
         let fields = cert.fields();
-        assert_eq!(fields.len(), 29);
+        assert_eq!(fields.len(), 30);
         for (k, v) in &fields {
             assert!(same(&back[*k], v), "field {k}: {} vs {v:?}", back[*k]);
         }

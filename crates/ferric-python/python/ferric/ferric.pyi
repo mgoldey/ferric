@@ -6784,6 +6784,7 @@ def run_rimp2(
     orbitals: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
     reference_energy: float | None = None,
     scf_ri_k_local: float | None = None,
+    mask_certificate: bool | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     with_gradient=True adds the analytic gradient of total_energy
@@ -6876,6 +6877,18 @@ def run_rimp2(
     C8-C16 alkanes (cc-pVDZ, eps 1e-4 to 1e-5), the default takes 8-9 PCG
     iterations where "strict" takes 11-13 and moves the energy by at most
     3.4e-9 Ha. A ValueError on the exact method.
+
+    Local in-core runs only: `mask_certificate=True` also computes the
+    Hylleraas mask certificate, `result.local["mask_certificate"]` (None
+    otherwise): `lower_bound` and `upper_bound` on the error the
+    amplitude mask makes, the point estimate `error_estimate` (not a bound),
+    the interval `e_corr_interval_lo` / `e_corr_interval_hi` on the
+    unmasked correlation energy, `e_corr_corrected` (e_corr minus the
+    estimate), the near-set counters and its cost `t_s`. It bounds the mask
+    error for the RI integrals solved (so the interval is on the canonical
+    RI-MP2 energy), not the RI error; the inequalities hold in exact
+    arithmetic and f64 rounding is not included. A ValueError with
+    `integral_direct=True` and on the exact method.
 
     `scf_jk` sets how the reference SCF builds J/K: "exact" (default,
     four-centre), "rijk" (RI-J + RI-K) or "rijcosx" (RI-J + COSX K), fitted on

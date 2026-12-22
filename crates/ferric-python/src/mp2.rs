@@ -455,7 +455,11 @@ pub(crate) fn local_correlation_operator(
 /// pair skip, on for an attenuated operator; `"on"`, `"off"`, `"audit"`), the same names and defaults as the CLI's
 /// `[local]` keys. On both the in-core and the integral-direct path,
 /// `fock_screen` (default true) runs the Fock-propagated mask screen, κ = 1;
-/// false keeps the plain integral mask. The rules are the CLI's: every local kwarg is a
+/// false keeps the plain integral mask. In core only, `mask_certificate=True`
+/// adds the Hylleraas mask certificate, `result.local["mask_certificate"]`
+/// (`ferric_mp2::lmp2_mask_certificate`: bounds on the mask error for the
+/// RI integrals solved, an estimate, the interval; f64 rounding not included).
+/// The rules are the CLI's: every local kwarg is a
 /// `ValueError` on the exact method, and `kappa` is a `ValueError` on the
 /// local one (it reads only `frozen_core` and `auxbasis`).
 ///
@@ -542,7 +546,7 @@ pub(crate) fn local_correlation_operator(
 /// `[scf] relativistic` for this kind). Energies only (`with_gradient=True`
 /// raises); an ECP atom raises.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, reference_file=None, orbitals=None, reference_energy=None, scf_ri_k_local=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, frozen_core=None, k_builder=None, memory_budget_gb=None, kappa=None, local=None, eps=None, compute_reference=None, integral_direct=None, aux_radius=None, virt_radius=None, ao_tail=None, schwarz_skip=None, batch_merge=None, gate_cal=None, virt_schwarz_kappa=None, fock_screen=None, att_operator=None, omega=None, att_r0=None, att_omega=None, scf_jk=None, jk_auxbasis=None, scf_ri_j_precision=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, virtual_space=None, virtual_tau=None, virtual_tau_loose=None, virtual_solve_radius=None, virtual_boys_tau=None, with_gradient=false, scf_eri=None, lambda_boys=None, save_reference=None, read_reference=None, read_reference_other_build=false, eri3_pass=None, pair_skip=None, relativistic=None, cg_energy_target=None, scf_df_guess=None, reference_file=None, orbitals=None, reference_energy=None, scf_ri_k_local=None, mask_certificate=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_rimp2(
     py: Python<'_>,
@@ -598,6 +602,7 @@ pub(crate) fn run_rimp2(
     )>,
     reference_energy: Option<f64>,
     scf_ri_k_local: Option<f64>,
+    mask_certificate: Option<bool>,
 ) -> PyResult<PyRiMp2Result> {
     let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     let supplied = supplied_orbitals_from_kwargs(
@@ -678,6 +683,7 @@ pub(crate) fn run_rimp2(
             virtual_boys_tau,
             lambda_boys,
             cg_energy_target,
+            mask_certificate,
         },
     )?;
     if with_gradient {

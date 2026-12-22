@@ -1,0 +1,103 @@
+//! The mask certificate's arrays are charged to the memory pool: a pool one
+//! byte short of what it allocates refuses, naming the array, and an exact
+//! one admits and returns to an empty ledger. Without the charge the tight
+//! pools below would admit the run. The global pool is per process, so this
+//! file holds one test that installs it.
+
+use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
+use ferric_core::FerricError;
+use ferric_mp2::lmp2_amplitude::LocalMp2Memory;
+use ferric_mp2::lmp2_mask_certificate::{mask_certificate, MaskCertificate, MaskCertificateInputs};
+use ferric_mp2::local_memory::{local_memory_minimum, LocalRoute, LocalShapes};
+use ferric_mp2::ragged::{PairBlock, Ragged};
+use ndarray::{array, Array2};
+
+/// One occupied and two virtual orbitals with one kept amplitude; `tau = inf`
+/// leaves the other three in the far set, so the Gram matrix (1 x 1) is built.
+fn one_kept_of_four() -> Result<MaskCertificate, FerricError> {
+    let one = |x: f64| Array2::from_elem((1, 1), x);
+    let f_vv = array![[1.5, 0.1], [0.1, 2.0]];
+    let btilde = array![[1.0, 0.5]];
+    let rg = Ragged::from_pairs(vec![PairBlock {
+        i: 0,
+        j: 0,
+        da: vec![0],
+        db: vec![0],
+        pat: vec![true],
+        fvv_aa: one(1.5),
+        fvv_bb: one(1.5),
+        j_blk: one(1.0),
+        denom: one(4.0),
+        pos_da: vec![0],
+        pos_db: vec![0],
+    }]);
+    let t = -0.25;
+    mask_certificate(&MaskCertificateInputs {
+        rg: &rg,
+        t: &[one(t)],
+        f_oo: &one(-0.5),
+        f_vv: &f_vv,
+        btilde: &btilde,
+        tau: f64::INFINITY,
+        e_corr: 2.0 * t + 4.0 * t * t,
+    })
+}
+
+#[test]
+fn certificate_arrays_are_charged_to_the_pool() {
+    // one 24-byte entry (two u32, two f64) and a 1 x 1 f64 Gram matrix
+    const ENTRY: usize = 24;
+    const GRAM: usize = 8;
+    for (capacity, refused) in [
+        (ENTRY - 1, Some("mask certificate entries")),
+        (ENTRY + GRAM - 1, Some("mask certificate Gram")),
+        (ENTRY + GRAM, None),
+    ] {
+        let pool = MemoryPool::with_capacity_bytes(capacity);
+        install_global(pool.clone());
+        let r = one_kept_of_four();
+        clear_global();
+        match (refused, r) {
+            (Some(label), Err(e)) => {
+                let e = e.to_string();
+                assert!(e.contains(label), "{capacity} bytes: {e}");
+            }
+            (None, Ok(c)) => {
+                assert_eq!((c.n_kept, c.n_near, c.n_far), (1, 0, 3));
+                assert_eq!(pool.peak_bytes(), ENTRY + GRAM);
+            }
+            (want, got) => panic!("{capacity} bytes: wanted {want:?}, got {got:?}"),
+        }
+        assert_eq!(
+            pool.outstanding_bytes(),
+            0,
+            "{capacity} bytes: leaked charge"
+        );
+    }
+}
+
+/// At eps = 0 every amplitude is kept, so the early check knows the
+/// certificate's size before the SCF: the whitened factor plus four words per
+/// amplitude (the amplitude and its entry), against the PCG's five.
+#[test]
+fn early_check_counts_the_certificate_at_eps_zero() {
+    let s = LocalShapes {
+        nbas: 24,
+        naux: 200,
+        no: 5,
+        nv: 19,
+    };
+    let need = |eps: f64, mask_certificate: bool| {
+        let model = LocalMp2Memory {
+            eps,
+            route: LocalRoute::GlobalFactor,
+            mask_certificate,
+        };
+        local_memory_minimum("test", &model, &s)
+    };
+    let amplitudes = (s.no * s.nv).pow(2);
+    let (pcg, cert) = (5 * amplitudes, s.naux * s.no * s.nv + 4 * amplitudes);
+    assert!(cert > pcg);
+    assert_eq!(need(0.0, true) - need(0.0, false), (cert - pcg) * 8);
+    assert_eq!(need(1e-4, true), need(1e-4, false));
+}
