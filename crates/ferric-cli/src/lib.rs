@@ -824,6 +824,7 @@ fn try_scf_config(cfg: &Config, inputs: ScfConfigInputs<'_>) -> Result<RhfConfig
     config.gc_rotation = s.gc_rotation_resolved().map_err(CliError::msg)?;
     config.jk_digest = s.jk_digest_resolved().map_err(CliError::msg)?;
     config.gc_kernel = s.gc_kernel_resolved().map_err(CliError::msg)?;
+    config.ri_k_local = s.ri_k_local_resolved().map_err(CliError::msg)?;
     Ok(config)
 }
 
@@ -1354,6 +1355,8 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
                 "ri_j_task": rhf_config.ri_j_task.as_str(),
                 // As requested (`null` = default).
                 "ri_k_precision": rhf_config.ri_k_precision.map(|p| p.as_str()),
+                // As requested (`null` = FERRIC_RI_K_LOCAL, then off).
+                "ri_k_local": rhf_config.ri_k_local,
                 // The EFFECTIVE J/K route (what the SCF builds), not the
                 // raw `[scf] jk` key: rs-mp2-rpa with no `jk` is "rijk", and
                 // a `k_builder` that density fitting overrides is null.

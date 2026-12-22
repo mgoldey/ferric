@@ -108,6 +108,13 @@ def test_adc2_result(water, bs, aux):
     assert r.x1(0).shape == (5, 2)
 
 
+def test_adc3_result(water, bs, aux):
+    r = ferric.run_adc3(water, bs, aux, n_roots=1)
+    assert type(r).__name__ == "Adc3Result"
+    assert r.certificate["capability"] == "adc3"
+    assert r.x1(0).shape == (5, 2)
+
+
 def test_eom_ccsd_result(water, bs, aux):
     r = ferric.run_eom_ccsd(water, bs, aux, n_roots=1)
     assert type(r).__name__ == "EomCcsdResult"

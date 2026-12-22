@@ -233,12 +233,13 @@ only; refuses `multiplicity > 1`. There is no CLI kind.
 | Folded Newton roots and singles weights | H2O / 6-31G | the whole singles+doubles matrix diagonalized by LAPACK | ≤ 1.7e-12 Ha | `ferric-cc/tests/adc2_anchors.rs` |
 | Singles block, coupling and metric | five-orbital model | spin-orbital ADC(2) matrix from second-quantized operators | round-off | `scripts/cc_adc2_singlets_sympy.py` |
 
-At water / cc-pVDZ the lowest singlet is 0.29647 Ha (8.07 eV), against
-0.29995 Ha for EOM-CCSD on the same system.
+At water / cc-pVDZ (`testdata/molecules/validation/h2o.xyz`) the lowest
+singlet is 0.29630 Ha (8.06 eV), against 0.29995 Ha for EOM-CCSD on the same
+geometry.
 
 **Limits.** Singlets only, closed shell only; no transition moments, so no
-oscillator strengths; no spin-component-scaled variants; no ADC(2)-x or
-ADC(3). A root whose Newton or Davidson iteration does not converge is an
+oscillator strengths; no spin-component-scaled variants; no ADC(2)-x (ADC(3)
+is the next section). A root whose Newton or Davidson iteration does not converge is an
 error, as is an ω within 1e-6 Ha of a doubles energy.
 
 **Memory and cost.** Each product costs O(n<sub>o</sub>²n<sub>v</sub>²n<sub>aux</sub>),
@@ -246,6 +247,60 @@ the RI-CC2 scaling, and holds three n<sub>o</sub>²n<sub>v</sub>² arrays while 
 runs; the MP1 amplitudes (one n<sub>o</sub>²n<sub>v</sub>² array) and the RI
 factors stay resident. The memory plan is checked before the build. The
 derivation is [book section 16.10](https://github.com/mgoldey/ferric/blob/main/book/src/16-coupled-cluster/10-adc2.md).
+
+## Strict ADC(3) excitation energies
+
+**What it is.** The third-order algebraic diagrammatic construction of the
+polarization propagator, strict ADC(3), for singlet excitations of a
+closed-shell RHF reference with RI integrals. The singles block goes to third
+order and the singles–doubles coupling to second. The doubles block gains the
+first-order ring and ladder interactions, so it is no longer diagonal: the
+doubles could still be folded into the singles through the resolvent
+(ω − M₂₂)⁻¹, but not with ADC(2)'s cheap diagonal
+denominators. The roots come from a non-symmetric
+Davidson over the whole singles+doubles space, EOM-CCSD's solver. The equations
+are PySCF's (`pyscf/adc/radc_ee.py`), carried into Rust by
+`scripts/gen_adc3_terms.py`, one call per contraction.
+
+**Run it.** Python only: `ferric.run_adc3(mol, bs, aux, n_roots=5)`. It returns
+the excitation energies, each root's residual and singles weight (PySCF's
+normalization), the Davidson iteration and product counts, the MP2
+correlation energy and `x1(k)`. Closed shell only; refuses
+`multiplicity > 1`. There is no CLI kind.
+
+**Accuracy.** Not graded (no row in the
+[validation matrix](../reference/validation.md)). Ferric has no derivation of
+its own for these equations; the derivations registry lists ADC(3) as a gap.
+What pins it is agreement with PySCF on the same integrals:
+
+| Quantity | System / basis | Reference | Agreement | Pinned by |
+|---|---|---|---|---|
+| Lowest five singlet ω | H2O / 6-31G (cc-pVDZ-RI) | PySCF RADC `adc(3)` on like-for-like DF integrals, whole matrix diagonalized | ≤ 1.6e-10 Ha | `ferric-cc/tests/adc3_anchors.rs` |
+| Lowest five singlet ω | H2O / cc-pVDZ (cc-pVDZ-RI) | the same, PySCF's Davidson | ≤ 9.7e-10 Ha | `ferric-cc/tests/validation_adc3.rs` (validation tier) |
+| Third-order singles block less its zeroth order | both | the same | trace ≤ 1.3e-10, norm ≤ 2.2e-11 | `ferric-cc/tests/adc3_anchors.rs` (6-31G), `ferric-cc/tests/validation_adc3.rs` (cc-pVDZ, validation tier) |
+
+The agreement column gives the measured differences. The tests enforce
+looser bars: 1e-7 Ha on each ω and 1e-9 on the trace and norm.
+
+On the same water / cc-pVDZ geometry the lowest singlet is 0.30455 Ha
+(8.29 eV), against 0.29630 Ha for ADC(2) and 0.29995 Ha for EOM-CCSD.
+
+**When to use it.** In Loos and Jacquemin's benchmark (arXiv:1912.04806),
+ADC(3) is less accurate than ADC(2) for valence states (mean absolute error
+0.23 eV against 0.13) and slightly better for Rydberg states (0.18 against
+0.22). The average of the two excitation energies does better than either
+(0.07 and 0.09 eV).
+
+**Limits.** Singlets only, closed shell only; no oscillator strengths; no
+triplets. An unconverged Davidson root is an error.
+
+**Memory and cost.** Every integral block is held densely, including
+n<sub>v</sub>⁴ for `vvvv`, and each Davidson vector holds
+n<sub>o</sub>²n<sub>v</sub>² doubles. Each product costs
+O(n<sub>o</sub>²n<sub>v</sub>⁴), the order of one EOM-CCSD product. The memory
+plan is checked before the build. Water / cc-pVDZ takes 1.4 s for five roots.
+The method is described in
+[book section 16.11](https://github.com/mgoldey/ferric/blob/main/book/src/16-coupled-cluster/11-adc3.md).
 
 ## LinLCCD and ωB97X-L-V
 
