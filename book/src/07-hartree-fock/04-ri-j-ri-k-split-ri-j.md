@@ -411,6 +411,8 @@ default; that tier is bit-identical to the square tensor
 kept only when a `[gpu]` mode may build $K$ on the device. With
 `ri_k_precision = "f32"` (opt-in) each element is rounded to f32 once, a
 quarter of the square f64 size, and widened to f64 before the same products.
+Where the f32 tensor does not fit in memory, the spilled f64 one is rounded the
+same way as each build reads it, so the precision never depends on memory.
 No f64 copy is kept, so f32 RI-K has no f64 exit either: the SCF converges to
 the stationary point of the rounded functional and the energy error is first
 order in the rounding (`crates/ferric-scf/src/df_k.rs` module doc records
