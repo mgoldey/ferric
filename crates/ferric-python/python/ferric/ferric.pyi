@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from os import PathLike
 from typing import Any, Callable, Literal, NoReturn, Sequence, TypedDict, overload
 
 import numpy as np
@@ -161,6 +162,18 @@ def storage_policy() -> str:
 
 def scratch_dir() -> str:
     """The directory scratch files are created in now."""
+
+def terf_table_dir() -> str | None:
+    """The directory the terf / terfc interpolation tables are read from, or
+    ``None``: ``FERRIC_TERF_TABLE_DIR`` if set, else the one given to
+    ``set_default_terf_table_dir``. ``import ferric`` sets that to the
+    ``ferric-terf-tables`` package when it is installed
+    (``pip install "ferric[terf]"``). The directory is not checked."""
+
+def set_default_terf_table_dir(path: str | PathLike[str] | None) -> None:
+    """Set the terf / terfc table directory used when ``FERRIC_TERF_TABLE_DIR``
+    is not set; ``None`` clears it. Process-wide. No file is read, and the
+    environment is not changed."""
 
 def blas_threads() -> int:
     """The OpenBLAS thread count serial sections use now: the requested count
@@ -9563,9 +9576,7 @@ def adc2_plan(
     and the ``MemoryPlan`` ``plan``. MemoryError when it does not fit."""
     ...
 
-def antisym_pair_rows(
-    b: PanelStore, n: int, r0: int, rows: int
-) -> NDArray[np.float64]:
+def antisym_pair_rows(b: PanelStore, n: int, r0: int, rows: int) -> NDArray[np.float64]:
     """Rows ``r0 .. r0 + rows`` of ``C[a<b][c<d] = (ac|bd) - (ad|bc)``,
     ``(pq|rs) = sum_P b[P, p*n + q] b[P, r*n + s]``, from ``b``
     ``(naux, n*n)``: a producer for :class:`Panels`. The bits of a row depend
@@ -11001,9 +11012,7 @@ def ring_strict_columns(
     no pair of the panel holds ``i``."""
     ...
 
-def strict_slab(
-    t: PanelStore, no: int, nv: int, i: int, k: int
-) -> NDArray[np.float64]:
+def strict_slab(t: PanelStore, no: int, nv: int, i: int, k: int) -> NDArray[np.float64]:
     """The full antisymmetric ``T[i, k]`` ``(nv, nv)`` of a store of strict
     pairs."""
     ...

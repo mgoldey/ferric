@@ -202,6 +202,26 @@ pub(crate) fn boys_localize(
     })
 }
 
+/// Directory the terf / terfc interpolation tables are read from, or `None`:
+/// `FERRIC_TERF_TABLE_DIR` if set, else the one given to
+/// `set_default_terf_table_dir`. `import ferric` sets that to the
+/// `ferric-terf-tables` package when it is installed
+/// (`pip install "ferric[terf]"`). The directory is not checked here; a
+/// calculation that needs the tables raises an error naming what is missing.
+#[pyfunction]
+pub(crate) fn terf_table_dir() -> Option<std::ffi::OsString> {
+    ferric_integrals::terf_tables::table_dir().map(std::path::PathBuf::into_os_string)
+}
+
+/// Set the terf / terfc table directory used when `FERRIC_TERF_TABLE_DIR` is
+/// not set; `None` clears it. Process-wide. No file is read, and the
+/// environment is not changed.
+#[pyfunction]
+#[pyo3(signature = (path))]
+pub(crate) fn set_default_terf_table_dir(path: Option<std::path::PathBuf>) {
+    ferric_integrals::terf_tables::set_default_table_dir(path);
+}
+
 /// Report the CUDA backend's state without touching a device unless
 /// `FERRIC_GPU` asks for one (mode defaults to `off`).
 #[pyfunction]

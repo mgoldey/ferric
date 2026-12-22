@@ -17209,6 +17209,12 @@
     "name": "n"
    }
   ],
+  "set_default_terf_table_dir": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "path"
+   }
+  ],
   "set_storage": [
    {
     "default": "None",
@@ -17401,6 +17407,7 @@
     "name": "beta"
    }
   ],
+  "terf_table_dir": [],
   "third_order_plan": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
