@@ -200,6 +200,53 @@ fn the_exchange_energy_change_is_within_the_bound_and_the_bound_within_the_toler
     );
 }
 
+/// A factor whose columns span sixteen orders of magnitude: the pivoted
+/// Cholesky stops before the small column, so `L Lᵀ` misses part of `C Cᵀ`.
+/// Any plan the route accepts must still bound the change, residual
+/// included. Catches a bound that covers only the truncation of `L`.
+#[test]
+fn the_bound_covers_the_part_the_cholesky_factor_leaves_out() {
+    // Two orbitals on neighbouring functions of the first oxygen: one large,
+    // one 2^24 times smaller, so its pivot falls below the stopping
+    // tolerance and only the large one is kept. The truncation part of the
+    // bound is then ~0 while K loses Σ_P (B_P)²_ab.
+    let (t, n) = tensor(&chain(2), "def2-svp", false);
+    let mut c = Array2::<f64>::zeros((n, 2));
+    c[(1, 0)] = 4096.0;
+    c[(2, 1)] = 1.0 / 4096.0;
+    assert_eq!(
+        pivoted_cholesky_of_factor(&c).0.ncols(),
+        1,
+        "the factor must stop early"
+    );
+    let p = c.dot(&c.t());
+    let dense = k_with(&t, &c, None, false);
+    let local = k_with(&t, &c, Some(1e-2), true);
+    let de: f64 = (&local - &dense)
+        .iter()
+        .zip(p.iter())
+        .map(|(a, b)| a * b)
+        .sum();
+    let bound = {
+        let _f = override_local_force_for_test(true);
+        t.local_bound_for_test(&c, 1e-2)
+    };
+    assert!(
+        de.abs() > 1e-2 || bound.is_none(),
+        "loss {de:e} too small to test, bound {bound:?}"
+    );
+    match bound {
+        // A plan was taken: its bound must hold.
+        Some(b) => assert!(
+            de.abs() <= b * (1.0 + 1e-9),
+            "|tr(P dK)| {:e} over the bound {b:e}",
+            de.abs()
+        ),
+        // Refused: K is the dense one.
+        None => assert_eq!(de, 0.0, "a refused plan must leave the dense K"),
+    }
+}
+
 /// Every group's work is one serial chain of BLAS calls and the partials
 /// are folded in group order, so the thread count cannot change K.
 #[test]
@@ -310,6 +357,9 @@ fn energy_or_plateau(r: Result<ferric_scf::ScfResult, FerricError>) -> f64 {
 /// builds; the energy bar holds either way.
 #[test]
 fn local_rhf_and_uhf_energies_match_the_dense_route() {
+    // The dense runs read FERRIC_RI_K_LOCAL; hold the lock so the parser
+    // test's malformed values cannot reach them.
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let xyz = chain(6);
     let op = Operator::coulomb();
     let aux = || ferric_scf::options::AuxBasis::parse(AUX).unwrap();

@@ -690,8 +690,13 @@ fn pair_major_fitters<'a>(
         )? {
             PairRoute::Taken(tensor) if ctx.reduces() => {
                 let df_j = RiJ::Pair(crate::df_pair::PairJ::new_on(tensor.clone(), ctx));
-                let df_k =
-                    DfK::from_pair_major(tensor, budget, Some(ctx)).with_local_tol(k.ri_k_local)?;
+                // Every rank resolves the tolerance (FERRIC_RI_K_LOCAL may
+                // differ between them): one vote before the first reduction.
+                let df_k = ferric_core::rank_agree::agree_ok(
+                    ctx,
+                    DfK::from_pair_major(tensor, budget, Some(ctx)).with_local_tol(k.ri_k_local),
+                    "pair-major local RI-K tolerance",
+                )?;
                 PairRoute::Taken((df_j, df_k))
             }
             PairRoute::Taken(tensor) => {

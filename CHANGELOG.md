@@ -48,7 +48,8 @@ the files only.
   factor). The fit is unchanged. Each build computes a rigorous bound on its
   exchange-energy error and takes the loosest truncation within `tol`; a
   build that cannot meet it, or would not be cheaper, runs the dense K. Off
-  by default: with the key omitted, K is bit for bit the dense route's. PBE0 /
+  by default: with the key and `FERRIC_RI_K_LOCAL` unset, K is bit for bit
+  the dense route's. PBE0 /
   def2-SVP / def2-universal-jkfit water chains, 4 threads, `tol = 1e-6`:
   144 atoms 210 s -> 64 s, energy within 1.8e-12 Ha of the dense route;
   error per water constant with chain length, two separated chains within

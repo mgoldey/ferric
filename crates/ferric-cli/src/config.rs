@@ -4500,7 +4500,7 @@ pub const RESOLVING_GRADIENT_KINDS: [&str; 5] = [
 impl Config {
     /// The `[scf]` J/K keys this run sets explicitly that its per-geometry
     /// gradient reference does not carry: on a [`RESOLVING_GRADIENT_KINDS`]
-    /// `optimize` / `frequencies` run, each of `gc_rotation`, `k_builder`,
+    /// `optimize` / `frequencies` run, each of `gc_rotation`, `ri_k_local`, `k_builder`,
     /// `screening`, `eri` (set) and `integral_thresh` (other than the
     /// default; an explicit default value is indistinguishable and harmless).
     /// These runs solve no shared SCF before the gradient loop: the
@@ -4517,6 +4517,7 @@ impl Config {
         let s = &self.scf;
         [
             ("gc_rotation", s.gc_rotation.is_some()),
+            ("ri_k_local", s.ri_k_local.is_some()),
             ("k_builder", s.k_builder.is_some()),
             ("screening", s.screening.is_some()),
             ("eri", s.eri.is_some()),
@@ -13096,9 +13097,11 @@ json = [1, 2]
             toml::from_str::<Config>(&src).expect("test config must parse")
         };
         let all = "gc_rotation = \"off\"\nk_builder = \"link\"\nscreening = \"csam\"\n\
-                   eri = \"direct\"\nintegral_thresh = 1e-11\njk_digest = \"legacy\"\n";
+                   eri = \"direct\"\nintegral_thresh = 1e-11\njk_digest = \"legacy\"\n\
+                   ri_k_local = 1e-6\n";
         let named = [
             "gc_rotation",
+            "ri_k_local",
             "k_builder",
             "screening",
             "eri",

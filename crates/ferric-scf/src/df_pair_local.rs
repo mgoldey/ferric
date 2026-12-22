@@ -28,6 +28,13 @@
 //!   |tr(P K) − tr(P K̃)| ≤ Σ_g ( 2 rᵀ|P| e + rᵀ|P| r )  =: β.
 //! ```
 //!
+//! The pivoted Cholesky factor stops when the remaining diagonal falls below
+//! `CHOL_TOL` of the largest, so `L Lᵀ` can miss a positive semidefinite
+//! residual `R = C Cᵀ − L Lᵀ`; its part of `tr(P K)` is at most
+//! `tr(R) λ_max(P) Σ_P ‖B_P‖²_F` and is added to `β`. It vanishes to
+//! rounding when the factor reaches the rank of `C`, as it does for an
+//! orbital factor.
+//!
 //! The exchange energy is `−α tr(P K)` for a closed shell (`P` the
 //! occupied-orbital product, `D = 2P`) and `−(α/2) Σ_σ tr(P_σ K_σ)` for an
 //! open one, so with `α ≤ 1` each build's exchange-energy error is at most
@@ -440,6 +447,31 @@ impl PairMajor {
         (parts.into_iter().map(|x| x.0).collect(), bound)
     }
 
+    /// A bound on `tr(P K_R)`, the part of `K` the pivoted Cholesky factor
+    /// leaves out when it stops early: `R = C Cᵀ − L Lᵀ` is positive
+    /// semidefinite, so `0 ≤ tr(P K_R) = Σ_P tr(P B_P R B_P)
+    /// ≤ tr(R) λ_max(P) Σ_P ‖B_P‖²_F`, with `λ_max(P)` bounded by the largest
+    /// absolute row sum of `P` and the Frobenius sum taken over both
+    /// orderings of every stored pair. Zero (to rounding) when the factor
+    /// reaches the rank of `C`.
+    fn cholesky_residual_bound(&self, c: &Array2<f64>, l: &Array2<f64>, p: &Array2<f64>) -> f64 {
+        let tr_r: f64 = (0..c.nrows())
+            .map(|mu| {
+                let cc: f64 = c.row(mu).iter().map(|v| v * v).sum();
+                let ll: f64 = l.row(mu).iter().map(|v| v * v).sum();
+                (cc - ll).max(0.0)
+            })
+            .sum();
+        if tr_r == 0.0 {
+            return 0.0;
+        }
+        let lam = (0..p.nrows())
+            .map(|i| p.row(i).iter().map(|v| v.abs()).sum::<f64>())
+            .fold(0.0f64, f64::max);
+        let frob: f64 = self.column_norms().iter().map(|v| v * v).sum();
+        tr_r * lam * 2.0 * frob
+    }
+
     /// The local plan for factor `c` at tolerance `tol`: the first schedule
     /// step whose bound is within the band's share of `tol`, or `None` when
     /// none is, or when the plan is not cheaper than the dense route (unless
@@ -454,6 +486,10 @@ impl PairMajor {
         let (l, piv) = pivoted_cholesky_of_factor(c);
         let lmax = l.iter().fold(0.0f64, |a, v| a.max(v.abs()));
         let p = c.dot(&c.t());
+        let resid = self.cholesky_residual_bound(c, &l, &p);
+        if resid > share {
+            return None;
+        }
         let debug = std::env::var_os("FERRIC_RI_K_LOCAL_DEBUG").is_some();
         let (wf, nf, of) = (w as f64, n as f64, nocc as f64);
         let sig: f64 = (0..n).map(|mu| self.layout.partners(mu).len() as f64).sum();
@@ -485,6 +521,7 @@ impl PairMajor {
                     local / dense
                 );
             }
+            let bound = bound + resid;
             if bound <= share {
                 let forced = FORCE_OVERRIDE.get() == Some(true);
                 if !forced && local > GATE_FRACTION * dense {

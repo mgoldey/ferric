@@ -1213,7 +1213,12 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
             s.config.gc_rotation = Some(crate::direct_jk::GcRotate::Off);
         }),
         ("ri_k_local", Route, |s| {
-            s.config.ri_k_local = Some(1e-6);
+            // A tolerance the unset baseline does not resolve to, whatever
+            // `FERRIC_RI_K_LOCAL` this process inherited.
+            let inherited = crate::df_pair::local::resolve_local_tol(None)
+                .ok()
+                .flatten();
+            s.config.ri_k_local = Some(if inherited == Some(1e-6) { 1e-5 } else { 1e-6 });
         }),
         ("jk_digest", Route, |s| {
             // The digest the unset baseline does not resolve to, whatever

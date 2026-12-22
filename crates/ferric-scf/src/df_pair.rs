@@ -991,6 +991,9 @@ impl PairMajor {
             )));
         }
         check_factor("pair-major dress", linv, naux)?;
+        // The local route's cached column norms describe the tensor before
+        // this rewrite.
+        self.col_norms = std::sync::OnceLock::new();
         let t = ferric_core::timing::Stage::start("dfpair:dress-trmm");
         dress_lower(
             linv,

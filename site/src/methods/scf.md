@@ -329,8 +329,11 @@ Off by default. `[scf] ri_k_local = <tol>` (a tolerance in Hartree, in
 Python) turns it on for the pair-major RI-K route: Hartree–Fock and global
 hybrids, closed and open shell, Coulomb operator. Range-separated hybrids,
 the f32 and device tiers and the density-path K are not covered and keep
-their routes unchanged. With the key omitted, K is the dense route's bit for
-bit.
+their routes unchanged. With both the key and `FERRIC_RI_K_LOCAL` unset, K is
+the dense route's bit for bit. On RI-MP2-family `optimize` and `frequencies`
+runs the key reaches only the reference SCF the certificate solves, not the
+SCFs the gradient re-solves at each geometry (a warning names it), as for the
+other `[scf]` J/K keys those gradients do not carry.
 
 **What it does.** The occupied factor in `K = Σ_P (B_P C)(B_P C)ᵀ` is
 replaced by the pivoted Cholesky factor `L` of the density, `C Cᵀ = L Lᵀ`
