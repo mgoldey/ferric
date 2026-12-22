@@ -11126,6 +11126,13 @@ class VecHistory:
     def combine(
         self, c: Sequence[float], slots: Sequence[int]
     ) -> NDArray[np.float64]: ...
+    def project_out(
+        self, x: NDArray[np.float64], panel: int
+    ) -> NDArray[np.float64]:
+        """The rows of ``x`` less their projection on the entries ``V``,
+        ``x - (x @ V.T) @ V``: one block Gram-Schmidt pass by GEMMs over panels
+        of ``panel`` entries, each removed before the next is applied."""
+        ...
 
 class MetricFactor:
     """The RI dressing ``F`` (``F V F^T = I``) of an operator: ``"cholesky"``

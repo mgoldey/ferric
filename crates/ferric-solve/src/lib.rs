@@ -24,8 +24,9 @@
 //! | [`power_lower_bound`] | the largest eigenvalue, from below | LMP2 |
 //!
 //! Widths and block sizes come from the caller's shape and budget. Inner
-//! products are [`LaneDot`](ferric_tensors::store::LaneDot)s, so results do not
-//! depend on the thread count or on the storage tier.
+//! products are [`LaneDot`](ferric_tensors::store::LaneDot)s, or GEMMs over
+//! fixed tiles in block Lanczos, so results do not depend on the thread count or
+//! on the storage tier.
 
 mod augmented;
 mod basis;
@@ -49,7 +50,7 @@ pub use davidson::{
     Outcome, Restart, RitzPairs, Stall, SymmetricOptions, Unconverged,
 };
 pub use dense::{dense_from_operator, dense_symmetric, DensePairs};
-pub use lanczos::{lanczos, LanczosOptions};
+pub use lanczos::{lanczos, LanczosOptions, DEFAULT_PANEL_BYTES};
 pub use nonsymmetric::{davidson_nonsymmetric, nonsymmetric_space};
 pub use operator::{BlockOperator, FnOperator, MatrixOperator, SymmetricOperator};
 pub use power::power_lower_bound;

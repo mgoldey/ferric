@@ -211,6 +211,60 @@ pub(crate) fn orthonormalize(
     Ok(kept)
 }
 
+/// [`orthonormalize`] against `basis` for a whole block at once: the new
+/// directions among `candidates` (finite), at most `limit`.
+///
+/// Twice, the block is projected against the basis by GEMMs over `panel` basis
+/// vectors ([`VecHistory::project_out`]), and then its vectors against each
+/// other, one by one, and normalized. A vector is dropped when `null` calls what
+/// both rounds leave of it spanned. The second round is what makes a direction
+/// orthogonal to the basis when the first left little of it inside its block.
+pub(crate) fn orthonormalize_block(
+    basis: &VecHistory,
+    panel: usize,
+    candidates: &[Vec<f64>],
+    null: NullDirection,
+    limit: usize,
+) -> Result<Vec<Vec<f64>>, FerricError> {
+    let dim = basis.dim();
+    let mut x = Vec::with_capacity(candidates.len() * dim);
+    // Per row of `x`: the candidate's length, and the part of it the rounds so
+    // far have left.
+    let mut kept: Vec<(f64, f64)> = Vec::new();
+    for c in candidates {
+        let before = norm(c);
+        if before > 0.0 {
+            x.extend_from_slice(c);
+            kept.push((before, 1.0));
+        }
+    }
+    for _ in 0..2 {
+        basis.project_out(panel, &mut x)?;
+        let rows = std::mem::take(&mut kept);
+        for (i, (before, left)) in rows.into_iter().enumerate() {
+            let k = kept.len();
+            if k == limit {
+                break;
+            }
+            x.copy_within(i * dim..(i + 1) * dim, k * dim);
+            let (done, rest) = x.split_at_mut(k * dim);
+            let c = &mut rest[..dim];
+            for q in done.chunks_exact(dim) {
+                let p = LaneDot::dot(q, c);
+                axpy(-p, q, c);
+            }
+            let length = norm(c);
+            let left = left * length;
+            if null.is_new(before, left) {
+                divide(c, length);
+                kept.push((before, left));
+            }
+        }
+        x.truncate(kept.len() * dim);
+    }
+    Ok(x.chunks_exact(dim.max(1)).map(<[f64]>::to_vec).collect())
+}
+
 /// Apply `op` to `x`, checking what comes back.
 pub(crate) fn apply<O: BlockOperator + ?Sized>(
     who: &str,

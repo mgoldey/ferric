@@ -7,7 +7,9 @@ use super::make_err;
 use super::stored_solvers::{call_array, call_matvec, check_n_roots, history_tier};
 use super::stored_solvers::{py_pairs, remember, PyPairs};
 use ferric_core::davidson::DavidsonSettings;
-use ferric_solve::{LanczosOptions, MatrixOperator, Outcome, Projected, StepEnd};
+use ferric_solve::{
+    LanczosOptions, MatrixOperator, Outcome, Projected, StepEnd, DEFAULT_PANEL_BYTES,
+};
 use ndarray::{Array1, Array2, Axis};
 use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
@@ -140,6 +142,7 @@ fn lanczos<'py>(
         conv_tol,
         max_iter,
         tier: history_tier(storage)?,
+        panel_bytes: DEFAULT_PANEL_BYTES,
     };
     let mut raised: Option<PyErr> = None;
     let out = {

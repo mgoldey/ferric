@@ -13,8 +13,25 @@
 //! subspace, and when the basis is about to fill the space. A block whose
 //! dependent columns were replaced by arbitrary ones would lose orthogonality
 //! and with it the residual formula.
+//!
+//! Each block of images is projected against the whole basis twice, by GEMMs
+//! over the widest panel of basis vectors [`LanczosOptions::panel_bytes`] holds
+//! ([`VecHistory::project_out`]); only the few vectors of a block are
+//! orthogonalized against each other one at a time.
+//!
+//! **Rounding.** The loop this replaced (PDEP-RPA's) subtracted the two previous
+//! blocks first, then projected twice against the whole basis with one GEMM
+//! each, then factored what was left by Householder QR. Here the three-term step
+//! is part of the first projection; the inner products are sums over fixed
+//! tiles of the vectors; with more than one panel, each sees what the panels
+//! before it left; and Gram–Schmidt within the block follows each projection
+//! instead of the QR at the end. Eigenvalues and residuals agree to a modest
+//! multiple of `ε ‖A‖`, except where a block is nearly dependent on the basis:
+//! the QR normalized its rounding error into `V`, which lost orthogonality. The
+//! bits depend on the problem and on `panel_bytes`, not on the tier or the
+//! threads.
 
-use crate::basis::{apply, not_finite, orthonormalize};
+use crate::basis::{apply, not_finite, orthonormalize, orthonormalize_block};
 use crate::davidson::{ConvergedBy, NullDirection, Outcome, RitzPairs, Stall, Unconverged};
 use crate::operator::{to_columns, BlockOperator};
 use crate::Wanted;
@@ -40,7 +57,15 @@ pub struct LanczosOptions {
     pub max_iter: usize,
     /// Where the Krylov basis lives; the same bits either way.
     pub tier: Tier,
+    /// Memory for the panel of basis vectors one projection works on, which on
+    /// disk is a buffer and in memory a view. A method passes a share of its
+    /// memory budget, not of the free memory: it decides the rounding.
+    /// [`DEFAULT_PANEL_BYTES`] suits a caller without one.
+    pub panel_bytes: usize,
 }
+
+/// 1 GiB: a thousand vectors of 1.3e5.
+pub const DEFAULT_PANEL_BYTES: usize = 1 << 30;
 
 impl LanczosOptions {
     /// Vectors of length `dim` the Krylov basis of a solve started from `block`
@@ -102,7 +127,8 @@ impl LanczosOptions {
 /// subspace, its pairs are exact too, and holding fewer than were asked for is
 /// [`Stall::TooFewRoots`].
 ///
-/// Memory: [`LanczosOptions::space`] vectors at `opts.tier` and three blocks.
+/// Memory: [`LanczosOptions::space`] vectors at `opts.tier`, four blocks, and on
+/// disk a panel of at most [`LanczosOptions::panel_bytes`] (at least one vector).
 ///
 /// # Errors
 ///
@@ -137,6 +163,7 @@ pub fn lanczos<O: BlockOperator + ?Sized>(
     let opts = LanczosOptions { wanted, ..*opts };
 
     let mut v = VecHistory::new(opts.space(block, dim), dim, "Lanczos basis", opts.tier)?;
+    let panel = v.panel_entries(opts.panel_bytes);
     let mut t = Array2::<f64>::zeros((0, 0));
     // `B` of the previous block: how the new vectors couple to it.
     let mut coupling = Array2::<f64>::zeros((block, 0));
@@ -154,7 +181,7 @@ pub fn lanczos<O: BlockOperator + ?Sized>(
         if t.iter().any(|x| !x.is_finite()) {
             return Err(not_finite(WHO));
         }
-        let next = orthonormalize(Some(&v), images.iter().cloned(), NULL, dim - space)?;
+        let next = orthonormalize_block(&v, panel, &images, NULL, dim - space)?;
         coupling = overlap(&next, &images);
 
         let (theta, y) = eigh_dc(&t, Uplo::Upper).map_err(|e| {

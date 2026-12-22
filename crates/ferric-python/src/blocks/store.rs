@@ -784,6 +784,30 @@ impl PyVecHistory {
             .map_err(make_err)?;
         Ok(PyArray1::from_vec(py, out))
     }
+    /// The rows of `x`, each less its projection on the entries:
+    /// `x - (x @ V.T) @ V`, one block Gram-Schmidt pass by GEMMs over panels
+    /// of `panel` entries.
+    fn project_out<'py>(
+        &self,
+        py: Python<'py>,
+        x: PyReadonlyArray2<'_, f64>,
+        panel: usize,
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        let x = x.as_array();
+        if x.ncols() != self.inner.dim() {
+            return Err(crate::errors::input_err(format!(
+                "project_out: rows of {} for a history of {}",
+                x.ncols(),
+                self.inner.dim()
+            )));
+        }
+        let mut out: Vec<f64> = x.iter().copied().collect();
+        let h = &self.inner;
+        py.allow_threads(|| h.project_out(panel, &mut out))
+            .map_err(make_err)?;
+        let out = ndarray::Array2::from_shape_vec(x.dim(), out).expect("the shape of x");
+        Ok(PyArray2::from_owned_array(py, out))
+    }
     fn __repr__(&self) -> String {
         format!(
             "VecHistory(cap={}, dim={}, len={}, tier={:?})",

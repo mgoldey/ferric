@@ -7336,6 +7336,23 @@
       }
      ]
     },
+    "project_out": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "x"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "panel"
+      }
+     ]
+    },
     "push": {
      "kind": "method",
      "signature": [

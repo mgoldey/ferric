@@ -8,7 +8,7 @@ mod former;
 use ferric_core::FerricError;
 use ferric_solve::{
     lanczos, ConvergedBy, LanczosOptions, MatrixOperator, Outcome, RitzPairs, Stall, Unconverged,
-    Wanted,
+    Wanted, DEFAULT_PANEL_BYTES,
 };
 use ferric_tensors::store::Tier;
 use ferric_testkit::matrices::with_spectrum;
@@ -42,6 +42,7 @@ fn options(wanted: Wanted, conv_tol: f64, max_iter: usize) -> LanczosOptions {
         conv_tol,
         max_iter,
         tier: Tier::Memory,
+        panel_bytes: DEFAULT_PANEL_BYTES,
     }
 }
 
@@ -119,20 +120,42 @@ fn known_pairs_in_the_former_solvers_blocks() {
     assert_eq!(got.eigenvalues.len(), old.eigenvalues.len());
 }
 
+/// At one panel for the whole basis, at one that splits it unevenly and at one
+/// vector at a time; the thread count is no part of the bits either. The panel
+/// decides the rounding only: the same iterations, and the same pairs.
 #[test]
-fn the_tiers_give_the_same_bits() {
-    let (_, a) = dielectric();
-    let run = |tier| {
+fn the_tiers_and_threads_give_the_same_bits() {
+    let (w, a) = dielectric();
+    let run = |tier, panel_bytes, threads| {
         let opts = LanczosOptions {
             tier,
+            panel_bytes,
             ..options(farthest(8), 1e-8, 61)
         };
-        converged(solve(&a, &start(N, 6), &opts)).0
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| converged(solve(&a, &start(N, 6), &opts)).0)
     };
-    let (mem, disk) = (run(Tier::Memory), run(Tier::Disk));
-    assert_eq!(mem.iterations, disk.iterations);
-    assert_eq!(mem.eigenvalues, disk.eigenvalues);
-    assert_eq!(mem.vectors, disk.vectors);
+    let whole = run(Tier::Memory, DEFAULT_PANEL_BYTES, 1);
+    for panel_bytes in [DEFAULT_PANEL_BYTES, 7 * 8 * N, 0] {
+        let mem = run(Tier::Memory, panel_bytes, 1);
+        for other in [
+            run(Tier::Memory, panel_bytes, 3),
+            run(Tier::Disk, panel_bytes, 3),
+        ] {
+            assert_eq!(mem.iterations, other.iterations);
+            assert_eq!(mem.eigenvalues, other.eigenvalues);
+            assert_eq!(mem.vectors, other.vectors);
+        }
+        assert_eq!(mem.iterations, whole.iterations, "{panel_bytes}");
+        check(&mem, &a, &w);
+        // Orthonormal, however the basis was cut.
+        let x = mem.columns(N);
+        let off = x.t().dot(&x) - Array2::<f64>::eye(x.ncols());
+        assert!(off.iter().all(|d| d.abs() <= 8.0 * N as f64 * f64::EPSILON));
+    }
 }
 
 /// The cap is named, with what is missing.

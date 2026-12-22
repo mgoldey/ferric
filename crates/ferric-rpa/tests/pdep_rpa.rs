@@ -388,7 +388,9 @@ fn run_lanczos_eigensolve_benchmark(label: &str, xyz: &str, obs_name: &str, dfbs
     use ferric_mp2::rimp2::{compute_rpa_intermediates, RiMp2Config};
     use ferric_rpa::static_eigs::operator_static_eigs;
     use ferric_rpa::sternheimer;
-    use ferric_solve::{lanczos, LanczosOptions, MatrixOperator, Outcome, Wanted};
+    use ferric_solve::{
+        lanczos, LanczosOptions, MatrixOperator, Outcome, Wanted, DEFAULT_PANEL_BYTES,
+    };
     use ferric_tensors::store::Tier;
     use ndarray::Array2;
     use std::time::Instant;
@@ -459,6 +461,7 @@ fn run_lanczos_eigensolve_benchmark(label: &str, xyz: &str, obs_name: &str, dfbs
             conv_tol: 1e-6,
             max_iter: naux / block_size + 2,
             tier: Tier::Memory,
+            panel_bytes: DEFAULT_PANEL_BYTES,
         };
         let mut op = MatrixOperator::new(|v: &Array2<f64>| {
             Ok(sternheimer::dielectric_apply(
