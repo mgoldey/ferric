@@ -666,10 +666,10 @@ fn sections(c: &Ctx) -> Vec<&'static str> {
     if c.is(&mp2_kinds) {
         out.push("mp2");
     }
-    if c.is(LOCAL_KINDS) && c.energy() {
+    if c.is(&methods::kinds(|m| m.local)) && c.energy() {
         out.push("local");
     }
-    if c.is(RI_KINDS) && c.energy() {
+    if c.is(&methods::kinds(|m| m.ri)) && c.energy() {
         out.push("ri");
     }
     if c.is(&["ccsd", "ccsd(t)", "eom-ccsd"]) {

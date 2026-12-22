@@ -453,7 +453,7 @@ fn field_recorder_sees_config_structs() {
 /// real field.
 #[test]
 fn every_key_is_read_by_some_run() {
-    use crate::key_table::{Reads, Run, OWN_PLAN_KINDS, SECTIONS};
+    use crate::key_table::{Reads, Run, SECTIONS};
     let mut runs = Vec::new();
     for kind in crate::SUPPORTED_METHOD_KINDS {
         for task in crate::SUPPORTED_TASKS {
@@ -470,7 +470,7 @@ fn every_key_is_read_by_some_run() {
             }
         }
     }
-    runs.retain(|r| !OWN_PLAN_KINDS.contains(&r.kind));
+    runs.retain(|r| crate::methods::entry(r.kind).keys.is_some());
     let accepted = accepted_keys_by_section();
     for section in SECTIONS {
         let fields = &accepted[section];

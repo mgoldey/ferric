@@ -11,8 +11,8 @@ The method list is DERIVED from the code, never hand-listed:
 * ``optimize:<kind>`` for every arm of the CLI ``run_optimize`` dispatch (the
   analytic-gradient routes) and ``frequencies:<kind>`` for every arm mapping to
   a ``FrequencyReference`` in ``run_frequencies`` (the analytic-Hessian routes);
-* ``md:<kind>`` for every entry of ``MD_KINDS``
-  (``crates/ferric-cli/src/config.rs``), the kinds ``task = "md"`` runs;
+* ``md:<kind>`` for every row of the method table with ``md: true``
+  (``crates/ferric-cli/src/methods.rs``), the kinds ``task = "md"`` runs;
 * ``py:<name>`` for every top-level ``def run_*`` or ``def tune_*`` in
   ``crates/ferric-python/python/ferric/ferric.pyi``, plus every top-level response,
   derivative or coupling function (name containing ``polariz``,
@@ -43,6 +43,7 @@ ROOT = Path(__file__).resolve().parents[3]
 REGISTRY = ROOT / "testdata" / "derivations" / "registry.json"
 CLI_LIB = ROOT / "crates" / "ferric-cli" / "src" / "lib.rs"
 CAPABILITY = ROOT / "crates" / "ferric-core" / "src" / "capability.rs"
+CLI_METHODS = ROOT / "crates" / "ferric-cli" / "src" / "methods.rs"
 CLI_CONFIG = ROOT / "crates" / "ferric-cli" / "src" / "config.rs"
 CLI_PERIODIC = ROOT / "crates" / "ferric-cli" / "src" / "periodic.rs"
 PYI = ROOT / "crates" / "ferric-python" / "python" / "ferric" / "ferric.pyi"
@@ -53,6 +54,14 @@ def _fn_body(src, name):
     start = src.index(f"\nfn {name}(")
     end = re.compile(r"\n(?:pub )?fn |\n///").search(src, start + 1)
     return src[start : end.start() if end else len(src)]
+
+
+def _method_rows():
+    """``(kind, row text)`` of every row of the CLI method table."""
+    row = re.compile(
+        r'^    MethodEntry \{\n        kind: "([^"]+)",(.*?)^    \},$', re.M | re.S
+    )
+    return row.findall(CLI_METHODS.read_text())
 
 
 def derived_routes():
@@ -68,8 +77,7 @@ def derived_routes():
     for m in arm.finditer(_fn_body(src, "run_frequencies")):
         if "FrequencyReference::" in m.group(2):
             routes |= {f"frequencies:{k}" for k in re.findall(r'"([^"]+)"', m.group(1))}
-    md = re.search(r"MD_KINDS: &\[&str\] = &\[(.*?)\];", CLI_CONFIG.read_text(), re.S)
-    routes |= {f"md:{k}" for k in re.findall(r'"([^"]+)"', md.group(1))}
+    routes |= {f"md:{k}" for k, row in _method_rows() if "\n        md: true," in row}
     pyi = PYI.read_text()
     sig = re.compile(r"^def ([A-Za-z_][A-Za-z0-9_]*)\((.*?)\)\s*->", re.M | re.S)
     for name, args in sig.findall(pyi):

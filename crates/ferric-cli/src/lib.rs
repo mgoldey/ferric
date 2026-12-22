@@ -18,6 +18,7 @@ mod gpu_flag;
 mod info_text;
 mod key_table;
 mod md;
+mod methods;
 mod mpi_launch;
 pub use mpi_launch::run_launched;
 mod opmp3;
@@ -27,6 +28,7 @@ pub mod reference_io;
 mod thermo_ir;
 
 use crate::error::CliError;
+use crate::methods::{Functional, OpenShellSolve};
 /// The `[local]` model types, re-exported for the Python bindings, which
 /// apply the SAME rules to their `local=`/`eps=` kwargs.
 pub use config::{
@@ -42,9 +44,8 @@ use ferric_cc::linlccd::{linlccd_on, LinLccdIntegrals};
 use ferric_cc::CcConfig;
 use ferric_core::basis;
 use ferric_core::basis::BasisSet;
-/// Every `method.kind` the CLI dispatches; the list lives in
-/// [`ferric_core::capability`] (see its doc for the drift test against the
-/// dispatch arms).
+/// Every `method.kind` the CLI dispatches. The Python bindings read this
+/// list; the method table (`methods`) fails to compile when it differs.
 pub use ferric_core::capability::SUPPORTED_METHOD_KINDS;
 use ferric_core::capability::{CORRELATED_GRADIENT_KINDS, GRADIENT_KINDS};
 use ferric_core::certificate::Certificate;
@@ -145,58 +146,32 @@ pub fn libint_summary() -> String {
     )
 }
 
-/// Epistemic-status warnings for `method.kind` values that are graded Smoke
-/// or Spike (i.e. NOT Proven / Proven (narrow)).
+/// The warning printed before a run of `kind`, for one graded Smoke or Spike
+/// (NOT Proven / Proven (narrow)).
 ///
 /// The grades come from one table,
 /// [`ferric_core::certificate::METHOD_KIND_GRADES`] (a copy of the Grade
 /// column of the `method.kind` matrix on `site/src/reference/validation.md`,
-/// checked against it by a ferric-core test). This table holds only the
-/// warning TEXT: `tests/grades_match_cli_warnings.rs` fails unless its kinds
-/// are exactly the Smoke / Spike kinds of that table.
-pub const EPISTEMIC_WARNINGS: &[(&str, &str)] = &[
-    (
-        "bse-tda",
-        "method.kind = \"bse-tda\" is Smoke-grade (see site/src/reference/validation.md): the lowest \
-         five singlets match an independent numpy BSE-TDA to 2e-10 Ha given the same \
-         quasiparticle energies (H2O cc-pVDZ/aug-cc-pVDZ, NH3 and CH2O cc-pVDZ), but those come from the internal G0W0 at the [rpa] settings of this run, which \
-         match PySCF only at n_quad = 100 and trunc_thresh = 0 (the defaults are coarser).",
-    ),
-    (
-        "tdhf-static-polarizability",
-        "method.kind = \"tdhf-static-polarizability\" is Smoke-grade (see site/src/reference/validation.md): \
-         the kernel (statically screened RPAx, not bare TDHF) matches an independent numpy build \
-         of the same kernel to 5e-9 relative only at matched settings (exact-J SCF, [rpa] \
-         trunc_thresh = 0; the default is 1e-4). Its PHYSICS is not validated: water/cc-pVDZ, \
-         RPAx@PBE, [gw] scissor = 0.36 Ha gives 5.20 a.u. vs the DOSD reference 9.64, 46% low, \
-         and the independent build gives the same 5.20. The same kernel gives C6 ~63% low \
-         regardless of gap; do not use it for dispersion. At the default scissor = 0.0 this \
-         kernel is prone to a genuine excitonic instability that yields a NEGATIVE alpha \
-         diagonal (the independent build reproduces it); the run hard-errors instead of \
-         returning it, so if the job aborts on an unphysical alpha diagonal, set [gw] scissor \
-         to ~0.3-0.4 Ha rather than treating it as a crash.",
-    ),
-    (
-        "opmp3",
-        "method.kind = \"opmp3\" is Smoke-grade (see site/src/reference/validation.md): the \
-         resummation reproduces the paper's per-reaction W4-17 errors from its W matrices, \
-         ferric's own HF-reference W, E_HF and E_NBS match the paper's on six small structures, \
-         and HF/PBE0 references match Q-Chem at cc-pVDZ; DFT references beyond PBE0 and larger \
-         systems are not compared with an independent code.",
-    ),
-];
+/// checked against it by a ferric-core test). The method table holds only the
+/// warning TEXT: `tests/grades_match_cli_warnings.rs` fails unless the kinds
+/// that have one are exactly the Smoke / Spike kinds of that table.
+pub fn epistemic_warning(kind: &str) -> Option<&'static str> {
+    methods::entry(kind).warning
+}
 
-/// The error text for an unrecognised `method.kind`, listing every entry of
-/// [`SUPPORTED_METHOD_KINDS`] quoted, so it cannot fall out of step with what
+/// Whether the shared energy path writes a `result` record for `kind`
+/// (`tests/result_logged_matches_call_sites.rs` compares it with the calls).
+pub fn logs_result(kind: &str) -> bool {
+    methods::entry(kind).logs_result
+}
+
+/// The error text for an unrecognised `method.kind`, listing every row of
+/// the method table quoted, so it cannot fall out of step with what
 /// is accepted.
 pub fn unsupported_method_message(method: &str) -> String {
-    let listed: Vec<String> = SUPPORTED_METHOD_KINDS
-        .iter()
-        .map(|k| format!("\"{k}\""))
-        .collect();
     format!(
         "unsupported method.kind = \"{method}\"; expected one of {}",
-        listed.join(", ")
+        methods::quoted(|_| true)
     )
 }
 
@@ -235,7 +210,7 @@ pub fn unsupported_task_message(task: &str) -> String {
 /// Smoke/Stub-grade `method.kind` per `docs/VALIDATION.md`. No-op (and no
 /// output) for Proven / Proven (narrow) methods.
 fn warn_if_epistemically_unproven(method: &str) {
-    if let Some((_, text)) = EPISTEMIC_WARNINGS.iter().find(|(k, _)| *k == method) {
+    if let Some(text) = epistemic_warning(method) {
         eprintln!("[warning] {text}");
     }
 }
@@ -286,7 +261,7 @@ fn geometry_df_guess_warning(
         return None;
     };
     if mol.multiplicity > 1
-        || matches!(method, "uhf" | "rohf")
+        || methods::entry(method).solver.is_some()
         || ferric_scf::ladder::df_guess_blocker(rhf_config, mol, None).is_some()
     {
         return None;
@@ -557,7 +532,13 @@ fn print_df_guess_outcome<T>(
 /// `[dft] dispersion` needs a Kohn-Sham SCF (see the comment at the call
 /// site in `try_run`); an error otherwise.
 fn refuse_dispersion_without_ks(cfg: &Config, method: &str) -> Result<(), CliError> {
-    if matches!(method, "b2plyp" | "dsd-pbep86") {
+    if matches!(
+        methods::entry(method).functional,
+        Functional::DoubleHybrid {
+            mp2_based: true,
+            ..
+        }
+    ) {
         // The double hybrids add D3(BJ) themselves (`run_mp2_double_hybrid_arm`).
         if let Err(e) = cfg.double_hybrid_d3bj() {
             return Err(CliError::msg(e));
@@ -1094,7 +1075,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
 
     let method = cfg.method.kind.as_str();
     let task = cfg.method.task.as_str();
-    if !SUPPORTED_METHOD_KINDS.contains(&method) {
+    if methods::find(method).is_none() {
         return Err(CliError::msg(unsupported_method_message(method)));
     }
     warn_if_epistemically_unproven(method);
@@ -1427,7 +1408,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // `DfGuessPlan::decide`'s open-shell reason, as Python refuses it. A
     // singlet sent to the uhf/rohf solver by `method.kind` is refused the
     // same way: those solvers have no pre-stage at any multiplicity.
-    let open_shell_solver = matches!(method, "uhf" | "rohf");
+    let open_shell_solver = methods::entry(method).solver.is_some();
     if mol.multiplicity > 1 || open_shell_solver {
         decide_df_guess_with(
             &cfg,
@@ -1778,7 +1759,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     // `[dft] dispersion` is admitted only on a Kohn-Sham SCF (guarded above),
     // and the closed-shell KS route dispatches as "ksdft". Evaluated ONCE here
     // and shared by the printout and the terminal `run_end` record.
-    let dispersion = if method == "ksdft" {
+    let dispersion = if cfg.ks_functional().is_some() {
         dispersion_correction(&cfg, ctx, mol, &bs, op, &rhf_config, result.density_total())?
     } else {
         None
@@ -1872,31 +1853,11 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
     //
     // Methods not yet wired emit `result_unlogged` instead of nothing, so a
     // consumer can distinguish "this method does not log its result yet" from
-    // "this run died before producing one". Keep RESULT_LOGGED in step with
-    // the `rl.result(...)` call sites; a name here that has no matching call
-    // site would claim coverage that does not exist.
-    const RESULT_LOGGED: &[&str] = &[
-        "rimp2",
-        "oo-rimp2",
-        "att-rimp2",
-        "laplace-mp2",
-        "laplace-sos-mp2",
-        "scs-mp2",
-        "scs-mp2-2terfc",
-        "mp3",
-        "ccsd",
-        "ccd",
-        "ccsd(t)",
-        "eom-ccsd",
-        "linlccd",
-        "drpa",
-        "rpax",
-        "mp2-v",
-        "rs-mp2-rpa",
-        "pdep-rpa",
-    ];
-    let scf_only = matches!(method, "rhf" | "uhf" | "rohf" | "ksdft");
-    if !scf_only && !RESULT_LOGGED.contains(&method) {
+    // "this run died before producing one". Keep `logs_result` of the method
+    // table in step with the `rl.result(...)` call sites; a row that claims
+    // one it does not have would claim coverage that does not exist.
+    let entry = methods::entry(method);
+    if !entry.is_scf() && !entry.logs_result {
         if let Some(rl) = ferric_scf::runlog::log() {
             rl.result_unlogged(method);
         }
@@ -1910,11 +1871,7 @@ pub fn try_run(args: Vec<String>) -> Result<(), CliError> {
             "task": task,
             // Iterations THIS run took: none when the reference was read.
             "scf_iterations": if reference_read.is_some() { 0 } else { scf_iterations },
-            "energy_is": if method == "rhf" || method == "uhf" || method == "rohf" || method == "ksdft" {
-                "total"
-            } else {
-                "scf_reference_only"
-            },
+            "energy_is": if entry.is_scf() { "total" } else { "scf_reference_only" },
         });
         // With a dispersion correction, `energy` is the corrected TOTAL (what
         // `energy_is: "total"` promises) and the SCF energy and the correction
@@ -2129,10 +2086,8 @@ fn resolve_geometry(
 /// `run_wb97x_l_v_arm` and `run_mp2_double_hybrid_arm`); every other kind uses
 /// `rhf_config.xc`.
 fn scf_functional<'a>(method: &str, rhf_config: &'a RhfConfig) -> Option<&'a str> {
-    match method {
-        "wb97x-l-v" => Some(ferric_cc::double_hybrid::WB97X_L_V_NAME),
-        "b2plyp" => Some(DoubleHybridKind::B2plyp.xc_name()),
-        "dsd-pbep86" => Some(DoubleHybridKind::DsdPbep86.xc_name()),
+    match methods::entry(method).functional {
+        Functional::DoubleHybrid { name, .. } => Some(name()),
         _ => rhf_config.xc.as_deref(),
     }
 }
@@ -2152,11 +2107,11 @@ fn energy_conv_advisory(
 ) -> Option<String> {
     if !cfg.scf.energy_conv_set
         || cfg.ks_functional().is_some()
-        || matches!(method, "wb97x-l-v" | "b2plyp" | "dsd-pbep86")
+        || methods::entry(method).is_double_hybrid()
     {
         return None;
     }
-    let family = if mol.multiplicity != 1 || matches!(method, "uhf" | "rohf") {
+    let family = if mol.multiplicity != 1 || methods::entry(method).solver.is_some() {
         ferric_scf::noise_floor::SolverFamily::OpenShell
     } else {
         ferric_scf::noise_floor::SolverFamily::ClosedShell
@@ -2209,7 +2164,7 @@ fn scf_certificate_stamped(
 /// Add `"certificate"` to the `run_end` record of an SCF kind (`rhf`,
 /// `ksdft`); a post-SCF kind's record is left unchanged.
 fn add_scf_certificate(extra: &mut serde_json::Value, method: &str, cert: &Certificate) {
-    if matches!(method, "rhf" | "ksdft") {
+    if methods::entry(method).is_laddered() {
         extra["certificate"] = cert.to_json();
     }
 }
@@ -2738,18 +2693,19 @@ impl ReferenceRoute {
         cfg: &Config,
         df_guess: impl FnOnce() -> Result<ferric_scf::ladder::DfGuessPlan, CliError>,
     ) -> Result<Self, CliError> {
-        Ok(if method == "rhf" || method == "ksdft" {
+        let m = methods::entry(method);
+        Ok(if m.is_laddered() {
             Self::Ladder
         } else if multiplicity > 1 {
-            if method == "gw" {
-                Self::GwOpenShell
-            } else if method == "rimp2"
-                && cfg.mp2.parse_reference().map_err(CliError::msg)?
-                    == config::OpenShellReference::Rohf
-            {
-                Self::Rohf
-            } else {
-                Self::OpenShell
+            match m.open_shell {
+                OpenShellSolve::GwReference => Self::GwOpenShell,
+                OpenShellSolve::Mp2Reference
+                    if cfg.mp2.parse_reference().map_err(CliError::msg)?
+                        == config::OpenShellReference::Rohf =>
+                {
+                    Self::Rohf
+                }
+                _ => Self::OpenShell,
             }
         } else if df_guess()?.run() {
             Self::DfGuess
@@ -2820,7 +2776,10 @@ impl ReferenceRoute {
 /// `mp2-v` (it prevents orbital reordering on open-shell atoms).
 fn open_shell_reference_config(method: &str, rhf_config: &RhfConfig) -> RhfConfig {
     let mut uhf_cfg = rhf_config.clone();
-    if matches!(method, "pdep-rpa" | "gw" | "mp2-v") {
+    if matches!(
+        methods::entry(method).open_shell,
+        OpenShellSolve::UhfMom | OpenShellSolve::GwReference
+    ) {
         uhf_cfg.mom_after_iter = 5;
     }
     uhf_cfg
@@ -2845,7 +2804,7 @@ fn check_cuest_route(cfg: &Config, task: &str, kind: &str) -> Result<(), CliErro
     if task != "energy" {
         return refuse(format!("only task = \"energy\" is wired, got {task:?}"));
     }
-    if !matches!(kind, "rhf" | "ksdft" | "uhf") {
+    if !methods::entry(kind).is_rhf_or_uhf_solver() {
         return refuse(format!(
             "only method.kind = \"rhf\", \"uhf\" and \"ksdft\" are wired, got {kind:?}"
         ));
@@ -4987,7 +4946,7 @@ fn run_scs_mp2_2terfc(
 /// Run-time notices for `rs-mp2-rpa`. The implementation is Proven at the
 /// default omega against PySCF (see `site/src/reference/validation.md`); the
 /// omega parameterization is not benchmarked, and the terf/terfc split has no
-/// reference-code comparison. Not keyed into `EPISTEMIC_WARNINGS`, which is
+/// reference-code comparison. Not a `warning` of the method table, which is
 /// reserved for kinds that are not Proven.
 fn rs_mp2_rpa_notices(terf: bool) -> Vec<String> {
     let mut out = vec![
@@ -5011,7 +4970,7 @@ fn rs_mp2_rpa_notices(terf: bool) -> Vec<String> {
 /// Run-time notices that the MP2-V PARAMETERS (r0, b, C) are being used outside
 /// the setting they were fitted in. The implementation is Proven (narrow); the
 /// parameterization is not benchmarked (see `site/src/reference/validation.md`),
-/// so these survive the grade. Not keyed into `EPISTEMIC_WARNINGS`, which is
+/// so these survive the grade. Not a `warning` of the method table, which is
 /// reserved for kinds that are not Proven.
 fn mp2v_parameterization_notices(
     frozen_core: usize,
@@ -6919,8 +6878,8 @@ fn print_double_hybrid_result(
 /// (see `site/src/reference/validation.md`); the default KS grid and RI-J
 /// storage are not those settings. `d3bj` names the D3(BJ) set, and
 /// `open_shell` a UKS reference, whose evidence is the small-molecule
-/// comparison of `validation_udh_pyscf.rs`. Not keyed into
-/// `EPISTEMIC_WARNINGS`, which is reserved for kinds that are not Proven.
+/// comparison of `validation_udh_pyscf.rs`. Not a
+/// `warning` of the method table, which is reserved for kinds that are not Proven.
 fn double_hybrid_notices(method: &str, d3bj: bool, open_shell: bool) -> Vec<String> {
     let (parameters, shift) = match (method, d3bj) {
         ("b2plyp", false) => (
@@ -9229,14 +9188,8 @@ fn task_reference_certificate(
     rhf_config: &RhfConfig,
     mol: &Molecule,
 ) -> Result<RefCert, CliError> {
-    let spin = match method {
-        "uhf" => ferric_scf::Spin::Unrestricted,
-        "rohf" => ferric_scf::Spin::RestrictedOpen,
-        // An open-shell correlated optimization (rimp2, att-rimp2) runs on a
-        // UHF.
-        _ if mol.multiplicity > 1 => ferric_scf::Spin::Unrestricted,
-        _ => ferric_scf::Spin::Restricted,
-    };
+    // An open-shell correlated optimization (rimp2, att-rimp2) runs on a UHF.
+    let spin = methods::entry(method).spin(mol.multiplicity);
     let (scf, used) =
         match ferric_scf::certificate::final_point_scf(ctx, mol, &bs.name, op, rhf_config, spin) {
             Ok(r) => r,
@@ -9263,7 +9216,7 @@ fn task_reference_certificate_from(
     scf: &ferric_scf::result::ScfResult,
     used: RhfConfig,
 ) -> Result<Certificate, CliError> {
-    let dispersion = if matches!(method, "rhf" | "ksdft" | "uhf" | "rohf") {
+    let dispersion = if methods::entry(method).is_scf() {
         dispersion_correction(cfg, ctx, mol, bs, op, &used, scf.density_total())?
     } else {
         None
@@ -11443,7 +11396,7 @@ mod scf_config_lowering_tests {
     /// input sets reaches it.
     #[test]
     fn correlated_gradient_references_run_the_scf_section() {
-        let kinds = config::RESOLVING_GRADIENT_KINDS;
+        let kinds = methods::kinds(|m| config::re_solves_reference(m.kind, "optimize"));
         let mol = Molecule::parse_xyz("2\nh2\nH 0 0 0\nH 0 0 0.74\n", 0, 1).unwrap();
         // The config the driver solves its reference with.
         let reference = |kind: &str, task: &str, scf: &str| {

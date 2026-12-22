@@ -1,22 +1,23 @@
 //! The keys each run reads, section by section: one closed table, and the
 //! refusal of every key an input writes that its run would ignore.
 //!
-//! [`Run::reads`] is the table. It covers the sections whose reading depends
-//! on `method.kind`, `method.task` or the molecule ([`SECTIONS`]). The other
+//! [`Run::reads`] is the table: the `keys` of the kind's row in
+//! `crate::methods`, and the sections every kind reads alike. It covers the
+//! sections whose reading depends on `method.kind`, `method.task` or the
+//! molecule ([`SECTIONS`]). The other
 //! sections are read by every run (`[molecule]`, `[basis]`, `[method]`,
 //! `[memory]`, `[parallel]`, `[gpu]`, `[precision]`, `[output]`) or have a
 //! closed check of their own (`[dft]`, `[local]`, `[ri]`, `[cc]`, `[eom]`,
 //! `[md]`, `[pcm]`, `[cosmo]`). Runs that resolve their own plan from the raw
-//! text (`[cell]`, `[cdft]`, and the kinds in [`OWN_PLAN_KINDS`]) check their
+//! text (`[cell]`, `[cdft]`, and the kinds whose row has no `keys`) check their
 //! sections there and are not in the table.
 //!
-//! A new `method.kind` needs a line in [`Run::mp2`] (and in the other
-//! sections it reads); a kind that is missing reads nothing, so its first
-//! input with a key is refused. A new key of a listed section needs a kind
-//! that reads it (`every_key_is_read_by_some_run`).
+//! A row with `Keys::NONE` reads nothing, so its first input with a key is
+//! refused. A new key of a listed section needs a kind that reads it
+//! (`every_key_is_read_by_some_run`).
 
 use crate::config::{is_gradient_task, re_solves_reference, Config};
-use crate::SUPPORTED_METHOD_KINDS;
+use crate::methods::{self, GradientReference, MethodEntry};
 use ferric_cc::linlccd::LinLccdIntegrals;
 use ferric_core::capability::GRADIENT_KINDS;
 
@@ -33,9 +34,42 @@ pub(crate) const SECTIONS: &[&str] = &[
     "scf",
 ];
 
-/// Kinds that check their own sections and `[scf]` keys (`crate::cas`,
-/// `crate::opmp3`).
-pub(crate) const OWN_PLAN_KINDS: &[&str] = &["casscf", "nevpt2", "opmp3"];
+/// What a kind reads of the sections whose keys depend on it.
+#[derive(Clone, Copy)]
+pub(crate) struct Keys {
+    pub mp2: KeySet,
+    pub rpa: KeySet,
+    pub gw: KeySet,
+    /// All of `[tddft]`.
+    pub tddft: bool,
+}
+
+impl Keys {
+    pub(crate) const NONE: Keys = Keys {
+        mp2: KeySet::Groups(&[]),
+        rpa: KeySet::Groups(&[]),
+        gw: KeySet::Groups(&[]),
+        tddft: false,
+    };
+}
+
+/// The keys of one section.
+#[derive(Clone, Copy)]
+pub(crate) enum KeySet {
+    /// These, on every run of the kind.
+    Groups(&'static [&'static [&'static str]]),
+    /// These, by the run.
+    By(fn(&Run<'_>) -> Vec<&'static str>),
+}
+
+impl KeySet {
+    fn of(&self, run: &Run<'_>) -> Vec<&'static str> {
+        match self {
+            KeySet::Groups(groups) => groups.concat(),
+            KeySet::By(keys) => keys(run),
+        }
+    }
+}
 
 /// The `[scf]` keys the reference SCF of a correlated gradient reads, on its
 /// four-centre or RI-JK route.
@@ -121,7 +155,7 @@ pub(crate) struct Run<'a> {
     pub export_npz: bool,
 }
 
-const RPA_CORE: &[&str] = &[
+pub(crate) const RPA_CORE: &[&str] = &[
     "auxbasis",
     "frozen_core",
     "n_quad",
@@ -155,11 +189,62 @@ const RPA_NPZ: &[&str] = &[
     "c6_partition",
 ];
 
+/// `[mp2]` of `rimp2`.
+pub(crate) fn rimp2_keys(run: &Run<'_>) -> Vec<&'static str> {
+    let mut keys = vec!["auxbasis", "frozen_core"];
+    if !run.local && !is_gradient_task(run.task) {
+        keys.push(if run.open_shell { "reference" } else { "kappa" });
+    }
+    keys
+}
+
+/// `[mp2]` of `linlccd`; its exact-integral route fits no auxiliary basis.
+pub(crate) fn linlccd_keys(run: &Run<'_>) -> Vec<&'static str> {
+    let own = ["frozen_core", "linlccd_variant", "linlccd_integrals"];
+    if run.exact_linlccd {
+        own.to_vec()
+    } else {
+        [&["auxbasis"][..], &own].concat()
+    }
+}
+
+/// `[rpa]` of `pdep-rpa`: its gradient, or the energy and its exports.
+pub(crate) fn pdep_rpa_keys(run: &Run<'_>) -> Vec<&'static str> {
+    let mut keys = RPA_CORE.to_vec();
+    if is_gradient_task(run.task) {
+        keys.push("gradient");
+        return keys;
+    }
+    keys.extend([
+        "run_diagnostics",
+        "xc",
+        "export_eigpot_prefix",
+        "export_npz",
+    ]);
+    if run.export_eigpot {
+        keys.extend(["export_eigpot_count", "cube_spacing", "cube_margin"]);
+    }
+    if run.export_npz {
+        keys.extend(RPA_NPZ);
+    }
+    keys
+}
+
+/// `[rpa]` of `rs-mp2-rpa`. The local rings come from a Riccati solve: no
+/// frequency grid and no PDEP truncation.
+pub(crate) fn rs_mp2_rpa_ring_keys(run: &Run<'_>) -> Vec<&'static str> {
+    if run.local {
+        Vec::new()
+    } else {
+        vec!["n_quad", "quadrature", "trunc_thresh", "u0"]
+    }
+}
+
 impl<'a> Run<'a> {
     /// The run `cfg` describes; `None` for one that checks its own keys.
     pub(crate) fn of(cfg: &'a Config) -> Option<Self> {
         let kind = cfg.method.kind.as_str();
-        if cfg.cell.is_some() || cfg.cdft.is_some() || OWN_PLAN_KINDS.contains(&kind) {
+        if cfg.cell.is_some() || cfg.cdft.is_some() || methods::entry(kind).keys.is_none() {
             return None;
         }
         Some(Run {
@@ -173,146 +258,43 @@ impl<'a> Run<'a> {
         })
     }
 
+    fn entry(&self) -> &'static MethodEntry {
+        methods::entry(self.kind)
+    }
+
+    /// The gradient differentiates a four-centre reference of its own, with
+    /// no fit and no embedding term.
+    fn four_centre_gradient(&self) -> bool {
+        self.entry().gradient_reference == GradientReference::FourCentre
+            && is_gradient_task(self.task)
+    }
+
     /// The table: what this run reads of `section`.
     pub(crate) fn reads(&self, section: &str) -> Reads {
+        let keys = self.entry().keys.unwrap_or(Keys::NONE);
         match section {
-            "mp2" => Reads::Only(self.mp2()),
-            "rpa" => Reads::Only(self.rpa()),
-            "gw" => Reads::Only(self.gw()),
-            "tddft" => Reads::when(matches!(self.kind, "tda" | "tddft")),
+            "mp2" => Reads::Only(keys.mp2.of(self)),
+            "rpa" => Reads::Only(keys.rpa.of(self)),
+            "gw" => Reads::Only(keys.gw.of(self)),
+            "tddft" => Reads::when(keys.tddft),
             "optimize" => Reads::when(self.task == "optimize"),
             "frequencies" => Reads::when(self.task == "frequencies"),
-            // The RI-dRPA gradient has no embedding term.
-            "external_potential" | "qmmm" => {
-                Reads::when(!(self.kind == "pdep-rpa" && is_gradient_task(self.task)))
-            }
+            "external_potential" | "qmmm" => Reads::when(!self.four_centre_gradient()),
             "scf" => self.scf(),
             _ => Reads::All,
         }
     }
 
-    fn mp2(&self) -> Vec<&'static str> {
-        let extra: &[&'static str] = match self.kind {
-            "tda" | "tddft" => return vec!["auxbasis"],
-            "linlccd" if self.exact_linlccd => {
-                return vec!["frozen_core", "linlccd_variant", "linlccd_integrals"]
-            }
-            "linlccd" => &["linlccd_variant", "linlccd_integrals"],
-            "rimp2" if self.local || is_gradient_task(self.task) => &[],
-            "rimp2" if self.open_shell => &["reference"],
-            "rimp2" => &["kappa"],
-            "mp3" | "ccsd" | "ccd" | "ccsd(t)" | "eom-ccsd" | "drpa" | "rpax" | "wb97x-l-v"
-            | "b2plyp" | "dsd-pbep86" => &[],
-            "oo-rimp2" => &[
-                "oo_max_iter",
-                "oo_grad_conv",
-                "oo_level_shift",
-                "oo_diis_size",
-            ],
-            "att-rimp2" => &["omega", "att_operator", "att_r0", "att_omega"],
-            "mp2-v" => &[
-                "mp2v_r0",
-                "mp2v_b",
-                "mp2v_c",
-                "mp2v_attenuator",
-                "mp2v_omega",
-                "mp2v_vv10_damping",
-                "mp2v_nlc_n_radial",
-                "mp2v_nlc_n_angular",
-            ],
-            "scs-mp2" => &["c_os", "c_ss"],
-            "scs-mp2-2terfc" => &["c_os", "c_ss", "r0_bonded", "r0_nonbonded"],
-            "laplace-mp2" => &["n_quad", "cdd_tol", "cdd_schwarz_thresh", "cdd_pair_thresh"],
-            // c_ss is accepted with a warning (SOS-MP2 has no same-spin term).
-            "laplace-sos-mp2" => &[
-                "n_quad",
-                "c_os",
-                "c_ss",
-                "sos_formulation",
-                "domain_cutoff_bohr",
-                "cdd_tol",
-            ],
-            "rs-mp2-rpa" => &[
-                "omega",
-                "formulation",
-                "attenuator",
-                "r0",
-                "terf_omega",
-                "r0_sweep",
-                "omega_scan",
-                "formulations",
-                "rings",
-            ],
-            _ => return Vec::new(),
-        };
-        ["auxbasis", "frozen_core"]
-            .iter()
-            .chain(extra)
-            .copied()
-            .collect()
-    }
-
-    fn rpa(&self) -> Vec<&'static str> {
-        let mut keys = RPA_CORE.to_vec();
-        match self.kind {
-            "pdep-rpa" if is_gradient_task(self.task) => keys.push("gradient"),
-            "pdep-rpa" => {
-                keys.extend([
-                    "run_diagnostics",
-                    "xc",
-                    "export_eigpot_prefix",
-                    "export_npz",
-                ]);
-                if self.export_eigpot {
-                    keys.extend(["export_eigpot_count", "cube_spacing", "cube_margin"]);
-                }
-                if self.export_npz {
-                    keys.extend(RPA_NPZ);
-                }
-            }
-            "gw" | "tdhf-static-polarizability" => keys.extend(["run_diagnostics", "xc"]),
-            "bse-tda" => keys.push("run_diagnostics"),
-            // The local rings come from a Riccati solve: no frequency grid
-            // and no PDEP truncation.
-            "rs-mp2-rpa" if !self.local => {
-                return vec!["n_quad", "quadrature", "trunc_thresh", "u0"]
-            }
-            _ => return Vec::new(),
-        }
-        keys
-    }
-
-    fn gw(&self) -> Vec<&'static str> {
-        match self.kind {
-            "gw" => vec![
-                "method",
-                "qp_mos",
-                "max_ev_iter",
-                "ev_conv_thresh",
-                "pade_npts",
-                "qp_newton_damp",
-                "qp_continuation",
-                "contour_max_w_evals",
-                "frozen_core",
-                "reference",
-            ],
-            "bse-tda" => vec!["frozen_core"],
-            "tdhf-static-polarizability" => vec!["frozen_core", "scissor"],
-            _ => Vec::new(),
-        }
-    }
-
     fn scf(&self) -> Reads {
         if re_solves_reference(self.kind, self.task) {
-            let fit = if self.kind == "pdep-rpa" {
+            let fit = if self.four_centre_gradient() {
                 &[]
             } else {
                 GRADIENT_FIT_KEYS
             };
             return Reads::Only([GRADIENT_REFERENCE_KEYS, fit].concat());
         }
-        let ladder =
-            matches!(self.kind, "rhf" | "ksdft") && self.task == "energy" && !self.open_shell;
+        let ladder = self.entry().is_laddered() && self.task == "energy" && !self.open_shell;
         if ladder {
             Reads::All
         } else {
@@ -389,15 +371,17 @@ impl<'a> Run<'a> {
         if let Some(s) = elsewhere {
             return Some(format!("this run reads [{s}] {key}"));
         }
-        let kinds: Vec<String> = SUPPORTED_METHOD_KINDS
-            .iter()
-            .copied()
-            .filter(|k| !OWN_PLAN_KINDS.contains(k))
-            .filter(|k| !is_gradient_task(self.task) || GRADIENT_KINDS.contains(k))
-            .filter(|k| Run { kind: *k, ..plain }.reads(section).has(key))
-            .map(|k| format!("\"{k}\""))
-            .collect();
-        (!kinds.is_empty()).then(|| format!("read by method.kind = {}", kinds.join(", ")))
+        let kinds = methods::quoted(|m| {
+            m.keys.is_some()
+                && (!is_gradient_task(self.task) || GRADIENT_KINDS.contains(&m.kind))
+                && Run {
+                    kind: m.kind,
+                    ..plain
+                }
+                .reads(section)
+                .has(key)
+        });
+        (!kinds.is_empty()).then(|| format!("read by method.kind = {kinds}"))
     }
 
     /// Why this run reads less of `section` than one would expect.
@@ -412,7 +396,7 @@ impl<'a> Run<'a> {
                 if stray.iter().any(occupation) {
                     "; its gradient takes the lowest orbitals as the occupied set, with integer \
                      occupations"
-                } else if self.kind == "pdep-rpa" {
+                } else if self.four_centre_gradient() {
                     "; its gradient differentiates a four-centre RHF solved at each geometry"
                 } else {
                     "; its gradient differentiates a four-centre or RI-JK reference solved at \

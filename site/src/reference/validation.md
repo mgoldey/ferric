@@ -26,7 +26,7 @@ The grades are the ones ferric's CLI uses. Every CLI `method.kind` has a grade. 
 local approximation of `rimp2`, `drpa` and `linlccd` (the `[local]` section)
 is graded separately in that row's Caveat. The CLI prints the Smoke and Spike
 grades as a `[warning]` line on stderr at run time; Proven kinds print nothing. The warning text is the
-`EPISTEMIC_WARNINGS` table in `crates/ferric-cli/src/lib.rs`, and the
+`warning` column of the method table in `crates/ferric-cli/src/methods.rs`, and the
 "Caveat" column of the matrix condenses it. The grades themselves are
 `METHOD_KIND_GRADES` in `crates/ferric-core/src/certificate.rs`, a copy of the
 Grade column below that a test keeps equal to it.
