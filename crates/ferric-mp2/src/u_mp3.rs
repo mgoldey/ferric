@@ -80,7 +80,7 @@ use crate::third_order::{
     Output, ThirdOrderJob, Widths,
 };
 use crate::u_mp3_eri::{
-    exact_block_transient, Integrals, Space, SpinIdx, SpinOrbitals, ALPHA, BETA, VV_LABEL,
+    exact_block_transient, Integrals, Space, SpinIdx, SpinOrbitals, ALPHA, BETA, VV_SPIN_LABELS,
 };
 use ferric_core::memory::plan::{Lifetime, MemoryPlan};
 use ferric_core::memory::pool::Reservation;
@@ -560,8 +560,8 @@ impl ThirdOrderJob for OpenJob {
         }
         let mut vv = Vec::new();
         if !self.exact {
-            vv.extend(nv.map(|v| {
-                StoreWant::new(VV_LABEL, naux, v.saturating_mul(v), w.vv_rows).recomputable()
+            vv.extend(nv.iter().zip(VV_SPIN_LABELS).map(|(&v, label)| {
+                StoreWant::new(label, naux, v.saturating_mul(v), w.vv_rows).recomputable()
             }));
         }
         let charge = |wants: &[StoreWant], at: &[Tier]| -> usize {

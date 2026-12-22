@@ -138,8 +138,11 @@ pub fn exact_block_transient(nbas: usize, d: [usize; 4]) -> usize {
         .max(y3.saturating_add(y4))
 }
 
-/// Plan label of the `B_vv` store.
+/// Plan label of the `B_vv` store of a closed shell.
 pub(crate) const VV_LABEL: &str = "B_vv (P|ab), rows P";
+/// Plan labels of the two spins' `B_vv` stores. A plan keeps one entry per
+/// label, so they must differ.
+pub(crate) const VV_SPIN_LABELS: [&str; 2] = ["B_vv aa (P|ab), rows P", "B_vv bb (P|ab), rows P"];
 
 /// The dressed RI factors of one spin, `naux` rows `P` each.
 pub(crate) struct SpinFactors<'a> {
@@ -201,7 +204,12 @@ impl<'a> Integrals<'a> {
             .collect();
         let mut blocks = dressed_blocks_from(&ao, &m, &pairs)?.into_iter();
         let mut spins = Vec::with_capacity(orbs.len());
-        for (o, &r) in orbs.iter().zip(vv) {
+        let labels: &[&str] = if orbs.len() == 1 {
+            &[VV_LABEL]
+        } else {
+            &VV_SPIN_LABELS
+        };
+        for ((o, &r), label) in orbs.iter().zip(vv).zip(labels) {
             let mut next = || blocks.next().expect("two blocks per spin");
             let (b_ov, b_oo) = (next(), next());
             let vir = (o.c_vir.clone(), o.c_vir.clone());
@@ -211,7 +219,7 @@ impl<'a> Integrals<'a> {
                 nv: o.n(Space::Vir),
                 b_oo,
                 b_ov,
-                b_vv: dressed_factor_panels_built(on.0, on.1, vir, VV_LABEL, (r, w.build_rows))?,
+                b_vv: dressed_factor_panels_built(on.0, on.1, vir, label, (r, w.build_rows))?,
             });
         }
         Ok(Integrals::Ri(spins))

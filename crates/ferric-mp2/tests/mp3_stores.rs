@@ -325,9 +325,15 @@ fn spin_blocked_tiers_are_bitwise_equal_at_every_width() {
             "an ample budget runs at the full widths"
         );
         let cut = cut_widths(full);
-        for w in [full, cut[0], cut[1]] {
+        // Exact integrals have no `B_vv` to recompute, and each run repeats
+        // the AO transforms: two widths and two placements do.
+        let (widths, tiers) = match eri {
+            UMp3EriKind::Exact => (vec![full, cut[0]], vec![tiers[0], tiers[2]]),
+            _ => (vec![full, cut[0], cut[1]], tiers.to_vec()),
+        };
+        for w in widths {
             let (e, wm) = run(w, memory);
-            for t in tiers {
+            for &t in &tiers {
                 let (e2, wm2) = run(w, t);
                 assert_eq!(bits(&e), bits(&e2), "{kind} {eri:?} {w:?} {t:?}");
                 assert!(w_bits(&wm) == w_bits(&wm2), "{kind} {eri:?} {w:?} {t:?}");

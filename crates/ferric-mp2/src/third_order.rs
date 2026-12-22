@@ -417,6 +417,13 @@ fn mo_chunk_rows(naux: usize, held: usize) -> usize {
     chunk + if held < chunk { held } else { 0 }
 }
 
+/// What a `B_vv` producer holds beside its rows: its own two copies of the
+/// `nbas × nv` virtual coefficients, and one worker's half-transformed and
+/// transformed row.
+fn vv_producer_elems(nbas: usize, nv: usize) -> usize {
+    nv.saturating_mul(nbas.saturating_mul(3).saturating_add(nv))
+}
+
 /// Elements of the RI setup beside the metric's own factorization, for the
 /// spins `(no, nv, tier of B_vv)`: `m`, the AO rows, and the larger of the
 /// pass that dresses every `B_ov`/`B_oo` and one spin's `B_vv` build.
@@ -441,7 +448,9 @@ pub(crate) fn setup_elems(
         }
         let whole = tier == Tier::Memory && w.vv_rows >= naux;
         let band = if whole { 0 } else { w.build_rows.min(naux) };
-        (mo_chunk_rows(naux, held) + band).saturating_mul(nv.saturating_mul(nv))
+        (mo_chunk_rows(naux, held) + band)
+            .saturating_mul(nv.saturating_mul(nv))
+            .saturating_add(vv_producer_elems(nbas, nv))
     };
     let vv_build = spins.iter().map(vv_build).max().unwrap_or(0);
     naux.saturating_pow(2)
@@ -451,7 +460,8 @@ pub(crate) fn setup_elems(
 
 /// Elements the producers of the recomputed `B_vv` of `spins` hold for the
 /// whole run: `L⁻¹`, one AO block, a chunk of MO rows and one dressed panel
-/// (the producers run one at a time, but each keeps its own panel). 0 when
+/// (the producers run one at a time, but each keeps its own panel and
+/// coefficients). 0 when
 /// none is recomputed.
 pub(crate) fn recompute_elems(
     spins: &[(usize, usize, Tier)],
@@ -465,8 +475,10 @@ pub(crate) fn recompute_elems(
     };
     let held = ao_rows_held(naux, w, true);
     let panels: usize = out.iter().map(nvv).sum();
+    let own: usize = out.iter().map(|s| vv_producer_elems(nbas, s.1)).sum();
     naux.saturating_pow(2)
         .saturating_add(held.saturating_mul(nbas.saturating_pow(2)))
         .saturating_add(mo_chunk_rows(naux, held).saturating_mul(widest))
         .saturating_add(w.vv_rows.min(naux).saturating_mul(panels))
+        .saturating_add(own)
 }

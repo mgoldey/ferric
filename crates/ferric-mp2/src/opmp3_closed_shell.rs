@@ -1373,11 +1373,14 @@ mod tests {
 
     /// The RI setup charges what is alive in it: `L^-1`, the AO rows and a
     /// chunk of MO rows (`naux` here: one chunk), the `B_vv` rows being built
-    /// unless they become the store, and no store that does not exist yet.
+    /// unless they become the store, the producer's two copies of the virtual
+    /// coefficients with its two row buffers, and no store that does not exist
+    /// yet.
     #[test]
     fn setup_charges_the_mo_chunk_and_no_store_not_yet_formed() {
         let CsOpmp3Shape { nv, nbas, naux, .. } = SHAPE;
         let (nvv, a2) = (nv * nv, naux * naux);
+        let own = 2 * nbas * nv + nbas * nv + nvv;
         let setup = |w: CsOpmp3Widths, t: &[Tier]| {
             let (plan, _) = cs_opmp3_memory_plan(SHAPE, w, usize::MAX, t);
             term(&plan, "RI setup")
@@ -1386,7 +1389,7 @@ mod tests {
         // T1 and R in memory are charged for the whole run: credited here.
         assert_eq!(
             setup(whole, &[]),
-            a2 + naux * nbas * nbas + naux * nvv - 2 * SHAPE.oovv()
+            a2 + naux * nbas * nbas + naux * nvv + own - 2 * SHAPE.oovv()
         );
         // Off memory: two T1 panels, two R slabs and two B_vv panels credited;
         // integral-direct AO rows come with their own MO rows.
@@ -1399,7 +1402,7 @@ mod tests {
         };
         assert_eq!(
             setup(banded, &[Tier::Disk, Tier::Disk, Tier::Disk]),
-            a2 + 20 * nbas * nbas + (naux + 20 + 21) * nvv - (10 + 2 + 14) * nvv
+            a2 + 20 * nbas * nbas + (naux + 20 + 21) * nvv + own - (10 + 2 + 14) * nvv
         );
     }
 

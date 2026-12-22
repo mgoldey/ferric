@@ -3206,6 +3206,23 @@
     },
     "universe": {
      "kind": "attribute"
+    },
+    "within": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "points"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "centre"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "r"
+      }
+     ]
     }
    }
   },
@@ -4563,6 +4580,105 @@
      ]
     },
     "spreads": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "PackedLadder": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "b_vv"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "tau"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "rows"
+    },
+    {
+     "default": "'memory'",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "tier"
+    },
+    {
+     "default": "'pp ladder'",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "what"
+    }
+   ],
+   "members": {
+    "add_into": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "out"
+      },
+      {
+       "default": "0",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "ij0"
+      }
+     ]
+    },
+    "no": {
+     "kind": "attribute"
+    },
+    "nv": {
+     "kind": "attribute"
+    },
+    "panel_rows": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "nv"
+      }
+     ]
+    },
+    "tier": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "PairIndex": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "nocc"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "pairs"
+    }
+   ],
+   "members": {
+    "get": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "a"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "b"
+      }
+     ]
+    },
+    "nocc": {
      "kind": "attribute"
     }
    }
@@ -6232,6 +6348,106 @@
     }
    }
   },
+  "SparsePanels": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "map"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "producer"
+    },
+    {
+     "default": "1",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "inner"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "residency"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "panel_rows"
+    }
+   ],
+   "members": {
+    "kept_panels": {
+     "kind": "attribute"
+    },
+    "panel": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "k"
+      }
+     ]
+    },
+    "panel_rows": {
+     "kind": "attribute"
+    },
+    "panels": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "tier": {
+     "kind": "attribute"
+    },
+    "to_numpy": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      }
+     ]
+    },
+    "total": {
+     "kind": "attribute"
+    },
+    "want": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "label"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "map"
+      },
+      {
+       "default": "1",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "inner"
+      },
+      {
+       "default": "1",
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "panel_rows"
+      },
+      {
+       "default": "True",
+       "kind": "KEYWORD_ONLY",
+       "name": "recomputable"
+      }
+     ]
+    }
+   }
+  },
   "SplitRiJ": {
    "constructor": null,
    "members": {
@@ -6585,6 +6801,155 @@
     },
     "tensor": {
      "kind": "attribute"
+    }
+   }
+  },
+  "TileMap": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "rows"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "cols"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "bounds"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "thresh"
+    }
+   ],
+   "members": {
+    "bound": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "rt"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "ct"
+      }
+     ]
+    },
+    "col_runs": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "rt"
+      }
+     ]
+    },
+    "cols": {
+     "kind": "attribute"
+    },
+    "dense": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "rows"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "cols"
+      }
+     ]
+    },
+    "from_tile_bounds": {
+     "kind": "static",
+     "signature": [
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "rows"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "cols"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "bounds"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "thresh"
+      }
+     ]
+    },
+    "kept_elems": {
+     "kind": "attribute"
+    },
+    "kept_fraction": {
+     "kind": "attribute"
+    },
+    "rows": {
+     "kind": "attribute"
+    }
+   }
+  },
+  "Tiling": {
+   "constructor": [
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "n"
+    },
+    {
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "width"
+    },
+    {
+     "default": "None",
+     "kind": "POSITIONAL_OR_KEYWORD",
+     "name": "offsets"
+    }
+   ],
+   "members": {
+    "edges": {
+     "kind": "attribute"
+    },
+    "n": {
+     "kind": "attribute"
+    },
+    "scaled": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "inner"
+      }
+     ]
+    },
+    "tile_of": {
+     "kind": "method",
+     "signature": [
+      {
+       "kind": "POSITIONAL_ONLY",
+       "name": "self"
+      },
+      {
+       "kind": "POSITIONAL_OR_KEYWORD",
+       "name": "i"
+      }
+     ]
     }
    }
   },
@@ -7553,6 +7918,31 @@
     "name": "cosx_grid"
    }
   ],
+  "cs_ccsd_plan": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "shape"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "'auto'",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ladder"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ri_ladder_block"
+   },
+   {
+    "default": "6",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "diis_subspace"
+   }
+  ],
   "d3bj_energy": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
@@ -7745,7 +8135,7 @@
     "name": "r0"
    },
    {
-    "default": "64",
+    "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "direct_block"
    },
@@ -7753,6 +8143,11 @@
     "default": "'B(P|pq)'",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "what"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "build_rows"
    }
   ],
   "dressed_mo_blocks": [
@@ -7831,6 +8226,17 @@
     "default": "0.0",
     "kind": "KEYWORD_ONLY",
     "name": "beta"
+   }
+  ],
+  "empty_shell_pairs": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "ints"
+   },
+   {
+    "default": "1e-14",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "precision"
    }
   ],
   "esp_at_atoms": [
@@ -7963,6 +8369,24 @@
     "name": "memory_budget_gb"
    }
   ],
+  "form_rows": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "store"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "r0"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "n"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "producer"
+   }
+  ],
   "gpu_status": [],
   "gw_screened_elements_rows": [
    {
@@ -8043,6 +8467,20 @@
     "default": "False",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "strict"
+   }
+  ],
+  "ladder_block_elems": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
    }
   ],
   "lowdin_charges": [
@@ -8170,6 +8608,22 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "n"
+   }
+  ],
+  "pair_domains": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "centers"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "pair_cutoff"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "coupling_cutoff"
    }
   ],
   "resp_charges": [
@@ -8305,9 +8759,48 @@
     "default": "None",
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "out"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
    }
   ],
   "ri_ladder_scratch_elems": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "no"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "blk"
+   }
+  ],
+  "ri_ladder_undressed": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "b_vv"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "tau"
+   },
+   {
+    "default": "16",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "blk"
+   },
+   {
+    "default": "None",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "start"
+   }
+  ],
+  "ri_ladder_undressed_scratch_elems": [
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "no"
@@ -16697,6 +17190,38 @@
     "name": "rows"
    }
   ],
+  "split_ao_source": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "naux"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "nao"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "whole_bytes"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "resident_bytes"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "budget_bytes"
+   },
+   {
+    "default": "0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "chunk_bytes"
+   },
+   {
+    "default": "0",
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "floor_bytes"
+   }
+  ],
   "storage_policy": [],
   "strict_slab": [
    {
@@ -16718,6 +17243,26 @@
    {
     "kind": "POSITIONAL_OR_KEYWORD",
     "name": "k"
+   }
+  ],
+  "submatrix": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "a"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "rows"
+   },
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "cols"
+   }
+  ],
+  "subspace_union": [
+   {
+    "kind": "POSITIONAL_OR_KEYWORD",
+    "name": "spaces"
    }
   ],
   "syrk_upper_accumulate": [
