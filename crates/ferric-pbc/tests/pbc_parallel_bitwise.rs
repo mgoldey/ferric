@@ -243,6 +243,13 @@ fn gamma_rhf_rsgdf_force_bitwise_canary() {
     gamma_rhf_rsgdf_force_case(&sys, &CANARY_THREADS);
 }
 
+/// H2 STO-3G, PBE: the XC pass must leave nothing behind on the ledger.
+#[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]
+#[test]
+fn gamma_uks_force_ignores_the_thread_count_at_a_tight_budget() {
+    gamma_uks_force_ignores_the_thread_count_at_a_tight_budget_body();
+}
+
 /// Canary of `gamma_rhf_rsgdf_stress_is_bitwise_across_threads_and_vs_serial_walks`:
 /// the same H2 system.
 #[ignore = "tier medium (10-60s): CI runs it when an affected crate changes (scripts/ci_test_tiers.py)"]

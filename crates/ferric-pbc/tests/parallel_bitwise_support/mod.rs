@@ -812,6 +812,68 @@ pub fn gamma_uks_rsgdf_force_is_bitwise_across_threads_and_vs_serial_walks_body(
     }
 }
 
+/// The Gamma UKS PBE force on RS-GDF at budgets tight enough that the G-vector
+/// chunks are sized by what the budget has left: 1 and 8 threads give the same
+/// bits, and whatever fits at 1 thread fits at 8. Catches: the XC chunks'
+/// reservation (one per live worker) staying on the ledger after the XC pass.
+pub fn gamma_uks_force_ignores_the_thread_count_at_a_tight_budget_body() {
+    let sys = gdf_sys(
+        cell_of(&[H3_ATOMS[0], H3_ATOMS[1]], cubic(4.0), 1),
+        &pyscf_sto3g_h(),
+    );
+    let dft = GammaUksConfig {
+        grid: PeriodicGridConfig {
+            neighbour_cutoff: Some(8.0),
+            ..PeriodicGridConfig::with_size(40, 50)
+        },
+        exxdiv: ExxDiv::None,
+        ..GammaUksConfig::new("PBE")
+    };
+    let r = gamma_uks(
+        &sys.cell,
+        &sys.prep,
+        &sys.hc,
+        GammaUhfIntegrals::RsGdf(&sys.gdf),
+        &dft,
+    )
+    .expect("gamma_uks");
+    assert!(r.scf.converged);
+    let run = |threads: usize, budget: usize| {
+        in_pool(threads, || {
+            gamma_uks_gradient_rsgdf(
+                &sys.cell,
+                &sys.prep,
+                &grad_hcore_cfg(),
+                &sys.hc,
+                &sys.src(),
+                &r.scf,
+                &dft,
+                &GammaGradConfig {
+                    budget_bytes: Some(budget),
+                    ..Default::default()
+                },
+            )
+        })
+    };
+    // The least budget one thread runs in, to 1 %.
+    let (mut lo, mut hi) = (1usize, AMPLE);
+    while hi - lo > hi / 100 {
+        let mid = lo + (hi - lo) / 2;
+        if run(1, mid).is_ok() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    for budget in [hi, hi + hi / 8, hi + hi / 4, hi + hi / 2] {
+        // `hcore::G_CHUNK_BYTES`: below it the chunk budget is what is left.
+        assert!(budget < 64 << 20, "vacuous: {budget} bytes is not tight");
+        let one = run(1, budget).expect("fits at one thread");
+        let many = run(8, budget).expect("fits at one thread, so it must fit at 8");
+        assert_gamma_grad_bitwise(&many, &one, &format!("8 vs 1 thread at {budget} bytes"));
+    }
+}
+
 /// The RS-GDF stress: SR attraction strain + fit SR 3-centre and metric
 /// strain walks, bitwise across threads and vs the serial walks.
 pub fn gamma_rhf_rsgdf_stress_is_bitwise_across_threads_and_vs_serial_walks_body() {
