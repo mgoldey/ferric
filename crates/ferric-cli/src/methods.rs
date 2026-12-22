@@ -197,6 +197,13 @@ pub(crate) enum OpenShellSolve {
     GwReference,
 }
 
+impl OpenShellSolve {
+    /// Whether the solve pins the occupations by maximum overlap.
+    pub fn pins_occupations(self) -> bool {
+        matches!(self, Self::UhfMom | Self::GwReference)
+    }
+}
+
 /// What an omitted `[scf] jk` means.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OmittedJkRule {
@@ -230,6 +237,22 @@ pub(crate) struct Periodic {
 }
 
 impl MethodEntry {
+    /// The gradient runs on a four-centre or an RI-JK reference, by `[scf] jk`.
+    pub fn gradient_takes_scf_jk(&self) -> bool {
+        matches!(
+            self.gradient_reference,
+            GradientReference::ExactOrRiJk | GradientReference::Optimized
+        )
+    }
+
+    /// The gradient solves its reference SCF itself, at each geometry.
+    pub fn gradient_solves_reference(&self) -> bool {
+        matches!(
+            self.gradient_reference,
+            GradientReference::ExactOrRiJk | GradientReference::FourCentre
+        )
+    }
+
     /// An SCF energy is the run's result: `rhf`, `uhf`, `rohf`, `ksdft`.
     pub fn is_scf(&self) -> bool {
         matches!(self.functional, Functional::Dft(_))

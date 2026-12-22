@@ -4382,11 +4382,8 @@ fn is_mp2_gradient(kind: &str, task: &str) -> bool {
 /// (`ferric_mp2::oo_rimp2_gradient::oo_ri_mp2_gradient` for OO-RI-MP2).
 pub(crate) fn scf_jk_governs(kind: &str, task: &str) -> bool {
     let m = methods::entry(kind);
-    let gradient = matches!(
-        m.gradient_reference,
-        GradientReference::ExactOrRiJk | GradientReference::Optimized
-    );
-    m.scf_jk.is_some() && (task == "energy" || (gradient && is_gradient_task(task)))
+    let gradient = m.gradient_takes_scf_jk() && is_gradient_task(task);
+    m.scf_jk.is_some() && (task == "energy" || gradient)
 }
 
 /// The resolved `jk` routes a method refuses: OO-RI-MP2 has no COSX route
@@ -4447,10 +4444,7 @@ impl OmittedJk {
 /// (`ferric_scf::scf_jk::ReferenceScf`, carried by `ScfJk` and
 /// `ferric_rpa::gradient::RpaGradientRoute`).
 pub(crate) fn re_solves_reference(kind: &str, task: &str) -> bool {
-    matches!(
-        methods::entry(kind).gradient_reference,
-        GradientReference::ExactOrRiJk | GradientReference::FourCentre
-    ) && is_gradient_task(task)
+    methods::entry(kind).gradient_solves_reference() && is_gradient_task(task)
 }
 
 impl Config {

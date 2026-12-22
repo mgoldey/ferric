@@ -2712,10 +2712,7 @@ impl ReferenceRoute {
 /// `mp2-v` (it prevents orbital reordering on open-shell atoms).
 fn open_shell_reference_config(method: &str, rhf_config: &RhfConfig) -> RhfConfig {
     let mut uhf_cfg = rhf_config.clone();
-    if matches!(
-        methods::entry(method).open_shell,
-        OpenShellSolve::UhfMom | OpenShellSolve::GwReference
-    ) {
+    if methods::entry(method).open_shell.pins_occupations() {
         uhf_cfg.mom_after_iter = 5;
     }
     uhf_cfg
