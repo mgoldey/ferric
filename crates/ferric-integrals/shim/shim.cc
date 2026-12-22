@@ -22,13 +22,14 @@
 #include <limits>
 
 #ifdef _WIN32
+#include <filesystem>
 // Declared here rather than via <windows.h>, whose min/max macros break Eigen.
 extern "C" __declspec(dllimport) unsigned long __stdcall GetEnvironmentVariableA(
     const char *name, char *buffer, unsigned long size);
 #endif
 
 // Environment lookup for the shim's knobs (FERRIC_SHELLPAIR_CACHE,
-// FERRIC_TERF_TABLE_DIR, ...). On Windows the CRT's getenv reads a copy of the
+// FERRIC_TERF_PTS_DIV, ...). On Windows the CRT's getenv reads a copy of the
 // environment taken at process start, so a variable set later through Rust's
 // std::env::set_var or the Win32 API (Python's os.environ also updates that
 // block) was invisible to the shim. GetEnvironmentVariableA reads the live
@@ -1981,7 +1982,13 @@ namespace {
 // pts is used to set the grid spacing (delta = 1/pts) and S_max/s_max.
 bool load_terfc_table(const std::string &path, int pts, double S_max, double s_max,
                       TerfcTable &out) {
+#ifdef _WIN32
+    // The path is UTF-8 (ferric-integrals/src/terf_tables.rs); a narrow path
+    // would be read in the ANSI code page.
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+#else
     std::ifstream f(path, std::ios::binary);
+#endif
     if (!f) return false;
     int32_t hdr[4];
     f.read(reinterpret_cast<char *>(hdr), sizeof(hdr));
@@ -2017,12 +2024,11 @@ bool load_terfc_table(const std::string &path, int pts, double S_max, double s_m
     return true;
 }
 
-// Table directory resolution: explicit arg > env FERRIC_TERF_TABLE_DIR.
-std::string resolve_table_dir(const char *table_dir) {
-    if (table_dir && table_dir[0] != '\0') return std::string(table_dir);
-    const char *env = ferric_getenv("FERRIC_TERF_TABLE_DIR");
-    if (env && env[0] != '\0') return std::string(env);
-    return std::string();
+// The caller's table directory, empty if null. The lookup (argument,
+// FERRIC_TERF_TABLE_DIR, process default) is in ferric-integrals'
+// src/terf_tables.rs; the shim gets its result.
+std::string table_dir_arg(const char *table_dir) {
+    return table_dir ? std::string(table_dir) : std::string();
 }
 
 // Process-global cache of the loaded table set, keyed by directory.
@@ -2031,6 +2037,7 @@ std::shared_ptr<TerfcTableSet> g_terfc_tables;   // last loaded set
 std::string                    g_terfc_dir;      // its directory
 
 std::shared_ptr<TerfcTableSet> get_terfc_tables(const std::string &dir) {
+    if (dir.empty()) return nullptr;
     std::lock_guard<std::mutex> lock(terfc_tables_mutex);
     if (g_terfc_tables && g_terfc_dir == dir) return g_terfc_tables;
     auto set = std::make_shared<TerfcTableSet>();
@@ -4598,7 +4605,7 @@ void transform_cart_to_pure4(const Shell &shA, const Shell &shB,
 extern "C" double scf_terfc_debug_interp_G(const char *dir, double S, double s,
                                            int m, int n) {
     try {
-        auto set = get_terfc_tables(resolve_table_dir(dir));
+        auto set = get_terfc_tables(table_dir_arg(dir));
         if (!set) return std::nan("");
         double out = 0.0;
         if (!interp_G(*set, S, s, m, n, out)) return std::nan("");
@@ -4730,9 +4737,7 @@ extern "C" scf_engine *scf_engine_create_terfc_3center(double r0, double omega,
     (void)max_nprim;
     std::lock_guard<std::mutex> lock(libint_ctor_mutex);
     try {
-        std::string dir = resolve_table_dir(table_dir);
-        if (dir.empty()) return nullptr;
-        auto tables = get_terfc_tables(dir);
+        auto tables = get_terfc_tables(table_dir_arg(table_dir));
         if (!tables) return nullptr;
         auto *out = new (std::nothrow) scf_engine{Engine()};
         if (!out) return nullptr;
@@ -5238,7 +5243,7 @@ extern "C" int scf_terf_gm_eval_matches_terf_aux(const char *table_dir,
                                                  int *mismatches,
                                                  double *worst_abs_diff) {
     try {
-        auto set = get_terfc_tables(resolve_table_dir(table_dir));
+        auto set = get_terfc_tables(table_dir_arg(table_dir));
         if (!set) return SCF_EINVAL;
         int compared = 0, bad = 0;
         double worst = 0.0;
@@ -5377,7 +5382,7 @@ extern "C" scf_engine *scf_engine_create_terf_libint2(double r0, double omega,
     }
     std::lock_guard<std::mutex> lock(libint_ctor_mutex);
     try {
-        auto tables = get_terfc_tables(resolve_table_dir(table_dir));
+        auto tables = get_terfc_tables(table_dir_arg(table_dir));
         if (!tables) {                     // tables missing => fail loudly
             st = SCF_EUNSUPPORTED;
             return nullptr;
@@ -5443,7 +5448,7 @@ extern "C" int scf_terf_libint2_hook_probe(const char *table_dir, double rho,
                                            double r0, double *Gm, int gm_len) {
     try {
         if (!Gm || mmax < 0 || gm_len < mmax + 1) return SCF_EINVAL;
-        auto set = get_terfc_tables(resolve_table_dir(table_dir));
+        auto set = get_terfc_tables(table_dir_arg(table_dir));
         if (!set) return SCF_EUNSUPPORTED;
         TerfHookTablesScope scope(set.get());   // what libint2's caller publishes
         try {
@@ -5536,7 +5541,7 @@ extern "C" int scf_terf_libint2_vs_md_eri3(const scf_basis *obs,
 extern "C" int scf_terf_interp_accuracy(const char *table_dir, int mmax,
                                         double *worst_rel) {
     try {
-        auto set = get_terfc_tables(resolve_table_dir(table_dir));
+        auto set = get_terfc_tables(table_dir_arg(table_dir));
         if (!set) return SCF_EINVAL;
         int n = 0; double worst = 0.0;
         double A[TERFC_DIMM], G[TERFC_DIMM];
