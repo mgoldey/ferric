@@ -636,25 +636,37 @@ fn ineligible(src: &ThreeIndexSource, ctx: Option<&ParallelContext>) -> Option<&
     None
 }
 
+/// The J route's name in the record of choices.
+const ROUTE_SITE: &str = "gpu-ri-j";
+const CPU_ROUTE: &str = "CPU, f64";
+
 /// J is built before K every iteration, so J's upload would take the card first.
 /// When the same SCF's DF-K (`k_reserve` device bytes) would no longer fit next to
-/// J, J stays on the CPU: the dressed K tensor is the larger device win.
+/// J, J stays on the CPU: the dressed K tensor is the larger device win. Decided
+/// from the device plan first (see [`DevicePool::choose`]) and recorded; the CPU
+/// build is f64 with the same fit, so only the last digits can move. Without a
+/// DF-K, a tensor that does not fit is recorded here and refused by the upload.
+/// `Err` is why J yields; `Ok` is whether the tensor fits.
 fn yields_to_k(
     pool: &DevicePool,
     src: &ThreeIndexSource,
     k_reserve: usize,
     precision: DfjPrecision,
-) -> Option<String> {
-    if k_reserve == 0 {
-        return None;
-    }
-    let pair = pair_len(src.nao()).ok()?;
-    let need = resident_bytes_with(src.band_naux(), pair, precision).ok()?;
-    (pool.available_bytes() < need.saturating_add(k_reserve)).then(|| {
-        format!(
+) -> Result<bool, String> {
+    let need = pair_len(src.nao())
+        .and_then(|pair| resident_bytes_with(src.band_naux(), pair, precision))
+        .map_err(|e| one_line(&e))?;
+    let fits = pool.choose(
+        ROUTE_SITE,
+        ("device", CPU_ROUTE),
+        need.saturating_add(k_reserve),
+    );
+    if !fits && k_reserve > 0 {
+        return Err(format!(
             "the device pool cannot hold both this tensor ({need} B) and the DF-K tensor ({k_reserve} B); DF-K gets the device"
-        )
-    })
+        ));
+    }
+    Ok(fits)
 }
 
 /// The first line of an error's Display: the pool's refusal embeds a multi-line
@@ -857,10 +869,13 @@ pub fn try_build(
     }
     if matches!(slot, DeviceSlot::Untried) {
         let precision = dfj_precision();
-        if let Some(why) = yields_to_k(&pool, src, k_reserve, precision) {
-            decline(slot, &why);
-            return Ok(false);
-        }
+        let admitted = match yields_to_k(&pool, src, k_reserve, precision) {
+            Ok(fits) => fits,
+            Err(why) => {
+                decline(slot, &why);
+                return Ok(false);
+            }
+        };
         match device(info.ordinal).and_then(|dev| upload_band_resolved(&dev, &pool, src, precision))
         {
             Ok(dd) => {
@@ -875,6 +890,11 @@ pub fn try_build(
                 *slot = DeviceSlot::Ready(Box::new(dd));
             }
             Err(e) => {
+                crate::df_k_gpu::record_allocation_failure(
+                    &pool,
+                    (ROUTE_SITE, CPU_ROUTE, admitted),
+                    &e,
+                );
                 count_cpu_fallback(&e);
                 decline(slot, &one_line(&e));
                 return Ok(false);

@@ -5,10 +5,13 @@
 //! the two pool ceilings below are inputs of the table, not measurements.
 use ferric_core::basis;
 use ferric_core::gpu::device::GpuError;
+use ferric_core::gpu::pool::DevicePool;
+use ferric_core::memory::choices;
+use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_scf::df_k_gpu::{
-    chunk_plan, k_error_factor, resident_bytes, ChunkPlan, SCRATCH_BYTES_DEFAULT,
+    chunk_plan, chunk_plan_in, k_error_factor, resident_bytes, ChunkPlan, SCRATCH_BYTES_DEFAULT,
 };
 
 /// The two example pool ceilings of the table: 0.8 × 8.1e9 B (a default pool on an
@@ -61,6 +64,64 @@ fn chunk_plan_is_a_pure_function_of_shape_and_budget() {
         resident_bytes(usize::MAX / 8, 2),
         Err(GpuError::Layout(_))
     ));
+}
+
+/// What else runs on the card must not pick a route or a chunk unless the memory
+/// it left cannot hold the planned one, and then the record says so.
+///
+/// Catches: a chunk or a route read from the free bytes alone (a card with half
+/// its memory taken gave another chunk, silently), and a refusal the plan already
+/// makes reported as if free memory had caused it.
+#[test]
+fn free_device_memory_only_changes_a_choice_it_cannot_hold_and_says_so() {
+    let _s = ferric_testkit::pool::CleanSlot::acquire();
+    let shape = (558, 414, 21);
+    let row = 8 * 21 * 414;
+    let scratch = 100 * row;
+    let total = 1000 * row;
+    let changed = |site: &str| {
+        choices::snapshot()
+            .iter()
+            .find(|c| c.site == site)
+            .map(|c| (c.changed.is_some(), c.narrowed.is_some()))
+    };
+    let fresh = || install_global(MemoryPool::with_capacity_bytes(1 << 30));
+
+    for threads in [1, 4, 64] {
+        let workers = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        // Free memory anywhere above the planned chunk: the same chunk, no record.
+        fresh();
+        for free in [total, total / 2, scratch + row] {
+            let pool = DevicePool::with_planned_bytes(free, total);
+            let plan = workers.install(|| chunk_plan_in(&pool, shape, scratch, row));
+            assert_eq!(plan.unwrap().chunk, 100, "{threads} threads, {free} free");
+        }
+        assert_eq!(changed("gpu-df-k-chunk"), None);
+        // Below it: what fits, recorded as changed by live memory.
+        let pool = DevicePool::with_planned_bytes(41 * row, total);
+        let plan = workers.install(|| chunk_plan_in(&pool, shape, scratch, row));
+        assert_eq!(plan.unwrap().chunk, 40);
+        assert_eq!(changed("gpu-df-k-chunk"), Some((true, false)));
+        clear_global();
+    }
+
+    // (free, needed) -> (fits, changed by live memory, ruled out by the plan)
+    for (free, need, want) in [
+        (total / 2, total / 4, (true, false, false)),
+        (total / 2, 3 * total / 4, (false, true, false)),
+        (total / 2, 2 * total, (false, false, true)),
+        (total, 2 * total, (false, false, true)),
+    ] {
+        fresh();
+        let pool = DevicePool::with_planned_bytes(free, total);
+        let fits = pool.choose("test-route", ("device", "CPU"), need);
+        let (live, plan) = changed("test-route").expect("every choice is recorded");
+        assert_eq!((fits, live, plan), want, "{free} free, {need} needed");
+        clear_global();
+    }
 }
 
 #[test]

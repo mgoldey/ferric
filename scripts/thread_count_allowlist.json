@@ -380,15 +380,10 @@
       "class": "H",
       "reason": "admission of one worker's planes, then the worker width"
     },
-    "crates/ferric-scf/src/df_j_gpu.rs": {
-      "count": 1,
-      "class": "D",
-      "reason": "open: device memory decides whether J runs on the GPU"
-    },
     "crates/ferric-scf/src/df_k_gpu.rs": {
       "count": 2,
-      "class": "D",
-      "reason": "open: device memory sets the aux chunk and whether an f64 copy joins the f32 one"
+      "class": "N",
+      "reason": "narrows the aux chunk the device plan chose, only when the free memory cannot hold it; recorded"
     },
     "crates/ferric-scf/src/driver.rs": {
       "count": 1,
