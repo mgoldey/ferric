@@ -77,7 +77,7 @@ use ferric_integrals::shell_pairs::Triangle;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_mp2::metric_factor::{signed_split, MetricFactor};
 use ferric_mp2::mo_factors::MoPair;
-use ferric_scf::{ScfResult, Spin};
+use ferric_scf::{PreparedAux, ScfResult, Spin};
 use ndarray::{s, Array1, Array2, Zip};
 
 /// One RPA correlation-energy variant. See the module table for definitions.
@@ -888,12 +888,102 @@ const RING_SOLVE_MATRICES: usize = 10;
 /// the factor terms are `naux · (ov + o² + v²)` (the `(P|ab)` band, `naux ·
 /// v²`, is the largest), small next to the dense `(ov)²` blocks.
 pub fn rpax_peak_bytes(no: usize, nv: usize, naux: usize, op: Operator) -> usize {
-    let n = no.saturating_mul(nv);
-    let build = construction_peak_bytes(&[(no, nv)], naux, op);
-    let solve = held_elems(n, n)
-        .saturating_add(n.saturating_mul(n).saturating_mul(RING_SOLVE_MATRICES))
+    rpax_peak_bytes_dims(&[(no, nv)], naux, op)
+}
+
+/// [`rpax_peak_bytes`] for per-spin active `(occupied, virtual)` counts
+/// `dims`: one entry (restricted) or two, alpha then beta (unrestricted, whose
+/// spin-conserving and spin-flip channels have `n` and `m` excitations,
+/// `excitation_counts`; the channel solve holds its dense matrices for the
+/// larger of them).
+pub fn rpax_peak_bytes_dims(dims: &[(usize, usize)], naux: usize, op: Operator) -> usize {
+    let (n, m) = excitation_counts(dims);
+    let build = construction_peak_bytes(dims, naux, op);
+    let widest = n.max(m);
+    let solve = held_elems(n, m)
+        .saturating_add(
+            widest
+                .saturating_mul(widest)
+                .saturating_mul(RING_SOLVE_MATRICES),
+        )
         .saturating_mul(8);
     build.max(solve)
+}
+
+/// [`rpax_peak_bytes_dims`] of the open-shell [`rpax_on_uhf`] run from the
+/// molecule and the basis sizes alone, for a driver to call BEFORE the
+/// reference SCF: the occupied counts are the electron counts of `mol` and
+/// its multiplicity less `frozen_core`, the virtuals fill `nbas`. A linearly
+/// dependent basis can be refused here and admitted after the SCF, never the
+/// reverse.
+///
+/// # Errors
+///
+/// An inconsistent electron count, a frozen core that leaves nothing to
+/// correlate, or a peak over `budget_bytes`.
+pub fn rpax_preflight_uhf(
+    mol: &Molecule,
+    nbas: usize,
+    naux: usize,
+    frozen_core: usize,
+    op: Operator,
+    budget_bytes: usize,
+) -> Result<(), FerricError> {
+    let nelec = mol.nelec() as i64;
+    let two_s = mol.multiplicity as i64 - 1;
+    if two_s < 0 || nelec < two_s || (nelec + two_s) % 2 != 0 {
+        return Err(FerricError::General(format!(
+            "rpax: {nelec} electrons cannot have multiplicity {}",
+            mol.multiplicity
+        )));
+    }
+    let mut dims = [(0usize, 0usize); 2];
+    for (d, o) in dims
+        .iter_mut()
+        .zip([(nelec + two_s) / 2, (nelec - two_s) / 2])
+    {
+        let o = o as usize;
+        *d = (
+            ferric_mp2::rimp2::active_occ(o, frozen_core)?,
+            nbas.saturating_sub(o),
+        );
+    }
+    ferric_core::memory::check_alloc(
+        &format!("rpax (active occupied, virtual per spin {dims:?}, naux {naux})"),
+        rpax_peak_bytes_dims(&dims, naux, op),
+        budget_bytes,
+    )
+}
+
+/// The open-shell RPAx of the CLI and Python drivers, the sibling of the
+/// closed-shell `run_rpax` call on an RHF reference: RI [`run_rpax`] under
+/// `op` on the system `aux` was prepared on, `scf` checked against it
+/// ([`PreparedAux::check_reference`]).
+///
+/// The reference must be a converged UHF result
+/// ([`ferric_scf::semicanonical::require_converged_uhf`]). The ring problem
+/// builder also takes ROHF (semicanonicalized) orbitals and Kohn-Sham
+/// results; their exchange kernel does not make the `f_ia` terms vanish, so
+/// this entry refuses them.
+pub fn rpax_on_uhf(
+    aux: &PreparedAux<'_>,
+    op: Operator,
+    scf: &ScfResult,
+    frozen_core: usize,
+    memory_budget_bytes: Option<usize>,
+) -> Result<RpaxResult, FerricError> {
+    let sys = aux.system();
+    aux.check_reference(scf)?;
+    ferric_scf::semicanonical::require_converged_uhf(scf, "rpax (open shell)")?;
+    run_rpax(
+        sys.mol(),
+        sys.basis(),
+        RingIntegrals::Ri(aux.basis()),
+        op,
+        scf,
+        frozen_core,
+        memory_budget_bytes,
+    )
 }
 
 impl RingProblem {
@@ -1889,6 +1979,27 @@ mod tests {
             let got = r.energy(v).unwrap();
             assert!((got - e).abs() < 1e-11, "{v:?}: {got} vs brute force {e}");
         }
+        // The plasmon form of `rpax()` (the open-shell RPAx the CLI and
+        // Python expose) is RPAx-II of the dense spin-orbital problem: its
+        // spin-conserving and spin-flip channels are the diagonal blocks of
+        // the brute-force matrix, so the two agree to the eigensolver's noise.
+        let rx = u.rpax(None).unwrap();
+        let want_rpax = 0.25 * dot(&b_x, &t_x);
+        let got_rpax = rx.e_corr.unwrap();
+        assert!(
+            (got_rpax - want_rpax).abs() < 1e-10,
+            "rpax(): {got_rpax} vs brute force {want_rpax}"
+        );
+        // The unrestricted admission formula is what `rpax` charges.
+        let (nd, nx) = (u.direct.delta.len(), u.exchange_only.delta.len());
+        let widest = nd.max(nx);
+        let need = (held_elems(nd, nx) + RING_SOLVE_MATRICES * widest * widest) * 8;
+        assert_eq!(
+            rpax_peak_bytes_dims(&[(oa, va), (ob, vb)], 0, Operator::coulomb()),
+            need
+        );
+        assert!(u.rpax(Some(need)).is_ok());
+        assert!(u.rpax(Some(need - 1)).is_err());
         // RPAx-I by the same coupling-constant rule on the full space.
         let (nodes, weights) = gl_unit(8);
         let e_ac: f64 = nodes
