@@ -35,10 +35,11 @@ energy, the `F12 corr` (doubles), the `CABS singles`, the `MP2-F12 corr` and
 singles agree with Psi4 to 2e-10 Ha, and with `geminal = "stg-6g"` (Psi4's six-Gaussian
 correlation factor) the doubles agree to 1e-10 Ha and every pair of its table to 1e-9; the default exact
 Slater geminal is 4e-5 Ha (0.07 percent) from that. The MP2-F12/cc-pVDZ-F12 correlation energy (gamma 0.9,
-the matching cc-pVDZ-F12-OptRI CABS, frozen core) lands within 0.7 mEh of the cc-pVTZ/cc-pVQZ $X^{-3}$
-extrapolation of the RI-MP2 correlation energy for H2O, NH3, HF and CH4, against 9 to 19 mEh for RI-MP2/cc-pVQZ;
-another CABS changes this (a RIFIT CABS moves the water singles by about 3 mEh), and 6.4 mEh beyond it for N2 (no published N2 value was available to check it
-against). Water in cc-pVDZ-F12 costs 8.9 s of CPU with exact integrals and 1.7 s with
+the matching cc-pVDZ-F12-OptRI CABS, frozen core, without the CABS singles) lands 0 to 3.5 mEh above the cc-pVTZ/cc-pVQZ $X^{-3}$
+extrapolation of the RI-MP2 correlation energy for H2O, NH3, HF, CH4 and N2, against 9 to 19 mEh for RI-MP2/cc-pVQZ.
+The singles correct the Hartree-Fock basis error and are not part of the correlation energy, although the
+`MP2-F12 corr` line includes them; they depend on the CABS (a RIFIT CABS moves the water singles by about 3 mEh).
+No published MP2-F12 value was available to compare with. Water in cc-pVDZ-F12 costs 8.9 s of CPU with exact integrals and 1.7 s with
 `df_aux = "cc-pvtz-rifit"` (RI-MP2/cc-pVQZ: 2.4 s); dimethyl ether 760 s against 36 s. The
 STG-6G geminal has exact four-index integrals only (about 52 s for the water above). The certificate grade
 is capped at Smoke, or at Proven (narrow) for the STG-6G geminal with exact integrals.

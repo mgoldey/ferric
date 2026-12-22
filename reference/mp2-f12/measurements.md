@@ -137,3 +137,16 @@ singles). The `|mp2` records are unchanged.
 - Not done: the published-paper tables (Peterson/Adler/Werner 2008, Hill/Peterson/Knizia/Werner 2009) are
   paywalled (the publisher refuses automated clients), and Molpro's manual prints no energies, so the N2
   overshoot is not compared with a published value and stays open.
+
+## Correction 2026-12-22: the N2 overshoot was the CABS singles
+
+The errors above that include the singles compare MP2 correlation + doubles + singles with a CBS estimate of
+the correlation energy. The singles correct Hartree-Fock, so they do not belong in that comparison. Without
+them the errors against CBS(TQ) are water +2.58, NH3 +1.97, HF +3.52, CH4 +1.43, N2 -0.01 mEh.
+Psi4 1.11, N2 (1.0977 A, frozen core 2): DF-MP2 correlation -0.3736350 (TZ), -0.3987125 (QZ), -0.4091055 (5Z),
+QZ/5Z estimate -0.42001; HF -108.9808738 (cc-pVDZ-F12), -108.9927592 (5Z); MP2-F12/cc-pVDZ-F12 doubles
+-0.0649400 at F12_BETA 0.9 and -0.0648121 at 1.0, singles -0.0063811.
+
+Psi4's F12_BETA equals gamma at 1.0 only. HF molecule, cc-pVDZ-F12, one frozen core
+(`psi4_gamma_check.py`): at 0.9 the doubles are -0.0628673895 with the geminal exp(-g r)/g (ferric, exact
+Slater: -0.0628672184) and -0.0649390354 with exp(-g r) (Psi4: -0.0649390354).
