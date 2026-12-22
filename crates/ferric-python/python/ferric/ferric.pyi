@@ -10581,6 +10581,32 @@ class WidthRule:
         else ``min``."""
         ...
 
+class SumBlocks:
+    """How a sum over ``0..n`` is cut: blocks of ``block`` terms at multiples of
+    ``block``, added in order, ``outer`` terms held at a time. ``block`` decides
+    the bits, ``outer`` only memory and I/O. A budget that does not hold one
+    block narrows it."""
+
+    def __init__(
+        self, n: int, avail_bytes: int, per_term_bytes: int, block: int = 256
+    ) -> None: ...
+    @property
+    def block(self) -> int: ...
+    @property
+    def outer(self) -> int: ...
+    def spans(self) -> list[tuple[int, int]]:
+        """The ``(p0, p1)`` spans of ``0..n`` held at a time."""
+        ...
+    def blocks_in(self, p0: int, p1: int) -> list[tuple[int, int]]:
+        """The blocks inside ``[p0, p1)``, cut at multiples of ``block``."""
+        ...
+
+def numeric_budget(budget_bytes: int | None = None) -> tuple[int, str]:
+    """``(bytes, source)`` of the budget numerical choices are made from: the
+    argument, else the one set in the environment, else a fixed nominal figure.
+    Never what is free."""
+    ...
+
 def widest_fitting(max: int, fits: Callable[[int], bool]) -> int:
     """Widest ``w`` in ``1..=max`` with ``fits(w)`` (monotone; bisection), or 1."""
     ...
@@ -11000,13 +11026,15 @@ def ri_ladder_scratch_elems(no: int, nv: int, blk: int) -> int:
 def aux_panels_tgemm_acc(
     lhs: NDArray[np.float64], b: Panels, out: NDArray[np.float64]
 ) -> None:
-    """``out += lhs.T @ B``, ``B`` read one aux panel at a time; in place."""
+    """``out += lhs.T @ B``, ``B`` read one aux panel at a time and
+    summed in blocks of 128 rows; in place."""
     ...
 
 def row_panels_gemm_acc(
     w: NDArray[np.float64], t: PanelStore, out: NDArray[np.float64]
 ) -> None:
-    """``out += W @ T``, ``T`` read in its row panels; in place."""
+    """``out += W @ T``, ``T`` read in its row panels and summed in
+    blocks of 128 rows; in place."""
     ...
 
 class BOvPanels:

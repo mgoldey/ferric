@@ -276,7 +276,8 @@ impl PyPackedLadder {
 }
 
 /// `out += lhs^T @ B` with `lhs` `(naux, m)` and `B` `Panels` `(naux, n)`
-/// read one aux panel at a time, in order
+/// read one aux panel at a time and summed in blocks of 128 rows, so panels of
+/// whole blocks give the same bits at any width
 /// (`ferric_tensors::contract::panels::aux_panels_tgemm_acc`). `out` `(m, n)` is
 /// updated in place.
 #[pyfunction]
@@ -291,7 +292,8 @@ pub(super) fn aux_panels_tgemm_acc(
 }
 
 /// `out += W @ T` with `W` `(m, rows)` and `T` a `PanelStore` `(rows, n)`
-/// read in its panels, in order (`ferric_tensors::contract::panels::row_panels_gemm_acc`).
+/// read in its panels and summed as in `aux_panels_tgemm_acc`
+/// (`ferric_tensors::contract::panels::row_panels_gemm_acc`).
 /// `out` `(m, n)` is updated in place; the GIL is released.
 #[pyfunction]
 pub(super) fn row_panels_gemm_acc(
