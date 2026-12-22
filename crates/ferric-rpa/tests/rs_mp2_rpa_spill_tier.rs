@@ -79,7 +79,7 @@ use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::ScfResult;
 use ndarray::Array2;
 
-const ANG_INV: f64 = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+const ANG_INV: f64 = ferric_core::units::BOHR_INV_PER_ANG_INV;
 const BOTH: [RsMp2RpaFormulation; 2] = [
     RsMp2RpaFormulation::DeltaLr,
     RsMp2RpaFormulation::CoupledRings,

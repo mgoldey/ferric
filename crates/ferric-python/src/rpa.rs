@@ -376,7 +376,7 @@ pub(crate) fn run_rs_mp2_rpa(
     // omega is supplied in Å⁻¹; convert to Bohr⁻¹ for the operator. r0 is
     // supplied in Å and converted to Bohr for RsMp2RpaConfig (Bohr-native).
     const ANG2BOHR_R0: f64 = ANGSTROM_TO_BOHR;
-    let to_bohr = ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+    let to_bohr = ferric_core::units::BOHR_INV_PER_ANG_INV;
     let mut cfg = ferric_rpa::RsMp2RpaConfig {
         omega: omegas.as_ref().map_or(0.420, |v| v[0]) * to_bohr,
         attenuator: atten,
@@ -1143,7 +1143,7 @@ pub(crate) fn run_pdep_rpa(
     } else {
         None
     };
-    let certificate_data = ferric_mp2::certificate::with_anchor_envelope(
+    let certificate_data = ferric_core::certificate::with_anchor_envelope(
         ferric_rpa::certificate::pdep_rpa_certificate(
             &with_read_route(
                 reference_certificate(mol, &rhf, &scf_config, &basis_set.inner),

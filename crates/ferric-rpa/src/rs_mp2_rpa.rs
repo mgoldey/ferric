@@ -216,7 +216,7 @@ pub struct RsMp2RpaConfig {
 impl Default for RsMp2RpaConfig {
     fn default() -> Self {
         Self {
-            omega: 0.420 * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
+            omega: 0.420 * ferric_core::units::BOHR_INV_PER_ANG_INV,
             attenuator: Attenuator::Erf,
             r0: 3.18,
             terf_omega: None,

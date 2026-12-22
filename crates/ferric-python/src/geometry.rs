@@ -1455,7 +1455,7 @@ fn run_optimize_att_rimp2(
     }
     let scf_jk = mp2_gradient_scf_jk(k, basis_name, "att-rimp2")?;
     let att_config = ferric_mp2::attenuated::AttenuatedMp2Config {
-        omega: omega * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
+        omega: omega * ferric_core::units::BOHR_INV_PER_ANG_INV,
         scaling: 1.0,
         frozen_core: k.frozen_core.unwrap_or(0),
         screen_thresh: None,
@@ -2602,7 +2602,7 @@ fn run_frequencies_att_rimp2(
         ..Default::default()
     };
     let att_config = ferric_mp2::attenuated::AttenuatedMp2Config {
-        omega: omega * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV,
+        omega: omega * ferric_core::units::BOHR_INV_PER_ANG_INV,
         scaling: 1.0,
         frozen_core: frozen_core.unwrap_or(0),
         screen_thresh: None,

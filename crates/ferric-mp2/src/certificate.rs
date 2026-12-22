@@ -7,7 +7,9 @@
 //! changes an energy. The build stamp comes from the reference certificate
 //! (`ferric-cli` and `ferric-python` stamp it).
 
-use ferric_core::certificate::{energy_anchor, Certificate, EnergyAnchor, Grade, RunEnvelope};
+use ferric_core::certificate::{
+    energy_anchor, with_anchor_envelope, with_anchor_in_scope, Certificate, EnergyAnchor, Grade,
+};
 use ferric_core::gpu::provenance::PrecisionRecord;
 use ferric_core::mol::Molecule;
 use ferric_integrals::operator::{Operator, OperatorKind};
@@ -81,47 +83,6 @@ pub fn with_rimp2_envelope(
         return c;
     };
     with_anchor_envelope(c, a.method, mol, basis, Some(aux))
-}
-
-/// `c` with a warning for each way the run lies outside the anchor named
-/// `method` (a [`EnergyAnchor::method`], e.g. `"CCSD"`): an element of `mol`,
-/// the orbital basis `basis`, the auxiliary basis `aux` (`None` for methods
-/// without one). A `c` that does not carry that anchor (its settings are
-/// outside the anchor's scope) is returned as is: a run outside the anchor's
-/// settings has no anchor to be outside of. The grade is not changed.
-pub fn with_anchor_envelope(
-    c: Certificate,
-    method: &str,
-    mol: &Molecule,
-    basis: &ferric_core::basis::BasisSet,
-    aux: Option<&ferric_core::basis::BasisSet>,
-) -> Certificate {
-    let Some(a) = energy_anchor(method) else {
-        return c;
-    };
-    if c.measured_error.as_ref() != Some(&a.measured_error()) {
-        return c;
-    }
-    let zs: Vec<i32> = mol.atoms.iter().map(|at| at.z).collect();
-    c.with_envelope(
-        a,
-        &RunEnvelope {
-            atomic_numbers: &zs,
-            basis: Some(basis),
-            aux_basis: aux,
-            functional: None,
-        },
-    )
-}
-
-/// `c` with the anchor named `method` attached when `in_scope`. The anchors of
-/// the correlated methods other than RI-MP2 are attached by this one rule:
-/// only inside the settings their evidence test runs.
-pub fn with_anchor_in_scope(c: Certificate, method: &str, in_scope: bool) -> Certificate {
-    match energy_anchor(method) {
-        Some(a) if in_scope => c.with_energy_anchor(a),
-        _ => c,
-    }
 }
 
 /// Whether a correlation run is on an RHF `reference` with every electron

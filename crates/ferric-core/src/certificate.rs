@@ -79,7 +79,10 @@ use crate::gpu::provenance::PrecisionRecord;
 
 pub mod anchors;
 pub mod blocks;
-pub use anchors::{energy_anchor, EnergyAnchor, RunEnvelope, ENERGY_ANCHORS};
+pub use anchors::{
+    energy_anchor, with_anchor_envelope, with_anchor_in_scope, EnergyAnchor, RunEnvelope,
+    ENERGY_ANCHORS,
+};
 pub use blocks::{BasisRecord, BlockRecord, BlockUse, ElementSource, BLOCKS_CAPABILITY_PREFIX};
 
 /// Where [`METHOD_KIND_GRADES`] is copied from.

@@ -463,7 +463,7 @@ pub fn run_cas(cfg: &Config, gpu_flag: bool) -> Result<(), CliError> {
     let (energy, converged) = match plan.nevpt2 {
         None => {
             let r = casscf_on(&sys, &rhf, &cas).map_err(CliError::msg)?;
-            let cert = ferric_mp2::certificate::with_anchor_envelope(
+            let cert = ferric_core::certificate::with_anchor_envelope(
                 certified(ferric_ci::certificate::casscf_certificate(&r, &cas)),
                 "CASSCF",
                 mol,
@@ -510,7 +510,7 @@ pub fn run_cas(cfg: &Config, gpu_flag: bool) -> Result<(), CliError> {
         }
         Some(on) => {
             let run = nevpt2_on(&sys, &rhf, on, &cas).map_err(CliError::msg)?;
-            let cert = ferric_mp2::certificate::with_anchor_envelope(
+            let cert = ferric_core::certificate::with_anchor_envelope(
                 certified(ferric_ci::certificate::nevpt2_certificate(
                     on,
                     &cas,

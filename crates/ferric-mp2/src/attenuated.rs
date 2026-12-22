@@ -120,6 +120,7 @@
 use crate::rimp2::{RiMp2Config, SpinComponents};
 use crate::u_rimp2::ri_mp2_spin_components_any;
 use ferric_core::mol::Molecule;
+use ferric_core::units::BOHR_INV_PER_ANG_INV;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
@@ -148,11 +149,6 @@ pub struct AttenuatedMp2Config {
     /// [`ferric_core::memory::resolve_budget_bytes`].
     pub memory_budget_bytes: Option<usize>,
 }
-
-/// Bohr⁻¹ per Å⁻¹: an inverse length in Å⁻¹ times this is Bohr⁻¹. The same
-/// value as [`ferric_core::units::BOHR_TO_ANGSTROM`], kept under this name for
-/// the ω conversions that read it.
-pub const BOHR_INV_PER_ANG_INV: f64 = ferric_core::units::BOHR_TO_ANGSTROM;
 
 impl Default for AttenuatedMp2Config {
     fn default() -> Self {

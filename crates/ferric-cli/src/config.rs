@@ -3021,7 +3021,7 @@ impl Mp2Cfg {
             }
             // Å⁻¹ at the TOML boundary (like `omega`/`terf_omega` elsewhere),
             // Bohr⁻¹ internally.
-            cfg.omega = Some(w_ang * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV);
+            cfg.omega = Some(w_ang * ferric_core::units::BOHR_INV_PER_ANG_INV);
         }
 
         let n_radial = self.mp2v_nlc_n_radial.unwrap_or(cfg.nlc_grid.n_radial);
@@ -13802,7 +13802,7 @@ mp2v_vv10_damping = "terfc"
             ..Mp2Cfg::default()
         };
         let att = mp2.build_att_vv10_config(&water(), None).unwrap();
-        let expect_bohr_inv = 4.0 * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV;
+        let expect_bohr_inv = 4.0 * ferric_core::units::BOHR_INV_PER_ANG_INV;
         assert_eq!(att.omega, Some(expect_bohr_inv));
         // ~2.117 Bohr⁻¹; 7.56 would mean the conversion inverted.
         assert!(

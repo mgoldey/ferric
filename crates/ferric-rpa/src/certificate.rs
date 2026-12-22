@@ -3,8 +3,7 @@
 //! folded with the SCF reference ([`Certificate::for_post_scf`](ferric_core::certificate::Certificate::for_post_scf)), plus the
 //! settings of the run. The build stamp comes from the reference.
 
-use ferric_core::certificate::Certificate;
-use ferric_mp2::certificate::with_anchor_in_scope;
+use ferric_core::certificate::{with_anchor_in_scope, Certificate};
 
 use crate::config::{Chi0Backend, Chi0Sparsity, Eigensolver, PdepRpaConfig, QuadratureScheme};
 use crate::rs_mp2_rpa::Attenuator;

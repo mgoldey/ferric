@@ -184,7 +184,7 @@ better than either.
 to give Bohr⁻¹; a length in Å is divided by 0.529177. So 0.420 Å⁻¹ is
 0.2223 Bohr⁻¹, and the linked terfc width at $r_0 = 1.05$ Å is
 $\omega = 0.673$ Å⁻¹ (0.356 Bohr⁻¹). The conversion constant is
-`BOHR_INV_PER_ANG_INV` in `crates/ferric-mp2/src/attenuated.rs`.
+`BOHR_INV_PER_ANG_INV` in `crates/ferric-core/src/units.rs`.
 
 Keys are strict. `att_r0` or `att_omega` with the erfc operator is an
 error, and so is `omega` with terfc. A free `att_omega` breaks the

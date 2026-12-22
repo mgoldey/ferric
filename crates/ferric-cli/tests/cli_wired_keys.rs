@@ -1129,7 +1129,7 @@ fn rs_mp2_rpa_terf_omega_matches_the_library() {
         &ferric_rpa::RsMp2RpaConfig {
             attenuator: ferric_rpa::rs_mp2_rpa::Attenuator::Terf,
             r0: r0_ang * ANG2BOHR,
-            terf_omega: Some(w_ang * ferric_mp2::attenuated::BOHR_INV_PER_ANG_INV),
+            terf_omega: Some(w_ang * ferric_core::units::BOHR_INV_PER_ANG_INV),
             ..Default::default()
         },
     )
