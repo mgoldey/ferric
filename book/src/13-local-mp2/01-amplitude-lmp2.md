@@ -1549,7 +1549,13 @@ four reproduce canonical RI-MP2 to $4\times10^{-12}$ Ha.
   at $\varepsilon = 0$: the PCG vectors; the plan-free matvec is the
   smallest tier). Planes whose size depends on the pattern at
   $\varepsilon > 0$ are charged by the solvers when the pattern exists, so
-  a tight budget runs the cheaper tier and is not refused for them. A
+  a tight budget runs the cheaper tier and is not refused for them. The
+  PCG holds four amplitude-shaped vectors beside the pair blocks ($T$, the
+  residual, the search direction $p$ and $Ap$). When they do not fit the
+  budget, or `[memory] storage` is `"disk"` or `"recompute"`, all but $p$
+  go to scratch disk and are read a quarter at a time, which leaves two
+  vectors' worth in memory and gives the same bits
+  (`ferric-mp2/src/ragged.rs::pcg_tier`); `"memory"` keeps all four. A
   refusal names the tier, the bytes it needs and the budget. The check
   admits a run at exactly the minimum it reports
   (`crates/ferric-mp2/tests/local_memory_check.rs`,

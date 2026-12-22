@@ -10323,6 +10323,7 @@ mod local_printout_tests {
                 stage3_scratch_bytes: 52,
                 pair_block_bytes: 53,
                 pcg_vector_bytes: 54,
+                pcg_vectors: 5,
                 exact: true,
             },
             group_concurrency: 55,

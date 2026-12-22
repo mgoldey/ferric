@@ -370,7 +370,8 @@ fn cs_t_in_ovvv_panels_is_the_in_memory_answer() {
 }
 
 /// Local LinLCCD: the AO tensor behind the global route's whitened ladder
-/// blocks, and the RI strips of the integral-direct route.
+/// blocks, the RI strips of the integral-direct route, and on both the vectors
+/// of the amplitude solve.
 #[test]
 fn local_linlccd_energies_are_the_same_bits_on_every_tier() {
     let w = water("6-31g");
@@ -380,15 +381,25 @@ fn local_linlccd_energies_are_the_same_bits_on_every_tier() {
         frozen_core: 1,
         ..Default::default()
     };
-    let strips = [("lmp2_direct per-occupied RI strips", Tier::Disk)];
+    let solve = [
+        ("ragged PCG residual", Tier::Disk),
+        ("ragged PCG amplitudes", Tier::Disk),
+        ("ragged PCG A p", Tier::Disk),
+    ];
+    let global = [&[AO][..], &solve].concat();
+    let direct = [
+        &[("lmp2_direct per-occupied RI strips", Tier::Disk)][..],
+        &solve,
+    ]
+    .concat();
     for variant in [LadderVariant::Hh, LadderVariant::Full] {
-        assert_tiers_agree(&format!("local LinLCCD {variant:?}"), &[AO], || {
+        assert_tiers_agree(&format!("local LinLCCD {variant:?}"), &global, || {
             let r = amplitude_linlccd(&w.mol, &w.obs, &obs_bs, &w.dfbs, op, &w.rhf, &cfg, variant);
             vec![r.unwrap().e_corr]
         });
         assert_tiers_agree(
             &format!("direct local LinLCCD {variant:?}"),
-            &strips,
+            &direct,
             || {
                 let dcfg = DirectConfig::default();
                 let r = amplitude_linlccd_direct(

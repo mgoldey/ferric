@@ -62,6 +62,10 @@ $N_{\mathrm{aux}}n_{\mathrm{bas}}^2$ while the ladder integrals are built,
 the hh Gram $n_o^4$, and for `Full` the whitened $N_{\mathrm{aux}}n_v^2$
 block. The same planes are debited from the memory pool when they are
 built.
+The solve streams its output pair by pair, and its vectors follow the same
+rule as local MP2's: all in memory, or all but the search direction on
+scratch disk when the budget beside the ladder blocks and the pair blocks is
+short, with the same bits.
 
 **The trivial limit.** $\epsilon = 0$ keeps every amplitude, the masked
 equations are the full spatial equations, and the solve reproduces exact

@@ -85,7 +85,7 @@ use ferric_scf::result::ScfResult;
 use crate::boys::boys_localize_checked;
 use crate::ragged::{
     check_swap_closed, lanczos_kappa, matvec_indexed, matvec_planned, pair_blocks_screened,
-    solve_ragged_budgeted_steered, BudgetedSolve, MatvecPath, PairBlock, Ragged, SolvePlan,
+    solve_ragged_stored_steered, BudgetedSolve, MatvecPath, PairBlock, Ragged, SolvePlan,
 };
 use crate::rimp2::{
     active_occ, eri3_budget_bytes, eri3_mo_ov_blocked, metric_inverse_sqrt, ri_mp2, RiMp2Config,
@@ -1332,7 +1332,7 @@ pub fn amplitude_lmp2(
 /// ([`crate::local_memory::local_memory_check`]). In core it runs on the
 /// global RI factor (with per-pair domain fits when `fit_radius_bohr` is
 /// set, which form no global whitened copy); at ε = 0 the PCG holds its
-/// [`crate::ragged::PCG_RESIDENT_VECTORS`] amplitude vectors beside the full
+/// [`crate::ragged::pcg_least_vectors`] amplitude vectors beside the full
 /// pair space, while the gather plan is optional (the plan-free matvec is
 /// the smallest tier). At ε > 0 the ragged sets scale with the pattern and
 /// the integral-direct strips with the locality maps; both are charged when
@@ -1391,7 +1391,7 @@ impl crate::local_memory::LocalMemoryModel for LocalMp2Memory {
         let amplitudes = (s.no * s.no).saturating_mul(s.nv * s.nv);
         plan.reserve(
             "exact PCG amplitude vectors",
-            crate::ragged::PCG_RESIDENT_VECTORS.saturating_mul(amplitudes),
+            crate::ragged::pcg_least_vectors(false).saturating_mul(amplitudes),
             ferric_core::memory::plan::Lifetime::Transient,
         );
         "exact (eps = 0) plan-free PCG".into()
@@ -2360,7 +2360,7 @@ pub fn solve_under_rtol_policy(
         } => (start, CgRtolSource::Strict, Some((floor, target_ha))),
     };
     let (mut rtol_used, mut tightened) = (start, false);
-    let b = solve_ragged_budgeted_steered(
+    let b = solve_ragged_stored_steered(
         rg,
         f_oo,
         start,
@@ -2374,7 +2374,7 @@ pub fn solve_under_rtol_policy(
             tightened = true;
             Some(next)
         },
-    );
+    )?;
     let (e_hylleraas, r_true) = hylleraas_energy_and_residual(rg, f_oo, b.plan(), &b.solve.t)?;
     let true_relres = if rhs_norm > 0.0 {
         r_true / rhs_norm
