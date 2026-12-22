@@ -1046,6 +1046,41 @@ impl PyAoIntegrals {
         self.log.note(self.op_use("eri", operator, omega, None));
         Ok(PyArray4::from_owned_array(py, eri))
     }
+    /// The rows `row_start..row_stop` of `eri()` over its first index, shape
+    /// (row_stop - row_start, nao, nao, nao): the producer behind the AO
+    /// tensor CASSCF and SC-NEVPT2 keep in memory, on disk or recomputed
+    /// (`ferric_mp2::ao_eri::AoEriRows`). Only the shell quartets that touch
+    /// the rows are computed, and a row has the same bits in every range.
+    /// With `Panels` it makes the tensor a stored or recomputed one.
+    #[pyo3(signature = (row_start, row_stop, operator="coulomb", omega=None))]
+    fn eri_rows<'py>(
+        &self,
+        py: Python<'py>,
+        row_start: usize,
+        row_stop: usize,
+        operator: &str,
+        omega: Option<f64>,
+    ) -> PyResult<Bound<'py, PyArray4<f64>>> {
+        let op = parse_operator(operator, omega)?;
+        let n = self.prep.nbasis();
+        if row_start >= row_stop || row_stop > n {
+            return Err(crate::errors::input_err(format!(
+                "rows {row_start}..{row_stop} are not a range within the {n} basis functions"
+            )));
+        }
+        let (prep, w) = (&self.prep, row_stop - row_start);
+        let rows = py
+            .allow_threads(|| -> Result<Array4<f64>, FerricError> {
+                let mut out = Array2::<f64>::zeros((w, n.pow(3)));
+                ferric_mp2::ao_eri::AoEriRows::new(prep, op)?.fill(row_start, out.view_mut())?;
+                out.into_shape_with_order((w, n, n, n))
+                    .map_err(|e| FerricError::General(format!("AO integral rows: {e}")))
+            })
+            .map_err(make_err)?;
+        self.log
+            .note(self.op_use("eri_rows", operator, omega, None));
+        Ok(PyArray4::from_owned_array(py, rows))
+    }
     /// 3-index ERIs (P|μν) against the auxiliary basis `aux`, shape
     /// (naux, nao, nao). Raw integrals: no metric is applied.
     #[pyo3(signature = (aux, operator="coulomb", omega=None, memory_budget_gb=None))]

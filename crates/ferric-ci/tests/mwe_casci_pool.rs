@@ -19,7 +19,7 @@
 //! Davidson bytes (high-water stays at the transform chain or zero). The
 //! predictions differ, so the tests can tell them apart.
 
-use ferric_ci::integrals::active_space_integral_elems;
+use ferric_ci::integrals::{active_space_integral_elems, active_space_integral_elems_at};
 use ferric_ci::{run_cas_ci, CasCiConfig, CasCiResult};
 use ferric_core::memory::pool::{clear_global, install_global, reserve_global, MemoryPool};
 use ferric_core::mol::Molecule;
@@ -99,6 +99,10 @@ impl Fixture {
     fn transform_peak(&self) -> usize {
         active_space_integral_elems(self.prep.nbasis(), 1 + 6) * 8
     }
+    /// The transform chain at one AO row at a time: the least it runs in.
+    fn transform_floor_peak(&self) -> usize {
+        active_space_integral_elems_at(self.prep.nbasis(), 1 + 6, 1) * 8
+    }
     /// Run under a 64 GB pool with an incumbent that leaves `room` bytes free.
     fn run_with_room(&self, room: usize) -> Result<CasCiResult, String> {
         let pool = MemoryPool::with_capacity_bytes(AMPLE);
@@ -177,16 +181,46 @@ fn a_tight_pool_shrinks_the_subspace_to_the_same_root() {
     assert!((near.e_total - full.e_total).abs() < 1e-10);
 }
 
-/// Same for the earlier gate: just under the transform peak refuses there.
+/// Same for the earlier gate: just under its peak at one AO row refuses there.
 #[test]
 fn an_incumbent_narrows_the_transform_chain_gate() {
     let _s = CleanSlot::acquire();
     let f = fixture();
     let err = expect_refusal(
-        f.run_with_room(f.transform_peak() - 1),
-        "transform room - 1 B",
+        f.run_with_room(f.transform_floor_peak() - 1),
+        "transform floor room - 1 B",
     );
     assert!(err.contains("CAS-CI dense AO ERIs"), "{err}");
+}
+
+/// Between one AO row and the whole tensor the transform runs in panels: the
+/// integrals are the one-panel ones within the rounding of the sum over the
+/// first AO index. Bar as in `integrals::tests::
+/// ppaa_papa_transform_matches_the_mixed_transforms`: two sums of `4 nbas`
+/// terms below `max|(mn|ls)| <= 5` Ha (O 1s) times column 1-norms `<= 3`.
+#[test]
+fn a_tight_budget_runs_the_transform_in_panels() {
+    let _s = CleanSlot::acquire();
+    let f = fixture();
+    let at = |budget: usize| {
+        ferric_ci::integrals::build_active_space_integrals(
+            &f.mol,
+            &f.prep,
+            &f.rhf,
+            1,
+            6,
+            Some(budget),
+        )
+    };
+    let whole = at(f.transform_peak()).unwrap();
+    let bar = 2.0 * 4.0 * f.prep.nbasis() as f64 * f64::EPSILON * 5.0 * 81.0;
+    for budget in [f.transform_peak() - 1, f.transform_floor_peak()] {
+        let cut = at(budget).unwrap();
+        for (a, b) in cut.eri.iter().zip(&whole.eri) {
+            assert!((a - b).abs() <= bar, "{a} vs {b}");
+        }
+    }
+    assert!(at(f.transform_floor_peak() - 1).is_err());
 }
 
 /// Reachability guard for both refusals: exactly the larger peak free admits

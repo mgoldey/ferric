@@ -303,8 +303,8 @@ fn uks_cpks_factored_k_matches_the_density_path() {
         Fock1Budget::unconfigured(),
     )
     .unwrap();
-    let h1 = [0, 1].map(|sp| frames[sp].to_mo_all(&first.f1[sp]));
-    let s1 = [0, 1].map(|sp| frames[sp].to_mo_all(&first.s1));
+    let h1 = [0, 1].map(|sp| first.f1_mo(sp, &frames[sp]).unwrap());
+    let s1 = [0, 1].map(|sp| first.s1_mo(&frames[sp]).unwrap());
     let aux = PreparedBasis::new(&mol, &ferric_core::basis::bundled(AUX).unwrap()).unwrap();
     let response = |density: bool| {
         let df_j = crate::df_j::DfJ::new_with_precision(

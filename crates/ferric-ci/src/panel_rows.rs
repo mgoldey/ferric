@@ -1,0 +1,129 @@
+//! How many rows of a run's two-electron integral tensor are held at once,
+//! and where the tensor lives.
+
+use ferric_core::memory::plan::{widest_fitting, Lifetime, MemoryPlan, F64_BYTES};
+use ferric_core::memory::{choices, resolve_numeric_budget};
+use ferric_core::FerricError;
+use ferric_tensors::store::{decide_all, Residency, StoreWant, Tier};
+
+/// Bytes `want` charges when read in panels: the whole tensor when one panel
+/// is all of it, else the most any tier off memory holds.
+pub(crate) fn panelled_bytes(want: &StoreWant) -> usize {
+    let tier = if want.panel_rows >= want.rows {
+        Tier::Memory
+    } else {
+        Tier::Disk
+    };
+    want.charged_elems(tier).saturating_mul(F64_BYTES)
+}
+
+/// The plan of a run that keeps one integral tensor, and where the tensor
+/// lives. `plan_for(w)` is everything else the run holds beside it when it
+/// reads `w` rows at a time, `want(w)` the tensor; `later_bytes` is the least
+/// that has to stay free of both for what the run allocates under its own
+/// plan afterwards (a CI solve, the RDMs), which decides with them but is not
+/// in the returned plan. `(rows, align)` and `explicit` are those of
+/// [`panel_rows`].
+pub(crate) fn place(
+    site: &'static str,
+    shape: (usize, usize),
+    explicit: Option<usize>,
+    (plan_for, later_bytes): (impl Fn(usize) -> MemoryPlan, usize),
+    want: impl Fn(usize) -> StoreWant,
+) -> Result<(MemoryPlan, Residency), FerricError> {
+    let live = plan_for(shape.0).budget_bytes();
+    let panel = panel_rows(site, shape, (explicit, live), |w| {
+        plan_for(w)
+            .peak_bytes()
+            .saturating_add(panelled_bytes(&want(w)))
+            .saturating_add(later_bytes)
+    });
+    let want = want(panel);
+    let mut with_later = plan_for(panel);
+    with_later.reserve(
+        "the least the stages after these integrals need",
+        later_bytes.div_ceil(F64_BYTES),
+        Lifetime::Resident,
+    );
+    let r = decide_all(&mut with_later, std::slice::from_ref(&want))?[0];
+    let mut plan = plan_for(panel);
+    plan.reserve(&want.label, want.charged_elems(r.tier), Lifetime::Resident);
+    Ok((plan, r))
+}
+
+/// Rows per panel, at most `rows` and a multiple of `align` below that, of a
+/// run whose peak is `peak(w)` bytes at `w` rows per panel. All the rows when
+/// the numeric budget of `explicit` holds the run that way, else the widest
+/// panel it holds: a panel cuts sums over the first index, so its width comes
+/// from the shape and the budget. `live_bytes` can only narrow it, where the
+/// run would otherwise be refused, and that is recorded as a change
+/// ([`choices`]).
+pub(crate) fn panel_rows(
+    site: &'static str,
+    (rows, align): (usize, usize),
+    (explicit, live_bytes): (Option<usize>, usize),
+    peak: impl Fn(usize) -> usize,
+) -> usize {
+    let rows = rows.max(1);
+    let align = align.clamp(1, rows);
+    let at = |bytes: usize| match widest_fitting(rows, |w| peak(w) <= bytes) {
+        w if w >= rows => rows,
+        w => (w / align * align).max(align),
+    };
+    let budget = resolve_numeric_budget(explicit);
+    let (want, live) = (at(budget.bytes), at(live_bytes));
+    let chosen = |w: usize| {
+        if w >= rows {
+            "integrals in one panel".to_string()
+        } else {
+            format!("integrals in panels of {w} of {rows} rows")
+        }
+    };
+    let why = |bytes: usize| {
+        format!(
+            "the run needs {:.3} GB with one panel, {:.3} GB are there",
+            peak(rows) as f64 / 1e9,
+            bytes as f64 / 1e9
+        )
+    };
+    if live < want {
+        choices::record_changed(site, chosen(live), budget, why(live_bytes));
+        return live;
+    }
+    if want < rows {
+        choices::record_narrowed(site, chosen(want), budget, why(budget.bytes));
+    } else {
+        choices::record(site, chosen(want), budget);
+    }
+    want
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The width is the whole tensor, or the widest aligned panel the set
+    /// budget holds; free memory narrows it only when it holds less.
+    #[test]
+    fn the_width_follows_the_budget() {
+        // 100 bytes beside a tensor of 40 rows of 10 bytes, two panels live
+        // when it is cut.
+        let peak = |w: usize| 100 + if w >= 40 { 400 } else { (20 * w).min(400) };
+        let at =
+            |set: usize, live: usize| panel_rows("test-rows", (40, 4), (Some(set), live), peak);
+        assert_eq!(at(500, 1 << 20), 40);
+        // 499 - 100 bytes hold 19 rows twice: 16 with the alignment.
+        assert_eq!(at(499, 1 << 20), 16);
+        assert_eq!(at(499, 499), 16);
+        // One aligned panel is the floor.
+        assert_eq!(at(1, 1 << 20), 4);
+        assert_eq!(at(500, 260), 8);
+        assert_eq!(at(260, 500), 8);
+    }
+
+    #[test]
+    fn a_cut_tensor_charges_two_panels() {
+        assert_eq!(panelled_bytes(&StoreWant::new("t", 40, 5, 40)), 1600);
+        assert_eq!(panelled_bytes(&StoreWant::new("t", 40, 5, 4)), 320);
+    }
+}

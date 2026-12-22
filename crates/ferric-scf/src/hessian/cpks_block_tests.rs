@@ -178,7 +178,10 @@ impl RksCase {
         )
         .unwrap();
         let frame = self.frame();
-        (frame.to_mo_all(&first.f1[0]), frame.to_mo_all(&first.s1))
+        (
+            first.f1_mo(0, &frame).unwrap(),
+            first.s1_mo(&frame).unwrap(),
+        )
     }
 
     fn geo(&self) -> XcGeometry<'_> {
@@ -449,8 +452,8 @@ impl UksCase {
         )
         .unwrap();
         let frames = self.frames();
-        let h1 = [0, 1].map(|sp| frames[sp].to_mo_all(&first.f1[sp]));
-        let s1 = [0, 1].map(|sp| frames[sp].to_mo_all(&first.s1));
+        let h1 = [0, 1].map(|sp| first.f1_mo(sp, &frames[sp]).unwrap());
+        let s1 = [0, 1].map(|sp| first.s1_mo(&frames[sp]).unwrap());
         let sols = solve_ucphf_blocks_of(g, &frames, &h1, &s1, block).unwrap();
         assemble_response(&h1[0], &s1[0], &sols[0], &frames[0])
             + assemble_response(&h1[1], &s1[1], &sols[1], &frames[1])

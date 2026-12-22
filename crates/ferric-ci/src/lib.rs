@@ -82,6 +82,7 @@ pub mod hci;
 pub mod integrals;
 /// Strongly contracted NEVPT2 on a CAS-CI or CASSCF reference.
 pub mod nevpt2;
+mod panel_rows;
 /// Spin-summed 1- and 2-particle reduced density matrices.
 pub mod rdm;
 /// 3-RDM, contracted 4-RDM intermediates and hole RDMs (NEVPT2 inputs).
@@ -257,7 +258,38 @@ pub fn run_cas_ci(
         n_active,
         config.memory_budget_bytes,
     )?;
+    ci_storage_notice(&config)?;
     run_cas_ci_on_integrals(ints, &config)
+}
+
+/// The CI vectors have no disk or recomputed form: a `[memory] storage` of
+/// `disk` or `recompute` is told what stays in memory (the bases, which a
+/// tight budget shortens, and the work vectors of [`solve_plan`]).
+pub(crate) fn ci_storage_notice(config: &CasCiConfig) -> Result<(), FerricError> {
+    let (n, (na, nb)) = (config.n_active, config.n_elec_active);
+    let na_str = strings::count_strings(n, na).unwrap_or(usize::MAX);
+    let nb_str = strings::count_strings(n, nb).unwrap_or(usize::MAX);
+    let ndet = na_str.saturating_mul(nb_str);
+    let plan = solve_plan(config, (na_str, nb_str));
+    ferric_tensors::store::memory_only_notice(
+        "the CI vectors of the Davidson solve (max_subspace sets their number)",
+        ndet.saturating_mul(2 * plan.max_sub + 9)
+            .saturating_mul(F64_BYTES),
+    )
+}
+
+/// The least [`run_cas_ci_on_integrals`] runs in: its plan at the smallest
+/// subspace a budget may shrink it to.
+pub(crate) fn ci_floor_bytes(config: &CasCiConfig) -> usize {
+    let (n, (na, nb)) = (config.n_active, config.n_elec_active);
+    let count = |k: usize| strings::count_strings(n, k).unwrap_or(usize::MAX);
+    let config = CasCiConfig {
+        max_subspace: config.max_subspace.min(MIN_DAVIDSON_SUBSPACE),
+        ..*config
+    };
+    solve_plan(&config, (count(na), count(nb)))
+        .plan
+        .peak_bytes()
 }
 
 /// Orbital-window checks shared by [`run_cas_ci`] and

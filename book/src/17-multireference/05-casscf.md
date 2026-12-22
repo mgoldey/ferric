@@ -442,7 +442,8 @@ Hessian at fixed RDMs.
   $X_{\mu\nu,vw} = \sum_{\lambda\sigma}(\mu\nu|\lambda\sigma)C_{\lambda v}C_{\sigma w}$,
   and then $(pu|vw) = \sum_{\mu\nu}C_{\mu p}C_{\nu u}X_{\mu\nu,vw}$ by
   GEMMs. Peak memory is $X$, $n_\text{bas}^2n_a^2$ doubles.
-- **Dense** holds the $n_\text{bas}^4$ AO block, contracts $J$ and $K$
+- **Dense** holds the $n_\text{bas}^4$ AO block (in memory, on scratch disk
+  or recomputed in panels, `[memory] storage`), contracts $J$ and $K$
   from it and transforms it by four quarter transforms
   (`integrals::transform_eri_mixed`). It is the test oracle:
   in `tests/casscf_direct.rs`, at `thresh = 0` the routes agree to
@@ -453,7 +454,7 @@ Hessian at fixed RDMs.
   with $B^P_{\mu\nu} = \sum_Q M_{PQ}(Q|\mu\nu)$, $M = L^{-1}$ and $L$ the
   Cholesky factor of the Coulomb metric $V_{PQ} = (P|Q)$, so
   $M^\mathsf{T}M = V^{-1}$ (the construction of section @sec:closed-shell-ri-mp2-density-fitting-making-affordable). It holds
-  $B$, $N_\text{aux}n_\text{bas}^2$ doubles, and nothing of size
+  $B$, $N_\text{aux}n_\text{bas}^2$ doubles in memory or on scratch disk, and nothing of size
   $n_\text{bas}^4$.
 
 On the RI route a density given in factored form $D = XWX^\mathsf{T}$ (the
