@@ -292,17 +292,9 @@ an auxiliary basis is given.
 $E_{\mathrm{NBS}}$ is second-order perturbation theory for the single
 excitations: $\langle\Phi_i^a|H|0\rangle = F^\sigma_{ia}$ in the
 semicanonical basis, squared and divided by the orbital-energy gap, which
-is negative. Frozen-core orbitals are left out. The loop of
-`SemicanonicalSpin::singles_energy` starts at the first active orbital:
-
-<!-- excerpt: ferric-mp2/src/opmp3_reference.rs::singles_energy -->
-```rust
-for i in first..self.nocc {
-    for (a, &f) in self.f_ov.row(i).iter().enumerate() {
-        e += f * f / (self.eps[i] - self.eps[self.nocc + a]);
-    }
-}
-```
+is negative. Frozen-core orbitals are left out. The sum is the one ROHF-MP2
+uses, `ferric-scf/src/singles.rs::spin_singles_energy`, derived in section
+@sec:unrestricted-ri-mp2-singles; its loop starts at the first active orbital.
 
 > **Verified equation @eq:opmp3-5** · reference energy and non-Brillouin singles
 >
@@ -325,7 +317,7 @@ for i in first..self.nocc {
 >
 > <!-- verified: id=opmp3.reference; script=scripts/opmp3_identities_sympy.py; claim=e2; runner=crates/ferric-python/tests/test_opmp3_identities_sympy.py; code=ferric-mp2/src/opmp3_reference.rs::{opmp3_reference,singles_energy}; rust_test=ferric-mp2/tests/opmp3.rs::reference_path_rebuilds_e_hf_and_e_nbs_and_matches_pyscf_rohf; registry=opmp3 -->
 
-The model has no frozen core; the loop above skips frozen orbitals by its
+The model has no frozen core; the loop skips frozen orbitals by its
 start index. The same quantities are also checked against independent
 codes: PySCF's ROHF $E_2$ and $E_3$ channels on OH, and the Q-Chem 6.4
 values of the paper's own tests for $E_{\mathrm{HF}}[\rho]$, $E_{\mathrm{NBS}}$,

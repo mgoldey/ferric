@@ -2669,13 +2669,21 @@ class RiMp2Result:
 
     @property
     def mp2_corr(self) -> float:
-        """MP2 correlation energy (always negative), Hartree."""
+        """MP2 correlation energy (always negative; the doubles), Hartree."""
+        ...
+
+    @property
+    def e_singles(self) -> float | None:
+        """Singles energy of a ROHF reference, sum |f_ia|^2/(e_i - e_a) over
+        both spins (Hartree; part of total_energy, not of mp2_corr). None for
+        an RHF or UHF reference."""
         ...
 
     @property
     def reference(self) -> str:
-        """The SCF reference: "RHF" (closed-shell RI-MP2) or "UHF"
-        (unrestricted RI-MP2, for multiplicity > 1)."""
+        """The SCF reference: "RHF" (closed-shell RI-MP2), "UHF"
+        (unrestricted RI-MP2, for multiplicity > 1) or "ROHF"
+        (run_rimp2(reference="rohf"))."""
         ...
 
     @property
@@ -6131,8 +6139,9 @@ def run_optimize(
       orbital steps and the gradient reuse (RI-J stored in f64);
       `frozen_core` must be 0; `oo_max_iter` / `oo_grad_conv` control the orbital loop, the `scf_*` kwargs its starting RHF. An
       orbital optimization that does not converge at some geometry raises.
-    - "scs-mp2": closed-shell SCS-MP2, E_HF + c_os E_os + c_ss E_ss (analytic Z-vector
-      gradient of that energy). `c_os` / `c_ss` default to 6/5 and 1/3 as in
+    - "scs-mp2": SCS-MP2, E_HF + c_os E_os + c_ss E_ss (analytic Z-vector gradient of
+      that energy), on an RHF for a singlet or a UHF for an open shell (the reference
+      follows the multiplicity; reference="uhf" on a singlet and "rohf" raise). `c_os` / `c_ss` default to 6/5 and 1/3 as in
       `run_scs_mp2`; the other kwargs as for "rimp2".
     - "att-rimp2": attenuated RI-MP2, E_HF + E_c[erfc(ωr)/r] on a Coulomb RHF, or on a
       Coulomb UHF for an open shell (reference="uhf", the default at multiplicity > 1;
@@ -6162,7 +6171,7 @@ def run_optimize(
       analytic gradient and 1e-4 for an explicit "fd". `rpa_gradient`, `n_quad`,
       `quadrature` and `trunc_thresh` raise for every other method.
 
-    "rimp2", "att-rimp2" and "scs-mp2-2terfc" also run open shells; the other
+    "rimp2", "scs-mp2", "att-rimp2" and "scs-mp2-2terfc" also run open shells; the other
     correlated methods are closed-shell only. None takes `xc`, `dispersion` or
     `solvent`; any kwarg a method does not read raises ValueError.
 
@@ -6443,10 +6452,10 @@ def run_frequencies(
     `memory_budget_gb` are as in `run_optimize` for the same method, `c_os` / `c_ss`
     (defaults 6/5 and 1/3) read by `"scs-mp2"` and `"scs-mp2-2terfc"` (whose defaults and
     `r0_bonded` / `r0_nonbonded` are those of `run_scs_mp2_2terfc`), `oo_max_iter` /
-    `oo_grad_conv` by `"oo-rimp2"` only. `"rimp2"` and `"scs-mp2-2terfc"` on an
-    open-shell molecule run a UHF reference with the unrestricted gradient (the
-    molecule's multiplicity picks it; `reference="rohf"` raises); `"scs-mp2"` and
-    `"oo-rimp2"` are closed shell only. The SCF-route kwargs
+    `oo_grad_conv` by `"oo-rimp2"` only. `"rimp2"`, `"scs-mp2"` and `"scs-mp2-2terfc"`
+    on an open-shell molecule run a UHF reference with the unrestricted gradient (the
+    molecule's multiplicity picks it; `reference="rohf"` raises); `"oo-rimp2"` is
+    closed shell only. The SCF-route kwargs
     (`xc`, `hessian`, `dispersion`, `multiplicity`, `point_charges`, `external_field`,
     the SCF controls, `scf_eri` and the density-fitting kwargs) and the other methods'
     kwargs raise. No IR intensities.
@@ -6728,6 +6737,7 @@ def run_rimp2(
     reference_file: str | None = None,
     orbitals: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
     reference_energy: float | None = None,
+    reference: str | None = None,
 ) -> RiMp2Result:
     """Resolution-of-identity (density-fitted) MP2. Exact by default.
     with_gradient=True adds the analytic gradient of total_energy
@@ -6744,6 +6754,12 @@ def run_rimp2(
     RHF reference for a singlet; UHF reference + unrestricted RI-MP2 (UMP2)
     for multiplicity > 1 (`result.reference` says which). `kappa` is
     closed-shell only and raises ValueError on an open-shell molecule.
+    `reference="rohf"` (the CLI's `[mp2] reference`; "uhf" is the default)
+    runs the open-shell molecule on a ROHF reference: the doubles use each
+    spin's semicanonical orbitals, and the singles energy
+    sum |f_ia|^2/(e_i - e_a) is `result.e_singles` and part of
+    `total_energy`. A ValueError on a singlet, with local= or with
+    with_gradient=True.
 
     `local="amplitude-threshold"` with `eps` (required, no default) runs the
     amplitude-threshold local MP2 (closed-shell; eps=0 reproduces the exact
@@ -10898,6 +10914,20 @@ class PackedLadder:
         """Add the ``(a, b)`` slabs of the pairs ``i*no + j`` from ``ij0`` on
         into ``out`` ``(n, nv, nv)`` in place."""
         ...
+
+def singles_energy(
+    mo_coeff: NDArray[np.float64],
+    fock: NDArray[np.float64],
+    nocc: int,
+    frozen_core: int = 0,
+) -> float:
+    """``sum_ia |f_ia|^2 / (e_i - e_a)`` of one spin (Hartree), from its MO
+    coefficients ``(nao, nmo)`` (``nocc`` occupied orbitals first) and AO Fock
+    matrix. The occupied and virtual Fock blocks are diagonalized here, so
+    only the two spans matter; ``frozen_core`` drops that many lowest
+    semicanonical occupied orbitals. ROHF-MP2 adds it for both spins to the
+    doubles; it is zero for a converged UHF spin channel."""
+    ...
 
 def ri_ladder_undressed(
     b_vv: PanelStore,

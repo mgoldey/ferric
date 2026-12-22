@@ -10,6 +10,14 @@
 //!   (2015), Table 2)
 //!   E = c_OS * E_OS(r0_1) + c_SS * [E_SS(r0_2) - E_SS(r0_1)], using the EXACT
 //!   `terfc` operator (2D interpolation tables), not the erfc approximation.
+//!
+//! A ROHF reference is semicanonicalized per spin
+//! ([`ferric_scf::semicanonical`]) and contributes the singles energy
+//! `E_S = Σ_σ Σ_ia |f_ia^σ|²/(ε_i − ε_a)` ([`ferric_scf::singles`]). It is a
+//! single-excitation term, neither opposite- nor same-spin, and holds no
+//! integral of the attenuated operators, so both variants add it unscaled
+//! (`ScsMp2Result::e_singles`). `c_OS = c_SS = 1` then recovers ROHF-MP2 with
+//! singles. The published coefficients were fitted to closed-shell data.
 
 use crate::rimp2::RiMp2Config;
 use crate::u_rimp2::ri_mp2_spin_components_any;
@@ -17,6 +25,7 @@ use ferric_core::mol::Molecule;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_scf::singles::{rohf_singles_energy, SinglesEnergy};
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 
@@ -52,10 +61,13 @@ impl Default for ScsMp2Config {
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct ScsMp2Result {
-    /// Total energy: E_RHF + scs_corr.
+    /// Total energy: reference energy + `scs_corr` + `e_singles`.
     pub total_energy: f64,
-    /// SCS correlation energy.
+    /// SCS correlation energy (doubles).
     pub scs_corr: f64,
+    /// Unscaled singles energy of a ROHF reference (module docs); `None` for
+    /// every other reference.
+    pub e_singles: Option<SinglesEnergy>,
     /// Opposite-spin component (possibly scaled/attenuated).
     pub e_os: f64,
     /// Same-spin component (possibly scaled/attenuated).
@@ -104,9 +116,11 @@ pub fn scs_mp2(
     };
     let sc = ri_mp2_spin_components_any(mol, obs, dfbs, Operator::coulomb(), rhf, &ri_config)?;
     let scs_corr = config.c_os * sc.e_os + config.c_ss * sc.e_ss;
+    let e_singles = rohf_singles_energy(mol, rhf, config.frozen_core)?;
     Ok(ScsMp2Result {
-        total_energy: rhf.energy + scs_corr,
+        total_energy: rhf.energy + scs_corr + SinglesEnergy::total_or_zero(e_singles),
         scs_corr,
+        e_singles,
         e_os: sc.e_os,
         e_ss: sc.e_ss,
     })
@@ -229,9 +243,11 @@ pub fn scs_mp2_2terfc(
     // energy; same structure as JCTC 11, 4159 (2015) Eq. 12 without its VV10 term).
     let e_ss = sc2.e_ss - sc1.e_ss;
     let scs_corr = config.c_os * sc1.e_os + config.c_ss * e_ss;
+    let e_singles = rohf_singles_energy(mol, rhf, config.frozen_core)?;
     Ok(ScsMp2Result {
-        total_energy: rhf.energy + scs_corr,
+        total_energy: rhf.energy + scs_corr + SinglesEnergy::total_or_zero(e_singles),
         scs_corr,
+        e_singles,
         e_os: sc1.e_os,
         e_ss,
     })

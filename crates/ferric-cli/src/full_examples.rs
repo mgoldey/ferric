@@ -405,6 +405,7 @@ fn keys() -> Vec<Key> {
         key!("mp2", "linlccd_integrals", "ri | exact", |c| c.only(&["linlccd"], s("ri"), "linlccd only")),
         key!("mp2", "rings", "needed | all", |c| c.only(&["rs-mp2-rpa"], s("needed"), "rs-mp2-rpa only")),
         key!("mp2", "kappa", "kappa-regularized MP2, Hartree^-1", |c| if c.is(&["rimp2"]) && c.energy() { Unset("plain MP2") } else { Off("exact rimp2 energies only") }),
+        key!("mp2", "reference", "uhf | rohf", |_| Off("open-shell rimp2 energies only")),
         key!("mp2", "c_os", "opposite-spin scale", |c| match c.kind.as_str() {
             "scs-mp2" => n("1.2"),
             "scs-mp2-2terfc" => n("1.27"),

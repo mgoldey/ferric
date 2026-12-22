@@ -236,6 +236,8 @@
     ],
     "optimize:scs-mp2": [
       "scs-mp2-gradient",
+      "u-ri-mp2-gradient",
+      "scs-2terfc-gradient",
       "geometry-search"
     ],
     "optimize:scs-mp2-2terfc": [
@@ -936,6 +938,9 @@
       "omega-ri",
       "omega-ri-cdd-mp2"
     ],
+    "py:singles_energy": [
+      "u-ri-mp2"
+    ],
     "py:run_adc2": [
       "adc2"
     ]
@@ -1535,11 +1540,13 @@
     },
     "u-ri-mp2": {
       "book": [
-        "book/src/10-mp2/02-unrestricted-ri-mp2.md#unrestricted-ri-mp2-energy"
+        "book/src/10-mp2/02-unrestricted-ri-mp2.md#unrestricted-ri-mp2-energy",
+        "book/src/10-mp2/02-unrestricted-ri-mp2.md#unrestricted-ri-mp2-singles"
       ],
       "scripts": [
         "scripts/mp2_variant_identities.py",
-        "scripts/mp2_family_sympy.py"
+        "scripts/mp2_family_sympy.py",
+        "scripts/rohf_singles_sympy.py"
       ]
     },
     "uhf": {

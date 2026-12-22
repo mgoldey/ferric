@@ -1500,6 +1500,10 @@ fn rohf_reference_is_accepted_and_finite() {
     assert!(r.e_c_att_mp2 < 0.0 && r.e_c_att_mp2.is_finite());
     assert!(r.e_nl_vv10 > 0.0 && r.e_nl_vv10.is_finite());
     assert!(e_aa < 0.0 && e_bb < 0.0 && e_ab < 0.0);
+    // The ROHF singles energy is part of the total (derivation: book section
+    // `unrestricted-ri-mp2-singles`); a few mHa on OH.
+    let singles = r.e_singles.expect("ROHF singles").total();
+    assert!(singles < -1e-4, "singles {singles}");
     // ROHF and UHF are different references, so the energies must differ (and
     // the variational UHF one must be lower) — a sanity check that the ROHF
     // result is not silently the UHF one.

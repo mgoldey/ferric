@@ -13,9 +13,13 @@
 //! A ROHF/ROKS reference is semi-canonicalized on entry
 //! (`ferric_scf::semicanonical::unrestricted_reference`): each spin uses the
 //! occ–occ / virt–virt eigenvectors and eigenvalues of its own Fock `F_σ`. The
-//! energy is the doubles-only UMP2 expression on those orbitals; the ROHF-MBPT
-//! single-excitation term `Σ_ia |f_ia^σ|² / (ε_i − ε_a)` (non-zero because ROHF is
-//! not a UHF stationary point) is NOT included.
+//! three blocks above are the doubles on those orbitals. Because a ROHF
+//! determinant is not a UHF stationary point, `f_ia^σ ≠ 0` and the second-order
+//! energy has a single-excitation term `E_S = Σ_σ Σ_ia |f_ia^σ|² / (ε_i − ε_a)`
+//! ([`ferric_scf::singles`]). [`u_ri_mp2`] reports it apart from the doubles
+//! (`URiMp2Result::e_singles`) and adds it to `total_energy`. `mp2_corr` and
+//! [`ri_mp2_spin_components_any`] are doubles only. A UHF reference has no such
+//! term, and a Kohn-Sham one (UKS, ROKS) gets none.
 
 use crate::rimp2::{compute_rpa_intermediates_spin, RiMp2Config, RpaIntermediates};
 use crate::worker_width::{ordered_waves, slab_waves, WorkerWidth};
@@ -24,6 +28,7 @@ use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
+use ferric_scf::singles::{rohf_singles_energy, SinglesEnergy};
 use ferric_scf::{PreparedAux, ScfResult, Spin};
 use ndarray::{Array2, Array3, Array4, ArrayView2};
 
@@ -46,9 +51,13 @@ pub struct URiMp2Components {
 pub struct URiMp2Result {
     /// Spin-resolved correlation energy.
     pub components: URiMp2Components,
-    /// UMP2 correlation energy, equal to `components.e_total` (Hartree).
+    /// UMP2 doubles correlation energy, equal to `components.e_total`
+    /// (Hartree). The singles energy of a ROHF reference is `e_singles`.
     pub mp2_corr: f64,
-    /// Reference SCF energy plus `mp2_corr` (Hartree).
+    /// Second-order singles energy of a ROHF reference; `None` for UHF and
+    /// Kohn-Sham references ([`ferric_scf::singles::rohf_singles_energy`]).
+    pub e_singles: Option<SinglesEnergy>,
+    /// Reference SCF energy plus `mp2_corr` plus `e_singles` (Hartree).
     pub total_energy: f64,
     /// Precision provenance of the correlation energy (see
     /// `RiMp2Result::precision`).
@@ -200,7 +209,9 @@ pub fn u_ri_mp2_with_op_on(
     u_ri_mp2(sys.mol(), sys.basis(), aux.basis(), op, scf, config)
 }
 
-/// Compute the U-RI-MP2 correlation energy from a UHF or ROHF reference.
+/// Compute the U-RI-MP2 correlation energy from a UHF or ROHF reference. On a
+/// ROHF reference the total includes the singles energy (module docs), which
+/// does not depend on `op`.
 ///
 /// Reuses `compute_rpa_intermediates_spin` to build per-spin
 /// `B^P_{ia,σ}` tensors (occ-vir block, dressed with V^{-1/2}).
@@ -218,6 +229,7 @@ pub fn u_ri_mp2(
             "u_ri_mp2: requires UHF or ROHF reference".into(),
         ));
     }
+    let e_singles = rohf_singles_energy(mol, scf, config.frozen_core)?;
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
     let scf: &ScfResult = &scf_view;
@@ -253,7 +265,8 @@ pub fn u_ri_mp2(
             e_total,
         },
         mp2_corr: e_total,
-        total_energy: scf.energy + e_total,
+        e_singles,
+        total_energy: scf.energy + e_total + SinglesEnergy::total_or_zero(e_singles),
         precision: probe.finish(ferric_core::gpu::provenance::RIMP2_KERNELS),
     })
 }

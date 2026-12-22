@@ -15,6 +15,12 @@
 //! correlation energies from `ri_mp2_spin_components` (closed shell) or
 //! `u_ri_mp2` (unrestricted: `E_OS = E_alpha-beta`, `E_SS = E_alpha-alpha +
 //! E_beta-beta`).
+//!
+//! A ROKS (or ROHF) reference is refused. The published open-shell energies of
+//! these functionals use UKS orbitals; on ROKS orbitals the per-spin
+//! occupied-virtual Kohn-Sham blocks do not vanish, the perturbation series
+//! gains a singles term, and the functionals' definitions do not say whether,
+//! or with what coefficient, it enters.
 
 use crate::rimp2::{ri_mp2_spin_components, RiMp2Config, SpinComponents};
 use crate::u_rimp2::u_ri_mp2;
@@ -223,7 +229,8 @@ pub fn u_mp2_double_hybrid_on(
 ///
 /// `E_OS` is the alpha-beta component of `u_ri_mp2` and `E_SS` the sum of its
 /// alpha-alpha and beta-beta components, on the UKS orbitals and orbital
-/// energies. A restricted `ks` is an error: use [`mp2_double_hybrid`].
+/// energies. A restricted `ks` is an error: use [`mp2_double_hybrid`]. So is a
+/// ROKS or ROHF one, semicanonicalized or not (module docs).
 pub fn u_mp2_double_hybrid(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -237,6 +244,7 @@ pub fn u_mp2_double_hybrid(
             last_energy: ks.energy,
         });
     }
+    ferric_scf::semicanonical::require_stationary_orbitals(ks, "MP2-based double hybrid")?;
     let ri_cfg = RiMp2Config {
         frozen_core: cfg.frozen_core,
         memory_budget_bytes: cfg.memory_budget_bytes,

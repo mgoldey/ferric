@@ -175,6 +175,7 @@ use ferric_dft::vv10::Vv10Damping;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::result::Spin;
+use ferric_scf::singles::SinglesEnergy;
 use ferric_scf::PreparedAux;
 use ferric_scf::ScfResult;
 
@@ -483,7 +484,7 @@ impl AttVv10SpinComponents {
 
 /// Energy decomposition returned by [`att_mp2_vv10`] and [`u_att_mp2_vv10`].
 ///
-/// `total` is exactly `e_hf + e_c_att_mp2 + e_nl_vv10` — asserted, not assumed
+/// `total` is exactly `e_hf + e_c_att_mp2 + e_nl_vv10 + e_singles` — asserted, not assumed
 /// (see [`AttVv10Result::components_sum_to_total`]).
 #[derive(Debug, Clone)]
 #[must_use]
@@ -493,9 +494,12 @@ pub struct AttVv10Result {
     pub e_hf: f64,
     /// Attenuated MP2 correlation energy under the configured attenuator.
     pub e_c_att_mp2: f64,
+    /// Unattenuated singles energy of a ROHF reference (see
+    /// [`u_att_mp2_vv10`]); `None` for every other reference.
+    pub e_singles: Option<SinglesEnergy>,
     /// VV10 nonlocal correlation energy, damped per [`crate::att_vv10::AttVv10Config::vv10_damping`].
     pub e_nl_vv10: f64,
-    /// `e_hf + e_c_att_mp2 + e_nl_vv10`.
+    /// `e_hf + e_c_att_mp2 + e_nl_vv10`, plus `e_singles` for ROHF.
     pub total: f64,
     /// Spin split of `e_c_att_mp2` — shape depends on the reference (see
     /// [`AttVv10SpinComponents`]).
@@ -510,11 +514,16 @@ pub struct AttVv10Result {
 }
 
 impl AttVv10Result {
-    /// Residual of the additivity identity `total − (e_hf + e_c + e_nl)`.
+    /// Residual of the additivity identity
+    /// `total − (e_hf + e_c + e_nl + e_singles)`.
     /// Exactly zero by construction; exposed so tests can assert it rather than
     /// trust it.
     pub fn components_sum_to_total(&self) -> f64 {
-        self.total - (self.e_hf + self.e_c_att_mp2 + self.e_nl_vv10)
+        self.total
+            - (self.e_hf
+                + self.e_c_att_mp2
+                + self.e_nl_vv10
+                + SinglesEnergy::total_or_zero(self.e_singles))
     }
 
     /// `true` when the (r₀, b, C) in play were used outside what the paper
@@ -596,6 +605,7 @@ pub fn att_mp2_vv10(
         rhf,
         config,
         AttVv10SpinComponents::Restricted(spin_components),
+        None,
     )
 }
 
@@ -656,9 +666,11 @@ pub fn u_att_mp2_vv10_on(
 /// Accepted. [`u_ri_mp2`] semi-canonicalizes a ROHF reference on entry
 /// (`ferric_scf::semicanonical::unrestricted_reference`): each spin uses the
 /// occ–occ / virt–virt eigenvectors and eigenvalues of its own Fock `F_σ`. The MP2
-/// half is therefore the doubles-only UMP2 expression on semi-canonical ROHF
-/// orbitals (no ROMP2 single-excitation term), and the VV10 half sees the
-/// unchanged ROHF total density.
+/// half is the UMP2 doubles on semi-canonical ROHF orbitals (`e_c_att_mp2`)
+/// plus the singles energy `Σ_σ Σ_ia |f_ia^σ|²/(ε_i − ε_a)` (`e_singles`,
+/// [`ferric_scf::singles`]), which contains no integral of the attenuated
+/// operator and is added unattenuated. The VV10 half sees the unchanged ROHF
+/// total density.
 pub fn u_att_mp2_vv10(
     mol: &Molecule,
     obs: &PreparedBasis,
@@ -699,6 +711,7 @@ pub fn u_att_mp2_vv10(
         scf,
         config,
         AttVv10SpinComponents::Unrestricted(u.components),
+        u.e_singles,
     )
 }
 
@@ -712,6 +725,7 @@ fn assemble(
     scf: &ScfResult,
     config: &AttVv10Config,
     spin_components: AttVv10SpinComponents,
+    e_singles: Option<SinglesEnergy>,
 ) -> Result<AttVv10Result, FerricError> {
     let e_c_att_mp2 = spin_components.e_total();
 
@@ -733,8 +747,9 @@ fn assemble(
     Ok(AttVv10Result {
         e_hf,
         e_c_att_mp2,
+        e_singles,
         e_nl_vv10,
-        total: e_hf + e_c_att_mp2 + e_nl_vv10,
+        total: e_hf + e_c_att_mp2 + e_nl_vv10 + SinglesEnergy::total_or_zero(e_singles),
         spin_components,
         n_nlc_points,
         reference_spin: scf.spin,

@@ -33,8 +33,9 @@ amplitudes.
 |---|---|
 | Rust | `ferric-mp2/src/u_rimp2_gradient.rs::{u_rimp2_gradient_analytical,total_u_rimp2_gradient_on}` |
 | Rust (attenuated) | `ferric-mp2/src/att_rimp2_gradient.rs::{u_att_rimp2_gradient_analytical,total_u_att_rimp2_gradient_on,u_terfc_rimp2_gradient_analytical,total_u_terfc_rimp2_gradient_on}`, `ferric-mp2/src/scs_2terfc_gradient.rs::{u_scs_mp2_2terfc_gradient_analytical,total_u_scs_mp2_2terfc_gradient_on}` |
-| CLI | `method.kind = "rimp2"`, `"att-rimp2"` (erfc or terfc) or `"scs-mp2-2terfc"` with `multiplicity > 1` and `task = "optimize"` or `"frequencies"` (UHF reference; with `[scf] jk` omitted the reference is RI-JK on the matched JK-fit set) |
-| Python | `run_optimize` or `run_frequencies` with `method="rimp2"`, `"att-rimp2"` or `"scs-mp2-2terfc"` on a UHF reference |
+| Rust (SCS-MP2) | `ferric-mp2/src/u_rimp2_gradient.rs::{u_scs_mp2_gradient_analytical,total_u_scs_mp2_gradient_on}` |
+| CLI | `method.kind = "rimp2"`, `"scs-mp2"`, `"att-rimp2"` (erfc or terfc) or `"scs-mp2-2terfc"` with `multiplicity > 1` and `task = "optimize"` or `"frequencies"` (UHF reference; with `[scf] jk` omitted the reference is RI-JK on the matched JK-fit set) |
+| Python | `run_optimize` or `run_frequencies` with `method="rimp2"`, `"scs-mp2"`, `"att-rimp2"` or `"scs-mp2-2terfc"` on a UHF reference |
 
 ## Energy weights {#u-rimp2-gradient-energy-weights}
 
@@ -299,9 +300,7 @@ $t$-quadrature of the erfc kernel and their derivatives against differences.
 >
 > <!-- verified: id=mp2.u.grad.att-erfc; script=scripts/u_att_rimp2_gradient_sympy.py; claim=U; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-mp2/src/att_rimp2_gradient.rs::u_att_rimp2_gradient_analytical; rust_test=ferric-mp2/tests/u_att_rimp2_gradient_fd.rs::oh_doublet_matches_fd_four_centre; registry=u-att-rimp2-gradient -->
 
-ROHF is refused for the reason given under Known limits. Open-shell
-`scs-mp2` (Coulomb) has no gradient: the CLI refuses it for `optimize` and
-`frequencies`.
+ROHF is refused for the reason given under Known limits.
 
 | Check | System | Measured | Bar | Test |
 |---|---|---|---|---|
@@ -352,6 +351,12 @@ $c_{\mathrm{SS}}$ and the opposite-spin products carry $c_{\mathrm{OS}}$, each
 term runs its RI response on its own cutoff, and one spin-coupled Coulomb
 Z-vector closes the summed $I^\sigma$ and $P^\sigma$.
 
+**SCS-MP2.** Open-shell `scs-mp2` is the single-term case with the Coulomb
+operator, $a = c_{\mathrm{OS}}$ and $b = c_{\mathrm{SS}}$. Its energy is
+$E_{\mathrm{UHF}} + c_{\mathrm{OS}} E_{\alpha\beta} + c_{\mathrm{SS}} (E_{\alpha\alpha} + E_{\beta\beta})$,
+and the code is `ferric-mp2/src/u_rimp2_gradient.rs::u_scs_mp2_gradient_analytical`.
+At $a = b = 1$ it is the U-RI-MP2 gradient.
+
 **Closed-shell limit.** For $\alpha \equiv \beta$,
 $E_{\alpha\beta} = E_{\mathrm{OS}}$ and
 $E_{\alpha\alpha} + E_{\beta\beta} = E_{\mathrm{SS}}$, and the reduction of
@@ -397,6 +402,8 @@ $E_{\alpha\alpha} + E_{\beta\beta} = E_{\mathrm{SS}}$, and the reduction of
 |---|---|---|---|---|
 | terfc: analytic vs Richardson FD of ferric's own `u_ri_mp2` (terfc) on a UHF | OH / 6-31G + cc-pVDZ-RI (four-centre); NH2 on RI-JK, frozen core 1 | ≤ 3.9e-9 Ha/Bohr (NH2, RI-JK) | at least 2.1e-7 Ha/Bohr | `crates/ferric-mp2/tests/u_terfc_gradient_fd.rs` |
 | SCS-MP2(2terfc): analytic vs Richardson FD of `scs_mp2_2terfc` on a UHF | OH frozen core 1; NH2 four-centre and RI-JK; 6-31G + cc-pVDZ-RI | ≤ 1.2e-9 Ha/Bohr (NH2, RI-JK) | at least 2.1e-7 Ha/Bohr | `crates/ferric-mp2/tests/u_terfc_gradient_fd.rs` |
+| SCS-MP2 (Coulomb, 6/5 and 1/3): analytic vs Richardson FD of `scs_mp2` on a UHF | OH frozen core 1; NH2 on RI-JK; 6-31G + cc-pVDZ-RI | within the bar | at least 2.1e-7 Ha/Bohr | `crates/ferric-mp2/tests/u_rimp2_gradient_fd.rs` |
+| SCS-MP2 at $c_{\mathrm{OS}} = c_{\mathrm{SS}} = 1$ vs the U-RI-MP2 gradient (`scs_unit_scaling_is_the_u_rimp2_gradient`) | NH2, both routes, frozen core | within the bar | 1e-10 Ha/Bohr | `crates/ferric-mp2/tests/u_rimp2_gradient_fd.rs` |
 | closed-shell limit vs the restricted gradient (`open_shell_terfc_gradients_match_closed_in_the_trivial_limit*`) | H2O, both routes, frozen core | terfc 8.9e-16, SCS-MP2(2terfc) 2.6e-15 Ha/Bohr (four-centre); 3.0e-15 and 3.1e-15 (RI-JK, frozen core) | 1e-10 Ha/Bohr | `crates/ferric-mp2/src/scs_2terfc_gradient.rs` |
 | one Z-vector vs the sum of single-term gradients (`open_shell_scs_2terfc_one_zvector_is_the_sum_of_its_terms`) | OH | 7.6e-14 Ha/Bohr, correlation part 2.0e-2 | 1e-10 Ha/Bohr | `crates/ferric-mp2/src/scs_2terfc_gradient.rs` |
 
@@ -416,8 +423,7 @@ Check S3 of part S proves the spin-resolved weights that
   semicanonicalization response, neither of which is built.
 - No COSX reference, no X2C, at least one $\beta$ electron. The operators are
   Coulomb, erfc and terfc.
-- SCS-MP2(2terfc) is the only spin-scaled unrestricted gradient. There is no
-  open-shell `scs-mp2` or OO-RI-MP2 gradient.
+- There is no open-shell OO-RI-MP2 gradient.
 
 ## Sources {#u-rimp2-gradient-sources}
 

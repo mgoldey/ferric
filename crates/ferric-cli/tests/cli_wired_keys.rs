@@ -992,6 +992,111 @@ fn terfc_gradient_frequencies_match_the_library() {
     );
 }
 
+/// Open-shell `scs-mp2` frequencies (OH doublet / 6-31G, one frozen core,
+/// `c_os = 1.0`, `c_ss = 0.5`) are central differences of
+/// `total_u_scs_mp2_gradient_on`. Negative control: U-RI-MP2 on the same
+/// molecule has another energy, so a dropped `c_ss` shows.
+#[test]
+fn open_shell_scs_mp2_frequencies_match_the_library() {
+    let aux = basis::bundled("cc-pvdz-ri").unwrap();
+    let g631 = basis::bundled("6-31g").unwrap();
+    let jk = ferric_scf::scf_jk::ScfJk::exact();
+    let mp2 = "[mp2]\nauxbasis = \"cc-pvdz-ri\"\nfrozen_core = 1\n";
+    let scs = ferric_mp2::scs::ScsMp2Config {
+        c_os: 1.0,
+        c_ss: 0.5,
+        frozen_core: 1,
+        memory_budget_bytes: None,
+    };
+    let (e_scs, _) = freq_matches_library(
+        "scs_freq_oh",
+        "oh.xyz",
+        2,
+        "6-31g",
+        "scs-mp2",
+        &format!("{mp2}c_os = 1.0\nc_ss = 0.5\n"),
+        |m, w| {
+            ferric_mp2::u_rimp2_gradient::total_u_scs_mp2_gradient_on(
+                m, &g631, &aux, &scs, None, &jk, w,
+            )
+        },
+    );
+    let ri = ferric_mp2::rimp2::RiMp2Config {
+        frozen_core: 1,
+        ..Default::default()
+    };
+    let (e_mp2, _) = freq_matches_library(
+        "rimp2_freq_oh",
+        "oh.xyz",
+        2,
+        "6-31g",
+        "rimp2",
+        mp2,
+        |m, w| {
+            ferric_mp2::u_rimp2_gradient::total_u_rimp2_gradient_on(
+                m,
+                &g631,
+                &aux,
+                Operator::coulomb(),
+                &ri,
+                None,
+                &jk,
+                w,
+            )
+        },
+    );
+    assert!(
+        (e_scs - e_mp2).abs() > 1e-4,
+        "c_ss = 0.5 must move the energy: {e_scs:.10} vs {e_mp2:.10}"
+    );
+}
+
+/// `[mp2] reference = "rohf"` on open-shell `rimp2` is `u_ri_mp2` on the
+/// library's ROHF, singles included; the default stays UHF.
+#[test]
+fn rimp2_rohf_reference_matches_the_library() {
+    let l = lib("oh.xyz", 2, "6-31g");
+    let rohf = ferric_scf::rohf::solve_rohf(
+        &l.ctx,
+        &l.mol,
+        &l.prep,
+        Operator::coulomb(),
+        &l.bounds,
+        &tight(),
+    )
+    .unwrap();
+    let dfbs = PreparedBasis::new(&l.mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let want = ferric_mp2::u_rimp2::u_ri_mp2(
+        &l.mol,
+        &l.prep,
+        &dfbs,
+        Operator::coulomb(),
+        &rohf,
+        &ferric_mp2::rimp2::RiMp2Config::default(),
+    )
+    .unwrap();
+    let singles = want.e_singles.expect("ROHF singles").total();
+    assert!(singles < -1e-4, "vacuous singles {singles}");
+    let run = |tag: &str, reference: &str| {
+        run_ok(
+            tag,
+            &body(
+                "oh.xyz",
+                2,
+                "6-31g",
+                "rimp2",
+                &format!("{TIGHT}\n[mp2]\nauxbasis = \"cc-pvdz-ri\"\n{reference}"),
+            ),
+        )
+    };
+    let out = run("rimp2_rohf", "reference = \"rohf\"\n");
+    assert_close("E(singles)", value(&out, "E(singles)"), singles, 1e-8);
+    assert_close("Total", value(&out, "Total  "), want.total_energy, 1e-8);
+    let uhf = run("rimp2_uhf", "");
+    assert!(!uhf.contains("E(singles)"), "{uhf}");
+    assert!((value(&uhf, "Total  ") - want.total_energy).abs() > 1e-6);
+}
+
 // ─── [mp2] att_operator = "terfc" on att-rimp2, [mp2] terf_omega ────────────
 
 /// `att-rimp2` with `att_operator = "terfc"`, `att_r0 = 1.05` Å is the Python

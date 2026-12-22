@@ -61,7 +61,9 @@ let scs_corr = config.c_os * sc.e_os + config.c_ss * sc.e_ss;    // E_SCS
 `ferric-mp2/src/u_rimp2.rs::ri_mp2_spin_components_any` returns (@eq:mp2-cs-spin-adaptation) on a
 restricted reference and the grouping $E_{\mathrm{OS}} = E_{\alpha\beta}$,
 $E_{\mathrm{SS}} = E_{\alpha\alpha} + E_{\beta\beta}$ of section @sec:unrestricted-ri-mp2 on an
-unrestricted one. So one line serves both.
+unrestricted one. So one line serves both. On an ROHF reference the total
+also includes the singles energy, unscaled (section
+@sec:unrestricted-ri-mp2-singles).
 
 For water in cc-pVDZ (cc-pVDZ-RI fitting basis, from the `589b50832` build),
 Grimme's weights move the correlation energy by about 4 mEh, and dropping the
