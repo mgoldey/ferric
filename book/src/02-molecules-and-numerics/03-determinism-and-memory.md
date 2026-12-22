@@ -224,16 +224,17 @@ path gathers every rank's partials into one list ordered by $i$ and calls
 `sum_pair_partials` on it, so its total is added in the same order.
 
 The contraction engine's row-banded matrix product gives the same bits for
-every worker count because every even band width rounds identically
+every worker count. Its bands depend on the number of rows only, and each starts
+on a multiple of 16 rows, so a band rounds like the whole product
 (`ferric-tensors/src/einsum.rs`, test `row_banded_gemm_is_thread_count_independent`).
-Section @sec:tensors-reproducibility explains why the width has to be even.
+Section @sec:tensors-reproducibility explains the multiple.
 
 The serial BLAS thread count is the one exception. OpenBLAS splits a product
 or a factorization by its thread count and does not promise that two splits
 round alike. With `blas_threads = 1` every BLAS call runs on one thread, and
 results have the same bits at any `RAYON_NUM_THREADS` on one machine and one
-build. The row bands above are the only cut that then still follows the thread
-count, and their equality is tested, not documented by OpenBLAS. Any other
+build. One thread skips the row bands above; that they round like the whole
+product is tested, not documented by OpenBLAS. Any other
 value moves energies at the last bits; the user guide puts the usual size at
 about $10^{-13}$ Ha, which is not a bound, since an iterative solver may stop
 one iteration earlier or later. The default serial count is the rayon pool size

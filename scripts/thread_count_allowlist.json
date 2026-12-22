@@ -172,9 +172,9 @@
       "reason": "live accumulators; the fold order is the group order"
     },
     "crates/ferric-tensors/src/einsum.rs": {
-      "count": 3,
-      "class": "AT",
-      "reason": "row-band width of the GEMM (every even width is bit-identical, tested in the file); two benches"
+      "count": 2,
+      "class": "T",
+      "reason": "two benches print the thread count"
     }
   },
   "reductions": {
