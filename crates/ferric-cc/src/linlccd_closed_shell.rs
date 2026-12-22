@@ -115,6 +115,8 @@ pub struct CsLinLccdPlan {
     pub drivers: Option<Residency>,
     /// Where `B_vv` lives (the RI route of `Full` only).
     pub b_vv: Option<Residency>,
+    /// Least memory the dense pp route needs (`Full`; 0 otherwise).
+    pub dense_peak: usize,
     /// The plan; `check()` / `commit()` it before use.
     pub plan: MemoryPlan,
 }
@@ -347,6 +349,7 @@ pub fn cs_linlccd_plan(
             diis: Tier::Memory,
             drivers: None,
             b_vv: None,
+            dense_peak: 0,
             plan,
         });
     }
@@ -376,6 +379,7 @@ pub fn cs_linlccd_plan(
             diis: Tier::Memory,
             drivers: None,
             b_vv: None,
+            dense_peak: staged.dense_peak,
             plan: staged.choice.plan,
         };
         if choice.plan.check().is_err() {
@@ -462,21 +466,15 @@ pub(crate) fn cs_linlccd(
         diis,
         drivers,
         b_vv: b_vv_at,
+        dense_peak,
         mut plan,
     } = cs_linlccd_plan(shape, variant, cfg, budget)?;
     if let Some(route) = pp_route {
-        let dense = cs_linlccd_memory_plan(
-            shape,
-            variant,
-            Some(LadderRoute::Dense),
-            diis_subspace,
-            budget,
-        );
         note_auto_fallback(
             "closed-shell LinLCCD",
             cfg.ladder,
             route,
-            dense.peak_bytes(),
+            dense_peak,
             budget,
         );
     }
