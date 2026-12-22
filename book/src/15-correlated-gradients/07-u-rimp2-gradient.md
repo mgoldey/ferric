@@ -97,7 +97,7 @@ weight of both spins; one spin's weight is half of it:
 
 <!-- excerpt: ferric-mp2/src/u_rimp2_gradient.rs::u_term_parts -->
 ```rust
-out.push(0.5 * crate::zvector::build_imat_ri_panels(x, &mut b_full, &spins[s].orb)?);
+out.push(0.5 * build_imat_ri_panels(x, &mut b_full, &spins[s].orb, width)?);
 ```
 
 Why one half? In the closed-shell $I$ of (@eq:rimp2-gradient-2) the factor 2 counts the two

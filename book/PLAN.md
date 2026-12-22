@@ -469,13 +469,13 @@ registry row and are the largest block of `gap` sections.
 | XI. Environment | 5 | 4 | 0 | 0 | 9 |
 | XII. Periodic systems | 6 | 3 | 0 | 0 | 9 |
 | XIII. Dispersion | 2 | 1 | 0 | 0 | 3 |
-| XIV. Capstone | 1 | 2 | 4 | 0 | 7 |
+| XIV. Capstone | 1 | 3 | 4 | 0 | 8 |
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
 | Appendices | 3 | 0 | 1 | 0 | 4 |
-| **Total** | **103** | **54** | **8** | **9** | **174** |
+| **Total** | **103** | **55** | **8** | **9** | **175** |
 
-174 sections: 59% `ready`, 31% `edit`, 5% `gap` and 5% `verify`.
+175 sections: 59% `ready`, 31% `edit`, 5% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them

@@ -162,18 +162,20 @@ The RI-MP2 energy (section @sec:closed-shell-ri-mp2) shows the pattern. Each occ
 $i$ gets its own partial sums on some worker, the partials are handed back in
 ascending $i$, and one thread adds them in order.
 `ferric-mp2/src/rimp2.rs::spin_components_from_blocks` is the driver that
-`ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width` calls:
+`ferric-mp2/src/rimp2.rs::spin_components_cpu_at_width` calls. It collects the
+partials of every $i$ and adds them with `sum_pair_partials`; the partials
+come from
 
-<!-- excerpt: ferric-mp2/src/rimp2.rs::spin_components_from_blocks -->
+<!-- excerpt: ferric-mp2/src/rimp2.rs::pair_partials_from_blocks -->
 ```rust
-let mut partials = Vec::with_capacity(n);
+let mut partials = Vec::with_capacity(occ.len());
 ferric_core::worker_width::ordered_waves(
-    n,
-    width.wave_len(G_I_WIDTH, n),        // tasks per wave
-    |i| pair_partial(&pair_block, eps, dims, kappa, i),   // (e_os_i, e_ss_i)
-    |_, p| partials.push(p),             // called in ascending i
+    occ.len(),
+    width.wave_len(G_I_WIDTH, occ.len()),    // tasks per wave
+    |k| pair_partial(&pair_block, eps, dims, kappa, occ.start + k),   // (e_os_i, e_ss_i)
+    |_, p| partials.push(p),                 // called in ascending i
 );
-sum_pair_partials(&partials)
+partials
 ```
 
 The parallel half is `ferric-core/src/worker_width.rs::ordered_waves`, a thin
