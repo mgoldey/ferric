@@ -3436,6 +3436,45 @@ class Adc2Result:
         scaled so that ``2|x|^2`` is the root's singles weight."""
         ...
 
+class Adc3Result:
+    """Result of a strict ADC(3) singlet calculation (``run_adc3``)."""
+
+    @property
+    def certificate(self) -> dict[str, Any]:
+        """Validation certificate (schema of ``RhfResult.certificate``),
+        ``capability`` ``"adc3"``."""
+        ...
+
+    @property
+    def rhf_energy(self) -> float: ...
+    @property
+    def mp2_correlation_energy(self) -> float:
+        """RI-MP2 correlation energy of the first-order amplitudes."""
+        ...
+    @property
+    def products(self) -> int:
+        """Products of the whole singles+doubles matrix with a trial vector."""
+        ...
+    @property
+    def iterations(self) -> int:
+        """Davidson iterations."""
+        ...
+    @property
+    def excitation_energies(self) -> NDArray[np.float64]:
+        """Singlet excitation energies (Hartree), ascending."""
+        ...
+    @property
+    def residuals(self) -> NDArray[np.float64]: ...
+    @property
+    def singles_weight(self) -> NDArray[np.float64]:
+        """Singles weight per root, ``|x|^2`` of the eigenvector normalized to
+        ``|x|^2 + <y, (1 - P_ab / 2) y> = 1`` (PySCF's convention)."""
+        ...
+    def x1(self, k: int) -> NDArray[np.float64]:
+        """Singles part ``x[i, a]`` of root ``k`` (active occupied x virtual),
+        ``|x|^2`` being the root's singles weight."""
+        ...
+
 class EomCcsdResult:
     """Result of an EE-EOM-CCSD singlet calculation (right eigenvectors)."""
 
@@ -8298,6 +8337,48 @@ def run_adc2(
     Cost per product is ``O(no^2 nv^2 naux)``, the RI-CC2 scaling; no
     doubles vector is stored between products. No oscillator strengths, no
     triplets, no ADC(2)-x or ADC(3). An unconverged root raises.
+
+    With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
+    the one `run_rhf` solves.
+    `frozen_core` counts orbitals of the valence occupied space, after the ECP has
+    removed its core.
+    Pass `"auto"` for the standard small-core count of this molecule (what
+    `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it
+    to correlate every occupied orbital.
+
+    scf_df_guess: run_rimp2's (run_rhf's df_guess rule on the reference SCF).
+    """
+    ...
+
+def run_adc3(
+    mol: Molecule,
+    basis_set: BasisSet,
+    auxbasis: BasisSet,
+    n_roots: int = 5,
+    conv_tol: float = 1e-6,
+    max_iter: int = 100,
+    max_space: int | None = None,
+    frozen_core: int | str | None = None,
+    k_builder: str | None = None,
+    memory_budget_gb: float | None = None,
+    scf_max_iter: int | None = None,
+    scf_energy_conv: float | None = None,
+    scf_density_conv: float | None = None,
+    scf_df_guess: bool | None = None,
+) -> Adc3Result:
+    """Strict ADC(3) singlet excitation energies on an RHF reference.
+
+    Third-order algebraic diagrammatic construction of the polarization
+    propagator, spin-adapted closed-shell form (PySCF ``radc_ee``), with
+    every integral from one RI factorization over ``auxbasis``, held
+    densely (``vvvv`` included). The singles block is third order and built
+    once; the singles-doubles coupling (second order) and the doubles block
+    (first order, with the ``vvvv`` ladder) are applied to each trial
+    vector, and the non-symmetric Davidson of EOM-CCSD finds the roots
+    (stopping at residual ``conv_tol``; the eigenvalue error is first order
+    in it). Cost and memory are EOM-CCSD's: ``O(no^2 nv^4)`` per product and
+    ``nv^4`` for ``vvvv``. No oscillator strengths, no triplets. An
+    unconverged root raises.
 
     With an ECP basis set the ECP is applied to the molecule, so the reference SCF is
     the one `run_rhf` solves.

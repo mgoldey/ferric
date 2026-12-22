@@ -1036,25 +1036,39 @@ fn scf_optimize(
     }
 }
 
+/// How a correlated optimization ended and what drove it, for
+/// [`correlated_optimize_certificate`].
+struct OptimizeRun<'a> {
+    converged: bool,
+    steps: usize,
+    energy: f64,
+    config: &'a OptimizeConfig,
+    search: ferric_scf::optimize::SearchSettings,
+    gradient: &'a str,
+}
+
 /// The certificate of a correlated (`kind` = "rimp2" / "scs-mp2" / "oo-rimp2")
 /// optimization: the RHF on `ref_cfg` at the returned geometry is the
 /// reference.
-#[allow(clippy::too_many_arguments)]
 fn correlated_optimize_certificate(
     kind: &str,
     final_mol: &Molecule,
     basis_name: &str,
     ref_cfg: &RhfConfig,
-    (converged, steps, energy): (bool, usize, f64),
-    opt_config: &OptimizeConfig,
-    search: ferric_scf::optimize::SearchSettings,
-    gradient: &str,
+    run: OptimizeRun<'_>,
     spin: ferric_scf::Spin,
 ) -> ferric_core::certificate::Certificate {
     let (_, reference) = task_reference_certificate(final_mol, basis_name, ref_cfg, spin);
     match reference {
         Ok(reference) => ferric_scf::certificate::optimize_certificate(
-            kind, &reference, converged, steps, energy, opt_config, search, gradient,
+            kind,
+            &reference,
+            run.converged,
+            run.steps,
+            run.energy,
+            run.config,
+            run.search,
+            run.gradient,
         ),
         Err(why) => {
             ferric_core::certificate::Certificate::ungraded(format!("optimize:{kind}")).warn(why)
@@ -1203,10 +1217,14 @@ fn run_optimize_pdep_rpa(
         &r.mol,
         basis_name,
         &ref_cfg,
-        (r.converged, r.steps, r.energy),
-        opt_config,
-        r.search,
-        &gradient.certificate_label_with(fallback.as_deref()),
+        OptimizeRun {
+            converged: r.converged,
+            steps: r.steps,
+            energy: r.energy,
+            config: opt_config,
+            search: r.search,
+            gradient: &gradient.certificate_label_with(fallback.as_deref()),
+        },
         ferric_scf::Spin::Restricted,
     );
     Ok(PyOptimizeResult {
@@ -1576,10 +1594,14 @@ fn mp2_gradient_optimize_result(
         &r.mol,
         basis_name,
         &ref_cfg,
-        (r.converged, r.steps, r.energy),
-        opt_config,
-        r.search,
-        &ferric_mp2::optimize::rimp2_gradient_label(scf_jk),
+        OptimizeRun {
+            converged: r.converged,
+            steps: r.steps,
+            energy: r.energy,
+            config: opt_config,
+            search: r.search,
+            gradient: &ferric_mp2::optimize::rimp2_gradient_label(scf_jk),
+        },
         spin,
     );
     PyOptimizeResult {
@@ -1663,10 +1685,14 @@ fn run_optimize_oo_rimp2(
         &r.mol,
         basis_name,
         &cfg.for_geometry_task(),
-        (r.converged, r.steps, r.energy),
-        opt_config,
-        r.search,
-        &ferric_mp2::optimize::oo_rimp2_gradient_label(cfg),
+        OptimizeRun {
+            converged: r.converged,
+            steps: r.steps,
+            energy: r.energy,
+            config: opt_config,
+            search: r.search,
+            gradient: &ferric_mp2::optimize::oo_rimp2_gradient_label(cfg),
+        },
         ferric_scf::Spin::Restricted,
     );
     Ok(PyOptimizeResult {

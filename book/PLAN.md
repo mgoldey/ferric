@@ -268,6 +268,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `uccsd` | Unrestricted CCSD and CCSD(T) | S `cc_uccsd_spin_blocks_sympy.py`; R u-ccsd, u-ccsd-t | `ferric-cc/src/u_ccsd.rs::u_ccsd`, `ferric-cc/src/u_ccsd_t.rs::u_ccsd_t` | ready |
 | `fno` | Frozen natural orbitals with a ΔMP2 correction | S `fno_mp2_sympy.py`; R fno-ccsd | `ferric-cc/src/fno.rs::fno_reference`, `ferric-cc/src/fno.rs::pair_energy` | edit |
 | `adc2` | Strict ADC(2) singlets | S `cc_adc2_singlets_sympy.py`; R adc2 | `ferric-cc/src/adc2.rs::adc2_singlets`, `ferric-cc/src/adc2.rs::Adc2Operator` | edit |
+| `adc3` | Strict ADC(3) singlets | R adc3 (gap) | `ferric-cc/src/adc3.rs::adc3_singlets`, `ferric-cc/src/adc3.rs::Adc3Operator` | gap |
 
 ### Part VIII. Multireference
 
@@ -461,7 +462,7 @@ registry row and are the largest block of `gap` sections.
 | IV. Density functional theory | 7 | 0 | 0 | 0 | 7 |
 | V. The MP2 family | 20 | 3 | 1 | 6 | 30 |
 | VI. Derivatives | 12 | 3 | 0 | 0 | 15 |
-| VII. Coupled cluster | 7 | 3 | 0 | 0 | 10 |
+| VII. Coupled cluster | 7 | 3 | 1 | 0 | 11 |
 | VIII. Multireference | 6 | 0 | 0 | 0 | 6 |
 | IX. RPA, PDEP and GW | 14 | 0 | 0 | 2 | 16 |
 | X. Response and excited states | 9 | 2 | 0 | 0 | 11 |
@@ -472,9 +473,9 @@ registry row and are the largest block of `gap` sections.
 | XV. Interfaces | 1 | 5 | 1 | 0 | 7 |
 | XVI. Dynamics | 0 | 1 | 0 | 0 | 1 |
 | Appendices | 3 | 0 | 1 | 0 | 4 |
-| **Total** | **103** | **54** | **8** | **9** | **174** |
+| **Total** | **103** | **54** | **9** | **9** | **175** |
 
-174 sections: 59% `ready`, 31% `edit`, 5% `gap` and 5% `verify`.
+175 sections: 59% `ready`, 31% `edit`, 5% `gap` and 5% `verify`.
 <!-- status-table:end -->
 
 ## 5. Gaps, ranked by how much rests on them

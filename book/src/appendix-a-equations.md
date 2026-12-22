@@ -575,6 +575,7 @@ Recorded gaps (no proof yet):
 
 | Gap | Reason |
 |---|---|
+| adc3 | the equations are PySCF's restricted EE-ADC(3) (radc_ee.py), carried into Rust by scripts/gen_adc3_terms.py one contraction per einsum and checked against PySCF on like-for-like DF integrals (ferric-cc/tests/adc3_anchors.rs); ferric has no derivation of its own and no sympy proof of the third-order terms |
 | drpa-local | the masked Riccati solve is proven only in its exact limit (eps = 0, where it is the drpa method); no script or external reference checks the finite-threshold error model |
 | ks-omega-tuning | tune_omega runs the range-separated hybrid of ks-hybrid-rsh at several omega; the tuning criterion J(omega) (the ionization-potential condition) is a definition stated in book section #hybrids-tuning, and the golden-section bookkeeping (11 steps from 0.9 to 5e-3, the best evaluated point returned) is checked against PySCF there but transcribed in no sympy script |
 | ks-zvector-null-mode | the null-mode projection of the KS Z-vector solve (zvector_ks.rs) has no sympy claim; ks_zvector_sympy.py proves the RKS/UKS/ROKS response equations on models without a null mode |
