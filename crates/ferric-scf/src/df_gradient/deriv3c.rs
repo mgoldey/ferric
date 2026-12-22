@@ -38,13 +38,13 @@
 //! thread count. `contraction_matches_reference_*` in the tests below check
 //! that bound against the old loop (kept verbatim under `cfg(test)`).
 
+use ferric_core::worker_width::{try_ordered_waves, WorkerWidth};
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
 use ferric_integrals::shell_pairs::Triangle;
 use ndarray::{Array1, Array2, Array3, Axis};
-use rayon::prelude::*;
 
 /// The weights entering the slab `G_P`: the RI-J coefficients `c = V⁻¹ d`
 /// with the J density, and per exchange factor `(X_s, α_s)` its `Γ^s`
@@ -60,8 +60,8 @@ pub(super) struct SlabWeights<'a> {
 
 /// `Σ_{P,μν} G_P,μν ∂(P|μν)` over every auxiliary shell, `(natoms, 3)`.
 ///
-/// Deterministic: one task per aux shell, collected in shell order and folded
-/// serially.
+/// Deterministic: one task per aux shell, folded serially in shell order. As
+/// many shells run at once as the pool has room for their slabs, at least one.
 pub(super) fn three_center_deriv_pass(
     natoms: usize,
     (obs, dfbs, op): (&PreparedBasis, &PreparedBasis, Operator),
@@ -72,54 +72,49 @@ pub(super) fn three_center_deriv_pass(
     let dims_df = dfbs.shell_dims();
     let max_np = dims_df.iter().copied().max().unwrap_or(0);
     let max_no = obs.shell_dims().iter().copied().max().unwrap_or(0);
-    let workers = rayon::current_num_threads().max(1);
-    let _slab_charge = ferric_core::memory::pool::reserve_global(
-        "DF-JK gradient per-worker 3c weight slabs",
-        // Per worker: the (np, nao, nao) slab and one block's gathered weights.
-        workers
-            .saturating_mul(max_np)
-            .saturating_mul(n.saturating_mul(n).saturating_add(max_no * max_no))
-            .saturating_mul(8),
-    )?;
+    const SLABS: &str = "DF-JK gradient per-worker 3c weight slabs";
+    // Per worker: the (np, nao, nao) slab and one block's gathered weights.
+    let per_worker = max_np
+        .saturating_mul(n.saturating_mul(n).saturating_add(max_no * max_no))
+        .saturating_mul(8);
+    let width = WorkerWidth::admit_in_pool(SLABS, 0, per_worker, usize::MAX)?;
+    let _slab_charge = width.charge(SLABS, SLABS, nsh_df)?;
     #[cfg(test)]
     let check = reference::capturing();
 
-    // Surface an engine-construction error serially before the fan-out.
-    Engine::new_3center_deriv(
-        op,
-        obs,
-        dfbs,
-        ferric_integrals::engine_pool::DF_ERI_PRECISION,
-    )?;
-    let partials: Vec<ShellOut> = (0..nsh_df)
-        .into_par_iter()
-        .map_init(
-            || {
-                Engine::new_3center_deriv(
-                    op,
-                    obs,
-                    dfbs,
-                    ferric_integrals::engine_pool::DF_ERI_PRECISION,
-                )
-                .expect("3-center deriv engine (pre-validated)")
-            },
-            |eng, sp| {
-                let slab = weight_slab(dfbs, sp, n, w);
-                let grad = contract_shell(eng, (obs, dfbs), sp, natoms, &slab);
-                ShellOut {
-                    #[cfg(test)]
-                    check: check.then(|| {
-                        reference::check_shell(eng, (obs, dfbs), sp, natoms, &slab, &grad)
-                    }),
-                    grad,
-                }
-            },
+    let engine = || {
+        Engine::new_3center_deriv(
+            op,
+            obs,
+            dfbs,
+            ferric_integrals::engine_pool::DF_ERI_PRECISION,
         )
-        .collect();
+    };
+    // Surface an engine-construction error serially before the fan-out.
+    engine()?;
     let mut grad = Array2::<f64>::zeros((natoms, 3));
-    for p in &partials {
-        grad += &p.grad;
-    }
+    #[cfg(test)]
+    let mut partials: Vec<ShellOut> = Vec::with_capacity(nsh_df);
+    try_ordered_waves(
+        nsh_df,
+        width.wave_len(SLABS, nsh_df),
+        || engine().expect("3-center deriv engine (pre-validated)"),
+        |eng, sp| -> Result<ShellOut, FerricError> {
+            let slab = weight_slab(dfbs, sp, n, w);
+            let grad = contract_shell(eng, (obs, dfbs), sp, natoms, &slab);
+            Ok(ShellOut {
+                #[cfg(test)]
+                check: check
+                    .then(|| reference::check_shell(eng, (obs, dfbs), sp, natoms, &slab, &grad)),
+                grad,
+            })
+        },
+        |_, p| {
+            grad += &p.grad;
+            #[cfg(test)]
+            partials.push(p);
+        },
+    )?;
     #[cfg(test)]
     if check {
         reference::record(op, natoms, n, dfbs.nbasis(), &grad, &partials);
@@ -648,6 +643,56 @@ mod tests {
 
     fn has_op(checks: &[PassCheck], pred: impl Fn(&Operator) -> bool) -> bool {
         checks.iter().any(|c| pred(&c.op))
+    }
+
+    /// Catches: one weight slab charged per thread, which refused at eight
+    /// threads a pool that ran at one. The gradient has the same bits at every
+    /// width.
+    #[test]
+    fn the_slab_admission_does_not_read_the_thread_count() {
+        use ferric_core::memory::pool::{clear_global, install_global, MemoryPool};
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        let mol = mol(WATER, 0, 1);
+        let bs = |name: &str| PreparedBasis::new(&mol, &basis::bundled(name).unwrap()).unwrap();
+        let (obs, aux) = (bs("cc-pvdz"), bs(JKFIT));
+        let n = obs.nbasis();
+        let c = ndarray::Array1::from_shape_fn(aux.nbasis(), |p| 0.1 + 0.03 * (p % 7) as f64);
+        let d = ndarray::Array2::from_shape_fn((n, n), |(i, j)| 1.0 / (1.0 + (i + j) as f64));
+        let w = super::SlabWeights {
+            j: Some((&c, &d)),
+            factors: &[],
+            gammas: &[],
+        };
+        let max = |p: &PreparedBasis| p.shell_dims().iter().copied().max().unwrap();
+        let one = max(&aux) * (n * n + max(&obs) * max(&obs)) * 8;
+        assert!(
+            aux.nshells() > 8,
+            "vacuous: eight threads would not all work"
+        );
+        let at = |threads: usize, capacity: usize| {
+            install_global(MemoryPool::with_capacity_bytes(capacity));
+            let g = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    super::three_center_deriv_pass(3, (&obs, &aux, Operator::coulomb()), &w)
+                });
+            clear_global();
+            g.ok()
+        };
+        let ample = at(1, usize::MAX).unwrap();
+        assert!(ample.iter().any(|x| x.abs() > 1e-3), "vacuous gradient");
+        for threads in [1, 8] {
+            assert!(at(threads, one - 1).is_none(), "{threads} threads");
+            for capacity in [one, 3 * one, 8 * one] {
+                assert_eq!(
+                    at(threads, capacity).as_ref(),
+                    Some(&ample),
+                    "{threads} threads"
+                );
+            }
+        }
     }
 
     /// FAILS under either mutation in the module doc.
