@@ -58,6 +58,7 @@ use std::time::Instant;
 use ferric_core::error::FerricError;
 use ferric_core::layout::{rows_as_points, IndexRuns};
 use ferric_core::mol::Molecule;
+use ferric_core::worker_width::{ordered_waves, WorkerWidth};
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
@@ -195,7 +196,8 @@ pub struct DirectConfig {
     pub scratch_budget_bytes: usize,
     /// Integral-slab scratch cap (bytes) of the stage-3 batch pass
     /// ([`Eri3Pass::Batches`]), per node and shared across the batch workers:
-    /// each worker slabs under `cap / n_workers`. Under a rank stripe
+    /// each slabs under an eighth of the cap and at most eight run at once,
+    /// whatever the pool, so the slabs do not follow the thread count. Under a rank stripe
     /// ([`Self::mpi`]) each rank takes `1 / (ranks on this node)` of it, so
     /// the node's slabs do not multiply by the rank count (see
     /// `batch_slab_cap`). It is further capped by
@@ -683,6 +685,10 @@ use ferric_core::parallel::ranks_sharing_node;
 fn launcher_local_ranks() -> Option<usize> {
     ferric_core::parallel::local_ranks_hint_with(|k| std::env::var(k).ok())
 }
+
+/// The batch-pass workers [`DirectConfig::slab_budget_bytes`] is shared over:
+/// at most this many batches run at once, on any pool.
+const SLAB_WORKERS: usize = 8;
 
 /// This process's batch-pass slab cap: [`DirectConfig::slab_budget_bytes`]
 /// over the ranks sharing the node (1 without a multi-rank stripe), never
@@ -4173,7 +4179,6 @@ fn strips_and_metric(
     gate: Option<SolveGate>,
     stats: &mut DirectStats,
 ) -> Result<StripsAndMetric, FerricError> {
-    use rayon::prelude::*;
     let no = spaces.no;
     let pair_skip = dcfg
         .pair_skip
@@ -4262,9 +4267,10 @@ fn strips_and_metric(
     });
     let qpair = agree_on_stripe(dcfg, "the pre-flight and the 3-index set-up", qpair)?;
     stats.t_eri3_setup_s = t0.elapsed().as_secs_f64();
-    let n_workers = rayon::current_num_threads()
-        .max(1)
-        .min(batches.len().max(1));
+    // The strips' last bits follow the slab size, so a slab's share of the cap
+    // is a function of the cap alone; the width caps the batches in flight.
+    let worker_budget = (slab_cap / SLAB_WORKERS).max(1);
+    let slab_width = WorkerWidth::admit("lmp2_direct batch slabs", 0, worker_budget, slab_cap)?;
     let bctx = BatchCtx {
         op,
         obs,
@@ -4276,14 +4282,21 @@ fn strips_and_metric(
         virt_supp: &virt_supp,
         qpair: qpair.as_ref(),
         schwarz_skip: dcfg.schwarz_skip,
-        worker_budget: slab_cap / n_workers,
+        worker_budget,
         split_timers: dcfg.split_eri3_timers,
     };
     let batch_out: Vec<BatchOut> = match dcfg.eri3_pass {
-        Eri3Pass::Batches => batches
-            .par_iter()
-            .map(|(_, is)| eval_batch(&bctx, is, fill_slab))
-            .collect(),
+        Eri3Pass::Batches => {
+            let wave = slab_width.wave_len("lmp2_direct batch slabs", batches.len());
+            let mut out = Vec::with_capacity(batches.len());
+            ordered_waves(
+                batches.len(),
+                wave,
+                |k| eval_batch(&bctx, &batches[k].1, fill_slab),
+                |_, b| out.push(b),
+            );
+            out
+        }
         Eri3Pass::AuxMajor => match stripe.as_ref() {
             None => aux_major_pass(&bctx, dcfg.scratch_budget_bytes, stats),
             Some(s) => {
@@ -4301,7 +4314,7 @@ fn strips_and_metric(
             ("strips", stats.strip_bytes_total),
             ("scratch_cap", stats.memory.stage3_scratch_bytes),
             ("slab_max", stats.eri3_slab_bytes_max),
-            ("workers_x_slab_max", n_workers * stats.eri3_slab_bytes_max),
+            ("nominal_slabs", SLAB_WORKERS * stats.eri3_slab_bytes_max),
         ],
     );
 
@@ -6251,8 +6264,7 @@ mod stage_b_tests {
         let ample = 1usize << 40;
         let (base, s_ample) = run(ample, ample);
         assert_eq!(s_ample.n_eri3_slabs, s_ample.n_batches);
-        let workers = rayon::current_num_threads().min(s_ample.n_batches).max(1);
-        let few = workers * s_ample.eri3_slab_bytes_max / 3;
+        let few = SLAB_WORKERS * s_ample.eri3_slab_bytes_max / 3;
         let mut prev = s_ample.n_eri3_slabs;
         for (slab, scratch) in [
             (DIRECT_DEFAULT_SLAB_BUDGET_BYTES, ample),
@@ -6280,6 +6292,38 @@ mod stage_b_tests {
             }
             prev = st.n_eri3_slabs;
         }
+    }
+
+    /// Catches: a slab cap divided by the live worker count, which moved the
+    /// strips' last bits between pools. At a cap of two largest slabs the
+    /// one-thread share would not block at all and the eight-thread share
+    /// would, so the two pools must agree on a blocked partition.
+    #[test]
+    fn batch_strips_ignore_the_thread_count() {
+        let c = aux_case(4);
+        let run = |threads: usize, slab: usize| {
+            let dcfg = DirectConfig {
+                slab_budget_bytes: slab,
+                ..production(Eri3Pass::Batches, 1)
+            };
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| aux_strips(&c, Operator::coulomb(), 0.7, &dcfg))
+        };
+        let (_, ample) = run(1, 1usize << 30);
+        assert_eq!(ample.n_eri3_slabs, ample.n_batches, "one slab per batch");
+        assert!(
+            ample.n_batches >= 8,
+            "vacuous: eight threads would not share"
+        );
+        let cap = 2 * ample.eri3_slab_bytes_max;
+        let (one, st) = run(1, cap);
+        assert!(st.n_eri3_slabs > st.n_batches, "blocking never engaged");
+        let (eight, st8) = run(8, cap);
+        assert_eq!(st8.n_eri3_slabs, st.n_eri3_slabs);
+        assert_eq!(strip_rel_diff(&one, &eight), 0.0);
     }
 
     /// The node's slab budget is split over the ranks sharing the node: the
