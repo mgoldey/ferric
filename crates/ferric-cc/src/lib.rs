@@ -16,7 +16,7 @@ use ndarray::{Array2, Array4};
 /// Elements held by an amplitude DIIS ring at steady state.
 ///
 /// `Diis::step` copies BOTH of its arguments into SEPARATE histories on
-/// every call (`ferric_scf::diis`, value and error), so a subspace of `n`
+/// every call (`ferric_solve::diis`, value and error), so a subspace of `n`
 /// holds `2n` full-size tensors, not `n`. For the CC
 /// amplitude drivers each argument is one `oovv_elems`
 /// (`(no2·nv2, no2·nv2)`), giving 12 copies at the default

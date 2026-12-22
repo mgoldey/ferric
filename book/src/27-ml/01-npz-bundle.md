@@ -19,7 +19,7 @@ a rotation or translation (@sec:npz-bundle-keys), and how to switch keys on and 
 
 | Entry point | Location |
 |---|---|
-| Rust (assembly) | `ferric-rpa/src/property_bundle.rs::compute_pdep_properties`, `ferric-rpa/src/property_bundle.rs::write_pdep_npz` |
+| Rust (assembly) | `ferric-rpa/src/property_bundle.rs::compute_pdep_properties`, `ferric-export/src/pdep_bundle.rs::write_pdep_npz` |
 | Rust (writer) | `ferric-export/src/ml.rs::export_npz`, `ferric-export/src/ml.rs::NpzBundle` |
 | CLI | `method.kind = "pdep-rpa"`, `[rpa] export_npz = "<path>"` |
 | Python | `run_pdep_rpa(..., properties=True)` or `export_npz="<path>"` (`crates/ferric-python/python/ferric/ferric.pyi`) |
