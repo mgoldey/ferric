@@ -28,7 +28,9 @@ self-energy is the first use.
 | $c_{\rm sr}, c_{\rm lr}, \omega$ | exact-exchange fractions and range-separation parameter of a hybrid | `KMix { sr, lr, omega }` |
 
 "Active" means MO indices `frozen_core..nmo`. A frozen core orbital is absent
-from the sums on both sides of the self-energy.
+from the polarizability, from $W$ and from the sums of $\Sigma^c$. It stays in
+$\Sigma^x$, whose sum runs over every occupied orbital
+(section @sec:ri-factors-and-exchange-ks-reference-changes says why).
 
 | Entry point | Location |
 |---|---|
@@ -116,6 +118,14 @@ over the rows:
 | `b * b` | $(B^P_{pi})^2$ |
 | `-acc` | the minus sign of exchange |
 
+The closure sums the active occupied orbitals, whose columns `b_full` holds.
+The frozen core's part,
+$-\sum_{c}\sum_P (B^P_{pc})^2$ over the frozen $c$, comes from the block
+$B^P_{pc}$ that `build_window_b` dresses in the same pass over the integrals
+and drops once each row's sum is taken; `sigma_x_diag` adds the two.
+`build_full_b` skips that block, and `sigma_x_diag` refuses its tensor when a
+core is frozen.
+
 Each `sx[m]` is written by one closure, so the parallel map over rows has
 no reduction and gives the same bits as the serial loop. Below eight rows
 the code runs it serially.
@@ -145,7 +155,10 @@ factor $V^{-1/2}$ instead. The GW drivers carry the factor with the tensor
 (`MoB::v_inv_sqrt`), because section @sec:screened-interaction needs it to undress the dielectric
 eigenvectors. The tensor is a hard memory charge of
 $N_{\rm aux}\,n_{\rm rows}\,n_{\rm act}$ doubles ($n_{\rm rows}$ the kept
-rows), accounted in the pool before it is built (`guard_b_full`).
+rows), accounted in the pool before it is built (`guard_b_full`). The core
+block is charged beside it, as many frozen orbitals wide as half the remaining
+budget holds and at least one, with one more pass over the integrals for each
+further panel.
 
 ## The algorithm {#ri-factors-and-exchange-algorithm}
 
@@ -177,6 +190,12 @@ Fock build). For a semilocal functional the Kohn–Sham Fock diagonal is
 $h_{pp} + J_{pp} + v^{xc}_p$, so with $\Sigma^c = 0$ the corrected energy
 $\epsilon_p + \delta_p$ is the Hartree–Fock Fock diagonal evaluated in the
 Kohn–Sham orbitals. The shift is computed once, from the starting orbitals.
+The potential $v^{xc}$ is that of the whole density, core included, so
+$\Sigma^x_p$ must include the core as well, whatever `frozen_core` is. With
+$\Sigma^x$ over the active orbitals alone, G0W0@PBE for water at cc-pVDZ with
+the O 1s frozen would put the HOMO 0.73 eV and the LUMO 0.39 eV too high. On a
+Hartree–Fock reference no shift enters, and the frozen core changes only
+$\Sigma^c$.
 A hybrid's Fock matrix also holds a fraction of exact exchange, which
 $v^{xc}_p$ then includes (section @sec:continuation-and-qp-equation-hybrid-references).
 

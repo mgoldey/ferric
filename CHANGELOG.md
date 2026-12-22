@@ -396,15 +396,31 @@ the files only.
 
 ### Fixed
 
+- **GW with a frozen core on Kohn–Sham orbitals.** The shift Σx − v_xc took
+  the exchange self-energy Σx from the active orbitals only and v_xc from the
+  whole density, so the exchange with the core was missing. G0W0, evGW₀, evGW
+  and COHSEX quasiparticle energies with `frozen_core > 0` on a DFT reference
+  (closed shell, open shell and MPI) were too high: in the references for
+  cc-pVDZ with the O 1s frozen, by 0.73 eV on the HOMO and 0.39 eV on the LUMO
+  of water with G0W0@PBE, 0.76 and 0.36 eV with G0W0@PBE0, and by 0.70 eV on
+  the α HOMO of OH with U-G0W0@UKS/PBE. Recompute such numbers. Results on
+  Hartree–Fock orbitals, which have no such shift, and all-electron results
+  were right and do not change. Σx now sums every occupied orbital; the core
+  stays frozen in the polarizability, W and Σc.
+- **Reported Σx with a frozen core.** `GwResult.sigma_x`, `UGwResult.sigma_x_a`
+  and `sigma_x_b`, and the Σx column of the CLI table now include the exchange
+  with the frozen orbitals on every reference, Hartree–Fock too, where they
+  held the active orbitals' part (0.030 Ha short on the HOMO of water /
+  cc-pVDZ). In Rust, `sigma_x_diag` returns a `Result` and refuses a tensor
+  from `build_full_b` with a frozen core; use `build_window_b`.
 - **BSE with a frozen core.** `run_bse_tda`, `run_bse_full` and the CLI
   `"bse-tda"` kind stopped with "qp_mos index 0 is in the frozen-core block"
-  whenever `frozen_core > 0`; they now run on an RHF reference. The frozen
+  whenever `frozen_core > 0`; they now run, with `xc=` as well. The frozen
   orbitals are absent from W, from the self-energy sum and from the `(ia)`
   space, and get no quasiparticle energy: `BseResult.eps_qp[p]` is orbital
   `frozen_core + p`. Compared with an independent numpy BSE for water /
-  cc-pVDZ with the O 1s frozen, TDA and full. A frozen core together with
-  `xc=` is refused before the SCF (`UnsupportedError`), and in Rust so is a
-  `PdepRpaConfig::frozen_core` that differs from the BSE's.
+  cc-pVDZ with the O 1s frozen, TDA and full, on HF and PBE orbitals. In Rust
+  a `PdepRpaConfig::frozen_core` that differs from the BSE's is refused.
 - **Open-shell SCF that stalls under DIIS now turns on a level shift.** A
   default UHF/UKS run whose DIIS error stops falling (the running minimum of
   `err_max` over five iterations not below 0.9x that of the five before)
