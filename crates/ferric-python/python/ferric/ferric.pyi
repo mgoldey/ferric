@@ -9836,6 +9836,25 @@ class StoreDiis:
         """Forget every stored entry."""
         ...
 
+def davidson_symmetric(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    diag: NDArray[np.float64],
+    n_roots: int,
+    conv_tol: float = 1e-6,
+    max_iter: int = 100,
+    max_space: int | None = None,
+    storage: str = "memory",
+) -> tuple[list[float], NDArray[np.float64], list[float], int]:
+    """The lowest ``n_roots`` eigenpairs of a real symmetric operator, by the
+    block Davidson of TDA-TDDFT, BSE and ADC(2): ``matvec`` maps an
+    ``(n, k)`` block of columns to its ``(n, k)`` products, ``diag`` picks
+    the start vectors and is the preconditioner diagonal. Negative
+    eigenvalues count. The subspace and its products live in memory or on
+    scratch disk (``storage``; the same bits either way). Returns
+    ``(eigenvalues, vectors (n, n_roots), residuals, iterations)``;
+    RuntimeError when it does not converge."""
+    ...
+
 def davidson_nonsymmetric(
     matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
     diag: NDArray[np.float64],
