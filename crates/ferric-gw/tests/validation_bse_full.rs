@@ -47,7 +47,7 @@
 //!   available. Absolute numbers inherit the BSE-TDA row's status: G0W0@HF
 //!   quasiparticles, static W.
 //! * Systems beyond water and ammonia; a frozen core on anything but water /
-//!   cc-pVDZ, or on a Kohn-Sham reference (refused); triplets; open shell
+//!   cc-pVDZ (on a Kohn-Sham reference: `validation_bse_ks.rs`); triplets; open shell
 //!   (refused).
 //! * The QP energies themselves (compared in `validation_bse.rs` and
 //!   `validation_gw.rs`; here only consumed).

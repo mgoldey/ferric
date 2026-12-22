@@ -12,7 +12,6 @@ use ferric_core::basis;
 use ferric_core::davidson::DavidsonSettings;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
-use ferric_core::FerricError;
 use ferric_gw::bse::{
     run_bse_c6, run_bse_solver_on, run_rpax_static_polarizability_on, BseMethod, BseOptions,
     BseResult, BseSolver,
@@ -22,7 +21,6 @@ use ferric_integrals::operator::Operator;
 use ferric_rpa::config::{PdepRpaConfig, QuadratureConfig, QuadratureScheme};
 use ferric_scf::rhf::RhfConfig;
 use ferric_scf::{PreparedAux, PreparedSystem, ScfResult};
-use ndarray::Array1;
 
 const WATER: &str = "3\nH2O\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n";
 /// Occupied and total orbitals of water / 6-31G.
@@ -180,11 +178,11 @@ fn a_frozen_core_barely_moves_the_polarizability() {
 fn frozen_cores_without_a_meaning_are_refused() {
     let (sys, rhf) = water();
     let aux = aux(&sys);
-    let run = |vxc: Option<&Array1<f64>>, pdep_fc: usize, frozen_core: usize| {
+    let run = |pdep_fc: usize, frozen_core: usize| {
         run_bse_solver_on(
             &aux,
             &rhf,
-            vxc,
+            None,
             BseMethod::Tda,
             &BseOptions::default(),
             &pdep_cfg(pdep_fc),
@@ -194,12 +192,9 @@ fn frozen_cores_without_a_meaning_are_refused() {
         .unwrap_err()
     };
     // W and the (ia) space must freeze the same orbitals.
-    let e = run(None, 0, 1).to_string();
+    let e = run(0, 1).to_string();
     assert!(e.contains("must freeze the same orbitals"), "{e}");
     // Nothing left to excite.
-    let e = run(None, NOCC, NOCC).to_string();
+    let e = run(NOCC, NOCC).to_string();
     assert!(e.contains("freezes all 5 occupied orbitals"), "{e}");
-    // GW's exchange self-energy lacks the frozen orbitals, v_xc does not.
-    let e = run(Some(&Array1::zeros(NMO)), 1, 1);
-    assert!(matches!(e, FerricError::Unsupported { .. }), "{e:?}");
 }

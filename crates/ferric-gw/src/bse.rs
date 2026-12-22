@@ -501,33 +501,6 @@ pub(crate) fn bse_gw_config(nmo: usize, frozen_core: usize, pdep_cfg: &PdepRpaCo
     }
 }
 
-/// Refuse a frozen core on a Kohn–Sham starting point (`ks`), whose
-/// quasiparticle shift Σx − v_xc needs the exchange with the frozen orbitals:
-/// GW's Σx ([`crate::cohsex::sigma_x_diag`]) sums the active occupied orbitals
-/// only, while v_xc comes from the whole density. On water / cc-pVDZ the
-/// missing core exchange is 0.030 Ha on the HOMO and 0.011 Ha on the LUMO. An
-/// HF reference has no such shift, so nothing is missing there.
-///
-/// Public so that a front end can refuse before its reference SCF.
-pub fn refuse_ks_frozen_core(
-    method: BseMethod,
-    ks: bool,
-    frozen_core: usize,
-) -> Result<(), FerricError> {
-    if !ks || frozen_core == 0 {
-        return Ok(());
-    }
-    Err(FerricError::Unsupported {
-        feature: format!(
-            "{}: frozen_core = {frozen_core} on a Kohn-Sham reference",
-            method.driver()
-        ),
-        reason: "the G0W0 shift Sigma_x - v_xc would lack the exchange with the frozen orbitals \
-                 (tenths of an eV); use frozen_core = 0, or the Hartree-Fock reference"
-            .into(),
-    })
-}
-
 /// BSE reads every (p, q) pair of the dressed RI tensor: refuse one that
 /// holds only some rows (its GW window must span every active MO).
 fn full_rows(label: &str, mob: &mo_b::MoB) -> Result<(), FerricError> {
@@ -801,7 +774,6 @@ fn run_bse(
             method.driver()
         )));
     }
-    refuse_ks_frozen_core(method, vxc_diag.is_some(), frozen_core)?;
     let win = ResponseWindow::new(method.driver(), mol, rhf, pdep_cfg, frozen_core)?;
     let ResponseWindow {
         first_act,
