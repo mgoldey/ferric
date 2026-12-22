@@ -68,6 +68,7 @@ mod store_plans;
 mod stored_solvers;
 mod subspace_union;
 mod t2_slabs;
+mod third_order;
 mod tile_map;
 
 use super::{make_err, PyBasisSet, PyMolecule};
@@ -4287,6 +4288,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     store::register(m)?;
     mo_factors::register(m)?;
     ladder::register(m)?;
+    third_order::register(m)?;
     rpa_panels::register(m)?;
     subspace_union::register(m)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)

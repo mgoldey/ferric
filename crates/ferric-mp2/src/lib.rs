@@ -96,15 +96,11 @@ pub mod optimize;
 pub(crate) mod orbital_gradient_gemm;
 /// Cayley/exponential orbital rotation helpers for OO-MP2.
 pub mod orbital_rotation;
-/// Pair-packed particle–particle ladder (dense and RI panel routes) of the
-/// closed-shell CC and MP3 amplitude methods.
-pub mod packed_ladder;
 /// Projected atomic orbital (PAO) domain construction for local correlation.
 pub mod pair_domains;
 /// Energy-based pair screening for local correlation methods.
 pub mod pair_energy_screen;
-/// Panelled RI building blocks (dressed factors as memory/disk/recompute
-/// panels, panel-by-panel GEMMs, pair-slab amplitude stores) shared by the
+/// Dressed RI factors as memory/disk/recompute panels, shared by the
 /// amplitude methods.
 pub mod panel_contract;
 /// Ragged per-pair domain-block storage for local correlation.
@@ -123,12 +119,12 @@ pub mod spinorbital;
 /// Spin-orbital integral/amplitude helpers for unrestricted references.
 pub mod spinorbital_u;
 pub mod terfc_r0;
-/// Spin-blocked unrestricted MP3 keeping the c^(1) and c^(2) amplitudes.
+/// Widths and store decisions shared by the third-order doubles methods.
+pub mod third_order;
+/// Spin-blocked unrestricted MP2, MP3 and `W` matrices from tensor stores.
 pub mod u_mp3;
-/// Spatial MO integral blocks (RI and exact) of the unrestricted MP3 driver.
+/// MO integrals (RI factors or exact) of the third-order doubles methods.
 pub mod u_mp3_eri;
-/// The spin-blocked MP3 doubles residual.
-pub(crate) mod u_mp3_residual;
 /// Unrestricted orbital-optimized RI-MP2.
 pub mod u_oo_rimp2;
 /// Unrestricted RI-MP2 (α/β spin channels).

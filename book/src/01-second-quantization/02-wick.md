@@ -183,11 +183,11 @@ The scripts write the amplitude with the code's negative denominator,
 $t = \langle ab\|ij\rangle/D$ and $D = -\Delta$. The two forms are the same
 number, because for real orbitals $\langle ab\|ij\rangle = \langle
 ij\|ab\rangle$. The amplitude and energy are three lines of
-`ferric-mp2/src/mp3.rs::mp3_energy_from_spin_orbital_blocks`, the
-spin-orbital back end of `mp3_energy`, shown here with the memory-management
+`ferric-mp2/tests/common/spin_orbital_mp3.rs::mp3_energy_from_spin_orbital_blocks`, the
+dense spin-orbital reference of the MP3 tests, shown here with the memory-management
 comments removed:
 
-<!-- excerpt: ferric-mp2/src/mp3.rs::mp3_energy_from_spin_orbital_blocks -->
+<!-- excerpt: ferric-mp2/tests/common/spin_orbital_mp3.rs::mp3_energy_from_spin_orbital_blocks -->
 ```rust
 let d = eo[i] + eo[j] - ev[a] - ev[b];          // D = -Delta < 0
 t[[i, j, a, b]] = asym_oovv_t[[i, j, a, b]] / d; // t = <ij||ab> / D
@@ -236,7 +236,7 @@ script finds, on the full unrestricted sums over spin orbitals:
 
 | Part | Coefficient on the full sum | Where it matters |
 |---|---|---|
-| particle–particle ladder | $\tfrac18$ | `e_pp` in `ferric-mp2/src/mp3.rs::mp3_energy` |
+| particle–particle ladder | $\tfrac18$ | `e_pp` in `ferric-mp2/tests/common/spin_orbital_mp3.rs::mp3_energy_from_spin_orbital_blocks` |
 | hole–hole ladder | $\tfrac18$ | `e_hh` in the same function |
 | particle–hole ring | exactly $1$ | the ring contraction in the same function |
 
@@ -259,7 +259,7 @@ holes and particles exchanged.
 The code applies the three coefficients as literals. With the scoping
 blocks and tensor wrapping removed:
 
-<!-- excerpt: ferric-mp2/src/mp3.rs::mp3_energy_from_spin_orbital_blocks -->
+<!-- excerpt: ferric-mp2/tests/common/spin_orbital_mp3.rs::mp3_energy_from_spin_orbital_blocks -->
 ```rust
 let x: ArrayD<f64> = einsum!("ijab,abcd->ijcd", &t_t, &vvvv_t);  // sum_ab t_ij^ab <ab||cd>
 // ...
@@ -313,7 +313,7 @@ Checked 2026-11-19.
 | Source | Used for |
 |---|---|
 | `scripts/oomp2_mp3_identities_sympy.py`, header | the recipe, the three prefactors and the negative controls |
-| `crates/ferric-mp2/src/mp3.rs` | the contraction the prefactors are checked against |
+| `crates/ferric-mp2/tests/common/spin_orbital_mp3.rs` | the contraction the prefactors are checked against |
 | Dissertation, chapter 1, section 1.1.3, Eqs. 1.19–1.23 | the perturbation expansion (the text extraction of Eq. 1.23 garbles a denominator sign; the book uses $\Delta > 0$) |
 
 Changes from the sources: amplitudes are written with the positive

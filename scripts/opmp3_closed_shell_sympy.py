@@ -3,7 +3,7 @@
 spin-orbital one: the MP3 residual, both W matrices, both channels.
 
 Code under test: crates/ferric-mp2/src/opmp3_closed_shell.rs (residual
-`cs_mp3_residual`, rings `ring_terms`, W build `cs_w_channels`). Derivation:
+`residual`, rings `ring_terms`, W build `YAccumulator`). Derivation:
 `book/src/10-mp2/11-opmp3.md#opmp3-closed-shell-ri`. Conventions: real
 spatial orbitals, (pq|rs) chemist with the 8-fold symmetry, closed shell
 (the alpha and beta orbitals are the same), D_ijab = e_i + e_j - e_a - e_b,

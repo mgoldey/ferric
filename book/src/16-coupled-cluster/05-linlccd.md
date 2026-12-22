@@ -227,7 +227,7 @@ $$R_{ij}^{ab} = (ia|jb) + \sum_{kl} W_{ij,kl}\,T_{kl}^{ab}
   $n_o^4n_v^2$ flops. $W$ ($n_o^4$) is built once from $B_{oo}$.
 - The pp ladder is the closed-shell CCSD particle–particle machinery of
   `ferric-cc/src/ri_ladder.rs` at $t_1 = 0$ (the pair-packed part lives in
-  `ferric-mp2/src/packed_ladder.rs`, shared with OP-MP3). Split $T$ and
+  `ferric-tensors/src/contract/ladder.rs`, shared with OP-MP3). Split $T$ and
   $W_{abcd} = (ac|bd)$ into parts symmetric and antisymmetric under
   $c\leftrightarrow d$: $\tau^\pm_{ij,cd} = \tfrac12(T_{ij}^{cd}\pm T_{ij}^{dc})$,
   $W^\pm_{ab,cd} = \tfrac12(W_{abcd}\pm W_{abdc})$. The cross terms vanish, so
@@ -239,10 +239,10 @@ $$R_{ij}^{ab} = (ia|jb) + \sum_{kl} W_{ij,kl}\,T_{kl}^{ab}
   $C^+_{ab,cd} = W_{abcd} + W_{abdc}$ ($c<d$), $W_{abcc}$ ($c=d$) and
   $C^-_{ab,cd} = W_{abcd} - W_{abdc}$: about $n_o^2n_v^4/4$ flops.
   The route is `CcConfig::ladder`, resolved as for CCSD:
-  `ri_ladder::packed_dense_ladder` over the resident packed rows
+  `contract::ladder::packed_dense_ladder` over the resident packed rows
   (`packed_vacbd`, $n_v^2\cdot n_v(n_v+1)/2$, built from $B_{vv}$ one $a$ at
   a time, so no $n_v^4$ chemist block exists), or
-  `ri_ladder::ri_ladder_contract_bare`, which never holds them and rebuilds
+  `contract::ladder::ri_ladder_contract_bare`, which never holds them and rebuilds
   $W_{abcd} = \sum_P B^P_{ac}B^P_{bd}$ in pair-packed $a$-panels of width
   $b$ every iteration ($\approx N_{\rm aux}n_v^4/2$ flops, panel
   $n_v^2(bn_v - b(b-1)/2)$ elements). Contracting each pair instead through
@@ -265,7 +265,7 @@ $$R_{ij}^{ab} = (ia|jb) + \sum_{kl} W_{ij,kl}\,T_{kl}^{ab}
 > | Proof | `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py`, claim 8 |
 > | Negative control | $C^+$ without $W_{abdc}$; the runner's mutation $C^- = W_{abcd} + W_{abdc}$ |
 > | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
-> | Code | `ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd`, `ferric-mp2/src/packed_ladder.rs::ri_ladder_contract_bare` |
+> | Code | `ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd`, `ferric-tensors/src/contract/ladder.rs::ri_ladder_contract_bare` |
 > | Code test | `closed_shell_matches_spin_orbital_every_variant` in `crates/ferric-cc/tests/linlccd_closed_shell.rs` |
 >
 > <!-- verified: id=cc.linlccd.closed-shell-ri; script=scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py; claim=8; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd; rust_test=ferric-cc/tests/linlccd_closed_shell.rs::closed_shell_matches_spin_orbital_every_variant; registry=linlccd -->
