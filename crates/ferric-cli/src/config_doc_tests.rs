@@ -413,6 +413,32 @@ fn cli_readme_lists_the_dispatched_kinds_and_tasks() {
     assert_eq!(row("task"), tasks, "README `task` row vs SUPPORTED_TASKS");
 }
 
+/// The `method.kind` matrix of the validation page has one row per kind, and
+/// its optimize and frequencies cells are "—" exactly where the kind's row of
+/// the method table has no function for the task.
+#[test]
+fn validation_matrix_agrees_with_the_method_table() {
+    let page = std::fs::read_to_string(repo_root().join("site/src/reference/validation.md"))
+        .unwrap()
+        .replace("\\|", "/");
+    let rows: BTreeMap<&str, (bool, bool)> = page
+        .lines()
+        .skip_while(|l| !l.starts_with("| `method.kind` |"))
+        .skip(2)
+        .take_while(|l| l.starts_with('|'))
+        .map(|l| {
+            let cells: Vec<&str> = l.split('|').map(str::trim).collect();
+            let has = |i: usize| cells[i] != "—";
+            (cells[1].trim_matches('`'), (has(5), has(6)))
+        })
+        .collect();
+    let table: BTreeMap<&str, (bool, bool)> = methods::METHODS
+        .iter()
+        .map(|m| (m.kind, (m.optimize.is_some(), m.frequencies.is_some())))
+        .collect();
+    assert_eq!(rows, table, "page (left), method table (right)");
+}
+
 #[test]
 fn examples_index_lists_every_example() {
     let root = repo_root();
