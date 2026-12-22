@@ -95,7 +95,7 @@ fn form_w(
                         .try_for_each(|(w, &(a, b0, b1))| {
                             let r = xp.slice(s![.., a * nx..(a + 1) * nx]);
                             let l = yp.slice(s![.., b0 * ny..b1 * ny]);
-                            let mut w = ArrayViewMut2::from_shape(((b1 - b0) * ny, nx), &mut **w)
+                            let mut w = ArrayViewMut2::from_shape(((b1 - b0) * ny, nx), w)
                                 .map_err(shape_err)?;
                             general_mat_mul(1.0, &l.t(), &r, beta, &mut w);
                             Ok::<(), FerricError>(())
