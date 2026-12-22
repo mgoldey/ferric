@@ -446,7 +446,7 @@ fn no_shape_the_in_core_routes_fitted_is_refused() {
         for occ in [1, 2, 3, nbas / 4, nbas / 2] {
             for unpaired in [0, 1, 2] {
                 for ratio in [2, 3, 5] {
-                    let (no_a, naux) = (occ.max(1), nbas * ratio);
+                    let (no_a, naux): (usize, usize) = (occ.max(1), nbas * ratio);
                     let no_b = no_a.saturating_sub(unpaired);
                     let dims = UMp3Dims {
                         no_a,

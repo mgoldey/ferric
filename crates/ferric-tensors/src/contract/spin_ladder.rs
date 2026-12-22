@@ -190,7 +190,7 @@ pub fn spin_ladder(
                     .zip(z_jobs)
                     .map(|(slot, zj)| {
                         let m = slot.len() / width;
-                        let c = ArrayView2::from_shape((m, width), &**slot).map_err(err)?;
+                        let c = ArrayView2::from_shape((m, width), slot).map_err(err)?;
                         let mut zj = ArrayViewMut2::from_shape((m, nij), zj).map_err(err)?;
                         let mut zj = zj.slice_mut(s![.., ij0..ij1]);
                         gemm_acc(1.0, c.slice(s![.., ..ncd]), tp.t(), &mut zj);

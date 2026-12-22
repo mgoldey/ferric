@@ -460,11 +460,11 @@ pub(crate) fn recompute_elems(
 ) -> usize {
     let nvv = |s: &&(usize, usize, Tier)| s.1.saturating_mul(s.1);
     let out: Vec<_> = spins.iter().filter(|s| s.2 == Tier::Recompute).collect();
-    let Some(widest) = out.iter().map(|s| nvv(s)).max() else {
+    let Some(widest) = out.iter().map(&nvv).max() else {
         return 0;
     };
     let held = ao_rows_held(naux, w, true);
-    let panels: usize = out.iter().map(|s| nvv(s)).sum();
+    let panels: usize = out.iter().map(nvv).sum();
     naux.saturating_pow(2)
         .saturating_add(held.saturating_mul(nbas.saturating_pow(2)))
         .saturating_add(mo_chunk_rows(naux, held).saturating_mul(widest))
