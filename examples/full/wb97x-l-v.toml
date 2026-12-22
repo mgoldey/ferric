@@ -27,7 +27,6 @@ multiplicity = 1                      # 2S + 1
 
 [basis]
 name = "sto-3g"  # bundled basis name, case-insensitive (required unless path is set) [minimal input]
-order = "input"  # AO order of a correlated method: input | curve
 # path: Gaussian-94 basis file; not read here: read only when name is absent
 
 [method]

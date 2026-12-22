@@ -39,5 +39,4 @@ mpi = ["dep:mpi", "ferric-core/mpi", "ferric-scf/mpi", "ferric-mp2/mpi", "ferric
 
 [dev-dependencies]
 ferric-testkit = { path = "../ferric-testkit" }
-ferric-tensors = { path = "../ferric-tensors" }
 serde_json = { workspace = true }

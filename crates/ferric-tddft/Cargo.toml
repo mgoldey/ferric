@@ -19,6 +19,7 @@ ndarray-linalg = { workspace = true }
 rayon = { workspace = true }
 
 [dev-dependencies]
+ferric-testkit = { path = "../ferric-testkit" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # validation_tddft.rs anchors run_tddft against the PySCF-validated library

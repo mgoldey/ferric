@@ -1,0 +1,285 @@
+//! Every RI-MP2 energy and gradient has the same bits with its tensors in
+//! memory, on scratch disk and recomputed (`[memory] storage`), and each run
+//! is checked to have put them there (`ferric_testkit::tiers`).
+//!
+//! Covered here: RI-MP2 (Coulomb, erfc, terfc), SCS-MP2 and SCS-MP2(2terfc)
+//! energies on RHF, UHF and ROHF references and their gradients on RHF and
+//! UHF, and OO-RI-MP2 (energy and gradient). The direct LMP2 is covered in
+//! `src/lmp2_direct.rs`, LCCD in `ferric-cc/tests/store_tiers_bitwise.rs`.
+//!
+//! A tensor that fits in memory is read in one panel on every tier, so the
+//! `*_in_several_panels` tests shrink the budget below the in-memory floor and
+//! compare disk with recompute there. The panelled `t2` and `b_full` of the
+//! gradients are compared on all three tiers at fixed panel heights by the
+//! `store_tests` module of `src/rimp2.rs`.
+//!
+//! About 10 s (water and NH2 in 6-31G, one energy in cc-pVDZ).
+
+use ferric_core::basis;
+use ferric_core::mol::Molecule;
+use ferric_core::parallel::ParallelContext;
+use ferric_integrals::basis_bridge::PreparedBasis;
+use ferric_integrals::operator::Operator;
+use ferric_mp2::att_rimp2_gradient::{
+    att_rimp2_gradient_analytical, terfc_rimp2_gradient_analytical,
+    u_att_rimp2_gradient_analytical, u_terfc_rimp2_gradient_analytical,
+};
+use ferric_mp2::attenuated::AttenuatedMp2Config;
+use ferric_mp2::gradient::{rimp2_gradient_analytical, scs_mp2_gradient_analytical};
+use ferric_mp2::oo_rimp2::{oo_ri_mp2, OoRiMp2Config, B_FULL_LABEL};
+use ferric_mp2::oo_rimp2_gradient::oo_ri_mp2_gradient;
+use ferric_mp2::rimp2::RiMp2Config;
+use ferric_mp2::scs::{scs_mp2, scs_mp2_2terfc, ScsMp2Config, ScsMp2TerfcConfig};
+use ferric_mp2::scs_2terfc_gradient::{
+    scs_mp2_2terfc_gradient_analytical, u_scs_mp2_2terfc_gradient_analytical,
+};
+use ferric_mp2::u_oo_rimp2::{u_oo_ri_mp2, UOoRiMp2Config};
+use ferric_mp2::u_rimp2::ri_mp2_spin_components_any;
+use ferric_mp2::u_rimp2_gradient::u_rimp2_gradient_analytical;
+use ferric_scf::rhf::{solve_rhf, RhfConfig};
+use ferric_scf::rohf::solve_rohf;
+use ferric_scf::screening::SchwarzBounds;
+use ferric_scf::uhf::solve_uhf;
+use ferric_scf::ScfResult;
+use ferric_testkit::paths::use_terf_tables;
+use ferric_testkit::tiers::{assert_off_memory_tiers_agree, assert_tiers_agree, Moves, Tier};
+use ndarray::Array2;
+
+const WATER: &str = "3\nwater\nO 0 0 0.117790\nH 0 0.755453 -0.471161\nH 0 -0.755453 -0.471161\n";
+const NH2: &str = "3\nNH2\nN 0 0 0.150\nH 0 0.800 -0.450\nH 0 -0.800 -0.450\n";
+
+/// The dressed occupied-virtual factor of the energies.
+const B_OV: &[Moves<'static>] = &[("RI-MP2 B(P|ia) occupied panels", Tier::Recompute)];
+const U_B_OV: &[Moves<'static>] = &[("U-RI-MP2 B(P|ia) occupied panels", Tier::Recompute)];
+/// The amplitudes and the all-orbital factor of the closed-shell Lagrangian.
+const T2_AND_B_FULL: &[Moves<'static>] = &[
+    ("MP2 t2 occupied slabs", Tier::Recompute),
+    (B_FULL_LABEL, Tier::Recompute),
+];
+/// The open-shell gradient keeps `t_aa`, `t_bb`, `t_ab` in memory.
+const B_FULL: &[Moves<'static>] = &[(B_FULL_LABEL, Tier::Recompute)];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ref {
+    Rhf,
+    Uhf,
+    Rohf,
+}
+
+struct Sys {
+    mol: Molecule,
+    obs: PreparedBasis,
+    dfbs: PreparedBasis,
+    bounds: SchwarzBounds,
+    scf: ScfResult,
+}
+
+/// Water (RHF) or the NH2 doublet (UHF, ROHF) with a converged reference.
+fn system(reference: Ref, obs: &str) -> Sys {
+    use_terf_tables();
+    let mol = match reference {
+        Ref::Rhf => Molecule::parse_xyz(WATER, 0, 1),
+        _ => Molecule::parse_xyz(NH2, 0, 2),
+    }
+    .unwrap();
+    let obs = PreparedBasis::new(&mol, &basis::bundled(obs).unwrap()).unwrap();
+    let dfbs = PreparedBasis::new(&mol, &basis::bundled("cc-pvdz-ri").unwrap()).unwrap();
+    let op = Operator::coulomb();
+    let bounds = SchwarzBounds::compute(op, &obs).unwrap();
+    let ctx = ParallelContext::default();
+    let cfg = RhfConfig::default()
+        .with_max_iter(200)
+        .with_energy_conv(1e-10)
+        .with_density_conv(1e-8);
+    let scf = match reference {
+        Ref::Rhf => solve_rhf(&ctx, &mol, &obs, op, &bounds, &cfg),
+        Ref::Uhf => solve_uhf(&ctx, &mol, &obs, &bounds, &cfg),
+        Ref::Rohf => solve_rohf(&ctx, &mol, &obs, op, &bounds, &cfg),
+    }
+    .unwrap();
+    assert!(scf.converged, "{reference:?} reference");
+    Sys {
+        mol,
+        obs,
+        dfbs,
+        bounds,
+        scf,
+    }
+}
+
+fn ri() -> RiMp2Config {
+    RiMp2Config {
+        frozen_core: 1,
+        ..Default::default()
+    }
+}
+
+fn att() -> AttenuatedMp2Config {
+    AttenuatedMp2Config {
+        frozen_core: 1,
+        ..Default::default()
+    }
+}
+
+fn scs_2terfc() -> ScsMp2TerfcConfig {
+    ScsMp2TerfcConfig {
+        frozen_core: 1,
+        ..Default::default()
+    }
+}
+
+/// 1.05 Å in Bohr.
+fn terfc() -> Operator {
+    Operator::terfc(1.05 / 0.529_177_210_92)
+}
+
+fn flat(g: Array2<f64>) -> Vec<f64> {
+    assert!(
+        g.iter().any(|x| x.abs() > 1e-3),
+        "a vanishing gradient tests nothing"
+    );
+    g.iter().copied().collect()
+}
+
+fn components(s: &Sys, op: Operator, cfg: &RiMp2Config) -> Vec<f64> {
+    let e = ri_mp2_spin_components_any(&s.mol, &s.obs, &s.dfbs, op, &s.scf, cfg).unwrap();
+    assert!(e.e_total < -1e-3, "{op:?}: {}", e.e_total);
+    vec![e.e_os, e.e_ss, e.e_total]
+}
+
+/// One molecule per reference; every energy on it.
+#[test]
+fn mp2_energies() {
+    for (reference, moves) in [(Ref::Rhf, B_OV), (Ref::Uhf, U_B_OV), (Ref::Rohf, U_B_OV)] {
+        let s = system(reference, "6-31g");
+        for op in [Operator::coulomb(), Operator::erfc(0.4), terfc()] {
+            assert_tiers_agree(&format!("{reference:?} RI-MP2 {op:?}"), moves, || {
+                components(&s, op, &ri())
+            });
+        }
+        assert_tiers_agree(&format!("{reference:?} SCS-MP2"), moves, || {
+            let cfg = ScsMp2Config {
+                frozen_core: 1,
+                ..Default::default()
+            };
+            let r = scs_mp2(&s.mol, &s.obs, &s.dfbs, &s.scf, &cfg).unwrap();
+            vec![r.total_energy, r.scs_corr]
+        });
+        assert_tiers_agree(&format!("{reference:?} SCS-MP2(2terfc)"), moves, || {
+            let r = scs_mp2_2terfc(&s.mol, &s.obs, &s.dfbs, &s.scf, &scs_2terfc()).unwrap();
+            vec![r.total_energy, r.scs_corr]
+        });
+    }
+}
+
+/// Below the in-memory floor (`B(P|ia)` of both spins beside one pair-loop
+/// worker) the factor is read a panel of occupied orbitals at a time.
+#[test]
+fn mp2_energies_in_several_panels() {
+    for (reference, moves) in [(Ref::Rhf, B_OV), (Ref::Uhf, U_B_OV), (Ref::Rohf, U_B_OV)] {
+        let s = system(reference, "cc-pvdz");
+        let n = s.obs.nbasis();
+        let occ: &[usize] = match reference {
+            Ref::Rhf => &[5],
+            _ => &[5, 4],
+        };
+        let ov: usize = occ.iter().map(|o| o * (n - o)).sum();
+        let worker = 5 * (n - 4) * (n - 4);
+        let cfg = RiMp2Config {
+            memory_budget_bytes: Some(8 * (4 * s.dfbs.nbasis() * ov / 5 + worker)),
+            ..Default::default()
+        };
+        assert_off_memory_tiers_agree(&format!("{reference:?} RI-MP2, tight"), moves, || {
+            components(&s, Operator::coulomb(), &cfg)
+        });
+    }
+}
+
+#[test]
+fn rhf_gradients() {
+    let s = system(Ref::Rhf, "6-31g");
+    let (mol, obs, dfbs, bounds, rhf) = (&s.mol, &s.obs, &s.dfbs, &s.bounds, &s.scf);
+    let c = Operator::coulomb();
+    assert_tiers_agree("RI-MP2 gradient", T2_AND_B_FULL, || {
+        flat(rimp2_gradient_analytical(mol, obs, dfbs, c, bounds, rhf, &ri(), None).unwrap())
+    });
+    assert_tiers_agree("SCS-MP2 gradient", T2_AND_B_FULL, || {
+        let cfg = ScsMp2Config {
+            frozen_core: 1,
+            ..Default::default()
+        };
+        flat(scs_mp2_gradient_analytical(mol, obs, dfbs, c, bounds, rhf, &cfg, None).unwrap())
+    });
+    assert_tiers_agree("erfc RI-MP2 gradient", T2_AND_B_FULL, || {
+        flat(att_rimp2_gradient_analytical(mol, obs, dfbs, bounds, rhf, &att(), None).unwrap())
+    });
+    assert_tiers_agree("terfc RI-MP2 gradient", T2_AND_B_FULL, || {
+        let g = terfc_rimp2_gradient_analytical(mol, obs, dfbs, bounds, rhf, terfc(), &ri(), None);
+        flat(g.unwrap())
+    });
+    assert_tiers_agree("SCS-MP2(2terfc) gradient", T2_AND_B_FULL, || {
+        let g =
+            scs_mp2_2terfc_gradient_analytical(mol, obs, dfbs, bounds, rhf, &scs_2terfc(), None);
+        flat(g.unwrap())
+    });
+}
+
+#[test]
+fn uhf_gradients() {
+    let s = system(Ref::Uhf, "6-31g");
+    let (mol, obs, dfbs, bounds, uhf) = (&s.mol, &s.obs, &s.dfbs, &s.bounds, &s.scf);
+    let c = Operator::coulomb();
+    assert_tiers_agree("U-RI-MP2 gradient", B_FULL, || {
+        flat(u_rimp2_gradient_analytical(mol, obs, dfbs, c, bounds, uhf, &ri(), None).unwrap())
+    });
+    assert_tiers_agree("erfc U-RI-MP2 gradient", B_FULL, || {
+        flat(u_att_rimp2_gradient_analytical(mol, obs, dfbs, bounds, uhf, &att(), None).unwrap())
+    });
+    assert_tiers_agree("terfc U-RI-MP2 gradient", B_FULL, || {
+        let g =
+            u_terfc_rimp2_gradient_analytical(mol, obs, dfbs, bounds, uhf, terfc(), &ri(), None);
+        flat(g.unwrap())
+    });
+    assert_tiers_agree("U-SCS-MP2(2terfc) gradient", B_FULL, || {
+        let g =
+            u_scs_mp2_2terfc_gradient_analytical(mol, obs, dfbs, bounds, uhf, &scs_2terfc(), None);
+        flat(g.unwrap())
+    });
+}
+
+/// The macro-iterations read `b_full` panels and t2 slabs; the gradient reads
+/// `b_full` panels beside a dense t2.
+#[test]
+fn oo_rimp2_energy_and_gradient() {
+    let s = system(Ref::Rhf, "6-31g");
+    let (mol, obs, dfbs, bounds) = (&s.mol, &s.obs, &s.dfbs, &s.bounds);
+    let c = Operator::coulomb();
+    assert_tiers_agree("OO-RI-MP2", T2_AND_B_FULL, || {
+        let cfg = OoRiMp2Config::default();
+        let r = oo_ri_mp2(mol, obs, dfbs, c, bounds, &s.scf, &cfg, None).unwrap();
+        let g = oo_ri_mp2_gradient(mol, obs, dfbs, c, bounds, &r, 0, None).unwrap();
+        let mut out = vec![r.total_energy];
+        out.extend(flat(g));
+        out
+    });
+}
+
+#[test]
+#[ignore = "storage policy not read: u_oo_rimp2.rs builds b_full whole (compute_b_full_mo); run once it is on the store"]
+fn u_oo_rimp2_energy() {
+    let s = system(Ref::Uhf, "6-31g");
+    assert_tiers_agree("U-OO-RI-MP2", B_FULL, || {
+        let cfg = UOoRiMp2Config::default();
+        let r = u_oo_ri_mp2(
+            &s.mol,
+            &s.obs,
+            &s.dfbs,
+            Operator::coulomb(),
+            &s.bounds,
+            &s.scf,
+            &cfg,
+            None,
+        );
+        vec![r.unwrap().total_energy]
+    });
+}

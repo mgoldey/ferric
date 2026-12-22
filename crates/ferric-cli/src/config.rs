@@ -3499,47 +3499,6 @@ fn default_multiplicity() -> usize {
 pub struct BasisCfg {
     pub name: Option<String>,
     pub path: Option<String>,
-    /// AO order of a correlated method: `"input"` (default, the atom order
-    /// of `[molecule]`) or `"curve"` (atoms sorted along the spatial curve,
-    /// `PreparedBasis::sorted`). See [`BasisCfg::order_resolved`].
-    #[serde(default)]
-    pub order: Option<String>,
-}
-
-/// Kinds that apply `[basis] order = "curve"`. Empty until the correlated
-/// methods are wired (design `ordering-sparsity.md` Phase 3); until then
-/// `"curve"` is refused rather than silently ignored.
-pub const BASIS_ORDER_CURVE_KINDS: &[&str] = &[];
-
-/// Accepted values of `[basis] order`, in the order errors list them.
-pub const BASIS_ORDERS: &[&str] = &["input", "curve"];
-
-impl BasisCfg {
-    /// Resolve `[basis] order` for `kind`. An unknown value is an error;
-    /// `"curve"` is accepted only for a correlated kind that applies it
-    /// ([`BASIS_ORDER_CURVE_KINDS`]): the SCF-only kinds never do, and a key
-    /// nothing reads would be a silent no-op.
-    pub fn order_resolved(&self, kind: &str) -> Result<ferric_core::layout::SpatialOrder, String> {
-        use ferric_core::layout::{SpatialOrder, DEFAULT_CELL_BOHR};
-        match self.order.as_deref() {
-            None | Some("input") => Ok(SpatialOrder::Input),
-            Some("curve") if SCF_KINDS.contains(&kind) => Err(format!(
-                "[basis] order = \"curve\" is for correlated methods only; \
-                 method.kind = \"{kind}\" is an SCF"
-            )),
-            Some("curve") if !BASIS_ORDER_CURVE_KINDS.contains(&kind) => Err(format!(
-                "[basis] order = \"curve\" is not applied by method.kind = \"{kind}\" \
-                 yet (kinds that apply it: {BASIS_ORDER_CURVE_KINDS:?}); \
-                 use \"input\" or omit the key"
-            )),
-            Some("curve") => Ok(SpatialOrder::Curve {
-                cell_bohr: DEFAULT_CELL_BOHR,
-            }),
-            Some(other) => Err(format!(
-                "[basis] order: unknown value \"{other}\"; expected one of {BASIS_ORDERS:?}"
-            )),
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -5974,7 +5933,6 @@ impl Config {
     /// CLI-wired keys.
     fn validate_loaded_values(&self) -> Result<(), String> {
         self.validate_md()?;
-        self.basis.order_resolved(&self.method.kind)?;
         crate::geom_resume::validate(self)?;
         self.memory.validate()?;
         self.parallel.validate()?;
@@ -17064,49 +17022,6 @@ mod cli_wired_keys_tests {
                 "RPA_XC_KINDS lists \"{kind}\", which is not a supported method.kind"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod basis_order_tests {
-    use super::*;
-    use ferric_core::layout::SpatialOrder;
-
-    fn cfg(kind: &str, order: Option<&str>) -> Config {
-        let line = order.map_or(String::new(), |o| format!("order = \"{o}\"\n"));
-        let src = format!(
-            "[molecule]\nxyz = \"w.xyz\"\n[basis]\nname = \"sto-3g\"\n{line}\
-             [method]\nkind = \"{kind}\"\n"
-        );
-        toml::from_str::<Config>(&src).unwrap()
-    }
-
-    /// Omitted and `"input"` resolve to the input order on every kind; an
-    /// unknown value, and `"curve"` on an SCF or a not-yet-wired kind, are
-    /// errors naming the key.
-    #[test]
-    fn basis_order_is_validated() {
-        for kind in ["rhf", "rimp2"] {
-            let c = cfg(kind, None);
-            assert_eq!(c.basis.order_resolved(kind).unwrap(), SpatialOrder::Input);
-            let c = cfg(kind, Some("input"));
-            assert_eq!(c.basis.order_resolved(kind).unwrap(), SpatialOrder::Input);
-        }
-        let e = cfg("rimp2", Some("hilbert"))
-            .basis
-            .order_resolved("rimp2")
-            .unwrap_err();
-        assert!(e.contains("[basis]") && e.contains("hilbert"), "{e}");
-        let e = cfg("rhf", Some("curve"))
-            .basis
-            .order_resolved("rhf")
-            .unwrap_err();
-        assert!(e.contains("correlated methods only"), "{e}");
-        let e = cfg("rimp2", Some("curve"))
-            .basis
-            .order_resolved("rimp2")
-            .unwrap_err();
-        assert!(e.contains("not applied"), "{e}");
     }
 }
 

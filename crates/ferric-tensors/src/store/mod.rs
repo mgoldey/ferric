@@ -9,6 +9,9 @@
 //! This module is the only place in the workspace that does file IO for tensor
 //! data. ferric-integrals' 3-index spill is a client of [`SlabFile`].
 
+// A test aid: which stores a run put off memory.
+pub mod trace;
+
 pub mod history;
 pub mod os;
 pub mod panel;

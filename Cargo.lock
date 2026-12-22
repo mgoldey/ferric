@@ -578,7 +578,6 @@ dependencies = [
  "ferric-quadrature",
  "ferric-rpa",
  "ferric-scf",
- "ferric-tensors",
  "ferric-testkit",
  "mpi",
  "ndarray",
@@ -790,6 +789,7 @@ dependencies = [
  "ferric-mp2",
  "ferric-pcm",
  "ferric-scf",
+ "ferric-testkit",
  "ndarray",
  "ndarray-linalg",
  "rayon",
@@ -831,6 +831,7 @@ name = "ferric-testkit"
 version = "0.1.0"
 dependencies = [
  "ferric-core",
+ "ferric-tensors",
  "ndarray",
  "serde_json",
 ]

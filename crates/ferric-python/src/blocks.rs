@@ -66,6 +66,7 @@ mod sorted_basis;
 mod store;
 mod store_plans;
 mod stored_solvers;
+mod subspace_union;
 mod t2_slabs;
 mod tile_map;
 
@@ -4298,5 +4299,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     mo_factors::register(m)?;
     ladder::register(m)?;
     rpa_panels::register(m)?;
+    subspace_union::register(m)?;
     m.add_function(wrap_pyfunction!(einsum, m)?)
 }

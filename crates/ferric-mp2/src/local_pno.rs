@@ -243,6 +243,66 @@ where
     })
 }
 
+/// Eigenvalue of a sum of orthogonal projectors above which a direction counts
+/// as inside the span of the summed subspaces ([`subspace_union`]).
+///
+/// A direction orthogonal to every subspace has eigenvalue exactly 0 (rounding
+/// noise in practice). The span's eigenvalues are not bounded below by 1: two
+/// nearly parallel subspace directions at angle θ give `1 ± cos θ` (≈ 5e-5 at
+/// θ = 0.01). The tolerance drops the rounding-noise directions outside the
+/// span and any direction so nearly dependent (θ ≲ 1.4e-4, `1 − cos θ < 1e-8`)
+/// that keeping it would put an ill-conditioned vector in the basis.
+pub const UNION_RANK_TOL: f64 = 1e-8;
+
+/// Orthonormal `(nvir × k)` basis of the union (span) of subspaces of the
+/// virtual space, each given by an orthonormal `(nvir × k_s)` transform `P_s`.
+///
+/// The eigenvectors of `M = Σ_s P_s P_sᵀ`, a sum of orthogonal projectors, with
+/// eigenvalue above [`UNION_RANK_TOL`], in ascending order. This is better
+/// behaved than a QR of the wide, redundant concatenation, whose rank would
+/// have to be guessed from `R`'s diagonal. `M` is summed in the order of
+/// `spaces`, so the same order gives the same bits. The basis is NOT
+/// Fock-diagonal: rediagonalize the virtual Fock matrix in it before using
+/// orbital-energy denominators.
+///
+/// # Errors
+///
+/// [`FerricError::General`] naming `what` on a transform without `nvir` rows,
+/// an eigensolver failure, or an empty union (no subspace, or only zero ones).
+pub fn subspace_union<'a>(
+    what: &str,
+    nvir: usize,
+    spaces: impl IntoIterator<Item = &'a Array2<f64>>,
+) -> Result<Array2<f64>, FerricError> {
+    let mut m = Array2::<f64>::zeros((nvir, nvir));
+    let mut n_spaces = 0usize;
+    for p in spaces {
+        if p.nrows() != nvir {
+            return Err(FerricError::General(format!(
+                "{what}: a subspace transform has {} rows, expected {nvir}",
+                p.nrows()
+            )));
+        }
+        m = m + p.dot(&p.t());
+        n_spaces += 1;
+    }
+    let (eigs, vecs) = eigh_dc(&m, Uplo::Upper)
+        .map_err(|e| FerricError::General(format!("{what}: subspace union eigh failed: {e}")))?;
+    let keep: Vec<usize> = (0..nvir).filter(|&k| eigs[k] > UNION_RANK_TOL).collect();
+    if keep.is_empty() {
+        return Err(FerricError::General(format!(
+            "{what}: the union of {n_spaces} subspaces came out empty (largest projector \
+             eigenvalue {:.3e})",
+            eigs.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
+        )));
+    }
+    let mut basis = Array2::<f64>::zeros((nvir, keep.len()));
+    for (slot, &k) in keep.iter().enumerate() {
+        basis.column_mut(slot).assign(&vecs.column(k));
+    }
+    Ok(basis)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,6 +375,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `subspace_union` spans exactly the sum of its subspaces: a constructed
+    /// case with known span, an angle on each side of the rank tolerance, and
+    /// the refusals.
+    #[test]
+    fn subspace_union_is_the_span_and_drops_near_dependent_directions() {
+        // In R^4: {e0, e1} and {e1, (e1 rotated by theta towards e2)}.
+        let unit = |theta: f64| array![[0.0], [theta.cos()], [theta.sin()], [0.0]];
+        let plane = array![[1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.0, 0.0]];
+        // 1 - cos(theta) is the small eigenvalue: 5e-5 kept, 5e-13 dropped.
+        for (theta, k) in [(1e-2, 3), (1e-6, 2)] {
+            let q = subspace_union("t", 4, [&plane, &unit(theta)]).unwrap();
+            assert_eq!(q.dim(), (4, k), "theta {theta}");
+            let gram = q.t().dot(&q);
+            // Projector onto the known span: e0, e1 and (kept) e2.
+            let proj = q.dot(&q.t());
+            for a in 0..4 {
+                for b in 0..4 {
+                    let want = f64::from(a == b && a < k);
+                    // Backward error of the eigensolver over the 5e-5 gap for
+                    // the kept case; the dropped direction tilts by theta.
+                    assert!(
+                        (proj[(a, b)] - want).abs() < 1e-6,
+                        "{theta} {a} {b}: {proj}"
+                    );
+                    if a < k && b < k {
+                        assert!((gram[(a, b)] - f64::from(a == b)).abs() < 1e-12);
+                    }
+                }
+            }
+        }
+        assert!(subspace_union("t", 3, [&plane]).is_err(), "row mismatch");
+        let e = subspace_union("t", 4, []).unwrap_err().to_string();
+        assert!(e.contains("0 subspaces"), "{e}");
     }
 
     /// A large threshold must actually compress, and must report what it discarded.

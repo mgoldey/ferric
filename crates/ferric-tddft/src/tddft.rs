@@ -77,6 +77,7 @@ use ferric_integrals::three_index_source::ThreeIndexSource;
 use ferric_mp2::metric_factor::MetricFactor;
 use ferric_mp2::mo_factors::{ao_source_budget_beside, dressed_mo_blocks, MoPair};
 use ferric_mp2::rimp2::{eri3_budget_bytes, mo_stream_scratch_bytes, MO_STREAM_CHUNK};
+use ferric_mp2::worker_width::WorkerWidth;
 use ferric_scf::{PreparedAux, ScfResult};
 use ndarray::{Array1, Array2};
 use ndarray_linalg::{Eigh, UPLO};
@@ -1706,7 +1707,8 @@ fn response_operator<'a>(
 }
 
 /// The matrix-free path. A KS reference's f_xc operator is built straight
-/// from the grid `fxc` = (functional, points) ([`SingletOvFxc::on_points`]):
+/// from the grid `fxc` = (functional, points, blocks built at once)
+/// ([`SingletOvFxc::on_points`]):
 /// no dense kernel, so no whole-grid AO planes and no kernel reference.
 #[allow(clippy::too_many_arguments)]
 fn solve_davidson(
@@ -1716,7 +1718,7 @@ fn solve_davidson(
     space: &OvSpace,
     ri: &RiTensors,
     mix: ExchangeMix,
-    fxc: Option<(&XcDef, &[GridPoint])>,
+    fxc: Option<(&XcDef, &[GridPoint], usize)>,
     pcm: Option<&PcmKernel>,
     acc: &mut PhaseAccumulator,
 ) -> Result<Roots, FerricError> {
@@ -1772,11 +1774,11 @@ pub(crate) const FXC_BLOCK_SCRATCH_LABEL: &str =
 
 /// Declare the MO-basis Davidson f_xc operator ([`SingletOvFxc::on_points`])
 /// on `npts` points over `nbf` functions: its MO values, resident, and the
-/// AO values, gradients and reference-density scratch of the blocks being
-/// built ([`SingletOvFxc::block_scratch_doubles`]), transient. A block is
-/// built per rayon task; a worker waiting inside a block's nested parallel
-/// AO evaluation can steal another block, so two blocks per worker are
-/// charged. No whole-grid AO plane exists on this path.
+/// AO values, gradients and reference-density scratch of one block being
+/// built ([`SingletOvFxc::block_scratch_doubles`]), transient. One block is
+/// the hard minimum; how many more are built at once is
+/// [`fxc_block_width`], so admission does not read the thread count. No
+/// whole-grid AO plane exists on this path.
 fn reserve_fxc_operator(
     plan: &mut MemoryPlan,
     def: &XcDef,
@@ -1794,12 +1796,27 @@ fn reserve_fxc_operator(
         ),
         Lifetime::Resident,
     );
-    let blocks = 2 * rayon::current_num_threads().max(1);
     plan.reserve(
         FXC_BLOCK_SCRATCH_LABEL,
-        blocks.saturating_mul(SingletOvFxc::block_scratch_doubles(nbf, def)),
+        SingletOvFxc::block_scratch_doubles(nbf, def),
         Lifetime::Transient,
     );
+}
+
+/// Blocks of the Davidson f_xc operator the budget lets be built at once
+/// beside everything the admitted `plan` declares: at least 1, from the
+/// problem and the budget only. The bits do not depend on it.
+fn fxc_block_width(plan: &MemoryPlan, nbf: usize, def: &XcDef) -> Result<usize, FerricError> {
+    let block = SingletOvFxc::block_scratch_doubles(nbf, def).saturating_mul(8);
+    // `peak_bytes` holds the largest transient, so at least one block.
+    let w = WorkerWidth::admit(
+        FXC_BLOCK_SCRATCH_LABEL,
+        plan.peak_bytes().saturating_sub(block),
+        block,
+        plan.budget_bytes(),
+    )?;
+    w.run_width("TDDFT f_xc operator blocks");
+    Ok(w.width)
 }
 
 /// The memory plan of one `run_tddft` call, against the process memory
@@ -2009,7 +2026,11 @@ pub fn run_tddft(
             &space,
             &ri,
             mix,
-            xc_def.as_ref().zip(points.as_deref()),
+            xc_def
+                .as_ref()
+                .zip(points.as_deref())
+                .map(|(def, pts)| fxc_block_width(&plan, obs.nbasis(), def).map(|w| (def, pts, w)))
+                .transpose()?,
             pcm_kernel.as_ref(),
             &mut acc,
         )?,
@@ -2356,6 +2377,37 @@ mod tests {
                 has(&dav, FXC_BLOCK_SCRATCH_LABEL),
                 "{xc}: block scratch unplanned"
             );
+            // Admission does not depend on the pool, and the number of blocks
+            // built at once is what the budget leaves (one at the floor).
+            let peak_on = |threads: usize| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .unwrap()
+                    .install(|| {
+                        plan_response_memory(
+                            &config,
+                            TddftSolver::Davidson,
+                            shape,
+                            Some((&def, npts)),
+                        )
+                        .peak_bytes()
+                    })
+            };
+            assert_eq!(peak_on(1), peak_on(16), "{xc}: plan reads the pool");
+            let block = 8 * SingletOvFxc::block_scratch_doubles(nbf, &def);
+            for extra in [0, 3] {
+                let mut p =
+                    MemoryPlan::with_budget_bytes(dav.peak_bytes() + extra * block, "block width");
+                for r in dav.reservations() {
+                    p.reserve_sized(&r.label, r.elems, r.elem_bytes, r.lifetime, r.workers);
+                }
+                assert_eq!(
+                    fxc_block_width(&p, nbf, &def).unwrap(),
+                    1 + extra,
+                    "{xc}: extra {extra}"
+                );
+            }
         }
     }
 
@@ -2696,7 +2748,7 @@ mod tests {
             let fxc = SingletOvFxc::on_points(
                 &c.mol,
                 c.obs.basis_set(),
-                (&def, &points),
+                (&def, &points, usize::MAX),
                 spin,
                 &c.scf.density_alpha,
                 c.scf.mos_r(),

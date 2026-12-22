@@ -44,6 +44,7 @@ impl PanelStore {
                 )))
             }
         };
+        super::trace::note(what, r.tier, rows, r.panel_rows);
         Ok(Self {
             rows,
             cols,
