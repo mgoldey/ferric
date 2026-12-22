@@ -29,11 +29,14 @@ ENTRY = {
 
 def run(name, **kw):
     mol = ferric.Molecule.from_xyz_string(WATER)
-    return getattr(ferric, name)(mol, ferric.BasisSet.bundled("sto-3g"), **ENTRY[name], **FIT, **kw).energy
+    return getattr(ferric, name)(
+        mol, ferric.BasisSet.bundled("sto-3g"), **ENTRY[name], **FIT, **kw
+    ).energy
 
 
 @pytest.mark.skipif(
-    os.environ.get("FERRIC_RI_K_LOCAL") is not None, reason="FERRIC_RI_K_LOCAL sets a tolerance"
+    os.environ.get("FERRIC_RI_K_LOCAL") is not None,
+    reason="FERRIC_RI_K_LOCAL sets a tolerance",
 )
 @pytest.mark.parametrize("name", sorted(ENTRY))
 def test_it_needs_a_tolerance(name):
