@@ -117,6 +117,11 @@ fn targets() -> Vec<Target> {
             "[method]\nkind = \"nevpt2\"\n[cas]\nn_active = 4\nn_elec_active = [2, 2]\n",
         ),
         t("opmp3", W_631, "[method]\nkind = \"opmp3\"\n"),
+        // The open-shell energy routes (a UHF reference): U-MP3, LinLCCD
+        // (`hh` and `drivers-only`) and RPAx.
+        t("mp3-open-shell", OH_STO, "[method]\nkind = \"mp3\"\n"),
+        t("linlccd-open-shell", OH_STO, "[method]\nkind = \"linlccd\"\n"),
+        t("rpax-open-shell", OH_STO, "[method]\nkind = \"rpax\"\n"),
     ]
 }
 
