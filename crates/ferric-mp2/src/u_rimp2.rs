@@ -235,7 +235,7 @@ pub fn u_ri_mp2(
     }
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &*scf_view.retained()?;
+    let scf = &*scf_view.retained()?;
 
     // Gate BEFORE the spin intermediates, not after.
     //
@@ -680,7 +680,7 @@ pub fn compute_u_mp2_amplitudes(
     }
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &*scf_view.retained()?;
+    let scf = &*scf_view.retained()?;
 
     // Gate BEFORE the spin intermediates — same defect and same reasoning as in
     // `u_ri_mp2` above: this guard charges `inter_a`/`inter_b` themselves, so

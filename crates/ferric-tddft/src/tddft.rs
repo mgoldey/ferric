@@ -1716,8 +1716,6 @@ impl OvSpace {
 
     /// The space of `nocc` occupied and `nmo − nocc` virtual columns of `c`.
     pub(crate) fn from_mos(c: &Array2<f64>, nmo: usize, nocc: usize) -> Result<Self, FerricError> {
-        // nmo, not nbasis: the SCF may have dropped near-linearly-dependent
-        // combinations, and the virtual space is what the MOs span.
         let nvir = nmo.saturating_sub(nocc);
         if nocc * nvir == 0 {
             return Err(FerricError::General(
@@ -2207,6 +2205,8 @@ pub fn run_tddft(
     if let Some(p) = config.pcm.as_ref() {
         check_reference_solvent(scf, p)?;
     }
+    // The (ia) space is what the retained MOs span.
+    let scf = &*scf.retained()?;
     match scf.spin {
         ferric_scf::Spin::Unrestricted => {
             if ferric_scf::semicanonical::is_semicanonicalized(scf) {

@@ -301,7 +301,7 @@ pub fn build_active_space_integrals(
 ) -> Result<ActiveSpaceIntegrals, FerricError> {
     let nbas = prep.nbasis();
     let c = rhf.mos_r();
-    let nmo = c.ncols();
+    let nmo = ferric_core::orbitals::retained_mo_count(c)?;
 
     // ---- Up-front validation (no panics past this point) ---------------
     if n_active == 0 {

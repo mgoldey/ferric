@@ -420,7 +420,7 @@ pub fn run_u_gw(
     // ROHF/ROKS -> per-spin semi-canonical orbitals and energies; UHF borrowed.
     // Everything below (W, B̃, Σ, evGW's shifted reference) sees the same view.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &*scf_view.retained()?;
+    let scf = &*scf_view.retained()?;
 
     // Fail fast on an out-of-range qp_mos BEFORE the expensive RPA/B̃-tensor
     // work below — same reasoning as run_gw's identical check (an

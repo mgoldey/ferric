@@ -1102,7 +1102,8 @@ fn sc_nevpt2_on(
 ) -> Result<Nevpt2Result, FerricError> {
     let nbas = prep.nbasis();
     validate(mol, nbas, reference, config)?;
-    let c = reference.mo_coeff;
+    // A lindep-padded zero column is not a virtual orbital.
+    let c = &*ferric_core::orbitals::retained_mos(reference.mo_coeff)?;
     let (nc, na) = (reference.n_core, reference.n_active);
     let nmo = c.ncols();
     let nv = nmo - nc - na;

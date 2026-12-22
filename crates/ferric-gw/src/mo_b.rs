@@ -314,7 +314,7 @@ pub fn build_full_b_spin(
         ));
     }
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &*scf_view.retained()?;
+    let scf = &*scf_view.retained()?;
     let nelec = mol.nelec();
     let two_s = (mol.multiplicity as i32) - 1;
     let nocc_a = ((nelec + two_s) / 2) as usize;
@@ -616,7 +616,7 @@ fn build_b_both_spins(
     }
     // ROHF/ROKS -> semi-canonical per-spin orbitals and energies; UHF borrowed.
     let scf_view = ferric_scf::semicanonical::unrestricted_reference(mol, scf)?;
-    let scf: &ScfResult = &*scf_view.retained()?;
+    let scf = &*scf_view.retained()?;
     let nelec = mol.nelec();
     let two_s = (mol.multiplicity as i32) - 1;
     let nocc_a = ((nelec + two_s) / 2) as usize;
