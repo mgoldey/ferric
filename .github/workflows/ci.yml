@@ -292,7 +292,9 @@ jobs:
       # No reported number and no memory refusal may depend on the core
       # count: a new read of the thread count, or a rayon sum/fold/reduce
       # (grouping follows the scheduler), needs a reasoned row in
-      # scripts/thread_count_allowlist.json. Counts only fall.
+      # scripts/thread_count_allowlist.json. The same for a read of free
+      # memory, which may admit a job or pick a storage tier but not a route,
+      # precision, subspace or block length. Counts only fall.
       - name: thread-count ratchet
         run: python3 scripts/thread_count_ratchet.py
 

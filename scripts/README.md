@@ -206,7 +206,10 @@ refusal may depend on the core count. Size a fan-out with
 `ferric_core::worker_width` instead, and add collected terms in index order. A
 harmless site gets a row in `thread_count_allowlist.json` with its count, class
 and reason; `--update` lowers counts and never raises them; `--list` prints
-every site.
+every site. It treats reads of free memory (`resolve_budget_bytes(None)`,
+`available_bytes()` and the like) the same way: they may admit a job or pick a
+storage tier, while a route, precision, subspace or summation block comes from
+`ferric_core::memory::numeric_budget`.
 
 ## Mutation ledger runner (`check_anchor_mutations.py`)
 

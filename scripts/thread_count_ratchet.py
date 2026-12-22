@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Ratchet on reads of the thread count: a listed file's count can only go down.
+"""Ratchet on reads of the thread count and of free memory: a listed file's
+count can only go down.
 
 No reported number and no memory refusal may depend on the core count. A
 budget-derived width, a charge in a hard memory check, a tier decision or a
@@ -11,7 +12,12 @@ it is harmless, and a new one fails until it is removed or argued for in
 review. `ferric_core::worker_width` is the shared way to size a fan-out: admit
 at one worker, then widen into the rest of the budget.
 
-Two checks over the non-comment text of `crates/*/src/**/*.rs` (tests inside
+The same holds for the memory that happens to be free. A route, a precision, a
+subspace or the length of a summation block comes from the shape and
+`ferric_core::memory::numeric_budget(explicit)`; what is free decides only
+whether a job is admitted and where a tensor lives.
+
+Three checks over the non-comment text of `crates/*/src/**/*.rs` (tests inside
 those files included):
 
   * reads: lines with `current_num_threads`, `available_parallelism`,
@@ -22,11 +28,17 @@ those files included):
     grouping of a floating-point sum follows the pool and the timing. Collect
     the terms and add them in index order, or use
     `ferric_scf::reduce::grouped_deterministic_sum`. Integer sums and maxima
-    are fine and are listed.
+    are fine and are listed;
+  * memory: `resolve_budget(None)` and `resolve_budget_bytes(None)` (an unset
+    budget is what the OS had free, and a set one is ignored),
+    `budget_left_now(None)`, `available_budget_now` and `available_bytes` /
+    `global_available_bytes`.
 
 Classes: A schedule or worker count only; B soft charge, storage tier or
 warning (the tiers are bitwise equal); C can refuse a job, open; D can move a
-number, open; R reporting; T test code.
+number, open; H a hard memory check; N the live fallback of a numerical choice,
+printed and recorded with `ferric_core::memory::choices`; R reporting; T test
+code.
 
 A file over its count, or not listed, fails. A file UNDER its count prints a
 notice (exit 0, so two PRs that each lower one file cannot turn main red);
@@ -53,7 +65,19 @@ import sys
 from pathlib import Path
 
 ALLOWLIST_REL = "scripts/thread_count_allowlist.json"
-CLASSES = "ABCDRT"
+CLASSES = "ABCDHNRT"
+
+KINDS = ("reads", "reductions", "memory")
+LABEL = {
+    "reads": "thread-count reads",
+    "reductions": "thread-count reductions",
+    "memory": "free-memory reads",
+}
+
+# The files that own the budget and the pools.
+FREE_MEMORY = re.compile(
+    r"crates/ferric-core/src/(?:memory(?:\.rs|/.*)|worker_width\.rs|gpu/pool\.rs)"
+)
 
 # The files that own threading: they set pools up, or are the shared helper.
 FREE = {
@@ -70,6 +94,10 @@ FREE = {
 READ = re.compile(
     r"\b(?:current_num_threads|available_parallelism|physical_cores"
     r"|blas_max_threads|effective_blas_threads)\b|\.rayon_threads\s*\("
+)
+MEMORY = re.compile(
+    r"\b(?:resolve_budget(?:_bytes)?|budget_left_now)\s*\(\s*None\b"
+    r"|(?<!fn )\b(?:available_budget_now|(?:global_)?available_bytes)\b"
 )
 IMPORT = re.compile(r"\s*(?:pub(?:\([^)]*\))?\s+)?use\s")
 CHAIN_START = re.compile(
@@ -154,42 +182,47 @@ def chain_reducer(code: str, i: int) -> tuple[str, int] | None:
             return None
 
 
-def scan_text(text: str) -> tuple[list[int], list[tuple[int, str]]]:
+def scan_text(text: str) -> tuple[list[int], list[tuple[int, str]], list[int]]:
     """(lines that read the thread count, [(line, reducer)] of the unordered
-    parallel reductions)."""
+    parallel reductions, lines that read free memory)."""
     code = code_only(text)
     reads = [
         n
         for n, line in enumerate(code.split("\n"), 1)
         if READ.search(line) and not IMPORT.match(line)
     ]
+    source = code.split("\n")
+    at = (code.count("\n", 0, m.start()) for m in MEMORY.finditer(code))
+    memory = [n + 1 for n in at if not IMPORT.match(source[n])]
     reductions = {}
     for m in CHAIN_START.finditer(code):
         hit = chain_reducer(code, m.end() - 1)
         if hit:
             reductions[hit[1]] = hit[0]
     lines = [(code.count("\n", 0, at) + 1, r) for at, r in sorted(reductions.items())]
-    return reads, lines
+    return reads, lines, memory
 
 
 def scan(root: Path) -> dict[str, dict[str, list[str]]]:
-    """{"reads" | "reductions": {file: [site, ...]}}."""
-    found: dict[str, dict[str, list[str]]] = {"reads": {}, "reductions": {}}
+    """{kind: {file: [site, ...]}} for every kind of `KINDS`."""
+    found: dict[str, dict[str, list[str]]] = {k: {} for k in KINDS}
     for p in sorted(root.glob("crates/*/src/**/*.rs")):
         rel = p.relative_to(root).as_posix()
         text = p.read_text(encoding="utf-8", errors="replace")
-        reads, reductions = scan_text(text)
+        reads, reductions, memory = scan_text(text)
         if reads and rel not in FREE:
             found["reads"][rel] = [f"{rel}:{n}" for n in reads]
         if reductions:
             found["reductions"][rel] = [f"{rel}:{n} .{r}(..)" for n, r in reductions]
+        if memory and not FREE_MEMORY.fullmatch(rel):
+            found["memory"][rel] = [f"{rel}:{n}" for n in memory]
     return found
 
 
 def load(root: Path) -> dict:
     p = root / ALLOWLIST_REL
     data = json.loads(p.read_text()) if p.is_file() else {}
-    return {k: data.get(k, {}) for k in ("reads", "reductions")}
+    return {k: data.get(k, {}) for k in KINDS}
 
 
 def bad_rows(allow: dict) -> list[str]:
@@ -221,6 +254,11 @@ ADVICE = {
     "reductions": (
         "Collect the terms and add them in index order, or use "
         "ferric_scf::reduce::grouped_deterministic_sum."
+    ),
+    "memory": (
+        "Take routes, precisions, subspaces and block lengths from "
+        "ferric_core::memory::numeric_budget(explicit); pass the user's budget in "
+        "place of None; use free memory only to admit or to pick a storage tier."
     ),
 }
 
@@ -273,14 +311,14 @@ def main(argv=None) -> int:
                 n, limit = len(sites), allow[kind].get(rel, {}).get("count", 0)
                 if n > limit:
                     errors.append(
-                        f"{rel}: {n} thread-count {kind} > {limit} allowed. "
+                        f"{rel}: {n} {LABEL[kind]} > {limit} allowed. "
                         + ADVICE[kind]
                         + "\n  "
                         + "\n  ".join(sites)
                     )
                 elif n < limit:
                     notes.append(
-                        f"{rel}: {n} thread-count {kind} < {limit} allowed. Good: lock "
+                        f"{rel}: {n} {LABEL[kind]} < {limit} allowed. Good: lock "
                         "it in with `python3 scripts/thread_count_ratchet.py --update`."
                     )
     if args.strict:

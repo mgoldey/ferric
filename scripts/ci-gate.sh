@@ -728,7 +728,8 @@ echo
 # `#[allow(clippy::too_many_arguments)]` per crate may only go down; here it
 # runs --strict, so a lowered count must also be recorded in the baseline.
 # scripts/thread_count_ratchet.py does the same for reads of the thread count
-# and unordered parallel reductions, listed in thread_count_allowlist.json.
+# and of free memory, and for unordered parallel reductions, listed in
+# thread_count_allowlist.json.
 # Skip all three with CI_GATE_SKIP_RATCHET=1.
 if [[ "${CI_GATE_SKIP_RATCHET:-0}" != "1" ]]; then
     if command -v python3 >/dev/null 2>&1; then
