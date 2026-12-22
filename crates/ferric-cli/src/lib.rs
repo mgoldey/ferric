@@ -7190,13 +7190,13 @@ fn run_pdep_rpa_arm(
         );
     }
     if let Some(prefix) = cfg.rpa.export_eigpot_prefix.as_deref() {
-        let d = ferric_rpa::property_bundle::EigpotCubeSpec::default();
-        let spec = ferric_rpa::property_bundle::EigpotCubeSpec {
+        let d = ferric_export::pdep_bundle::EigpotCubeSpec::default();
+        let spec = ferric_export::pdep_bundle::EigpotCubeSpec {
             spacing: cfg.rpa.cube_spacing.unwrap_or(d.spacing),
             margin: cfg.rpa.cube_margin.unwrap_or(d.margin),
             count: cfg.rpa.export_eigpot_count.unwrap_or(d.count),
         };
-        ferric_rpa::property_bundle::export_eigenpotential_cubes(
+        ferric_export::pdep_bundle::export_eigenpotential_cubes(
             prefix,
             &spec,
             mol,
@@ -7271,9 +7271,8 @@ fn export_pdep_npz_bundle(
     rpa_cert: &Certificate,
     npz_path: &str,
 ) -> Result<(), CliError> {
-    use ferric_rpa::property_bundle::{
-        compute_pdep_properties, write_pdep_npz, NpzWrite, PropertyBundleError, StdReporter,
-    };
+    use ferric_export::pdep_bundle::{write_pdep_npz, NpzWrite};
+    use ferric_rpa::property_bundle::{compute_pdep_properties, PropertyBundleError, StdReporter};
     // Properties that were REQUESTED and did not make it into the bundle are
     // `props.gaps`; the bundle is written regardless with the gaps as absent
     // arrays, which used to leave the process exiting 0 on an incomplete file.

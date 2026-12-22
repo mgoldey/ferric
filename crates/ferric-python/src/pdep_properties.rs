@@ -141,8 +141,8 @@ pub(crate) fn cube_spec(
     count: Option<usize>,
     spacing: Option<f64>,
     margin: Option<f64>,
-) -> PyResult<Option<(String, ferric_rpa::property_bundle::EigpotCubeSpec)>> {
-    use ferric_rpa::property_bundle::EigpotCubeSpec;
+) -> PyResult<Option<(String, ferric_export::pdep_bundle::EigpotCubeSpec)>> {
+    use ferric_export::pdep_bundle::EigpotCubeSpec;
     let Some(prefix) = prefix else {
         if count.is_some() || spacing.is_some() || margin.is_some() {
             return Err(crate::errors::input_err(
@@ -180,7 +180,7 @@ pub(crate) struct BundleJob<'a> {
     pub(crate) request: Option<PdepPropertyRequest>,
     pub(crate) export_npz: Option<&'a str>,
     pub(crate) allow_partial_npz: bool,
-    pub(crate) cubes: Option<(String, ferric_rpa::property_bundle::EigpotCubeSpec)>,
+    pub(crate) cubes: Option<(String, ferric_export::pdep_bundle::EigpotCubeSpec)>,
 }
 
 /// What `run_pdep_rpa` attaches to its result beyond the energies.
@@ -205,9 +205,9 @@ pub(crate) fn run_property_bundle(
     rpa_result: &ferric_rpa::PdepRpaResult,
     cert_json: &str,
 ) -> PyResult<BundleOutput> {
+    use ferric_export::pdep_bundle::{export_eigenpotential_cubes, write_pdep_npz, NpzWrite};
     use ferric_rpa::property_bundle::{
-        compute_pdep_properties, export_eigenpotential_cubes, write_pdep_npz, NpzWrite,
-        PropertyBundleError, PropertyInputs,
+        compute_pdep_properties, PropertyBundleError, PropertyInputs,
     };
     let mut rep = CollectingReporter::default();
     let mut out = BundleOutput::default();
