@@ -4,7 +4,7 @@
 //!
 //! Covered here: RI-MP2 (Coulomb, erfc, terfc), SCS-MP2 and SCS-MP2(2terfc)
 //! energies on RHF, UHF and ROHF references and their gradients on RHF and
-//! UHF, and OO-RI-MP2 (energy and gradient). The direct LMP2 is covered in
+//! UHF, the static relaxed density, and OO-RI-MP2 (energy and gradient). The direct LMP2 is covered in
 //! `src/lmp2_direct.rs`, LCCD in `ferric-cc/tests/store_tiers_bitwise.rs`.
 //!
 //! A tensor that fits in memory is read in one panel on every tier, so the
@@ -26,6 +26,7 @@ use ferric_mp2::att_rimp2_gradient::{
     u_att_rimp2_gradient_analytical, u_terfc_rimp2_gradient_analytical,
 };
 use ferric_mp2::attenuated::AttenuatedMp2Config;
+use ferric_mp2::cpks_polar::static_relaxed_density_ao;
 use ferric_mp2::gradient::{rimp2_gradient_analytical, scs_mp2_gradient_analytical};
 use ferric_mp2::oo_rimp2::{oo_ri_mp2, OoRiMp2Config, B_FULL_LABEL};
 use ferric_mp2::oo_rimp2_gradient::oo_ri_mp2_gradient;
@@ -249,6 +250,20 @@ fn uhf_gradients() {
         let g =
             u_scs_mp2_2terfc_gradient_analytical(mol, obs, dfbs, bounds, uhf, &scs_2terfc(), None);
         flat(g.unwrap())
+    });
+}
+
+/// The relaxed density behind the static polarizability: the gradients'
+/// amplitudes and all-orbital factor.
+#[test]
+fn static_relaxed_density() {
+    let s = system(Ref::Rhf, "6-31g");
+    let ctx = ParallelContext::default();
+    let (op, cfg) = (Operator::coulomb(), RiMp2Config::default());
+    assert_tiers_agree("static relaxed density", T2_AND_B_FULL, || {
+        let d =
+            static_relaxed_density_ao(&ctx, &s.mol, &s.obs, &s.dfbs, op, &s.bounds, &s.scf, &cfg);
+        flat(d.unwrap())
     });
 }
 
