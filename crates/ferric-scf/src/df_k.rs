@@ -288,6 +288,9 @@ pub struct DfK<'a> {
     nominal_layout: DressedLayout,
     /// How the metric was factored for the dressing.
     metric_route: DfkMetricRoute,
+    /// The pair-major tensor's local-route tolerance (`[scf] ri_k_local`,
+    /// [`crate::df_pair::local`]); `None` keeps the dense route.
+    local_tol: Option<f64>,
     /// Device-resident copy state (feature `gpu`); `Untried` until the first
     /// occupied-path build asks for it. See `crate::df_k_gpu`.
     #[cfg(feature = "gpu")]
@@ -491,9 +494,24 @@ impl<'a> DfK<'a> {
             layout: DressedLayout::PackedF64,
             nominal_layout: DressedLayout::PackedF64,
             metric_route: DfkMetricRoute::Cholesky,
+            local_tol: None,
             #[cfg(feature = "gpu")]
             device: crate::df_k_gpu::DeviceSlot::default(),
         }
+    }
+
+    /// Set the local route's tolerance (`[scf] ri_k_local`, else the test
+    /// override, else `FERRIC_RI_K_LOCAL`, else off;
+    /// [`crate::df_pair::local::resolve_local_tol`]). Resolved here, on the
+    /// set-up's thread, so every build uses the same value.
+    pub(crate) fn with_local_tol(mut self, config: Option<f64>) -> Result<Self, FerricError> {
+        self.local_tol = crate::df_pair::local::resolve_local_tol(config)?;
+        Ok(self)
+    }
+
+    /// The local route's tolerance this builder holds (`None`: off).
+    pub fn local_tol(&self) -> Option<f64> {
+        self.local_tol
     }
 
     /// The pair-major tensor for an RI-JK run that qualifies, else the
@@ -1514,6 +1532,7 @@ impl<'a> DfK<'a> {
             layout,
             nominal_layout,
             metric_route,
+            local_tol: None,
             #[cfg(feature = "gpu")]
             device: crate::df_k_gpu::DeviceSlot::default(),
         }
@@ -2052,7 +2071,7 @@ impl DfK<'_> {
                 0,
                 rayon::current_num_threads(),
             );
-            let built = t.build_k_occ_banded(c_occ, k, band.band_bytes);
+            let built = t.build_k_occ_banded_tol(c_occ, k, band.band_bytes, self.local_tol);
             crate::df_pair::settle_band_partial(
                 self.ctx,
                 built,

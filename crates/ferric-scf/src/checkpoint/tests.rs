@@ -1073,15 +1073,6 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         ("FERRIC_SEG_KERNEL", Route, |s| {
             s.process.env[12] = Some("off".to_string());
         }),
-        ("FERRIC_RI_K_LOCAL", Route, |s| {
-            s.process.env[13] = Some("off".to_string());
-        }),
-        ("FERRIC_RI_K_LOCAL_THRESH", Route, |s| {
-            s.process.env[14] = Some("1e-6".to_string());
-        }),
-        ("FERRIC_RI_K_LOCAL_SCREEN", Route, |s| {
-            s.process.env[15] = Some("1e-4".to_string());
-        }),
         ("use_sad_guess", StateSelecting, |s| {
             s.config.use_sad_guess = false;
         }),
@@ -1220,6 +1211,9 @@ fn identity_table() -> Vec<(&'static str, FieldClass, Mutator)> {
         }),
         ("gc_rotation", Route, |s| {
             s.config.gc_rotation = Some(crate::direct_jk::GcRotate::Off);
+        }),
+        ("ri_k_local", Route, |s| {
+            s.config.ri_k_local = Some(1e-6);
         }),
         ("jk_digest", Route, |s| {
             // The digest the unset baseline does not resolve to, whatever
@@ -1429,10 +1423,12 @@ fn each_identity_mismatch_is_one_named_error_or_the_documented_guess_outcome() {
     assert!(quiet.warnings.is_empty() && quiet.logged.is_empty());
 }
 
-/// Water with the range-separated routes off their default (COSX,
-/// anchored, short-range ACE).
+/// Water with the fields written only off their default set off it: the
+/// range-separated routes (COSX, anchored, short-range ACE) and the local
+/// RI-K tolerance.
 fn off_default_lr_route() -> Scenario {
     let mut s = Scenario::water(Spin::Restricted);
+    s.config.ri_k_local = Some(1e-6);
     s.config.rsh_lr_exchange = crate::RshLrExchange::Cosx;
     s.config.rsh_lr_anchor = Some(crate::RshLrAnchor::default());
     s.config.rsh_sr_ace = Some(3);
@@ -1441,7 +1437,8 @@ fn off_default_lr_route() -> Scenario {
 
 #[test]
 fn every_identity_field_has_a_row() {
-    // The long-range route's fields are written only off their default.
+    // The long-range route's and the local RI-K fields are written only off
+    // their default.
     let fields: BTreeSet<String> = off_default_lr_route()
         .identity()
         .fields
@@ -2152,29 +2149,22 @@ fn each_process_setting_reaches_the_identity_from_the_environment() {
         ),
         ("FERRIC_DF_LAYOUT", "aux", "FERRIC_DF_LAYOUT"),
         ("FERRIC_SEG_KERNEL", "off", "FERRIC_SEG_KERNEL"),
-        ("FERRIC_RI_K_LOCAL", "off", "FERRIC_RI_K_LOCAL"),
-        (
-            "FERRIC_RI_K_LOCAL_THRESH",
-            "1e-6",
-            "FERRIC_RI_K_LOCAL_THRESH",
-        ),
-        (
-            "FERRIC_RI_K_LOCAL_SCREEN",
-            "1e-4",
-            "FERRIC_RI_K_LOCAL_SCREEN",
-        ),
+        // Off by default, so the value that moves the identity is a tolerance.
+        ("FERRIC_RI_K_LOCAL", "1e-6", "ri_k_local"),
         // Recorded through the resolved config field.
         ("FERRIC_JK_DIGEST", "legacy", "jk_digest"),
         // The default is `auto`, so the value that moves the identity is `off`.
         ("FERRIC_GC_KERNEL", "off", "gc_kernel"),
     ] {
         let changed = key(&[(variable, value)]);
+        // By name: a field written only off its default appears, which
+        // shifts the positions of the fields after it.
+        let was = |name: &str| base.fields.iter().find(|f| f.name == name);
         let moved: Vec<&str> = changed
             .fields
             .iter()
-            .zip(&base.fields)
-            .filter(|(a, b)| a != b)
-            .map(|(a, _)| a.name.as_str())
+            .filter(|a| was(&a.name) != Some(*a))
+            .map(|a| a.name.as_str())
             .collect();
         assert_eq!(moved, [name], "{variable}={value}");
     }
@@ -2322,7 +2312,9 @@ fn every_scf_path_environment_variable_is_classified() {
         );
     }
     // A field named as the variable's record must exist in the identity.
-    let s = iodomethane();
+    // (`ri_k_local` is written only off its default, so it is set here.)
+    let mut s = iodomethane();
+    s.config.ri_k_local = Some(1e-6);
     let identity = ScfIdentity::new(&s.mol, &s.basis, s.spin, &s.op, &s.config).unwrap();
     for (variable, field) in ENV_RECORDED_AS_FIELD {
         assert!(
@@ -2627,8 +2619,6 @@ fn child(test: &str, envs: &[(&str, &str)]) -> Vec<String> {
     cmd.env_remove("FERRIC_JK_DIGEST");
     cmd.env_remove("FERRIC_GC_KERNEL");
     cmd.env_remove("FERRIC_RI_K_LOCAL");
-    cmd.env_remove("FERRIC_RI_K_LOCAL_THRESH");
-    cmd.env_remove("FERRIC_RI_K_LOCAL_SCREEN");
     for (k, v) in envs {
         cmd.env(k, v);
     }

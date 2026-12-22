@@ -109,6 +109,7 @@ const READ_SCF_KEYS: &[&str] = &[
     "df_k_aux",
     "ri_j_precision",
     "ri_k_precision",
+    "ri_k_local",
     "level_shift",
     "mom_after_iter",
     "guess",

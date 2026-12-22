@@ -15,24 +15,6 @@ the files only.
 
 ### Changed
 
-- **RI-K builds exchange from a local factor of the density on large,
-  extended molecules.** On the pair-major RI-K route (the default fitted
-  route for HF and global hybrids), the occupied factor is replaced by the
-  pivoted Cholesky factor of the density (Ochsenfeld's CDD), whose columns are
-  local, so each group of vectors half-transforms and reduces only the AO
-  functions near it. The fit is unchanged; the new approximations are the
-  truncation of the factor (`FERRIC_RI_K_LOCAL_THRESH`, default 1e-7 relative)
-  and a norm screen of the half-transformed columns
-  (`FERRIC_RI_K_LOCAL_SCREEN`, default 1e-5 relative). A flop-count gate
-  takes the local route only where it is at most 0.6 of the dense one
-  (`FERRIC_RI_K_LOCAL=auto`, the default; `on` forces it, `off` keeps the
-  dense route). PBE0 / def2-SVP / def2-universal-jkfit water chains, 4
-  threads: RI-K per iteration 2.7 -> 0.71 s at 96 atoms and 14.5 -> 1.5 s at
-  144 atoms (about N^2 instead of N^4 between them; the whole 144-atom run
-  173 s -> 40 s, against 100 s for exact J/K), energies within 1.2e-9 Ha of
-  the dense route. Range-separated hybrids keep the aux-major RI-K route,
-  which is unchanged.
-
 - **Exact closed-shell J/K defaults to fused LinK.** With `k_builder`
   unset, an RHF/RKS solve on the exact four-centre route (no RI-J/RI-K,
   Coulomb operator, global hybrid or HF) builds J and K with LinK's fused
@@ -55,6 +37,24 @@ the files only.
   (H2O)8 / def2-SVP (16%) now runs direct, 7.5 s to 5.0 s.
 
 ### Added
+
+- **Local RI-K, opt-in, with a stated error bound (`[scf] ri_k_local`).**
+  Set to a tolerance in Hartree (`(0, 1e-2]`; library
+  `RhfConfig::with_ri_k_local`, or `FERRIC_RI_K_LOCAL=<tol>`), the pair-major
+  RI-K route (HF and global hybrids, closed and open shell) builds K from the
+  pivoted Cholesky factor of the density, whose columns are local, so each
+  group of vectors half-transforms and reduces only the AO functions near it
+  (the LK idea of Aquilante, Pedersen & Lindh 2007, with Ochsenfeld's CDD
+  factor). The fit is unchanged. Each build computes a rigorous bound on its
+  exchange-energy error and takes the loosest truncation within `tol`; a
+  build that cannot meet it, or would not be cheaper, runs the dense K. Off
+  by default: with the key omitted, K is bit for bit the dense route's. PBE0 /
+  def2-SVP / def2-universal-jkfit water chains, 4 threads, `tol = 1e-6`:
+  144 atoms 210 s -> 64 s, energy within 1.8e-12 Ha of the dense route;
+  error per water constant with chain length, two separated chains within
+  1.3e-11 Ha of twice one (at `1e-4`). Range-separated hybrids keep the
+  aux-major RI-K, unchanged. See *SCF: Local RI-K* for the bound, the
+  measured errors per tolerance and the related methods.
 
 - **Route capability table and up-front refusals.** The method-kind route
   lists the CLI checks (gradient, open-shell, IEF-PCM and X2C-1e kinds) moved

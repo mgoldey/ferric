@@ -312,6 +312,10 @@ impl JkRoute {
 pub(crate) struct DfKRequest {
     pub precision: crate::df_k::RiKPrecision,
     pub gc_rotation: Option<crate::direct_jk::GcRotate>,
+    /// `[scf] ri_k_local`: the pair-major local route's tolerance
+    /// ([`crate::df_pair::local`]); `None` defers to the test override and
+    /// `FERRIC_RI_K_LOCAL`, which default to off.
+    pub ri_k_local: Option<f64>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -674,11 +678,15 @@ fn pair_major_fitters<'a>(
         )? {
             PairRoute::Taken(tensor) if ctx.reduces() => {
                 let df_j = RiJ::Pair(crate::df_pair::PairJ::new_on(tensor.clone(), ctx));
-                PairRoute::Taken((df_j, DfK::from_pair_major(tensor, budget, Some(ctx))))
+                let df_k =
+                    DfK::from_pair_major(tensor, budget, Some(ctx)).with_local_tol(k.ri_k_local)?;
+                PairRoute::Taken((df_j, df_k))
             }
             PairRoute::Taken(tensor) => {
                 let df_j = RiJ::Pair(crate::df_pair::PairJ::new(tensor.clone()));
-                PairRoute::Taken((df_j, DfK::from_pair_major(tensor, budget, None)))
+                let df_k =
+                    DfK::from_pair_major(tensor, budget, None).with_local_tol(k.ri_k_local)?;
+                PairRoute::Taken((df_j, df_k))
             }
             PairRoute::Declined(metric) => PairRoute::Declined(metric),
         },
@@ -1780,6 +1788,7 @@ mod tests {
                 DfKRequest {
                     precision: RiKPrecision::F64,
                     gc_rotation: None,
+                    ri_k_local: None,
                 },
             )
             .unwrap()

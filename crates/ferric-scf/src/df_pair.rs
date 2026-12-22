@@ -25,10 +25,11 @@
 //! * **K** ([`PairMajor::build_k_occ`]) half-transforms with one `DGEMM` per
 //!   `μ` against the gathered rows `C[sig(μ)]`, then reduces `K = T Tᵀ` over
 //!   the `(n, naux·nocc)` intermediate, one `DSYRK` per fixed chunk of its
-//!   `(P, i)` index, the partials folded in chunk order. On extended
-//!   molecules the local route ([`local`](crate::df_pair::local)) replaces `C` by the pivoted
-//!   Cholesky factor of `C Cᵀ` and works group by group on the functions
-//!   near each group's vectors.
+//!   `(P, i)` index, the partials folded in chunk order. With
+//!   `[scf] ri_k_local` set, the local route
+//!   ([`local`](crate::df_pair::local)) replaces `C` by the pivoted Cholesky
+//!   factor of `C Cᵀ` and works group by group on the functions near each
+//!   group's vectors, within a stated error bound.
 //!
 //! # Several MPI ranks
 //!
@@ -1264,15 +1265,28 @@ impl PairMajor {
         k: &mut Array2<f64>,
         band_bytes: usize,
     ) -> Result<(), FerricError> {
+        let tol = local::resolve_local_tol(None)?;
+        self.build_k_occ_banded_tol(c, k, band_bytes, tol)
+    }
+
+    /// [`Self::build_k_occ_banded`] with the local route's tolerance given
+    /// (`None`: the dense route; [`local`](crate::df_pair::local)).
+    pub fn build_k_occ_banded_tol(
+        &self,
+        c: &Array2<f64>,
+        k: &mut Array2<f64>,
+        band_bytes: usize,
+        tol: Option<f64>,
+    ) -> Result<(), FerricError> {
         let Some(rot) = &self.rot else {
-            return self.build_k_occ_stored(c, k, band_bytes);
+            return self.build_k_occ_stored(c, k, band_bytes, tol);
         };
         if c.nrows() != self.layout.nao {
-            return self.build_k_occ_stored(c, k, band_bytes); // reports the shape error
+            return self.build_k_occ_stored(c, k, band_bytes, tol); // reports the shape error
         }
         let c_rot = rot.t.t().dot(c);
         let mut k_rot = Array2::<f64>::zeros(k.raw_dim());
-        self.build_k_occ_stored(&c_rot, &mut k_rot, band_bytes)?;
+        self.build_k_occ_stored(&c_rot, &mut k_rot, band_bytes, tol)?;
         k.assign(&rot.basis.back_transform_matrix(&k_rot)?);
         Ok(())
     }
@@ -1517,6 +1531,7 @@ impl PairMajor {
         c: &Array2<f64>,
         k: &mut Array2<f64>,
         band_bytes: usize,
+        tol: Option<f64>,
     ) -> Result<(), FerricError> {
         let (n, naux) = (self.layout.nao, self.held());
         if c.nrows() != n || k.dim() != (n, n) {
@@ -1528,8 +1543,9 @@ impl PairMajor {
         }
         let nocc = c.ncols();
         // The local route (`local`): the pivoted Cholesky factor of C Cᵀ in
-        // place of C, when the cost gate takes it.
-        if self.build_k_occ_local(c, k, band_bytes)?.is_some() {
+        // place of C, only when a tolerance is set and its bound and the
+        // cost gate take it.
+        if self.build_k_occ_local(c, k, band_bytes, tol)?.is_some() {
             return Ok(());
         }
         k.fill(0.0);

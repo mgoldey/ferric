@@ -3,48 +3,66 @@
 //! the half-transform and the reduction touch only the AO functions near each
 //! group of Cholesky vectors.
 //!
+//! **Off unless asked for.** `[scf] ri_k_local = <tol>` (or
+//! `FERRIC_RI_K_LOCAL=<tol>` where no config reaches the set-up) turns the
+//! route on with an error tolerance `tol` in Hartree. Unset, K is the dense
+//! route's, bit for bit.
+//!
 //! The fit is unchanged. With `D = C Cᵀ = L Lᵀ` (`L` the pivoted Cholesky
-//! factor of `C Cᵀ`), `K = Σ_P B_P D B_P = Σ_P (B_P L)(B_P L)ᵀ` exactly, so the
-//! only new approximation is the truncation of small elements of `L`
-//! (`|L_νi| < τ · max|L|`, [`LOCAL_THRESH`]). The density path of the
-//! dressed tensor (`crate::df_k`) and the aux-major tensors are untouched.
+//! factor of `C Cᵀ`), `K = Σ_P B_P D B_P = Σ_P (B_P L)(B_P L)ᵀ` exactly. The
+//! two approximations are the truncation of small elements of `L` and the
+//! dropping of half-transformed columns whose norm bound is small; both are
+//! set from `tol`, and every build checks a rigorous bound against it.
+//!
+//! # The error bound
+//!
+//! For a group `g` of vectors write `T_μ = Σ_ν B_μν L_νg` (the exact
+//! half-transformed column, `w × |g|`) and `T̃_μ` the one built (truncated
+//! factor; zero for a dropped column). With Frobenius norms,
+//! `‖T_μ‖ ≤ e_μ = Σ_ν ‖B_μν‖ ‖L_νg‖` and `‖T_μ − T̃_μ‖ ≤ r_μ`, where
+//! `r_μ = Σ_ν ‖B_μν‖ ‖(L − L̃)_νg‖` for a kept column and `r_μ = e_μ` for a
+//! dropped one. Then `|K_μν − K̃_μν| ≤ r_μ e_ν + e_μ r_ν + r_μ r_ν`, and with
+//! `P = C Cᵀ`
+//!
+//! ```text
+//!   |tr(P K) − tr(P K̃)| ≤ Σ_g ( 2 rᵀ|P| e + rᵀ|P| r )  =: β.
+//! ```
+//!
+//! The exchange energy is `−α tr(P K)` for a closed shell (`P` the
+//! occupied-orbital product, `D = 2P`) and `−(α/2) Σ_σ tr(P_σ K_σ)` for an
+//! open one, so with `α ≤ 1` each build's exchange-energy error is at most
+//! `β`. The route takes `(τ, σ)` = (factor cut, column screen) from a
+//! schedule, loosest first, and keeps the first pair whose `β ≤ tol`; when
+//! none does, or the result is not cheaper than the dense route, K is the
+//! dense route's. The bound is rigorous for the K it builds (up to rounding);
+//! it says nothing about the RI fit itself, which is the dense route's. The
+//! SCF energy moves by the same amount to first order (the error enters
+//! through the functional at its stationary density).
 //!
 //! # Where the locality comes from
 //!
 //! The Cholesky vectors of a density are as local as the density itself
-//! (Zienau, Clin, Doser & Ochsenfeld, JCTC 5, 1026 (2009); used for RI in
-//! RI-CDD-MP2, Maurer, Clin & Ochsenfeld, JCP 140, 224112 (2014)): vector `i`
-//! has support `S_i` near its pivot. `T^P_{μi} = Σ_ν B^P_{μν} L_νi` is then
-//! non-zero only for `μ` with a Schwarz partner in `S_i`, and
-//! `K = Σ_g T_gᵀ T_g` over groups `g` of vectors, each a DSYRK over the
-//! group's `A_g = {μ : sig(μ) ∩ S_g ≠ ∅}` columns: `naux · |g| · |A_g|²`
-//! flops per group in place of the dense path's `naux · nocc · n²` in total.
-//! On a chain `|A_g|` stops growing once the chain is longer than the
-//! density's decay length, so the reduction grows ~N² (the aux index stays
-//! global: the Coulomb-metric dressing is not local in `P`). In a compact
-//! cluster of up to ~150 atoms the supports are most of the molecule and the
-//! cost gate ([`LocalMode::Auto`]) keeps the dense path.
-//!
-//! # Measured (PBE0 / def2-SVP / def2-universal-jkfit, 4 threads)
-//!
-//! Water chains (2.85 Å spacing), RI-K seconds per SCF iteration, dense →
-//! local: 48 atoms 0.21 → 0.15, 72 atoms 0.88 → 0.38, 96 atoms 2.7 → 0.71,
-//! 144 atoms 14.5 → 1.5 (the whole 144-atom run 173 s → 40 s; exact J/K
-//! 100 s). Energies against the dense route: 7.9e-11 to 1.2e-9 Ha (RKS), 8e-12
-//! Ha (UKS doublet cation, 48 atoms). A 3×3×3 water block (81 atoms): every
-//! group reaches the whole molecule, the gate keeps the dense path, and the
-//! plan costs ~30 ms per build. Screen sweep at the default `τ`, 48-atom
-//! chain error and 144-atom flop fraction: `σ` 1e-6 4.6e-12 / 0.12, 1e-5
-//! 4.0e-10 / 0.09, 1e-4 1.6e-8 / 0.07, 1e-3 2.6e-6 / 0.04.
+//! (Zienau, Clin, Doser & Ochsenfeld, JCP 130, 204112 (2009); used for RI
+//! in RI-CDD-MP2, Maurer, Clin & Ochsenfeld, JCP 140, 224112 (2014)). The
+//! same factor drives the LK exchange of Aquilante, Pedersen & Lindh, JCP
+//! 126, 194106 (2007), with per-element bounds of the same kind; the
+//! site's SCF page lists the related local fitting work. Vector `i`
+//! has support `S_i` near its pivot. `T^P_{μi}` is then non-zero only for `μ`
+//! with a Schwarz partner in `S_i`, and `K = Σ_g T_gᵀ T_g` over groups `g`
+//! of vectors, each a DSYRK over the group's columns. On a chain the columns
+//! per group stop growing once the chain is longer than the density's decay
+//! length, so the reduction grows ~N² (the aux index stays global: the
+//! Coulomb-metric dressing is not local in `P`). In a compact cluster of up
+//! to ~150 atoms the supports are most of the molecule and the cost gate
+//! keeps the dense path.
 //!
 //! # Not covered
 //!
 //! The pair-major tensor is built for the Coulomb operator only, so
 //! range-separated hybrids, the f32 and device tiers and the density path
 //! keep their (aux-major, dense) routes. On several MPI ranks each rank plans
-//! from its own aux band (the column norms are band-local), so the ranks may
-//! take different routes; each band's partial is still within the same
-//! thresholds.
+//! from its own aux band against `tol · w / naux` (its share of the rows), so
+//! the ranks' bounds sum to at most `tol`.
 //!
 //! # Determinism
 //!
@@ -63,168 +81,130 @@ use rayon::prelude::*;
 /// Cholesky vectors per group: the DSYRK's inner width is `w · GROUP`.
 pub const GROUP: usize = 16;
 
-/// Relative truncation of the Cholesky factor: `|L_νi| < τ · max|L|` is
-/// dropped (`FERRIC_RI_K_LOCAL_THRESH`).
-pub const LOCAL_THRESH: f64 = 1e-7;
-
-/// Relative screen of the half-transformed columns: a column `μ` of a group
-/// whose bound `Σ_ν |B_μν| |L_ν,g|` is below `σ · max` over all groups is
-/// dropped (`FERRIC_RI_K_LOCAL_SCREEN`).
-pub const LOCAL_SCREEN: f64 = 1e-5;
+/// `(τ, σ)` pairs tried, loosest first: `τ` the factor cut relative to
+/// `max|L|`, `σ` the column screen relative to the largest column bound.
+/// The first pair whose bound `β` is within `tol` (the band's share of it)
+/// is kept.
+const SCHEDULE: [(f64, f64); 5] = [
+    (1e-5, 1e-3),
+    (1e-6, 1e-4),
+    (1e-7, 1e-5),
+    (1e-8, 1e-6),
+    (1e-9, 1e-7),
+];
 
 /// Relative stopping tolerance of the pivoted Cholesky: the remaining
 /// diagonal of `C Cᵀ` below `CHOL_TOL · max diag` ends the factor.
 const CHOL_TOL: f64 = 1e-14;
 
-/// Bytes the half-transformed blocks of all running groups may take
-/// together: the dense path's fixed half-transform size
-/// (`super::HALF_TRANSFORM_BYTES`), so the local route's live scratch never
-/// exceeds the dense route's. Each group runs serially on one rayon worker
-/// and gets an equal share; its aux rows are processed in blocks that fit.
-const LIVE_T_BYTES: usize = 256 * 1024 * 1024;
+/// Bytes one group's half-transform buffer may take; its aux rows are
+/// processed in blocks that fit. Fixed, never derived from the thread count:
+/// the blocks set the order of K's sums, so K stays bit-identical across
+/// thread counts. Each group runs serially on one rayon worker, so the live
+/// scratch is at most this per worker (charged to the pool); the dense path
+/// holds one fixed 256 MiB buffer (`super::HALF_TRANSFORM_BYTES`).
+const GROUP_T_BYTES: usize = 64 * 1024 * 1024;
 
 /// The local route takes over only when its flop estimate is below this
 /// fraction of the dense path's.
 const GATE_FRACTION: f64 = 0.6;
 
-/// Which occupied-path K the pair-major tensor runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LocalMode {
-    /// The dense half-transform and reduction (the route before local K).
-    Off,
-    /// The local route whenever its flop estimate beats the dense one by the
-    /// gate fraction (the default).
-    Auto,
-    /// The local route always (tests, and timing it where the gate says no).
-    On,
-}
+/// Largest tolerance accepted, in Hartree.
+pub const MAX_TOL: f64 = 1e-2;
 
-impl std::fmt::Display for LocalMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Off => "off",
-            Self::Auto => "auto",
-            Self::On => "on",
-        })
+/// Parse and check a tolerance: a finite number in `(0, MAX_TOL]` Hartree.
+pub fn check_tol(tol: f64) -> Result<f64, String> {
+    if tol.is_finite() && tol > 0.0 && tol <= MAX_TOL {
+        Ok(tol)
+    } else {
+        Err(format!(
+            "ri_k_local must be a tolerance in Hartree in (0, {MAX_TOL:e}], got {tol}"
+        ))
     }
 }
 
-static RI_K_LOCAL: ferric_core::config::ConfigVar<LocalMode> = ferric_core::config::ConfigVar {
+static RI_K_LOCAL: ferric_core::config::ConfigVar<LocalTol> = ferric_core::config::ConfigVar {
     env_name: "FERRIC_RI_K_LOCAL",
-    default: LocalMode::Auto,
+    default: LocalTol(None),
     parse: |s| match s.trim().to_ascii_lowercase().as_str() {
-        "off" => Ok(LocalMode::Off),
-        "auto" => Ok(LocalMode::Auto),
-        "on" => Ok(LocalMode::On),
-        _ => Err(format!(
-            "invalid value {s:?}: expected \"off\", \"auto\" or \"on\" (unset means \"auto\")"
-        )),
+        "off" | "" => Ok(LocalTol(None)),
+        t => t
+            .parse::<f64>()
+            .map_err(|e| {
+                format!("invalid value {s:?}: {e} (expected a tolerance in Hartree or \"off\")")
+            })
+            .and_then(check_tol)
+            .map(|t| LocalTol(Some(t))),
     },
     validate: ferric_core::config::accept_any,
 };
 
-static RI_K_LOCAL_THRESH: ferric_core::config::ConfigVar<f64> = ferric_core::config::ConfigVar {
-    env_name: "FERRIC_RI_K_LOCAL_THRESH",
-    default: LOCAL_THRESH,
-    parse: |s| {
-        s.trim()
-            .parse::<f64>()
-            .map_err(|e| format!("invalid value {s:?}: {e}"))
-    },
-    validate: |v| {
-        if v.is_finite() && *v >= 0.0 && *v < 1.0 {
-            Ok(())
-        } else {
-            Err(format!("must be in [0, 1), got {v}"))
-        }
-    },
-};
+/// The local route's tolerance, `None` when the route is off.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalTol(pub Option<f64>);
 
-static RI_K_LOCAL_SCREEN: ferric_core::config::ConfigVar<f64> = ferric_core::config::ConfigVar {
-    env_name: "FERRIC_RI_K_LOCAL_SCREEN",
-    default: LOCAL_SCREEN,
-    parse: |s| {
-        s.trim()
-            .parse::<f64>()
-            .map_err(|e| format!("invalid value {s:?}: {e}"))
-    },
-    validate: |v| {
-        if v.is_finite() && *v >= 0.0 && *v < 1.0 {
-            Ok(())
-        } else {
-            Err(format!("must be in [0, 1), got {v}"))
+impl std::fmt::Display for LocalTol {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(t) => write!(f, "{t:e}"),
+            None => f.write_str("off"),
         }
-    },
-};
+    }
+}
 
 thread_local! {
-    static SCREEN_CELL: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
-    static MODE_CELL: std::cell::Cell<Option<LocalMode>> = const { std::cell::Cell::new(None) };
-    static THRESH_CELL: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+    static TOL_CELL: std::cell::Cell<Option<LocalTol>> = const { std::cell::Cell::new(None) };
+    static FORCE_CELL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static EXACT_CELL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
-static MODE_OVERRIDE: ThreadOverride<LocalMode> = ThreadOverride::new(&MODE_CELL);
-static THRESH_OVERRIDE: ThreadOverride<f64> = ThreadOverride::new(&THRESH_CELL);
-static SCREEN_OVERRIDE: ThreadOverride<f64> = ThreadOverride::new(&SCREEN_CELL);
+static TOL_OVERRIDE: ThreadOverride<LocalTol> = ThreadOverride::new(&TOL_CELL);
+static FORCE_OVERRIDE: ThreadOverride<bool> = ThreadOverride::new(&FORCE_CELL);
+static EXACT_OVERRIDE: ThreadOverride<bool> = ThreadOverride::new(&EXACT_CELL);
 
-/// Use `sigma` in place of `FERRIC_RI_K_LOCAL_SCREEN` on THIS thread until
-/// the guard drops. Test hook.
+/// Restores the previous [`override_local_tol_for_test`] setting on drop.
 #[doc(hidden)]
-pub fn override_local_screen_for_test(sigma: f64) -> LocalThreshOverrideGuard {
-    SCREEN_OVERRIDE.set(sigma)
-}
+pub type LocalTolOverrideGuard = ThreadOverrideGuard<LocalTol>;
+/// Restores the previous [`override_local_force_for_test`] setting on drop.
+#[doc(hidden)]
+pub type LocalForceOverrideGuard = ThreadOverrideGuard<bool>;
 
-/// The column screen (override, else `FERRIC_RI_K_LOCAL_SCREEN`).
-pub fn local_screen() -> Result<f64, FerricError> {
-    if let Some(t) = SCREEN_OVERRIDE.get() {
-        return Ok(t);
-    }
-    RI_K_LOCAL_SCREEN
-        .get()
-        .map(|r| r.value)
-        .map_err(|e| FerricError::General(format!("FERRIC_RI_K_LOCAL_SCREEN: {e}")))
+/// Use `tol` in place of `FERRIC_RI_K_LOCAL` on THIS thread until the guard
+/// drops (a config value still wins). Test hook.
+#[doc(hidden)]
+pub fn override_local_tol_for_test(tol: Option<f64>) -> LocalTolOverrideGuard {
+    TOL_OVERRIDE.set(LocalTol(tol))
 }
 
-/// Restores the previous [`override_local_k_for_test`] setting on drop.
-#[doc(hidden)]
-pub type LocalModeOverrideGuard = ThreadOverrideGuard<LocalMode>;
-/// Restores the previous [`override_local_thresh_for_test`] setting on drop.
-#[doc(hidden)]
-pub type LocalThreshOverrideGuard = ThreadOverrideGuard<f64>;
-
-/// Use `mode` in place of `FERRIC_RI_K_LOCAL` on THIS thread until the guard
+/// Skip the cost gate (not the error bound) on THIS thread until the guard
 /// drops. Test hook.
 #[doc(hidden)]
-pub fn override_local_k_for_test(mode: LocalMode) -> LocalModeOverrideGuard {
-    MODE_OVERRIDE.set(mode)
+pub fn override_local_force_for_test(on: bool) -> LocalForceOverrideGuard {
+    FORCE_OVERRIDE.set(on)
 }
 
-/// Use `tau` in place of `FERRIC_RI_K_LOCAL_THRESH` on THIS thread until
-/// the guard drops. Test hook.
+/// Run the local route untruncated (factor cut and column screen zero) on
+/// THIS thread until the guard drops: the local K is then the dense K in
+/// another summation order. Test hook.
 #[doc(hidden)]
-pub fn override_local_thresh_for_test(tau: f64) -> LocalThreshOverrideGuard {
-    THRESH_OVERRIDE.set(tau)
+pub fn override_local_untruncated_for_test(on: bool) -> LocalForceOverrideGuard {
+    EXACT_OVERRIDE.set(on)
 }
 
-/// The requested mode (override, else `FERRIC_RI_K_LOCAL`, else auto).
-pub fn local_mode() -> Result<LocalMode, FerricError> {
-    if let Some(m) = MODE_OVERRIDE.get() {
-        return Ok(m);
+/// The tolerance a set-up uses: the config's `ri_k_local` when set, else the
+/// thread's test override, else `FERRIC_RI_K_LOCAL`, else off.
+pub fn resolve_local_tol(config: Option<f64>) -> Result<Option<f64>, FerricError> {
+    if let Some(t) = config {
+        return check_tol(t)
+            .map(Some)
+            .map_err(|e| FerricError::General(format!("[scf] {e}")));
+    }
+    if let Some(t) = TOL_OVERRIDE.get() {
+        return Ok(t.0);
     }
     RI_K_LOCAL
         .get()
-        .map(|r| r.value)
+        .map(|r| r.value.0)
         .map_err(|e| FerricError::General(format!("FERRIC_RI_K_LOCAL: {e}")))
-}
-
-/// The truncation threshold (override, else `FERRIC_RI_K_LOCAL_THRESH`).
-pub fn local_thresh() -> Result<f64, FerricError> {
-    if let Some(t) = THRESH_OVERRIDE.get() {
-        return Ok(t);
-    }
-    RI_K_LOCAL_THRESH
-        .get()
-        .map(|r| r.value)
-        .map_err(|e| FerricError::General(format!("FERRIC_RI_K_LOCAL_THRESH: {e}")))
 }
 
 /// Pivoted Cholesky factor of `C Cᵀ`, built from `C` without forming the
@@ -302,182 +282,259 @@ pub fn pivoted_cholesky_of_factor(c: &Array2<f64>) -> (Array2<f64>, Vec<usize>) 
     (l, piv)
 }
 
-/// Aux rows per half-transform block of group `g` over `w` held rows, with
-/// `workers` groups running at once.
-fn group_t_rows(g: &Group, w: usize, workers: usize) -> usize {
-    let share = LIVE_T_BYTES / workers.max(1);
-    (share / (g.vecs.len() * g.cols.len() * 8).max(1)).clamp(1, w.max(1))
-}
-
 /// One group of Cholesky vectors and what its half-transform touches.
 struct Group {
-    /// The group's vectors (columns of the truncated factor).
+    /// The group's vectors (columns of the factor).
     vecs: Vec<usize>,
-    /// `A_g`: the functions `μ` with a partner in the AO hull `[lo, hi]` of
-    /// the group's truncated support, and for each the
-    /// contiguous range `[k0, k1)` of its partner list inside the hull.
+    /// `A_g`: the kept functions `μ` with a partner in the AO hull `[lo, hi]`
+    /// of the group's truncated support, and for each the contiguous range
+    /// `[k0, k1)` of its partner list inside the hull.
     cols: Vec<(usize, usize, usize)>,
 }
 
+/// Per-group column bounds before the screen: for every `μ`, the screen's
+/// estimate `Σ_ν ‖B_μν‖ ‖L̃_νg‖` (truncated factor), `e_μ` (full factor),
+/// `d_μ` (the dropped factor elements) and the hull range.
+struct GroupBounds {
+    vecs: Vec<usize>,
+    est: Vec<f64>,
+    e: Vec<f64>,
+    d: Vec<f64>,
+    hull: Vec<(usize, usize)>,
+}
+
+/// A local plan: the truncated factor's cut, the groups, the bound `β` and
+/// the schedule step taken.
+pub(crate) struct LocalPlan {
+    l: Array2<f64>,
+    cut: f64,
+    groups: Vec<Group>,
+    bound: f64,
+}
+
+/// Aux rows per half-transform block of group `g` over `w` held rows.
+fn group_t_rows(g: &Group, w: usize) -> usize {
+    (GROUP_T_BYTES / (g.vecs.len() * g.cols.len() * 8).max(1)).clamp(1, w.max(1))
+}
+
+/// `y = |P| x`, row by row.
+fn abs_matvec(p: &Array2<f64>, x: &[f64]) -> Vec<f64> {
+    (0..p.nrows())
+        .into_par_iter()
+        .map(|i| p.row(i).iter().zip(x).map(|(a, b)| a.abs() * b).sum())
+        .collect()
+}
+
 impl PairMajor {
-    /// The groups of the truncated factor `l` (vectors ordered by pivot AO
-    /// index, `GROUP` per group).
-    fn local_groups(&self, l: &Array2<f64>, piv: &[usize], cut: f64, sigma: f64) -> Vec<Group> {
-        let norms = self.col_norms.get_or_init(|| {
+    fn column_norms(&self) -> &[f64] {
+        self.col_norms.get_or_init(|| {
             let w = self.held();
             self.data
                 .par_chunks(w.max(1))
                 .map(|col| col.iter().map(|v| v * v).sum::<f64>().sqrt())
                 .collect()
-        });
+        })
+    }
+
+    /// The groups' column bounds for factor `l` (vectors ordered by pivot AO
+    /// index, `GROUP` per group) at the factor cut `cut`.
+    fn group_bounds(&self, l: &Array2<f64>, piv: &[usize], cut: f64) -> Vec<GroupBounds> {
+        let norms = self.column_norms();
         let mut order: Vec<usize> = (0..piv.len()).collect();
         order.sort_by_key(|&k| (piv[k], k));
         let n = l.nrows();
-        let mut groups: Vec<(Vec<usize>, Vec<(usize, usize, usize, f64)>)> = order
+        order
             .chunks(GROUP)
             .collect::<Vec<_>>()
             .into_par_iter()
             .map(|vecs| {
-                // Per-AO norm of the group's truncated rows.
-                let lnorm: Vec<f64> = (0..n)
-                    .map(|nu| {
-                        vecs.iter()
-                            .map(|&k| {
-                                let v = l[(nu, k)];
-                                if v.abs() >= cut {
-                                    v * v
-                                } else {
-                                    0.0
-                                }
-                            })
-                            .sum::<f64>()
-                            .sqrt()
-                    })
-                    .collect();
-                let lo = lnorm.iter().position(|&v| v > 0.0);
-                let hi = lnorm.iter().rposition(|&v| v > 0.0);
-                let mut cols = Vec::new();
-                if let (Some(lo), Some(hi)) = (lo, hi) {
-                    for mu in 0..n {
-                        let partners = self.layout.partners(mu);
-                        let k0 = partners.partition_point(|&nu| (nu as usize) < lo);
-                        let k1 = partners.partition_point(|&nu| (nu as usize) <= hi);
-                        if k1 > k0 {
-                            let base = self.layout.sig_start[mu];
-                            let est: f64 = (k0..k1)
-                                .map(|k| norms[base + k] * lnorm[partners[k] as usize])
-                                .sum();
-                            if est > 0.0 {
-                                cols.push((mu, k0, k1, est));
-                            }
+                let (mut lt, mut lf, mut ld) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+                for nu in 0..n {
+                    let (mut a, mut b) = (0.0f64, 0.0f64);
+                    for &k in vecs {
+                        let v = l[(nu, k)];
+                        if v.abs() >= cut {
+                            a += v * v;
+                        } else {
+                            b += v * v;
                         }
                     }
+                    lt[nu] = a.sqrt();
+                    ld[nu] = b.sqrt();
+                    lf[nu] = (a + b).sqrt();
                 }
-                (vecs.to_vec(), cols)
-            })
-            .collect();
-        let top = groups
-            .iter()
-            .flat_map(|(_, c)| c.iter().map(|x| x.3))
-            .fold(0.0f64, f64::max);
-        let keep = sigma * top;
-        groups
-            .drain(..)
-            .map(|(vecs, cols)| Group {
-                vecs,
-                cols: cols
-                    .into_iter()
-                    .filter(|x| x.3 >= keep)
-                    .map(|(mu, k0, k1, _)| (mu, k0, k1))
-                    .collect(),
+                let lo = lt.iter().position(|&v| v > 0.0).unwrap_or(n);
+                let hi = lt.iter().rposition(|&v| v > 0.0).unwrap_or(0);
+                let (mut est, mut e, mut d) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+                let mut hull = vec![(0usize, 0usize); n];
+                for mu in 0..n {
+                    let partners = self.layout.partners(mu);
+                    let base = self.layout.sig_start[mu];
+                    let (mut s, mut f, mut r) = (0.0f64, 0.0f64, 0.0f64);
+                    for (k, &nu) in partners.iter().enumerate() {
+                        let (nb, nu) = (norms[base + k], nu as usize);
+                        s += nb * lt[nu];
+                        f += nb * lf[nu];
+                        r += nb * ld[nu];
+                    }
+                    est[mu] = s;
+                    e[mu] = f;
+                    d[mu] = r;
+                    if lo <= hi {
+                        let k0 = partners.partition_point(|&nu| (nu as usize) < lo);
+                        let k1 = partners.partition_point(|&nu| (nu as usize) <= hi);
+                        hull[mu] = (k0, k1);
+                    }
+                }
+                GroupBounds {
+                    vecs: vecs.to_vec(),
+                    est,
+                    e,
+                    d,
+                    hull,
+                }
             })
             .collect()
     }
 
-    /// The local route's factor, cut and groups for `c`, or `None` when the
-    /// mode is off or, in auto, the cost gate keeps the dense path.
-    fn local_plan(
-        &self,
-        c: &Array2<f64>,
-        mode: LocalMode,
-        tau: f64,
-        sigma: f64,
-    ) -> Option<(Array2<f64>, f64, Vec<Group>)> {
+    /// The groups after the screen `σ` (relative to the largest estimate)
+    /// and the bound `β` of the module doc, against `|P|`.
+    fn screened(&self, bounds: &[GroupBounds], sigma: f64, p: &Array2<f64>) -> (Vec<Group>, f64) {
+        let top = bounds
+            .iter()
+            .flat_map(|g| g.est.iter().copied())
+            .fold(0.0f64, f64::max);
+        let keep = sigma * top;
+        let parts: Vec<(Group, f64)> = bounds
+            .par_iter()
+            .map(|g| {
+                let n = g.e.len();
+                let mut cols = Vec::new();
+                let mut r = vec![0.0f64; n];
+                for mu in 0..n {
+                    let (k0, k1) = g.hull[mu];
+                    if k1 > k0 && g.est[mu] > 0.0 && g.est[mu] >= keep {
+                        cols.push((mu, k0, k1));
+                        r[mu] = g.d[mu];
+                    } else {
+                        r[mu] = g.e[mu];
+                    }
+                }
+                let pe = abs_matvec(p, &g.e);
+                let pr = abs_matvec(p, &r);
+                let b: f64 = r
+                    .iter()
+                    .zip(pe.iter().zip(pr.iter()))
+                    .map(|(ri, (a, c))| ri * (2.0 * a + c))
+                    .sum();
+                (
+                    Group {
+                        vecs: g.vecs.clone(),
+                        cols,
+                    },
+                    b,
+                )
+            })
+            .collect();
+        let bound = parts.iter().map(|x| x.1).sum();
+        (parts.into_iter().map(|x| x.0).collect(), bound)
+    }
+
+    /// The local plan for factor `c` at tolerance `tol`: the first schedule
+    /// step whose bound is within the band's share of `tol`, or `None` when
+    /// none is, or when the plan is not cheaper than the dense route (unless
+    /// the test override skips that gate).
+    pub(crate) fn local_plan(&self, c: &Array2<f64>, tol: f64) -> Option<LocalPlan> {
         let (n, w) = (self.layout.nao, self.held());
         let nocc = c.ncols();
-        if mode == LocalMode::Off || nocc == 0 || n == 0 || w == 0 {
+        if nocc == 0 || n == 0 || w == 0 {
             return None;
         }
+        let share = tol * w as f64 / self.naux.max(1) as f64;
         let (l, piv) = pivoted_cholesky_of_factor(c);
         let lmax = l.iter().fold(0.0f64, |a, v| a.max(v.abs()));
-        let cut = tau * lmax;
-        let groups = self.local_groups(&l, &piv, cut, sigma);
+        let p = c.dot(&c.t());
+        let debug = std::env::var_os("FERRIC_RI_K_LOCAL_DEBUG").is_some();
         let (wf, nf, of) = (w as f64, n as f64, nocc as f64);
         let sig: f64 = (0..n).map(|mu| self.layout.partners(mu).len() as f64).sum();
         let dense = 2.0 * wf * sig * of + wf * of * nf * nf;
-        let local: f64 = groups
-            .iter()
-            .map(|g| {
-                let gf = g.vecs.len() as f64;
-                let a = g.cols.len() as f64;
-                let ht: f64 = g.cols.iter().map(|&(_, k0, k1)| (k1 - k0) as f64).sum();
-                2.0 * wf * ht * gf + wf * gf * a * a
-            })
-            .sum();
-        if std::env::var_os("FERRIC_RI_K_LOCAL_DEBUG").is_some() {
-            let amean = groups.iter().map(|g| g.cols.len()).sum::<usize>() as f64
-                / groups.len().max(1) as f64;
-            eprintln!(
-                "[ri-k-local] n {n} nocc {nocc} rank {} groups {} mean|A_g| {amean:.0} flops local/dense {:.3}",
-                piv.len(),
-                groups.len(),
-                local / dense
-            );
+        let exact = [(0.0, 0.0)];
+        let schedule: &[(f64, f64)] = if EXACT_OVERRIDE.get() == Some(true) {
+            &exact
+        } else {
+            &SCHEDULE
+        };
+        for &(tau, sigma) in schedule {
+            let cut = tau * lmax;
+            let bounds = self.group_bounds(&l, &piv, cut);
+            let (groups, bound) = self.screened(&bounds, sigma, &p);
+            let local: f64 = groups
+                .iter()
+                .map(|g| {
+                    let gf = g.vecs.len() as f64;
+                    let a = g.cols.len() as f64;
+                    let ht: f64 = g.cols.iter().map(|&(_, k0, k1)| (k1 - k0) as f64).sum();
+                    2.0 * wf * ht * gf + wf * gf * a * a
+                })
+                .sum();
+            if debug {
+                let amean = groups.iter().map(|g| g.cols.len()).sum::<usize>() as f64
+                    / groups.len().max(1) as f64;
+                eprintln!(
+                    "[ri-k-local] n {n} nocc {nocc} tau {tau:e} sigma {sigma:e} bound {bound:.3e} (share {share:.1e}) mean|A_g| {amean:.0} flops local/dense {:.3}",
+                    local / dense
+                );
+            }
+            if bound <= share {
+                let forced = FORCE_OVERRIDE.get() == Some(true);
+                if !forced && local > GATE_FRACTION * dense {
+                    return None;
+                }
+                return Some(LocalPlan {
+                    l,
+                    cut,
+                    groups,
+                    bound,
+                });
+            }
         }
-        if mode == LocalMode::Auto && local > GATE_FRACTION * dense {
-            return None;
-        }
-        Some((l, cut, groups))
+        None
     }
 
-    /// Whether [`Self::build_k_occ`] takes the local route for `c` under the
-    /// current settings. Test hook.
+    /// The bound `β` the local route would hold `K` to for factor `c` at
+    /// tolerance `tol`, `None` when it would keep the dense route. Test hook.
     #[doc(hidden)]
-    pub fn local_route_taken_for_test(&self, c: &Array2<f64>) -> Result<bool, FerricError> {
-        Ok(self.local_plan_from_settings(c)?.is_some())
+    pub fn local_bound_for_test(&self, c: &Array2<f64>, tol: f64) -> Option<f64> {
+        self.local_plan(c, tol).map(|p| p.bound)
     }
 
-    /// [`Self::local_plan`] under the current settings. The thresholds are
-    /// read only when the mode is not off, so a malformed threshold cannot
-    /// fail a run that has turned the route off.
-    fn local_plan_from_settings(
-        &self,
-        c: &Array2<f64>,
-    ) -> Result<Option<(Array2<f64>, f64, Vec<Group>)>, FerricError> {
-        let mode = local_mode()?;
-        if mode == LocalMode::Off {
-            return Ok(None);
-        }
-        Ok(self.local_plan(c, mode, local_thresh()?, local_screen()?))
-    }
-
-    /// `K = Σ_P (B_P C)(B_P C)ᵀ` by the local route, or `None` when the
-    /// mode is off or the cost gate keeps the dense path. `k` is written
-    /// (overwritten, exactly symmetric) only when `Some` is returned.
+    /// `K = Σ_P (B_P C)(B_P C)ᵀ` by the local route at tolerance `tol`, or
+    /// `None` when `tol` is `None` or the plan keeps the dense route. `k` is
+    /// written (overwritten, exactly symmetric) only when `Some` is returned.
     ///
     /// The groups' partials are computed in parallel batches whose partials
     /// together stay within `band_bytes` (the reduction budget the dense path
     /// is held to), at least one group per batch, and folded in group order,
     /// so K does not depend on the batching. Each group runs serially on one
-    /// worker with a half-transform buffer of at most [`LIVE_T_BYTES`] over
-    /// the worker count (the running buffers are charged to the pool).
+    /// worker with a half-transform buffer of at most [`GROUP_T_BYTES`] (the
+    /// running buffers are charged to the pool).
     pub(crate) fn build_k_occ_local(
         &self,
         c: &Array2<f64>,
         k: &mut Array2<f64>,
         band_bytes: usize,
-    ) -> Result<Option<()>, FerricError> {
-        let Some((l, cut, groups)) = self.local_plan_from_settings(c)? else {
+        tol: Option<f64>,
+    ) -> Result<Option<f64>, FerricError> {
+        let Some(tol) = tol else {
+            return Ok(None);
+        };
+        let Some(LocalPlan {
+            l,
+            cut,
+            groups,
+            bound,
+        }) = self.local_plan(c, tol)
+        else {
             return Ok(None);
         };
         let n = self.layout.nao;
@@ -489,7 +546,7 @@ impl PairMajor {
         let live: usize = {
             let mut sizes: Vec<usize> = groups
                 .iter()
-                .map(|g| group_t_rows(g, w, workers) * g.vecs.len() * g.cols.len() * 8)
+                .map(|g| group_t_rows(g, w) * g.vecs.len() * g.cols.len() * 8)
                 .collect();
             sizes.sort_unstable_by(|a, b| b.cmp(a));
             sizes.iter().take(workers).sum()
@@ -513,7 +570,7 @@ impl PairMajor {
             let batch = &groups[g0..g1];
             let partials: Vec<Array2<f64>> = batch
                 .par_iter()
-                .map(|g| self.local_group_k(g, &l, cut, workers))
+                .map(|g| self.local_group_k(g, &l, cut))
                 .collect::<Result<_, _>>()?;
             for (g, kg) in batch.iter().zip(partials.iter()) {
                 for (a, &(mu, _, _)) in g.cols.iter().enumerate() {
@@ -532,7 +589,7 @@ impl PairMajor {
                 k[(nu, mu)] = k[(mu, nu)];
             }
         }
-        Ok(Some(()))
+        Ok(Some(bound))
     }
 
     /// One group's partial `T_gᵀ T_g` over its `A_g` columns (lower triangle
@@ -543,7 +600,6 @@ impl PairMajor {
         g: &Group,
         l: &Array2<f64>,
         cut: f64,
-        workers: usize,
     ) -> Result<Array2<f64>, FerricError> {
         let na = g.cols.len();
         let mut kg = Array2::<f64>::zeros((na, na));
@@ -551,7 +607,7 @@ impl PairMajor {
             return Ok(kg);
         }
         let (w, ng) = (self.held(), g.vecs.len());
-        let rows = group_t_rows(g, w, workers);
+        let rows = group_t_rows(g, w);
         let (one, zero) = (1.0f64, 0.0f64);
         let mut t = vec![0.0f64; rows * ng * na];
         let mut p0 = 0usize;
@@ -559,7 +615,7 @@ impl PairMajor {
             let pb = rows.min(w - p0);
             let ld = pb * ng;
             // Serial within the group: a worker holds one group's buffer at a
-            // time, so the live scratch is bounded by the shares above.
+            // time, so the live scratch is at most one buffer per worker.
             t[..ld * na]
                 .chunks_mut(ld)
                 .zip(g.cols.iter())

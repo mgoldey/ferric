@@ -2,17 +2,20 @@
 //! occupied factor replaced by the pivoted Cholesky factor of the density.
 //!
 //! * The pivoted Cholesky factor reproduces `C Cᵀ` and stops at its rank.
-//! * Untruncated (`τ = σ = 0`), the local K is the dense K to reassociation,
-//!   on plain and on column-rotated shells.
-//! * The local K is bit-identical across rayon thread counts.
-//! * The auto gate keeps the dense path for one water and takes the local
+//! * Untruncated, the local K is the dense K to reassociation, on plain and
+//!   on column-rotated shells.
+//! * At each tolerance, the measured exchange-energy change `|tr(P ΔK)|` is
+//!   within the build's stated bound, and the bound within the tolerance.
+//! * The local K is bit-identical across rayon thread counts and reduction
+//!   budgets.
+//! * The route is off unless a tolerance is set; a bad tolerance is refused.
+//! * The cost gate keeps the dense path for one water and takes the local
 //!   route on a water chain with a short-ranged factor.
-//! * At the default thresholds, RHF and UHF (doublet cation) Hartree-Fock
+//! * With `ri_k_local = 1e-8`, RHF and UHF (doublet cation) Hartree-Fock
 //!   energies on a six-water chain match the dense route to 1e-8 Ha.
 //!
-//! The SCF tests set `FERRIC_RI_K_LOCAL` in the process environment (the SCF
-//! may build K on rayon workers, which do not see a thread override), so
-//! they are serialized under a mutex and always restore the variable.
+//! The tests that read `FERRIC_RI_K_LOCAL` from the process environment are
+//! serialized under a mutex and always restore the variable.
 
 use ferric_core::basis;
 use ferric_core::mol::Molecule;
@@ -21,8 +24,8 @@ use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::operator::Operator;
 use ferric_scf::df_pair::local::{
-    override_local_k_for_test, override_local_screen_for_test, override_local_thresh_for_test,
-    pivoted_cholesky_of_factor, LocalMode,
+    override_local_force_for_test, override_local_tol_for_test,
+    override_local_untruncated_for_test, pivoted_cholesky_of_factor, resolve_local_tol,
 };
 use ferric_scf::df_pair::PairMajor;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
@@ -78,10 +81,11 @@ fn banded_factor(n: usize, m: usize, width: f64) -> Array2<f64> {
     })
 }
 
-fn k_with(t: &PairMajor, c: &Array2<f64>, mode: LocalMode, tau: f64, sigma: f64) -> Array2<f64> {
-    let _m = override_local_k_for_test(mode);
-    let _t = override_local_thresh_for_test(tau);
-    let _s = override_local_screen_for_test(sigma);
+/// K for factor `c` with the route at `tol` (`None`: off). `force` skips the
+/// cost gate, so a small test system still takes the local route.
+fn k_with(t: &PairMajor, c: &Array2<f64>, tol: Option<f64>, force: bool) -> Array2<f64> {
+    let _t = override_local_tol_for_test(tol);
+    let _f = override_local_force_for_test(force);
     let n = t.nao();
     let mut k = Array2::<f64>::zeros((n, n));
     t.build_k_occ(c, &mut k).unwrap();
@@ -136,8 +140,11 @@ fn an_untruncated_local_k_is_the_dense_k() {
         let (t, n) = tensor(&chain(4), name, rotated);
         assert_eq!(t.is_rotated(), rotated, "{name}: rotation");
         let c = banded_factor(n, 20, 12.0);
-        let dense = k_with(&t, &c, LocalMode::Off, 0.0, 0.0);
-        let local = k_with(&t, &c, LocalMode::On, 0.0, 0.0);
+        let dense = k_with(&t, &c, None, false);
+        let local = {
+            let _x = override_local_untruncated_for_test(true);
+            k_with(&t, &c, Some(1e-6), true)
+        };
         let big = max_abs(&dense);
         let diff = max_abs(&(&local - &dense));
         assert!(big > 1e-3, "{name}: K must not be ~zero");
@@ -152,6 +159,47 @@ fn an_untruncated_local_k_is_the_dense_k() {
     }
 }
 
+/// The bound is the contract: for every tolerance, `|tr(P (K̃ − K))|` (the
+/// RHF exchange-energy change for a unit exchange fraction) is within the
+/// build's bound `β`, and `β` within the tolerance. Catches a bound that
+/// forgets the dropped columns or the cut elements, and a schedule step
+/// taken although its bound is over the tolerance.
+#[test]
+fn the_exchange_energy_change_is_within_the_bound_and_the_bound_within_the_tolerance() {
+    let (t, n) = tensor(&chain(8), "def2-svp", false);
+    let c = banded_factor(n, 40, 4.0);
+    let p = c.dot(&c.t());
+    let dense = k_with(&t, &c, None, false);
+    let mut taken = 0;
+    for tol in [1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8] {
+        let bound = {
+            let _f = override_local_force_for_test(true);
+            t.local_bound_for_test(&c, tol)
+        };
+        let Some(bound) = bound else { continue };
+        taken += 1;
+        let local = k_with(&t, &c, Some(tol), true);
+        let de: f64 = (&local - &dense)
+            .iter()
+            .zip(p.iter())
+            .map(|(a, b)| a * b)
+            .sum();
+        assert!(
+            bound <= tol,
+            "tol {tol:e}: bound {bound:e} over the tolerance"
+        );
+        assert!(
+            de.abs() <= bound * (1.0 + 1e-9) + 1e-14,
+            "tol {tol:e}: |tr(P dK)| {:e} over the bound {bound:e}",
+            de.abs()
+        );
+    }
+    assert!(
+        taken >= 3,
+        "the local route should run at most tolerances ({taken})"
+    );
+}
+
 /// Every group's work is one serial chain of BLAS calls and the partials
 /// are folded in group order, so the thread count cannot change K.
 #[test]
@@ -163,7 +211,7 @@ fn the_local_k_is_bit_identical_across_thread_counts() {
             .num_threads(threads)
             .build()
             .unwrap()
-            .install(|| k_with(&t, &c, LocalMode::On, 1e-7, 1e-5))
+            .install(|| k_with(&t, &c, Some(1e-6), true))
     };
     let (a, b) = (run(1), run(3));
     assert!(
@@ -181,14 +229,13 @@ fn the_local_k_is_bit_identical_across_thread_counts() {
 fn the_local_k_does_not_depend_on_the_reduction_budget() {
     let (t, n) = tensor(&chain(4), "def2-svp", false);
     let c = banded_factor(n, 40, 6.0);
-    let _m = override_local_k_for_test(LocalMode::On);
+    let _t = override_local_tol_for_test(Some(1e-6));
+    let _f = override_local_force_for_test(true);
     let run = |band| {
         let mut k = Array2::<f64>::zeros((n, n));
         t.build_k_occ_banded(&c, &mut k, band).unwrap();
         k
     };
-    let _t = override_local_thresh_for_test(ferric_scf::df_pair::local::LOCAL_THRESH);
-    let _s = override_local_screen_for_test(ferric_scf::df_pair::local::LOCAL_SCREEN);
     let (ample, tight) = (run(usize::MAX / 4), run(1));
     assert!(
         ample
@@ -199,49 +246,53 @@ fn the_local_k_does_not_depend_on_the_reduction_budget() {
     );
 }
 
-/// With the route off, its thresholds are never read: a malformed one must
-/// not fail a dense K build.
+/// Off unless a tolerance is set; the input setting wins over the
+/// environment; a malformed or out-of-range value is refused, not ignored.
 #[test]
-fn a_malformed_threshold_does_not_fail_a_run_with_the_route_off() {
-    let (t, n) = tensor(&chain(1), "def2-svp", false);
-    let c = banded_factor(n, 5, 3.0);
+fn the_route_is_off_by_default_and_a_bad_tolerance_is_refused() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::set_var("FERRIC_RI_K_LOCAL_THRESH", "not-a-number");
-    std::env::set_var("FERRIC_RI_K_LOCAL_SCREEN", "-1");
-    let r = {
-        let _m = override_local_k_for_test(LocalMode::Off);
-        let mut k = Array2::<f64>::zeros((n, n));
-        t.build_k_occ(&c, &mut k)
-    };
-    let on = {
-        let _m = override_local_k_for_test(LocalMode::On);
-        let mut k = Array2::<f64>::zeros((n, n));
-        t.build_k_occ(&c, &mut k)
-    };
-    std::env::remove_var("FERRIC_RI_K_LOCAL_THRESH");
-    std::env::remove_var("FERRIC_RI_K_LOCAL_SCREEN");
-    assert!(r.is_ok(), "off: {r:?}");
-    assert!(on.is_err(), "on must report the malformed threshold");
+    std::env::remove_var("FERRIC_RI_K_LOCAL");
+    assert_eq!(
+        resolve_local_tol(None).unwrap(),
+        None,
+        "default must be off"
+    );
+    assert_eq!(resolve_local_tol(Some(1e-6)).unwrap(), Some(1e-6));
+    for bad in [0.0, -1e-6, 1.0, f64::NAN] {
+        assert!(
+            resolve_local_tol(Some(bad)).is_err(),
+            "config {bad} accepted"
+        );
+    }
+    let cases: [(&str, Result<Option<f64>, ()>); 5] = [
+        ("off", Ok(None)),
+        ("1e-7", Ok(Some(1e-7))),
+        ("on", Err(())),
+        ("0", Err(())),
+        ("not-a-number", Err(())),
+    ];
+    for (v, want) in cases {
+        std::env::set_var("FERRIC_RI_K_LOCAL", v);
+        let got = resolve_local_tol(None).map_err(|_| ());
+        let wins = resolve_local_tol(Some(1e-5)).unwrap();
+        std::env::remove_var("FERRIC_RI_K_LOCAL");
+        assert_eq!(got, want, "FERRIC_RI_K_LOCAL={v}");
+        assert_eq!(wins, Some(1e-5), "the input setting must win over {v}");
+    }
 }
 
-/// The cost gate: one water's supports cover the molecule, so auto keeps
-/// the dense path; a twelve-water chain's (factor decaying over 3
-/// functions) do not.
+/// The cost gate: one water's supports cover the molecule, so the dense path
+/// stays; a twelve-water chain's (factor decaying over 3 functions) do not.
 #[test]
-fn the_auto_gate_keeps_dense_for_one_water_and_goes_local_on_a_chain() {
-    let _m = override_local_k_for_test(LocalMode::Auto);
-    // The default thresholds as overrides, so a sibling test's environment
-    // is never read.
-    let _t = override_local_thresh_for_test(ferric_scf::df_pair::local::LOCAL_THRESH);
-    let _s = override_local_screen_for_test(ferric_scf::df_pair::local::LOCAL_SCREEN);
+fn the_cost_gate_keeps_dense_for_one_water_and_goes_local_on_a_chain() {
     let (t, n) = tensor(&chain(1), "def2-svp", false);
-    assert!(!t
-        .local_route_taken_for_test(&banded_factor(n, 5, 3.0))
-        .unwrap());
+    assert!(t
+        .local_bound_for_test(&banded_factor(n, 5, 3.0), 1e-6)
+        .is_none());
     let (t, n) = tensor(&chain(12), "def2-svp", false);
     assert!(t
-        .local_route_taken_for_test(&banded_factor(n, 60, 3.0))
-        .unwrap());
+        .local_bound_for_test(&banded_factor(n, 60, 3.0), 1e-6)
+        .is_some());
 }
 
 fn energy_or_plateau(r: Result<ferric_scf::ScfResult, FerricError>) -> f64 {
@@ -252,18 +303,11 @@ fn energy_or_plateau(r: Result<ferric_scf::ScfResult, FerricError>) -> f64 {
     }
 }
 
-fn with_env<R>(value: &str, f: impl FnOnce() -> R) -> R {
-    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    std::env::set_var("FERRIC_RI_K_LOCAL", value);
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-    std::env::remove_var("FERRIC_RI_K_LOCAL");
-    r.unwrap_or_else(|e| std::panic::resume_unwind(e))
-}
-
-/// SCF energies at the default thresholds against the dense route: RHF on a
+/// SCF energies with `ri_k_local = 1e-8` against the dense route: RHF on a
 /// six-water chain and UHF on its doublet cation (two spin factors, the β one
-/// of different rank). Bar 1e-8 Ha: the measured gap is ~1e-10 (the dropped
-/// factor elements and columns), and an error in either channel's K is mHa.
+/// of different rank). Bar 1e-8 Ha, the tolerance: an error in either
+/// channel's K is mHa. The gate may keep a six-water chain dense on some
+/// builds; the energy bar holds either way.
 #[test]
 fn local_rhf_and_uhf_energies_match_the_dense_route() {
     let xyz = chain(6);
@@ -273,18 +317,14 @@ fn local_rhf_and_uhf_energies_match_the_dense_route() {
     let mol = Molecule::parse_xyz(&xyz, 0, 1).unwrap();
     let prep = PreparedBasis::new(&mol, &basis::bundled("def2-svp").unwrap()).unwrap();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
-    let rcfg = RhfConfig::default()
+    let base = RhfConfig::default()
         .with_energy_conv(1e-3)
         .with_density_conv(1e-8)
         .with_max_iter(200)
         .with_df_j_aux(aux())
         .with_df_k_aux(aux());
-    let rhf = |m| {
-        with_env(m, || {
-            energy_or_plateau(solve_rhf(&ctx, &mol, &prep, op, &bounds, &rcfg))
-        })
-    };
-    let (e_dense, e_local) = (rhf("off"), rhf("on"));
+    let rhf = |cfg: &RhfConfig| energy_or_plateau(solve_rhf(&ctx, &mol, &prep, op, &bounds, cfg));
+    let (e_dense, e_local) = (rhf(&base), rhf(&base.clone().with_ri_k_local(1e-8)));
     assert!(
         (e_dense - e_local).abs() <= 1e-8,
         "RHF: local {e_local} vs dense {e_dense}"
@@ -292,18 +332,14 @@ fn local_rhf_and_uhf_energies_match_the_dense_route() {
     let cation = Molecule::parse_xyz(&xyz, 1, 2).unwrap();
     let prep = PreparedBasis::new(&cation, &basis::bundled("def2-svp").unwrap()).unwrap();
     let bounds = SchwarzBounds::compute(op, &prep).unwrap();
-    let ucfg = UhfConfig::default()
+    let ubase = UhfConfig::default()
         .with_energy_conv(1e-3)
         .with_density_conv(1e-8)
         .with_max_iter(300)
         .with_df_j_aux(aux())
         .with_df_k_aux(aux());
-    let uhf = |m| {
-        with_env(m, || {
-            energy_or_plateau(solve_uhf(&ctx, &cation, &prep, &bounds, &ucfg))
-        })
-    };
-    let (e_dense, e_local) = (uhf("off"), uhf("on"));
+    let uhf = |cfg: &UhfConfig| energy_or_plateau(solve_uhf(&ctx, &cation, &prep, &bounds, cfg));
+    let (e_dense, e_local) = (uhf(&ubase), uhf(&ubase.clone().with_ri_k_local(1e-8)));
     assert!(
         (e_dense - e_local).abs() <= 1e-8,
         "UHF: local {e_local} vs dense {e_dense}"

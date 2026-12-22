@@ -631,6 +631,7 @@ pub(crate) fn build_df_fitters<'a>(
             crate::fock_assembly::DfKRequest {
                 precision: crate::df_k::RiKPrecision::resolve(config.ri_k_precision, prep.nbasis()),
                 gc_rotation: config.gc_rotation,
+                ri_k_local: config.ri_k_local,
             },
         )
     })?;
