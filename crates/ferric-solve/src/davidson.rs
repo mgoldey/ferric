@@ -19,7 +19,7 @@ use crate::subspace::{Ritz, Subspace};
 use crate::vecops::zip_apply;
 use ferric_core::davidson::{stalled_error, unconverged_error};
 use ferric_core::FerricError;
-use ferric_tensors::store::Tier;
+use ferric_tensors::store::{Tier, VecHistory};
 use ndarray::Axis;
 
 /// When the subspace is collapsed onto [`SymmetricOptions::keep`] Ritz vectors.
@@ -117,6 +117,45 @@ pub struct SymmetricOptions {
     pub tier: Tier,
 }
 
+impl SymmetricOptions {
+    /// `keep` and `max_space` as a problem of `dim` uses them: a restart
+    /// leaves room for at least one correction.
+    fn sizes(&self, dim: usize) -> (usize, usize) {
+        let max_space = self.max_space.max(self.keep.saturating_add(1)).min(dim);
+        let keep = self.keep.clamp(1, max_space.saturating_sub(1).max(1));
+        (keep, max_space)
+    }
+}
+
+/// Limits a solve goes on with, once, when it reaches
+/// [`SymmetricOptions::max_iter`] unconverged ([`davidson_symmetric_extended`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Extension {
+    /// Rayleigh–Ritz steps at most, counted from the start of the solve.
+    pub max_iter: usize,
+    /// Vectors the subspace holds at most from then on, capped at the
+    /// dimension; no larger than before leaves the subspace as it is. From
+    /// shape and budget, as [`SymmetricOptions::max_space`].
+    pub max_space: usize,
+}
+
+impl Extension {
+    /// Elements an extended solve of `opts` on a problem of `dim` holds at its
+    /// largest: `V` and `A V` at the larger size, beside one of them at the
+    /// former size while it is copied, and the tracked pairs.
+    pub fn peak_elems(&self, opts: &SymmetricOptions, dim: usize) -> usize {
+        let (_, before) = opts.sizes(dim);
+        let after = self.max_space.min(dim).max(before);
+        let held = |cap| VecHistory::capacity_elems(cap, dim);
+        let copied = if after > before { held(before) } else { 0 };
+        let tracked = dim.saturating_mul(2 * opts.n_track.min(dim) + 1);
+        held(after)
+            .saturating_mul(2)
+            .saturating_add(copied)
+            .saturating_add(tracked)
+    }
+}
+
 /// Ritz pairs and how they were reached.
 #[derive(Debug, Clone)]
 pub struct RitzPairs {
@@ -134,6 +173,9 @@ pub struct RitzPairs {
     pub products: usize,
     /// Collapses of the subspace.
     pub restarts: usize,
+    /// The solve reached its iteration cap and went on with the larger limits
+    /// of an [`Extension`].
+    pub extended: bool,
 }
 
 /// Why a converged solve stopped.
@@ -279,6 +321,7 @@ impl Tracked {
             iterations: count.iterations,
             products: count.products,
             restarts: count.restarts,
+            extended: count.extended,
         }
     }
 
@@ -297,6 +340,7 @@ struct Counters {
     iterations: usize,
     products: usize,
     restarts: usize,
+    extended: bool,
 }
 
 /// The common length of the start vectors.
@@ -324,7 +368,7 @@ fn dimension(start: &[Vec<f64>]) -> Result<usize, FerricError> {
 /// convergence test uses the true residual either way.
 ///
 /// Memory: `V` and `A V` at `opts.tier`, `max_space` vectors each
-/// ([`VecHistory::capacity_elems`](ferric_tensors::store::VecHistory::capacity_elems)),
+/// ([`VecHistory::capacity_elems`]),
 /// plus, in memory, two vectors per tracked root and one for the projection,
 /// or `keep` vectors during a restart in place of the projection.
 ///
@@ -344,12 +388,52 @@ where
     O: SymmetricOperator + ?Sized,
     P: Preconditioner + ?Sized,
 {
+    solve(op, precond, start, opts, None)
+}
+
+/// [`davidson_symmetric`] that goes on, once, with the limits `extension`
+/// instead of stopping at the iteration cap: the same solve on the same
+/// subspace, so nothing computed is lost. A solve that converges or stalls
+/// within the first limits is [`davidson_symmetric`]'s bit for bit. Larger
+/// limits do not help the other stalls, which end the solve as before.
+/// [`RitzPairs::extended`] says whether the extension was used.
+///
+/// Memory: at most [`Extension::peak_elems`], which the caller checks against
+/// its budget.
+///
+/// # Errors
+///
+/// As [`davidson_symmetric`].
+pub fn davidson_symmetric_extended<O, P>(
+    op: &mut O,
+    precond: &P,
+    start: Vec<Vec<f64>>,
+    opts: &SymmetricOptions,
+    extension: Extension,
+) -> Result<Outcome, FerricError>
+where
+    O: SymmetricOperator + ?Sized,
+    P: Preconditioner + ?Sized,
+{
+    solve(op, precond, start, opts, Some(extension))
+}
+
+fn solve<O, P>(
+    op: &mut O,
+    precond: &P,
+    start: Vec<Vec<f64>>,
+    opts: &SymmetricOptions,
+    mut extension: Option<Extension>,
+) -> Result<Outcome, FerricError>
+where
+    O: SymmetricOperator + ?Sized,
+    P: Preconditioner + ?Sized,
+{
     let dim = dimension(&start)?;
     let n_roots = opts.n_roots.min(dim);
     let n_track = opts.n_track.clamp(n_roots, dim);
-    let max_space = opts.max_space.max(opts.keep.saturating_add(1)).min(dim);
-    // A restart leaves room for at least one correction.
-    let keep = opts.keep.clamp(1, max_space.saturating_sub(1).max(1));
+    let (keep, mut max_space) = opts.sizes(dim);
+    let mut max_iter = opts.max_iter;
 
     let mut sub = Subspace::new(max_space, dim, opts.tier)?;
     let seed = sub.orthonormalize(start, opts.null_direction, max_space)?;
@@ -385,7 +469,17 @@ where
                 return Ok(Outcome::Converged(roots.into_pairs(n_roots, count), by));
             }
         }
-        if count.iterations >= opts.max_iter {
+        if count.iterations >= max_iter {
+            if let Some(more) = extension.take() {
+                max_iter = more.max_iter;
+                if more.max_space.min(dim) > max_space {
+                    max_space = more.max_space.min(dim);
+                    sub.grow(max_space)?;
+                }
+                count.extended = true;
+            }
+        }
+        if count.iterations >= max_iter {
             return Ok(roots.stopped(Stall::MaxIterations, n_roots, count, opts.conv_tol));
         }
         if opts.restart == Restart::FillThenCollapse && space >= max_space && space < dim {

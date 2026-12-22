@@ -7,7 +7,8 @@
 //! a different variant from a converged one, with its residuals and the reason
 //! it stopped.
 //!
-//! So far: the symmetric block Davidson, [`davidson_symmetric`]. Which settings
+//! So far: the symmetric block Davidson, [`davidson_symmetric`], and the same
+//! with a second set of limits, [`davidson_symmetric_extended`]. Which settings
 //! reproduce which method's former solver is listed on [`SymmetricOptions`].
 //!
 //! Widths and block sizes come from the caller's shape and budget. Inner
@@ -22,8 +23,8 @@ mod subspace;
 mod vecops;
 
 pub use davidson::{
-    davidson_symmetric, ConvergedBy, Expand, NullDirection, Outcome, Restart, RitzPairs, Stall,
-    SymmetricOptions, Unconverged,
+    davidson_symmetric, davidson_symmetric_extended, ConvergedBy, Expand, Extension, NullDirection,
+    Outcome, Restart, RitzPairs, Stall, SymmetricOptions, Unconverged,
 };
 pub use operator::{BlockOperator, FnOperator, MatrixOperator, SymmetricOperator};
 pub use precond::{Jacobi, Olsen, Preconditioner};

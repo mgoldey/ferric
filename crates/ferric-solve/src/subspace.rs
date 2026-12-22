@@ -25,13 +25,32 @@ pub(crate) struct Ritz {
     pub vectors: Array2<f64>,
 }
 
+const V: &str = "Davidson subspace V";
+const AV: &str = "Davidson products AV";
+
 impl Subspace {
     pub fn new(capacity: usize, dim: usize, tier: Tier) -> Result<Self, FerricError> {
         Ok(Self {
-            v: VecHistory::new(capacity, dim, "Davidson subspace V", tier)?,
-            av: VecHistory::new(capacity, dim, "Davidson products AV", tier)?,
+            v: VecHistory::new(capacity, dim, V, tier)?,
+            av: VecHistory::new(capacity, dim, AV, tier)?,
             g: Vec::new(),
         })
+    }
+
+    /// Room for `capacity` vectors, keeping those held. One history at a time,
+    /// so the copy beside the larger pair is never more than one of the former
+    /// size.
+    pub fn grow(&mut self, capacity: usize) -> Result<(), FerricError> {
+        let mut x = vec![0.0; self.v.dim()];
+        for (h, what) in [(&mut self.v, V), (&mut self.av, AV)] {
+            let mut larger = VecHistory::new(capacity, h.dim(), what, h.tier())?;
+            for k in 0..h.len() {
+                h.read(k, &mut x)?;
+                larger.push(&x)?;
+            }
+            *h = larger;
+        }
+        Ok(())
     }
 
     pub fn len(&self) -> usize {
