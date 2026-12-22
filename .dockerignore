@@ -21,6 +21,6 @@ wiki/
 main.py
 pyproject.toml
 uv.lock
-scripts/
+scripts/queue/
 examples/
 testdata/
