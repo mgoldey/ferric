@@ -24,8 +24,7 @@
 //!   split among its ranks, capped to the cores the launcher bound this rank
 //!   to (rank 0 warns once when the cap bites). The serial-section BLAS
 //!   width is the same figure (or `FERRIC_BLAS_THREADS`, warned about on
-//!   rank 0 when the node's ranks then exceed its physical cores), and
-//!   OpenBLAS's worker pool is cut to it at every park.
+//!   rank 0 when the node's ranks then exceed its physical cores).
 //! * **stdout.** Rank 0 only: every other rank's stdout goes to `/dev/null`,
 //!   so the result block appears once. [`ALL_RANKS`] (`FERRIC_MPI_ALL_RANKS=1`)
 //!   keeps every rank's stdout, each line of rank r > 0 prefixed `[rank r] `.
@@ -71,9 +70,8 @@ static THREAD_WARNINGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::
 /// Size this rank's threads before any exists, from one plan
 /// (`ferric_core::parallel::rank_thread_plan`): under a multi-rank MPI launch
 /// without `RAYON_NUM_THREADS`, set that variable to the planned width, which
-/// the pool `init_threading` builds then reads. The serial sections, and the
-/// OpenBLAS worker pool every park cuts to them, then take that same width
-/// (or `FERRIC_BLAS_THREADS`) from the rayon pool, as in any process
+/// the pool `init_threading` builds then reads. The serial sections then take
+/// that same width (or `FERRIC_BLAS_THREADS`) from the rayon pool, as in any process
 /// (`ferric_core::blas_threads`). The plan's warnings are kept for rank 0 to
 /// print once MPI says which rank this is. Must run before any thread is
 /// spawned (it writes the environment); a no-op for one rank and for a build

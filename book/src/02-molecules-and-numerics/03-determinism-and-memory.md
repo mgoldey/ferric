@@ -108,11 +108,7 @@ let restore_to = if outer.0 > 0 {
         Err(b) => b,                            // otherwise: the recorded baseline
     }
 };
-let raised = n > 1;
-if raised {
-    raised_scope_enter();                       // counts raised scopes in the whole process
-}
-let _restore = Restore(restore_to, outer, raised);   // restores on drop, also on panic
+let _restore = Restore(restore_to, outer);   // restores on drop, also on panic
 SCOPE.with(|s| s.set((outer.0 + 1, n)));
 set_count(n);
 f()
@@ -120,19 +116,19 @@ f()
 
 The excerpt starts after the clamp and the debug assertion that `n > 1` is
 never requested on a rayon worker, and the definition of the `Restore` guard
-is removed. When a raised scope (`n > 1`) closes, the guard calls
-`raised_scope_exit`, which counts raised scopes across all threads. The last
-one to close, at a process baseline of 1, parks the OpenBLAS pool
-(`park_blas_pool`): it stops the worker threads, which would otherwise spin in
-`sched_yield` for OpenBLAS's thread timeout and compete with the rayon
-workers that follow a serial section. The next threaded call starts them
-again. The stopped pool is also cut to the serial-section width, only ever
-smaller, so a process whose rayon pool is narrower than the machine (an MPI
-rank, an affinity-limited run) restarts as many workers as its serial
-sections use, not one per logical CPU. `init_threading` makes the same cut
-once at start-up. A baseline above 1 never parks, because parking would only
-respawn a busy pool. No result changes, since every call splits its work by the
-requested count, not the pool size.
+is removed. `set_count` changes OpenBLAS's process-wide count under one lock,
+because two threads growing its worker pool at once corrupt it.
+
+An OpenBLAS worker that runs out of work polls in `sched_yield` for a timeout,
+about 75 ms by default, before it sleeps, and would compete with the rayon
+workers that follow a serial section. At a baseline of 1, `init_threading`
+shortens that timeout once at start-up (`WORKER_TIMEOUT_LOG2`), so the workers
+sleep soon after the section ends. The pool is never stopped after that.
+Stopping it while another thread's call is still running on it would wait for
+ever, and ferric cannot rule such a call out: the count is process-wide, so
+any thread's BLAS call uses the workers while one thread has it raised. No
+result changes, since every call splits its work by the requested count, not
+the pool size.
 
 **Stack size.** OpenBLAS's threaded LU (`dgetrf_parallel`) takes about
 527 KiB of stack per frame and recurses, 4 frames deep at $n = 113$. That is

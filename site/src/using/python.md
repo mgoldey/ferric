@@ -839,7 +839,9 @@ jobs' parallel regions, which oversubscribes the machine and makes their
 results vary at the last bit from run to run. `run_rhf`, `run_uhf`,
 `run_rohf`, `run_dft`, `run_rimp2`, `run_ccsd`, `run_ccsd_t`, `run_gw` and
 `run_tddft` release the GIL, so independent jobs submitted from a
-`ThreadPoolExecutor` run in parallel. The other drivers hold it. For throughput
+`ThreadPoolExecutor` run in parallel. The other drivers hold it. Running
+calculations in several threads at once is safe at every thread setting; the
+energies agree with a run alone to the last-bit variation above. For throughput
 across many molecules, prefer many single-threaded processes.
 
 A Python script runs under `mpirun` only when it is written for it: without

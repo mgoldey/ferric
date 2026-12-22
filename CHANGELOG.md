@@ -396,6 +396,13 @@ the files only.
 
 ### Fixed
 
+- **Calculations in several Python threads no longer hang or crash.** At
+  the default BLAS settings two calculations running at once could wait for
+  ever, or crash, in OpenBLAS's worker pool: ferric stopped the pool after
+  each serial section, while the other calculation could still be using it,
+  and two threads could resize it at the same time. The pool now stays up,
+  its idle workers sleep soon after each serial section, and resizes take
+  turns.
 - **Open-shell SCF that stalls under DIIS now turns on a level shift.** A
   default UHF/UKS run whose DIIS error stops falling (the running minimum of
   `err_max` over five iterations not below 0.9x that of the five before)
