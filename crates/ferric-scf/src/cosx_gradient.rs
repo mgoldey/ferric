@@ -973,16 +973,17 @@ pub fn fitted_exchange_response_routed(
     let blocks: Vec<(Array2<f64>, Array2<f64>, Vec<f64>, Vec<f64>)> = spins
         .iter()
         .map(|sp| {
-            let co = sp.c.slice(ndarray::s![.., ..sp.nocc]).to_owned();
-            let cv = sp.c.slice(ndarray::s![.., sp.nocc..]).to_owned();
-            (
+            let c = ferric_core::orbitals::retained_mos(sp.c)?;
+            let co = c.slice(ndarray::s![.., ..sp.nocc]).to_owned();
+            let cv = c.slice(ndarray::s![.., sp.nocc..]).to_owned();
+            Ok((
                 co,
                 cv,
                 sp.eps[..sp.nocc].to_vec(),
-                sp.eps[sp.nocc..].to_vec(),
-            )
+                sp.eps[sp.nocc..c.ncols()].to_vec(),
+            ))
         })
-        .collect();
+        .collect::<Result<_, FerricError>>()?;
     let sizes: Vec<usize> = blocks.iter().map(|b| b.0.ncols() * b.1.ncols()).collect();
     let nvec: usize = sizes.iter().sum();
 

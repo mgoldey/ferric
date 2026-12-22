@@ -138,18 +138,7 @@ pub(crate) fn scf_exit_summary(r: &ScfResult) -> String {
 /// span of either spin. `None` without a convergence record.
 pub(crate) fn scf_stationarity_tol(r: &ScfResult) -> Option<f64> {
     let c = r.convergence?;
-    let span = |eps: &[f64]| {
-        if eps.is_empty() {
-            0.0
-        } else {
-            let (lo, hi) = eps
-                .iter()
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &e| {
-                    (l.min(e), h.max(e))
-                });
-            hi - lo
-        }
-    };
+    let span = ferric_scf::result::eps_span;
     let span = span(&r.eps_alpha).max(r.eps_beta.as_deref().map_or(0.0, span));
     Some(ferric_scf::result::stationarity_tol(
         c.energy_conv,

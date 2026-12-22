@@ -4017,6 +4017,7 @@ fn cpks_response_with(
     nocc: usize,
     first: &FirstOrderAo,
 ) -> Result<ResponseTerm, FerricError> {
+    let rhf = &*rhf.retained()?;
     let frame = MoFrame::new(rhf.mos_r(), rhf.eps_r(), nocc, 2.0);
     let (h1_mo, s1_mo) = g.timed("MO transforms + assembly", || {
         (frame.to_mo_all(&first.f1[0]), frame.to_mo_all(&first.s1))
@@ -4038,6 +4039,7 @@ fn ucphf_response_with(
     nocc: [usize; 2],
     first: &FirstOrderAo,
 ) -> Result<ResponseTerm, FerricError> {
+    let uhf = &*uhf.retained()?;
     let frames = [
         MoFrame::new(uhf.mos_a(), uhf.eps_a(), nocc[0], 1.0),
         MoFrame::new(uhf.mos_b(), uhf.eps_b(), nocc[1], 1.0),

@@ -17,8 +17,10 @@
 
 use crate::engine_pool::EnginePool;
 use crate::rhf::PooledPass;
+use crate::rhf_newton::RetainedMos;
 use crate::screening::SchwarzBounds;
 use crate::uhf_newton::{direct_spin_response, AoResponse, KResponse};
+use ferric_core::orbitals::{active_vir, leading_block, leading_columns, pad_mo_columns};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -65,7 +67,7 @@ pub struct RohfNewtonInputs<'a> {
     pub bounds: &'a SchwarzBounds,
     /// Current MO coefficients, AO rows by MO columns, columns ordered
     /// closed | open | virtual.
-    pub c: &'a Array2<f64>, // MO coeffs (n × n), columns ordered closed | open | virt
+    pub c: &'a Array2<f64>, // MO coeffs (n × n_mo), columns ordered closed | open | virt
     /// α spin Fock in the MO basis of `c`, current iteration.
     pub f_a_mo: &'a Array2<f64>, // α Fock in MO basis (current iter)
     /// β spin Fock in the MO basis of `c`, current iteration.
@@ -111,6 +113,26 @@ pub struct RohfNewtonInputs<'a> {
     pub k_response: Option<KResponse<'a>>,
 }
 
+impl RohfNewtonInputs<'_> {
+    /// The MO matrix and both spins' MO Focks without the padding of a
+    /// linearly dependent basis (see `RhfNewtonInputs::retained`).
+    pub(crate) fn retained(&self) -> Result<[RetainedMos<'_>; 2], FerricError> {
+        let nocc_a = self.nocc_double + self.nocc_open;
+        let n = nocc_a + active_vir(self.c, nocc_a)?;
+        Ok([self.f_a_mo, self.f_b_mo].map(|f| (leading_columns(self.c, n), leading_block(f, n))))
+    }
+
+    /// These inputs over the MOs `kept` ([`Self::retained`]).
+    pub(crate) fn over<'s>(&'s self, kept: &'s [RetainedMos<'_>; 2]) -> RohfNewtonInputs<'s> {
+        RohfNewtonInputs {
+            c: &kept[0].0,
+            f_a_mo: &kept[0].1,
+            f_b_mo: &kept[1].1,
+            ..*self
+        }
+    }
+}
+
 /// One damped-Newton step on ROHF/ROKS MO coefficients.
 ///
 /// Returns updated C and the κ infinity-norm (a step-size diagnostic).
@@ -124,7 +146,10 @@ pub fn rohf_newton_step(
     cg_max_iter: usize,
     cg_conv: f64,
 ) -> Result<(Array2<f64>, f64), FerricError> {
-    let n = inp.c.nrows();
+    let padded_to = inp.c.ncols();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c.ncols();
     let nc = inp.nocc_double;
     let no = inp.nocc_open;
     let nocc_a = nc + no;
@@ -241,7 +266,7 @@ pub fn rohf_newton_step(
     // Cayley unitary U = (I − κ/2)^{−1} (I + κ/2). Apply to C: C ← C·U.
     let c_new = crate::cayley::cayley_rotate(inp.c, &kappa)?;
 
-    Ok((c_new, kmax))
+    Ok((pad_mo_columns(c_new, padded_to), kmax))
 }
 
 /// Preconditioned conjugate-gradient refinement of `(κ_vc, κ_vo, κ_oc)` (on
@@ -432,7 +457,7 @@ pub(crate) fn gradient_blocks(inp: &RohfNewtonInputs) -> (Array2<f64>, Array2<f6
 }
 
 /// [`gradient_blocks`] from the MO spin Focks alone (`n` = their dimension,
-/// which equals `inp.c.nrows()` for a square MO set). The TRUE orbital
+/// the MO count). The TRUE orbital
 /// gradient is exactly 2 × these blocks (`crate::rohf_trah`).
 pub(crate) fn gradient_blocks_from(
     f_a_mo: &Array2<f64>,
@@ -472,7 +497,7 @@ pub fn hessian_matvec(
     pool: &EnginePool,
 ) -> Result<(Array2<f64>, Array2<f64>, Array2<f64>), FerricError> {
     HVP_CALLS.with(|c| c.set(c.get() + 1));
-    let n = inp.c.nrows();
+    let n = inp.c.ncols();
     let nc = inp.nocc_double;
     let no = inp.nocc_open;
     let nocc_a = nc + no;

@@ -310,14 +310,19 @@ pub fn stationarity_tol(energy_conv: f64, density_conv: f64, nbasis: usize, span
     energy_conv + span * (nbasis as f64 * density_conv).powi(2)
 }
 
-/// Eigenvalue range `max - min` of a Fock spectrum (any order).
-pub(crate) fn eps_span(eps: &[f64]) -> f64 {
+/// Eigenvalue range `max - min` of a Fock spectrum (any order). The energy
+/// given to padded orbitals of a linearly dependent basis
+/// ([`PADDED_ORBITAL_ENERGY`](ferric_core::orbitals::PADDED_ORBITAL_ENERGY))
+/// is not an eigenvalue and is left out: with it the range would be 1e6 Ha and
+/// [`stationarity_tol`] about 1e5 times too loose.
+pub fn eps_span(eps: &[f64]) -> f64 {
     let (lo, hi) = eps
         .iter()
+        .filter(|&&e| e != ferric_core::orbitals::PADDED_ORBITAL_ENERGY)
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &e| {
             (l.min(e), h.max(e))
         });
-    if eps.is_empty() {
+    if hi < lo {
         0.0
     } else {
         hi - lo

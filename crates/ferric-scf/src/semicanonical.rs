@@ -36,6 +36,7 @@
 
 use crate::result::{ScfResult, Spin};
 use crate::screening::SchwarzBounds;
+use ferric_core::orbitals::{pad_mo_columns, pad_orbital_energies, retained_mos};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -147,6 +148,11 @@ fn semicanonicalize_spin(
     f_ao: &Array2<f64>,
     nocc: usize,
 ) -> Result<(Array2<f64>, Vec<f64>, f64), FerricError> {
+    // The padded columns of a linearly dependent basis are not orbitals: their
+    // Fock eigenvalue is 0, below every real virtual, so diagonalizing with
+    // them would put them in FRONT of the virtual block as false LUMOs.
+    let padded_to = c.ncols();
+    let c = &*retained_mos(c)?;
     let nmo = c.ncols();
     let f_mo = c.t().dot(f_ao).dot(c);
 
@@ -180,7 +186,11 @@ fn semicanonicalize_spin(
         }
     }
 
-    Ok((c_new, eps, max_ov))
+    Ok((
+        pad_mo_columns(c_new, padded_to),
+        pad_orbital_energies(eps, padded_to),
+        max_ov,
+    ))
 }
 
 /// Build `F_α`/`F_β` from a converged ROHF density and semi-canonicalize its orbitals.

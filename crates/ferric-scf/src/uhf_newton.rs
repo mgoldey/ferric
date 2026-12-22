@@ -29,8 +29,10 @@
 
 use crate::engine_pool::EnginePool;
 use crate::rhf::PooledPass;
+use crate::rhf_newton::RetainedMos;
 use crate::rohf_newton::FxcResponse;
 use crate::screening::SchwarzBounds;
+use ferric_core::orbitals::{active_vir, leading_block, leading_columns, pad_mo_columns};
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -209,9 +211,9 @@ pub struct UhfNewtonInputs<'a> {
     pub prep: &'a PreparedBasis,
     /// Schwarz bounds for the response J/K builds.
     pub bounds: &'a SchwarzBounds,
-    /// α MO coeffs (n × n), columns ordered occ | virt.
+    /// α MO coeffs (n × n_mo), columns ordered occ | virt; padding may trail.
     pub c_a: &'a Array2<f64>,
-    /// β MO coeffs (n × n), columns ordered occ | virt.
+    /// β MO coeffs (n × n_mo), columns ordered occ | virt; padding may trail.
     pub c_b: &'a Array2<f64>,
     /// α Fock in the α-MO basis (current iter).
     pub f_a_mo: &'a Array2<f64>,
@@ -259,6 +261,29 @@ pub struct UhfNewtonInputs<'a> {
     pub k_response: Option<KResponse<'a>>,
 }
 
+impl UhfNewtonInputs<'_> {
+    /// Both spins' MO matrices and MO Focks without the padding of a linearly
+    /// dependent basis (see `RhfNewtonInputs::retained`). The spins share one
+    /// orthogonalizer, hence one retained count.
+    pub(crate) fn retained(&self) -> Result<[RetainedMos<'_>; 2], FerricError> {
+        let n = (self.nocc_a + active_vir(self.c_a, self.nocc_a)?)
+            .max(self.nocc_b + active_vir(self.c_b, self.nocc_b)?);
+        Ok([(self.c_a, self.f_a_mo), (self.c_b, self.f_b_mo)]
+            .map(|(c, f)| (leading_columns(c, n), leading_block(f, n))))
+    }
+
+    /// These inputs over the MOs `kept` ([`Self::retained`]).
+    pub(crate) fn over<'s>(&'s self, kept: &'s [RetainedMos<'_>; 2]) -> UhfNewtonInputs<'s> {
+        UhfNewtonInputs {
+            c_a: &kept[0].0,
+            f_a_mo: &kept[0].1,
+            c_b: &kept[1].0,
+            f_b_mo: &kept[1].1,
+            ..*self
+        }
+    }
+}
+
 /// One damped-Newton step on UHF/UKS MO coefficients.
 ///
 /// Returns `(C_α_new, C_β_new, kmax)` where `kmax` is the ∞-norm of the packed
@@ -273,7 +298,10 @@ pub fn uhf_newton_step(
     cg_max_iter: usize,
     cg_conv: f64,
 ) -> Result<(Array2<f64>, Array2<f64>, f64), FerricError> {
-    let n = inp.c_a.nrows();
+    let padded_to = inp.c_a.ncols();
+    let kept = inp.retained()?;
+    let inp = &inp.over(&kept);
+    let n = inp.c_a.ncols();
     let na = inp.nocc_a;
     let nb = inp.nocc_b;
 
@@ -330,7 +358,11 @@ pub fn uhf_newton_step(
 
     let c_a_new = crate::cayley::apply_cayley_ov(inp.c_a, &k_a, na, n)?;
     let c_b_new = crate::cayley::apply_cayley_ov(inp.c_b, &k_b, nb, n)?;
-    Ok((c_a_new, c_b_new, kmax))
+    Ok((
+        pad_mo_columns(c_a_new, padded_to),
+        pad_mo_columns(c_b_new, padded_to),
+        kmax,
+    ))
 }
 
 /// Preconditioned conjugate-gradient refinement of `(κ_α, κ_β)` (on entry the
@@ -394,7 +426,7 @@ pub fn hessian_matvec(
     pool: &EnginePool,
 ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
     HVP_CALLS.with(|c| c.set(c.get() + 1));
-    let n = inp.c_a.nrows();
+    let n = inp.c_a.ncols();
     let na = inp.nocc_a;
     let nb = inp.nocc_b;
 
@@ -438,7 +470,7 @@ pub fn hessian_matvecs(
     pool: &EnginePool,
 ) -> Result<Vec<(Array2<f64>, Array2<f64>)>, FerricError> {
     HVP_CALLS.with(|c| c.set(c.get() + ks.len()));
-    let n = inp.c_a.nrows();
+    let n = inp.c_a.ncols();
     let dds: Vec<(Array2<f64>, Array2<f64>)> = ks
         .iter()
         .map(|(k_a, k_b)| {
@@ -510,7 +542,7 @@ fn matvec_from_response(
     (dd_a_ao, dd_b_ao): (&Array2<f64>, &Array2<f64>),
     direct: DirectSpinResponse,
 ) -> Result<(Array2<f64>, Array2<f64>), FerricError> {
-    let n = inp.c_a.nrows();
+    let n = inp.c_a.ncols();
     let na = inp.nocc_a;
     let nb = inp.nocc_b;
     let (mut df_a, mut df_b) = response_fock(inp, (k_a, k_b), (dd_a_ao, dd_b_ao), direct)?;

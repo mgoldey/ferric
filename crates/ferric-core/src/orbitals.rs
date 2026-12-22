@@ -59,12 +59,28 @@ pub fn active_vir(c: &Array2<f64>, nocc_total: usize) -> Result<usize, FerricErr
 /// `c` without its padded columns: `c` itself, borrowed, when nothing was
 /// dropped.
 pub fn retained_mos(c: &Array2<f64>) -> Result<Cow<'_, Array2<f64>>, FerricError> {
-    let nmo = retained_mo_count(c)?;
-    Ok(if nmo == c.ncols() {
+    Ok(leading_columns(c, retained_mo_count(c)?))
+}
+
+/// The first `nmo` columns of `c`; `c` itself, borrowed, when that is all of
+/// them.
+pub fn leading_columns(c: &Array2<f64>, nmo: usize) -> Cow<'_, Array2<f64>> {
+    if nmo == c.ncols() {
         Cow::Borrowed(c)
     } else {
         Cow::Owned(c.slice(s![.., ..nmo]).to_owned())
-    })
+    }
+}
+
+/// The leading `nmo × nmo` block of an operator in the MO basis: what
+/// [`leading_columns`] of the same MOs would have given. `m` itself, borrowed,
+/// when it is already that size.
+pub fn leading_block(m: &Array2<f64>, nmo: usize) -> Cow<'_, Array2<f64>> {
+    if m.dim() == (nmo, nmo) {
+        Cow::Borrowed(m)
+    } else {
+        Cow::Owned(m.slice(s![..nmo, ..nmo]).to_owned())
+    }
 }
 
 /// `c` with trailing zero columns appended up to `n` columns: the inverse of

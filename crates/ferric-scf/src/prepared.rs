@@ -26,6 +26,7 @@
 
 use ferric_core::basis::BasisSet;
 use ferric_core::mol::Molecule;
+use ferric_core::orbitals::retained_mo_count;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -304,7 +305,9 @@ impl PreparedSystem {
     /// index past the MO space.
     pub fn check_virtual_orbitals(&self, who: &str, scf: &ScfResult) -> Result<(), FerricError> {
         let (n_alpha, n_beta) = self.occupied_counts();
-        let nmo = scf.eps_alpha.len();
+        // Orbitals the SCF retained: the padding of a linearly dependent
+        // basis is not a virtual space.
+        let nmo = retained_mo_count(&scf.mos_alpha)?;
         // The kernels also read the highest occupied orbital energy, so a
         // system with no electrons (H+ as a singlet) is refused too.
         if n_alpha == 0 {
@@ -316,7 +319,7 @@ impl PreparedSystem {
         // An open-shell reference is correlated as long as either spin has a
         // virtual orbital (an empty same-spin channel contributes zero); a
         // closed-shell one needs an alpha virtual.
-        let nmo_beta = scf.eps_beta.as_ref().map_or(nmo, Vec::len);
+        let nmo_beta = scf.mos_beta.as_ref().map_or(Ok(nmo), retained_mo_count)?;
         let has_virtual = match scf.spin {
             crate::result::Spin::Restricted => n_alpha < nmo,
             _ => n_alpha < nmo || n_beta < nmo_beta,

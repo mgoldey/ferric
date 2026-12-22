@@ -4528,8 +4528,13 @@ impl RhfState {
         }
         // `last_c` holds the MOs that produced the current density `d`; it is
         // zeros before iter 2, hence the `iter > 1` gate above.
-        let c_cur = &self.last_c;
-        let f_mo = c_cur.t().dot(&self.f).dot(c_cur);
+        // The rotations run over the MOs the SCF retained, not the zero columns
+        // that pad `last_c` when the basis is linearly dependent.
+        let c_cur = ferric_core::orbitals::retained_mos(&self.last_c)?;
+        if c_cur.ncols() <= nocc {
+            return Ok(false);
+        }
+        let f_mo = c_cur.t().dot(&self.f).dot(&*c_cur);
 
         // Lazily construct the accelerator at the first accelerated step.
         if self.aurora_state.is_none() {
@@ -4555,7 +4560,11 @@ impl RhfState {
 
         let c_new = state.step(c_cur.view(), &f_mo, nocc, self.aurora_first_step)?;
         self.aurora_first_step = false;
-        self.take_orbitals(inp, c_new);
+        drop(c_cur);
+        self.take_orbitals(
+            inp,
+            ferric_core::orbitals::pad_mo_columns(c_new, inp.prep.nbasis()),
+        );
         Ok(true)
     }
 
