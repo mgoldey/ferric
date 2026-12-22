@@ -57,7 +57,7 @@ static FF_UNRELAXED: ferric_core::config::ConfigVar<bool> = ferric_core::config:
 use ndarray::Array2;
 use ndarray_linalg::{Eigh, UPLO};
 
-use crate::rimp2::{compute_mp2_intermediates, RiMp2Config};
+use crate::rimp2::{compute_mp2_intermediates_ov_only, RiMp2Config};
 use crate::zvector::build_relaxed_density_ao;
 
 /// Which MP2 1-PDM to difference for the finite-field polarizability.
@@ -254,7 +254,7 @@ fn mp2_relaxed_density_ao(
             ctx, mol, obs, dfbs, op, bounds, rhf, config,
         ),
         DensityMode::Unrelaxed => {
-            let inter = compute_mp2_intermediates(mol, obs, dfbs, op, rhf, config)?;
+            let inter = compute_mp2_intermediates_ov_only(mol, obs, dfbs, op, rhf, config)?;
             let orb = inter.orbital_space();
             Ok(build_relaxed_density_ao(
                 rhf.mos_r(),

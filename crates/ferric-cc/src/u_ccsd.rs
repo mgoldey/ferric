@@ -22,7 +22,7 @@
 //! virtual indices, on scratch disk or rebuilt from the RI blocks, each read
 //! once per iteration ([`ferric_tensors::contract::pair_rows`]); and the pp
 //! ladder's three `(ac|bd)` blocks, rebuilt from the RI blocks in panels of
-//! virtual pairs ([`ferric_tensors::contract::pair_ladder`]). The same-spin
+//! virtual pairs ([`ferric_tensors::contract::spin_ladder`]). The same-spin
 //! ladder blocks are stored antisymmetrized over pairs `a<b`, `c<d`, a quarter
 //! of `n_v^4`. The energy has the same bits wherever each of them lives.
 //!
@@ -45,8 +45,12 @@ use ferric_mp2::mo_transform::{AoTier, DressedRi, AO_TENSOR_LABEL};
 use ferric_mp2::rimp2::active_occ;
 use ferric_scf::result::Spin;
 use ferric_scf::{PreparedAux, ScfResult};
-use ferric_tensors::contract::pair_ladder as pairs;
+use ferric_tensors::contract::ladder::npair_strict;
 use ferric_tensors::contract::pair_rows::{factor_rows_into, sweep, SweepOperands, SweepTerms};
+use ferric_tensors::contract::spin_ladder::{
+    add_hole_ladder, add_ladder_rows, add_strict_ladder, hole_ladder_rows_into, pack_strict,
+    pair_matrix, stored_spin_ladder, SpinPair,
+};
 use ferric_tensors::store::{
     storage_policy, PanelStore, Panels, Residency, StoragePolicy, StoreWant, Tier, VecHistory,
 };
@@ -531,6 +535,21 @@ fn asym_oovv(x: &ArrayD<f64>) -> ArrayD<f64> {
     &y - &tr(&y, &[1, 0, 2, 3])
 }
 
+/// The same-spin hh operand over strict pairs,
+/// `V[(i<j),(m<n)] = (W_mnij - W_mnji - W_nmij + W_nmji) / 2`: with it
+/// `Sum_{m<n} V tau_mnab` is what the antisymmetrizer makes of
+/// `Sum_mn W_mnij tau_mnab / 4`.
+fn strict_hole_operand(w: &ArrayD<f64>) -> Array2<f64> {
+    let no = w.shape()[0];
+    let pairs: Vec<(usize, usize)> = (0..no)
+        .flat_map(|i| (i + 1..no).map(move |j| (i, j)))
+        .collect();
+    Array2::from_shape_fn((pairs.len(), pairs.len()), |(p, q)| {
+        let ((i, j), (m, n)) = (pairs[p], pairs[q]);
+        0.5 * ((w[[m, n, i, j]] - w[[m, n, j, i]]) - (w[[n, m, i, j]] - w[[n, m, j, i]]))
+    })
+}
+
 /// `out += sign * x.permute(axes)`.
 fn add_perm(out: &mut ArrayD<f64>, sign: f64, x: &ArrayD<f64>, axes: [usize; 4]) {
     combine4_into(out, &[PermSrc::new(x, axes)], |o, v| o + sign * v[0]);
@@ -746,12 +765,13 @@ fn update_amps(t: &Amps, e: &UEris, st: &mut UStores<'_>) -> Result<Amps, Ferric
 
     // --- alpha (oo|oo), (ov|oo), (ov|ov) ---
     let fova;
+    let hh_aa;
     {
         let mut w = ein("je,nemi->mnij", &[t1a, &e.ovoo]);
         w = &w - &tr(&w, &[0, 1, 3, 2]);
         w += &tr(&e.oooo, &[0, 2, 1, 3]);
         w += &(0.5 * ein("ijef,menf->mnij", &[&tauaa, &e.ovov]));
-        u2aa += &(0.5 * ein("mnab,mnij->ijab", &[&tauaa, &w]));
+        hh_aa = strict_hole_operand(&w);
         let ovoo = &e.ovoo - &tr(&e.ovoo, &[2, 1, 0, 3]);
         fooa += &ein("ne,nemi->mi", &[t1a, &ovoo]);
         u1a += &(0.5 * ein("mnae,meni->ia", &[t2aa, &ovoo]));
@@ -770,12 +790,13 @@ fn update_amps(t: &Amps, e: &UEris, st: &mut UStores<'_>) -> Result<Amps, Ferric
     }
     // --- beta ---
     let fovb;
+    let hh_bb;
     {
         let mut w = ein("je,nemi->mnij", &[t1b, &e.ovoo_b]);
         w = &w - &tr(&w, &[0, 1, 3, 2]);
         w += &tr(&e.oooo_b, &[0, 2, 1, 3]);
         w += &(0.5 * ein("ijef,menf->mnij", &[&taubb, &e.ovov_b]));
-        u2bb += &(0.5 * ein("mnab,mnij->ijab", &[&taubb, &w]));
+        hh_bb = strict_hole_operand(&w);
         let ovoo = &e.ovoo_b - &tr(&e.ovoo_b, &[2, 1, 0, 3]);
         foob += &ein("ne,nemi->mi", &[t1b, &ovoo]);
         u1b += &(0.5 * ein("mnae,meni->ia", &[t2bb, &ovoo]));
@@ -811,7 +832,7 @@ fn update_amps(t: &Amps, e: &UEris, st: &mut UStores<'_>) -> Result<Amps, Ferric
         w += &ein("je,neMI->nMjI", &[t1a, ovoo_ab]);
         w += &tr(&e.oo_oo, &[0, 2, 1, 3]);
         w += &ein("iJeF,meNF->mNiJ", &[&tauab, &e.ov_ov]);
-        u2ab += &ein("mNaB,mNiJ->iJaB", &[&tauab, &w]);
+        add_hole_ladder(&w, &tauab, &mut u2ab)?;
     }
     {
         let x = &e.ov_ov;
@@ -886,16 +907,24 @@ fn update_amps(t: &Amps, e: &UEris, st: &mut UStores<'_>) -> Result<Amps, Ferric
         u2ab -= &ein("MA,MbIj->jIbA", &[t1b, &tmp]);
     }
 
-    // The ladders read tau last.
+    // The ladders read tau last: the same-spin ones over pairs i<j, a<b, pp
+    // and hh into one set of rows [(a<b), (i<j)].
     let [c_aa, c_bb, c_ab] = &mut st.vvvv;
-    let z_aa = pairs::contract_rows(c_aa, pairs::pack_antisym(&tauaa)?.view())?;
-    drop(tauaa);
-    let z_bb = pairs::contract_rows(c_bb, pairs::pack_antisym(&taubb)?.view())?;
-    drop(taubb);
-    let amps = pairs::pack_mixed(&tauab)?;
+    let [p_aa, p_bb, p_ab] = u_ladder::spin_pairs([noa, nob], [nva, nvb]);
+    let same = |c: &mut Panels<'_>, pair: SpinPair, tau: ArrayD<f64>, hh: Array2<f64>| {
+        let t = pack_strict(&tau)?;
+        drop(tau);
+        let mut z = stored_spin_ladder(c, pair, t.view())?;
+        hole_ladder_rows_into(hh.view(), t.view(), z.view_mut())?;
+        Ok::<_, FerricError>(z)
+    };
+    let z_aa = same(c_aa, p_aa, tauaa, hh_aa)?;
+    let z_bb = same(c_bb, p_bb, taubb, hh_bb)?;
+    let z_ab = stored_spin_ladder(c_ab, p_ab, pair_matrix(&tauab)?)?;
     drop(tauab);
-    pairs::add_mixed(&pairs::contract_rows(c_ab, amps.view())?, &mut u2ab)?;
-    drop(amps);
+    let out = u2ab.as_slice_mut().expect("standard layout");
+    add_ladder_rows(p_ab, (0, 0), z_ab.view(), out);
+    drop(z_ab);
 
     // --- ring terms ---
     u2aa += &(2.0 * ein("imae,mbej->ijab", &[t2aa, &wovvo]));
@@ -938,9 +967,9 @@ fn update_amps(t: &Amps, e: &UEris, st: &mut UStores<'_>) -> Result<Amps, Ferric
     // The same-spin ladders are antisymmetric already: added after the
     // antisymmetrizer, which would count them four times.
     let mut u2aa = asym_oovv(&(0.5 * u2aa));
-    pairs::add_antisym(&z_aa, &mut u2aa)?;
+    add_strict_ladder(z_aa.view(), &mut u2aa)?;
     let mut u2bb = asym_oovv(&(0.5 * u2bb));
-    pairs::add_antisym(&z_bb, &mut u2bb)?;
+    add_strict_ladder(z_bb.view(), &mut u2bb)?;
     Ok(Amps {
         t1a: u1a,
         t1b: u1b,
@@ -1099,8 +1128,12 @@ fn u_ccsd_base_plan(shape: &UCcsdShape, widths: &PanelWidths, mut plan: MemoryPl
         Lifetime::Resident,
     );
     plan.reserve(
-        "W_ovvo intermediates (six spin blocks)",
-        sum(&[qa, qb, qab, qab, qx, qy]),
+        "W_ovvo intermediates (six spin blocks), same-spin hh operands",
+        sum(&[
+            sum(&[qa, qb, qab, qab, qx, qy]),
+            npair_strict(oa).saturating_pow(2),
+            npair_strict(ob).saturating_pow(2),
+        ]),
         Lifetime::Resident,
     );
     let largest = [qa, qab, qb, qx, qy].into_iter().fold(0, usize::max);

@@ -16,7 +16,7 @@
 //! # MUTATION (each must fail a named test; see `src/hessian.rs`)
 //! * `charge_nuclear_hessian` dropped from `nuclear_term`;
 //! * `&[]` for `extra` in the nuclear `contract_1e_deriv2` or in
-//!   `deriv1_1e_matrices` (∂V_ext/∂x missing from F^x);
+//!   the nuclear `fill_deriv1_1e` (∂V_ext/∂x missing from F^x);
 //! * the external-centre blocks kept in `scatter_unique_pairs`;
 //! * `n_charges` sized with `prep.atoms().len()` only;
 //! * a flipped charge sign;

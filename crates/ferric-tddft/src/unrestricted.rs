@@ -15,7 +15,7 @@ use crate::matvec::ResponseOperator;
 use crate::pcm::PcmKernel;
 use crate::tddft::{
     build_a_matrix, build_b_matrix, build_response_tensors, casida_residuals, commit_plan,
-    place_vv, reserve_davidson, reserve_dense_response, reserve_pcm_dense,
+    dense_storage_notice, place_vv, reserve_davidson, reserve_dense_response, reserve_pcm_dense,
     reserve_response_tensors, resolve_response_xc, response_sets, select_roots, solve_casida,
     solve_tda, tda_residuals, ExchangeMix, KernelTerms, OvSpace, PcmResponseRecord, RiInputs,
     RiNeed, RiTensors, Roots,
@@ -689,6 +689,7 @@ pub(crate) fn run_unrestricted(
         TddftMethod::Tda => "TDDFT/TDA (unrestricted)",
         TddftMethod::Casida => "TDDFT/Casida (unrestricted)",
     };
+    dense_storage_notice(label, solver, sp.dim())?;
     let mut plan = MemoryPlan::from_global_pool(config.memory_budget_bytes, label);
     match solver {
         TddftSolver::Dense => reserve_dense_u(&mut plan, config.method, &sp, xc_def.is_some()),

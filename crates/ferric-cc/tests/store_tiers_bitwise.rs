@@ -160,7 +160,11 @@ fn cc_and_lccd_energies_are_bit_identical_in_memory_on_disk_and_recomputed() {
 
     assert_tiers_agree(
         "LCCD (GMRES)",
-        &[AO, ("GMRES Krylov basis", Tier::Disk)],
+        &[
+            AO,
+            ("GMRES Krylov basis", Tier::Disk),
+            ("LCCD (ac|bd) packed rows", Tier::Recompute),
+        ],
         || {
             let lcfg = LccdConfig {
                 frozen_core: 1,

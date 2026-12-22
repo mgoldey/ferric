@@ -653,15 +653,15 @@ impl DirectMemoryEstimate {
     }
 }
 
-/// Bytes one [`PairBlock`] of shape `na × nb` over `nv` virtuals holds: its
-/// [`PairBlock::heap_bytes`] at exact capacities plus its slot in
-/// `Ragged::pairs`.
-fn block_bytes(na: usize, nb: usize, nv: usize) -> usize {
+/// Bytes the blocks of one unique pair (its [`PairBlock`], and the mirror
+/// (j, i) unless `diagonal`) of shape `n × n` over `nv` virtuals hold: their
+/// [`PairBlock::heap_bytes`] at exact capacities plus their slots in
+/// `Ragged::pairs`. They share one virtual Fock block.
+fn pair_bytes(n: usize, nv: usize, diagonal: bool) -> usize {
     let (us, f) = (std::mem::size_of::<usize>(), std::mem::size_of::<f64>());
-    std::mem::size_of::<PairBlock>()
-        + us * (na + nb + 2 * nv)
-        + na * nb
-        + f * (na * na + nb * nb + 2 * na * nb)
+    let blocks = if diagonal { 1 } else { 2 };
+    blocks * (std::mem::size_of::<PairBlock>() + us * 2 * (n + nv) + n * n + f * (n * n + 2 * n))
+        + f * n * n
 }
 
 /// Bytes of one amplitude-shaped block (as [`crate::ragged::amplitude_vector_bytes`]).
@@ -808,7 +808,7 @@ fn preflight_memory(
                 continue;
             }
             let blocks = if i == j { 1 } else { 2 };
-            pair_block_bytes += blocks * block_bytes(n, n, nv);
+            pair_block_bytes += pair_bytes(n, nv, i == j);
             pcg_vector_bytes += blocks * amp_block_bytes(n, n);
         }
     }
@@ -4661,7 +4661,7 @@ fn group_scratch_bound(
 
 /// Upper bound on the pair blocks one domain group builds: each pair's
 /// block (and its mirror when `i ≠ j`) at the full candidate width
-/// `n = |C_ij|`, [`block_bytes`] each — the Eq-8 mask only drops rows and
+/// `n = |C_ij|` ([`pair_bytes`]) — the Eq-8 mask only drops rows and
 /// columns, so the built blocks are never larger.
 fn group_block_bound(
     pxs: &[usize],
@@ -4675,8 +4675,7 @@ fn group_block_bound(
             let (i, j) = unique[px];
             match n {
                 0 => 0,
-                _ if i == j => block_bytes(n, n, nv),
-                _ => 2 * block_bytes(n, n, nv),
+                _ => pair_bytes(n, nv, i == j),
             }
         })
         .sum()
@@ -7326,11 +7325,17 @@ mod stage_c_tests {
         assert_eq!((&a.da, &a.db), (&b.da, &b.db), "pair ({}, {})", a.i, a.j);
         assert_eq!((&a.pos_da, &a.pos_db), (&b.pos_da, &b.pos_db));
         assert_eq!(a.pat, b.pat, "pair ({}, {}) mask", a.i, a.j);
+        let energies = |pb: &PairBlock| {
+            let d = &pb.denom;
+            let all = d.row.iter().chain(&d.col).chain(&d.occ);
+            Array2::from_shape_vec((1, d.row.len() + d.col.len() + 2), all.copied().collect())
+                .unwrap()
+        };
         [
-            (&a.fvv_aa, &b.fvv_aa),
-            (&a.fvv_bb, &b.fvv_bb),
+            (&*a.fvv_aa, &*b.fvv_aa),
+            (&*a.fvv_bb, &*b.fvv_bb),
             (&a.j_blk, &b.j_blk),
-            (&a.denom, &b.denom),
+            (&energies(a), &energies(b)),
         ]
         .iter()
         .flat_map(|(x, y)| x.iter().zip(y.iter()).map(|(p, q)| (p - q).abs()))
@@ -8118,7 +8123,7 @@ mod stage_c_tests {
                     && same_bits(&x.fvv_aa, &y.fvv_aa)
                     && same_bits(&x.fvv_bb, &y.fvv_bb)
                     && same_bits(&x.j_blk, &y.j_blk)
-                    && same_bits(&x.denom, &y.denom)
+                    && x.denom == y.denom
             })
     }
 
@@ -8286,11 +8291,7 @@ mod stage_c_tests {
         // in the gate's accounting and the proof's own bytes decide
         let held = s_off.memory.strips_bytes + s_off.memory.metric_bytes;
         assert_eq!(held, 0);
-        let blocks: usize = r_off
-            .pairs
-            .iter()
-            .map(|b| 8 * (b.fvv_aa.len() + b.fvv_bb.len() + b.j_blk.len() + b.denom.len()))
-            .sum();
+        let blocks: usize = r_off.pairs.iter().map(|b| 8 * b.held_elems()).sum();
         let room = 1usize << 30;
         eprintln!(
             "proof {proof} B, blocks {blocks} B, group scratch {} B",

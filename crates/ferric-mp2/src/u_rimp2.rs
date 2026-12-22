@@ -476,12 +476,7 @@ pub fn u_ov_panels<'p>(
     use crate::mo_factors::{dressed_mo_blocks_into, ov_panels_by, MoPair};
     let (src_op, m) =
         crate::omega_ri::fit_dressing(&crate::rimp2::RiFit::Coulomb, op, dfbs, metric_budget)?;
-    let src = ferric_integrals::three_index_source::ThreeIndexSource::build(
-        src_op,
-        obs,
-        dfbs,
-        source_budget,
-    )?;
+    let src = crate::mo_factors::ao_source(src_op, obs, dfbs, source_budget)?;
     let naux = m.nrows();
     let held = std::rc::Rc::new((std::cell::RefCell::new(src), m));
     let both = ov_panels_by(
@@ -721,6 +716,19 @@ pub fn u_ri_mp2_from_parts(
     eps_a: &[f64],
     eps_b: &[f64],
 ) -> Result<URiMp2Components, FerricError> {
+    u_ri_mp2_from_parts_at_width(inter_a, inter_b, eps_a, eps_b, WorkerWidth::UNBOUNDED)
+}
+
+/// [`u_ri_mp2_from_parts`] with at most `width` pair blocks live at once, for a
+/// caller whose budget holds fewer than the pool's workers. The bits do not
+/// depend on the width.
+pub fn u_ri_mp2_from_parts_at_width(
+    inter_a: &RpaIntermediates,
+    inter_b: &RpaIntermediates,
+    eps_a: &[f64],
+    eps_b: &[f64],
+    width: WorkerWidth,
+) -> Result<URiMp2Components, FerricError> {
     if inter_a.naux != inter_b.naux {
         return Err(FerricError::General(format!(
             "u_ri_mp2_from_parts: alpha and beta intermediates have different aux dimensions \
@@ -755,24 +763,17 @@ pub fn u_ri_mp2_from_parts(
     }
     let live = |i: &RpaIntermediates| i.nocc > 0 && i.nvir > 0;
     let e_aa = if live(inter_a) {
-        same_spin_pair_energy(inter_a, eps_a, false, WorkerWidth::UNBOUNDED)
+        same_spin_pair_energy(inter_a, eps_a, false, width)
     } else {
         0.0
     };
     let e_bb = if live(inter_b) {
-        same_spin_pair_energy(inter_b, eps_b, false, WorkerWidth::UNBOUNDED)
+        same_spin_pair_energy(inter_b, eps_b, false, width)
     } else {
         0.0
     };
     let e_ab = if live(inter_a) && live(inter_b) {
-        opposite_spin_pair_energy(
-            inter_a,
-            inter_b,
-            eps_a,
-            eps_b,
-            false,
-            WorkerWidth::UNBOUNDED,
-        )
+        opposite_spin_pair_energy(inter_a, inter_b, eps_a, eps_b, false, width)
     } else {
         0.0
     };
@@ -1111,16 +1112,17 @@ fn same_spin_energy_only(ch: SpinChannel, mixed_ok: bool, width: WorkerWidth) ->
 /// The same pair arithmetic as [`u_ri_mp2_from_parts`]
 /// (`same_spin_block_energy`, `opposite_spin_block_energy`) on blocks from
 /// [`crate::rimp2::signed_pair_block`]; CPU only, per-i partials summed in
-/// ascending i. The `+` factors of the two spins must share one aux basis, and
-/// so must the `−` factors.
+/// ascending i, at most `width` blocks live at once (the bits do not depend on
+/// it). The `+` factors of the two spins must share one aux basis, and so must
+/// the `−` factors.
 pub fn u_ri_mp2_signed_from_parts(
     (pos_a, neg_a): (&RpaIntermediates, &RpaIntermediates),
     (pos_b, neg_b): (&RpaIntermediates, &RpaIntermediates),
     eps_a: &[f64],
     eps_b: &[f64],
+    width: WorkerWidth,
 ) -> Result<URiMp2Components, FerricError> {
     use crate::rimp2::{signed_pair_block, SignedBOv};
-    use rayon::prelude::*;
     if pos_a.naux != pos_b.naux || neg_a.naux != neg_b.naux {
         return Err(FerricError::General(format!(
             "u_ri_mp2_signed_from_parts: the + factors ({} vs {}) or the - factors ({} vs {}) \
@@ -1164,32 +1166,31 @@ pub fn u_ri_mp2_signed_from_parts(
         }
     }
     let (ch_a, ch_b) = (channel(pos_a, eps_a), channel(pos_b, eps_b));
+    // The ordered sum of `n` occupied orbitals' partials at the width.
+    let sum = |n: usize, partial: &(dyn Fn(usize) -> f64 + Sync)| -> f64 {
+        let mut partials = Vec::with_capacity(n);
+        let wave = width.wave_len(U_G_I_WIDTH, n);
+        ordered_waves(n, wave, partial, |_, e| partials.push(e));
+        partials.into_iter().sum()
+    };
     let same = |f: SignedBOv, ch: SpinChannel| -> f64 {
         if ch.nocc == 0 || ch.nvir == 0 {
             return 0.0;
         }
         let nv = ch.nvir;
-        let partials: Vec<f64> = (0..ch.nocc)
-            .into_par_iter()
-            .map(|i| {
-                let g = signed_pair_block(f, i * nv..(i + 1) * nv, f, i * nv..);
-                same_spin_block_energy(&g.view(), i, ch)
-            })
-            .collect();
-        partials.into_iter().sum()
+        sum(ch.nocc, &|i| {
+            let g = signed_pair_block(f, i * nv..(i + 1) * nv, f, i * nv..);
+            same_spin_block_energy(&g.view(), i, ch)
+        })
     };
     let e_aa = same(fa, ch_a);
     let e_bb = same(fb, ch_b);
     let e_ab = if ch_a.nocc * ch_a.nvir > 0 && ch_b.nocc * ch_b.nvir > 0 {
         let nv = ch_a.nvir;
-        let partials: Vec<f64> = (0..ch_a.nocc)
-            .into_par_iter()
-            .map(|i| {
-                let g = signed_pair_block(fa, i * nv..(i + 1) * nv, fb, 0..);
-                opposite_spin_block_energy(&g.view(), i, ch_a, ch_b)
-            })
-            .collect();
-        partials.into_iter().sum()
+        sum(ch_a.nocc, &|i| {
+            let g = signed_pair_block(fa, i * nv..(i + 1) * nv, fb, 0..);
+            opposite_spin_block_energy(&g.view(), i, ch_a, ch_b)
+        })
     } else {
         0.0
     };

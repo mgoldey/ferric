@@ -1044,6 +1044,24 @@ pub(crate) fn reserve_dense_response(plan: &mut MemoryPlan, method: TddftMethod,
     }
 }
 
+/// The dense solver's `(dim, dim)` matrices go to a LAPACK eigensolver whole,
+/// so an explicit `[memory] storage` of `disk` or `recompute` moves only the RI
+/// tensors behind them: says so, and names the solver that forms no such
+/// matrix.
+pub(crate) fn dense_storage_notice(
+    label: &str,
+    solver: TddftSolver,
+    dim: usize,
+) -> Result<(), FerricError> {
+    if solver != TddftSolver::Dense {
+        return Ok(());
+    }
+    ferric_tensors::store::memory_only_notice(
+        &format!("{label}: each matrix of the dense eigensolver (solver = \"davidson\" has none)"),
+        dim.saturating_mul(dim).saturating_mul(8),
+    )
+}
+
 /// Declare the f_xc block's scratch (KS reference only).
 ///
 /// [`add_fxc_block`] holds the raw and the symmetrized `K` (`2·dim²`) while
@@ -2222,6 +2240,7 @@ pub fn run_tddft(
             .map(|_| kernel_points(mol, &config.grid))
             .transpose()
     })?;
+    dense_storage_notice("TDDFT", solver, space.dim())?;
     let mut plan = plan_response_memory(
         config,
         solver,

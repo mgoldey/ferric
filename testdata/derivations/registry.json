@@ -1467,6 +1467,15 @@
         "scripts/terf_kernel_sign_sympy.py"
       ]
     },
+    "rs-mp2-rpa-matched-local": {
+      "book": [
+        "book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local-energy",
+        "book/src/26-rs-mp2-rpa/08-matched-local.md#matched-local-error"
+      ],
+      "scripts": [
+        "scripts/rs_mp2_rpa_matched_local_sympy.py"
+      ]
+    },
     "scs-mp2": {
       "book": [
         "book/src/10-mp2/03-scs-and-kappa.md#scs-and-kappa-scs-mp2"

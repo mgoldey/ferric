@@ -71,6 +71,7 @@ use ferric_core::gpu::precision::MixedKernel;
 use ferric_core::gpu::resident::DeviceMatrix;
 use ferric_core::gpu::stats::{self, CpuReason};
 use ferric_core::gpu::{GpuMode, GpuStatus};
+use ferric_core::memory::choices;
 use ferric_core::parallel::ParallelContext;
 use ferric_integrals::three_index_source::ThreeIndexSource;
 use ndarray::{Array2, ArrayView2};
@@ -224,6 +225,42 @@ pub fn chunk_plan(
         chunk,
         nchunks: band_naux.div_ceil(chunk),
     })
+}
+
+/// The [`chunk_plan`] of a build in `pool` with `beside` bytes of other scratch.
+///
+/// The chunk is where the device sum over the aux index is cut, so it comes from
+/// `scratch_bytes` and the pool's planned size. Only when the memory free now
+/// cannot hold that chunk is it narrower (or the build refused to the CPU), and
+/// then that is recorded.
+pub fn chunk_plan_in(
+    pool: &DevicePool,
+    (band_naux, n, nocc): (usize, usize, usize),
+    scratch_bytes: usize,
+    beside: usize,
+) -> Result<ChunkPlan, GpuError> {
+    let within = |room: usize| {
+        let bytes = scratch_bytes.min(room.saturating_sub(beside));
+        chunk_plan(band_naux, n, nocc, bytes)
+    };
+    let planned = within(pool.planned_available_bytes())?;
+    let live = within(pool.available_bytes());
+    let taken = match &live {
+        Ok(p) if p.chunk == planned.chunk => return live,
+        Ok(p) => format!("{} aux rows per chunk", p.chunk),
+        Err(_) => CPU_ROUTE.to_string(),
+    };
+    choices::record_changed(
+        "gpu-df-k-chunk",
+        taken,
+        pool.planned(),
+        format!(
+            "{} aux rows per chunk do not fit the {:.3} GB of the GPU that is free",
+            planned.chunk,
+            pool.available_bytes() as f64 / 1e9
+        ),
+    );
+    live
 }
 
 /// ε of the module docs: `|K̂ − K| ≤ ε·S` for the device path.
@@ -395,10 +432,8 @@ impl DeviceDfK {
         } else {
             0
         };
-        let budget = self
-            .scratch_bytes
-            .min(self.pool.available_bytes().saturating_sub(c_bytes + extra));
-        let plan = chunk_plan(self.band, self.n, nocc, budget)?;
+        let shape = (self.band, self.n, nocc);
+        let plan = chunk_plan_in(&self.pool, shape, self.scratch_bytes, c_bytes + extra)?;
         let c_dev = DeviceMatrix::<f64>::zeros(&self.dev, &self.pool, "DF-K C_occ", self.n, nocc)?;
         let y = DeviceMatrix::<f64>::zeros(
             &self.dev,
@@ -705,7 +740,9 @@ fn ladder_headroom(n: usize) -> usize {
 /// The [`DfkPrecision::Ladder`] upload: the f64 `B` from the host, then its f32
 /// copy rounded on the device. Falls back to the [`DfkPrecision::Mixed`] upload
 /// (f32 only, from the host) when the pool cannot hold both copies plus
-/// [`ladder_headroom`], and to f64 only (counted once, as for `Mixed`) when the
+/// [`ladder_headroom`] (the ladder's f64 builds then run on the CPU, still in
+/// f64: no build changes precision; decided from the pool's planned size first
+/// and recorded), and to f64 only (counted once, as for `Mixed`) when the
 /// rounding refuses (`F32Range`) or a kernel will not load.
 fn upload_both_b(
     dev: &Device,
@@ -713,11 +750,11 @@ fn upload_both_b(
     b_flat: &ArrayView2<f64>,
     n: usize,
 ) -> Result<ResidentB, GpuError> {
-    let elems = b_flat.len();
-    let fits = elems
-        .checked_mul(12)
-        .and_then(|b| b.checked_add(ladder_headroom(n)))
-        .is_some_and(|need| need <= pool.available_bytes());
+    let need = b_flat
+        .len()
+        .saturating_mul(12)
+        .saturating_add(ladder_headroom(n));
+    let fits = pool.choose(LADDER_SITE, ("device", CPU_ROUTE), need);
     let mixed_only = || -> Result<ResidentB, GpuError> {
         match upload_f32_b(dev, pool, b_flat) {
             Ok(b32) => Ok(ResidentB::F32(b32)),
@@ -749,11 +786,31 @@ fn upload_both_b(
             stats::note_mixed_fallback(MixedKernel::DfkOcc, e.mixed_fallback());
             Ok(ResidentB::F64(b64))
         }
-        Err(GpuError::PoolFull { .. }) => {
+        Err(e @ GpuError::PoolFull { .. }) => {
             drop(b64);
+            record_allocation_failure(pool, (LADDER_SITE, CPU_ROUTE, true), &e);
             mixed_only()
         }
         Err(e) => Err(e),
+    }
+}
+
+/// Names in the record of choices: the K route, and where the precision
+/// ladder's f64 builds run.
+const ROUTE_SITE: &str = "gpu-df-k";
+const LADDER_SITE: &str = "gpu-df-k-ladder-f64";
+const CPU_ROUTE: &str = "CPU, f64";
+
+/// Record that the upload `pool` had `admitted` failed for want of memory (another
+/// program took it, or the f32 copy fell back to f64), so `site` took `chosen`.
+/// A refusal the pool foresaw is already on record from [`DevicePool::choose`].
+pub(crate) fn record_allocation_failure(
+    pool: &DevicePool,
+    (site, chosen, admitted): (&'static str, &str, bool),
+    e: &GpuError,
+) {
+    if admitted && matches!(e, GpuError::PoolFull { .. } | GpuError::Cuda(_)) {
+        choices::record_changed(site, chosen, pool.planned(), one_line(e));
     }
 }
 
@@ -878,6 +935,15 @@ fn upload_slot(
     src: &ThreeIndexSource,
 ) -> bool {
     let precision = upload_precision();
+    // The smallest upload this precision settles for; the pool refuses it below.
+    let n2 = src.nao().saturating_mul(src.nao());
+    let elem = if precision == DfkPrecision::F64 { 8 } else { 4 };
+    let need = src
+        .band_naux()
+        .saturating_mul(elem)
+        .saturating_add(8)
+        .saturating_mul(n2);
+    let admitted = pool.choose(ROUTE_SITE, ("device", CPU_ROUTE), need);
     match device(ordinal).and_then(|dev| upload_band(&dev, pool, src, precision)) {
         Ok(d) => {
             let (word, bytes) = match (d.is_mixed(), d.has_f64()) {
@@ -898,6 +964,7 @@ fn upload_slot(
             true
         }
         Err(e) => {
+            record_allocation_failure(pool, (ROUTE_SITE, CPU_ROUTE, admitted), &e);
             count_cpu_fallback(&e);
             decline(slot, &one_line(&e));
             false

@@ -10,7 +10,7 @@
 //! With no pool installed nothing is kept (a changed choice is still printed).
 //! Calls that share one pool share one record.
 
-use super::{pool, BudgetResolution};
+use super::{pool, BudgetResolution, BudgetSource};
 
 /// One site's choice.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,12 +111,15 @@ pub fn record_changed(
         narrowed: None,
         changed: Some(why.into()),
     };
-    say_once(
-        &choice,
+    let effect = if budget.source == BudgetSource::Device {
+        "The last digits of this run may differ from one with more free GPU memory; set [gpu] \
+         memory_gb / FERRIC_GPU_MEM_GB to a figure the card has free to make the choice repeatable"
+    } else {
         "The last digits of this run may differ from one with more free memory; set [memory] \
          budget_gb / FERRIC_MEM_BUDGET_GB to a figure this machine holds to make the choice \
-         repeatable",
-    );
+         repeatable"
+    };
+    say_once(&choice, effect);
     keep(choice);
 }
 

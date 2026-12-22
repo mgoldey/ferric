@@ -70,11 +70,10 @@ pub struct PeakEstimateShape {
     pub nvir: usize,
     /// Number of imaginary-frequency quadrature points (`PdepRpaConfig::quadrature.n_points`).
     pub n_quad: usize,
-    /// Number of rayon workers the frequency-quadrature loop may fan out
-    /// across. Callers should pass `rayon::current_num_threads().max(1)`
-    /// (the same idiom used elsewhere in this crate, e.g. `properties.rs`'s
-    /// `dipole_band_width`) — this is the crux of the incident: more cores
-    /// means more concurrent per-worker scratch, budget-blind until now.
+    /// Workers whose frequency-loop scratch is charged. A pre-flight passes 1,
+    /// so that the core count refuses nothing; the loop runs as many as the
+    /// budget has room for (`energy::frequency_groups`) and charges the pool
+    /// for those. A larger count answers "what would that many hold?".
     pub n_workers: usize,
     /// Number of PDEP eigenpotentials retained after truncation (`M` in the
     /// docs above). Bounds the per-worker `(m, nov)`/`(m, m)` quadrature
@@ -189,8 +188,9 @@ pub struct GridEstimateShape {
     /// whose real footprint is a few MB — enough to refuse a trivial
     /// calculation. Use [`effective_dipole_band_width`].
     pub dipole_band_width: usize,
-    /// Rayon workers that may concurrently hold a per-chunk `chi` buffer.
-    /// Pass `rayon::current_num_threads().max(1)`.
+    /// Workers charged for a per-chunk `chi` buffer. A pre-flight passes 1, so
+    /// that the core count refuses nothing; the accumulation adds the others
+    /// when they fit (`properties::FrequencyAdmission::grid_band`).
     pub n_workers: usize,
 }
 
@@ -214,6 +214,13 @@ pub fn effective_dipole_band_width(nominal: usize, npts: usize) -> usize {
     nominal.max(1).min(dipole_chunk_count(npts))
 }
 
+/// The AO values of one grid chunk (`npts` points in [`dipole_chunk_count`]
+/// chunks): what one worker of the dipole accumulation holds.
+pub fn grid_chi_bytes(nbf: usize, npts: usize) -> usize {
+    let chunk_size = npts.div_ceil(dipole_chunk_count(npts).max(1)).max(1);
+    nbf.saturating_mul(chunk_size).saturating_mul(F64_BYTES)
+}
+
 /// Bytes the grid path holds resident: the `chi` AO-on-grid matrix, the
 /// persistent per-atom AO dipole tensors, and one band of same-sized partials.
 ///
@@ -229,20 +236,14 @@ pub fn estimate_grid_bytes(g: GridEstimateShape) -> usize {
     } = g;
 
     // chi: evaluated PER GRID CHUNK inside the banded accumulation, one buffer
-    // per rayon worker, each `chunk_size = npts/TARGET_CHUNKS` points wide.
-    //
-    // A single contiguous Array2::zeros((nbf, npts)) would be ~3.75 GB
+    // per worker. A single contiguous Array2::zeros((nbf, npts)) would be ~3.75 GB
     // at nbf=800/npts=586k, though every consumer reads it
     // one grid point at a time. Fusing it into the loop gives ~44 MB at 12
     // workers (85x less; 3.7 MB serial). The estimate tracks the fused form: an
     // estimator that charged the monolithic figure would over-reject, and
     // an over-estimating gate is as broken as an under-estimating one (it
     // becomes a wall and trains users to inflate budgets).
-    let chunk_size = npts.div_ceil(dipole_chunk_count(npts).max(1)).max(1);
-    let chi_bytes = nbf
-        .saturating_mul(chunk_size)
-        .saturating_mul(F64_BYTES)
-        .saturating_mul(n_workers.max(1));
+    let chi_bytes = grid_chi_bytes(nbf, npts).saturating_mul(n_workers.max(1));
 
     // Grid side arrays: points (3 f64), weights (f64), home_atom (usize).
     let grid_side_bytes = npts.saturating_mul(3 * F64_BYTES + F64_BYTES + 8);

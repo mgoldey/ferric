@@ -699,8 +699,8 @@ take the four-center reference.
 
 Count in 8-byte elements. Let $n$ be the number of basis functions, $N_J$ and
 $N_R$ the JK-fitting and correlation auxiliary functions, $o$ and $v$ the
-correlated occupied and the virtual orbitals, $w$ the rayon workers and $s_J$
-the widest JK-fitting shell. The declared peak is
+correlated occupied and the virtual orbitals and $s_J$ the widest JK-fitting
+shell. The declared peak is
 
 $$ M = M_0 + R + \max_k T_k , $$
 
@@ -718,19 +718,25 @@ auxiliary shell. Only the largest stage transient is live at a time:
 
 $$
 \begin{aligned}
-T_{\mathrm{MP2}} &= t(N_R) + (ov)^2 + w\,ov^2, \\
+T_{\mathrm{MP2}} &= t(N_R) + (ov)^2 + ov^2, \\
 T_{\mathrm{RI\text{-}K}} &= t(N_J), \\
-T_{\partial B} &= 2N_J \textstyle\sum_s m_s^2 + 5N_J^2 + 2b + w\,s_J n^2, \\
-T_{\mathrm{RI}} &= 3N_R\,ov + N_R^2 + w\,v\max(ov, n^2) .
+T_{\partial B} &= 2N_J \textstyle\sum_s m_s^2 + 5N_J^2 + 2b + s_J n^2, \\
+T_{\mathrm{RI}} &= 3N_R\,ov + N_R^2 + v\max(ov + N_R, n^2) .
 \end{aligned}
 $$
 
 $T_{\mathrm{MP2}}$ holds the MP2 intermediates: the raw RI tensor, $(ia|jb)$
-and the per-worker $g_i$ panel. $T_{\mathrm{RI\text{-}K}}$ is the second raw JK
+and one worker's $g_i$ panel. $T_{\mathrm{RI\text{-}K}}$ is the second raw JK
 tensor while RI-K dresses it. $T_{\partial B}$ is the fitted derivative: the
 exchange intermediates $L^s$ and $\Gamma^s$ of every channel, its metric
-matrices, its 3c block and the per-worker weight slab. $T_{\mathrm{RI}}$ is the
-RI response: $x$, $y$, $c$, $\Gamma_{2c}$ and the per-worker panels.
+matrices, its 3c block and one worker's weight slab. $T_{\mathrm{RI}}$ is the
+RI response: $x$, $y$, $c$, $\Gamma_{2c}$ and one worker's panels.
+
+Each loop is charged one worker, so the verdict does not depend on the number
+of cores. A loop then runs as many workers as the budget has room for
+(`ferric-core/src/worker_width.rs::WorkerWidth`). Every worker writes its own
+block, or its partial is added in index order, so the width changes the speed
+and not the gradient.
 
 The channel ranks are not known before the Z-vector, so the bound uses the
 split $B(D_1, D_2) = Q(u) - Q(v)$ of

@@ -262,7 +262,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `closed-shell-ccsd` | Closed-shell CCSD and the particle-particle ladder | M cc "Particle-particle ladder"; R ccsd *gap* | `ferric-cc/src/ccsd_closed_shell.rs::ccsd_closed_shell`, `ferric-cc/src/ri_ladder.rs::ri_ladder_contract` | ready |
 | `triples` | (T) in spin orbitals and in closed-shell form | S `cc_triples_weights_and_linlccd_spin_adaptation_sympy.py`; R ccsd-t *gap* (the closed-shell text describes a removed kernel) | `ferric-cc/src/ccsd_t.rs::ccsd_t`, `ferric-cc/src/ccsd_t_closed_shell.rs::ccsd_t_closed_shell` | ready |
 | `eom-ccsd` | EOM-CCSD singlets | R eom-ccsd *gap* | `ferric-cc/src/eom_ccsd.rs::eom_ccsd_singlets`, `ferric-solve/src/nonsymmetric.rs::davidson_nonsymmetric` | ready |
-| `linlccd` | LinLCCD and LinLCCD(hh) | S `cc_triples_weights_and_linlccd_spin_adaptation_sympy.py`; R linlccd; W §9 | `ferric-cc/src/linlccd.rs::linlccd`, `ferric-cc/src/linlccd_u.rs::u_linlccd`, `ferric-cc/src/helpers.rs::contract_hh_ladder` | ready |
+| `linlccd` | LinLCCD and LinLCCD(hh) | S `cc_triples_weights_and_linlccd_spin_adaptation_sympy.py`; R linlccd; W §9 | `ferric-cc/src/linlccd.rs::linlccd`, `ferric-cc/src/linlccd_u.rs::u_linlccd`, `ferric-tensors/src/contract/spin_ladder.rs::hole_ladder_into` | ready |
 | `wb97x-l-v` | The ωB97X-L-V double hybrid | R double-hybrid *gap* | `ferric-cc/src/double_hybrid.rs::run_wb97x_l_v` | ready |
 | `local-cc` | Local coupled cluster: amplitude threshold and DLPNO | W §10, §13 | `ferric-cc/src/linlccd_amplitude.rs::amplitude_linlccd`, `ferric-cc/src/dlpno_linlccd.rs::dlpno_linlccd_hh`, `ferric-cc/src/dlpno_ccsd_virtual.rs::pno_ccsd_energy`, `ferric-cc/src/dlpno_ccsd_t.rs::screened_triple_energy` | edit |
 | `uccsd` | Unrestricted CCSD and CCSD(T) | S `cc_uccsd_spin_blocks_sympy.py`; R u-ccsd, u-ccsd-t | `ferric-cc/src/u_ccsd.rs::u_ccsd`, `ferric-cc/src/u_ccsd_t.rs::u_ccsd_t` | ready |
@@ -393,6 +393,7 @@ Code references are `crate/src/file.rs::item` under `crates/`.
 | `omega-scale-law` | The $\omega$-scale law | P derivation §17; P paper "The $\omega$-scale law" | none | gap |
 | `shared-intermediates` | Shared intermediates across the two kernels | P derivation §19; code comments | `ferric-mp2/src/rimp2.rs::{compute_rpa_intermediates,spin_components_from_b_ov}`, `ferric-rpa/src/rs_mp2_rpa.rs::second_intermediate_bov_bytes` | edit |
 | `measurements` | What was measured, and what does not work | P paper "Results", P derivation §18, §20; D 7.2 | none | gap |
+| `matched-local` | A local form with matched subtraction | S `rs_mp2_rpa_matched_local_sympy.py`; R rs-mp2-rpa-matched-local | `ferric-mp2/src/local_pairs.rs::{PairSystem,solve}` | edit |
 
 ### Part XV. Interfaces
 

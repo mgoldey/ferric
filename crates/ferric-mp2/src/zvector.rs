@@ -8,6 +8,7 @@ use crate::rimp2::{Mp2Intermediates, SpinScaling};
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::OrbitalSpace;
 use ferric_core::timing::PhaseAccumulator;
+use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::blas_threads::{opt_in_blas_threads, with_blas_threads};
@@ -279,27 +280,12 @@ pub(crate) fn lagrangian_imat_timed(
     let mut b_full = acc.time("zvec: b_full (P|pq) transform", || {
         source.panels(c, &residency)
     })?;
-    // Per-worker transients of the two pooled builds below. SOFT, for the
-    // reason `RI-MP2 gradient per-worker transients` is soft in
-    // `gradient.rs`: the size reads the pool width, and a refusal would make
-    // admission depend on `RAYON_NUM_THREADS`. Held across both builds (the
-    // larger worker transient is the peak) and dropped before the CPHF loop.
-    let worker_charge = {
-        let workers = rayon::current_num_threads().max(1);
-        let per_worker =
-            x_ov_worker_bytes(nocc, nvir).max(imat_worker_bytes(inter.naux, nocc, nvir));
-        crate::rimp2::charge_mo_side_soft(
-            "RI-MP2 Z-vector per-worker transients (tt_i / Imat block) + Imat x_ov transpose",
-            workers
-                .saturating_mul(per_worker)
-                .saturating_add(imat_shared_bytes(inter.naux, nocc, nvir)),
-        )
-    };
     let x_ov = acc.time("zvec: x_ov", || inter.x_ov())?;
     let imat = acc.time("zvec: Imat", || {
-        build_imat_ri_panels(&x_ov, &mut b_full, &orb)
+        let width = imat_width(inter.naux, &orb, inter.memory_budget_bytes);
+        let _charge = width.charge_soft(IMAT_WIDTH, b_full.rows().div_ceil(IMAT_ROW_BLOCK));
+        build_imat_ri_panels(&x_ov, &mut b_full, &orb, width)
     })?;
-    drop(worker_charge);
     Ok(imat)
 }
 
@@ -635,178 +621,6 @@ pub(crate) fn check_frozen_core_split(
     })
 }
 
-/// Build the MP2 Lagrangian L_ai (RHS of the Z-vector equation).
-///
-/// Uses the full-MO B tensor for exact integral response, as MO-row panels
-/// ([`crate::oo_rimp2::b_full_panels`]). The Lagrangian has P*F terms plus
-/// 4-term integral response matching the structure of
-/// compute_orbital_gradient in oo_rimp2.
-///
-/// Every integral of the response pairs an occupied row of `b_full` with an
-/// occupied or a virtual one (`c`), and each `(c, k)` element reads only
-/// row `c` beside the occupied rows. So the occupied rows are gathered once
-/// (borrowed when `b_full` is one panel in memory) and the virtual rows are
-/// taken a panel at a time, each read once (disk) or regenerated once
-/// (recompute). Every element is the same scalar sum over the same products
-/// as with the whole tensor: given the same panel values, every tier and
-/// panel height gives the same bits.
-pub(crate) fn build_lagrangian(
-    f_mo: &Array2<f64>,
-    t2: &[f64],
-    p_oo: &Array2<f64>,
-    p_vv: &Array2<f64>,
-    orb: &OrbitalSpace,
-    b: &mut Panels<'_>,
-) -> Result<Array2<f64>, FerricError> {
-    let OrbitalSpace {
-        nocc,
-        nvir,
-        nocc_total,
-        first_occ,
-    } = *orb;
-    let nov = nocc * nvir;
-    let nmo = b.rows();
-    let naux = b.cols() / nmo.max(1);
-    if b.cols() != naux * nmo || nmo != nocc_total + nvir {
-        return Err(FerricError::General(format!(
-            "Lagrangian: b_full is {} rows of {} f64, not nmo ({}) rows of naux x nmo",
-            b.rows(),
-            b.cols(),
-            nocc_total + nvir
-        )));
-    }
-    let mut l = Array2::zeros((nvir, nocc));
-
-    // P*F terms
-    for a in 0..nvir {
-        let a_mo = nocc_total + a;
-        for i in 0..nocc {
-            let mut sum = 0.0;
-            for j in 0..nocc {
-                let j_mo = first_occ + j;
-                sum += p_oo[(i, j)] * f_mo[(a_mo, j_mo)];
-            }
-            l[(a, i)] += sum;
-        }
-    }
-    for a in 0..nvir {
-        for i in 0..nocc {
-            let i_mo = first_occ + i;
-            let mut sum = 0.0;
-            for b in 0..nvir {
-                let b_mo = nocc_total + b;
-                sum += p_vv[(a, b)] * f_mo[(b_mo, i_mo)];
-            }
-            l[(a, i)] += sum;
-        }
-    }
-
-    // Integral response using the same 4-term structure as compute_orbital_gradient.
-    // The orbital gradient g_{ck} = -4*F_{ck} - 2*grad_ck.
-    // The Lagrangian integral part = grad_ck (same raw sum, no extra factor).
-    let one_in_memory = b.npanels() == 1
-        && b.store()
-            .and_then(ferric_tensors::store::PanelStore::as_memory)
-            .is_some();
-    let occ_rows = if one_in_memory {
-        Vec::new()
-    } else {
-        crate::mo_factors::panel_block(b, nmo, (0, nocc_total), (0, nmo))?
-            .into_raw_vec_and_offset()
-            .0
-    };
-    b.for_each_panel(|q0, v| {
-        let nq = v.nrows();
-        let panel = v.as_slice().expect("a whole panel is contiguous");
-        // b_full[aux, p, q]: occupied rows from the gathered block (or the one
-        // panel), the others from this panel (aux-major `(naux, nq·nmo)`).
-        let (occ, occ_n): (&[f64], usize) = if one_in_memory {
-            (panel, nq)
-        } else {
-            (&occ_rows, nocc_total)
-        };
-        let at = |aux: usize, p: usize, q: usize| -> f64 {
-            if p < nocc_total {
-                occ[(aux * occ_n + p) * nmo + q]
-            } else {
-                panel[(aux * nq + p - q0) * nmo + q]
-            }
-        };
-        let eri = |p: usize, q: usize, r: usize, s: usize| -> f64 {
-            (0..naux).map(|aux| at(aux, p, q) * at(aux, r, s)).sum()
-        };
-
-        for c_mo in q0.max(nocc_total)..q0 + nq {
-            let c_idx = c_mo - nocc_total;
-            for k in 0..nocc {
-                let k_mo = first_occ + k;
-                let mut grad_ck = 0.0;
-
-                // Term 1 (delta_{ik}→i=k)
-                for j in 0..nocc {
-                    let j_mo = first_occ + j;
-                    for a in 0..nvir {
-                        let a_mo = nocc_total + a;
-                        for b in 0..nvir {
-                            let b_mo = nocc_total + b;
-                            let t_kj_ab = t2[(k * nvir + a) * nov + j * nvir + b];
-                            grad_ck += t_kj_ab
-                                * (2.0 * eri(c_mo, a_mo, j_mo, b_mo) - eri(c_mo, b_mo, j_mo, a_mo));
-                        }
-                    }
-                }
-
-                // Term 2 (delta_{jk}→j=k)
-                for i in 0..nocc {
-                    let i_mo = first_occ + i;
-                    for a in 0..nvir {
-                        let a_mo = nocc_total + a;
-                        for b in 0..nvir {
-                            let b_mo = nocc_total + b;
-                            let t_ik_ab = t2[(i * nvir + a) * nov + k * nvir + b];
-                            grad_ck += t_ik_ab
-                                * (2.0 * eri(i_mo, a_mo, c_mo, b_mo) - eri(i_mo, b_mo, c_mo, a_mo));
-                        }
-                    }
-                }
-
-                // Term 3 (-delta_{ac}→a=c)
-                for i in 0..nocc {
-                    let i_mo = first_occ + i;
-                    for j in 0..nocc {
-                        let j_mo = first_occ + j;
-                        for b in 0..nvir {
-                            let b_mo = nocc_total + b;
-                            let t_ij_cb = t2[(i * nvir + c_idx) * nov + j * nvir + b];
-                            grad_ck -= t_ij_cb
-                                * (2.0 * eri(i_mo, k_mo, j_mo, b_mo) - eri(i_mo, b_mo, j_mo, k_mo));
-                        }
-                    }
-                }
-
-                // Term 4 (-delta_{bc}→b=c)
-                for i in 0..nocc {
-                    let i_mo = first_occ + i;
-                    for j in 0..nocc {
-                        let j_mo = first_occ + j;
-                        for a in 0..nvir {
-                            let a_mo = nocc_total + a;
-                            let t_ij_ac = t2[(i * nvir + a) * nov + j * nvir + c_idx];
-                            grad_ck -= t_ij_ac
-                                * (2.0 * eri(i_mo, a_mo, j_mo, k_mo) - eri(i_mo, k_mo, j_mo, a_mo));
-                        }
-                    }
-                }
-
-                l[(c_idx, k)] += grad_ck;
-            }
-        }
-        Ok(())
-    })?;
-
-    Ok(l)
-}
-
 /// Build the t2-weighted RI amplitude object `x_ov[P, ia]`.
 ///
 /// `x_ov[P, ia] = Σ_{jb} (2 t_{ij,ab} − t_{ij,ba}) B^P_{jb}`, the object the
@@ -825,8 +639,9 @@ pub(crate) fn build_x_ov(
     nocc: usize,
     nvir: usize,
     naux: usize,
+    width: WorkerWidth,
 ) -> Array2<f64> {
-    build_x_ov_weighted(t2, b_ov, nocc, nvir, naux, SpinScaling::MP2)
+    build_x_ov_weighted(t2, b_ov, (nocc, nvir), naux, SpinScaling::MP2, width)
 }
 
 /// [`build_x_ov`] with the pair weight of a spin-component-scaled energy:
@@ -836,28 +651,39 @@ pub(crate) fn build_x_ov(
 pub(crate) fn build_x_ov_weighted(
     t2: &[f64],
     b_ov: &Array2<f64>,
-    nocc: usize,
-    nvir: usize,
+    (nocc, nvir): (usize, usize),
     naux: usize,
     scaling: SpinScaling,
+    width: WorkerWidth,
 ) -> Array2<f64> {
-    use ndarray::Axis;
-    use rayon::prelude::*;
     let nov = nocc * nvir;
     let mut x_ov = Array2::zeros((naux, nov));
     if nvir == 0 {
         return x_ov;
     }
-    // Chunk i of the column-chunked view is exactly columns
-    // [i*nvir, (i+1)*nvir); the indexed iterator's `enumerate` recovers i.
-    x_ov.axis_chunks_iter_mut(Axis(1), nvir)
-        .into_par_iter()
-        .enumerate()
-        .for_each(|(i, mut x_i_slot)| {
-            x_i_slot
-                .assign(&b_ov.dot(&tt_block(slab_of(t2, i, nov, nvir), nocc, nvir, scaling).t()));
-        });
+    x_ov_bands(x_ov.view_mut(), t2, b_ov, (nocc, nvir), scaling, width);
     x_ov
+}
+
+/// The column bands of `x_ov` in `out`, `(naux, n·nvir)`, for the `n`
+/// occupied orbitals whose amplitude slabs `t2` holds: band `r` is columns
+/// `[r·nvir, (r+1)·nvir)`, one GEMM, at most `width` at once.
+fn x_ov_bands(
+    mut out: ndarray::ArrayViewMut2<'_, f64>,
+    t2: &[f64],
+    b_ov: &Array2<f64>,
+    (nocc, nvir): (usize, usize),
+    scaling: SpinScaling,
+    width: WorkerWidth,
+) {
+    let nov = nocc * nvir;
+    let bands = out
+        .axis_chunks_iter_mut(ndarray::Axis(1), nvir)
+        .enumerate()
+        .collect();
+    width.for_each_tile(X_OV_WIDTH, bands, |(r, mut band)| {
+        band.assign(&b_ov.dot(&tt_block(slab_of(t2, r, nov, nvir), nocc, nvir, scaling).t()));
+    });
 }
 
 fn slab_of(t2: &[f64], i: usize, nov: usize, nvir: usize) -> &[f64] {
@@ -868,20 +694,26 @@ fn slab_of(t2: &[f64], i: usize, nov: usize, nvir: usize) -> &[f64] {
 /// ([`crate::oo_rimp2::t2_panels`]): the same per-`i` GEMM from the same slab,
 /// so the same bits on every tier and at every panel height. In memory the
 /// slabs are read in place; off memory each panel is read (or regenerated)
-/// once.
+/// once. `width` bounds the workers ([`x_ov_width`]) and nothing else.
 pub fn build_x_ov_weighted_panels(
     t2: &mut ferric_tensors::store::Panels<'_>,
     b_ov: &Array2<f64>,
-    nocc: usize,
-    nvir: usize,
+    (nocc, nvir): (usize, usize),
     naux: usize,
     scaling: SpinScaling,
+    width: WorkerWidth,
 ) -> Result<Array2<f64>, FerricError> {
-    use ndarray::{s, Axis};
-    use rayon::prelude::*;
+    use ndarray::s;
     if let Some(all) = t2.store().and_then(|st| st.as_memory()) {
         let all = all.to_slice().expect("a memory store is contiguous");
-        return Ok(build_x_ov_weighted(all, b_ov, nocc, nvir, naux, scaling));
+        return Ok(build_x_ov_weighted(
+            all,
+            b_ov,
+            (nocc, nvir),
+            naux,
+            scaling,
+            width,
+        ));
     }
     let nov = nocc * nvir;
     let mut x_ov = Array2::zeros((naux, nov));
@@ -891,15 +723,14 @@ pub fn build_x_ov_weighted_panels(
     t2.for_each_panel(|i0, v| {
         let n = v.nrows();
         let data = v.as_slice().expect("contiguous");
-        x_ov.slice_mut(s![.., i0 * nvir..(i0 + n) * nvir])
-            .axis_chunks_iter_mut(Axis(1), nvir)
-            .into_par_iter()
-            .enumerate()
-            .for_each(|(r, mut x_i_slot)| {
-                x_i_slot.assign(
-                    &b_ov.dot(&tt_block(slab_of(data, r, nov, nvir), nocc, nvir, scaling).t()),
-                );
-            });
+        x_ov_bands(
+            x_ov.slice_mut(s![.., i0 * nvir..(i0 + n) * nvir]),
+            data,
+            b_ov,
+            (nocc, nvir),
+            scaling,
+            width,
+        );
         Ok(())
     })?;
     Ok(x_ov)
@@ -969,6 +800,16 @@ pub(crate) fn build_imat_ri(
     b_full: &ndarray::Array3<f64>,
     orb: &OrbitalSpace,
 ) -> Array2<f64> {
+    build_imat_ri_at_width(x_ov, b_full, orb, WorkerWidth::UNBOUNDED)
+}
+
+#[cfg(test)]
+fn build_imat_ri_at_width(
+    x_ov: &Array2<f64>,
+    b_full: &ndarray::Array3<f64>,
+    orb: &OrbitalSpace,
+    width: WorkerWidth,
+) -> Array2<f64> {
     let (naux, nmo) = (b_full.shape()[0], b_full.shape()[1]);
     let b_std = b_full.as_standard_layout();
     let flat = ndarray::ArrayView2::from_shape(
@@ -980,7 +821,7 @@ pub(crate) fn build_imat_ri(
     .expect("b_full is (naux, nmo, nmo)");
     let ops = ImatOperands::of(x_ov, orb);
     let mut imat = Array2::zeros((nmo, nmo));
-    imat_fill_panel(&mut imat, 0, flat, &ops, orb);
+    imat_fill_panel(&mut imat, 0, flat, &ops, orb, width);
     imat
 }
 
@@ -992,11 +833,12 @@ pub(crate) fn build_imat_ri(
 /// `IMAT_ROW_BLOCK`, or one panel) and gathers the same slab of `b_full`
 /// the unpanelled build gathers, so it runs the same GEMMs: given the same
 /// panel values, every tier and every panel height gives the bits of
-/// `build_imat_ri`.
+/// `build_imat_ri`. `width` bounds the workers and nothing else.
 pub fn build_imat_ri_panels(
     x_ov: &Array2<f64>,
     b: &mut Panels<'_>,
     orb: &OrbitalSpace,
+    width: WorkerWidth,
 ) -> Result<Array2<f64>, FerricError> {
     let nmo = b.rows();
     let naux = x_ov.nrows();
@@ -1021,7 +863,7 @@ pub fn build_imat_ri_panels(
             v.as_slice().expect("a whole panel is contiguous"),
         )
         .expect("an aux-major b_full panel");
-        imat_fill_panel(&mut imat, q0, panel, &ops, orb);
+        imat_fill_panel(&mut imat, q0, panel, &ops, orb, width);
         Ok(())
     })?;
     Ok(imat)
@@ -1078,9 +920,9 @@ fn imat_fill_panel(
     panel: ndarray::ArrayView2<'_, f64>,
     ops: &ImatOperands<'_>,
     orb: &OrbitalSpace,
+    width: WorkerWidth,
 ) {
     use ndarray::{s, Axis};
-    use rayon::prelude::*;
     let nmo = imat.ncols();
     let nq = panel.ncols() / nmo.max(1);
     debug_assert!(
@@ -1088,20 +930,21 @@ fn imat_fill_panel(
         "panels start on a GEMM row block"
     );
     let a_vir = ops.a_vir();
-    imat.slice_mut(s![q0..q0 + nq, ..])
+    let mut rows = imat.slice_mut(s![q0..q0 + nq, ..]);
+    let blocks = rows
         .axis_chunks_iter_mut(Axis(0), IMAT_ROW_BLOCK)
-        .into_par_iter()
         .enumerate()
-        .for_each(|(blk, rows)| {
-            imat_fill_rows(
-                rows,
-                blk * IMAT_ROW_BLOCK,
-                panel,
-                nmo,
-                (&ops.a_occ, &a_vir),
-                orb,
-            );
-        });
+        .collect();
+    width.for_each_tile(IMAT_WIDTH, blocks, |(blk, rows)| {
+        imat_fill_rows(
+            rows,
+            blk * IMAT_ROW_BLOCK,
+            panel,
+            nmo,
+            (&ops.a_occ, &a_vir),
+            orb,
+        );
+    });
 }
 
 /// `x_ov[(P,a), i] = x_ov[P, i*nvir + a]` as a `(naux·nvir, nocc)` matrix,
@@ -1174,10 +1017,30 @@ fn imat_fill_rows(
 /// Rows of `Imat` per pooled GEMM block in [`build_imat_ri`].
 pub(crate) const IMAT_ROW_BLOCK: usize = 8;
 
-/// Bytes one worker of [`build_x_ov`] holds: its `TT_i` block.
-pub(crate) fn x_ov_worker_bytes(nocc: usize, nvir: usize) -> usize {
-    nvir.saturating_mul(nocc.saturating_mul(nvir))
-        .saturating_mul(8)
+/// What a narrowed `x_ov` / `Imat` fan-out is reported and charged as.
+pub(crate) const X_OV_WIDTH: &str = "RI-MP2 gradient x_ov per-worker blocks";
+pub(crate) const IMAT_WIDTH: &str = "RI-MP2 gradient Imat x_ov transpose and per-worker blocks";
+
+/// Workers of [`build_x_ov`] beside what the process holds; each has its
+/// `TT_i` block and the band it computes.
+pub(crate) fn x_ov_width(
+    naux: usize,
+    nocc: usize,
+    nvir: usize,
+    explicit: Option<usize>,
+) -> WorkerWidth {
+    let elems = nvir.saturating_mul(nocc.saturating_mul(nvir).saturating_add(naux));
+    WorkerWidth::beside_live(elems.saturating_mul(8), 0, explicit)
+}
+
+/// Workers of [`build_imat_ri_panels`] beside what the process holds and the
+/// transpose of `x_ov` they share.
+pub(crate) fn imat_width(naux: usize, orb: &OrbitalSpace, explicit: Option<usize>) -> WorkerWidth {
+    WorkerWidth::beside_live(
+        imat_worker_bytes(naux, orb.nocc, orb.nvir),
+        imat_shared_bytes(naux, orb.nocc, orb.nvir),
+        explicit,
+    )
 }
 
 /// Bytes one worker of [`build_imat_ri`] holds: its gathered `b_full` block.
@@ -1558,7 +1421,7 @@ mod tests {
         let b_ov = Array2::from_shape_fn((naux, nov), |_| next());
 
         let (want, abs_sum) = x_ov_scalar_definition(&t2, &b_ov, nocc, nvir, naux);
-        let got = build_x_ov(&t2, &b_ov, nocc, nvir, naux);
+        let got = build_x_ov(&t2, &b_ov, nocc, nvir, naux, WorkerWidth::UNBOUNDED);
         let bar_scale = (nov as f64 + 2.0) * f64::EPSILON;
         for ((g, w), s) in got.iter().zip(want.iter()).zip(abs_sum.iter()) {
             assert!(
@@ -1569,21 +1432,37 @@ mod tests {
             );
         }
 
-        for threads in [1, 2, 5] {
+        for (threads, width) in pools_and_widths() {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .build()
                 .unwrap();
-            let on_pool = pool.install(|| build_x_ov(&t2, &b_ov, nocc, nvir, naux));
+            let on_pool = pool.install(|| build_x_ov(&t2, &b_ov, nocc, nvir, naux, width));
             assert!(
                 on_pool
                     .iter()
                     .zip(got.iter())
                     .all(|(a, b)| a.to_bits() == b.to_bits()),
-                "x_ov differs bitwise on a {threads}-thread pool"
+                "x_ov differs bitwise on a {threads}-thread pool at width {}",
+                width.width
             );
         }
     }
+
+    /// Pools of 1, 4 and 64 workers, each at a width of one worker, three
+    /// workers and the whole pool.
+    fn pools_and_widths() -> impl Iterator<Item = (usize, WorkerWidth)> {
+        [1, 4, 64].into_iter().flat_map(|threads| {
+            [
+                WorkerWidth::beside(8, 0, 0),
+                WorkerWidth::beside(8, 0, 24),
+                WorkerWidth::UNBOUNDED,
+            ]
+            .into_iter()
+            .map(move |w| (threads, w))
+        })
+    }
+
     /// Deterministic uniform values in `[-0.5, 0.5)`.
     fn xorshift_stream(seed: u64) -> impl FnMut() -> f64 {
         let mut state = seed;
@@ -1682,18 +1561,19 @@ mod tests {
         }
         assert!(got.iter().any(|v| *v != 0.0));
 
-        for threads in [1, 2, 5] {
+        for (threads, width) in pools_and_widths() {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .build()
                 .unwrap();
-            let on_pool = pool.install(|| build_imat_ri(&x_ov, &b_full, &orb));
+            let on_pool = pool.install(|| build_imat_ri_at_width(&x_ov, &b_full, &orb, width));
             assert!(
                 on_pool
                     .iter()
                     .zip(got.iter())
                     .all(|(a, b)| a.to_bits() == b.to_bits()),
-                "Imat differs bitwise on a {threads}-thread pool"
+                "Imat differs bitwise on a {threads}-thread pool at width {}",
+                width.width
             );
         }
     }
@@ -1796,7 +1676,7 @@ mod tests {
 
         // --- Candidate: RI Imat from x_ov and b_full ---
         let b_full = crate::oo_rimp2::compute_b_full_mo(&obs, &dfbs, op, c).unwrap();
-        let x_ov = build_x_ov(t2, &inter.b_ov, nocc, nvir, naux);
+        let x_ov = build_x_ov(t2, &inter.b_ov, nocc, nvir, naux, WorkerWidth::UNBOUNDED);
         let imat_ri = build_imat_ri(&x_ov, &b_full, &orb);
 
         // --- Reference: conventional Imat with RI-factorized 4-center ERI ---

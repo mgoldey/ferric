@@ -526,6 +526,11 @@ pub fn sos_local_energy(
     )
     .map_err(|e| FerricError::General(format!("{e}, or reduce domain_cutoff_bohr")))?;
 
+    ferric_tensors::store::memory_only_notice(
+        "laplace-SOS-MP2 local (every point reads the whole local factor)",
+        8 * naux * nx.max(2 * st.t_size),
+    )?;
+
     let t1 = Instant::now();
     let x = occ_half_transform(op, obs, dfbs, &boys.c_loc, &dom)?;
     let h = vir_transform(&x, &c_vl, &dom);

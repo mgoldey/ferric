@@ -258,6 +258,27 @@ pub fn move_notice(method: &str, w: &StoreWant, tier: Tier) {
     )
 }
 
+/// For data with no disk or recomputed form (a dense eigensolve): says, once
+/// per call, that a `storage` of `disk` or `recompute` does not move the
+/// `bytes` of `what`.
+///
+/// # Errors
+///
+/// An invalid storage policy in the environment.
+pub fn memory_only_notice(what: &str, bytes: usize) -> Result<(), FerricError> {
+    let asked = match storage_policy()? {
+        StoragePolicy::Disk => "disk",
+        StoragePolicy::Recompute => "recompute",
+        StoragePolicy::Auto | StoragePolicy::Memory => return Ok(()),
+    };
+    eprintln!(
+        "[ferric] {what} has no {asked} form: its {:.2} GB stay in memory under \
+         [memory] storage = \"{asked}\"",
+        bytes as f64 / 1e9
+    );
+    Ok(())
+}
+
 /// [`decide_all`] with the policy, the free scratch bytes (`None`: unknown,
 /// assumed ample) and the move notice injected (tests).
 pub fn decide_all_with(

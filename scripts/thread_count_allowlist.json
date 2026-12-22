@@ -34,7 +34,7 @@
     "crates/ferric-dft/src/xc_batch.rs": {
       "count": 3,
       "class": "ABD",
-      "reason": "soft charge that picks resident or recomputed AO blocks (bitwise equal); fused order (bitwise equal); one-thread branch whose GEMM may use threaded BLAS otherwise (the OpenBLAS partition, a library-wide item)"
+      "reason": "soft charge that picks resident or recomputed AO blocks (bitwise equal) and dies with the SCF; fused order (bitwise equal); one-thread branch whose GEMM may use threaded BLAS otherwise (last bits unless blas_threads = 1, stated in blas_threads.rs)"
     },
     "crates/ferric-gw/src/sigma.rs": {
       "count": 2,
@@ -45,16 +45,6 @@
       "count": 3,
       "class": "B",
       "reason": "in-core or blocked dressing (same GEMMs per tile); a printed note"
-    },
-    "crates/ferric-mp2/src/gradient.rs": {
-      "count": 1,
-      "class": "B",
-      "reason": "soft charge, cannot refuse"
-    },
-    "crates/ferric-mp2/src/gradient_memory.rs": {
-      "count": 2,
-      "class": "C",
-      "reason": "declared peak of the fitted gradient. A one-worker charge needs the width passed into the amplitude, x_ov and 3c-derivative loops, which cannot be narrowed from here"
     },
     "crates/ferric-mp2/src/laplace.rs": {
       "count": 2,
@@ -72,21 +62,11 @@
       "reason": "tasks in flight; each output has one independent GEMM"
     },
     "crates/ferric-mp2/src/mpi_rimp2.rs": {
-      "count": 4,
-      "class": "ACDT",
-      "reason": "sizes the rank pool; figures for a test hook; the panel peaks that select the distributed route (open)"
-    },
-    "crates/ferric-mp2/src/oo_rimp2_gradient.rs": {
-      "count": 1,
-      "class": "B",
-      "reason": "soft charge, cannot refuse"
+      "count": 2,
+      "class": "A",
+      "reason": "sizes the rank pool"
     },
     "crates/ferric-mp2/src/orbital_gradient_gemm.rs": {
-      "count": 1,
-      "class": "B",
-      "reason": "soft charge, cannot refuse"
-    },
-    "crates/ferric-mp2/src/zvector.rs": {
       "count": 1,
       "class": "B",
       "reason": "soft charge, cannot refuse"
@@ -151,25 +131,10 @@
       "class": "T",
       "reason": "test"
     },
-    "crates/ferric-rpa/src/lib.rs": {
-      "count": 4,
-      "class": "C",
-      "reason": "hard check on per-frequency scratch for up to 8 workers. One-worker admission needs a live-set width through every frequency loop (open)"
-    },
     "crates/ferric-rpa/src/properties.rs": {
-      "count": 3,
-      "class": "AC",
-      "reason": "schedule; hard check on per-frequency scratch for up to 8 workers. One-worker admission needs a live-set width through every frequency loop (open)"
-    },
-    "crates/ferric-rpa/src/properties/per_atom.rs": {
-      "count": 2,
-      "class": "AC",
-      "reason": "an unused argument; hard check on per-frequency scratch for up to 8 workers. One-worker admission needs a live-set width through every frequency loop (open)"
-    },
-    "crates/ferric-rpa/src/rs_mp2_rpa.rs": {
       "count": 1,
-      "class": "C",
-      "reason": "spin-phase scratch per worker in a hard check (open)"
+      "class": "A",
+      "reason": "schedule"
     },
     "crates/ferric-scf/src/checkpoint.rs": {
       "count": 1,
@@ -214,7 +179,7 @@
     "crates/ferric-tensors/src/einsum.rs": {
       "count": 7,
       "class": "ADT",
-      "reason": "element-wise and per-batch chunks; the one-thread GEMM branches (the OpenBLAS partition, a library-wide item); tests"
+      "reason": "element-wise and per-batch chunks; the one-thread GEMM branches (last bits unless blas_threads = 1, stated in blas_threads.rs); tests"
     }
   },
   "reductions": {
@@ -355,7 +320,7 @@
       "class": "H",
       "reason": "admission"
     },
-    "crates/ferric-mp2/src/opmp3_closed_shell.rs": {
+    "crates/ferric-mp2/src/third_order.rs": {
       "count": 1,
       "class": "N",
       "reason": "the live figure of placed_widths, which records changed widths"
@@ -385,8 +350,13 @@
       "class": "H",
       "reason": "admission"
     },
+    "crates/ferric-rpa/src/energy.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "frequencies run at a time, each on its own at a panel width fixed beforehand"
+    },
     "crates/ferric-rpa/src/lib.rs": {
-      "count": 2,
+      "count": 1,
       "class": "N",
       "reason": "panels of the frequency loop when the pool holds no full-width one, recorded"
     },
@@ -394,6 +364,11 @@
       "count": 1,
       "class": "H",
       "reason": "admission of the frequency loop and its worker width"
+    },
+    "crates/ferric-rpa/src/rs_mp2_rpa.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "pair blocks held at a time, added in index order"
     },
     "crates/ferric-scf/src/cfmm.rs": {
       "count": 1,
@@ -410,30 +385,25 @@
       "class": "H",
       "reason": "admission of one worker's planes, then the worker width"
     },
-    "crates/ferric-scf/src/df_j_gpu.rs": {
-      "count": 1,
-      "class": "D",
-      "reason": "open: device memory decides whether J runs on the GPU"
-    },
     "crates/ferric-scf/src/df_k_gpu.rs": {
       "count": 2,
-      "class": "D",
-      "reason": "open: device memory sets the aux chunk and whether an f64 copy joins the f32 one"
+      "class": "N",
+      "reason": "narrows the aux chunk the device plan chose, only when the free memory cannot hold it; recorded"
     },
     "crates/ferric-scf/src/driver.rs": {
       "count": 1,
       "class": "T",
       "reason": "test"
     },
-    "crates/ferric-scf/src/gradient/deriv_walk.rs": {
-      "count": 1,
-      "class": "A",
-      "reason": "partials held at a time, folded in group order"
-    },
     "crates/ferric-scf/src/fock_assembly.rs": {
       "count": 1,
       "class": "N",
       "reason": "J by Split-RI-J when free memory does not hold the tensor the numeric budget does, recorded as a change"
+    },
+    "crates/ferric-scf/src/gradient/deriv_walk.rs": {
+      "count": 1,
+      "class": "A",
+      "reason": "partials held at a time, folded in group order"
     },
     "crates/ferric-scf/src/hessian.rs": {
       "count": 1,

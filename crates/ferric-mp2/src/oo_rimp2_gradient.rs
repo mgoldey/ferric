@@ -57,7 +57,10 @@ use crate::oo_rimp2::{
     build_mp2_density, compute_t2, BFullSource, DensityJk, OoRiMp2Result, JK_THRESH,
 };
 use crate::rimp2::{active_occ, cholesky_inverse_sqrt, Mp2Intermediates};
-use crate::zvector::{build_imat_ri_panels, build_x_ov, x_ov_worker_bytes};
+use crate::zvector::{
+    build_imat_ri_panels, build_x_ov, imat_width, x_ov_width, IMAT_ROW_BLOCK, IMAT_WIDTH,
+    X_OV_WIDTH,
+};
 use ferric_core::external_potential::ExternalPotential;
 use ferric_core::mol::Molecule;
 use ferric_core::orbitals::OrbitalSpace;
@@ -325,10 +328,7 @@ fn relaxed_dm1_mo(
 /// object plain-MP2's Z-vector pipeline builds, at the OO orbitals/t2 (no z
 /// contribution enters `build_imat_ri`: it is an x_ov/b_full contraction).
 ///
-/// `build_x_ov` holds one `tt_i` block per worker. SOFT, for the reason the
-/// RI-MP2 response path's per-worker charge is soft (`gradient.rs`): the size
-/// reads the pool width, so a refusal would make admission depend on
-/// `RAYON_NUM_THREADS`. Dropped once `x_ov` is built.
+/// Both loops run as many workers as the budget has room for, at least one.
 fn pulay_imat_ao(
     t2: &[f64],
     b_ov: &Array2<f64>,
@@ -344,15 +344,15 @@ fn pulay_imat_ao(
         first_occ,
     } = *orb;
     let x_ov = {
-        let _worker_charge = crate::rimp2::charge_mo_side_soft(
-            "OO-RI-MP2 gradient x_ov per-worker transients (tt_i)",
-            rayon::current_num_threads()
-                .max(1)
-                .saturating_mul(x_ov_worker_bytes(nocc, nvir)),
-        );
-        build_x_ov(t2, b_ov, nocc, nvir, naux)
+        let width = x_ov_width(naux, nocc, nvir, None);
+        let _charge = width.charge_soft(X_OV_WIDTH, nocc);
+        build_x_ov(t2, b_ov, nocc, nvir, naux, width)
     };
-    let imat = build_imat_ri_panels(&x_ov, b_full, orb)?;
+    let imat = {
+        let width = imat_width(naux, orb, None);
+        let _charge = width.charge_soft(IMAT_WIDTH, b_full.rows().div_ceil(IMAT_ROW_BLOCK));
+        build_imat_ri_panels(&x_ov, b_full, orb, width)?
+    };
     let mut imat_pulay = imat.clone();
     for a in 0..nvir {
         let a_mo = nocc_total + a;

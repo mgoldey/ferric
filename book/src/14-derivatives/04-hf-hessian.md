@@ -777,7 +777,7 @@ are Hessian coordinates (the QM-QM block). The skeleton terms are summed in
 and `ferric-scf/src/hessian.rs::contract_external_deriv2` (point charges);
 the $V^x$ matrices join every spin's $F^x$ in
 `ferric-scf/src/hessian.rs::add_extra_first_order`, with the point-charge
-part built by `ferric-scf/src/hessian.rs::deriv1_1e_matrices` with the
+part built by `ferric-scf/src/hessian/first_order.rs::fill_deriv1_1e` with the
 charges loaded after the nuclei. In both point-charge routines libint2
 also writes derivative blocks for the charge centres; the code drops them,
 since the charges are not coordinates. The second-derivative engine is
@@ -1097,7 +1097,7 @@ returns the five terms separately for tests.
 | 2 | $\sum D\,\partial^2(T+V)$, with $V$ differentiated at both basis centres and every nucleus | `ferric-scf/src/hessian.rs::skeleton_hess_1e` |
 | 3 | $-\sum W\,\partial^2S$ | `ferric-scf/src/hessian.rs::skeleton_hess_overlap` |
 | 4 | $\sum\Gamma\,\partial^2(\mu\nu\vert\lambda\sigma)$ over quartets | `ferric-scf/src/hessian.rs::skeleton_hess_2e` |
-| 5 | $F^y$, $S^y$ in the MO basis for all $3N$ coordinates | `ferric-scf/src/hessian.rs::first_order_ao` |
+| 5 | $F^y$, $S^y$ in the MO basis for all $3N$ coordinates | `ferric-scf/src/hessian/first_order.rs::first_order_ao` |
 | 6 | CPHF for every coordinate by preconditioned conjugate gradient | `ferric-scf/src/hessian.rs::solve_cphf_block` |
 | 7 | $\varepsilon^y$, then the response $R_{xy}$, symmetrized | `ferric-scf/src/hessian.rs::finish_cphf`, `assemble_response` |
 
@@ -1151,6 +1151,17 @@ together in the quartet pass, so the block length moves the response only at
 the rounding of $J$ and $K$. For UHF the $\alpha$ and $\beta$ rotations are one coupled
 system, because the Coulomb term of $G_\sigma$ carries both spins; the solver
 stacks the two blocks into one vector.
+
+The AO matrices of step 5, $3N_{\mathrm{atoms}}N^2$ doubles for $S^y$ and as
+many for each spin's $F^y$, are the largest arrays of the exact-exchange
+routes. When they do not fit the memory budget they are built a few atoms at a
+time and kept on scratch disk (`[memory] storage`, section
+@sec:determinism-and-memory-memory-budget), with the same bits; a derivative quartet is then
+evaluated once for each group of atoms it touches, at most four times. For RHF
+and UHF they are freed before step 6. The matrices of the fitted routes
+($J^x$, $K^x$ and their three-index derivatives) and $V_{xc}^x$ stay in
+memory, and a run with `storage` set to `disk` or `recompute` prints their
+size.
 
 Step 7 assembles $R$ from the solutions, one row per perturbation $x$:
 

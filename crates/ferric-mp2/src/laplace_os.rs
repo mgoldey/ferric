@@ -112,35 +112,38 @@ fn tile_dot(x: &ArrayView2<'_, f64>, y: &ArrayView2<'_, f64>) -> f64 {
     sum
 }
 
-/// `Σ_PQ J_PQ²` for the symmetric `J = b bᵀ`, from its lower triangle.
-///
-/// `J` is built in fixed `J_COL_BLOCK`-wide column blocks: block `[q0, q1)`
-/// is the GEMM `b[q0.., :] · b[q0..q1, :]ᵀ`, rows `P ≥ q0` only, so the work is
-/// about half of the full `naux² · nov` product and no `naux²` matrix is held.
-/// Each block's squares are summed serially ([`tile_dot`]) and the block sums
-/// are folded in block order, so the result does not depend on the pool size.
-/// The blocks are a nested rayon fan-out: the caller's quadrature points are
-/// fewer than the pool's threads.
-pub(crate) fn sos_j_square_trace(b: &Array2<f64>) -> f64 {
-    let naux = b.nrows();
-    let starts: Vec<usize> = (0..naux).step_by(J_COL_BLOCK).collect();
-    let block_sums: Vec<f64> = starts
-        .par_iter()
-        .map(|&q0| {
-            let q1 = (q0 + J_COL_BLOCK).min(naux);
-            let rows = b.slice(s![q0.., ..]);
-            let cols = b.slice(s![q0..q1, ..]);
-            let mut tile = Array2::<f64>::zeros((naux - q0, q1 - q0));
-            general_mat_mul(1.0, &rows, &cols.t(), 0.0, &mut tile);
-            tile_dot(&tile.view(), &tile.view())
-        })
-        .collect();
-    block_sums.iter().sum()
+/// Adds `b bᵀ` to `j`, lower triangle only: fixed `J_COL_BLOCK`-wide column
+/// blocks, block `[q0, q1)` the GEMM `b[q0.., :] · b[q0..q1, :]ᵀ` over the rows
+/// `P ≥ q0` (diagonal tiles whole), about half of the full product.
+pub(crate) fn add_gram_lower(b: &ArrayView2<'_, f64>, j: &mut Array2<f64>) {
+    j.axis_chunks_iter_mut(Axis(1), J_COL_BLOCK)
+        .into_par_iter()
+        .enumerate()
+        .for_each(|(k, mut tile)| {
+            let (q0, n) = (k * J_COL_BLOCK, tile.ncols());
+            general_mat_mul(
+                1.0,
+                &b.slice(s![q0.., ..]),
+                &b.slice(s![q0..q0 + n, ..]).t(),
+                1.0,
+                &mut tile.slice_mut(s![q0.., ..]),
+            );
+        });
 }
 
-/// `Σ_PQ X_PQ Y_PQ` of two symmetric matrices held as lower triangles, the
-/// column-block sums folded in block order.
-fn lower_dot(x: &Array2<f64>, y: &Array2<f64>) -> f64 {
+/// `Σ_PQ J_PQ²` for the symmetric `J = b bᵀ`, from its lower triangle: the
+/// kernels of [`opposite_spin_energy`] on one whole factor, for the tests.
+#[cfg(test)]
+pub(crate) fn sos_j_square_trace(b: &Array2<f64>) -> f64 {
+    let mut j = Array2::zeros((b.nrows(), b.nrows()));
+    add_gram_lower(&b.view(), &mut j);
+    lower_dot(&j, &j)
+}
+
+/// `Σ_PQ X_PQ Y_PQ` of two symmetric matrices held as lower triangles. Each
+/// column block is summed serially ([`tile_dot`]) and the block sums are
+/// folded in block order, so the result does not depend on the pool size.
+pub(crate) fn lower_dot(x: &Array2<f64>, y: &Array2<f64>) -> f64 {
     let naux = x.nrows();
     let starts: Vec<usize> = (0..naux).step_by(J_COL_BLOCK).collect();
     let block_sums: Vec<f64> = starts
@@ -196,19 +199,7 @@ fn accumulate_j(b: &ArrayView2<'_, f64>, occ: &[f64], vir: &[f64], j: &mut Array
             }
         });
         let bt = ArrayView2::from_shape((naux, cols), &*buf).expect("the weighted copy");
-        j.axis_chunks_iter_mut(Axis(1), J_COL_BLOCK)
-            .into_par_iter()
-            .enumerate()
-            .for_each(|(k, mut tile)| {
-                let (q0, n) = (k * J_COL_BLOCK, tile.ncols());
-                general_mat_mul(
-                    1.0,
-                    &bt.slice(s![q0.., ..]),
-                    &bt.slice(s![q0..q0 + n, ..]).t(),
-                    1.0,
-                    &mut tile.slice_mut(s![q0.., ..]),
-                );
-            });
+        add_gram_lower(&bt, j);
     }
 }
 
@@ -508,14 +499,12 @@ pub(crate) fn reference_energy(
 
     let (src_op, dress) =
         crate::omega_ri::fit_dressing(&crate::rimp2::RiFit::Coulomb, op, dfbs, budget)?;
-    let source = std::cell::RefCell::new(Some(
-        ferric_integrals::three_index_source::ThreeIndexSource::build(
-            src_op,
-            obs,
-            dfbs,
-            plan.source_budget,
-        )?,
-    ));
+    let source = std::cell::RefCell::new(Some(crate::mo_factors::ao_source(
+        src_op,
+        obs,
+        dfbs,
+        plan.source_budget,
+    )?));
     let pairs: Vec<MoPair<'_>> = spins
         .iter()
         .map(|s| MoPair::new(&s.c_occ, &s.c_vir))

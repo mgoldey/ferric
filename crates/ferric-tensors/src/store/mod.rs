@@ -28,8 +28,8 @@ pub use panel::{PanelStore, Rows};
 pub use panels::{Panels, Producer};
 pub use ragged::{RaggedStore, RowProducer};
 pub use residency::{
-    decide_all, decide_all_with, decide_tier_dependent, move_notice, placed, set_storage_policy,
-    storage_policy, Residency, StoragePolicy, StoreWant, Tier,
+    decide_all, decide_all_with, decide_tier_dependent, memory_only_notice, move_notice, placed,
+    set_storage_policy, storage_policy, Residency, StoragePolicy, StoreWant, Tier,
 };
 pub use scratch::{scratch_dir, set_scratch_dir};
 pub use slab_file::{read_ahead, Chunk, SlabFile};

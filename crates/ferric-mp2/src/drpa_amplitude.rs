@@ -547,14 +547,14 @@ fn diis_copies(diis: Option<usize>) -> usize {
     diis.map_or(0, |s| 2 * s + 5)
 }
 
-/// Bytes an assembled ragged pair space holds: per pair, the integral block,
-/// the denominators and the two virtual Fock blocks (f64), the pattern
+/// Bytes an assembled ragged pair space holds: per pair, the f64 it
+/// holds ([`PairBlock::held_elems`](crate::ragged::PairBlock::held_elems)), the pattern
 /// (one byte per entry) and the four index vectors.
 pub fn ragged_bytes(rg: &Ragged) -> usize {
     rg.pairs
         .iter()
         .map(|pb| {
-            8 * (pb.j_blk.len() + pb.denom.len() + pb.fvv_aa.len() + pb.fvv_bb.len())
+            8 * pb.held_elems()
                 + pb.pat.len()
                 + 8 * (pb.da.len() + pb.db.len() + pb.pos_da.len() + pb.pos_db.len())
         })
@@ -749,7 +749,7 @@ fn riccati_masked_solve(
             apply_pattern(&mut r, &pb.pat, pb.db.len());
             r2 += r.iter().map(|x| x * x).sum::<f64>();
             let mut tn = t[p].clone();
-            tn -= &(&r / &pb.denom);
+            tn -= &pb.denom.divide(&r);
             apply_pattern(&mut tn, &pb.pat, pb.db.len());
             new_t.push(tn);
         }

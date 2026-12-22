@@ -11,7 +11,7 @@
 //! * drop `charge_nuclear_hessian` from `nuclear_term` → `embedded_hessian_matches_fd_of_embedded_gradient`;
 //! * pass `&[]` instead of `extra` to `contract_external_deriv2` →
 //!   same test (skeleton term misses the charges);
-//! * pass `&[]` to the nuclear `deriv1_1e_matrices` in `first_order_ao`
+//! * pass `&[]` to the nuclear `fill_deriv1_1e` in `add_one_electron_derivs`
 //!   (∂V_ext/∂x missing from F^x) → same test, response term misses;
 //! * flip the sign of a charge's `q` in the engine load → same test;
 //! * keep the external-centre blocks in `scatter_unique_pairs` (do not

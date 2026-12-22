@@ -67,9 +67,11 @@ use ferric_integrals::operator::Operator;
 use ferric_mp2::mo_transform::{dressed_setup_elems, AoSetup, AoTier, DressedRi, AO_TENSOR_LABEL};
 use ferric_scf::result::Spin;
 use ferric_scf::ScfResult;
-use ferric_tensors::contract::ladder::npair_strict;
-use ferric_tensors::contract::pair_ladder as pairs;
-use ferric_tensors::einsum_dyn_into;
+use ferric_tensors::contract::ladder::{npair_strict, VvSource};
+use ferric_tensors::contract::spin_ladder::{
+    add_ladder_rows, hole_ladder_into, hole_matrix, pack_strict, spin_rows_into,
+    stored_spin_ladder, SpinPair,
+};
 use ferric_tensors::store::{storage_policy, Panels, Residency, Tier, VecHistory};
 use ndarray::{Array2, Array3, Array4, ArrayD, ArrayView2, Ix2, IxDyn};
 
@@ -493,6 +495,7 @@ pub fn u_linlccd_blocks(
     let hh = hh_operands(next(), space.no)?;
     let b_vv = take_stores(&mut next())?;
     let mut pp = u_ladder::build(&b_vv, space.nv, vvvv)?;
+    let pairs = u_ladder::spin_pairs(space.no, space.nv);
     let d = denominators(&space);
     ferric_core::memory::warn_if_rss_over("U-LinLCCD MO blocks built", p.plan.budget_bytes(), 1.1);
 
@@ -504,8 +507,7 @@ pub fn u_linlccd_blocks(
         if iter > 0 && (e_corr - e_old).abs() < cfg.energy_conv {
             let [aa, bb, ab] = t;
             let ([oa, ob], [va, vb]) = (space.no, space.nv);
-            // [iJ][Ba] -> [i,J,a,B]
-            let ab = tr(&reshape(ab, &[oa, ob, vb, va]), &[0, 1, 3, 2]);
+            let ab = reshape(ab, &[oa, ob, va, vb]);
             let two = |x: ArrayD<f64>| x.into_dimensionality::<Ix2>().expect("2-D");
             return Ok(ULinLccdResult {
                 correlation_energy: e_corr,
@@ -517,8 +519,12 @@ pub fn u_linlccd_blocks(
 
         let mut r = v.clone();
         for x in 0..3 {
-            add_product("xk,ky->xy", &mut r[x], hh[x].view(), view2(&t[x]))?;
-            add_pp(&mut r[x], &mut pp[x], &t[x], x, space.nv)?;
+            let (r, t) = (&mut r[x], view2(&t[x]));
+            let r2 = r.view_mut().into_dimensionality().expect("2-D");
+            hole_ladder_into(hh[x].view(), t, r2)?;
+            let z = stored_spin_ladder(&mut pp[x], pairs[x], t)?;
+            let r = r.as_slice_mut().expect("standard layout");
+            add_ladder_rows(pairs[x], (0, 0), z.view(), r);
         }
         let parts: [_; 3] = std::array::from_fn(|x| (&r[x], &d[x], &t[x]));
         let next = diis_jacobi_step(&mut diis, &parts)?;
@@ -573,70 +579,34 @@ fn view2(x: &ArrayD<f64>) -> ArrayView2<'_, f64> {
     x.view().into_dimensionality().expect("2-D")
 }
 
-fn add_product(
-    spec: &str,
-    out: &mut ArrayD<f64>,
-    x: ArrayView2<'_, f64>,
-    y: ArrayView2<'_, f64>,
-) -> Result<(), FerricError> {
-    if out.is_empty() || x.is_empty() {
-        return Ok(());
-    }
-    einsum_dyn_into(spec, x.into_dyn(), y.into_dyn(), out.view_mut(), 1.0, 1.0)
-        .map_err(|e| FerricError::General(format!("U-LinLCCD {spec}: {e}")))
-}
-
-/// `r += (pp ladder of t)` for block `x`. The rows of the result run over
-/// `(a, B)` for the opposite-spin block, whose amplitudes run over `(B, a)`.
-fn add_pp(
-    r: &mut ArrayD<f64>,
-    c: &mut Panels<'_>,
-    t: &ArrayD<f64>,
-    x: usize,
-    nv: [usize; 2],
-) -> Result<(), FerricError> {
-    let z = pairs::contract_rows(c, view2(t))?;
-    let nvb = nv[1];
-    let mixed = u_ladder::CASES[x] == (0, 1);
-    for (ab, z) in view2(&z).rows().into_iter().enumerate() {
-        let col = if mixed {
-            (ab % nvb) * nv[0] + ab / nvb
-        } else {
-            ab
-        };
-        for (r, z) in r.index_axis_mut(ndarray::Axis(1), col).iter_mut().zip(z) {
-            *r += z;
-        }
-    }
-    Ok(())
-}
-
 /// `[ij|ab]` of the three blocks as `[pair][pair]`: `i<j`, `a<b` for the
-/// same-spin ones, `(i,J)`, `(B,a)` for the opposite-spin one.
+/// same-spin ones, `(i,J)`, `(a,B)` for the opposite-spin one.
 fn drivers(b: [Array3<f64>; 2]) -> Result<[ArrayD<f64>; 3], FerricError> {
     let same = |b: &Array3<f64>| {
         let g = tr(&chem(b, b), &[0, 2, 1, 3]);
         let g = &g - &tr(&g, &[0, 1, 3, 2]);
-        Ok::<_, FerricError>(pairs::pack_antisym(&g)?.into_dyn())
+        Ok::<_, FerricError>(pack_strict(&g)?.into_dyn())
     };
     let ab = tr(&chem(&b[0], &b[1]), &[0, 2, 1, 3]);
-    Ok([
-        same(&b[0])?,
-        same(&b[1])?,
-        pairs::pack_mixed(&ab)?.into_dyn(),
-    ])
+    let (rows, cols) = (ab.shape()[0] * ab.shape()[1], ab.shape()[2] * ab.shape()[3]);
+    Ok([same(&b[0])?, same(&b[1])?, reshape(ab, &[rows, cols])])
 }
 
-/// `[ij|kl]` as `[pair][pair]`, in the row order of [`drivers`].
+/// `[ij|kl]` as `[pair][pair]`, in the row order of [`drivers`]: the hh ladder
+/// matrices. A same-spin one is the ladder's `W` over occupied orbitals, formed
+/// from `B_oo` without the `no^4` image [`hole_matrix`] would need.
 fn hh_operands(b: [Array3<f64>; 2], no: [usize; 2]) -> Result<[Array2<f64>; 3], FerricError> {
-    let ab = tr(&chem(&b[0], &b[1]), &[0, 2, 1, 3]);
-    let n = no[0] * no[1];
-    let ab = reshape(ab, &[n, n]).into_dimensionality().expect("2-D");
+    let img = reshape(chem(&b[0], &b[1]), &[no[0] * no[0], no[1] * no[1]]);
+    let ab = hole_matrix(SpinPair::Mixed { no, nv: [0; 2] }, view2(&img));
+    drop(img);
     let [a, b] = b;
     let same = |b: Array3<f64>, no: usize| {
         let n = npair_strict(no);
         let mut w = Array2::zeros((n, n));
-        pairs::antisym_rows_into(&aux_store(b.into_dyn())?, no, 0, w.view_mut())?;
+        let b = aux_store(b.into_dyn())?;
+        let mut b = Panels::view(&b);
+        let pair = SpinPair::Same { no, nv: no };
+        spin_rows_into(VvSource::Same(&mut b), pair, 0, w.view_mut())?;
         Ok::<_, FerricError>(w)
     };
     Ok([same(a, no[0])?, same(b, no[1])?, ab])
@@ -660,7 +630,7 @@ fn denominators(sp: &SpinSpace) -> [ArrayD<f64>; 3] {
     [
         block(strict(&sp.eo[0]), strict(&sp.ev[0])),
         block(strict(&sp.eo[1]), strict(&sp.ev[1])),
-        block(all(&sp.eo[0], &sp.eo[1]), all(&sp.ev[1], &sp.ev[0])),
+        block(all(&sp.eo[0], &sp.eo[1]), all(&sp.ev[0], &sp.ev[1])),
     ]
 }
 

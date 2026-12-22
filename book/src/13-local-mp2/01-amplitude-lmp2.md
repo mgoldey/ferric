@@ -91,7 +91,7 @@ after it removed:
 <!-- excerpt: ferric-mp2/src/ragged.rs::matvec_indexed_from -->
 ```rust
 let mut r = pb.fvv_aa.dot(&t[p_idx]);
-r += &t[p_idx].dot(&pb.fvv_bb);
+r += &t[p_idx].dot(&*pb.fvv_bb);
 for &q in &rg.by_j[&pb.j] {
     let qb = &rg.pairs[q];
     let f = f_oo[(pb.i, qb.i)];
@@ -114,7 +114,7 @@ apply_pattern(&mut r, &pb.pat, nb);
 | Code | Equation |
 |---|---|
 | `pb.fvv_aa.dot(&t[p_idx])` | $F\,t_{ij}$, the particle $a$ |
-| `t[p_idx].dot(&pb.fvv_bb)` | $t_{ij}\,F$, the particle $b$ |
+| `t[p_idx].dot(&*pb.fvv_bb)` | $t_{ij}\,F$, the particle $b$ |
 | the loop over `rg.by_j[&pb.j]`, `f_oo[(pb.i, qb.i)]` | $-\sum_k f_{ik}\,t_{kj}$: pairs $(k,j)$ with the same $j$ |
 | the loop over `rg.by_i[&pb.i]`, `f_oo[(qb.j, pb.j)]` | $-\sum_k f_{kj}\,t_{ik}$: pairs $(i,k)$ with the same $i$ |
 | `apply_pattern` | zero the dropped amplitudes |
@@ -651,8 +651,9 @@ Points about the construction:
   so the code computes each unique pair $i \le j$ once and builds the
   $(j,i)$ block from the transpose.
 - **The Fock blocks follow the domain.** The block also stores the
-  restrictions of $F$ to its row and column domains (`fvv_aa`, `fvv_bb`)
-  and the diagonal denominators $F_{aa}+F_{bb}-f_{ii}-f_{jj}$ that
+  restrictions of $F$ to its row and column domains (`fvv_aa`, `fvv_bb`;
+  one matrix when the domains are equal, shared with the $(j,i)$ block)
+  and the orbital energies of the diagonal denominators $F_{aa}+F_{bb}-f_{ii}-f_{jj}$ that
   precondition the solve of @sec:amplitude-lmp2-accurate-solve.
 - **An empty pattern returns no block.** A pair with no kept element
   disappears from the ragged list, and the occupied coupling of @sec:amplitude-lmp2-amplitude-equations-energy

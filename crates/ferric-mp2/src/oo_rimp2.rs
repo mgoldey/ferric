@@ -222,7 +222,7 @@ impl OoRiMp2AoTensors {
     ) -> Result<Self, FerricError> {
         let v2c = threeindex::coulomb_metric_2c(op, dfbs)?;
         let v2c_inv_sqrt = cholesky_inverse_sqrt(&v2c)?;
-        let src = ThreeIndexSource::build(op, obs, dfbs, budget_bytes)?;
+        let src = crate::mo_factors::ao_source(op, obs, dfbs, budget_bytes)?;
         let naux = src.naux();
         let nao = src.nao();
         Ok(Self {
@@ -419,7 +419,7 @@ impl<'m> BFullSource<'m> {
                 &threeindex::coulomb_metric_2c(op, dfbs)?,
             )?),
         };
-        let src = ThreeIndexSource::build(op, obs, dfbs, budget)?;
+        let src = crate::mo_factors::ao_source(op, obs, dfbs, budget)?;
         Ok(Self {
             v_inv_sqrt,
             src: RefCell::new(Some(src)),
