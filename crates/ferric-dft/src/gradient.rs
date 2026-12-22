@@ -727,8 +727,6 @@ fn running_grad_batch_size(nbf: usize, npts: usize, natoms: usize, is_uks: bool)
         if width < want {
             let why = format!("{:.3} GB free do not hold {want}", free as f64 / 1e9);
             choices::record_changed(SITE, chosen, numeric, why);
-        } else if width < npts {
-            choices::record_narrowed(SITE, chosen, numeric, "the whole grid does not fit");
         } else {
             choices::record(SITE, chosen, numeric);
         }
