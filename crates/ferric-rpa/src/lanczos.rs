@@ -9,6 +9,7 @@
 //! closure `|V| → A·V` (typically `dielectric_matrix` applied to V, returning
 //! ε̃·V, *not* the V^T·ε̃·V projection that Davidson asks for).
 
+use ferric_core::linalg::max_or_nan;
 use ferric_core::FerricError;
 use ferric_integrals::blas_threads::with_blas_threads;
 use ndarray::{s, Array2};
@@ -376,20 +377,9 @@ fn eigs_of_symmetric(a: Array2<f64>, n_desired: usize) -> Result<LanczosResult, 
     })
 }
 
-/// `a.max(b)`, except a NaN in either operand is returned as NaN. `f64::max`
-/// drops a NaN, so a NaN Ritz residual would read as `0.0` and pass the
-/// `max_resid < conv_thresh` gate.
-fn nan_max(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else {
-        a.max(b)
-    }
-}
-
 /// Block-Lanczos residual estimate over the picked Ritz pairs: the max over
 /// columns `0..n_pick` of `||β_k · y_pick[tail_start.., col]||`, reduced with
-/// [`nan_max`] so a NaN in any column survives. The ONE reduction both the
+/// [`max_or_nan`] so a NaN in any column survives. The ONE reduction both the
 /// seeded and the targeted loop call, so neither can drift back to `f64::max`.
 fn max_ritz_residual(
     beta_k: &Array2<f64>,
@@ -400,7 +390,7 @@ fn max_ritz_residual(
     (0..n_pick).fold(0.0f64, |acc, col| {
         let y_tail = y_pick.slice(s![tail_start.., col]).to_owned();
         let r_vec = beta_k.dot(&y_tail);
-        nan_max(acc, r_vec.dot(&r_vec).sqrt())
+        max_or_nan(acc, r_vec.dot(&r_vec).sqrt())
     })
 }
 
@@ -2457,17 +2447,6 @@ mod tests {
             "NaN in first column"
         );
         assert_eq!(max_ritz_residual(&beta, &y, 1, 0), 0.0);
-    }
-
-    /// `f64::max` drops NaN; the residual reduction must not, or a NaN Ritz
-    /// residual reads as 0 and passes `max_resid < conv_thresh`. (Not driven
-    /// end to end: a NaN-poisoned T makes LAPACK's eigh fail first, so the
-    /// solve errors before any residual is formed.)
-    #[test]
-    fn nan_ritz_residual_is_propagated_not_dropped() {
-        assert!(nan_max(0.0, f64::NAN).is_nan());
-        assert!(nan_max(f64::NAN, 1e-12).is_nan());
-        assert_eq!(nan_max(1e-9, 1e-12), 1e-9);
     }
 
     /// The classifier mirrors the solver gate `max_resid < conv_thresh &&

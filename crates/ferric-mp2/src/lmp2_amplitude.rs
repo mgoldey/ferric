@@ -75,6 +75,7 @@ use std::collections::HashMap;
 
 use ferric_core::basis::BasisSet;
 use ferric_core::error::FerricError;
+use ferric_core::linalg::max_or_nan;
 use ferric_core::memory::trace;
 use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
@@ -1295,17 +1296,6 @@ fn column_dots(a: &Array2<f64>, b: &Array2<f64>) -> Vec<f64> {
 /// summation order differs (rounding level).
 pub(crate) fn column_expectations(m: &Array2<f64>, c: &Array2<f64>) -> Vec<f64> {
     column_dots(c, &m.dot(c))
-}
-
-/// `a.max(b)` that PROPAGATES NaN. `f64::max` returns the non-NaN operand,
-/// so a deviation reduced with it hides a NaN element and a construction
-/// check fed a NaN space reports a finite (passing) deviation.
-fn max_or_nan(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else {
-        a.max(b)
-    }
 }
 
 /// Orthonormality + span check against the canonical virtuals (the

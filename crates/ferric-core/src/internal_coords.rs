@@ -1016,13 +1016,13 @@ pub fn step_to_cartesian(
                 d
             };
         }
-        let internal_residual = dq.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+        let internal_residual = crate::linalg::max_abs_or_nan(dq.iter());
 
         // The Cartesian correction the outstanding internal residual implies.
         // This is the convergence measure — see the "Why the residual is
         // measured in Cartesians" section above.
         let dx = b.t().dot(&ginv.g_inv.dot(&dq));
-        let residual = dx.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+        let residual = crate::linalg::max_abs_or_nan(dx.iter());
 
         if best.as_ref().is_none_or(|(r, _, _)| residual < *r) {
             best = Some((residual, internal_residual, x.clone()));
@@ -1591,6 +1591,21 @@ mod tests {
         // And it must return the best iterate, which is a usable geometry.
         assert_eq!(r.coords.len(), 3 * mol.atoms.len());
         assert!(r.coords.iter().all(|v| v.is_finite()));
+    }
+
+    /// A NaN target is not a converged step. The base dropped the NaN from the
+    /// residual maxima (`f64::max`), read `0 < tol`, and returned
+    /// `converged: true` with non-finite coordinates.
+    #[test]
+    fn back_transform_of_a_nan_step_is_not_converged() {
+        let mol = h2o2();
+        let ic = InternalCoords::generate(&mol).unwrap();
+        let mut dq = Array1::zeros(ic.len());
+        dq[0] = f64::NAN;
+        // Refusing the step outright is as good as reporting it unconverged.
+        if let Ok(r) = step_to_cartesian(&ic, &mol, &dq, 5, 1e-10) {
+            assert!(!r.converged, "a NaN internal step cannot be converged");
+        }
     }
 
     /// **The redundancy finding.** In a genuinely redundant coordinate set an

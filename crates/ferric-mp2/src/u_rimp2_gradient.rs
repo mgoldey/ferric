@@ -246,7 +246,7 @@ fn check_reference(
 }
 
 fn max_abs(a: &Array2<f64>) -> f64 {
-    a.iter().fold(0.0f64, |m, v| m.max(v.abs()))
+    ferric_core::linalg::max_abs_or_nan(a.iter())
 }
 
 /// The per-spin energy weights `x^α`, `x^β` (`(naux, nocc_σ·nvir_σ)`):
@@ -1266,6 +1266,15 @@ pub(crate) fn solve_reference(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `max_abs` gates the U-Z-vector's `max_resid < tol`; a NaN element must
+    /// reach it. The base used `f64::max`, which dropped the NaN.
+    #[test]
+    fn max_abs_keeps_a_nan() {
+        let a = ndarray::arr2(&[[1.0, -3.0], [f64::NAN, 2.0]]);
+        assert!(max_abs(&a).is_nan());
+        assert_eq!(max_abs(&ndarray::arr2(&[[1.0, -3.0], [0.5, 2.0]])), 3.0);
+    }
     use crate::rimp2::SpinScaling;
     use ferric_core::basis;
     use ferric_scf::rhf::solve_rhf;

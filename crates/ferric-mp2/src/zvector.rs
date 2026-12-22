@@ -402,15 +402,8 @@ pub(crate) fn solve_zvector_with_imat(
         )?;
         let az = 0.5 * &az2;
 
-        let mut residual = Array2::zeros((nvir, nocc_total));
-        max_resid = 0.0f64;
-        for a in 0..nvir {
-            for i in 0..nocc_total {
-                let denom = eps[nocc_total + a] - eps[i];
-                residual[(a, i)] = rhs[(a, i)] - denom * z[(a, i)] - az[(a, i)];
-                max_resid = max_resid.max(residual[(a, i)].abs());
-            }
-        }
+        let (residual, resid_max) = cphf_residual(&rhs, &z, &az, eps, nocc_total);
+        max_resid = resid_max;
 
         if zvec_trace() {
             eprintln!("  [zvec] iter={_iter:3}  max_resid={max_resid:.3e}");
@@ -456,6 +449,28 @@ pub(crate) fn solve_zvector_with_imat(
         tol,
         corr_jk: None,
     })
+}
+
+/// The CPHF residual `rhs - (ε_a - ε_i) z - A z` and its largest element,
+/// which is NaN when any element is: the convergence test must fail on a
+/// NaN, not read the largest finite element.
+fn cphf_residual(
+    rhs: &Array2<f64>,
+    z: &Array2<f64>,
+    az: &Array2<f64>,
+    eps: &[f64],
+    nocc_total: usize,
+) -> (Array2<f64>, f64) {
+    let (nvir, nocc) = rhs.dim();
+    let mut residual = Array2::zeros((nvir, nocc));
+    for a in 0..nvir {
+        for i in 0..nocc {
+            let denom = eps[nocc_total + a] - eps[i];
+            residual[(a, i)] = rhs[(a, i)] - denom * z[(a, i)] - az[(a, i)];
+        }
+    }
+    let max_resid = ferric_core::linalg::max_abs_or_nan(residual.iter());
+    (residual, max_resid)
 }
 
 /// The MO correlation 1-PDM of the RI-MP2 gradient, `(nmo, nmo)`:
@@ -1931,6 +1946,23 @@ mod tests {
             max_diff < 1e-7,
             "RI Imat disagrees with conventional reference: max diff = {max_diff:.3e}"
         );
+    }
+
+    /// A NaN anywhere in the matvec is a NaN `max_resid`, so the `< tol` gate
+    /// refuses it. The base reduced with `f64::max`, which dropped the NaN and
+    /// let a broken matvec read as converged.
+    #[test]
+    fn a_nan_in_the_cphf_residual_is_not_converged() {
+        let rhs = Array2::from_elem((2, 2), 1.0);
+        let z = Array2::zeros((2, 2));
+        let eps = [-1.0, -0.5, 0.5, 1.0];
+        let mut az = Array2::zeros((2, 2));
+        let (_, clean) = cphf_residual(&rhs, &z, &az, &eps, 2);
+        assert_eq!(clean, 1.0);
+        az[(1, 0)] = f64::NAN;
+        let (_, max_resid) = cphf_residual(&rhs, &z, &az, &eps, 2);
+        assert!(max_resid.is_nan());
+        assert!(!(max_resid < 1e-6));
     }
 
     #[test]

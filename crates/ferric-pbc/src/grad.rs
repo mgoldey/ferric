@@ -217,6 +217,7 @@ use crate::rohf::GammaRoksConfig;
 use crate::rsgdf::deriv::{check_aux_map, fit_densities, fit_derivatives, fold_aux, FitDensities};
 use crate::rsgdf::{aux_ft, split_g0, RsGdf, RsGdfFitDiagnostics, SplitG0};
 use crate::sr_rotation::{ColumnRotation, ColumnRotationMutant, DerivRotMutant, RotatedBasis};
+use ferric_core::linalg::max_or_nan;
 use ferric_core::FerricError;
 use ferric_dft::density_on_grid::{eval_density_closed, eval_density_uks};
 use ferric_dft::grid::GridPoint;
@@ -615,11 +616,11 @@ impl SpinSet {
             let fds = f.dot(d).dot(s_mat);
             fds.iter()
                 .zip(fds.t().iter())
-                .fold(0.0_f64, |m, (a, b)| max_nan(m, (a - b).abs()))
+                .fold(0.0_f64, |m, (a, b)| max_or_nan(m, (a - b).abs()))
         };
         match self {
             Self::Restricted { d, f } => one(f, d),
-            Self::Unrestricted { da, db, fa, fb } => max_nan(one(fa, da), one(fb, db)),
+            Self::Unrestricted { da, db, fa, fb } => max_or_nan(one(fa, da), one(fb, db)),
         }
     }
 }
@@ -1773,17 +1774,6 @@ pub(crate) fn hcore_rotation_built(
     }
 }
 
-/// `max(a, b)` that propagates NaN (`f64::max` returns the non-NaN operand,
-/// which would let a NaN slip under a refusal bar). Gates compare the result
-/// with `!(x <= bar)` so NaN is refused.
-pub(crate) fn max_nan(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() {
-        f64::NAN
-    } else {
-        a.max(b)
-    }
-}
-
 /// `(shape ok, shape)` of the dense ERI (`n² × n²`) or the fitted B
 /// (`naux × n²`).
 fn jk_shape(jk: &JkSource<'_>, n: usize) -> (bool, (usize, usize)) {
@@ -1816,13 +1806,13 @@ fn check_rsgdf_inputs(
     }
     // J3's G = 0 term is c0 S q with B's S: it must be the S whose
     // derivative the overlap term contracts (hc.s).
-    let smax = hc.s.iter().fold(1.0_f64, |m, v| max_nan(m, v.abs()));
+    let smax = hc.s.iter().fold(1.0_f64, |m, v| max_or_nan(m, v.abs()));
     let ds = f
         .gdf
         .overlap()
         .iter()
         .zip(hc.s.iter())
-        .fold(0.0_f64, |m, (a, b)| max_nan(m, (a - b).abs()));
+        .fold(0.0_f64, |m, (a, b)| max_or_nan(m, (a - b).abs()));
     if f.gdf.overlap().dim() != (n, n) || !(ds <= 1e-12 * smax) {
         return Err(FerricError::General(format!(
             "{who}: the RsGdf was built with a different overlap than hc.s \

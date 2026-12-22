@@ -759,6 +759,59 @@ pub fn contraction_tolerance(n_terms: usize, factors: usize, abs_sum: f64) -> f6
     (nu / (1.0 - nu) + 2.0 * u) * abs_sum
 }
 
+/// `a.max(b)` that PROPAGATES NaN. `f64::max` returns the non-NaN operand, so
+/// `fold(0.0, f64::max)` over a vector holding a NaN reads as the largest
+/// finite element, and a `max_residual < tol` test passes on a broken vector.
+/// Reduce residuals, deviations and gradients with this one:
+/// `v.iter().map(|x| x.abs()).fold(0.0, max_or_nan)`.
+pub fn max_or_nan(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
+}
+
+/// `max |x|` over `values`, `0.0` when empty, NaN when any element is NaN
+/// (see [`max_or_nan`]). The reduction for residuals, gradients and
+/// deviations that a tolerance test reads.
+pub fn max_abs_or_nan<'a>(values: impl IntoIterator<Item = &'a f64>) -> f64 {
+    values.into_iter().fold(0.0, |m, v| max_or_nan(m, v.abs()))
+}
+
+#[cfg(test)]
+mod max_or_nan_tests {
+    use super::{max_abs_or_nan, max_or_nan};
+
+    #[test]
+    fn max_abs_or_nan_reads_signs_empties_and_nans() {
+        assert_eq!(max_abs_or_nan(&[0.5, -2.0, 1.0]), 2.0);
+        assert_eq!(max_abs_or_nan(&[] as &[f64]), 0.0);
+        assert!(max_abs_or_nan(&[1.0, f64::NAN, -3.0]).is_nan());
+        assert!(max_abs_or_nan(&[f64::NAN]).is_nan());
+    }
+
+    #[test]
+    fn a_nan_anywhere_survives_the_reduction_and_fails_a_tolerance_test() {
+        let v = [1e-9, f64::NAN, 3e-9, 2e-9];
+        // The mistake this replaces: the NaN is dropped and 3e-9 passes.
+        assert_eq!(v.iter().copied().fold(0.0, f64::max), 3e-9);
+        for order in [v.to_vec(), v.iter().rev().copied().collect::<Vec<_>>()] {
+            let m = order.iter().copied().fold(0.0, max_or_nan);
+            assert!(m.is_nan());
+            assert!(!(m < 1e-6), "a NaN maximum must fail `max < tol`");
+        }
+    }
+
+    #[test]
+    fn without_a_nan_it_is_the_maximum() {
+        assert_eq!(max_or_nan(1e-9, 1e-12), 1e-9);
+        assert_eq!(max_or_nan(0.0, 2.5), 2.5);
+        assert_eq!([0.5, 2.0, 1.0].iter().copied().fold(0.0, max_or_nan), 2.0);
+        assert_eq!(max_or_nan(f64::INFINITY, 1.0), f64::INFINITY);
+    }
+}
+
 #[cfg(test)]
 mod cholesky_inverse_tests {
     use super::*;
