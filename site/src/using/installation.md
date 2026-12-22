@@ -64,6 +64,21 @@ python -c "import ferric; print(ferric.__file__)"
 
 Then run [your first calculation](./quickstart.md). It takes under a second.
 
+### The terf and terfc tables
+
+The attenuated methods that use the terf or terfc operator read interpolation
+tables, which are a separate download of about 40 MB:
+
+```bash
+pip install "ferric[terf]"
+```
+
+The Python module and the pip-installed `ferric` command then find the tables
+by themselves. A binary built with cargo does not see the Python package: set
+`FERRIC_TERF_TABLE_DIR` to a directory that holds the tables, such as
+`terf-tables/` in the git repository. The variable takes precedence over the
+package everywhere.
+
 ### What the wheel does *not* contain
 
 The wheel holds the compiled library and nothing else. The `examples/` input

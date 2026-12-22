@@ -196,9 +196,10 @@ replaced by a short-range one. Two forms are implemented:
   range and decays to zero beyond roughly \\( 1/\omega \\).
 - **terfc**: a short-range operator that is Coulombic inside a cutoff radius
   \\( r_0 \\) and attenuated outside it, with a controlled curvature
-  (Dutoi & Head-Gordon 2008). It needs precomputed interpolation tables
-  (`FERRIC_TERF_TABLE_DIR`, generated under `terf-tables/`); without them the
-  run errors rather than substituting another operator.
+  (Dutoi & Head-Gordon 2008). It needs interpolation tables:
+  `pip install "ferric[terf]"`, or see
+  [The terf and terfc tables](../using/installation.md#the-terf-and-terfc-tables).
+  Without them the run errors rather than substituting another operator.
 
 **Why.** MP2's error for non-covalent interactions has two parts that partly
 cancel in small basis sets: basis-set superposition error, and an error in the
@@ -271,7 +272,7 @@ Both run on an RHF or a UHF reference. terfc is `[mp2] att_operator =
 terfc terms share one Z-vector. Python takes `method="scs-mp2-2terfc"` with
 `r0_bonded=`, `r0_nonbonded=` (Å), `c_os=` and `c_ss=`. The terf and terfc
 derivative integrals come from the interpolation tables, so a terfc gradient
-needs `FERRIC_TERF_TABLE_DIR` too. `mp2-v` has no gradient. Derivations:
+needs the tables too. `mp2-v` has no gradient. Derivations:
 `book/src/15-correlated-gradients/02-rimp2-gradient.md#rimp2-gradient-attenuated-erfc-ri-mp2` (erfc), §9.5 (terfc), §9.6
 (SCS-MP2(2terfc)), §15.1 (open-shell erfc), §15.2 (open-shell terfc and
 SCS-MP2(2terfc)).
@@ -306,6 +307,7 @@ by a fitted dispersion term. Two formulations:
 
 **Run it.** `method.kind = "rs-mp2-rpa"` (`examples/water-rs-mp2-rpa.toml`,
 `[mp2] formulation`); Python `run_rs_mp2_rpa(..., omega=0.420, formulation="delta-lr")`.
+`attenuator = "terf"` needs the [terf tables](../using/installation.md#the-terf-and-terfc-tables).
 
 **Scanning ω.** `omega_scan` and `formulations` run several points in one job
 (`examples/water-rs-mp2-rpa-scan.toml`): the SCF and the ω-independent

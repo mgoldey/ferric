@@ -60,6 +60,7 @@ EXTENSION_FREE = frozenset(
         "test_opmp3_closed_shell_sympy.py",
         "test_local_opmp3_proto.py",
         "test_local_opmp3_sympy.py",
+        "test_terf_tables_package.py",
     }
 )
 

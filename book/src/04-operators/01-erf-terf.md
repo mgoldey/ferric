@@ -265,9 +265,10 @@ exception: it is in Bohr$^{-1}$ (chapter @sec:notation, section @sec:notation-at
 The Bohr values in the table are the Å values times 0.529177 Å/Bohr for
 $\omega$ and divided by it for $r_0$.
 
-The terf and terfc integrals come from interpolation tables. They ship in
-the repository under `terf-tables/`, but the engine finds them only through
-`FERRIC_TERF_TABLE_DIR` (the input reference says where).
+The terf and terfc integrals come from interpolation tables. They are in
+the repository under `terf-tables/` and in the `ferric-terf-tables` package
+(`pip install "ferric[terf]"`). The engine uses the directory in
+`FERRIC_TERF_TABLE_DIR` if that is set, else the installed package.
 
 ## Parameters from the dissertation {#erf-terf-parameters-dissertation}
 

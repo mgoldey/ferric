@@ -40,9 +40,8 @@ the header cites a Rust test as the reference, that test is the check.
 ## Examples that need extra setup
 
 - `water-mp2v.toml`, `water-scs-mp2-2terfc.toml`, `water-attmp2-terfc.toml`
-  and any `rs-mp2-rpa` run with `attenuator = "terf"` need the tempered-erfc interpolation tables:
-  point `FERRIC_TERF_TABLE_DIR` at them. Without it these runs stop with an
-  error.
+  and any `rs-mp2-rpa` run with `attenuator = "terf"` need the terf interpolation tables
+  ([how to get them](../using/installation.md#the-terf-and-terfc-tables)). Without them these runs stop with an error.
 - `benzene-dfb3lyp-mpi.toml` is an ordinary input; its header gives the
   `--features mpi` build and the `mpirun` launch line.
 

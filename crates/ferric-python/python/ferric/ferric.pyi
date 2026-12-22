@@ -6794,7 +6794,7 @@ def run_rimp2(
     keys of the same names: `omega` (1/Angstrom, erfc, default 0.420),
     `att_r0` (Angstrom, terfc, default: the basis-aware table of ``ferric_mp2::terfc_r0``, ValueError for an untabulated basis) and `att_omega` (1/Angstrom,
     terfc only: the decoupled seam sharpness; omitted = the linked
-    1/(r0*sqrt(2))). terfc needs `FERRIC_TERF_TABLE_DIR`; with
+    1/(r0*sqrt(2))). terfc needs the terf tables (``pip install "ferric[terf]"``); with
     `integral_direct=True` it takes the same `schwarz_skip` cut as the other
     operators (`schwarz_skip=0.0` evaluates every triple). These four are a ValueError on the exact
     method (use `run_terfc_rimp2` / `run_attenuated_rimp2` there).

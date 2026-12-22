@@ -63,7 +63,7 @@ pub(crate) fn eri3_checked(
 /// (unlike the run_* wrappers, which take Angstrom units). omega in Bohr^-1,
 /// r0 in Bohr. "terfc"/"terf" with omega=None use the Dutoi-linked
 /// omega = 1/(r0*sqrt2); an explicit omega decouples them (tables cover
-/// (omega*r0)^2 <= 80; needs FERRIC_TERF_TABLE_DIR).
+/// (omega*r0)^2 <= 80; needs the terf tables).
 pub(crate) fn resolve_operator(
     name: &str,
     omega: Option<f64>,
