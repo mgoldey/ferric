@@ -49,6 +49,7 @@
 mod b_full_panels;
 mod cosx_builder;
 mod df_batches;
+mod eigensolvers;
 mod gemm_batches;
 mod grid_lr;
 mod jk_general;
@@ -4269,6 +4270,7 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySplitRiJ>()?;
     cosx_builder::register_builders(m)?;
     stored_solvers::register(m)?;
+    eigensolvers::register(m)?;
     gemm_batches::register_gemm_batches(m)?;
     store_plans::register(m)?;
     m.add_class::<PyDfMoBatches>()?;

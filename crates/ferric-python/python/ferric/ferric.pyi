@@ -9904,6 +9904,96 @@ def davidson_nonsymmetric(
     RuntimeError when it does not converge."""
     ...
 
+def davidson_casida(
+    apply_pm: Callable[
+        [NDArray[np.float64]], tuple[NDArray[np.float64], NDArray[np.float64]]
+    ],
+    diag: NDArray[np.float64],
+    n_roots: int,
+    conv_tol: float = 1e-6,
+    max_iter: int = 100,
+    max_space: int | None = None,
+    storage: str = "memory",
+) -> tuple[list[float], NDArray[np.float64], list[float], int]:
+    """The lowest ``n_roots`` positive roots of the Casida (TDDFT, BSE)
+    problem: ``apply_pm`` maps an ``(n, k)`` block ``x`` to
+    ``((A + B) x, (A - B) x)``, ``diag`` holds the orbital-energy
+    differences. Returns ``(omega, X + Y (n, n_roots), residuals,
+    iterations)`` with ``(X + Y).(X - Y) = 1``; RuntimeError when it does not
+    converge or when ``A - B`` is not positive definite."""
+    ...
+
+def augmented_hessian_step(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    gradient: NDArray[np.float64],
+    diag: NDArray[np.float64],
+    tol: float = 1e-8,
+    max_iter: int = 40,
+) -> tuple[NDArray[np.float64], NDArray[np.float64], float, int, str]:
+    """The step ``s`` of the lowest eigenpair ``(1, s)`` of
+    ``[[0, g^T], [g, H]]``, which solves ``(H - lam) s = -g`` and goes
+    downhill for an indefinite ``H`` too (the CASSCF orbital step).
+    ``matvec`` maps an ``(n, k)`` block to ``H`` times it; ``diag`` is a
+    positive approximation of ``H``'s diagonal. Returns ``(s, H s, residual,
+    products, end)``; ``end`` is ``"converged"``, or why it stopped short:
+    ``"max_iterations"``, ``"no_new_direction"``, ``"uncoupled"`` (the
+    preconditioned descent ``-g/diag``)."""
+    ...
+
+def lanczos(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    start: NDArray[np.float64],
+    wanted: int | float,
+    centre: float = 0.0,
+    conv_tol: float = 1e-8,
+    max_iter: int = 100,
+    storage: str = "memory",
+) -> tuple[list[float], NDArray[np.float64], list[float], int]:
+    """Eigenpairs of a symmetric operator farthest from ``centre``, by block
+    Lanczos from the columns of ``start``: an ``int`` ``wanted`` asks for that
+    many, a ``float`` for every pair farther than that. Farthest first.
+    ``max_iter`` counts block products. Returns ``(eigenvalues, vectors (n,
+    k), residuals, iterations)``; RuntimeError when it does not converge, or
+    when ``start`` reaches fewer pairs than asked for."""
+    ...
+
+def dense_from_operator(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    dim: int,
+    wanted: int | float,
+    centre: float = 0.0,
+    panel: int = 256,
+) -> tuple[list[float], NDArray[np.float64]]:
+    """The same eigenpairs as ``lanczos``, exact, from one dense ``eigh`` of the
+    matrix assembled ``panel`` identity columns at a time."""
+    ...
+
+def rayleigh_ritz(
+    project: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    dim: int,
+    space: int,
+    wanted: int | float,
+    centre: float = 0.0,
+    start: NDArray[np.float64] | None = None,
+) -> tuple[list[float], NDArray[np.float64], bool]:
+    """Ritz pairs of a symmetric operator known only through ``project``, which
+    maps orthonormal columns ``V`` to ``V^T A V``, on ``space`` vectors:
+    ``start`` completed with unit vectors. Returns ``(eigenvalues, vectors,
+    whole)``. Only ``whole=True`` (``space >= dim``) gives eigenpairs; a
+    projection has no residual to judge a smaller subspace by."""
+    ...
+
+def power_lower_bound(
+    matvec: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    start: NDArray[np.float64],
+    steps: int,
+) -> float | None:
+    """A lower bound on the largest eigenvalue of a symmetric positive
+    semidefinite operator: the Rayleigh quotient after ``steps`` steps of power
+    iteration. ``matvec`` maps an ``(n, 1)`` block to its product. ``None``
+    when an iterate vanishes or is not finite."""
+    ...
+
 def einsum(
     spec: str,
     *operands: NDArray[np.float64],
