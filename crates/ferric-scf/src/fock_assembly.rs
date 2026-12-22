@@ -318,6 +318,18 @@ pub(crate) struct DfKRequest {
     pub ri_k_local: Option<f64>,
 }
 
+#[cfg(test)]
+impl DfKRequest {
+    /// A request at `precision` with every route option at its default.
+    fn plain(precision: crate::df_k::RiKPrecision) -> Self {
+        Self {
+            precision,
+            gc_rotation: None,
+            ri_k_local: None,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_df_jk<'a>(
     ctx: &'a ParallelContext,
@@ -1785,11 +1797,7 @@ mod tests {
                 budget,
                 (0.0, ferric_core::gpu::DeviceSite::plain(nao)),
                 RiJPrecision::F32,
-                DfKRequest {
-                    precision: RiKPrecision::F64,
-                    gc_rotation: None,
-                    ri_k_local: None,
-                },
+                DfKRequest::plain(RiKPrecision::F64),
             )
             .unwrap()
         };
