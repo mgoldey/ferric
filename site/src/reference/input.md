@@ -369,7 +369,9 @@ run still reads `[mp2] auxbasis`. The certificate grade is capped at Smoke, exce
 cc-pVDZ-F12 (gamma = 1.0, one frozen core) equals Psi4's `tests/mp2f12-1` in every pair to 1e-9 Ha
 and in the doubles to 1e-8 (one molecule and basis). Psi4's `F12_BETA` equals `gamma` at 1.0 only: at other values Psi4 leaves out the `1/gamma` of the geminal, and its doubles differ (by 2.1 mEh for HF at 0.9). Psi4's six-Gaussian
 correlation factor is `geminal = "stg-6g"`; the default exact Slater factor is 4e-5 Ha (0.07 percent)
-from it on that water.
+from it on that water. The correction holds dense tensors of about
+40 (RIBS orbitals)^2 (occupied orbitals)^2 bytes in memory (an estimated 1.5 GB for dimethyl ether in
+cc-pVDZ-F12); a run that does not fit `[memory] budget_gb` is refused before the SCF.
 
 | Key | Type | Default | Allowed values | Notes |
 |---|---|---|---|---|
