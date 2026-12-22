@@ -9,6 +9,7 @@ use ferric_core::mol::Molecule;
 use ferric_mp2::f12_mp2::{
     certificate_grade, default_gamma, mp2_f12_correction, F12Config, F12Result, Geminal,
 };
+use ferric_scf::options::AuxBasis;
 use ferric_scf::result::ScfResult;
 use serde::Deserialize;
 
@@ -102,9 +103,10 @@ pub fn validate(cfg: &Config, kind: &str, mult: usize) -> Result<(), String> {
     // df_j_aux / df_k_aux, which bypass `jk`) or a seminumerical exchange (k_builder = "cosx")
     // makes the orbitals eigenfunctions of a different Fock operator than the exact one the
     // F12 intermediates form over the CABS.
-    // `df_*_aux_resolved` maps the exact opt-out spellings ("exact", "none", "off", ...) to "".
-    let fitted = |a: Option<String>| a.is_some_and(|s| !s.trim().is_empty());
-    if fitted(cfg.scf.df_j_aux_resolved()) || fitted(cfg.scf.df_k_aux_resolved()) {
+    // The opt-out spellings ("exact", "none", "off", ...) resolve to `AuxBasis::Off`.
+    let (j_aux, k_aux) = cfg.scf.df_aux_resolved()?;
+    let fitted = |a: &Option<AuxBasis>| matches!(a, Some(AuxBasis::Fit(_)));
+    if fitted(&j_aux) || fitted(&k_aux) {
         return Err(
             "[f12] needs the four-centre reference: [scf] df_j_aux / df_k_aux fit J/K, \
                     so the orbitals are not eigenfunctions of the exact Fock matrix the F12 \
