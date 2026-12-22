@@ -467,7 +467,7 @@ fn run_wb97x_l_v_kind(
 /// `Molecule.auto_frozen_core` reports), an int for exactly that many orbitals, or omit it to
 /// correlate every occupied orbital.
 #[pyfunction]
-#[pyo3(signature = (mol, basis_set, auxbasis, kind="b2plyp", frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, dispersion=None, unrestricted=false, lambda_=None, omega=None, scf_df_guess=None))]
+#[pyo3(signature = (mol, basis_set, auxbasis, kind="b2plyp", frozen_core=None, k_builder=None, memory_budget_gb=None, scf_max_iter=None, scf_energy_conv=None, scf_density_conv=None, scf_ri_j_precision=None, dispersion=None, unrestricted=false, lambda_=None, omega=None, scf_df_guess=None, scf_ri_k_local=None))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_double_hybrid(
     py: Python<'_>,
@@ -487,7 +487,9 @@ pub(crate) fn run_double_hybrid(
     lambda_: Option<f64>,
     omega: Option<f64>,
     scf_df_guess: Option<bool>,
+    scf_ri_k_local: Option<f64>,
 ) -> PyResult<PyDoubleHybridResult> {
+    let scf_ri_k_local = crate::scf::parse_ri_k_local(scf_ri_k_local)?;
     // `frozen_core="auto"` becomes a number here, against the molecule
     // this call will run on and with its ECP applied.
     let frozen_core = crate::frozen_core::resolve(frozen_core, &mol.inner, &basis_set.inner)?;
@@ -503,7 +505,8 @@ pub(crate) fn run_double_hybrid(
                 frozen_core,
                 k_builder,
                 memory_budget_gb,
-                conv: ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+                conv: ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv)
+                    .ri_k_local(scf_ri_k_local),
                 scf_ri_j_precision,
                 dispersion,
                 unrestricted,
@@ -549,7 +552,7 @@ pub(crate) fn run_double_hybrid(
     let cfg = rhf_config_conv(
         k_builder,
         budget_bytes_from_gb(memory_budget_gb),
-        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv),
+        ScfConv::new(scf_max_iter, scf_energy_conv, scf_density_conv).ri_k_local(scf_ri_k_local),
     )?;
     let cfg = ks_jkfit_config(cfg, dh_kind.xc_name(), ri_j_precision);
 
@@ -1343,7 +1346,7 @@ pub(crate) fn evaluate_dispersion(
     grid_radial=None, grid_angular=None, grid_prune=None,
     symmetry=false, irrep_nelec=None, guess_basis=None, guess_projection=None,
     grid_weight_cut=None, ri_j_precision=None, dm0=None, relativistic=None,
-    grid_partition=None,
+    grid_partition=None, ri_k_local=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_ksdft(
@@ -1377,6 +1380,7 @@ pub(crate) fn run_ksdft(
     dm0: Option<numpy::PyReadonlyArray2<'_, f64>>,
     relativistic: Option<&str>,
     grid_partition: Option<&str>,
+    ri_k_local: Option<f64>,
 ) -> PyResult<PyObject> {
     let _pool = crate::memory_scope::enter(memory_budget_gb);
     run_dft(
@@ -1416,7 +1420,7 @@ pub(crate) fn run_ksdft(
         relativistic,
         None,
         // run_ksdft is the frozen pre-6b surface: none of run_dft's later
-        // keywords.
+        // keywords but `ri_k_local` (and `grid_partition`, last).
         None,
         None,
         None,
@@ -1429,7 +1433,7 @@ pub(crate) fn run_ksdft(
         None,
         None,
         None,
-        None,
+        ri_k_local,
         None,
         None,
         None,

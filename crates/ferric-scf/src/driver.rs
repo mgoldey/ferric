@@ -662,7 +662,43 @@ pub(crate) fn build_df_fitters<'a>(
             r.with_ri_k_precision(stored)
         })
         .map(|r| r.with_rsh_sr_exact(env.sr_exact.is_some()));
+    if ctx.is_root() {
+        // A range-separated hybrid holds the tolerance on its two fitters.
+        let rsh = [&env.dfk_sr, &env.dfk_lr];
+        let held = df_k.as_ref().and_then(DfK::local_tol).or_else(|| {
+            rsh.into_iter()
+                .flatten()
+                .find_map(|k| k.borrow().local_tol())
+        });
+        note_unused_ri_k_local(config.ri_k_local, held);
+    }
     Ok((df_j, df_k, df_jk_route))
+}
+
+/// Set once the [`note_unused_ri_k_local`] warning has been printed.
+static RI_K_LOCAL_UNUSED_NOTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The warning, once per process, that an explicitly set `ri_k_local`
+/// (`requested`) reached an SCF whose exchange is not the pair-major RI-K
+/// route (`held`: the tolerance the ω = 0 DF-K or a range-separated
+/// hybrid's fitters hold, `None` without one): exact or COSX exchange, a
+/// pure functional, or a set-up that declined the pair-major layout. The key then changes
+/// nothing, so a caller should hear it rather than assume the local route
+/// ran. `FERRIC_RI_K_LOCAL` alone never warns. Returns whether it printed.
+pub(crate) fn note_unused_ri_k_local(requested: Option<f64>, held: Option<f64>) -> bool {
+    if requested.is_none() || held.is_some() {
+        return false;
+    }
+    if RI_K_LOCAL_UNUSED_NOTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    eprintln!(
+        "[ferric] warning: ri_k_local is set, but this SCF does not build its exchange \
+         on the pair-major RI-K route (it needs fitted exchange, RI-K, for Hartree-Fock \
+         or a hybrid, held within the memory budget), so the setting has no effect here; said once per process"
+    );
+    true
 }
 
 /// What [`build_df_fitters`] returns: RI-J, the ω = 0 RI-K, and the route

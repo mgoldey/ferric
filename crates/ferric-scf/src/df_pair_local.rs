@@ -346,16 +346,47 @@ impl PairMajor {
         })
     }
 
-    /// The groups' column bounds for factor `l` (vectors ordered by pivot AO
-    /// index, `GROUP` per group) at the factor cut `cut`.
+    /// The connected component of every AO function in the Schwarz partner
+    /// graph, numbered by its lowest function: fragments too far apart to
+    /// share a surviving pair are separate components.
+    fn partner_components(&self) -> Vec<usize> {
+        let n = self.layout.nao;
+        let mut parent: Vec<usize> = (0..n).collect();
+        fn root(parent: &mut [usize], mut x: usize) -> usize {
+            while parent[x] != x {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            x
+        }
+        for mu in 0..n {
+            for &nu in self.layout.partners(mu) {
+                let (a, b) = (root(&mut parent, mu), root(&mut parent, nu as usize));
+                if a != b {
+                    parent[a.max(b)] = a.min(b);
+                }
+            }
+        }
+        (0..n).map(|mu| root(&mut parent, mu)).collect()
+    }
+
+    /// The groups' column bounds for factor `l` at the factor cut `cut`: the
+    /// vectors ordered by the partner component of their pivot AO, then by
+    /// pivot AO index, `GROUP` per group, and no group spans two components.
+    /// A density over separated fragments is block diagonal, so each vector
+    /// lives on one fragment, and the groups, their screen and their error
+    /// are then each fragment's own whatever the fragments' orbital counts.
     fn group_bounds(&self, l: &Array2<f64>, piv: &[usize], cut: f64) -> Vec<GroupBounds> {
         let norms = self.column_norms();
+        let comp = self.partner_components();
         let mut order: Vec<usize> = (0..piv.len()).collect();
-        order.sort_by_key(|&k| (piv[k], k));
+        order.sort_by_key(|&k| (comp[piv[k]], piv[k], k));
         let n = l.nrows();
-        order
-            .chunks(GROUP)
-            .collect::<Vec<_>>()
+        let mut chunks: Vec<&[usize]> = Vec::new();
+        for run in order.chunk_by(|&a, &b| comp[piv[a]] == comp[piv[b]]) {
+            chunks.extend(run.chunks(GROUP));
+        }
+        chunks
             .into_par_iter()
             .map(|vecs| {
                 let (mut lt, mut lf, mut ld) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
