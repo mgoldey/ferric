@@ -167,4 +167,4 @@ mpi = "0.7"
 cudarc = { version = "0.19", default-features = false, features = [
     "std", "driver", "cublas", "cublaslt", "cusolver", "nvrtc", "dynamic-loading", "cuda-12000",
 ] }
-libloading = "0.8"
+libloading = "0.9"
