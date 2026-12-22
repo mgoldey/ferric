@@ -451,6 +451,28 @@ fn par_ok(work: usize) -> bool {
     work >= PAR_KERNEL_MIN_ELEMS && Exec::kernel().fans_out()
 }
 
+/// `row(i, out_i)` for every `len`-long row of `out`: in order here, or as tiles
+/// of `rows_per_tile` rows when `parallel`.
+fn for_each_row(
+    out: &mut [f64],
+    len: usize,
+    rows_per_tile: usize,
+    parallel: bool,
+    row: impl Fn(usize, &mut [f64]) + Sync + Send,
+) {
+    let run = |(t, rows): (usize, &mut [f64])| {
+        for (j, o) in rows.chunks_mut(len).enumerate() {
+            row(t * rows_per_tile + j, o);
+        }
+    };
+    let tiles = out.chunks_mut(rows_per_tile * len).enumerate();
+    if parallel {
+        Exec::kernel().tiles_into(tiles.collect(), run);
+    } else {
+        tiles.for_each(run);
+    }
+}
+
 /// `out[b] = alpha * l[b] * r[b] + beta * out[b]` for the (nb, 1, 1) x
 /// (nb, 1, 1) views of a contraction with no free and no contracted extent
 /// (`ij,ij->ij`). A single rounding of the product when `alpha == 1`.
@@ -464,26 +486,23 @@ fn hadamard_into(
     use ndarray::Axis;
     let l1 = l3.index_axis(Axis(2), 0).index_axis_move(Axis(1), 0);
     let r1 = r3.index_axis(Axis(2), 0).index_axis_move(Axis(1), 0);
-    let mut o1 = ndarray::ArrayViewMut1::from_shape(out.len(), out).expect("1-d out");
-    if par_ok(o1.len()) {
-        let chunk = o1.len().div_ceil(ELEMENTWISE_TILES).max(4096);
-        let parts: Vec<_> = o1
-            .axis_chunks_iter_mut(Axis(0), chunk)
-            .zip(l1.axis_chunks_iter(Axis(0), chunk))
-            .zip(r1.axis_chunks_iter(Axis(0), chunk))
-            .collect();
-        Exec::kernel().tiles_into(parts, |((mut o, l), r)| {
-            hadamard_chunk(&mut o, &l, &r, alpha, beta)
-        });
-    } else {
-        hadamard_chunk(&mut o1, &l1, &r1, alpha, beta);
+    let mut o1 = ndarray::ArrayViewMut1::from(out);
+    if !par_ok(o1.len()) {
+        return hadamard_chunk(o1, l1, r1, alpha, beta);
     }
+    let chunk = o1.len().div_ceil(ELEMENTWISE_TILES).max(4096);
+    let parts: Vec<_> = o1
+        .axis_chunks_iter_mut(Axis(0), chunk)
+        .zip(l1.axis_chunks_iter(Axis(0), chunk))
+        .zip(r1.axis_chunks_iter(Axis(0), chunk))
+        .collect();
+    Exec::kernel().tiles_into(parts, |((o, l), r)| hadamard_chunk(o, l, r, alpha, beta));
 }
 
 fn hadamard_chunk(
-    o: &mut ndarray::ArrayViewMut1<f64>,
-    l: &ndarray::ArrayView1<f64>,
-    r: &ndarray::ArrayView1<f64>,
+    o: ndarray::ArrayViewMut1<f64>,
+    l: ndarray::ArrayView1<f64>,
+    r: ndarray::ArrayView1<f64>,
     alpha: f64,
     beta: f64,
 ) {
@@ -520,19 +539,9 @@ fn outer_into(l3: &ArrayView3<f64>, r3: &ArrayView3<f64>, out: &mut [f64], alpha
             }
         }
     };
-    let rows_per_task = (PAR_KERNEL_MIN_ELEMS / rf.max(1)).max(1);
-    if par_ok(out.len()) {
-        let tiles = out.chunks_mut(rows_per_task * rf).enumerate().collect();
-        Exec::kernel().tiles_into(tiles, |(t, chunk): (usize, &mut [f64])| {
-            for (j, o) in chunk.chunks_mut(rf).enumerate() {
-                row(t * rows_per_task + j, o);
-            }
-        });
-    } else {
-        for (idx, o) in out.chunks_mut(rf).enumerate() {
-            row(idx, o);
-        }
-    }
+    let rows_per_tile = (PAR_KERNEL_MIN_ELEMS / rf.max(1)).max(1);
+    let parallel = par_ok(out.len());
+    for_each_row(out, rf, rows_per_tile, parallel, row);
 }
 
 /// `out[b] = alpha * sum_k l[b, k] * r[b, k] + beta * out[b]`: a batch of dot
@@ -628,26 +637,17 @@ fn batched_dot_into(
             .expect("gathered (nb, k)");
         ro.view()
     };
-    let row = |b: usize, o: &mut f64| {
+    let row = |b: usize, o: &mut [f64]| {
         let x = lv.index_axis(Axis(0), b);
         let y = rv.index_axis(Axis(0), b);
         let (xs, ys) = match (x.as_slice(), y.as_slice()) {
             (Some(xs), Some(ys)) => (xs, ys),
             _ => unreachable!("rows are unit-stride in k by construction"),
         };
-        axpby(alpha, dot_kernel(xs, ys), beta, o);
+        axpby(alpha, dot_kernel(xs, ys), beta, &mut o[0]);
     };
-    if parallel {
-        let rows = (PAR_KERNEL_MIN_ELEMS / 8 / k.max(1)).max(1);
-        let tiles = out.chunks_mut(rows).enumerate().collect();
-        Exec::kernel().tiles_into(tiles, |(t, chunk): (usize, &mut [f64])| {
-            for (j, o) in chunk.iter_mut().enumerate() {
-                row(t * rows + j, o);
-            }
-        });
-    } else {
-        out.iter_mut().enumerate().for_each(|(b, o)| row(b, o));
-    }
+    let rows_per_tile = (PAR_KERNEL_MIN_ELEMS / 8 / k.max(1)).max(1);
+    for_each_row(out, 1, rows_per_tile, parallel, row);
 }
 
 /// `sum_i x[i] * y[i]` over contiguous slices: 8 independent partial sums (so
