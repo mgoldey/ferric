@@ -600,8 +600,21 @@ fn widest_of_all(job: &Job, c: Candidate, elems: usize) -> (usize, usize) {
 fn the_width_search_is_the_search_over_every_width() {
     let mut r = Lcg(29);
     let mut stepped = 0;
-    for round in 0..1500 {
-        let job = random_job(&mut r, if round % 3 == 0 { GEMM_K_BLOCK } else { 4 });
+    let random = (0..1500)
+        .map(|round| random_job(&mut r, if round % 3 == 0 { GEMM_K_BLOCK } else { 4 }))
+        .collect::<Vec<_>>();
+    // Batched dots across the length where they stop copying.
+    let around = (60..140).flat_map(|n| {
+        let job = |spec, shapes: [&[usize]; 2]| {
+            Job::new(spec, &shapes, &Placements::memory(2), GEMM_K_BLOCK).unwrap()
+        };
+        [
+            job("kij,kij->ij", [&[3, n, 2], &[3, n, 2]]),
+            job("kx,kx->x", [&[5, n], &[5, n]]),
+            job("kxl,lnk->xn", [&[8, n, 3], &[3, 6, 8]]),
+        ]
+    });
+    for job in random.into_iter().chain(around) {
         for c in job.candidates() {
             let costs: Vec<Cost> = (1..=c.max).map(|m| job.sized(c, m).cost).collect();
             let peaks: Vec<usize> = costs.iter().map(Cost::peak).collect();
