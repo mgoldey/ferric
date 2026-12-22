@@ -428,16 +428,15 @@ so compare within a row):
 The scaling gain is on extended systems: on these chains the reduction grows
 about N² against the dense route's N⁴, so RI-K per iteration at 144 atoms
 went from 14.5 s to 1.5 s in earlier same-box runs. The auxiliary index stays
-global; fitting each pair from nearby auxiliary functions only is separate
-work.
+global here; `ri_k_local_aux` (below) bounds it too.
 
 **Related methods.** The closest published method is the LK exchange of
 Aquilante, Pedersen & Lindh (2007, MOLCAS/OpenMolcas): Cholesky orbitals with
 Cholesky or density-fitted integrals and per-element screening bounds. The
 CDD factor and its locality are from Zienau, Clin, Doser & Ochsenfeld (2009),
 and its use inside a density-fitted contraction from RI-CDD-MP2 (Maurer, Clin
-& Ochsenfeld 2014). Local density fitting of the auxiliary index, which this
-route does not do, is in Polly, Werner, Manby & Knowles (2004), Sodt, Subotnik
+& Ochsenfeld 2014). Local density fitting of the auxiliary index, which only
+`ri_k_local_aux` does, is in Polly, Werner, Manby & Knowles (2004), Sodt, Subotnik
 & Head-Gordon (2006) and Köppl & Werner (2016); occ-RI-K (Manzer et al. 2015)
 and concentric atomic density fitting (CADF-K, Hollman, Schaefer & Valeev)
 compress K in other ways. The attenuated (erfc) fitting metric (Jung, Sodt,
@@ -505,6 +504,95 @@ the kept-modes one by 7e-14).
   pair-major layout and the guess iteration. A 27-water block (81 atoms) needs
   11.5 GB for the two tensors, did not fit, and ran as before (261 s unset,
   274 s set).
+
+### Nearby auxiliary fits (`ri_k_local_aux`)
+
+Off by default. `[scf] ri_k_local_aux = true` beside `ri_k_local = <tol>`
+(library `RhfConfig::with_ri_k_local_aux`; `FERRIC_RI_K_LOCAL_AUX=1` with
+`FERRIC_RI_K_LOCAL`) also makes the fit local. Without a tolerance it is an
+error. It covers Hartree–Fock and global hybrids, closed and open shell, on one
+MPI rank; range-separated hybrids keep the `ri_k_local` route.
+
+**What it does.** Local RI-K still lets every group of density vectors meet
+every auxiliary function. Here a group of up to five neighbouring Cholesky
+vectors is fitted, in the Coulomb metric, with the auxiliary functions of a
+domain around it only, and `K = Σ_g Z_gᵀ Z_g`. This is the local density
+fitting of Polly, Werner, Manby & Knowles (2004) with Cholesky vectors of the
+density in place of localized orbitals. An auxiliary atom's distance is counted
+from the group's whole support, further by 1 Å for each factor of e that the
+nearest support atom's weight lies below the largest. No three-index tensor of
+the molecule is formed: the integrals each domain needs are kept while the
+memory budget has room and recomputed beyond that. J is built separately, from a
+stored tensor while that takes at most half the budget and by Split-RI-J beyond.
+
+**The sign of the error is known.** A smaller domain is an orthogonal
+projection of the same fit, so `K_global − K` and `K` are both positive
+semidefinite. The energy therefore lies above the global fit's for every
+density, up to the truncation bound below, and the collapse that robust
+pair-atomic fits can suffer (Merlot et al. 2013) cannot happen.
+
+**The size of the error is measured, not proven.** Half of `tol` goes to the
+truncation of the density factor and carries a rigorous bound like the one
+above. The other half goes to the fit, and that half is an estimate: with the
+functions ordered by distance, each build knows exactly what every 1 Å shell of
+its domains adds to the exchange energy, and takes the outermost 3 Å, scaled by
+what an earlier, wider build of the same run measured, for what lies beyond. A
+build whose estimate exceeds its half runs again with wider domains. The radius
+is thus set by `tol` and not by the user. While the density still moves by more
+than 0.01 (largest element) the fit may miss its half by up to 1000 times;
+builds near convergence may not. If a rigorous bound matters more than the cost,
+use `ri_k_local` alone.
+
+**When it is used.** On a compact molecule a domain is most of the molecule and
+this route is slower than the global fit (about six times per build on a 3×3×3
+block of 27 waters), so it is taken only when the auxiliary functions within
+9 Å of an atom are at most a sixth of the basis, averaged over the atoms: about
+48 waters in a chain. Everything else runs as with `ri_k_local` alone.
+
+Measured, PBE0 / def2-SVP / `def2-universal-jkfit`, water chains 2.85 Å apart,
+`energy_conv = 1e-8`, `density_conv = 1e-7`, CLI, 4 threads, 15 GB of memory
+(2026-12-22; whole-run wall times on a shared box: up to 64 waters the four runs
+of a row were made one after another, and repeats at other times differ by up
+to 25%; error against `ri_k_local` alone, whose own error is below 1e-10 Ha):
+
+| waters (atoms) | `tol` 1e-5: `ri_k_local` alone | nearby | error | `tol` 1e-6: `ri_k_local` alone | nearby | error |
+|---|---|---|---|---|---|---|
+| 48 (144) | 51 s | 41 s | +4.8e-7 Ha | 59 s | 60 s | +4.8e-8 Ha |
+| 64 (192) | 110 s | 73 s | +6.7e-7 Ha | 117 s | 116 s | +4.9e-8 Ha |
+| 96 (288) | needs 230 GB of disk | 200-253 s | no reference | needs 230 GB of disk | 263 s | no reference |
+| 128 (384) | not run | 428 s | no reference | not run | not run | not run |
+
+The gain is the reach: K's integrals took 2.5 GB at 96 waters, where the global
+fit's tensor does not fit. While that tensor fits in memory, `ri_k_local` alone
+is as fast at `1e-6` and has the smaller error.
+
+- **Scaling.** The exchange contraction is linear: with `tol` = 3e-7 Ha per
+  water it takes 0.46, 0.96, 1.53 and 1.96 s per build at 32, 64, 96 and 128
+  waters (N^1.05). At one `tol` for the whole molecule the domains widen
+  slowly with it (N^1.3 from 48 to 128 waters at `1e-5`). Whole runs are not
+  linear. Planning the groups (dense matrix products and the pivoted Cholesky
+  factor) grows as N^2.4 and takes 0.9 s of a 3 s build at 128 waters;
+  Split-RI-J is nearly quadratic and costs more than K from 96 waters on
+  (11 s per build at 128); diagonalization is cubic.
+- **Extensivity.** With `tol` = 3e-7 Ha per water the error per water is
+  7.8e-9, 8.7e-9 and 1.05e-8 Ha at 16, 32 and 64 waters.
+- **Size consistency.** A 14-water chain with an N₂ at its end has 77 occupied
+  orbitals, which do not fill groups of five. Alone it loses 3.355e-7 Ha at
+  `1e-5`; two of them at `2e-5` lose 6.712e-7 Ha 60 Å apart, twice that to
+  2e-10 Ha, and 6.888e-7 Ha 14 Å apart. No group spans two pieces of the
+  Schwarz pair graph. As for `ri_k_local`, additivity holds to within `tol` and
+  not exactly: the tolerance, the radius and the gate are the whole molecule's.
+- **Smoothness.** Moving one water of a 16-water chain by 0.2 Å in 0.02 Å steps
+  at `tol = 1e-5` changes the error from 4.05e-7 to 3.96e-7 Ha, with no step
+  above 3e-9 Ha.
+- **Open shell.** The 16-water chain cation (UKS PBE0, doublet) at
+  `tol = 1e-5`: +2.5e-6 Ha, 79 iterations against 73.
+
+The runs below 48 waters had the gate lifted, which an input cannot do.
+
+Runs set to take Newton, augmented-Hessian or TRAH steps, or to check or descend
+a stability, keep the `ri_k_local` route: their solvers need one linear
+operator, and here every density picks its own domains.
 
 ## Dispersion correction: D3(BJ)
 
