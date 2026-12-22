@@ -87,20 +87,37 @@ impl WorkerWidth {
         )
     }
 
+    /// The width narrowed to the scratch `free_bytes` hold, at least one
+    /// worker: for scratch beside a pool that must not refuse the run.
+    pub fn within(self, free_bytes: usize) -> Self {
+        let fit = free_bytes
+            .checked_div(self.per_worker_bytes)
+            .map_or(usize::MAX, |w| w.max(1));
+        Self {
+            width: self.width.min(fit),
+            ..self
+        }
+    }
+
+    /// The workers whose scratch is live at once while `n` tasks run in waves
+    /// of [`WorkerWidth::wave_len`].
+    pub fn live_workers(&self, what: &'static str, n: usize) -> usize {
+        if n <= 1 {
+            1
+        } else {
+            self.run_width(what).min(n)
+        }
+    }
+
     /// Charge the process pool with what `n` tasks hold at the width they run
-    /// at ([`WorkerWidth::run_width`]).
+    /// at ([`WorkerWidth::live_workers`]).
     pub fn charge(
         &self,
         label: &str,
         what: &'static str,
         n: usize,
     ) -> Result<Reservation, FerricError> {
-        let run = if n <= 1 {
-            1
-        } else {
-            self.run_width(what).min(n)
-        };
-        pool::reserve_global(label, self.bytes_at(run))
+        pool::reserve_global(label, self.bytes_at(self.live_workers(what, n)))
     }
 
     /// No budget-derived narrowing: every worker of the pool runs. The width
