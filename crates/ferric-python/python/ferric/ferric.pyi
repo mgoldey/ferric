@@ -586,6 +586,9 @@ def run_qmmm(
 
     xc is required for "rks"/"uks" and rejected for "rhf"/"uhf".
 
+    An SCF that does not converge within max_iter raises ConvergenceError, for all four
+    methods; no energy or forces are returned from it.
+
     mm_topology, if given, adds ferric-mm's AMBER-form force field under the additive QM/MM
     convention (MM-MM bonded/nonbonded + QM-MM Lennard-Jones; no QM-MM Coulomb, already inside
     the embedding). QM-MM Lennard-Jones follows the topology's own exclusion rules across the
