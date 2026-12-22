@@ -2060,7 +2060,8 @@ mod tests {
 
     /// The tier of a raw tensor (unpacked, packed, spilled) does not move a bit
     /// of J, for one density and for several, while the sum over all `n²`
-    /// columns that the unpacked tier used to take does move it.
+    /// columns that the unpacked tier used to take does move it. J itself has
+    /// one budget throughout: only the tensor's sets the tier.
     #[test]
     fn j_has_the_same_bits_whether_the_tensor_was_built_unpacked_packed_or_spilled() {
         let mol = alkane(3);
@@ -2088,7 +2089,7 @@ mod tests {
                 raw.is_spilled_for_test(),
             ));
             let mut dfj =
-                DfJ::from_source(raw, op, &dfbs, budget, None, RiJPrecision::F64).unwrap();
+                DfJ::from_source(raw, op, &dfbs, 1 << 30, None, RiJPrecision::F64).unwrap();
             let mut one = Array2::zeros((n, n));
             dfj.build(&ds[0], &mut one).unwrap();
             let many = dfj.build_many(&refs).unwrap();

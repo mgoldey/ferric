@@ -30,6 +30,7 @@
 //!   scratch disk and recomputed, and the stores really moved.
 
 pub mod compare;
+pub mod heap;
 pub mod molecules;
 pub mod paths;
 pub mod pool;

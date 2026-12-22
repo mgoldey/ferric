@@ -97,8 +97,8 @@ fn spill_read_bytes(rows: usize, nao: usize) -> usize {
     rows.saturating_mul(row).saturating_mul(8)
 }
 
-/// [`spill_block_naux_for`], for a spill or recompute source about to run at
-/// that width over `rows` aux rows: a collapse to one aux row per block is
+/// [`spill_block_naux_for`], at most `rows`, for a spill or recompute source
+/// about to run at that width over `rows` aux rows: a collapse to one aux row per block is
 /// reported ([`ferric_core::memory::warn_width_collapsed`]). Probes and plans
 /// call [`spill_block_naux_for`] itself.
 fn running_spill_block_naux(budget_bytes: usize, nao: usize, rows: usize) -> usize {
@@ -112,7 +112,7 @@ fn running_spill_block_naux(budget_bytes: usize, nao: usize, rows: usize) -> usi
             "one auxiliary row per block, every pass",
         );
     }
-    block
+    block.min(rows.max(1))
 }
 
 /// The tier [`ThreeIndexSource::build_band`] takes for a band of `band` aux
@@ -1542,7 +1542,7 @@ impl ThreeIndexSource {
         // Over budget: one resident block, rebuilt per pass. `spill_block_naux_for`
         // is reused for the width; only ONE block is live here (versus two on the
         // spill pipeline), so that sizing is conservative for this backend.
-        let block_naux = running_spill_block_naux(budget_bytes, nao, naux).min(naux.max(1));
+        let block_naux = running_spill_block_naux(budget_bytes, nao, naux);
         // Charge only the ONE live block this backend holds -- not the full
         // tensor, which it never materialises.
         let _charge = charge_three_index_soft(
@@ -1855,7 +1855,7 @@ impl ThreeIndexSource {
         // read-back pass holds, so that is what is charged.
         let _charge = charge_three_index_soft(
             "DF 3-index (P|mn) spill scratch",
-            spill_read_bytes(block_naux.min(band), nao),
+            spill_read_bytes(block_naux, nao),
         );
         let scratch = unallocated_block(nao);
         Ok(Self {
@@ -2678,7 +2678,8 @@ impl ThreeIndexSource {
         let band = self.band_naux();
         let band_p0 = self.band_p0;
         let nao = self.nao;
-        let step = self.block_naux.max(1);
+        // Never a block larger than the band: the scratch is allocated at `step`.
+        let step = self.block_naux.clamp(1, band.max(1));
         match &mut self.backend {
             Backend::InCore(eri) => stream_in_core(eri, band, band_p0, step, f),
             Backend::InCorePairScreened { .. } => Err(FerricError::General(

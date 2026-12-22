@@ -1112,8 +1112,7 @@ fn precision_code(p: RiJPrecision) -> f64 {
 /// rank reads f32, the ranks agree to the bit and the energy is the one-rank
 /// f32 energy to 1e-10 Ha (the bound of the band-sum order, as in
 /// `mpi_pair_major_ri_j_precision_is_the_same_on_every_layout`), which is not
-/// the f64 one. At np 1 the short budget is the whole run's, set by the
-/// user, and picks Split-RI-J: f64, recorded as such.
+/// the f64 one. At np 1 the short budget is the whole run's.
 #[test]
 fn mpi_pair_major_an_f32_ri_j_one_rank_cannot_hold_is_f32_on_every_rank() {
     let _watchdog = Watchdog::start(std::time::Duration::from_secs(300));
@@ -1177,20 +1176,14 @@ fn mpi_pair_major_an_f32_ri_j_one_rank_cannot_hold_is_f32_on_every_rank() {
             (one_f32.energy - one_f64.energy).abs() > 1e-9,
             "{route}: f32 and f64 RI-J agree: the energies cannot tell them apart"
         );
-        let (code, reference) = if world.size > 1 {
-            (32.0, one_f32.energy)
-        } else {
-            (64.0, one_f64.energy)
-        };
         assert!(
-            p_hi == code && p_lo == code,
-            "{route}: the ranks read f{p_lo} .. f{p_hi}, expected f{code} on every rank"
+            p_hi == 32.0 && p_lo == 32.0,
+            "{route}: the ranks read f{p_lo} .. f{p_hi}, expected f32 on every rank"
         );
-        assert_eq!(
-            short
+        assert!(
+            !short
                 .ri_j_detail
                 .ends_with("f64 tensor storage (requested f32: explicit)"),
-            world.size == 1,
             "{route}: the certificate says {}",
             short.ri_j_detail
         );
@@ -1199,10 +1192,11 @@ fn mpi_pair_major_an_f32_ri_j_one_rank_cannot_hold_is_f32_on_every_rank() {
             "{route}: the ranks disagree ({e_lo:.15} .. {e_hi:.15})"
         );
         assert!(
-            (short.energy - reference).abs() <= 1e-10,
-            "{route}: {} ranks give {:.15}, one rank {reference:.15}",
+            (short.energy - one_f32.energy).abs() <= 1e-10,
+            "{route}: {} ranks give {:.15}, one rank {:.15}",
             world.size,
             short.energy,
+            one_f32.energy,
         );
     }
 }
