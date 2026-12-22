@@ -469,6 +469,20 @@ pub fn b_full_residency(
 /// `b_full` panels [`b_full_residency`] sizes for.
 const B_FULL_LIVE_PANELS: usize = 3;
 
+/// The least bytes `b_full` runs in under the storage policy: its narrowest
+/// live panels, or the whole tensor under `storage = "memory"`.
+pub(crate) fn b_full_least_bytes(naux: usize, nmo: usize) -> Result<usize, FerricError> {
+    use ferric_tensors::store::{storage_policy, StoragePolicy};
+    let rows = match storage_policy()? {
+        StoragePolicy::Memory => nmo,
+        _ => (B_FULL_LIVE_PANELS * crate::zvector::IMAT_ROW_BLOCK).min(3 * nmo),
+    };
+    Ok(rows
+        .saturating_mul(naux)
+        .saturating_mul(nmo)
+        .saturating_mul(8))
+}
+
 /// How `budget` divides between the AO source `(naux, nao²)` and the `b_full`
 /// on `nmo` orbitals streamed out of it, beside `resident` bytes
 /// ([`crate::mo_factors::split_ao_source`]). Every caller that holds both
@@ -955,7 +969,8 @@ fn orbital_gradient_solver_frame(
         nvir,
     } = *orb;
     let b = acc.time("gradient: b_full and its B blocks", || {
-        gradient_b_blocks(ao, &point.c_sc, orb, budget_bytes, rss_probe)
+        let beside = b_block_stage_bytes(ao.naux(), orb);
+        gradient_b_blocks(ao, &point.c_sc, orb, beside, budget_bytes, rss_probe)
     })?;
     // t2 as occupied slabs placed beside the B blocks and the gradient
     // intermediates: whole in memory when it fits (one panel, the bits of
@@ -1054,14 +1069,15 @@ fn oo_source_budget((naux, nao): (usize, usize), orb: &OrbitalSpace, budget: usi
 /// The B blocks the orbital gradient reads ([`GradientB`](crate::orbital_gradient_gemm::GradientB)),
 /// copied out of `b_full` on `c` held as MO-row panels
 /// ([`OoRiMp2AoTensors::b_full_panels`]) placed by [`b_full_residency`]
-/// beside the blocks, the point's `b_ov` and the AO source: whole in memory
-/// when it fits (one pass, the bits of [`compute_b_full_mo_with`]), else on
-/// disk or recomputed in panels.
-/// `b_full` is dropped here, before the amplitudes are built.
-fn gradient_b_blocks(
+/// beside the AO source and `beside` bytes (the blocks and whatever else the
+/// caller holds): whole in memory when it fits (one pass, the bits of
+/// [`compute_b_full_mo_with`]), else on disk or recomputed in panels.
+/// `b_full` is dropped here. The open-shell gradient calls it once per spin.
+pub(crate) fn gradient_b_blocks(
     ao: &OoRiMp2AoTensors,
     c: &Array2<f64>,
     orb: &OrbitalSpace,
+    beside: usize,
     budget_bytes: usize,
     rss_probe: bool,
 ) -> Result<crate::orbital_gradient_gemm::GradientB, FerricError> {
@@ -1073,7 +1089,7 @@ fn gradient_b_blocks(
         first_occ,
     } = *orb;
     let (naux, nmo) = (ao.naux(), c.ncols());
-    let resident = b_block_stage_bytes(naux, orb).saturating_add(ao.source_bytes());
+    let resident = beside.saturating_add(ao.source_bytes());
     let residency = b_full_residency(naux, nmo, resident, budget_bytes)?;
     // Soft: the bytes the store holds in memory (all of `b_full`, or one
     // panel being read or produced), while the blocks are copied out.

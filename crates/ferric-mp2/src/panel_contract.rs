@@ -139,7 +139,7 @@ fn dress_bands(
         let mo = ao.mo_rows((q0, q1), coeffs)?;
         for (p0, out) in bands.iter_mut() {
             let band = (*p0, *p0 + out.nrows());
-            dress.chunk(m, band, (q0, q1), &mo.view(), out);
+            dress.chunk(m, band, (q0, q1), &mo.view(), out.view_mut());
         }
     }
     Ok(())

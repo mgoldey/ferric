@@ -107,6 +107,13 @@ is formed in one pass over it per iteration, so a run on disk reads
 bits wherever these tensors live. `[memory] storage = "memory"` forbids the
 move; `dense` then needs everything in memory at once.
 
+The other closed-shell methods here follow the same setting. The (T) triples
+read (ia|bc) in blocks of virtual triples, so a block is read once and serves
+many triples. LinLCCD (exact and local), DLPNO-LinLCCD and the FNO truncation
+move the AO three-index tensor of their setup. LinLCCD(hh) needs no iterations
+and solves its amplitudes a panel of virtuals at a time; what stays in memory
+is the amplitude array itself, 8·n<sub>o</sub>²·n<sub>v</sub>² bytes.
+
 Both routes contract over packed pairs. Because τ<sub>ij</sub><sup>cd</sup> =
 τ<sub>ji</sub><sup>dc</sup> and W<sub>abcd</sub> = W<sub>badc</sub>, the
 ladder splits into one GEMM over the pairs a ≤ b, c ≤ d, i ≤ j that are

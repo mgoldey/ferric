@@ -222,7 +222,7 @@ $$R_{ij}^{ab} = (ia|jb) + \sum_{kl} W_{ij,kl}\,T_{kl}^{ab}
 + \sum_{cd}(ac|bd)\,T_{ij}^{cd},\qquad W_{ij,kl} = (ik|jl) = \sum_P B^P_{ik}B^P_{jl}.$$
 
 - $(ia|jb) = \sum_P B^P_{ia}B^P_{jb}$ is one GEMM, built once.
-- The hh ladder is one GEMM per iteration: $W$ as an $n_o^2\times n_o^2$
+- The hh ladder of `full` is one GEMM per iteration: $W$ as an $n_o^2\times n_o^2$
   matrix times $T$ as $n_o^2\times n_v^2$, accumulated into $R$ in place,
   $n_o^4n_v^2$ flops. $W$ ($n_o^4$) is built once from $B_{oo}$.
 - The pp ladder is the closed-shell CCSD particle–particle machinery of
@@ -270,11 +270,57 @@ $$R_{ij}^{ab} = (ia|jb) + \sum_{kl} W_{ij,kl}\,T_{kl}^{ab}
 >
 > <!-- verified: id=cc.linlccd.closed-shell-ri; script=scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py; claim=8; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd; rust_test=ferric-cc/tests/linlccd_closed_shell.rs::closed_shell_matches_spin_orbital_every_variant; registry=linlccd -->
 
-**Memory.** Every $n_o^2n_v^2$ tensor is 16 times smaller than its
+### The direct solution for hh {#linlccd-hh-direct}
+
+Without the pp ladder the working equation couples only the occupied pairs:
+each $(a,b)$ is a linear system of its own, and all of them share one matrix,
+
+$$\sum_{kl}\bigl[M_{ij,kl} - (\varepsilon_a+\varepsilon_b)\,\delta_{ij,kl}\bigr]T_{kl}^{ab} = (ia|jb),\qquad
+M_{ij,kl} = (\varepsilon_i+\varepsilon_j)\,\delta_{ij,kl} - (ik|jl).$$
+
+$M$ is symmetric. With $M = U\lambda U^T$ the solution is
+
+$$T^{ab}_{ij} = \sum_\kappa U_{ij,\kappa}\,
+\frac{\sum_{kl}U_{kl,\kappa}\,(ka|lb)}{\lambda_\kappa - \varepsilon_a - \varepsilon_b}.$$
+
+`hh` is solved this way (`ferric-cc/src/linlccd_hh_direct.rs::solve`): one
+eigendecomposition of size $n_o^2$ and two $n_o^4n_v^2$ GEMMs, where an
+iteration spends one such GEMM per step. `drivers-only` has diagonal $M$ and
+is $T = (ia|jb)/D$. There is no convergence threshold: `max_iter` and
+`energy_conv` are read by `full` only. The solution is the ground-state one
+while every denominator is negative, $\lambda_{\max} < 2\varepsilon_{\rm LUMO}$;
+otherwise the run stops with an error.
+
+The $(a,b)$ are independent, so $(ia|jb)$ is formed from $B_{ov}$, solved and
+dropped for a panel of virtuals $a$ at a time. The energy stays inside a
+panel because $T_{ij}^{ba} = T_{ji}^{ab}$.
+
+> **Verified equation {#eq:cc-linlccd-hh-direct}** · the eigenvector solution is the spin-orbital LinLCCD(hh)
+>
+> On the random RI integrals of claim 6, the transcribed direct solution
+> gives the spin-orbital energy and $\alpha\beta$ amplitudes for `hh` and
+> `drivers-only` at every panel height.
+>
+> | | |
+> |---|---|
+> | Proof | `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py`, claim 9 |
+> | Negative control | $(ij\|kl)$ for $(ik\|jl)$ in $M$; the runner's mutation of the exchange part of the energy |
+> | Runner | `crates/ferric-python/tests/test_derivation_scripts.py` |
+> | Code | `ferric-cc/src/linlccd_hh_direct.rs::solve` |
+> | Code test | `closed_shell_matches_spin_orbital_every_variant` in `crates/ferric-cc/tests/linlccd_closed_shell.rs` |
+>
+> <!-- verified: id=cc.linlccd.hh-direct; script=scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py; claim=9; runner=crates/ferric-python/tests/test_derivation_scripts.py; code=ferric-cc/src/linlccd_hh_direct.rs::solve; rust_test=ferric-cc/tests/linlccd_closed_shell.rs::closed_shell_matches_spin_orbital_every_variant; registry=linlccd -->
+
+**Memory.** The direct solution holds $T$ ($n_o^2n_v^2$, the result), $B_{ov}$,
+$U$ ($n_o^4$) and the panel buffers: two more arrays of the size of $T$ when
+they fit, else three of $n_o^2\,n_v$ times the panel height, which the budget
+sets. At $n_o = 30$, $n_v = 900$ that runs in 8 GB, 5.8 GB of it $T$.
+
+For `full`, every $n_o^2n_v^2$ tensor is 16 times smaller than its
 spin-orbital counterpart, no antisymmetrized block is stored, and `Full`
 holds at most the packed rows (about $n_v^4/2$ against $(2n_v)^4 = 16n_v^4$),
 or under the RI route none. The plan
-(`ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd_memory_plan`) charges as resident
+(`ferric-cc/src/linlccd_closed_shell.rs::cs_linlccd_memory_plan`) then charges as resident
 $(ia|jb)$, $D$, $T$, $R$ and the DIIS step's three columns
 ($7n_o^2n_v^2$), $W$ ($n_o^4$), the pp operand and the DIIS history
 ($2n\,n_o^2n_v^2$ for depth $n$); as transients the setup (`eri3_ao` and the
@@ -284,18 +330,24 @@ that fits, then one vector less, down to plain Jacobi with no history (a
 warning says so), and refuses only when even that does not fit; the CLI
 makes the same decision from the shapes before the SCF.
 
+For every variant the AO tensor `eri3_ao` moves to scratch disk, or is
+recomputed in rows, when the setup does not fit beside it or
+`[memory] storage` says so; the `full` DIIS history moves to disk. The energy
+has the same bits either way.
+
 ## The algorithm {#linlccd-algorithm}
 
 | Step | Quantity | Cost | Function |
 |---|---|---|---|
 | 1 | RHF; $B^P_{ov}$, $B^P_{oo}$ (hh), $B^P_{vv}$ (`Full`) | $N_{\rm aux}N^2n$ | `cs_linlccd` |
 | 2 | $(ia|jb)$, $W_{ij,kl}$; for `Full` the packed $(ac|bd)$ rows (dense route) | $N_{\rm aux}n_o^2n_v^2$ | `cs_linlccd` |
-| 3 | MP2 guess $T = (ia|jb)/D$ | | |
-| 4 | residual: driver, hh GEMM, and for `Full` the packed pp ladder | $n_o^4n_v^2$ (hh), $n_o^2n_v^4/4$ (+ $N_{\rm aux}n_v^4/2$ RI route) (pp) | `residual` |
+| 3 | `hh`, `drivers-only`: the direct solution and $E_c$, by panels of $a$; done | $n_o^6 + 2n_o^4n_v^2$ (hh) | `ferric-cc/src/linlccd_hh_direct.rs::solve` |
+| 3 | `full`: MP2 guess $T = (ia|jb)/D$ | | |
+| 4 | residual: driver, hh GEMM and the packed pp ladder | $n_o^4n_v^2$ (hh), $n_o^2n_v^4/4$ (+ $N_{\rm aux}n_v^4/2$ RI route) (pp) | `residual` |
 | 5 | $T \leftarrow R/D$ with DIIS (depth from the plan) until the energy changes by less than `energy_conv` | | `ferric-cc/src/ccsd_closed_shell.rs::diis_jacobi_step` |
 | 6 | $E_c = \sum(ia|jb)(2T_{ij}^{ab} - T_{ij}^{ba})$ | | `cs_energy` |
 
-Unlike `ccd`, whose stopping threshold is fixed, `linlccd` reads
+Unlike `ccd`, whose stopping threshold is fixed, `full` `linlccd` reads
 `CcConfig::energy_conv`.
 
 ## Options {#linlccd-options}
@@ -337,7 +389,7 @@ aug-cc-pvdz-ri, fc 6: $n_o = 18$, $n_v = 150$, $N_{\rm aux} = 524$, DIIS 6;
 
 | Variant | spin-orbital RI | closed-shell RI |
 |---|---|---|
-| `hh` | 17.88 GB | 1.25 GB |
+| `hh` | 17.88 GB | 0.19 GB |
 | `full` | 147.45 GB | 3.38 GB (dense pp rows), 1.35 GB (RI pp route, block 1) |
 
 **Open shell.** `u_linlccd` solves the same equations in spin blocks. The
@@ -355,7 +407,7 @@ not included.
 | Source | What it gives |
 |---|---|
 | Carter-Fenk, JPCA 129, 7251 (2025), eqs. 7 and 14 | the method and the hh truncation |
-| `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py` | claims 6 and 8 |
+| `scripts/cc_triples_weights_and_linlccd_spin_adaptation_sympy.py` | claims 6, 8 and 9 |
 
 **Known limits (2026-12-17).** The CLI and Python run closed shell only; the
 open-shell solver `u_linlccd` is library-only and the closed-shell RI solver

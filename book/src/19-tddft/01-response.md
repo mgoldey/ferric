@@ -116,10 +116,10 @@ if c_j != 0.0 {
     a += &(c_j * &coulomb);
 }
 if mix.c_sr != 0.0 {
-    subtract_exchange_a(&mut a, ri.tensors(), nocc, nvir, mix.c_sr);
+    subtract_exchange_a(&mut a, ri.tensors(), nocc, nvir, mix.c_sr)?;
 }
 if let (Some(lr), Some(dc)) = (ri.lr.as_deref(), mix.long_range()) {
-    subtract_exchange_a(&mut a, lr.tensors(), nocc, nvir, dc);
+    subtract_exchange_a(&mut a, lr.tensors(), nocc, nvir, dc)?;
 }
 ```
 

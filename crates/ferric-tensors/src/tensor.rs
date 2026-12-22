@@ -87,6 +87,11 @@ impl MaybeLabeled for &ndarray::ArrayD<f64> {
         None
     }
 }
+impl MaybeLabeled for &ndarray::ArrayViewD<'_, f64> {
+    fn axis_label(&self, _pos: usize) -> Option<Axis> {
+        None
+    }
+}
 
 #[cfg(test)]
 mod tests {

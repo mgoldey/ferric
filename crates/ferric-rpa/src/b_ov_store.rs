@@ -238,24 +238,7 @@ impl OvPanelSource for BOvPanels<'_> {
     }
 }
 
-/// The budget to build an AO `(naux, nao, nao)` [`ThreeIndexSource`] at under
-/// the storage policy: `budget` itself, or under `storage = "disk"` or
-/// `"recompute"` one byte below the packed in-core tensor, so the source
-/// leaves memory (its spill tier, blocks on scratch disk) whatever the
-/// budget. The AO→MO stream chunks at global aux multiples, so the source's
-/// tier never changes the bits of what is read from it.
-pub fn ao_source_budget(budget: usize, naux: usize, nao: usize) -> Result<usize, FerricError> {
-    use ferric_tensors::store::{storage_policy, StoragePolicy};
-    Ok(match storage_policy()? {
-        StoragePolicy::Disk | StoragePolicy::Recompute => {
-            let packed = naux
-                .saturating_mul(nao.saturating_mul(nao + 1) / 2)
-                .saturating_mul(8);
-            budget.min(packed.saturating_sub(1)).max(1)
-        }
-        _ => budget,
-    })
-}
+pub use ferric_mp2::mo_factors::ao_source_budget;
 
 /// The store route of the aux-basis log-det dRPA: where `B` lives, its panel
 /// width and AO budget, and the pool charge held for the run.

@@ -386,13 +386,47 @@ pub fn eri3_block_screened(
 ) -> Result<Array3<f64>, FerricError> {
     let nbas = obs.nbasis();
     let mut eri: Array3<f64> = ferric_core::memory::zeros_huge_paged((p1 - p0, nbas, nbas));
-    let eri_ptr = eri.as_mut_ptr() as usize;
+    let out = eri.as_slice_mut().expect("a fresh array is contiguous");
+    fill_zeroed_block((op, obs, dfbs), p0, screen, out)?;
+    Ok(eri)
+}
+
+/// [`eri3_block_screened`] written over `out`, whose length must be a whole
+/// number of `nao²` rows starting at aux row `p0`: the same values, with no
+/// second block beside the caller's.
+pub fn eri3_block_into(
+    ints: (Operator, &PreparedBasis, &PreparedBasis),
+    p0: usize,
+    screen: Option<(&crate::qqr3::QqrBounds3, f64)>,
+    out: &mut [f64],
+) -> Result<(), FerricError> {
+    let row = ints.1.nbasis().pow(2);
+    let rows = out.len().checked_div(row).unwrap_or(0);
+    if rows * row != out.len() || p0 + rows > ints.2.nbasis() {
+        return Err(FerricError::General(format!(
+            "eri3_block_into: {} f64 from aux row {p0} is not a block of rows of {row} below {}",
+            out.len(),
+            ints.2.nbasis()
+        )));
+    }
+    out.fill(0.0);
+    fill_zeroed_block(ints, p0, screen, out)
+}
+
+/// The rows from `p0` on of `(P|μν)` into the zeroed `out`.
+fn fill_zeroed_block(
+    (op, obs, dfbs): (Operator, &PreparedBasis, &PreparedBasis),
+    p0: usize,
+    screen: Option<(&crate::qqr3::QqrBounds3, f64)>,
+    out: &mut [f64],
+) -> Result<(), FerricError> {
+    let rows = out.len() / obs.nbasis().pow(2).max(1);
     let screen = match screen {
         Some((bounds, thresh)) => TripleScreen::Qqr(bounds, thresh),
         None => TripleScreen::None,
     };
-    fill_band(op, obs, dfbs, (p0, p1), screen, eri_ptr)?;
-    Ok(eri)
+    let eri_ptr = out.as_mut_ptr() as usize;
+    fill_band(op, obs, dfbs, (p0, p0 + rows), screen, eri_ptr).map(|_| ())
 }
 
 /// Raw (P|μν) for every aux function of `dfbs` and the orbital shells

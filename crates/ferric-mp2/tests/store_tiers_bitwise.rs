@@ -265,7 +265,6 @@ fn oo_rimp2_energy_and_gradient() {
 }
 
 #[test]
-#[ignore = "storage policy not read: u_oo_rimp2.rs builds b_full whole (compute_b_full_mo); run once it is on the store"]
 fn u_oo_rimp2_energy() {
     let s = system(Ref::Uhf, "6-31g");
     assert_tiers_agree("U-OO-RI-MP2", B_FULL, || {

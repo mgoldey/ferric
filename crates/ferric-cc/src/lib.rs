@@ -114,6 +114,8 @@ pub mod linlccd_amplitude;
 pub mod linlccd_closed_shell;
 /// LinLCCD via exact (non-RI) integrals (validation only).
 pub mod linlccd_exact;
+/// LinLCCD(hh) and drivers-only by one eigendecomposition, no iterations.
+pub mod linlccd_hh_direct;
 /// Unrestricted LinLCCD (α/β spin channels).
 pub mod linlccd_u;
 /// The `ovvv` integrals of closed-shell CCSD on the tensor store.

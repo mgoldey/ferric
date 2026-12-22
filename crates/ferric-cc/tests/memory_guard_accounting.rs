@@ -47,6 +47,7 @@ use ferric_integrals::operator::Operator;
 use ferric_scf::result::ScfResult;
 use ferric_scf::rhf::{solve_rhf, RhfConfig};
 use ferric_scf::screening::SchwarzBounds;
+use ferric_testkit::tiers::{placed_under, policy_lock, StoragePolicy};
 
 const H2O: &str = "3\n\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n";
 
@@ -105,21 +106,44 @@ fn refused(s: &Setup, variant: LadderVariant, budget: usize) -> bool {
 
 /// A budget of exactly `eri3_ao`'s size leaves nothing for the MO blocks or the
 /// amplitudes, so every variant must refuse it. A guard charging neither
-/// `eri3_ao` nor the `v_oovv` clone would accept it.
+/// `eri3_ao` nor the `v_oovv` clone would accept it. Under `storage =
+/// "memory"`: by default the tensor moves to disk or is recomputed, and the
+/// run fits (`the_ao_tensor_leaves_memory_by_default`).
 #[test]
 fn linlccd_guard_charges_eri3_ao_for_every_variant() {
     // A large aux basis makes eri3_ao the dominant term.
     let s = setup(H2O, "sto-3g", "def2-qzvpp-rifit");
     let probe = eri3_ao_bytes(&s);
+    let _g = policy_lock();
     for variant in [
         LadderVariant::DriversOnly,
         LadderVariant::Hh,
         LadderVariant::Full,
     ] {
+        let (no, _) = placed_under(StoragePolicy::Memory, || refused(&s, variant, probe));
         assert!(
-            refused(&s, variant, probe),
+            no,
             "LinLCCD {variant:?} accepted a budget of exactly eri3_ao's own size \
              ({probe} bytes) — that tensor is still uncharged"
+        );
+    }
+}
+
+/// The converse, for the directly solved variants (which need no iterations):
+/// at the budget storage = "memory" refuses, the default runs.
+#[test]
+fn the_ao_tensor_leaves_memory_by_default() {
+    let s = setup(H2O, "cc-pvdz", "cc-pvdz-ri");
+    let probe = eri3_ao_bytes(&s);
+    let _g = policy_lock();
+    for variant in [LadderVariant::DriversOnly, LadderVariant::Hh] {
+        let run = |p| placed_under(p, || refused(&s, variant, probe));
+        assert!(run(StoragePolicy::Memory).0, "{variant:?}");
+        let (no, placed) = run(StoragePolicy::Auto);
+        assert!(!no, "{variant:?} refused at {probe} B");
+        assert!(
+            placed.iter().any(|p| p.what.contains("eri3_ao")),
+            "{variant:?}: {placed:?}"
         );
     }
 }

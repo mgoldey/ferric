@@ -59,6 +59,14 @@ Claims
      unpacked sum_cd (ac|bd) T_ijcd on a random pair-symmetric T.
      Negative control: the packed C+ with weight 1 on c<d (W_abcd alone)
      must FAIL.
+  9  The direct solution of linlccd_hh_direct.rs: with
+     M_ij,kl = delta (e_i + e_j) - (ik|jl) = U lam U^T,
+       T^ab = U [(U^T V^ab) / (lam - e_a - e_b)],   V_ij^ab = (ia|jb),
+     a panel of virtuals a at a time, gives the spin-orbital energy and
+     alpha-beta amplitudes of claim 6 for hh, and T = V / D for drivers-only.
+     The energy is summed inside a panel as V (2 T_ij^ab - T_ji^ab), which
+     needs T_ij^ba = T_ji^ab. Negative control: M with (ij|kl) for (ik|jl)
+     must FAIL.
 
 Independent routes: claims 4 and 4b compare with the dense spin-orbital (T)
 built from the antisymmetrized integrals; claim 6 solves the spin-orbital
@@ -636,6 +644,46 @@ control(
     "packed C+ with weight 1 on c<d",
     closed_shell_ri_linlccd("full", cplus_weight=0.0)[0],
     SO_LINLCCD["full"][0],
+    1e-6,
+)
+
+
+# ---------------------------------------------------------------- claim 9
+def direct_linlccd(variant, rows, spec="Pik,Pjl->ijkl"):
+    """linlccd_hh_direct.rs solve: one eigendecomposition, panels of `rows` a."""
+    bov, boo = Bl[:, ol, vl], Bl[:, ol, ol]
+    pairs = (eo[:, None] + eo[None, :]).ravel()
+    m = np.diag(pairs)
+    if variant == "hh":
+        m = m - np.einsum(spec, boo, boo).reshape(m.shape)
+    lam, u = np.linalg.eigh(m)
+    e, t = 0.0, np.zeros((no_l, no_l, nv_l, nv_l))
+    for a0 in range(0, nv_l, rows):
+        a = slice(a0, a0 + rows)
+        v = np.einsum("Pia,Pjb->ijab", bov[:, :, a], bov)
+        y = (u.T @ v.reshape(no_l**2, -1)).reshape(v.shape)
+        gap = ev[a][:, None] + ev[None, :]
+        y = y / (lam.reshape(no_l, no_l)[:, :, None, None] - gap)
+        x = (u @ y.reshape(no_l**2, -1)).reshape(v.shape)
+        e += float(np.sum(v * (2.0 * x - x.transpose(1, 0, 2, 3))))
+        t[:, :, a] = x
+    return e, t
+
+
+for variant in ("drivers-only", "hh"):
+    e_so_l, t_so = SO_LINLCCD[variant]
+    for rows in (nv_l, 2, 1):
+        e_d, t_d = direct_linlccd(variant, rows)
+        dev = np.max(np.abs(t_d - t_so[0::2, 1::2, 0::2, 1::2]))
+        check(
+            f"claim 9: direct LinLCCD {variant}, {rows} a per panel == spin-orbital",
+            abs(e_d - e_so_l) < 1e-12 * abs(e_so_l) and dev < 1e-12,
+            f"({e_d:.15e} vs {e_so_l:.15e}, max dev {dev:.1e})",
+        )
+control(
+    "direct solution with (ij|kl) for (ik|jl)",
+    direct_linlccd("hh", nv_l, "Pij,Pkl->ijkl")[0],
+    SO_LINLCCD["hh"][0],
     1e-6,
 )
 

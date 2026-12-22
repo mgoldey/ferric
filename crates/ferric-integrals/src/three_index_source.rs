@@ -89,6 +89,14 @@ fn spill_block_naux_for(budget_bytes: usize, nao: usize) -> usize {
     block_naux_for(budget_bytes / 2, nao)
 }
 
+/// What one read-back pass of a spilled source holds at `rows` aux rows per
+/// block ([`stream_spill`]): the unpacked block and the packed rows it is
+/// unpacked from.
+fn spill_read_bytes(rows: usize, nao: usize) -> usize {
+    let row = nao.saturating_mul(nao).saturating_add(packed_len(nao));
+    rows.saturating_mul(row).saturating_mul(8)
+}
+
 /// [`spill_block_naux_for`], for a spill or recompute source about to run at
 /// that width over `rows` aux rows: a collapse to one aux row per block is
 /// reported ([`ferric_core::memory::warn_width_collapsed`]). Probes and plans
@@ -1826,14 +1834,11 @@ impl ThreeIndexSource {
         })?;
 
         file.finish_writes();
-        // The spilled tensor lives on DISK; what is RESIDENT is the one
-        // read-back scratch block, so that is what is charged.
+        // The spilled tensor lives on DISK; what is RESIDENT is what a
+        // read-back pass holds, so that is what is charged.
         let _charge = charge_three_index_soft(
             "DF 3-index (P|mn) spill scratch",
-            block_naux
-                .saturating_mul(nao)
-                .saturating_mul(nao)
-                .saturating_mul(8),
+            spill_read_bytes(block_naux.min(band), nao),
         );
         let scratch = unallocated_block(nao);
         Ok(Self {
@@ -2231,16 +2236,13 @@ impl ThreeIndexSource {
             band_p1,
             backend,
             // In-core: the whole dressed band is resident, already debited at
-            // the decision. Spilled: the band is on disk and only the read-back
-            // scratch block is resident.
+            // the decision. Spilled: the band is on disk and only what a
+            // read-back pass holds is resident.
             _charge: match in_core_charge {
                 Some(charge) => charge,
                 None => charge_three_index_soft(
                     "DF 3-index dressed B[P,mn] spill scratch",
-                    read_rows
-                        .saturating_mul(nao)
-                        .saturating_mul(nao)
-                        .saturating_mul(8),
+                    spill_read_bytes(read_rows, nao),
                 ),
             },
         })
@@ -2839,10 +2841,11 @@ fn stream_recompute(
     for i in 0..band.div_ceil(step) {
         let l0 = i * step;
         let l1 = (l0 + step).min(band);
-        let (p0, p1) = (band_p0 + l0, band_p0 + l1);
-        let blk = crate::threeindex::eri3_block_screened(op, obs, dfbs, p0, p1, screen)?;
+        let p0 = band_p0 + l0;
         let b = l1 - l0;
-        scratch.slice_mut(ndarray::s![0..b, .., ..]).assign(&blk);
+        let mut rows = scratch.slice_mut(ndarray::s![0..b, .., ..]);
+        let out = rows.as_slice_mut().expect("leading rows are contiguous");
+        crate::threeindex::eri3_block_into((op, obs, dfbs), p0, screen, out)?;
         let view = scratch.slice(ndarray::s![0..b, .., ..]);
         f(AuxBlock { p0, data: view })?;
     }
@@ -2864,16 +2867,11 @@ fn stream_spill(
     step: usize,
     mut f: impl FnMut(AuxBlock<'_>) -> Result<(), FerricError>,
 ) -> Result<(), FerricError> {
-    let mut packbuf: Vec<f64> = Vec::new();
-    let pair = packed_len(nao);
     for i in 0..band.div_ceil(step) {
         let l0 = i * step;
         let l1 = (l0 + step).min(band);
         let b = l1 - l0;
-        let elems = b * pair;
-        packbuf.resize(elems, 0.0);
-        file.read_rows(l0, &mut packbuf[..elems])?;
-        unpack_lower_triangle(&packbuf[..elems], nao, b, scratch);
+        unpack_lower_triangle(file.read_block(l0, b)?.rows(), nao, b, scratch);
         let view = scratch.slice(ndarray::s![0..b, .., ..]);
         f(AuxBlock {
             p0: band_p0 + l0,
