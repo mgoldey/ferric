@@ -25,13 +25,10 @@ use crate::FerricError;
 /// Every `method.kind` the CLI dispatches, in the order the unknown-kind
 /// error lists them.
 ///
-/// SINGLE SOURCE for both the accept check in `ferric_cli::try_run` and the
-/// error message (`ferric_cli::unsupported_method_message`). The two used to
-/// be a `matches!` and a hand-written string, and the string drifted: it
-/// omitted two kinds the `matches!` accepted.
-/// `crates/ferric-cli/tests/method_kinds_are_listed.rs` checks this list
-/// against the dispatch arms in `try_run`, so a kind added to one and not the
-/// other fails a test.
+/// The names of the CLI method table (`crates/ferric-cli/src/methods.rs`),
+/// kept here because the Python bindings read them and this crate cannot see
+/// the CLI. ferric-cli does not compile when the two differ in a name or in
+/// the order.
 pub const SUPPORTED_METHOD_KINDS: &[&str] = &[
     "rhf",
     "uhf",
