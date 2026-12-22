@@ -574,7 +574,7 @@ pub fn lccd(
     // cycles, so it must be charged at full width); `d`, `t_mp2`, `t`, `x`,
     // `rhs`, `w` and the per-iteration `precond`/`apply_operator` outputs are
     // the same `no²·nv²` shape and co-resident, charged as one aggregate.
-    let (krylov_tier, ao) = {
+    let (krylov_tier, ao, _charge) = {
         let nocc_total = (mol.nelec() as usize) / 2;
         let no = active_occ(nocc_total, cfg.frozen_core)?;
         let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
@@ -636,7 +636,9 @@ pub fn lccd(
         // decided above keeps its tier.
         let ao = setup.decide(&mut plan)?;
         plan.check()?;
-        (tier, ao)
+        // Soft: the plan is the gate, the pool records what this run holds.
+        let charge = ferric_core::memory::pool::try_reserve_global(plan.label(), plan.peak_bytes());
+        (tier, ao, charge)
     };
 
     let bl = build_blocks(mol, obs, dfbs, op, rhf, cfg, ao)?;

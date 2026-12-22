@@ -789,6 +789,7 @@ dependencies = [
  "ferric-mp2",
  "ferric-pcm",
  "ferric-scf",
+ "ferric-tensors",
  "ferric-testkit",
  "ndarray",
  "ndarray-linalg",
