@@ -4400,10 +4400,7 @@ mod tests {
     /// Requires FERRIC_TERF_TABLE_DIR to point at the terfc interpolation tables.
     #[test]
     fn terfc_metric_positive_definite_alkane4() {
-        if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-            eprintln!("skipping: FERRIC_TERF_TABLE_DIR not set");
-            return;
-        }
+        ferric_testkit::paths::use_terf_tables();
         let mol = Molecule::load_xyz(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../testdata/molecules/alkane_4.xyz"
@@ -4496,10 +4493,7 @@ mod tests {
     /// far-field contamination.
     #[test]
     fn terfc_ri_energy_monotone_in_r0_alkane4() {
-        if std::env::var("FERRIC_TERF_TABLE_DIR").is_err() {
-            eprintln!("skipping: FERRIC_TERF_TABLE_DIR not set");
-            return;
-        }
+        ferric_testkit::paths::use_terf_tables();
         const A2B: f64 = ferric_core::units::ANGSTROM_TO_BOHR;
         let mol = Molecule::load_xyz(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -4821,10 +4815,12 @@ pub(crate) mod store_tests {
             frozen_core: 1,
             ..Default::default()
         };
-        let mut ops = vec![Operator::coulomb(), Operator::erfc(0.4)];
-        if std::env::var("FERRIC_TERF_TABLE_DIR").is_ok() {
-            ops.push(Operator::terfc(1.7));
-        }
+        ferric_testkit::paths::use_terf_tables();
+        let ops = vec![
+            Operator::coulomb(),
+            Operator::erfc(0.4),
+            Operator::terfc(1.7),
+        ];
         for op in ops {
             let fit = RiFit::Coulomb;
             let aux_major = ri_mp2_spin_components_fitted(&mol, &obs, &dfbs, op, &rhf, &cfg, &fit)

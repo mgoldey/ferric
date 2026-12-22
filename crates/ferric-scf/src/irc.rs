@@ -34,6 +34,7 @@
 
 use crate::frequencies::atom_masses;
 use ferric_core::error::FerricError;
+use ferric_core::linalg::max_abs_or_nan;
 use ferric_core::mol::Molecule;
 use ndarray::Array1;
 
@@ -288,7 +289,7 @@ fn walk(
             },
         );
 
-        let g_max = g.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+        let g_max = max_abs_or_nan(g.iter());
         if g_max < config.g_max_thresh {
             converged = true;
             break;
@@ -354,5 +355,29 @@ fn set_cart_from_mass_weighted(mol: &mut Molecule, q: &[f64], sm: &[f64]) {
         atom.x = q[3 * k] / sm[3 * k];
         atom.y = q[3 * k + 1] / sm[3 * k + 1];
         atom.zpos = q[3 * k + 2] / sm[3 * k + 2];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A NaN gradient is not a stationary point. The base reduced the
+    /// gradient with `f64::max`, which drops NaN, read `g_max = 0 < thresh`
+    /// at the first point and reported both branches converged.
+    #[test]
+    fn a_nan_gradient_does_not_report_an_irc_branch_converged() {
+        let mol = Molecule::parse_xyz("2\nH2\nH 0 0 0\nH 0 0 1.4\n", 0, 1).unwrap();
+        let mode = Array1::from_vec(vec![0.0, 0.0, -1.0, 0.0, 0.0, 1.0]);
+        let config = IrcConfig {
+            max_steps: 3,
+            ..Default::default()
+        };
+        let res = follow_irc(&mol, &mode, &config, |_| {
+            Ok((0.0, Array1::from_elem(6, f64::NAN)))
+        })
+        .unwrap();
+        assert!(!res.forward.converged);
+        assert!(!res.reverse.converged);
     }
 }

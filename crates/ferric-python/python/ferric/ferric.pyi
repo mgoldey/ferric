@@ -599,6 +599,9 @@ def run_qmmm(
 
     xc is required for "rks"/"uks" and rejected for "rhf"/"uhf".
 
+    An SCF that does not converge within max_iter raises ConvergenceError, for all four
+    methods; no energy or forces are returned from it.
+
     mm_topology, if given, adds ferric-mm's AMBER-form force field under the additive QM/MM
     convention (MM-MM bonded/nonbonded + QM-MM Lennard-Jones; no QM-MM Coulomb, already inside
     the embedding). QM-MM Lennard-Jones follows the topology's own exclusion rules across the
@@ -3723,6 +3726,14 @@ class PdepRpaResult:
     @property
     def hirshfeld_charges(self) -> NDArray[np.float64] | None:
         """Hirshfeld charges from same-basis free-atom SCF proatoms."""
+        ...
+
+    @property
+    def hirshfeld_fallback_atoms(self) -> list[int] | None:
+        """Atoms (ascending indices) whose Hirshfeld proatom was the crude
+        single-Slater model because their free-atom SCF failed; `[]` when none
+        did, None when the Hirshfeld charges were not computed. A non-empty
+        list is also a RuntimeWarning (see property_warnings)."""
         ...
 
     @property
@@ -10296,7 +10307,8 @@ def hirshfeld_charges(
     solved with the same SCF settings as `result` -- the proatom the CLI's
     `[rpa] compute_hirshfeld_charges` uses. proatom="slater": a
     single-exponential Slater proatom (qualitative; warns). Any other value
-    raises ValueError.
+    raises ValueError. With "scf", atoms whose free-atom SCF fails use the
+    Slater proatom and a RuntimeWarning names them.
     """
     ...
 

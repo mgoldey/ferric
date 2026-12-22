@@ -30,15 +30,10 @@ use ferric_scf::screening::SchwarzBounds;
 use ferric_scf::semicanonical::unrestricted_reference;
 use ferric_scf::singles::singles_energy;
 use ferric_scf::{ScfResult, Spin};
+use ferric_testkit::paths::use_terf_tables;
 
 const WATER: &str = "3\nwater\nO 0.000 0.000 0.118\nH 0.000 0.755 -0.471\nH 0.000 -0.755 -0.471\n";
 const OH: &str = "2\nOH\nO 0 0 0\nH 0 0 0.97\n";
-
-fn terf_tables_available() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR")
-        .map(|d| std::path::Path::new(&d).join("16_4_2.bin").exists())
-        .unwrap_or(false)
-}
 
 /// The RHF `rhf` written as a UHF with identical α and β orbitals, energies,
 /// densities and Fock matrices: a UHF stationary point.
@@ -123,10 +118,7 @@ fn open_shell_path_matches_restricted_in_the_singlet_limit() {
     close("scs e_ss", r.e_ss, u.e_ss);
     close("scs total", r.total_energy, u.total_energy);
 
-    if !terf_tables_available() {
-        eprintln!("SKIP terfc half: FERRIC_TERF_TABLE_DIR tables absent");
-        return;
-    }
+    use_terf_tables();
     let ri = RiMp2Config::default();
     let op = Operator::terfc(1.55 * ferric_core::units::ANGSTROM_TO_BOHR);
     let (r, u) = (

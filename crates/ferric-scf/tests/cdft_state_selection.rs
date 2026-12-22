@@ -1872,6 +1872,28 @@ fn cross_partition_offsets_to_nwchems_native_states() {
     );
 }
 
+/// Whether `e` is a non-convergence: the λ-Newton loop running out of
+/// iterations or stalling (`FerricError::Convergence`) or the inner SCF
+/// failing to converge (`FerricError::ScfConvergence`). The one class of error
+/// the MINAO test below may skip on.
+fn is_nonconvergence(e: &ferric_core::FerricError) -> bool {
+    e.category() == ferric_core::error::ErrorCategory::Convergence
+}
+
+#[test]
+fn only_a_nonconvergence_is_a_tolerated_error() {
+    use ferric_core::FerricError;
+    assert!(is_nonconvergence(&FerricError::Convergence(
+        "cDFT outer loop did not converge in 30 iters".into()
+    )));
+    assert!(!is_nonconvergence(&FerricError::General(
+        "cDFT outer loop did not converge".into()
+    )));
+    assert!(!is_nonconvergence(&FerricError::MemoryExhausted(
+        "budget".into()
+    )));
+}
+
 /// **THE DEFAULT PATH IS STILL EXERCISED, despite this file pinning hcore.**
 ///
 /// Every other test here pins `use_sad_guess: false` (see [`hene_cfg`]) because
@@ -1962,7 +1984,10 @@ fn the_default_minao_path_converges_to_the_same_state_as_hcore() {
     // this test.
     let r = match solve_cdft_uhf(&sys.ctx, &sys.mol, &sys.prep, &sys.bs, &sys.bounds, &cfg) {
         Ok(r) => r,
-        Err(e) => {
+        // ONLY a non-convergence (the λ-Newton loop's or the inner SCF's) is the
+        // machine-dependent outcome this test tolerates. Any other error (a factorization, a
+        // memory refusal, a panic-turned-error) is a defect and fails here.
+        Err(e) if is_nonconvergence(&e) => {
             eprintln!(
                 "[MINAO start, integer target] did not converge on this \
                  machine ({e:?}); the state-agreement assertion is SKIPPED. \
@@ -1973,6 +1998,9 @@ fn the_default_minao_path_converges_to_the_same_state_as_hcore() {
                  regression in the default path."
             );
             return;
+        }
+        Err(e) => {
+            panic!("MINAO start, integer target: an error that is not a non-convergence: {e:?}")
         }
     };
 

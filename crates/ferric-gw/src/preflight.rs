@@ -218,7 +218,7 @@ pub fn gw_planes(
         )));
     }
     let occupied = shape.space(gw_cfg.frozen_core)?.active_occupied();
-    let rows = crate::sigma_rows(&qp_range, occupied, gw_cfg, pdep_cfg);
+    let rows = crate::sigma_rows(&qp_range, occupied, gw_cfg);
     check_b_full(
         "run_gw",
         shape,
@@ -245,7 +245,7 @@ pub fn bse_planes(
     let gw_cfg = crate::bse::bse_gw_config(shape.nbf, frozen_core, pdep_cfg);
     let space = shape.space(frozen_core)?;
     let window = qp_window(shape, &gw_cfg);
-    let rows = crate::sigma_rows(&window, space.active_occupied(), &gw_cfg, pdep_cfg);
+    let rows = crate::sigma_rows(&window, space.active_occupied(), &gw_cfg);
     check_b_full(who, shape, rows.len(), frozen_core, pdep_cfg, budget_bytes)?;
     if !matches!(opts.solver, BseSolver::Dense) {
         return Ok(());
@@ -395,12 +395,8 @@ mod tests {
             nocc: 10,
         };
         let g = GwConfig::default();
-        let rows = crate::sigma_rows(
-            &qp_window(&s, &g),
-            s.space(0).unwrap().active_occupied(),
-            &g,
-            &pdep(0.0, 1),
-        );
+        let occupied = s.space(0).unwrap().active_occupied();
+        let rows = crate::sigma_rows(&qp_window(&s, &g), occupied, &g);
         let b_full = budget::b_full_rows_bytes(400, rows.len(), 100);
         let stack = 20 * 400 * 400 * 8;
         let with_budget = |b: usize| GwConfig {

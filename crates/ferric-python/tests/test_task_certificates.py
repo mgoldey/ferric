@@ -1,11 +1,6 @@
 """`.certificate` on run_optimize / run_optimize_uhf / run_frequencies results
 and per scan point on run_drpa_scan / run_mp2_v_scan."""
 
-import os
-from pathlib import Path
-
-import pytest
-
 import ferric
 
 _H2 = "2\n\nH 0 0 0\nH 0 0 0.80\n"
@@ -94,13 +89,6 @@ def test_drpa_scan_has_a_certificate_per_point_equal_to_run_drpa():
         assert c["grade"] == "ungraded"  # finite eps is not graded
 
 
-@pytest.mark.skipif(
-    not (
-        os.environ.get("FERRIC_TERF_TABLE_DIR")
-        and (Path(os.environ["FERRIC_TERF_TABLE_DIR"]) / "16_4_2.bin").is_file()
-    ),
-    reason="terfc interpolation tables absent (set FERRIC_TERF_TABLE_DIR)",
-)
 def test_mp2_v_scan_has_a_certificate_per_arm_equal_to_run_mp2_v():
     h2 = ferric.Molecule.from_xyz_string(_H2)
     bs, aux = ferric.BasisSet.bundled("sto-3g"), ferric.BasisSet.bundled("cc-pvdz-ri")

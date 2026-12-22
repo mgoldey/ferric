@@ -6,9 +6,6 @@ the cc-pVDZ-RI fitting basis.
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 import numpy as np
 import pytest
 
@@ -70,16 +67,6 @@ def test_metric_factor_kinds(sys):
         ferric.MetricFactor.for_operator(ints, aux, "terfc")
 
 
-def _terf_tables_present() -> bool:
-    d = os.environ.get("FERRIC_TERF_TABLE_DIR", "")
-    return bool(d) and (Path(d) / "16_4_2.bin").is_file()
-
-
-@pytest.mark.skipif(
-    not _terf_tables_present(),
-    reason="terfc interpolation tables absent (set FERRIC_TERF_TABLE_DIR to a "
-    "directory holding 16_4_2.bin)",
-)
 def test_metric_factor_signed_terf(sys):
     ints, aux, _, v, _, _ = sys
     f = ferric.MetricFactor.for_operator(ints, aux).matrix

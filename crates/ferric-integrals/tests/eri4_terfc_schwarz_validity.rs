@@ -23,11 +23,8 @@ use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::ffi;
 use ferric_integrals::operator::Operator;
+use ferric_testkit::paths::use_terf_tables;
 use std::os::raw::{c_int, c_void};
-
-fn tables_available() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR").is_ok()
-}
 
 fn water() -> PreparedBasis {
     let mol = Molecule::load_xyz(concat!(
@@ -81,10 +78,7 @@ fn q_pair(eng: &mut Engine, prep: &PreparedBasis, i: usize, j: usize) -> Option<
 
 #[test]
 fn terfc_4center_diagonals_are_nonnegative() {
-    if !tables_available() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    }
+    use_terf_tables();
     let prep = water();
     let mut eng = Engine::new_2center(Operator::terfc(2.0), &prep, 0.0).unwrap();
     let nsh = prep.shell_dims().len();
@@ -119,10 +113,7 @@ fn terfc_4center_diagonals_are_nonnegative() {
 /// schwarz.rs is correct as written and the bound needs an inflation factor.
 #[test]
 fn terfc_4center_schwarz_bound_holds_on_real_quartets() {
-    if !tables_available() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    }
+    use_terf_tables();
     let prep = water();
     let mut eng = Engine::new_2center(Operator::terfc(2.0), &prep, 0.0).unwrap();
     let dims = prep.shell_dims();

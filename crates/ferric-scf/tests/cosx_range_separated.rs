@@ -24,6 +24,7 @@
 //! `A_erf + A_erfc = 2 A_coulomb - ...`, caught by the identity.
 
 use ferric_core::basis::bundled;
+use ferric_core::linalg::max_or_nan;
 use ferric_core::mol::Molecule;
 use ferric_core::parallel::ParallelContext;
 use ferric_core::special::erf;
@@ -55,18 +56,8 @@ fn water() -> (Molecule, PreparedBasis) {
     (mol, prep)
 }
 
-/// `max` that poisons on NaN (`f64::max` drops it), so a nonfinite element
-/// fails the tolerance instead of reading as zero error.
-fn nan_max(m: f64, v: f64) -> f64 {
-    if v.is_nan() {
-        f64::INFINITY
-    } else {
-        m.max(v)
-    }
-}
-
 fn max_abs_diff(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-    (a - b).mapv(f64::abs).fold(0.0_f64, |m, &v| nan_max(m, v))
+    (a - b).mapv(f64::abs).fold(0.0_f64, |m, &v| max_or_nan(m, v))
 }
 
 /// Probe points: off-atom, ON the oxygen nucleus (T = 0 in every Boys call)
@@ -126,7 +117,7 @@ fn erf_point_kernel_matches_quadrature() {
                 let quad: f64 = (0..pts.len())
                     .map(|i| chi[(mu, i)] * chi[(nu, i)] * kw[i])
                     .sum();
-                worst = nan_max(worst, (a[(q, mu, nu)] - quad).abs());
+                worst = max_or_nan(worst, (a[(q, mu, nu)] - quad).abs());
             }
         }
     }
@@ -147,7 +138,7 @@ fn erf_plus_erfc_is_coulomb_and_default_is_coulomb() {
     let asr = a_matrices(&prep, PointKernel::Erfc { omega: OMEGA }, &pts);
     let worst = (&ae + &asr - &ac)
         .mapv(f64::abs)
-        .fold(0.0_f64, |m, &v| nan_max(m, v));
+        .fold(0.0_f64, |m, &v| max_or_nan(m, v));
     println!("max|A_erf + A_erfc - A_coul| = {worst:.3e}");
     assert!(worst < 1e-12, "erf + erfc != coulomb: {worst:.3e}");
     // erfc carries the short range: on the nucleus its block is not small,
@@ -350,7 +341,7 @@ fn erfc_pair_bound_never_underestimates() {
                 let mut mx = 0.0_f64;
                 for i in 0..kern.shell_dim(s1) {
                     for j in 0..kern.shell_dim(s2) {
-                        mx = nan_max(mx, a[(q, o1 + i, o2 + j)].abs());
+                        mx = max_or_nan(mx, a[(q, o1 + i, o2 + j)].abs());
                     }
                 }
                 let fine = att.estimate(s1, s2, r);
@@ -371,7 +362,7 @@ fn erfc_pair_bound_never_underestimates() {
                 assert!(fine <= coul.estimate(s1, s2, r) * (1.0 + 1e-12));
                 assert!(coarse <= coul.coarse_estimate(s1, s2, r) * (1.0 + 1e-12));
                 if fine > 1e-12 {
-                    worst_ratio = nan_max(worst_ratio, mx / fine);
+                    worst_ratio = max_or_nan(worst_ratio, mx / fine);
                 }
                 if att.coarse_estimate(s1, s2, r) < 1e-3 * coul.coarse_estimate(s1, s2, r) {
                     tighter_1e3 += 1;

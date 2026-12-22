@@ -5491,6 +5491,9 @@
     "hirshfeld_charges": {
      "kind": "attribute"
     },
+    "hirshfeld_fallback_atoms": {
+     "kind": "attribute"
+    },
     "inv_dielectric_freq": {
      "kind": "attribute"
     },

@@ -266,7 +266,13 @@ atom falls back to a single Slater function $Z_A\xi^3\pi^{-1}e^{-2\xi r}$
 nuclear charge $Z_A$. The Python `hirshfeld_charges` takes `proatom="scf"`
 (the default, free-atom SCFs solved with the same SCF settings as the
 molecule) or `proatom="slater"`, and the CLI's `compute_hirshfeld_charges`
-uses the SCF proatoms.
+uses the SCF proatoms. The atoms that did fall back are a result, not only a
+stderr line: `hirshfeld_charges_report` returns them as
+`HirshfeldCharges::fallback_atoms`, `run_pdep_rpa(...)` results expose
+`hirshfeld_fallback_atoms` (`[]` when none) and raise a `RuntimeWarning` naming
+them, and the Python `hirshfeld_charges(proatom="scf")` raises the same
+warning. The NPZ bundle does not carry the list; the CLI prints it as a
+`warning:` line.
 
 <!-- excerpt: ferric-scf/src/properties/hirshfeld_grid.rs::hirshfeld_charges -->
 ```rust

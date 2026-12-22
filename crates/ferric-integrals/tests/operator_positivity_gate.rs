@@ -22,10 +22,7 @@ use ferric_core::mol::Molecule;
 use ferric_integrals::basis_bridge::PreparedBasis;
 use ferric_integrals::engine::Engine;
 use ferric_integrals::operator::Operator;
-
-fn have_tables() -> bool {
-    std::env::var("FERRIC_TERF_TABLE_DIR").is_ok()
-}
+use ferric_testkit::paths::use_terf_tables;
 
 fn water() -> PreparedBasis {
     let mol = Molecule::load_xyz(concat!(
@@ -108,10 +105,7 @@ fn positive_definite_operators_have_nonnegative_diagonals() {
 /// regression is caught even without tables.
 #[test]
 fn terf_is_indefinite_and_terfc_is_not() {
-    if !have_tables() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset (terf tables are untracked data)");
-        return;
-    }
+    use_terf_tables();
     let dfbs = water();
 
     // r0 = 0.5 is deliberately included as the NEAR-COULOMB end: the sign
@@ -153,10 +147,7 @@ fn terf_is_indefinite_and_terfc_is_not() {
 /// Coulomb, the indefiniteness assertion would be measuring the wrong operator.
 #[test]
 fn terf_plus_terfc_reconstructs_coulomb() {
-    if !have_tables() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    }
+    use_terf_tables();
     let dfbs = water();
     let nsh = dfbs.nshells();
     for &r0 in &[0.5_f64, 2.0, 4.0] {
@@ -216,10 +207,7 @@ fn schwarz_and_csb_refuse_terf_as_invalid_not_unimplemented() {
 /// integrals in `terfc_schwarz_screening.rs`.
 #[test]
 fn terfc_schwarz_is_enabled_and_csb_is_not() {
-    if !have_tables() {
-        eprintln!("SKIP: FERRIC_TERF_TABLE_DIR unset");
-        return;
-    }
+    use_terf_tables();
     let dfbs = water();
     let terfc = Operator::terfc(2.0);
     let q = ferric_integrals::schwarz::schwarz(terfc, &dfbs).expect("terfc Schwarz is enabled");
