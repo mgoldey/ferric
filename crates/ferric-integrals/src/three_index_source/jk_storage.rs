@@ -496,18 +496,18 @@ fn cached_calibration(
 }
 
 impl ThreeIndexSource {
-    /// Would the budget alone hold RI-J's f64 tensor for a band of `rows` aux
-    /// functions in a memory tier (pair-screened when `screen` is given, else
-    /// packed or dense)? Never what the pool has free: a J route is chosen
-    /// from this, and the pool then decides only where the tensor is placed.
-    pub fn ri_j_fits_budget(
+    /// Would `budget_bytes`, with `pool_free` bytes left in the shared pool
+    /// (`usize::MAX`: the budget alone decides), hold RI-J's f64 tensor for a
+    /// band of `rows` aux functions in a memory tier (pair-screened when
+    /// `screen` is given, else packed or dense)?
+    pub fn ri_j_fits(
         nao: usize,
         rows: usize,
         screen: Option<&super::PairScreen>,
-        budget_bytes: usize,
+        (budget_bytes, pool_free): (usize, usize),
     ) -> bool {
-        screen.is_some_and(|s| Self::pair_screened_bytes(rows, s) <= budget_bytes)
-            || memory_tier_within(nao, rows, budget_bytes, usize::MAX).is_some()
+        screen.is_some_and(|s| Self::pair_screened_bytes(rows, s) <= budget_bytes.min(pool_free))
+            || memory_tier_within(nao, rows, budget_bytes, pool_free).is_some()
     }
 
     /// Build the raw tensor for the SCF RI-J/K path under the effective

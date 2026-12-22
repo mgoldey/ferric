@@ -866,6 +866,12 @@ mod tests {
                 "{what}: {diff:.3e} vs max {scale:.3e}"
             );
         }
+        // A pool without room for it leaves the density path compared above.
+        let _slot = ferric_testkit::pool::CleanSlot::acquire();
+        ferric_core::memory::pool::install_global(
+            ferric_core::memory::pool::MemoryPool::with_capacity_bytes(1),
+        );
+        assert!(jk.occupied_half_transform(c_occ).unwrap().is_none());
         let exact = ResponseJk::exact(&ctx, &prep, &bounds);
         assert!(exact.occupied_half_transform(c_occ).unwrap().is_none());
         assert!(exact.jk_factored(&half, &x).is_err());

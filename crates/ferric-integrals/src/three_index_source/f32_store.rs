@@ -419,26 +419,22 @@ fn f64_rows(
 }
 
 impl ThreeIndexSource {
-    /// Would the budget alone hold the f32 tensor of a band of `rows` aux
-    /// functions (the budget half of [`Self::build_ri_j_f32`]'s fit check)?
-    pub fn ri_j_f32_fits_budget(
+    /// Would `budget_bytes`, with `pool_free` bytes left in the shared pool
+    /// (`usize::MAX`: the budget alone decides), hold the f32 tensor of a band
+    /// of `rows` aux functions? The fit check of [`Self::build_ri_j_f32`].
+    pub fn ri_j_f32_fits(
         nao: usize,
         rows: usize,
         screen: Option<&PairScreen>,
-        budget_bytes: usize,
+        (budget_bytes, pool_free): (usize, usize),
     ) -> bool {
         let cols = screen.map_or(packed_len(nao), |s| s.ncols());
         let scratch_row = match screen {
             None => nao.saturating_mul(nao).saturating_mul(8),
             Some(_) => cols.saturating_mul(8),
         };
-        f32_fits(
-            Self::ri_j_f32_bytes(rows, cols),
-            rows,
-            scratch_row,
-            budget_bytes,
-        )
-        .is_ok()
+        let tensor = Self::ri_j_f32_bytes(rows, cols);
+        tensor <= pool_free && f32_fits(tensor, rows, scratch_row, budget_bytes).is_ok()
     }
 
     /// Bytes of an f32 tensor of `band` rows and `cols` stored columns.

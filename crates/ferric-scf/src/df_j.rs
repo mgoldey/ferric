@@ -796,29 +796,33 @@ impl<'a> DfJ<'a> {
         Ok(me)
     }
 
-    /// Would `budget_bytes` alone hold the tensor of
+    /// Does each of `rooms`, `(budget, pool_free)` bytes, hold the tensor of
     /// [`new_for_jk`](Self::new_for_jk) (single rank, full aux range) in any
-    /// tier: the f32 tier when `precision` asks for it, then the
-    /// pair-screened, packed or dense f64 tiers? Never what the pool has free:
-    /// the answer picks the J route. `screen` is what the pair screen needs
+    /// memory tier: the f32 tier when `precision` asks for it, then the
+    /// pair-screened, packed or dense f64 tiers? A `pool_free` of `usize::MAX`
+    /// asks the budget alone. `screen` is what the pair screen needs
     /// (the threshold, the SCF's RI-J site and the operator's aux metric, as
     /// for `new_for_jk`), `None` for a tensor that keeps every pair.
-    pub(crate) fn stored_fits_budget(
+    pub(crate) fn stored_fits<const N: usize>(
         op: Operator,
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
-        budget_bytes: usize,
+        rooms: [(usize, usize); N],
         screen: Option<(f64, DeviceSite, &Array2<f64>)>,
         precision: RiJPrecision,
-    ) -> bool {
+    ) -> [bool; N] {
         let (nao, rows) = (obs.nbasis(), dfbs.nbasis());
+        let mut held = [false; N];
         if dfj_f32_wanted(precision) {
             let s = screen.and_then(|(t, _, v)| pair_screen_with(op, obs, v, t, false));
-            if ThreeIndexSource::ri_j_f32_fits_budget(nao, rows, s.as_deref(), budget_bytes) {
-                return true;
+            held = rooms.map(|room| ThreeIndexSource::ri_j_f32_fits(nao, rows, s.as_deref(), room));
+        }
+        if held.contains(&false) {
+            let s = screen.and_then(|(t, site, v)| pair_screen_for(op, obs, v, t, site));
+            for (held, room) in held.iter_mut().zip(rooms) {
+                *held = *held || ThreeIndexSource::ri_j_fits(nao, rows, s.as_deref(), room);
             }
         }
-        let s = screen.and_then(|(t, site, v)| pair_screen_for(op, obs, v, t, site));
-        ThreeIndexSource::ri_j_fits_budget(nao, rows, s.as_deref(), budget_bytes)
+        held
     }
 
     /// The `dfj-f32` build of [`new_for_jk`](Self::new_for_jk): the tensor built

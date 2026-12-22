@@ -430,6 +430,11 @@
       "class": "A",
       "reason": "partials held at a time, folded in group order"
     },
+    "crates/ferric-scf/src/fock_assembly.rs": {
+      "count": 1,
+      "class": "N",
+      "reason": "J by Split-RI-J when free memory does not hold the tensor the numeric budget does, recorded as a change"
+    },
     "crates/ferric-scf/src/hessian.rs": {
       "count": 1,
       "class": "N",
