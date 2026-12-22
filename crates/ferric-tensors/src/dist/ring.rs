@@ -12,20 +12,12 @@ struct Message {
     hi: usize,
 }
 
-/// Panel `k` of `rank`'s section.
-fn panel_section(layout: &Layout, rank: usize, k: usize) -> Section {
-    let (all, step) = (layout.sections[rank], layout.local_panel_rows(rank));
-    let r0 = all.rows.0 + k * step;
-    Section::new((r0, (r0 + step).min(all.rows.1)), all.cols)
-}
-
 /// The messages that carry `rank`'s section: one per panel, or several where
 /// a panel has more than `max_elems` elements.
 fn messages(layout: &Layout, rank: usize, max_elems: usize) -> Vec<Message> {
-    let rows = layout.sections[rank].nrows();
     let mut out = Vec::new();
-    for panel in 0..rows.div_ceil(layout.local_panel_rows(rank)) {
-        let len = panel_section(layout, rank, panel).len();
+    for panel in 0..layout.npanels(rank) {
+        let len = layout.panel(rank, panel).len();
         let mut lo = 0;
         loop {
             let hi = (lo + max_elems.max(1)).min(len);
@@ -162,7 +154,7 @@ where
                     ))
                 });
             }
-            let sec = panel_section(&layout, from, m.panel);
+            let sec = layout.panel(from, m.panel);
             if bad.is_some() || sec.is_empty() {
                 continue;
             }

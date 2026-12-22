@@ -428,6 +428,32 @@ fn a_settled_sum_adds_over_ranks_and_keeps_single_contributions() {
     }
 }
 
+#[test]
+fn values_reach_every_rank_and_a_failure_does_too() {
+    for size in RANKS {
+        let out = run_ranks(size, |c| {
+            let d = Driver::enter(c).unwrap();
+            let all = d.all_values(Ok(0.1 + d.rank() as f64), "values").unwrap();
+            let mut x = [0.3 + d.rank() as f64, 1.0 / (3.0 + d.rank() as f64)];
+            d.from_root(Ok(()), &mut x, "root").unwrap();
+            (all, x)
+        });
+        let want: Vec<f64> = (0..size).map(|r| 0.1 + r as f64).collect();
+        for ((all, x), _) in &out {
+            assert_eq!(all, &want);
+            assert_eq!(x, &[0.3, 1.0 / 3.0]);
+        }
+    }
+    one_rank_fails("a value", |c, fails| {
+        let v = if fails { Err(boom()) } else { Ok(1.0) };
+        Driver::enter(c)?.all_values(v, "values").map(|_| ())
+    });
+    one_rank_fails("the root's data", |c, fails| {
+        let local = if fails { Err(boom()) } else { Ok(()) };
+        Driver::enter(c)?.from_root(local, &mut [1.0], "root")
+    });
+}
+
 /// A driver cannot be taken in a rayon worker or twice on one thread; the
 /// serial body of an installed pool says so and may.
 #[test]

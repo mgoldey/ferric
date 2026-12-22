@@ -71,6 +71,20 @@ impl Layout {
     pub fn local_panel_rows(&self, rank: usize) -> usize {
         self.panel_rows.clamp(1, self.sections[rank].nrows().max(1))
     }
+
+    /// Number of panels of rank `rank`'s store.
+    pub fn npanels(&self, rank: usize) -> usize {
+        self.sections[rank]
+            .nrows()
+            .div_ceil(self.local_panel_rows(rank))
+    }
+
+    /// Panel `k` of rank `rank`'s store, in the indices of the whole matrix.
+    pub fn panel(&self, rank: usize, k: usize) -> Section {
+        let (all, step) = (self.sections[rank], self.local_panel_rows(rank));
+        let r0 = all.rows.0 + k * step;
+        Section::new((r0, (r0 + step).min(all.rows.1)), all.cols)
+    }
 }
 
 /// A distributed matrix: the [`Layout`] and this rank's section, whose panels

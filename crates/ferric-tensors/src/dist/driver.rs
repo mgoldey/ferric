@@ -123,6 +123,34 @@ impl<'c> Driver<'c> {
         self.comm.settled_sum(local, data, what)
     }
 
+    /// Every rank's `value`, in rank order, or an error on every rank when
+    /// `value` is one on any. Collective.
+    pub fn all_values(
+        &self,
+        value: Result<f64, FerricError>,
+        what: &str,
+    ) -> Result<Vec<f64>, FerricError> {
+        let mut all = vec![0.0; self.size()];
+        let local = value.map(|v| all[self.rank()] = v);
+        self.settled_sum(local, &mut all, what)?;
+        Ok(all)
+    }
+
+    /// Overwrite `data` with rank 0's values, bit for bit (but `-0.0` arrives
+    /// as `+0.0`), or an error on every rank when `local` is one on any. The
+    /// length is the same on every rank. Collective.
+    pub fn from_root(
+        &self,
+        local: Result<(), FerricError>,
+        data: &mut [f64],
+        what: &str,
+    ) -> Result<(), FerricError> {
+        if self.rank() != 0 {
+            data.fill(0.0);
+        }
+        self.settled_sum(local, data, what)
+    }
+
     /// [`Comm::agree`].
     pub fn agree(&self, local: Result<(), FerricError>, what: &str) -> Result<(), FerricError> {
         self.comm.agree(local, what)
