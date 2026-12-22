@@ -22,7 +22,13 @@
 //! 3-index integral is bounded by `Q_P·Q_μν` (Schwarz), orders of magnitude
 //! below that, so the refusal exists to be honest, not because it is expected.
 //!
-//! The f32 tier is in-core only and RI-J only: it cannot be streamed, unpacked
+//! The f32 tensor is in-core only. When it does not fit, an f64 source in any
+//! other tier is read through the same rounding a block at a time
+//! ([`ThreeIndexSource::read_as_ri_j_f32`]): the stored precision is the
+//! request's, and memory decides only where the rows come from. RI-J reads both
+//! through [`ThreeIndexSource::for_each_ri_j_f32_block`].
+//!
+//! The tier is RI-J only: it cannot be unpacked
 //! or dressed (DF-K needs the f64 tensor), and it is taken only under the
 //! memory policies (`[scf] jk_storage = "auto"` or `"memory"`, and `"split"`
 //! where a stored J tensor is still built), the user's `disk`/`direct` being an
@@ -39,6 +45,7 @@ use super::{
     jk_storage, pack_lower_triangle, packed_len, pair_screen, Backend, JkStorage, Operator,
     PairScreen, PreparedBasis, ThreeIndexSource, PACKED_MIN_SCRATCH_ROWS, PACKED_SCRATCH_CAP_BYTES,
 };
+use ferric_core::memory::pool::Reservation;
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::FerricError;
 use ndarray::{Array2, ArrayView2};
@@ -82,21 +89,33 @@ impl F32Rounding {
     }
 }
 
-/// Why the f32 RI-J tensor was not built; the caller then keeps the f64 tiers.
+/// Why the f32 RI-J tensor was not built. Two of these are about memory only
+/// ([`F32Declined::is_placement`]): the caller then reads the same f32 values
+/// from an f64 source. The others keep the f64 tiers.
 #[derive(Clone, Debug, PartialEq)]
 pub enum F32Declined {
     /// `[scf] jk_storage` is `disk` or `direct`.
     Policy(JkStorage),
-    /// The f32 tensor plus its build block does not fit the budget. The
-    /// decision reads the budget only, never the shared pool's free bytes, so
-    /// one input under one budget always gets one precision.
+    /// The f32 tensor (plus its build block) does not fit the budget, or what
+    /// the shared pool has free (`budget` is whichever refused it).
     DoesNotFit { need: usize, budget: usize },
     /// A finite integral beyond `f32::MAX` (global aux row, stored column).
     OutOfRange { row: usize, col: usize, value: f64 },
-    /// Another rank's band declined (one of the reasons above, on that
-    /// rank), so this rank keeps f64 too: the ranks' bands of one tensor are
-    /// stored at one precision ([`F32Vote`]).
+    /// Another rank's band did not fit, so no rank holds an f32 tensor
+    /// ([`F32Vote`]).
     OtherRank,
+    /// Another rank met a value beyond the f32 range, so this rank keeps f64
+    /// too: the ranks' bands of one tensor are stored at one precision.
+    OtherRankOutOfRange,
+}
+
+impl F32Declined {
+    /// Is this about where the tensor would be held, and not about its values?
+    /// The f32 request then still stands: the rows are rounded as they are read
+    /// ([`ThreeIndexSource::read_as_ri_j_f32`]).
+    pub fn is_placement(&self) -> bool {
+        matches!(self, Self::DoesNotFit { .. } | Self::OtherRank)
+    }
 }
 
 /// The agreement of an f32 RI-J decision over the ranks that hold the bands
@@ -112,24 +131,20 @@ pub fn local_f32_vote(ok: bool) -> bool {
 }
 
 /// `mine` when every rank agreed on `ok`, else this rank's own reason or
-/// [`F32Declined::OtherRank`].
-fn voted(vote: F32Vote<'_>, mine: F32Outcome<()>) -> F32Outcome<()> {
-    voted_fallible(vote, Ok(mine)).unwrap_or(Err(F32Declined::OtherRank))
-}
-
-/// [`voted`] for a step that can also fail: a rank whose step failed still
-/// votes `false` (the other ranks then keep f64 and leave the collective) before
-/// it returns its error, so no rank is left waiting in the vote.
-fn voted_fallible(
+/// `other`. A rank whose step failed still votes `false` (the other ranks then
+/// leave the collective) before it returns its error, so no rank is left
+/// waiting in the vote.
+fn voted(
     vote: F32Vote<'_>,
     mine: Result<F32Outcome<()>, FerricError>,
+    other: F32Declined,
 ) -> Result<F32Outcome<()>, FerricError> {
     let all = vote(matches!(mine, Ok(Ok(()))));
     match mine {
         Err(e) => Err(e),
         Ok(Err(why)) => Ok(Err(why)),
         Ok(Ok(())) if all => Ok(Ok(())),
-        Ok(Ok(())) => Ok(Err(F32Declined::OtherRank)),
+        Ok(Ok(())) => Ok(Err(other)),
     }
 }
 
@@ -141,14 +156,15 @@ impl std::fmt::Display for F32Declined {
             }
             F32Declined::DoesNotFit { need, budget } => write!(
                 f,
-                "the f32 tensor needs {:.3} GB with its build block, the budget is {:.3} GB",
+                "the f32 tensor needs {:.3} GB, {:.3} GB are available to it",
                 *need as f64 / 1e9,
                 *budget as f64 / 1e9
             ),
             F32Declined::OutOfRange { row, col, value } => {
                 write!(f, "B[{row}, {col}] = {value:e} is beyond the f32 range")
             }
-            F32Declined::OtherRank => write!(
+            F32Declined::OtherRank => write!(f, "another rank cannot hold its f32 band"),
+            F32Declined::OtherRankOutOfRange => write!(
                 f,
                 "another rank's band of the tensor stays f64, so every rank's does"
             ),
@@ -198,9 +214,7 @@ fn round_rows(
 }
 
 /// Does `tensor` bytes plus `min(64, rows)` rows of `scratch_row` f64 bytes
-/// (capped like the packed tier's headroom) fit the budget? The budget only:
-/// the pool's free bytes would make the stored precision depend on what else
-/// happens to be reserved.
+/// (capped like the packed tier's headroom) fit the budget?
 fn f32_fits(tensor: usize, rows: usize, scratch_row: usize, budget: usize) -> F32Outcome<()> {
     let head = scratch_row
         .saturating_mul(PACKED_MIN_SCRATCH_ROWS.min(rows.max(1)))
@@ -213,22 +227,22 @@ fn f32_fits(tensor: usize, rows: usize, scratch_row: usize, budget: usize) -> F3
     }
 }
 
-/// The pool charge of an f32 RI-J tensor the budget admitted. Soft: when the
-/// pool cannot take it beside what is already reserved (soft-charged spill
-/// scratch, a transient f64 copy), nothing is recorded and the tensor is built
-/// anyway, exactly as the spill planes of `charge_three_index_soft`. The
-/// precision is then fixed by the budget alone; the budget check already
-/// covers the tensor (and, for a conversion, the f64 tensor beside it), so the
-/// most the pool can be overrun by is soft-charged scratch it never held.
-/// Declining to f64 here made the stored precision, and the energy, depend on
-/// what else happened to be reserved. The DF-K band the shared RI-JK caller
-/// counts beside a conversion is likewise its budget-determined layout
-/// (`DfK::nominal_band_bytes` in ferric-scf): when the pool forced DF-K into
-/// the square layout instead, the band held is larger than counted by at most
-/// the square minus the packed band size.
-fn charge_f32(label: &str, bytes: usize) -> ferric_core::memory::pool::Reservation {
-    ferric_core::memory::pool::try_reserve_global(label, bytes)
-        .unwrap_or_else(|| ferric_core::memory::pool::Reservation::inert(label))
+/// The pool charge of an f32 RI-J tensor of `bytes`, or
+/// [`F32Declined::DoesNotFit`] when the pool cannot hold it. Refusing here
+/// moves the rows to another tier and changes no value
+/// ([`F32Declined::is_placement`]).
+fn admit_f32(screened: bool, bytes: usize) -> F32Outcome<Reservation> {
+    let label = if screened {
+        "DF 3-index (P|mn) in-core packed, pair-screened, f32"
+    } else {
+        "DF 3-index (P|mn) in-core packed, f32"
+    };
+    ferric_core::memory::pool::try_reserve_global(label, bytes).ok_or_else(|| {
+        F32Declined::DoesNotFit {
+            need: bytes,
+            budget: super::pool_free_bytes(),
+        }
+    })
 }
 
 /// Rows per f64 build block of a band of `rows`: the budget left after the
@@ -287,6 +301,99 @@ fn packed_cols(nao: usize) -> Vec<(u32, u32)> {
     cols
 }
 
+/// An f64 source read through the f32 tier's rounding
+/// ([`ThreeIndexSource::read_as_ri_j_f32`]).
+pub(super) struct RoundedStream {
+    source: ThreeIndexSource,
+    screen: Option<Arc<PairScreen>>,
+    /// Where each served column sits in a row of `source` (`None`: the row's
+    /// own columns).
+    at: Option<Vec<usize>>,
+    rounding: F32Rounding,
+}
+
+impl RoundedStream {
+    pub(super) fn source(&self) -> &ThreeIndexSource {
+        &self.source
+    }
+
+    pub(super) fn release_scratch(&mut self) {
+        self.source.release_scratch();
+    }
+
+    /// [`ThreeIndexSource::for_each_ri_j_f32_block`] for this source.
+    fn for_each_block(
+        &mut self,
+        align: usize,
+        mut f: impl FnMut(usize, &[f32]) -> Result<(), FerricError>,
+    ) -> Result<(), FerricError> {
+        let cols = self
+            .screen
+            .as_ref()
+            .map_or(packed_len(self.source.nao), |s| s.ncols());
+        let (rows, band) = (
+            self.source.packed_stream_rows(align),
+            self.source.band_naux(),
+        );
+        let _charge = super::charge_three_index_soft(
+            "RI-J f32 read block",
+            ThreeIndexSource::ri_j_f32_bytes(rows.min(band), cols),
+        );
+        let (at, rounding) = (self.at.as_deref(), self.rounding);
+        let mut buf: Vec<f32> = Vec::new();
+        let mut serve = |p0: usize, src: ArrayView2<'_, f64>| -> Result<(), FerricError> {
+            let std = src.as_standard_layout();
+            let flat = std
+                .as_slice()
+                .ok_or_else(|| FerricError::General("f64 rows not contiguous".into()))?;
+            buf.resize(src.nrows() * cols, 0.0);
+            gather_rows(flat, (src.ncols(), at), &mut buf, cols, p0, rounding)
+                .map_err(|why| FerricError::General(format!("f32 RI-J: {why}")))?;
+            f(p0, &buf)
+        };
+        let p0 = self.source.band_p0;
+        let held = self
+            .source
+            .incore_flat()
+            .or_else(|| self.source.pair_screened().map(|(d, _)| d));
+        if let Some(data) = held {
+            return (0..band).step_by(rows).try_for_each(|l| {
+                serve(p0 + l, data.slice(ndarray::s![l..(l + rows).min(band), ..]))
+            });
+        }
+        self.source
+            .for_each_packed_block(align, |blk| serve(blk.p0, blk.data))
+    }
+}
+
+/// [`round_rows`] of the columns `at` of rows `width` values wide (`None`: the
+/// rows as they are).
+fn gather_rows(
+    src: &[f64],
+    (width, at): (usize, Option<&[usize]>),
+    dst: &mut [f32],
+    cols: usize,
+    p0: usize,
+    mode: F32Rounding,
+) -> F32Outcome<()> {
+    let Some(at) = at else {
+        return round_rows(src, dst, cols, p0, mode);
+    };
+    dst.par_chunks_mut(cols.max(1))
+        .zip(src.par_chunks(width.max(1)))
+        .enumerate()
+        .try_for_each(|(i, (d, s))| {
+            for (k, (d, &c)) in d.iter_mut().zip(at).enumerate() {
+                *d = round_checked(s[c], mode).ok_or(F32Declined::OutOfRange {
+                    row: p0 + i,
+                    col: k,
+                    value: s[c],
+                })?;
+            }
+            Ok(())
+        })
+}
+
 /// One block of f64 rows `[q0, q1)` of the packed triangle (the pair-screened
 /// layout is rounded as it is filled, without an f64 block).
 fn f64_rows(
@@ -312,9 +419,9 @@ fn f64_rows(
 }
 
 impl ThreeIndexSource {
-    /// Would [`Self::build_ri_j_f32`] take a band of `rows` aux functions
-    /// (its fit check, without building)?
-    pub fn ri_j_f32_fits_in_memory(
+    /// Would the budget alone hold the f32 tensor of a band of `rows` aux
+    /// functions (the budget half of [`Self::build_ri_j_f32`]'s fit check)?
+    pub fn ri_j_f32_fits_budget(
         nao: usize,
         rows: usize,
         screen: Option<&PairScreen>,
@@ -351,8 +458,7 @@ impl ThreeIndexSource {
     /// rounding that tier's tensor.
     ///
     /// `Ok(Err(why))` when not taken: a `disk`/`direct` policy, a tensor that
-    /// does not fit the budget, or a value beyond `f32::MAX`. The pool's free
-    /// bytes never decide it (`charge_f32`).
+    /// does not fit the budget or the pool, or a value beyond `f32::MAX`.
     pub fn build_ri_j_f32(
         op: Operator,
         obs: &PreparedBasis,
@@ -408,16 +514,17 @@ impl ThreeIndexSource {
             None => nao.saturating_mul(nao).saturating_mul(8),
             Some(_) => cols.saturating_mul(8),
         };
-        let fit = checked.map(|()| f32_fits(bytes, rows, scratch_row, budget_bytes));
-        if let Err(why) = voted_fallible(vote, fit)? {
+        let mut held = None;
+        let fit = checked.map(|()| -> F32Outcome<()> {
+            f32_fits(bytes, rows, scratch_row, budget_bytes)?;
+            held = Some(admit_f32(screen.is_some(), bytes)?);
+            Ok(())
+        });
+        if let Err(why) = voted(vote, fit, F32Declined::OtherRank)? {
             return Ok(Err(why));
         }
-        let label = if screen.is_some() {
-            "DF 3-index (P|mn) in-core packed, pair-screened, f32"
-        } else {
-            "DF 3-index (P|mn) in-core packed, f32"
-        };
-        let _charge = charge_f32(label, bytes);
+        let _charge =
+            held.ok_or_else(|| FerricError::General("f32 RI-J: admitted without a charge".into()))?;
         let step = block_rows(bytes, scratch_row, budget_bytes, rows);
         if super::ooc_trace() {
             eprintln!(
@@ -481,7 +588,7 @@ impl ThreeIndexSource {
             }
             Ok(Ok(()))
         })();
-        if let Err(why) = voted_fallible(vote, ranged)? {
+        if let Err(why) = voted(vote, ranged, F32Declined::OtherRankOutOfRange)? {
             return Ok(Err(why));
         }
         Ok(Ok(Self {
@@ -501,12 +608,11 @@ impl ThreeIndexSource {
     /// f32 source is returned as it is.
     ///
     /// Used where the raw tensor was built in f64 for another consumer first
-    /// (the shared RI-JK path, where DF-K dresses it). Whether it converts is
-    /// decided by the budget alone (the f32 tensor plus this f64 tensor's
-    /// resident bytes; the caller passes the budget left beside anything else
-    /// it holds, such as the dressed DF-K band); the f32 pool charge is then
-    /// soft (see `charge_f32`), so the pool's state never changes the
-    /// precision. Returns the source (the f32 one, or this one unchanged) and, when
+    /// (the shared RI-JK path, where DF-K dresses it). It converts when the f32
+    /// tensor plus this f64 tensor's resident bytes fit the budget (the caller
+    /// passes the budget left beside anything else it holds, such as the
+    /// dressed DF-K band) and the pool holds the f32 tensor.
+    /// Returns the source (the f32 one, or this one unchanged) and, when
     /// it was not converted, why. On success the f64 tensor and its charge are
     /// dropped.
     pub fn into_ri_j_f32(
@@ -528,7 +634,7 @@ impl ThreeIndexSource {
     fn budget_placed_f64_bytes(&self, budget_bytes: usize, beside_bytes: usize) -> usize {
         if let Some(bytes) = match &self.backend {
             Backend::InCorePairScreened { data, .. } => Some(data.len().saturating_mul(8)),
-            Backend::InCoreF32 { .. } => Some(0),
+            Backend::InCoreF32 { .. } | Backend::RoundedF32(_) => Some(0),
             _ => None,
         } {
             return bytes;
@@ -564,8 +670,8 @@ impl ThreeIndexSource {
     /// tensor (the dressed DF-K band of a shared RI-JK set-up). The decision
     /// counts the f32 tensor, the f64 tensor at its budget-only placement
     /// (`budget_placed_f64_bytes`) and the bytes beside, against
-    /// `budget_bytes`: the shapes and the budget decide the precision, never
-    /// the pool's state or the tier the pool pushed this tensor to.
+    /// `budget_bytes`, then what the pool has free. A decline for either is
+    /// [`F32Declined::is_placement`]: it moves the rows, not their precision.
     pub fn into_ri_j_f32_beside(
         self,
         budget_bytes: (usize, usize),
@@ -586,7 +692,7 @@ impl ThreeIndexSource {
         rounding: F32Rounding,
         vote: F32Vote<'_>,
     ) -> Result<(Self, Option<F32Declined>), FerricError> {
-        if matches!(self.backend, Backend::InCoreF32 { .. }) {
+        if self.is_ri_j_f32() {
             return Ok((self, None));
         }
         let policy = jk_storage();
@@ -610,23 +716,20 @@ impl ThreeIndexSource {
         let need = bytes
             .saturating_add(self.budget_placed_f64_bytes(budget_bytes, beside_bytes))
             .saturating_add(beside_bytes);
+        let mut held = None;
         let fits = if need > budget_bytes {
             Err(F32Declined::DoesNotFit {
                 need,
                 budget: budget_bytes,
             })
         } else {
-            Ok(())
+            admit_f32(screen.is_some(), bytes).map(|c| held = Some(c))
         };
-        if let Err(declined) = voted(vote, fits) {
+        if let Err(declined) = voted(vote, Ok(fits), F32Declined::OtherRank)? {
             return Ok((self, Some(declined)));
         }
-        let label = if screen.is_some() {
-            "DF 3-index (P|mn) in-core packed, pair-screened, f32"
-        } else {
-            "DF 3-index (P|mn) in-core packed, f32"
-        };
-        let charge = charge_f32(label, bytes);
+        let charge =
+            held.ok_or_else(|| FerricError::General("f32 RI-J: admitted without a charge".into()))?;
         enum Kind {
             InMemory,
             Stream,
@@ -688,7 +791,7 @@ impl ThreeIndexSource {
                 }
             })
         })();
-        if let Err(why) = voted_fallible(vote, filled)? {
+        if let Err(why) = voted(vote, filled, F32Declined::OtherRankOutOfRange)? {
             drop(charge);
             return Ok((self, Some(why)));
         }
@@ -705,9 +808,9 @@ impl ThreeIndexSource {
         Ok((me, None))
     }
 
-    /// The f32 RI-J tensor `(band_naux, cols)` and its pair screen (`None`: the
+    /// The f32 RI-J tensor held in memory, `(band_naux, cols)`, and its pair screen (`None`: the
     /// packed triangle in `(μ, ν ≤ μ)` row-major order); `None` unless this
-    /// source is the f32 tier. Rows are band-local.
+    /// source holds one. Rows are band-local.
     pub fn ri_j_f32(&self) -> Option<(ArrayView2<'_, f32>, Option<&PairScreen>)> {
         match &self.backend {
             Backend::InCoreF32 { data, screen } => Some((data.view(), screen.as_deref())),
@@ -715,15 +818,103 @@ impl ThreeIndexSource {
         }
     }
 
-    /// Is this source the f32 RI-J tier?
+    /// Does this source serve the f32 RI-J values, from the f32 tensor or by
+    /// rounding an f64 source as it is read?
     pub fn is_ri_j_f32(&self) -> bool {
-        matches!(self.backend, Backend::InCoreF32 { .. })
+        matches!(
+            self.backend,
+            Backend::InCoreF32 { .. } | Backend::RoundedF32(_)
+        )
+    }
+
+    /// The pair screen whose kept columns an f32 source serves; `None` for the
+    /// packed triangle (and for a source that is not f32).
+    pub fn ri_j_f32_screen(&self) -> Option<&PairScreen> {
+        match &self.backend {
+            Backend::InCoreF32 { screen, .. } => screen.as_deref(),
+            Backend::RoundedF32(s) => s.screen.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// This f64 source as the f32 RI-J tier without an f32 tensor: every read
+    /// ([`Self::for_each_ri_j_f32_block`]) rounds its rows by `rounding` and
+    /// hands out `screen`'s kept columns (`None`: the packed triangle; a
+    /// pair-screened source keeps its own). The values are those
+    /// [`Self::build_ri_j_f32`] stores, bit for bit, so memory may pick
+    /// between the two. An f32 source is returned as it is.
+    pub fn read_as_ri_j_f32(self, screen: Option<Arc<PairScreen>>, rounding: F32Rounding) -> Self {
+        if self.is_ri_j_f32() {
+            return self;
+        }
+        let nao = self.nao;
+        let (screen, at) = match &self.backend {
+            Backend::InCorePairScreened { screen, .. } => (Some(Arc::clone(screen)), None),
+            backend => {
+                let dense = matches!(backend, Backend::InCore(_));
+                let at = |&(mu, nu): &(u32, u32)| {
+                    let (mu, nu) = (mu as usize, nu as usize);
+                    if dense {
+                        mu * nao + nu
+                    } else {
+                        packed_len(mu) + nu
+                    }
+                };
+                let at = match &screen {
+                    Some(s) => Some(s.cols().iter().map(at).collect()),
+                    None if dense => Some(packed_cols(nao).iter().map(at).collect()),
+                    None => None,
+                };
+                (screen, at)
+            }
+        };
+        Self {
+            naux: self.naux,
+            nao,
+            block_naux: self.block_naux,
+            band_p0: self.band_p0,
+            band_p1: self.band_p1,
+            backend: Backend::RoundedF32(Box::new(RoundedStream {
+                source: self,
+                screen,
+                at,
+                rounding,
+            })),
+            _charge: Reservation::inert("RI-J f32 values read from an f64 source"),
+        }
+    }
+
+    /// Run `f(p0, rows)` over the band's f32 rows in ascending order: `rows` is
+    /// row-major, one row per aux function from GLOBAL index `p0`, one value
+    /// per stored column ([`Self::ri_j_f32_screen`]). Every block but the last
+    /// has a multiple of `align` rows, so a consumer that folds fixed
+    /// `align`-row chunks sees the same chunks whichever tier serves them.
+    pub fn for_each_ri_j_f32_block(
+        &mut self,
+        align: usize,
+        mut f: impl FnMut(usize, &[f32]) -> Result<(), FerricError>,
+    ) -> Result<(), FerricError> {
+        let p0 = self.band_p0;
+        match &mut self.backend {
+            Backend::InCoreF32 { data, .. } => f(
+                p0,
+                data.as_slice()
+                    .ok_or_else(|| FerricError::General("f32 rows not contiguous".into()))?,
+            ),
+            Backend::RoundedF32(s) => s.for_each_block(align.max(1), f),
+            _ => Err(FerricError::General(
+                "the RI-J source does not serve f32 rows".into(),
+            )),
+        }
     }
 
     /// Bytes this source's shared-pool charge holds (0 when no pool is
     /// installed: the charge is then inert).
     pub fn charged_bytes(&self) -> usize {
-        self._charge.bytes()
+        match &self.backend {
+            Backend::RoundedF32(s) => s.source.charged_bytes(),
+            _ => self._charge.bytes(),
+        }
     }
 
     /// Bytes of the tensor itself resident in this source (4 per element for
@@ -740,13 +931,20 @@ impl ThreeIndexSource {
         &mut self,
     ) -> Result<(Array2<f64>, Vec<(u32, u32)>), FerricError> {
         let (rows, nao, p0) = (self.band_naux(), self.nao, self.band_p0);
+        if self.is_ri_j_f32() {
+            let cols = self
+                .ri_j_f32_screen()
+                .map_or_else(|| packed_cols(nao), |s| s.cols().to_vec());
+            let mut out = Vec::with_capacity(rows * cols.len());
+            self.for_each_ri_j_f32_block(1, |_, x| {
+                out.extend(x.iter().map(|&v| f64::from(v)));
+                Ok(())
+            })?;
+            let out = Array2::from_shape_vec((rows, cols.len()), out)
+                .map_err(|e| FerricError::General(format!("f32 rows: {e}")))?;
+            return Ok((out, cols));
+        }
         match &self.backend {
-            Backend::InCoreF32 { data, screen } => {
-                let cols = screen
-                    .as_ref()
-                    .map_or_else(|| packed_cols(nao), |s| s.cols().to_vec());
-                return Ok((data.mapv(f64::from), cols));
-            }
             Backend::InCorePairScreened { data, screen } => {
                 return Ok((data.clone(), screen.cols().to_vec()));
             }
@@ -890,6 +1088,76 @@ mod tests {
             for ((r, c), &g) in got.indexed_iter() {
                 let w = mode.round(want[(r, c)]);
                 assert_eq!(g.to_bits(), w.to_bits(), "{mode:?} B[{r}, {c}]");
+            }
+        }
+    }
+
+    /// The rows an f64 source serves through the f32 rounding are the f32
+    /// tensor's, bit for bit, from every tier the source can be in and with
+    /// or without a screen, over a band that cuts aux shells; and every block
+    /// but the last holds whole `align`-row chunks. Catches: a column gathered
+    /// from the wrong place (the screen's order is not the triangle's), the
+    /// rounding mode not applied, a tier that computes other values.
+    #[test]
+    fn rows_rounded_on_reading_are_the_f32_tensor() {
+        let (obs, dfbs, screen) = screened_chain();
+        let op = Operator::coulomb();
+        let nao = obs.nbasis();
+        let (p0, p1) = (1, dfbs.nbasis() - 2);
+        assert!(
+            screen.cols() != packed_cols(nao).as_slice(),
+            "the screen keeps the triangle: vacuous gather"
+        );
+        let row = nao * nao * 8;
+        // Dense in core; packed in core; spilled.
+        let packed = (p1 - p0) * packed_len(nao) * 8;
+        let budgets = [1usize << 40, packed + 64 * row, 40 * row];
+        for screen in [None, Some(Arc::new(screen))] {
+            for mode in [F32Rounding::Nearest, F32Rounding::TowardZero] {
+                let held = ThreeIndexSource::build_ri_j_f32(
+                    op,
+                    &obs,
+                    &dfbs,
+                    1 << 40,
+                    (p0, p1),
+                    screen.clone(),
+                    mode,
+                )
+                .unwrap()
+                .unwrap();
+                let (want, _) = held.ri_j_f32().unwrap();
+                let cols = want.ncols();
+                let mut tiers = std::collections::HashSet::new();
+                for budget in budgets {
+                    let raw =
+                        ThreeIndexSource::build_band(op, &obs, &dfbs, budget, p0, p1).unwrap();
+                    tiers.insert(if raw.is_incore() {
+                        "dense"
+                    } else if raw.is_packed_incore_for_test() {
+                        "packed"
+                    } else {
+                        "streamed"
+                    });
+                    let mut src = raw.read_as_ri_j_f32(screen.clone(), mode);
+                    assert!(src.is_ri_j_f32() && src.ri_j_f32().is_none());
+                    let (align, mut next) = (7, p0);
+                    src.for_each_ri_j_f32_block(align, |q0, x| {
+                        assert_eq!(q0, next);
+                        let b = x.len() / cols;
+                        assert!(b % align == 0 || q0 + b == p1, "a split chunk");
+                        for (r, got) in x.chunks_exact(cols).enumerate() {
+                            for (k, g) in got.iter().enumerate() {
+                                let w = want[(q0 - p0 + r, k)];
+                                assert_eq!(g.to_bits(), w.to_bits(), "B[{}, {k}]", q0 + r);
+                            }
+                        }
+                        next = q0 + b;
+                        Ok(())
+                    })
+                    .unwrap();
+                    assert_eq!(next, p1, "rows missing");
+                }
+                assert_eq!(tiers.len(), 3, "tiers covered: {tiers:?}");
             }
         }
     }

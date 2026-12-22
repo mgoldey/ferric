@@ -348,7 +348,7 @@ pub fn solve_rhf_with_df_increments(
         prep,
         Some(&fit),
         Some(&fit),
-        ooc_budget,
+        crate::fock_assembly::JkBudget::new(ooc_budget, base.three_index_budget_bytes),
         0.0,
         // The increments correct an EXACT reference Fock matrix, so their DF
         // error is what the scheme measures: f64 unless asked otherwise.

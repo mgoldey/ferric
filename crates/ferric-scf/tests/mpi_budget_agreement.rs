@@ -58,18 +58,11 @@ fn f32_need(obs: &PreparedBasis, dfbs: &PreparedBasis, band: (usize, usize)) -> 
 /// others the machine's) agree on one unset budget, the smallest, so every per-rank
 /// budget decision after the SCF is one decision: the analytic Hessian's
 /// CPHF RI-J (`DfJ::new_with_precision` on the SCF's budget, which has no
-/// vote of its own) is stored at one precision on every rank.
+/// vote of its own) reads one precision on every rank: f32, as asked, although
+/// the agreed budget does not hold the whole f32 tensor.
 ///
-/// Before the agreement each rank resolved the unset budget from its own
-/// free memory: the SCF's banded f32 RI-J fitted every rank (the route said
-/// f32; np 3, measured), and the CPHF's whole tensor fitted the others but
-/// not the short rank, which kept f64 alone, so the ranks' CPHF J differed.
-///
-/// Asserts every rank resolved the same SCF budget, the SCF stored RI-J at
-/// one precision, the f32 CPHF builder's precision is one on every rank and
-/// at np > 1 f64 (the short rank's budget is the agreed one; the ample
-/// ranks' own budgets hold f32, so the input is not vacuous: before, they
-/// stored f32 and the short rank f64), and the ranks' Hessians agree to
+/// Asserts every rank resolved the same SCF budget, the SCF and the CPHF
+/// builder read f32 on every rank, and the ranks' Hessians agree to
 /// 1e-10. At np 1 there is nothing to agree (`agree_unset_budget` returns
 /// `None`).
 #[test]
@@ -90,7 +83,7 @@ fn mpi_budget_agreement_the_hessian_ri_j_precision_is_one_choice_on_every_rank()
     let full = f32_need(&obs, &dfbs, (0, naux));
     let band = f32_need(&obs, &dfbs, world.aux_band(naux));
     // One word short of the whole tensor's need: the CPHF's whole f32 tensor
-    // does not fit, the SCF's band (beside its share of DF-K) does.
+    // does not fit and is read through the rounding, the SCF's band is held.
     let short_budget = full - 8;
     let short = world.rank + 1 == world.size;
     // The unset budget is 0.8 × this rank's share of the available RAM.
@@ -145,8 +138,8 @@ fn mpi_budget_agreement_the_hessian_ri_j_precision_is_one_choice_on_every_rank()
     );
     if world.size > 1 {
         assert!(agreed.is_some(), "a multi-rank world agreed nothing");
-        assert_eq!(c_hi, 64.0, "the CPHF RI-J is not the short rank's f64");
     }
+    assert_eq!(c_hi, 32.0, "the CPHF RI-J is not the f32 asked for");
     assert!(
         (h_hi - h_lo).abs() <= 1e-10 * h_hi.abs().max(1.0),
         "the ranks' Hessians differ: {h_lo} vs {h_hi}"
@@ -155,22 +148,18 @@ fn mpi_budget_agreement_the_hessian_ri_j_precision_is_one_choice_on_every_rank()
 
 /// Ranks whose budgets for the CPHF RI-J still differ after the agreement
 /// (a KS SCF's route budget is capped by a cgroup ceiling less THIS rank's
-/// XC plan and NLC cache, which the ranks' mean plan does not reach) store
-/// it at one precision: `DfJ::new_with_precision_on` with the world, as
+/// XC plan and NLC cache, which the ranks' mean plan does not reach) build one
+/// J, with the vote (`DfJ::new_with_precision_on` with the world, as
 /// `hessian::df_j_builder`, the RKS CPHF fitters and the response J/K pair
-/// build it.
+/// build it) and without it.
 ///
 /// Rank `size − 1` gets one word less than the whole f32 tensor's need, the
-/// others twice it. Asserts that without the vote (`new_with_precision`)
-/// the ranks' choices differ at np > 1 (the input is not vacuous), that with
-/// it every rank keeps f64 (the short rank's), and that the voted builders'
-/// J of one density agree across the ranks to 1e-13 relative while the
-/// unvoted ones are apart by more than 1e-9 (f32 rounding on one rank). The
-/// voted J are not bitwise one: the f64 tier still reads each rank's own
-/// budget (np 2, measured: 4 ulp of sum(J) between the 2 x and the 1 x
-/// budget), the rounding level, not a second set of integrals.
+/// others twice it, so at np > 1 one rank rounds the rows as it reads them and
+/// the others hold them (asserted, or the comparison is vacuous). The sum of J
+/// has the same bits on every rank: memory moves the rows and changes no value.
+/// Catches a short rank on f64 (its sum differs by more than 1e-9 relative).
 #[test]
-fn mpi_budget_agreement_per_rank_cphf_budgets_store_ri_j_at_one_voted_precision() {
+fn mpi_budget_agreement_per_rank_cphf_budgets_give_one_ri_j() {
     let _watchdog = Watchdog::start(std::time::Duration::from_secs(600));
     let world = ParallelContext::default();
     let mol = Molecule::parse_xyz(WATER, 0, 1).unwrap();
@@ -180,55 +169,37 @@ fn mpi_budget_agreement_per_rank_cphf_budgets_store_ri_j_at_one_voted_precision(
     let short = world.rank + 1 == world.size;
     let budget = if short { full - 8 } else { 2 * full };
     let op = Operator::coulomb();
-    let mut alone_j = DfJ::new_with_precision(op, &obs, &dfbs, budget, RiJPrecision::F32).unwrap();
-    let alone = alone_j.precision();
+    let mut alone = DfJ::new_with_precision(op, &obs, &dfbs, budget, RiJPrecision::F32).unwrap();
     let mut voted =
         DfJ::new_with_precision_on(Some(&world), op, &obs, &dfbs, budget, RiJPrecision::F32)
             .unwrap();
+    let held = alone.source_mut_for_test().ri_j_f32().is_some();
+    assert_eq!(held, !short, "the budgets do not straddle the f32 tensor");
     let n = obs.nbasis();
     let d = ndarray::Array2::from_shape_fn((n, n), |(i, k)| {
         1.0 / (1.0 + i as f64 + k as f64) + if i == k { 0.5 } else { 0.0 }
     });
-    let j_sum = |b: &mut DfJ<'_>| {
+    for (what, b) in [("alone", &mut alone), ("voted", &mut voted)] {
         let mut j = ndarray::Array2::<f64>::zeros((n, n));
         b.build(&d, &mut j).unwrap();
-        j.iter().sum::<f64>()
-    };
-    let sum = j_sum(&mut voted);
-    let alone_sum = j_sum(&mut alone_j);
-
-    let (a_hi, a_lo) = world.all_reduce_extremes(precision_code(alone));
-    let (v_hi, v_lo) = world.all_reduce_extremes(precision_code(voted.precision()));
-    let (j_hi, j_lo) = world.all_reduce_extremes(sum);
-    let (aj_hi, aj_lo) = world.all_reduce_extremes(alone_sum);
-    eprintln!(
-        "[cphf-vote] rank {}/{}: budget {budget} (whole f32 need {full}); alone {alone:?}, \
-         voted {:?}; sum(J) voted {sum:.15}, alone {alone_sum:.15}",
-        world.rank,
-        world.size,
-        voted.precision(),
-    );
-    if world.size > 1 {
-        assert_ne!(
-            a_hi, a_lo,
-            "without the vote the ranks chose alike: vacuous input"
+        let sum = j.iter().sum::<f64>();
+        let (p_hi, p_lo) = world.all_reduce_extremes(precision_code(b.precision()));
+        let (j_hi, j_lo) = world.all_reduce_extremes(sum);
+        eprintln!(
+            "[cphf] {what} rank {}/{}: budget {budget} (whole f32 need {full}), held {held}, \
+             {}, sum(J) {sum:.15}",
+            world.rank,
+            world.size,
+            b.precision(),
         );
         assert!(
-            aj_hi - aj_lo > 1e-9 * aj_hi.abs(),
-            "the unvoted J agree to {:.3e}: the f32 rank is not visible",
-            aj_hi - aj_lo
+            p_hi == 32.0 && p_lo == 32.0,
+            "{what}: not f32 on every rank"
+        );
+        assert_eq!(
+            j_hi.to_bits(),
+            j_lo.to_bits(),
+            "{what}: the ranks' J differ"
         );
     }
-    assert_eq!(
-        v_hi, v_lo,
-        "the voted CPHF RI-J is f32 on some ranks, f64 on others"
-    );
-    assert_eq!(
-        v_hi, 64.0,
-        "the voted CPHF RI-J is not the short rank's f64"
-    );
-    assert!(
-        j_hi - j_lo <= 1e-13 * j_hi.abs(),
-        "the ranks' voted J differ: {j_lo} vs {j_hi}"
-    );
 }

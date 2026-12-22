@@ -416,7 +416,8 @@ fn dress_pass_cost(raw: &ThreeIndexSource, passes: usize) -> Option<String> {
         Backend::InCore(_)
         | Backend::InCorePacked { .. }
         | Backend::InCorePairScreened { .. }
-        | Backend::InCoreF32 { .. } => None,
+        | Backend::InCoreF32 { .. }
+        | Backend::RoundedF32(_) => None,
     }
 }
 
@@ -1326,6 +1327,11 @@ enum Backend {
         data: Array2<f32>,
         screen: Option<std::sync::Arc<PairScreen>>,
     },
+    /// RI-J only: the f32 tier's values without its tensor. An f64 source
+    /// whose rows are rounded to f32 as they are read
+    /// ([`ThreeIndexSource::read_as_ri_j_f32`]), for when the f32 tensor does
+    /// not fit in memory.
+    RoundedF32(Box<f32_store::RoundedStream>),
     /// Rebuild each aux block on demand instead of storing the tensor.
     ///
     /// The middle ground between the two other modes -- whole tensor
@@ -2253,6 +2259,7 @@ impl ThreeIndexSource {
     /// the spill and recompute backends, which hold only a block).
     pub fn tensor_resident_bytes(&self) -> usize {
         match &self.backend {
+            Backend::RoundedF32(s) => s.source().tensor_resident_bytes(),
             Backend::InCore(a) => a.len().saturating_mul(8),
             Backend::InCorePacked { packed, .. } => packed.len().saturating_mul(8),
             Backend::InCorePairScreened { data, .. } => data.len().saturating_mul(8),
@@ -2264,7 +2271,8 @@ impl ThreeIndexSource {
     /// Bytes a packed stream of `rows` rows holds beyond the tensor.
     fn packed_stream_bytes(&self, rows: usize) -> usize {
         let pair = packed_len(self.nao);
-        match self.backend {
+        match &self.backend {
+            Backend::RoundedF32(s) => s.source().packed_stream_bytes(rows),
             Backend::DiskSpill { .. } => 3 * rows * pair * 8,
             Backend::Recompute { .. } => rows * (self.nao * self.nao + pair) * 8,
             Backend::InCore(_)
@@ -2329,10 +2337,11 @@ impl ThreeIndexSource {
     /// True when the tensor is held in memory in any layout (dense, packed,
     /// pair-screened or f32), i.e. neither spilled to disk nor recomputed.
     pub fn is_resident(&self) -> bool {
-        !matches!(
-            self.backend,
-            Backend::DiskSpill { .. } | Backend::Recompute { .. }
-        )
+        match &self.backend {
+            Backend::DiskSpill { .. } | Backend::Recompute { .. } => false,
+            Backend::RoundedF32(s) => s.source().is_resident(),
+            _ => true,
+        }
     }
 
     /// True when the whole band is resident (no disk spill).
@@ -2501,7 +2510,10 @@ impl ThreeIndexSource {
             _ => None,
         };
         match &mut self.backend {
-            Backend::InCore(_) | Backend::InCorePairScreened { .. } | Backend::InCoreF32 { .. } => {
+            Backend::InCore(_)
+            | Backend::InCorePairScreened { .. }
+            | Backend::InCoreF32 { .. }
+            | Backend::RoundedF32(_) => {
                 Err(FerricError::General(
                     "packed streaming needs a packed, spilled or recompute source".into(),
                 ))
@@ -2628,8 +2640,9 @@ impl ThreeIndexSource {
                 "a pair-screened source has no unpacked blocks: read it through pair_screened()"
                     .into(),
             )),
-            Backend::InCoreF32 { .. } => Err(FerricError::General(
-                "the f32 RI-J tier has no f64 blocks: read it through ri_j_f32()".into(),
+            Backend::InCoreF32 { .. } | Backend::RoundedF32(_) => Err(FerricError::General(
+                "the f32 RI-J tier has no f64 blocks: read it through for_each_ri_j_f32_block()"
+                    .into(),
             )),
             Backend::InCorePacked { packed, scratch } => {
                 // The unpacked block is allocated on this first pass; charge it
@@ -2666,7 +2679,10 @@ impl ThreeIndexSource {
 fn streams_packed(backend: &Backend) -> bool {
     !matches!(
         backend,
-        Backend::InCore(_) | Backend::InCorePairScreened { .. } | Backend::InCoreF32 { .. }
+        Backend::InCore(_)
+            | Backend::InCorePairScreened { .. }
+            | Backend::InCoreF32 { .. }
+            | Backend::RoundedF32(_)
     )
 }
 
@@ -2682,6 +2698,7 @@ fn drop_stream_block(backend: &mut Backend, nao: usize) {
         Backend::DiskSpill { scratch, .. } | Backend::Recompute { scratch, .. } => {
             *scratch = unallocated_block(nao);
         }
+        Backend::RoundedF32(s) => s.release_scratch(),
         Backend::InCore(_) | Backend::InCorePairScreened { .. } | Backend::InCoreF32 { .. } => {}
     }
 }
@@ -2694,6 +2711,7 @@ fn stream_block_bytes(backend: &Backend) -> usize {
         Backend::DiskSpill { scratch, .. } | Backend::Recompute { scratch, .. } => {
             scratch.len() * 8
         }
+        Backend::RoundedF32(s) => s.source().scratch_bytes(),
         _ => 0,
     }
 }

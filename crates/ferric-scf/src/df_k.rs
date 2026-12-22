@@ -504,7 +504,8 @@ impl<'a> DfK<'a> {
     /// plain (not composite) Coulomb one, K is stored at f64 and not on the
     /// device, DF-K would try the Cholesky factor ([`attempts_cholesky`]:
     /// `FERRIC_DFK_METRIC=auto`, as on an energy run),
-    /// the tensor fits `budget_bytes` and the pool, and the Cholesky route
+    /// the numeric budget holds the tensor and so do `budget.live` and the
+    /// pool (a refusal by the last two is recorded), and the Cholesky route
     /// certifies the metric. `thresh` is the Schwarz threshold of the pair
     /// screen (`[scf] integral_thresh`); `gc_rotation` the configured
     /// contraction rotation (`[scf] gc_rotation`), resolved against
@@ -525,7 +526,7 @@ impl<'a> DfK<'a> {
         ctx: &ParallelContext,
         op: Operator,
         (obs, dfbs): (&PreparedBasis, &PreparedBasis),
-        budget_bytes: usize,
+        budget: crate::fock_assembly::JkBudget,
         thresh: f64,
         precision: RiKPrecision,
         gc_rotation: Option<crate::direct_jk::GcRotate>,
@@ -575,14 +576,7 @@ impl<'a> DfK<'a> {
             }));
         }
         let level = level?.level();
-        let plan = PairMajor::plan_on(
-            ctx,
-            op,
-            (obs, dfbs),
-            (q_aux_max, thresh),
-            level,
-            budget_bytes,
-        );
+        let plan = PairMajor::plan_on(ctx, op, (obs, dfbs), (q_aux_max, thresh), level, budget);
         // Exactly one vote per decision on every rank, whatever it decided:
         // a rank whose plan failed (the rotation, the Schwarz bounds) fails
         // with the others instead of leaving them in the vote.
@@ -616,7 +610,7 @@ impl<'a> DfK<'a> {
                 &ctx,
                 op,
                 (obs, dfbs),
-                budget,
+                crate::fock_assembly::JkBudget::explicit(budget),
                 thresh,
                 RiKPrecision::F64,
                 None,
