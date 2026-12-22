@@ -832,7 +832,7 @@ pub(crate) fn rohf_spin_density_mos(
         .assign(&v.slice(ndarray::s![.., ..nocc_double]));
     u.slice_mut(ndarray::s![.., nocc_double..])
         .assign(&rest.dot(&w));
-    Ok(crate::uhf::padded(&x.dot(&u), n))
+    Ok(ferric_core::orbitals::pad_mo_columns(x.dot(&u), n))
 }
 
 /// The blocked solve of [`crate::symmetric_open::solve_rohf_symmetric`]: `mol`,

@@ -589,6 +589,34 @@ impl ScfResult {
         Ok(self)
     }
 
+    /// `self` without the padded orbitals: MO matrices and orbital energies
+    /// hold only the MOs the SCF retained, so `mos_*().ncols()` and
+    /// `eps_*().len()` are orbital counts. Borrowed (nothing copied) when no
+    /// function was dropped. Every correlated method starts here, because the
+    /// padding ([`ferric_core::orbitals::retained_mo_count`]) is not a set of
+    /// orbitals: `F_mo = CᵀFC` gives it the energy 0, `eps` gives it 1e6, and
+    /// both are wrong in a denominator or an energy range.
+    pub fn retained(&self) -> Result<std::borrow::Cow<'_, Self>, ferric_core::FerricError> {
+        use ferric_core::orbitals::{retained_mo_count, retained_mos};
+        use std::borrow::Cow;
+        let kept_a = retained_mo_count(&self.mos_alpha)?;
+        let kept_b = self.mos_beta.as_ref().map(retained_mo_count).transpose()?;
+        let full = |c: Option<&Array2<f64>>| c.map(Array2::ncols);
+        if kept_a == self.mos_alpha.ncols() && kept_b == full(self.mos_beta.as_ref()) {
+            return Ok(Cow::Borrowed(self));
+        }
+        let mut out = self.clone();
+        out.mos_alpha = retained_mos(&self.mos_alpha)?.into_owned();
+        out.eps_alpha.truncate(kept_a);
+        if let (Some(c), Some(kept)) = (&self.mos_beta, kept_b) {
+            out.mos_beta = Some(retained_mos(c)?.into_owned());
+            if let Some(eps) = out.eps_beta.as_mut() {
+                eps.truncate(kept);
+            }
+        }
+        Ok(Cow::Owned(out))
+    }
+
     /// Storage precision of the RI-K dressed tensor(s) this SCF's exchange was
     /// built from, or `None` when K was not density-fitted.
     pub fn ri_k_precision(&self) -> Option<crate::df_k::RiKPrecision> {

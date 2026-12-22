@@ -186,7 +186,7 @@ fn build_blocks(
     let nocc_total = (mol.nelec() as usize) / 2;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
     let first = cfg.frozen_core;
-    let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+    let nv = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
 
     let c_occ = rhf.mos_r().slice(s![.., first..nocc_total]).to_owned();
     let c_vir = rhf
@@ -577,7 +577,7 @@ pub fn lccd(
     let (krylov_tier, ao, _charge) = {
         let nocc_total = (mol.nelec() as usize) / 2;
         let no = active_occ(nocc_total, cfg.frozen_core)?;
-        let nv = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+        let nv = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
         let amp = no.saturating_pow(2).saturating_mul(nv.saturating_pow(2));
         let mut plan = MemoryPlan::resolve(
             cfg.memory_budget_bytes,

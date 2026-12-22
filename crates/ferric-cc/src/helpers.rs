@@ -33,7 +33,7 @@ pub fn closed_shell_counts(mol: &Molecule, rhf: &ScfResult) -> Result<(usize, us
         )));
     }
     let nocc = (nelec / 2) as usize;
-    let nmo = ferric_mp2::rimp2::retained_mo_count(rhf.mos_r())?;
+    let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
     if nocc > nmo {
         return Err(FerricError::General(format!(
             "{nelec} electrons need {nocc} occupied orbitals but the RHF reference retains \

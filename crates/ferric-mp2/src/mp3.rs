@@ -186,7 +186,7 @@ pub fn mp3_energy(
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
     // Spatial virtuals the SCF retained (not the lindep-padded zero columns).
-    let nv = crate::rimp2::active_vir(c, nocc_total)?;
+    let nv = ferric_core::orbitals::active_vir(c, nocc_total)?;
     let c_occ = c
         .slice(ndarray::s![.., first_occ..first_occ + no])
         .to_owned();

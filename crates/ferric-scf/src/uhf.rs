@@ -670,7 +670,7 @@ pub(crate) fn spin_natural_orbitals(
     }
     let xs = x.t().dot(s);
     let (_, u) = descending_eigh(&xs.dot(d).dot(&xs.t()))?;
-    Ok(padded(&x.dot(&u), n))
+    Ok(ferric_core::orbitals::pad_mo_columns(x.dot(&u), n))
 }
 
 /// Eigenpairs of a symmetric matrix, largest eigenvalue first.
@@ -684,13 +684,6 @@ pub(crate) fn descending_eigh(m: &Array2<f64>) -> Result<(Vec<f64>, Array2<f64>)
         order.iter().map(|&i| w[i]).collect(),
         u.select(ndarray::Axis(1), &order),
     ))
-}
-
-/// `c` with zero columns appended up to `n`.
-pub(crate) fn padded(c: &Array2<f64>, n: usize) -> Array2<f64> {
-    let mut out = Array2::<f64>::zeros((c.nrows(), n));
-    out.slice_mut(ndarray::s![.., ..c.ncols()]).assign(c);
-    out
 }
 
 /// The blocked solve of [`crate::symmetric_open::solve_uhf_symmetric`]: `mol`,
@@ -3063,7 +3056,7 @@ fn semicanonical_orbitals(
         .assign(&c_occ.dot(&u_o));
     c.slice_mut(ndarray::s![.., nocc..m]).assign(&xq.dot(&u_v));
     let mut eps: Vec<f64> = e_o.iter().chain(e_v.iter()).copied().collect();
-    eps.resize(n, 1e6);
+    eps.resize(n, ferric_core::orbitals::PADDED_ORBITAL_ENERGY);
     Ok((eps, c))
 }
 

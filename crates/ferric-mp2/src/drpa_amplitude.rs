@@ -1082,7 +1082,7 @@ pub fn canonical_plasmon_drpa(
     let nocc_total = (mol.nelec() as usize) / 2;
     let no = active_occ(nocc_total, cfg.frozen_core)?;
     let first = cfg.frozen_core;
-    let nvir = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+    let nvir = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
 
     let f_ao = rhf.fock_r();
     let c_occ = rhf.mos_r().slice(s![.., first..nocc_total]).to_owned();

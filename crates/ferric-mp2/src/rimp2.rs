@@ -10,7 +10,7 @@
 use crate::mo_factors::MoPair;
 pub use crate::omega_ri::RiFit;
 use ferric_core::mol::Molecule;
-use ferric_core::orbitals::OrbitalSpace;
+use ferric_core::orbitals::{active_vir, OrbitalSpace};
 use ferric_core::timing::PhaseAccumulator;
 use ferric_core::worker_width::WorkerWidth;
 use ferric_core::FerricError;
@@ -144,40 +144,6 @@ pub fn active_occ(nocc_total: usize, frozen_core: usize) -> Result<usize, Ferric
         )));
     }
     Ok(nocc_total - frozen_core)
-}
-
-/// Molecular orbitals an SCF result actually retained.
-///
-/// A near-linearly-dependent basis makes the SCF drop functions (the
-/// canonical orthogonalizer's `LINDEP_THRESH`) and pad the MO matrix back to
-/// `nbas` columns with trailing ZERO columns of orbital energy `1e6`. This
-/// counts the leading nonzero columns and errors if a zero column is followed
-/// by a nonzero one (padding must trail).
-pub fn retained_mo_count(c: &Array2<f64>) -> Result<usize, FerricError> {
-    let is_zero = |p: usize| c.column(p).iter().all(|&x| x == 0.0);
-    let nmo = (0..c.ncols()).take_while(|&p| !is_zero(p)).count();
-    if (nmo..c.ncols()).any(|p| !is_zero(p)) {
-        return Err(FerricError::General(format!(
-            "MO coefficients have a zero column at {nmo} followed by nonzero columns; \
-             the dropped linear-dependence columns must trail the retained ones"
-        )));
-    }
-    Ok(nmo)
-}
-
-/// Virtual orbitals of the MO set `c` above `nocc_total` occupied ones,
-/// excluding the zero columns a lindep-filtered SCF pads in
-/// ([`retained_mo_count`]). Use it, never `nbas - nocc_total`: the padded
-/// columns are not orbitals (they contribute exactly zero to an MP2-type
-/// sum, but cost transform and pair work, and break anything that
-/// orthonormalizes or inverts over the virtual space).
-pub fn active_vir(c: &Array2<f64>, nocc_total: usize) -> Result<usize, FerricError> {
-    let nmo = retained_mo_count(c)?;
-    nmo.checked_sub(nocc_total).ok_or_else(|| {
-        FerricError::General(format!(
-            "{nocc_total} occupied orbitals but the reference retains only {nmo} MOs"
-        ))
-    })
 }
 
 /// Results from an RI-MP2 calculation.

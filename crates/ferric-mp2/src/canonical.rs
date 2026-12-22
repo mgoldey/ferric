@@ -253,7 +253,7 @@ pub fn canonical_mp2(
     let nocc_total = nelec / 2;
     let nocc = active_occ(nocc_total, frozen_core)?;
     let first_occ = frozen_core;
-    let nvir = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+    let nvir = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
     let eps = rhf.eps_r();
     let c = rhf.mos_r();
 

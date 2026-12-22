@@ -1634,7 +1634,7 @@ pub(crate) fn diagonalize_rect_with(
     let mut c = Array2::<f64>::zeros((n, n));
     c.slice_mut(ndarray::s![.., ..m]).assign(&c_kept);
     let mut eps = evals;
-    eps.resize(n, 1e6);
+    eps.resize(n, ferric_core::orbitals::PADDED_ORBITAL_ENERGY);
     Ok((eps, c))
 }
 

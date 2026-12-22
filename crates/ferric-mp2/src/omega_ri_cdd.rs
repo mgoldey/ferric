@@ -676,7 +676,7 @@ pub fn omega_ri_cdd_mp2(
     // Retained virtuals only: a lindep-filtered SCF pads zero columns with
     // orbital energy 1e6, which put `eps[nmo - 1]` (the Laplace range below)
     // at 1e6 and pushed the quadrature off its table.
-    let nvir = crate::rimp2::active_vir(c, nocc_total)?;
+    let nvir = ferric_core::orbitals::active_vir(c, nocc_total)?;
     let nmo = nocc_total + nvir;
     let c_occ = c.slice(s![.., fc..nocc_total]).to_owned();
     let c_vir = c.slice(s![.., nocc_total..nmo]).to_owned();

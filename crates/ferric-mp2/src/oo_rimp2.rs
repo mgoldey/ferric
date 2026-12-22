@@ -1111,26 +1111,6 @@ pub(crate) fn gradient_b_blocks(
     GradientB::from_panels(&mut panels, nocc, nvir, first_occ, nocc_total)
 }
 
-/// `c` (`nbas × nmo`) padded back to `nbas` columns with trailing zero
-/// columns: the SCF's lindep convention ([`crate::rimp2::retained_mo_count`]).
-fn pad_mo_columns(c: Array2<f64>, nbas: usize) -> Array2<f64> {
-    if c.ncols() >= nbas {
-        return c;
-    }
-    let mut out = Array2::<f64>::zeros((c.nrows(), nbas));
-    out.slice_mut(ndarray::s![.., ..c.ncols()]).assign(&c);
-    out
-}
-
-/// Orbital energies padded to `nbas` with the SCF's sentinel `1e6` for the
-/// zero columns [`pad_mo_columns`] adds.
-fn pad_orbital_energies(mut eps: Vec<f64>, nbas: usize) -> Vec<f64> {
-    if eps.len() < nbas {
-        eps.resize(nbas, 1e6);
-    }
-    eps
-}
-
 /// The antisymmetric `(nmo, nmo)` matrix with `x` (shape `(nvir, nocc)`) in
 /// its active virtual-occupied block and `−xᵀ` in the occupied-virtual one.
 fn embed_ov_antisymmetric(x: &Array2<f64>, orb: &OrbitalSpace, nmo: usize) -> Array2<f64> {
@@ -2279,8 +2259,8 @@ pub fn oo_ri_mp2(
     // zero columns, and carrying them made the Löwdin step (CᵀSC) singular
     // at the first DIIS extrapolation. The optimisation runs in the
     // `nmo`-column space and the result is padded back to `nbas` columns.
-    let nmo = crate::rimp2::retained_mo_count(rhf.mos_r())?;
-    let nvir = crate::rimp2::active_vir(rhf.mos_r(), nocc_total)?;
+    let nmo = ferric_core::orbitals::retained_mo_count(rhf.mos_r())?;
+    let nvir = ferric_core::orbitals::active_vir(rhf.mos_r(), nocc_total)?;
     let orb = OrbitalSpace::new(nocc, nvir, nocc_total, first_occ);
 
     // Resolved once per call (not per iteration): the AO-tensor budget above
@@ -2379,8 +2359,8 @@ pub fn oo_ri_mp2(
         converged,
         iterations,
         grad_norm,
-        mos: pad_mo_columns(point.c_sc, nbas),
-        orbital_energies: pad_orbital_energies(point.eps_sc, nbas),
+        mos: ferric_core::orbitals::pad_mo_columns(point.c_sc, nbas),
+        orbital_energies: ferric_core::orbitals::pad_orbital_energies(point.eps_sc, nbas),
         jk_route: jk_route.clone(),
         hf_jk: point.hf_jk,
         response_jk,
