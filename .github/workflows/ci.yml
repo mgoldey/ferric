@@ -135,8 +135,103 @@ env:
   FERRIC_REQUIRE_PATCHED_BOYS: "1"
 
 jobs:
+  # ── WHAT THIS RUN NEEDS ────────────────────────────────────────────────────
+  #
+  # The heavy jobs cost ~350 runner-minutes. A pull request in which every
+  # changed file is on scripts/ci_changes.py's list (files no heavy job reads)
+  # skips them; anything else, and every push, schedule and manual run, gets
+  # them all. FAILS OPEN: each heavy job tests `heavy != 'false'` under
+  # `!cancelled()`, so if this job breaks they run.
+  #
+  # A skipped job's check reads "skipped", as the nightly jobs' checks already
+  # do on every pull request, and GitHub accepts that for a required check.
+  # test-shard is the exception: a skipped matrix reports ONE check,
+  # `test-shard`, not `test-shard (1)`..`(8)`. No check is required today; if
+  # one ever is, require `ci-complete`, which always reports.
+  changes:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      heavy: ${{ steps.decide.outputs.heavy }}
+    steps:
+      # Depth 2: the PR's merge commit and its first parent, the base branch.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+
+      - name: Decide
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci_changes.py --event "$EVENT" | tee -a "$GITHUB_OUTPUT"
+
+  # The tests of CI's own scripts and configuration, on every run. The Linux
+  # jobs run no Python suite per pull request, so a scripts/ change was first
+  # tested by the nightly.
+  #
+  # The two Rust files are integration tests of ferric-integrals and
+  # ferric-cli that use only std, so plain rustc builds them in seconds with no
+  # libint2. The first one is REQUIRED here: scripts/ci_changes.py lets a
+  # change to wheels.yml or the Dockerfile skip the heavy jobs because this
+  # job still runs the one test that reads them. The second reads ci.yml, and
+  # reports a broken edit in a minute instead of after the build.
+  ci-scripts:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Rust tests that read the CI configuration
+        run: |
+          set -euo pipefail
+          for t in crates/ferric-integrals/tests/boys_override_ci_config.rs \
+                   crates/ferric-cli/tests/ci_validation_tier_guard.rs; do
+            CARGO_MANIFEST_DIR="$PWD/$(dirname "$(dirname "$t")")" \
+              rustc --edition 2021 --test -o "$RUNNER_TEMP/guard" "$t"
+            "$RUNNER_TEMP/guard"
+          done
+
+      - name: Tests of the CI scripts
+        run: |
+          set -euo pipefail
+          python3 -m pip install -q "pytest==9.1.1"
+          python3 -m pytest -q -rs -p no:cacheprovider \
+            crates/ferric-python/tests/test_ci_*.py \
+            crates/ferric-python/tests/test_shared_workflows.py
+
+  # One check for "everything this run needed has passed": a heavy job may be
+  # skipped only when `changes` said so.
+  ci-complete:
+    if: ${{ !cancelled() }}
+    needs:
+      - changes
+      - ci-scripts
+      - lint
+      - build-tests
+      - test-shard
+      - malloc-perturb
+      - mpi
+      - rpa-research
+      - fmt
+      - pre-commit
+      - python-quality
+      - complexity
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Every job passed, or was skipped on purpose
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci_changes.py --check-needs
+
   lint:
     name: lint (check, clippy, rustdoc)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' }}
     runs-on: ubuntu-22.04
     # Generous only to cover a cold cargo cache; the steady
     # state is ~8 min including setup.
@@ -429,6 +524,8 @@ jobs:
   # extraction, which is exactly what makes hand-rolled schemes fail when the
   # runner path differs.
   build-tests:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 170
     # When the archives were uploaded (epoch s). test-shard/malloc-perturb
@@ -969,6 +1066,7 @@ jobs:
   # cargo registry entry.
   test-shard:
     needs: build-tests
+    if: ${{ !cancelled() && needs.build-tests.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     # actions: read -- scripts/ci-download-artifact.sh reads this run's
@@ -1328,6 +1426,7 @@ jobs:
   # job still runs ONE invocation per MALLOC_PERTURB_ value (3 total).
   malloc-perturb:
     needs: build-tests
+    if: ${{ !cancelled() && needs.build-tests.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     # actions: read -- scripts/ci-download-artifact.sh reads this run's
@@ -1892,6 +1991,8 @@ jobs:
   # striped but never summed, which no compile-time assert can anticipate.
   mpi:
     name: mpi (OpenMPI, cross-rank correctness at np 1/2/3)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' }}
     runs-on: ubuntu-22.04
     # Well under build-and-test's 170. The cargo build here is a subset of the
     # workspace (ferric-scf/-mp2/-rpa/-gw test targets and their deps, not
@@ -2510,6 +2611,8 @@ jobs:
   # would bit-rot unseen. Standalone (no `needs:`), same setup as the `mpi` job.
   rpa-research:
     name: ferric-rpa research feature
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.heavy != 'false' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
