@@ -137,10 +137,10 @@ def test_open_shell_drpa_summands_match_numpy_at_every_tier(signed):
     want = [_summand(ch, w, sign) for w in FREQS]
     # Not vacuous: each spin contributes.
     assert abs(_summand(ch[:1], 0.6, sign) - want[1]) > 1e-3
-    for kw in ({}, {"panel_rows": 2, "width": 3}):
+    for rows, width in ((None, None), (2, 3)):
         runs = [
             ferric.u_rpa_trace_log_summands(
-                (ba, bb), (E_A, E_B), FREQS, minus, storage=s, batch=n, **kw
+                (ba, bb), (E_A, E_B), FREQS, minus, (s, rows), (width, n)
             )
             for s, n in (("memory", None), ("disk", 1), ("recompute", 2))
         ]

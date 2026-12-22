@@ -9556,18 +9556,21 @@ def u_rpa_trace_log_summands(
     ],
     freqs: Sequence[float],
     minus: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None,
-    panel_rows: int | None = None,
-    storage: Literal["memory", "disk", "recompute"] = "memory",
-    width: int | None = None,
-    batch: int | None = None,
+    panels: tuple[Literal["memory", "disk", "recompute"], int | None] = (
+        "memory",
+        None,
+    ),
+    loops: tuple[int | None, int | None] = (None, None),
 ) -> list[float]:
     """``ln det eps - tr(eps - I)`` per frequency of the spin-summed dRPA,
     ``eps(iw) = I + sum_s B_s S_s(w)^2 B_s^T`` with
     ``S^2 = 2 e_ia/(w^2 + e_ia^2)``, over occupied panels of the aux-major
     ``b = (b_alpha, b_beta)``. ``energies`` are ``(eps_occ, eps_vir)`` per
-    spin; ``minus`` the subtracted factors of a signed interaction. The tier
-    ``storage`` and the frequencies per sweep ``batch`` change no bit;
-    ``panel_rows`` and ``width`` set the GEMM shapes. The energy is
+    spin; ``minus`` the subtracted factors of a signed interaction. ``panels
+    = (tier, occupied orbitals per panel)`` and ``loops = (columns per
+    frequency-loop panel, frequencies per sweep)``, ``None`` for all. The tier
+    and the frequencies per sweep change no bit; the panel height and the
+    columns set the GEMM shapes. The energy is
     ``sum_k w_k * summand_k / (2 pi)``."""
     ...
 

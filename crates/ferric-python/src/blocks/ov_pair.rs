@@ -191,27 +191,26 @@ pub(super) fn ri_ov_pair_blocks<'py>(
 ///
 /// `b = (b_alpha, b_beta)` aux-major `(naux, nocc*nvir)`; `energies =
 /// ((eps_occ, eps_vir), (eps_occ, eps_vir))`, alpha first; `minus` the
-/// subtracted factors of a signed interaction. `panel_rows` occupied orbitals
-/// per panel, `storage` their tier, `width` columns per frequency-loop panel
-/// (default: whole panels), `batch` frequencies per sweep (default: all). The
-/// tier and the batch change no bit.
+/// subtracted factors of a signed interaction. `panels = (tier, rows)`:
+/// occupied orbitals per panel (`None`: all) and where they live. `loops =
+/// (width, batch)`: columns per frequency-loop panel (`None`: whole panels)
+/// and frequencies per sweep (`None`: all). The tier and the batch change no
+/// bit.
 #[pyfunction]
 #[pyo3(signature = (
-    b, energies, freqs, minus=None, panel_rows=None, storage="memory", width=None, batch=None
+    b, energies, freqs, minus=None, panels=("memory".to_string(), None), loops=(None, None)
 ))]
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::type_complexity)]
 pub(super) fn u_rpa_trace_log_summands<'py>(
     py: Python<'py>,
     b: (PyReadonlyArray2<'py, f64>, PyReadonlyArray2<'py, f64>),
     energies: ((Vec<f64>, Vec<f64>), (Vec<f64>, Vec<f64>)),
     freqs: Vec<f64>,
     minus: Option<(PyReadonlyArray2<'py, f64>, PyReadonlyArray2<'py, f64>)>,
-    panel_rows: Option<usize>,
-    storage: &str,
-    width: Option<usize>,
-    batch: Option<usize>,
+    panels: (String, Option<usize>),
+    loops: (Option<usize>, Option<usize>),
 ) -> PyResult<Vec<f64>> {
-    let tier = parse_tier(storage)?;
+    let tier = parse_tier(&panels.0)?;
     let pos = [b.0.as_array().to_owned(), b.1.as_array().to_owned()];
     let (ma, mb) = minus.map_or((None, None), |m| (Some(m.0), Some(m.1)));
     let neg = [
@@ -238,7 +237,7 @@ pub(super) fn u_rpa_trace_log_summands<'py>(
     py.allow_threads(|| {
         let res = eps.map(|(eo, _)| Residency {
             tier,
-            panel_rows: panel_rows.unwrap_or(eo.len()).max(1),
+            panel_rows: panels.1.unwrap_or(eo.len()).max(1),
         });
         let nv = eps.map(|(_, ev)| ev.len());
         let mut pa = occupied_panels(&pos[0], nv[0], &res[0])?;
@@ -261,7 +260,10 @@ pub(super) fn u_rpa_trace_log_summands<'py>(
                 neg: nb.as_mut(),
             },
         ];
-        let loops = (width.unwrap_or(usize::MAX), batch.unwrap_or(freqs.len()));
+        let loops = (
+            loops.0.unwrap_or(usize::MAX),
+            loops.1.unwrap_or(freqs.len()),
+        );
         ubov::u_trace_log_summands(&mut factors, eps, &freqs, loops)
     })
     .map_err(make_err)

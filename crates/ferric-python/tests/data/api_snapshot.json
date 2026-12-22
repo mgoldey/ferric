@@ -17801,24 +17801,14 @@
     "name": "minus"
    },
    {
-    "default": "None",
+    "default": "Ellipsis",
     "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "panel_rows"
+    "name": "panels"
    },
    {
-    "default": "'memory'",
+    "default": "Ellipsis",
     "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "storage"
-   },
-   {
-    "default": "None",
-    "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "width"
-   },
-   {
-    "default": "None",
-    "kind": "POSITIONAL_OR_KEYWORD",
-    "name": "batch"
+    "name": "loops"
    }
   ],
   "weighted_stats": [
